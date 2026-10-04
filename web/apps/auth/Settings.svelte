@@ -25,6 +25,7 @@
 		presets_for,
 	} from "./store";
 	import Knob from "./Knob.svelte";
+	import Address from "./Address.svelte";
 	import { summary } from "./claims.js";
 	import { rows_in_flight, wire_rows } from "./models.js";
 	import { second_to_pretty, bytes_to_pretty } from "@utils/utils";
@@ -234,6 +235,12 @@
 <!-- Starts past the gear's corner — the notch discipline, docs/ui/chrome.md. -->
 <h1 class="notch-clear">Settings</h1>
 <div class="container">
+	<!-- Not a knob, and above the knob groups: where peers dial this box is a
+	     line in the root-signed record, and every change to it is a signature
+	     (docs/family_directory.md). The page's doctrine is that nothing here
+	     knows a knob by name — this card is the deliberate exception, and it is
+	     deliberately not one of the schema's rows. -->
+	<Address />
 	{#if schema}
 		{#each groups as g, i (g.name)}
 			<details class="slice">

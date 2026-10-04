@@ -47,6 +47,12 @@ export const actions = {
 	approve_join: (id) => fetchE(`/auth/fed/joins/${id}/approve`, { method: "POST" }),
 	del_join: (id) => fetchE(`/auth/fed/joins/${id}`, { method: "DELETE" }),
 	flip: (v) => fetchJson(`/auth/fed/flip`, { body: v }),
+	// **Where peers dial this box.** `{at, dry_run}`: a line a person typed
+	// (one address or a comma-separated few) and whether to sign it. The box
+	// reads it the way first boot does — the scheme goes on, an undialable
+	// address is refused by name — and a dry run answers what the record would
+	// keep, without writing an epoch.
+	address: (v) => fetchJson(`/auth/fed/address`, { body: v }),
 	// Signs "that box may sign", and sends nothing: `root.k` is carried by
 	// hand, from the recovery kit, in person. See RootKey.svelte.
 	handover: (v) => fetchJson(`/auth/fed/root/handover`, { body: v }),

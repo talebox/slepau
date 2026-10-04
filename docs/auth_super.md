@@ -74,7 +74,8 @@ Everything in `fed::admin_routes()` (`/fed/invites`, `/fed/invites/{id}`,
 `/fed/root/handover`, `/fed/nodes/{name}/pins`) is renamed `super_routes()`
 and sits behind `only_supers` with `/settings` and `/users/{id}/reclaim`;
 every `assert_admin` on them becomes `assert_super`. They enrol **boxes**,
-never people.
+never people. (`/fed/address` joined them later — the address card, §10: the
+click there is a doc signature like the rest, so it is on the same rung.)
 
 - **Wakes and the desk follow.** `post_join` and a red safety screen wake
   `Audience::Supers`; `Registration.admin` becomes `role: String`; a
@@ -116,7 +117,8 @@ logged as the asker's own act. **Not built**; pinned so Decision 4 could go.
 |---|---|---|
 | **settings** — household policy | tavla's `TOOL_WHITELIST`, `SEARCH_ENGINES` and its system prompt; lanli's `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS`; vreji's `LOG_RETENTION_DAYS`; kurji's `allow_public_post` (a spine row with a CLI and **no HTTP door**) and `CACHE_MAX_BYTES`; the pool's `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE`; auth's `max_age` and default claims (already) | the settings page, renamed (§10) |
 | **the model endpoints** — `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `JUDGE_MODEL`, `SMALL_MODEL`, `EMBED_MODEL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `IMAGE_GEN_URL`, the `TIER2_*`/`TIER4_*` old spellings | not a knob apiece any more: a **row** in `models.catalogue`, which the six bindings pick from (§10). The spellings themselves were deleted with the inference that read them — a box fed by them has no models until the keeper picks rows |
-| **plumbing** — where things are | `*_SOCKET`, the box's own services' `*_URL`, `DB_PATH`, `*_FOLDER`, `K_*`, `POOL_FOLDER`, `POCKET_DIR`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE`, `TALEBOX_ADDR` (a founding fact, signed into the doc), `POOL_HOUSEHOLD` | env, as now |
+| **plumbing** — where things are | `*_SOCKET`, the box's own services' `*_URL`, `DB_PATH`, `*_FOLDER`, `K_*`, `POOL_FOLDER`, `POCKET_DIR`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE`, `POOL_HOUSEHOLD` | env, as now |
+| **`TALEBOX_ADDR`** — where this box says it can be reached | read at boot, never a knob: it names the box's own front door and its reach card, but the line every peer dials is the record's `at` — signed, and changed from the settings page's address card (the one card there that is *not* a knob, §10) | env (boot), the record (peers) |
 | **tuning** — constants with an escape hatch | `UPSTREAM_CONNECT_SECS`/`UPSTREAM_IDLE_SECS`, `MAX_ITERATIONS`, `PROBE_HOST`, `LISTING_CAP`, `BLOB_MAX`, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS`, `SETTLE_SECS`, `MEDIA_HISTORY_WINDOW_SECS`, `PUSH_DEBOUNCE_SECS`, `TALEBOX_UPDATE_SECS`, `TALEBOX_HEAL*` (nobody should turn self-repair off from a phone), `POOL_SEAL_*`, `RATE_LIMIT_FACTOR`, `ARGON2_LIGHT`, `MATRIX_*` | code default, env override, **no UI** |
 
 ## 9. One file, one door, one page — the mechanism
@@ -230,6 +232,22 @@ sentence that explains it on hover, off ones drawn as quiet as text — and the
 about to write into opens its field. Then *Which one does what*: one row per
 job, the job's name left, the model it asks right, the sentence that explains
 it under the model it is about. Five models and six jobs are a screen.
+
+### The address card — the one thing on the page that is not a knob
+
+The page's doctrine is that nothing on it knows a knob by name. The
+**Where peers dial this box** card (`Address.svelte`) is the deliberate
+exception, and it is deliberately not a row in the table: the address is not
+a local preference, it is a line in the root-signed record every peer dials
+(`docs/family_directory.md`). So it is a *signature* card, not a Save: one
+text line, a server `dry_run` (`POST /auth/fed/address`) that reads what the
+record would keep and refuses by name what it can't, and a `Confirm` that
+restates *this is a signature, not a save* — a new epoch, and every peer takes
+it. Signing the same address twice signs no epoch at all.
+
+`TALEBOX_ADDR` stays env, read at boot: it is what this box says about itself
+on its reach card. When the two disagree the record wins for peers, and the
+card says so and what to do about it (set `TALEBOX_ADDR`, restart).
 
 ### The models, in one table
 

@@ -305,6 +305,44 @@ impl Target {
 	}
 }
 
+/// **One person's spelling of a road, as the record's `at` keeps them.**
+///
+/// A typed answer is not a URL yet: `192.168.1.5:4000` is how a person names a
+/// door, and the scheme goes on because a dialer handed the bare authority
+/// would read it as a path. A comma or a space separates a few, exactly as
+/// first boot's address question takes them.
+///
+/// Anything that still isn't a [`Target`] is refused **by name**: the sentence
+/// carries the address the person typed, so a card can say which one was wrong
+/// instead of dropping it into a record nobody can dial. This is the one rule
+/// the box's `first_boot` and the admin's address card both read — a second
+/// spelling here is a second answer to "where is this box".
+pub fn parse_at(said: &str) -> Result<Vec<String>, String> {
+	let mut addrs = Vec::new();
+	for raw in said.split(|c: char| c == ',' || c.is_whitespace()) {
+		let raw = raw.trim();
+		if raw.is_empty() {
+			continue;
+		}
+		let addr = scheme_on(raw);
+		Target::parse(&addr)
+			.map_err(|err| format!("'{raw}' isn't an address I can dial \u{2014} {err}"))?;
+		addrs.push(addr);
+	}
+	Ok(addrs)
+}
+
+/// A scheme on an address that lacks one. `http://` by choice: a box's own
+/// front door is served in the clear (a subscriber fronts the TLS itself), and
+/// guessing `https` would be a failed dial rather than a plaintext one.
+pub fn scheme_on(addr: &str) -> String {
+	if addr.contains("://") {
+		addr.to_owned()
+	} else {
+		format!("http://{addr}")
+	}
+}
+
 /// `host` or `[v6]`, with an optional `:port`. Brackets come off the host:
 /// the dialer and `rustls` both want the address, not the URL spelling.
 fn split_authority(

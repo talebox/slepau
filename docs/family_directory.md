@@ -182,7 +182,11 @@ the list as an overridable default.
   (`TALEBOX_ADDR`, or the answer to the question, with the machine's own LAN
   address as the default) — because of `Doc::check`'s one-dialable-box rule:
   *"Someone must be dialable."* A LAN address counts; nothing asks that the
-  door be public. Replication removes homing, not NAT.
+  door be public. Replication removes homing, not NAT. The founding answer is
+  not the last word: `at` is a line in the signed record, so a later epoch
+  moves it — the keeper's **Where peers dial this box** card on auth's
+  settings page (`POST /auth/fed/address`, `docs/auth_super.md` §10) signs
+  the new one, and every peer takes it like any other doc.
 
 ### Multi-family — the server-side prerequisites
 

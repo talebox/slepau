@@ -1117,6 +1117,113 @@ fn a_box_that_cannot_sign_says_who_can() {
 	);
 }
 
+// ── e. this box's own address ────────────────────────────────────────
+
+/// A super on a box that holds no pen runs the people, not the record, and
+/// the refusal says where the pen is — the same sentence every other
+/// ceremony gives, because it is the same rule.
+#[test]
+fn a_box_without_the_pen_cannot_move_its_own_address() {
+	let (dir, _) = founded("address_no_root", key(1));
+	// This box *is* the record's box, and holds no pen: the shape a box whose
+	// root secret lives on another machine (or in a recovery kit) is in.
+	fs::remove_file(dir.join("root.k")).unwrap();
+	let ceremony = Ceremony::at(&dir, &dir.join("root.pub"), &dir.join("root.k"), key(1));
+	assert!(ceremony.me().is_some(), "it is a box, it just can't sign");
+
+	let refused = ceremony
+		.set_address("https://north.example:4000", true)
+		.unwrap_err();
+	assert!(refused.why.contains("no family root key"), "{refused:?}");
+	assert!(
+		refused.hint.contains(&Doc::node_name(&key(1))),
+		"it names the box that holds the pen: {}",
+		refused.hint
+	);
+	// The act refuses the same way — `sign` re-reads the key, so there is no
+	// window in which a missing pen signs.
+	assert!(
+		ceremony
+			.set_address("https://north.example:4000", false)
+			.is_err()
+	);
+	assert_eq!(as_verified(&dir).epoch, 1, "no pen, no signature");
+}
+
+/// The address ceremony, end to end on disk: a dry run reads what the act
+/// would do and signs nothing; the act is epoch+1 with only this box's `at`
+/// moved; and signing the same line twice is nothing at all — an address
+/// that didn't move is not a new epoch for every peer to re-fetch.
+#[test]
+fn moving_an_address_is_epoch_plus_one_and_signing_it_twice_is_nothing() {
+	let (dir, ceremony) = founded("address_idempotent", key(1));
+	let me = ceremony.me().unwrap();
+
+	let plan = ceremony.set_address("192.168.1.5:4000", true).unwrap();
+	assert!(plan.changed && !plan.signed, "a dry run changes nothing");
+	assert_eq!(plan.before, vec!["http://north.example:4000".to_string()]);
+	assert_eq!(
+		plan.after,
+		vec!["http://192.168.1.5:4000".to_string()],
+		"the scheme goes on and the record keeps it"
+	);
+	assert_eq!(as_verified(&dir).epoch, 1, "a dry run signs nothing");
+
+	let plan = ceremony.set_address("192.168.1.5:4000", false).unwrap();
+	assert!(plan.signed);
+	assert_eq!(plan.epoch, 2);
+	let doc = as_verified(&dir);
+	assert_eq!(doc.epoch, 2);
+	assert_eq!(
+		doc.node(&me).unwrap().at,
+		vec!["http://192.168.1.5:4000".to_string()],
+		"the landed record carries the new address"
+	);
+
+	let plan = ceremony.set_address("192.168.1.5:4000", false).unwrap();
+	assert!(!plan.changed && !plan.signed, "the same line is nothing");
+	assert_eq!(plan.epoch, 2, "and the epoch did not churn");
+	assert_eq!(as_verified(&dir).epoch, 2);
+}
+
+/// Two refusals with no signature between them: an address the record's own
+/// reader can't dial is refused **by name**, and this box is the record's
+/// only dialable box — so emptying its entry would sign away the family's
+/// last door, which the record's own rule refuses.
+#[test]
+fn an_undialable_address_is_refused_by_name_and_the_last_door_cannot_be_signed_away() {
+	let (dir, ceremony) = founded("address_refusals", key(1));
+
+	// `ftp://` is not a road, and the sentence carries what was typed.
+	let refused = ceremony
+		.set_address("ftp://north.example", false)
+		.unwrap_err();
+	assert!(refused.why.contains("ftp://north.example"), "{refused:?}");
+
+	// A scheme-less `host:port` is fine: it is how a person types a door.
+	assert_eq!(
+		ceremony
+			.set_address("north.example:4000", true)
+			.unwrap()
+			.after,
+		vec!["http://north.example:4000".to_string()]
+	);
+
+	let refused = ceremony.set_address("", false).unwrap_err();
+	assert!(
+		refused.why.contains("one box anyone can dial"),
+		"the record's own sentence about a federation of one: {refused:?}"
+	);
+	// …and the preview refuses too: a dry run is the same reader, so it must
+	// not answer "changed: true" for a record `check` would refuse.
+	let refused = ceremony.set_address("", true).unwrap_err();
+	assert!(
+		refused.why.contains("one box anyone can dial"),
+		"{refused:?}"
+	);
+	assert_eq!(as_verified(&dir).epoch, 1, "refusals, no signature");
+}
+
 #[tokio::test]
 async fn an_unfederated_box_explains_itself_instead_of_failing() {
 	let dir = tmp("unfederated");

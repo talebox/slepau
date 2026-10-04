@@ -265,6 +265,11 @@ fn ceremonies() -> Vec<(&'static str, &'static str, Value)> {
 		),
 		(
 			"POST",
+			"/fed/address",
+			json!({"at": "https://north.example:4000", "dry_run": true}),
+		),
+		(
+			"POST",
 			"/fed/root/handover",
 			json!({"to": "lusab", "dry_run": true}),
 		),
@@ -825,6 +830,227 @@ async fn the_flip_door_refuses_what_it_cannot_fence() {
 	assert_eq!(plan["epoch"], json!(epoch + 1));
 	assert_eq!(plan["dead"], json!(true));
 	assert_eq!(ceremony.doc().unwrap().owner_of(dataset), Some(me.as_str()));
+}
+
+// ── the address card ───────────────────────────────────────────────────
+
+/// **The address card is the keeper's, and the click is the signature.**
+///
+/// Every invariant on one road: a member is refused before the handler, an
+/// address that isn't dialable is refused by name, the landed record carries
+/// the new `at` at epoch+1, signing the same line twice signs nothing, and
+/// the last dialable box cannot be signed away.
+#[tokio::test]
+async fn the_address_card_signs_epoch_plus_one_and_refuses_by_name() {
+	let (db, ceremony, _unrevoked) = household("address");
+	let keeper = login_as(&db, &ceremony, "john12", "john12").await;
+	let member = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
+	let me = ceremony.me().unwrap();
+	let epoch = ceremony.doc().unwrap().epoch;
+
+	// The keeper's, and the keeper's only: a member is refused at the gate,
+	// not handed a signature.
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/address",
+			&json!({"at": "https://south.example:4000"}),
+			Some(&member),
+		),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::FORBIDDEN);
+	assert_eq!(
+		ceremony.doc().unwrap().epoch,
+		epoch,
+		"a member signs nothing"
+	);
+
+	// The preview: the record's own reader, the scheme added, and no
+	// signature.
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/address",
+			&json!({"at": "192.168.1.5:4000", "dry_run": true}),
+			Some(&keeper),
+		),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK);
+	let plan = body_json(res).await;
+	assert_eq!(plan["changed"], json!(true));
+	assert_eq!(plan["signed"], json!(false));
+	assert_eq!(plan["after"], json!(["http://192.168.1.5:4000"]));
+	assert_eq!(
+		ceremony.doc().unwrap().epoch,
+		epoch,
+		"a dry run signs nothing"
+	);
+
+	// An address that isn't dialable is refused by name.
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/address",
+			&json!({"at": "ftp://north.example"}),
+			Some(&keeper),
+		),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::CONFLICT);
+	assert!(
+		body_json(res).await["why"]
+			.as_str()
+			.unwrap()
+			.contains("ftp://north.example"),
+		"the address that was typed is in the sentence"
+	);
+
+	// The act: the record carries the new address, at epoch+1.
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/address",
+			&json!({"at": "192.168.1.5:4000"}),
+			Some(&keeper),
+		),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK);
+	let plan = body_json(res).await;
+	assert_eq!(plan["signed"], json!(true));
+	assert_eq!(plan["epoch"], json!(epoch + 1));
+	assert_eq!(ceremony.doc().unwrap().node(&me).unwrap().at, vec![
+		"http://192.168.1.5:4000".to_string()
+	]);
+
+	// The same line again: nothing signed, no churn.
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/address",
+			&json!({"at": "192.168.1.5:4000"}),
+			Some(&keeper),
+		),
+	)
+	.await;
+	let plan = body_json(res).await;
+	assert_eq!(plan["changed"], json!(false));
+	assert_eq!(plan["signed"], json!(false));
+	assert_eq!(plan["epoch"], json!(epoch + 1));
+	assert_eq!(ceremony.doc().unwrap().epoch, epoch + 1);
+
+	// The last door cannot be signed away: this box is the record's only
+	// dialable one. The preview refuses too — a dry run is the same reader,
+	// so it must not answer "changed: true" for a record `check` refuses.
+	for dry in [true, false] {
+		let res = call(
+			&db,
+			&ceremony,
+			with_body(
+				"POST",
+				"/fed/address",
+				&json!({"at": "", "dry_run": dry}),
+				Some(&keeper),
+			),
+		)
+		.await;
+		assert_eq!(res.status(), StatusCode::CONFLICT, "dry_run={dry}");
+		assert!(
+			body_json(res).await["why"]
+				.as_str()
+				.unwrap()
+				.contains("one box anyone can dial"),
+			"the record's own sentence about a federation of one (dry_run={dry})"
+		);
+	}
+	assert_eq!(ceremony.doc().unwrap().epoch, epoch + 1);
+}
+
+/// A super on a box that holds no pen: the door is theirs — no gate refusal —
+/// and the ceremony refuses **by name**, without signing. Being a super is not
+/// the same as holding the root.
+#[tokio::test]
+async fn a_super_on_a_box_without_the_pen_is_refused_by_name() {
+	let _unrevoked = auth::test_env::unrevoked_guard();
+	let dir = tmp("address_no_pen");
+	let (secret, public) = (dir.join("root.k"), dir.join("root.pub"));
+	let root = RootKey::load_or_mint(&secret, &public).unwrap();
+	let node_pk = key(1);
+	let fed = Fed::open(&dir, root.public()).unwrap();
+	fed
+		.sign(
+			&root,
+			&Doc::bootstrap_at(&Doc::node_name(&node_pk), node_pk, "north", vec![
+				"http://north.example:4000".into(),
+			]),
+		)
+		.unwrap();
+	// The recovery-kit shape: this box verifies docs, and holds no pen.
+	fs::remove_file(&secret).unwrap();
+	let ceremony = Arc::new(Ceremony::at(&dir, &public, &secret, node_pk));
+
+	let mut db = DBAuth::default();
+	db.new_user("john12", "john12", Role::Super).unwrap();
+	let db = Arc::new(RwLock::new(db));
+	let keeper = login_as(&db, &ceremony, "john12", "john12").await;
+
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/address",
+			&json!({"at": "https://north.example:4000", "dry_run": true}),
+			Some(&keeper),
+		),
+	)
+	.await;
+	assert_eq!(
+		res.status(),
+		StatusCode::CONFLICT,
+		"the ceremony refuses, not the gate"
+	);
+	let refused = body_json(res).await;
+	assert!(
+		refused["why"]
+			.as_str()
+			.unwrap()
+			.contains("no family root key"),
+		"{refused}"
+	);
+	assert!(
+		refused["hint"]
+			.as_str()
+			.unwrap()
+			.contains(&Doc::node_name(&key(1))),
+		"it names the box that holds the pen: {refused}"
+	);
+	// The act refuses too — no window in which a missing pen signs.
+	let res = call(
+		&db,
+		&ceremony,
+		with_body(
+			"POST",
+			"/fed/address",
+			&json!({"at": "https://north.example:4000"}),
+			Some(&keeper),
+		),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::CONFLICT);
+	assert_eq!(ceremony.doc().unwrap().epoch, 1, "and signs nothing");
 }
 
 // ── the invite blob, which crosses a language boundary ────────────────

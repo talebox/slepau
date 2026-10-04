@@ -440,4 +440,9 @@ covers = [
 	"scripts/test.nu:a key alone gets the record with no cookie",
 	"scripts/test.nu:a new epoch reaches the directory",
 	"scripts/test.nu:the address moves with no new epoch",
+	"slepau/auth/src/fed/tests.rs:moving_an_address_is_epoch_plus_one_and_signing_it_twice_is_nothing",
+	"slepau/auth/src/fed/tests.rs:a_box_without_the_pen_cannot_move_its_own_address",
+	"slepau/auth/src/fed/tests.rs:an_undialable_address_is_refused_by_name_and_the_last_door_cannot_be_signed_away",
+	"slepau/auth/src/ends/fed/tests.rs:the_address_card_signs_epoch_plus_one_and_refuses_by_name",
+	"slepau/auth/src/ends/fed/tests.rs:a_super_on_a_box_without_the_pen_is_refused_by_name",
 ]

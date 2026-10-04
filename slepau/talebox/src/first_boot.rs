@@ -457,9 +457,11 @@ pub fn node_env() { default_config(&data_dir()); }
 /// posts it with its join ([`join::post_join`]) — how a product join leaves
 /// a road between the two entries, with no operator signing one in by hand
 /// (FED-11). Read at founding: a box that learns its address later signs it
-/// in with `talebox doc sign --file` — but a founding box that knows none
-/// cannot found anything at all, and is asked instead ([`record_addrs`],
-/// which offers the machine's own LAN address as the default).
+/// in — from the keeper's address card on auth's settings page
+/// (`POST /auth/fed/address`), or by hand with `talebox doc sign --file` —
+/// but a founding box that knows none cannot found anything at all, and is
+/// asked instead ([`record_addrs`], which offers the machine's own LAN
+/// address as the default).
 pub fn my_addrs() -> Vec<String> {
 	let (addr, socket, web_on) = addr_inputs();
 	addrs_from(addr.as_deref(), &socket, web_on)
@@ -500,19 +502,15 @@ pub(crate) fn addrs_from(addr: Option<&str>, socket: &str, web_on: bool) -> Vec<
 /// One person's spelling of a road, or several — `https://north.example`,
 /// `north.example:4000`, a comma or space separated few — as the addresses a
 /// dialer takes. A bare `host:port` gets the scheme, because without one it
-/// would be dialed as a path.
+/// would be dialed as a path ([`client::family::scheme_on`] is that rule, so
+/// this question and the admin's address card add it in one place; the
+/// dialability check is [`client::family::parse_at`]'s).
 pub(crate) fn parse_addrs(said: &str) -> Vec<String> {
 	said
 		.split(|c: char| c == ',' || c.is_whitespace())
 		.map(str::trim)
 		.filter(|a| !a.is_empty())
-		.map(|a| {
-			if a.contains("://") {
-				a.to_owned()
-			} else {
-				format!("http://{a}")
-			}
-		})
+		.map(client::family::scheme_on)
 		.collect()
 }
 

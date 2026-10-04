@@ -13,6 +13,7 @@
 //! POST   /fed/joins/{id}/approve   the click *is* the signature (super)
 //! DELETE /fed/joins/{id}           decline                     (super)
 //! POST   /fed/flip                 checkout/return, or a dry run (super)
+//! POST   /fed/address              where peers dial this box (super)
 //! POST   /fed/root/handover        another box may sign         (super)
 //! PUT    /fed/nodes/{name}/pins    rewrite a node's pins, or a dry run (super)
 //! ```
@@ -52,8 +53,8 @@ use auth::{
 		node::{Join, JoinRequest, NodeInviteSecret, NodeInviteSet},
 	},
 	fed::{
-		Approved, Ceremony, DocView, FlipPlan, FlipSet, HandoverPlan, HandoverSet,
-		InviteFacts, PinPlan, PinsSet, Refused,
+		AddressPlan, AddressSet, Approved, Ceremony, DocView, FlipPlan, FlipSet,
+		HandoverPlan, HandoverSet, InviteFacts, PinPlan, PinsSet, Refused,
 	},
 	serve::AppState,
 };
@@ -87,6 +88,7 @@ pub fn super_routes() -> Router<AppState> {
 		.route("/fed/joins/{id}", delete(del_join))
 		.route("/fed/joins/{id}/approve", post(post_join_approve))
 		.route("/fed/flip", post(post_flip))
+		.route("/fed/address", post(post_address))
 		.route("/fed/root/handover", post(post_handover))
 		.route("/fed/nodes/{name}/pins", put(put_pins))
 }
@@ -363,6 +365,34 @@ pub async fn post_flip(
 			plan.fenced
 		);
 		log_actor("auth_fed_flip", ip.0, &user_claims.user);
+	}
+	Ok(Json(plan))
+}
+
+/// **The click is the record signature.** This box's own `at` rewritten to
+/// the addresses a keeper typed; epoch+1, this box, and nothing else moved.
+/// A `dry_run` fills in "this is what is about to happen" — the addresses as
+/// the record would keep them, and the refusals as they would land.
+///
+/// The endpoint is on the ceremony rung because the click *is* the signature:
+/// every peer learns where this box is from this line, and a signature that
+/// moves it is the same act as a join or a flip, one doc at a time.
+pub async fn post_address(
+	State(ceremony): State<Arc<Ceremony>>,
+	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
+	Json(v): Json<AddressSet>,
+) -> Result<Json<AddressPlan>, Refused> {
+	let plan = ceremony.set_address(&v.at, v.dry_run)?;
+	if plan.signed {
+		info!(
+			"'{}' now answers at {} (set by {}) \u{2014} record epoch {}",
+			plan.node,
+			plan.after.join(", "),
+			user_claims.user,
+			plan.epoch
+		);
+		log_actor("auth_fed_address", ip.0, &user_claims.user);
 	}
 	Ok(Json(plan))
 }

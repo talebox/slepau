@@ -1,10 +1,11 @@
-//! **The ceremonies.** Four screens in auth's admin, and the one doc
+//! **The ceremonies.** Five screens in auth's admin, and the one doc
 //! signature behind each.
 //!
 //! ```text
 //! join     a blank box becomes a box        → epoch+1, at the offered tier
 //! flip     a dataset changes owner          → epoch+1, or a refusal
 //! pin      a box keeps extra copies         → epoch+1, no pen moves
+//! address  where peers dial this box        → epoch+1, this box's own `at`
 //! handover another box may sign the record  → epoch+1, and a key you carry
 //! ```
 //!
@@ -1079,6 +1080,87 @@ impl Ceremony {
 		})
 	}
 
+	// ── e. this box's own address ────────────────────────────────────────
+
+	/// **The click is the record signature.** Epoch+1, this box's own `at`
+	/// rewritten to the addresses a keeper typed, and nothing else moved.
+	///
+	/// The record is where every peer learns where this box is — its entry is
+	/// the invite's `addrs`, the `DocView`'s `nodes[].addrs`, the dial plan's
+	/// seed. An address that changes in the world changes here or nowhere:
+	/// `TALEBOX_ADDR` is what this box said about itself at boot, not a second
+	/// truth. Nothing is re-sent by hand — [`Ceremony::sign`] accepts the new
+	/// record here and every connected peer takes it off the wire.
+	///
+	/// **Idempotent on purpose.** The same `at` twice is `changed: false` and
+	/// no signature, because an address that didn't move is not a new epoch
+	/// for every peer to re-fetch. A `dry_run` answers exactly what a real
+	/// call would do — the refusals and all — and signs nothing.
+	pub fn set_address(&self, typed: &str, dry_run: bool) -> Result<AddressPlan, Refused> {
+		let doc = self.in_force()?;
+		// The pen, named, before anything else: a super on a box that holds no
+		// root secret runs the people, not the record, and this says where the
+		// pen is rather than signing nothing.
+		self.root_key()?;
+		let me = self.me().ok_or_else(|| {
+			Refused::new(
+				"signing this box's address",
+				"This box holds the pen but the record doesn't name it as a box \u{2014} \
+				 the recovery-kit shape, which signs for others and has no entry of \
+				 its own to move.",
+			)
+			.hint(
+				"Move the address from the box the record names \u{2014} the family page's \
+				 node list says which one that is.",
+			)
+		})?;
+		let before = doc
+			.node(&me)
+			.map(|entry| entry.at.clone())
+			.unwrap_or_default();
+		// The record's own `at` reader, in one place: a bare `host:port` gets
+		// the scheme, an entry that still isn't a `Target` is refused by name
+		// (`client::family::parse_at`).
+		let after = client::family::parse_at(typed).map_err(|why| {
+			Refused::new("signing this box's address", why).hint(
+				"An address reads like https://north.example or 192.168.1.5:4000, and a \
+				 comma-separated few is fine. The box adds the scheme when none is given.",
+			)
+		})?;
+		let changed = after != before;
+		let mut next = (*doc).clone();
+		if let Some(entry) = next.boxes.get_mut(&me) {
+			entry.at = after.clone();
+		}
+		// **Never sign a record the record's own reader would refuse.** The
+		// one rule this can break is the one-dialable-box rule, and the
+		// refusal is that rule's own sentence — this box is a box, so emptying
+		// its entry when it is the last dialable one signs away the family's
+		// only door.
+		next.check().map_err(|err| {
+			Refused::new("signing this box's address", err.to_string()).hint(
+				"'No address' is refused when it would leave the family with no box \
+				 anyone can dial: give this box one, or make another box dialable first.",
+			)
+		})?;
+		let plan = AddressPlan {
+			node: me,
+			before,
+			after,
+			changed,
+			signed: false,
+			epoch: doc.epoch,
+		};
+		if dry_run || !changed {
+			return Ok(plan);
+		}
+		Ok(AddressPlan {
+			signed: true,
+			epoch: self.sign(&next)?,
+			..plan
+		})
+	}
+
 	// ── d. the root hand-over ────────────────────────────────────────────
 
 	/// **Writes "that box may sign", and sends nothing.**
@@ -1513,6 +1595,41 @@ fn pins_from_screen<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::E
 			})
 			.collect()
 	})
+}
+
+/// **What signing a new address for this box would do, or did.**
+///
+/// Same shape of promise as [`PinPlan`]: the server computes it, so the
+/// sentence on the button and the thing behind it cannot drift.
+#[derive(Serialize, Debug)]
+pub struct AddressPlan {
+	/// This box's name in the record — the entry whose `at` moves.
+	pub node: String,
+	/// The addresses the record lists for it now.
+	pub before: Vec<String>,
+	/// …and the ones the signature would put there, as the record keeps them
+	/// (the scheme added, blanks dropped).
+	pub after: Vec<String>,
+	/// Does this change anything at all? An address that didn't move signs no
+	/// epoch — a second click is not a second record for every peer to fetch.
+	pub changed: bool,
+	pub signed: bool,
+	/// The epoch in force on a dry run; the one just signed otherwise.
+	pub epoch: u64,
+}
+
+/// What the address card posts: the line a person typed, and whether to sign.
+///
+/// One string rather than a list, because this is the box's own answer to
+/// "where can you be reached" and the box reads it the way first boot reads
+/// it — blanks dropped, the scheme added when missing, an address that still
+/// isn't dialable refused by name ([`client::family::parse_at`]).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct AddressSet {
+	pub at: String,
+	/// Ask what this would do without doing it.
+	pub dry_run: bool,
 }
 
 /// Everything a pasteable node invite needs beyond its secret.

@@ -15,7 +15,9 @@ rooms behind the desk.
 > own sessions (`GET /auth/user/sessions`, `POST /auth/user/revoke`). Step
 > 8 (the handshake atoms) is not. The four ceremony pages are **sections
 > of `/app/auth/fed`** (`Federation.svelte` mounts `NodeInvites`, `Flip`,
-> `Pins`, `RootKey`); `/fed/how` is the only other federation route.
+> `Pins`, `RootKey`); `/fed/how` is the only other federation route. The
+> fifth act — this box's own address — is the one card of Settings that is
+> not a knob (`Address.svelte`, `POST /auth/fed/address`).
 > `docs/ui/atlas.md` has the routes as built.
 >
 > **2026-09-07 — the hand-over is wired.** `POST /auth/users/{name}/reclaim`
@@ -146,7 +148,7 @@ should understand where they arrived, not be teleported to their profile.
   — and gained one static, quiet `Sign in` link to `/login`, so a
   logged-out member at their own front door has a handle.
 
-## The ceremonies — one grammar, four acts
+## The ceremonies — one grammar, five acts
 
 Flip established the grammar, and this doc canonizes it. Every ceremony
 page is the same sentence:
@@ -193,6 +195,16 @@ datasets gain or lose a copy on which box, and the map highlights them,
 before the signature. The dataset is picked (`DatasetPick.svelte`), offered
 over what is not yet on that node's list, so the row lands valid; `closure`
 — a checkbox wearing a jargon word — reads **and what it reaches**.
+
+### The address — the box's own line
+
+The one act that is *not* on the family page: it lives as its own card on
+**Settings** (`Address.svelte`), next to the knobs and deliberately not one
+of them — the address is a line in the record, not a local preference. It is
+the same grammar with the plan's two halves said as `before` → `after`, and
+its aftermath is only *who knows*: peers take the new epoch off the wire, so
+there is no key to carry and no file to move. `docs/auth_super.md` §10 has
+the card's own paragraph.
 
 ## Account — the member's room
 

@@ -356,7 +356,7 @@ about = "where the box lives; everything else defaults inside it"
 [[name]]
 name = "TALEBOX_ADDR"
 scope = "node"
-about = "the addresses first boot writes into the record; founding asks when it names none"
+about = "where this box says it can be reached, read at boot: founding writes it into the record and asks when it names none; the record itself is what peers dial, and a later one changes it from auth's settings (or `doc sign`)"
 
 [[name]]
 name = "TALEBOX_WEB"

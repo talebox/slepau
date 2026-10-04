@@ -105,7 +105,12 @@ The dial plan is a pure function of the record plus the reach cache:
 - **Reach cards.** A box's own signed card (shape: `docs/family_directory.md`;
   `client/src/reach.rs`: `key`, `at`, `relay`, `secs`) is cached only for a
   key the record names, and consulted **only when every seed target for that
-  box has failed** — addresses to dial, never URLs to fetch.
+  box has failed** — addresses to dial, never URLs to fetch. When every road
+  the plan offers has failed, the dialer asks the configured directories
+  (`TALEBOX_DIRECTORY`) for the family's cards (`GET <base>/f/<root>/at`,
+  `family::source::Directory::cards`) and offers each to the cache, under
+  the cache's own verify/record/newer-`secs` rules — the dead-seed repair's
+  other half, for a box whose beacons were never heard.
 - **Failure memory.** Each target gets its own failure window; when everything
   has failed, the loop falls back to the overall backoff (10 s, ×1.3, cap
   60 s) and its `Status::Offline` sentence. A session that dies mid-drain

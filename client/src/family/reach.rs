@@ -76,12 +76,12 @@ impl ReachCache {
 	/// `secs` is newer than what is held, and persists the win. `Ok(true)`
 	/// means the cache moved.
 	///
-	/// **Only `#[cfg(test)]` callers offer a card in today** (`family/tests.rs`
-	/// and `family/mod.rs`'s `plan_tests`): the cell opens the cache
-	/// ([`ReachCache::open`]) and [`roads`] reads it, but no production path
-	/// feeds one. The caller that would wire it is the directory/beacon path —
-	/// a peer's beacon handshake, or the directory's `GET /f/{key}/at` —
-	/// handing a verified card here (the NAT'd household's repair, still owed).
+	/// The production callers are [`crate::family::FamilyCell::accept_card`]
+	/// and its [`crate::family::FamilyCell::take_cards`], which the dialer's
+	/// dead-seed repair runs: a directory's `GET /f/{key}/at`, verified here
+	/// and gated on the record. The rule is this function's, not the
+	/// caller's — a card for a stranger is refused by name and an older card
+	/// never beats a newer one held, whichever road it arrived by.
 	pub fn accept(
 		&mut self,
 		card: SignedReach,

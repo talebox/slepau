@@ -85,7 +85,14 @@ after every accepted epoch and once at boot — coalesced, `Backoff`ed, never
 on the boot path, "once per epoch" pinned by a counted door rather than a
 wakeup. It polls `fed/doc.json`, coalesces by digest per directory, and
 adopts a `409`'s held record through `Fed::accept`; `talebox doc publish` is
-the same call by hand. The project runs one default directory
+the same call by hand. The same switch starts a second task for this box's
+own **reach card** (`Node::reach_card`), PUT at every configured directory's
+`/f/<root>/at` — its own cadence, because a record moves on an epoch and a
+card moves when a network does, and republished only when the box's own
+`at`/relay word changes. A card's `409` is **not** adopted: the held card is
+this box's own past word, and taking it would re-point peers at an old
+address behind a higher timestamp (docs/family.md, "Reach cards"). The
+project runs one default directory
 (`https://talebox.dev`, a deployment outside this repo); the client ships
 the list as an overridable default.
 
@@ -125,9 +132,11 @@ the list as an overridable default.
 - **The directory can carry one too**: `PUT /f/{key}/at` takes a card only
   for a key the held record names (else `409 "publish the record first"`),
   verifies it, keeps the newest per box; `GET /f/{key}/at` hands them back,
-  and accepting a newer record drops the cards of boxes it dropped. This is
-  the road back for a phone that never beacons; a known family with no cards
-  answers `[]`, an unknown key `404`.
+  and accepting a newer record drops the cards of boxes it dropped. A box
+  publishes its own card here (the publisher task above), and a peer whose
+  every seed has failed reads it back (the client's dialer,
+  `docs/family_client.md`). This is the road back for a phone that never
+  beacons; a known family with no cards answers `[]`, an unknown key `404`.
 
 ### Invites — `{root, secret, at?}`
 
@@ -208,7 +217,7 @@ the list as an overridable default.
 | `client::reach::{ReachCard, SignedReach}`, verify + bounds, in `client/src/reach.rs` and `pub mod reach` in `client/src/lib.rs` | `client::family::reach`'s cache and rules; the client never signs a card |
 | the beacon field and the seed-then-card dial order | the same rule applied to targets (`a_dead_seed_yields_to_the_boxes_own_reach_card`) |
 | `client::record::family_name`'s bytes ratified: `blake3("talebox-family-name-v1" ‖ root)[..4]`, two quints | the client implements it; the directory index and `doc show` print it |
-| the invite blob `{root, secret, at?}` (one address or a list) and the pair link `…/pair?r=<hex>&a=<address>` + the three-field fixture and JS contract test | the app's first-run parser and `test app` scenarios; `GET /f/<key>/at` available if repair wants cards — optional |
+| the invite blob `{root, secret, at?}` (one address or a list) and the pair link `…/pair?r=<hex>&a=<address>` + the three-field fixture and JS contract test | the app's first-run parser and `test app` scenarios; `Directory::cards`'s `GET /f/<key>/at`, which the dialer's dead-seed repair runs |
 | `TALEBOX_DIRECTORY_PUBLISH` server-side | `TALEBOX_DIRECTORY` and the compiled default list — one spelling each, never shared code |
 
 ## Acceptance — what proves it

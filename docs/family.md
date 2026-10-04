@@ -163,7 +163,10 @@ DNS resolver.
 
 **Reach cards.** Each box self-signs a small card — `key`, current `at`,
 relay, timestamp — under `talebox-reach-v1`. Beacons carry it; peers
-cache it; the directory can carry it too. This is what makes an ISP
+cache it; the directory can carry it too — a box publishes its own card at
+`PUT /f/<key>/at` and a peer whose seeds are all spent reads it back at
+`GET /f/<key>/at` before giving up, the road back for a box whose beacon
+was never heard. This is what makes an ISP
 change free: membership and policy are the root's word and change rarely,
 while *where I am right now* is the box's own word. The record's `at` is
 only a seed, and a peer uses a card only as addresses to dial, never URLs

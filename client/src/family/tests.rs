@@ -10,13 +10,14 @@ use std::{
 	io::{self, Read, Write},
 	net::TcpListener,
 	path::PathBuf,
+	sync::Arc,
 	thread::JoinHandle,
 };
 
 use ed25519_dalek::{Signer, SigningKey};
 
 use super::{
-	BootError, BootOrigin, Cached, Fence, adopt, boot, fence,
+	Boot, BootError, BootOrigin, Cached, FamilyCell, Fence, adopt, boot, fence,
 	reach::{CardError, ReachCache, roads},
 	source::{AtBase, Directory, File, RecordSource, SourceError, bases_from},
 	store::{self, Store, StoreError},
@@ -196,6 +197,18 @@ fn stub(expected_path: String, status: u16, body: String) -> (String, JoinHandle
 
 fn sources(directory: Directory) -> Vec<Box<dyn RecordSource>> {
 	vec![Box::new(directory)]
+}
+
+/// A booted cell over the same family a [`OneBox`] holds — what `conn`
+/// wraps, so a test can drive `plan`/`take_cards` exactly as the dialer
+/// does.
+fn cell_of(f: &OneBox) -> Arc<FamilyCell> {
+	FamilyCell::from_boot(f.store.clone(), Boot {
+		signed: f.signed.clone(),
+		record: f.record.clone(),
+		origin: BootOrigin::Source("test".into()),
+		behind: Vec::new(),
+	})
 }
 
 // ── the key alone, and the ladder ───────────────────────────────────────
@@ -757,6 +770,102 @@ fn a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty() {
 		])
 		.is_empty()
 	);
+}
+
+// ── the directory's cards, and the dead-seed repair that reads them ────
+
+/// **The directory is asked for the family's cards at the right path.**
+/// `GET <base>/f/<hex root>/at` — the stub pins the request line — and the
+/// answer is a `Vec<SignedReach>` handed back as bytes (the caller verifies).
+#[test]
+fn a_directory_answers_the_familys_reach_cards() {
+	let f = one_box("cards_fetch");
+	let card = a_card(&f.north, &["http://elsewhere.example:5000"], 9);
+	let path = format!("/f/{}/at", hex::encode(f.root));
+	let (base, handle) = stub(
+		path,
+		200,
+		serde_json::to_string(&vec![card.clone()]).unwrap(),
+	);
+	assert_eq!(Directory::new(vec![base]).cards(&f.root), vec![card]);
+	handle.join().unwrap();
+}
+
+/// **A base that holds no cards is stepped past.** A directory that doesn't
+/// hold the family (`404`) is a debug line and the next base; a known family
+/// with no cards answers `[]`, which is an answer and not a miss; nobody at
+/// all is an empty list, never an error.
+#[test]
+fn a_base_with_no_cards_is_step_past_and_the_next_base_answers() {
+	let f = one_box("cards_step");
+	let card = a_card(&f.north, &["http://elsewhere.example:5000"], 9);
+	let path = format!("/f/{}/at", hex::encode(f.root));
+
+	let (missing, missing_handle) = stub(path.clone(), 404, String::new());
+	let (holding, holding_handle) = stub(
+		path.clone(),
+		200,
+		serde_json::to_string(&vec![card.clone()]).unwrap(),
+	);
+	assert_eq!(
+		Directory::new(vec![missing, holding]).cards(&f.root),
+		vec![card],
+		"the second base answers after the first misses"
+	);
+	missing_handle.join().unwrap();
+	holding_handle.join().unwrap();
+
+	let (empty, empty_handle) = stub(path, 200, "[]".into());
+	assert!(Directory::new(vec![empty]).cards(&f.root).is_empty());
+	empty_handle.join().unwrap();
+}
+
+/// **Cards from a directory fill the cache, but only under the cache's own
+/// rules.** A card for a key the record doesn't name is refused by name, an
+/// older card never beats the newer one held, and the newest is a road
+/// exactly one seed failure away — the dead-seed repair, end to end through
+/// the fetch the dialer runs.
+#[test]
+fn cards_from_a_directory_are_taken_only_for_the_record_and_only_newer() {
+	let f = one_box_at("dir_cards", &["http://north.example:4000"]);
+	let cell = cell_of(&f);
+	let stranger = a_pen();
+	let newer = a_card(&f.north, &["http://new.example:4000"], 9);
+	let older = a_card(&f.north, &["http://old.example:4000"], 5);
+	let foreign = a_card(&stranger, &["http://evil.example:4000"], 99);
+	let path = format!("/f/{}/at", hex::encode(f.root));
+
+	// A list carrying a stranger's card with the *highest* `secs` of all:
+	// it must be refused by name, and only the named box's card taken.
+	let (base, handle) = stub(
+		path.clone(),
+		200,
+		serde_json::to_string(&vec![foreign.clone(), newer.clone()]).unwrap(),
+	);
+	assert_eq!(
+		cell.take_cards(&Directory::new(vec![base])),
+		1,
+		"the stranger is refused; only north's card moves the cache"
+	);
+	handle.join().unwrap();
+
+	// The held card is the newer one: an older card never beats it.
+	let (base, handle) = stub(
+		path,
+		200,
+		serde_json::to_string(&vec![older.clone()]).unwrap(),
+	);
+	assert_eq!(
+		cell.take_cards(&Directory::new(vec![base])),
+		0,
+		"an older card never beats the newer one held"
+	);
+	handle.join().unwrap();
+
+	// And the card it took is a road only once every record seed has failed.
+	let spent = vec!["http://north.example:4000".to_string()];
+	let plan: Vec<String> = cell.plan(&spent).into_iter().map(|t| t.base).collect();
+	assert_eq!(plan, vec!["http://new.example:4000"]);
 }
 
 // ── the store's layout and its write rule ───────────────────────────────

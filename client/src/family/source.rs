@@ -6,7 +6,10 @@
 //!
 //! - [`Directory`] — `GET <base>/f/<hex root>` over the compiled default
 //!   list, overridable through `TALEBOX_DIRECTORY` exactly as a DNS
-//!   resolver is (`docs/family_client.md`, "Boot, key first").
+//!   resolver is (`docs/family_client.md`, "Boot, key first"). The same
+//!   struct also answers `cards` — `GET <base>/f/<hex root>/at`, the
+//!   directory's held reach cards — which is not part of the
+//!   [`RecordSource`] seam but the dialer's dead-seed repair reads it.
 //! - [`File`] — a record handed around as a file: `fed/doc.json`'s own
 //!   JSON. Pure; no wire.
 //! - [`AtBase`] — a box that just answered, asked for its own root
@@ -39,7 +42,7 @@ use std::{
 
 use log::debug;
 
-use crate::record::SignedRecord;
+use crate::{reach::SignedReach, record::SignedRecord};
 
 /// The directory the project runs, asked when the app has no override.
 /// `TALEBOX_DIRECTORY` replaces the list; `0`/`off`/empty means "ask no
@@ -114,6 +117,27 @@ impl Directory {
 	pub fn from_env() -> Self {
 		let configured = std::env::var("TALEBOX_DIRECTORY").ok();
 		Self::new(bases_from(configured.as_deref()))
+	}
+
+	/// **The family's reach cards, from the first base that answers.**
+	/// `GET <base>/f/<hex root>/at` — the directory's other half, the road
+	/// back for a box whose beacons were never heard. A base that is down,
+	/// doesn't hold the family (`404`) or answers something that isn't a list
+	/// is a debug line and the next base; no answer at all is an empty list,
+	/// never an error, because a card is a repair and boot must not wait on
+	/// one. Every card is **bytes, never trust**: the caller verifies and
+	/// gates each against the record.
+	pub fn cards(&self, root: &[u8; 32]) -> Vec<SignedReach> {
+		for base in &self.bases {
+			match get_cards(self.fetch.as_ref(), base, root) {
+				Ok(cards) => return cards,
+				Err(err) => debug!(
+					"Directory {base} didn't answer cards for {}: {err}",
+					hex::encode(root)
+				),
+			}
+		}
+		Vec::new()
 	}
 }
 
@@ -206,6 +230,26 @@ fn get_record(
 	root: &[u8; 32],
 ) -> Result<SignedRecord, SourceError> {
 	let url = format!("{}/f/{}", base.trim_end_matches('/'), hex::encode(root));
+	let answer = fetch.get(&url)?;
+	if answer.status != 200 {
+		return Err(SourceError::Status {
+			base: base.to_string(),
+			status: answer.status,
+		});
+	}
+	serde_json::from_str(&answer.body).map_err(|err| SourceError::Json { at: url, err })
+}
+
+/// `GET <base>/f/<hex root>/at` → the cards the directory holds. A `200`
+/// body is a JSON array (a family it knows with no cards answers `[]`);
+/// anything else is a [`SourceError`], so [`Directory::cards`] steps to the
+/// next base.
+fn get_cards(
+	fetch: &dyn Fetch,
+	base: &str,
+	root: &[u8; 32],
+) -> Result<Vec<SignedReach>, SourceError> {
+	let url = format!("{}/f/{}/at", base.trim_end_matches('/'), hex::encode(root));
 	let answer = fetch.get(&url)?;
 	if answer.status != 200 {
 		return Err(SourceError::Status {

@@ -147,6 +147,7 @@
 	class:picking
 	class:picked
 	data-at={msg.at ?? ""}
+	data-node={msg.node ?? ""}
 	style={$assistant_name ? `--mark-h:${box_hue_of($assistant_name)}` : null}
 	use:press={press_params}
 	use:open_pictures

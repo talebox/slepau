@@ -43,7 +43,7 @@ test("the ledger keeps her own order: a thought, the calls it led to, the next t
 			tools("system_info"),
 			thought("right — the weather"),
 			tools("weather", "get_current_time"),
-			{ kind: "text", text: "It's 58°F.", full: "It's 58°F." },
+			{ kind: "text", text: "It's 58°F." },
 		],
 	})
 	assert.deepEqual(
@@ -57,7 +57,7 @@ test("the ledger keeps her own order: a thought, the calls it led to, the next t
 
 test("no work, no strip — and a turn in flight always has one", () => {
 	// Thinking off, a plain reply: nothing to fold, and the answer stands alone.
-	assert.equal(has_work(msg({ parts: [{ kind: "text", text: "hi", full: "hi" }] })), false)
+	assert.equal(has_work(msg({ parts: [{ kind: "text", text: "hi" }] })), false)
 	assert.equal(has_work(msg({ parts: [thought("hmm"), tools("weather")] })), true)
 	// The strip is the one live mark of an answer that has not landed: a turn in
 	// flight shows it before the first part arrives, where the dots bubble used
@@ -154,13 +154,14 @@ test("the closed strip wears no plate: lower opacity, on purpose", () => {
 
 test("the fold is held where a settle cannot close it, and the length is the box's own", () => {
 	// The settle rekeys the answer and the `<article>` is rebuilt (`turns.rs`),
-	// so the open state is held by place in the log, exactly as the acts menu is
-	// (`App.svelte::menu_at`). A ledger that shut under the hand *while she was
-	// still working* would be the one moment it matters.
-	assert.match(src, /let work_at = new Set\(\)/)
+	// so the open state is held above the log by the answer's **node key**,
+	// exactly as the acts menu is (`App.svelte::menu_key`). A ledger that shut
+	// under the hand *while she was still working* would be the one moment it
+	// matters. The key, never a place: a windowed log re-numbers its rows.
+	assert.match(src, /let work_keys = new Set\(\)/)
 	assert.match(src, /work_in !== \$current_id/)
-	assert.match(log, /work_open=\{work_at\.has\(i\)\}/)
-	assert.match(log, /on_work=\{\(\) => on_work\(i\)\}/)
+	assert.match(log, /work_open=\{work_keys\.has\(key\)\}/)
+	assert.match(log, /on_work=\{\(\) => on_work\(key\)\}/)
 	assert.match(work, /export let open = false/, "the strip is told whether it stands open, it never decides")
 	assert.ok(!/open = (!open|true)/.test(work), "…so her thinking is never drawn unasked")
 

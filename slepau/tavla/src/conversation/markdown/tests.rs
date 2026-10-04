@@ -144,7 +144,7 @@ fn test_strict_one_line_per_message() {
 		1705340005,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Verify: each non-empty, non-header line should be a complete message or branch marker
 	for line in md.lines() {
@@ -213,7 +213,7 @@ fn test_tool_response_multiline_strict() {
 	let tool_resp_msg = Message::tool("bafoj", multiline_response.to_string());
 	add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Count actual lines for tool response
 	let tool_lines: Vec<&str> = md
@@ -271,7 +271,7 @@ fn test_tool_call_new_format() {
 	let tool_resp_msg = Message::tool("bafoj", "cat.png".to_string());
 	add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Verify the format: no "t=" prefix, node key after the timestamp, and
 	// the speaker the door put on the person's line.
@@ -322,7 +322,7 @@ fn test_multiple_tool_calls_same_line() {
 	let tool_resp2 = Message::tool("bufog", "dog.png".to_string());
 	add_node_with_timestamp(&mut tree, Some(n3), tool_resp2, 1705340012);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Verify multiple tool calls on same line
 	let assistant_lines: Vec<&str> = md
@@ -394,7 +394,7 @@ fn test_tool_call_with_leading_content_roundtrip() {
 	let tool_resp = Message::tool("bafoj", r#"{"url":"/charts/x.svg"}"#.to_string());
 	add_node_with_timestamp(&mut tree, Some(n2), tool_resp, 1705340010);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Content precedes the tool call marker on the same line, newline-escaped
 	assert!(
@@ -436,7 +436,7 @@ fn test_json_with_newlines_in_tool_args() {
 	)]);
 	add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Verify the JSON newlines are properly escaped in markdown
 	// The \n inside the JSON string should become \\n in markdown
@@ -473,7 +473,7 @@ fn test_simple_conversation_roundtrip() {
 		1705340005,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Verify the line shape: the person's line is signed, the answer's isn't.
 	assert!(md.contains(&format!("[1705340000 {} a_door]:", tree.nodes[0].key)));
@@ -514,7 +514,7 @@ fn test_multiline_content_roundtrip() {
 		1705340005,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	assert!(md.contains("First line\\nSecond line\\nThird line"));
 
 	let parsed = from_markdown(&md).expect("should parse");
@@ -565,7 +565,7 @@ fn test_branching_conversation_roundtrip() {
 		1705340018,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	assert!(md.contains("## Main"));
 	assert!(md.contains("## Branch 1"));
 	assert!(md.contains("|-> Branch 1"));
@@ -602,7 +602,7 @@ fn test_metadata_roundtrip() {
 		1705340000,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	assert!(md.contains("from: 192.168.1.100 + Mozilla/5.0"));
 	assert!(md.contains("to: localhost"));
 	assert!(md.contains("created: 1705340000"));
@@ -638,7 +638,7 @@ fn test_empty_tree() {
 	let metrics = make_metrics();
 	let tree = ConversationTree::new("test-empty".to_string(), metrics);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	assert!(md.contains("# Conversation test-empty"));
 	assert!(md.contains("## Main"));
 
@@ -667,7 +667,7 @@ fn test_complex_json_in_tool_args() {
 	)]);
 	add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	let parsed = from_markdown(&md).expect("should parse");
 
 	let tc = &parsed.nodes[1].message.tool_calls.as_ref().unwrap()[0];
@@ -812,7 +812,7 @@ fn test_full_tool_roundtrip_new_format() {
 		1705340015,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 
 	// Verify new format
 	assert!(md.contains("[Tool Call: gen_image (id:bafoj)"));
@@ -858,7 +858,7 @@ fn test_file_clauses_roundtrip() {
 		.with_attachments(vec![attached("cat.png", "hobab_dabab_kizuz_bogab")]);
 	add_node_with_timestamp(&mut tree, None, message, 1705340000);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	assert!(
 		md.contains("what is this? [File: cat.png /kurji/hobab_dabab_kizuz_bogab]"),
 		"the clause trails the words, with the route the registry reads:\n{md}"
@@ -884,7 +884,8 @@ fn test_several_files_stay_in_order_and_a_bracket_in_a_name_survives() {
 	]);
 	add_node_with_timestamp(&mut tree, None, message, 1705340000);
 
-	let parsed = from_markdown(&to_markdown(&tree)).expect("should parse");
+	let parsed = from_markdown(&to_markdown(&tree).expect("a signed tree writes"))
+		.expect("should parse");
 	assert_eq!(
 		parsed.nodes[0].message.content.as_deref(),
 		Some("two things")
@@ -902,7 +903,7 @@ fn a_message_with_only_a_file_roundtrips() {
 		.with_attachments(vec![attached("cat.png", "hobab_dabab_kizuz_bogab")]);
 	add_node_with_timestamp(&mut tree, None, message, 1705340000);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	let parsed = from_markdown(&md).expect("should parse");
 	assert_eq!(parsed.nodes[0].message.content, None, "nothing was said");
 	assert_eq!(parsed.nodes[0].message.attachments.len(), 1);
@@ -930,6 +931,370 @@ fn text_that_merely_mentions_a_file_clause_is_still_text() {
 	}
 }
 
+// ==========================================================================
+// The reply clause
+// ==========================================================================
+
+/// **A reply leads the line** (`types::Message::reply_to`): the clause carries
+/// the node key the message answers — a *reference*, so the file keeps the key
+/// and never the answered words — ahead of the content and of any trailing
+/// file clause.
+#[test]
+fn a_reply_leads_the_line_and_roundtrips() {
+	let mut tree = ConversationTree::new("replies".to_string(), make_metrics());
+	let u1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("which lake photo?")),
+		1705340000,
+	);
+	let a1 = add_node_with_timestamp(
+		&mut tree,
+		Some(u1),
+		make_msg(Role::Assistant, Some("the lake one is from 2019")),
+		1705340005,
+	);
+	let answered = tree.nodes[a1].key.clone();
+	let replied = Message {
+		reply_to: Some(answered.clone()),
+		..make_msg(Role::User, Some("yes, the boat one"))
+	};
+	add_node_with_timestamp(&mut tree, Some(a1), replied, 1705340010);
+
+	let md = to_markdown(&tree).expect("a signed tree writes");
+	assert!(
+		md.contains(&format!(
+			"[1705340010 {} a_door]: [Reply: {}] yes, the boat one",
+			tree.nodes[2].key, answered
+		)),
+		"the reply leads the words, keyed and not quoted:\n{md}"
+	);
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(
+		parsed.nodes[2].message.reply_to.as_deref(),
+		Some(answered.as_str())
+	);
+	assert_eq!(
+		parsed.nodes[2].message.content.as_deref(),
+		Some("yes, the boat one")
+	);
+}
+
+/// A reply with words *and* a file: the two clauses are one line's two ends —
+/// the reply leads, the file trails — and both survive the round trip
+/// unchanged.
+#[test]
+fn a_reply_with_words_and_a_file_keeps_both_clauses() {
+	let mut tree = ConversationTree::new("reply_file".to_string(), make_metrics());
+	let u1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("which lake photo?")),
+		1705340000,
+	);
+	let answered = tree.nodes[u1].key.clone();
+	let replied = Message {
+		reply_to: Some(answered.clone()),
+		..make_msg(Role::User, Some("this one"))
+			.with_attachments(vec![attached("boat.png", "hobab_dabab_kizuz_bogab")])
+	};
+	add_node_with_timestamp(&mut tree, Some(u1), replied, 1705340010);
+
+	let md = to_markdown(&tree).expect("a signed tree writes");
+	assert!(
+		md.contains(&format!(
+			"[Reply: {}] this one [File: boat.png /kurji/hobab_dabab_kizuz_bogab]",
+			answered
+		)),
+		"the reply leads, the file trails:\n{md}"
+	);
+
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(
+		parsed.nodes[1].message.reply_to.as_deref(),
+		Some(answered.as_str())
+	);
+	assert_eq!(parsed.nodes[1].message.content.as_deref(), Some("this one"));
+	assert_eq!(parsed.nodes[1].message.attachments, vec![attached(
+		"boat.png",
+		"hobab_dabab_kizuz_bogab"
+	)]);
+}
+
+/// **A reply clause stands on a person's line and nowhere else** — the writer
+/// draws exactly what the reader takes (`parse_message_line` reads the clause
+/// from a `user` line alone). A box line carrying a stray `reply_to` (nothing
+/// the wire can send: `Message`'s deserializer keeps the field on a person's
+/// message) must leave no clause behind, or the file would hold a fact this
+/// build refuses to read back — a silent loss on the way out of the bytes.
+#[test]
+fn a_reply_clause_stands_on_a_person_s_line_only() {
+	let mut tree = ConversationTree::new("reply_role".to_string(), make_metrics());
+	let u1 = add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("which lake photo?")),
+		1705340000,
+	);
+	let answered = tree.nodes[u1].key.clone();
+	add_node_with_timestamp(
+		&mut tree,
+		Some(u1),
+		Message {
+			reply_to: Some(answered),
+			..make_msg(Role::Assistant, Some("the lake one is from 2019"))
+		},
+		1705340005,
+	);
+
+	let md = to_markdown(&tree).expect("a signed tree writes");
+	assert!(
+		!md.contains("[Reply:"),
+		"the box's own line carries no reply clause:\n{md}"
+	);
+	let parsed = from_markdown(&md).expect("should parse");
+	assert_eq!(parsed.nodes[1].message.reply_to, None);
+}
+
+/// A line with no clause is what it was: words that merely mention a
+/// `[Reply: …]` in the middle, or open one that names nothing, are content
+/// taken as written, and read back with no reply at all.
+#[test]
+fn a_line_with_no_reply_clause_is_read_as_it_was_written() {
+	let parsed = parse_message_line(
+		"user      [1705340000 babab a_door]: I typed [Reply: babad] here",
+	)
+	.expect("should parse");
+	assert_eq!(parsed.message.reply_to, None);
+	assert_eq!(
+		parsed.message.content.as_deref(),
+		Some("I typed [Reply: babad] here")
+	);
+
+	for line in [
+		"user      [1705340000 babab a_door]: [Reply: ] hi",
+		"user      [1705340000 babab a_door]: [Reply: babad hi",
+	] {
+		let parsed = parse_message_line(line).expect("should parse");
+		assert_eq!(parsed.message.reply_to, None, "no key, no clause: {line:?}");
+		assert!(
+			parsed
+				.message
+				.content
+				.as_deref()
+				.unwrap()
+				.contains("[Reply:"),
+			"and the words are kept whole: {:?}",
+			parsed.message.content
+		);
+	}
+
+	// A plain line round-trips with no reply, the way it always did.
+	let mut tree = ConversationTree::new("no_reply".to_string(), make_metrics());
+	add_node_with_timestamp(
+		&mut tree,
+		None,
+		make_msg(Role::User, Some("hello")),
+		1705340000,
+	);
+	let parsed = from_markdown(&to_markdown(&tree).expect("a signed tree writes"))
+		.expect("should parse");
+	assert_eq!(parsed.nodes[0].message.reply_to, None);
+	assert_eq!(parsed.nodes[0].message.content.as_deref(), Some("hello"));
+}
+
+/// **A reply clause names a node key, nothing else** (`is_node_key`): a
+/// person's line that opens with `[Reply: hello]` is words taken as written —
+/// the reader will not eat a sentence because it starts with the clause's
+/// spelling — while a key this crate mints still leads a real clause.
+#[test]
+fn a_reply_clause_needs_a_node_key() {
+	let line = "user      [1705340000 babab a_door]: [Reply: hello] yes";
+	let parsed = parse_message_line(line).expect("should parse");
+	assert_eq!(parsed.message.reply_to, None, "no node key, no clause");
+	assert_eq!(
+		parsed.message.content.as_deref(),
+		Some("[Reply: hello] yes"),
+		"the words are the person's, whole"
+	);
+
+	// A key this crate mints still reads, in both its spellings — the existing
+	// reply cells pin the clause itself.
+	let minted = ConversationTree::new("keys".to_string(), make_metrics()).mint_key();
+	assert_eq!(
+		split_reply_clause(&format!("[Reply: {minted}] yes")),
+		(Some(minted.clone()), "yes")
+	);
+	let derived =
+		crate::conversation::spine::node_key(None, "anna", 1, &Message::user("hi"));
+	assert_eq!(
+		split_reply_clause(&format!("[Reply: {derived}] yes")),
+		(Some(derived.clone()), "yes")
+	);
+}
+
+/// **Every key the crate mints is a node key** (`is_node_key`): the predicate
+/// is not a guess about keys in the abstract — it is the two spellings this box
+/// itself writes, checked against the crate that spells them
+/// (`ConversationTree::mint_key`, `spine::node_key`), so a key that reaches a
+/// file always passes and the reader always takes the clause it leads.
+#[test]
+fn every_key_the_crate_mints_is_a_node_key() {
+	let mut tree = ConversationTree::new("keys".to_string(), make_metrics());
+	let u = add_node_with_timestamp(&mut tree, None, make_msg(Role::User, Some("one")), 1);
+	let a = add_node_with_timestamp(
+		&mut tree,
+		Some(u),
+		make_msg(Role::Assistant, Some("two")),
+		2,
+	);
+	for i in [u, a] {
+		let key = &tree.nodes[i].key;
+		assert!(is_node_key(key), "minted key {key:?} is a node key");
+	}
+	// The short fallback `add_keyed_node` mints when a file's key is absent or
+	// already taken is the same call.
+	assert!(is_node_key(&tree.mint_key()));
+
+	// The content-derived spelling a save writes.
+	let derived =
+		crate::conversation::spine::node_key(None, "anna", 1, &Message::user("hi"));
+	assert_eq!(derived.len(), 23, "four groups: {derived}");
+	assert!(is_node_key(&derived));
+
+	// And what is not: a word, a spelling the proquint crate would take but
+	// `u16_to_proquint` never writes, the empty string, a `-`-spelled id (one
+	// spelling is written, `_` between the groups), a lone pair of groups, and
+	// the placeholder a pending answer carries (`proxy::pending_node`).
+	assert!(!is_node_key("hello"));
+	assert!(!is_node_key("bbbaa"));
+	assert!(!is_node_key(""));
+	assert!(!is_node_key("babab-babab-babab-babab"));
+	assert!(!is_node_key("babab_babab"));
+	assert!(!is_node_key("pending_babab"));
+}
+
+/// **A tool call is the box's own step** (`format_message` writes one on an
+/// assistant line alone): the reader takes the shape from an assistant line, so
+/// a person's line that begins `[Tool Call: …]` is their words — kept whole,
+/// and no call at all.
+#[test]
+fn a_person_s_line_that_begins_with_a_tool_call_is_words() {
+	let words = "[Tool Call: gen_image (id:bafoj) params:{}]";
+	let line = format!("user      [1705340000 babab a_door]: {words}");
+	let parsed = parse_message_line(&line).expect("should parse");
+	assert_eq!(parsed.message.role, Role::User);
+	assert!(
+		parsed.message.tool_calls.is_none(),
+		"a person does not call tools"
+	);
+	assert_eq!(parsed.message.content.as_deref(), Some(words));
+
+	// And the pair agrees: the words a person said go out and come back.
+	let node = test_node("nisiz_garaf_subat_mitug", parsed.message, "a_door");
+	let written = format_message(&node, None).expect("a person's words write");
+	let read = parse_message_line(written.trim_end()).expect("and read back");
+	assert!(
+		read.message.tool_calls.is_none(),
+		"still words: {written:?}"
+	);
+	assert_eq!(read.message.content.as_deref(), Some(words));
+}
+
+/// One node, for the writer/reader cells below.
+fn test_node(key: &str, message: Message, author: &str) -> ConversationNode {
+	ConversationNode {
+		id: 0,
+		key: key.to_string(),
+		parent_id: None,
+		children: Vec::new(),
+		author: author.to_string(),
+		message,
+		timestamp: 1705340000,
+	}
+}
+
+/// **Every line the writer emits, the reader reads back** — the pair's own
+/// round trip (`format_message` → `parse_message_line`), and the shapes it
+/// refuses rather than write: a person's line nobody signed, a tool call on a
+/// line that is not the box's, and a reply clause whose key is not a node key.
+/// A shape the writer took as writable and the reader refused would be a
+/// conversation the box can neither show nor write over.
+#[test]
+fn every_line_the_writer_emits_the_reader_reads_back() {
+	let key = "nisiz_garaf_subat_mitug";
+	let answered = "nisiz_garaf_subat_mitug";
+	let shapes: Vec<(&str, Message, &str)> = vec![
+		("plain", Message::user("hello"), "anna"),
+		(
+			"reply",
+			Message {
+				reply_to: Some(answered.to_string()),
+				..Message::user("yes")
+			},
+			"anna",
+		),
+		(
+			"thinking",
+			Message::assistant(Some("sure".into())).with_reasoning(Some("hmm".into())),
+			"",
+		),
+		(
+			"call",
+			Message::assistant_tool_calls(None, vec![make_tool_call(
+				"bafoj",
+				"gen_image",
+				r#"{"prompt":"cat"}"#,
+			)]),
+			"",
+		),
+		(
+			"result",
+			Message::tool("bafoj", "cat.png".to_string()),
+			"lyra",
+		),
+	];
+	for (name, message, author) in shapes {
+		let node = test_node(key, message.clone(), author);
+		let line = format_message(&node, None)
+			.unwrap_or_else(|why| panic!("{name}: the writer emits a line: {why}"));
+		let read = parse_message_line(line.trim_end())
+			.unwrap_or_else(|| panic!("{name}: the reader reads it back: {line:?}"));
+		assert_eq!(
+			serde_json::to_value(&read.message).unwrap(),
+			serde_json::to_value(&message).unwrap(),
+			"{name}: writer ⊆ reader"
+		);
+	}
+
+	for (name, message, author) in [
+		("unsigned", Message::user("hello"), ""),
+		(
+			"call_on_a_person",
+			Message {
+				tool_calls: Some(vec![make_tool_call("bafoj", "x", "{}")]),
+				..Message::user("hello")
+			},
+			"anna",
+		),
+		(
+			"junk_reply",
+			Message {
+				reply_to: Some("hello".to_string()),
+				..Message::user("yes")
+			},
+			"anna",
+		),
+	] {
+		let node = test_node(key, message, author);
+		assert!(
+			format_message(&node, None).is_err(),
+			"{name}: no line this build reads back, so no line is written"
+		);
+	}
+}
+
 #[test]
 fn test_thinking_clause_roundtrip() {
 	let mut tree = ConversationTree::new("thinking".to_string(), make_metrics());
@@ -949,7 +1314,7 @@ fn test_thinking_clause_roundtrip() {
 		1705340005,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	let expected = format!(
 		"assistant [1705340005 {}]: [Thinking: hmm \\[sic\\] — path\\\\to\\\\it\\nsecond line] About 3 m.",
 		tree.nodes[1].key
@@ -988,7 +1353,7 @@ fn test_thinking_clause_with_tool_calls_roundtrips() {
 	.with_reasoning(Some("a cat, then another".to_string()));
 	add_node_with_timestamp(&mut tree, Some(0), call, 1705340005);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	assert!(
 		md.contains("[Thinking: a cat, then another] [Tool Call: gen_image (id:bafoj)"),
 		"thinking leads, the call follows:\n{md}"
@@ -1025,8 +1390,8 @@ fn test_a_step_that_only_thought_roundtrips() {
 		1705340005,
 	);
 
-	let parsed =
-		from_markdown(&to_markdown(&tree)).expect("a thought with nothing said still parses");
+	let parsed = from_markdown(&to_markdown(&tree).expect("a signed tree writes"))
+		.expect("a thought with nothing said still parses");
 	assert_eq!(
 		parsed.nodes[1].message.reasoning_content.as_deref(),
 		Some("hmm")
@@ -1086,7 +1451,7 @@ fn the_rooms_lines_round_trip_and_absence_reads_as_the_special_case() {
 		1705340000,
 	);
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	assert!(md.contains("members: anna, bob\n"), "{md}");
 	assert!(md.contains("assistant: no\n"), "{md}");
 
@@ -1114,7 +1479,7 @@ fn the_rooms_lines_round_trip_and_absence_reads_as_the_special_case() {
 		make_msg(Role::User, Some("hello")),
 		1705340000,
 	);
-	let md = to_markdown(&solo);
+	let md = to_markdown(&solo).expect("a signed tree writes");
 	assert!(!md.contains("members:"), "{md}");
 	assert!(!md.contains("assistant:"), "{md}");
 	let parsed = from_markdown(&md).expect("should parse");
@@ -1158,7 +1523,7 @@ fn a_line_carries_the_speaker() {
 	tree.nodes[a].author = "lyra".to_string();
 	tree.nodes[t].author = "lyra".to_string();
 
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	let key = |i: usize| tree.nodes[i].key.as_str();
 	assert!(
 		md.contains(&format!("[1705340000 {} anna]: who is there?", key(u))),
@@ -1201,7 +1566,7 @@ fn a_line_carries_the_speaker() {
 		Message::tool("bafoj", "nothing".to_string()),
 		1705340010,
 	);
-	let md = to_markdown(&solo);
+	let md = to_markdown(&solo).expect("a signed tree writes");
 	let key = |i: usize| solo.nodes[i].key.as_str();
 	assert!(
 		md.contains(&format!("[1705340000 {} a_door]: hello", key(u))),

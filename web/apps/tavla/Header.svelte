@@ -23,6 +23,7 @@
 	} from "./store.js"
 	import { phone } from "./lib/env.js"
 	import { COPY_REFUSED } from "./lib/acts.js"
+	import { count_said, OFF_SCREEN } from "./lib/selection.js"
 	import { EFFORT_WORD } from "./lib/effort.js"
 	import { chat_face } from "./lib/face.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
@@ -36,6 +37,10 @@
 	/** Is selection mode on, and how many messages it holds? (`App.svelte`.) */
 	export let selecting = false
 	export let picked = 0
+	/** How many of the picks the log is not drawing (`lib/selection.js::off_screen`):
+	 *  a pick is a node key and outlives a window, so the count alone would not say
+	 *  that some of them are out of sight. */
+	export let off_screen = 0
 	/** The acts the picked set carries (`lib/selection.js`, through the App). */
 	export let acts = []
 	/** A refusal in the bar, said where the act was. */
@@ -192,7 +197,14 @@
 			{#if said}
 				<RefusalMark said={said} />
 			{/if}
-			<span class="sel-count" aria-label={`${picked} selected`}>{picked}</span>
+			<span class="sel-count" aria-label={count_said(picked, off_screen)}>{picked}</span>
+			{#if off_screen}
+				<!-- **Some of the picks are out of sight** — a pick is a node key and
+				     survives the window moving, so the count alone would claim a set the
+				     reader can see. Data, not a sentence; the numeral's own name already
+				     says it for a reader who cannot see this. -->
+				<span class="sel-off" aria-hidden="true">{off_screen} {OFF_SCREEN}</span>
+			{/if}
 			<button
 				class="ghost icon sel-leave"
 				title="Leave selection"
@@ -464,6 +476,16 @@
 		font-size: 1rem;
 		font-variant-numeric: tabular-nums;
 		opacity: 0.9;
+	}
+
+	/* **The picks nobody can see**, beside the count (`lib/selection.js::count_said`):
+	   a fact about the set, in the numeral's own dim ink and a step smaller — the
+	   acts are marks on the left, and this is not one of them. */
+	:global(main.tavla .chat-area) header .sel-off {
+		font-size: 0.8rem;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.6;
+		white-space: nowrap;
 	}
 
 	:global(main.tavla .chat-area) header .sel-acts {

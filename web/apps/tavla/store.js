@@ -21,14 +21,21 @@
  * in as a callback (`views.js::notices`).
  */
 export {
+	anchor,
 	busy,
+	close_window,
 	conversations,
 	conversations_arrived,
 	copy_export,
 	current_id,
+	drawn,
+	edges,
 	export_md,
+	held,
 	landed,
 	messages,
+	open_around,
+	open_window,
 	search_chats,
 	transcript,
 } from "./store/views.js"

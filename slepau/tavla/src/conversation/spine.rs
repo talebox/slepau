@@ -62,7 +62,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	fs,
 	path::{Path, PathBuf},
-	sync::{Arc, RwLock},
+	sync::{Arc, Mutex, RwLock},
 };
 
 use common::{
@@ -70,7 +70,7 @@ use common::{
 	init::write_atomic,
 	proquint::Proquint,
 	spine::{Fact, FactKey, Fold, Schema},
-	utils::{LockRecover, LockedAtomic},
+	utils::{LockRecover, LockedAtomic, MutexRecover},
 };
 use log::info;
 use redb::{ReadTransaction, WriteTransaction};
@@ -102,6 +102,13 @@ const NODE_DOMAIN: &[u8] = b"talebox-tavla-node-v1";
 /// to another parent without re-deriving anything ([`ConversationTree::drop_message`],
 /// `Op::MessageDropped`): the key is identity from the moment it is minted,
 /// and a device keys its log, its read marks and its notices by it.
+///
+/// **Kept only while the fold holds it.** The markdown line stores `timestamp
+/// key author` and never the `counter` hashed here, so a box that still has
+/// the conversation in its log re-derives the same key, while one that lost
+/// the log — the file alone, then a writer — re-mints the whole history on its
+/// next save, and the keys need not come back the same. Stable across a save
+/// and load, not across a spine loss.
 pub fn node_key(
 	parent: Option<&str>,
 	author: &str,
@@ -543,7 +550,25 @@ fn owned_from(group: &[&Fact<Stamped>]) -> Owned {
 	// thread is the branch it became.
 	let mut moved: Vec<(Option<&str>, &str)> = Vec::new();
 	for fact in group {
-		if let Op::MessageDropped { parent, tail, .. } = &fact.op.op {
+		if let Op::MessageDropped {
+			node, parent, tail, ..
+		} = &fact.op.op
+		{
+			// **A key the log does not hold is a loud miss, never a quiet
+			// no-op**: a drop whose keys are stale would leave the span on
+			// the read and the tail where it was, and the read it moved
+			// would silently come back.
+			for key in std::iter::once(node.as_str())
+				.chain(parent.as_deref())
+				.chain(tail.iter().map(String::as_str))
+			{
+				if !index_by_key.contains_key(key) {
+					log::warn!(
+						"conversation {}: a drop names a key the log does not hold: {key}",
+						fact.op.op.conversation()
+					);
+				}
+			}
 			for (i, key) in tail.iter().enumerate() {
 				if let Some(&idx) = index_by_key.get(key.as_str()) {
 					links[idx] = match i {
@@ -753,7 +778,7 @@ fn write_room(owned: &Owned, dir: &Path) -> Result<usize, String> {
 			));
 		}
 	}
-	let markdown = to_markdown(&owned.tree);
+	let markdown = to_markdown(&owned.tree)?;
 	let mut changed = 0;
 	for user in &owned.room.members {
 		let path = conversation_path(dir, user, &owned.tree.id);
@@ -834,7 +859,123 @@ pub struct Writer {
 	/// What [`commit`] authors the assistant's nodes under
 	/// ([`Doc::node_name`] of the key that signs its facts).
 	pub box_name: String,
+	/// **The fold a fetch reads, kept between fetches** ([`Writer::folded`]):
+	/// the whole log's last fold and the log version it was taken at. Shared
+	/// by every clone of this writer, so a device's connection — and the next
+	/// device's — reads the fold the box already took.
+	fold: Arc<FoldMemo>,
 }
+
+/// **A fold of the whole log, held beside the version of the log it was taken
+/// at** — what [`Writer::folded`] answers a fetch with while the log stands
+/// still.
+///
+/// The fold is a *pure* function of the facts (`Fold::fold` reads no clock and
+/// no arrival order), so a held fold taken at the log's current version is
+/// exactly the fold a fresh one would produce — the memo changes the cost of a
+/// fetch, never its answer.
+///
+/// **The stamp is `oplog_end`** (`common/src/spine/facts.rs::oplog_end`) — the
+/// seq the log's next entry would take, the in-memory mirror of `K_NEXT_SEQ`.
+/// (One handle per log: the box opens tavla's spine once, at [`boot`], and
+/// hands that one handle to the writer and the union relay — so the mirror is
+/// the log's own end and not one reader's idea of it.) It is exactly "the log
+/// changed", from both sides:
+///
+/// - **the log cannot change without it.** Every append raises it in the call
+///   that writes the entries (`common/src/spine/mod.rs::try_commit`,
+///   `common/src/spine/facts.rs::apply_facts` and
+///   `facts.rs::union_facts_with` through
+///   `facts.rs::append_facts_txn`), and nothing else in the spine ever writes
+///   it. Nothing here removes an entry either: this schema has no
+///   `Fold::fold_over`, so the seal lane installs no checkpoint base and the
+///   trim gate's cap is zero — the module doc's "Nothing here trims". The log
+///   only grows.
+/// - **it cannot rise without the log changing.** A re-appended duplicate
+///   (`try_commit` writes what it is handed and does not dedupe) raises the
+///   stamp while folding to the same state: a refold, never a stale answer —
+///   the safe direction for a cache.
+///
+/// `try_commit` raises it just *before* its transaction lands, so the stamp
+/// alone is not enough: [`Writer::folded`] reads the stamp and folds under
+/// **one** read lock, and every writer of this box's log holds the box's own
+/// write lock across its whole commit — `manager::save_conversation`,
+/// `spine::mark_seen`, `manager::delete_conversation`, and the relay's
+/// adoption (`relay.rs::absorb_facts`) — so a fetch can never read a raised
+/// stamp beside the log it was folded from.
+#[derive(Default)]
+struct FoldMemo {
+	/// The fold last taken, and the log's end when it was: a stamp that is not
+	/// the log's now is not an answer, it is a stale one.
+	held: Mutex<Option<(u64, Arc<Folded>)>>,
+}
+
+impl FoldMemo {
+	/// The held fold, when it was taken at exactly this log version.
+	fn at(&self, stamp: u64) -> Option<Arc<Folded>> {
+		match self.held.mlock().as_ref() {
+			Some((at, folded)) if *at == stamp => Some(folded.clone()),
+			_ => None,
+		}
+	}
+
+	/// Keep `folded` as the fold of the log at `stamp`, replacing whatever was
+	/// held — one fold per log version is all a fetch can ask for.
+	fn keep(&self, stamp: u64, folded: &Arc<Folded>) {
+		*self.held.mlock() = Some((stamp, folded.clone()));
+	}
+}
+
+impl Writer {
+	/// The box's writer over `spine`, authoring as `box_name`.
+	pub fn new(spine: LockedAtomic<Arc<Spine>>, box_name: String) -> Self {
+		Self {
+			spine,
+			box_name,
+			fold: Arc::new(FoldMemo::default()),
+		}
+	}
+
+	/// **The fold a sidebar fetch reads** (`socket.rs::dispatch`), taken once
+	/// per version of the log and answered from the memo while the log stands
+	/// still.
+	///
+	/// The stamp and the fold are taken under one read lock, which is what
+	/// makes the pair honest (see `FoldMemo`: every writer holds the write lock
+	/// across its commit), and it is the lock a fetch already took — hit or
+	/// miss, one per fetch, exactly as before. A miss folds under it and keeps
+	/// the answer; a hit returns the same `Arc` the last fetch read.
+	pub fn folded(&self) -> Arc<Folded> {
+		let guard = self.spine.rlock();
+		let stamp = guard.oplog_end();
+		if let Some(held) = self.fold.at(stamp) {
+			return held;
+		}
+		let folded = Arc::new(guard.fold());
+		self.fold.keep(stamp, &folded);
+		#[cfg(test)]
+		FOLDS.with(|folds| folds.set(folds.get() + 1));
+		folded
+	}
+}
+
+// How many folds this thread's [`Writer::folded`] calls have taken — the
+// witness a cell pins the saving by: two fetches with no commit between them
+// take one.
+#[cfg(test)]
+thread_local! {
+	/// Test-only, so production pays nothing for a number nobody reads.
+	static FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The folds taken through [`Writer::folded`] on this thread since
+/// [`folds_reset`]. Test-only.
+#[cfg(test)]
+pub fn folds_taken() -> usize { FOLDS.with(std::cell::Cell::get) }
+
+/// Forget this thread's count ([`folds_taken`]). Test-only.
+#[cfg(test)]
+pub fn folds_reset() { FOLDS.with(|folds| folds.set(0)) }
 
 /// **Where a save's new nodes hang** (`docs/tavla.md` §4): under the newest
 /// node the log holds, brought into the live tree if the tree is behind it.
@@ -1119,14 +1260,42 @@ pub fn commit(
 	// — the read moves and the log says where. Written before the registers,
 	// under the owner like them, so a head this same save also moves has the
 	// last word.
-	registers.extend(tree.dropped.iter().map(|drop| Op::MessageDropped {
-		conversation: tree.id.clone(),
-		user: owner.clone(),
-		node: drop.node.clone(),
-		parent: drop.parent.clone(),
-		tail: drop.tail.clone(),
-		head: drop.head.clone(),
-	}));
+	//
+	// **The keys a drop names go through the same `remap` as the head.** A
+	// drop recorded before this save holds the keys the tree was built with,
+	// and a node this commit rekeys no longer answers to them: emitted raw,
+	// the fold's move misses, the tail slides back behind the span, and the
+	// read a person made is silently undone in the file the fold renders.
+	// A key that maps to nothing is named, never dropped quietly.
+	let live: BTreeSet<&str> = tree.nodes.iter().map(|node| node.key.as_str()).collect();
+	let rekeyed = |key: &str| remap.get(key).cloned().unwrap_or_else(|| key.to_string());
+	let mut drops: Vec<Op> = Vec::new();
+	for drop in &tree.dropped {
+		let node = rekeyed(&drop.node);
+		let parent = drop.parent.as_deref().map(&rekeyed);
+		let tail: Vec<String> = drop.tail.iter().map(|key| rekeyed(key)).collect();
+		let head = drop.head.as_deref().map(&rekeyed);
+		for key in std::iter::once(node.as_str())
+			.chain(parent.as_deref())
+			.chain(tail.iter().map(String::as_str))
+		{
+			if !live.contains(key) {
+				log::warn!(
+					"conversation {}: a drop names a key this tree does not hold: {key}",
+					tree.id
+				);
+			}
+		}
+		drops.push(Op::MessageDropped {
+			conversation: tree.id.clone(),
+			user: owner.clone(),
+			node,
+			parent,
+			tail,
+			head,
+		});
+	}
+	registers.extend(drops);
 	if tree.metrics.head != held_head && !stale_head(tree, &known, held) {
 		registers.push(Op::HeadMoved {
 			conversation: tree.id.clone(),
@@ -1350,10 +1519,7 @@ pub fn boot_at(path: &Path) -> Spine { open_signed(path).0 }
 pub fn boot() -> (LockedAtomic<Arc<Spine>>, Option<Writer>) {
 	let (spine, name) = open_signed(&path());
 	let spine: LockedAtomic<Arc<Spine>> = Arc::new(RwLock::new(Arc::new(spine)));
-	let writer = name.map(|box_name| Writer {
-		spine: spine.clone(),
-		box_name,
-	});
+	let writer = name.map(|box_name| Writer::new(spine.clone(), box_name));
 	match materialize_all(&spine.rlock().fold(), &crate::config::data_dir()) {
 		Ok(0) => {},
 		Ok(n) => info!("Materialized {n} transcript file(s) from the spine."),
@@ -1684,10 +1850,7 @@ mod tests {
 		let dir = tmp("watermark");
 		let spine = Spine::open(&dir.join("tavla.spine.redb")).unwrap();
 		let spine: LockedAtomic<Arc<Spine>> = Arc::new(RwLock::new(Arc::new(spine)));
-		let writer = Writer {
-			spine: spine.clone(),
-			box_name: "box".into(),
-		};
+		let writer = Writer::new(spine.clone(), "box".into());
 		spine.rlock().apply_facts(&facts).unwrap();
 		let held = spine.rlock().facts().len();
 		assert!(
@@ -2277,10 +2440,7 @@ mod tests {
 		let spine: LockedAtomic<Arc<Spine>> = Arc::new(RwLock::new(Arc::new(boot_at(
 			&dir.join("tavla.spine.redb"),
 		))));
-		let writer = Writer {
-			spine: spine.clone(),
-			box_name: "box".into(),
-		};
+		let writer = Writer::new(spine.clone(), "box".into());
 
 		// Anna has said a lot in **other** conversations: a counter is its
 		// author's own, so hers is already high when this room is born.
@@ -2471,7 +2631,7 @@ mod tests {
 		);
 		assert_eq!(conv.nodes.len(), 6, "a drop mints no node at all");
 		// …and the file a later door loads reads the same way.
-		let md = to_markdown(conv);
+		let md = to_markdown(conv).expect("a signed tree writes");
 		let reloaded =
 			crate::conversation::markdown::from_markdown(&md).expect("the drop's file parses");
 		assert_eq!(
@@ -2586,6 +2746,117 @@ mod tests {
 		assert!(
 			conv.node_by_key(&k3).is_some() && conv.node_by_key(&k4).is_some(),
 			"the dropped span is still in the log"
+		);
+	}
+
+	/// **A drop's keys are remapped with the head's.** A save that rekeys the
+	/// nodes a drop names must rekey the drop too (`commit`'s `remap`): the
+	/// pre-rekey key then names nothing in the log, and the fold still moves
+	/// the same tail the live tree moved — the continuation on the read, the
+	/// span on the branch — under the keys the log actually holds.
+	#[test]
+	fn a_dropped_key_is_remapped_with_the_head() {
+		let dir = tmp("commit_drop_remap");
+		let spine = boot_at(&dir.join("tavla.spine.redb"));
+		let mut tree = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let u1 = tree.add_node(None, Message::user("first"));
+		let a1 = tree.add_node(Some(u1), Message::assistant(Some("hi".into())));
+		let u2 = tree.add_node(Some(a1), Message::user("second"));
+		let a2 = tree.add_node(Some(u2), Message::assistant(Some("more".into())));
+		let u3 = tree.add_node(Some(a2), Message::user("third"));
+		let a3 = tree.add_node(Some(u3), Message::assistant(Some("bye".into())));
+		tree.set_head(Some(a3));
+
+		let stale = tree.nodes[u2].key.clone();
+		assert!(tree.drop_message(&stale));
+		commit("anna", "box", &mut tree, &spine).unwrap();
+
+		let tail: Vec<String> = [u3, a3]
+			.iter()
+			.map(|&i| tree.nodes[i].key.clone())
+			.collect();
+		assert_ne!(tree.nodes[u2].key, stale, "the span's node was rekeyed");
+		let folded = spine.fold();
+		let conv = folded.get("conv").unwrap();
+		assert!(
+			conv.node_by_key(&stale).is_none(),
+			"the pre-rekey key the drop named names nothing in the log"
+		);
+		let read: Vec<usize> = tree_path(conv);
+		assert_eq!(
+			read
+				.iter()
+				.map(|&i| conv.nodes[i].key.clone())
+				.collect::<Vec<_>>()[2..],
+			tail,
+			"the tail the drop moved is on the read, under the log's keys"
+		);
+		let md = to_markdown(conv).expect("a signed tree writes");
+		let (main, branch) = md
+			.split_once("## Branch")
+			.expect("the dropped span is a branch");
+		assert!(
+			main.contains("third") && !main.contains("second"),
+			"the read is the main line:\n{main}"
+		);
+		assert!(
+			branch.contains("second"),
+			"the dropped thread is the branch:\n{branch}"
+		);
+	}
+
+	/// **R17's reachability: a drop written by the same save that mints the
+	/// log's keys still lands.**
+	///
+	/// The tree carries the keys it was built with — a box that lost its spine
+	/// and answers off the file alone, or any tree loaded before the log holds
+	/// it — so `drop_message` records the pre-rekey spelling. The commit that
+	/// first writes the conversation rekeys every node; unless the drop's keys
+	/// go through the same map as the head, the fold's drop application misses
+	/// and the moved tail slides back behind the span the person took out.
+	#[test]
+	fn a_drop_written_while_the_log_holds_no_keys_still_lands() {
+		let dir = tmp("commit_drop_rekey");
+		let spine = boot_at(&dir.join("tavla.spine.redb"));
+		let mut tree = ConversationTree::new("conv".into(), ClientMetrics::default());
+		let u1 = tree.add_node(None, Message::user("first"));
+		let a1 = tree.add_node(Some(u1), Message::assistant(Some("hi".into())));
+		let u2 = tree.add_node(Some(a1), Message::user("second"));
+		let a2 = tree.add_node(Some(u2), Message::assistant(Some("more".into())));
+		let u3 = tree.add_node(Some(a2), Message::user("third"));
+		let a3 = tree.add_node(Some(u3), Message::assistant(Some("bye".into())));
+		tree.set_head(Some(a3));
+
+		// A middle span is dropped before the log has ever heard of this
+		// conversation, so the drop names the tree's own (mint) keys.
+		let dropped = tree.nodes[u2].key.clone();
+		assert!(tree.drop_message(&dropped));
+		commit("anna", "box", &mut tree, &spine).unwrap();
+
+		let folded = spine.fold();
+		let conv = folded.get("conv").unwrap();
+		let read: Vec<String> = tree_path(conv)
+			.iter()
+			.map(|&i| conv.nodes[i].message.content.clone().unwrap_or_default())
+			.collect();
+		assert_eq!(
+			read,
+			["first", "hi", "third", "bye"],
+			"the drop's span is off the read, and the tail follows it"
+		);
+		// The file is rendered from the fold, so the ordering matters: the
+		// continuation is the main line and the dropped span is the branch.
+		let md = to_markdown(conv).expect("a signed tree writes");
+		let (main, branch) = md
+			.split_once("## Branch")
+			.expect("the dropped span is a branch");
+		assert!(
+			main.contains("third") && !main.contains("second"),
+			"the read is the main line:\n{main}"
+		);
+		assert!(
+			branch.contains("second"),
+			"the dropped thread is the branch:\n{branch}"
 		);
 	}
 

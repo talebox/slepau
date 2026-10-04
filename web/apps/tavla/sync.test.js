@@ -215,6 +215,29 @@ test("a room rides the send that starts a chat, on either door", async () => {
 	})
 })
 
+test("a reply rides whichever door the send takes: the key on the message", async () => {
+	// **A reply is a reference wherever it is sent** (the owner's ruling): the
+	// OpenAI door puts `reply_to` on the `messages` entry the POST carries, the
+	// plain door puts it on the body itself — the same key, the same spelling
+	// (`ends::MessageBody` reads it on the plain door too, without which a reply
+	// in a room is dropped before any bar can draw).
+	const posts = []
+	const sync = create_sync(
+		async (body, door) => (posts.push([body, door]), { conversation: "c", seq: 3 }),
+		{ mint: () => "d-1" },
+	)
+	await sync.send("c", "the lake one is from 2019", { door: DOOR_PLAIN, reply_to: "bafoj" })
+	assert.equal(posts[0][0].reply_to, "bafoj", "the plain door's own body")
+	assert.ok(!posts[0][0].messages, "and no model door was used")
+	await sync.send("c", "@lyra, the lake one is from 2019", { door: DOOR_TURN, reply_to: "bafoj" })
+	assert.equal(posts[1][0].messages[0].reply_to, "bafoj", "on the message the turn carries")
+	assert.ok(!posts[1][0].reply_to, "not beside it — one home for the key")
+	// **No key is validated here**: the box drops one that names nothing and the
+	// words still land, so the client sends the key it holds, whatever it names.
+	await sync.send("c", "hi", { door: DOOR_PLAIN, reply_to: "nope" })
+	assert.equal(posts[2][0].reply_to, "nope", "this layer has one rule: the message it replied to")
+})
+
 // ── Files: references in the message, never bytes ──────────────────────
 const file = (id, name) => ({ id, name, url: `/kurji/${id}` })
 const CAT = file("hobab_dabab_kizuz_bogab", "cat.png")

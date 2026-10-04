@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync, readdirSync } from "node:fs"
 
 import { create_reveal } from "./lib/reveal.js"
 
@@ -147,4 +148,46 @@ test("the same state twice is not a tick — the cadence and the sweep stand", (
 	r.feed(grow(60), 300)
 	assert.equal(r.cadence(), c)
 	assert.equal(r.shown(300).length, len)
+})
+
+// ── The wire's text part is the words, once ───────────────────────────
+/** The sweep is driven from the *live part's own* `text` — the last part while
+ *  a turn runs (`AssistantMessage.svelte`) — and **no text part anywhere in the
+ *  app carries a second copy**: a part used to spell its words again in `full`,
+ *  beside a `segs` list nothing read (`view::Part::Text`), and the box now sends
+ *  `{"kind":"text","text":"…"}` streaming or settled. */
+test("the reveal reads the part's `text`, and no part field `full` or `segs` survives", () => {
+	const app = new URL(".", import.meta.url)
+	const assistant = readFileSync(new URL("AssistantMessage.svelte", app), "utf8")
+	assert.match(
+		assistant,
+		/\$:\s*live\s*=\s*msg\.pending && parts\.length \? parts\[parts\.length - 1\] : null/,
+		"the live part is the last one, message-shaped like the saved view"
+	)
+	assert.match(assistant, /live\.kind === "text"/, "…and only her words are swept")
+	assert.match(
+		assistant,
+		/reveal\.feed\(fence \? fence\.text : live\.text \|\| ""/,
+		"the sweep is fed the part's own text"
+	)
+
+	// Nothing in the app — a component, a lib or a cell — names the two dead
+	// fields: a part is `{kind, text}` and nothing else. This asks for a *key or
+	// an access*, never for the word: the app's prose may still say "full
+	// width", and this file's own rule text is written to name no field either.
+	const names_a_field = /(^|[^\w.$-])(full|segs)\s*[:,]|\.(full|segs)\b/
+	const sources = []
+	for (const dir of ["", "lib/", "store/"]) {
+		for (const name of readdirSync(new URL(dir, app))) {
+			if (/\.(svelte|js)$/.test(name)) sources.push(dir + name)
+		}
+	}
+	assert.ok(sources.length > 50, `the walk found the app: ${sources.length} files`)
+	for (const name of sources) {
+		assert.doesNotMatch(
+			readFileSync(new URL(name, app), "utf8"),
+			names_a_field,
+			`${name} names a part field the wire no longer has`
+		)
+	}
 })

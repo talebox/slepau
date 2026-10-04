@@ -594,10 +594,10 @@ async fn a_drop_under_a_finishing_turn_is_refused_until_the_save_lands() {
 	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
 		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
 	));
-	app.writer = Some(conversation::spine::Writer {
-		spine: spine.clone(),
-		box_name: "box".into(),
-	});
+	app.writer = Some(conversation::spine::Writer::new(
+		spine.clone(),
+		"box".into(),
+	));
 
 	// FIRST TURN, settled: "why cats?" and its answer are on the file.
 	let (status, _receipt) = send(&app, &id, "why cats?").await;
@@ -804,10 +804,10 @@ async fn a_rooms_message_lands_while_the_box_answers_and_is_never_hidden() {
 	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
 		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
 	));
-	app.writer = Some(conversation::spine::Writer {
-		spine: spine.clone(),
-		box_name: "box".into(),
-	});
+	app.writer = Some(conversation::spine::Writer::new(
+		spine.clone(),
+		"box".into(),
+	));
 
 	// Two people, one room, the box in it.
 	let mut room = conversation::ConversationTree::new(id.clone(), Default::default());
@@ -942,10 +942,10 @@ async fn a_plain_save_is_the_message_and_its_head() {
 	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
 		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
 	));
-	app.writer = Some(conversation::spine::Writer {
-		spine: spine.clone(),
-		box_name: "box".into(),
-	});
+	app.writer = Some(conversation::spine::Writer::new(
+		spine.clone(),
+		"box".into(),
+	));
 
 	let mut room = conversation::ConversationTree::new(id.clone(), Default::default());
 	let first = room.add_node(None, Message::user("the room opens"));

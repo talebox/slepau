@@ -35,6 +35,7 @@ mod tests;
 /// tool      [1705340020 babah lyra bafoj]: cat.png
 /// assistant [1705340025 babaj lyra]: Here is your cat.
 /// user      [1705340030 babak anna]: what is this? [File: cat.png /kurji/hobab_dabab_kizuz_bogab]
+/// user      [1705340035 babam anna]: [Reply: babad] yes, the boat one.
 ///
 /// ## Branch 1 (after babad `assistant: Hi there.`)
 /// user      [1705340030 babak anna]: Actually, a dog.
@@ -64,8 +65,17 @@ mod tests;
 /// clause — part of the transcript, kept here and on every device, and never
 /// sent upstream for history (`proxy::inject_params`). A message that carries
 /// files trails `[File: name /kurji/<id>]` clauses — the same footprint
-/// `claims.rs` reads to keep the bytes in kurji from being collected.
-pub fn to_markdown(tree: &ConversationTree) -> String {
+/// `claims.rs` reads to keep the bytes in kurji from being collected. A user
+/// message that answers another leads with a `[Reply: <key>]` clause — the
+/// node key it answers, a *reference* the drawing resolves and the prompt
+/// quotes from the tree (`reply_clause`), never the answered words.
+///
+/// **The file it writes is a file it reads** ([`from_markdown`]): a node whose
+/// line would be refused or read back as something else is an `Err` naming this
+/// conversation and that node ([`format_message`]), never bytes the reader
+/// would take differently — a file this build cannot read is a conversation it
+/// can neither show nor write over (`manager::load_conversation`).
+pub fn to_markdown(tree: &ConversationTree) -> Result<String, String> {
 	let mut out = String::new();
 
 	// Header
@@ -114,7 +124,7 @@ pub fn to_markdown(tree: &ConversationTree) -> String {
 
 	if tree.nodes.is_empty() {
 		out.push_str("## Main\n");
-		return out;
+		return Ok(out);
 	}
 
 	// Find roots (nodes with no parent)
@@ -195,12 +205,15 @@ pub fn to_markdown(tree: &ConversationTree) -> String {
 				Some(branch_markers)
 			};
 
-			out.push_str(&format_message(node, markers.as_ref()));
+			out.push_str(
+				&format_message(node, markers.as_ref())
+					.map_err(|why| format!("conversation {}: {why}", tree.id))?,
+			);
 		}
 		out.push('\n');
 	}
 
-	out.trim_end().to_string() + "\n"
+	Ok(out.trim_end().to_string() + "\n")
 }
 
 struct Branch {
@@ -288,12 +301,51 @@ fn format_message_brief(msg: &Message) -> String {
 	}
 }
 
+/// One node's line, or the reason this build has no line for it.
+///
+/// **Every line it writes is a line the reader reads back**
+/// ([`parse_message_line`]): the pair is the file's own round trip, so a node
+/// whose line would come back as something else — or refuse the whole file — is
+/// refused here, by the node's key, rather than written. [`to_markdown`] is the
+/// door that names the conversation around this reason.
 fn format_message(
 	node: &ConversationNode,
 	branch_markers: Option<&Vec<String>>,
-) -> String {
+) -> Result<String, String> {
 	let msg = &node.message;
 	let role = &msg.role;
+	// A person's line is signed (`parse_message_line`): the doors put the
+	// asker's name on the node, and a file that leaves a person's line nameless
+	// is refused whole. Writing that shape would brick the conversation — the
+	// file could never be read back, and `save_conversation` would not overwrite
+	// it either.
+	if *role == Role::User && node.author.is_empty() {
+		return Err(format!(
+			"node {}: a person's line with no speaker is not a line this file can hold",
+			node.key
+		));
+	}
+	// A tool call is the box's own step: only an assistant line carries one
+	// (`parse_message_line` reads the shape from an assistant line alone), so a
+	// message of any other role that carries calls has no line here rather than
+	// one that would read back as words.
+	if msg.tool_calls.is_some() && *role != Role::Assistant {
+		return Err(format!(
+			"node {}: a {role} line carries tool calls; only an assistant line does",
+			node.key
+		));
+	}
+	// A reply clause names a node key ([`is_node_key`]); anything else is words
+	// the reader would keep whole and read as no reply at all.
+	if *role == Role::User
+		&& let Some(key) = msg.reply_to.as_deref().filter(|key| !key.is_empty())
+		&& !is_node_key(key)
+	{
+		return Err(format!(
+			"node {}: `{key}` is not a node key this box mints, so `[Reply: …]` cannot carry it",
+			node.key
+		));
+	}
 	// Timestamp + stable node key, then the speaker; tool results append the
 	// call id they answer before it.
 	let ts = match node.author.is_empty() {
@@ -302,6 +354,17 @@ fn format_message(
 	};
 	// Thinking leads the payload: the model thought, then said or called.
 	let thinking = thinking_clause(msg.reasoning_content.as_deref());
+	// A person's reply leads it too (`[Reply: <key>]`), ahead of the words and
+	// of the trailing file clauses — a reference, never the answered words.
+	// **A person's line is the only line that has one**: the reader takes the
+	// clause from a `user` line and from no other (`parse_message_line`), so
+	// writing it anywhere else would put a clause in the file this build cannot
+	// read back — a silent loss on the way out of the bytes.
+	let reply = if msg.role == Role::User {
+		reply_clause(msg.reply_to.as_deref())
+	} else {
+		String::new()
+	};
 	// Files trail it: what the message carried, named for the record it
 	// points at (`/kurji/<id>`), which is also what the registry claims.
 	let files = file_clauses(&msg.attachments);
@@ -328,9 +391,10 @@ fn format_message(
 			.map(|c| format!("{} ", escape_newlines(c)))
 			.unwrap_or_default();
 		format!(
-			"{:<9} [{}]: {}{}{}{}\n",
+			"{:<9} [{}]: {}{}{}{}{}\n",
 			role,
 			ts,
+			reply,
 			thinking,
 			prefix,
 			tc_strs.join(" "),
@@ -354,7 +418,10 @@ fn format_message(
 			.as_ref()
 			.map(|c| escape_newlines(c))
 			.unwrap_or_default();
-		format!("{:<9} [{}]: {}{}{}\n", role, ts, thinking, content, files)
+		format!(
+			"{:<9} [{}]: {}{}{}{}\n",
+			role, ts, reply, thinking, content, files
+		)
 	};
 
 	let mut result = line;
@@ -364,7 +431,7 @@ fn format_message(
 		}
 	}
 
-	result
+	Ok(result)
 }
 
 /// Escape newlines and backslashes for single-line storage.
@@ -380,6 +447,22 @@ fn escape_newlines(s: &str) -> String { s.replace('\\', "\\\\").replace('\n', "\
 fn thinking_clause(reasoning: Option<&str>) -> String {
 	match reasoning.filter(|r| !r.is_empty()) {
 		Some(r) => format!("[Thinking: {}] ", escape_clause(r)),
+		None => String::new(),
+	}
+}
+
+/// `[Reply: <key>] `, or nothing when there is none.
+///
+/// A reply is a *reference*: the clause carries the node key the message
+/// answers and never its words — the drawing resolves the key
+/// ([`super::view::project`]) and the prompt derives the quote from the tree
+/// every turn (`proxy::inject_params`), so there is no copy anywhere to go
+/// stale. It leads the line, before any content and before the trailing
+/// `[File: …]` clauses ([`split_reply_clause`] reads it back off the front),
+/// and only a person's line carries one (`crate::types::Message::reply_to`).
+fn reply_clause(reply_to: Option<&str>) -> String {
+	match reply_to.filter(|key| !key.is_empty()) {
+		Some(key) => format!("[Reply: {}] ", escape_clause(key)),
 		None => String::new(),
 	}
 }
@@ -470,6 +553,48 @@ fn escape_clause(s: &str) -> String {
 		}
 	}
 	out
+}
+
+/// Whether `raw` is the shape of a node key this crate mints — the only keys a
+/// file's `[Reply: <key>]` clause may name ([`split_reply_clause`]).
+///
+/// Two spellings, both proquints this box itself writes: the single
+/// five-character group [`ConversationTree::mint_key`] hands out (a 16-bit
+/// proquint, `conversation::proquint::u16_to_proquint`; `add_keyed_node`'s
+/// minted fallback is the same call), and the four such groups joined by `_`
+/// that [`super::spine::node_key`] derives a saved node's key from. The groups
+/// are checked by the crate's own reader ([`super::proquint::proquint_to_u16`]),
+/// so a key minted here passes by construction
+/// (`tests::every_key_the_crate_mints_is_a_node_key`) while a word a person
+/// typed inside brackets, a `-`-spelled id, and the `pending_` placeholder a
+/// not-yet-saved answer carries (`proxy::pending_node`) do not.
+fn is_node_key(raw: &str) -> bool {
+	let groups: Vec<&str> = raw.split('_').collect();
+	matches!(groups.len(), 1 | 4)
+		&& groups
+			.iter()
+			.all(|group| super::proquint::proquint_to_u16(group).is_some())
+}
+
+/// Split a leading `[Reply: <key>]` clause off a user message's payload.
+///
+/// Returns the key and the rest of the line (one separating space eaten), or
+/// `(None, content)` when there is no well-formed clause — a line with no
+/// `[Reply: ` at its head, a bracket that never closes, or a key that is not a
+/// node key this crate mints ([`is_node_key`]) is content taken as written. A
+/// clause **leads**: that is what makes it a clause and not a sentence that
+/// happens to mention one.
+fn split_reply_clause(content: &str) -> (Option<String>, &str) {
+	let Some(rest) = content.strip_prefix("[Reply: ") else {
+		return (None, content);
+	};
+	match scan_clause(rest, ']') {
+		Some((key, used)) if is_node_key(&key) => {
+			let rest = &rest[used..];
+			(Some(key), rest.strip_prefix(' ').unwrap_or(rest))
+		},
+		_ => (None, content),
+	}
 }
 
 /// Split a leading `[Thinking: …]` clause off an assistant message's payload.
@@ -1005,11 +1130,23 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 	} else {
 		(None, content)
 	};
+	// A reply leads a person's line (`[Reply: <key>]`), before the words and
+	// before any trailing file clauses — whose clause it is the role's to say,
+	// the way thinking belongs to the box's lines.
+	let (reply_to, content) = if role == Role::User {
+		split_reply_clause(content)
+	} else {
+		(None, content)
+	};
 	let (content, files) = split_file_clauses(content);
 	let content = content.as_str();
 
-	let mut message = if content.starts_with("[Tool Call:")
-		|| (role == Role::Assistant && content.contains("[Tool Call: "))
+	// A tool call is the box's own step, and the writer spells one on an
+	// assistant line alone (`format_message`): the shape is read from an
+	// assistant line, and a person's line that begins `[Tool Call: …]` is their
+	// words, kept whole (`tests::a_person_s_line_that_begins_with_a_tool_call_is_words`).
+	let mut message = if role == Role::Assistant
+		&& (content.starts_with("[Tool Call:") || content.contains("[Tool Call: "))
 	{
 		// Parse tool call(s), with any leading pre-call content
 		parse_tool_call_content(role, content)
@@ -1038,6 +1175,7 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 		)
 	};
 	message.reasoning_content = reasoning.filter(|r| !r.is_empty());
+	message.reply_to = reply_to;
 	message.attachments = files;
 
 	Some(ParsedNode {

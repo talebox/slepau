@@ -22,7 +22,9 @@ never the message. No device is special: asking and watching run the same path.*
   will have — partial parts (thinking so far, text so far, tool parts
   possibly still unfinished), plus its `node`. A device renders it exactly
   like a message. There is no event vocabulary on the wire to the UI, and
-  no field a message has that `pending` doesn't.
+  no field a message has that `pending` doesn't. **A text part is
+  `{"kind":"text","text":"…"}`**, streaming or settled: the words once, and
+  the message's `content` is their concatenation — no part repeats them.
 - **A message's files are references**: `attachments` is a list of
   `{id, name, url, image}` — the media record in kurji, a name for the chip,
   the route it is served at, and whether the *name* says picture (the
@@ -93,7 +95,10 @@ never the message. No device is special: asking and watching run the same path.*
 
 ### Device rules — all of them
 
-1. Render the last view received. Replace wholesale.
+1. Render the last view received. Replace wholesale. A `conversations/<id>` read
+   carrying `{"around"}` answers a **page** — a read of history, not the
+   subscription's view — so it is never wholesale-replaced and rule 2's `seq`
+   guard does not apply to it (`docs/tavla.md` §3).
 2. Drop a view whose `seq` is lower than what you hold; accept equal
    (`pending` grows without a save).
 3. On reconnect, refetch every subscription (the socket store already

@@ -112,7 +112,7 @@ fn markdown_roundtrip() {
 	let mut tree = build_sample_tree();
 	// The speaker rides the line and comes back with it (`docs/tavla.md` §0).
 	tree.nodes[0].author = "anna".to_string();
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a signed tree writes");
 	let parsed = from_markdown(&md).expect("parse markdown");
 	assert_eq!(tree.id, parsed.id);
 	assert_eq!(tree.metrics.from, parsed.metrics.from);
@@ -127,10 +127,12 @@ fn markdown_roundtrip() {
 
 /// **A person's line carries their name** (`docs/tavla.md` §0). The doors sign
 /// the asker's message and the fold puts every fact's author on its node, so a
-/// user line nobody signed is not this build's shape: the file is not read
-/// back, and the reader never guesses an owner for somebody's words. The box's
-/// own words need no name — a box with no log has none to sign them with, and
-/// the role is what reads an answer as the box's.
+/// user line nobody signed is not this build's shape: the writer refuses to
+/// write one (`markdown::format_message`, rather than land a file this build
+/// cannot read back) and the reader refuses the file, never guessing an owner
+/// for somebody's words. The box's own words need no name — a box with no log
+/// has none to sign them with, and the role is what reads an answer as the
+/// box's.
 #[test]
 fn a_person_s_line_without_a_name_is_not_read() {
 	let user = "pre_author_tester";
@@ -142,8 +144,35 @@ fn a_person_s_line_without_a_name_is_not_read() {
 	let mut tree = ConversationTree::new(id.clone(), mock_metrics());
 	tree.add_node(None, make_msg(Role::User, Some("hello")));
 	tree.add_node(None, make_msg(Role::Assistant, Some("hi")));
-	super::save_conversation(None, user, &mut tree).expect("the file lands");
-
+	// The writer will not write the shape: a save that did would land a
+	// conversation this build cannot read back — and `save_conversation` would
+	// then refuse to overwrite it. The refusal names the conversation and the
+	// node, and nothing lands.
+	let why = super::save_conversation(None, user, &mut tree)
+		.expect_err("an unsigned person's line is not written");
+	let why = why.to_string();
+	assert!(
+		why.contains(&id) && why.contains("babab"),
+		"the refusal names the conversation and the node: {why}"
+	);
+	assert!(
+		!crate::config::data_dir()
+			.join("conversations")
+			.join(user)
+			.join(format!("{id}.md"))
+			.exists(),
+		"and no file lands"
+	);
+	// The reader's half stands too: the shape written by hand (a file from
+	// before the writer refused) is not read back — the whole file, not a line.
+	std::fs::write(
+		crate::config::data_dir()
+			.join("conversations")
+			.join(user)
+			.join(format!("{id}.md")),
+		"# Conversation old\n\ncreated: 1\nupdated: 1\nturns: 1\nbranches: 1\nseq: 1\n\n## Main\nuser      [1705340000 babab]: hello\nassistant [1705340005 babac]: hi\n",
+	)
+	.expect("the shape lands by hand");
 	assert_eq!(
 		super::load_conversation(user, &id).unwrap_err().kind(),
 		std::io::ErrorKind::InvalidData,
@@ -455,6 +484,32 @@ fn test_repeated_tool_name_is_not_the_same_message() {
 	);
 }
 
+/// **A reply target is part of the message** (the owner's ruling of 2026-10-04:
+/// a reply is a *reference* to the message it answers — `Message::reply_to`).
+/// The same words answering a different message are a different message: folding
+/// them onto one node loses the second key with nothing said, and that key is
+/// exactly what a device's tap-to-jump and the prompt's quote aim at.
+#[test]
+fn test_a_reply_to_a_different_message_is_a_different_message() {
+	let answering = |reply: Option<&str>| Message {
+		reply_to: reply.map(str::to_string),
+		..make_msg(Role::User, Some("yes, the boat one"))
+	};
+
+	assert!(
+		tree::messages_match(&answering(Some("babad")), &answering(Some("babad"))),
+		"the same words answering the same message are one message"
+	);
+	assert!(
+		!tree::messages_match(&answering(Some("babad")), &answering(Some("babaf"))),
+		"…and answering a different one is another message"
+	);
+	assert!(
+		!tree::messages_match(&answering(Some("babad")), &answering(None)),
+		"a reply is not the same message as the words alone"
+	);
+}
+
 #[test]
 fn test_anchor_resume_continues_an_interrupted_turn() {
 	// The user stopped the answer mid-way. The client's deepest known node is its
@@ -494,7 +549,8 @@ fn test_node_keys_and_branch_links_survive_reload() {
 	let n6 = tree.add_node(Some(n4), make_msg(Role::Assistant, Some("alternatively")));
 
 	let keys: Vec<String> = tree.nodes.iter().map(|n| n.key.clone()).collect();
-	let parsed = from_markdown(&to_markdown(&tree)).expect("parse markdown");
+	let parsed = from_markdown(&to_markdown(&tree).expect("a signed tree writes"))
+		.expect("parse markdown");
 
 	assert_eq!(parsed.nodes.len(), tree.nodes.len());
 	for key in &keys {
@@ -547,7 +603,8 @@ fn corpus_round_trips() {
 		}
 		let raw = std::fs::read_to_string(&path).expect("read");
 		let tree = from_markdown(&raw).unwrap_or_else(|| panic!("parse {}", path.display()));
-		let again = from_markdown(&to_markdown(&tree)).expect("reparse");
+		let again =
+			from_markdown(&to_markdown(&tree).expect("a signed tree writes")).expect("reparse");
 
 		assert_eq!(
 			tree.nodes.len(),
@@ -598,7 +655,8 @@ fn test_extra_roots_are_not_dropped_on_save() {
 	);
 	tree.add_node(Some(b), make_msg(Role::Assistant, Some("also hi")));
 
-	let parsed = from_markdown(&to_markdown(&tree)).expect("parse markdown");
+	let parsed = from_markdown(&to_markdown(&tree).expect("a signed tree writes"))
+		.expect("parse markdown");
 	assert_eq!(parsed.nodes.len(), 4);
 	assert!(parsed.node_by_key(&tree.nodes[b].key).is_some());
 }
@@ -823,10 +881,7 @@ fn a_writer_passed_to_the_save_makes_it_a_fact() {
 		Arc::new(std::sync::RwLock::new(Arc::new(spine::boot_at(
 			&spine_dir.join(format!("{id}.spine.redb")),
 		))));
-	let writer = spine::Writer {
-		spine: spine.clone(),
-		box_name: "box".into(),
-	};
+	let writer = spine::Writer::new(spine.clone(), "box".into());
 
 	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
 	let idx = tree.add_node(None, make_msg(Role::User, Some("hello")));
@@ -861,10 +916,7 @@ fn a_writer_rekeys_the_node_a_pending_key_only_guessed() {
 		Arc::new(std::sync::RwLock::new(Arc::new(spine::boot_at(
 			&spine_dir.join(format!("{id}.spine.redb")),
 		))));
-	let writer = spine::Writer {
-		spine: spine.clone(),
-		box_name: "box".into(),
-	};
+	let writer = spine::Writer::new(spine.clone(), "box".into());
 
 	// The ask, saved first — the shape a turn begins from.
 	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
@@ -964,10 +1016,7 @@ fn a_saved_room_lands_one_file_per_member() {
 		Arc::new(std::sync::RwLock::new(Arc::new(spine::boot_at(
 			&spine_dir.join(format!("{id}.spine.redb")),
 		))));
-	let writer = spine::Writer {
-		spine: spine.clone(),
-		box_name: "box".into(),
-	};
+	let writer = spine::Writer::new(spine.clone(), "box".into());
 
 	let mut tree = ConversationTree::new(id.to_string(), ClientMetrics::default());
 	let ask = tree.add_node(None, make_msg(Role::User, Some("hello everyone")));
@@ -1030,5 +1079,54 @@ fn a_saved_room_lands_one_file_per_member() {
 		load_conversation("roomi", id).unwrap_err().kind(),
 		std::io::ErrorKind::NotFound,
 		"a member the room let go has no transcript to load — the doors' 404, at the file"
+	);
+}
+
+/// **A conversation that will not parse is said, not silently gone**
+/// (`docs/tavla.md` §1): the drawer and search read [`list_conversations`],
+/// which skips a file it cannot load — and `save_conversation` refuses to
+/// overwrite that same file, so a skip in silence is a conversation that
+/// exists and is nowhere. The line names it and says why
+/// (`conversation <id>: <why>`); `cargo test` installs no logger, so the cell
+/// installs one and reads it.
+#[test]
+fn an_unreadable_conversation_is_said_before_it_is_skipped() {
+	static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+	struct Said;
+	impl log::Log for Said {
+		fn enabled(&self, metadata: &log::Metadata) -> bool {
+			metadata.level() <= log::Level::Warn
+		}
+		fn log(&self, record: &log::Record) {
+			SAID.lock().unwrap().push(record.args().to_string());
+		}
+		fn flush(&self) {}
+	}
+	let _ = log::set_boxed_logger(Box::new(Said));
+	log::set_max_level(log::LevelFilter::Warn);
+
+	let user = "unreadable_tester";
+	let dir = crate::config::data_dir().join("conversations").join(user);
+	let _ = std::fs::remove_dir_all(&dir);
+	std::fs::create_dir_all(&dir).expect("a folder for the damaged file");
+	let id = u32_to_proquint(0x0A47_0020);
+	// A line with no node key: the reader refuses the file whole.
+	let damaged = "# Conversation x\n\ncreated: 1\nupdated: 1\nturns: 1\nbranches: 1\nseq: 1\n\n## Main\nuser      [1705340000]: Hello world\n";
+	std::fs::write(dir.join(format!("{id}.md")), damaged).expect("the damaged file lands");
+
+	assert!(
+		list_conversations(user).is_empty(),
+		"a file that will not parse is not a row"
+	);
+	let said = SAID.lock().unwrap().clone();
+	let named: Vec<&String> = said
+		.iter()
+		.filter(|line| line.starts_with(&format!("conversation {id}: ")))
+		.collect();
+	assert_eq!(named.len(), 1, "once, by name, with a reason: {said:?}");
+	assert!(
+		named[0].len() > format!("conversation {id}: ").len(),
+		"and the reason is there: {}",
+		named[0]
 	);
 }

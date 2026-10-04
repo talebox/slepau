@@ -15,12 +15,17 @@
 //! wait on somebody else's turn (`docs/tavla.md` §4). Thinking is a part
 //! like any other: it lives in the tree, so it is in `messages` once a turn
 //! settles, and no device has to keep a copy of what it watched.
+//!
+//! A long chat is read a page at a time: [`project_window`] folds the same
+//! path around a key the caller named and keeps the messages of that page,
+//! with the message above it and the two edges that say whether the log goes
+//! on. The fold is one rule either way (`fold_span`).
 
 use common::{knobs, models};
 use serde::Serialize;
 
 use super::{list_conversations, spine::Owned, tree::ConversationTree};
-use crate::types::{Role, truncate_preview};
+use crate::types::{Message, Role, truncate_preview};
 
 /// How many characters of the first message make the sidebar title.
 const TITLE_CHARS: usize = 50;
@@ -86,9 +91,8 @@ pub struct ToolView {
 	pub done: bool,
 }
 
-/// A slice of an assistant message, in the shape the client's reveal loop
-/// leaves a streamed part in once it has settled (`text == full`, no
-/// segments left to fade in).
+/// A slice of an assistant message — the same shape streaming and settled,
+/// so a device renders the pending turn and the saved one alike.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Part {
@@ -98,10 +102,12 @@ pub enum Part {
 	Reasoning {
 		text: String,
 	},
+	/// What the model said, once: `text` is its own words, and
+	/// [`ViewMessage::content`] is the concatenation of every text part's —
+	/// nothing else on the wire repeats them (the copy path reads `content`,
+	/// the reveal reads `text`).
 	Text {
 		text: String,
-		full: String,
-		segs: Vec<()>,
 	},
 	Tools {
 		tools: Vec<ToolView>,
@@ -135,6 +141,10 @@ pub struct ViewMessage {
 	/// The bytes live in kurji; this is what the chip and the thumbnail read.
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub attachments: Vec<AttachmentView>,
+	/// What this message answers, resolved (`Message::reply_to` in the tree): a
+	/// quote bar above a person's bubble. Absent when it answers nothing.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub reply: Option<ReplyView>,
 }
 
 /// One attachment as a device shows it.
@@ -164,6 +174,84 @@ impl AttachmentView {
 	}
 }
 
+/// **What a message answers**, resolved — the quote bar above a person's
+/// bubble (`crate::types::Message::reply_to`).
+///
+/// A *reference, never a copy*: `node` is the address the tap aims at, and the
+/// target's words are not here at all — the full message stays where it is,
+/// which is the whole point (in a long chat the target may be far up the log,
+/// and a copy would have had to be trimmed).
+///
+/// When the key names no node *this view draws* — deleted since, or on a
+/// branch the read left behind — every field is still here and `gone` says so
+/// first, so a device reads one shape and decides: a `gone` bar is drawn as
+/// gone and taps nothing, because a failure is never silent.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct ReplyView {
+	/// The node key the reply answers — the address a tap aims at.
+	pub node: String,
+	/// Whether that address is still on the path this view folds.
+	pub gone: bool,
+	/// The target's speaker, in the transcript's own spelling ([`speaker_name`]);
+	/// `null` when gone.
+	pub author: Option<String>,
+	/// One line of the target's words — its first file's name when it has none —
+	/// `null` when gone. A **preview, never a stand-in**.
+	pub preview: Option<String>,
+}
+
+/// **One line of a message**, as a preview: its words, or the name of its
+/// first file when it said none. The rule a drawer's last line, a reply bar
+/// (`reply_view`) and the prompt's reply quote (`proxy::quote_line`) all read,
+/// with `max` for how much of it fits the place it is going.
+pub fn preview_of(message: &Message, max: usize) -> String {
+	message
+		.content
+		.as_deref()
+		.map(str::trim)
+		.filter(|c| !c.is_empty())
+		.map(|c| truncate_preview(c, max))
+		.or_else(|| {
+			message
+				.attachments
+				.first()
+				.map(|file| truncate_preview(file.name.trim(), max))
+		})
+		.unwrap_or_default()
+}
+
+/// Resolve one `reply_to` against the keys this view folds.
+///
+/// **A node that is not drawn is gone, however it left.** A delete keeps the
+/// node in the tree and moves the read past it (`ConversationTree::drop_message`),
+/// and a fork leaves the old branch where it was — in both cases the key still
+/// names a node, and neither is a place a tap can land. So the question is the
+/// *path this view folds*, never the tree at large.
+fn reply_view(
+	tree: &ConversationTree,
+	key: &str,
+	drawn: &std::collections::HashSet<&str>,
+	assistant: &str,
+) -> ReplyView {
+	match tree.node_by_key(key).filter(|_| drawn.contains(key)) {
+		Some(idx) => {
+			let node = &tree.nodes[idx];
+			ReplyView {
+				node: key.to_string(),
+				gone: false,
+				author: Some(named(assistant, node.message.role, &node.author)),
+				preview: Some(preview_of(&node.message, PREVIEW_CHARS)),
+			}
+		},
+		None => ReplyView {
+			node: key.to_string(),
+			gone: true,
+			author: None,
+			preview: None,
+		},
+	}
+}
+
 /// The turn in flight, message-shaped: the very schema a [`ViewMessage`]
 /// has — partial parts (thinking so far, text so far, tool chips possibly
 /// unfinished). A device renders it exactly like a message.
@@ -190,10 +278,25 @@ pub struct Transcript {
 	pub effort_used: Option<String>,
 	pub head: Option<String>,
 	pub messages: Vec<ViewMessage>,
+	/// The displayed message just above `messages` when this read is a page
+	/// ([`transcript_window`]) — the neighbour a client feeds its day-label,
+	/// burst-clock and run-head rules, so a page's first message does not earn a
+	/// boundary row it did not earn ([`Window::before`], `docs/tavla.md` §3).
+	/// Omitted (`null`) on the whole view: there is nothing above the whole read.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub before: Option<ViewMessage>,
+	/// Whether the path holds a displayed message above `before` — what a "load
+	/// earlier" reads. Always present; false on the whole view.
+	pub has_before: bool,
+	/// Whether the path holds a displayed message below the page's last — what a
+	/// "load later" reads, and the edge that says the page holds the tail, where
+	/// `pending` lives. Always present; false on the whole view.
+	pub has_after: bool,
 	/// The turn answering right now, or null. While it runs, `messages`
 	/// stop at the node it continues from — the same node is never shown
 	/// twice, here and there — and a person's message above that cut is
-	/// still shown.
+	/// still shown. On a page it rides **only** a page that holds the tail
+	/// ([`transcript_window`]).
 	pub pending: Option<Pending>,
 }
 
@@ -345,35 +448,70 @@ pub fn title(tree: &ConversationTree) -> String {
 /// The *text* is never trimmed — a part is kept byte for byte (`Let me look. `
 /// keeps its trailing space, pinned below); only a part with nothing in it is
 /// not a part.
-pub fn has_words(text: &str) -> bool {
-	!text.trim().is_empty()
+pub fn has_words(text: &str) -> bool { !text.trim().is_empty() }
+
+/// Where one displayed message begins and ends, as positions into `path`.
+///
+/// A message is a person's node, or the run of assistant and tool nodes
+/// between two of them — [`fold_span`] is what makes a run one message. A page
+/// is measured in these, never in nodes, so it can be sliced without ever
+/// splitting a run.
+fn span_at(tree: &ConversationTree, path: &[usize], at: usize) -> std::ops::Range<usize> {
+	if tree.nodes[path[at]].message.role == Role::User {
+		return at..at + 1;
+	}
+	let mut start = at;
+	while start > 0 && tree.nodes[path[start - 1]].message.role != Role::User {
+		start -= 1;
+	}
+	let mut end = at + 1;
+	while end < path.len() && tree.nodes[path[end]].message.role != Role::User {
+		end += 1;
+	}
+	start..end
 }
 
-/// Fold the visible path into displayed messages. `upto` is the node a
-/// running turn continues from — the turn's own words past it ride `pending`,
-/// while a person's message that landed there is shown ([`path_under_turn`]).
-pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> {
-	let mut out: Vec<ViewMessage> = Vec::new();
+/// The span immediately above `at`, where `at` begins one — `None` at the
+/// start of the path.
+fn span_before(
+	tree: &ConversationTree,
+	path: &[usize],
+	at: usize,
+) -> Option<std::ops::Range<usize>> {
+	at.checked_sub(1).map(|prev| span_at(tree, path, prev))
+}
+
+/// Fold **one displayed message** out of the path — the node→message rule,
+/// written once, which [`project`] runs over every span of the path and
+/// [`project_window`] over the page alone.
+///
+/// `span` covers one message's nodes ([`span_at`]); `drawn` is the key set of
+/// the **whole** path, never of a page (a reply resolves against the path the
+/// view folds, [`reply_view`]), and `assistant` is the name one read of the
+/// knob gave.
+///
+/// A person's node is a message whether or not it has words in it. A run of
+/// assistant and tool nodes is one message when it holds a part — a thought, a
+/// text, a call — and **no message at all** when it does not: a blank step
+/// must not widen a page ([`has_words`]).
+fn fold_span(
+	tree: &ConversationTree,
+	path: &[usize],
+	span: std::ops::Range<usize>,
+	drawn: &std::collections::HashSet<&str>,
+	assistant: &str,
+) -> Option<ViewMessage> {
 	let mut current: Option<ViewMessage> = None;
-	// One read of the knob for the whole transcript.
-	let assistant = assistant_name();
 
-	let flush = |current: &mut Option<ViewMessage>, out: &mut Vec<ViewMessage>| {
-		if let Some(m) = current.take()
-			&& !m.parts.is_empty()
-		{
-			out.push(m);
-		}
-	};
-
-	for idx in path_under_turn(tree, upto) {
+	for &idx in &path[span] {
 		let node = &tree.nodes[idx];
 		let msg = &node.message;
 		match msg.role {
 			Role::System => {},
 			Role::User => {
-				flush(&mut current, &mut out);
-				out.push(ViewMessage {
+				// A person's node is a message of its own, and the span that
+				// holds it holds nothing else ([`span_at`]).
+				current = Some(ViewMessage {
 					role: ViewRole::User,
 					author: node.author.clone(),
 					name: named(&assistant, msg.role, &node.author),
@@ -382,6 +520,10 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					at: node.timestamp,
 					parts: Vec::new(),
 					attachments: msg.attachments.iter().map(AttachmentView::of).collect(),
+					reply: msg
+						.reply_to
+						.as_deref()
+						.map(|key| reply_view(tree, key, &drawn, &assistant)),
 				});
 			},
 			Role::Assistant => {
@@ -394,14 +536,14 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 					at: node.timestamp,
 					parts: Vec::new(),
 					attachments: Vec::new(),
+					// A reply is a person's act (`Message::reply_to`): the box's
+					// own run carries no quote bar.
+					reply: None,
 				});
 				// Thinking came before anything this step said, and is its own
 				// part: a step that thought, called, thought again, then answered
 				// reads in that order.
-				if let Some(thinking) = msg
-					.reasoning_content
-					.as_deref()
-					.filter(|t| has_words(t))
+				if let Some(thinking) = msg.reasoning_content.as_deref().filter(|t| has_words(t))
 				{
 					a.parts.push(Part::Reasoning {
 						text: thinking.to_string(),
@@ -410,14 +552,9 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 				if let Some(text) = msg.content.as_deref().filter(|c| has_words(c)) {
 					a.content.push_str(text);
 					match a.parts.last_mut() {
-						Some(Part::Text { text: t, full, .. }) => {
-							t.push_str(text);
-							full.push_str(text);
-						},
+						Some(Part::Text { text: t }) => t.push_str(text),
 						_ => a.parts.push(Part::Text {
 							text: text.to_string(),
-							full: text.to_string(),
-							segs: Vec::new(),
 						}),
 					}
 				}
@@ -467,11 +604,15 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 			},
 		}
 	}
-	flush(&mut current, &mut out);
-
-	// A view is a settled transcript: a call the tree never saw answered
-	// (a turn stopped between the call and its result) is over, not pending.
-	for m in &mut out {
+	// A run that holds no part is no message at all — the page it would sit in
+	// is not widened by it.
+	let mut m = current?;
+	if m.role == ViewRole::Assistant {
+		if m.parts.is_empty() {
+			return None;
+		}
+		// A view is a settled transcript: a call the tree never saw answered
+		// (a turn stopped between the call and its result) is over, not pending.
 		for p in &mut m.parts {
 			if let Part::Tools { tools } = p {
 				for t in tools {
@@ -480,21 +621,249 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 			}
 		}
 	}
+	Some(m)
+}
+
+/// The `limit` displayed messages of `path` immediately above `at` — the
+/// newest of them last, in order — with the displayed message just above
+/// *them* and whether anything displayed lies above **that**.
+///
+/// This is the fold both a page and the tail read by, and it is the rule
+/// [`Window`]'s three seam fields exist for: a message's span
+/// ([`span_at`]/`span_before`) is folded whole — a run is one message, never
+/// split — and a blank step is no message and is walked over, never counted,
+/// so a page's width is measured in what a device draws. `at` is a position
+/// where a message begins ([`span_at`]), or the path's end; `limit` of 0 gives
+/// an empty page with `before` the message above it (a centred page's
+/// `limit == 1`).
+fn page_above(
+	tree: &ConversationTree,
+	path: &[usize],
+	drawn: &std::collections::HashSet<&str>,
+	assistant: &str,
+	at: usize,
+	limit: usize,
+) -> (Vec<ViewMessage>, Option<ViewMessage>, bool) {
+	let fold = |span: std::ops::Range<usize>| fold_span(tree, path, span, drawn, assistant);
+	let mut head: Vec<ViewMessage> = Vec::new();
+	let mut before: Option<ViewMessage> = None;
+	let mut has_before = false;
+	let mut cursor = at;
+	while cursor > 0 {
+		let prev = span_before(tree, path, cursor).expect("above the start lies a span");
+		cursor = prev.start;
+		let Some(m) = fold(prev) else {
+			continue;
+		};
+		if head.len() < limit {
+			head.push(m);
+		} else if before.is_none() {
+			before = Some(m);
+		} else {
+			has_before = true;
+			break;
+		}
+	}
+	head.reverse();
+	(head, before, has_before)
+}
+
+/// Fold the visible path into displayed messages. `upto` is the node a
+/// running turn continues from — the turn's own words past it ride `pending`,
+/// while a person's message that landed there is shown ([`path_under_turn`]).
+pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> {
+	// One read of the knob for the whole transcript.
+	let assistant = assistant_name();
+	let path = path_under_turn(tree, upto);
+	// The keys this view draws: what a reply's `node` can be tapped to. A target
+	// that is not here reads `gone` ([`reply_view`]). The **whole** path's keys,
+	// never a page's: [`project_window`] resolves against the same set.
+	let drawn: std::collections::HashSet<&str> =
+		path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
+
+	let mut out = Vec::new();
+	let mut at = 0;
+	while at < path.len() {
+		let span = span_at(tree, &path, at);
+		if let Some(m) = fold_span(tree, &path, span.clone(), &drawn, &assistant) {
+			out.push(m);
+		}
+		// A message is whole however many nodes it took: the next one begins
+		// where this one ended.
+		at = span.end;
+	}
 	out
 }
 
-/// `running`: `None` when no turn runs; when one does, the key of the node
-/// it continues from (the cut) and what it has said so far. Cutting at the
-/// anchor is the dedupe: whatever the turn already saved sits below it, so
-/// a node lives in `messages` or in `pending`, never both.
+/// One page of a long chat: the messages around a key the caller named, the
+/// neighbour above it for context, and the two edges that say whether the log
+/// continues.
+///
+/// **The three fields around `messages` are the seams, not decoration.** A
+/// page's first message is not the log's first, so a client feeds `before`
+/// into `lib/time.js::day_labels`, `lib/runs.js::time_marks` and its run-head
+/// test — without it the page's first message earns a day label, a burst clock
+/// and (in a room) a re-owed name it did not earn — and the sticky row
+/// (`Log.svelte::on_scroll`) can stand down only while its own day row is on
+/// screen, so a page that dropped the row would say the day twice. A window
+/// carries its predecessor rather than relaxing those rules.
+/// `has_before` and `has_after` say whether the path continues past what the
+/// page — and `before` — hold, which is what a "load earlier/later" reads.
+#[derive(Debug, Clone)]
+pub struct Window {
+	pub messages: Vec<ViewMessage>,
+	/// The displayed message just above the window's first: context for the day
+	/// label and the burst clock, never drawn. `None` when the window reaches
+	/// the start of the path.
+	pub before: Option<ViewMessage>,
+	/// Whether the path holds a displayed message above `before`.
+	pub has_before: bool,
+	/// Whether the path holds a displayed message below the window's last.
+	pub has_after: bool,
+}
+
+/// The page holding `anchor`, `limit` displayed messages wide, centred on it
+/// and clamped at either end: about half the limit above it and the rest
+/// below, so a page near the start or the end of the path is shorter than
+/// `limit` rather than slid away from its anchor.
+///
+/// **Displayed messages, never raw nodes**: an assistant run is one message
+/// (`fold_span`) and a page keeps whole messages, so a boundary that would
+/// land inside a run never does. The fold is run over the page's own spans and
+/// the messages above it that the walk looks up; only the path is walked whole,
+/// cheaply, because a reply's `gone` is a question about the path
+/// ([`ReplyView`]).
+///
+/// `None` when the anchor is not a message this view draws — a key off the
+/// path the view folds, a key naming nothing, or a node the fold draws no
+/// message for (a blank step). The caller answers for that
+/// ([`ReplyView`]'s `gone`); a window is never silently the tail.
+///
+/// `upto` is the same cut [`project`] takes, so a windowed device and the tail
+/// agree about a running turn: **a window carries no turn**, and `pending` is
+/// not this function's business.
+///
+/// A `limit` of 0 is a caller error and **reads as 1**: a window always holds
+/// the anchor's own message, never an empty page a device would draw as
+/// "nothing here".
+pub fn project_window(
+	tree: &ConversationTree,
+	upto: Option<&str>,
+	anchor: &str,
+	limit: usize,
+) -> Option<Window> {
+	let limit = limit.max(1);
+	let half = limit / 2;
+	let assistant = assistant_name();
+	let path = path_under_turn(tree, upto);
+	// **The whole path's keys**, never a page's: a reply whose target sits in
+	// another page still resolves — the address is on the path the view folds
+	// (`view::ReplyView`).
+	let drawn: std::collections::HashSet<&str> =
+		path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
+	let at = path.iter().position(|&i| tree.nodes[i].key == anchor)?;
+	let held = span_at(tree, &path, at);
+	let fold =
+		|span: std::ops::Range<usize>| fold_span(tree, &path, span, &drawn, &assistant);
+	// The anchor must name a message this view draws, or there is no page to
+	// open around it.
+	fold(held.clone())?;
+
+	// Up from the anchor's message: the first `half` displayed messages are the
+	// page's head, the next one above is `before`, and one above *that* is what
+	// `has_before` says ([`page_above`]).
+	let (mut messages, before, has_before) =
+		page_above(tree, &path, &drawn, &assistant, held.start, half);
+
+	// The page itself: the head, the anchor's message, and then as many of the
+	// path's remaining messages as the limit holds.
+	let mut end = held.start;
+	while end < path.len() && messages.len() < limit {
+		let span = span_at(tree, &path, end);
+		end = span.end;
+		if let Some(m) = fold(span) {
+			messages.push(m);
+		}
+	}
+	// Anything displayed below the page's last message.
+	let mut has_after = false;
+	let mut below = end;
+	while below < path.len() {
+		let span = span_at(tree, &path, below);
+		below = span.end;
+		if fold(span).is_some() {
+			has_after = true;
+			break;
+		}
+	}
+
+	Some(Window {
+		messages,
+		before,
+		has_before,
+		has_after,
+	})
+}
+
+/// **The newest page**: the last `limit` displayed messages of the read, their
+/// predecessor carried and `has_after` false — a tail is where the turn lives.
+///
+/// This is the read a device parked at the bottom wants on every ping
+/// (`PING_EVERY`, `crate::turns`): the whole path re-folded and re-shipped is
+/// ~149 KiB of JSON per device per ping on the owner's biggest chat, while a
+/// screen shows a screenful. **The same rules as [`project_window`]** — a page
+/// is measured in displayed messages and never splits an assistant run
+/// ([`span_at`]/[`fold_span`]) — and the same `upto` cut, so the tail page and
+/// the whole view agree about a running turn.
+///
+/// It is **not a centred window clamped at the end**: a `limit` of `n` here is
+/// the newest `n`, never `n/2`. A `limit` past the path is the whole read —
+/// every message, `before: None`, `has_before: false` — which is byte for byte
+/// what [`transcript`] folds. `limit` of 0 reads as 1
+/// ([`project_window`]'s own zero rule): a tail page always holds the newest
+/// message, never an empty page a device would draw as "nothing here".
+pub fn project_tail_window(
+	tree: &ConversationTree,
+	upto: Option<&str>,
+	limit: usize,
+) -> Window {
+	let limit = limit.max(1);
+	let assistant = assistant_name();
+	let path = path_under_turn(tree, upto);
+	// **The whole path's keys**, never a page's: a reply whose target sits in
+	// another page still resolves — the address is on the path the view folds
+	// (`view::ReplyView`).
+	let drawn: std::collections::HashSet<&str> =
+		path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
+	let (messages, before, has_before) =
+		page_above(tree, &path, &drawn, &assistant, path.len(), limit);
+	Window {
+		messages,
+		before,
+		has_before,
+		// The tail: nothing displayed lies below it, which is what makes it the
+		// page `pending` may ride ([`transcript_tail_window`]).
+		has_after: false,
+	}
+}
+
+/// The cut a read takes from the turn registry: `None` when no turn runs;
+/// when one does, the key of the node it continues from (the cut) and what it
+/// has said so far. Cutting at the anchor is the dedupe: whatever the turn
+/// already saved sits below it, so a node lives in `messages` or in `pending`,
+/// never both.
+fn turn_cut(running: Option<(Option<&str>, Pending)>) -> (Option<&str>, Option<Pending>) {
+	match running {
+		Some((upto, pending)) => (upto, Some(pending)),
+		None => (None, None),
+	}
+}
+
 pub fn transcript(
 	tree: &ConversationTree,
 	running: Option<(Option<&str>, Pending)>,
 ) -> Transcript {
-	let (upto, pending) = match running {
-		Some((upto, pending)) => (upto, Some(pending)),
-		None => (None, None),
-	};
+	let (upto, pending) = turn_cut(running);
 	Transcript {
 		id: tree.id.clone(),
 		seq: tree.metrics.seq,
@@ -503,6 +872,82 @@ pub fn transcript(
 		effort_used: tree.metrics.effort_used.clone(),
 		head: tree.head_idx().map(|i| tree.nodes[i].key.clone()),
 		messages: project(tree, upto),
+		// The whole view **is** the whole read: nothing above it, nothing
+		// below it — an honest pair of edges, not a page pretending to be one.
+		before: None,
+		has_before: false,
+		has_after: false,
+		pending,
+	}
+}
+
+/// The transcript view **of a page**: [`project_window`]'s page around
+/// `anchor`, with the same header, turn cut and `seq` as [`transcript`].
+///
+/// **`pending` rides only a page that holds the tail** (`has_after == false`).
+/// While a turn runs it pings `conversations/<id>` at ~4/s, and every ping is a
+/// refetch: a reader parked in old history must not be dragged to the bottom
+/// because a turn they cannot see said another word. A page whose last message
+/// is the path's own last reads the turn exactly as the whole view does —
+/// `upto` is the same anchor cut [`project_window`] takes, so the page and the
+/// tail agree about it.
+///
+/// `seq` stays the conversation's own fact count: a page does not redefine it.
+///
+/// `None` when `anchor` names no message this view draws (a key off the path
+/// the view folds, a key naming nothing, a blank step) — the door answers with
+/// a sentence naming the key, never silently the tail (`crate::socket::dispatch`).
+/// `limit` is [`project_window`]'s own: 0 reads as a page of one.
+pub fn transcript_window(
+	tree: &ConversationTree,
+	running: Option<(Option<&str>, Pending)>,
+	anchor: &str,
+	limit: usize,
+) -> Option<Transcript> {
+	let (upto, pending) = turn_cut(running);
+	let window = project_window(tree, upto, anchor, limit)?;
+	Some(page_transcript(tree, pending, window))
+}
+
+/// **The transcript view of the tail**: [`project_tail_window`]'s newest page,
+/// with the same header, turn cut and `seq` as [`transcript`] — the read
+/// `{"limit": <n>}` answers with no `around` (`crate::socket::dispatch`).
+///
+/// `pending` rides it: a tail page holds the path's own last message, which is
+/// exactly where the turn is, so it reads as the whole view does. A `limit`
+/// past the path is the whole view byte for byte — same messages, no `before`,
+/// both edges false — which is the whole view's own answer.
+/// `limit` of 0 reads as 1 ([`project_tail_window`]).
+pub fn transcript_tail_window(
+	tree: &ConversationTree,
+	running: Option<(Option<&str>, Pending)>,
+	limit: usize,
+) -> Transcript {
+	let (upto, pending) = turn_cut(running);
+	page_transcript(tree, pending, project_tail_window(tree, upto, limit))
+}
+
+/// The transcript view of a folded page — [`transcript`]'s header and `seq`,
+/// and the turn rule both page reads share: `pending` rides **only** a page
+/// that holds the tail (`has_after == false`), because the turn's ~4/s pings
+/// must not drag a reader parked in old history to the bottom.
+fn page_transcript(
+	tree: &ConversationTree,
+	pending: Option<Pending>,
+	window: Window,
+) -> Transcript {
+	let pending = if window.has_after { None } else { pending };
+	Transcript {
+		id: tree.id.clone(),
+		seq: tree.metrics.seq,
+		title: title(tree),
+		effort: tree.metrics.effort.clone(),
+		effort_used: tree.metrics.effort_used.clone(),
+		head: tree.head_idx().map(|i| tree.nodes[i].key.clone()),
+		messages: window.messages,
+		before: window.before,
+		has_before: window.has_before,
+		has_after: window.has_after,
 		pending,
 	}
 }
@@ -558,21 +1003,7 @@ fn last_message(tree: &ConversationTree, assistant: &str) -> Option<Last> {
 		.rev()
 		.map(|i| &tree.nodes[i])
 		.find(|node| matches!(node.message.role, Role::User | Role::Assistant))?;
-	let said = node
-		.message
-		.content
-		.as_deref()
-		.map(str::trim)
-		.filter(|c| !c.is_empty())
-		.map(|c| truncate_preview(c, PREVIEW_CHARS))
-		.or_else(|| {
-			node
-				.message
-				.attachments
-				.first()
-				.map(|file| truncate_preview(file.name.trim(), PREVIEW_CHARS))
-		})
-		.unwrap_or_default();
+	let said = preview_of(&node.message, PREVIEW_CHARS);
 	Some(Last {
 		author: node.author.clone(),
 		name: named(assistant, node.message.role, &node.author),
@@ -795,14 +1226,125 @@ mod tests {
 				"find_photos",
 			)]),
 		);
-		let r1 = t.add_node(
-			Some(a1),
-			Message::tool("jarob", "[1]".into()),
-		);
+		let r1 = t.add_node(Some(a1), Message::tool("jarob", "[1]".into()));
 		let a2 = t.add_node(Some(r1), Message::assistant(Some("Found it".into())));
 		let u2 = t.add_node(Some(a2), Message::user("thanks"));
 		t.add_node(Some(u2), Message::assistant(Some("Bye".into())));
 		t
+	}
+
+	/// **A reply bar resolves what it answers, and never carries it whole.**
+	/// `reply_to` is a node key the view resolves (`Message::reply_to`): the bar
+	/// gets the target's speaker and one line of its words — a *preview*, so a
+	/// long target is cut to the row's own [`PREVIEW_CHARS`] and the full
+	/// message stays where it is.
+	#[test]
+	fn a_reply_bar_resolves_its_target_as_a_preview() {
+		let mut t = ConversationTree::new("reply_view".into(), ClientMetrics::default());
+		let u1 = t.add_node(None, Message::user("which lake photo?"));
+		let long = format!(
+			"{}\nthe rest of it",
+			"the lake one is from 2019 ".repeat(12)
+		);
+		let a1 = t.add_node(Some(u1), Message::assistant(Some(long.clone())));
+		let answered = t.nodes[a1].key.clone();
+		let u2 = t.add_node(Some(a1), Message {
+			reply_to: Some(answered.clone()),
+			..Message::user("yes, the boat one")
+		});
+		t.nodes[u2].author = "sara".into();
+		t.nodes[a1].author = "box".into();
+
+		let msgs = project(&t, None);
+		let bar = msgs[2].reply.as_ref().expect("the reply resolves");
+		assert_eq!(
+			bar.node, answered,
+			"the tap's address is the key it was given"
+		);
+		assert!(!bar.gone);
+		assert_eq!(bar.author.as_deref(), Some(assistant_name().as_str()));
+		let preview = bar.preview.as_deref().unwrap();
+		assert!(
+			preview.starts_with("the lake one is from 2019"),
+			"one line of the target's own words: {preview:?}"
+		);
+		assert!(preview.ends_with("..."), "cut, and said so: {preview:?}");
+		assert!(
+			preview.chars().count() <= PREVIEW_CHARS + 3,
+			"the row's own cap: {preview:?}"
+		);
+		assert!(!preview.contains('\n'), "one line: {preview:?}");
+		assert!(
+			!preview.contains("the rest of it"),
+			"a preview is not a stand-in: {preview:?}"
+		);
+
+		// A message with no words previews its first file, the way a drawer
+		// row does.
+		let filed = t.add_node(
+			Some(u2),
+			Message::user("").with_attachments(vec![file("boat.png")]),
+		);
+		t.nodes[filed].author = "sara".into();
+		let u3 = t.add_node(Some(filed), Message {
+			reply_to: Some(t.nodes[filed].key.clone()),
+			..Message::user("that one")
+		});
+		t.nodes[u3].author = "sara".into();
+		let msgs = project(&t, None);
+		assert_eq!(
+			msgs[4].reply.as_ref().unwrap().preview.as_deref(),
+			Some("boat.png")
+		);
+		assert_eq!(
+			msgs[4].reply.as_ref().unwrap().author.as_deref(),
+			Some("sara"),
+			"a person's name is the one the transcript uses"
+		);
+	}
+
+	/// **A target the view does not draw reads `gone`** — with every field still
+	/// there, so a device reads one shape. A delete keeps the node in the tree
+	/// and moves the read past it (`ConversationTree::drop_message`), so the
+	/// question is the folded path, never the tree at large.
+	#[test]
+	fn a_reply_to_a_message_the_view_does_not_draw_reads_gone() {
+		let mut t = ConversationTree::new("reply_gone".into(), ClientMetrics::default());
+		let u1 = t.add_node(None, Message::user("which lake photo?"));
+		let a1 = t.add_node(
+			Some(u1),
+			Message::assistant(Some("the lake one is from 2019".into())),
+		);
+		let answered = t.nodes[a1].key.clone();
+		let u2 = t.add_node(Some(a1), Message {
+			reply_to: Some(answered.clone()),
+			..Message::user("yes, the boat one")
+		});
+		t.nodes[u2].author = "sara".into();
+
+		// Delete the answer the reply points at: its tail (the reply) stays on
+		// the read, the answer is left on the branch the delete made.
+		assert!(t.drop_message(&answered));
+		let msgs = project(&t, None);
+		assert_eq!(msgs.len(), 2, "the ask, then the reply: {:?}", msgs);
+		let bar = msgs[1].reply.as_ref().expect("the key is still kept");
+		assert_eq!(bar.node, answered, "the address is the key it was given");
+		assert!(bar.gone, "a tap that cannot land says so");
+		assert_eq!(bar.author, None);
+		assert_eq!(bar.preview, None);
+
+		// A key that names nothing at all has the same shape.
+		let mut t2 = ConversationTree::new("reply_missing".into(), ClientMetrics::default());
+		let n = t2.add_node(None, Message {
+			reply_to: Some("nope".into()),
+			..Message::user("who?")
+		});
+		t2.nodes[n].author = "sara".into();
+		let bar = project(&t2, None)[0].reply.clone().expect("a bar");
+		assert!(bar.gone);
+		assert_eq!(bar.node, "nope");
+		assert_eq!(bar.author, None);
+		assert_eq!(bar.preview, None);
 	}
 
 	#[test]
@@ -830,6 +1372,71 @@ mod tests {
 		}
 		assert!(matches!(&a.parts[2], Part::Text { text, .. } if text == "Found it"));
 		assert_eq!(msgs[3].content, "Bye");
+	}
+
+	/// **The words cross the wire once, in the part.** The message carries them
+	/// a second time as `content`'s concatenation (copy and the echo path read
+	/// it), and never a third: a text part used to spell the same string again in
+	/// `full` and a `segs` nobody read — a whole extra copy of her words. This
+	/// pins the shape (equality on the part's JSON) *and* the cost (the count in
+	/// the serialized message). Before the cut the words stood three times —
+	/// ≈74 KiB of the owner's biggest chat's ≈149 KiB of JSON, per device per
+	/// ping (`.mush/scratch/tavla_recon.md` §4, R1).
+	#[test]
+	fn a_text_part_spells_the_words_once() {
+		let t = tree();
+		let a = &project(&t, None)[1];
+		assert_eq!(
+			serde_json::to_value(&a.parts[0]).unwrap(),
+			serde_json::json!({"kind": "text", "text": "Let me look. "}),
+			"a settled text part is exactly its words: {:?}",
+			a.parts[0]
+		);
+		let wire = serde_json::to_string(a).unwrap();
+		assert_eq!(
+			wire.matches("Found it").count(),
+			2,
+			"once in the part, once in `content` — no third copy: {wire}"
+		);
+		// The cost this message's own JSON pays for the two dead fields, for the
+		// record: `,\"full\":\"…\",\"segs\":[]` is 20 bytes of key and
+		// punctuation around every text part's words — this message was 362 bytes
+		// before the cut and is 301 now.
+	}
+
+	/// **The cut is `Text`'s two dead fields, nothing else** (`Part::Text`): a
+	/// reasoning part and a tool part serialize exactly as they did before the
+	/// cut, so the client's ledger and its chips read the same JSON.
+	#[test]
+	fn a_reasoning_part_and_a_tool_part_are_unchanged() {
+		let mut t = ConversationTree::new("view_cut".into(), ClientMetrics::default());
+		let u = t.add_node(None, Message::user("draw me a cat"));
+		let a1 = t.add_node(
+			Some(u),
+			Message::assistant_tool_calls(Some("On it. ".into()), vec![call(
+				"bafoj",
+				"gen_image",
+			)])
+			.with_reasoning(Some("a cat, then another".into())),
+		);
+		t.add_node(Some(a1), Message::tool("bafoj", "[1]".into()));
+
+		let a = &project(&t, None)[1];
+		assert_eq!(
+			serde_json::to_value(&a.parts[0]).unwrap(),
+			serde_json::json!({"kind": "reasoning", "text": "a cat, then another"})
+		);
+		assert_eq!(
+			serde_json::to_value(&a.parts[1]).unwrap(),
+			serde_json::json!({"kind": "text", "text": "On it. "})
+		);
+		assert_eq!(
+			serde_json::to_value(&a.parts[2]).unwrap(),
+			serde_json::json!({"kind": "tools", "tools": [{
+				"id": "bafoj", "name": "gen_image", "arguments": "{}",
+				"result": "[1]", "done": true
+			}]})
+		);
 	}
 
 	/// **A blank step is no part** (the owner's report, 2026-10-04: an empty plate
@@ -862,7 +1469,10 @@ mod tests {
 			"{:?}",
 			a.parts
 		);
-		assert_eq!(a.content, "Here it is.\n", "her words, and none of the blank");
+		assert_eq!(
+			a.content, "Here it is.\n",
+			"her words, and none of the blank"
+		);
 	}
 
 	/// A pending as a turn would hand out, for view tests: message-shaped,
@@ -877,10 +1487,9 @@ mod tests {
 			at: 0,
 			parts: vec![Part::Text {
 				text: text.to_string(),
-				full: text.to_string(),
-				segs: Vec::new(),
 			}],
 			attachments: Vec::new(),
+			reply: None,
 		}
 	}
 
@@ -1079,6 +1688,39 @@ mod tests {
 		assert!(v.pending.is_none());
 		assert_eq!(v.messages.len(), 4);
 		assert_eq!(v.seq, 3, "the view carries the file's version");
+	}
+
+	/// **A page's turn is the tail's alone** ([`transcript_window`]): a page that
+	/// holds the path's last message carries `pending` exactly as the whole view
+	/// does, and a page parked in old history carries `null` however loudly the
+	/// turn pings — a reader in old history is never dragged to the bottom.
+	#[test]
+	fn a_page_carries_the_turn_only_when_it_holds_the_tail() {
+		let t = chat(4);
+		let head = key_of(&t, "answer 3");
+		let running = || Some((Some(head.as_str()), pending("zumiv", "half an answer")));
+
+		// The page holding the newest message is the tail: the turn rides.
+		let page = transcript_window(&t, running(), &head, 3).expect("on the path");
+		assert_eq!(page.messages.last().unwrap().node, head);
+		assert!(!page.has_after, "the page reaches the path's end");
+		assert_eq!(
+			page.pending.as_ref().map(|p| p.content.as_str()),
+			Some("half an answer")
+		);
+
+		// A page around an old key does not hold the tail: no turn.
+		let old = key_of(&t, "question 0");
+		let page = transcript_window(&t, running(), &old, 2).expect("on the path");
+		assert!(page.has_after, "the path goes on below the page");
+		assert!(page.pending.is_none(), "old history carries no ghost");
+		assert_eq!(
+			page.seq, t.metrics.seq,
+			"a page keeps the conversation's own count"
+		);
+
+		// A key that names nothing is no page at all — the door answers for it.
+		assert!(transcript_window(&t, None, "zzzzz", 4).is_none());
 	}
 
 	#[test]
@@ -1352,5 +1994,368 @@ mod tests {
 
 		assert!(find_fold("un café", "").is_none(), "nothing to look for");
 		assert!(find_fold("", "café").is_none());
+	}
+
+	// ── The window: one page around a key (recon §5, §6) ──────────────────
+
+	/// A chat of `turns` questions, each answered: 2·`turns` displayed
+	/// messages, so a page can be told apart from the run of nodes it covers.
+	fn chat(turns: usize) -> ConversationTree {
+		let mut t = ConversationTree::new("window_test".into(), ClientMetrics::default());
+		let mut parent = None;
+		for i in 0..turns {
+			let u = t.add_node(parent, Message::user(format!("question {i}")));
+			let a = t.add_node(Some(u), Message::assistant(Some(format!("answer {i}"))));
+			parent = Some(a);
+		}
+		t
+	}
+
+	/// The key of the message whose words are `said` — a test's own address
+	/// into a chat it built.
+	fn key_of(t: &ConversationTree, said: &str) -> String {
+		t.nodes
+			.iter()
+			.find(|n| n.message.content.as_deref() == Some(said))
+			.unwrap_or_else(|| panic!("nothing said {said:?}"))
+			.key
+			.clone()
+	}
+
+	/// A page's words, in order.
+	fn said(w: &Window) -> Vec<&str> {
+		w.messages.iter().map(|m| m.content.as_str()).collect()
+	}
+
+	/// **A window is measured in displayed messages, never raw nodes**: the
+	/// assistant run `project` accumulates into one message is one message in a
+	/// page too, and it comes whole — a boundary never lands inside it.
+	#[test]
+	fn a_window_is_measured_in_messages_and_never_splits_a_run() {
+		// user → assistant("Let me look" + call) → tool → assistant("Found it")
+		// is four nodes and one displayed message.
+		let t = tree();
+		assert_eq!(project(&t, None).len(), 4, "the run is one of them");
+
+		let w = project_window(&t, None, &t.nodes[0].key, 2).expect("the first message");
+		assert_eq!(
+			w.messages.len(),
+			2,
+			"two messages over four nodes: {:?}",
+			said(&w)
+		);
+		assert_eq!(said(&w), [
+			"find the lake photo\nplease",
+			"Let me look. Found it"
+		]);
+		assert_eq!(w.messages[1].parts.len(), 3, "the run came whole");
+		assert_eq!(w.messages[1].node, t.nodes[3].key, "keyed by its last node");
+
+		// An anchor on a node *inside* the run draws the run, not the step.
+		let w = project_window(&t, None, &t.nodes[2].key, 1).expect("the run holds it");
+		assert_eq!(said(&w), ["Let me look. Found it"]);
+		assert_eq!(w.messages[0].node, t.nodes[3].key);
+	}
+
+	/// **The anchor's message is always inside**, about half the limit above it
+	/// and the rest below, and a page near an end of the path is clamped
+	/// shorter rather than slid: the anchor stays where it says.
+	#[test]
+	fn a_window_is_centred_on_its_anchor_and_clamped_at_either_end() {
+		let t = chat(6);
+		let anchor = key_of(&t, "question 3");
+		let w = project_window(&t, None, &anchor, 4).expect("on the path");
+		assert_eq!(said(&w), [
+			"question 2",
+			"answer 2",
+			"question 3",
+			"answer 3"
+		]);
+		assert_eq!(w.messages[2].node, anchor, "two above it, one below");
+
+		// The start of the path: the page opens at the first message.
+		let w = project_window(&t, None, &key_of(&t, "question 0"), 4).expect("on the path");
+		assert_eq!(said(&w), [
+			"question 0",
+			"answer 0",
+			"question 1",
+			"answer 1"
+		]);
+		assert!(w.before.is_none(), "nothing above the page");
+		assert!(!w.has_before);
+		assert!(w.has_after, "the path goes on below it");
+
+		// The end: the page is short, and the anchor is still its last word.
+		let last = key_of(&t, "answer 5");
+		let w = project_window(&t, None, &last, 4).expect("on the path");
+		assert_eq!(said(&w), ["answer 4", "question 5", "answer 5"]);
+		assert_eq!(w.messages.last().unwrap().node, last);
+		assert!(w.has_before);
+		assert!(!w.has_after, "the path ends here");
+	}
+
+	/// **`before` is the displayed message immediately above the page** — one
+	/// message even when a run took three nodes — and `has_before` is about the
+	/// message above *it*: the context `lib/time.js::day_labels`,
+	/// `lib/runs.js::time_marks` and `Log.svelte::on_scroll` need so a window's
+	/// first message does not earn a boundary row it did not earn, and the
+	/// sticky row does not say the day twice (recon R27).
+	#[test]
+	fn a_window_carries_the_message_above_it_and_the_two_edges() {
+		let t = tree();
+		let anchor = t.nodes[4].key.clone(); // "thanks"
+
+		// A page of one: the message above it is the run, whole.
+		let w = project_window(&t, None, &anchor, 1).expect("on the path");
+		assert_eq!(said(&w), ["thanks"]);
+		let before = w.before.as_ref().expect("the run sits above the page");
+		assert_eq!(before.node, t.nodes[3].key, "the run's own last node");
+		assert_eq!(before.content, "Let me look. Found it");
+		assert_eq!(before.parts.len(), 3, "carried whole, not as a node");
+		assert!(w.has_before, "the first question is above it");
+		assert!(w.has_after, "the answer after the page");
+
+		// `has_before` is about `before`'s own neighbour: at the second message
+		// of the path there is a `before`, and nothing above it.
+		let w = project_window(&t, None, &anchor, 3).expect("on the path");
+		assert_eq!(said(&w), ["Let me look. Found it", "thanks", "Bye"]);
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("find the lake photo\nplease"),
+			"the page's own neighbour"
+		);
+		assert!(!w.has_before, "nothing sits above that one");
+		assert!(!w.has_after, "the page reaches the end");
+
+		// The page at the very start of the path has no `before` at all.
+		let w = project_window(&t, None, &t.nodes[0].key, 1).expect("on the path");
+		assert!(w.before.is_none());
+		assert!(!w.has_before);
+		assert!(w.has_after);
+	}
+
+	/// **A reply resolves against the whole path this view folds, never against
+	/// the page**: a bar whose target sits in another page still reads
+	/// `gone: false`, because the address is on the path (`view::ReplyView`). A
+	/// target dropped or forked away reads `gone: true` exactly as the tail
+	/// reads it — the windowed fold resolves against the path's own key set.
+	#[test]
+	fn a_window_resolves_a_reply_against_the_path_not_the_page() {
+		let mut t = ConversationTree::new("window_reply".into(), ClientMetrics::default());
+		let q0 = t.add_node(None, Message::user("which lake photo?"));
+		let a0 = t.add_node(
+			Some(q0),
+			Message::assistant(Some("the one from 2019".into())),
+		);
+		let target = t.nodes[a0].key.clone();
+		let mut parent = a0;
+		for i in 0..4 {
+			let q = t.add_node(Some(parent), Message::user(format!("aside {i}")));
+			let a = t.add_node(Some(q), Message::assistant(Some(format!("sure {i}"))));
+			parent = a;
+		}
+		let reply = t.add_node(Some(parent), Message {
+			reply_to: Some(target.clone()),
+			..Message::user("yes, that one")
+		});
+		let reply_key = t.nodes[reply].key.clone();
+
+		let w = project_window(&t, None, &reply_key, 3).expect("on the path");
+		assert!(
+			w.messages.iter().all(|m| m.node != target),
+			"the target is pages above this one: {:?}",
+			said(&w)
+		);
+		let bar = w
+			.messages
+			.iter()
+			.find(|m| m.node == reply_key)
+			.expect("the anchor's message is in its own page")
+			.reply
+			.as_ref()
+			.expect("the bar is still there");
+		assert!(!bar.gone, "the address is on the path the view folds");
+		assert_eq!(bar.node, target);
+		assert!(bar.preview.is_some(), "and it still resolves");
+
+		// Dropped: the target is off the path, and the page says `gone` the way
+		// the tail does.
+		assert!(t.drop_message(&target));
+		let w = project_window(&t, None, &reply_key, 3).expect("on the path");
+		let bar = w
+			.messages
+			.iter()
+			.find(|m| m.node == reply_key)
+			.unwrap()
+			.reply
+			.clone()
+			.unwrap();
+		assert!(bar.gone);
+		assert_eq!(bar.author, None);
+		assert_eq!(bar.preview, None);
+		let tail = project(&t, None);
+		assert_eq!(
+			tail.last().unwrap().reply.as_ref().unwrap().gone,
+			bar.gone,
+			"the page and the tail fold the same path"
+		);
+	}
+
+	/// **A window carries no turn** (`pending` is the tail's business): `upto`
+	/// is the same cut [`project`] takes, so a windowed device and the tail
+	/// agree about a running turn — the person's message above the cut stays,
+	/// the turn's own words past it do not.
+	#[test]
+	fn a_window_takes_the_same_cut_as_the_tail_and_carries_no_turn() {
+		let t = tree();
+		let anchor = t.nodes[4].key.clone(); // "thanks"
+		let w = project_window(&t, Some(&anchor), &anchor, 8).expect("on the path");
+		let tail = project(&t, Some(&anchor));
+		assert_eq!(w.messages.len(), tail.len());
+		assert_eq!(
+			w.messages
+				.iter()
+				.map(|m| m.node.clone())
+				.collect::<Vec<_>>(),
+			tail.iter().map(|m| m.node.clone()).collect::<Vec<_>>(),
+			"the page and the tail fold the same cut"
+		);
+		assert_eq!(w.messages.last().unwrap().content, "thanks");
+		assert!(
+			w.messages.iter().all(|m| m.content != "Bye"),
+			"the turn's own words past the cut ride `pending`, never a page"
+		);
+	}
+
+	/// `limit == 0` is a caller error and reads as one message: a page always
+	/// holds the anchor's own, never an empty window a device would draw as
+	/// "nothing here".
+	#[test]
+	fn a_zero_limit_is_a_window_of_one() {
+		let t = chat(3);
+		let anchor = key_of(&t, "answer 1");
+		let w = project_window(&t, None, &anchor, 0).expect("on the path");
+		assert_eq!(said(&w), ["answer 1"]);
+		assert_eq!(w.messages[0].node, anchor);
+	}
+
+	/// A node the fold draws no message for takes no slot in a page: a system
+	/// note is not something anybody said, so a window around a later message
+	/// does not widen to hold it.
+	#[test]
+	fn a_node_that_is_no_message_does_not_take_a_place_in_a_page() {
+		let mut t = ConversationTree::new("window_note".into(), ClientMetrics::default());
+		let first = t.add_node(None, Message::user("hello"));
+		let note = t.add_node(Some(first), Message::system("a note to the box"));
+		let again = t.add_node(Some(note), Message::user("again"));
+		let last = t.add_node(Some(again), Message::assistant(Some("sure".into())));
+		// The read goes through the note, so it is on the path — it is just not
+		// a message.
+		t.set_head(Some(last));
+		assert_eq!(project(&t, None).len(), 3, "two people and an answer");
+
+		let w = project_window(&t, None, &t.nodes[last].key, 2).expect("on the path");
+		assert_eq!(said(&w), ["again", "sure"], "the note took no place");
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("hello"),
+			"the message above the page is the person's, not the note"
+		);
+		assert!(!w.has_before, "nothing is above that one");
+	}
+
+	/// **A window is never silently the tail**: an anchor that is not a message
+	/// this view draws is `None`, and the caller answers for it
+	/// (`view::ReplyView`'s `gone`).
+	#[test]
+	fn an_anchor_that_is_no_drawn_message_is_no_window() {
+		// A branch the head left behind: in the tree, not in the chat.
+		let mut t = tree();
+		let branch = t.add_node(Some(3), Message::assistant(Some("a branch".into())));
+		t.set_head(Some(5));
+		assert!(project_window(&t, None, &t.nodes[branch].key, 4).is_none());
+
+		// A key that names nothing at all.
+		assert!(project_window(&t, None, "zzzzz", 4).is_none());
+
+		// A node the fold draws no message for: a blank step is no part, so
+		// there is no message holding it.
+		let mut t = ConversationTree::new("window_blank".into(), ClientMetrics::default());
+		let u = t.add_node(None, Message::user("hello"));
+		let blank = t.add_node(Some(u), Message::assistant(None));
+		assert_eq!(project(&t, None).len(), 1, "the blank step folds away");
+		assert!(project_window(&t, None, &t.nodes[blank].key, 4).is_none());
+	}
+
+	/// **A tail page is the newest messages, never a centred page clamped at the
+	/// end**: a `limit` of `n` is the newest `n` — not `n/2` — carrying the message
+	/// above the page and `has_after` false, and a `limit` past the path is the
+	/// whole read with nothing above it (`view::project_tail_window`).
+	#[test]
+	fn a_tail_window_is_the_newest_messages_and_never_a_centred_page() {
+		let t = chat(6);
+		let w = project_tail_window(&t, None, 4);
+		assert_eq!(said(&w), [
+			"question 4",
+			"answer 4",
+			"question 5",
+			"answer 5"
+		]);
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("answer 3"),
+			"the message above the page"
+		);
+		assert!(w.has_before);
+		assert!(!w.has_after, "a tail page is where the turn lives");
+
+		// A limit the path cannot fill is the whole read: every message, nothing
+		// above them, both edges false — the tail's own.
+		let whole = project(&t, None);
+		let w = project_tail_window(&t, None, 50);
+		assert_eq!(
+			said(&w),
+			whole.iter().map(|m| m.content.as_str()).collect::<Vec<_>>()
+		);
+		assert!(w.before.is_none());
+		assert!(!w.has_before);
+		assert!(!w.has_after);
+
+		// Zero reads as one, the newest message — `project_window`'s own rule.
+		let w = project_tail_window(&t, None, 0);
+		assert_eq!(said(&w), ["answer 5"]);
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("question 5")
+		);
+	}
+
+	/// **The tail page measures in displayed messages and never splits a run**,
+	/// exactly as a centred page does: a chat whose newest message is the second
+	/// node of an assistant run takes the whole run as one message.
+	#[test]
+	fn a_tail_window_never_splits_a_run() {
+		let mut t = ConversationTree::new("tail_run".into(), ClientMetrics::default());
+		let u = t.add_node(None, Message::user("look"));
+		let a1 = t.add_node(
+			Some(u),
+			Message::assistant_tool_calls(Some("Let me look. ".into()), vec![call(
+				"jarob",
+				"find_photos",
+			)]),
+		);
+		let r = t.add_node(Some(a1), Message::tool("jarob", "[1]".into()));
+		let a2 = t.add_node(Some(r), Message::assistant(Some("Found it".into())));
+
+		let w = project_tail_window(&t, None, 1);
+		assert_eq!(said(&w), ["Let me look. Found it"], "the run, whole");
+		assert_eq!(w.messages.len(), 1, "four nodes, one displayed message");
+		assert_eq!(
+			w.messages[0].node, t.nodes[a2].key,
+			"keyed by its last node"
+		);
+		assert_eq!(w.before.as_ref().map(|m| m.content.as_str()), Some("look"));
+		assert!(!w.has_before);
+		assert!(!w.has_after);
 	}
 }

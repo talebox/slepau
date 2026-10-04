@@ -172,7 +172,11 @@ export function create_sync(post, { mint = mint_id } = {}) {
 	 * `extra.door` is [`DOOR_TURN`] or [`DOOR_PLAIN`] (`lib/rooms.js`): the
 	 * first is the OpenAI door and carries `messages`/`detach`, the second is
 	 * a person's message and carries the words alone — and neither is this
-	 * file's to choose. `extra.members`/`extra.assistant` are the room a chat
+	 * file's to choose. `extra.reply_to` is the node key of the message these
+	 * words answer (`lib/reply.js`), and it rides **the message** the POST
+	 * carries — the `messages` entry for the OpenAI door, the body itself for
+	 * the plain one — so the box reads `reply_to` beside the words.
+	 * `extra.members`/`extra.assistant` are the room a chat
 	 * is *born* with (`docs/tavla.md` §1): they ride the body that mints a
 	 * conversation, whichever door it takes, and the box ignores them on one
 	 * it already holds.
@@ -181,7 +185,7 @@ export function create_sync(post, { mint = mint_id } = {}) {
 	 * when the transport never answered and the message is owed instead.
 	 */
 	async function send(id, text, extra = {}) {
-		const { attachments = [], door = DOOR_TURN, members, assistant, title, ...rest } = extra
+		const { attachments = [], door = DOOR_TURN, members, assistant, title, reply_to, ...rest } = extra
 		// **The id this message will be retried under** (`docs/tavla.md` §9,
 		// P8). Minted here, once, and carried by every attempt at this message
 		// — the box's dedupe is keyed by `(conversation, client_id)`, so the
@@ -191,6 +195,9 @@ export function create_sync(post, { mint = mint_id } = {}) {
 		if (text != null) set_in(ghosts$, id, { text, attachments, seq: null, client_id })
 		const { client_id: _minted, ...carried } = rest
 		const files = attachments.length ? { attachments: attachments.map(wire_file) } : {}
+		// The reference the words answer, beside them (`lib/reply.js`): on the
+		// message for the OpenAI door, on the body for the plain one.
+		const answers = reply_to ? { reply_to } : {}
 		const room = {
 			...(members ? { members } : {}),
 			...(assistant === undefined ? {} : { assistant }),
@@ -198,9 +205,12 @@ export function create_sync(post, { mint = mint_id } = {}) {
 		}
 		const body =
 			door === DOOR_PLAIN
-				? { text: text ?? "", conversation: id, client_id, ...files, ...room }
+				? { text: text ?? "", conversation: id, client_id, ...files, ...answers, ...room }
 				: {
-						messages: text != null ? [{ role: "user", content: text, ...files }] : [],
+						messages:
+							text != null
+								? [{ role: "user", content: text, ...files, ...answers }]
+								: [],
 						conversation: id,
 						detach: true,
 						client_id,

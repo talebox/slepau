@@ -10,6 +10,11 @@
  * clock time alone. The clock is handed in, so the whole rule is held without
  * a browser — and the absolute instant it never shows stays in the `<time>`'s
  * `title` (`absolute`) and `datetime` (`iso`).
+ *
+ * A drawn list is a **window** whose top is cut mid-history, so the day rule is
+ * read against the message standing over it (`above`, `lib/messages.js::predecessor`)
+ * — a day is owed only where it turns there — and that predecessor is handed in
+ * too, so the boundary is held without a browser as well.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -154,4 +159,43 @@ test("a label stands before each day's first message, one per day", () => {
 	assert.deepEqual(day_labels([at(2026, 8, 2, 9)], now).map((l) => l.i), [0])
 	assert.deepEqual(day_labels([], now), [])
 	assert.deepEqual(day_labels(undefined, now), [])
+})
+
+test("a window's first row wears no day the message above it already said", () => {
+	// The list handed in is a **window** (`docs/tavla.md` §3): its top is cut
+	// mid-history, so its first row no longer starts the log. What stands above
+	// it is handed in as `above` (`lib/messages.js::predecessor`:
+	// `{key, message}`, the message null where the box named a key this device
+	// does not hold), and the day is said once — over the row above, or over the
+	// first drawn row, never both.
+	const win = [at(2026, 8, 1, 23, 59), at(2026, 8, 2, 0, 1)]
+	const above = (secs) => ({ key: "k1", message: { role: "user", at: secs } })
+
+	// The predecessor's own day: the first row is left to its clock, and the day
+	// the window itself turns on is still labelled where it turns.
+	assert.deepEqual(
+		day_labels(win, now, undefined, above(at(2026, 8, 1, 10))).map((l) => [l.i, l.text]),
+		[[1, "Today"]],
+	)
+	// Another day above: this row's own day is news, and it says so.
+	assert.deepEqual(
+		day_labels(win, now, undefined, above(at(2026, 7, 30, 8))).map((l) => [l.i, l.text]),
+		[
+			[0, day_label(win[0], now)],
+			[1, "Today"],
+		],
+	)
+	// Something stands above that nobody can read — a key this device does not
+	// hold, or a message with no `at`: no day is claimed for a boundary nobody
+	// can see, while the turns inside the window still are. (The name such a row
+	// wears is `lib/runs.js::is_run_head`'s own separate ruling.)
+	assert.deepEqual(day_labels(win, now, undefined, { key: "z", message: null }).map((l) => l.i), [1])
+	assert.deepEqual(
+		day_labels(win, now, undefined, { key: "z", message: { role: "user" } }).map((l) => l.i),
+		[1],
+	)
+	// Nothing above is the log's own first message, and today's reading exactly:
+	// the indices and words the cells above already pin.
+	const log = [at(2026, 7, 31, 22, 5), at(2026, 8, 1, 0, 1), at(2026, 8, 2, 9, 59)]
+	assert.deepEqual(day_labels(log, now, undefined, null), day_labels(log, now), "nothing above is unchanged")
 })

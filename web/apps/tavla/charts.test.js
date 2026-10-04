@@ -106,7 +106,7 @@ test("the chart a call drew, read off the call", () => {
 				'{"url":"/kurji/hobab_dabab_kizuz_bogab"}'
 			),
 			said("gen_image", '[{"url":"/kurji/abc"}]'),
-			{ kind: "text", text: "here it is", full: "here it is" },
+			{ kind: "text", text: "here it is" },
 		],
 	}
 	assert.deepEqual([...chart_ids_of(m)], ["hobab_dabab_kizuz_bogab"])

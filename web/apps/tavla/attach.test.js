@@ -204,7 +204,7 @@ test("the send guard has one home: the store asks `sendable`", () => {
 	// files are a message's landed attachments, without a tray's `state`.)
 	const src = readFileSync(new URL("./store/turns.js", import.meta.url), "utf8")
 	assert.match(src, /import \{[^}]*sendable[^}]*\} from "\.\.\/lib\/attach\.js"/, "the rule, not a copy of it")
-	const at = src.indexOf("export async function send(text)")
+	const at = src.indexOf("export async function send(")
 	assert.ok(at > -1, "the sender is the store's own")
 	const head = src.slice(at, src.indexOf("\n}", at))
 	assert.match(head, /sendable\(\{ text, files: get\(attachments\) \}\)/, "the store asks the rule itself")

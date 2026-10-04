@@ -9,8 +9,11 @@ use serde::{Deserialize, Serialize};
 // String Utilities
 // ============================================================================
 
-/// UTF-8-safe single-line preview of `s`, at most `max` characters,
-/// with newlines flattened and `...` appended when truncated.
+/// UTF-8-safe single-line preview of `s`: newlines flattened, cut at `max`
+/// characters with `...` appended when something was cut — so at most
+/// `max + 3` characters, because the `max` a call site passes is the words it
+/// wants to keep, not the length of the string it gets back (`view::preview_of`,
+/// `proxy::REPLY_QUOTE_CHARS` both read it that way).
 pub fn truncate_preview(s: &str, max: usize) -> String {
 	let flat = s.replace('\n', " ");
 	match flat.char_indices().nth(max) {
@@ -239,6 +242,22 @@ pub struct Message {
 	/// and resolved into the prompt per turn (`crate::attachments`).
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub attachments: Vec<Attachment>,
+	/// **The message this one answers** — the node key of its target
+	/// (`conversation::tree::ConversationNode::key`), and a *reference, never a
+	/// copy*: the saved file keeps the key (`conversation::markdown`), the box
+	/// resolves it against the tree (`conversation::view::project`), and the
+	/// prompt derives the quoted line from the tree every turn
+	/// (`proxy::inject_params`). Nothing goes stale, because nothing is copied.
+	///
+	/// It belongs to a **user** message only: replying is the person's own act,
+	/// and the box's own answers never carry one — the deserializer below keeps
+	/// it on a `user` line and drops it anywhere else, so the tree has one
+	/// spelling of it too. A key that names no node is cleared at the door
+	/// (`proxy::sync_conversation_tree`); a target that leaves the path
+	/// *later* — deleted, or forked onto a branch the read no longer walks — is
+	/// the view's business: it reads `gone`, and the prompt writes no clause.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub reply_to: Option<String>,
 	/// A name a *client* put on its message (OpenAI's `name`). Nothing the box
 	/// writes sets it: a call's name rides the assistant step that declared it,
 	/// and a tool result keeps its call id ([`Message::tool`]). A message that
@@ -272,6 +291,8 @@ impl<'de> Deserialize<'de> for Message {
 			reasoning_content: Option<String>,
 			#[serde(default)]
 			attachments: Vec<Attachment>,
+			#[serde(default)]
+			reply_to: Option<String>,
 			#[serde(default)]
 			name: Option<String>,
 			#[serde(default)]
@@ -335,11 +356,20 @@ impl<'de> Deserialize<'de> for Message {
 		};
 		attachments.extend(wire.attachments);
 		check_attachments(&mut attachments).map_err(D::Error::custom)?;
+		// **Replying is a person's act** ([`Message::reply_to`]): the key rides
+		// a `user` line and nowhere else — the box's own answers never name the
+		// message they answer, and a client's `reply_to` on an assistant frame
+		// is a reference to keep nowhere.
+		let reply_to = match wire.role {
+			Role::User => wire.reply_to,
+			_ => None,
+		};
 		Ok(Message {
 			role: wire.role,
 			content,
 			reasoning_content: wire.reasoning_content,
 			attachments,
+			reply_to,
 			name: wire.name,
 			tool_calls: wire.tool_calls,
 			tool_call_id: wire.tool_call_id,
@@ -354,6 +384,7 @@ impl Message {
 			content,
 			reasoning_content: None,
 			attachments: Vec::new(),
+			reply_to: None,
 			name: None,
 			tool_calls: None,
 			tool_call_id: None,
@@ -706,6 +737,29 @@ mod tests {
 		]))
 		.unwrap();
 		assert_eq!(m.attachments.len(), 1);
+	}
+
+	/// **Replying is a person's act** ([`Message::reply_to`]): the key that
+	/// names the message a line answers rides a `user` line, and nowhere else.
+	#[test]
+	fn only_a_person_s_message_keeps_a_reply() {
+		let m: Message = serde_json::from_value(serde_json::json!({
+			"role": "user", "content": "yes, the boat one", "reply_to": "babab",
+		}))
+		.unwrap();
+		assert_eq!(m.reply_to.as_deref(), Some("babab"));
+
+		// An assistant frame that carries one is not refused — a reference is
+		// not an error — it is simply not the box's to keep.
+		let m: Message = serde_json::from_value(serde_json::json!({
+			"role": "assistant", "content": "sure.", "reply_to": "babab",
+		}))
+		.unwrap();
+		assert_eq!(m.reply_to, None, "the box's answers answer nobody by name");
+
+		// And it is on the wire only when there is one.
+		let json = serde_json::to_string(&Message::user("hi")).unwrap();
+		assert!(!json.contains("reply_to"), "{json}");
 	}
 
 	/// An `image_url` part is a picture the client is *saying* is one — the

@@ -1,19 +1,20 @@
 <script>
 	import { onDestroy, onMount } from "svelte"
 	import {
-		messages, busy, close_settings, current_id, current_title, sidebar_open, transcript,
+		drawn, busy, close_settings, current_id, current_title, sidebar_open,
 		conversations, attach, in_room, me$, load_people, room,
 		assistant_name, marks,
 		retry, delete_message, drop_owed, send_again, settings_open,
+		edges, held,
 	} from "./store.js"
 	import { dropzone } from "./lib/drop.js"
 	import { phone } from "./lib/env.js"
 	import { screen_in } from "./lib/screens.js"
 	import { greeting } from "./lib/greeting.js"
 	import { clamp_menu } from "./lib/press.js"
-	import { in_front } from "./lib/read.js"
+	import { in_front, read_node } from "./lib/read.js"
 	import { acts_of, mine_of, stamp_said, COPY_REFUSED } from "./lib/acts.js"
-	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
+	import { chosen, key_of, leave, off_screen, selection_acts, toggle } from "./lib/selection.js"
 	import { pane_hue } from "./lib/rooms.js"
 	import ChatSettings from "./ChatSettings.svelte"
 	import Composer from "./Composer.svelte"
@@ -76,7 +77,7 @@
 		header?.close_menus()
 		// The acts belong to the message they were asked of, and the selection
 		// to the chat it was made in: another conversation closes both.
-		menu_at = null
+		menu_key = null
 		menu_said = null
 		selecting = null
 		sel_said = null
@@ -94,13 +95,16 @@
 	// The scene, and all of it: mounted and in front, ~1 s debounced, on open,
 	// on every new view while in front, and on the way out. The dot itself is
 	// the box's (`unread` on the sidebar's rows); this side only clears it, by
-	// saying which node it rendered. **A read you did not do is worse than a dot
-	// you did not clear.**
+	// saying **the newest node it drew** — `lib/read.js::read_node`, which is the
+	// box's newest node only while the window holds the tail (a reader parked in
+	// old history marks nothing at all: the watermark must not move, and a device
+	// that moved it would be telling a lie). **A read you did not do is worse than
+	// a dot you did not clear.**
 	let front = in_front()
 	/** The room whose mark is still pending — flushed when you leave it. */
 	let marked_id = $current_id
 
-	$: if (front && $current_id && $transcript?.head) marks.mark($current_id, $transcript.head)
+	$: if (front && $current_id) marks.mark($current_id, read_node($drawn, $edges))
 	$: if ($current_id !== marked_id) {
 		if (marked_id) marks.flush(marked_id)
 		marked_id = $current_id
@@ -119,13 +123,17 @@
 	}
 
 	// ── The message's acts (`MsgMenu.svelte`) ───────────────────────────
-	/** Which message's acts are open, by its place in the log — and which
-	 *  conversation that place was in. **Held here, not in the message**: a
+	/** Which message's acts are open, by its **node key** — and which
+	 *  conversation that key was asked in. **Held here, not in the message**: a
 	 *  pending answer settles into its saved node and the `<article>` is rebuilt
 	 *  (`turns.rs` rekeys it), so state kept in the component would close the
-	 *  menu under the hand that opened it. The place, not the node, because the
-	 *  node is exactly what the settle changes. */
-	let menu_at = null
+	 *  menu under the hand that opened it. A key, never a place in the log: the
+	 *  place was held for the settle, and a place is wrong the moment the log
+	 *  draws a window — a slice re-numbers the rows, and the menu would stand over
+	 *  a message nobody asked about. What that costs is named where it is owed: a
+	 *  pending answer starts under a placeholder node (`turns.rs`), so a menu
+	 *  opened on the answer *while it is still pending* closes when it settles. */
+	let menu_key = null
 	let menu_in = null
 	/** Where the menu stands, in viewport pixels: a right-click's point, a
 	 *  long-press's, or under the button that asked — clamped to the window. */
@@ -135,7 +143,7 @@
 	let menu_said = null
 	$: if (menu_in !== $current_id) {
 		menu_in = $current_id
-		menu_at = null
+		menu_key = null
 		menu_said = null
 	}
 
@@ -149,43 +157,45 @@
 					busy: $busy,
 			  })
 			: []
-	$: menu_msg = menu_at === null ? null : $messages[menu_at] ?? null
+	$: menu_msg = menu_key === null ? null : $drawn.find((m) => key_of(m) === menu_key) ?? null
 	$: menu_items = acts_for(menu_msg)
 
 	/** A hand asked for a message's acts: the gutter `⋯`, a right-click, a
 	 *  finger's long-press, or a state mark that needs fixing (`lib/press.js`).
-	 *  The same message's mark again puts the menu away. */
-	function open_acts(i, at) {
-		if (menu_at === i) {
-			menu_at = null
+	 *  The same message's mark again puts the menu away. The message is found by
+	 *  the key the log drew it under — a place would be a different message the
+	 *  moment the drawn window changes. */
+	function open_acts(key, at) {
+		if (menu_key === key) {
+			menu_key = null
 			return
 		}
-		const n = acts_for($messages[i]).length
+		const n = acts_for($drawn.find((m) => key_of(m) === key)).length
 		menu_where = clamp_menu(at, n, window.innerWidth, window.innerHeight)
-		menu_at = i
+		menu_key = key
 		menu_said = null
 	}
 
 	// ── Her work, opened (`Work.svelte`) ────────────────────────────────
-	/** **Which answers have their work opened**, by their place in the log — and
-	 *  which conversation those places were in. Held here for exactly the reason
-	 *  the menu is (above): the settle rebuilds the `<article>`, and a ledger
-	 *  kept in the message would shut under the hand that opened it *while she
-	 *  was still working*, which is when it is worth reading. A set, not one
-	 *  place: several ledgers can stand open in one log, unlike the one menu. */
-	let work_at = new Set()
+	/** **Which answers have their work opened**, by node key — and which
+	 *  conversation those keys were in. Held here for exactly the reason the menu
+	 *  is (above): the settle rebuilds the `<article>`, and a ledger kept in the
+	 *  message would shut under the hand that opened it *while she was still
+	 *  working*, which is when it is worth reading. A set, not one key: several
+	 *  ledgers can stand open in one log, unlike the one menu. */
+	let work_keys = new Set()
 	let work_in = null
 	$: if (work_in !== $current_id) {
 		work_in = $current_id
-		work_at = new Set()
+		work_keys = new Set()
 	}
 
 	/** A tap on a strip: open that answer's ledger, or put it away. */
-	function toggle_work(i) {
-		const next = new Set(work_at)
-		if (next.has(i)) next.delete(i)
-		else next.add(i)
-		work_at = next
+	function toggle_work(key) {
+		const next = new Set(work_keys)
+		if (next.has(key)) next.delete(key)
+		else next.add(key)
+		work_keys = next
 	}
 
 	/** One act from the open menu (`lib/acts.js` carries them). It lands and the
@@ -199,7 +209,7 @@
 		if (act.id === "copy") {
 			try {
 				await navigator.clipboard.writeText(msg.content)
-				menu_at = null
+				menu_key = null
 			} catch {
 				// A refused clipboard is said, never swallowed (the header's copy of
 				// the whole transcript has said this sentence all along).
@@ -207,8 +217,16 @@
 			}
 			return
 		}
+		if (act.id === "reply") {
+			// **The act that leaves the message** (`lib/reply.js`): the composer
+			// builds the reference from the message — a reference, never a copy —
+			// and sends its `node` back as `reply_to` (`store/turns.js::send`).
+			menu_key = null
+			composer?.reply(msg)
+			return
+		}
 		if (act.id === "retry") {
-			menu_at = null
+			menu_key = null
 			await retry(msg)
 			return
 		}
@@ -217,11 +235,11 @@
 			// again; if it says no once more, say so here.
 			const refused = await send_again(msg)
 			if (refused) menu_said = refused
-			else menu_at = null
+			else menu_key = null
 			return
 		}
 		if (act.id === "edit") {
-			menu_at = null
+			menu_key = null
 			editing_key = key_of(msg)
 			return
 		}
@@ -230,7 +248,7 @@
 			// the box's (`store.js`).
 			const refused = msg.ghost ? drop_owed(msg) : await delete_message(msg)
 			if (refused) menu_said = refused
-			else menu_at = null
+			else menu_key = null
 		}
 	}
 
@@ -249,12 +267,19 @@
 		selecting = null
 		sel_said = null
 	}
-	$: picked_msgs = selecting ? chosen($messages, selecting) : []
+	// **The picks are node keys, so they outlive the drawing**: the count is taken
+	// over the messages this device **holds** (`$held` — `lib/messages.js::held_of`),
+	// never over the drawn list, so a window opening around a jump does not shrink
+	// the selection under the hand. What the log is *not* drawing is asked the
+	// other way round (`off_screen`), and said in the bar.
+	$: picked_msgs = selecting ? chosen($held, selecting) : []
+	$: off_picked = selecting ? off_screen(picked_msgs, $drawn) : []
 	$: bar_acts = selecting
 		? selection_acts(picked_msgs, {
 				in_room: $in_room,
 				mine: (m) => mine_of(m, { in_room: $in_room, me: $me$ }),
 				busy: $busy,
+				drawn: $drawn,
 		  })
 		: []
 
@@ -264,7 +289,7 @@
 
 	function start_selecting() {
 		// The header's own menu closes itself on the way in (`Header.svelte`).
-		menu_at = null
+		menu_key = null
 		selecting = []
 		sel_said = null
 	}
@@ -292,6 +317,13 @@
 			} catch {
 				sel_said = COPY_REFUSED
 			}
+			return
+		}
+		if (act.id === "reply") {
+			// One message is its own message (`lib/selection.js`): a picked single
+			// message carries Reply exactly as that message does.
+			selecting = leave()
+			composer?.reply(msgs[0])
 			return
 		}
 		if (act.id === "retry") {
@@ -324,8 +356,8 @@
 	function on_window_click(e) {
 		header?.click_away(e)
 		settings?.click_away(e)
-		if (menu_at !== null && !e.target?.closest?.(".msg-menu, .gutter-act, .state-mark"))
-			menu_at = null
+		if (menu_key !== null && !e.target?.closest?.(".msg-menu, .gutter-act, .state-mark"))
+			menu_key = null
 	}
 
 	/** …and so does Escape, from wherever the focus is — **one owner of the
@@ -347,7 +379,7 @@
 			return
 		}
 		if (sidebar?.escape() || header?.escape()) return
-		if (menu_at !== null) menu_at = null
+		if (menu_key !== null) menu_key = null
 		else if (selecting !== null) leave_selecting()
 	}
 
@@ -380,14 +412,14 @@
 	// the box's own chat, still empty, opens on her mark, a greeting and the
 	// composer, standing in the middle of the pane. `lib/greeting.js` owns the
 	// words and when they may be said; these two lines are only its hand-in:
-	// the same condition the empty state already branches on (`!$messages.length`,
+	// the same condition the empty state already branches on (`!$drawn.length`,
 	// no room, no chat open yet), the store's own facts, and the clock — **and
 	// the box being in this room at all** (`$room.assistant`): a room of people
 	// only has no greeting to give, and while the panel is picking one this is
 	// what follows the ticks (the pickup, `store/room.js`), so the pane never
 	// greets on behalf of a chat that is not being made. The class it feeds
 	// (`.chat-area.fresh`) is the pane's own, `index.scss`'s.
-	$: threshold = !$messages.length && !$in_room && !$current_id && $room.assistant
+	$: threshold = !$drawn.length && !$in_room && !$current_id && $room.assistant
 	/** The line itself, `null` in every other state. A function of the person
 	 *  and the hour and nothing else — a re-render reads the same words. */
 	$: hello = threshold
@@ -445,6 +477,7 @@
 			bind:this={header}
 			{selecting}
 			picked={picked_msgs.length}
+			off_screen={off_picked.length}
 			acts={bar_acts}
 			said={sel_said}
 			on_select={start_selecting}
@@ -453,8 +486,8 @@
 		/>
 
 		<Log
-			{menu_at}
-			{work_at}
+			menu_key={menu_key}
+			work_keys={work_keys}
 			on_work={toggle_work}
 			{selecting}
 			{editing_key}
@@ -493,7 +526,8 @@
 	<!-- A message's acts, deliberately opened (`MsgMenu.svelte`): the gutter
 	     `⋯`, a right-click or a long-press on the message, and the state mark
 	     that needs sending again all land here. One menu for the log, placed
-	     where the hand asked — the state is `App`'s, by place in the log. -->
+	     where the hand asked — the state is `App`'s, by the node key it was
+	     asked of (`menu_key`). -->
 	{#if menu_msg && menu_items.length}
 		<MsgMenu
 			items={menu_items}

@@ -11,7 +11,10 @@
  * `Today`, `Yesterday`, else the system's own short date), and the messages
  * under it carry their clock time alone — a wall of `Yesterday` says nothing
  * about any one message. `day_labels` says where those labels stand. The same
- * rule names the sticky label a scrolling log wears at its top.
+ * rule names the sticky label a scrolling log wears at its top — and a drawn
+ * list is a **window** whose top is cut mid-history, so where a label stands is
+ * read against the message above the window (`above`): a day is owed only where
+ * it really turns there.
  *
  * Two further visible forms, one rule each: a **row** carries the date
  * (`stamp` — a date is data, `docs/ui/plan.md` §The chat's own silence), and a
@@ -161,13 +164,54 @@ export function day_label(secs, now = new Date(), locale = undefined) {
  * log has none; the view draws a label row at each index it is handed
  * (`Log.svelte`, the change this rule was prepared for).
  */
-export function day_labels(instants = [], now = new Date(), locale = undefined) {
+/** **A day nobody can see**: the seed a window's first row is read against when
+ *  something stands above it that this device cannot read — the box named a key
+ *  no run here holds, or a message with no `at`. `day_of` answers a number, a
+ *  local midnight, so no real day ever equals it: the row states nothing rather
+ *  than a day nobody can see. */
+const UNREAD = Symbol("unread day")
+
+/**
+ * **Where the day labels stand** in a conversation read oldest-first: one
+ * before each day's first message, and never two for one day. `instants` is
+ * the log's own order (a node's `at`); each answer carries the index of the
+ * message it stands before and the words `day_label` gives.
+ *
+ * A log of one day has exactly one label — the day it happened — and an empty
+ * log has none; the view draws a label row at each index it is handed
+ * (`Log.svelte`, the change this rule was prepared for).
+ *
+ * **`above` is the message standing over the list** (`lib/messages.js::predecessor`,
+ * handed down as `store/views.js::edges`: `{key, message}`, the message null
+ * where the box named a key this device does not hold). The drawn list is a
+ * **window** (`docs/tavla.md` §3) whose top is cut mid-history, so its first row
+ * no longer starts the read: the rule is **seeded with what stands above it**
+ * instead of with nothing, one reading for the three cases. `null` — nothing
+ * stands above (the log's own first message, or a read with no window) — is
+ * today's reading exactly: the first row is the read's own first and states the
+ * day it is in. A predecessor this device holds: the first row states a day
+ * **only where its own differs** (`day_of`), because the day said over the row
+ * above is not said twice over this one, while every turn inside the window is
+ * still labelled. A predecessor whose `message` or `at` is not known: **nothing
+ * at all** is stated — a day must not be claimed for a boundary nobody can see.
+ * (What name such a row wears is `lib/runs.js::is_run_head`'s own ruling, and
+ * not this one.)
+ */
+export function day_labels(instants = [], now = new Date(), locale = undefined, above = null) {
 	const out = []
-	let held = null
+	// The loop's `held` is **what stands above**, not nothing: the predecessor's
+	// own day, `UNREAD` where it cannot be read, or `null` where nothing stands
+	// there — which no day equals, so the first row states its own as it always
+	// has, and the turns after it are labelled either way.
+	let held = above == null ? null : above.message?.at > 0 ? day_of(above.message.at) : UNREAD
 	;(Array.isArray(instants) ? instants : []).forEach((secs, i) => {
 		const day = day_of(secs)
 		if (day === held) return
+		// A boundary nobody can see says nothing — and the day it stands before is
+		// held all the same, so the window's own turns are labelled as usual.
+		const unseen = held === UNREAD
 		held = day
+		if (unseen) return
 		out.push({ i, secs, text: day_label(secs, now, locale) })
 	})
 	return out

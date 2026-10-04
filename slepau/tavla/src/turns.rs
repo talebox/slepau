@@ -100,14 +100,9 @@ impl PendingState {
 		}
 		self.msg.content.push_str(text);
 		match self.msg.parts.last_mut() {
-			Some(Part::Text { text: t, full, .. }) => {
-				t.push_str(text);
-				full.push_str(text);
-			},
+			Some(Part::Text { text: t }) => t.push_str(text),
 			_ => self.msg.parts.push(Part::Text {
 				text: text.to_string(),
-				full: text.to_string(),
-				segs: Vec::new(),
 			}),
 		}
 	}
@@ -220,6 +215,8 @@ impl Turn {
 					at: get_secs(),
 					parts: Vec::new(),
 					attachments: Vec::new(),
+					// The box's own run answers nobody by name (`Message::reply_to`).
+					reply: None,
 				},
 			}),
 			live: broadcast::channel(1024).0,
@@ -701,6 +698,14 @@ mod tests {
 		assert_eq!(v["parts"][0]["kind"], "reasoning");
 		assert_eq!(v["parts"][1]["kind"], "text");
 		assert_eq!(v["parts"][2]["kind"], "tools");
+		// **The streaming part is the settled shape** (`view::Part::Text`): her
+		// words once in the part, no `full`, no `segs` — nothing for a device to
+		// strip once the turn lands.
+		assert_eq!(
+			v["parts"][1],
+			json!({"kind": "text", "text": "Let me look. "}),
+			"a text part on the wire is exactly its words: {v}"
+		);
 	}
 
 	#[tokio::test]

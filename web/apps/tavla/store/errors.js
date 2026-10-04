@@ -1,15 +1,16 @@
 /**
- * tavla's toast: a bubble at the log's end. One sentence per conversation,
- * read off the box's own refusal (`lib/acts.js::refusal_text`) — the island's
- * one reading of a failed write — and the PATCH door whose refusal lands here
- * (the socket's views are `store/views.js`).
+ * tavla's toast: a bubble at the log's end. One sentence per conversation, read
+ * off the box's own refusal (`lib/acts.js::refusal_text`) — the island's one
+ * reading of a failed write — and the two doors whose refusals land here: the
+ * PATCH (`patch_conversation` below) and the page ask
+ * (`store/views.js::open_around`, wired by `failures_said_by`).
  */
 import { derived, writable } from "svelte/store"
 
 import { fetchJson } from "@utils/network"
 import { refusal_text } from "../lib/acts.js"
 import { set_in } from "../lib/sync.js"
-import { API, current_id, on_view } from "./views.js"
+import { API, current_id, failures_said_by, on_view } from "./views.js"
 
 const errors = writable(new Map())
 
@@ -44,3 +45,10 @@ export async function patch_conversation(id, body) {
 		return null
 	}
 }
+
+// **The window door's refusal is said here too** (`store/views.js::failures_said_by`):
+// one toast per conversation is this module's, so the page ask's own sentence
+// (`No message <key> in this conversation`) lands beside the PATCH door's. The
+// wire runs the way the import already does — `store/errors.js` reads
+// `store/views.js`, never the other way round.
+failures_said_by(fail)

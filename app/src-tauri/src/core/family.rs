@@ -33,7 +33,7 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Runtime};
 
-use super::{Shell, paths};
+use super::{Shell, paths, tavla_mirror::TavlaMirror};
 use crate::blob_cache::BlobCache;
 
 /// What the first-run screen and the chrome read: the family this shell
@@ -376,6 +376,8 @@ impl Shell {
 			.map_err(|err| format!("Couldn't open this family's cache: {err}"))?;
 		let caches = paths::open_caches(&self.store, Some(&root))
 			.map_err(|err| format!("Couldn't open this family's cache: {err}"))?;
+		let tavla = TavlaMirror::open(paths::tavla_mirror_path(&self.store, Some(&root)))
+			.map_err(|err| format!("Couldn't open this family's tavla mirror: {err}"))?;
 		// Retire the old cores *before* the swap: a late pump event or a
 		// pocket token landing after it would file the old family's values
 		// under the new family's cache and token — one family reading
@@ -387,6 +389,9 @@ impl Shell {
 		*self.pending.mlock() = None;
 		*self.cache.mlock() = cache;
 		*self.caches.mlock() = caches;
+		// tavla's mirror is per family too: another family's rooms never
+		// answer here, and this one's never answer there.
+		*self.tavla.mlock() = tavla;
 		// Whose last word it was is part of the answer: another family's
 		// values are not something to roll this one's writes back to
 		self.confirmed.mlock().clear();

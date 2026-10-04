@@ -191,6 +191,33 @@ impl ConversationTree {
 		self.nodes.iter().position(|n| n.key == key)
 	}
 
+	/// **A reply to nothing is no reference** (`Message::reply_to`): a key that
+	/// names no node in this tree — a client's typo, an id from another chat — is
+	/// cleared here, where the tree is in hand, rather than saved and read as a
+	/// dangling pointer forever. Answers the key it dropped, so the door that
+	/// asked can say so in the box's log; the turn is never refused — the words
+	/// still arrive, only the pointer goes.
+	///
+	/// **One home, both doors**: a turn's message arrives through
+	/// `proxy::chat_endpoint`, a room's non-mention message through
+	/// `ends::post_message`, and a reference is a reference on either.
+	///
+	/// A key that starts valid and dangles *later* — its target deleted, or left
+	/// behind by an edit — is not a door's business: the file keeps what it was
+	/// told (a fact is not taken back), the view says `gone` about it
+	/// (`view::project`), and the prompt writes no clause (`proxy::inject_params`).
+	pub fn drop_a_reply_to_nothing(&self, msg: &mut Message) -> Option<String> {
+		if msg.role != Role::User {
+			return None;
+		}
+		let key = msg.reply_to.clone()?;
+		if self.node_by_key(&key).is_some() {
+			return None;
+		}
+		msg.reply_to = None;
+		Some(key)
+	}
+
 	pub fn add_node(&mut self, parent_id: Option<usize>, message: Message) -> usize {
 		// Check for existing identical child to prevent spurious branching
 		if let Some(pid) = parent_id {
@@ -562,8 +589,8 @@ impl ConversationTree {
 }
 
 /// Two messages are one node when they are the same *message*: the same
-/// words, the same files, the same calls — and, when the one being added
-/// brought thinking of its own, the same thinking.
+/// words, the same files, the same calls, the same reply target — and, when the
+/// one being added brought thinking of its own, the same thinking.
 ///
 /// Thinking is compared only on the side that has some. A client replaying
 /// its history sends none (`proxy::chat_endpoint` zeroes it at the door), and
@@ -589,6 +616,15 @@ pub fn messages_match(a: &Message, b: &Message) -> bool {
 
 	// Content check
 	if a.content != b.content {
+		return false;
+	}
+
+	// **A reply target is part of what the message is** (`Message::reply_to`):
+	// the same words answering a *different* message are a different message.
+	// Folding the second onto the first would drop its key with nothing said —
+	// the same silent loss files and calls are compared for, and the key is what
+	// a device's tap-to-jump and the prompt's own quote both aim at.
+	if a.reply_to != b.reply_to {
 		return false;
 	}
 

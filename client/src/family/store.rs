@@ -13,7 +13,8 @@
 //! <data>/families/<hex root>/journal       the queue
 //! <data>/families/<hex root>/              cache.json, reach.json, pocket/, spool/,
 //!                                          deletes.json, media_blobs/, notices.json,
-//!                                          kurji_cache.json, tavla_cache.json
+//!                                          kurji_cache.json, tavla_cache.json,
+//!                                          tavla_mirror.json
 //! ```
 //!
 //! The device key is deliberately above `families/`: one install is one
@@ -199,6 +200,12 @@ impl Store {
 
 	pub fn tavla_cache_path(&self, root: &[u8; 32]) -> PathBuf {
 		self.family_dir(root).join("tavla_cache.json")
+	}
+
+	/// What this device has of each of tavla's conversations, per family —
+	/// the app's mirror, not the browser-side cache beside it.
+	pub fn tavla_mirror_path(&self, root: &[u8; 32]) -> PathBuf {
+		self.family_dir(root).join("tavla_mirror.json")
 	}
 
 	/// The cached record, if one is held that **verifies under `root`**. A

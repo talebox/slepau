@@ -42,8 +42,10 @@ use crate::{blob_cache::BlobCache, http::ShellUploader};
 
 mod family;
 mod paths;
+mod tavla_mirror;
 
 pub use family::{FamilyEntry, FamilyInfo};
+use tavla_mirror::TavlaMirror;
 
 /// chunk's socket path on the node, and its brotli-binary replies. This
 /// is the core's own stream: the journal drains over it, and it is the
@@ -217,6 +219,11 @@ pub struct Shell {
 	deletes: Mutex<Vec<String>>,
 	/// Viewed media bytes, for offline viewing (docs/offline.md, "Media")
 	blobs: Mutex<BlobCache>,
+	/// tavla's conversation state here: what this device holds of each of the
+	/// family's conversations, so a page can be answered from here when the
+	/// box can't be asked. Per family, beside [`Self::caches`], and opened,
+	/// swapped and flushed where the caches are.
+	tavla: Mutex<TavlaMirror>,
 	/// One mirror walk at a time (see [`resync`])
 	resyncing: AtomicBool,
 	core: Mutex<Option<Handle>>,
@@ -287,6 +294,8 @@ impl Shell {
 			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
 		let caches = paths::open_caches(&store, active.as_ref())
 			.unwrap_or_else(|err| panic!("a writable cache under {}: {err}", data.display()));
+		let tavla = TavlaMirror::open(paths::tavla_mirror_path(&store, active.as_ref()))
+			.unwrap_or_else(|err| panic!("a tavla mirror under {}: {err}", data.display()));
 		let signed_in = active.is_some()
 			&& FileToken::new(paths::token_path(&store, active.as_ref()))
 				.get()
@@ -318,6 +327,7 @@ impl Shell {
 			confirmed: Mutex::new(HashMap::new()),
 			deletes: Mutex::new(deletes),
 			blobs: Mutex::new(blobs),
+			tavla: Mutex::new(tavla),
 			resyncing: AtomicBool::new(false),
 			core: Mutex::new(None),
 			secondary: Mutex::new(HashMap::new()),
@@ -699,12 +709,77 @@ impl Shell {
 	/// [`cache_set_from_node`](Self::cache_set_from_node), per stream.
 	pub fn cache_set_from_node_for(&self, stream: &str, resource: &str, wire: &str) {
 		if is_secondary(stream) {
-			if let Some(cache) = self.caches.mlock().get_mut(stream) {
-				cache.set(resource, &raw_from_wire(wire));
+			let raw = raw_from_wire(wire);
+			// Every tavla transcript answer — whole view, tail or page — is
+			// absorbed into the family's mirror as it passes, so a page can be
+			// answered from here when the box can't be asked (`tavla_mirror`).
+			//
+			// **A page is a read, not the view** (`docs/tavla_sync.md`, device
+			// rule 1). The whole-file cache is what a cold boot reads as the
+			// conversation itself, so a page goes to the mirror and nowhere else:
+			// left there it would stand as the chat, with the rest of it gone.
+			let view = stream != TAVLA_STREAM || self.absorb_tavla(resource, &raw);
+			if view && let Some(cache) = self.caches.mlock().get_mut(stream) {
+				cache.set(resource, &raw);
 			}
 		} else {
 			self.cache_set_from_node(resource, wire);
 		}
+	}
+
+	/// Absorbs a `conversations/<id>` answer into this family's tavla mirror.
+	///
+	/// The wire value is the transcript JSON; anything else (the sidebar's
+	/// `conversations` list, a `user` view) is not the mirror's business and
+	/// passes by. The sidebar keeps its own cache, untouched.
+	///
+	/// **Returns whether the whole-file cache may hold this answer** — true for
+	/// everything but a page ([`is_whole_view`]).
+	pub(crate) fn absorb_tavla(&self, resource: &str, raw: &str) -> bool {
+		let Some(id) = conversation_id(resource) else {
+			return true;
+		};
+		let Ok(answer) = serde_json::from_str::<serde_json::Value>(raw) else {
+			warn!("tavla answered something for {id} that isn't a transcript");
+			return true;
+		};
+		self.tavla.mlock().absorb(id, &answer);
+		is_whole_view(&answer)
+	}
+
+	/// **A page ask, answered from the mirror**, when the box could not be
+	/// asked. `Ok(None)` means the ask was not a page ask — no `around` key —
+	/// and belongs to the whole-file cache as before; `Err` is the mirror's
+	/// sentence when it holds no page around the key. A neighbouring page or
+	/// a whole view is never returned as if it were the one asked for.
+	pub(crate) fn tavla_page(
+		&self,
+		resource: &str,
+		value: Option<&str>,
+	) -> Result<Option<String>, String> {
+		let Some(id) = conversation_id(resource) else {
+			return Ok(None);
+		};
+		let Some(value) = value else {
+			return Ok(None);
+		};
+		let Ok(ask) = serde_json::from_str::<serde_json::Value>(value) else {
+			return Ok(None);
+		};
+		let Some(around) = ask
+			.get("around")
+			.and_then(|around| around.as_str())
+			.filter(|around| !around.is_empty())
+		else {
+			return Ok(None);
+		};
+		let limit = ask.get("limit").and_then(serde_json::Value::as_u64);
+		let page = self
+			.tavla
+			.mlock()
+			.page(id, around, limit.map(|limit| limit as usize))?;
+		info!("A page of {id} around {around} came from the mirror.");
+		Ok(Some(page))
 	}
 
 	/// Records a value the **node** sent us, in the form the cache (and so
@@ -769,6 +844,9 @@ impl Shell {
 			if let Err(err) = cache.flush() {
 				warn!("Couldn't persist {}'s cache: {err}", service_of(stream));
 			}
+		}
+		if let Err(err) = self.tavla.mlock().flush() {
+			warn!("Couldn't persist the tavla mirror: {err}");
 		}
 	}
 
@@ -1402,6 +1480,31 @@ async fn resync_walk(shell: &Arc<Shell>) -> Vec<crate::notify::Item> {
 	arrived
 }
 
+/// The id a **tavla transcript** resource names: `conversations/<id>`, and
+/// nothing below it — never the sidebar (`conversations` itself).
+pub(crate) fn conversation_id(resource: &str) -> Option<&str> {
+	let id = resource.strip_prefix("conversations/")?;
+	(!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+/// Whether a tavla transcript answer is the **whole read** rather than a page.
+///
+/// The door's whole view carries no neighbour above it and neither edge
+/// (`slepau/tavla/src/socket.rs::dispatch`); a page carries the message above
+/// its first, or says the log continues at one end. A page wide enough to be
+/// the whole read reads as one, and that is honest — the bytes are the same.
+fn is_whole_view(answer: &serde_json::Value) -> bool {
+	let edge = |key: &str| {
+		answer
+			.get(key)
+			.and_then(serde_json::Value::as_bool)
+			.unwrap_or(false)
+	};
+	answer.get("before").is_none_or(serde_json::Value::is_null)
+		&& !edge("has_before")
+		&& !edge("has_after")
+}
+
 /// A view row's id, wherever the row shape keeps it.
 fn row_id(row: &serde_json::Value) -> Option<&str> { row.get("id")?.as_str() }
 
@@ -1780,6 +1883,130 @@ mod tests {
 		);
 		assert_eq!(service_of("/tavla/stream"), "tavla");
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	#[test]
+	fn the_tavla_mirror_is_a_family_leaf_of_its_own() {
+		let dir = std::env::temp_dir()
+			.join(format!("talebox_app_tavla_mirror_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		let store = Store::open(&dir).unwrap();
+		let a = [7u8; 32];
+		let b = [8u8; 32];
+		assert!(paths::tavla_mirror_path(&store, Some(&a)).ends_with("tavla_mirror.json"));
+		assert_ne!(
+			paths::tavla_mirror_path(&store, Some(&a)),
+			paths::tavla_mirror_path(&store, Some(&b)),
+			"one family's mirror is not another's"
+		);
+		// The sidebar's cache is its own file, untouched
+		assert_ne!(
+			paths::tavla_mirror_path(&store, Some(&a)),
+			paths::secondary_cache_path(&store, Some(&a), TAVLA_STREAM)
+		);
+		// Only a transcript resource is the mirror's business
+		assert_eq!(conversation_id("conversations/room"), Some("room"));
+		assert_eq!(conversation_id("conversations"), None);
+		assert_eq!(conversation_id("conversations/"), None);
+		assert_eq!(conversation_id("conversations/room/messages"), None);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **The bridge a page ask takes.** A tavla transcript answer is absorbed
+	/// as it passes `cache_set_from_node_for`, and a page ask with an `around`
+	/// is answered from the mirror — while a whole-view ask (no `around`) is
+	/// left to the whole-file cache, and an anchor no run holds is a sentence.
+	#[test]
+	fn a_tavla_answer_is_absorbed_and_a_page_ask_comes_back_from_here() {
+		let shell = shell("tavla_bridge");
+		let transcript = serde_json::json!({
+			"id": "room", "seq": 3, "title": "A chat",
+			"effort": null, "effort_used": null, "head": "k2",
+			"messages": [
+				{"role":"user","author":"anna","name":"anna","content":"one","node":"k1","at":1},
+				{"role":"user","author":"anna","name":"anna","content":"two","node":"k2","at":2},
+			],
+			"pending": null, "before": null, "has_before": false, "has_after": false,
+		});
+		// What the node sends on the wire: the transcript as a JSON string
+		let wire = serde_json::to_string(&transcript.to_string()).unwrap();
+		shell.cache_set_from_node_for(TAVLA_STREAM, "conversations/room", &wire);
+		let page = shell
+			.tavla_page("conversations/room", Some(r#"{"around":"k2","limit":2}"#))
+			.unwrap()
+			.expect("the mirror holds k2");
+		let page: serde_json::Value = serde_json::from_str(&page).unwrap();
+		assert_eq!(
+			page["cached"], true,
+			"the answer says the box did not give it"
+		);
+		assert_eq!(page["messages"].as_array().unwrap().len(), 2);
+		assert_eq!(page["seq"], 3);
+		// A whole-view ask is not a page ask: the whole-file cache answers it
+		assert!(
+			shell
+				.tavla_page("conversations/room", None)
+				.unwrap()
+				.is_none()
+		);
+		// An anchor no run holds is a sentence, never a neighbouring page
+		assert!(
+			shell
+				.tavla_page("conversations/room", Some(r#"{"around":"nope"}"#))
+				.is_err()
+		);
+	}
+
+	/// **A page never stands in the whole-file cache as the chat.** That cache is
+	/// what a cold boot reads as the conversation, so an answer that is a page —
+	/// a neighbour above it, or an edge that says the log continues — belongs to
+	/// the mirror alone, while the whole view still lands there as it always did.
+	#[test]
+	fn a_page_is_never_written_into_the_whole_file_cache() {
+		let shell = shell("tavla_page_cache");
+		let whole = serde_json::json!({
+			"id": "room", "seq": 3, "title": "A chat",
+			"effort": null, "effort_used": null, "head": "k1",
+			"messages": [
+				{"role":"user","author":"anna","name":"anna","content":"the whole view","node":"k1","at":1},
+			],
+			"pending": null,
+		});
+		shell.cache_set_from_node_for(
+			TAVLA_STREAM,
+			"conversations/room",
+			&serde_json::to_string(&whole.to_string()).unwrap(),
+		);
+		let held = shell
+			.cached_for(TAVLA_STREAM, "conversations/room")
+			.expect("a whole view is cached as before");
+		assert!(held.contains("the whole view"));
+		// A page of the same conversation: a neighbour above it, and history
+		// below. It must not replace what the cache holds.
+		let page = serde_json::json!({
+			"id": "room", "seq": 4, "title": "A chat",
+			"effort": null, "effort_used": null, "head": "k3",
+			"messages": [
+				{"role":"user","author":"anna","name":"anna","content":"a page","node":"k2","at":2},
+			],
+			"before": {"role":"user","author":"anna","name":"anna","content":"above","node":"k1","at":1},
+			"has_before": true, "has_after": true, "pending": null,
+		});
+		shell.cache_set_from_node_for(
+			TAVLA_STREAM,
+			"conversations/room",
+			&serde_json::to_string(&page.to_string()).unwrap(),
+		);
+		let held = shell
+			.cached_for(TAVLA_STREAM, "conversations/room")
+			.expect("the whole view is still there");
+		assert!(!held.contains("a page"), "a page is not the chat");
+		// The mirror took it all the same: the page is answered from here.
+		assert!(
+			shell
+				.tavla_page("conversations/room", Some(r#"{"around":"k2"}"#))
+				.is_ok()
+		);
 	}
 
 	#[test]

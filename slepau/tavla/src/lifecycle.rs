@@ -92,10 +92,7 @@ fn logged(config: AppConfig, name: &str) -> (AppState, common::test_env::TmpDir)
 		crate::conversation::spine::boot_at(&dir.join("tavla.spine.redb")),
 	)));
 	let state = AppState {
-		writer: Some(crate::conversation::spine::Writer {
-			spine,
-			box_name: "box".into(),
-		}),
+		writer: Some(crate::conversation::spine::Writer::new(spine, "box".into())),
 		..state(config)
 	};
 	(state, dir)
@@ -349,6 +346,39 @@ fn send_as(
 		extra: json!({ "stream": stream }).as_object().cloned().unwrap(),
 	};
 	let claims = claims_of(user);
+	proxy::chat_endpoint(
+		State(app.clone()),
+		Extension(claims),
+		ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+		HeaderMap::new(),
+		Json(request),
+	)
+}
+
+/// The same door as [`send`], for a message that names the one it answers
+/// (`types::Message::reply_to`): the key rides the person's own message.
+fn send_replying(
+	app: &AppState,
+	id: &str,
+	text: &str,
+	reply_to: &str,
+) -> impl Future<Output = Response> {
+	let request = ChatRequest {
+		messages: vec![Message {
+			reply_to: Some(reply_to.to_string()),
+			..Message::user(text)
+		}],
+		tools: None,
+		conversation: Some(id.to_string()),
+		anchor: None,
+		detach: true,
+		client_id: None,
+		members: None,
+		assistant: None,
+		title: None,
+		extra: json!({ "stream": true }).as_object().cloned().unwrap(),
+	};
+	let claims = claims_of(USER);
 	proxy::chat_endpoint(
 		State(app.clone()),
 		Extension(claims),
@@ -1220,6 +1250,7 @@ async fn a_rooms_head_is_the_newest_message() {
 			members: None,
 			assistant: None,
 			title: None,
+			reply_to: None,
 		}),
 	)
 	.await;
@@ -1458,6 +1489,7 @@ async fn the_sidebar_row_carries_the_room_the_dot_and_the_last_word() {
 			members: None,
 			assistant: None,
 			title: None,
+			reply_to: None,
 		}),
 	)
 	.await;
@@ -1507,6 +1539,7 @@ async fn the_sidebar_row_carries_the_room_the_dot_and_the_last_word() {
 			members: None,
 			assistant: None,
 			title: None,
+			reply_to: None,
 		}),
 	)
 	.await;
@@ -1632,5 +1665,158 @@ async fn a_rooms_second_send_is_saved_and_queued_where_a_one_to_one_is_409() {
 	assert!(
 		!file.contains("are you there?"),
 		"a refused send saves nothing: {file}"
+	);
+}
+
+// ============================================================================
+// The reply: a reference the file keeps, the view resolves, the prompt reads
+// ============================================================================
+
+/// **A reply is a reference, end to end** (`types::Message::reply_to`): the
+/// turn keeps the key in the saved file, the transcript view carries the
+/// resolved bar, and the prompt the upstream received carries the clause — the
+/// quote composed from the tree, on that person's own line.
+///
+/// Then the target is deleted. The key stays in the file (a fact is not taken
+/// back), the same message's bar reads `gone` — a tap that cannot land says so
+/// — and the next turn's prompt carries **no clause at all**: the box never
+/// hands the model a pointer to nothing. That next turn is a *new* reply to
+/// the same dead key, and the door keeps it (the node is still in the tree, on
+/// the branch the delete left behind), because a key that dangles *later* is
+/// the view's business, not the door's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_is_a_reference_the_file_keeps_the_view_resolves_and_the_prompt_reads() {
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x21FE_000F);
+	let (upstream, mut seen) = recording(vec![
+		scripted_frames(&[json!({ "choices": [{ "delta": {
+			"content": "the lake one is from 2019"
+		} }] })]),
+		scripted_frames(&[json!({ "choices": [{ "delta": {
+			"content": "Noted."
+		} }] })]),
+		scripted_frames(&[json!({ "choices": [{ "delta": {
+			"content": "Sure."
+		} }] })]),
+	])
+	.await;
+	let app = state(quick(&upstream));
+
+	// The ask, and the answer a reply will point at.
+	let res = send(&app, &id, "which lake photo?", true, true).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	let v = view_when(&app, &id, answered).await;
+	let target = v["messages"][1]["node"]
+		.as_str()
+		.expect("the answer's key")
+		.to_string();
+	assert_eq!(
+		v["messages"][1]["content"],
+		json!("the lake one is from 2019")
+	);
+
+	// Her reply: the request carries the key, and the file keeps it — the key
+	// and not one word of the message it answers.
+	let res = send_replying(&app, &id, "yes, the boat one", &target).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	let v = view_when(&app, &id, |v| {
+		v["pending"].is_null() && v["messages"].as_array().is_some_and(|m| m.len() == 4)
+	})
+	.await;
+	let file = std::fs::read_to_string(
+		crate::config::data_dir()
+			.join("conversations")
+			.join(USER)
+			.join(format!("{id}.md")),
+	)
+	.unwrap();
+	assert!(
+		file.contains(&format!("[Reply: {target}] yes, the boat one")),
+		"the file keeps the key, on the line's own leading clause:\n{file}"
+	);
+
+	// The drawing resolves it: the bar names the speaker the transcript names
+	// and previews the target's own line — never the whole of it.
+	let bar = &v["messages"][2]["reply"];
+	assert_eq!(bar["node"], json!(target));
+	assert_eq!(bar["gone"], json!(false));
+	assert_eq!(bar["author"], json!(conversation::view::assistant_name()));
+	assert_eq!(bar["preview"], json!("the lake one is from 2019"));
+
+	// The model reads a pointer on her line, composed from the tree.
+	let first = seen.recv().await.expect("the first turn's body");
+	assert!(!first.to_string().contains("replying to"), "{first}");
+	let second = seen.recv().await.expect("the reply's body");
+	let line = second["messages"].as_array().unwrap().last().unwrap()["content"]
+		.as_str()
+		.unwrap()
+		.to_string();
+	assert_eq!(
+		line,
+		format!(
+			"{USER}: [replying to {}: \"the lake one is from 2019\"] yes, the boat one",
+			conversation::view::assistant_name()
+		)
+	);
+
+	// Delete the target. The key is still in the file, the same message's bar
+	// now reads `gone`, and the tap it would have aimed at nothing.
+	let res = ends::patch_conversation(
+		State(app.clone()),
+		Extension(claims()),
+		AxumPath(id.clone()),
+		Json(ends::ConversationPatch {
+			drop: Some(target.clone()),
+			..Default::default()
+		}),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK);
+	let dropped: Value =
+		serde_json::from_slice(&to_bytes(res.into_body(), usize::MAX).await.unwrap())
+			.unwrap();
+	let msgs = dropped["messages"].as_array().unwrap();
+	assert_eq!(
+		msgs.len(),
+		3,
+		"the ask, the reply, and the answer it got: {dropped}"
+	);
+	let bar = &msgs[1]["reply"];
+	assert_eq!(bar["node"], json!(target), "the address is still carried");
+	assert_eq!(bar["gone"], json!(true));
+	assert_eq!(bar["author"], Value::Null, "same keys always: {bar}");
+	assert_eq!(bar["preview"], Value::Null);
+	assert_eq!(
+		fetch(&app.turns, &id)["messages"][1]["reply"]["gone"],
+		json!(true),
+		"the file the fold reads says the same"
+	);
+
+	// A new reply to the same dead key: the door keeps it (the node is in the
+	// tree, on the branch the delete left), and the prompt quotes nothing.
+	let res = send_replying(&app, &id, "and the boat one?", &target).await;
+	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	let v = view_when(&app, &id, |v| {
+		v["pending"].is_null()
+			&& v["messages"].as_array().is_some_and(|m| m.len() == 5)
+			&& v["messages"][3]["content"] == json!("and the boat one?")
+	})
+	.await;
+	assert_eq!(v["messages"][3]["reply"]["gone"], json!(true));
+	let file = std::fs::read_to_string(
+		crate::config::data_dir()
+			.join("conversations")
+			.join(USER)
+			.join(format!("{id}.md")),
+	)
+	.unwrap();
+	assert!(
+		file.contains(&format!("[Reply: {target}] and the boat one?")),
+		"the door kept the key: the node still exists, off the read:\n{file}"
+	);
+	let third = seen.recv().await.expect("the next turn's body");
+	assert!(
+		!third.to_string().contains("replying to"),
+		"off the path, no clause at all:\n{third}"
 	);
 }

@@ -13,6 +13,10 @@
  * states it at its first message and nowhere else (`time_marks`). Nine clocks
  * for one quick back-and-forth were a jumble; a new voice, a real pause, the
  * next day, and a message the device still owes each open a burst of their own.
+ * A drawn list is a **window** whose top is cut mid-history, so its first row
+ * states a clock only where the message standing over it (`above`, the box's
+ * own predecessor) says the burst really opens there — that predecessor is
+ * handed in too, so the boundary is held without a browser as well.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -56,12 +60,39 @@ test("a missing name is one voice, not a new run", () => {
 	assert.deepEqual(log.map((_, i) => is_run_head(log, i)), [true, false, true])
 })
 
+test("a window's first row reads the message above it", () => {
+	// The list handed in is a *window* (`docs/tavla.md` §3): its first row is a
+	// head only when the box's own predecessor (`before`) is another voice — the
+	// neighbour a slice would otherwise lose.
+	const alice = msg("user", { author: "alice" })
+	const alice2 = msg("user", { author: "alice" })
+	assert.equal(is_run_head([alice2], 0, alice), false, "the run continues into the window")
+	assert.equal(is_run_head([alice2], 0, msg("user", { author: "bob" })), true, "another voice opens it")
+	assert.equal(is_run_head([alice2], 0, msg("assistant", { name: "alice" })), true, "the role is part of the voice here too")
+	// Nothing known above — the log's first message, or a window whose
+	// predecessor this device does not hold — states the name: a redundant name
+	// is not the same fault as a run with none at all.
+	assert.equal(is_run_head([alice2], 0), true)
+	assert.equal(is_run_head([alice2], 0, null), true)
+	// Inside the window the rule is unchanged: the neighbour drawn above.
+	const win = [alice, alice2, msg("user", { author: "bob" })]
+	assert.deepEqual(win.map((_, i) => is_run_head(win, i, msg("user", { author: "bob" }))), [
+		true,
+		false,
+		true,
+	])
+})
+
 // ── one clock per burst (`time_marks`) ─────────────────────────────────
 
 /** A person's message at `at`, by the same author unless told otherwise. */
 const line = (at, author = "alice") => msg("user", { at, author })
 
 const marked = (list, now) => time_marks(list, now).map((m) => m.i)
+
+/** The same, for a **window**: `above` is the message standing over the list
+ *  (`lib/messages.js::predecessor`), handed in for the first row's sake. */
+const windowed = (list, above) => time_marks(list, undefined, above).map((m) => m.i)
 
 test("one clock describes a burst: one voice, under a minute apart", () => {
 	assert.deepEqual(
@@ -94,6 +125,35 @@ test("a day turns, and a message still owed, each open a burst", () => {
 	const secs = Math.floor(now.getTime() / 1000)
 	assert.deepEqual(marked([line(secs - 20), msg("user", { author: "alice" })], now), [0])
 	assert.deepEqual(marked([line(secs - 600), msg("user", { author: "alice" })], now), [0, 1])
+})
+
+test("a window's first row states a clock only where its burst really opens", () => {
+	// A window's top is cut mid-history (`docs/tavla.md` §3): the row standing
+	// over it is handed in as `above` (`lib/messages.js::predecessor`), and the
+	// first row states its clock only where the burst opens there by the rule's
+	// own test — another voice, a minute or more since the predecessor, or the
+	// day turned. A clock over a burst that began off-page is the claim this
+	// stops; the name such a row wears is `is_run_head`'s separate ruling.
+	const alice = { key: "k1", message: line(1000) }
+	assert.deepEqual(windowed([line(1030)], alice), [], "same voice, under a minute: the burst continues")
+	assert.deepEqual(windowed([line(1060)], alice), [0], "a minute since the row above opens one")
+	assert.deepEqual(windowed([line(1000, "bob")], alice), [0], "another voice opens its own")
+	// Half a minute across midnight is still a new burst (`lib/time.js::day_of`).
+	const late = Math.floor(new Date(2026, 8, 28, 23, 59, 30).getTime() / 1000)
+	assert.deepEqual(windowed([line(late + 30)], { key: "k2", message: line(late) }), [0], "the day turning opens one")
+	// Something stands above that nobody can read — a key this device does not
+	// hold, or a message with no `at`: no clock is claimed for a boundary nobody
+	// can see. The rows after it are read against the window's own neighbour, so
+	// their bursts open as usual.
+	assert.deepEqual(windowed([line(1030)], { key: "z", message: null }), [], "an unread row above states nothing")
+	assert.deepEqual(
+		windowed([line(1030)], { key: "z", message: msg("user", { author: "alice" }) }),
+		[],
+		"…and neither does one whose `at` this device does not hold",
+	)
+	assert.deepEqual(windowed([line(1030), line(1200)], { key: "z", message: null }), [1])
+	// Nothing above is the whole log, and today's reading exactly.
+	assert.deepEqual(windowed([line(1000), line(1030)], null), marked([line(1000), line(1030)]))
 })
 
 test("the words a burst states are `time_of`'s own, and an empty log states nothing", () => {

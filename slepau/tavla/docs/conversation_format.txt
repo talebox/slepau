@@ -8,18 +8,18 @@ turns: <turns>
 branches: <branches>
 
 ## Main
-user      [1705340000 <node_key>]: Hello world\nThis is a multiline message escaped to one line.
+user      [1705340000 <node_key> <author>]: Hello world\nThis is a multiline message escaped to one line.
 assistant [1705340005 <node_key>]: Hi there.
 |-> Branch 1
-user      [1705340010 <node_key>]: Generate a cat.
+user      [1705340010 <node_key> <author>]: Generate a cat.
 assistant [1705340015 <node_key>]: [Thinking: a cat, then another\] bigger] [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat"}] [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"cat 2"}]
 tool      [1705340020 <node_key> <id_proquint_u16>]: [Image Generated]
 tool      [1705340021 <node_key> <id_proquint_u16>]: [Image Generated]
 assistant [1705340025 <node_key>]: Here is your cat.
-user      [1705340030 <node_key>]: what is this? [File: lake.jpg /kurji/<id_proquint_u64>]
+user      [1705340030 <node_key> <author>]: what is this? [File: lake.jpg /kurji/<id_proquint_u64>]
 
 ## Branch 1 (after <node_key> `assistant: Hi there.`)
-user      [1705340030 <node_key>]: Actually, a dog.
+user      [1705340030 <node_key> <author>]: Actually, a dog.
 assistant [1705340032 <node_key>]: [Tool Call: gen_image (id:<id_proquint_u16>) params:{"prompt":"a dog"}]
 tool      [1705340035 <node_key> <id_proquint_u16>]: [Image Generated]
 assistant [1705340040 <node_key>]: Sure, here is a dog.
@@ -44,12 +44,23 @@ assistant [1705340040 <node_key>]: Sure, here is a dog.
   - Ex `from: <ip> + <useragent>` and `to: localhost`, the heuristic for these values should be easily configurable
 - If configured system message is different from the last seen system message in the tree then the new system message should be inserted right before the new incoming user message
 - <node_key> is a proquint, unique within the conversation and stable across
-  save/load. It is the id branches link to (`## Branch 1 (after <node_key> ...)`)
-  and the id clients anchor on — never derive position from message text.
-  A writer on the fact lane derives it from `(parent key, author, counter,
-  canonical message)` — a 64-bit proquint, `conversation::spine::node_key`,
-  so two boxes' concurrent children cannot collide; files from earlier builds
-  carry the old 16-bit sequential keys and still load.
-- Pre-key files (`[timestamp]`, and `[timestamp <id_proquint_u16>]` for tool
-  results) still load; keys are minted on read and written on the next save.
-  Branch headers without a key fall back to matching the quoted preview.
+  a save and load while the log holds the conversation. It is the id branches
+  link to (`## Branch 1 (after <node_key> ...)`) and the id clients anchor on —
+  never derive position from message text. A writer on the fact lane derives it
+  from `(parent key, author, counter, canonical message)` — a 64-bit proquint,
+  `conversation::spine::node_key`, so two boxes' concurrent children cannot
+  collide; files from earlier builds carry the old 16-bit sequential keys and
+  still load.
+- The line records `timestamp key author` and never the `counter` the key
+  hashes, so a key is re-derivable only while the log already holds the
+  conversation. A box that loses the log — the file alone, then a writer —
+  re-mints the whole history on its next save, and the keys need not come back
+  the same: the messages keep their words and their order, not necessarily
+  their keys.
+- Every body line carries its `<node_key>`; a line without one — the pre-key
+  spelling `[timestamp]`, and `[timestamp <id_proquint_u16>]` for a tool result,
+  where the call id sits where the key goes — is not this build's line, and a
+  file that holds one is refused whole: shown nowhere, and never written over
+  (`conversation::markdown::from_markdown`). A key is read from the line, never
+  minted on read; a `## Branch N` header with no key refuses the file too (the
+  quoted preview only stands in for a key that names no node).

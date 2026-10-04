@@ -74,8 +74,13 @@ busy.subscribe((b) => {
  * the POST goes; creation is idempotent under the minted id. Resolves
  * sync's `{ ok, ... }` so the caller can return the text to the input
  * box when the POST fails; the files come back the same way.
+ *
+ * `reply_to` is the node key of the message this one answers (`lib/reply.js`
+ * — a reference, never a copy): the composer's chip reads it off the target
+ * and hands it here, and `lib/sync.js` puts it on the message the POST
+ * carries. `null` is a message that answers nothing new.
  */
-export async function send(text) {
+export async function send(text, reply_to = null) {
 	text = text.trim()
 	// What a send must have is one rule, and it is `lib/attach.js`'s: words or
 	// a file that landed (`sendable`). Read off the tray, never taken — `take`
@@ -98,6 +103,9 @@ export async function send(text) {
 		}
 	}
 	const extra = {}
+	// The reply reference rides the message itself (`lib/reply.js`): the box
+	// reads it as `reply_to` on the user message the POST carries.
+	if (reply_to) extra.reply_to = reply_to
 	const fresh = !born(id)
 	// The first POST carries the effort (`lib/effort.js` owns what each rung
 	// asks for).

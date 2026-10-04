@@ -33,6 +33,9 @@
 	{:else if id === "edit"}
 		<path d="M4.5 19.5h4l10-10a2.83 2.83 0 0 0-4-4l-10 10z" />
 		<path d="M13.5 6.5l4 4" />
+	{:else if id === "reply"}
+		<path d="M9 15.5L4 10.5l5-5" />
+		<path d="M4 10.5h9.5a5.5 5.5 0 0 1 5.5 5.5v1" />
 	{:else if id === "delete"}
 		<path d="M4 7h16" />
 		<path d="M9.5 7V4.5h5V7" />

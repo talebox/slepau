@@ -712,8 +712,13 @@ textarea:focus {
 	// at its *padding* box — so a top padding held the plate exactly that far
 	// below the line the words disappear at, and the day read as detached from
 	// the top while it was stuck. The breath the padding paid is the first row's
-	// own: the log always opens on a day label, and that label's `margin-block`
-	// start (`.day-label`, below) is a real 1.1rem — more than this was.
+	// own: **a log that starts the read** opens on a day label, and that label's
+	// `margin-block` start (`.day-label`, below) is a real 1.1rem — more than this
+	// was. A **window**'s first row is often no label at all: its top is cut
+	// mid-history, so a label there would be a day it did not earn
+	// (`lib/time.js::day_labels`, told the window's own predecessor,
+	// `store/views.js::edges`) — and what stands above that row instead is the
+	// "earlier" row below.
 	padding: 0 1rem 1.5rem;
 
 	@media (max-width: 40rem) {
@@ -723,7 +728,10 @@ textarea:focus {
 	// loop (lib/autoscroll.js) that tags its own writes, so user scrolls
 	// stay distinguishable for the stick-to-bottom detection.
 	// No browser scroll anchoring either: the streaming {@html} re-renders
-	// destroy the anchor node and cause upward jumps.
+	// destroy the anchor node and cause upward jumps — and the one place a reader's
+	// place *does* have to be kept across a re-slice (loading the page above a
+	// window) compensates by hand, with the log's own arithmetic
+	// (`lib/autoscroll.js::hold_place`/`resume_place`).
 	overflow-anchor: none;
 
 	// Thin scrollbar at the screen edge
@@ -861,6 +869,81 @@ textarea:focus {
 
 	&.on {
 		opacity: 0.8;
+	}
+}
+
+// **The window's own two edges** (`Log.svelte`): the row above the first drawn
+// message, and the pill that goes back to the newest. Each is drawn only while
+// the drawn list really has that edge (`store/views.js::edges`), and both wear
+// the register a control wears here — quiet, small, the pane's own ink — never a
+// plate that could be read as a message.
+.log .earlier {
+	// **In the flow**, above the first message: the reader who has scrolled up to
+	// the window's own top is the one who wants it, and it costs the log nothing
+	// while they are not there.
+	align-self: center;
+	width: auto;
+	margin: 0.75rem 0 0;
+	padding: 0.3rem 0.75rem;
+	border: 1px solid var(--border, #526980);
+	border-radius: 1rem;
+	background: none;
+	color: inherit;
+	font: inherit;
+	font-size: 0.72rem;
+	letter-spacing: 0.02em;
+	opacity: 0.7;
+	cursor: pointer;
+
+	&:hover,
+	&:focus-visible {
+		opacity: 1;
+		background: var(--background-alt, #1a242f);
+	}
+}
+
+.log .edge {
+	// The pill stands at the pane's own bottom edge while the drawn window does not
+	// hold the tail: a standee, like the sticky day, so it costs the conversation
+	// no room and no row moves for it.
+	position: sticky;
+	bottom: 0.75rem;
+	align-self: center;
+	width: auto;
+	margin: 0.75rem 0 0;
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+	z-index: 2;
+
+	button {
+		padding: 0.35rem 0.8rem;
+		border: 1px solid var(--border, #526980);
+		border-radius: 1rem;
+		// The pane's own plate: the pill hangs *over* the words it covers, the way
+		// the sticky day does.
+		background: var(--background-body, #202b38);
+		color: inherit;
+		font: inherit;
+		font-size: 0.72rem;
+		letter-spacing: 0.02em;
+		opacity: 0.85;
+		cursor: pointer;
+	}
+
+	button:hover,
+	button:focus-visible {
+		opacity: 1;
+		background: var(--background-alt, #1a242f);
+	}
+
+	// **Stop stands beside the words it answers** (`store/turns.js::stop`): the
+	// pill is where the reader is going, the stop is what they do — so it is the
+	// quieter of the two, and a turn nobody watched to the end was stopped on
+	// purpose rather than lost.
+	.stop {
+		border-style: dashed;
+		opacity: 0.7;
 	}
 }
 
@@ -1636,6 +1719,92 @@ footer .files,
 .msg .at {
 	opacity: 0.7;
 }
+
+// **The reply bar** (`MsgSlot.svelte`, words from `lib/reply.js`) — above the
+// message's own facts and its plate: a *reference, never a copy* (the owner's
+// ruling: *the whole point IS the tap to jump*). It carries the target's mark,
+// its name and one line of it, and **clamps with CSS** — the bar ellipsizes,
+// the message it names is never trimmed. A live bar is the tap target
+// (`lib/jump.js::to_node`); the whole row is the button, so the hand can land
+// anywhere on it.
+.msg .reply-bar {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 0.35rem;
+	max-width: 100%;
+	min-width: 0;
+	margin: 0;
+	padding: 0.12rem 0.55rem;
+	border: none;
+	// The quote's own edge, in the plate's ink rather than a colour of its own.
+	border-left: 2px solid color-mix(in oklab, currentColor 35%, transparent);
+	border-radius: 0.3rem;
+	background: none;
+	color: inherit;
+	font-size: 0.78rem;
+	line-height: 1.2;
+	text-align: left;
+	cursor: pointer;
+}
+
+.msg .reply-bar:hover,
+.msg .reply-bar:focus-visible {
+	background: var(--background-alt, #1a242f);
+}
+
+.msg .reply-bar .reply-author {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+	white-space: nowrap;
+	opacity: 0.85;
+}
+
+// One line, and the drawing is where the clamp lives: `nowrap` + `ellipsis`.
+.msg .reply-bar .preview {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	opacity: 0.7;
+}
+
+// **A gone target**: not a tap target (`lib/reply.js::reply_said`), so the row
+// is a plain span — a mark, never a sentence in the flow. Its words are its
+// `title`/`aria-label`; the drawn mark is the reply glyph, struck through.
+.msg .reply-bar.gone {
+	cursor: default;
+	opacity: 0.45;
+}
+
+.msg .reply-bar.gone:hover {
+	background: none;
+}
+
+.msg .reply-bar.gone .gone-mark {
+	display: block;
+	line-height: 0;
+}
+
+.msg .reply-bar.gone .gone-mark::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 1.15rem;
+	height: 1px;
+	background: currentColor;
+	transform: translate(-50%, -50%) rotate(-45deg);
+}
+
+// In the box's own chat the bar stands above her facts and her work, in the
+// answer's own head row (`AssistantMessage.svelte`) — a full-width line of its
+// own, the way the opened ledger takes one (`.ledger`, above).
+.msg.assistant .head > .reply-bar {
+	flex: 1 0 100%;
+}
+
 // **The gutter's `⋯`** — a small mark floating in the message's own outer
 // gutter (the empty margin beside the log column): absolutely placed, so it
 // costs the flow nothing, and at the same reach every time. Quiet until the
@@ -1701,6 +1870,8 @@ footer .files,
 // (`AssistantMessage.svelte`), so the box now hugs what was said and the clock
 // and the name row are left outside it. The tint is the island's own light as
 // before (the header's count has a *where*); what moved is where it lands.
+// **A jump's light is its own** (`lib/jump.js::LIT`, `.msg.jumped`): a pointer,
+// not this mode, and it lands on the row (below).
 .msg.picked > .band,
 .msg.picked > .plate {
 	border-radius: 0.5rem;
@@ -1722,6 +1893,22 @@ footer .files,
 		color-mix(in oklab, var(--links, #41adff) 20%, transparent),
 		color-mix(in oklab, var(--links, #41adff) 20%, transparent)
 	);
+}
+
+// **The jump's own light** (`lib/jump.js::LIT` — the class `to_node` adds for
+// `LIT_MS` when a reply bar lands on a message). A jump means *here*, which is
+// not what the wash above means (*selected*: a mode, kept until an act lands),
+// and it cannot land where that wash lands: a wordless answer has no `.plate`
+// (`AssistantMessage.svelte`) and a picture-only message no `.band`, so the
+// pick's own mark can miss a message entirely. This lands on the **row** — the
+// message's own `<article>`, the one landmark every message has, with its clock
+// and name row inside it — and it is the row the eye is being sent to. Both can
+// stand at once, and they say two different things.
+.msg.jumped {
+	border-radius: 0.5rem;
+	outline: 1px solid color-mix(in oklab, var(--links, #41adff) 55%, transparent);
+	outline-offset: 4px;
+	background: color-mix(in oklab, var(--links, #41adff) 8%, transparent);
 }
 
 // The gutter's mark is a desk's own affordance: a finger has no hover to find
@@ -1846,6 +2033,66 @@ footer {
 		font-size: 0.72rem;
 		opacity: 0.8;
 		color: #e0605c;
+	}
+
+	// **The reply chip** (`Composer.svelte`, words from `lib/reply.js`) — the
+	// reference above the input, the twin of the bar above a message: a
+	// *reference, never a copy*, clamped here with `ellipsis`. The `×` gives it
+	// up; it dies with the chat, exactly like the draft.
+	.reply-chip {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		min-width: 0;
+		padding: 0.3rem 0.5rem;
+		border-radius: 0.4rem;
+		background: var(--background-body, #202b38);
+		// The quote's own edge, the bar's kin.
+		box-shadow: inset 2px 0 0 color-mix(in oklab, var(--links, #41adff) 55%, transparent);
+		font-size: 0.8rem;
+		line-height: 1.2;
+		opacity: 0.9;
+	}
+
+	.reply-chip .reply-author {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		white-space: nowrap;
+		opacity: 0.85;
+	}
+
+	.reply-chip .preview {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		opacity: 0.75;
+	}
+
+	.reply-chip .drop {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1.4rem;
+		height: 1.4rem;
+		margin: 0;
+		padding: 0;
+		border: none;
+		border-radius: 0.3rem;
+		background: none;
+		color: inherit;
+		font-size: 1rem;
+		line-height: 1;
+		opacity: 0.7;
+		cursor: pointer;
+	}
+
+	.reply-chip .drop:hover,
+	.reply-chip .drop:focus-visible {
+		background: var(--background-alt, #1a242f);
+		opacity: 1;
 	}
 
 	.composer-row {

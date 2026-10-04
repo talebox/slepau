@@ -26,7 +26,13 @@
  * wears, which acts it carries, what a selection can carry, and how the box's
  * refusals read. The drawings are `MsgSlot.svelte`, `GutterAct.svelte`,
  * `MsgMenu.svelte` and `ActIcon.svelte`.
+ *
+ * **Reply** is the one act that leaves the message: it puts a reference in the
+ * composer (`Composer.svelte::reply`), so the person answers *this* message —
+ * and the reference's own words are `lib/reply.js`'s. Its mark is
+ * `ActIcon.svelte`'s, like every other act's.
  */
+import { REPLY_SAID, REPLY_WORD } from "./reply.js"
 
 /** The sentence a 409 gets, wherever it is read: a turn holds the chat, so
  *  the act waits (`ends.rs`'s PATCH, `docs/tavla.md` §4). One sentence for
@@ -104,6 +110,12 @@ export function acts_of(msg, { in_room = false, mine = false, busy = false } = {
 	const acts = []
 	if (msg?.content)
 		acts.push({ id: "copy", word: "Copy", said: "Copy raw markdown", off: false, why: "" })
+	// **Reply is offered wherever there are words to answer** — on the box's own
+	// answers, in a room and out of one, whoever said it (`lib/reply.js` owns the
+	// reference). A live ghost has no `node`, so there is nothing to point at:
+	// replying is not an act a message this device still owes can carry.
+	if (msg?.content && msg?.node)
+		acts.push({ id: "reply", word: REPLY_WORD, said: REPLY_SAID, off: false, why: "" })
 	if (!in_room && !msg?.ghost && msg?.node) {
 		const off = busy ? STILL : ""
 		if (msg.role === "assistant")

@@ -180,6 +180,11 @@ business.
   `GET /auth/people` is the tidy version if the fed view proves awkward. Avatars
   are `GET /auth/user/{user}/photo`. **Nothing new is stored** — the roster is
   auth's, always has been.
+- **The transcript read** — `conversations/<id>` over `/tavla/stream` (the
+  socket, §3) — is the one read that takes a **value**: `{"around": "<node
+  key>", "limit": <n>}` opens the history around that key, and `{"limit": <n>}`
+  with no `around` is the tail itself — the **newest `n` displayed messages** —
+  instead of answering the whole path (§3, "A page at a time").
 
 **Media in a room needs no new mechanism**: `media_get` already serves any
 signed-in member any id (`is_guest` is the only gate). Guests still see nothing.
@@ -346,6 +351,38 @@ message-shaped, thinking included, never shown twice). A room nobody has said
 anything in yet has `last: null`. `unread` comes off the log with `members`: a
 box with no log answers a room it holds anything in as unread — the safe
 direction, and no lie about what it cannot know.
+
+**A page at a time.** A long chat is a page, opened around a key. The read
+`conversations/<id>` takes an **optional value** — `{"around": "<node key>",
+"limit": <n>}` (the node keys a search hit or a reply bar already carries) —
+and answers the page of history holding that key instead of the whole path, so a
+device opens the history around an address without the box shipping the whole
+read. `messages` is that page: bounded by `limit` (absent reads a screenful;
+a number below 1 reads as a page of one; a `limit` that is no whole number at
+all makes the value unreadable, and so the whole view) and centred on the
+anchor. `seq` stays the conversation's own fact count — a page does not
+redefine it. Three
+fields say where the page is: `before` is the displayed message just above the
+page (`null` at the start) — the neighbour a client's day label, burst clock and
+run-head test need, so a page's first message does not earn a boundary row it
+did not earn — and `has_before`/`has_after` say whether the path continues past
+the page, which is what a "load earlier/later" reads. A page in the middle of
+the history carries `pending: null` even while a turn runs — the turn's ~4/s
+pings must not drag a reader parked in old history to the bottom — and `pending`
+rides only a page that holds the tail (`has_after: false`), where it reads
+exactly as the whole view's does — and a `limit` with no `around` is the tail
+itself: `{"limit": <n>}` answers the **newest `n`** displayed messages, never a
+centred page clamped at the end, with `has_after: false`, `has_before` saying
+whether the read holds more above it, and the running turn's `pending`. **A
+value that is absent, empty or unreadable is today's whole view, unchanged**,
+and a whole view carries `before: null`,
+`has_before: false`, `has_after: false` — honest edges for a read that *is* the
+whole history. **An `around` that names no message this read draws fails
+loudly** (`No message <key> in this conversation`), never silently the tail: a
+device that cannot get the page knows the address is dead (the reply bar that
+sent it there already reads `gone`). And a room this member is not in — or an id
+nobody has saved — answers the empty transcript whether or not `around` was
+given: a window never asks whether a room exists.
 
 The prompt reads the same attribution: a person's message goes upstream with
 their name prefixed onto its content (`Anna: …`), because everyone in a room

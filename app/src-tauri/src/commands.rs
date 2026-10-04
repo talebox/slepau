@@ -355,17 +355,29 @@ async fn read(
 			Ok(Some(v))
 		},
 		Ok(None) => Ok(None),
-		Err(reason) => match shell
-			.cached_for(stream, resource)
-			.filter(|_| unreachable(&reason))
-		{
-			Some(v) => {
-				debug!("{resource} came from the cache ({reason}).");
-				Ok(Some(v))
-			},
-			// What the node actually said (NotFound, AuthError, …) is news,
-			// and a stale cached value would be us inventing an answer
-			None => Err(reason),
+		Err(reason) => {
+			// A page ask the box couldn't answer is the mirror's to answer —
+			// and the mirror's failure is a sentence, never a neighbouring
+			// page or a whole view dressed as the window that was asked for.
+			if unreachable(&reason)
+				&& stream == core::TAVLA_STREAM
+				&& let Some(page) = shell.tavla_page(resource, value)?
+			{
+				debug!("{resource} came from the tavla mirror ({reason}).");
+				return Ok(Some(page));
+			}
+			match shell
+				.cached_for(stream, resource)
+				.filter(|_| unreachable(&reason))
+			{
+				Some(v) => {
+					debug!("{resource} came from the cache ({reason}).");
+					Ok(Some(v))
+				},
+				// What the node actually said (NotFound, AuthError, …) is news,
+				// and a stale cached value would be us inventing an answer
+				None => Err(reason),
+			}
 		},
 	}
 }

@@ -108,6 +108,7 @@
 	class:picking
 	class:picked
 	data-at={msg.at ?? ""}
+	data-node={msg.node ?? ""}
 	style={msg.author ? `--mark-h:${hue_of(msg.author)}` : null}
 	use:press={press_params}
 	use:open_pictures

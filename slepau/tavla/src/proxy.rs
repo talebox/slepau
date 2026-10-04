@@ -10,8 +10,12 @@
 //! - Conversation tree management (synchronizing client history with server tree).
 
 use std::{
-	collections::HashMap, convert::Infallible, net::IpAddr, panic::AssertUnwindSafe,
-	sync::Arc, time::Instant,
+	collections::{HashMap, HashSet},
+	convert::Infallible,
+	net::IpAddr,
+	panic::AssertUnwindSafe,
+	sync::Arc,
+	time::Instant,
 };
 
 use auth::UserClaims;
@@ -41,7 +45,7 @@ use crate::{
 	conversation::{
 		self, ConversationNode, ConversationTree, Room, get_or_create_conversation,
 		is_u32_proquint, load_conversation, new_metrics, proquint::hash_str_to_proquint,
-		save_conversation, spine,
+		save_conversation, spine, view,
 	},
 	ends,
 	engine::{
@@ -1216,13 +1220,28 @@ fn sync_conversation_tree(
 	let (mut current_node_idx, cursor) = resolve_insertion_point(&tree, request, is_named);
 
 	for msg in &request.messages[cursor..] {
-		let new_id = tree.add_node(current_node_idx, msg.clone());
+		let mut msg = msg.clone();
+		// **A reply to nothing is no reference** (`Message::reply_to`): a key
+		// that names no node in this tree — a client's typo, an id from another
+		// chat — is cleared before it reaches the tree (`ConversationTree::
+		// drop_a_reply_to_nothing`; the room's own door takes the same rule).
+		// The turn is never refused: the words still arrive, only the pointer
+		// goes.
+		if let Some(key) = tree.drop_a_reply_to_nothing(&mut msg) {
+			log::warn!(
+				"conversation {}: reply_to {} names no node here; dropping it",
+				tree.id,
+				key
+			);
+		}
+		let is_user = msg.role == Role::User;
+		let new_id = tree.add_node(current_node_idx, msg);
 		// **A person says their own words** (`docs/tavla.md` §0): the asker's
 		// name goes on their messages here, so a box with no log still writes
 		// a file that names the speaker, and the prompt below reads it. A
 		// client's replayed assistant frames are the box's, and read as the
 		// box (`ConversationNode::author`).
-		if msg.role == Role::User {
+		if is_user {
 			tree.nodes[new_id].author = user.to_string();
 		}
 		current_node_idx = Some(new_id);
@@ -1319,6 +1338,12 @@ fn dial_url(asked: &Asked) -> Result<String, String> {
 /// `execute_tool_batch`, and the bytes are one messages array either way), and
 /// the cost of being wrong was the model's memory of its own thinking.
 ///
+/// **A reply rides the person's line as a pointer** (`Message::reply_to`):
+/// `sara: [replying to lyra: "the lake one is from 2019"] yes, the boat one` —
+/// the target's own speaker and one line of its words, composed from the tree
+/// ([`reply_prefix`]). Only when the target is on *this* turn's read: off it,
+/// no clause at all.
+///
 /// **What it is not**: a step that only thought is still dropped whole
 /// ([`is_silent`]) — an assistant turn with neither words nor a call, which no
 /// backend takes — and a client's own reasoning never arrives at all
@@ -1349,6 +1374,12 @@ fn inject_params(
 		system_prompt(room)
 	));
 
+	// **What a reply may point at** (`Message::reply_to`): only a target on
+	// this turn's read. Off it — a forgone branch, a message since deleted —
+	// the model gets no clause at all, because a pointer to nothing is worse
+	// than none. The path's own keys, read once ([`reply_prefix`]).
+	let on_path: HashSet<String> = history.iter().map(|node| node.key.clone()).collect();
+
 	request.messages = std::iter::once(system_msg)
 		.chain(history.into_iter().filter_map(|node| {
 			let mut m = node.message.clone();
@@ -1366,11 +1397,20 @@ fn inject_params(
 			// message: the box's turns are the `assistant` role and need no
 			// name, and an unsigned line (a tree nobody has saved) has no name
 			// to prefix.
-			if m.role == Role::User
-				&& !node.author.is_empty()
-				&& let Some(content) = m.content.as_deref().filter(|c| !c.is_empty())
-			{
-				m.content = Some(format!("{}: {content}", node.author));
+			if m.role == Role::User && !node.author.is_empty() {
+				let prefix = reply_prefix(tree, &on_path, &m);
+				match m.content.as_deref() {
+					Some(content) if !content.is_empty() => {
+						m.content = Some(format!("{}: {prefix}{content}", node.author));
+					},
+					// A reply whose message has no words of its own — the files
+					// carry it — still says the clause: a reply is a fact about
+					// the message, not about its text.
+					_ if !prefix.is_empty() => {
+						m.content = Some(format!("{}: {}", node.author, prefix.trim_end()));
+					},
+					_ => {},
+				}
 			}
 			Some(m)
 		}))
@@ -1395,6 +1435,65 @@ fn inject_params(
 	if request.tools.is_none() {
 		request.tools = Some(get_tool_definitions(who));
 	}
+}
+
+/// How much of the message a reply answers the prompt quotes. The target is
+/// already above it in the same prompt, so the pointer only has to say *which*
+/// one it was; nothing is lost by cutting it short.
+const REPLY_QUOTE_CHARS: usize = 200;
+
+/// The one line a reply clause quotes: the target's own preview
+/// ([`view::preview_of`] — its words, or its first file's name when it has
+/// none), whitespace collapsed to a single line and bounded by
+/// [`REPLY_QUOTE_CHARS`]. Flattened before it is cut (`usize::MAX`: the whole
+/// of it here and now), so a page of newlines still spends its whole budget on
+/// words.
+fn quote_line(message: &Message) -> String {
+	let flat: String = view::preview_of(message, usize::MAX)
+		.split_whitespace()
+		.collect::<Vec<_>>()
+		.join(" ");
+	truncate_preview(&flat, REPLY_QUOTE_CHARS)
+}
+
+/// The clause a person's reply line leads with — `[replying to <who>:
+/// "<line>"] ` — or nothing when this message answers nothing this turn can
+/// see.
+///
+/// **Derived from the tree, never stored.** The file keeps the key
+/// (`conversation::markdown::reply_clause`), so the quote is composed anew
+/// every turn and there is no copy to go stale. That is also what makes it
+/// safe for the KV-continuation promise: **a node's text is immutable** — an
+/// edit or a retry *forks* (`store/turns.js` → `ChatRequest.anchor`), it never
+/// rewrites a node — so one key composes the same bytes turn after turn and
+/// the upstream's cache is not broken (`docs/tavla_sync.md` §Thinking;
+/// `lifecycle`'s `a_new_turn_is_the_last_prompt_plus_the_reply_plus_one_message`).
+///
+/// **Off the path, nothing**: `on_path` holds the keys of the node chain this
+/// turn reads, and a key outside it — a target on a branch the read left
+/// behind, or one a delete moved past — writes no clause at all. The model is
+/// never handed a pointer to nothing, while the *drawing* still says `gone`
+/// (`view::project`).
+fn reply_prefix(
+	tree: &ConversationTree,
+	on_path: &HashSet<String>,
+	message: &Message,
+) -> String {
+	let Some(key) = message
+		.reply_to
+		.as_deref()
+		.filter(|key| on_path.contains(*key))
+	else {
+		return String::new();
+	};
+	let Some(node) = tree.node_by_key(key).map(|idx| &tree.nodes[idx]) else {
+		return String::new();
+	};
+	format!(
+		"[replying to {}: \"{}\"] ",
+		view::speaker_name(node.message.role, &node.author),
+		quote_line(&node.message),
+	)
 }
 
 /// An assistant message with nothing in it at all: no words, no call, no
@@ -2771,6 +2870,198 @@ mod tests {
 			&bare.metrics.room("anna"),
 		);
 		assert_eq!(request.messages[1].content.as_deref(), Some("hello"));
+	}
+
+	/// user("which lake photo?") → assistant("the lake one is from 2019") →
+	/// user(answering the answer): the shape a reply clause reads. Signed the
+	/// way the door signs people, so the prompt's own speaker is the file's.
+	fn replied_turn() -> ConversationTree {
+		let mut tree = ConversationTree::new("replied_test".to_string(), Default::default());
+		let u1 = tree.add_node(None, Message::user("which lake photo?"));
+		tree.nodes[u1].author = "sara".to_string();
+		let a1 = tree.add_node(
+			Some(u1),
+			Message::assistant(Some("the lake one is from 2019".into())),
+		);
+		tree.nodes[a1].author = "lyra".to_string();
+		let u2 = tree.add_node(Some(a1), Message {
+			reply_to: Some(tree.nodes[a1].key.clone()),
+			..Message::user("yes, the boat one")
+		});
+		tree.nodes[u2].author = "sara".to_string();
+		tree
+	}
+
+	/// **A reply reaches the model as a pointer on the person's own line**
+	/// (`docs/tavla.md` §0, `Message::reply_to`): `sara: [replying to <box>:
+	/// "the lake one is from 2019"] yes, the boat one`. The quote is the
+	/// target's own line, its speaker spelled the way the transcript spells it,
+	/// and it is composed from the tree each turn — the file holds the key and
+	/// nothing else, so there is no copy to go stale (the KV-continuation
+	/// promise: one immutable node, the same bytes every turn).
+	#[test]
+	fn the_prompt_quotes_what_a_reply_answers() {
+		let tree = replied_turn();
+		let head = tree.head_idx();
+		let mut request = request_with(serde_json::json!({}));
+		let who = crate::tools::Asker {
+			keeper: false,
+			tools: Default::default(),
+			..Default::default()
+		};
+		inject_params(
+			&mut request,
+			&tree,
+			head,
+			&who,
+			None,
+			&tree.metrics.room("sara"),
+		);
+
+		let said = request.messages.last().unwrap().content.as_deref().unwrap();
+		assert_eq!(
+			said,
+			format!(
+				"sara: [replying to {}: \"the lake one is from 2019\"] yes, the boat one",
+				view::assistant_name()
+			)
+		);
+		// Composing the prompt moved nothing: the tree keeps the key it was
+		// told, not the quote.
+		assert_eq!(
+			tree.nodes[2].message.reply_to.as_deref(),
+			Some(tree.nodes[1].key.as_str())
+		);
+	}
+
+	/// **Off the read, no clause** (`Message::reply_to`): a target the read left
+	/// behind — deleted, or on a branch an edit forked away — is quoted to
+	/// nobody. The box never hands the model a pointer to nothing, while the
+	/// drawing still says `gone` (`view::project`).
+	#[test]
+	fn a_reply_to_a_target_off_the_read_writes_no_clause() {
+		let mut tree = replied_turn();
+		let answered = tree.nodes[1].key.clone();
+		assert!(tree.drop_message(&answered), "the answer leaves the read");
+		let head = tree.head_idx();
+		let mut request = request_with(serde_json::json!({}));
+		let who = crate::tools::Asker {
+			keeper: false,
+			tools: Default::default(),
+			..Default::default()
+		};
+		inject_params(
+			&mut request,
+			&tree,
+			head,
+			&who,
+			None,
+			&tree.metrics.room("sara"),
+		);
+
+		assert_eq!(
+			request.messages.last().unwrap().content.as_deref(),
+			Some("sara: yes, the boat one"),
+			"the key is still in the tree, and still not quoted"
+		);
+		assert!(
+			request.messages.iter().all(|m| m
+				.content
+				.as_deref()
+				.is_none_or(|c| !c.contains("replying to"))),
+			"no pointer to nothing anywhere: {:?}",
+			request.messages
+		);
+	}
+
+	/// **The quote is one line and bounded**, whatever the target was. The
+	/// target is already above it in the same prompt, so the pointer only has to
+	/// disambiguate — a pasted page is collapsed and cut, and its tail does not
+	/// ride along.
+	#[test]
+	fn a_reply_quote_is_one_bounded_line_even_for_a_long_target() {
+		let mut tree = ConversationTree::new("reply_long".to_string(), Default::default());
+		let u1 = tree.add_node(None, Message::user("tell me about the lake"));
+		tree.nodes[u1].author = "sara".to_string();
+		let page = format!(
+			"{}\nand the boat, which is older",
+			"the lake one is from 2019 ".repeat(40)
+		);
+		let a1 = tree.add_node(Some(u1), Message::assistant(Some(page)));
+		let u2 = tree.add_node(Some(a1), Message {
+			reply_to: Some(tree.nodes[a1].key.clone()),
+			..Message::user("yes, the boat one")
+		});
+		tree.nodes[u2].author = "sara".to_string();
+		let head = tree.head_idx();
+		let mut request = request_with(serde_json::json!({}));
+		let who = crate::tools::Asker {
+			keeper: false,
+			tools: Default::default(),
+			..Default::default()
+		};
+		inject_params(
+			&mut request,
+			&tree,
+			head,
+			&who,
+			None,
+			&tree.metrics.room("sara"),
+		);
+
+		let said = request.messages.last().unwrap().content.as_deref().unwrap();
+		assert!(!said.contains('\n'), "one line: {said:?}");
+		let quote = said
+			.split_once(": \"")
+			.unwrap()
+			.1
+			.split_once("\"]")
+			.unwrap()
+			.0;
+		assert!(quote.ends_with("..."), "cut, and said so: {quote:?}");
+		assert!(
+			quote.chars().count() <= REPLY_QUOTE_CHARS + 3,
+			"the pointer's own cap: {}",
+			quote.chars().count()
+		);
+		assert!(
+			!said.contains("and the boat, which is older"),
+			"nothing of the target's tail rides the pointer: {said:?}"
+		);
+	}
+
+	/// **A reply to nothing is no reference** (`Message::reply_to`): a key that
+	/// names no node in the tree is cleared where the tree is in hand. The turn
+	/// is never refused — the words still arrive, only the pointer goes — so the
+	/// file never keeps a pointer to nothing. (A key that dangles *later* — a
+	/// delete, a fork — is the view's business: `view::project` reads `gone`.)
+	#[test]
+	fn a_dangling_reply_key_is_cleared_at_the_door() {
+		let id = crate::conversation::u32_to_proquint(0x5EED_5EED);
+		let mut request = ChatRequest {
+			messages: vec![Message {
+				reply_to: Some("zuzuz".into()),
+				..Message::user("who?")
+			}],
+			tools: None,
+			conversation: Some(id),
+			anchor: None,
+			detach: false,
+			client_id: None,
+			members: None,
+			assistant: None,
+			title: None,
+			extra: serde_json::Map::new(),
+		};
+		let sync = sync_conversation_tree("sara", "127.0.0.1", None, &mut request);
+
+		let node = &sync.tree.nodes[sync.node_idx.expect("the message landed")];
+		assert_eq!(node.message.reply_to, None, "never a dangling pointer");
+		assert_eq!(
+			node.message.content.as_deref(),
+			Some("who?"),
+			"the words stay"
+		);
 	}
 
 	#[test]

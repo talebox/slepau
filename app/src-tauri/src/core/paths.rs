@@ -117,6 +117,16 @@ pub(crate) fn secondary_cache_path(
 	}
 }
 
+/// tavla's per-family mirror of what this device holds of each conversation
+/// — the app's own, beside the stream cache. A whole file per family, so a
+/// switch can never read one family's rooms under another's key.
+pub(crate) fn tavla_mirror_path(store: &Store, root: Option<&[u8; 32]>) -> PathBuf {
+	match root {
+		Some(root) => store.tavla_mirror_path(root),
+		None => family_dir(store, None).join("tavla_mirror.json"),
+	}
+}
+
 /// One cache per secondary stream. All or nothing: a family whose caches
 /// can't open is a family we don't switch to.
 pub(crate) fn open_caches(

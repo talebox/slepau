@@ -128,10 +128,11 @@ test("a state is a mark with its sentence a hover away, and only a ghost has one
 
 test("the acts are the message's own, in one order, whoever is looking", () => {
 	const ids = (list) => list.map((a) => a.id)
-	assert.deepEqual(ids(acts_of(msg({}), { mine: true })), ["copy", "edit", "delete"])
+	assert.deepEqual(ids(acts_of(msg({}), { mine: true })), ["copy", "reply", "edit", "delete"])
 	assert.deepEqual(
 		ids(acts_of(msg({ role: "assistant", name: "Lyra" }), {})),
-		["copy", "retry", "delete"]
+		["copy", "reply", "retry", "delete"],
+		"the box's own answer can be answered too"
 	)
 	assert.deepEqual(
 		ids(acts_of(msg({ role: "assistant", content: "" }), {})),
@@ -139,9 +140,9 @@ test("the acts are the message's own, in one order, whoever is looking", () => {
 		"nothing said yet is nothing to copy — the menu stays, for the drop"
 	)
 	assert.deepEqual(
-		ids(acts_of(msg({ ghost: true, queued: true }), { mine: true })),
+		ids(acts_of(msg({ ghost: true, queued: true, node: undefined }), { mine: true })),
 		["copy"],
-		"a *live* ghost is one in flight: the box may already hold it, so nothing here un-sends it"
+		"a *live* ghost is one in flight and has no node: the box may already hold it, so nothing here un-sends it"
 	)
 	assert.deepEqual(
 		ids(acts_of(msg({ ghost: true, content: "" }), { mine: true })),
@@ -154,44 +155,54 @@ test("a message the device still owes the box is the device's to fix or drop", (
 	// The failed-send reachability finding, pinned: a *refused* ghost used to
 	// be offered nothing but Copy — no act anywhere fixed it. The `!` opens
 	// these (WhatsApp's own: tap the `!` → send again / delete).
-	const failed = acts_of(msg({ ghost: true, owed: true, failed: true, content: "send me" }), {
-		mine: true,
-	})
+	const failed = acts_of(
+		msg({ ghost: true, owed: true, failed: true, content: "send me", node: undefined }),
+		{
+			mine: true,
+		}
+	)
 	assert.deepEqual(failed.map((a) => a.id), ["copy", "again", "delete"])
 	assert.equal(failed.find((a) => a.id === "again").word, "Send again")
-	const queued = acts_of(msg({ ghost: true, owed: true, queued: true }), { mine: true })
+	const queued = acts_of(msg({ ghost: true, owed: true, queued: true, node: undefined }), {
+		mine: true,
+	})
 	assert.deepEqual(queued.map((a) => a.id), ["copy", "delete"], "a queued one can be dropped")
 	// A live ghost (owed false) keeps Copy alone: `store.js`'s `messages`
 	// marks only what the queue holds.
 	assert.deepEqual(
-		acts_of(msg({ ghost: true }), { mine: true }).map((a) => a.id),
+		acts_of(msg({ ghost: true, node: undefined }), { mine: true }).map((a) => a.id),
 		["copy"]
 	)
 })
 
 test("a room forks nothing, and drops only what is yours", () => {
 	// Retry and edit are the assistant-chat's (`docs/tavla.md` §2): forking a
-	// room for everyone is a shared history rewrite.
+	// room for everyone is a shared history rewrite. Reply is nobody's fork — it
+	// leaves the message and points back at it — so it is there in a room too.
 	assert.deepEqual(
 		acts_of(msg({ role: "assistant", name: "Lyra" }), { in_room: true }).map((a) => a.id),
-		["copy"],
-		"the box's answer in a room: read it, or copy it"
+		["copy", "reply"],
+		"the box's answer in a room: read it, answer it, or copy it"
 	)
 	assert.deepEqual(
 		acts_of(msg({ author: "bob" }), { in_room: true, mine: false }).map((a) => a.id),
-		["copy"],
-		"somebody else's words are not yours to take out"
+		["copy", "reply"],
+		"somebody else's words are not yours to take out — but they are yours to answer"
 	)
 	assert.deepEqual(
 		acts_of(msg({}), { in_room: true, mine: true }).map((a) => a.id),
-		["copy", "delete"],
+		["copy", "reply", "delete"],
 		"your own line, in a room"
 	)
 })
 
 test("an act refused right now is drawn off, not dropped: the menu keeps its shape", () => {
 	const busy = acts_of(msg({}), { mine: true, busy: true })
-	assert.deepEqual(busy.map((a) => a.id), ["copy", "edit", "delete"], "same acts, same order")
+	assert.deepEqual(
+		busy.map((a) => a.id),
+		["copy", "reply", "edit", "delete"],
+		"same acts, same order"
+	)
 	const edit = busy.find((a) => a.id === "edit")
 	assert.equal(edit.off, true)
 	assert.equal(edit.why, STILL, "and the reason is the sentence the box would have said")
@@ -309,14 +320,17 @@ test("the time is the clock time beside the message's plate, never a day word", 
 	assert.ok(!/\$time-lane|\$time-gap/.test(scss), "no lane, no gutter air, anywhere")
 	assert.ok(!/band-slot/.test(user + scss), "no corner plate over a picture either")
 	// **The rule the view asks** (`lib/runs.js::time_marks`): the head of a burst
-	// states the time, the rest of it say nothing.
+	// states the time, the rest of it say nothing — and the drawn list is a window,
+	// so the rule is told what stands above it (`store/views.js::edges`,
+	// `lib/messages.js::predecessor`): a first row the window did not earn states no
+	// clock of its own.
 	assert.match(log, /import \{ is_run_head, time_marks \} from "\.\/lib\/runs\.js"/)
 	assert.match(
 		log,
-		/\$: marks = new Set\(time_marks\(\$messages\)\.map\(\(m\) => m\.i\)\)/,
-		"the log draws the rule's own answer"
+		/\$: marks = new Set\(\n\t\ttime_marks\(\$drawn, new Date\(\), \$edges\.before\)\.map\(\(m\) => key_of\(\$drawn\[m\.i\]\)\)\n\t\)/,
+		"the log draws the rule's own answer, told the window's own predecessor"
 	)
-	assert.match(log, /stated=\{marks\.has\(i\)\}/, "and hands each message its own")
+	assert.match(log, /stated=\{marks\.has\(key\)\}/, "and hands each message its own")
 
 	// The **state** takes the time's slot — and it is the one thing never
 	// hidden: a failure is never silent, and the mark is the act's door.
@@ -373,6 +387,7 @@ test("the acts are marks behind the hand: the gutter ⋯, the menu that names th
 	assert.match(icon, /id === "copy"/)
 	assert.match(icon, /id === "retry" \|\| id === "again"/)
 	assert.match(icon, /id === "edit"/)
+	assert.match(icon, /id === "reply"/, "and the reply arrow, the act that leaves the message")
 	assert.match(icon, /id === "delete"/)
 	assert.match(icon, /aria-hidden="true"/)
 })
@@ -393,25 +408,25 @@ test("the press rules: a right-click anywhere, a finger's long-press only off pr
 })
 
 test("the one state that must outlive a settle is held above the log", () => {
-	assert.match(src, /let menu_at = null/, "App holds it, by the message's place in the log")
-	// The log hands it down by that place — both message components are told the
-	// anchor they were asked from (`Log.svelte`), and the App keeps the state.
-	assert.match(log, /on_acts=\{\(at\) => on_acts\(i, at\)\}/, "and hands it down by that place")
+	assert.match(src, /let menu_key = null/, "App holds it, by the message's node key")
+	// The log hands it down by that key — both message components are told the
+	// key they were asked from (`Log.svelte`), and the App keeps the state.
+	assert.match(log, /on_acts=\{\(at\) => on_acts\(key, at\)\}/, "and hands it down by that key")
 	assert.equal(
-		(log.match(/on_acts=\{\(at\) => on_acts\(i, at\)\}/g) ?? []).length,
+		(log.match(/on_acts=\{\(at\) => on_acts\(key, at\)\}/g) ?? []).length,
 		2,
-		"both message components are told the anchor they were asked from"
+		"both message components are told the key they were asked from"
 	)
 	assert.match(src, /if \(menu_in !== \$current_id\)/, "another conversation closes it")
 	assert.match(src, /closest\?\.\("\.msg-menu, \.gutter-act, \.state-mark"\)/, "a click outside the menu puts it away")
-	assert.match(src, /if \(menu_at !== null\) menu_at = null/, "and so does Escape")
+	assert.match(src, /if \(menu_key !== null\) menu_key = null/, "and so does Escape")
 	assert.match(
 		src,
-		/if \(sidebar\?\.escape\(\) \|\| header\?\.escape\(\)\) return\n\t\tif \(menu_at !== null\) menu_at = null\n\t\telse if \(selecting !== null\) leave_selecting\(\)/,
+		/if \(sidebar\?\.escape\(\) \|\| header\?\.escape\(\)\) return\n\t\tif \(menu_key !== null\) menu_key = null\n\t\telse if \(selecting !== null\) leave_selecting\(\)/,
 		"the ladder stays ordered: the surfaces' own transients first (picker, then the header's menus), then the menu, then the mode"
 	)
 	assert.ok(
-		!/menu_at/.test(assistant) && !/menu_at/.test(user),
+		!/menu_key/.test(assistant) && !/menu_key/.test(user),
 		"no message keeps the state itself — the pending→saved swap rebuilds it"
 	)
 })

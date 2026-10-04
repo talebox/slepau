@@ -74,6 +74,13 @@ pub struct MessageBody {
 	pub text: String,
 	#[serde(default)]
 	pub attachments: Vec<crate::types::Attachment>,
+	/// **The message this one answers** (`Message::reply_to`): the node key of the
+	/// target — a *reference*, never the answered words. This door is the one a
+	/// room's non-mention message takes (`docs/tavla.md` §2, the web client's
+	/// `DOOR_PLAIN`), so the pointer has to ride it exactly as it rides a turn
+	/// (`proxy::chat_endpoint`); a key that names no node here is dropped below.
+	#[serde(default)]
+	pub reply_to: Option<String>,
 	/// The device's own id for this message. A retry that carries one the box
 	/// has already saved is a no-op (`crate::once`, `docs/tavla.md` §9 P8).
 	#[serde(default)]
@@ -456,7 +463,13 @@ pub async fn post_message(
 	if body.text.trim().is_empty() && files.is_empty() {
 		return (StatusCode::BAD_REQUEST, "A message needs words or a file.").into_response();
 	}
-	let message = crate::types::Message::user(body.text).with_attachments(files);
+	let mut message = crate::types::Message::user(body.text).with_attachments(files);
+	// **A reply to nothing is no reference**: one home for the rule, so this door
+	// and the model door cannot drift (`ConversationTree::drop_a_reply_to_nothing`).
+	message.reply_to = body.reply_to;
+	if let Some(key) = tree.drop_a_reply_to_nothing(&mut message) {
+		log::warn!("conversation {id}: reply_to {key} names no node here; dropping it");
+	}
 	let idx = tree.add_node(tree.head_idx(), message);
 	// **Who said it** (`docs/tavla.md` §0): the door's own person. A save
 	// through a log re-authors the node from the fact; a box with no log (the
@@ -564,7 +577,17 @@ pub async fn export_conversation(
 	else {
 		return not_found();
 	};
-	let markdown = conversation::markdown::to_markdown(&tree);
+	let markdown = match conversation::markdown::to_markdown(&tree) {
+		Ok(markdown) => markdown,
+		Err(why) => {
+			// The file could not be rendered as bytes this box reads back;
+			// saying so beats handing back a file that lies (`to_markdown`
+			// names the conversation and the node).
+			log::warn!("export: {why}");
+			return (StatusCode::INTERNAL_SERVER_ERROR, "Couldn't render that.")
+				.into_response();
+		},
+	};
 	let disposition = format!(
 		"attachment; filename=\"{}\"",
 		export_name(&view::title(&tree))
@@ -755,10 +778,7 @@ mod tests {
 			&dir.join("tavla.spine.redb"),
 		))));
 		let state = AppState {
-			writer: Some(spine::Writer {
-				spine,
-				box_name: "box".into(),
-			}),
+			writer: Some(spine::Writer::new(spine, "box".into())),
 			..crate::test_env::state()
 		};
 		(state, dir)
@@ -1239,7 +1259,10 @@ mod tests {
 		// **The name the picker gave it**, cleaned exactly as a rename is: one
 		// line, trimmed (`view::clean_title`) — and it is a register the file
 		// keeps, so every member's copy says the same room by the same name.
-		assert_eq!(room_held.tree.metrics.title.as_deref(), Some("the lake plan"));
+		assert_eq!(
+			room_held.tree.metrics.title.as_deref(),
+			Some("the lake plan")
+		);
 		// One file each, both saying the same room — materialized on this box.
 		for user in [anna, bob] {
 			let file = std::fs::read_to_string(copy(user, &id)).unwrap_or_default();
@@ -1563,6 +1586,77 @@ mod tests {
 		assert_eq!(
 			held.tree.metrics.head.as_deref(),
 			Some(held.tree.nodes[*path.last().unwrap()].key.as_str())
+		);
+	}
+
+	/// **A reply in a room is a reference like any other** (the owner's ruling,
+	/// 2026-10-04: a reply names the message it answers, `Message::reply_to`) —
+	/// and this is the door a room's non-mention message takes, so without the
+	/// field here a room's reply is silently dropped before the bar can draw
+	/// (the audit's headline wire hole, `docs/tavla.md` §2). The key that names
+	/// nothing is dropped with the words still landing: one rule, both doors
+	/// (`ConversationTree::drop_a_reply_to_nothing`).
+	#[tokio::test]
+	async fn a_plain_message_carries_a_reply_and_drops_one_that_names_nothing() {
+		let (state, _dir) = boxed("reply_door");
+		forget("rd_cara");
+		forget("rd_dave");
+		let (cara, dave) = ("rd_cara", "rd_dave");
+		let id = crate::conversation::u32_to_proquint(0x4D50_0004);
+		let tree = room(
+			&state,
+			&id,
+			cara,
+			&[cara, dave],
+			"when is the lake photo from?",
+		);
+		let asked = tree.nodes[0].key.clone();
+
+		let post = |body: serde_json::Value, user: &str| {
+			let body: MessageBody = serde_json::from_value(body).unwrap();
+			let state = state.clone();
+			let id = id.clone();
+			let user = user.to_string();
+			async move {
+				post_message(State(state), Extension(claims(&user)), Path(id), Json(body)).await
+			}
+		};
+
+		// The reply: the target's key, kept — in the tree the log folds and in the
+		// file every member's copy carries, so a reload draws the same bar.
+		let response = post(
+			serde_json::json!({ "text": "the boat one", "reply_to": asked }),
+			dave,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::ACCEPTED);
+		let folded = held(&state, &id).unwrap().tree;
+		assert_eq!(
+			folded.nodes.last().unwrap().message.reply_to.as_deref(),
+			Some(asked.as_str()),
+			"the pointer rides the room's own door too"
+		);
+		let file = std::fs::read_to_string(copy(dave, &id)).unwrap();
+		assert!(
+			file.contains(&format!("[Reply: {asked}] the boat one")),
+			"and the file says so: {file}"
+		);
+
+		// A key nothing answers: dropped, and the words still land.
+		let response = post(
+			serde_json::json!({ "text": "and the mountain one", "reply_to": "zuzuz_zuzuz" }),
+			dave,
+		)
+		.await;
+		assert_eq!(response.status(), StatusCode::ACCEPTED);
+		let after = held(&state, &id).unwrap().tree;
+		let last = &after.nodes.last().unwrap().message;
+		assert_eq!(last.reply_to, None, "never a dangling pointer");
+		assert_eq!(last.content.as_deref(), Some("and the mountain one"));
+		let file = std::fs::read_to_string(copy(dave, &id)).unwrap();
+		assert!(
+			!file.contains("[Reply: zuzuz_zuzuz]"),
+			"nor a clause the reader cannot resolve: {file}"
 		);
 	}
 

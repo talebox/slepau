@@ -26,8 +26,12 @@
 
 	import ActIcon from "./ActIcon.svelte"
 	import LyraMark from "./LyraMark.svelte"
+	import { face_of } from "./lib/rooms.js"
+	import { reply_of, reply_said } from "./lib/reply.js"
+	import { to_node } from "./lib/jump.js"
 	import { anchor_below } from "./lib/press.js"
 	import { time_of, when } from "./lib/time.js"
+	import { assistant_name, open_window, people$ } from "./store.js"
 
 	/** The message whose time this is. */
 	export let msg
@@ -59,6 +63,13 @@
 	/** The relative reading (`13 s ago`) a hover gets, beside the absolute
 	 *  instant the drawer's rows already carry. The clock time stands on screen. */
 	$: ago = msg?.at ? passed_since_pretty(msg.at)?.[0] : null
+	/** **Is this message a reply, and is its target still there?**
+	 *  (`lib/reply.js::reply_of`): a reference, never a copy — the bar points at
+	 *  the message it answered (`to_node`) and shows a line of it, and a gone
+	 *  target says so in the bar's own name and taps nothing. The drawing's
+	 *  words are the rule's (`reply_said`); this is where they meet a face. */
+	$: bar = reply_said(reply_of(msg), { assistant_name: $assistant_name })
+	$: bar_face = bar && !bar.box && bar.author ? face_of(bar.author, $people$.list) : null
 	/** The `<time>` triple, one rule (`lib/time.js::when`): what a machine
 	 *  reads, and what a hover adds — the message's own line is the only place
 	 *  the relative phrase is handed in. The drawn word is `time_of`'s clock
@@ -66,6 +77,40 @@
 	$: at = when(msg?.at, { ago })
 	$: said = msg?.at ? time_of(msg.at) : null
 </script>
+
+<!-- **The reply bar** — above the message's own facts, and above the plate: a
+     *reference, never a copy* (the owner's ruling: *the whole point IS the tap
+     to jump*). The author's mark, the author's name and one line of the target,
+     clamped by CSS (`.msg .reply-bar`, `index.scss`) — a long message is never
+     trimmed to fit, the bar ellipsizes. A live bar is the tap target
+     (`lib/jump.js::to_node`: a node key is a first-class address, and a key that
+     is not drawn has its page asked for — the one caller that opens a window). A
+     `gone` one says so in its own name (title/aria-label) and goes nowhere — **a
+     failure is never silent**, and its mark is never a sentence in the flow. -->
+{#if bar}
+	{#if bar.tap}
+		<button
+			class="reply-bar"
+			title={bar.said}
+			aria-label={bar.said}
+			on:click={() => to_node(bar.node, { open: open_window })}
+		>
+			<span class="reply-author">
+				{#if bar.box}
+					<LyraMark size={13} />
+				{:else if bar_face?.user}
+					<UserImg size={13} user={bar_face.user} photo={bar_face.photo} />
+				{/if}
+				<span>{bar.author}</span>
+			</span>
+			<span class="preview">{bar.preview}</span>
+		</button>
+	{:else}
+		<span class="reply-bar gone" title={bar.said} aria-label={bar.said} role="img">
+			<span class="gone-mark" aria-hidden="true"><ActIcon id="reply" size={13} /></span>
+		</span>
+	{/if}
+{/if}
 
 {#if state}
 	<!-- The **state** keeps its place in the flow: a clock or a `!` is a fact a

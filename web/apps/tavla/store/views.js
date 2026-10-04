@@ -15,8 +15,9 @@
  * There is no rule five.
  *
  * The box owns the conversation and composes the transcript view
- * (`conversations/<id>` = `{seq, messages, pending}`, `pending`
- * message-shaped, thinking included). Every save pings, every
+ * (`conversations/<id>` = `{seq, messages, pending}` plus the page's edges —
+ * `before`/`has_before`/`has_after` when the read was bounded, `docs/tavla.md`
+ * §3 — `pending` message-shaped, thinking included). Every save pings, every
  * ping means "ask again", and a well-formed id the box doesn't know yet
  * answers the empty transcript — an empty chat, never an error. The
  * rules live in lib/sync.js, pure, so they can be tested bare;
@@ -41,7 +42,8 @@ import { SocketDB } from "../../../common/stores/socket"
 import { make_socket, in_app } from "../../../common/stores/bridge"
 import { user_promise } from "@stores/user"
 import { fetchE, fetchJson } from "@utils/network"
-import { create_sync, as_message } from "../lib/sync.js"
+import { create_sync, as_message, set_in } from "../lib/sync.js"
+import { PAGE, absorb as absorb_answer, around, create_copy, drawn_of, held_of, holds } from "../lib/messages.js"
 import { load_cache, save_cache, empty_cache, belongs_to, forget_cache } from "../lib/storage.js"
 import { room_href, room_in } from "../lib/link.js"
 import { DOOR_PLAIN } from "../lib/rooms.js"
@@ -239,9 +241,11 @@ export const sync = create_sync((body, way) =>
 
 /** A view arrived (socket or a PATCH reply — one door). Accepted views
  *  are cached whole: thinking is part of them, not something this device
- *  has to keep. */
+ *  has to keep — and weighed into the conversation's copy (`lib/messages.js`),
+ *  which is the same answer read for the window it can draw. */
 export function on_view(id, v) {
 	if (sync.view(id, v) !== v) return
+	absorb(id, v)
 	cache.transcripts[id] = v
 	schedule_cache()
 }
@@ -305,9 +309,36 @@ function keep_room(id) {
 }
 
 /**
+ * **How much of a conversation's tail the log opens on** — the value every
+ * transcript request carries (`transcript`, below), so the read is a **page**
+ * rather than the whole path: the newest `TAIL` displayed messages,
+ * `has_after: false`, the running turn's `pending` riding it, and its own
+ * `before`/`has_before` saying whether the read holds more above
+ * (`docs/tavla.md` §3).
+ *
+ * **One page**, the box's own screenful and the width a jump's window asks for
+ * (`lib/messages.js::PAGE`), so "how much is drawn" has one number in the app:
+ * the log opens on a page, and a window is a page around a key.
+ *
+ * What it buys is the wire, never the box's own work: the box still folds the
+ * conversation to answer a page (`view::project_tail_window`), but what rides
+ * each ping is that page instead of the whole path, where the heaviest chat in
+ * the owner's store answered ≈149 KiB per device per ping — four a second while
+ * a turn ran (`.mush/scratch/tavla_recon.md` §4; the size is an estimate from
+ * the serde shape, not a served response). What it costs is everything above
+ * the page: the drawn list's top edge is cut mid-history, so the log says where
+ * its edges stand (`store/views.js::edges`) and asks for the page above when a
+ * reader wants it (`open_window`; `close_window` is the way back).
+ */
+export const TAIL = PAGE
+
+/**
  * The transcript of the current conversation. Holding the socket
  * subscription is what requests the view, and re-requests it on every
- * ping and on reconnect (rule 3). What renders is what sync holds; the
+ * ping and on reconnect (rule 3) — **with `TAIL` as the read's value**, so
+ * the refetch asks for the newest page rather than the whole path for the
+ * whole life of the subscription (`common/stores/socket.ts::subscribeTo`'s
+ * `value`). What renders is what sync holds; the
  * cached copy is a boot seed only, superseded wholesale by the first
  * real view.
  */
@@ -319,7 +350,9 @@ export const transcript = derived(
 			return
 		}
 		const seed = cache.transcripts[$id]
-		const raw = socket.subscribeTo(`conversations/${$id}`)
+		const raw = socket.subscribeTo(`conversations/${$id}`, {
+			value: JSON.stringify({ limit: TAIL }),
+		})
 		const un_raw = raw.subscribe((v) => v && on_view($id, v))
 		const un_held = sync.views$.subscribe((m) => set(m.get($id) ?? seed ?? null))
 		return () => {
@@ -510,6 +543,204 @@ export const messages = derived(
 				client_id: ghost.client_id,
 			})
 		return out
+	},
+)
+
+// ── The copy, and the window over it ──────────────────────────────────
+/**
+ * **The device's copy of each conversation** (`lib/messages.js`): the messages
+ * it has seen, keyed by node key, and the stretches of order the box has
+ * vouched for. Every accepted answer is weighed in — the subscription's whole
+ * view, a `PATCH` reply, a page — and nothing ever un-says a message: a node's
+ * text is immutable (`docs/tavla.md` §3), so only the order, `head`, `pending`
+ * and `seq` move.
+ *
+ * It is a second copy on purpose, and the app draws from it only the day a
+ * window stands: **with no window, what is drawn is the tail's own list,
+ * untouched** ([`drawn`]). A page is a read of history, never a view, so rule
+ * 1's wholesale replace and rule 2's `seq` guard do not apply to it
+ * (`docs/tavla_sync.md`).
+ */
+const copies$ = writable(new Map())
+
+/**
+ * **The anchor** — `null` while the reader is at the tail, a node key once a
+ * window is opened around one ([`open_around`]): the key [`drawn`] takes its
+ * slice around. Held per conversation, and a chat switch drops the window the
+ * chat being left had open — entering a conversation lands at its tail,
+ * exactly as the acts menu, an opened ledger and the selection do
+ * (`App.svelte::close_transients`).
+ */
+const anchors$ = writable(new Map())
+export const anchor = derived([anchors$, current_id], ([$anchors, $id]) =>
+	$id ? $anchors.get($id) ?? null : null,
+)
+let anchored_in = null
+current_id.subscribe(($id) => {
+	if (anchored_in === $id) return
+	if (anchored_in) set_in(anchors$, anchored_in, undefined)
+	anchored_in = $id
+})
+
+/** Weigh one answer into a conversation's copy: the page [`open_around`] just
+ *  read, and every view `on_view` accepted. **A window the answer no longer
+ *  holds is gone with it**: a key the newest read dropped (a delete, a fork
+ *  moves the read) is not an address any more, and the log falls back to the
+ *  tail rather than standing on a key nothing holds. The ask itself is not a
+ *  failure then — the box answered, and what it said is that the node is off
+ *  the read — so nothing is said; a *refused* ask is said by [`open_around`]. */
+function absorb(id, answer) {
+	if (!id || !answer) return
+	const copy = absorb_answer(get(copies$).get(id) ?? create_copy(), answer)
+	set_in(copies$, id, copy)
+	const anchored = get(anchors$).get(id)
+	if (anchored && !holds(copy, anchored)) set_in(anchors$, id, undefined)
+}
+
+/** The copy of the conversation on screen, or null when none was ever read. */
+const copy_of = (id) => (id ? get(copies$).get(id) ?? null : null)
+
+/**
+ * **The sentence for a window that did not open** is said where this app says
+ * failures: `store/errors.js::fail` — the toast, one sentence per conversation.
+ * That module imports this one, so the door is handed in as a callback rather
+ * than imported back — the break `notices(open_room)` below makes for the
+ * `store → room → store` cycle, made again for `store → errors → store`. The
+ * default says it on the console, so a refusal is never swallowed however this
+ * file is reached (a boot before the toast is wired).
+ */
+let say = (id, error) => console.error(`tavla: ${id}: ${error}`)
+export function failures_said_by(fail) {
+	say = fail
+}
+
+/**
+ * **Ask the door for the page around a node key** — the read with a value
+ * (`{"around", "limit"}`, `docs/tavla.md` §3), the shape the ask in
+ * [`search_chats`] below is made in and for the same reason: it is an ask, never
+ * the subscription. The subscription stays the tail (`transcript`); a page is
+ * weighed into the copy and its key becomes the anchor, so the log draws a
+ * window around it ([`drawn`]).
+ *
+ * Answers whether the key is now drawn. **A key the box does not draw fails
+ * loudly, never silently to the tail**: the door's error names the key (*No
+ * message <key> in this conversation*), and that sentence is said
+ * ([`failures_said_by`]) — the reply bar that sent a tap here already reads the
+ * target's own `gone` (`lib/reply.js`).
+ */
+export async function open_around(id, key, limit = PAGE) {
+	if (!id || !key) return false
+	let page = null
+	try {
+		const [answer] = await socket.send_promise({
+			resource: `conversations/${id}`,
+			value: JSON.stringify({ around: key, limit }),
+		})
+		page = answer
+	} catch (error) {
+		// `send_promise` rejects with `[value, …]` (`common/stores/socket.ts`): the
+		// value is the box's own sentence. A failure with no sentence of its own
+		// still gets one — the one thing this door may not do is be quiet.
+		say(id, (Array.isArray(error) ? error[0] : error) || "Couldn't open that message.")
+		return false
+	}
+	absorb(id, page)
+	if (!holds(copy_of(id) ?? create_copy(), key)) {
+		// An answer with none of the key in it. The door says this same sentence
+		// for the same condition (`slepau/tavla`'s socket, `docs/tavla.md` §3).
+		say(id, `No message ${key} in this conversation`)
+		return false
+	}
+	set_in(anchors$, id, key)
+	return true
+}
+
+/** The window opener the log's jump hands in (`lib/jump.js::to_node`): the
+ *  conversation on screen's page around `key`. */
+export const open_window = (key) => open_around(get(current_id), key)
+
+/**
+ * **Back to the newest** — [`open_window`]'s counterpart, and deliberately the
+ * smallest thing that can answer for it: the window is an *address*, not a
+ * read, so closing it is forgetting the address (`lib/messages.js`: a page is a
+ * read of history, never a view).
+ *
+ * Nothing is asked of the box. The subscription is the tail and has been kept
+ * whole while the reader was parked — every ping re-requested it and `on_view`
+ * weighed each answer in — so what the log draws on the way out is the newest
+ * page this device already holds; and the log's own autoscroll lands there
+ * (`lib/autoscroll.js`'s parked state, left on `$anchor` falling back to null).
+ */
+export function close_window(id = get(current_id)) {
+	if (id) set_in(anchors$, id, undefined)
+}
+
+/**
+ * **What the log draws.** No window stands: the tail, verbatim — the very list
+ * that answer carried (`store/views.js::messages`: the tail page's own messages,
+ * with the live edge under them), same order, same objects, so a log with no
+ * window is today's log. A window: the bounded slice around the anchor
+ * (`lib/messages.js::drawn_of`), and under it the live edge's own rows **where
+ * the window holds the tail** — the box's own rule for `pending`
+ * (`docs/tavla.md` §3), and the only place those rows are really next to the
+ * list they follow. Where the path continues past either edge is [`edges`].
+ */
+export const drawn = derived(
+	[messages, copies$, anchor, current_id],
+	([$tail, $copies, $anchor, $id]) =>
+		drawn_of($tail, $id ? $copies.get($id) ?? null : null, $anchor),
+)
+
+/**
+ * **Everything this device holds for the conversation on screen**
+ * (`lib/messages.js::held_of`): the copy's messages and the tail's live edge,
+ * in the box's order — never only what is drawn.
+ *
+ * It is the list selection reads (`lib/selection.js`): a pick is a node key and
+ * it survives a page swap, so the count must not be taken over [`drawn`] — a
+ * window moving is an address changing, not the conversation shrinking — while
+ * *which* of the picks nobody can see is a question answered against [`drawn`]
+ * (`lib/selection.js::off_screen`).
+ */
+export const held = derived([messages, copies$, current_id], ([$tail, $copies, $id]) =>
+	held_of($tail, $id ? $copies.get($id) ?? null : null),
+)
+
+/**
+ * **Where the drawn list's edges stand.** A window: `lib/messages.js::around`'s
+ * own `before`/`has_before`/`has_after` for the slice on screen. No window: the
+ * tail answer's own — the drawn list *is* that answer's `messages`
+ * (`lib/messages.js::drawn_of`), so its edges are the answer's, and since the
+ * tail is a page too ([`TAIL`]) they say the truth: `has_before` says the read
+ * holds more above, and `before` is the **message** just above it, as the box sends
+ * it (`view.rs::Window`) — the `{key, message}` shape
+ * `lib/messages.js::predecessor` gives a window's own edge, and what
+ * `lib/time.js::day_labels` and `lib/runs.js::time_marks` read so a boundary row
+ * is never claimed for a message this device cannot see. An answer that named
+ * only a key is `{key, message: null}`: the key is still the fact that something
+ * stands above.
+ *
+ * A whole view — a read with no value, or any answer from a box that predates
+ * the page — carries the edges of a read that *is* the whole history: nothing
+ * above, nothing below (`docs/tavla.md` §3).
+ */
+export const edges = derived(
+	[transcript, copies$, anchor, current_id],
+	([$t, $copies, $anchor, $id]) => {
+		const win = $anchor && $id ? around($copies.get($id) ?? null, $anchor) : null
+		if (win) return { before: win.before, has_before: win.has_before, has_after: win.has_after }
+		// The tail answer's own predecessor, as the box spells it: the **message**
+		// just above the page (`view.rs::Window`, absent on a whole read), so the key
+		// and the message come from the one fact.
+		const above = $t?.before ?? null
+		const message = above && typeof above === "object" ? above : null
+		return {
+			before: above
+				? { key: message ? (message.node ?? null) : above, message }
+				: null,
+			has_before: !!$t?.has_before,
+			has_after: !!$t?.has_after,
+		}
 	},
 )
 

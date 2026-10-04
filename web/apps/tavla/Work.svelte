@@ -45,11 +45,13 @@
 	import { TICK_MS, detail_of, doing_of, has_work, label_of, ledger_of, line_of, spent_text } from "./lib/work.js"
 
 	export let msg
-	/** **Is the ledger open?** Held by `App.svelte`, by the message's place in
-	 *  the log: a pending answer settles into its saved node and the
-	 *  `<article>` is rebuilt (`turns.rs` rekeys it), so a fold kept in here
-	 *  would shut under the hand that opened it — the same reason the acts menu
-	 *  is held there (`App.svelte::menu_at`). */
+	/** **Is the ledger open?** Held by `App.svelte`, by the answer's node key
+	 *  (`work_keys`, `App.svelte::toggle_work`): a pending answer settles into
+	 *  its saved node and the `<article>` is rebuilt (`turns.rs` rekeys it), so a
+	 *  fold kept in here would shut under the hand that opened it — the same
+	 *  reason the acts menu is held there (`App.svelte::menu_key`), and by a key
+	 *  rather than a place for the same reason: a windowed log re-numbers its
+	 *  rows. */
 	export let open = false
 	/** A tap on the strip: open it, or put it away. */
 	export let on_toggle = () => {}

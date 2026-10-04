@@ -113,6 +113,29 @@ type Subscription = {
 	 */
 	request_on_reconnect?: boolean
 	/**
+	 * What **every** request for this resource carries, in the frame's own
+	 * `value` (`SocketMessage {resource, value}`): a read that takes an
+	 * argument — the history around a node key, the newest page of a chat
+	 * (`docs/tavla.md` §3) — asks the same way on its first request, on the
+	 * re-request a ping causes (`maybe_request_update`) and on the re-request a
+	 * reconnect causes (`on_open` → `request_sub`), because all three go
+	 * through `request_for`. That is the whole point: a bounded read stays
+	 * bounded for the life of the subscription, instead of a ping quietly
+	 * shipping the whole path.
+	 *
+	 * **One resource has one value.** `subs` is keyed by resource name, so the
+	 * value a subscription is *created* with is the value it keeps — exactly as
+	 * `request_on` and `init_with` are read only at creation. A second
+	 * subscriber asking the same resource for a different value is said on the
+	 * console and gets the subscription already standing: it is never silently
+	 * handed another read's answer, and the first subscriber's requests never
+	 * change under it.
+	 *
+	 * Absent is the frame this store has always sent (`{resource}`): nothing
+	 * changes for a subscription that takes no argument.
+	 */
+	value?: string
+	/**
 	 * Handle of the pending re-request timer (see `request_sub`); kept here so
 	 * overlapping requests replace it rather than pile up.
 	 */
@@ -630,11 +653,14 @@ export class SocketDB {
 	}
 
 	/**
-	 * What to send when (re)requesting a subscription.
+	 * What to send when (re)requesting a subscription — the subscription's own
+	 * `value` and all, so a read with an argument stays that read for the life
+	 * of the subscription (`Subscription.value`). A subscription with no value
+	 * is the frame this store has always sent: `{resource}`, nothing else.
 	 * Apps with parameterized subscriptions override this.
 	 */
 	request_for(sub: Subscription): SocketMessage {
-		return { resource: sub.resource }
+		return { resource: sub.resource, value: sub.value }
 	}
 	/**
 	 * (Re)request a subscription's value, with a bounded, quiet retry.
@@ -660,12 +686,15 @@ export class SocketDB {
 		}, this.reply_timeout_ms)
 	}
 	/**
-	 * Request update for subscribers with at least 1 listener for a specific resource
+	 * Request update for subscribers with at least 1 listener for a specific
+	 * resource — the ping path (`TavlaDB.on_message`): the very frame
+	 * `request_for` builds, value and all, so the refetch a ping causes asks for
+	 * what the subscription asked for.
 	 */
 	maybe_request_update(resource) {
 		let view = this.subs[resource]
 		if (view?.listening) {
-			this.send({ resource })
+			this.send(this.request_for(view))
 		}
 	}
 	text_decoder = new TextDecoder();
@@ -743,17 +772,26 @@ export class SocketDB {
 			init_with,
 			request_on,
 			request_on_reconnect,
+			value,
 		}: {
 			init_with?
 			request_on?: "undefined" | "subscription" | false
 			request_on_reconnect?: boolean
+			value?: string
 		} = {}
 	) {
 		if (request_on === undefined) request_on = "subscription"
 		let sub = this.subs[resource]
+		if (sub && value !== undefined && value !== sub.value) {
+			// One resource has one value (`Subscription.value`): say the conflict
+			// rather than hand this caller another read's answer.
+			console.error(
+				`subscribeTo("${resource}"): the subscription already carries a value, and keeps it`
+			)
+		}
 		if (!sub) {
 			//@ts-ignore
-			sub = { resource, listening: 0, request_on, request_on_reconnect }
+			sub = { resource, listening: 0, request_on, request_on_reconnect, value }
 
 			let { subscribe, set, update } = writable(init_with, () => {
 				// 0 → 1 subscribers. This is the whole lifecycle: somebody is

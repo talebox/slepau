@@ -1,10 +1,15 @@
 use std::{
+	collections::HashMap,
 	fs,
 	path::PathBuf,
+	sync::{Arc, Mutex},
 	time::{SystemTime, UNIX_EPOCH},
 };
 
-use common::{init::write_atomic, utils::LockRecover};
+use common::{
+	init::write_atomic,
+	utils::{LockRecover, MutexRecover},
+};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -94,7 +99,8 @@ pub fn save_conversation(
 			};
 			if let Some(conversation) = folded.get(&tree.id) {
 				tree.metrics.seq = conversation.metrics.seq;
-				write_atomic(&md_path, to_markdown(conversation).as_bytes())?;
+				let markdown = to_markdown(conversation).map_err(damaged)?;
+				write_atomic(&md_path, markdown.as_bytes())?;
 				// The rest of the room, from the same fold: every member's copy
 				// on this box, and nothing left in the folder of a member the
 				// room has let go (§1). A failure here is a stale copy, not a
@@ -107,12 +113,14 @@ pub fn save_conversation(
 				// The commit didn't land (a disk failure): the file keeps the
 				// live tree so the next save has a state to retry from.
 				tree.metrics.seq += 1;
-				write_atomic(&md_path, to_markdown(tree).as_bytes())?;
+				let markdown = to_markdown(tree).map_err(damaged)?;
+				write_atomic(&md_path, markdown.as_bytes())?;
 			}
 		},
 		None => {
 			tree.metrics.seq += 1;
-			write_atomic(&md_path, to_markdown(tree).as_bytes())?;
+			let markdown = to_markdown(tree).map_err(damaged)?;
+			write_atomic(&md_path, markdown.as_bytes())?;
 		},
 	}
 
@@ -129,9 +137,21 @@ pub fn save_conversation(
 	Ok(())
 }
 
+/// A rendering refusal is this conversation's own damage, not a disk fault:
+/// `InvalidData`, the same kind an unreadable file wears (`save_conversation`).
+fn damaged(why: String) -> std::io::Error {
+	std::io::Error::new(std::io::ErrorKind::InvalidData, why)
+}
+
 /// Every conversation `user` has, newest first. Small markdown files and
 /// few of them (one person's chats), so reading the lot is the honest
-/// index; a file that no longer parses is skipped, not fatal.
+/// index; a file that no longer parses is skipped, not fatal — but never
+/// silently: it is that conversation gone from the drawer and from search
+/// while its file is still there, so it is said in the log, by name.
+///
+/// **The read is per fetch; the parse behind it is not** ([`load_conversation`]
+/// keeps one per unchanged file), so a drawer nothing has moved costs one
+/// memory lookup per chat and no parse at all (`socket.rs::dispatch`).
 pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
 	let dir = user_dir(user);
 	let Ok(entries) = fs::read_dir(&dir) else {
@@ -157,7 +177,13 @@ pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
 	ids.dedup();
 	let mut trees: Vec<ConversationTree> = ids
 		.iter()
-		.filter_map(|id| load_conversation(user, id).ok())
+		.filter_map(|id| match load_conversation(user, id) {
+			Ok(tree) => Some(tree),
+			Err(why) => {
+				log::warn!("conversation {id}: {why}");
+				None
+			},
+		})
 		.collect();
 	trees.sort_by(|a, b| {
 		b.metrics
@@ -277,6 +303,15 @@ pub fn open_conversation(
 /// view is read. A pre-`family.md` `.json` beside it is not a fallback —
 /// those savefiles are deleted, not read.
 ///
+/// **The parse is kept by the bytes it was made from** ([`PARSED`]): the
+/// read happens either way, and a file whose bytes are the ones already
+/// parsed answers the tree those bytes parsed to, so a fetch of a drawer
+/// nothing has touched re-parses nothing
+/// (`docs/tavla.md` §3, and the cost of a ping that only moved a watermark:
+/// `ends.rs::post_seen`). The guard is the content itself, never
+/// `(size, mtime)` — see [`PARSED`]. A file that is there but will not parse
+/// keeps nothing: a refusal is a refusal every time it is asked.
+///
 /// **A person's line carries their name** (`docs/tavla.md` §0,
 /// `ConversationNode`): the doors sign the asker's message and the fold puts
 /// every fact's author on its node, so a user line nobody signed is not this
@@ -288,14 +323,69 @@ pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTr
 	let conv_dir = user_dir(user);
 	let md_path = conv_dir.join(format!("{}.md", id));
 
-	let md_content = fs::read_to_string(&md_path)?;
-	from_markdown(&md_content).ok_or_else(|| {
+	let bytes = fs::read_to_string(&md_path)?;
+	// The memo, when the file's bytes are the ones it parsed — the very bytes
+	// `from_markdown` would be handed below, so the very tree it would build.
+	{
+		let parsed = PARSED.mlock();
+		if let Some((held, tree)) = parsed.get(&md_path)
+			&& *held == bytes
+		{
+			return Ok(tree.as_ref().clone());
+		}
+	}
+	let tree = from_markdown(&bytes).ok_or_else(|| {
 		std::io::Error::new(
 			std::io::ErrorKind::InvalidData,
 			"Conversation file doesn't parse",
 		)
-	})
+	})?;
+	#[cfg(test)]
+	PARSES.with(|parses| parses.set(parses.get() + 1));
+	PARSED
+		.mlock()
+		.insert(md_path, (bytes, Arc::new(tree.clone())));
+	Ok(tree)
 }
+
+/// **The parses this process has already paid for, by file.** `from_markdown`
+/// is a function of the bytes it is handed and of nothing else, so a file
+/// whose bytes are the ones held here parses to exactly the tree held beside
+/// them — that is the whole guard, and it is the file's own content.
+///
+/// Nothing here watches a size or a clock, and nothing here is invalidated by
+/// hand. `(size, mtime)` is the smaller guard and it cannot be trusted: a
+/// transcript is replaced whole (`common/src/init/mod.rs::write_atomic`), two
+/// saves of one chat can land the same size inside one filesystem mtime tick,
+/// and the file a device would then be shown is yesterday's — a stale tree is
+/// worse than the parse it saves. Nor is this box's own save the only writer
+/// to watch: a save (`save_conversation`), another box's adoption
+/// materialized here (`spine::materialize_room`) and a human with an editor
+/// all land in these files, and a stat guard would have to trust each of them
+/// to have moved the mtime into a new tick.
+///
+/// What stays is the read — the memo saves the parse, never the I/O. One
+/// entry per path, holding the bytes it compared and the tree they parsed to;
+/// a conversation whose file goes away keeps its entry until the process
+/// ends (one tree, under a path nothing reads again).
+static PARSED: std::sync::LazyLock<
+	Mutex<HashMap<PathBuf, (String, Arc<ConversationTree>)>>,
+> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+// How many parses this thread has paid ([`load_conversation`]'s cache misses).
+#[cfg(test)]
+thread_local! {
+	/// Test-only, so production pays nothing for a number nobody reads.
+	static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The parses this thread has paid since [`parses_reset`]. Test-only.
+#[cfg(test)]
+pub fn parses_taken() -> usize { PARSES.with(std::cell::Cell::get) }
+
+/// Forget this thread's count ([`parses_taken`]). Test-only.
+#[cfg(test)]
+pub fn parses_reset() { PARSES.with(|parses| parses.set(0)) }
 
 /// Generate the "from" string from IP and user agent.
 /// Format: "<ip> + <user_agent>" or just "<ip>" if no user agent.

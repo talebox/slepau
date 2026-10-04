@@ -215,11 +215,17 @@ fn main() {
 	\n\
 	"
 			);
-			tokio::runtime::Builder::new_multi_thread()
+			// A config refusal is a sentence, not a backtrace: the person it
+			// greets has just been told "We're live" by the ceremony above.
+			if let Err(err) = tokio::runtime::Builder::new_multi_thread()
 				.enable_all()
 				.build()
 				.unwrap()
-				.block_on(serve::run());
+				.block_on(serve::run())
+			{
+				eprintln!("[talebox] {err}");
+				std::process::exit(1);
+			}
 		},
 	}
 }

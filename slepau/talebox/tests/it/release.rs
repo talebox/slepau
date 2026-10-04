@@ -668,7 +668,7 @@ fn a_nudge_ends_the_wait_for_the_next_tick() {
 ///
 /// The broken build is this binary, given an env it refuses: one
 /// unprefixed `DB_PATH` for five services, which `check_collisions`
-/// panics on. That is a real boot failure of the real binary, three times
+/// refuses to boot on. That is a real boot failure of the real binary, three times
 /// inside the grace window — the supervisor's own definition of a
 /// crash-loop — and the kept build is a stand-in that says it ran.
 ///
@@ -760,7 +760,7 @@ fn a_crash_looping_build_rolls_itself_back_and_the_record_says_so() {
 
 /// One start of the real binary that runs the supervisor step and nothing
 /// after it. The env is one the node refuses — one `DB_PATH` for five
-/// services, which `check_collisions` panics on — so the process marks
+/// services, which `check_collisions` refuses to boot on — so the process marks
 /// its boot, finishes any flip the last process left half-done, decides
 /// about a rollback, and then dies where the services would have started.
 /// The crash-loop test's own ladder, shared with the crash-window ones.

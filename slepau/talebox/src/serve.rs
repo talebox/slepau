@@ -210,18 +210,24 @@ fn lane_error(service: &'static str, port: u16, err: tokio::task::JoinError) -> 
 ///
 /// A self-update is that same shutdown with a re-exec on the end
 /// ([`crate::update`]), which is why it is one signal and not two paths.
-pub async fn run() {
+///
+/// The one thing it will not do is boot an env in which two services would
+/// write the same file or bind the same socket: that is an `Err` naming the
+/// variable to set, printed by `main` and exited on the spot. It is a config
+/// error and it reads like one — the person meeting it has just finished a
+/// founding ceremony, and a panic backtrace is a lie about what happened.
+pub async fn run() -> Result<(), String> {
 	let services = carried();
 	let clashes = check_collisions(&services);
 	if !clashes.is_empty() {
 		for clash in &clashes {
 			error!("{clash}");
 		}
-		panic!(
+		return Err(format!(
 			"Refusing to boot: {} config collision(s). One process is one \
 			env; see slepau/talebox/src/serve.rs.",
 			clashes.len()
-		);
+		));
 	}
 
 	// Where this binary lives, resolved once and **now**: after a promote,
@@ -469,6 +475,7 @@ pub async fn run() {
 		}
 		std::process::exit(70);
 	}
+	Ok(())
 }
 
 #[cfg(test)]

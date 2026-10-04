@@ -107,6 +107,221 @@ fn a_box_lists_the_door_it_knows_and_none_it_doesnt() {
 	assert!(addrs_from(None, "not a socket", true).is_empty());
 }
 
+// ── the config a box with no env file gets (audit B1) ──────────────────
+
+/// `serve::check_collisions` reads `name` and `has_db` and nothing else, so a
+/// service this build's features don't compile in still has a `Carried` to
+/// answer with.
+fn unbuilt(_rx: tokio::sync::watch::Receiver<()>) -> Unbuilt {
+	unreachable!("check_collisions never builds a service")
+}
+
+type Unbuilt =
+	std::pin::Pin<Box<dyn std::future::Future<Output = common::node::Slepau> + Send>>;
+
+/// One `serve::Carried` per row of [`SERVICE_DEFAULTS`] — the set of services
+/// the binary *can* carry, whatever this build's `#[cfg]`s turned on.
+fn carriable() -> Vec<crate::serve::Carried> {
+	SERVICE_DEFAULTS
+		.iter()
+		.map(|row| crate::serve::Carried {
+			name: row.name,
+			has_db: row.has_db,
+			build: unbuilt,
+		})
+		.collect()
+}
+
+/// Every name [`default_config`] can write for a service, cleared — a box
+/// with no env file at all is the box this cell is about, and the test
+/// runner's own environment must not answer for it.
+fn clear_service_env() {
+	let names: Vec<String> = SERVICE_DEFAULTS
+		.iter()
+		.flat_map(|row| {
+			["SOCKET", "DB_PATH", "CACHE_PATH", "POOL_DATASET"]
+				.iter()
+				.map(|name| format!("{}_{name}", row.name.to_uppercase()))
+		})
+		.chain(
+			["SOCKET", "DB_PATH", "CACHE_PATH", "POOL_DATASET"]
+				.iter()
+				.map(|name| (*name).to_owned()),
+		)
+		.collect();
+	unsafe {
+		for name in &names {
+			std::env::remove_var(name);
+		}
+	}
+}
+
+/// **No two services the binary can carry may collide on a bare box's
+/// config.** This is the audit's B1 as a cell: `default_config` is what makes
+/// `chmod +x talebox && ./talebox` work with no env file at all
+/// (`web/apps/talebox/Run.svelte:132`), and `serve::run` refuses to boot on
+/// the config it writes.
+///
+/// The rule is the real one ([`crate::serve::check_collisions`], called, never
+/// re-implemented) and the set is derived, not hard-coded: `serve::carried`
+/// says which features this build turned on, and [`SERVICE_DEFAULTS`] is
+/// every service a build *could* carry. Both halves matter — a bare
+/// `cargo nextest -p talebox` compiles lanli and progra out, and the release
+/// (`scripts/build.nu`'s `NODE_FEATURES`) compiles them in, so a cell that
+/// asked only `carried()` would be green here and red on the one artifact a
+/// person actually runs.
+#[test]
+fn every_service_the_binary_can_carry_has_its_own_place() {
+	// The table has to answer `serve::carried` — the next optional service
+	// fails here, and again at `default_config`'s own [`check_defaults`].
+	for service in crate::serve::carried() {
+		assert!(
+			SERVICE_DEFAULTS
+				.iter()
+				.any(|row| row.name == service.name && row.has_db == service.has_db),
+			"serve::carried builds `{}` (has_db: {}) and SERVICE_DEFAULTS has no \
+			 matching row: the box would boot it on `Conf`'s own defaults \u{2014} \
+			 `:4000` and `db.json` \u{2014} and refuse to boot after the ceremony.",
+			service.name,
+			service.has_db
+		);
+	}
+
+	let dir = tmp("collisions");
+	clear_service_env();
+	default_config(&dir);
+
+	let clashes = crate::serve::check_collisions(&carriable());
+	assert!(
+		clashes.is_empty(),
+		"the config a box with no env file gets collides:\n{}",
+		clashes.join("\n")
+	);
+}
+
+/// **Two carried services still cannot share a socket or a file**: the same
+/// config, with one service's socket pointed at another's. `check_collisions`
+/// still refuses, and still names the variable to set — the fix above is a
+/// table of defaults, not a weaker rule.
+#[test]
+fn a_hand_written_collision_is_still_refused_by_name() {
+	let dir = tmp("hand_collision");
+	clear_service_env();
+	default_config(&dir);
+	unsafe { std::env::set_var("PROGRA_SOCKET", "127.0.0.1:4001") };
+
+	let clashes = crate::serve::check_collisions(&carriable());
+	assert_eq!(clashes.len(), 1, "{clashes:?}");
+	assert!(
+		clashes[0].contains("PROGRA_SOCKET"),
+		"the refusal names the variable to set: {}",
+		clashes[0]
+	);
+}
+
+// ── keys but no record: the other founding path ───────────────────────
+
+/// A box whose keys arrived from an older one: real PASETO keys on disk, no
+/// pool beside them. `is_fresh_box` reads `secret.k`, so this is *not* a
+/// fresh box — the menu never appears — and it is not a set-up one either:
+/// it has no record to serve.
+///
+/// The pair is minted with `pasetors` rather than through
+/// `auth::keys::generate`, whose paths are `lazy_static`s resolved once per
+/// process: a cell that needs *this* directory to hold the keys must not
+/// depend on which test touched that static first.
+fn keys_without_a_record(test: &str) -> PathBuf {
+	use pasetors::{
+		keys::{AsymmetricKeyPair, Generate},
+		version4::V4,
+	};
+	let dir = tmp(test);
+	let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
+	fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
+	fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
+	unsafe {
+		std::env::set_var("TALEBOX_DATA", &dir);
+		std::env::remove_var("POOL_FOLDER");
+		std::env::set_var("K_SECRET", dir.join("secret.k").display().to_string());
+		std::env::set_var("K_PUBLIC", dir.join("public.k").display().to_string());
+		std::env::set_var("TALEBOX_FIRST_BOOT", "1");
+		std::env::set_var("TALEBOX_ADDR", "");
+		std::env::set_var("TALEBOX_WEB_SOCKET", "0.0.0.0:4000");
+	}
+	assert!(
+		!is_fresh_box(&dir),
+		"a box with keys is never asked the founding question, however few\n\
+\t\t other things it has"
+	);
+	assert!(!dir.join("pool").exists(), "and it has no pool yet");
+	dir
+}
+
+/// **Keys but no record: the box still names its own door.** This is the
+/// already-set-up arm founding the one record it could not: `run()` used to
+/// pass it `my_addrs()`, which under the shipped wildcard bind is empty, so
+/// `doc::bootstrap` refused — and nothing had ever asked the box for an
+/// address, because the menu is for fresh boxes only. The audit's B5 shape
+/// with keys in it.
+///
+/// The address is settled exactly as the founding path settles it
+/// ([`record_addrs`]): the machine's own LAN door at the door's port when the
+/// machine has one, and never the wildcard — the record's own check accepts
+/// `0.0.0.0` and no phone can dial it.
+#[test]
+fn a_box_with_keys_and_no_record_founds_the_record_it_could_not() {
+	let dir = keys_without_a_record("keys_no_record");
+	unsafe { std::env::set_var("TALEBOX_WEB", "1") };
+
+	// No terminal, so the run gets as far as the record and no further: the
+	// super prompt is what refuses.
+	let why = run()
+		.err()
+		.map(|err| err.to_string())
+		.unwrap_or_else(|| panic!("a box with no terminal cannot finish the ceremony"));
+	assert!(why.contains("interactive terminal"), "{why}");
+
+	// The record is on disk — signed, epoch 1, listing the door the box
+	// derived for itself.
+	let text = fs::read_to_string(dir.join("pool/fed/doc.json"))
+		.expect("the record lands before the super prompt");
+	let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
+	let doc = Doc::from_toml(envelope["doc"].as_str().expect("a signed body"))
+		.expect("the record the box wrote verifies");
+	let at = doc.boxes.into_values().next().expect("one founding box").at;
+	let derivable = lan_addrs(&local_ips(), Some(4000));
+	if derivable.is_empty() {
+		panic!("this cell needs a machine with a LAN address to name");
+	}
+	assert_eq!(at, derivable, "the door the machine has");
+}
+
+/// **…and a machine that can derive nothing refuses, and mints nothing.** The
+/// same box, with no door of its own to name (`TALEBOX_WEB=0`) and no
+/// `TALEBOX_ADDR`: the one sentence, and no pool, no root key, no record — a
+/// box that cannot found one stays exactly as it arrived.
+#[test]
+fn a_box_with_keys_and_no_record_refuses_when_it_can_derive_nothing() {
+	let dir = keys_without_a_record("keys_no_record_no_door");
+	unsafe {
+		std::env::set_var("TALEBOX_WEB", "0");
+		std::env::set_var("POOL_HOUSEHOLD", "north");
+	}
+
+	let why = run()
+		.err()
+		.map(|err| err.to_string())
+		.expect("a box with nothing to name cannot found a record");
+	assert!(why.contains("one box anyone can dial"), "{why}");
+	for absent in ["pool", "root.k", "root.pub"] {
+		assert!(
+			!dir.join(absent).exists(),
+			"{absent} exists: a refusal mints nothing, and the box already had\n\
+\t\t its keys — it must not be left with a pool and no record"
+		);
+	}
+}
+
 // ── the founding question (FED-11) ─────────────────────────────────────
 
 /// **A founding refusal writes nothing.** The address is settled before the
@@ -120,17 +335,23 @@ fn a_box_lists_the_door_it_knows_and_none_it_doesnt() {
 /// variable left a half-made box, and a box whose `secret.k` exists is never
 /// asked the founding question again: it founds itself under its own derived
 /// name, silently.
+///
+/// The refusal this drives is the one a non-interactive founding still has:
+/// a box whose own door is off has nothing to derive (D4(c) — the audit's
+/// "a box whose web door is off"). A wildcard bind *with* a door, on a
+/// machine with a LAN address, derives one instead and founds:
+/// [`a_founding_with_no_terminal_records_the_door_the_machine_has`].
 #[test]
 fn a_refused_founding_writes_nothing() {
 	let dir = tmp("refuse");
-	// A wildcard bind and no address: what the shipped defaults give a box
-	// with no terminal to answer at — the systemd case.
+	// No address said, no door of its own to derive one from: what a
+	// systemd-first container with the web door off gets.
 	unsafe {
 		std::env::set_var("TALEBOX_FIRST_BOOT", "1");
 		std::env::set_var("TALEBOX_DATA", &dir);
 		std::env::set_var("TALEBOX_ADDR", "");
 		std::env::set_var("TALEBOX_WEB_SOCKET", "0.0.0.0:4000");
-		std::env::set_var("TALEBOX_WEB", "1");
+		std::env::set_var("TALEBOX_WEB", "0");
 	}
 
 	let why = run()
@@ -168,30 +389,50 @@ fn the_address_the_human_gives_is_the_one_the_record_lists() {
 		"a list is a list"
 	);
 	// An answer that names nothing is the refusal, never an address-less
-	// record: `Doc::check` refuses one, so the box has to stay fresh.
+	// record: `Doc::check` refuses one, so the box has to stay fresh. A
+	// human was asked for a door and gave none — quietly substituting one
+	// would sign a door into the record they never chose.
 	for said in ["", " ", ",", " , "] {
 		assert!(
 			founding_addrs(vec![], vec![], true, Some(said)).is_err(),
 			"{said:?} names no box anyone can dial"
 		);
 	}
-	// Nothing came back (EOF) and nobody was asked are the same refusal.
+	// Nothing came back (EOF) and nobody was asked are the same refusal —
+	// with nothing to offer.
 	assert!(founding_addrs(vec![], vec![], true, None).is_err());
-	assert!(
-		founding_addrs(vec![], vec![], false, Some("https://north.example")).is_err(),
-		"no terminal, no answer: the human's line is never consulted unasked"
+	assert!(founding_addrs(vec![], vec![], false, None).is_err());
+	// An offer changes the bare Enter (it is the question's default) and the
+	// unasked arm (it is what the box derives for itself, D4(c)) — but not
+	// the two refusals above.
+	let offered = || vec!["http://192.168.1.50:4000".to_owned()];
+	assert_eq!(
+		founding_addrs(vec![], offered(), true, Some("")).unwrap(),
+		offered()
 	);
+	assert_eq!(
+		founding_addrs(vec![], offered(), false, None).unwrap(),
+		offered()
+	);
+	assert!(founding_addrs(vec![], offered(), true, Some(",")).is_err());
+	assert!(founding_addrs(vec![], offered(), true, None).is_err());
 }
 
-/// **An address the box can derive is never asked about, and a wildcard bind
-/// with no answer is the refusal** — the neighbour of
+/// **An address the box can derive is never asked about, and a box that can
+/// derive none is the refusal** — the neighbour of
 /// [`a_box_lists_the_door_it_knows_and_none_it_doesnt`], one level up: what
 /// the founding path does with what [`my_addrs`] already knew.
 #[test]
 fn an_address_the_box_can_derive_is_never_asked_about() {
 	// The bind names a host: nobody is asked, and no answer is needed.
 	assert_eq!(
-		founding_addrs(addrs_from(None, "127.0.0.1:4123", true), vec![], true, None).unwrap(),
+		founding_addrs(
+			addrs_from(None, "127.0.0.1:4123", true),
+			vec![],
+			false,
+			None
+		)
+		.unwrap(),
 		vec!["http://127.0.0.1:4123"],
 		"a LAN box knows its own door"
 	);
@@ -200,20 +441,18 @@ fn an_address_the_box_can_derive_is_never_asked_about() {
 		founding_addrs(
 			addrs_from(Some("https://north.example"), "0.0.0.0:4000", true),
 			vec![],
-			true,
+			false,
 			None
 		)
 		.unwrap(),
 		vec!["https://north.example"]
 	);
-	// A wildcard bind, no `TALEBOX_ADDR` and no answer.
+	// A wildcard bind, no `TALEBOX_ADDR`, nothing to offer and no answer:
+	// the refusal, TTY or no TTY — this is the box that can name nothing.
 	let wildcard = addrs_from(None, "0.0.0.0:4000", true);
 	assert!(wildcard.is_empty());
-	assert!(founding_addrs(wildcard.clone(), vec![], true, None).is_err());
-	assert!(
-		founding_addrs(wildcard, vec![], false, None).is_err(),
-		"under systemd the sentence is the same and nothing is minted"
-	);
+	assert!(founding_addrs(wildcard.clone(), vec![], false, None).is_err());
+	assert!(founding_addrs(wildcard, vec![], true, Some("")).is_err());
 }
 
 /// **A LAN address is a real address** (`Doc::check` asks only that one box be
@@ -263,6 +502,74 @@ fn the_default_offered_is_the_machines_own_lan_address() {
 		local_ips().iter().all(|ip| !ip.is_loopback()),
 		"{:?}",
 		local_ips()
+	);
+}
+
+// ── the address a founding box with no terminal takes (D4(c)) ─────────
+
+/// **A non-interactive founding derives its own door or refuses** — the
+/// audit's D4(c) as a test. `record_addrs` used to tie the machine's own LAN
+/// fallback to `is_tty()`, so a systemd-first box refused a record it could
+/// have signed itself; the fallback is now the same decision at a terminal
+/// and away from one, and only a box that can derive nothing still refuses.
+///
+/// What the machine has is not ours to choose, so the cell asserts the arm
+/// the machine is in: an address to derive (the usual case, and this box) is
+/// founded and recorded — never the wildcard, which `Doc::check` would accept
+/// and no phone could dial; no address to derive (only the loopback, a
+/// container with no interface) leaves the refusal, and the refusal writes
+/// nothing.
+#[test]
+fn a_founding_with_no_terminal_records_the_door_the_machine_has() {
+	assert!(
+		!is_tty(),
+		"this cell is the no-terminal arm of the founding path"
+	);
+	unsafe {
+		std::env::set_var("TALEBOX_ADDR", "");
+		std::env::set_var("TALEBOX_WEB_SOCKET", "0.0.0.0:4000");
+		std::env::set_var("TALEBOX_WEB", "1");
+	}
+
+	// The door this machine can derive, computed the way the gate computes
+	// it (the kernel's own route choice).
+	let derivable = lan_addrs(&local_ips(), Some(4000));
+	let said = record_addrs();
+	if derivable.is_empty() {
+		let why = said
+			.err()
+			.map(|err| err.to_string())
+			.expect("a machine with no address of its own cannot found a record");
+		assert!(why.contains("one box anyone can dial"), "{why}");
+		return;
+	}
+	assert_eq!(
+		said.expect("a box with no terminal names the door the machine has"),
+		derivable
+	);
+	assert!(
+		!derivable.iter().any(|door| door.contains("0.0.0.0")),
+		"a wildcard is not a door a phone can dial: {derivable:?}"
+	);
+	// …and it is what everything after this reads (one reader): the reach
+	// card `fed::node` publishes and the URL the ceremony prints are the
+	// door just settled on, not a second look at the bind.
+	assert_eq!(std::env::var("TALEBOX_ADDR").unwrap(), derivable.join(", "));
+
+	// And a founding that settles on nothing refuses with the one sentence,
+	// before it has written anything.
+	unsafe {
+		std::env::set_var("TALEBOX_ADDR", "");
+		std::env::set_var("TALEBOX_WEB", "0");
+	}
+	let why = record_addrs()
+		.err()
+		.map(|err| err.to_string())
+		.expect("a box with its door off can name nothing, no matter who asks");
+	assert!(why.contains("one box anyone can dial"), "{why}");
+	assert!(
+		std::env::var("TALEBOX_ADDR").unwrap().is_empty(),
+		"a refusal must not leave an address behind"
 	);
 }
 

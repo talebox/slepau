@@ -262,11 +262,101 @@ fn a_founding_human_is_asked_where_the_box_lives() {
 	named.stop();
 }
 
+/// **A founding box with no terminal still founds** (audit D4(c)): a box
+/// whose door is bound to the wildcard and whose `TALEBOX_ADDR` says nothing
+/// used to refuse a record it could sign itself, because the machine's own LAN
+/// fallback was tied to `is_tty()`. Now the address a systemd-first box writes
+/// is the one its terminal would have written — the machine's own LAN address
+/// at its own door's port, and never `0.0.0.0`, which `Doc::check` accepts and
+/// no phone can dial.
+///
+/// This is a real process because the claim is about a record on disk after a
+/// real boot. What the machine has is not ours to choose, so the cell asserts
+/// the arm it is in: an address to derive (the usual case, and this box) signs
+/// epoch 1 and records it; a machine with nothing to derive (only the
+/// loopback) refuses before it mints, which is
+/// `a_refused_founding_writes_nothing`'s arm, one directory over.
+#[test]
+fn a_founding_with_no_terminal_records_the_door_the_machine_has() {
+	let dir = TmpDir::new("first_boot", "derived");
+	let port = free_port();
+	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
+		.env_clear()
+		.env("PATH", std::env::var("PATH").unwrap_or_default())
+		.env("TALEBOX_DATA", dir.to_string_lossy().as_ref())
+		// The shipped default: the wildcard, and nobody saying the address.
+		.env("TALEBOX_ADDR", "")
+		.env("TALEBOX_WEB_SOCKET", format!("0.0.0.0:{port}"))
+		.stdin(Stdio::null())
+		.output()
+		.expect("talebox to run");
+	let said = format!(
+		"{}{}",
+		String::from_utf8_lossy(&out.stdout),
+		String::from_utf8_lossy(&out.stderr)
+	);
+	assert!(!out.status.success(), "no terminal, no ceremony: {said}");
+
+	match machine_lan() {
+		Some(ip) => {
+			// The record landed before the ceremony refused (the super prompt
+			// is the next thing after it), and it names this machine.
+			assert!(said.contains("Record: signed, epoch 1"), "{said}");
+			assert!(
+				!said.contains("one box anyone can dial"),
+				"a box that can name itself must not refuse: {said}"
+			);
+			let at = founding_at(&dir);
+			assert_eq!(
+				at,
+				vec![format!("http://{ip}:{port}")],
+				"the door the machine has, at the port it bound"
+			);
+		},
+		None => {
+			assert!(
+				said.contains("one box anyone can dial"),
+				"nothing to derive is the refusal: {said}"
+			);
+			assert!(
+				!dir.join("secret.k").exists(),
+				"a refusal writes nothing, so the box stays fresh"
+			);
+		},
+	}
+}
+
+/// The address this machine would leave by, asked the way the gate asks it
+/// (`first_boot::local_ips`): a UDP socket pointed into the documentation
+/// range, so the kernel picks the route and nothing is sent. `None` on a
+/// machine with no non-loopback IPv4 to name.
+fn machine_lan() -> Option<std::net::IpAddr> {
+	let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+	sock.connect("192.0.2.1:9").ok()?;
+	let ip = sock.local_addr().ok()?.ip();
+	(ip.is_ipv4() && !ip.is_loopback()).then_some(ip)
+}
+
+/// The `at` of the one box in the record a founding boot wrote under `dir`.
+fn founding_at(dir: &Path) -> Vec<String> {
+	founding_doc_at(&dir.join("pool/fed/doc.json"))
+		.boxes
+		.into_values()
+		.next()
+		.expect("one founding box")
+		.at
+}
+
 /// The founding record, read off disk while the ceremony is still asking its
 /// first admin for a password.
 fn founding_doc(box_: &node::Node) -> Doc {
-	let text = fs::read_to_string(box_.file("pool/fed/doc.json"))
-		.expect("the record lands before the rest of the ceremony");
+	founding_doc_at(Path::new(&box_.file("pool/fed/doc.json")))
+}
+
+/// That same record, off the path it lands at.
+fn founding_doc_at(path: &Path) -> Doc {
+	let text =
+		fs::read_to_string(path).expect("the record lands before the rest of the ceremony");
 	let envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
 	Doc::from_toml(envelope["doc"].as_str().expect("a signed body")).unwrap()
 }

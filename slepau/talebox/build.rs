@@ -136,8 +136,47 @@ fn default_ports(out_dir: &Path, table: &toml::Table) {
 		));
 	}
 	src.push_str(&format!(
-		"\t(\"TALEBOX_WEB_SOCKET\", \"0.0.0.0:{web_port}\"),\n];\n"
+		"\t(\"TALEBOX_WEB_SOCKET\", \"0.0.0.0:{web_port}\"),\n];\n\n"
 	));
+
+	// …and the sockets that table leaves out, for the one reason it leaves
+	// them out: they are `optional` (a cargo feature), and a *bare* cargo
+	// build doesn't carry them. A release build does (`scripts/build.nu`'s
+	// NODE_FEATURES carries lanli and progra), and a box that carries one
+	// needs a socket for it like every other service — unset, `Conf`
+	// answers `0.0.0.0:4000` for it, which is the front door itself, and
+	// the box refuses to boot after its founding ceremony (audit B1,
+	// 2026-09-…). The host is the shipped configs' spelling
+	// (config/talebox/prod.toml binds these on the wildcard).
+	src.push_str(
+		"/// The sockets of the slepau `DEFAULT_PORTS` leaves out — the\n\
+		/// `optional` ones a build may still carry (`--features samn`, lanli,\n\
+		/// progra; `scripts/build.nu` ships lanli and progra) — at the table's\n\
+		/// own port. A box that carries one needs it named: unset, `Conf`\n\
+		/// answers `0.0.0.0:4000` (the front door) and the whole box refuses\n\
+		/// to boot (audit B1, 2026-09-…).\n\
+		pub static OPTIONAL_PORTS: &[(&str, &str)] = &[\n",
+	);
+	for (name, svc) in slepau {
+		let svc = svc
+			.as_table()
+			.unwrap_or_else(|| panic!("routes.toml: [slepau.{name}] must be a table"));
+		let optional = svc
+			.get("optional")
+			.and_then(toml::Value::as_bool)
+			.unwrap_or(false);
+		if !optional || svc.contains_key("relay") {
+			continue;
+		}
+		let port = svc["port"]
+			.as_integer()
+			.unwrap_or_else(|| panic!("routes.toml: [slepau.{name}].port must be an integer"));
+		src.push_str(&format!(
+			"\t(\"{}_SOCKET\", \"0.0.0.0:{port}\"),\n",
+			name.to_uppercase()
+		));
+	}
+	src.push_str("];\n");
 	fs::write(out_dir.join("default_ports.rs"), src).unwrap();
 }
 

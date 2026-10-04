@@ -1675,9 +1675,14 @@ pub async fn media_post(
 		.map(Box::new);
 	}
 
-	// The date ladder, at the door: the fresh probe's capture date, or a
-	// name pattern — never mtime (`crate::db::taken`)
-	let taken = crate::db::taken::derive(&meta, &name);
+	// **The date ladder, at the door** — and its first rung is the uploader's own
+	// word (`X-Taken`, `db::taken::from_headers`): a caller that *made* the file
+	// knows the moment, where a probe can find nothing and a name says nothing
+	// (a generated picture — the owner's report, 2026-10-04: *i opened it in the
+	// viewer but it says that no date was set*). Below it the fresh probe's
+	// capture date, then a name pattern — never mtime (`crate::db::taken`).
+	let taken = crate::db::taken::from_headers(&headers)
+		.or_else(|| crate::db::taken::derive(&meta, &name));
 	let media = {
 		let mut db = db.wlock();
 		// The guest lane's refusal again, under the guard `DB::add`'s own
@@ -2338,6 +2343,62 @@ mod tests {
 			.expect("the upload should have logged a media_post record");
 		assert_eq!(v.bytes, Some(data.len() as u64), "bytes moved");
 		assert!(v.id.is_some(), "the id it was stored under");
+	}
+
+	/// **An uploader may date its own file** (the owner's report, 2026-10-04:
+	/// *i opened it in the viewer but it says that no date was set*). A picture
+	/// tavla generated has no EXIF and a name no pattern can read, so the maker
+	/// says when it made it — `X-Taken`, at the person's own rung — and a value
+	/// nobody could believe falls back to the ladder instead of failing.
+	#[tokio::test]
+	async fn upload_takes_the_uploaders_word_for_the_date() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let (tx_resource, _rx) =
+			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
+
+		// What the door answered: the record as its uploader sees it.
+		let post = |headers: HeaderMap, bytes: &'static [u8]| {
+			let db = db.clone();
+			let tx = tx_resource.clone();
+			async move {
+				let response = media_post(
+					State(db),
+					State(tx),
+					State(None),
+					Extension(user("image_maker")),
+					test_ip(),
+					headers,
+					Body::from(bytes),
+				)
+				.await
+				// The error half is an `impl IntoResponse` with no `Debug`, so
+				// `expect` cannot be asked of it
+				.unwrap_or_else(|_| panic!("the upload should be accepted"));
+				let body =
+					axum::body::to_bytes(response.into_response().into_body(), usize::MAX)
+						.await
+						.unwrap();
+				serde_json::from_slice::<serde_json::Value>(&body).expect("the record")
+			}
+		};
+
+		// The maker's word, in seconds since epoch: rung 0, the person's own.
+		let mut headers = HeaderMap::new();
+		headers.insert("x-taken", "1791072016".parse().unwrap());
+		let media = post(headers, b"tavla_abcd_1.png").await;
+		assert_eq!(media["taken"]["ts"], 1_791_072_016_i64);
+		assert_eq!(media["taken"]["confidence"], "told");
+
+		// A date nobody could believe is no date at all — and no refusal either:
+		// the ladder runs as it did before there was a header.
+		let mut headers = HeaderMap::new();
+		headers.insert("x-taken", "86400".parse().unwrap());
+		let media = post(headers, b"tavla_abcd_2.png").await;
+		assert!(
+			media.get("taken").is_none(),
+			"1970 is not a capture date: {media}"
+		);
 	}
 
 	/// The other half of the bytes column: a download records what it

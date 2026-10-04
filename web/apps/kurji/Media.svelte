@@ -56,7 +56,7 @@
 	import { FAMILIES, OUTLINE, family_of, label_of } from "./file_icons";
 	import { as_of, tile_wait } from "./lens";
 	import { make_query, query_from_uri } from "./store";
-	import Scrub from "./Scrub.svelte";
+	import Player from "./Player.svelte";
 
 	export let {
 		media,
@@ -189,7 +189,6 @@
 	let attempt = 0;
 	let retry_n = 0;
 	let timer;
-	let player;
 	/** A document shows its first page until you ask for the reader */
 	let doc_opened = false;
 	// A skeleton is calm; a spinner is a claim that this is taking a while.
@@ -492,19 +491,14 @@
 	<!-- Keyed on the snapshot's key: a media element ignores changes to its
 	     <source> children after load, so a new id/query must *recreate* the
 	     player — and the snapshot only advances once the new poster is warm
-	     (see `gate`), so the old frame holds until the swap. -->
+	     (see `gate`), so the old frame holds until the swap.
+
+	     **The player is ours** (`Player.svelte`): the element is the engine, the
+	     chrome — play, the timeline, the clock, mute, volume, full screen — is
+	     drawn in the house's ink. The browser's own bar is not ours to style,
+	     and next to the strip it read as a second tracker for the same video. -->
 	{#key `${key}#${retry_n}`}
-		<video
-			controls
-			preload="none"
-			poster={video_poster}
-			title={m?.name ?? ""}
-			bind:this={player}
-			{...rest}
-		>
-			<source {src} on:error={on_error} />
-			<track kind="captions" />
-		</video>
+		<Player media={m} {src} poster={video_poster} title={m?.name ?? ""} {scrub} {on_error} />
 	{/key}
 {:else if as === "audio"}
 	{#key `${key}#${retry_n}`}
@@ -624,17 +618,15 @@
 	{/key}
 {/if}
 
-{#if scrub && as === "video"}
-	<Scrub media={m} video={player} />
+{#if badge}
+	<span class="badge">{badge}</span>
 {/if}
-
-	{#if badge}
-		<span class="badge">{badge}</span>
-	{/if}
 
 	{#if g}
 		{#if kind === "audio" || kind === "video"}
-			<span class="play-glyph" aria-hidden="true">▶</span>
+			<span class="play-glyph" aria-hidden="true">
+			<svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" /></svg>
+		</span>
 		{:else if kind === "document"}
 			<!-- On the cover, not the cell: the stack peeks out clean behind them -->
 			<span class="filename" style={edge ? `right: ${edge}px; bottom: ${edge}px;` : ""}
@@ -681,8 +673,9 @@
 {/if}
 
 <style>
+	/* The video is not here any more: `Player.svelte` owns the element and its
+	   own box, so this list is the pictures and the reader. */
 	img,
-	video,
 	object {
 		object-fit: contain;
 		width: 100%;
@@ -955,8 +948,15 @@
 		border-radius: 50%;
 		background: #000a;
 		color: #fff;
-		font-size: 1.4em;
 		pointer-events: none;
+	}
+	/* A drawn triangle, never the `▶` glyph it used to be (a dingbat renders in
+	   whatever face the platform picks); the same path tavla's band draws. */
+	.play-glyph svg {
+		width: 22px;
+		height: 22px;
+		margin-left: 3px;
+		fill: currentColor;
 	}
 	.filename {
 		position: absolute;

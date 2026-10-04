@@ -144,10 +144,11 @@ pub struct Media {
 	/// Note: this is not the image's metadata creation time
 	pub created: u64,
 
-	/// When this was captured, off the date ladder ([`taken`]): EXIF/
-	/// container metadata, or a filename pattern — never mtime, never
-	/// ingest time. `None` is an honest "undated". Additive: savefiles
-	/// and spines from before the ladder load as undated and backfill.
+	/// When this was captured, off the date ladder ([`taken`]): a person's word
+	/// (or the maker's, at the door — `taken::from_headers`), EXIF/container
+	/// metadata, or a filename pattern — never mtime, never ingest time. `None`
+	/// is an honest "undated". Additive: savefiles and spines from before the
+	/// ladder load as undated and backfill.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub taken: Option<taken::Taken>,
 	/// How it arrived ([`Arrival`]): a person's drop, with the drop it came

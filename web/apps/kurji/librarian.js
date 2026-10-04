@@ -1,8 +1,13 @@
 /**
  * The librarian's corner of the media island — the pure bits: what its
  * search hits mean to a view query, and the words the inspector's date row
- * and look block say. Days are UTC on both sides (shown and saved), so the
- * day you pick is the day the record keeps, wherever you are.
+ * and look block say.
+ *
+ * **A day is UTC on both sides** (shown and saved), so the day you pick is the
+ * day the record keeps, wherever you are — every date a *record* carries is a
+ * wall-clock one: a camera's `DateTimeOriginal`, a name's date, a day somebody
+ * said. The one **moment** in here is the maker's own clock (`X-Taken`, a
+ * picture that was *made*) — see `is_moment`, and why it is the exception.
  */
 import { parseDate, parse, casual } from "chrono-node"
 
@@ -18,15 +23,20 @@ const SOURCE = {
 	told: "your word",
 }
 
-/** The When row's fact: "12 Jul 2019", or "No date yet". */
-export const taken_label = (taken, locale) =>
+/** The When row's fact: "12 Jul 2019", or "No date yet". **A day is read
+ *  where it was written** — UTC, the clock every *recorded* date in here came
+ *  from (a camera's wall time, `probe.rs::exif_taken`; a name's date; a day
+ *  somebody picked) — while an `is_moment` is read in the reader's own day.
+ *  `zone` is the device's unless a test hands one in, the way
+ *  `tavla/lib/time.js::time_of` takes its `locale`. */
+export const taken_label = (taken, locale, zone) =>
 	!taken?.ts
 		? "No date yet"
 		: new Date(taken.ts * 1000).toLocaleDateString(locale, {
 				day: "numeric",
 				month: "short",
 				year: "numeric",
-				timeZone: "UTC",
+				timeZone: is_moment(taken) ? zone : "UTC",
 			})
 
 /**
@@ -36,8 +46,50 @@ export const taken_label = (taken, locale) =>
 export const taken_note = (taken, guess) =>
 	taken?.ts ? (SOURCE[taken.confidence] ?? "") : when_label(guess)
 
-/** The `<input type="date">` value for a ts — its UTC day. */
-export const day_of = (ts) => new Date(ts * 1000).toISOString().slice(0, 10)
+/**
+ * Is this ts a **day** as this library writes one? A day somebody *says* is
+ * written at **noon UTC** — `ts_of_day`, `ts_of_when`, and the box's own
+ * `tell_librarian` — because a day has no clock, and noon is the hour that
+ * survives every timezone. `told` is the one rung where both kinds live.
+ */
+const NOON = 12 * 3600
+export const is_day = (taken) =>
+	!!taken?.ts && taken.confidence === "told" && taken.ts % 86400 === NOON
+
+/**
+ * **…and a *moment* is the other kind**: a real instant at the rung a person's
+ * word writes. The only writer of one is the **maker** — `X-Taken` on the upload
+ * of a picture that was *made* rather than taken (`gen_image` →
+ * `taken::from_headers`) — which is why such a picture had no date at all
+ * before it.
+ *
+ * A moment is read in the reader's own day, the one they were living in when it
+ * happened: the box's clock is UTC, so a duck drawn at 9pm on the 3rd carries
+ * `00:2x` on the 4th, and reading *that* as a UTC day said the 4th to somebody
+ * still in the 3rd (the owner's report, 2026-10-04). The chat cuts days the same
+ * way (`tavla/lib/time.js::day_of`: the local midnight a moment belongs to), so
+ * the two surfaces agree about one picture.
+ */
+export const is_moment = (taken) =>
+	!!taken?.ts && taken.confidence === "told" && !is_day(taken)
+
+/** The date field's own text for a date (`Inspector.svelte`'s Edit) — **the same
+ *  day the row above is showing**, so the field and the label can never disagree:
+ *  a day's own day in UTC, a moment's in the reader's. Saving it writes a day
+ *  again (`ts_of_when`), which is what overruling a moment means. `zone` is the
+ *  device's unless a test hands one in, the way `taken_label` takes one. */
+export const day_of = (taken, zone) => {
+	const d = new Date((taken?.ts ?? 0) * 1000)
+	if (!is_moment(taken)) return d.toISOString().slice(0, 10)
+	const parts = new Intl.DateTimeFormat("en-US", {
+		timeZone: zone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).formatToParts(d)
+	const at = (t) => parts.find((p) => p.type === t)?.value ?? ""
+	return `${at("year")}-${at("month")}-${at("day")}`
+}
 
 /** Noon UTC of a "YYYY-MM-DD", in seconds; `undefined` when it isn't a day. */
 export const ts_of_day = (day) => {

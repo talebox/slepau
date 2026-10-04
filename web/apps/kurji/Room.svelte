@@ -690,7 +690,28 @@
 		if (!ids || flow_win.lo || flow_win.head || flow_win.blocks.length)
 			flow_win = flow_window();
 	}
-	$: slice_ids = field_mode ? [] : ordered_ids.slice(flow_win.lo, shown_count);
+	// **The list the window cuts into is built from the *head* of the
+	// question, and the window's index is into that same list.** `flow_win.lo`
+	// counts *items* (`lens.js`'s `flow_window`, and `recycle_flow` measures
+	// them off the flow's own children) — and the flow's items **include its
+	// section headers**, one per line. Cutting that index into `ordered_ids`
+	// (media only) was two vocabularies in one number: every header the window
+	// had dropped made the slice start that many media too late, so media
+	// vanished — never mounted, never missed — and a list rebuilt from a slice
+	// grows a fresh month+day at the seam, because `date_items` reads the item
+	// before it. A by-date view therefore rearranged itself under the hand:
+	// pictures gone, rows re-justified, the scroll jumping (the owner's report,
+	// 2026-10-04). Built from the head and sliced by item, the window hides
+	// exactly the rows `recycle_flow` measured into `head` and nothing else.
+	//
+	// It is also cheaper: `items_all` depends on the question, the snapshot and
+	// the render limit — never on the window — so a window move is one `slice`
+	// and no re-derivation of headers per scroll.
+	$: items_all =
+		field_mode || !snap
+			? []
+			: make_items(ordered_ids.slice(0, shown_count), snap, question);
+	$: browse_items = items_all.slice(flow_win.lo);
 	$: more_left = field_mode ? 0 : Math.max(0, ordered_ids.length - shown_count);
 
 	/** What the lightbox walks with ←/→ — the display's own order, kept
@@ -762,7 +783,6 @@
 		return out;
 	}
 
-	$: browse_items = field_mode ? [] : make_items(slice_ids, snap, question);
 	$: schedule_items(browse_items);
 
 	// ── view transitions — All's swap machinery, ported ─────────────────

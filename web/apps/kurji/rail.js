@@ -49,6 +49,7 @@
  */
 import { q_key, question_key, sweep } from "./engine.js"
 import { bar_of } from "./correlation.js"
+import { month_year } from "./lens.js"
 import { facts_state, marks_state, places_state } from "./snapshot.js"
 import {
 	CLOCKS,
@@ -277,21 +278,21 @@ export function resolve_rows(snap, word) {
 // ── the strips, shaped from one sweep ────────────────────────────────────
 
 const WINDOW_WORD = Object.fromEntries(WINDOWS.map(([word, wire]) => [wire, word]))
-const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")
 
-/** A moment as the When legend says it: `Sep '26`. An open end is `…`. */
-export function month_word(ts) {
-	if (ts == null) return "…"
-	const d = new Date(ts * 1000)
-	return `${MONTHS[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}`
-}
+/** A moment as the When legend says it: `Sep '26`. An open end is `…`.
+ *  A range endpoint or a window edge is a **moment** — a position on the
+ *  reader's own axis, not a day anybody wrote — so it reads on the reader's
+ *  clock (`lens.js::month_year`); `zone` is the device's unless a test hands
+ *  one in. */
+export const month_word = (ts, zone) => (ts == null ? "…" : month_year(ts, zone))
 
 /** The When strip's own legend: a rolling window, a dragged range, or
- * "any time" — each strip says its own sentence now. */
-export const when_line = (filter) => {
+ * "any time" — each strip says its own sentence now. `zone` is the device's
+ * unless a test hands one in, and it reads both ends of a range. */
+export const when_line = (filter, zone) => {
 	const v = filter?.value
 	if (v?.within) return `last ${WINDOW_WORD[v.within] ?? v.within}`
-	if (v?.from != null || v?.to != null) return `${month_word(v.from)} – ${month_word(v.to)}`
+	if (v?.from != null || v?.to != null) return `${month_word(v.from, zone)} – ${month_word(v.to, zone)}`
 	return "any time"
 }
 
@@ -774,15 +775,18 @@ export const frac_at = (hist, ts) =>
 
 /** Year marks under the bars: a span of decades is a smear without them.
  * They follow the axis, so they are the years of whatever is being asked
- * about. Dropped entirely when the span is under two years — repeating
- * the same year four times says nothing. */
-export function axis_ticks(hist, n = 4) {
+ * about — **on the reader's clock**, since a tick is an instant, not a day
+ * anybody wrote. Dropped entirely when the span is under two years —
+ * repeating the same year four times says nothing. `zone` is the device's
+ * unless a test hands one in. */
+export function axis_ticks(hist, n = 4, zone) {
 	if (!has_span(hist)) return []
 	const span = hist.to - hist.from
 	if (span < 2 * 365 * 24 * 3600) return []
+	const year_of = new Intl.DateTimeFormat("en-US", { year: "numeric", timeZone: zone })
 	return Array.from({ length: n }, (_, i) => {
 		const at = (i + 0.5) / n
-		return { at, year: new Date((hist.from + at * span) * 1000).getUTCFullYear() }
+		return { at, year: Number(year_of.format(new Date((hist.from + at * span) * 1000))) }
 	})
 }
 

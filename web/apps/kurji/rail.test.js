@@ -626,18 +626,26 @@ test("each strip says its own legend", () => {
 })
 
 test("the When legend reads the window, the dragged range, or any time", () => {
-	assert.equal(when_line(undefined), "any time")
-	assert.equal(when_line(make_filter("date_range", { within: "90d" })), "last 3 months")
+	assert.equal(when_line(undefined, "UTC"), "any time")
+	assert.equal(when_line(make_filter("date_range", { within: "90d" }), "UTC"), "last 3 months")
 	assert.equal(
-		when_line(make_filter("date_range", { from: 1262304000, to: 1893456000 })),
+		when_line(make_filter("date_range", { from: 1262304000, to: 1893456000 }), "UTC"),
 		"Jan '10 – Jan '30",
 	)
 	assert.equal(
-		when_line(make_filter("date_range", { from: 1262304000 })),
+		when_line(make_filter("date_range", { from: 1262304000 }), "UTC"),
 		"Jan '10 – …",
 		"an open end says so",
 	)
-	assert.equal(month_word(null), "…")
+	assert.equal(month_word(null, "UTC"), "…")
+})
+
+// An endpoint is a moment and not a day anybody wrote (`lens.js::fmt_when`),
+// so the legend reads it on the reader's own clock.
+test("one dragged endpoint is two months on two clocks", () => {
+	const ts = Date.UTC(2026, 10, 1, 2) / 1000 // 02:00 UTC on the 1st
+	assert.equal(month_word(ts, "UTC"), "Nov '26")
+	assert.equal(month_word(ts, "America/New_York"), "Oct '26")
 })
 
 test("the folded bars read the scoped counts, biggest first", () => {
@@ -837,9 +845,20 @@ test("year marks only where a span is long enough for them to say anything", () 
 	assert.deepEqual(axis_ticks(hist), [], "eleven days is not four years")
 	const decades = { from: 0, to: 20 * 365 * 24 * 3600, buckets: [1] }
 	assert.deepEqual(
-		axis_ticks(decades).map((t) => t.year),
+		axis_ticks(decades, 4, "UTC").map((t) => t.year),
 		[1972, 1977, 1982, 1987],
 	)
+})
+
+// A tick is an instant, so its year is the reader's: 21:00 UTC on New Year's
+// Eve is already the 1st at +14. (Kiritimati's own history is why the year is
+// this one — it sat at -10:40 until 1995, and the tz table knows it.)
+test("a year mark is the reader's year, not UTC's", () => {
+	const at = Date.UTC(2027, 0, 1) / 1000 - 3 * 3600
+	const years = 4 * 365.25 * 24 * 3600 // long enough to keep its marks, and a tick lands on `at`
+	const near = { from: at - years / 8, to: at + (years * 7) / 8, buckets: [1] }
+	assert.equal(axis_ticks(near, 4, "UTC")[0].year, 2026)
+	assert.equal(axis_ticks(near, 4, "Pacific/Kiritimati")[0].year, 2027)
 })
 
 test("each clock says what it costs, and … rather than zero when it can't be read", () => {

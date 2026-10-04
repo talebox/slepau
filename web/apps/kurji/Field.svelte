@@ -236,7 +236,8 @@
 	// The chip-hover override wins per cell; the lens paints the rest.
 	$: style_of = (id) => paint?.(id) ?? (lens ? cell_style(snap, id, lens, ctx) : "");
 	$: tree_paint = (fact) => style_of(fact.id);
-	$: cap_of = (fact) => fmt_when(clock_ts(fact, clock, tree_of(snap)));
+	$: cap_of = (fact) =>
+		fmt_when(clock_ts(fact, clock, tree_of(snap)), clock === "taken" ? fact.taken : null);
 	const open_fact = (fact) => on_open?.(fact.id);
 
 	const title_of = (fact) => fact_title(fact, bytes_to_pretty);

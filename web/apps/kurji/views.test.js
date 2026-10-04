@@ -686,6 +686,34 @@ test("the room groups through this module, and keeps no second copy of its own",
 	assert.match(room_src, /layout_notice\(/, "and a degraded layout says so on screen")
 })
 
+// The browse flow's window counts **items**, and the flow's items include the
+// section headers `date_items`/`grouped_sections` write into the list (each on
+// its own line). `Room.svelte` used to cut that index into `ordered_ids` —
+// media only — so the window's count and the slice's list were two
+// vocabularies in one number: every header dropped above the window made the
+// slice start that many tiles too late (tiles never mounted, never missed),
+// and a list rebuilt *from a slice* grows a fresh month+day at the seam,
+// because `date_items` reads the item before it. A by-date view rearranged
+// itself under the hand — pictures gone, rows re-justified, the scroll jumping
+// (the owner's report, 2026-10-04). `lens.test.js` pins the unit; this pins the
+// caller that has to honour it.
+test("the flow's window is cut into the list it counted, not into the media under it", () => {
+	assert.match(
+		room_src,
+		/make_items\(ordered_ids\.slice\(0, shown_count\)/,
+		"the items are built from the head of the question, headers and all",
+	)
+	assert.match(
+		room_src,
+		/browse_items = items_all\.slice\(flow_win\.lo\)/,
+		"and the window slices those items — the list `recycle_flow` measured",
+	)
+	assert.ok(
+		!/ordered_ids\.slice\(flow_win\.lo/.test(room_src),
+		"an item count must never be cut into the media list",
+	)
+})
+
 test("the shape picker wears its note, so a layout says where it draws", () => {
 	assert.match(
 		rail_src,

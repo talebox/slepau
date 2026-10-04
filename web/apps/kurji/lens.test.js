@@ -225,9 +225,27 @@ test("the span is the rendered slice's, not the corpus's", () => {
 })
 
 test("the caption speaks month and year, or the honest no date", () => {
-	assert.equal(fmt_when(5000), "Jan '70")
-	assert.equal(fmt_when(1755000000), "Aug '25")
-	assert.equal(fmt_when(undefined), "no date")
+	assert.equal(fmt_when(5000, null, "UTC"), "Jan '70")
+	assert.equal(fmt_when(1755000000, null, "UTC"), "Aug '25")
+	assert.equal(fmt_when(undefined, null, "UTC"), "no date")
+})
+
+// The kind decides the clock, the way `librarian.js::taken_label` reads it: a
+// moment is the maker's own instant and reads in the reader's zone, while every
+// recorded wall clock — a day somebody picked (noon UTC), a camera's word — is
+// read where it was written. 02:00 UTC on 1 Nov is still 31 Oct in New York.
+test("the caption reads a moment in the reader's zone and a wall clock as written", () => {
+	const ts = Date.UTC(2026, 10, 1, 2) / 1000
+	assert.equal(fmt_when(ts, { ts, confidence: "told" }, "UTC"), "Nov '26")
+	assert.equal(fmt_when(ts, { ts, confidence: "told" }, "America/New_York"), "Oct '26")
+
+	const day = { ts: Date.UTC(2026, 10, 15, 12) / 1000, confidence: "told" }
+	assert.equal(fmt_when(day.ts, day, "UTC"), "Nov '26")
+	assert.equal(fmt_when(day.ts, day, "America/New_York"), "Nov '26", "a day stays as written")
+
+	const exif = { ts, confidence: "exif" }
+	assert.equal(fmt_when(ts, exif, "America/New_York"), "Nov '26", "so does the camera's word")
+	assert.equal(fmt_when(ts, exif, "UTC"), "Nov '26")
 })
 
 // ── the facts a cell reads ────────────────────────────────────────────────
@@ -340,12 +358,14 @@ test("date: the ramp with a caption; undated dims and says so", () => {
 		dim: 1,
 		cap: "no date",
 	})
-	// Another clock reads another field: created dates everything here.
+	// Another clock reads another field: created dates everything here — and a
+	// ts four minutes after the epoch is only January on the reader's clock, so
+	// the cell hands the zone in rather than trusting the machine's.
 	const created = cell_paint(
 		snap,
 		"doc",
 		{ type: "date" },
-		ctx_of({ clock: "created", span: { lo: 100, hi: 300 } }),
+		ctx_of({ clock: "created", span: { lo: 100, hi: 300 }, zone: "UTC" }),
 	)
 	assert.equal(created.cap, "Jan '70")
 	assert.ok(created.css)
@@ -828,4 +848,59 @@ test("a scroll to the end of a 1,085-tile flow mounts a window, not the library"
 	assert.ok(worst > 2 * PER_ROW, `and something is mounted: ${worst}`)
 	assert.equal(shown, TOTAL, "the growth still reached the end (feel kept)")
 	assert.equal(win.lo > 0, true, "and the head of the flow was let go")
+})
+
+test("the window's index counts the flow's items — the headers too, not the tiles under them", () => {
+	// A date list is not all tiles. `date_items` writes a month header and a
+	// day header *into the flow*, each on a line of its own (`Room.svelte`'s
+	// `\`.head { width: 100% }\``), and `recycle_flow` measures the flow's own
+	// children — so `lo` is an index into **that** list.
+	//
+	// Which is the unit the owner's report turned on (2026-10-04): the room cut
+	// `lo` into `ordered_ids` (media only), so every header the window had
+	// dropped made the slice start that many tiles too late — tiles that were
+	// never mounted and never missed — while the list rebuilt from that slice
+	// grew fresh headers at the seam. A by-date view rearranged itself under
+	// the hand: pictures gone, rows re-justified, the scroll jumping.
+	const items = [
+		{ key: "m:July" }, // a month header, its own row
+		{ key: "d:3" }, // …and a day header
+		{ key: "a" },
+		{ key: "b" },
+		{ key: "c" }, // one row of three
+		{ key: "d:4" },
+		{ key: "d" },
+		{ key: "e" },
+		{ key: "f" },
+		{ key: "g" },
+		{ key: "h" },
+		{ key: "i" },
+	]
+	// The rows as the component measures them: a header at its own height,
+	// tiles at the flow's pitch (270px boxes, the 4px gap).
+	const rows = [
+		{ count: 1, top: 0, bottom: 34 },
+		{ count: 1, top: 38, bottom: 64 },
+		{ count: 3, top: 68, bottom: 238 },
+		{ count: 1, top: 242, bottom: 268 },
+		{ count: 3, top: 272, bottom: 442 },
+		{ count: 3, top: 446, bottom: 616 },
+	]
+	// Two screens below the drop line: the rows wholly above it collapse, and
+	// in items that is the two headers *and* the three tiles they announced.
+	const win = flow_step(flow_window(), { rows, top: 1600, view: 500 })
+	assert.equal(win.lo, 9, "nine items are above the window")
+	assert.equal(win.head, 446, "…standing in as exactly their own height")
+	assert.equal(items[win.lo].key, "g", "and the window resumes on an item")
+
+	// The media list is a *shorter* list than the flow, so `lo` is not an index
+	// into it: cutting it there drops a tile per header above the window.
+	const media = items.filter((i) => !i.key.includes(":")).map((i) => i.key)
+	assert.equal(media.length, 9, "nine tiles in this flow")
+	assert.deepEqual(media.slice(win.lo), [], "cut into the media list, nothing renders at all")
+	assert.deepEqual(
+		items.slice(win.lo).map((i) => i.key),
+		["g", "h", "i"],
+		"cut into the flow's own list — what the rows were measured from — nothing is skipped",
+	)
 })

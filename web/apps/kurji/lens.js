@@ -21,6 +21,7 @@
  */
 import { MIXED_CSS, anchor_css, person_css } from "./anchors.js"
 import { conf_of } from "./engine.js"
+import { is_moment } from "./librarian.js"
 import { places_state } from "./snapshot.js"
 import { kind_of, poster_q } from "../../common/utils/media.js"
 
@@ -523,14 +524,27 @@ export function span_of(snap, ids = [], clock = "taken") {
 	return lo != null ? { lo, hi } : undefined
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-/** The date caption's word: `Mmm 'YY`, or the honest "no date". */
-export const fmt_when = (ts) => {
-	if (ts == null) return "no date"
-	const d = new Date(ts * 1000)
-	return `${MONTHS[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}`
+/** `Mmm 'YY` for an instant **on the clock `zone` says** — the device's own
+ *  when nobody hands one in (`taken_label`'s convention, librarian.js). */
+export function month_year(ts, zone) {
+	const parts = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: zone }).formatToParts(new Date(ts * 1000))
+	const at = (t) => parts.find((p) => p.type === t)?.value ?? ""
+	return `${at("month")} '${at("year").slice(2)}`
 }
+
+/**
+ * The date caption's word: `Mmm 'YY`, or the honest "no date". **The kind
+ * decides the clock**, the very rule `librarian.js::taken_label` reads by: a
+ * `taken` that is not an `is_moment` — a camera's `DateTimeOriginal`, a name's
+ * date, a day somebody picked, every recorded wall clock the box stores as if
+ * UTC — reads in **"UTC"**; an `is_moment` is a real instant on the maker's
+ * own clock, so it reads on `zone` (a duck drawn at 9pm on the 3rd is the
+ * 3rd). A caller holding only an instant another clock dates (a file's
+ * `mtime`) passes no `taken` — that is a real instant too, and reads on
+ * `zone`. `zone` is the device's unless a test hands one in.
+ */
+export const fmt_when = (ts, taken, zone) =>
+	ts == null ? "no date" : month_year(ts, taken && !is_moment(taken) ? "UTC" : zone)
 
 /** Who the librarian was *told* is in this one — a dot is a claim a
  * person made, never a model's guess. Sorted, so "the first name" is the
@@ -561,9 +575,10 @@ export function best_shelf(snap, id) {
 
 /**
  * One cell's paint. `ctx` carries what the lens needs and the component
- * already has: `{span, clock, tint, strength, hues}` — the rendered
+ * already has: `{span, clock, tint, strength, hues, zone}` — the rendered
  * slice's span, the question's clock, the wash alpha, the sweep's
- * strength map, and `person_hues`' table.
+ * strength map, `person_hues`' table, and the zone the caption reads a
+ * moment in (the device's unless a test hands one in).
  *
  * Answers `{css?, a?, dim?, ring?, dot?, cap?}`: `css`+`a` the wash,
  * `dim` (0..1) for "not this one", `ring` the certainty ring, `dot` the
@@ -579,7 +594,10 @@ export function cell_paint(snap, id, lens, ctx = {}) {
 			const ts = clock_ts(fact, ctx.clock ?? "taken", tree_of(snap))
 			if (ts == null) return { dim: 1, cap: "no date" }
 			const css = date_css(ts, ctx.span)
-			return css ? { ...wash(css), cap: fmt_when(ts) } : { dim: 1, cap: fmt_when(ts) }
+			// Only a cell reading the *taken* fact can say the date is a wall
+			// clock; another clock is a real instant (fmt_when's own rule).
+			const cap = fmt_when(ts, (ctx.clock ?? "taken") === "taken" ? fact.taken : null, ctx.zone)
+			return css ? { ...wash(css), cap } : { dim: 1, cap }
 		}
 		case "blank":
 			return clock_ts(fact, ctx.clock ?? "taken", tree_of(snap)) == null

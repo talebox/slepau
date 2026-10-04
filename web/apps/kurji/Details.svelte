@@ -20,6 +20,7 @@
 	are gathered ahead, so the next walk finds its facts on the shelf.
 -->
 <script>
+	import { onMount } from "svelte"
 	import { debounce } from "@utils/timeout"
 	import { kind_of } from "@utils/media"
 	import { fetchE } from "@utils/network"
@@ -29,6 +30,35 @@
 	import { editing_id$, db, actions, view_list$ } from "./store"
 	import { Walker, off_picture } from "./viewer"
 	import { lanli, paced } from "./lanli"
+
+	/**
+	 * **The berth this surface names** (`@comps/Takeover`, `docs/ui/chrome.md`):
+	 * a takeover hands the machine a corner of its own, and only the surface
+	 * knows which corner it leaves bare.
+	 *
+	 * On a desk that is the top-right (the owner's ruling, 2026-09-28): the bar
+	 * is a full-width strip with nothing on its right but the `✕`, so the gear
+	 * lives in that strip, 100px in from the corner — on screen, because renames
+	 * and shares land from in here and a save with nothing to show for it is the
+	 * thing the berth exists to avoid. On a phone the bar is the same strip with
+	 * a thumb's worth of room and a sheet riding under it, and the house default
+	 * — the bottom border, centred — is still the corner this screen leaves bare.
+	 */
+	const DESK = "(min-width: 900px)"
+	let desk = globalThis.matchMedia?.(DESK).matches ?? false
+	onMount(() => {
+		const mq = globalThis.matchMedia?.(DESK)
+		if (!mq) return
+		// The berth is reactive, so a window dragged across the breakpoint moves
+		// the machine with the layout it belongs to — never leaving it berthed on
+		// a border the shape under it no longer has.
+		const on_mq = (e) => (desk = e.matches)
+		mq.addEventListener("change", on_mq)
+		return () => mq.removeEventListener("change", on_mq)
+	})
+	$: berth = desk
+		? { edge: "top", align: "end", off: 100 }
+		: { edge: "bottom", align: "center" }
 
 	/** A fixed id means someone embedded us; otherwise it's the grid's pick */
 	export let id = undefined
@@ -214,11 +244,11 @@
 {#if media}
 	<!-- This is the screen while it is up, so the machine takes a berth
 	     (docs/ui/chrome.md) — the bar is a name you type in and a close
-	     button you have to hit, and neither can share the corner with a gear.
+	     button you have to hit, and neither can share a corner with a gear.
 	     It stays on screen there: renames and shares land from in here, and a
 	     save with nothing to show for it is the thing the berth exists to
-	     avoid. The house default until this lightbox names its own bare corner. -->
-	<Takeover />
+	     avoid. Where it stands is `berth`, above. -->
+	<Takeover {...berth} />
 	<div class="lightbox">
 		<div
 			class="stage"

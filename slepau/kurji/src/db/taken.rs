@@ -2,9 +2,11 @@
 //! (`Media::taken`), with the confidence of the rung it came off.
 //!
 //! The ladder, in order:
-//! 0. **A person said so** — a date set by hand through the patch door
-//!    (`{"taken": {"ts": …}}`, [`Confidence::Told`]). Nothing below it
-//!    ever overwrites it: not a probe, not a rename, not the backfill.
+//! 0. **Somebody said so** — a date set by hand through the patch door
+//!    (`{"taken": {"ts": …}}`, [`Confidence::Told`]), or handed in by the
+//!    uploader at the door itself (`X-Taken`, [`from_headers`]: a record that
+//!    was *made* rather than taken has no capture date to find). Nothing below
+//!    it ever overwrites it: not a probe, not a rename, not the backfill.
 //!    Clearing it (`"taken": null`) puts the record back on the ladder.
 //! 1. **Capture metadata** — EXIF `DateTimeOriginal` for images, the
 //!    container's creation time for videos. Both ride the probe
@@ -36,7 +38,8 @@ pub struct Taken {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
-	/// A person set it. Outranks everything the bytes or the name say.
+	/// Somebody said it — a person, or the service that made the picture.
+	/// Outranks everything the bytes or the name say.
 	Told,
 	/// Capture metadata: EXIF `DateTimeOriginal`, or a video container's
 	/// creation time.
@@ -72,6 +75,26 @@ pub fn told(ts: i64) -> Option<Taken> {
 			ts,
 			confidence: Confidence::Told,
 		})
+}
+
+/// **The uploader's own word about the date** — the `X-Taken` header, seconds
+/// since epoch, read through [`told`]'s bounds and stored at [`told`]'s rung
+/// (the same fact a person's pick writes through `PATCH`).
+///
+/// It exists because some bytes have no date to *find*. A picture that was
+/// **made** rather than taken was never a camera's: EXIF has nothing to say and
+/// a generated name carries no pattern, so the viewer could only caption it
+/// *no date* (the owner's report, 2026-10-04: *i opened it in the viewer but it
+/// says that no date was set*). The maker knows the moment and says so at the
+/// door ([`crate::ends::media_post`]); **nobody else may** — a browser's `File`
+/// carries its `lastModified`, which is the *copy's* clock, and handing that
+/// over is exactly the forged memory rung 3 refuses.
+///
+/// Unreadable, unparseable or out of bounds is `None`, and the ladder runs as
+/// it always did: a header cannot fail an upload.
+pub fn from_headers(headers: &axum::http::HeaderMap) -> Option<Taken> {
+	let raw = headers.get("x-taken")?.to_str().ok()?;
+	told(raw.trim().parse::<i64>().ok()?)
 }
 
 lazy_static! {
@@ -229,6 +252,31 @@ mod test {
 
 	use super::*;
 	use crate::db::{Media, probe::Probe};
+
+	/// **The uploader's word** — rung 0, where a person's pick also writes: the
+	/// maker of a picture has no other way to date it, and what a header may say
+	/// is `told`'s own bound, not a second set of rules.
+	#[test]
+	fn an_uploader_may_say_when_it_made_the_file() {
+		let with = |v: &str| {
+			let mut headers = axum::http::HeaderMap::new();
+			headers.insert("x-taken", v.parse().unwrap());
+			headers
+		};
+		let dated = from_headers(&with("1791072016")).expect("the header's own second");
+		assert_eq!(dated.ts, 1_791_072_016);
+		assert_eq!(dated.confidence, Confidence::Told, "the person's rung");
+		assert_eq!(
+			from_headers(&with("1791072016")),
+			told(1_791_072_016),
+			"a header and a pick are one fact"
+		);
+		// Nothing said, nothing parseable, nothing believable: the ladder runs as
+		// it always did — a header never fails an upload, it just says nothing.
+		assert_eq!(from_headers(&axum::http::HeaderMap::new()), None);
+		assert_eq!(from_headers(&with("yesterday")), None);
+		assert_eq!(from_headers(&with("86400")), None, "before 1990 is no date");
+	}
 
 	#[test]
 	fn the_ladder_reads_names_cameras_write() {

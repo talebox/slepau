@@ -168,8 +168,9 @@
 			.catch((e) => notifications.addError(`Couldn't take that back: ${e}`))
 	}
 
-	// The date: the one fact you may overrule. Noon UTC of the day you
-	// pick, so the day survives every timezone (`librarian.js`).
+	// The date: the one fact you may overrule. A day you pick is written at
+	// **noon UTC**, so it survives every timezone; a date the *maker* set is a
+	// moment, and reads in the reader's own day (`librarian.js::is_moment`).
 	let date_editing = false
 	let date_text = ""
 	$: parsed = when_of(date_text)
@@ -178,7 +179,7 @@
 	// blend in with a real date (`docs/lanli.md`, `when_guess`).
 	$: guessed = !media?.taken && !!look?.when_guess
 	function edit_date() {
-		date_text = media.taken?.ts ? day_of(media.taken.ts) : ""
+		date_text = media.taken?.ts ? day_of(media.taken) : ""
 		date_editing = true
 	}
 	const leave_date = () => (date_editing = false)

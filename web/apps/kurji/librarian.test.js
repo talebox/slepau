@@ -5,6 +5,8 @@ import { reads_label,
 	taken_label,
 	taken_note,
 	day_of,
+	is_day,
+	is_moment,
 	ts_of_day,
 	when_label,
 	when_of,
@@ -54,16 +56,34 @@ test("the date row says the day, and under it where it came from", () => {
 	assert.equal(taken_note(null), "")
 })
 
-test("a picked day round-trips through noon UTC", () => {
+test("a picked day round-trips through noon UTC, and a made moment reads as your day", () => {
+	// **A day** — a pick, or the box's own `tell_librarian` — is noon UTC, and it
+	// reads back as itself, wherever it is read.
 	const ts = ts_of_day("2019-07-12")
 	assert.equal(ts, Date.UTC(2019, 6, 12, 12) / 1000)
-	assert.equal(day_of(ts), "2019-07-12")
-	// Late in the day on either side of the globe, it's still that day
-	assert.equal(day_of(ts + 11 * 3600), "2019-07-12")
-	assert.equal(day_of(ts - 11 * 3600), "2019-07-12")
+	const day = { ts, confidence: "told" }
+	assert.ok(is_day(day), "a said day is a day")
+	assert.ok(!is_moment(day))
+	assert.equal(day_of(day), "2019-07-12")
+	assert.equal(taken_label(day, "en-GB", "Australia/Sydney"), "12 Jul 2019", "the same day there")
 	assert.equal(ts_of_day(""), undefined)
 	assert.equal(ts_of_day(undefined), undefined)
 	assert.equal(ts_of_day("12/07/2019"), undefined)
+	// **A moment** — the maker's own clock (`X-Taken`, a picture that was made) —
+	// is on no day of its own, and it reads as the day the *reader* was living in:
+	// 23:00 UTC on the 12th is the 12th in New York and the 13th in Sydney.
+	const moment = { ts: Date.UTC(2019, 6, 12, 23) / 1000, confidence: "told" }
+	assert.ok(is_moment(moment), "a moment is not a day")
+	assert.equal(taken_label(moment, "en-GB", "America/New_York"), "12 Jul 2019")
+	assert.equal(taken_label(moment, "en-GB", "Australia/Sydney"), "13 Jul 2019")
+	assert.equal(day_of(moment, "America/New_York"), "2019-07-12")
+	assert.equal(day_of(moment, "Australia/Sydney"), "2019-07-13")
+	// The two other rungs are wall-clock dates — a camera's own day, a name's —
+	// and they are read where they were written, never in the reader's zone.
+	const camera = { ts: Date.UTC(2019, 6, 12, 23) / 1000, confidence: "exif" }
+	assert.ok(!is_moment(camera))
+	assert.equal(taken_label(camera, "en-GB", "Australia/Sydney"), "12 Jul 2019")
+	assert.equal(day_of(camera, "Australia/Sydney"), "2019-07-12")
 })
 
 test("the guess and the byline read like a person", () => {

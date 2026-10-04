@@ -107,6 +107,165 @@ fn a_box_lists_the_door_it_knows_and_none_it_doesnt() {
 	assert!(addrs_from(None, "not a socket", true).is_empty());
 }
 
+// ── the founding question (FED-11) ─────────────────────────────────────
+
+/// **A founding refusal writes nothing.** The address is settled before the
+/// first key is minted, so a box that cannot found a record is still a fresh
+/// box: `secret.k`, `public.k`, `family.k`, `node.k` and `pool/` are all
+/// absent afterwards, and the next run shows the menu again (`is_fresh_box`
+/// reads `secret.k`).
+///
+/// The order is the whole claim. Before it, first boot minted the PASETO pair
+/// and the pool's keys and only then reached the address — so one missing
+/// variable left a half-made box, and a box whose `secret.k` exists is never
+/// asked the founding question again: it founds itself under its own derived
+/// name, silently.
+#[test]
+fn a_refused_founding_writes_nothing() {
+	let dir = tmp("refuse");
+	// A wildcard bind and no address: what the shipped defaults give a box
+	// with no terminal to answer at — the systemd case.
+	unsafe {
+		std::env::set_var("TALEBOX_FIRST_BOOT", "1");
+		std::env::set_var("TALEBOX_DATA", &dir);
+		std::env::set_var("TALEBOX_ADDR", "");
+		std::env::set_var("TALEBOX_WEB_SOCKET", "0.0.0.0:4000");
+		std::env::set_var("TALEBOX_WEB", "1");
+	}
+
+	let why = run()
+		.err()
+		.map(|err| err.to_string())
+		.expect("a box with no address cannot found a record");
+	assert!(why.contains("one box anyone can dial"), "{why}");
+	for absent in ["secret.k", "public.k", "family.k", "node.k", "pool"] {
+		assert!(
+			!dir.join(absent).exists(),
+			"{absent} was written before the box had an address; a run that \
+			 refuses must leave a fresh box fresh"
+		);
+	}
+}
+
+/// **The address a human gives is the one the record gets.** The question is
+/// a terminal's, and a pty is the wrong way to test a decision — so this is
+/// [`founding_addrs`] itself: what the box could offer, what the human typed,
+/// and what the record would list.
+#[test]
+fn the_address_the_human_gives_is_the_one_the_record_lists() {
+	let asked = |said: &str| founding_addrs(vec![], vec![], true, Some(said));
+	assert_eq!(asked("https://north.example").unwrap(), vec![
+		"https://north.example"
+	]);
+	assert_eq!(
+		asked("north.example:4000").unwrap(),
+		vec!["http://north.example:4000"],
+		"a bare host gets the scheme the dialer needs"
+	);
+	assert_eq!(
+		asked("https://a.example, https://b.example").unwrap(),
+		vec!["https://a.example", "https://b.example"],
+		"a list is a list"
+	);
+	// An answer that names nothing is the refusal, never an address-less
+	// record: `Doc::check` refuses one, so the box has to stay fresh.
+	for said in ["", " ", ",", " , "] {
+		assert!(
+			founding_addrs(vec![], vec![], true, Some(said)).is_err(),
+			"{said:?} names no box anyone can dial"
+		);
+	}
+	// Nothing came back (EOF) and nobody was asked are the same refusal.
+	assert!(founding_addrs(vec![], vec![], true, None).is_err());
+	assert!(
+		founding_addrs(vec![], vec![], false, Some("https://north.example")).is_err(),
+		"no terminal, no answer: the human's line is never consulted unasked"
+	);
+}
+
+/// **An address the box can derive is never asked about, and a wildcard bind
+/// with no answer is the refusal** — the neighbour of
+/// [`a_box_lists_the_door_it_knows_and_none_it_doesnt`], one level up: what
+/// the founding path does with what [`my_addrs`] already knew.
+#[test]
+fn an_address_the_box_can_derive_is_never_asked_about() {
+	// The bind names a host: nobody is asked, and no answer is needed.
+	assert_eq!(
+		founding_addrs(addrs_from(None, "127.0.0.1:4123", true), vec![], true, None).unwrap(),
+		vec!["http://127.0.0.1:4123"],
+		"a LAN box knows its own door"
+	);
+	// …and the operator said so.
+	assert_eq!(
+		founding_addrs(
+			addrs_from(Some("https://north.example"), "0.0.0.0:4000", true),
+			vec![],
+			true,
+			None
+		)
+		.unwrap(),
+		vec!["https://north.example"]
+	);
+	// A wildcard bind, no `TALEBOX_ADDR` and no answer.
+	let wildcard = addrs_from(None, "0.0.0.0:4000", true);
+	assert!(wildcard.is_empty());
+	assert!(founding_addrs(wildcard.clone(), vec![], true, None).is_err());
+	assert!(
+		founding_addrs(wildcard, vec![], false, None).is_err(),
+		"under systemd the sentence is the same and nothing is minted"
+	);
+}
+
+/// **A LAN address is a real address** (`Doc::check` asks only that one box be
+/// dialable), so the default the founding question offers is the machine's own
+/// non-loopback IPv4 at the door's port — and nothing at all when the machine
+/// has none, which is the refusal, not an empty record.
+#[test]
+fn the_default_offered_is_the_machines_own_lan_address() {
+	use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+	let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+
+	// The loopback and the wildcard are not doors a phone can dial; the LAN
+	// address is.
+	assert_eq!(
+		lan_addrs(
+			&[v4(127, 0, 0, 1), v4(0, 0, 0, 0), v4(192, 168, 1, 50)],
+			Some(4000)
+		),
+		vec!["http://192.168.1.50:4000"]
+	);
+	// More than one is the comma list [`parse_addrs`] already takes.
+	assert_eq!(
+		lan_addrs(&[v4(10, 0, 0, 5), v4(192, 168, 1, 50)], Some(4000)),
+		vec!["http://10.0.0.5:4000", "http://192.168.1.50:4000"]
+	);
+	// Nothing to offer: only the loopback, an IPv6-only machine, or no port
+	// to name.
+	assert!(lan_addrs(&[v4(127, 0, 0, 1)], Some(4000)).is_empty());
+	assert!(lan_addrs(&[IpAddr::V6(Ipv6Addr::LOCALHOST)], Some(4000)).is_empty());
+	assert!(lan_addrs(&[v4(192, 168, 1, 50)], None).is_empty());
+	assert!(lan_addrs(&[v4(192, 168, 1, 50)], Some(0)).is_empty());
+	// A bare Enter on the question takes the offered door…
+	assert_eq!(
+		founding_addrs(
+			vec![],
+			vec!["http://192.168.1.50:4000".to_owned()],
+			true,
+			Some("")
+		)
+		.unwrap(),
+		vec!["http://192.168.1.50:4000"]
+	);
+	// …and nothing offered is the refusal, before anything is minted.
+	assert!(founding_addrs(vec![], vec![], true, Some("")).is_err());
+	// The probe itself never names the door a phone cannot dial.
+	assert!(
+		local_ips().iter().all(|ip| !ip.is_loopback()),
+		"{:?}",
+		local_ips()
+	);
+}
+
 // ── the ceremony's grammar ──────────────────────────────────────────────────
 
 /// The join prompt shows one example blob. It is the shape [`Invite::parse`]

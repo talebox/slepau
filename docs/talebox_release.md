@@ -280,7 +280,7 @@ install an update signed by a different key; the **password** goes in
 `pool release publish`** with one `--artifact apk:android:<path>`
 alongside the node binaries, so one head describes one release; and the
 **node serves it** over HTTP from the channel head. All four exist
-(`app keystore`, `release publish --apk`), and the lane has been walked
+(`app keystore`, `release publish`), and the lane has been walked
 end to end for real — a phone downloading `/release/apk` over TLS from a
 node that holds nothing but `release.pub`; `tests_release.rs` pins the
 cross-box import.
@@ -290,7 +290,7 @@ cross-box import.
 A desktop bundle is `kind: desktop`, `target: <the publisher's triple>`
 — and that identity is the whole contract. One bundle per triple per
 release, and on Linux the bundle **is a pacman package**: `release
-publish --desktop` runs `app build` for the plain binary, wraps it with
+publish` runs `app build` for the plain binary, wraps it with
 `makepkg` over `app/pkg/PKGBUILD` (repackaging, not rebuilding), and
 publishes the `.pkg.tar.zst` as the triple's bundle, its `name` keeping
 the real filename so a download saves as what it is and the repo below
@@ -299,7 +299,7 @@ dropped on purpose: the package carries the GStreamer runtime as
 dependency metadata (`webkit2gtk-4.1`,
 `gst-plugins-base/-good/-bad`, `gst-libav`) and plugs the app into the
 system's own update flow. Cross-building a desktop is not a thing this
-lane does: `--desktop` bundles the machine you publish from,
+lane does: the desktop bundle is the machine you publish from,
 deliberately, because `cargo tauri build` wants the target OS's webview
 stack under it.
 
@@ -314,7 +314,7 @@ supervisor owns that contract above. Every lane's nginx proxies
 
 Publishing *fewer* artifact kinds than the head before is legal and said
 out loud: `publish` prints a `⚠ carries no …` line per dropped
-`kind/target`, because it is usually a forgotten `--apk`. Publishing a
+`kind/target`, because it is usually a forgotten `--no-apk`. Publishing a
 *newer* kind is legal too, and is the half that has to be built rather
 than merely allowed: `kind` is an open set — a name this build has no
 variant for parses to `Kind::Other` and is carried, shown and skipped,
@@ -332,7 +332,7 @@ maintainer-facing parse stays strict and only the wire is lenient.
 
 ## The household's pacman repo
 
-The mirror is the home node. Beside the package, `--desktop` runs
+The mirror is the home node. Beside the package, `release publish` runs
 `repo-add` and publishes the metadata it wrote as `kind: arch`
 (`arch:x86_64:out/release/arch/talebox.db`, and `talebox.files` beside
 it). The node serves the whole repo under `GET /release/arch/{file}`

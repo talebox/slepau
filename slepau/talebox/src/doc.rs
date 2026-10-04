@@ -131,6 +131,11 @@ pub struct InitArgs {
 	/// one fire.
 	#[arg(long, value_name = "NAME")]
 	pub household: Option<String>,
+	/// Where your phones and other boxes can reach this box — the same value
+	/// `TALEBOX_ADDR` carries, since a box set up by hand has no first boot
+	/// to ask it. A bare `host:port` gets `http://`.
+	#[arg(long, value_name = "URL")]
+	pub addr: Option<String>,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -543,6 +548,13 @@ fn init(args: InitArgs) -> PoolResult<()> {
 		.household
 		.clone()
 		.unwrap_or_else(|| POOL_HOUSEHOLD.clone());
+	// A box set up by hand has no first boot to ask it, so `--addr` is where
+	// it says where it can be reached: the same value into the same place
+	// `TALEBOX_ADDR` puts it, so the record has one reader
+	// (`first_boot::my_addrs`) however the door was named.
+	if let Some(addr) = args.addr.as_deref() {
+		unsafe { std::env::set_var("TALEBOX_ADDR", addr) };
+	}
 	match bootstrap(
 		&pool,
 		&household,
@@ -654,15 +666,17 @@ pub fn bootstrap(
 /// The refusal a box with no address meets on the founding path.
 ///
 /// `Doc::check` says the same thing in the record's words, and
-/// [`bootstrap`] would raise it after minting the root key. First boot
-/// wants it *before* it asks a human where the box lives, so the sentence
-/// lives here once and both callers say it identically.
+/// [`bootstrap`] would raise it after minting the root key. First boot wants
+/// it *before* it asks a human anything and before it mints a single key, so
+/// the sentence lives here once and both callers say it identically. It says
+/// what an address is *for* first — the record is what your phone and any
+/// other box dial to find this box — and the knob that fixes it second.
 pub(crate) fn no_address() -> PoolError {
 	PoolError::Refused(
-		"This box knows no address of its own, and a record needs one box anyone \
-		 can dial \u{2014} set TALEBOX_ADDR to the front door other boxes reach you at \
-		 (or bind this box's own door to a host, not a wildcard), then run this \
-		 again."
+		"This box doesn't know its own address yet, and the record it has to \
+		 sign needs one box anyone can dial \u{2014} where your phones and other boxes \
+		 reach it. Set TALEBOX_ADDR to that front door (or bind this box's own \
+		 door to a host, not a wildcard), then run this again."
 			.into(),
 	)
 }

@@ -7,7 +7,7 @@
 # The release protocol itself is docs/talebox_release.md.
 #
 #   init_apk_keystore             # once, ever. See scripts/app.nu
-#   release publish --apk         # build, sign, seal, sign the head
+#   release publish               # node, dacru, APK and desktop package
 #   release show                  # what the channel points at
 #   release deploy anty.dev                # a sealed archive to the node
 
@@ -60,15 +60,22 @@ const ARCH_OUT = "out/release/arch"
 # component (x86_64-unknown-linux-gnu → x86_64).
 def pacman_arch []: nothing -> string { host_triple | split row "-" | first }
 
-# Wrap the binary `app build` left into a real .pkg.tar.zst (makepkg over
-# app/pkg/PKGBUILD — repackaging, not rebuilding), then `repo-add` the
-# household repo beside it. Returns the three paths publish seals.
-def arch_package [version: string]: nothing -> record {
-	for tool in [makepkg repo-add] {
+# Refuse, by naming the missing binary, for anything a requested artifact
+# needs — before a build, so a box that can't make the package says so
+# instead of building everything up to the point that needs it.
+def need_tool [tools: list<string>] {
+	for tool in $tools {
 		if (which $tool | is-empty) {
 			error make {msg: $"No `($tool)` on PATH — the desktop package is wrapped with pacman's own tools \(the Arch dev box has them\)."}
 		}
 	}
+}
+
+# Wrap the binary `app build` left into a real .pkg.tar.zst (makepkg over
+# app/pkg/PKGBUILD — repackaging, not rebuilding), then `repo-add` the
+# household repo beside it. Returns the three paths publish seals.
+def arch_package [version: string]: nothing -> record {
+	need_tool [makepkg repo-add]
 	let binary = "app/target/release/talebox-app"
 	if not ($binary | path exists) {
 		error make {msg: $"`app build` left no ($binary) — nothing to package."}
@@ -111,27 +118,41 @@ def arch_package [version: string]: nothing -> record {
 # APK versionCode) is built from Cargo.toml, so bumping it there is the one
 # and only place a release gets its number.
 #
+# Desktop and Android are the defaults — they are what a family installs, and
+# a plain `release publish` that quietly skipped them shipped a release nobody
+# could install. Each has an opt-out for a box that can't build it:
+#
 #   release publish --channel canary
 #   release publish --targets "x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu"
-#   release publish --apk --desktop --notes "invites, safety screen"
-#   release publish --dry-run      # print the publish, build nothing
+#   release publish --notes "invites, safety screen"
+#   release publish --no-apk      # no Android SDK/NDK or keystore on this box
+#   release publish --no-desktop  # no `cargo tauri` stack or makepkg/repo-add
+#   release publish --dry-run     # print the publish, build nothing
+#
+# The defaults are safe because the failure comes before the build and names
+# the missing thing: the APK needs the Android SDK/NDK and the family's
+# keystore (keys/apk-release.jks + .pass); the desktop package needs the
+# webkit2gtk stack `cargo tauri` wants plus makepkg/repo-add, and the household
+# repo (/release/arch/, docs/talebox_release.md) rides beside it. A box that
+# can build one and not the other types exactly one opt-out. An opt-out is
+# never silent: `pool release publish` prints a `carries no …` line per dropped
+# kind.
 #
 # Every artifact goes in one `pool release publish`, and nothing is published
 # unless every artifact was actually built. Non-host targets need a cross
-# toolchain (readme.md, "For arm"); `--apk` needs the Android SDK/NDK and the
-# family's keystore; `--desktop` needs the webkit2gtk stack `cargo tauri`
-# wants plus makepkg/repo-add — the bundle is a pacman package, and the
-# household repo (`/release/arch/`, docs/talebox_release.md) rides beside it.
+# toolchain (readme.md, "For arm").
 export def "release publish" [
 	--channel: string = "stable"
 	--targets: string = ""      # comma-separated Rust triples; empty is this host
 	--notes: string = ""
-	--apk                       # build and sign the Android package too
-	--desktop                   # bundle this desktop too
+	--no-apk                    # skip the signed Android package (built by default)
+	--no-desktop                # skip the desktop pacman package (built by default)
 	--rollback                  # publish a version older than the channel's, on purpose
 	--dry-run                   # print the publish and build nothing
 ] {
 	load_env_prod
+	let apk = (not $no_apk)
+	let desktop = (not $no_desktop)
 	if not ($channel in $CHANNELS) {
 		print $"'($channel)' isn't one of ($CHANNELS | str join ', ') — publishing to it anyway."
 	}
@@ -167,6 +188,10 @@ export def "release publish" [
 	if not $rollback {
 		pool_release [gate --channel $channel --version $version]
 	}
+
+	# Desktop is on unless opted out: name a missing pacman tool now, before
+	# web+node+dacru are built and thrown away.
+	if $desktop { need_tool [makepkg repo-add] }
 
 	# The one binary embeds the web dist at compile time.
 	build web

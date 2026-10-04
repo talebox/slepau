@@ -4,16 +4,17 @@
 //! The contract, from the launch UX discussion: if everything is already
 //! in place, boot continues with no ceremony. If anything is missing, it
 //! is generated or explained, and the human is asked only when a step
-//! genuinely needs them — which is exactly once, for the recovery
-//! passphrase.
+//! genuinely needs them — the address a founding record cannot do without,
+//! where the box lives, and the recovery passphrase.
 //!
 //! | step | missing? | what happens |
 //! |---|---|---|
+//! | the address | none known — a wildcard bind and no `TALEBOX_ADDR` | asked for, **before anything is written** ([`record_addrs`]); no answer, or one that names nothing, is the refusal (`crate::doc::no_address`) and mints nothing, so the box stays fresh |
 //! | config (ports, paths) | env unset | defaulted in-process, printed |
 //! | PASETO keys | files absent | minted by `auth::keys::generate` |
 //! | pool keys | files absent | minted by `Pool::open_at` (auto) |
 //! | family root key | file absent | minted by `RootKey::load_or_mint` |
-//! | the record | absent from the pool | epoch 1, this box, root tier, the household a person names (its own name on a bare Enter), at the address the box knows ([`my_addrs`]) — signed and printed |
+//! | the record | absent from the pool | epoch 1, this box, root tier, the household a person names (its own name on a bare Enter), at the address the founding box settled on ([`record_addrs`]) — signed and printed |
 //! | the front door | — | nothing to install: the binary routes itself (`crate::web`); the URL is printed |
 //! | the first super | nobody in auth's DB | the account prompt: username + password, written into auth's DB (docs/auth_roles.md, Decision 3) |
 //! | escrow (object #0) | absent from the pool | the ceremony: passphrase generated, printed once, human confirms |
@@ -145,6 +146,17 @@ pub fn run() -> PoolResult<()> {
 		));
 	}
 
+	// A record needs one box anyone can dial, so the founding path settles
+	// its address **before the box writes anything**: a refusal here leaves
+	// `secret.k`, `public.k`, `family.k`, `node.k` and `pool/` all absent,
+	// which is what makes the next run a fresh box again — the menu, and not
+	// a half-made box founding itself under its own derived name
+	// (`is_fresh_box` reads `secret.k`).
+	let founding = match path {
+		BootPath::NewHousehold => Some(record_addrs()?),
+		_ => None,
+	};
+
 	default_config(&data_dir);
 	ensure_paseto_keys()?;
 	let pool = ensure_pool()?;
@@ -173,13 +185,8 @@ pub fn run() -> PoolResult<()> {
 		// the tale's order (docs/tales/its_alive.md): the ceremony first,
 		// then the box hands you somewhere to go.
 		BootPath::NewHousehold => {
-			// A record needs one box anyone can dial. Say so before asking
-			// a human anything, not after — `doc::no_address` is the one
-			// sentence both founding paths refuse with.
-			let addrs = my_addrs();
-			if addrs.is_empty() {
-				return Err(crate::doc::no_address());
-			}
+			// Decided before the first byte was written, above.
+			let addrs = founding.expect("a founding box settles its address first");
 			ensure_doc(&pool, &household(&pool, true)?, addrs)?;
 			ensure_super(&pool)?;
 			ensure_escrow(&pool)?;
@@ -426,33 +433,36 @@ pub fn node_env() { default_config(&data_dir()); }
 /// posts it with its join ([`join::post_join`]) — how a product join leaves
 /// a road between the two entries, with no operator signing one in by hand
 /// (FED-11). Read at founding: a box that learns its address later signs it
-/// in with `talebox doc sign --file`.
+/// in with `talebox doc sign --file` — but a founding box that knows none
+/// cannot found anything at all, and is asked instead ([`record_addrs`],
+/// which offers the machine's own LAN address as the default).
 pub fn my_addrs() -> Vec<String> {
-	let addr = std::env::var("TALEBOX_ADDR").ok();
-	let socket = env_or("TALEBOX_WEB_SOCKET", default_ports::WEB_SOCKET);
-	let web_on = !matches!(
+	let (addr, socket, web_on) = addr_inputs();
+	addrs_from(addr.as_deref(), &socket, web_on)
+}
+
+/// Whether the box serves its own front door (`TALEBOX_WEB`).
+fn web_on() -> bool {
+	!matches!(
 		std::env::var("TALEBOX_WEB").as_deref(),
 		Ok("0" | "off" | "false" | "no")
-	);
-	addrs_from(addr.as_deref(), &socket, web_on)
+	)
+}
+
+/// [`my_addrs`]'s three inputs, read once so the address question and the
+/// address it replaces cannot disagree about what the box already knows.
+fn addr_inputs() -> (Option<String>, String, bool) {
+	(
+		std::env::var("TALEBOX_ADDR").ok(),
+		env_or("TALEBOX_WEB_SOCKET", default_ports::WEB_SOCKET),
+		web_on(),
+	)
 }
 
 /// [`my_addrs`], as a function of its three inputs.
 pub(crate) fn addrs_from(addr: Option<&str>, socket: &str, web_on: bool) -> Vec<String> {
 	if let Some(addr) = addr {
-		return addr
-			.split(|c: char| c == ',' || c.is_whitespace())
-			.map(str::trim)
-			.filter(|a| !a.is_empty())
-			// A bare `host:port` would be dialed as a path.
-			.map(|a| {
-				if a.contains("://") {
-					a.to_owned()
-				} else {
-					format!("http://{a}")
-				}
-			})
-			.collect();
+		return parse_addrs(addr);
 	}
 	if !web_on {
 		return vec![];
@@ -461,6 +471,185 @@ pub(crate) fn addrs_from(addr: Option<&str>, socket: &str, web_on: bool) -> Vec<
 		Ok(bound) if !bound.ip().is_unspecified() => vec![format!("http://{bound}")],
 		_ => vec![],
 	}
+}
+
+/// One person's spelling of a road, or several — `https://north.example`,
+/// `north.example:4000`, a comma or space separated few — as the addresses a
+/// dialer takes. A bare `host:port` gets the scheme, because without one it
+/// would be dialed as a path.
+pub(crate) fn parse_addrs(said: &str) -> Vec<String> {
+	said
+		.split(|c: char| c == ',' || c.is_whitespace())
+		.map(str::trim)
+		.filter(|a| !a.is_empty())
+		.map(|a| {
+			if a.contains("://") {
+				a.to_owned()
+			} else {
+				format!("http://{a}")
+			}
+		})
+		.collect()
+}
+
+/// **The founding box's address, as a decision** — what the box already
+/// knows, or what the human answered.
+///
+/// `known` is [`my_addrs`] (the operator's word, or the door the bind names);
+/// `offer` is the door the box can offer as the default when it knows none
+/// ([`record_default`]); `ask` is whether anybody may be asked at all (the
+/// founding path, at a terminal); and `answer` is the line they typed, `None`
+/// when nobody was asked *or* when nothing came back, which is a refusal, not
+/// an error. A refusal is [`crate::doc::no_address`], the one sentence this
+/// and `crate::doc::bootstrap` say; the caller runs it **before it mints**, so
+/// a box that cannot found a record stays a fresh box.
+///
+/// Every input an argument and nothing printed, so the ordering and the
+/// refusal are a test rather than a pty ([`record_addrs`] is the same
+/// decision with a terminal in front of it).
+pub(crate) fn founding_addrs(
+	known: Vec<String>,
+	offer: Vec<String>,
+	ask: bool,
+	answer: Option<&str>,
+) -> PoolResult<Vec<String>> {
+	if !known.is_empty() {
+		return Ok(known);
+	}
+	if !ask {
+		return Err(crate::doc::no_address());
+	}
+	let Some(answer) = answer else {
+		return Err(crate::doc::no_address());
+	};
+	// A bare Enter takes the door the box can offer, when it has one: the
+	// bind's host if it names one, the machine's own LAN address otherwise.
+	if answer.trim().is_empty() {
+		return if offer.is_empty() {
+			Err(crate::doc::no_address())
+		} else {
+			Ok(offer)
+		};
+	}
+	let typed = parse_addrs(answer);
+	if typed.is_empty() {
+		return Err(crate::doc::no_address());
+	}
+	Ok(typed)
+}
+
+/// [`founding_addrs`] with a terminal in front of it: the one question a
+/// founding box cannot answer for itself.
+///
+/// A record needs one box anyone can dial, and that record is what a phone
+/// boots key-first from to find the box and what a second box dials — so a
+/// founding box that knows no address is asked for one, and offered as its
+/// default the door it can derive ([`record_default`]). The answer becomes
+/// this run's `TALEBOX_ADDR` the way [`default_config`] sets its env —
+/// in-process, and only when nothing said so already — so everything after it
+/// ([`ensure_doc`], [`announce_front_door`], the card `fed::node` publishes)
+/// reads the door the human named.
+fn record_addrs() -> PoolResult<Vec<String>> {
+	let (addr, socket, web_on) = addr_inputs();
+	let known = addrs_from(addr.as_deref(), &socket, web_on);
+	// Nobody is asked when the box can derive an address of its own, nor
+	// when there is no terminal to ask at (the systemd case: the same
+	// sentence, and the same nothing written).
+	let ask = is_tty() && known.is_empty();
+	let offer = if ask {
+		record_default(&socket, web_on)
+	} else {
+		vec![]
+	};
+	let answer = if ask {
+		println!();
+		println!("Where can your phones and other boxes reach this one?");
+		println!(
+			"Your phone and any other box dial it to find you. This record signs \
+			 it in; a later one can move it."
+		);
+		match offer.first() {
+			Some(door) => print!("Address [{door}]: "),
+			None => print!("Address (like https://north.example): "),
+		}
+		io::stdout().flush().ok();
+		match io::stdin().lock().lines().next() {
+			Some(Ok(line)) => Some(line),
+			_ => None,
+		}
+	} else {
+		None
+	};
+	let addrs = founding_addrs(known, offer, ask, answer.as_deref())?;
+	if ask && std::env::var("TALEBOX_ADDR").unwrap_or_default().is_empty() {
+		// First boot is single-threaded: nothing reads the environment
+		// concurrently until the services spawn, well after this.
+		unsafe { std::env::set_var("TALEBOX_ADDR", addrs.join(", ")) };
+	}
+	Ok(addrs)
+}
+
+/// The door a box that knows none can still offer as a default.
+///
+/// The bind, when it names a host (`127.0.0.1:4123`, a LAN box); otherwise
+/// the address this machine has on its own network, at its own door's port.
+/// **A LAN address is a real address**: `Doc::check` asks only that one box be
+/// dialable, not that it be public and not that anything front it, so a person
+/// who answers the address question with a bare Enter gets a working LAN box
+/// and no error — which is also why nothing here refuses a `http://`.
+///
+/// Empty when the door is off (nothing to name) or there is nothing to derive.
+fn record_default(socket: &str, web_on: bool) -> Vec<String> {
+	if !web_on {
+		return vec![];
+	}
+	match socket.parse::<std::net::SocketAddr>() {
+		Ok(bound) if !bound.ip().is_unspecified() => vec![format!("http://{bound}")],
+		// The wildcard names no host, so the machine's own address on its
+		// network is the door a phone could dial.
+		Ok(bound) => lan_addrs(&local_ips(), Some(bound.port())),
+		Err(_) => vec![],
+	}
+}
+
+/// The machine's own addresses, as the roads a phone could dial: every usable
+/// non-loopback IPv4, at the door's port, in the comma list [`parse_addrs`]
+/// already takes.
+///
+/// The rule, as a function of the addresses it is handed, so it is a test
+/// rather than this host's network: IPv4 only, never loopback, never the
+/// wildcard, and nothing at all without a port to name.
+pub(crate) fn lan_addrs(local: &[std::net::IpAddr], port: Option<u16>) -> Vec<String> {
+	let Some(port) = port.filter(|port| *port != 0) else {
+		return vec![];
+	};
+	local
+		.iter()
+		.filter(|ip| ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified())
+		.map(|ip| format!("http://{ip}:{port}"))
+		.collect()
+}
+
+/// The addresses this machine can be dialed at on its own network, asked of
+/// the routing table rather than of every interface.
+///
+/// A UDP socket `connect`ed to an address in the documentation range (RFC
+/// 5737 — never routed, so nothing is sent and nothing is answered) makes the
+/// kernel pick the interface a packet would leave by, and `local_addr` names
+/// it. A full interface walk would also offer the docker bridges and every
+/// other non-loopback address of the host, none of which a phone can dial;
+/// the route's own answer is the one a person would type.
+///
+/// Empty when no such route exists — a box with no network at all, where the
+/// human is asked rather than offered a wrong door.
+fn local_ips() -> Vec<std::net::IpAddr> {
+	let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+		return vec![];
+	};
+	if sock.connect("192.0.2.1:9").is_err() {
+		return vec![];
+	}
+	sock.local_addr().map(|a| vec![a.ip()]).unwrap_or_default()
 }
 
 /// Sets the per-service env defaults a fresh box needs, if they aren't

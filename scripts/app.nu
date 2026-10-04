@@ -250,7 +250,7 @@ export def "app stack" [
 
 # The release binary for this desktop. No deb/AppImage: `bundle.active` is
 # false (`tauri.conf.json`, since the app became an Arch package), so cargo
-# tauri only makes the executable `release publish --desktop` wraps with
+# tauri only makes the executable `release publish` wraps with
 # app/pkg/PKGBUILD.
 export def "app build" [] {
 	load_env_dev

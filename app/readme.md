@@ -154,7 +154,7 @@ app run --dev-server # the CLI's :1430 server instead (no node paths)
 app run --bundled    # build a real binary and run *that* (asset protocol)
 stack up / stack down  # the throwaway box: auth + chunk + kurji + nginx :8123
                      # …and its family (root key + signed record)
-app build            # release binary; `release publish --desktop` wraps it
+app build            # release binary; `release publish` wraps it
                      # into a pacman package (app/pkg/PKGBUILD)
 app android          # APK; --debug for an unsigned sideload
 app keystore         # the family's Android signing keystore — once, ever

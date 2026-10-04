@@ -1,4 +1,4 @@
-# The Talebox app as a real Arch package — `release publish --desktop`
+# The Talebox app as a real Arch package — `release publish` (desktop on)
 # renders @VERSION@ into out/release/arch/ and runs makepkg there, over the
 # binary `app build` already made. Repackaging, not rebuilding: nothing here
 # compiles, so the wrapper costs seconds.

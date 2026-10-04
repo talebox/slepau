@@ -169,8 +169,11 @@ the list as an overridable default.
   with the device id, `Node::beacon` puts that on the card's `relay`, and the
   dial road takes a card whose only road is its relay.
 - For the **record** to point at a NAT'd family the same URL belongs in `at`
-  at founding (`TALEBOX_ADDR`), because of `Doc::check`'s one-dialable-box
-  rule: *"Someone must be dialable."* Replication removes homing, not NAT.
+  at founding — first boot asks for it when the box knows no door of its own
+  (`TALEBOX_ADDR`, or the answer to the question, with the machine's own LAN
+  address as the default) — because of `Doc::check`'s one-dialable-box rule:
+  *"Someone must be dialable."* A LAN address counts; nothing asks that the
+  door be public. Replication removes homing, not NAT.
 
 ### Multi-family — the server-side prerequisites
 

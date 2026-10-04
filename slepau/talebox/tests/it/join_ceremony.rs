@@ -860,7 +860,8 @@ fn an_enrolled_member_ends_up_holding_the_keys_its_tier_promises() {
 /// wire fail to form: two boxes with no address anywhere used to be a
 /// legal — if dark — family (FED-11). The record's `check` no longer allows
 /// it: a record needs one box anyone can dial, so the refusal has moved to
-/// the genesis, and the sentence names the knob that fixes it.
+/// the genesis — and it now asks first, before anything is written, which is
+/// why the answer here is a bad one rather than none at all.
 #[test]
 fn a_founder_with_no_address_is_refused_before_a_household_forms() {
 	let mut box_ = Spawn::new("join", "no_addr")
@@ -870,6 +871,11 @@ fn a_founder_with_no_address_is_refused_before_a_household_forms() {
 		.start();
 	box_.wait_for_line("What do we do?", CEREMONY);
 	box_.say("1");
+	// The one thing the box cannot invent for itself is where it can be
+	// reached, and the founding path asks before it mints a key.
+	box_.wait_for_line("reach this one?", CEREMONY);
+	// An answer that names no box anyone can dial is the refusal.
+	box_.say(",");
 	let (ok, text) = box_.wait_out();
 	assert!(
 		!ok,
@@ -888,4 +894,12 @@ fn a_founder_with_no_address_is_refused_before_a_household_forms() {
 		!box_.file("pool/fed/doc.json").is_file(),
 		"nothing was signed: no record, no fence, no household"
 	);
+	// Nothing was minted either, so the next run is a fresh box again and
+	// asks the menu rather than founding itself under its own name.
+	for absent in ["secret.k", "public.k", "family.k", "node.k", "pool"] {
+		assert!(
+			!box_.file(absent).exists(),
+			"{absent} was written before the box had an address:\n{text}"
+		);
+	}
 }

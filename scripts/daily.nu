@@ -54,6 +54,6 @@ export def deploy [
 	--no-apk # skip the signed Android package
 	--no-desktop # skip the desktop pacman package
 ] {
-	release publish --channel $channel --notes $notes --apk=(not $no_apk) --desktop=(not $no_desktop)
+	release publish --channel $channel --notes $notes --no-apk=$no_apk --no-desktop=$no_desktop
 	release deploy $host --channel $channel --into $into
 }

@@ -71,8 +71,9 @@ TALEBOX_WEB_SOCKET="0.0.0.0:4000"
 # comma-separated few) — written into this box's record entry at
 # founding, so peers have a road to dial. Unset, the bound socket above names
 # it when it names a host (`0.0.0.0` names none); empty means none, a box
-# behind NAT that dials out. A founded box signs a later address in with
-# `talebox doc sign --file`.
+# behind NAT that dials out — and a founding box that knows none is asked for
+# one at the terminal, before anything is written. A founded box signs a
+# later address in with `talebox doc sign --file`.
 # TALEBOX_ADDR="https://north.example"
 
 # How long a joining box polls for the record before giving up, in

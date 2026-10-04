@@ -14,7 +14,11 @@
 //! type it, and mints its own keys — nothing here depends on the developer's
 //! `keys/` folder, and nothing here writes to it.
 
-use std::{fs, path::Path, process::Output};
+use std::{
+	fs,
+	path::Path,
+	process::{Command, Output},
+};
 
 use common::federation::{Doc, SignedDoc, Tier};
 use pool::{Pool, escrow::Escrow, release::RootKey, seal::read_key32};
@@ -151,6 +155,37 @@ fn a_second_boot_keeps_the_doc_it_already_signed() {
 	assert!(
 		printed.contains("Record: found (epoch 1"),
 		"and it says so:\n{printed}"
+	);
+}
+
+// ── init ───────────────────────────────────────────────────────────────
+
+/// **The address can be typed.** A box set up by hand has no first boot to ask
+/// it where it can be reached, and `TALEBOX_ADDR` used to be the only road to
+/// that fact — so `--addr` is the same value into the same place
+/// (`first_boot::my_addrs`), and the record lists it.
+#[test]
+fn doc_init_takes_the_address_on_the_command_line() {
+	let dir = tmp("init_addr");
+	let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
+	cmd.args(["doc", "init", "--addr", "north.example:4000"]);
+	cmd.env_clear();
+	for (key, value) in node::cli_env(&dir) {
+		// The flag is what this test is: no env says where the box is.
+		if key != "TALEBOX_ADDR" {
+			cmd.env(key, value);
+		}
+	}
+	let out = cmd.output().expect("talebox to run");
+	let text = ok(&out, "doc init --addr");
+
+	let doc = verified(&dir);
+	let me = Doc::node_name(&node_public(&dir));
+	let entry = doc.boxes.get(&me).expect("this box's own entry");
+	assert_eq!(
+		entry.at,
+		vec!["http://north.example:4000"],
+		"a bare host gets the scheme the dialer needs:\n{text}"
 	);
 }
 

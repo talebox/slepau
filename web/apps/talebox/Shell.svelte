@@ -299,9 +299,21 @@
 		open = !!history.state?.overlay;
 		const on_pop = () => (open = !!history.state?.overlay);
 		addEventListener("popstate", on_pop);
+		/**
+		 * …and the other way a page changes under the launcher: a door taken from
+		 * inside it (`shell.js`'s `move` announces every forward move). The pose
+		 * belongs to the page it was opened over, so it closes with the move —
+		 * this is the half that was missing, and a Settings tap used to carry the
+		 * launcher across the crossing and stand it open over the settings island.
+		 * `close_overlay` and never a pop: the entry that carries the flag stays
+		 * on the stack, so Back from there reopens the launcher.
+		 */
+		const on_moved = () => close_overlay();
+		addEventListener("shell:moved", on_moved);
 		return () => {
 			mq.removeEventListener("change", on_mq);
 			removeEventListener("popstate", on_pop);
+			removeEventListener("shell:moved", on_moved);
 		};
 	});
 

@@ -33,6 +33,7 @@ const machine = code("../../common/comps/Machine.svelte");
 const chrome = code("../../common/comps/Chrome.svelte");
 const optics = raw("../../common/optics/styles/index.css");
 const shell = code("./Shell.svelte");
+const shelljs = code("./shell.js");
 const home = code("./Home.svelte");
 
 test("the way out is live, and the launcher is where an island can reach it (SHELL-2)", () => {
@@ -91,6 +92,40 @@ test("Back closes the search, like it closes the launcher (SHELL-6)", () => {
 	// Closing in place (not history.back()) is what keeps a later Back a real
 	// Back — the same shape as `Shell.svelte`'s close_overlay.
 	assert.match(search, /history\.replaceState\(s, "", location\.href\)/);
+});
+
+test("a door out of the launcher closes it, and Back brings it back", () => {
+	// The bug: Settings is an `<a>` in the identity card, so its click is the
+	// shell's — delegator → `cross` → `move` — and nothing told the launcher. It
+	// stood open over the island it landed on (a settings page wearing the gears
+	// and the card), and Back, which lands on the entry the launcher pushed,
+	// left it there: the pose outlived the page it was opened over.
+	//
+	// The order inside `move` is the contract, not style. `close_overlay`
+	// replaces the state of whichever entry is *current*, so a close before
+	// `navigate` would strip the `overlay` flag from the launcher's own entry and
+	// Back would land somewhere the launcher never was; announced after it, the
+	// new entry has no flag to clear and the launcher's keeps its own — which is
+	// what keeps Back from a door you took out of the launcher a real Back, the
+	// same shape as Back from a gear you launched from it.
+	const move = shelljs.slice(
+		shelljs.indexOf("const move ="),
+		shelljs.indexOf('addEventListener("shell:navigate"')
+	);
+	assert.match(
+		move,
+		/navigate\(to, opts\)[\s\S]*shell:moved/,
+		"the move announces itself, once the URL has moved"
+	);
+	assert.ok(!/delete s\.overlay/.test(move), "and edits no history entry");
+
+	assert.match(shell, /const on_moved = \(\) => close_overlay\(\)/, "the chrome closes with it");
+	assert.match(shell, /addEventListener\("shell:moved", on_moved\)/, "…hearing the one announcement");
+	assert.match(
+		shell,
+		/removeEventListener\("shell:moved", on_moved\)/,
+		"…and unlistening on destroy"
+	);
 });
 
 test("the launcher's dialog contains the machine, not just its backdrop (SHELL-7)", () => {

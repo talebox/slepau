@@ -49,9 +49,28 @@ the house already carries.**
   **that derived half is her threads' alone**: a chat with another person reads
   who it is with, in the header exactly as in the drawer
   (`lib/rooms.js::chat_title`) — a pair above all, which can never be renamed,
-  so its box title is never a name at all. A model is named by
-  `models.big_name` (falling back to `assistant.name`) — never the knob, never
-  a URL.
+  so its box title is never a name at all. A model is named by the row the
+  `thinking` binding asks (falling back to `assistant.name`) — never the knob,
+  never a URL.
+- **A box 1:1 names itself, once.** A direct chat with the box — one member,
+  `assistant` true, never a group and never a person's channel — is asked
+  **once**, right after her first reply, for **one line**: `<emoji> <title>`.
+  The answer is the conversation's own `title` — the string a `rename` writes,
+  on the same `Op::TitleSet` register, so no new field and no new op — and the
+  **web splices it** (`lib/face.js::split_face`): the leading emoji is the
+  chat's face, the rest its name. The emoji stands in place of her generic mark
+  in the drawer row and the chat header, and her lyre stays where it means *the
+  words are the box's* (the message discs and the composer). A rename *with* an
+  emoji in front is how a person changes the face, and a rename **without** one
+  restores the default: the face simply *is* "the title's first grapheme, when
+  that is an emoji". A refusal, an absent quick model, or an answer that does
+  not parse keeps the derived title — recorded under `models::quick` where a
+  dial happened (and said in the log everywhere else), never retried and never
+  nagged, because the gate is her
+  *first reply* and not the title being empty (`naming::first_exchange`). No
+  name a person gave is ever overwritten: the birth title and a later rename
+  both win, and the write re-reads the chat before it lands
+  (`proxy::name_the_chat`).
 - **Seen is a watermark of the member's, on the box; the display is local.** Read
   state cannot live in one device's cache: a phone that read fifty rooms and a
   laptop that wakes after a week must agree. The watermark is the member's own
@@ -64,10 +83,20 @@ the house already carries.**
   own conversation, and the box's own threads are hers to have many of. A
   **direct channel is also never renamed**: it is called by the person it is
   with (`row_title`), so a name given to it would be read by nothing but its own
-  header. A group's name is the group's own, and is set on the group's own
-  screen — the chat's settings (`ChatSettings.svelte`), never a drawer row.
+  header — and its people are not a list to edit either, for the same reason:
+  the pair is keyed person-to-person (`lib/rooms.js::pair`), so its settings
+  screen draws no list of them at all, and the one control on it is a checkmark
+  reading *Lyra answers* (her name from `assistant.name`) — the single fact a
+  pair can change. **A room starts without her too** (the owner's ruling,
+  2026-09-28: *group chats shouldn't be created with Lyra already in them*):
+  the picker carries `assistant: false`, and her place is asked afterwards,
+  like a pair's — the same checkmark on the room's own settings screen
+  (`ChatSettings.svelte`), standing as a setting of the room's and never as a
+  row among its people. A group's name is the group's own, and is set on the
+  group's own screen — the chat's settings (`ChatSettings.svelte`), never a
+  drawer row.
   `web/apps/tavla/store/room.js::start_room` is where every device keeps the
-  first half, `lib/rooms.js::renamable` the second.
+  first half, `lib/rooms.js::renamable` (`!pair`) the second.
 
 ## 1. The vocabulary — what a room is
 
@@ -108,7 +137,13 @@ business.
   `202 {conversation, seq}` — so a device's echo dies on the same rule whichever
   door it used. This is the door a room uses, and the one an offline device
   queues against. A `client_id` the box already saved for that conversation makes
-  the whole thing a no-op.
+  the whole thing a no-op. **A room's first line may carry the room itself**
+  (§1/§9 step 4): `members`/`assistant` (the people a picker chose) and `title`
+  (the picker's own field) — all three read only where the door *mints* the
+  conversation, the title through `view::clean_title`, the same reading a rename
+  gets. A name is not a room: a body that carries one and no people mints
+  nothing (its 404 stands), and on a chat the box already holds all three are
+  `PATCH`'s business.
 - **`POST /tavla/v1/chat/completions`** — unchanged: the OpenAI-shaped door that
   saves a person's message *and* starts a turn. In a room a **mention** goes
   through it (or the message is sent plainly and the box notices the mention —
@@ -172,29 +207,78 @@ bytes only exist in the original, and that is what a message shows. A message
 from before this — or a box that refuses — falls back to the extension reading
 the chips always had, and nothing else changed.
 
-**The deep screen stays kurji's.** A tap on a picture or a video opens
-kurji's own lightbox over the chat (`Details.svelte`, dialed lazily through
-`apps/kurji/stage.js`), with the message's own media as the walk list: ←/→
-moves through the album you tapped in, the inspector and the download are the
-room's, and the chat stays behind the frame. A card is a plain link to the
-record — a pdf's reader is the browser. The pictures ask only pre-warmed rungs
-(the one picture the `1000` rung, collage tiles the gallery's `500`, a video's
-still its `ss=1` key), so a message never queues a cold build.
+**The deep screen stays kurji's — and every picture in a message opens it.** A
+tap on any of them opens kurji's own lightbox over the chat (`Details.svelte`,
+dialed lazily through `apps/kurji/stage.js`), with **the message's own pictures,
+in the order it draws them**, as the walk list: ←/→ moves through the album you
+tapped in, the inspector and the download are the room's, and the chat stays
+behind the frame. The three places a message wears a picture are one behaviour,
+because the tap is the message's own (`lib/open_pictures.js`) and the album is
+read off the DOM when the hand lands — so a band that arrived a frame later, a
+block the letter reveal re-injected (`AssistantMessage.svelte`) and a ledger
+unfolded by a tap need no wiring of their own. `lib/media.js::record_id` is the
+rule for *which* pictures the walk holds: the records kurji serves, so a chart
+the box rendered (`/tavla/charts/…`) and a foreign hotlink are not in it. One
+store and one host (`lib/gallery.js`, `Gallery.svelte`, mounted once by
+`App.svelte`) is the one stage, however many places draw a picture: a tile of
+what was sent (`MediaBand.svelte`), a picture she wrote into her own words —
+`![creepy duck](/kurji/kohuf_…)`, which is what `gen_image` tells her to do, and
+what she does — or a picture a call made, in the ledger (`Work.svelte`). A card
+stays a plain link to the record: a pdf's reader is the browser.
+
+**And no mark stands over a picture** (the owner's ruling, 2026-10-04: *each media
+item doesn't have the cursor change — and they still show the corner download
+icon; can they just behave like all the other media in a chat?*): a picture wears
+a band tile's own pointer, and the corner download is gone — for every picture,
+**the chart's included**: a chart *is* a record now (`gen_chart` keeps it in kurji
+like a picture, `slepau/tavla/src/tools/kurji.rs`), so its download is the
+record's own, in kurji's stage, and the export button that stood in for one
+(`lib/export_images.js`) went with the last of the old route.
+
+**And a picture the box drew knows its own date.** Nothing on kurji's date ladder
+can find one for it — no camera wrote EXIF, and its name is a proquint — so the
+viewer's clock could only say *no date* (the owner's report, 2026-10-04: *i opened
+it in the viewer but it says that no date was set*). `gen_image` now hands the
+moment in with the bytes (`X-Taken`, seconds since epoch, one reading for a
+prompt's whole batch), and kurji stores it at the rung a typed date rides
+(`db::taken::from_headers`, `Confidence::Told`). A browser never sends it: a
+`File`'s `lastModified` is the copy's clock, which is the forged memory the
+ladder refuses. The pictures ask
+only pre-warmed rungs (the one picture the `1000` rung, collage tiles the
+gallery's `500`, a video's still its `ss=1` key), so a message never queues a
+cold build.
 
 ## 3. The views
 
-`conversations` (the sidebar) grew three fields and kept its shape — the row was
+`conversations` (the sidebar) grew four fields and kept its shape — the row was
 `{id, title, updated, created, effort, running}`:
 
 ```jsonc
-{ id, title, updated, created, effort, running, assistant,
+{ id, title, named, updated, created, effort, running, assistant,
   members, unread, last: { author, name, preview, at } }
 ```
 
-- `members` — who is in the room; the UI draws avatars/chips from it.
+- `members` — who is in the room; the UI draws its faces from it (the header's
+  line and a **drawer row's leading edge** both wear `FaceStack.svelte` — a group
+  says all of its people, a room of one says its person — and the roster's discs
+  stand on the settings screen's ticks and on each of a person's messages). **The
+  header says who in faces only** (the owner's ruling, 2026-09-28: *faces YES,
+  usernames no on that header*): the row beside the title is discs, and the names
+  are the title's own business (`chat_title`, the people themselves where nobody
+  named the room).
+- `named` — whether `title` is a name (`Op::TitleSet`: the
+  picker's field at the birth, a rename, or the one line a box 1:1 gave itself,
+  §0) and not the box's own derivation
+  from the first thing said (`view::title`). A header reads the name either
+  way; a **drawer** needs them apart, because a room's row is who it is with
+  unless it wears a name of its own (`row_title`).
 - `last` — the newest message's author and a short preview: the drawer's
   second line, and what a notification sentence is composed from *locally*
-  (§6), so the carrier still learns nothing.
+  (§6), so the carrier still learns nothing. Its `author` is also **who spoke
+  last**, which the faces of a room lead with (`lib/rooms.js::spoken_last`,
+  `FaceStack.svelte`: the drawer's row and the chat header both, animating the
+  move when a message changes it — the box's own answers are the box's, and she
+  is not a face in the room, so an answer leaves the order alone).
 - `unread` — the member's own dot, derived from their `Seen` watermark (§5).
 
 The drawer is **one switcher over two partitions by who you are talking to**
@@ -202,14 +286,26 @@ The drawer is **one switcher over two partitions by who you are talking to**
 the household's roster — **one row per person, always standing**, the channel
 you have with them where there is one (named by the person, `row_title`, with
 its last line and its stamp) and a fresh draft where there is not (a tap opens
-or starts it; nothing is saved before the first send) — with the **group
-chats** riding under them in the drawer's own order, a group named by its
-people, and **`New group chat` at that list's foot** (`NEW_GROUP`, the owner's
+or starts it; nothing is saved before the first send) — and the **group
+chats** among them: **one list, newest first** (the owner's ask, 2026-09-28:
+*order the chats on the pane by most recent at the top, same as conversations
+with Lyra*), people and rooms alike by the stamp of their newest message
+(`Summary.last.at`; a person you have never spoken to has none, so their row
+stands under the chats in the roster's own order), a group named by its own
+name where it wears one (`Summary::named`) and by its people where it does
+not, and **`New group chat` at that list's foot** (`NEW_GROUP`, the owner's
 words): a group is *started* by picking people — a different act from editing
 one you are in — so the drawer has a small door of its own
-(`NewGroup.svelte`: the roster's ticks, her one tick, `Start`; two people
-besides you or more, `lib/rooms.js::group_ready`, and nothing saved until the
-first send carries the room). **Lyra** is the box's own threads
+(`NewGroup.svelte`: the roster's ticks and `Start`, and **not her** — she is
+not picked here: her place is asked on the room's own settings screen, the
+`Lyra answers` checkmark, and **a group is born without her** (`assistant:
+false`, carried by the first send: two
+people besides you or more, `lib/rooms.js::group_ready`, and nothing saved
+until the first send carries the room). **The way out of that picker is the
+door's own row**, standing at the same floor and reading
+`lib/rooms.js::EXIT_GROUP`: the ✕
+at the picker's top was a reach up the screen, and the row is where the thumb
+already is. **Lyra** is the box's own threads
 (`box_thread`), each reading **its own name** (`lyra_title`: the box's `title`,
 which is the name you gave it or
 the first thing said), never the repeated `Lyra` a whole tab of them would
@@ -222,7 +318,9 @@ and the export's — the box's own title only where a name can be one, and who
 the chat is with anywhere else. Her tab's fresh-thread row says what the tap
 does, not the name once more: `New thread with Lyra` (`lyra_rows`) — and the
 two tabs' floor rows stand in one slot, one per tab, the lists scrolling above
-them. The switcher is the drawer's head, placed by **touch** (`Switcher.svelte`): a
+them. The switcher is the drawer's head, **each destination's mark beside its
+word on every device** (`Switcher.svelte`: the pointer decides where the line
+stands, never what it says) — placed by **touch**: a
 **phone** — a coarse pointer, whatever the width — opens on the **list**, and
 there the `People | Lyra` line stands at the list's floor; a **desk** — a fine
 pointer, at every width, a 600px window included — keeps the drawer as a
@@ -253,6 +351,24 @@ The prompt reads the same attribution: a person's message goes upstream with
 their name prefixed onto its content (`Anna: …`), because everyone in a room
 arrives as the `user` role; the box's own turns carry none, their role already
 says who is speaking.
+
+**And the prompt knows when she is one of the people** (the owner's ask,
+2026-10-04: *when she only participates in conversations, not to end things in a
+follow-up — act more like just another person in the chat*). A conversation with
+more than one person in it is a room, so `proxy.rs::room_voice` appends a section
+that says so: she is one of the people there, she says her piece and stops, and
+the closing offer — *want me to…?*, *let me know if…* — is named as the thing not
+to do, because an offer is the assistant's tic and neither a question nor a
+remark is. Her own chat keeps the assistant's voice: one person, and she is that
+person's. It is appended like the house rules, so a prompt keeps its shape and
+only gains a paragraph the day a second person joins the room.
+
+**And it says nothing about silence.** There is no silent turn — an answer that
+comes back with no words and no call is a *fault*, and the box names it on her
+behalf (*The model didn't answer. Try again.*, `proxy.rs::run_loop`) — so the
+section neither licenses it nor explains it away: it says the shape of her voice
+and stops (the owner's ruling, 2026-10-04: *just remove that last line entirely,
+no need to overspecify*).
 
 **Search** is the one new read: an `Ask` on the socket — a value in (`q`) and a
 value back (`[{id, title, snippet, at}]`, ~20 rows). Today a substring over the
@@ -412,9 +528,9 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
 | P1 | Small correctness — the charts door gets `auth_required`, tool results get a ~64 KiB cap, the pending-vs-saved node-key drift gets a test, `The model didn't answer. Try again?` loses the question tag | `serve.rs`, `ends.rs`, `engine/executor.rs`, `proxy.rs`, `turns.rs` | `agent test tavla`, `agent check` |
 | P2 | Blind cells — a fresh agent under the blind rule (contract: `docs/tavla_sync.md`, `docs/promises.toml`, this doc, the fold's section of `docs/family_services.md`); findings recorded in `docs/matrix.md` | `slepau/talebox/tests/it/tavla_blind.rs` | cells green, or findings logged unfixed |
 | P3 | Search — input at the top of the drawer, `+ New chat` under it; results replace the list while typing; the `search` `Ask` of §3 | `socket.rs`, `App.svelte`, `store.js` | `agent test tavla` + `search.test.js` |
-| P4 | Export, identity, timestamps — one `⋯` in the chat header: *Download .md*, *Copy .md*; the header titles the room; per-message **clock time** from the node's `at`, **inside the message** (`lib/time.js::time_of` — the device's own hour cycle, never a day word; the day is said once, above each day's first message, with the log's sticky while a hand scrolls back — the owner's ruling 2026-09-28), with the absolute instant and the relative reading in the `title`; the acts live behind the hand, a gutter `⋯`/right-click/selection menu | `ends.rs`, `serve.rs`, `view.rs`, the web | `agent test tavla` |
+| P4 | Export, identity, timestamps — one `⋯` in the chat header: *Download .md*, *Copy .md*; the header titles the room; per-burst **clock time** from the node's `at` — stated once per burst, standing **above the message that opens it** (`lib/runs.js::time_marks`; `lib/time.js::time_of`, the device's own hour cycle, never a day word; the day is said once, above each day's first message, with the log's sticky while a hand scrolls back — the owner's ruling 2026-09-28), with the absolute instant and the relative reading in the `title`; the acts live behind the hand, a gutter `⋯`/right-click/selection menu | `ends.rs`, `serve.rs`, `view.rs`, the web | `agent test tavla` |
 | P5 | Context guard — capture `usage.prompt_tokens` from the upstream's final frame, estimate between turns, refuse past `assistant.context` (default 150k) with the §8 sentence. The backend's own window (`/props`) is a **named gap**; **compaction is deferred, named** | `proxy.rs`, `types.rs`, one knob row | `agent test tavla` |
-| P6 | Documents — text PDFs via a new kurji converter (`pdftotext`-shaped), scanned ones as bounded page renders when `models.vision` is on; per-page caps and `pages 1-8 of 40` in the prompt | `attachments.rs`, `kurji/db/task/convert.rs` | `agent test tavla`, `agent test kurji` |
+| P6 | Documents — text PDFs via a new kurji converter (`pdftotext`-shaped), scanned ones as bounded page renders when the thinking row can look at a picture (`image>text`); per-page caps and `pages 1-8 of 40` in the prompt | `attachments.rs`, `kurji/db/task/convert.rs` | `agent test tavla`, `agent test kurji` |
 | P7 | Notifications — §6: the row, `last`/`unread` in the view, the web's title/favicon/hidden-tab bubble, the app's kind and budget | `view.rs`, `socket.rs`, `notify.rs`, `store.js`, the doc | the budget's unit tests; `test app` prints the notice — **not run**: `app check` is green, the by-hand gate is §11 |
 | P8 | Offline sends — the box dedupes a client-minted message id (`client_id`, recent ids per conversation, **in the box's memory**: a restart forgets them and the residue is one duplicate the room can see); the device queues the ghost and drains on reconnect | `ends.rs`/`proxy.rs`, `sync.js`, `store.js` | `agent test tavla` + a `sync.test.js` resend cell |
 | P9 | The queue — deferred, as agreed. OpenAI exposes no waiting state; the honest version is ours (`waiting` on `pending` behind a real concurrency gate) and waits for that gate. Until then, one truthful sentence when a queued turn dies at the idle deadline | one string | — |
@@ -431,13 +547,22 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
    prompt's speaker prefixes.
 4. **The web** — the drawer's list (**one switcher over two partitions by who
    you are talking to**: People, one row per person always standing — the
-   channel you have with them, or a fresh row where there is none — and Lyra,
+   channel you have with them, or a fresh row where there is none — the group
+   chats among them, **every chat by its newest message**, and Lyra,
    her own threads, each reading its own name; `+ New group` and the dim door
-   went with it), the **chat's own settings screen** (who is in the room, her
-   place among them, the name where a name is read, delete-for-everyone —
+   went with it), the **chat's own settings screen** (the name first where a name
+   is read, who is in the room, and at the body's foot her place — the
+   `Lyra answers` checkmark — with the effort (`Thinking`) beside it, shown
+   after it is ticked; delete-for-everyone —
    `Settings` first in the chat header's `⋯` menu; the `+` that used to hang on
    the header's faces is gone) and the drawer's **`New group chat`** floor row
-   (a group is started by picking people), the member chips, the room's composer
+   (a group is started by picking people; the picker is headed `Select members`,
+   its confirm wears the door's own name, and its one field is the room's own
+   name — read where the box mints the room, `ends::born_title`, so no second
+   request renames anything; the group is born **without** the box in it,
+   `assistant: false`, and her place is asked afterwards on the room's settings
+   screen, the checkmark), the faces beside the title, her dim lyre in the
+   header's right cluster, the room's composer
    (plain door vs the OpenAI door), edit/retry hidden in rooms.
 5. **Notifications and unread in the UI** — §6 plus the dot and its "in front"
    rule.
@@ -449,9 +574,10 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
 Cross-household chat (per-conversation keys, a handshake, a threat model);
 typing, presence and read receipts as a social feature; reactions, threads,
 replies; **compaction** (P5 is a wall, not a memory — the next real design);
-**the queue** (P9, waiting for a concurrency gate); voice
-(`models.transcriber` is lanli's door today); retention — nothing in the house
-expires on its own, a room's facts are forever until the tombstone.
+**the queue** (P9, waiting for a concurrency gate); voice (the `hear` binding is the door, and the librarian listens through it);
+retention —
+nothing in the house expires on its own, a room's facts are forever until the
+tombstone.
 
 ## 11. The ritual — acceptance, by hand
 

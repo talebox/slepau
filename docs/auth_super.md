@@ -114,7 +114,8 @@ logged as the asker's own act. **Not built**; pinned so Decision 4 could go.
 
 | bin | examples (the env name) | goes |
 |---|---|---|
-| **settings** — household policy | tavla's `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`, `TOOL_WHITELIST`, `SEARCH_ENGINES` and its system prompt; lanli's `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `SMALL_MODEL`/`JUDGE_MODEL`/`EMBED_MODEL`, `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS`; vreji's `LOG_RETENTION_DAYS`; kurji's `allow_public_post` (a spine row with a CLI and **no HTTP door**) and `CACHE_MAX_BYTES`; the pool's `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE`; auth's `max_age` and default claims (already) | the settings page, renamed (§10) |
+| **settings** — household policy | tavla's `TOOL_WHITELIST`, `SEARCH_ENGINES` and its system prompt; lanli's `LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET`, `SWEEP_SECS`; vreji's `LOG_RETENTION_DAYS`; kurji's `allow_public_post` (a spine row with a CLI and **no HTTP door**) and `CACHE_MAX_BYTES`; the pool's `POOL_SCRUB_EVERY_SECS`; the release channel `TALEBOX_UPDATE`; auth's `max_age` and default claims (already) | the settings page, renamed (§10) |
+| **the model endpoints** — `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `JUDGE_MODEL`, `SMALL_MODEL`, `EMBED_MODEL`, `HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `IMAGE_GEN_URL`, the `TIER2_*`/`TIER4_*` old spellings | not a knob apiece any more: a **row** in `models.catalogue`, which the six bindings pick from (§10). The spellings themselves were deleted with the inference that read them — a box fed by them has no models until the keeper picks rows |
 | **plumbing** — where things are | `*_SOCKET`, the box's own services' `*_URL`, `DB_PATH`, `*_FOLDER`, `K_*`, `POOL_FOLDER`, `POCKET_DIR`, `PAGE_TEMPLATE`, `MEDIA_XACCEL`, `MEDIA_HW_ENCODE`, `TALEBOX_ADDR` (a founding fact, signed into the doc), `POOL_HOUSEHOLD` | env, as now |
 | **tuning** — constants with an escape hatch | `UPSTREAM_CONNECT_SECS`/`UPSTREAM_IDLE_SECS`, `MAX_ITERATIONS`, `PROBE_HOST`, `LISTING_CAP`, `BLOB_MAX`, `GROUP_GAP_SECS`/`SINGLE_GAP_SECS`, `SETTLE_SECS`, `MEDIA_HISTORY_WINDOW_SECS`, `PUSH_DEBOUNCE_SECS`, `TALEBOX_UPDATE_SECS`, `TALEBOX_HEAL*` (nobody should turn self-repair off from a phone), `POOL_SEAL_*`, `RATE_LIMIT_FACTOR`, `ARGON2_LIGHT`, `MATRIX_*` | code default, env override, **no UI** |
 
@@ -132,7 +133,9 @@ prod), read mtime-checked from disk, no HTTP between services — and
 `common::knobs` resolves a row → env, each spelling in `env` order → the
 `knobs.toml` default: the phone wins over the installer, and the env names
 are installers' aliases; **code reads a setting by knob name**
-(`knobs::url("models.big")`).
+(`knobs::secs("signin.lasts")`) — and the models through one reader,
+`common::models::ask`, so the settings page and every service that asks a
+model cannot disagree about which row answers.
 
 **Auth is the only writer, and it seals what it writes.** `PUT
 /auth/settings` (super, Decision 5) takes one group at a time, writes the
@@ -144,9 +147,10 @@ any other, restored from the newest head when the disk has none, the box's
 `allow_public_post` live in `knobs.json` under their new names;
 **`talebox settings [name [value]] [--unset]`** is
 the shell's door for a stopped box. **The refusal moves to the turn**:
-tavla with no `models.big` answers one sentence — `No model yet — a super
-sets one up in Settings.` — and lanli idles; the last outcome per address
-lives in `knobs.state.json`, shown on the page — no probe door.
+tavla with no model answers one sentence — `No model yet — a super
+sets one up in Settings.` — and lanli idles; the last outcome per **binding**
+lives in `knobs.state.json` (`models.thinking`, `models.judge`, …), shown
+under the binding that dialled — no probe door.
 
 ## 10. The settings page — the knobs, by name
 
@@ -159,13 +163,12 @@ Super-only (Decision 5); `Gate` says `This is the super's room.` One
 | `signin.lasts` | `max_age` | secs | the binary's | `Duration.svelte` over `LOGIN_AGES`, as now |
 | **Everyone gets** | | | | |
 | `everyone.claims` | `claims` | claims | none | the claims control (§11), in its household voice — `home` and `media_limit`; `tools` and `caps` are a person's (§11) |
-| **Models** — one household fact, read by tavla *and* lanli | | | | |
-| `models.big` · `models.big_name` | `UPSTREAM_URL` ×2 · `JUDGE_MODEL` | url · text | none · `household-big` | one card per model: address, name, the last-outcome line |
-| `models.small` · `models.small_name` | `UPSTREAM_SMALL_URL` ×2 · `SMALL_MODEL` | url · text | none · `household-small` | same card |
-| `models.embed_name` | `EMBED_MODEL` | text | `household-embed` | on the big model's card |
-| `models.transcriber` · `_name` · `_key` | `HEAR_URL` · `HEAR_MODEL` · `HEAR_KEY` | url · text · secret | none | same card; the key is write-only, shown as `set` / `not set` |
-| `models.images` | `IMAGE_GEN_URL` | url | none | same card |
-| `models.vision` | *(new)* | bool | off | the `…sees pictures` toggle, drawn attached per the `…` rule: on, an attached picture goes along as a part; off, it is a link the model talks about |
+| **Models** — one list of what the box may ask, and which row does what | | | | |
+| `models.catalogue` | *(new)* | catalogue: rows of `{name, url, key?, caps}` | empty | the list editor: add/edit/remove a row, `caps` as chips over the box's own vocabulary, an optional **write-only** key (`set` / `not set`) |
+| `models.thinking` · `models.quick` · `models.judge` | *(new)* | binding to a row, `text>text` | empty | a dropdown over the catalogue's rows; **empty means the thinking row**. `thinking` is every chat turn, `quick` is `gen_image`'s prompt rewrite, `judge` is the librarian's judge |
+| `models.embed` | *(new)* | binding, `text>embedding` | empty | dropdown; the librarian's words→numbers |
+| `models.hear` | *(new)* | binding, `audio>text` | empty | dropdown; where speech becomes words |
+| `models.draw` | *(new)* | binding, `text>image` | empty | dropdown; `gen_image` draws through it |
 | **Assistant** | | | | |
 | `assistant.name` | baked into the prompt (`Lyra`) | text | `Lyra` | one field; the built-in prompt names the assistant from here and the box from the doc's `me` — not `Tarak` |
 | `assistant.house_rules` | `data/system_prompt.md` | text, long | empty | a textarea; **appended** to the built-in prompt, so the built-in's Tools section stays true as tools change |
@@ -184,12 +187,96 @@ Super-only (Decision 5); `Gate` says `This is the super's room.` One
 | `storage.scrub_every` | `POOL_SCRUB_EVERY_SECS` | secs | 1 d | `daily · weekly` |
 | **Updates** | | | | |
 | `updates.channel` | `TALEBOX_UPDATE` | one of `off · stable · canary` | off | three chips; the sentence says what canary means |
+| **This house** | | | | |
+| `household.zone` | *(new)* | zone | **the machine's own** (`TZ`, `/etc/localtime`) | a `<select>` over the names this box was built with — `common::household::zones`, the tz database with its aliases dropped, its first row the shipped default, *This machine's own zone*, and its groups the names' own regions. The list is the box's and never the table's, because the box is what has to *honour* a name; an alias in force (`US/Eastern`, off an installer's env) keeps a row of its own rather than being dropped by the next Save |
 
-Kinds are controls, once: `url`, `secs` → `Duration.svelte`, `bytes` →
-`Size.svelte`, `count`, `bool`, `one of`, `set of`, `text`, `secret`,
-`claims` → §11. Every control shows **three states** — default (greyed),
-the installer's env value, a turned row (`×` back) — and a `…`-titled knob
-draws attached to the row above. Left in env: `TALEBOX_HEAL`.
+Kinds are controls, once: `text`, `text_long`, `secs` → `Duration.svelte`, `bytes`
+→ `Size.svelte`, `count`, `bool`, `one of`, `set of`, `claims` → §11,
+`zone` → a `<select>` over `common::household::zones` (the list is the box's,
+never the table's — see the row above),
+`catalogue` → `Catalogue.svelte` (the list editor) and `binding` → a `<select>`
+over the catalogue's rows, a row that can't do the job drawn disabled with the
+cap it lacks — `embedder — no text->image`, the chips' own spelling. A kind the
+page has no control for draws **that fact** rather than a control that lies:
+today `secret` (the door's and the CLI's; a model's key rides inside its
+catalogue row) and `retention` (the pool's own grammar, no row in the table).
+
+**A value the kind can't hold is refused, at every door that takes typing.**
+`common::knobs::holds` is the one rule — a `secs` knob takes a number of seconds
+and not the string `1d` — and both of them ask it: the settings page
+(`auth::knobs::save`) and the stopped box's CLI (`talebox::settings`), which
+used to write the row straight into the file, where it read as zero while the
+page printed `undefined`. A row a head or a family register carries is *not*
+asked, on purpose: it came through a door that did, and a restore must not be
+blocked by a row this box would never write.
+
+**A knob is a title, a control, and its sentence on hover.** No badges, no
+`×`, and no paragraph: what is in force is what the control shows, and the one
+line a keeper needs about a setting — why it exists, what empty means — is its
+`sentence` from `config/knobs.toml`, drawn as the title's tooltip. Nothing on
+the page takes a value away: an empty list is every row taken off the list, an
+empty secret is `Clear it`, and the door's own `null` (*the row goes*) is what
+the claims band sends when its last claim goes. The one word of bookkeeping
+left is **unsaved**, on the band's own line — with the band's digest, the only
+place a band says what it holds. Left in env: `TALEBOX_HEAL`.
+
+**The Models band has two halves, and the page says so.** First the list: one
+**grid** under one legend, so name, address, key and caps read down the page
+as well as across and a model is a line rather than a form — the caps are
+chips over the box's vocabulary, each one **saying its cap** (`text->text`,
+`image->text`, `text->image`, `text->embedding`, `audio->text`) with the
+sentence that explains it on hover, off ones drawn as quiet as text — and the
+**key is folded to a word** (`set` / `not set`) until the row somebody is
+about to write into opens its field. Then *Which one does what*: one row per
+job, the job's name left, the model it asks right, the sentence that explains
+it under the model it is about. Five models and six jobs are a screen.
+
+### The models, in one table
+
+**`models.catalogue` is the list** — `{name, url, key?, caps}`, one row per
+endpoint, and the row's `name` is what the box asks it by (the `model` field
+of an OpenAI-shaped request). `caps` may name only the `[[cap]]` vocabulary
+at the top of `config/knobs.toml` (`text>text`, `image>text`, `text>image`,
+`text>embedding`, `audio>text`), which is also where the chips' words come
+from: a chip says the cap with an arrow (`text->text`,
+`models.js::cap_said`) and keeps the box's `sentence` for its tooltip, so the
+page and the box's own refusals name one thing one way. A token nobody
+declared is refused at the door with a sentence.
+
+**A binding holds a row's name**, and **an empty binding means the thinking
+row**. `caps` is the whole promise: a binding whose row can't do the job
+answers with a sentence where the ask happened (`household-big can't draw
+pictures — pick a model that can, under Models.`), never a quiet fall-back to
+a different endpoint; a box with no such model at all is the ordinary refusal
+each caller already said (`No model yet…`, `gen_image`'s own). An attachment
+rides the same rule: a turn carrying a picture needs the thinking row to
+carry `image>text` too, and when it doesn't, the picture rides as a link.
+
+**The old knobs are gone, and the trade is the point.** `models.big`,
+`models.small`, `models.embed_name`, `models.transcriber` (`_name`, `_key`),
+`models.images` and `models.vision` left the table with the inference that read
+them (`common::models::inferred`) — and with them every installer spelling they
+aliased (`UPSTREAM_URL` ×2, `JUDGE_MODEL`, `SMALL_MODEL`, `EMBED_MODEL`,
+`HEAR_URL`/`HEAR_MODEL`/`HEAR_KEY`, `IMAGE_GEN_URL`, the `TIER2_*`/`TIER4_*`
+old names) stopped resolving. So **a box that was fed by those spellings has no
+models at all until the keeper picks rows under Models**: every job idles and
+says so in its own words, and nothing is invented behind their back.
+
+**A written list is the keeper's, even empty.** `cat_in` reads the rows under
+`models.catalogue` and there is nothing underneath: five rows, one, or none is
+the answer, and taking every row off is a keeper saying *no models* — a state
+the page can draw and the box can hold.
+
+**The librarian is on the bindings** — `slepau/lanli/src/pass.rs`,
+`PassEnv::from_env`, as tavla already was: `models.judge` is the judgments'
+address and model name, `models.quick` the looks and reads, `models.hear` the
+listens (its name and its key), and `models.embed` is the embedding row — its
+**name** is the vector sidecar's identity, while its **address** is what
+`/v1/embeddings` is dialled at, which used to be the judge's box wearing the
+embedding model's name. `Asked::None` is the ordinary *no model, no problem*
+those jobs always had; `Asked::Refused` is a keeper's mis-set binding, and lanli
+records it under the binding's own name (`knobs::record`) so the outcome lands
+beside the dropdown that caused it rather than idling in silence.
 
 ## 11. Claims — every claim is a control, nothing is typed
 
@@ -201,6 +288,7 @@ reads has its own control; there is no key box, no value box, no "Add".**
 |---|---|---|
 | `media_limit` | `Size.svelte`, `Duration.svelte`'s sibling: `no limit · 1 GB · 5 GB · 20 GB · 100 GB` and a box that takes `12gb`; shown with `bytes_to_pretty`, stored as the u64 kurji reads (the `media_limit` check at `kurji/src/ends.rs`'s upload door) | admin / super |
 | `tools` — **new** | the assistant's tools, one toggle each, **within the box's ceiling** (`assistant.tools`, §10): a tool the box has off shows disabled, `off for the whole box`. Absent means the box's list; the first toggle off writes the explicit list — the same *empty means all* the box's own knob has. tavla's `allowed()` (`tools/mod.rs:145-151`) reads it as a second filter: box ∩ person. `execute` is never here (§10: `assistant.shell`, and a super's turn). **A person's, never a household default** (`everyone = false` in the table): the box's knob is the one tools list on the settings page — two lists of the same thirteen toggles on one screen is how a keeper turns the wrong one. | admin / super, per person |
+| `style` — **new** | one toggle per **picture style** — today `woman`: the NSFW LoRAs, the sensual rewrite and the POV / *looking sensually at the camera* touches in `gen_image` (`tools/gen_image.rs`, `ADULT_STYLE_WOMAN`). **The model is offered the style only where the person holds it**: `tools::get_tool_definitions` builds the schema per asker and strips both the enum member and the sentence that sells it (*always use woman for a female figure* — the trick is deliberate, the owner's ruling), and `gen_image::run` asks the same question again before the LoRAs, with a line in the progress when it takes the style away. The claim's `options` and tavla's `ADULT_STYLE_*` names are one list, held equal by the audit test. **And a 1:1's alone**: the grant's second half is the room — `tools::Asker::may_style` reads both facts, and `alone` is `Room::members` read once at the door (`proxy.rs`, the same fact the pen's own rule reads), so the model in a chat with other people in it is never offered the style either. A picture a style draws lands in everybody's log, and *the capability is the person's, not the room's* (the owner's ask, 2026-10-04). **The keeper's alone** (`who = "super"`): an admin may not change it on anybody, and may not put it on an invite either (`claims::keeper_only_change`, read by both doors that write a claims map — and only a *change* is refused, so an admin saving a page that already carries the grant sends it back untouched and nothing moves). | **a super**, per person |
 | `caps` | one toggle per known grant, with its sentence — `status:read` *sees the safety screen*, `lanli:read` *reads the librarian's facts* (`auth/src/lib.rs:32-53`). A service account's bread and butter; on a person they're rare and the section says so. **A person's too** (`everyone = false`): a grant handed to everyone — including whoever is invited next — is a door left open, not a default. | admin / super, per person |
 | `birthday`, `photo` | theirs, on Account (`Account.svelte:60-66`) — shown read-only as `their own` | the member |
 | `user`, `role`, `iat`, `exp` | never shown; refused **by name** at the door, not "ours and get overwritten" | the box |
@@ -209,14 +297,28 @@ reads has its own control; there is no key box, no value box, no "Add".**
 `tools` is a claim, not caps: a tool defaults to *yes* and is taken away,
 a grant to *no*. `assistant.tools`'s `options` in `knobs.toml` and
 `tools`'s in `claims.toml` are one registry, held equal by the audit test.
+`style` is the `caps` shape and not the `tools` one — nothing turned means
+nothing granted, so a person nobody has handed it to is never offered the
+style at all — and it is the one claim an *asker's surroundings* narrow: the
+grant is honoured in a chat of their own with her, and nowhere else.
 
 Layering is visible: greyed `everyone gets this` (the household's), `set
 for nina` with `×` back to it, or the resting word; the household page is
 titled **Everyone gets**, not `Claims: 3`. It offers only `home` and
-`media_limit` (`everyone = false` on `tools` and `caps`, `claims.js`'s
+`media_limit` (`everyone = false` on `tools`, `caps` and `style`, `claims.js`'s
 `for_everyone`), and a leftover default can be taken off — un-setting the
 last claim drops the row. Summaries are sentences; invites carry the
 control too; Account shows the member theirs read-only.
+
+**Both facts a row needs ride the answers the screens already ask for.**
+`auth::claims::WithClaims` puts `claims_everyone` (the household's) and
+`claims_ceiling` (the box's own lists — today `assistant.tools`) on the users,
+invites, sessions and settings answers; every mount passes them on
+(`Users.svelte`, `Invites.svelte` ×2, `Account.svelte`, and the settings page's
+`Knob.svelte` for the household one). Without them a person's row could not say
+`everyone gets this`, and a tool the box has turned off would be offered on a
+record as if it worked — a promise nothing keeps. **The page computes neither**:
+the box said it, on the same answer as the table.
 
 ## 12. Pick a dataset, don't type one
 

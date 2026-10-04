@@ -55,7 +55,8 @@ never the message. No device is special: asking and watching run the same path.*
 
 - Every durable change (user message saved, turn ended, stop, title,
   fork, drop, effort) saves, bumps `seq`, and pings
-  `conversations/<id>` and `conversations`.
+  `conversations/<id>` and `conversations`. A box 1:1's own one-line name is
+  one of these — the same register a rename writes, `docs/tavla.md` §0.
 - While a turn streams, the box pings `conversations/<id>` at most
   ~4/s — throttled, leading edge immediate, trailing edge covered by
   the turn-end save's ping and the pen's release right after it (the
@@ -68,6 +69,15 @@ never the message. No device is special: asking and watching run the same path.*
   path), `detach: true` from the web UI.
 - A new chat's id is minted by the device (`xxxxx_xxxxx`) — creation is
   idempotent; a retried POST cannot make two conversations.
+- **The send that mints a chat may carry the room it starts**: `members` and
+  `assistant` (§1: the people a picker chose, the box's place among them — a
+  group's picker hands over `false`, because a room starts without the box in
+  it: her place is the settings screen's checkmark), and
+  `title` — the picker's own name field. All three are read only where the door
+  mints the conversation, and a name alone mints nothing (a name is not a room):
+  on a chat the box already holds they are `PATCH /conversations/{id}`'s
+  business. The two doors (`/messages` and the OpenAI-shaped one) read them the
+  same way (`ends::born_room`, `ends::born_title`).
 - A message's files are references, so the device uploads them first:
   `POST /kurji` (raw bytes, the name in `Content-Disposition`) and then the
   message carries `{id, name}`. The chat POST carries no bytes — and needs
@@ -116,13 +126,23 @@ Two rules make that safe:
 - **In the transcript, thinking is a part like any other** — arrival order,
   preserved: what the model thought, then what it said or called, then the
   next step's thinking. It is not `content` (copy and search see what the
-  model said, not what it thought).
-- **Upstream, thinking stops at the turn.** A step's own thinking goes back
-  with it, `[Using tools: …]` aside and all, so the tool loop stays the
-  token-exact continuation the engine holds; history goes without any — the
-  prompt carries thinking only for steps after the last user message, which
-  is exactly the turn in flight (`proxy::inject_params`,
-  `proxy::execute_tool_batch`).
+  model said, not what it thought). **How it is drawn is the UI's own**
+  (`docs/ui/plan.md`): one line of work at the answer's head, her thinking and
+  every call it led to behind one tap.
+- **Upstream, thinking reaches the model whole — the model's own words and
+  nothing else.** A step's thinking goes back with that step **byte for byte**:
+  the box never narrates a tool call inside it (the calls are the message's own
+  tools part, `turns::tool_start`, and the reader learns them from the chips),
+  because one byte the model never wrote invalidates every token the engine
+  holds after it. And **every earlier turn's thinking goes back with *its*
+  turn** — the prompt carries history's reasoning,
+  so the model reads its own past thinking about this conversation rather than a
+  transcript of conclusions (the owner's ruling, 2026-10-04: *history thinking
+  ALWAYS reaches upstream*; `proxy::inject_params`, `proxy::execute_tool_batch`).
+  A step that only thought is still dropped whole (an assistant turn with
+  neither words nor a call), and a *client's* own `reasoning_content` is still
+  cleared at the door — that one is not the box's thinking, and it would land in
+  the transcript as if it were (`proxy::chat_endpoint`).
 
 ## How it degrades
 

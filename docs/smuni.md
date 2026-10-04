@@ -27,9 +27,9 @@ binary itself. lanli is its first consumer.
   being.
 - **Not a model server, and not a model client.** No whisper, no llama, no ONNX
   runtime, no HTTP. The look, the listen and the judgment stay in lanli, behind
-  the household's doors (`UPSTREAM_*`, `HEAR_URL`) — big, optional, allowed to
-  be absent. smuni's one model is small enough to be *unconditional*, so it is
-  compiled in.
+  the household's own model rows (`common::models::ask`) — big, optional,
+  allowed to be absent. smuni's one model is small enough to be *unconditional*,
+  so it is compiled in.
 - **Not a downloader, and no new dependencies.** Nothing is fetched at build, at
   boot, or ever — the weights are bytes in the binary, and a build on a machine
   with no network embeds as well as one with. `regex`, `lazy_static`, `serde`,
@@ -156,7 +156,8 @@ Tier 3 was parked ("no embeddings yet") because embeddings depended on a
 household box serving `/v1/embeddings`. The built-in embedder ends the
 dependency, and the ladder becomes: **built-in** (`smuni::embed`) — always
 present, never refuses, free; then **the household door**
-(`UPSTREAM_URL/v1/embeddings`) — an optional upgrade, a different model string,
+(the embedding row's address, `/v1/embeddings`) — an optional upgrade, a
+different model string,
 a different sidecar file, embedding *in addition*, and the rungs that want
 quality read it first.
 

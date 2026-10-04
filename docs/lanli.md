@@ -363,14 +363,25 @@ settle under a second). `judgments` is the one table whose loss costs real
 recompute; `told`, `profile` and `people` the ones whose loss costs a person's
 words. Shelves are never stored — losing them costs one sweep.
 
-## The models — two, by job
+## The models — one row each, by job
 
-| job | model | why |
+A model is a row in the box's catalogue, and a job asks one through its
+**binding** (`common::models::ask`, `config/knobs.toml`); the librarian reads
+its four fresh every sweep and never dials an endpoint nobody picked.
+
+| job | binding | why |
 |---|---|---|
-| looks and reads (per file) | `UPSTREAM_SMALL_URL` — the small multimodal box (~1 s a photo) | many, cheap, cacheable forever: search capital |
-| listens (per file) | `HEAR_URL` — a whisper.cpp server (`HEAR_MODEL`/`HEAR_KEY` for an OpenAI-shaped door) | many, cheap, cacheable forever |
-| descriptions and the reader (per group, per sentence) | `UPSTREAM_URL` — the big box (~20 s, one request at a time) | few, and the whole context must fit in one head |
-| embeddings | **built into the binary** (`smuni::embed`, potion-base-8M at f16) — and `UPSTREAM_URL/v1/embeddings` as an optional upgrade where a household serves one | tier 3, on every box |
+| looks and reads (per file) | `models.quick` — a small multimodal row, ~1 s a photo | many, cheap, cacheable forever: search capital |
+| listens (per file) | `models.hear` — a whisper.cpp server or an OpenAI-shaped row; the row's name rides the form and its key the bearer | many, cheap, cacheable forever |
+| descriptions and the reader (per group, per sentence) | `models.judge` — the big row, ~20 s, one request at a time | few, and the whole context must fit in one head |
+| embeddings | **built into the binary** (`smuni::embed`, potion-base-8M at f16) — and `models.embed`'s own address for `/v1/embeddings` as an optional upgrade where a household serves one | tier 3, on every box |
+
+`Asked::None` — the binding is empty and the thinking row has nothing either,
+or a row that has no address — is the ordinary *no model, no problem*: that job
+idles and the deterministic floor stands. `Asked::Refused` is a binding naming a
+row nobody wrote, or one that can't do the job, and it is recorded under the
+binding's name (`knobs::record`) so the settings page says why beside the
+dropdown that caused it.
 
 ## The shape
 
@@ -381,15 +392,17 @@ pen stays with people. **The scoping invariant:** the index is built with the
 read-everything account; every answer is scoped at query time to what the
 asker's own token can read.
 
-Config (`config/lanli/`, `LANLI_*` in the one binary):
-`UPSTREAM_SMALL_URL`/`LOOK_BUDGET` for evidence, `UPSTREAM_URL`/`JUDGE_MODEL`/
-`JUDGE_BUDGET` for judgment, `LISTING_CAP` for the prompt's member listing,
+Config (`config/lanli/`, `LANLI_*` in the one binary): the **models are not
+here** — which row answers which job is the keeper's Models list
+(`common::models::ask`: `models.quick`, `models.judge`, `models.hear`,
+`models.embed`), while the budgets and the plumbing still are:
+`LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET` (the librarian's own knobs living
+on as installer aliases), `LISTING_CAP` for the prompt's member listing,
 `NEAR_SCAN_CAP` for one `near` request's record budget (20 000 — the vector
-and literal walks share it), `HEAR_*` for the listen,
-`GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains,
+and literal walks share it), `GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains,
 `SETTLE_SECS` for arrivals, `FACES` (off | on) with `FACE_CLUSTER_COS` for
 people, `BLOB_MAX` for the byte lease. A `JUDGE_BUDGET` of zero is the
-household's word whole: the big box is never touched.
+household's word whole: the judge's box is never touched.
 
 ## Cost and scale — the honest table
 

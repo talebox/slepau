@@ -143,25 +143,30 @@ before(async () => {
 	milo = await device(MILO, PASS)
 	assert.ok(rub.token() && milo.token())
 
-	// The room's model, and nothing else, is the slow one.
+	// The room's model, and nothing else, is the slow one — a catalogue row the
+	// `thinking` binding names (`common::models::ask`). There is no model env any
+	// more: the old `models.big` left the table.
 	model = await slow_model()
 	const set = await read(
 		await putJson(await admin(), "/auth/settings", {
 			group: "models",
-			values: { "models.big": model.url },
+			values: {
+				"models.catalogue": [{ name: "slow", url: model.url, caps: ["text>text"] }],
+				"models.thinking": "slow",
+			},
 		})
 	)
-	assert.equal(set.status, 200, `the model knob: ${set.text}`)
+	assert.equal(set.status, 200, `the Models list: ${set.text}`)
 })
 
 after(async () => {
 	const reset = await read(
 		await putJson(await admin(), "/auth/settings", {
 			group: "models",
-			values: { "models.big": null },
+			values: { "models.catalogue": null, "models.thinking": null },
 		})
 	)
-	assert.equal(reset.status, 200, `the model knob back to default: ${reset.text}`)
+	assert.equal(reset.status, 200, `the Models list back to none: ${reset.text}`)
 	model?.close()
 })
 

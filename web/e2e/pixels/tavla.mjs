@@ -33,10 +33,12 @@
  * ── The flows ──────────────────────────────────────────────────────────
  *
  * `tavla-chat` — the assistant's own chat, from nothing: the empty state, a
- * typed line, the pending turn (dots, an open reasoning disclosure, Stop) and
+ * typed line, the pending turn (her work's strip, the ledger opened on it by a
+ * click, Stop) and
  * **a drop the box refuses mid-turn** (409 "Still answering", said in the
- * message's opened menu, in red), the answer, the disclosure folded and
- * unfolded by a click, the long markdown answer top and bottom, a tool round,
+ * message's opened menu, in red), the answer with that ledger still open on it,
+ * the ledger folded and unfolded by a click, the long markdown answer top and
+ * bottom, a tool round,
  * **the facts a message carries** (the time inside the bubble, the answer's
  * head row — and no `⋯` row between two messages), the menu behind the hand
  * (Copy / Retry / Edit / Delete, held open across the pending→saved settle),
@@ -45,13 +47,15 @@
  *
  * `tavla-room` — a room with people: the drawer's rows and dot (and the acts
  * gone from every row — a chat is renamed and deleted on its own settings
- * screen), the header with no `+` beside the chips, `Settings` first in the
- * `⋯` menu (the screen over the room: on a pair it has **no** name field,
- * `renamable`), the delete's confirm opened and kept, the log with several
- * speakers and one name per run, somebody else's own menu on the left (theirs:
- * Copy, and their words are not yours to drop), the box taken out of the room
- * and put back through the screen's ticks and `Save` (the effort mark's
- * disappearance and return), and a mention's turn.
+ * screen), the header with no `+` beside the faces, `Settings` first in the
+ * `⋯` menu (the screen over the room: on a pair **no roster at all** — the one
+ * control is her checkmark, `Lyra answers` — and no name field, `renamable`),
+ * the delete's confirm opened and kept, the log with several speakers and one
+ * name per run, somebody else's own menu on the left (theirs: Copy, and their
+ * words are not yours to drop), the box taken out of the room and put back
+ * through that checkmark and `Save` (the effort row's disappearance and return —
+ * in a room with people the dial lives on the settings screen, not in the
+ * header: the owner's ruling, `Effort.svelte`), and a mention's turn.
  *
  * `tavla-drawer` — the drawer's own question, one switcher over two
  * partitions by who you are talking to (the owner's ruling): **People**, the
@@ -60,10 +64,15 @@
  * and **Lyra**, the box's own threads, each reading its own name with her
  * fresh-thread row at the foot — plus the People tab's own floor, `New group
  * chat` (`NewGroup.svelte`), where a group is *started* by picking: two names
- * armed, `Start` into a fresh draft, the first send into a chat that exists,
+ * armed, its `New group chat` into a fresh draft, the first send into a chat that exists,
  * and that throwaway group's name and deletion on the settings screen the
- * header's `⋯` opens; the strip's own placement by **touch** (the owner's
- * ruling: at the list column's top on a desk, at the phone's floor).
+ * header's `⋯` opens — **the box is not among the door's ticks** (the owner's
+ * ruling: *Lyra shouldn't appear on the group chat creation*; her place is
+ * asked on that settings screen, as the checkmark), and **the way out of the
+ * picker is the door's own row**, standing at the same floor reading `Exit new
+ * group chat` (the ✕ at the picker's top was a reach up the screen); the
+ * strip's own placement by **touch** (the owner's ruling: at the list column's
+ * top on a desk, at the phone's floor).
  *
  * `tavla-narrow` — **the phone's own walk**, and the ruling's: the app opens
  * on the **list** (the switcher at its floor, the search and the rows above
@@ -111,9 +120,10 @@
  * (`days_seed`: two older days staged as the box's own transcript file and
  * adopted by today's real send), the label row standing above each day's first
  * message (Today / Yesterday / the system's own date) and never inside a day,
- * and every message's own line carrying its clock time; then the log scrolled
- * back — the same words sticking to the top edge, gone five seconds after the
- * last scroll. Its corpus needs the box's data folder, so it is a stack lane.
+ * and **every burst's clock** standing above the message that opens it; then the
+ * log scrolled back — the same words sticking to the top edge, gone five seconds
+ * after the last scroll. Its corpus needs the box's data folder, so it is a
+ * stack lane.
  *
  * **Every walk starts from a known state** (`fresh_chat`: the drawer's Lyra
  * tab, whose fresh-thread row stands **always**, `lib/rooms.js::box_door`, so
@@ -208,11 +218,21 @@ export const TAVLA_NAMED = [
 	// number — and the chat is still mounted under it, so the header is still
 	// counted while the screen stands (hidden, `index.scss`'s `.settings-front`).
 	".chat-area",
-	".chips",
-	".chips .faces",
-	// **The header's `+` is gone** (the owner's ruling, 2026-09-28): the chips
-	// are a plain mark again (`RoomChips.svelte`), and `.chips .add` is not a
-	// number at all any more — not even a missing one.
+	// **The header's who row is faces alone** (the owner's ruling, 2026-09-28:
+	// *faces YES, usernames no on that header*): the discs stand beside the title,
+	// and the names the row used to spell are not drawn at all (a hover's `title`
+	// still carries them, which is no number here). The same row of faces — one
+	// component (`FaceStack.svelte`) — stands at a **drawer row's** leading edge,
+	// so a group's row and the header agree about who is in the room.
+	".faces",
+	".conv-item .faces",
+	// **She is not one of the faces** (the owner's ask, 2026-09-28): a room with
+	// people she is in wears her lyre *dim* in the right cluster, beside the `⋯`
+	// (`Header.svelte`), and the discs are the people alone.
+	".header-right .lyra-here",
+	// **The header's `+` is gone** (the owner's ruling, 2026-09-28): the row it
+	// hung on is faces and nothing else (`.faces` above), and `.faces .add` is
+	// not a number at all any more — not even a missing one.
 	".effort-btn",
 	".effort-mark",
 	".effort-word",
@@ -231,14 +251,23 @@ export const TAVLA_NAMED = [
 	".msg.user .bubble",
 	".msg.assistant .bubble.md",
 	".msg .who",
-	// The facts inside a message: the time's slot (a numeral in a person's
-	// bubble, the head row on an answer, a media band's corner) and the state
-	// marks that take its place — a clock while a send waits, a red `!` where
-	// it failed. `in_bubble` in the numbers is the ruling's own claim.
+	// The facts inside a message: **the clock a burst states**, standing above
+	// the message it opens (`lib/runs.js::time_marks`), **the speaker's face and
+	// name beside it** where a name is owed (a room's run head — the owner's ask,
+	// 2026-09-28: *the person's face/name … in the same row as the clock*), and
+	// the state marks that take the clock's place — a clock while a send waits, a
+	// red `!` where it failed. `in_bubble` in the numbers was the old ruling's own
+	// claim; a numeral stands beside no plate any more.
 	".msg .msg-slot",
-	".msg .bubble .at",
-	".msg .who .at",
-	".msg .band-slot",
+	".msg .time-slot",
+	".msg .time-slot .at",
+	// **The answer's own facts, one row** (the owner's ask, 2026-09-28: *fold the
+	// clock on the left side so it sits on the same row as the thinking and lyra's
+	// icon*): the clock on the left, her work's strip after it, and the opened
+	// ledger wrapped onto the line under the two.
+	".msg.assistant .head",
+	".msg.assistant .head .work-strip",
+	".msg.assistant .head .ledger",
 	".msg .state-mark",
 	".msg .state-mark.bad",
 	// **The day, said once** (the owner's ruling, 2026-09-28): the label row
@@ -265,14 +294,16 @@ export const TAVLA_NAMED = [
 	".sel-leave",
 	".sel-bar .refusal",
 	".msg.picked",
-	".bubble.pending",
+	// **The live mark of a turn in flight** (`Work.svelte`): the strip's own
+	// class while the answer has not landed — one selector the walks wait on.
+	".work-strip.live",
 	".bubble.error",
 	".stopped-note",
-	".reasoning",
-	".reasoning summary",
-	".reasoning pre",
-	".tool",
-	".tool summary",
+	// **The ledger**, opened (`Work.svelte`, the head row above): her thinking as
+	// it came, a call's own row, and the raw call behind it.
+	".ledger .thought",
+	".ledger .call",
+	".ledger .call summary",
 	".files",
 	".file",
 	".file .file-name",
@@ -291,14 +322,20 @@ export const TAVLA_NAMED = [
 	// **The chat's own settings screen** (`ChatSettings.svelte`, reached from
 	// the header's `⋯` → `Settings` — the menu is drawn only for a chat that
 	// exists): the head and its way out (`←` on a phone, `✕` on a desk), the
-	// people as ticks with the box among them, the name field — drawn **only**
-	// where `lib/rooms.js::renamable` says a name is read, so *absent on a pair*
-	// is a number too — a refusal said where the act was, and the acts: `Save`,
+	// people as ticks with the box among them — and, on a **pair**, no list at
+	// all: the person is keyed to the person (`lib/rooms.js::pair`), so the
+	// screen's one control is a checkmark with the words that say what it does
+	// (`Lyra answers`) — and the name field, drawn **only** where
+	// `lib/rooms.js::renamable` says a name is read, so *absent on a pair* is a
+	// number too — a refusal said where the act was, and the acts: `Save`,
 	// `Delete chat`, and the confirm it opens.
 	".settings",
 	".settings .head",
 	".settings .person",
 	".settings .person.chosen",
+	".settings .answers",
+	".settings .answers.on",
+	".settings .mark",
 	".settings .field",
 	".settings .field input",
 	".settings .said",
@@ -308,12 +345,15 @@ export const TAVLA_NAMED = [
 	".settings .act.yes",
 	// **The drawer's group door** (`NewGroup.svelte`): the People tab's floor
 	// row — the same `margin-top: auto` slot as her new-thread row — and the
-	// small picker it opens in the list's place, its ticks (the people and the
-	// box, one `Start`).
+	// small picker it opens in the list's place, its ticks (the people, one
+	// `New group chat` on the confirm; **not the box** — the owner's ruling — so `.new-group .lyra-mark`
+	// is absent, which is a number too), and the way out at the drawer's floor —
+	// the door's own row, now reading `Exit new group chat`.
 	".sidebar .conv-item.new-group",
 	".new-group",
 	".new-group .person",
 	".new-group .person.chosen",
+	".new-group .lyra-mark",
 	".new-group .confirm",
 	// the band (`MediaBand.svelte`): the media a message is, the tiles an album
 	// is made of (the one picture, the collage's cells, a video's play mark,
@@ -1029,13 +1069,15 @@ async function point_of(page, expression, where = "center") {
 		const where = ${JSON.stringify(where)}
 		// **A finger's long press has to land where the app says a press is not
 		// prose** (docs/ui/plan.md, The chat's own silence — the human's "lets do
-		// ii"): the message's own head row — a name, a time — is the one part of
-		// it that never is. A corner is a guess: 6px above a full-width answer's
-		// bottom edge is the last line of its own words, and the app is then
-		// right to leave that press to the platform (which is what the room's
-		// mention-answer checkpoint found).
+		// ii"): the message's own head row — a time, her mark, her numbers, and a
+		// name where a room owes one — is the one part of it that never is.
+		// `.head` is the box's own answer (its clock and her work's strip, the
+		// owner's ask of 2026-09-28), `.who` a room's speaker. A corner is a guess:
+		// 6px above a full-width answer's bottom edge is the last line of its own
+		// words, and the app is then right to leave that press to the platform
+		// (which is what the room's mention-answer checkpoint found).
 		if (where === "padding") {
-			const head = el.querySelector(".who")
+			const head = el.querySelector(".head, .who")
 			const hr = head?.getBoundingClientRect()
 			if (hr && hr.width > 2 && hr.height > 2)
 				return { x: hr.left + 6, y: hr.top + hr.height / 2 }
@@ -1430,9 +1472,10 @@ async function fresh_chat(page, size) {
 }
 
 /** Click a drawer row a person would call by that name: its own `.conv-title`,
- *  exactly (`lib/rooms.js::tab_title` — People names a chat by who it is
- *  with, Lyra by the thread's own name, so "bob" must never land on a group
- *  "bob and milo"). `n` picks among rows that wear the same name. */
+ *  exactly (`lib/rooms.js::tab_title` — People names a chat by its own name
+ *  where it wears one and by who it is with where it does not, Lyra by the
+ *  thread's own name, so "bob" must never land on a group "bob and milo").
+ *  `n` picks among rows that wear the same name. */
 async function click_row(page, name, n = 0) {
 	const hit = await page.eval(`(() => {
 		const rows = [...document.querySelectorAll(".sidebar .conv-item")].filter(
@@ -1806,13 +1849,19 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await shoot("typed", size)
 	await submit(page, size)
 	await wait_for(page, `document.querySelectorAll(".msg.user").length > ${users}`, "the message on the wire")
-	await wait_for(
-		page,
-		`!!document.querySelector(".bubble.pending") || !!document.querySelector(".reasoning")`,
-		"the turn to be out"
-	)
+	// The strip stands from the turn's first frame and *is* the live mark
+	// (`Work.svelte`): one spinner where the dots bubble used to pulse.
+	await wait_for(page, `!!document.querySelector(".work-strip.live")`, "the turn to be out")
 	await page.settle()
 	await shoot("pending", size)
+
+	// **Her thinking is behind a tap** (the owner's ask, 2026-09-28: *reasoning
+	// should be shown only when asked/clicked/tapped*), and this is the ask. It
+	// is opened *while she works*, so the two shots below are of a ledger
+	// filling in under its strip; and it is held by place in the log
+	// (`App.svelte::work_at`), so it outlives the pending→saved settle — which
+	// is what `answer` and `acts-settled` are pictures of.
+	await click_last(page, ".work-strip")
 
 	// **A drop under a running turn is the box's refusal to give** (`ends.rs`:
 	// 409, "Still answering…"), and it is said where the act was — in the
@@ -1843,24 +1892,28 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	// purpose, which is why they are shot here rather than before it.
 	await open_msg_menu(page, size, ".msg.assistant")
 	// …and the shutter waits for both halves of that claim: the menu open *and*
-	// the answer still the box's (`.bubble.pending`, the dots). A camera that
+	// the answer still the box's (`.work-strip.live`, the dots). A camera that
 	// fired a frame later would put this name over a picture of another state,
 	// which is exactly what this wait is here to prevent.
 	await wait_for(
 		page,
-		`!!document.querySelector(".msg-menu") && !!document.querySelector(".bubble.pending")`,
+		`!!document.querySelector(".msg-menu") && !!document.querySelector(".work-strip.live")`,
 		"the answer's acts open, while the answer is still pending"
 	)
 	await page.settle(200)
 	await shoot("acts-pending", size)
 
-	await wait_for(page, `!!document.querySelector(".reasoning")`, "the reasoning to land")
+	await wait_for(
+		page,
+		`!!document.querySelector(".ledger .thought")`,
+		"her thinking, in the ledger she was asked for"
+	)
 	await page.settle()
 	await shoot("thinking", size)
 
 	await wait_for(
 		page,
-		`!!document.querySelector(".msg.assistant .bubble.md") && !document.querySelector(".bubble.pending")`,
+		`!!document.querySelector(".msg.assistant .bubble.md") && !document.querySelector(".work-strip.live")`,
 		"the answer"
 	)
 	await page.settle(500)
@@ -1872,20 +1925,19 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await page.eval(`(() => { document.body.click(); return true })()`)
 	await page.settle(200)
 
-	// The disclosure **after the turn**: the settle folds it — `answer` above
-	// reads `open: false`, which is the whole reason a manual fold through the
-	// turn cannot be shown here (the pending node is re-keyed to the saved one,
-	// so the `<article>` is rebuilt and `touched`/`reasoning_open` are born
-	// again; `AssistantMessage.svelte` says it where it happens). So the first
-	// click is the one that *opens* it, and the second folds it back. The names
-	// are the state each picture is of; a name that says the opposite is a walk
-	// that lies about its own evidence.
-	await page.click(".reasoning summary")
+	// **The ledger survives the settle.** The pending answer's node is rekeyed
+	// and the whole `<article>` rebuilt (`turns.rs`), but the open state is the
+	// App's, by the message's place in the log: the ledger opened while she
+	// worked is still open on her saved answer (`answer` above is that
+	// picture). These two clicks are the fold and the unfold, each named for the
+	// state it is of — a name that says the opposite is a walk that lies about
+	// its own evidence.
+	await click_last(page, ".work-strip")
 	await page.settle()
-	await shoot("reasoning-open", size)
-	await page.click(".reasoning summary")
+	await shoot("work-folded", size)
+	await click_last(page, ".work-strip")
 	await page.settle()
-	await shoot("reasoning-folded", size)
+	await shoot("work-open", size)
 
 	// ── **The facts in the message** ─────────────────────────────────────
 	// What replaced the line under every message: the time inside a person's
@@ -1914,7 +1966,7 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	)
 	await wait_for(
 		page,
-		`document.querySelectorAll(".msg.assistant .bubble.md").length > ${answers} && !document.querySelector(".bubble.pending")`,
+		`document.querySelectorAll(".msg.assistant .bubble.md").length > ${answers} && !document.querySelector(".work-strip.live")`,
 		"the long answer to settle"
 	)
 	await page.settle(600)
@@ -1924,17 +1976,17 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await shoot("long-top", size)
 	await scroll_log(page, "bottom")
 
-	// A tool round: the tool's own card, then the answer that follows it.
+	// A tool round: the call is a line *inside her work*, not a card of its own
+	// (`docs/ui/plan.md` — a call is her doing something before she answers).
+	// While it runs the strip names it in the box's own word (`Work.svelte`'s
+	// `.doing`), and the ledger under the strip holds its row.
 	await type(page, "What time is it? Use the tool.")
 	await submit(page, size)
-	await wait_for(page, `!!document.querySelector(".tool")`, "the tool's card")
+	await wait_for(page, `!!document.querySelector(".work-strip .doing")`, "the call, named by the box")
 	await page.settle()
 	await shoot("tool-running", size)
-	await wait_for(
-		page,
-		`!!document.querySelector(".tool.done") && !document.querySelector(".bubble.pending")`,
-		"the tool round to settle"
-	)
+	await wait_for(page, `!document.querySelector(".work-strip.live")`, "the tool round to settle")
+	await click_last(page, ".work-strip")
 	await page.settle(400)
 	await shoot("tool-done", size)
 
@@ -1955,7 +2007,7 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 		page,
 		`document.querySelectorAll(".msg.user").length > ${short_users} &&
 		 document.querySelectorAll(".msg.assistant").length > ${short_answers} &&
-		 !document.querySelector(".bubble.pending")`,
+		 !document.querySelector(".work-strip.live")`,
 		"the short exchange"
 	)
 	await page.settle(400)
@@ -1992,18 +2044,19 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await wait_for(
 		page,
 		`document.querySelectorAll(".msg.assistant").length > ${file_answers} &&
-		 !document.querySelector(".bubble.pending")`,
+		 !document.querySelector(".work-strip.live")`,
 		"the file's answer"
 	)
 	await page.settle(400)
 	await shoot("file-sent", size)
 
-	// **The header, with no `+`** (the owner's ruling, 2026-09-28): the mark that
-	// used to stand beside the chips is gone — who is in the chat, its name and
-	// its deletion live on the chat's own settings screen, and the header's `⋯`
-	// menu is the door. This is also the assertion, not only the picture: the
-	// `+` is not drawn here, where it always used to be.
-	await wait_for(page, `!document.querySelector(".chips .add")`, "the header's + to be gone")
+	// **The header, with no `+` and no names** (the owner's rulings, 2026-09-28):
+	// the mark that used to stand beside the faces is gone — who is in the chat,
+	// its name and its deletion live on the chat's own settings screen, and the
+	// header's `⋯` menu is the door — and the row beside the title draws the
+	// people as discs alone. This is also the assertion, not only the picture:
+	// neither the `+` nor a word of who is in the room is drawn here.
+	await wait_for(page, `!document.querySelector(".faces .who")`, "the header's names to be gone")
 	await page.settle(300)
 	await shoot("header-no-add", size)
 
@@ -2044,9 +2097,12 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await page.click(".effort-btn")
 	await page.settle()
 	await shoot("effort-menu", size)
-	// A rung *other* than the one in force: `thinking_changed` is what draws
-	// the notice, and picking the level it already is (the default is `high`)
-	// is honestly no change at all.
+	// A rung *other* than the one in force: `thinking_changed` is what draws the
+	// notice, and picking the level it already is (the default is `high`) is
+	// honestly no change at all. **The notice is this chat's own** (the owner's
+	// ruling, 2026-09-28): it stands only where the header is the dial — the box's
+	// own threads — so a room with people never wears that band (`Header.svelte`'s
+	// gate, the same predicate as the control's).
 	await page.click(".effort-menu .menu-item.effort-pick:nth-child(3)")
 	await wait_for(page, `!!document.querySelector(".thinking-notice")`, "the effort notice")
 	await page.settle()
@@ -2088,21 +2144,59 @@ async function drive_room(page, size, shoot, { base }) {
 	// **A person's row opens the channel you have with them** — a pair has one
 	// channel (`docs/tavla.md` §0) — and the header's `+` is gone with the panel
 	// it opened: who is in the chat, its name and its deletion live on the chat's
-	// own settings screen, and the header's chips are a plain mark again.
+	// own settings screen, and the row beside the title draws faces alone (the
+	// owner's ruling: *faces YES, usernames no on that header*).
 	await click_row(page, "bob")
 	await wait_for(page, `document.body.innerText.includes("bringing the amp")`, "the room's log")
-	await wait_for(page, `!document.querySelector(".chips .add")`, "the header's + to be gone")
+	await wait_for(page, `!document.querySelector(".faces .who")`, "the header's names to be gone")
+	// **She stands at the `⋯`, dim** (the owner's ask, 2026-09-28): this pair has
+	// her in it, so her lyre is in the header's right cluster and *not* among the
+	// faces — which is also the read of the two, one query each.
+	await wait_for(
+		page,
+		`!!document.querySelector(".header-right .lyra-here") && !document.querySelector(".faces .lyra-mark")`,
+		"her lyre beside the ⋯, and not among the people"
+	)
 	await page.settle(400)
 	await shoot("header-no-add", size)
 
-	// The screen over the room, on a **pair**: who is in it as ticks, the box
-	// among them — and **no name field**, because a pair is named by the person
-	// it is with and `lib/rooms.js::renamable` says a name is not read here.
+	// **A pair's screen is not a participation list** (the owner's ruling): the
+	// person is keyed to the person (`lib/rooms.js::pair`), so there is nobody to
+	// add and nobody to take out — **no roster, no rows at all** — and the one
+	// fact this screen can change stands as a checkmark wearing the words that
+	// say what it does (`Lyra answers`).
 	await open_chat_settings(page)
-	await wait_for(page, `!!document.querySelector(".settings .person")`, "the screen's ticks")
+	await wait_for(page, `!document.querySelector(".settings .person")`, "no people rows on a pair")
+	await wait_for(page, `!!document.querySelector(".settings .answers")`, "her checkmark, the one control")
 	await wait_for(page, `!document.querySelector(".settings .field")`, "no name field on a pair")
+	await wait_for(
+		page,
+		`document.querySelector(".settings .answers")?.getAttribute("aria-pressed") === "true"`,
+		"the box answering in the seed's channel"
+	)
 	await page.settle()
 	await shoot("settings-pair", size)
+
+	// The checkmark **is** the control: one tap takes her out of the channel (the
+	// box's flag on the pair, `lib/rooms.js::assistant_in`) and arms `Save` — the
+	// only change a pair allows — and the tap back leaves the screen as it came,
+	// unsaved, so the seed's own channel stands untouched.
+	await page.click(".settings .answers")
+	await wait_for(
+		page,
+		`document.querySelector(".settings .answers")?.getAttribute("aria-pressed") === "false" &&
+			document.querySelector(".settings .act.save")?.disabled === false`,
+		"the tap to take her out, and Save armed"
+	)
+	await page.settle(300)
+	await shoot("settings-pair-off", size)
+	await page.click(".settings .answers")
+	await wait_for(
+		page,
+		`document.querySelector(".settings .answers")?.getAttribute("aria-pressed") === "true" &&
+			document.querySelector(".settings .act.save")?.disabled === true`,
+		"the tap back to leave nothing to save"
+	)
 
 	// And the deletion the drawer row used to carry: `Delete chat` opens its
 	// confirm where the act now stands. **This room is spared** — it is the
@@ -2176,24 +2270,37 @@ async function drive_room(page, size, shoot, { base }) {
 	await page.eval(`(() => { document.body.click(); return true })()`)
 	await page.settle(200)
 
-	// The screen over the room: who is in it, the box among them. This is the
-	// pair again — no field (`renamable`) — and the box's own row is last.
+	// The screen over the room, **on a pair**: no roster — the person is keyed to
+	// the person (`lib/rooms.js::pair`) — so the one control it holds is her
+	// checkmark, and there is no name field (`renamable`).
 	await open_chat_settings(page)
-	await wait_for(page, `!!document.querySelector(".settings .person")`, "the ticks")
+	await wait_for(page, `!!document.querySelector(".settings .answers")`, "her checkmark")
+	await wait_for(page, `!document.querySelector(".settings .person")`, "no people rows on a pair")
 	await wait_for(page, `!document.querySelector(".settings .field")`, "no name field on a pair")
 	await page.settle()
 	await shoot("settings-box", size)
-	// The box's own name, as the roster's last row says it — never assumed.
+	// The box's own name, as the checkmark's words say it — never assumed (the
+	// words are `<name> answers`, so the name is what stands before them).
 	const assistant = await page.eval(
-		`[...document.querySelectorAll(".settings .person")].at(-1)?.querySelector(".name")?.textContent?.trim() ?? ""`
+		`(document.querySelector(".settings .answers .words")?.textContent ?? "")
+			.replace(/\\s+answers\\s*$/, "")
+			.trim()`
 	)
-	if (!assistant) throw new Error("the screen's box row has no name")
+	if (!assistant) throw new Error("the screen's checkmark has no box name")
 
-	// The box out: the effort mark goes with it (a room it is not in has no
-	// thinking to set), the hint goes, the faces lose one. The tick is a row and
-	// the `Save` is the act — the screen says who is in the room, and
-	// `store/room.js::set_room` is what makes it true for everyone.
-	await click_last(page, ".settings .person")
+	// The box out: the effort row goes with her (a room she is not in has no
+	// thinking to set — and in a room with people the dial lives *here*,
+	// `Effort.svelte`: her own threads keep it in the header, a people room wears
+	// it on this screen, so the header is not where this is read), the hint goes,
+	// the faces lose one. The checkmark is the one control a pair allows and the
+	// `Save` is the act — `store/room.js::set_room` is what makes her place true
+	// for everyone.
+	await wait_for(
+		page,
+		`!!document.querySelector(".settings .field .effort-btn")`,
+		"the effort row while she is in the room"
+	)
+	await page.click(".settings .answers")
 	await wait_for(
 		page,
 		`document.querySelector(".settings .act.save")?.disabled === false`,
@@ -2202,7 +2309,7 @@ async function drive_room(page, size, shoot, { base }) {
 	await page.click(".settings .act.save")
 	await wait_for(
 		page,
-		`!document.querySelector(".settings") && !document.querySelector(".effort-btn")`,
+		`!document.querySelector(".settings")`,
 		"the box to leave the room"
 	)
 	await page.settle(600)
@@ -2210,8 +2317,13 @@ async function drive_room(page, size, shoot, { base }) {
 
 	// …and back in, so the room is whole for the turn.
 	await open_chat_settings(page)
-	await wait_for(page, `!!document.querySelector(".settings .person")`, "the ticks again")
-	await click_last(page, ".settings .person")
+	await wait_for(page, `!!document.querySelector(".settings .answers")`, "her checkmark again")
+	await wait_for(
+		page,
+		`!document.querySelector(".settings .effort-btn")`,
+		"no dial while she is out of the room"
+	)
+	await page.click(".settings .answers")
 	await wait_for(
 		page,
 		`document.querySelector(".settings .act.save")?.disabled === false`,
@@ -2220,7 +2332,7 @@ async function drive_room(page, size, shoot, { base }) {
 	await page.click(".settings .act.save")
 	await wait_for(
 		page,
-		`!document.querySelector(".settings") && !!document.querySelector(".effort-btn")`,
+		`!document.querySelector(".settings")`,
 		"the box back in the room"
 	)
 	await page.settle(600)
@@ -2230,11 +2342,7 @@ async function drive_room(page, size, shoot, { base }) {
 	// does not wait for it (`composer_wait` is the one-to-one's).
 	await type(page, `@${assistant} — take it slow, and summarise the morning for ${BOB}.`)
 	await submit(page, size)
-	await wait_for(
-		page,
-		`!!document.querySelector(".bubble.pending") || !!document.querySelector(".reasoning")`,
-		"the mention's turn"
-	)
+	await wait_for(page, `!!document.querySelector(".work-strip.live")`, "the mention's turn")
 	await page.settle()
 	await shoot("mention-pending", size)
 
@@ -2263,11 +2371,7 @@ async function drive_room(page, size, shoot, { base }) {
 	)
 	await shoot("plain-mid-turn", size)
 
-	await wait_for(
-		page,
-		`!document.querySelector(".bubble.pending") && !document.querySelector(".reasoning summary .spinner")`,
-		"the mention's answer"
-	)
+	await wait_for(page, `!document.querySelector(".work-strip.live")`, "the mention's answer")
 	await page.settle(500)
 	await scroll_log(page, "bottom")
 	await shoot("mention-answer", size)
@@ -2389,7 +2493,7 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await wait_for(
 		page,
 		`document.querySelectorAll(".msg.assistant").length > ${sent_answers} &&
-		 !document.querySelector(".bubble.pending")`,
+		 !document.querySelector(".work-strip.live")`,
 		"the answer"
 	)
 	await page.settle(400)
@@ -2564,7 +2668,7 @@ async function drive_drawer(page, size, shoot, { base }) {
 	await wait_for(
 		page,
 		`document.querySelectorAll(".msg.assistant .bubble.md").length > 0 &&
-		 !document.querySelector(".bubble.pending")`,
+		 !document.querySelector(".work-strip.live")`,
 		"the fresh thread's answer"
 	)
 	await drawer(page)
@@ -2592,29 +2696,68 @@ async function drive_drawer(page, size, shoot, { base }) {
 	await shoot("group-door", size)
 	await page.click(".sidebar .conv-item.new-group")
 	await wait_for(page, `!!document.querySelector(".new-group .person")`, "the group picker's ticks")
+	// **She is not on this door** (the owner's ruling, 2026-09-28: *Lyra
+	// shouldn't appear on the group chat creation*): the flow picks people, and
+	// her row's mark is the number that says so — absent here, drawn on the
+	// room's own settings screen below.
+	await wait_for(page, `!document.querySelector(".new-group .lyra-mark")`, "no box among the door's rows")
+	// **The way out stands where the door did** (the same ruling): the ✕ at the
+	// picker's top was a reach up the screen on a phone, so it is gone and the
+	// row that opened the picker now says how to leave — the drawer's own floor,
+	// the shape the door wore (`lib/rooms.js::EXIT_GROUP`). Both readings are
+	// walked: out with it (nothing was held to let go), and back in to pick.
+	await wait_for(page, `!document.querySelector(".new-group .close")`, "no ✕ in the picker's head")
+	await wait_for(
+		page,
+		`document.querySelector(".sidebar .conv-item.new-group .conv-title")?.textContent?.trim() ===
+			"Exit new group chat"`,
+		"the drawer's own row, saying how to leave"
+	)
+	await page.settle()
+	await shoot("group-exit", size)
+	await page.click(".sidebar .conv-item.new-group")
+	await wait_for(page, `!document.querySelector(".new-group .confirm")`, "the picker to go, nothing held")
+	await page.click(".sidebar .conv-item.new-group")
+	await wait_for(page, `!!document.querySelector(".new-group .confirm")`, "the picker back")
 	await page.settle()
 	await shoot("group-picker", size)
 
+	// **The room's own name, typed where it is born** (the owner's ask,
+	// 2026-09-28: *group chat name*): the picker's field, read by the box where
+	// it mints the room (`ends.rs::born_title`, cleaned like a rename), so the
+	// chat the first send makes is already named and nothing renames it after —
+	// and **the draft's own header wears it too**, off the pickup the confirm
+	// left behind (`lib/rooms.js::born_title`: a draft is not a room yet, and the
+	// name it was given is what there is to call it by, not the people it is not
+	// yet named after).
+	await page.eval(`(() => {
+		const el = document.querySelector(".new-group .name")
+		el.focus()
+		el.value = "the lake plan"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+
 	// Two people besides you or more (`lib/rooms.js::group_ready`), so the
-	// confirm waits for the second name: bob and milo, and the box keeps her
-	// default place **in** the room (one tap on her row is how that changes).
+	// confirm waits for the second name: bob and milo. **The group is born
+	// without her** (the owner's ruling, 2026-09-28: *group chats shouldn't be
+	// created with Lyra already in them*): the picker carries `assistant: false`,
+	// and whether she answers is asked afterwards on the room's own settings
+	// screen — the checkmark, below.
 	await click_text(page, ".new-group .person", BOB)
 	await click_text(page, ".new-group .person", MILO)
 	await wait_for(
 		page,
 		`document.querySelector(".new-group .confirm")?.disabled === false`,
-		"the two ticks to arm Start"
+		"the two ticks to arm the confirm"
 	)
 	await page.settle()
 	await shoot("group-ticks", size)
 	await page.click(".new-group .confirm")
 	await wait_for(
 		page,
-		`(() => {
-			const h = document.querySelector(".chat-area header h1")?.textContent ?? ""
-			return h.includes(${JSON.stringify(BOB)}) && h.includes(${JSON.stringify(MILO)})
-		})()`,
-		"the draft named by the people picked"
+		`(() => document.querySelector(".chat-area header h1")?.textContent?.trim() ?? "") === "the lake plan"`,
+		"the draft wearing the name the picker gave it"
 	)
 	await page.settle(400)
 	await shoot("group-draft", size)
@@ -2627,15 +2770,32 @@ async function drive_drawer(page, size, shoot, { base }) {
 	await submit(page, size)
 	await wait_for(page, `document.querySelectorAll(".msg.user").length > 0`, "the first line saved")
 	await wait_for(page, `!!document.querySelector(".menu-btn")`, "the chat to exist")
+	await wait_for(
+		page,
+		`(() => document.querySelector(".chat-area header h1")?.textContent ?? "").includes("the lake plan")`,
+		"the room named at its birth, by the picker's own field"
+	)
 	await page.settle(500)
 	await shoot("group-created", size)
 
 	// **The group's name is its own** (`lib/rooms.js::renamable`: a group, so a
 	// name is read — where the pair in `tavla-room` had no field): the field
-	// stands here, the name is typed, and `Save` closes the screen onto the
-	// header wearing it.
+	// stands here, already wearing the name the picker gave it (the birth's own
+	// — `ends.rs::born_title`), and a *rename* is typed over it, `Save` closing
+	// the screen onto the header wearing the new one.
 	await open_chat_settings(page)
 	await wait_for(page, `!!document.querySelector(".settings .field input")`, "the name field")
+	// **Her place is asked here, and only here** (the owner's ruling): a checkmark
+	// with the words that say what it does — *Lyra answers* — standing above the
+	// room's people and never among them (the roster is people only,
+	// `Members.svelte`'s `box={false}`), and **off**, because the group was born
+	// without her.
+	await wait_for(
+		page,
+		`document.querySelector(".settings .answers")?.getAttribute("aria-pressed") === "false" &&
+			!document.querySelector(".settings .person .lyra-mark")`,
+		"her checkmark, off, and no box row among the room's people"
+	)
 	await page.settle()
 	await shoot("group-settings", size)
 	await page.eval(`(() => {
@@ -2703,7 +2863,7 @@ async function drive_trouble(page, size, shoot, { base, kill }) {
 		await submit(page, size)
 		await wait_for(
 			page,
-			`!!document.querySelector(".bubble.error") || (!document.querySelector(".bubble.pending") && /Upstream error|Couldn't reach the model|Lost the connection|didn't answer/.test(document.body.innerText))`,
+			`!!document.querySelector(".bubble.error") || (!document.querySelector(".work-strip.live") && /Upstream error|Couldn't reach the model|Lost the connection|didn't answer/.test(document.body.innerText))`,
 			"the refusal"
 		)
 		await page.settle(400)
@@ -3283,7 +3443,7 @@ async function drive_acts(page, size, shoot, { base, pause_door, resume_door }) 
 	await wait_for(
 		page,
 		`document.querySelectorAll(".msg.assistant .bubble.md").length > 0 &&
-		 !document.querySelector(".bubble.pending")`,
+		 !document.querySelector(".work-strip.live")`,
 		"the first answer"
 	)
 	await type(page, "And a second, for the set.")
@@ -3291,7 +3451,7 @@ async function drive_acts(page, size, shoot, { base, pause_door, resume_door }) 
 	await wait_for(
 		page,
 		`document.querySelectorAll(".msg.assistant .bubble.md").length > 1 &&
-		 !document.querySelector(".bubble.pending")`,
+		 !document.querySelector(".work-strip.live")`,
 		"the second answer"
 	)
 	await page.settle(500)
@@ -3450,8 +3610,9 @@ async function scroll_to_msg(page, i) {
 /**
  * **The picture's facts, read in the page and answered as sentences** (`[]`
  * when they hold): the label rows' own words, one per day, in order; no label
- * inside a day; and every message's line carrying its **clock time** — a
- * reading of its own instant in the device's cycle, never a day word.
+ * inside a day; and **a clock wherever a burst begins and nowhere else** — a
+ * reading of that message's own instant in the device's cycle, never a day
+ * word, standing above the message it opens (`lib/runs.js::time_marks`).
  *
  * `days` is the seed's own record (`days_seed`): the instants it staged, in the
  * log's own order (`at` null is today's door line, which is really now).
@@ -3483,6 +3644,11 @@ const DAYS_CHECK = (days) => `(() => {
 
 	let held = null
 	let prev = null
+	/** The last message read, for the burst rule (lib/runs.js::time_marks):
+	 *  a clock is stated where the voice changes, a minute or more has passed,
+	 *  or the day turns. */
+	let held_voice = null
+	let held_at = 0
 	for (const el of order) {
 		if (el.classList.contains("day-label")) {
 			// Two labels back to back would say a day with nothing in it.
@@ -3502,14 +3668,33 @@ const DAYS_CHECK = (days) => `(() => {
 		else if (held !== want)
 			bad.push("the message at " + at + " stands under " + JSON.stringify(held) + ", not " + JSON.stringify(want))
 
-		// **A message's own line is its clock time** (lib/time.js::time_of):
-		// digits and the device's day period, never a day word — and faithful to
-		// its own instant (the datetime is the same second).
+		// **A clock stands where a burst begins, and nowhere else**
+		// (lib/runs.js::time_marks): one voice's messages under a minute apart
+		// share their head's clock — so a message inside a burst states none, and a
+		// head always states one. Where a clock stands it stands **above** the
+		// message's own band, and reads as its own instant: digits and the device's
+		// day period, never a day word, its datetime the same second.
 		const t = el.querySelector(".at")
+		const voice = el.classList.contains("assistant")
+			? "box"
+			: el.classList.contains("other")
+				? "them"
+				: "me"
+		const head =
+			held_voice === null ||
+			voice !== held_voice ||
+			at - held_at >= 60 ||
+			day_of(at) !== day_of(held_at)
+		held_voice = voice
+		held_at = at
 		if (!t) {
-			bad.push("the message at " + at + " carries no clock time")
+			if (head) bad.push("the message at " + at + " opens a burst and says no time")
 			continue
 		}
+		if (!head) bad.push("the message at " + at + " stands inside a burst and still says its time")
+		const own = el.querySelector(".band") || el.querySelector(".bubble")
+		if (own && t.getBoundingClientRect().bottom > own.getBoundingClientRect().top + 1)
+			bad.push("the message at " + at + " stands its clock beside itself, not above")
 		const said = text(t)
 		const m = /^(\\d{1,2}):(\\d{2})(?: ?([AP]M))?$/i.exec(said)
 		const d = new Date(at * 1000)
@@ -3552,6 +3737,17 @@ const STICKY_CHECK = `(() => {
 	const label = [...log.querySelectorAll(".day-label")]
 		.filter((l) => l.compareDocumentPosition(cut) & Node.DOCUMENT_POSITION_FOLLOWING)
 		.pop()
+	// **The plate is the span's own background**, so its height is the one
+	// number that says whether the day stands *in* it: the standee is a
+	// zero-height flex container, and the default stretch align-items
+	// stretched the item to that zero — the plate was its padding alone
+	// (a ~10px strip) with the day hung out of the bottom, cut across the top
+	// by its own edge (the owner's eye, 2026-09-28, over a photo). A font-size
+	// is the line the plate must hold, and the plate owes it padding above and
+	// below. Written down either way; the walk judges it while it stands.
+	const span = el.querySelector("span")
+	const plate = span ? span.getBoundingClientRect() : null
+	const line = span ? parseFloat(getComputedStyle(span).fontSize) : 0
 	return {
 		on: el.classList.contains("on"),
 		says: (el.textContent || "").trim(),
@@ -3559,15 +3755,16 @@ const STICKY_CHECK = `(() => {
 		label_off: label ? label.getBoundingClientRect().bottom <= edge + 1 : null,
 		opacity: Number(getComputedStyle(el).opacity),
 		at: cut.dataset.at || null,
+		plate: plate ? { h: plate.height, line, ok: plate.height >= line * 1.5 } : null,
 	}
 })()`
 
 /**
  * `tavla-days` — **the day, said once** (the owner's ruling, 2026-09-28): a
  * label row above each day's first message (today, yesterday, and the older
- * date), no label inside a day, every message's own line a clock time in the
- * device's cycle — and the same label sticking to the log's top while a hand
- * scrolls back, retired five seconds after the last scroll.
+ * date), no label inside a day, **a clock above the message that opens each
+ * burst** in the device's cycle — and the same label sticking to the log's top
+ * while a hand scrolls back, retired five seconds after the last scroll.
  *
  * The corpus is the three-day thread `days_seed` stages and the plain door
  * adopts; the walk opens it by its own link (`?c=`, the notice's own door),
@@ -3635,6 +3832,9 @@ async function drive_days(page, size, shoot, { base, corpus, evidence }) {
 			`the sticky does not stand with the edge's day: ${JSON.stringify(stood)}`
 		)
 	}
+	// The day stands **in** its plate, not out of it (`STICKY_CHECK`'s numbers).
+	if (!stood.plate?.ok)
+		throw new Error(`the day does not stand in its own plate: ${JSON.stringify(stood.plate)}`)
 	await shoot("days-back-sticky", size)
 
 	// **Five seconds is the owner's number** (`lib/sticky.js::STICKY_MS`): the

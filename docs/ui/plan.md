@@ -188,23 +188,98 @@ is said once** (the owner's ruling, 2026-09-28): a **row**'s time is a
 first message (`Today` / `Yesterday` / the system's own short date,
 `day_label`) with the same words **sticking to the log's top** while a hand
 scrolls back and retired five seconds after the last scroll (`Log.svelte`) —
+the standee is a zero-height flex row, so its item **keeps its own height**
+(`align-items: flex-start`): the plate is the words' own box and nothing else,
+never a strip of padding with the day hung out of it (the owner's eye,
+2026-09-28, over a photo) — and the log pays **no top padding**, because a
+sticky `top: 0` resolves against the scrollport's content box while the
+scroller clips at its padding box: that padding held the plate exactly that
+far below the line the words vanish at, and the stuck day read as detached
+from the top (the first row's breath is the day label's own `margin-block`
+start) —
 and the messages under it carry their **clock time** alone (`time_of`, the
 device's own hour cycle: a message's line never says `Yesterday`; the
-relative phrase and the absolute instant stay in its hover). **The drawer is
-the two destinations, then names**: it is one switcher over two partitions by
+relative phrase and the absolute instant stay in its hover) — **stated once per
+burst**: one voice's messages under a minute apart share one clock, standing
+above the burst's first message, where nine clocks for one quick back-and-forth
+were a jumble (`web/apps/tavla/lib/runs.js::time_marks`; a new voice, a real
+pause, the next calendar day, and a message the device still owes each open a
+burst of their own) — and **who said it stands in that same row** (the owner's
+ask, 2026-09-28: *on a new message in a group chat can we have the person's
+face/name show up in the same row as the clock*): where a name is owed — a
+room's run head, the one place `lib/rooms.js::person_name_owed` / `box_name_owed`
+decide it, and never a pair's — the speaker's disc and name stand beside the
+burst's clock as one line, `[face] sara  14:32`, drawn by the same component that
+owns the time's slot (`MsgSlot.svelte`). **And her work stands in that row too**
+(the owner's ask, the same day: *fold the clock on the left side so it sits on the
+same row as the thinking and lyra's icon*): the clock — with the name before it
+in a room — on the left, her strip after it, and the opened ledger wraps onto a
+line of its own, the row's full width, under the two (`index.scss`,
+`.msg .head`). **Her work is one line at the answer's
+head** (the owner's ask, 2026-09-28: *tool calls should be shown in the UI inside
+any thinking* — a call is *just the model doing stuff before giving you a final
+answer* — and *reasoning should be shown only when
+asked/clicked/tapped*): her thinking and every call it led to fold into
+`Work.svelte`'s strip — a mark, the box's own word for what she is doing right
+now (a call's name while one runs; `processing` from the send until the model's
+thinking arrives, `thinking` while it does — the owner's ask, 2026-10-04: *put
+something here like thinking so the user has something … while she's thinking*,
+then *maybe it should say `processing` instead of thinking (when we haven't
+received any reasoning yet from the model no)*), and two numbers, how long the
+turn took and how many calls it made — which
+opens on a tap into the **ledger**: every thought and every call in the order
+they happened (`lib/work.js::ledger_of`), each row one tap further from the raw
+call and the raw result. **A tick, not a turn — and the tick is the gear's**
+(the owner's ask, the same day: *can we not have the gear running constantly
+while lyra is answering, just 1 tick at message send, and 1 tick on lyra
+finished replying*, with its rider *don't tick the gear for seen req/responses —
+the user didn't actually do anything other than open the chat*): tavla's socket
+quiets the turn's own streaming pings (`store/views.js`, `quiet_resources` — the
+box pings `conversations/<id>` four times a second while she answers, to say
+*pending grew*), so the two ticks left are the send (a write) and her answer
+landing (the finishing save pings the drawer's own resource, the bare
+`conversations`) — exactly the two the owner named; the seen/read write says
+`quiet: true` already (`store/room.js`). **Beside her icon, motion says coming**
+(the owner's report: *I can't really see any spinner next to her icon while
+she's reasoning — it just looks like a circle*): while she works the strip
+carries the house's spinner, and her `✓` beats once as the answer lands — on the
+device that watched it land (`store/views.js::landed`), so a reload or a chat
+opened later ticks nothing. **A folded ledger costs the render nothing**: closed,
+none of her thinking or her calls is in the DOM, and neither is it even walked
+(`Work.svelte` builds the ledger on the frame the fold opens). **Closed, the strip wears no plate** (the owner's ask:
+*the way that reasoning strip doesn't nag is taking off that background*): lower
+opacity on the wall, lifted under the hand and while it is open — the opened
+ledger is the one thing there with a ground of its own, because raw thinking
+over a wall is a smudge. The words the closed strip may carry are the box's own
+(a tool's name, the state's own names `processing`/`thinking`, the way a chat's
+title is the box's own), and the opened ledger may name its items, being a
+surface a person deliberately opened. **Her words
+are not work**: what she says between two calls is her answer's own prose and
+stands in the flow, a paragraph apart from the answer that follows it. Nothing
+here is re-decided by a settle: the fold is held by the message's place in the
+log (`App.svelte::work_at`), so a ledger opened while she works is still open on
+the saved answer; and the turn's length is the box's own two stamps subtracted
+(`store/views.js`) — never a device's clock, and no number at all on a turn
+this device did not watch. **The drawer is
+the two destinations, then chats**: it is one switcher over two partitions by
 who you are talking to (`lib/rooms.js`) — **People**, the household, one row
-per person always standing (`row_title`: a pair the person, a group its
-people)
-with a fresh draft where there is no channel, and **Lyra**, the box's own
+per person always standing (`row_title`: a pair the person, a group its own name
+where it wears one else its people)
+with a fresh draft where there is no channel, **every chat in the one list by
+its newest message** (the owner's ask, 2026-09-28: *order the chats on the pane by
+most recent at the top, same as conversations with Lyra*; a person you have never
+spoken to has no stamp and stands under the chats), and **Lyra**, the box's own
 threads, each reading its own name. Each tab has its own floor: `New group
 chat` at People's (a group is started by picking people, `NewGroup.svelte`)
 and her fresh-thread row at Lyra's — one face, the words, and nothing else. A
 state, feedback and acts are mark, shape, colour and motion: a pulsing
 placeholder while the box's list is still coming, the same pulse stopped and
 amber when it cannot be reached, a struck magnifier for "nothing matches", a
-paper plane for Send, a square for Stop — the words live in the `title` and
-the `aria-label`, one hover or one tap away. The chat list carries no day
-headings; the rows' own dates do that work — the log says its days once,
+paper plane for Send, a square for Stop, a clip for Attach — the words live in
+the `title` and the `aria-label`, one hover or one tap away, and **every mark
+is drawn**: a path or a stroke in the app's own stylesheet, never a dingbat or
+an emoji, whose glyph and colour belong to whatever font the device happens to
+have. The chat list carries no day headings; the rows' own dates do that work — the log says its days once,
 above each day's first message.
 
 **The boundary, so it is not over-applied.** A surface a person *deliberately
@@ -217,15 +292,33 @@ sentence, and a refused `PATCH` says its sentence where the act was
 (`ChatSettings.svelte`).
 
 Two surfaces are the owner's own earlier calls and keep their words: the
-effort mark's level word and auth's desk sentences. **The message band has
+effort mark's level word and auth's desk sentences (the latter now one
+sentence — the owner's ruling, 2026-09-28: *just "nobody's waiting on you"
+instead of talking so much to just say there's nothing happening*, so the desk's
+empty state is that line alone and its two quiet rows are gone; `Desk.svelte`).
+**Where the effort control stands is the room's own business** (the owner's
+ruling, 2026-09-28): it is one component (`Effort.svelte` — the rungs, the
+tick, the menu, and a finger's larger metal), the box's own threads keep it in
+the header (`lib/rooms.js::box_thread`), and **a room with people she answers in
+wears it on its settings screen** instead, as a named row (`Thinking`) at that
+body's foot, beside her place — the header there carries a title and the `⋯`, and
+a setting touched once does not need to stand there all day. **It comes and goes
+with her checkmark** (the owner's ask, the same day: *effort should show up
+dynamically when lyra answers is checked*): the gate reads the tick on screen,
+not the room's saved flag, so a room that answers nothing asks nothing about
+thinking. A room she is
+not in has no thinking to set, so neither surface draws it. **The warning band
+that says the next reply re-reads the whole conversation is the dial's own, and
+stands only where the dial is the header** (`box_thread` again — *this warning
+shouldn't show up in people<>people conversations or group chats where lyra is
+only participating*, the owner's ruling): in a room with people the same fact is
+the control's amber ink and its tooltip, on the settings screen. **The message band has
 landed as its own pass** (`lib/acts.js`, the human's own "lets do ii",
-WhatsApp's shape): the time is the **clock time beside the message's plate, on
-the
-side that faces the middle of the conversation** (the human's later ruling —
-outside the bubble: left of one on the right, right of one on the left, in the
-lane an answer's column keeps at its inner edge; a media-only message wears it
-on the band's own corner, and a screen you hold, with no room beside a plate,
-keeps it in the plate's corner) — `lib/time.js::time_of`, the device's own hour
+WhatsApp's shape): the time is the **clock a burst states above the message it
+opens** (the owner's ruling, 2026-09-28 — one voice's messages under a minute
+apart share their head's clock, `lib/runs.js::time_marks`; nothing stands
+beside a plate any more, on a desk or on a screen you hold) —
+`lib/time.js::time_of`, the device's own hour
 cycle, and **never a day word**: the day is said once, above the day's first
 message (the owner's ruling, above); nothing else stands under a message (the
 `MsgLine` row is gone); the acts are behind the hand — a
@@ -237,17 +330,88 @@ Delete). `web/apps/tavla/silence.test.js` pins the places that used to talk
 and now don't.
 
 **Character, and the one threshold that speaks** (the same pass): the pane
-wears a **wallpaper** — `web/apps/tavla/wallpaper.svg`, the house's own marks
-(Send's paper plane, Stop's square, the queued clock, the pencil, the `!`)
-scattered seamless over a 22rem tile, painted as an alpha mask in the text
-colour at five percent. It is furniture and never a message, so it carries no
+wears a **wallpaper** — the house's own marks (Send's plane, Stop's square,
+Attach's clip, the queued clock, the pencil, the `!`, the acts beside them, and
+plenty of plain geometry: chevron, corner tick, plus, ring, dot, spark, arc),
+**packed** the way a doodle wall is: `web/apps/tavla/wallpaper.svg`, one 44rem
+tile holding 576 marks, one per ~860 of its units (a touch airier than the ~690
+of the wall it was measured against). The rule is the owner's rulings of
+2026-09-28 — it has to
+be a *wall*, not a scatter (*with items on the background so separated the
+messages don't FEEL as good … look at whatsapp.svg … similar density wise, but
+with our talebox and tavla's style instead*), it has to **fill the space**
+without colliding (*items can't collide and should be spaced to fill all the
+space*), and then the two words that settled it (*items are still colliding …
+and yes please a little airier*, *MUCH better, just a tad bit airier*):
+so every mark's claim is its **bounding circle**, no two come closer than their
+circles plus their air (checked on the drawn tile: 7.7 of air at the closest
+pair), and **one** tile does the whole wall — two tiles at two sizes are two
+independent packs whose lattices drift against each other until one's big mark
+lands on the other's. 44rem of tile keeps the repeat out of the eye's way: a
+dense wall has no landmark to find twice, and a desk pane is barely one tile
+wide.
+It is painted **after the room's own name**, not the reader's — a hash of it
+(`lib/rooms.js::room_hue_name`, handed to the pane by `App.svelte`): the other
+person in a pair, a group's name (its people until somebody names it), and in
+the box's own chat the name it was given **when that title was decided** — never
+the first line it derived from — with the house hue until there is a name at
+all. The same wheel gives every speaker their disc, and the tint of their plate
+(`index.scss`'s `--voice`: their own paint mixed a whisper into the sheet's
+`--speech`), so a room and the voices in it are one family.
+
+It is worn **twice**: a
+wash over the whole pane at six percent, which is where a hue actually reads,
+and the marks themselves as an alpha mask — **seven percent, one number for
+both themes** (the owner's calls, in order: *slightly less alpha on dark theme
+only* for a while, then *tone the opacity of the background to 0.14*, which is
+the light number and retired the dark exception, then — the wall lived with a
+while — *0.07 for `::after`*: quieter than the *sparse* ground ever was, because
+the packed wall is a texture the room is *in*, not a picture it stands on). The
+finding behind the number's travels: at a
+hairline's whisper the chroma of a stroke is diluted to nothing —
+the marks read grey on the dark ground and past noticing on the white one — so
+the wash is what carries the hue, and the wall is allowed to be this quiet. It
+is furniture and never a message, so it carries no
 words and no scene: the conversation stays the loudest thing in the pane. The
-box's face is **her mark** — a lyre cut into a disc of the island's own hue
-(`LyraMark.svelte`: one hue, not `UserImg`'s hash of a name, the same plate in
-the drawer, on her fresh-thread row, in the header's faces, among a screen's
-ticks and beside her answers) — and every drawer row stands **one face and one name**:
-the box's hers, a person's their own disc (the roster's photo, else the mark
-their name draws). And the box's own empty thread is the one place tavla speaks: her
+pane's two standing bars — the header over the chat and the composer under it —
+wear a **translucent band** of their own (`--veil`: the ground with alpha, the
+one house token that means "the ground, in front of the ground"), so the title,
+the faces, the `⋯` and the tray read against a surface instead of against the
+scatter, while the wall keeps showing through them faintly (the owner's ask).
+**A fresh room wears no band on its composer** (the owner's report: *the new
+chat with lyra looks a little strange with that background opacity in the
+center*): that band is the composer's ground *at the pane's foot*, and a fresh
+room centres the greeting and the box as one group, where the same ground paints
+a floating rectangle — an empty room shows the wall. The
+box's mark is **her lyre** — drawn in ink, `currentColor`, in the house's own
+stroke vocabulary (`LyraMark.svelte`, the same 24-box and 1.7 as `PeopleMark`
+beside her: **no plate and no hue of its own** — the owner's ask, 2026-09-28:
+*can we make lyra's icon not be filled with a color* — because a fill stands
+still while everything around it moves, and a row's hover, its lit state and its
+being dimmed all reach a mark drawn in the ink it stands in). Her mark is the
+same one in the drawer, on her fresh-thread row, among a screen's ticks and
+beside her answers. A drawer row stands **one name**, and its leading mark says
+who the chat is with: hers for a thread of hers, one disc for a channel with a
+person — and **a stack of the room's own faces for a group** (the owner's ask,
+2026-09-28: *how can we make the icon on the left panel show that it's a group
+chat — actually show all the participants icons … in a way that won't read as too
+small or busy*): at the row's own size, overlapped a little, the third face past
+which the row says how many more — never a mosaic of fifteen-pixel discs, which
+is the one thing the ask ruled out. **Whoever spoke last leads the stack** (the
+same ask: *order top/bottom by whoever messaged last, animating their position
+when a new message is sent and the order changes*) — ordered before the count,
+so the freshest voice is always one of the discs drawn, with `animate:flip`
+sliding a face to its new place and the leading disc painted whole.
+`FaceStack.svelte` is that one component, and the header's line wears it too. **The chat header says who in faces, never in words** (the
+owner's ruling, 2026-09-28: *faces YES, usernames no on that header*): the discs
+beside the title are the people the room is *with*, and the names they were
+spelled under are gone. **She is not one of those faces** (the owner's ask, the
+same day: *in people<>people and group chats can we have the lyra icon show up
+dim next to the ⋯ when she's participating instead of next to all the other
+ppls icons*): she — who answers when named — stands dim (0.55) in the right
+cluster beside the `⋯`, a mark whose name is `${name} answers here`, drawn only
+where she is in a room with people (her own thread draws none: there the title
+is her, and the dial beside it). And the box's own empty thread is the one place tavla speaks: her
 mark, a greeting (`lib/greeting.js`, chosen by name and hour, never a
 question) and the composer stand in the middle of the pane, the log's answer
 shapes still in the DOM and quietly under the box — and the first message puts

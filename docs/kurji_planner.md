@@ -754,12 +754,46 @@ The edges: who pushes the bytes, which format the client gets, and what a cold b
   posters, and `Details.svelte` lists measured facts — only what exists for
   the kind, since a document has pages and no pixel size and a raw has
   neither.
+- **The player is ours** ✅ — `Player.svelte` (the owner's ruling, 2026-09-28:
+  the browser's injected bar is not ours to style, and beside the strip it read
+  as a second tracker for the same video). The element stays the engine —
+  decode, poster, `preload="none"`, `<track>`, volume, the media keys a system
+  sends it — and the chrome is one row drawn in the house's ink:
+  play/pause, **the strip (the only timeline)**, the clock
+  (`utils/media.js::time_readout`), mute, volume, full screen. A press on the
+  picture plays it, the keys are the player's own (Space/K, ←/→ five seconds,
+  Home/End, M, F — consumed, so the lightbox's album walk stays off them), and
+  **a refusal is said**: a rejected `play()` and a door with no full screen both
+  get a sentence over the picture (`fullscreen_of` is the one place the two
+  platform roads are told apart — our own wrapper on a desk, so the chrome we
+  drew goes with the picture; `webkitEnterFullscreen` on the video where
+  Apple's player takes over). A coarse pointer gets a 44px row and no volume
+  slider (the hardware has it). `<audio>` still runs on the browser's own
+  controls — the same row over a waveform is the obvious follow-on.
 - **Scrub previews** ✅ — `Scrub.svelte` reads the storyboard sheet. The
   **sheet describes its own geometry** (`naturalWidth/10`), so the only thing
   the UI has to agree with the executor about is the 10×10 grid; the interval
   mirrors `plan::sprite_interval`. Loading the hidden `<img>` is what *builds*
   the sheet, which is why it lives on the owner's detail view: minting a
   sprite is a transform, and 202s are the normal answer for a cold one.
+  **The strip is the video, painted** (the owner's eye, 2026-09-28: a flat
+  slab of the view's own colour said nothing, and an 18px line with a click
+  handler on it was brittle to use): the sheet is *read*, not only hovered —
+  drawn at one pixel per tile and read back, so a tile is one colour, and
+  `utils/media.js::timeline_of` turns that read into the strip's own ribbon
+  (a CSS gradient left to right, in the sheet's row-major order) plus the
+  fractions where consecutive tiles differ enough to be **a new picture**
+  (`CUT_DIFF`) — a hairline for every cut, a scrim over what is still to come,
+  and a head on the video's own clock. Seeking is a **drag, and only the lift
+  seeks** (the owner's ruling, 2026-09-28): while the hand is down the head and
+  the scrim *preview* where it would drop and the tile under it is the frame
+  there — the video moves once, exactly, on `pointerup`, while a cancelled
+  touch (the room's own scroll) or a capture lost off-window only ends the
+  drag; ←/→ five seconds and Home/End act at once from a keyboard, because a
+  key press has no lift. The strip fills the player's own row
+  (`Player.svelte`), which is a finger tall on a coarse pointer. A fine
+  pointer gets the frame under the hand; a finger gets the same readout while
+  it drags, which is the only hover a phone has.
 - **Cover art instead of a waveform** ✅ — `Probe.has_cover` is recorded at
   probe time (the disposition scan was already there) and `audio_poster`
   extracts `-map 0:v:0` when it's set, falling back to the drawn waveform if

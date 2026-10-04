@@ -127,7 +127,11 @@ rides it too (F6): home's frame word, each parked gear's title.
   connection that caused it.
 - **Homework doesn't tick.** A remote tick is *someone editing in another
   room*; the box working on its own is nobody. `quiet_resources` prefixes
-  refresh the views that asked and tick nothing (kurji declares `media/`) —
+  refresh the views that asked and tick nothing (kurji declares `media/`;
+  tavla `conversations/` — the box's turn pings `conversations/<id>` four times
+  a second while she answers, to say *pending grew*, and a gear that never
+  stops says nothing. A ping for the bare `conversations` is still news: a
+  save, her answer landing, somebody's message) —
   the app declares its own noise, the chrome learns no vocabulary. Meshed
   neighbours alternate, so the tick follows each gear's canonical spin, for
   phase continuity through the dive.
@@ -182,8 +186,27 @@ wear a notch class. Standalone doors serve no machine: the chrome degrades
 to a static serration + sliver whose tap is a real `app_href` page-load
 home.
 
+**A takeover a host mounts inside its own furniture owes that host a layer.**
+An island's z-indexes are local to it (`#island` is `contain: layout paint`),
+so a room that is mounted *inside a message* — tavla hosting kurji's lightbox
+in a chat's media band — is laid out against whatever the chat already
+layers over the conversation: the log's day sticky and a message's `⋯` stand
+at 3, and a room that comes in at 2 hangs under them (the owner's eye,
+2026-09-28: the day plate stood at the top of the lightbox for as long as its
+five seconds ran). The host gives it the top of its own ladder
+(`MediaBand.svelte`'s `.viewer`).
+
 Search is the standing example: `Search.svelte` goes over the machine and
 berths it while it is up; `docs/ui/plan.md` owns its scoping and keys.
+
+The other is **kurji's lightbox**, and it is the case the berth was built for
+— a viewer is where renames and shares land, so its gear must stay on screen.
+On a desk it names the **top-right, 100px in from the corner** (the owner's
+ruling, 2026-09-28): the bar is a full-width strip whose only other occupant is
+the `✕`, and the gear is a half-disc down from the top border, beside the
+surface it is reporting on. On a phone that bar has a thumb's worth of room and
+a sheet riding under it, so the lightbox keeps the house default — the bottom
+border, centred (`Details.svelte`'s `berth`).
 
 ## Home is the machine unfolded
 
@@ -240,6 +263,13 @@ than argued with: the ring is already labelled and state-truthful.
   contract; miserable retrofitted, so it ships with it. The bar's on-demand
   jobs land here too: the identity card beside the search field, and search
   itself — the top-right field opens `Search.svelte`, a takeover.
+- **A move closes it.** The pose belongs to the page it was opened over, so a
+  door taken from inside the launcher — the card's Settings, a gear, the frame
+  — closes it as the URL moves under it (`shell.js`'s `move` announces,
+  `Shell.svelte` closes). Announced and never edited into history, because the
+  entry the launcher pushed keeps its flag: Back from wherever the door landed
+  brings the launcher back, the dive's contract, one door over. Without it the
+  pose outlived the page — a settings island arrived wearing the gears.
 
 ## The entrance — rolling in from the mesh math
 

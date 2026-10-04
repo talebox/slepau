@@ -4,7 +4,6 @@ use std::{
 	time::{Duration, Instant, SystemTime},
 };
 
-use chrono::Local;
 use common::{
 	proquint::Proquint,
 	samn::{log_info, log_limbs},
@@ -293,7 +292,11 @@ pub async fn radio_service(
 				}
 				println!(
 					"{} Payload len {}, pin {}, addr {:?}, {:?}",
-					Local::now().format("%a %b %e %T"),
+					// **The household's clock**, not the machine's
+					// (`common::household`): the box's own lines are read by the
+					// family, and a service that inherits no `TZ` stamps them in
+					// the container's UTC — five hours into tomorrow's date.
+					common::household::now().format("%a %b %e %T"),
 					payload.len(),
 					pin_awake,
 					payload.address(),

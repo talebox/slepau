@@ -220,6 +220,18 @@ def stack_keys [t: string]: nothing -> record {
 	}
 }
 
+# **The household's clock** (`common::household`, config/knobs.toml
+# `household.zone`). `TALEBOX_ZONE` is that knob's env spelling, and this is the
+# lane's half of the fact: a spawned service can be told the zone the house
+# lives in without anyone turning the knob on a phone. Empty is the knob's own
+# default — **the machine's own zone** (`TZ`, then `/etc/localtime`) — and
+# nothing here names one: a lane on a host in the house already reads the
+# house's, and a container (which has neither `TZ` nor `/etc/localtime`) is the
+# one an installer has to tell.
+def house_env []: nothing -> record {
+	{TALEBOX_ZONE: ($env.TALEBOX_ZONE? | default "")}
+}
+
 # One service, out of a temp dir. `RATE_LIMIT_FACTOR` is effectively off: a
 # suite drives a stack harder than a family does.
 def one_env [name: string, port: int, t: string, keys: record]: nothing -> record {
@@ -238,7 +250,7 @@ def one_env [name: string, port: int, t: string, keys: record]: nothing -> recor
 		# dev family and the stack's own record goes unread.
 		POOL_FOLDER: $"($t)/pool"
 		POOL_HOUSEHOLD: "stack"
-	}
+	} | merge (house_env)
 }
 
 # The slepau the one binary carries: config/routes.toml's `node = true`
@@ -299,7 +311,7 @@ def node_env [t: string, root: string, keys: record, ports: record]: nothing -> 
 		TALEBOX_WEB_DIST: $"($root)/web/dist"
 		TALEBOX_FIRST_BOOT: "0"
 		RATE_LIMIT_FACTOR: "1000"
-	} | merge (node_service_env $t $ports)
+	} | merge (node_service_env $t $ports) | merge (house_env)
 }
 
 # Spawns a built binary in the background: stdout+stderr to

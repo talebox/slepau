@@ -125,8 +125,27 @@ const hold = watch_history(() => ours(location.pathname) && cross());
 /**
  * `navigate`, with the seam held shut: this caller is doing the swap itself,
  * or is the crossing that already raised the cover.
+ *
+ * **And a move closes the launcher.** The launcher is a pose of the page it was
+ * opened over (`Shell.svelte`), so a door taken from inside it — the identity
+ * card's Settings, a gear, the frame — *is* that page being left. Nothing said
+ * so, and the pose outlived the page: the settings island arrived wearing the
+ * gears and the card, and only a reload got rid of them.
+ *
+ * Announced, never *edited* into history — and announced **after** the URL has
+ * moved. The ordering is the contract here, not style: `close_overlay` clears
+ * the `overlay` flag from whichever entry is current, so closing before the
+ * move would strip it from the launcher's own entry and Back would land
+ * somewhere the launcher never was. Announced late, the new entry has no flag
+ * to clear and the launcher's keeps its own — so Back from wherever the door
+ * landed brings the launcher back, which is what Back means from inside
+ * something you launched (the dive's own contract, `Machine`'s `covered`).
  */
-const move = (to, opts) => hold(() => navigate(to, opts));
+const move = (to, opts) => {
+	const out = hold(() => navigate(to, opts));
+	dispatchEvent(new CustomEvent("shell:moved"));
+	return out;
+};
 
 show();
 

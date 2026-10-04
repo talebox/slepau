@@ -95,11 +95,14 @@
  * chosen by the last word of what was typed — `long` a long markdown answer,
  * `slow` a turn that holds long enough for a camera to catch the pending
  * states, `tool` a tool round, `boom` a refusal, `silent` an empty answer.
- * The stack goes up `--one-binary` with `TAVLA_UPSTREAM_URL` pointed at it,
- * which is the only way the island's door reaches it.
+ * The stack goes up `--one-binary`, and the stub becomes the box's own
+ * **thinking row** — a `models.catalogue` entry and the `models.thinking`
+ * binding, written through auth's settings door once the box is up
+ * (`common::models::ask`): the process env points it at nothing any more.
  *
  *   tavla-chat     the assistant's own chat: empty, typed, pending (and a
- *                  drop refused under the running turn), reasoning, a long
+ *                  drop refused under the running turn), her work's ledger
+ *                  (opened by a click, held open across the settle), a long
  *                  answer's two ends, a tool round, **a message's own line**
  *                  (closed and open onto its words — the model that replaced
  *                  the hover strip), a file, the ⋯ / effort menus, and
@@ -408,9 +411,10 @@ const measure_js = `(() => {
 			}
 		: null
 	// The chat's own facts (tavla.mjs): one row per message — where its bubble
-	// stands, the time's slot *inside* it (a numeral in a person's bubble, the
-	// box's head row, a media band's corner; a state mark where a ghost's time
-	// will be), and the gutter mark the acts stand behind. The menu and the
+	// stands, **the clock a burst states above it** (the burst's head; a state
+	// mark stands in its place while a ghost's clock is owed), **the speaker's
+	// face and name in that same row** where a name is owed (a room's run head —
+	// speaker below), and the gutter mark the acts stand behind. The menu and the
 	// selection bar are the log's own, not a message's (below).
 	const msg_row = (m) => {
 		const bubble = m.querySelector(".bubble")
@@ -427,7 +431,9 @@ const measure_js = `(() => {
 			text: th(m),
 			bubble: b && { ...b, w: Math.round(b.w) },
 			// The slot: the numeral or the mark, and whether it stands *inside*
-			// the bubble's own box — the ruling's whole claim, as a number.
+			// the bubble's own box — the old ruling's claim, kept as a number
+			// (a clock stands **above** its message now, so 0 is the honest
+			// reading), and its words either way.
 			slot: sl && {
 				...sl,
 				w: Math.round(sl.w),
@@ -570,7 +576,12 @@ const measure_js = `(() => {
 		})(),
 		back_mark:
 			(document.querySelector(".chat-area header .ghost.icon")?.textContent || "").trim() || null,
-		chips: [...document.querySelectorAll(".chips .face, .chips .photo, .chips .rest")].map((el) =>
+		// **The faces of the room on screen** (the owner's rulings, 2026-09-28:
+		// *faces YES, usernames no on that header*, and *actually show all the
+		// participants icons* in the drawer): the discs — and the count of the ones
+		// a row's leading slot has no room for — wherever the stack stands, in the
+		// header's line or at a drawer row's edge (FaceStack.svelte).
+		faces: [...document.querySelectorAll(".faces .photo, .faces .rest")].map((el) =>
 			th(el).slice(0, 24)
 		),
 		menu: [...document.querySelectorAll(".menu .menu-item, .menu .menu-note")].map(th),
@@ -968,14 +979,14 @@ function build_web() {
 	console.log(`[pixels] ${tail}`)
 }
 
-function stack_up(dir, label, seed_user, { one_binary = false, upstream = null } = {}) {
+function stack_up(dir, label, seed_user, { one_binary = false } = {}) {
 	const script = [
 		"source scripts/source.nu",
-		// The one binary reads `TAVLA_UPSTREAM_URL` off its own process env
-		// (`config/tavla/dev.toml` is not loaded by this lane), so the stub
-		// model the tavla walks talk to is set here, before `stack up` spawns
-		// the service with the ambient env (`spawn_service`'s `with-env`).
-		...(upstream ? [`$env.TAVLA_UPSTREAM_URL = ${nu_str(upstream)}`] : []),
+		// **Not the process env.** A model is a catalogue row and a binding
+		// (`common::models::ask`, `config/knobs.toml`), so the stub is written
+		// into the box's own settings after it is up —
+		// [`set_thinking_model`] — and the old `TAVLA_UPSTREAM_URL` spelling
+		// this line used to set is read by nothing.
 		`stack up --dir ${nu_str(dir)} --label ${nu_str(label)} --seed ${nu_str(seed_user)}` +
 			(one_binary ? " --one-binary" : ` --services ${nu_str(SERVICES.join(","))}`),
 		"| to json -r",
@@ -987,6 +998,33 @@ function stack_up(dir, label, seed_user, { one_binary = false, upstream = null }
 
 function stack_down(dir) {
 	nu(`source scripts/source.nu\nstack down --dir ${nu_str(dir)}`, "stack down")
+}
+
+/**
+ * **The box's models, through the door that owns them.** The stub becomes a
+ * catalogue row and `models.thinking` names it, which is what the settings
+ * page itself would write; the chat turn then dials the stub
+ * (`common::models::ask`). An empty binding means the thinking row, so the
+ * two boxes this lane runs (`--services` and `--one-binary`) read the same
+ * list.
+ *
+ * Only ever called on a stack this lane raised: on a `--base` run the box is
+ * somebody else's, and its models with it.
+ */
+async function set_thinking_model(base, token, url) {
+	const r = await fetch(`${base}/auth/settings`, {
+		method: "PUT",
+		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			group: "models",
+			values: {
+				"models.catalogue": [{ name: "stub", url, caps: ["text>text"] }],
+				"models.thinking": "stub",
+			},
+		}),
+	})
+	const body = await r.text()
+	if (!r.ok) throw new Error(`the Models list: ${r.status} ${body.slice(0, 300)}`)
 }
 
 // ── arguments ───────────────────────────────────────────────────────────
@@ -1064,7 +1102,6 @@ try {
 		console.log(`[pixels] stack up (${dir})…`)
 		stack = stack_up(dir, "pixels", `${opts.user}:${opts.pass}`, {
 			one_binary: opts.tavla,
-			upstream: model?.url,
 		})
 		BASE = stack.node
 		console.log(`[pixels] stack up at ${BASE} (shift dir ${stack.dir})`)
@@ -1073,6 +1110,14 @@ try {
 
 	const token = await login(BASE, LOGIN_USER, LOGIN_PASS)
 	console.log(`[pixels] logged in as ${LOGIN_USER} (the lane's own user)`)
+
+	// The stub the chat walks talked to: the box's own thinking row, written
+	// after it is up (`model.mjs` is already listening). A `--base` run writes
+	// nothing — that box's models are its owner's business.
+	if (model) {
+		await set_thinking_model(BASE, token, model.url)
+		console.log(`[pixels] the thinking row is the stub at ${model.url}`)
+	}
 
 	if (opts.tavla) {
 		// The chat's ground is people and history, landed through the real

@@ -5,10 +5,13 @@
  * The tavla island is a chat: every state worth a picture (a pending turn,
  * a letter-revealed stream, a tool round, a long markdown answer, Stop's
  * partial save, an upstream that refuses) is a state *a model* puts it in.
- * [[slepau/tavla]] dials `TAVLA_UPSTREAM_URL` at `{url}/v1/chat/completions`
- * (`proxy.rs`'s `dial_url`, `process_upstream_stream`), so the lane can be
- * its own upstream: this file speaks that one door, and the script a turn
- * gets is chosen by the words the person typed.
+ * [[slepau/tavla]] dials the box's **thinking row** at
+ * `{url}/v1/chat/completions` (`proxy.rs`'s `dial_url`,
+ * `process_upstream_stream`), so the lane can be its own upstream: this file
+ * speaks that one door, and the script a turn gets is chosen by the words the
+ * person typed. The row is a catalogue entry the box's own settings carry
+ * (`common::models::ask`), written after the stack is up — `shoot.mjs`'s
+ * `set_thinking_model`.
  *
  * **Deterministic on purpose.** A real model at `tarak:8079` answers with a
  * different paragraph every run, so "before" and "after" pictures stop being
@@ -34,7 +37,8 @@
  * Run by hand the same way the shoot does, against a stack:
  *
  *   node web/e2e/pixels/model.mjs --port 4517
- *   # then raise a stack with TAVLA_UPSTREAM_URL=http://127.0.0.1:4517
+ *   # then make it the box's thinking row under Models on that box: a
+ *   # catalogue row named `stub` at http://127.0.0.1:4517, bound to Thinking
  *
  * `start_model()` is the in-process form `shoot.mjs` uses; the CLI is the
  * by-hand one, for poking a stack you raised yourself.
@@ -303,5 +307,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 		port: Number(args.port ?? 4517),
 		log: console.log,
 	})
-	console.log(`[model] listening at ${model.url} — TAVLA_UPSTREAM_URL=${model.url}`)
+	console.log(
+		`[model] listening at ${model.url} — bind it under Models: ` +
+			`models.catalogue [{name: "stub", url: "${model.url}", caps: ["text>text"]}], models.thinking = "stub"`
+	)
 }

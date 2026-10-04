@@ -148,13 +148,20 @@ pub fn head_applied(signed: &Value) -> Vec<(String, String)> {
 		.unwrap_or_default()
 }
 
-/// The doc epoch a signed doc claims.
+/// The doc epoch a signed doc claims — read from the TOML body inside the
+/// envelope, the same walk `client::record`'s epoch reader does, never a
+/// `doc_epoch` field no writer emits. `None` when the body carries no
+/// epoch: an unreadable register is not an epoch-0 one.
 pub fn doc_epoch(signed: &Value) -> Option<u64> {
-	signed.get("doc")?.get("doc_epoch")?.as_u64()
+	crate::record::body_epoch(signed.get("doc")?.as_str()?).ok()
 }
 
-/// The stamp a signed watermark claims.
-pub fn watermark_secs(signed: &Value) -> Option<u64> { signed.get("secs")?.as_u64() }
+/// The register's counter a signed watermark claims — `SignedWatermark`'s
+/// `counter`, moved by the pen and never by the clock. `None` when absent,
+/// and never a `secs`.
+pub fn watermark_counter(signed: &Value) -> Option<u64> {
+	signed.get("counter")?.as_u64()
+}
 
 // ── the pocket itself ──────────────────────────────────────────────────
 
@@ -316,11 +323,17 @@ impl Pocket {
 		// Registers: keep the newer, by each register's own counter. A
 		// pocket that kept the older would still be safe — the node's
 		// high-water refuses rewinds — it would just be wasting its one slot.
-		if let Some(doc) = &bundle.doc
-			&& doc_epoch(doc).unwrap_or(0)
-				> self.state.doc.as_ref().and_then(doc_epoch).unwrap_or(0)
-		{
-			self.state.doc = Some(doc.clone());
+		if let Some(doc) = &bundle.doc {
+			let newer = match (doc_epoch(doc), self.state.doc.as_ref().and_then(doc_epoch)) {
+				(Some(incoming), Some(held)) => incoming > held,
+				(Some(_), None) => true,
+				// A body whose epoch can't be read is refused, never
+				// treated as epoch 0 and let in by a tie.
+				(None, _) => false,
+			};
+			if newer {
+				self.state.doc = Some(doc.clone());
+			}
 		}
 		for head in &bundle.heads {
 			let Some(dataset) = head_dataset(head) else {
@@ -336,16 +349,19 @@ impl Pocket {
 				self.state.heads.insert(dataset.to_owned(), head.clone());
 			}
 		}
-		if let Some(watermark) = &bundle.watermark
-			&& watermark_secs(watermark).unwrap_or(0)
-				> self
-					.state
-					.watermark
-					.as_ref()
-					.and_then(watermark_secs)
-					.unwrap_or(0)
-		{
-			self.state.watermark = Some(watermark.clone());
+		if let Some(watermark) = &bundle.watermark {
+			let newer = match (
+				watermark_counter(watermark),
+				self.state.watermark.as_ref().and_then(watermark_counter),
+			) {
+				(Some(incoming), Some(held)) => incoming > held,
+				(Some(_), None) => true,
+				// A watermark the reader can't order is not a zero.
+				(None, _) => false,
+			};
+			if newer {
+				self.state.watermark = Some(watermark.clone());
+			}
 		}
 		// Receipts first, so an envelope and its receipt arriving together
 		// cost no carry at all.
@@ -576,6 +592,32 @@ mod tests {
 
 	fn addr(fill: u8) -> String { hex::encode([fill; 32]) }
 
+	/// A `SignedDoc` as the wire carries it — `common::federation::SignedDoc`:
+	/// `doc` is the exact TOML body, byte for byte, so the epoch lives in that
+	/// text and not in the envelope. The signature isn't checked here; the
+	/// pocket only reads registers.
+	fn a_doc(epoch: u64) -> Value {
+		json!({
+			"doc": format!(
+				"format = 1\nepoch = {epoch}\nroot = \"ed25519:{root}\"\n",
+				root = hex::encode([0x11u8; 32]),
+			),
+			"root": hex::encode([0x11u8; 32]),
+			"sig": hex::encode([0u8; 64]),
+		})
+	}
+
+	/// A `SignedWatermark` as `common::gossip` serializes it: the register's
+	/// monotone `counter`, moved by the pen and never by the clock.
+	fn a_watermark(counter: u64) -> Value {
+		json!({
+			"table": {"nina": 1_700_000_000u64},
+			"counter": counter,
+			"node": hex::encode([0x22u8; 32]),
+			"sig": hex::encode([0u8; 64]),
+		})
+	}
+
 	#[test]
 	fn newer_registers_replace_and_older_ones_bounce() {
 		let dir = tmp("registers");
@@ -583,9 +625,9 @@ mod tests {
 		pocket
 			.absorb(
 				&Bundle {
-					doc: Some(json!({"doc": {"doc_epoch": 3}})),
+					doc: Some(a_doc(3)),
 					heads: vec![head("north/chunk", 5)],
-					watermark: Some(json!({"secs": 100, "table": {}})),
+					watermark: Some(a_watermark(100)),
 					..Default::default()
 				},
 				1000,
@@ -594,9 +636,9 @@ mod tests {
 		pocket
 			.absorb(
 				&Bundle {
-					doc: Some(json!({"doc": {"doc_epoch": 2}})),
+					doc: Some(a_doc(2)),
 					heads: vec![head("north/chunk", 4), head("south/media", 9)],
-					watermark: Some(json!({"secs": 50, "table": {}})),
+					watermark: Some(a_watermark(50)),
 					..Default::default()
 				},
 				1000,
@@ -613,7 +655,28 @@ mod tests {
 			}),
 			Some(5)
 		);
-		assert_eq!(watermark_secs(out.watermark.as_ref().unwrap()), Some(100));
+		assert_eq!(
+			watermark_counter(out.watermark.as_ref().unwrap()),
+			Some(100)
+		);
+		// A body with no epoch, or a watermark with no counter, is not a
+		// zero: neither displaces what the pocket already holds.
+		pocket
+			.absorb(
+				&Bundle {
+					doc: Some(json!({"doc": "format = 1\n", "root": "aa", "sig": "bb"})),
+					watermark: Some(json!({"table": {}, "node": "aa", "sig": "bb"})),
+					..Default::default()
+				},
+				1000,
+			)
+			.unwrap();
+		let out = pocket.handout(1000);
+		assert_eq!(doc_epoch(out.doc.as_ref().unwrap()), Some(3));
+		assert_eq!(
+			watermark_counter(out.watermark.as_ref().unwrap()),
+			Some(100)
+		);
 		// And the pocket survives a pocket change of trousers.
 		let again = Pocket::open(pocket.dir.clone()).unwrap();
 		assert_eq!(

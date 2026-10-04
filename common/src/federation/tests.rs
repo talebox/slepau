@@ -1365,6 +1365,24 @@ fn the_clients_projection_agrees_with_doc_on_every_dialed_field() {
 	}
 }
 
+/// **The pocket reads the epoch where the pen wrote it.** A pocket keeps one
+/// doc slot and advances it only when a carried copy reads newer, so a
+/// reader reaching into the envelope for an epoch the writer never emits
+/// freezes the slot at whatever it first took. The epoch lives inside the
+/// signed TOML body; the client's two readers must agree on that.
+#[test]
+fn the_pocket_reads_the_doc_epoch_off_the_signed_body() {
+	let root = root_key();
+	let (mut doc, ..) = two_households();
+	doc.epoch = 4;
+	let signed = SignedDoc::sign(&root, &doc).unwrap();
+	let wire = serde_json::to_value(&signed).unwrap();
+	assert_eq!(client::pocket::doc_epoch(&wire), Some(4));
+	// A body with no epoch is not an epoch-0 one.
+	let bare = serde_json::json!({"doc": "format = 1\n", "root": "aa", "sig": "bb"});
+	assert_eq!(client::pocket::doc_epoch(&bare), None);
+}
+
 // ── the spec in the docs ───────────────────────────────────────────────
 
 /// `docs/doc_format.toml` is the record, field by field — the spec a human

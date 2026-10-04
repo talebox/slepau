@@ -129,9 +129,8 @@ Nothing here changes a wire format, a savefile format (`FORMAT` stays 7), an env
 ### Lane L — lanli (`slepau/lanli/`)
 
 - **L1. `B3` becomes a 32-byte value.** `struct B3([u8; 32])` — `Copy + Ord +
-  Hash`, hex at the doors, serde as hex strings so **every savefile byte stays
-  put** (`FORMAT` stays 7). Kills L-a. *Witness:* savefile round-trip
-  byte-identity on a fixture, and the hex parse/format property.
+  Hash`, hex at the doors, serde as hex strings. Kills L-a. *Witness:* the hex
+  parse/format property, and a map of hashes being a map of hex strings.
 - **L2. The sweep diffs at the door.** `walk_tree` compact first (interned
   dir-chains, per-file `(dir_idx, name, entry, mtime)`); facts pages then
   stream — per row, derive one `Facts`, fill its look from the judgment cache
@@ -149,8 +148,7 @@ Nothing here changes a wire format, a savefile format (`FORMAT` stays 7), an env
   Kills L-d; what is left of it is the one writer helper
   (`common::init::write_atomic_with`, D5).
 - **L4. `Facts` goes on a diet — declined on accounting (2026-09-10).** The
-  savefile bytes stay exactly as they are; the look fields stay persisted. The
-  deep slim beyond this is deferred by name.
+  look fields stay persisted. The deep slim beyond this is deferred by name.
 - **L5. Answer-time clones follow.** The candidate helpers return `Vec<B3>` —
   32-byte copies after L1 — and the per-call `told` set rebuild is noise.
 - **L-b.** The sweep's four corpus-sized structures at once are what L2

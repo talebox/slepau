@@ -20,7 +20,7 @@ pub mod backup;
 /// This node's pool, opened once per process.
 ///
 /// `None` — loudly — when it can't be opened: a node that can't seal
-/// still has to serve. Both [`init`] (recovery) and
+/// still has to serve. Both [`crate::spine::boot::ladder`] (recovery) and
 /// [`backup::spine_backup_service`] (sealing) come through here, so the family
 /// and node keys are minted exactly once and both see the same folder.
 ///
@@ -51,73 +51,6 @@ pub fn pool() -> Option<&'static Pool> {
 		.as_ref()
 }
 
-/// This service's DB, off the [`init_at`] ladder and nothing else.
-///
-/// There used to be a short-circuit here: `DB_INIT`, an unprefixed URL
-/// that skipped the ladder entirely. It is gone, and its absence is the
-/// point, so it is written down rather than quietly dropped:
-///
-/// - It was the last **one-binary hazard**. Every other per-service name
-///   moved onto [`Conf`] (`{SERVICE}_{NAME}`, then `{NAME}`) precisely so
-///   one env can carry five services; `DB_INIT` had no prefix, so one URL
-///   in one env would have answered for auth's, chunk's and kurji's DBs
-///   at once.
-/// - Its body had been commented out for a long time, so what it actually
-///   did was `T::default()` — boot **empty**, past the DB file, past the
-///   pool head, past the backups. Under M1's pool that is not a no-op: the
-///   empty DB is sealed over that head within the hour. It is the exact
-///   failure [`refuse_the_future`] exists to refuse.
-/// - The mechanism it fronted — `GET /api/mirror/{MAGIC_BEAN}`, in a
-///   `magic_bean` module — was mounted by no service, so uncommenting
-///   could never have worked either. That module is deleted too
-///   (docs/ram.md, D5): dead code that a reader has to re-derive is dead
-///   twice.
-///
-/// Cloning a node from another node is the pool's job now: `export` /
-/// `import`, or recovery from a head (`docs/talebox_recovery.md`). If a
-/// URL-seeded boot is ever wanted again it is
-/// `Conf::var(service, "DB_INIT")` and a real endpoint, decided then.
-pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
-	init_at(&conf.db_path, pool(), &conf.pool_dataset)
-}
-
-/// [`init`]'s recovery ladder with its paths spelled out, so the order is
-/// testable without a process-wide environment.
-///
-/// 1. **The DB file.** A box that has one: the savefile a first-boot
-///    ceremony wrote (`slepau/talebox/src/first_boot.rs::save_auth_db`), or
-///    the one a savefile-era build left — and never older than the newest
-///    snapshot.
-/// 1. **The pool head.** The recovery path — taken when the file is
-///    missing or unreadable — at the highest sequence the node key
-///    verifies. M1's acceptance is this line: delete the DB, and the node
-///    comes back from its own pool.
-/// 1. **Empty.** A box with neither has nothing to recover from.
-///
-/// # Panics
-///
-/// On a pool head this build cannot read: one sealed by a newer build
-/// ([`PoolError::FromTheFuture`]), or one that verified and still doesn't
-/// parse. Old code never loads a snapshot from the future, and a head that
-/// *exists* must never quietly become an empty DB: starting empty here is
-/// how a box overwrites what it could not read. The empty default is for a
-/// box with no head at all.
-fn init_at<T: DeserializeOwned + Default>(
-	db_path: &str,
-	pool: Option<&Pool>,
-	dataset: &str,
-) -> T {
-	if let Some(db) = read_db(db_path) {
-		info!("Read {db_path}");
-		return db;
-	}
-	if let Some(db) = pool.and_then(|pool| pool_head(pool, dataset)) {
-		return db;
-	}
-	info!("Reading {db_path} failed, initializing empty DB");
-	T::default()
-}
-
 /// The DB file, or `None` when it isn't there or doesn't parse.
 pub(crate) fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
 	let text = fs::read_to_string(db_path).ok()?;
@@ -130,30 +63,9 @@ pub(crate) fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
 	}
 }
 
-/// The dataset's highest verified head, unsealed and parsed. `None` is
-/// **no head** — a head that is there and doesn't parse never comes back
-/// as `None`: that used to walk the ladder on to the empty default, which
-/// the save loop then wrote over the real snapshot (P1;
-/// `spine::boot::pool_head` refuses the same way).
-///
-/// # Panics
-///
-/// On a head that verified and still doesn't parse — [`refuse_torn`].
-fn pool_head<T: DeserializeOwned>(pool: &Pool, dataset: &str) -> Option<T> {
-	let (seq, plain, _) = pool_head_bytes(pool, dataset)?;
-	match serde_json::from_slice(&plain) {
-		Ok(v) => {
-			info!("Recovered '{dataset}' from the pool head at seq {seq}.");
-			Some(v)
-		},
-		Err(err) => refuse_torn(dataset, seq, &err),
-	}
-}
-
 /// The dataset's highest verified head, unsealed to its plain bytes plus
-/// the seq it was sealed at — the shared half of every recovery ladder
-/// ([`init`]'s plain one and [`crate::spine::boot::ladder`]'s
-/// envelope-aware one).
+/// the seq it was sealed at — the half [`crate::spine::boot::ladder`]
+/// restores from.
 ///
 /// The head's marks ride along: a boot off this head inherits its coverage
 /// claim ([`crate::spine::Spine::seed_marks`]), so a restored box's next
@@ -186,18 +98,6 @@ pub(crate) fn pool_head_bytes(
 			None
 		},
 	}
-}
-
-/// [`refuse_the_future`]'s twin for a head that verified and won't parse:
-/// not "nothing to recover from", and never an empty default.
-fn refuse_torn(dataset: &str, seq: u64, err: &dyn std::fmt::Display) -> ! {
-	let message = format!(
-		"Pool dataset '{dataset}'s head at seq {seq} verified but doesn't parse: {err}. \
-		 Refusing to boot: starting empty here would overwrite that snapshot within \
-		 the hour. Have a look at that head, or point this node at another pool."
-	);
-	error!("{message}");
-	panic!("{message}");
 }
 
 /// Refusing to boot is the whole point, so it says why in one breath.
@@ -271,10 +171,6 @@ where
 
 #[cfg(test)]
 mod tests {
-	use pool::{
-		Budget,
-		head::{HEAD_FORMAT, Head, MANIFEST_FORMAT, Manifest, NodeKey},
-	};
 	use serde_json::{Value, json};
 
 	use super::*;
@@ -284,162 +180,7 @@ mod tests {
 	/// poison the next one, and taken away again when the test passes.
 	fn tmp_dir(test: &str) -> TmpDir { TmpDir::new("common_init", test) }
 
-	/// The one directory a guard can't take away: the test below is
-	/// `#[should_panic]`, so its thread is *always* panicking by the time a
-	/// [`TmpDir`] would drop, and keeping every run's folder is the one
-	/// thing that rule must not do here.
-	///
-	/// So it sits at a *fixed* path in the repo's `.tmp/` (the documented
-	/// scratch area, gitignored) instead: one folder reused by every run, on
-	/// disk rather than in tmpfs, emptied at the start of the run that uses
-	/// it — so the last run's files are still there to be looked at.
-	fn fixed_dir(name: &str) -> PathBuf {
-		let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp")).join(name);
-		fs::remove_dir_all(&dir).ok();
-		fs::create_dir_all(&dir).unwrap();
-		dir
-	}
-
-	/// A pool with its own keys, so tests never touch `keys/`.
-	fn tmp_pool(dir: &Path) -> Pool {
-		Pool::open_at(dir.join("pool"), &dir.join("family.k"), &dir.join("node.k")).unwrap()
-	}
-
 	fn db(name: &str) -> Value { json!({ "notes": [name] }) }
-
-	#[test]
-	fn the_db_file_stays_authoritative() {
-		let dir = tmp_dir("authoritative");
-		let db_path = dir.join("chunk.db.json");
-		fs::write(&db_path, db("file").to_string()).unwrap();
-		let pool = tmp_pool(&dir);
-		pool
-			.snapshot(
-				"chunk",
-				db("head").to_string().as_bytes(),
-				&Budget::default(),
-			)
-			.unwrap();
-
-		let got: Value = init_at(db_path.to_str().unwrap(), Some(&pool), "chunk");
-		assert_eq!(got, db("file"), "the file is newer than any snapshot");
-	}
-
-	#[test]
-	fn the_pool_head_recovers_a_deleted_db() {
-		let dir = tmp_dir("recover");
-		let pool = tmp_pool(&dir);
-		// Three snapshots: recovery takes the highest verified sequence,
-		// not the first head it happens to read
-		for i in 1..=3 {
-			pool
-				.snapshot(
-					"chunk",
-					db(&format!("seq {i}")).to_string().as_bytes(),
-					&Budget::default(),
-				)
-				.unwrap();
-		}
-		assert_eq!(pool.high_water("chunk").unwrap().seq, 3);
-
-		// The DB file is gone; nothing is left but the pool
-		let got: Value = init_at(
-			dir.join("chunk.db.json").to_str().unwrap(),
-			Some(&pool),
-			"chunk",
-		);
-		assert_eq!(got, db("seq 3"));
-	}
-
-	#[test]
-	fn a_corrupt_db_file_falls_through_to_the_pool() {
-		let dir = tmp_dir("corrupt");
-		let db_path = dir.join("chunk.db.json");
-		fs::write(&db_path, "{ this isn't json").unwrap();
-		let pool = tmp_pool(&dir);
-		pool
-			.snapshot(
-				"chunk",
-				db("head").to_string().as_bytes(),
-				&Budget::default(),
-			)
-			.unwrap();
-
-		let got: Value = init_at(db_path.to_str().unwrap(), Some(&pool), "chunk");
-		assert_eq!(got, db("head"));
-	}
-
-	#[test]
-	fn nothing_anywhere_is_an_empty_db() {
-		let dir = tmp_dir("empty");
-		let got: Value = init_at(
-			dir.join("chunk.db.json").to_str().unwrap(),
-			Some(&tmp_pool(&dir)),
-			"chunk",
-		);
-		assert_eq!(got, Value::Null, "serde_json's Default");
-	}
-
-	/// A head that verified and still doesn't parse is not "no head": the
-	/// plain ladder stops there — as `spine::boot::pool_head` does — and
-	/// never walks on to the empty default the save loop would then write
-	/// over the real snapshot (FED-8's sibling, P1).
-	#[test]
-	#[should_panic(expected = "Refusing to boot")]
-	fn a_verified_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty() {
-		let dir = fixed_dir("test_common_torn_head");
-		let pool = tmp_pool(&dir);
-		pool
-			.snapshot("chunk", b"{\"notes\": [", &Budget::default())
-			.unwrap();
-		let _: Value = init_at(
-			dir.join("chunk.db.json").to_str().unwrap(),
-			Some(&pool),
-			"chunk",
-		);
-	}
-
-	#[test]
-	#[should_panic(expected = "sealed by a newer build")]
-	fn a_snapshot_from_the_future_refuses_to_boot() {
-		let dir = fixed_dir("test_common_future");
-		let pool = tmp_pool(&dir);
-		// A head this build's node key signs happily, pointing at a
-		// manifest from a format it has never heard of
-		let node = NodeKey::load_or_mint(&dir.join("node.k")).unwrap();
-		let manifest = pool
-			.put_sealed(
-				&serde_json::to_vec(&Manifest {
-					format: MANIFEST_FORMAT + 1,
-					chunker: 1,
-					len: 0,
-					chunks: vec![],
-				})
-				.unwrap(),
-			)
-			.unwrap();
-		pool
-			.heads()
-			.accept(&node.sign(Head {
-				format: HEAD_FORMAT,
-				dataset: "chunk".into(),
-				manifest,
-				seq: 1,
-				secs: pool::now_secs(),
-				key_epoch: 0,
-				applied: Default::default(),
-			}))
-			.unwrap();
-
-		// A head this build cannot read must not tempt it into booting: a
-		// snapshot it can't read is a reason to stop, not to quietly pick
-		// something older and start overwriting.
-		let _: Value = init_at(
-			dir.join("chunk.db.json").to_str().unwrap(),
-			Some(&pool),
-			"chunk",
-		);
-	}
 
 	// Writing: a whole file or nothing, and nothing left beside it
 

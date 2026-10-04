@@ -34,6 +34,7 @@
 //! | [`pair`] | the door a pair code points at: `/pair`, public and script-free |
 //! | [`release`] | the release lane this box serves to its peers |
 //! | [`spine`] | `talebox spine` — a stopped box's tables, inspected |
+//! | [`settings`] | `talebox settings` — the knobs of a box that isn't serving |
 //! | [`status`] | `talebox status` — the merged `fed/*` view |
 //! | [`update`] | self-update: check, stage, re-exec |
 

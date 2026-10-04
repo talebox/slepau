@@ -3,11 +3,7 @@
 use std::{collections::HashMap, env, str::FromStr, sync::Arc, time::Duration};
 
 use client::accept_client_connections;
-use common::{
-	conf::Conf,
-	proquint::Proquint,
-	utils::{log_env, terminate_signal},
-};
+use common::{conf::Conf, proquint::Proquint, utils::terminate_signal};
 use device::{accept_device_connections, run_device_client};
 use env_logger::Env;
 use error::Error;
@@ -112,7 +108,6 @@ async fn main() {
 		.write_style_or("LOG_STYLE", "auto");
 
 	env_logger::init_from_env(env);
-	log_env();
 
 	let lasna_mode = env::var("LASNA_MODE").unwrap_or("none".into());
 	print!(

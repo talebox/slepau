@@ -155,12 +155,15 @@ fn a_read_is_served_by_every_posture() {
 fn a_reachable_owner_is_asked_never_staged_for() {
 	let (doc, pi, _) = campsite();
 	let dataset = "chunk";
-	assert!(decide(ask(&doc, dataset, &pi)).is_staged());
+	assert!(matches!(
+		decide(ask(&doc, dataset, &pi)),
+		Verdict::Staged { .. }
+	));
 	let v = decide(Ask {
 		owner_reachable: true,
 		..ask(&doc, dataset, &pi)
 	});
-	assert!(!v.is_staged());
+	assert!(!matches!(v, Verdict::Staged { .. }));
 	assert!(
 		matches!(v, Verdict::Fenced(_)),
 		"staging past a live owner would be inventing a partition, and two \

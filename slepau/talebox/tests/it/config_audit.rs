@@ -171,8 +171,8 @@ fn the_pool_is_one_folder_for_the_box() {
 /// **`DB_INIT` is gone**, and this is what keeps it gone.
 ///
 /// It was the last unprefixed per-service name: one URL in one env, and
-/// `common::init::init` short-circuited the recovery ladder for *every*
-/// carried service at once. Worse than the collision, its body had been
+/// the plain recovery ladder short-circuited for *every* carried service at
+/// once. Worse than the collision, its body had been
 /// commented out for years, so what it actually did was boot an **empty**
 /// DB — past the DB file, past the pool head, past the backups — which
 /// under M1's pool gets sealed over that head within the hour. And the
@@ -478,8 +478,9 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 /// **No slepau serves static files**, so no config may say where they are.
 ///
 /// `WEB_DIST` survived years of being read by nothing (`common::utils`
-/// commented it out; `common::http::static_routes` is an empty router),
-/// pointing at `web/dist/web` — a Parcel target that has never existed.
+/// commented it out; `common::http::static_routes` was an empty router,
+/// and the module went with it), pointing at `web/dist/web` — a Parcel
+/// target that has never existed.
 /// Unread config is worse than no config: it reads like a fact.
 ///
 /// nginx serves the dist from the roots `scripts/nginx.nu` renders, and

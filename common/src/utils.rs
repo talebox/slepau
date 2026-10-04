@@ -67,9 +67,7 @@ impl<T: ?Sized> MutexRecover<T> for Mutex<T> {
 }
 
 use std::{
-	collections::hash_map::DefaultHasher,
 	env,
-	hash::{Hash, Hasher},
 	sync::{
 		Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
 	},
@@ -90,8 +88,6 @@ pub const SECS_IN_DAY: u64 = SECS_IN_HOUR * 24;
 pub const SECS_START_OF_TALEBOX: u64 = 1660984278;
 
 pub fn gen_proquint32() -> String { random::<u32>().to_quint() }
-pub fn gen_proquint64() -> String { random::<u64>().to_quint() }
-pub fn gen_64() -> u64 { random::<u64>() }
 
 /// One error's own words — `e.to_string()`, as a named function.
 ///
@@ -116,11 +112,6 @@ pub const REGEX_PROQUINT: &str = env!("REGEX_PROQUINT");
 // web side reads too — `env!` here means a changed pattern is a rebuild,
 // not a re-source.
 lazy_static! {
-	pub static ref REGEX_TITLE: Regex = Regex::new(env!("REGEX_TITLE")).unwrap();
-	pub static ref REGEX_ACCESS: Regex =
-		Regex::new(format!("(?im){}", env!("REGEX_ACCESS")).as_str()).unwrap();
-	pub static ref REGEX_PROPERTY: Regex =
-		Regex::new(format!("(?m){}", env!("REGEX_PROPERTY")).as_str()).unwrap();
 	pub static ref REGEX_USERNAME: Regex = Regex::new(env!("REGEX_USERNAME")).unwrap();
 	pub static ref REGEX_USERNAME_HUMAN: Regex =
 		Regex::new(env!("REGEX_USERNAME_HUMAN")).unwrap();
@@ -141,10 +132,11 @@ lazy_static! {
 	// [`crate::home::file`] — flat in the home, with no name to disagree
 	// with it.
 	//
-	// `DB_INIT` was here too, and it is deliberately gone — see
-	// [`crate::init::init`]. One unprefixed URL that made *every* carried
-	// service boot an empty DB is the one-binary hazard this module's
-	// header is about, and the feature behind it was never mounted.
+	// `DB_INIT` was here too, and it is deliberately gone —
+	// `slepau/talebox/tests/it/config_audit.rs` keeps it gone. One
+	// unprefixed URL that made *every* carried service boot an empty DB is
+	// the one-binary hazard this module's header is about, and the feature
+	// behind it was never mounted.
 	//
 	// `WEB_DIST`/`WEB_DIST_LOGIN` are gone as well, and for the opposite
 	// reason: no slepau serves static files any more. nginx does, from the
@@ -393,12 +385,6 @@ pub fn diff_calc(left: &str, right: &str) -> Vec<String> {
 	out
 }
 
-pub fn log_env() {
-	// let j = env::vars().filter(|(k, _)| k.contains("REGEX_") || k.contains("DB_") || k == "HOST" || k == "WEB_DIST");
-	// println!("Relevant environment variables:");
-	// j.for_each(|(k, v)| println!("{k}: {v}"));
-	// println!();
-}
 #[derive(Serialize)]
 pub struct DataSlice<T> {
 	pub items: Vec<T>,
@@ -414,12 +400,6 @@ pub fn hostname_normalize(host: &str) -> &str {
 	} else {
 		psl::domain_str(host).unwrap_or(host)
 	}
-}
-
-pub fn get_hash<T: Hash>(v: &T) -> u64 {
-	let mut hasher = DefaultHasher::new();
-	v.hash(&mut hasher);
-	hasher.finish()
 }
 
 /// The termination future, with the handlers **registered now** — at the

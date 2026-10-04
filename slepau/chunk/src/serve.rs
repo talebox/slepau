@@ -97,7 +97,9 @@ pub fn router(state: AppState) -> Router {
 		// the same gate and the same shape as auth's own `/status`. A box
 		// with no kurji keeps no reference registry, which is a legitimate
 		// configuration and used to be indistinguishable from a mis-wired
-		// one; see `ends::status_get`.
+		// one; see `ends::status_get`. No web app reads it — it is the
+		// standing probe the desk and the lanes ask, kept as the contract
+		// seam it is.
 		.route("/status", get(ends::status_get))
 		// "Download my data": promise 9's self-service half. Here rather than
 		// behind an admin gate on purpose — the exit hatch is a personal right,

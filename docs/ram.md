@@ -516,7 +516,10 @@ be (2026-09-10; 1,511 at 2026-09-26)** — the lanes above are the structure.
 - The dated claims: numbers here carry the day they were measured (2026-09-10,
   2026-09-21, 2026-09-26); a re-measure updates the row, never the rule.
 - The doc's own gate: `python3 scripts/gates/doc_cites.py .` resolves every
-  path, test and banner date; it runs with the `agent *` lanes.
+  path, test and banner date, and refuses a fenced code block that teaches a
+  shape `scripts/gates/guard_scan.py` bans (the lesson of the deleted
+  `style.md`: a fence is invisible to the Rust gate); it runs with the
+  `agent *` lanes.
 
 ## Open, by name
 

@@ -124,10 +124,10 @@ pub struct UserClaims {
 	/// A `BTreeSet`, not a `Vec`: membership is the only question ever
 	/// asked of it, duplicates are meaningless, and sorting makes the
 	/// claim a function of the grant rather than of the map iteration
-	/// that built it. That last part matters because the DB is written
-	/// pretty in debug and compact in release (`style.md`, "Debug vs
-	/// Release Serialization"), so the same grant has to mint the same
-	/// claim under both. Empty is skipped on the way out and defaulted on
+	/// that built it: the DB is written compact in every build
+	/// (`common::init::write_atomic_with`), so the same grant has to mint
+	/// the same bytes whichever way the map was built. Empty is skipped on
+	/// the way out and defaulted on
 	/// the way in, exactly like `role`, so a grant-less token, record or DB
 	/// entry omits it and reads back empty.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]

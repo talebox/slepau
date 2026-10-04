@@ -293,9 +293,6 @@ pub enum ReleaseCmd {
 	/// The supervisor's boot mark. Rolls the kept binary back, and says so,
 	/// when the starts on record are a crash-loop.
 	Boot(ReleaseBootArgs),
-	/// The supervisor's healthy mark: this version came up. Retires the kept
-	/// binary once it has held for the grace window.
-	Healthy(ReleaseHealthyArgs),
 }
 
 #[derive(Args, Clone, Debug)]
@@ -474,17 +471,6 @@ pub struct ReleaseBootArgs {
 	/// Report a crash-loop without acting on it.
 	#[arg(long)]
 	pub dry_run: bool,
-}
-
-#[derive(Args, Clone, Debug)]
-pub struct ReleaseHealthyArgs {
-	#[arg(long, value_name = "DIR")]
-	pub into: PathBuf,
-	#[arg(long, default_value = "talebox", value_name = "NAME")]
-	pub binary: String,
-	/// The version that just came up.
-	#[arg(long, value_name = "VERSION")]
-	pub version: String,
 }
 
 /// Runs one subcommand, printing its report.
@@ -883,17 +869,6 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 						);
 					}
 				},
-			}
-		},
-		ReleaseCmd::Healthy(args) => {
-			let updater = Updater::at(&args.into, &args.binary);
-			updater.boot_ok(&args.version)?;
-			println!("{} is healthy; the start count is clear.", args.version);
-			if let Some(retired) = updater.retire_previous()? {
-				println!(
-					"  {retired} held the rollback slot for the whole grace window; \
-					 retired it."
-				);
 			}
 		},
 	}

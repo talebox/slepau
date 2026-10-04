@@ -36,9 +36,8 @@ export function edge_index(boxes, top) {
  * own (`data-at`, a node's `at`). A row without an instant is not a boundary of
  * anything: the error line is not a message at all, and a message the device
  * still owes is one *said now*, where `edge_at`'s own `now` fallback would read
- * it as today for a conversation that is not (R35's last sentence,
- * `.mush/scratch/tavla_recon.md`). What is left is the last **dated** message the
- * top edge cuts.
+ * it as today for a conversation that is not. What is left is the last
+ * **dated** message the top edge cuts.
  */
 export const dated = (boxes = []) =>
 	(Array.isArray(boxes) ? boxes : []).filter((b) => b?.at > 0)

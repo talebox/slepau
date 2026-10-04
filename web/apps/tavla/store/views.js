@@ -327,8 +327,8 @@ function keep_room(id) {
  * conversation to answer a page (`view::project_tail_window`), but what rides
  * each ping is that page instead of the whole path, where the heaviest chat in
  * the owner's store answered ≈149 KiB per device per ping — four a second while
- * a turn ran (`.mush/scratch/tavla_recon.md` §4; the size is an estimate from
- * the serde shape, not a served response). What it costs is everything above
+ * a turn ran (the size is an estimate from the serde shape, not a served
+ * response). What it costs is everything above
  * the page: the drawn list's top edge is cut mid-history, so the log says where
  * its edges stand (`store/views.js::edges`) and asks for the page above when a
  * reader wants it (`open_window`; `close_window` is the way back).

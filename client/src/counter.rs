@@ -249,7 +249,7 @@ fn kind_from_name(name: &str) -> Option<&'static str> {
 /// as readable as its worst row, and one row nobody can read must never
 /// cost a person the other ninety-nine ([`read_page`]).
 #[cfg(any(feature = "conn", test))]
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Paged {
 	#[serde(default)]
 	data: Vec<serde_json::Value>,

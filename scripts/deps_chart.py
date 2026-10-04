@@ -28,21 +28,21 @@ One row per crate, the sum of its units: `rustc` compile of the crate
 (lib or bin), `rustc` compile of its `build.rs`, and the run of that build
 script. A cargo unit is the right unit because it is what the scheduler
 paid for, and `wall = max(end)` is read off the same report, not guessed;
-the deps.md §1 reference (853 units, 1187.4 s, 156.3 s wall — `SANITY`) is
-a check, not an assumption — an identity for #261's one run, and the §1
+the #261 run reference (853 units, 1187.4 s, 156.3 s wall — `SANITY`) is
+a check, not an assumption — an identity for #261's one run, and the
 seconds quoted through this file are that run's too (150.5 s of C build
 scripts, 344.0 s of path crates): on this box a same-graph repeat spans
 ×1.2–1.4 in unit seconds and ×1.13–1.22 in wall, so they are not a cost
 to compare another run against (AGENTS.md's build-noise band, measured
 2026-09-25 at `ad663e4d`). The workspace's own crates sit at the top,
 green; dependencies below the rule, blue; the crates whose build script is
-really a C/cmake/asm build (`C_BUILD_SCRIPTS`, deps.md §1) are shaded
+really a C/cmake/asm build (`C_BUILD_SCRIPTS`, the #261 run) are shaded
 amber, because their seconds have nothing to do with Rust. The band and
 the critical-path sentence come from the report's own `start`/`end`
 columns: the longest same-crate run of units that touch end → start
 (`build.rs → the C build → lib`, or `lib → bin`) is drawn as a band whose
-width is its span and named with its share of the wall. Which of the
-deps.md §2 cuts the picture holds is read off the unit list too — a crate
+width is its span and named with its share of the wall. Which of
+#261's cuts the picture holds is read off the unit list too — a crate
 present means that measurement pre-dates the cut, absent means it
 post-dates it — so the same script renders the pre-#260 report and the
 after-cuts one without either claiming the other's state. `--note TEXT`
@@ -81,7 +81,7 @@ that gap and reports the scratch-dir release shapes the audit did measure.
 Panel 3 — what it adds (the counterweight)
 ------------------------------------------
 Call sites per dependency — how many places in the tree name it — coloured
-by the earn-its-keep verdict, with the deps.md §2 saving a quoted cut would
+by the earn-its-keep verdict, with the #261 cuts' saving a quoted cut would
 buy annotated on every row that carries one. The survey is one row per
 (crate × feature set), so the panel folds it to one row per crate: its
 most-cutting verdict and its largest quote, at the call-site count of its
@@ -135,16 +135,16 @@ CRATES = [
 ]
 # samn-common is a submodule, not a workspace member, but it is our path
 # source and its 5 crates are ours too: the 23 names below summed 344.0 s,
-# the split deps.md §1 quotes (verified against cargo metadata).
+# the split #261 quotes (verified against cargo metadata).
 SAMN_COMMON = ["samn-common", "cc1101", "nrf24", "bity", "errors"]
 PATH_CRATES = frozenset(CRATES + SAMN_COMMON)
-# Git dependencies (deps.md §1): 13.4 s together. Everything else is registry.
+# Git dependencies (the #261 run): 13.4 s together. Everything else is registry.
 GIT_DEPS = frozenset(["sonnerie", "proquint", "searxng-rs", "postcard",
                       "lines_from_request", "escape_string"])
-# deps.md §1: the six crates whose build script is a C/cmake/asm build —
+# The #261 run: the six crates whose build script is a C/cmake/asm build —
 # 150.5 s of unit time, 141.9 s of it their own run phase (build.rs compile
 # included in the per-crate totals; every build-script run in the report
-# sums to 145.8 s across all 79 scripts, the number deps.md §1 quotes).
+# sums to 145.8 s across all 79 scripts, the number #261 quotes).
 C_BUILD_SCRIPTS = frozenset([
     "aws-lc-sys", "lz4-sys", "libwebp-sys", "zstd-sys", "ring", "openssl-sys",
 ])
@@ -163,7 +163,7 @@ SURVEY_ALIAS = {"searxng": "searxng-rs"}
 # (build.rs → the C build → lib → bin); 50 ms is above cargo's scheduling
 # jitter and far below any unit worth calling a chain step.
 CHAIN_EPS = 0.05
-# #261's report, the numbers every parse is checked against (deps.md §1) —
+# #261's report, the numbers every parse is checked against (the #261 run) —
 # an identity, not a cost: see the noise band in the module docstring.
 SANITY = {"units": 853, "unit_s": 1187.4, "wall": 156.3}
 
@@ -501,7 +501,7 @@ def schedule_chain(units, eps=CHAIN_EPS):
     from the DAG. What `start`/`end`/`duration` do testify to is adjacency: a
     unit of a crate beginning within `eps` of the previous unit of the same
     crate is that crate's next build step. The longest such run is a span read
-    from the columns, not the quoted 67.1 s of deps.md §1 (that chain also
+    from the columns, not the quoted 67.1 s of #261 (that chain also
     counts the fs_extra step feeding aws-lc-sys, which is not its unit).
     """
     by = defaultdict(list)
@@ -527,7 +527,7 @@ def schedule_chain(units, eps=CHAIN_EPS):
 
 
 def cut_state(per):
-    """What the unit list itself says about the deps.md §2 cuts: per group, the
+    """What the unit list itself says about the #261 cuts: per group, the
     crates present with their summed seconds, and the ones absent."""
     out = []
     for label, crates in CUT_GROUPS:
@@ -653,8 +653,8 @@ def load_panel1(args, repo, common, quiet):
     last = max(units, key=lambda u: u["end"])
     sanity = (len(units) == SANITY["units"] and abs(tot - SANITY["unit_s"]) < 0.6
               and abs(wall - SANITY["wall"]) < 0.6)
-    check = ("matches deps.md §1 / #261" if sanity
-             else "differs from the deps.md §1 reference (%d units, %.1f s, wall %.1f s)"
+    check = ("matches the #261 run" if sanity
+             else "differs from the #261 run reference (%d units, %.1f s, wall %.1f s)"
                   % (SANITY["units"], SANITY["unit_s"], SANITY["wall"]))
     if not quiet:
         print("panel 1: %s — %d units, %.1f s unit time, %.1f s wall (%s)"
@@ -1060,7 +1060,7 @@ def read_keep_tsv(path):
         e["cut"] = e["verdict"] in cutv
         # A 0 s cut verdict is a real recommendation with no measured saving:
         # a dead (test-only) declaration, or a subtree another line already
-        # pins (earn-its-keep.md §0). It gets its own faded block and says
+        # pins (the survey's own 0 s rows). It gets its own faded block and says
         # `0 s` on the row, so a `drop` folded up from lasna's test-only
         # serde_json cannot read as "drop serde_json".
         e["zero"] = e["cut"] and not e["saving"]
@@ -1197,7 +1197,7 @@ def summary(data, out=sys.stdout):
               % (c["name"], " → ".join(c["steps"]), c["start"], c["end"], fmt_s(c["span"]),
                  100.0 * c["span"] / p1["wall"] if p1["wall"] else 0.0, p1["wall"]))
             if p1.get("sanity") and "aws-lc-sys" in p1.get("per", {}):
-                w("  (deps.md §1's edge-derived chain is 67.1 s — it also counts the fs_extra step "
+                w("  (#261's edge-derived chain is 67.1 s — it also counts the fs_extra step "
                   "feeding aws-lc-sys, which is not one of that crate's units)\n")
         if p1.get("last"):
             w("  last unit to finish: %s %s at %.2f s\n"
@@ -1301,7 +1301,7 @@ def caption_lines(data, args, out_path):
         sp = p1["split"]
         prov = ("#261's cold `cargo build --workspace --locked` at tree 6c17ae69"
                 if p1.get("sanity") else
-                "a cargo --timings report; no match for the deps.md §1 reference (%d units / %.1f s "
+                "a cargo --timings report; no match for the #261 run reference (%d units / %.1f s "
                 "/ %.1f s wall), so no tree is claimed for it"
                 % (SANITY["units"], SANITY["unit_s"], SANITY["wall"]))
         L.append("panel 1 — source %s (columns %s): %s, %d units, %.1f s of unit time in %.1f s "
@@ -1323,14 +1323,14 @@ def caption_lines(data, args, out_path):
                      % (c["name"], " → ".join(c["steps"]), c["start"], c["end"], fmt_s(c["span"]),
                         100 * c["span"] / p1["wall"] if p1["wall"] else 0, CHAIN_EPS))
             if p1.get("sanity") and "aws-lc-sys" in p1.get("per", {}):
-                L.append("          deps.md §1's edge-derived chain is 67.1 s — it also counts the "
+                L.append("          #261's edge-derived chain is 67.1 s — it also counts the "
                          "fs_extra step feeding aws-lc-sys, which is not one of that crate's units.")
         if p1.get("last"):
             L.append("          the last unit to finish is %s %s at %.2f s."
                      % (p1["last"]["name"], p1["last"]["step"], p1["last"]["end"]))
         L.append("          cuts: %s." % cuts_note(p1))
         if any(g["have"] for g in p1["cuts"][1:]):
-            L.append("          deps.md §2 priced the avif+exr and searxng cuts at ~50.6 s / 39 "
+            L.append("          #261 priced the avif+exr and searxng cuts at ~50.6 s / 39 "
                      "packages and ~129.5 s / 142 packages — quotes from that report, not "
                      "measurements here.")
     if p2["kind"] == "gap":
@@ -1389,7 +1389,7 @@ def caption_lines(data, args, out_path):
         L.append("panel 3 — %s" % p3["gap"])
     elif p3["kind"] == "keep":
         L.append("panel 3 — source %s (columns %s): call sites per dependency, colour = verdict, "
-                 "with the deps.md §2 saving an estimated cut would buy on every row a cut was "
+                 "with #261's saving an estimated cut would buy on every row a cut was "
                  "quoted for. One row per crate: its most-cutting verdict and largest quote over "
                  "%d survey rows (%d crates carry a cut verdict)."
                  % (rel_to(p3["src"], roots), p3["cols"], p3.get("n_rows", 0), p3.get("n_cut", 0)))
@@ -1752,11 +1752,11 @@ def render(data, out_path, dpi=150):
             heads = [ys[i] for i, r in enumerate(rows)
                      if i == 0 or r.get("block", 0) != rows[i - 1].get("block", 0)]
             caps = [
-                "cut candidates — %d with a measured saving: the figure is the deps.md §2 unit "
+                "cut candidates — %d with a measured saving: the figure is #261's unit "
                 "seconds the cut would buy" % p3.get("n_paid", n_cut),
                 "0 s verdicts — %d crates with a declaration the survey would change but no "
                 "seconds to buy (test-only, or a subtree another line already pins — "
-                "earn-its-keep.md §0)" % p3.get("n_free", 0),
+                "earn-its-keep.tsv's 0 s rows)" % p3.get("n_free", 0),
                 "keep — the crates that earn their place, by call sites",
             ]
             for k, y0 in enumerate(heads[:len(caps)]):
@@ -1785,7 +1785,7 @@ def render(data, out_path, dpi=150):
             _panel_title(ax, "what it adds — call sites per dependency, with the verdicts",
                          "%s · %s · %d crates from %d survey rows, %d shown · one row per crate: "
                          "the survey's most-cutting verdict and its largest quoted saving; a "
-                         "solid row carries a deps.md §2 cut, a faded row a 0 s verdict"
+                         "solid row carries a cut #261 priced, a faded row a 0 s verdict"
                          % (rel_to(p3["src"], [data["repo"], data["common"]]), p3["cols"],
                             p3["n_total"], p3.get("n_rows", 0), len(rows)),
                          ax.h_in, h, l, ncol=5)

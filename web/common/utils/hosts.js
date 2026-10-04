@@ -48,7 +48,6 @@ globalThis.HOSTS = {
 	chunk: make_app("chunk"),
 	kurji: make_app("kurji"),
 	tavla: make_app("tavla"),
-	gibos: make_app("gibos"),
 	// vreji has a door like the rest of them. It was missing here, so anything
 	// asking HOSTS for it (the gear machine) fell back to a path-shaped link,
 	// which is only right on the front door and 404s from any other origin.

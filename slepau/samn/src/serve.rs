@@ -85,6 +85,10 @@ impl FromRef<AppState> for mpsc::Sender<RadioSyncType> {
 /// didn't.
 pub fn router(state: AppState) -> Router {
 	Router::new()
+		// The test lane's doors: `GET /{key}` (a node's whole log) and `POST
+		// /command/wait` (queue and wait) are driven only by this file's own
+		// router test — the app uses `/command` and `/stream`
+		// (`web/apps/samn/store.js`).
 		.route("/{key}", get(ends::log_get))
 		.route("/command", post(ends::command))
 		.route("/command/wait", post(ends::command_response))

@@ -250,6 +250,9 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		.route(&format!("{prefix}/vocabulary"), get(ends::vocabulary))
 		.route(&format!("{prefix}/marks"), get(ends::marks))
 		.route(&format!("{prefix}/devices"), get(ends::devices))
+		// The person profile's door is the test lane's for now: the it-suite
+		// writes and reads it (`anchor_blind_views.rs`) and no web app calls
+		// it — kept as the contract `ends::profile_*` spells.
 		.route(
 			&format!("{prefix}/profile"),
 			get(ends::profile_get).post(ends::profile_post),

@@ -1,18 +1,6 @@
-What's a log if not a long list of lines.
+# vreji
 
-Right?
-
-Well, really, I've been looking at a few time-series db's:
-- [ReducDB](https://lib.rs/crates/reductstore)
-- [sonnerie](https://lib.rs/crates/sonnerie) **<**
-
-The hardest part about this is compression, aggregation, and cache.
-
-But I won't be too picky since this is really my first attempt. So something like sonnerie would work beatifully, especially if we can use it as a library and bundle it within our log executable.
-
----
-
-That attempt grew up. The plan of record is `docs/ui/vreji.md` — vreji is
+The plan of record is `docs/ui/vreji.md` — vreji is
 the caretaker's room: one screen, three bands (Safe, Watched, Alive), and
 no levers. The writers' half of the contract is the recording rulebook
 there; the readers' half is four endpoints:

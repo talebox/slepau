@@ -336,8 +336,8 @@ need paragraphs upon paragraphs of reasoning.
 
 ## Coding Style
 
-**Read `style.md` first** — it is the authoritative, detailed style guide
-written for LLM consumption. Key points:
+**Read `docs/best_practices.md` first** — it is the authoritative style and
+gate doc. Key points:
 
 ### Rust
 
@@ -373,7 +373,7 @@ written for LLM consumption. Key points:
   `losab-barub`.
 - Log meaningful events through the vreji integration.
 - Serialization is compact in every build — the debug/release split is
-  retired (docs/ram.md, L3); check `style.md` before changing serde attributes.
+  retired (docs/ram.md, L3).
 
 ### User-facing strings (terminal, prompts, ceremonies, UI, EVERY user-facing string)
 

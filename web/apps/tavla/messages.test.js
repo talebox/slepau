@@ -270,7 +270,7 @@ test("the store hands the tail its own list, and asks the box for a page", () =>
 	// and the reconnect's, `common/stores/socket.ts::request_for`; the cells for
 	// those three doors are `wire.test.js`'s). What this replaced is the whole
 	// path riding the wire on every ping — the thing windowing was unreachable
-	// for (`.mush/scratch/tavla_recon.md` §4).
+	// for.
 	assert.match(
 		views,
 		/socket\.subscribeTo\(`conversations\/\$\{\$id\}`, \{\n\t+value: JSON\.stringify\(\{ limit: TAIL \}\),\n\t+\}\)/,

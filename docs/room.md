@@ -21,7 +21,7 @@ change the one you're looking at.**
 BASE                 → Room.svelte    the room's own view (the listing's `root`), browse mode
 BASE/v/{id}          → Room.svelte    same room, that saved question loaded
 BASE/new             → Room.svelte    the `+` scratch: blank question, rail open, nothing minted
-BASE/views           → Views.svelte   the shelf: manage/rename/delete (no bar link)
+BASE/views           → Views.svelte   the shelf: manage/rename/delete (the room's head line links here, never the bar)
 BASE/albums/*rest    → Albums.svelte  unchanged — chunk notes are not questions
 BASE/attic/*rest     → Attic.svelte   unchanged — a tree walk is not a question
 BASE/views/new       → redirect       BASE/new

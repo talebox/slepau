@@ -145,40 +145,6 @@ impl Borrow<ItemKey> for Item {
 	fn borrow(&self) -> &ItemKey { &self.key }
 }
 
-// Sketches for the order/shipping flow — not wired up yet.
-#[allow(dead_code)]
-pub struct Shipment {
-	id: u32,
-	/// Expected arrival timestamp
-	expected: u64,
-}
-
-#[allow(dead_code)]
-pub struct Address {
-	// Second line
-	street: String,
-	apt_suite: Option<String>,
-	// Third line
-	city: String,
-	state: String,
-	zip: String,
-}
-
-#[allow(dead_code)]
-pub struct Order {
-	id: u32,
-	// First line
-	name: String,
-	address: Address,
-}
-
-#[allow(dead_code)]
-pub struct Package {
-	id: u32,
-	tracking: Option<String>,
-	carrier: Option<String>,
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum EventType {
 	/// A shipment is arriving with more items.

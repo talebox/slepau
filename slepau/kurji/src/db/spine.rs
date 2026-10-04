@@ -87,7 +87,7 @@ const TAKEN: TableDefinition<(&str, i64, u64), ()> = TableDefinition::new("taken
 /// May guests post? The row an older box was set up with — and still the
 /// floor under `media.guest_posts` ([`kurji::guest_posts`]), because auth
 /// is the only writer of `knobs.json` and media may not lift it across.
-/// `talebox spine media config allow_public_post true` still turns it; the
+/// `talebox spine kurji config allow_public_post true` still turns it; the
 /// settings page takes over the moment anybody saves there.
 const K_PUBLIC_POST: &str = "allow_public_post";
 /// The public-claim grants (`DB::public_sources`), whole — the set is

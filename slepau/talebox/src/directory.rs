@@ -887,6 +887,18 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 				async move { put_endpoint(&dir, fed.as_deref(), &key, &body).await }
 			}),
 		)
+		// **The reach-card door** (`docs/family_directory.md`, "Reach cards"): a
+		// box's signed card, filed here for a peer whose beacons were never heard
+		// — the road back for a phone that never beacons; the module doc sketched
+		// the design above. **Nothing PUTs one and nothing GETs one today**: no
+		// client calls these routes — cards travel by wire beacon instead
+		// (`Node::beacon`/`Node::heard`, the box's own card cache) — and only
+		// this file's tests drive them, though the endpoints do call
+		// `Directory::put_card`/`Directory::cards` on the way through. What
+		// would wire it is a caller for the PUT: a box publishing its own card
+		// under the family key, so the peer that never heard a beacon can dial
+		// it. That, and the peer's matching GET, is the NAT/dead-seed repair's
+		// other half, still owed.
 		.route(
 			&format!("{}{{key}}/at", crate::web::routing::DIRECTORY),
 			get(move |UrlPath(key): UrlPath<String>| {

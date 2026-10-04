@@ -94,6 +94,11 @@ pub fn router(state: AppState) -> Router {
 		TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
 	};
 
+	// The read/meta doors (`GET`/`POST /repos`, `GET /repos/{id}`, `GET
+	// /repos/{id}/bundle`) are the integration lane's contract for now: the
+	// it-suite (`slepau/talebox/tests/it/anchor_blind_progra.rs`) drives them
+	// and no web app does — dacru's ingest uses the other one, `POST
+	// /repos/bundle`.
 	// Both spellings, like kurji: nginx and the front door strip
 	// `/progra/`, a direct dev port doesn't.
 	Router::new()

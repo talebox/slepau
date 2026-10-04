@@ -256,8 +256,8 @@ pub struct DatasetPolicy {
 	///
 	/// **Parsed, checked and printed; not yet obeyed at the offers.** A
 	/// record's `facts` width passes [`Doc::check`] (a `writer` width needs
-	/// exactly one named writer) and `doc show`/`doc diff` spell it back,
-	/// but the live receiver offers facts among every live member whatever
+	/// exactly one named writer) and `doc show` spells it back, but the live
+	/// receiver offers facts among every live member whatever
 	/// it says — more copies than promised, never fewer. Narrowing the
 	/// offer set to the count is G3 (`docs/timeline.md` §2).
 	pub facts: Width,

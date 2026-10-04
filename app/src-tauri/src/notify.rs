@@ -48,7 +48,7 @@ use crate::core::Shell;
 /// it into a click on an `<a href>` so the shell's delegator runs
 /// `navigate()` **and** `show()` — a bare `navigate()` moves the URL and
 /// leaves the old island mounted, which is this codebase's one routing
-/// footgun (CLAUDE.md, "Shell & island navigation").
+/// footgun (AGENTS.md, "Shell & island navigation").
 pub const EV_OPEN: &str = "talebox://open";
 
 /// How long a kind holds its tongue before speaking, so a burst of shares

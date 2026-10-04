@@ -56,7 +56,7 @@
 	import { afterUpdate, onMount, onDestroy, tick } from "svelte";
 	import { get } from "svelte/store";
 	import { fade, slide } from "svelte/transition";
-	import { navigate } from "routing";
+	import { Link, navigate } from "routing";
 	import { at } from "./base";
 	import Tabs from "./Tabs.svelte";
 	import Rail from "./Rail.svelte";
@@ -100,6 +100,7 @@
 	import { delete_shape } from "./refs";
 	import { drops_from_data_transfer, picked } from "./drop_paths";
 	import {
+		VIEWS_PATH,
 		apply_fence,
 		clock_of,
 		create_view,
@@ -1379,7 +1380,14 @@
 					     pulse — the wait's carrier, no sentence owed (`rail.js`'s
 					     `head_parts`, `settling_line`); the box's own crossing
 					     count follows the fence's clause, settling or not. -->
-					<p class="quiet-line">{head_parts_r.said} · <span class="count" class:pulse={settling.length}>{head_parts_r.n}</span>{head_parts_r.kept_out}{head_parts_r.crossing}</p>
+					<p class="quiet-line head-line">
+						<span class="head-said">{head_parts_r.said} · <span class="count" class:pulse={settling.length}>{head_parts_r.n}</span>{head_parts_r.kept_out}{head_parts_r.crossing}</span>
+						<!-- The shelf's own door (`docs/room.md` §1): the room shows one
+						     question; the shelf is where every view is renamed or deleted.
+						     A quiet link on the head line, never a tab in the bar —
+						     `Tabs.svelte` is only the tabs. -->
+						<Link class="shelf-link" to={at(VIEWS_PATH)} title="Every view — rename or delete one">views</Link>
+					</p>
 				{/if}
 				{#if layout_line}
 					<p class="quiet-line">{layout_line}</p>
@@ -1602,6 +1610,26 @@
 		margin: 6px 4px 2px;
 		font-size: 0.85em;
 		color: var(--text-muted);
+	}
+	/* The head line's own door to the shelf (`docs/room.md` §1): the room
+	   shows one question, the shelf is where every view is renamed or
+	   deleted. Quiet, pinned right, never a tab in the bar. */
+	.head-line {
+		display: flex;
+		align-items: baseline;
+		gap: 0.5em;
+	}
+	.head-said {
+		min-width: 0;
+	}
+	.head-line :global(a.shelf-link) {
+		flex: none;
+		margin-left: auto;
+		color: var(--text-muted);
+		text-decoration: none;
+	}
+	.head-line :global(a.shelf-link:hover) {
+		color: var(--text-bright);
 	}
 	/* A settling count's `…` pulses: the wait's carrier, so no sentence is
 	   owed (`rail.js`'s `settling_line`). The grid wave's own reduced-motion

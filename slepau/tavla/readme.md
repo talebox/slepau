@@ -6,8 +6,9 @@ a shell island at `/app/tavla`). It sits in front of any OpenAI-compatible
 backend (llama.cpp et al.) and gives it function calling even when the
 backend has none. Conversations live in a spine of facts
 (`src/conversation/spine.rs`): messages are facts, head/title/effort are
-registers, and the branching Markdown tree (`docs/conversation_format.txt`,
-one folder per user) is the fold's materialized view.
+registers, and the branching Markdown tree (`docs/tavla.md` §1: one markdown
+file per member per conversation, `conversations/<member>/<id>.md`) is the
+fold's materialized view.
 
 A slepau like the others: `auth`'s cookie decides who is asking, nginx (or
 the node's own front door) serves the web dist and routes `/tavla/` here

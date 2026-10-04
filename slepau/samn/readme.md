@@ -1,8 +1,17 @@
-The Samn project here has everything specific to interact with the radio modules.
-This will be the base of operations, the HQ, commander of all nodes. An HQ can also optionally act as a relay, where another HQ project running somewhere else can also manage this HQ and the network. For that we would need to sync states and logs. Perhaps this project could be stateless, that means nodes in the network are shown only once a message has been received from them, that would simplify a lot and make it super rubust, in fact that's what we'll do. Nodes will only check in with HQ periodically, then switch to receive and listen for a small period of time and HQ will have commands queued up that will be sent to the node one by one, Node receives command, does stuff, switches to TX and sends response, repeat... when all commands are done Node won't receive anything and after a period of time it goes to sleep until next sensor reporting interval where it all begins again.
+# samn
 
-This allow for power saving between reporting intervals and a completely headless Node.
-
-This will expose an HTTP api to send to send/receive messages out to the different modules.
-
-Connections happen from HQ to each Node directly, at least for now.
+samn is the antenna: an HTTP slepau that keeps the mesh's pen. It drives a
+CC1101/nRF24 radio over SPI and `/dev/gpiochip0`, queues a command out to a
+node and carries its answer back (`POST /command`, `POST /command/wait`),
+serves the limb previews and the log reads (`GET /{key}`) and a `/stream` of
+pings — all behind `only_supers`, because a radio command is a super's
+business. The hardware half sits behind the crate's `radio` feature, off by
+default (a family node has no radio, and the `samn` bin is skipped without
+it), so `--features samn` is what pays for `linux-embedded-hal`'s subtree.
+Its facts are the antenna's own — `NodeNamed`, `AddressIssued` and
+`ScheduleSet` in a spine scoped `facts = "writer"`: the log never leaves the
+box that owns the radio, and a fact reaching any other door is carried to
+the writer, not folded. Materialization writes the `addresses` and
+`node_ui_data` rows and restates `schedule.txt`; first boot is empty and
+**stateless by design**, the old JSON blob is gone, and a node appears when
+it checks in. What samn logs to sonnerie is a reading, never a fact.

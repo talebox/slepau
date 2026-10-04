@@ -573,7 +573,7 @@
 	 * islands in `show()`, which only the document's `<a>`-click delegator
 	 * calls alongside `navigate()`. A `history.pushState` here would move
 	 * the URL and leave the old island mounted, rendering nothing — the one
-	 * routing footgun this codebase has (CLAUDE.md, "Shell & island
+	 * routing footgun this codebase has (AGENTS.md, "Shell & island
 	 * navigation"). So: click a real anchor and let the shell do its job.
 	 *
 	 * On a page with no delegator — the first-run screen — the same click

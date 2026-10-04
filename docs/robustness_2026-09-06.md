@@ -215,10 +215,12 @@ outruns code.
 - **AUTH-2** [SEC · med-low] — boot folds (max per user) instead of replacing;
   `NotFound`, unreadable and unparsable each keep the table in force with one
   loud line — `74cf170c`.
-- **CHUNK-6** [SEC · med] — **open**: the app's editor pane, `Home.svelte` and
-  the preview `{@html}` a note's raw HTML unsanitized on the app origin; no
-  decision taken (sanitizer, sandboxed iframe, or accept); `preview.html` is
-  dead routing that cannot take the CSP header.
+- **CHUNK-6** [SEC · med] — **open**: the editor pane's `{@html}` preview
+  (`Edit.svelte`, and the standalone `Preview.svelte` mounted by
+  `preview.html`) renders a note's raw HTML on the app origin, cookie in
+  reach; no decision taken (sanitizer, sandboxed iframe, or accept);
+  `/page/{id}`'s sandbox and CSP (`CHUNK-5`) do not cover the app's own
+  doors.
 - **Don't re-litigate:** `chunks_put`'s delete-race unwrap and
   `verify_login`'s corrupt-hash expect kill a task, not the service; the rate
   limiter's keying; admin endpoints re-check the DB; the blacklist rejecting

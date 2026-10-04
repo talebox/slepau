@@ -75,6 +75,13 @@ impl ReachCache {
 	/// refuses one for a key the record doesn't name, keeps it only if its
 	/// `secs` is newer than what is held, and persists the win. `Ok(true)`
 	/// means the cache moved.
+	///
+	/// **Only `#[cfg(test)]` callers offer a card in today** (`family/tests.rs`
+	/// and `family/mod.rs`'s `plan_tests`): the cell opens the cache
+	/// ([`ReachCache::open`]) and [`roads`] reads it, but no production path
+	/// feeds one. The caller that would wire it is the directory/beacon path —
+	/// a peer's beacon handshake, or the directory's `GET /f/{key}/at` —
+	/// handing a verified card here (the NAT'd household's repair, still owed).
 	pub fn accept(
 		&mut self,
 		card: SignedReach,

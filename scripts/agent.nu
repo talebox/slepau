@@ -353,8 +353,13 @@ export def "agent atlas check" [] {
 # a live doc cites resolves, every `path:test_name` citation lands on its file
 # and its name — the rule `slepau/talebox/tests/it/promises.rs` reads `covers`
 # with — and every `Status:` banner carries a date, so a lag is visibly a lag.
-# Dated records, generated output and still-unbuilt plans are named in the
-# script, not guessed at by a pattern. Prints `doc_cites OK`.
+# It also refuses a fenced code block in a doc or a crate readme that teaches a
+# shape `guard_scan.py` bans: a fence is invisible to the Rust walk, and a doc
+# outlives the code it was written beside (the deleted `style.md`'s lesson). It
+# rides in this script rather than a new lane because it is the same walk and
+# the same fence parsing, one more pass over files already read. Dated records,
+# generated output and still-unbuilt plans are named in the script, not guessed
+# at by a pattern. Prints `doc_cites OK`.
 #
 # And the script lane (`scripts/gates/nu_parse.py`): every `*.nu` in the tree
 # parses. A lane script that does not parse fails only when someone runs that

@@ -133,6 +133,9 @@ pub fn router(state: AppState, fence: Fence) -> Router {
 				.layer::<_, std::convert::Infallible>(from_fn(librarian::stream_auth))
 				.layer(short_timeout()),
 		)
+		// The test lane's probe: the it-suite and `web/e2e` read the box's raw
+		// counts here (`ends::stats`); no web app does — the room works from
+		// the snapshot doors.
 		.route(
 			"/stats",
 			get(ends::stats)
@@ -702,7 +705,9 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		)
 		// The history window, cashed in (docs/anchor.md M5): invert op-log
 		// rows — what makes accepting a librarian proposal safe. Logged-in,
-		// and gated inside on the row's own actor.
+		// and gated inside on the row's own actor. No web app calls it yet —
+		// the test lane is its only caller (`anchor_blind_ingest.rs`, and
+		// `canon`'s own tests); kept as the contract it is.
 		.route(
 			&format!("{prefix}/tree/undo"),
 			post(canon::undo).layer(short_timeout()),

@@ -1460,7 +1460,7 @@ mod tests {
 	/// pins the shape (equality on the part's JSON) *and* the cost (the count in
 	/// the serialized message). Before the cut the words stood three times —
 	/// ≈74 KiB of the owner's biggest chat's ≈149 KiB of JSON, per device per
-	/// ping (`.mush/scratch/tavla_recon.md` §4, R1).
+	/// ping.
 	#[test]
 	fn a_text_part_spells_the_words_once() {
 		let t = tree();

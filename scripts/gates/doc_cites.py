@@ -8,10 +8,10 @@ the file exists and the name is in it); this is the same rule for the docs
 themselves, plus paths and banner dates. `docs/ram.md`'s meta-pattern is
 the reason it is a script and not a paragraph.
 
-Three checks over `docs/*.md` at the top level and `AGENTS.md` — not
+Four checks over `docs/*.md` at the top level and `AGENTS.md` — not
 `docs/ui/` or `docs/tales/`, which carry their own conventions. Fenced
-blocks are skipped: an example is not a citation. Everything is a read of
-the tree, so it is fast, local, no cargo and no network.
+blocks are skipped by checks 1-3: an example is not a citation. Everything
+is a read of the tree, so it is fast, local, no cargo and no network.
 
 1. Path citations. A token is a citation when its first segment is a real
    top-level entry and it either ends in a known extension, ends in `/`,
@@ -39,10 +39,30 @@ the tree, so it is fast, local, no cargo and no network.
    visible. `AGENTS.md`'s "Last swept against the tree" line must carry one
    too. Dated records are the named exception in RECORDS.
 
+4. Fenced code blocks may not teach a guard shape `guard_scan.py` bans.
+   The deleted `style.md` is the reason: a doc outlives its code, and a
+   fence is invisible to the Rust gate, so a shape the tree refuses can go
+   on being copied out of a doc for years. One shape and the same regex as
+   `scripts/gates/guard_scan.py` — `.read()`/`.write()`/`.lock()` followed
+   by `.unwrap()`/`.expect()` (`docs/best_practices.md` §4 is the rule) —
+   over every `.md` under `docs/` at any depth and every crate readme
+   (`readme.md`, any case); the same `raw guard:` marker on the shape's
+   line or the line above is the one escape hatch, for a doc quoting the
+   doctrine on purpose. `AGENTS.md` is not walked: it cites code rather
+   than showing it, and the fence rule is about examples.
+
 Prints `doc_cites OK` and exits 0 when clean; otherwise the list and a
 non-zero exit. Run from the repo root: python3 scripts/gates/doc_cites.py .
 """
 import glob, os, re, sys
+
+# The one shape `scripts/gates/guard_scan.py` refuses, kept identical on
+# purpose: a doc's fence and a `.rs` line are the same mistake.
+SHAPE = re.compile(r"\.(?:read|write|lock)\s*\(\s*\)\s*\.(?:unwrap|expect)\s*\(")
+# `.mush`/`.claude` are other checkouts of this tree (agent worktrees);
+# the rest are build output. The same set guard_scan.py skips.
+DOC_SKIP = {"target", "node_modules", ".git", "dist", ".tmp", "out", ".mush", ".claude"}
+RAW_MARK = "raw guard:"
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else "."
 FILES = sorted(glob.glob(os.path.join(ROOT, "docs", "*.md")))
@@ -197,6 +217,22 @@ def paths_of(line):
 	return out
 
 
+def doc_files(root):
+	"""The files check 4 walks: every `docs/**/*.md`, every crate readme."""
+	out = []
+	for base, dirs, files in os.walk(os.path.join(root, "docs")):
+		dirs[:] = [d for d in dirs if d not in DOC_SKIP]
+		out += [os.path.join(base, f) for f in sorted(files) if f.endswith(".md")]
+	for base, dirs, files in os.walk(root):
+		dirs[:] = [d for d in dirs if d not in DOC_SKIP]
+		out += [
+			os.path.join(base, f)
+			for f in sorted(files)
+			if f.lower() == "readme.md"
+		]
+	return sorted(set(out))
+
+
 def lines_of(path):
 	"""The file's lines with fenced blocks blanked, as `(n, text)`."""
 	out, fenced = [], False
@@ -306,7 +342,30 @@ for path in FILES:
 				)
 			)
 
+bad_shapes = []
+for path in doc_files(ROOT):
+	fenced, prev = False, ""
+	for n, line in enumerate(
+		open(path, encoding="utf-8", errors="replace").read().split("\n"), 1
+	):
+		if line.lstrip().startswith(FENCE):
+			fenced, prev = not fenced, line
+			continue
+		if fenced:
+			m = SHAPE.search(line)
+			if m and RAW_MARK not in line and RAW_MARK not in prev:
+				bad_shapes.append((rel(path), n, m.group(0)))
+		prev = line
+
 fail = 0
+if bad_shapes:
+	print(f"# Fenced code blocks teaching a banned guard shape ({len(bad_shapes)})")
+	for f, n, txt in bad_shapes:
+		print(
+			f"{f}:{n}: fenced `{txt})` — guard_scan.py bans this shape; "
+			"use rlock()/wlock()/mlock() (or mark the line `raw guard: …`)"
+		)
+	fail += len(bad_shapes)
 if bad_paths:
 	print(f"# Path citations that do not resolve ({len(bad_paths)})")
 	for f, n, tok in bad_paths:
@@ -323,6 +382,6 @@ if bad_banners:
 		print(f"{f}:{n}: {why}")
 	fail += len(bad_banners)
 if fail:
-	print(f"\ndoc_cites: {fail} unresolved citation(s) — a doc that lies is a bug.")
+	print(f"\ndoc_cites: {fail} finding(s) — a doc that lies is a bug.")
 	sys.exit(1)
 print("doc_cites OK")

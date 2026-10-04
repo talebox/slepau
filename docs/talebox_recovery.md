@@ -154,12 +154,14 @@ pool verify /media/usb/family.tale
 No keys. Not "the keys are optional" — `verify` takes a path and nothing
 else, and works on a laptop that has never heard of your family, off a
 disc mounted read-only. It re-hashes every blob to its address, checks
-the index against the disk, and checks that **one** key signed every
-head.
+the index against the disk, and checks every head's signature: an owner
+dataset against the node key the index carries, and a `release_*` channel
+against the node that carried it and the root-signed document inside
+(the real root check is `import`'s, against your own `release.pub`).
 
-Be clear about what that proved: not that the key is yours. The archive
-carries the public key it was written with, which is what makes a
-keyless check possible, and a forger would carry their own. Write the
+Be clear about what that proved: not that the keys are yours. The
+archive carries the public keys it was written with, which is what makes
+a keyless check possible, and a forger would carry their own. Write the
 `node` line the report prints on the same card as the passphrase;
 comparing them is the step that turns "this archive is internally
 consistent" into "this archive is mine".
@@ -229,8 +231,9 @@ Step 1 must come first. A pool refuses heads signed by a node key it
 does not hold — a fresh box mints its own, and the import lands every
 blob and refuses every head, saying so: *signed by node …, this pool's
 node is …; restore the node key from the recovery kit first*. That
-refusal is the high-water rule and the signature rule doing their jobs,
-not a bug. Restore `keys/` and run it again.
+refusal is the ownership rule doing its job — a head is this pool's
+node's, not merely well-signed — not a bug. Restore `keys/` and run it
+again.
 
 Then start the services. Everything is where it was, with one
 exception: the head cadence dangle below.

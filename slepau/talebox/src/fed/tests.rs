@@ -820,6 +820,86 @@ async fn a_reconnect_asks_for_exactly_what_moved() {
 	);
 }
 
+/// **A channel head rides the beacon like any other.** A `release_*`
+/// dataset keeps no high-water — a channel's rollback protection is the
+/// root-signed document inside its head, so `Heads::accept_locked`'s
+/// channel arm returns before the write — and a beacon that read
+/// `high.json` anyway advertised 0 on a fresh pool, dropping the channel
+/// from the map entirely, or a stale number a box that ran an older build
+/// had left on disk. [`Node::heard`] only answers for the datasets a
+/// peer's beacon names, so either way a channel's heads never crossed the
+/// wire. This is the re-sync the bug cost.
+#[test]
+fn a_channel_head_rides_the_beacon_like_any_other() {
+	let (mut a, mut b) = (Box_::new("channel_a"), Box_::new("channel_b"));
+	let signed = doc_of(&a, &b, 1, None);
+	let na = a.open(&signed);
+	let nb = b.open(&signed);
+
+	// A believable `release_stable` head on each box, built the way pool's
+	// own channel fixture builds one
+	// (`pool::tests::a_channel_head_at_a_huge_seq_wedges_nothing`): anyone
+	// may *carry* a channel head, and accept takes it at a free sequence.
+	let carrier = NodeKey::mint();
+	let at = |seq: u64| {
+		carrier.sign(Head {
+			format: HEAD_FORMAT,
+			dataset: "release_stable".into(),
+			manifest: Address::of(&seq.to_le_bytes()),
+			seq,
+			secs: 0,
+			key_epoch: 0,
+			applied: Applied::default(),
+		})
+	};
+	na.heads.accept(&at(3)).unwrap();
+	nb.heads.accept(&at(5)).unwrap();
+
+	// The premise, and the whole bug: a channel never keeps a high-water.
+	assert_eq!(
+		na.heads.high_water("release_stable").unwrap().seq,
+		0,
+		"a channel's accept never writes high.json"
+	);
+	assert_eq!(
+		na.beacon().heads.get("release_stable").copied(),
+		Some(3),
+		"the beacon advertises the channel's newest head, not a high-water \
+		 that isn't there"
+	);
+
+	// …so a peer ahead on the channel answers with its newer head. Before
+	// the fix the channel was absent from `ours`, `datasets_behind` never
+	// named it, and nothing was sent at all.
+	let ours = na.beacon();
+	let answered: Vec<u64> = nb
+		.heard(&a.name, &ours)
+		.iter()
+		.filter_map(|m| match m {
+			Wire::Head(h) if h.head.dataset == "release_stable" => Some(h.head.seq),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(
+		answered,
+		vec![5],
+		"the peer's newer channel head is exactly what a channel is for"
+	);
+
+	// A stale `high.json` a box that ran an older build left behind must not
+	// outvote the heads on disk either.
+	fs::write(
+		a.pool_root().join("heads/release_stable/high.json"),
+		br#"{"seq":2}"#,
+	)
+	.unwrap();
+	assert_eq!(
+		na.beacon().heads.get("release_stable").copied(),
+		Some(3),
+		"a legacy channel high-water is not the channel's number"
+	);
+}
+
 // ── the family key, over the wire ──────────────────────────────────
 
 /// A doc naming `a` as root and the others at `tier`, signed by the fixture

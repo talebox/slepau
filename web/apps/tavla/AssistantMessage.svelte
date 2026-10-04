@@ -12,7 +12,8 @@
 	import GutterAct from "./GutterAct.svelte"
 	import MsgSlot from "./MsgSlot.svelte"
 	import Work from "./Work.svelte"
-	import { acts_of, side_of, stamp_said } from "./lib/acts.js"
+	import Clamp from "./Clamp.svelte"
+	import { acts_of, stamp_said } from "./lib/acts.js"
 	import { press } from "./lib/press.js"
 	/** **Her own hue** (`@utils/identity::box_hue_of($assistant_name)`): where she is
 	 *  one of a room's voices her plate is the pane's plate with her hue mixed in
@@ -42,6 +43,17 @@
 	export let picking = false
 	export let picked = false
 	export let on_pick = () => {}
+	/** **How far her answer's body is opened** — a step count by node key, the fold
+	 *  at 0 (`App.svelte::long_steps`, `lib/long.js`) — so a settle, a re-slice or a
+	 *  window cannot fold a row the reader opened. */
+	export let long_step = 0
+	/** A tap on this answer's fold (`Clamp.svelte`'s `Show more`): the App steps this
+	 *  row's key up one. */
+	export let on_more = () => {}
+	/** **The jump's own expander**, handed on to the reply bar's target
+	 *  (`MsgSlot.svelte` → `lib/jump.js::to_node`): a landing opens the row it lands
+	 *  on, because a clamped stub is no landing. */
+	export let on_expand = null
 
 	/** What the box's own answer can be asked for (`lib/acts.js`): behind the
 	 *  gutter `⋯` and the right-click — Copy, Retry, Delete. */
@@ -51,8 +63,6 @@
 	 *  that drew it is the one witness that can say which pictures are drawings —
 	 *  a record cannot be asked what it is. */
 	$: charts = chart_ids_of(msg)
-	/** The document column keeps its own edge wherever it stands. */
-	$: side = side_of(msg, { in_room: $in_room, mine: false })
 	$: press_params = { picking, on_menu: on_acts, on_pick }
 
 	// ── The letter reveal (lib/reveal.js) ────────────────────────────
@@ -172,7 +182,7 @@
 	     her own dim lyre (`MsgSlot`'s `box`), so a room's run head pays one line
 	     for two facts. -->
 	<div class="head">
-		<MsgSlot {msg} {stated} box={true} who={owes_name ? $assistant_name || msg.name : ""} />
+		<MsgSlot {msg} {stated} box={true} who={owes_name ? $assistant_name || msg.name : ""} expand={on_expand} />
 
 		<!-- **Her work, as one line** (the owner's ask, 2026-09-28: *reasoning should
 		     be shown only when asked/clicked/tapped*, and a call is *just the model
@@ -200,28 +210,62 @@
 		     twice (the message's own words are `.msg .bubble`'s — the pixel lane
 		     lists them so, `web/e2e/pixels/tavla.mjs`). -->
 		<div class="plate">
-			{#each words as part}
-				<!-- Her words — before a call, after it, or the answer itself — are the
-				     answer's own prose and stand in the flow (`docs/tavla.md` §0): what she
-				     says between two calls is not work, it is her talking to you.
-				     Keyed by where the block starts: a finished block keeps its DOM
-				     (an inlined chart, a copy button) while the text grows; only the
-				     block whose html changed is re-injected. -->
-				<div class="bubble md" use:inline_charts={charts} use:copy_code>
-					{#each render_md_blocks(part) as block (block.key)}
-						{#if part.fence && block.key === part.fence.at}
-							<!-- **The fence being written, drawn and not injected**: its text child is
-							     the reveal's own prefix of the code, so a frame is a text node — the
-							     `<pre>` is never thrown away, the code keeps its place and its own
-							     horizontal scroll, and the copy button is not rebuilt with it. -->
-							<pre><code class={part.fence.lang ? `language-${part.fence.lang}` : null}>{shown}</code></pre>
-						{:else}
-							{@html block.html}
-						{/if}
-					{/each}
-				</div>
-			{/each}
+			<!-- **The fold wraps her words and nothing else** (`Clamp.svelte`,
+			     `lib/long.js`): her thinking and her calls are the strip above (a tap's
+			     own ledger, capped and scrolled where it stands), and the pictures are
+			     the band below — what folds is the prose, by the drawn height.
+
+			     **The wrapper is not a `.bubble`** either, and it draws no plate: the
+			     parts stay the plate's colour and the parts' own selectors stay true. -->
+			<Clamp msg={msg} step={long_step} on_more={on_more}>
+				{#each words as part}
+					<!-- Her words — before a call, after it, or the answer itself — are the
+					     answer's own prose and stand in the flow (`docs/tavla.md` §0): what she
+					     says between two calls is not work, it is her talking to you.
+					     Keyed by where the block starts: a finished block keeps its DOM
+					     (an inlined chart, a copy button) while the text grows; only the
+					     block whose html changed is re-injected. -->
+					<div class="bubble md" use:inline_charts={charts} use:copy_code>
+						{#each render_md_blocks(part) as block (block.key)}
+							{#if part.fence && block.key === part.fence.at}
+								<!-- **The fence being written, drawn and not injected**: its text child is
+								     the reveal's own prefix of the code, so a frame is a text node — the
+								     `<pre>` is never thrown away, the code keeps its place and its own
+								     horizontal scroll, and the copy button is not rebuilt with it. -->
+								<pre><code class={part.fence.lang ? `language-${part.fence.lang}` : null}>{shown}</code></pre>
+							{:else}
+								{@html block.html}
+							{/if}
+						{/each}
+					</div>
+				{/each}
+			</Clamp>
+			<!-- **The mark hugs the plate** — the answer's own block (`index.scss`):
+			     in a room the plate hugs the left and the mark goes outside its top
+			     right, 10px out, on the side that faces the middle of the conversation;
+			     in her own 1:1 the plate is the row's whole width, so the mark keeps
+			     the row's own corner instead (nothing stands beside a full-width
+			     column). -->
+			<GutterAct
+				{items}
+				open={menu_open}
+				say={stamp_said(msg, { in_room: $in_room, mine: false })}
+				{on_acts}
+			/>
 		</div>
+	{:else}
+		<!-- **No plate at all** — her answer with no words is her ledger of calls
+		     (`.head` alone, `Work.svelte`), and an answer carrying only files is the
+		     band below, which runs the column's whole width as her prose does
+		     (`MediaBand.svelte`): neither gives the mark a lane to stand in, so it
+		     keeps the row's own corner (`index.scss`). Either way the mark is drawn:
+		     an answer that can be acted on says so. -->
+		<GutterAct
+			{items}
+			open={menu_open}
+			say={stamp_said(msg, { in_room: $in_room, mine: false })}
+			{on_acts}
+		/>
 	{/if}
 
 	{#if msg.attachments?.length}
@@ -243,15 +287,4 @@
 			⚠ the tool results above are no longer in the model's context
 		</div>
 	{/if}
-
-	<!-- The answer's own facts are drawn above it (`MsgSlot`, the article's own
-	     first line); the gutter mark and the right-click are the acts.
-	     (`GutterAct.svelte`, `lib/press.js`). -->
-	<GutterAct
-		{items}
-		{side}
-		open={menu_open}
-		say={stamp_said(msg, { in_room: $in_room, mine: false })}
-		{on_acts}
-	/>
 </article>

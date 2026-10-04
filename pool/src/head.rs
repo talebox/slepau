@@ -52,6 +52,58 @@ pub const MANIFEST_FORMAT: u32 = 1;
 /// and no version mismatch ever reads as one.
 pub const HEAD_FORMAT: u32 = 3;
 
+/// **A head that isn't [`HEAD_FORMAT`] is refused by version, never by
+/// signature** — the why is at the constant. Shared by
+/// [`SignedHead::verify_any`] and [`format_verdict`]'s pre-parse so one
+/// sentence covers both.
+///
+/// There is no compat reader behind this: the clean-install rule
+/// (`docs/family_services.md`) says an old layout is *said*, not read.
+pub fn check_format(format: u32) -> PoolResult<()> {
+	if format > HEAD_FORMAT {
+		return Err(PoolError::FromTheFuture {
+			what: "head",
+			found: format,
+			understood: HEAD_FORMAT,
+		});
+	}
+	if format < HEAD_FORMAT {
+		return Err(PoolError::Format(format!(
+			"A head at format {format} is older than the only layout this build writes \
+			 (format {HEAD_FORMAT}); upgrade the box that wrote it."
+		)));
+	}
+	Ok(())
+}
+
+/// Just enough of a head to read its format, for a head this build may not
+/// be able to parse at all — the same move `release::FormatPeek` makes one
+/// format over.
+#[derive(Deserialize)]
+struct FormatPeek {
+	head: FormatOnly,
+}
+
+#[derive(Deserialize)]
+struct FormatOnly {
+	#[serde(default)]
+	format: u32,
+}
+
+/// The version verdict on raw head JSON, *before* the whole head is parsed.
+///
+/// Serde reports the older layout as `missing field 'ops'`, which reads as
+/// corruption; the truth is a format question, and corruption is a different
+/// remedy from an upgrade. [`Heads::read`] and `exit::read_heads` both ask
+/// here first, so a head from another build is refused by version in one
+/// voice — and nothing builds a compat reader for it (the clean-install
+/// rule, `docs/family_services.md`).
+pub fn format_verdict(bytes: &[u8]) -> Option<PoolError> {
+	serde_json::from_slice::<FormatPeek>(bytes)
+		.ok()
+		.and_then(|peek| check_format(peek.head.format).err())
+}
+
 /// The top of the sequence space a head may actually use — everything above
 /// is a reserved band, refused at accept.
 ///
@@ -85,6 +137,26 @@ pub struct Manifest {
 	/// Plaintext length, checked on reassembly.
 	pub len: u64,
 	pub chunks: Vec<Address>,
+}
+
+impl Manifest {
+	/// [`MANIFEST_FORMAT`]'s one parse — every reader of a manifest goes
+	/// through here, so a newer layout is refused in one voice. `Pool` calls
+	/// it through `Pool::manifest_at`; offline `verify`, which has no pool and
+	/// no keyring, calls it directly for a release document it reassembles
+	/// itself.
+	pub fn parse(bytes: &[u8]) -> PoolResult<Self> {
+		let manifest: Self = serde_json::from_slice(bytes)
+			.map_err(|e| PoolError::Format(format!("manifest: {e}")))?;
+		if manifest.format > MANIFEST_FORMAT {
+			return Err(PoolError::FromTheFuture {
+				what: "manifest",
+				found: manifest.format,
+				understood: MANIFEST_FORMAT,
+			});
+		}
+		Ok(manifest)
+	}
 }
 
 /// **What the pen applied, and the per-author marks the seal covers** —
@@ -445,23 +517,10 @@ impl SignedHead {
 		if !enrolled.contains(&self.node) {
 			return Err(PoolError::Signature("Head signed by an unenrolled node"));
 		}
-		if self.head.format > HEAD_FORMAT {
-			return Err(PoolError::FromTheFuture {
-				what: "head",
-				found: self.head.format,
-				understood: HEAD_FORMAT,
-			});
-		}
-		// Only one head layout is written now; an older one is refused by
-		// **version** too, so a mixed-version family gets a release to finish
-		// rather than a signature that "does not verify".
-		if self.head.format < HEAD_FORMAT {
-			return Err(PoolError::Format(format!(
-				"A head at format {} is older than the only layout this build writes \
-				 (format {HEAD_FORMAT}); upgrade the box that wrote it.",
-				self.head.format
-			)));
-		}
+		// A head at another format is refused by **version**, never by
+		// signature: a mixed-version family gets a release to finish rather
+		// than a key bug at midnight. See [`check_format`].
+		check_format(self.head.format)?;
 		if self.head.key_epoch != 0 {
 			return Err(PoolError::FromTheFuture {
 				what: "head key epoch",
@@ -1186,6 +1245,13 @@ impl Heads {
 			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded::Absent),
 			Err(e) => return Err(PoolError::Io(format!("{path:?}: {e}"))),
 		};
+		// A head at another format is refused by version *before* the full
+		// parse: serde calls the older layout "missing field `ops`", which
+		// reads as corruption, and corruption is a different remedy from the
+		// format question it is (see [`format_verdict`]).
+		if let Some(refusal) = format_verdict(text.as_bytes()) {
+			return Ok(Loaded::Unbelievable(refusal.to_string()));
+		}
 		let signed: SignedHead = match serde_json::from_str(&text) {
 			Ok(signed) => signed,
 			Err(e) => return Ok(Loaded::Unbelievable(format!("not a head: {e}"))),

@@ -34,13 +34,37 @@ const TITLE_CHARS: usize = 50;
 /// a glance, not the message (`docs/tavla.md` §3).
 const PREVIEW_CHARS: usize = 80;
 
-/// **What the box answers as** (`docs/tavla.md` §0): what the household calls
-/// its model, and behind it what the assistant calls itself — the name of the
-/// row the `thinking` binding asks, never its address, and never a knob key the
-/// web would have to know. Read now rather than at boot, so a super who points
-/// the thinking model elsewhere, or renames the assistant, is heard on the next
-/// view.
+/// **What the box answers as** (`docs/tavla.md` §0): the name the household
+/// gave her (`assistant.name` — the settings screen's *Its name*), and behind
+/// it the name of the row the `thinking` binding asks, so a box nobody named
+/// is still called something rather than nothing. Never an address, and never
+/// a knob key the web would have to know. Read now rather than at boot, so a
+/// super who renames her is heard on the next view.
+///
+/// **One box, one name.** Everything else already calls her this: the prompt
+/// tells her so (`proxy::system_prompt`), the mention parse looks for it
+/// (`proxy::mentions`), the notification sentence says it and the settings
+/// screen shows it — so the transcript draws it too. The *model* behind her is
+/// a different question ([`model_name`]): a household names its model
+/// `llm-big` and its assistant `Lyra`.
 pub fn assistant_name() -> String {
+	let called = knobs::text("assistant.name");
+	if called.is_empty() {
+		model_name()
+	} else {
+		called
+	}
+}
+
+/// **The model behind her** — the name of the row the `thinking` binding asks,
+/// falling back to what the assistant is called when that row has no name.
+///
+/// A different question from [`assistant_name`], and the reason both exist:
+/// the empty state names the model a new chat will think with
+/// (`socket::user_view`'s `model`), while every message wears her own name.
+/// Read now rather than at boot, so a super who points the thinking model
+/// elsewhere is heard on the next view.
+pub fn model_name() -> String {
 	let named = match models::ask(models::THINKING) {
 		models::Asked::Model(row) => row.name,
 		_ => String::new(),
@@ -195,22 +219,25 @@ pub struct ReplyView {
 	/// The target's speaker, in the transcript's own spelling ([`speaker_name`]);
 	/// `null` when gone.
 	pub author: Option<String>,
-	/// One line of the target's words — its first file's name when it has none —
-	/// `null` when gone. A **preview, never a stand-in**.
+	/// One line of the target's words as a person reads them
+	/// ([`preview_of`]: a picture says its own alt words, not its URL) — its
+	/// first file's name when it has none — `null` when gone. A **preview,
+	/// never a stand-in**.
 	pub preview: Option<String>,
 }
 
-/// **One line of a message**, as a preview: its words, or the name of its
-/// first file when it said none. The rule a drawer's last line, a reply bar
-/// (`reply_view`) and the prompt's reply quote (`proxy::quote_line`) all read,
-/// with `max` for how much of it fits the place it is going.
+/// **One line of a message**, as a preview: its words as a person reads them
+/// ([`readable_markdown`]), or the name of its first file when it said none.
+/// The rule a drawer's last line, a reply bar (`reply_view`) and the prompt's
+/// reply quote (`proxy::quote_line`) all read, with `max` for how much of it
+/// fits the place it is going.
 pub fn preview_of(message: &Message, max: usize) -> String {
 	message
 		.content
 		.as_deref()
 		.map(str::trim)
 		.filter(|c| !c.is_empty())
-		.map(|c| truncate_preview(c, max))
+		.map(|c| truncate_preview(readable_markdown(c).trim(), max))
 		.or_else(|| {
 			message
 				.attachments
@@ -218,6 +245,58 @@ pub fn preview_of(message: &Message, max: usize) -> String {
 				.map(|file| truncate_preview(file.name.trim(), max))
 		})
 		.unwrap_or_default()
+}
+
+/// A picture that wrote no alt text, in a preview ([`readable_markdown`]).
+const PICTURE: &str = "a picture";
+
+/// **What a person reads in a line of markdown** — the words a preview is cut
+/// from: an image embed says its own alt words (`![a cat](url)` → `a cat`, and
+/// [`PICTURE`] when it wrote none), a link says its text (`[docs](url)` →
+/// `docs`), and anything else is left exactly as it was written.
+///
+/// The models write pictures as markdown — `gen_image`'s answer *is*
+/// `![title](url)` — so a preview that took the line whole showed a URL and cut
+/// it mid-path (the owner's report, 2026-10-04: a reply bar quoting
+/// `![young woman …](/kurji/ragil_hurur_sojif_ju…`).
+fn readable_markdown(line: &str) -> String {
+	let chars: Vec<char> = line.chars().collect();
+	let mut out = String::new();
+	let mut at = 0;
+	while at < chars.len() {
+		let image = chars[at] == '!' && chars.get(at + 1) == Some(&'[');
+		let open = if image { at + 1 } else { at };
+		if chars[at] == '[' || image {
+			let close = chars
+				.iter()
+				.skip(open + 1)
+				.position(|c| *c == ']')
+				.map(|at| at + open + 1);
+			let shut = close.and_then(|close| {
+				(chars.get(close + 1) == Some(&'(')).then(|| {
+					chars
+						.iter()
+						.skip(close + 2)
+						.position(|c| *c == ')')
+						.map(|at| at + close + 2)
+				})
+			});
+			if let (Some(close), Some(Some(shut))) = (close, shut) {
+				let label: String = chars[open + 1..close].iter().collect();
+				let label = label.trim();
+				if !label.is_empty() {
+					out.push_str(label);
+				} else if image {
+					out.push_str(PICTURE);
+				}
+				at = shut + 1;
+				continue;
+			}
+		}
+		out.push(chars[at]);
+		at += 1;
+	}
+	out
 }
 
 /// Resolve one `reply_to` against the keys this view folds.
@@ -425,7 +504,7 @@ pub fn title(tree: &ConversationTree) -> String {
 		.find(|m| m.role == Role::User);
 	let said = first
 		.and_then(|m| m.content.as_deref())
-		.map(|c| truncate_preview(c.trim(), TITLE_CHARS))
+		.map(|c| truncate_preview(readable_markdown(c.trim()).trim(), TITLE_CHARS))
 		.filter(|t| !t.is_empty());
 	if let Some(said) = said {
 		return said;
@@ -514,7 +593,7 @@ fn fold_span(
 				current = Some(ViewMessage {
 					role: ViewRole::User,
 					author: node.author.clone(),
-					name: named(&assistant, msg.role, &node.author),
+					name: named(assistant, msg.role, &node.author),
 					content: msg.content.clone().unwrap_or_default(),
 					node: node.key.clone(),
 					at: node.timestamp,
@@ -523,14 +602,14 @@ fn fold_span(
 					reply: msg
 						.reply_to
 						.as_deref()
-						.map(|key| reply_view(tree, key, &drawn, &assistant)),
+						.map(|key| reply_view(tree, key, drawn, assistant)),
 				});
 			},
 			Role::Assistant => {
 				let a = current.get_or_insert_with(|| ViewMessage {
 					role: ViewRole::Assistant,
 					author: node.author.clone(),
-					name: named(&assistant, msg.role, &node.author),
+					name: named(assistant, msg.role, &node.author),
 					content: String::new(),
 					node: node.key.clone(),
 					at: node.timestamp,
@@ -578,7 +657,7 @@ fn fold_span(
 				a.node = node.key.clone();
 				a.at = node.timestamp;
 				a.author = node.author.clone();
-				a.name = named(&assistant, msg.role, &node.author);
+				a.name = named(assistant, msg.role, &node.author);
 				// The box attaches nothing to its own words, but a fork or a
 				// foreign writer could: dropping them here would be the view
 				// lying about what the message said.
@@ -599,7 +678,7 @@ fn fold_span(
 					a.node = node.key.clone();
 					a.at = node.timestamp;
 					a.author = node.author.clone();
-					a.name = named(&assistant, msg.role, &node.author);
+					a.name = named(assistant, msg.role, &node.author);
 				}
 			},
 		}
@@ -1586,6 +1665,30 @@ mod tests {
 		let mine = spoken(mine);
 		assert!(!unread(&mine, Some(key(0)), "anna"), "her own second line");
 		assert!(unread(&mine, Some(key(0)), "bo"), "but not to the room");
+	}
+
+	/// **A preview says what a person reads**, not the markdown that drew it:
+	/// a picture says its own alt words, an alt-less one says `a picture`, a
+	/// link says its text, and words that were only words are left alone (the
+	/// owner's report, 2026-10-04: a reply bar quoting an image embed showed
+	/// `![young woman …](/kurji/ragil_hurur_sojif_ju…`).
+	#[test]
+	fn a_preview_reads_a_picture_as_its_own_words() {
+		let of = |content: &str| preview_of(&Message::user(content), PREVIEW_CHARS);
+		assert_eq!(
+			of("![a young woman leaning back in a chair](/kurji/ragil_hurur_sojif_ju)"),
+			"a young woman leaning back in a chair"
+		);
+		assert_eq!(of("![](/kurji/ragil)"), "a picture");
+		assert_eq!(of("see [the docs](/docs) now"), "see the docs now");
+		assert_eq!(of("plain words"), "plain words");
+		assert_eq!(
+			of("look at this ![a bare tree](/kurji/abc)"),
+			"look at this a bare tree"
+		);
+		// A message that said nothing still names its file.
+		let file_only = Message::user("").with_attachments(vec![file("cat.png")]);
+		assert_eq!(preview_of(&file_only, PREVIEW_CHARS), "cat.png");
 	}
 
 	/// **The newest word** a row previews: the newest message on the head path —

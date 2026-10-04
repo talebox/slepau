@@ -12,10 +12,12 @@
  * placed outside the plate, on the side that faces the middle of the
  * conversation (the human's later ruling: left of a bubble on the right,
  * right of one on the left, in the lane an answer's column keeps at its inner
- * edge) — and the acts live **behind the hand**: a small `⋯` floating in the
- * message's outer gutter on a desk, a right-click anywhere on it, and, on a
- * finger, *selection mode* from the header's `⋯` (tap messages to pick them;
- * the header turns into the selection surface). There is no per-message line.
+ * edge) — and the acts live **behind the hand**: a small `⋯` at the message's
+ * own block's top corner on a desk (the side facing the middle of the
+ * conversation, ~10px out — `GutterAct.svelte`, `index.scss`), a right-click
+ * anywhere on it, and, on a finger, *selection mode* from the header's `⋯` (tap
+ * messages to pick them; the header turns into the selection surface). There is
+ * no per-message line.
  *
  * The states keep the time's slot, as marks: a queued message wears a clock,
  * a refused one a red `!`, and the sentences are a `title`/`aria-label` away
@@ -56,8 +58,16 @@ export function mine_of(msg, { in_room = false, me = "" } = {}) {
 /**
  * Which side a message stands on: a person's bubble follows its author (mine
  * right, somebody else's left — `docs/tavla.md` §0), and the box's own words
- * are the document column, so its acts keep the column's own edge wherever
- * they stand. The gutter `⋯` is placed by this.
+ * are the document column, so they answer `right` wherever they stand.
+ *
+ * **The drawing does not ask this any more.** The gutter `⋯` is placed by the
+ * *row's own shape* in the sheet (`index.scss` — her 1:1 mark keeps the row's
+ * corner while her words stand on the left), and the article's own alignment
+ * (`.msg.user`'s `align-items`) is what stands a bubble on its side. This is
+ * the model's answer to the question, and `acts.test.js` holds it to that: the
+ * one caller it had was the mark's `side` prop (`GutterAct.svelte`), which the
+ * owner's 2026-10-04 ruling took away — the mark hugs the block, so its corner
+ * is the *block's* to say.
  */
 export function side_of(msg, { in_room = false, mine = false } = {}) {
 	if (!in_room || msg?.role === "assistant") return "right"

@@ -234,10 +234,19 @@ const idA = quint()
 const idB = quint()
 // A `clients.mjs` note: v2 bytes — line 1 is the title, and the block at
 // the tail carries the claim (`docs/notes.md`). The shell's whole-value
-// door is the one `store.js` used to take for a create; the field patch is
-// the webview lane's to drive.
+// door is the mount's and the raw editor's, bytes the node takes as they
+// stand — online, a create too.
 const noteA = note(idA, "At home", "written online\n")
-const noteB = note(idB, "On the train", "written with the door dark\n")
+// B is created the way both field clients create a note: **a field patch**
+// under a client-minted id, no base (`docs/offline.md`, "Creates —
+// client-minted, journaled"), so the box assembles the note where the
+// bytes are. A whole value is somebody's bytes and the notes overlay reads
+// no row out of those (`app/src-tauri/src/core/mod.rs::cached_notes`).
+const fieldsB = {
+	title: "On the train",
+	body: "written with the door dark\n",
+	parents: [],
+}
 
 before(async () => {
 	assert.ok(BIN, "E2E_APP_BIN must point at the app_headless binary")
@@ -391,12 +400,25 @@ test("door dark: an offline create still shows in views/notes", async () => {
 		what: "the shell to notice the door is dark",
 	})
 
-	// The create lands in the journal — Ok means durably queued
-	const created = await shell.request(`chunks/${idB}/value`, { value: noteB })
+	// The shell takes the write — and the journal's own word is the `pending`
+	// event that follows, the same signal the app's widget reads
+	// (`pending$`, `@stores/bridge.ts`). The list's overlay row is built from
+	// the journal's resources (`core/mod.rs::cached_notes`), so *that* is
+	// what "the create has landed" means before a read may lean on it.
+	const mark2 = shell.mark()
+	const created = await shell.request(`chunks/${idB}/patch`, {
+		value: JSON.stringify(fieldsB),
+	})
 	assert.equal(
 		created.type,
 		"Ok",
 		`an offline create is still a create: ${JSON.stringify(created)}`
+	)
+	await shell.waitFor(
+		(e) =>
+			e.event === "pending" &&
+			(e.resources ?? []).includes(`chunks/${idB}/patch`),
+		{ since: mark2, what: "the journal to hold the queued create" }
 	)
 
 	// …and the next views/notes read is served (not an error, not a hang),
@@ -412,9 +434,14 @@ test("door dark: an offline create still shows in views/notes", async () => {
 	const fresh = notes.find((row) => row.id === idB)
 	assert.ok(fresh, `views/notes carries the offline create: ${JSON.stringify(notes)}`)
 	assert.match(
-		String(fresh.body ?? fresh.value),
+		String(fresh.props?.title),
 		/On the train/,
-		"with a preview row"
+		"with the title the create was made with"
+	)
+	assert.match(
+		String(fresh.body ?? fresh.value),
+		/with the door dark/,
+		"and the body's preview"
 	)
 	assert.ok(
 		notes.some((row) => row.id === idA),

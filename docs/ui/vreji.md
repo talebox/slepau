@@ -75,14 +75,20 @@ landing crossfades the trace into the three lines. The poll never re-performs it
 
 The verdict line carries `/vreji/safety`'s headline and dot, plus the last
 backup's age. Expanded it is a **drawer, not a takeover**, two columns on desktop:
-the server's `checks` as three dot-lines (backup, damage, disk), the machine's
-history beside them — sentence-first with sparklines:
+the server's `checks` as two dot-lines (backup, damage) with the disk's line
+under them (no dot: the screen doesn't judge it), the machine's history beside
+them — sentence-first with sparklines:
 
 - **Peer up/down lanes** — the uptime-lane trick below.
-- **Growth and disk** — `pool_seal` bytes over time and the hourly `node_disk`
+- **Growth and disk** — `pool_seal:<dataset>` bytes over time (`pool_seal%`,
+  the whole family, since each service seals its own dataset) and the hourly `node_disk`
   sampler: *"your tale is 12 GB, +300 MB this month"*, *"38 GB free, shrinking
   ~2 GB/month"* — the most caretaker number there is.
-- **Marks** — seals, scrubs (corrupt in red), gc, updates and rollbacks, boots.
+- **Marks** — seals, scrubs (corrupt in red), gc, updates, rollbacks, a note
+  that won't heal, boots. A family's mark (`pool_seal:<dataset>`) earns its
+  line without naming its dataset — three lanes seal minutes apart, so the lane
+  would split one `sealed a backup ×40` into three — and the shortfall is no
+  mark at all: it is the checks' line (`history.js::mark_of`).
 
 **The uptime-lane trick.** A lane per peer, lit where alive, dark where not. No
 uptime feature, no state machine, no stored spans: the beacons ride the 20s ping
@@ -227,7 +233,10 @@ slepau, plus four *machine* pseudo-services — `pool`, `fed`, `release`, `node`
 (the box's own vitals, `node_disk`) — excluded from the Alive canvas and owned by
 the Safe band; samn's records carry their `samn_` prefix. Renames are append-time
 only, and a renamed key's old rows are **not** folded in — the key is exactly
-what is written (the compatibility rule, `docs/timeline.md`).
+what is written (the compatibility rule, `docs/timeline.md`). A **per-dataset**
+node record carries the dataset as the key's suffix — `pool_seal:<dataset>`,
+`pool_shortfall:<dataset>` — because its five columns are all numbers, and a
+reader asking for the box's seals means the whole family, never one lane.
 
 The writing rules:
 
@@ -238,10 +247,20 @@ The writing rules:
   `auth_invite_redeem_error`, never one shared key.
 - A byte count is bytes *moved* (kurji's `media_get` writes what the request
   served); an event that must survive an `exec` writes through `log_node_now`.
-- A service marks its own start (`<service>_boot`), and the box's samplers write
-  node records: `node_disk` hourly (disk earns its sampler — "am I running out?"
-  is a family question), `pool_gc_skipped` when a pass skips a carrier head it
-  can't resolve, `media_orphans` per boot sweep.
+- A service marks its own start (`<service>_boot`), and a lane's whole
+  life is rows: `<service>_boot_try` committed *before* its port binds (a
+  lane that never came up is then a row rather than an absence),
+  `<service>_boot` when it comes up — whose third column is what the life
+  before it left behind, `LIFE_NO_GOODBYE` being the crash record, since a
+  crash cannot write its own — `<service>_boot_error` when its build died,
+  and `<service>_exit` when it reaches its teardown. The box's samplers
+  write node records too: `node_disk` hourly (disk earns its sampler — "am I
+  running out?" is a family question), `pool_gc_skipped` when a pass skips a
+  carrier head it can't resolve, `media_orphans` per boot sweep, and
+  `chunk_unhealable` (the note's id, and the conflict copies this box had
+  counted when it spoke) once one note has forked past the threshold
+  (`slepau/chunk/src/unhealable.rs`) — one row per note, however many forks
+  follow, because the log is what remembers it.
 - vreji logs its own reads (`vreji_query`), coalesced at the writer: one record per
   actor per minute, the `fed_fence` precedent.
 - Logging never kills business logic: writes funnel to one batching task, with no

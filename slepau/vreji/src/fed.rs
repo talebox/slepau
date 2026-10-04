@@ -29,8 +29,11 @@
 //! `fed_beacon`'s fourth column is the **highest** head across every log
 //! the peer carries, because five columns don't hold a map — the author
 //! whose log that mark belongs to is not in the row. Replica currency
-//! therefore reads against this box's own `pool_seal` history, so the one
-//! author its sentence can name is this box: "kilim is behind your log".
+//! therefore reads against this box's own `pool_seal:<dataset>` history —
+//! every dataset's, because the peer's number is the highest head *across
+//! every log it carries* and a ruler of one lane would not be comparable to
+//! it — so the one author its sentence can name is this box: "kilim is
+//! behind your log".
 //! Per-author marks — "this box is behind tuvok's log" — are Wave 2's
 //! engine work, not something invented here.
 //!
@@ -75,7 +78,7 @@ use pool::{
 	scrub::HealResult,
 };
 use serde::Serialize;
-use sonnerie::{DatabaseReader, Record};
+use sonnerie::{DatabaseReader, Record, Wildcard};
 
 use crate::safety::{POOL_SEAL, pretty_secs};
 
@@ -229,8 +232,9 @@ pub fn log_heal(r: &HealResult) {
 ///
 /// Column 3 is the **highest head across every log the peer carries**, not
 /// a per-author mark: the beacon has a map, the row doesn't. It is read
-/// against this box's own `pool_seal` history, so that is the log replica
-/// currency can name — "kilim is behind your log". How far behind *this
+/// against this box's own `pool_seal:<dataset>` history, so that is the log
+/// replica currency can name — "kilim is behind your log". How far behind
+/// *this
 /// box* is on tuvok's log needs per-author marks, which Wave 2's engine
 /// lands; the screen does not fake it.
 ///
@@ -350,14 +354,73 @@ pub fn newest_node(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
 	})
 }
 
-/// The node records under `key` from `since` on, oldest first — a
-/// window's worth ([`HISTORY_WINDOW_SECS`]), never everything ever written.
-pub fn node_records(db: &DatabaseReader, key: &str, since: u64) -> Vec<(u64, [u64; 5])> {
-	let mut records = node_stream(db, key)
-		.filter(|(at, _)| *at >= since)
-		.collect::<Vec<_>>();
-	records.sort_unstable_by_key(|(time, _)| *time);
-	records
+/// A **per-dataset** node-record family — the keys `<record>:<dataset>` a
+/// record like [`crate::safety::POOL_SEAL`] is written under, one row per
+/// dataset ([`common::init::backup`]).
+///
+/// The dataset is in the key and not a column because a node record's five
+/// columns are all `u64` and a dataset name is not a number. A reader that
+/// asks for "the box's seal" must therefore read the *family* — a `get` on
+/// the bare `pool_seal` was one of three services' lanes, chosen by sort
+/// order — and every row it yields says which dataset it belongs to.
+///
+/// Holds the [`Wildcard`] because sonnerie's filtered reader borrows its
+/// filter for the life of the scan (`sonnerie::DatabaseReader::get_filter`):
+/// one built inline would be a local the returned iterator outlives.
+pub struct Family {
+	filter: Wildcard,
+	prefix: String,
+}
+
+impl Family {
+	/// The family under `key`, which is the record's name with its colon
+	/// (`pool_seal:`) — never a whole key, and never without one, so a
+	/// sibling key that merely starts the same (`pool_scrub`) is not read
+	/// into this family.
+	pub fn of(key: &str) -> Self {
+		Self {
+			filter: Wildcard::new(&format!("{key}%")),
+			prefix: key.to_owned(),
+		}
+	}
+
+	/// Every row of the family, oldest first — `(dataset, seconds, the five
+	/// columns)`. The dataset is read back off the key, so a box with three
+	/// datasets yields three named lanes and no lane is guessed at.
+	pub fn rows<'a>(
+		&'a self,
+		db: &'a DatabaseReader,
+	) -> impl Iterator<Item = (String, u64, [u64; 5])> + 'a {
+		let prefix = self.prefix.as_str();
+		db.get_filter(&self.filter)
+			.into_iter()
+			.filter_map(move |r| {
+				let (at, values) = node_values(&r)?;
+				let dataset = r.key().strip_prefix(prefix)?;
+				(!dataset.is_empty()).then(|| (dataset.to_owned(), at, values))
+			})
+	}
+
+	/// The newest row of the family, whatever dataset it came from — the
+	/// later-written of two at one second wins, as [`newest_node`] folds a
+	/// tie.
+	pub fn newest(&self, db: &DatabaseReader) -> Option<(String, u64, [u64; 5])> {
+		self.rows(db).fold(None, |best, row| match best {
+			Some((_, at, _)) if at > row.1 => best,
+			_ => Some(row),
+		})
+	}
+
+	/// The family's rows from `since` on, oldest first — a window's worth
+	/// ([`HISTORY_WINDOW_SECS`]), never everything ever written.
+	pub fn since(&self, db: &DatabaseReader, since: u64) -> Vec<(String, u64, [u64; 5])> {
+		let mut rows = self
+			.rows(db)
+			.filter(|(_, at, _)| *at >= since)
+			.collect::<Vec<_>>();
+		rows.sort_unstable_by_key(|(_, at, _)| *at);
+		rows
+	}
 }
 
 /// One peer, as the merged log last saw it. The replica currency and build
@@ -381,7 +444,8 @@ pub struct Peer {
 	/// How old the newest of *this box's* seals it holds is, here. `0` is
 	/// current.
 	///
-	/// The ruler is this box's own `pool_seal` history, so the log the gap
+	/// The ruler is this box's own `pool_seal:<dataset>` history (every
+	/// dataset's, as [`crate::fed::status`] reads it), so the log the gap
 	/// is on is this box's — the one author this row can name. A peer at
 	/// sequence 12 is as current as this pool was when it sealed 12, which
 	/// is a sentence a person can act on; "two sequences behind" is not.
@@ -647,18 +711,22 @@ impl Display for Status {
 /// safety screen answer the same question the same way, and so both are
 /// testable without a wire.
 pub fn status(db: &DatabaseReader, now: u64) -> Status {
-	// Our own seal history, oldest first: (seq, when). This is the ruler
-	// every peer's high-water is measured against — a window's worth of
-	// it, plus the newest seal whatever its age: the head is the head, and
-	// a peer behind a box that hasn't sealed in months is behind by at
-	// least that long (`behind` falls back to the oldest rung it has).
-	let newest = newest_node(db, POOL_SEAL);
-	let mut seals: Vec<(u64, u64)> =
-		node_records(db, POOL_SEAL, now.saturating_sub(HISTORY_WINDOW_SECS))
-			.into_iter()
-			.map(|(at, v)| (v[0], at))
-			.collect();
-	seals.extend(newest.map(|(at, v)| (v[0], at)));
+	// Our own seal history, oldest first: (seq, when) — **every dataset's**,
+	// because a peer's beacon number is its highest head across every log it
+	// carries ([`log_beacon`]), and a ruler of one lane would be measuring a
+	// different thing. This is the ruler every peer's high-water is measured
+	// against — a window's worth of it, plus the newest seal whatever its
+	// age: the head is the head, and a peer behind a box that hasn't sealed
+	// in months is behind by at least that long (`behind` falls back to the
+	// oldest rung it has).
+	let seals_of = Family::of(POOL_SEAL);
+	let newest = seals_of.newest(db);
+	let mut seals: Vec<(u64, u64)> = seals_of
+		.since(db, now.saturating_sub(HISTORY_WINDOW_SECS))
+		.into_iter()
+		.map(|(_, at, v)| (v[0], at))
+		.collect();
+	seals.extend(newest.map(|(_, at, v)| (v[0], at)));
 	seals.sort_unstable();
 	seals.dedup();
 	let seq = seals.last().map(|(seq, _)| *seq).unwrap_or(0);

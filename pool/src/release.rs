@@ -110,8 +110,12 @@ pub const STABLE: &str = "stable";
 /// The one that goes first.
 pub const CANARY: &str = "canary";
 
-/// `release_<channel>` — a channel is a dataset, so heads, high-water,
-/// retention, GC and export all already work on it.
+/// `release_<channel>` — a channel is a dataset, so heads, retention, GC and
+/// export all already work on it. **It keeps no high-water**: anyone can
+/// carrier-sign a channel head, so a monotonic mark would let a stranger
+/// wedge the channel. The ordering is the root-signed document's `seq`
+/// ([`Channel::read`]), and a sequence is first-writer-wins (`head.rs`'s
+/// channel arm in `accept_locked`).
 pub const CHANNEL_PREFIX: &str = "release_";
 
 /// The sealer for everything in a `release_*` dataset — derived from the
@@ -603,6 +607,34 @@ impl SignedRelease {
 			.map_err(|_| PoolError::Signature("Release signature does not verify"))
 	}
 
+	/// The root signature, the ordering and the channel name — everything that
+	/// makes a document the release a given head claims, once a root is
+	/// trusted. [`Channel::read`] checks against the box's `release.pub`;
+	/// offline `verify` has no keyring to name a root with, so it checks the
+	/// root the document itself carries and says so (`crate::exit::check_channel_document`).
+	pub fn check(
+		&self,
+		root: &[u8; 32],
+		channel: &str,
+		head: &SignedHead,
+	) -> PoolResult<()> {
+		self.verify(root)?;
+		if self.release.seq != head.head.seq {
+			return Err(PoolError::Refused(format!(
+				"Release {} of '{}' says seq {}, but rode in on head seq {} \u{2014} the \
+				 root signs the ordering, so this one is refused",
+				self.release.version, channel, self.release.seq, head.head.seq
+			)));
+		}
+		if self.release.channel != channel {
+			return Err(PoolError::Refused(format!(
+				"Release {} says channel '{}', but it is in '{}'",
+				self.release.version, self.release.channel, channel
+			)));
+		}
+		Ok(())
+	}
+
 	/// The format is read before the document is parsed, so a release this
 	/// build is too old to understand says exactly that instead of "missing
 	/// field `channel` at line 1 column 37".
@@ -846,20 +878,7 @@ impl<'a> Channel<'a> {
 	/// refused.
 	pub fn read(&self, head: &SignedHead) -> PoolResult<SignedRelease> {
 		let signed = SignedRelease::from_json(&self.pool.restore_head(head)?)?;
-		signed.verify(&self.root)?;
-		if signed.release.seq != head.head.seq {
-			return Err(PoolError::Refused(format!(
-				"Release {} of '{}' says seq {}, but rode in on head seq {} \u{2014} the \
-				 root signs the ordering, so this one is refused",
-				signed.release.version, self.name, signed.release.seq, head.head.seq
-			)));
-		}
-		if signed.release.channel != self.name {
-			return Err(PoolError::Refused(format!(
-				"Release {} says channel '{}', but it is in '{}'",
-				signed.release.version, signed.release.channel, self.name
-			)));
-		}
+		signed.check(&self.root, &self.name, head)?;
 		Ok(signed)
 	}
 

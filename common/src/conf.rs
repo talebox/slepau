@@ -194,10 +194,6 @@ pub struct Conf {
 	pub service: &'static str,
 	/// Use this file as your db storage.
 	pub db_path: String,
-	/// The folder the 2-hourly plaintext JSON dumps went to. **Nothing writes
-	/// it any more** — the dump lane is gone — but the name is still declared
-	/// and configured, so it is resolved here.
-	pub db_backup_folder: String,
 	/// Where [`crate::Cache`] is kept between runs.
 	pub cache_path: String,
 	/// The dataset this service's DB seals under, inside the *one*
@@ -305,7 +301,6 @@ impl Conf {
 			service,
 			pool_dataset: var("POOL_DATASET").unwrap_or_else(|| pool_dataset(&db_path)),
 			db_path,
-			db_backup_folder: var("DB_BACKUP_FOLDER").unwrap_or_else(|| "backups".into()),
 			cache_path: var("CACHE_PATH").unwrap_or_else(|| "cache.json".into()),
 			socket: SocketAddr::from_str(
 				var("SOCKET")
@@ -377,7 +372,6 @@ impl std::fmt::Debug for Conf {
 		f.debug_struct("Conf")
 			.field("service", &self.service)
 			.field("db_path", &self.db_path)
-			.field("db_backup_folder", &self.db_backup_folder)
 			.field("cache_path", &self.cache_path)
 			.field("pool_dataset", &self.pool_dataset)
 			.field("socket", &self.socket)

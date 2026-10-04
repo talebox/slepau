@@ -422,11 +422,19 @@ test("door dark: a note the real store makes is in its views, without a hang", a
 		elapsed < SOCKET_TIMEOUT,
 		`the view answered in ${elapsed}ms — the UI gives up at ${SOCKET_TIMEOUT}`
 	)
+	// The row a create's patch makes: the box assembles the note from the
+	// fields, so the title is a prop and the body is the body's excerpt —
+	// never a title glued into the text (core/mod.rs::cached_notes).
 	const row = rows.find((r) => r.id === id)
 	assert.match(
-		String(row.body ?? row.value),
+		String(row.props?.title),
 		/On the train/,
-		"with a preview row"
+		"with the title the create was made with"
+	)
+	assert.match(
+		String(row.body ?? row.value),
+		/made with the door dark/,
+		"and the body's preview"
 	)
 	assert.ok(
 		rows.some((r) => r.id === online_id),
@@ -447,10 +455,13 @@ test("the door returns: the queue drains, and the node holds the note", async ()
 		"the queue to drain"
 	)
 
-	// The store re-asks the way a `chunks` ping makes it; the queue is empty
-	// now, so the answer can only be the core's post-drain mirror — and it
-	// still holds the note
+	// The store re-asks the way a `chunks` ping makes it: a `chunks/<id>`
+	// ping sends every *watched* view back for its answer, so the page has to
+	// be watching the list the way a notes screen does. The queue is empty
+	// now, so the answer can only be the core's post-drain answer — and it
+	// still holds the note.
 	const before = notes_now()
+	const unwatch = notes$.subscribe(() => {})
 	db.maybe_request_views()
 	await until(
 		() => {
@@ -462,6 +473,7 @@ test("the door returns: the queue drains, and the node holds the note", async ()
 		20000,
 		"views/notes to re-read with the landed note"
 	)
+	unwatch()
 
 	// The node's truth, independently asked: the queued fields really landed
 	const kept = await read(await node_req(`/chunk/chunks/${offline_id}`))

@@ -12,8 +12,8 @@
  *   instant and relative phrase;
  * - **nothing else stands under a message**: the `.msg-line` row is gone —
  *   from the stylesheet, from both message components, and from the log;
- * - the acts are **behind the hand**: a small `⋯` floating in the message's
- *   outer gutter (`GutterAct.svelte`), a right-click (`lib/press.js`), and a
+ * - the acts are **behind the hand**: a small `⋯` at the message's own block's
+ *   top corner (`GutterAct.svelte`), a right-click (`lib/press.js`), and a
  *   menu that names its items (`MsgMenu.svelte`) — and *marks*, never words
  *   standing in the flow: every mark's name is its `title`/`aria-label`;
  * - a state takes the time's slot as a mark — a clock, a red `!` — and **a
@@ -285,7 +285,7 @@ test("the time is the clock time beside the message's plate, never a day word", 
 	)
 	assert.match(
 		assistant,
-		/<MsgSlot \{msg\} \{stated\} box=\{true\} who=\{owes_name \? \$assistant_name \|\| msg\.name : ""\} \/>/,
+		/<MsgSlot \{msg\} \{stated\} box=\{true\} who=\{owes_name \? \$assistant_name \|\| msg\.name : ""\} expand=\{on_expand\} \/>/,
 		"the box's answer carries its own"
 	)
 	// **The names are the ones they always were** — `person_name_owed` /
@@ -365,14 +365,40 @@ test("the state mark takes the time's slot, is named, and opens the acts that fi
 })
 
 test("the acts are marks behind the hand: the gutter ⋯, the menu that names them", () => {
-	// One gutter mark, both message components, on the side the message stands.
+	// One mark per message that has acts, both message components — and **a child
+	// of the block it hugs** (`GutterAct.svelte`'s own doc): the band a person's
+	// message is, the plate her answer is, the editor while it is open, and the row
+	// itself only where there is no block to hug at all.
 	assert.match(user, /<GutterAct[\s\S]*?say=\{stamp_said\(msg, \{ in_room: \$in_room, mine \}\)\}/)
 	assert.match(assistant, /<GutterAct[\s\S]*?say=\{stamp_said\(msg, \{ in_room: \$in_room, mine: false \}\)\}/)
+	assert.equal(
+		(user.match(/<GutterAct/g) ?? []).length,
+		3,
+		"the band's, the editor's, and the row's own where there is no block"
+	)
+	assert.equal(
+		(assistant.match(/<GutterAct/g) ?? []).length,
+		2,
+		"the plate's, and the row's own for her wordless answer"
+	)
+	assert.match(user, /<div class="band">[\s\S]*?<GutterAct[\s\S]*?\/>\n\t\t\t<\/div>/, "the band's mark is inside the band")
+	assert.match(
+		assistant,
+		/<div class="plate">[\s\S]*?<GutterAct[\s\S]*?\/>\n\t\t<\/div>/,
+		"and the plate's inside the plate"
+	)
 	assert.match(gutter, /\{#if items\.length\}/, "no acts, no mark — a button that opens nothing is a lie")
 	assert.match(gutter, />⋯<\/button>/, "the mark itself")
 	assert.match(gutter, /aria-expanded=\{open\}/, "and it says whether its menu is open")
 	assert.match(gutter, /title=\{say\}/, "named: which message these acts are about")
-	assert.match(gutter, /class:left=\{side === "left"\}/, "somebody else's mark stands in the left gutter")
+	// **No gutter prop decides a side**: the corner is the sheet's, keyed on the
+	// row's own shape (`index.scss`) — never on `lib/acts.js::side_of`, whose right
+	// gutter her 1:1 mark shared while her words stood on the left.
+	assert.ok(!/export let side/.test(gutter), "no side prop: the sheet places the mark")
+	assert.ok(
+		!/side_of/.test(user + assistant),
+		"and the drawing never asks which side a message stands on — the block it hugs says"
+	)
 
 	// The menu: deliberately opened, so it names its items — icon *and* label.
 	assert.match(menu, /\{#each items as act \(act\.id\)\}/)
@@ -534,23 +560,79 @@ test("the line under every message is gone — from the flow and from the sheet"
 	assert.ok(!/MsgLine/.test(src + user + assistant), "no component imports it")
 	assert.ok(!/\.acts\b/.test(rule(scss, ".msg")), "and the in-flow acts row is gone with it")
 	const gutter_css = rule(scss, ".msg .gutter-act")
-	assert.match(gutter_css, /position: absolute/, "the gutter mark costs the flow nothing")
-	assert.match(gutter_css, /right: -2\.25rem/, "it floats in the message's own outer gutter")
-	assert.match(
-		rule(scss, ".msg .gutter-act.left"),
-		/right: auto;\n\tleft: -2\.25rem;/,
-		"theirs on the left"
-	)
+	assert.match(gutter_css, /position: absolute/, "the gutter mark costs the block's flow nothing")
 	assert.match(gutter_css, /opacity: 0;/, "quiet until the hand comes")
 	assert.match(
 		rule(scss, ".msg:hover .gutter-act,\n.msg:focus-within .gutter-act"),
 		/opacity: 0\.6/,
 		"and under the hand it comes to"
 	)
+	// **The mark hugs the message's own block** (the owner's ruling, 2026-10-04:
+	// *shouldn't it show Next to the user's message so if message is on left side it
+	// shows on top right corner + 10 x px and vice versa*): `100%` is the block's own
+	// edge, `+ 0.6rem` the ~10px the owner drew, and the sides name the **row's own
+	// shape** — a block that hugs the row's left wears the mark on its right, one
+	// that hugs the row's right on its left. `top: -0.35rem` is the message's own
+	// `gap`: the mark's box stops at the facts line above it, which stands in the
+	// mark's own column (the clock is right-aligned above my bubble and left-aligned
+	// under theirs), so it never covers the clock.
 	assert.match(
-		rule(scss, "@media (hover: none), (max-width: 68rem)"),
+		rule(
+			scss,
+			".msg.user.other > .band > .gutter-act,\n.msg.assistant.participant > .plate > .gutter-act"
+		),
+		/top: -0\.35rem;\n\tleft: calc\(100% \+ 0\.6rem\);/,
+		"a left-hand block wears the mark on its right, 10px out, under the facts line"
+	)
+	assert.match(
+		rule(scss, ".msg.user.mine > .band > .gutter-act,\n.msg.user.mine > .edit-box > .gutter-act"),
+		/top: -0\.35rem;\n\tright: calc\(100% \+ 0\.6rem\);/,
+		"…and a right-hand block — my words, and the editor while it is open — on its left"
+	)
+	// **The rows with nothing beside the block** — her 1:1 document, whose plate is
+	// the row's whole width, and a row with no block at all (her wordless answer,
+	// and a message handed in with neither words nor files) — keep the mark where it
+	// has always stood for them: the outer gutter, straddling the row's top edge
+	// (nothing of the message stands at its x there), and the row's **free corner**
+	// under the width where that gutter runs out.
+	assert.match(
+		rule(scss, ".msg > .gutter-act,\n.msg.assistant:not(.participant) > .plate > .gutter-act"),
+		/top: -0\.875rem;\n\tright: -2\.25rem;/,
+		"the outer gutter, where there is nothing beside the block"
+	)
+	// …and **the width query places nothing else** (the owner's rule holds at every
+	// width): a block with a lane of its own never asks the window how wide it is.
+	const narrow = rule(scss, "@media (max-width: 68rem)")
+	assert.ok(!/\btop:/.test(narrow), "the width block decides no vertical placement")
+	assert.ok(
+		!/\.band > \.gutter-act|participant > \.plate > \.gutter-act/.test(narrow),
+		"no hugging mark is placed by the width"
+	)
+	assert.match(
+		narrow,
+		/\.msg\.user\.mine > \.gutter-act \{\n\t\tright: auto;\n\t\tleft: 0\.6rem;/,
+		"mine's free corner is the row's left — the side its own facts do not stand on"
+	)
+	assert.match(
+		narrow,
+		/\.msg\.assistant > \.gutter-act,\n\t\.msg\.assistant:not\(\.participant\) > \.plate > \.gutter-act \{\n\t\tright: 0\.6rem;/,
+		"and hers the row's right, where the head's clock and her prose begin"
+	)
+	// …and the editor at ≤40rem, where its own cap makes the box *the row*: there is
+	// no lane beside it, so the mark stands in the box's own top corner rather than
+	// hanging off the pane, where the scroller's padding box would cut it away.
+	assert.match(
+		scss,
+		/@media \(max-width: 40rem\) \{\n\t\.msg\.user\.mine > \.edit-box > \.gutter-act \{\n\t\tright: auto;\n\t\tleft: 0\.6rem;/,
+		"the editor's own width has no lane beside it at ≤40rem"
+	)
+	// **A desk keeps the mark at every width.** A finger has no hover anywhere to
+	// find it with — the header's selection mode is its road — so only a machine
+	// with no hovering pointer at all goes without (`any-hover`).
+	assert.match(
+		rule(scss, "@media (any-hover: none)"),
 		/\.msg \.gutter-act \{\n\t\tdisplay: none;/,
-		"a finger, and a window with no gutter beside the column, get no mark"
+		"a finger, with no hover to find the mark with, gets no mark"
 	)
 	// …and a picked message wears the island's own light on its **own block**, not
 	// on the lane (the owner's ask, 2026-10-04: *could we style the message

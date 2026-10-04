@@ -236,7 +236,7 @@ fn bench_to_markdown(c: &mut Criterion) {
 		let tree = build_linear_tree(*size);
 		group.bench_with_input(BenchmarkId::new("linear", size), size, |b, _| {
 			b.iter(|| {
-				let result = to_markdown(black_box(&tree));
+				let result = to_markdown(black_box(&tree)).expect("a tree writes");
 				black_box(result)
 			});
 		});
@@ -247,7 +247,7 @@ fn bench_to_markdown(c: &mut Criterion) {
 		let tree = build_tool_tree(*turns);
 		group.bench_with_input(BenchmarkId::new("with_tools", turns), turns, |b, _| {
 			b.iter(|| {
-				let result = to_markdown(black_box(&tree));
+				let result = to_markdown(black_box(&tree)).expect("a tree writes");
 				black_box(result)
 			});
 		});
@@ -271,7 +271,7 @@ fn bench_from_markdown(c: &mut Criterion) {
 	// Linear trees
 	for size in [10, 50, 100, 500].iter() {
 		let tree = build_linear_tree(*size);
-		let md = to_markdown(&tree);
+		let md = to_markdown(&tree).expect("a tree writes");
 		group.bench_with_input(BenchmarkId::new("linear", size), size, |b, _| {
 			b.iter(|| {
 				let result = from_markdown(black_box(&md));
@@ -283,7 +283,7 @@ fn bench_from_markdown(c: &mut Criterion) {
 	// Tool call trees
 	for turns in [5, 20, 50].iter() {
 		let tree = build_tool_tree(*turns);
-		let md = to_markdown(&tree);
+		let md = to_markdown(&tree).expect("a tree writes");
 		group.bench_with_input(BenchmarkId::new("with_tools", turns), turns, |b, _| {
 			b.iter(|| {
 				let result = from_markdown(black_box(&md));
@@ -294,7 +294,7 @@ fn bench_from_markdown(c: &mut Criterion) {
 
 	// Branching tree
 	let tree = build_branching_tree(20, 5, 10);
-	let md = to_markdown(&tree);
+	let md = to_markdown(&tree).expect("a tree writes");
 	group.bench_function("branching_20_5_10", |b| {
 		b.iter(|| {
 			let result = from_markdown(black_box(&md));
@@ -312,7 +312,7 @@ fn bench_roundtrip(c: &mut Criterion) {
 		let tree = build_linear_tree(*size);
 		group.bench_with_input(BenchmarkId::new("linear", size), size, |b, _| {
 			b.iter(|| {
-				let md = to_markdown(black_box(&tree));
+				let md = to_markdown(black_box(&tree)).expect("a tree writes");
 				let result = from_markdown(&md);
 				black_box(result)
 			});
@@ -322,7 +322,7 @@ fn bench_roundtrip(c: &mut Criterion) {
 	let tree = build_branching_tree(20, 5, 10);
 	group.bench_function("branching_20_5_10", |b| {
 		b.iter(|| {
-			let md = to_markdown(black_box(&tree));
+			let md = to_markdown(black_box(&tree)).expect("a tree writes");
 			let result = from_markdown(&md);
 			black_box(result)
 		});

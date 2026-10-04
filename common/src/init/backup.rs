@@ -15,8 +15,12 @@
 //!   progress and resumed [`SEAL_RESUME_SECS`] later. First boot after an
 //!   upgrade on Pi-class hardware must not look like a hang.
 //! - **Scrub and GC run on a schedule** and every pass writes a vreji
-//!   record (`pool_seal`, `pool_scrub`, `pool_gc`, `pool_gc_skipped`,
-//!   `pool_gc_frozen`, `pool_shortfall`).
+//!   record (`pool_seal:<dataset>`, `pool_scrub`, `pool_gc`,
+//!   `pool_gc_skipped`, `pool_gc_frozen`, `pool_shortfall:<dataset>`).
+//!   The two per-dataset keys carry the dataset in the key: a node
+//!   record's five columns are all `u64`, and one lane of three is not
+//!   "the box's seal" ([`dataset_key`]). The shortfall is written on the
+//!   **transition** — the state, not a row per seal.
 //!   Operating even one pool blind is how data dies silently.
 //! - **The sealed sequence is published** ([`sealed_seq`],
 //!   [`pending_seq`], [`sealed_seq_watch`]) — the seam durable-ack hangs
@@ -38,10 +42,11 @@
 //! loop stays beside it for services without a spine.
 
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeMap, BTreeSet},
 	fs,
 	io::{self, Write},
 	path::PathBuf,
+	sync::{Mutex, OnceLock},
 	time::{Duration, Instant},
 };
 
@@ -61,7 +66,7 @@ use crate::{
 	conf::Conf,
 	federation::Doc,
 	knobs,
-	utils::{LockRecover, LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
+	utils::{LockRecover, LockedAtomic, MutexRecover, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
 	vreji::log_node,
 };
 
@@ -646,7 +651,7 @@ async fn seal_bytes<R: io::Read + Send + 'static>(
 				stats.plain_bytes
 			);
 			// (seq, chunks, new chunks, sealed bytes, seconds)
-			log_node("pool_seal", [
+			log_node(&dataset_key("pool_seal", dataset), [
 				head.head.seq,
 				stats.chunks as u64,
 				stats.new_chunks as u64,
@@ -769,11 +774,64 @@ fn placement_set(doc: &Doc, dataset: &str) -> Vec<Node> {
 		.collect()
 }
 
+/// The key a per-dataset node record is written under: `<record>:<dataset>`.
+///
+/// The dataset rides the key and not a column because a node record's five
+/// columns are all `u64` ([`crate::vreji::log_node`]) and a dataset name is
+/// not a number — and because the readers must be able to ask for the
+/// *family*: `pool_seal` alone was three services' lanes interleaved, and
+/// `slepau/vreji/src/safety.rs` read the newest of them as the box's seal,
+/// which is one lane chosen by sort order. The spelling is pinned by
+/// `common/src/vreji.rs`'s node-record table.
+fn dataset_key(record: &str, dataset: &str) -> String { format!("{record}:{dataset}") }
+
+/// What this box's log already says about a dataset's copies, or `None` when
+/// it has never said.
+///
+/// The same rule the safety screen reads the rows with
+/// (`slepau/vreji/src/safety.rs::read`: `have < wanted` is short, and the row
+/// with `have >= wanted` is the seal that ended it) — two impls of one rule,
+/// two crates apart, each citing the other.
+///
+/// The log is asked exactly once per process per dataset ([`shortfall_turn`]),
+/// because a process's memory is not the box's: a restart is not a transition,
+/// and re-stating a state that never ended is the row-per-seal problem one
+/// boot at a time.
+fn shortfall_in_log(dataset: &str) -> Option<bool> {
+	crate::vreji::newest_node(&dataset_key("pool_shortfall", dataset))
+		.map(|(_, v)| v[2] < v[1])
+}
+
+/// What the last claim on each dataset said — `true` while its copies are
+/// short. Seeded from the log at a life's first claim, kept by the loop after
+/// that; one entry per dataset this process seals.
+static SHORT: OnceLock<Mutex<BTreeMap<String, bool>>> = OnceLock::new();
+
+/// Whether this claim **turns** the shortfall, and what it turned from.
+///
+/// `None` is "nothing moved", which is the common case and the whole point:
+/// a pool of one is short at every seal, and 1,523 identical rows are a record
+/// nobody reads. `Some(was_short)` is a transition — `was_short == false` is
+/// the row that says the state started, `true` the row that says it ended (the
+/// reader's `have >= wanted`). Both are worth a row: without the second, a
+/// screen reading the newest row could never go back to green.
+fn shortfall_turn(dataset: &str, short: bool) -> Option<bool> {
+	let mut seen = SHORT.get_or_init(Default::default).mlock();
+	let was = seen
+		.get(dataset)
+		.copied()
+		.unwrap_or_else(|| shortfall_in_log(dataset).unwrap_or(false));
+	seen.insert(dataset.to_owned(), short);
+	(was != short).then_some(was)
+}
+
 /// Claims the new head's manifest against the placement policy.
 ///
 /// A pool of one is always short of `blobs: 2` across households. That
 /// is a **state**, not an error — it is the amber the safety screen reads
-/// — so it is logged at info and recorded, never raised.
+/// — so it is logged at info and recorded, never raised. And it is recorded
+/// on the **transition** ([`shortfall_turn`]): the state is news once, and the
+/// 2-hourly tick that finds it unchanged has nothing to say.
 ///
 /// With a doc naming a second household this is also the call that *moves
 /// the bytes*: [`Pool::ensure_durable`] ranks the manifest over the
@@ -786,24 +844,48 @@ fn durability(pool: &Pool, head: &SignedHead) {
 	let roofs: BTreeSet<&str> = nodes.iter().map(|n| n.household.as_str()).collect();
 	match pool.ensure_durable(&manifest, &policy, &nodes) {
 		Ok(d) => {
-			let Some(short) = &d.shortfall else { return };
-			info!(
-				"'{}' seq {} has {} of {} copies across {} household(s) — {}",
-				head.head.dataset,
-				head.head.seq,
-				short.have,
-				short.wanted,
-				d.households,
-				why_short(roofs.len(), short.wanted)
-			);
-			// (seq, wanted, have, copies, households)
-			log_node("pool_shortfall", [
-				head.head.seq,
-				short.wanted as u64,
-				short.have as u64,
-				d.copies as u64,
-				d.households as u64,
-			]);
+			if shortfall_turn(&head.head.dataset, d.shortfall.is_some()).is_none() {
+				return;
+			}
+			let key = dataset_key("pool_shortfall", &head.head.dataset);
+			match &d.shortfall {
+				Some(short) => {
+					info!(
+						"'{}' seq {} has {} of {} copies across {} household(s) — {}",
+						head.head.dataset,
+						head.head.seq,
+						short.have,
+						short.wanted,
+						d.households,
+						why_short(roofs.len(), short.wanted)
+					);
+					// (seq, wanted, have, copies, households)
+					log_node(&key, [
+						head.head.seq,
+						short.wanted as u64,
+						short.have as u64,
+						d.copies as u64,
+						d.households as u64,
+					]);
+				},
+				// The state ended — one row says so, and its own numbers are
+				// what says it: `have` is at or past `wanted`, which is the
+				// rule the screen reads the family with
+				// (`slepau/vreji/src/safety.rs::read`).
+				None => {
+					info!(
+						"'{}' seq {} is back at {} of {} copies across {} household(s).",
+						head.head.dataset, head.head.seq, d.households, d.wanted, d.households
+					);
+					log_node(&key, [
+						head.head.seq,
+						d.wanted as u64,
+						d.households as u64,
+						d.copies as u64,
+						d.households as u64,
+					]);
+				},
+			}
 		},
 		Err(err) => error!("Couldn't claim {manifest}: {err}"),
 	}
@@ -963,6 +1045,71 @@ mod tests {
 	#[test]
 	fn an_unturned_box_still_scrubs_daily() {
 		assert_eq!(scrub_every(), SECS_IN_DAY, "the pool is read back daily");
+	}
+
+	/// **A shortfall is said on the turn and not again.** A pool of one is
+	/// short at every seal; the state is news once, and the 2-hourly tick
+	/// that finds it unchanged has nothing to say — which is what turns
+	/// 1,523 rows on one box into one row per state.
+	#[test]
+	fn a_shortfall_is_said_on_the_turn_and_not_again() {
+		// A log with nothing said about this dataset: the first short claim
+		// is the start, and every claim after it that agrees is silence.
+		crate::test_env::log_db();
+		assert_eq!(
+			shortfall_turn("rt_turn", true),
+			Some(false),
+			"the state starts"
+		);
+		assert_eq!(
+			shortfall_turn("rt_turn", true),
+			None,
+			"still short is not news"
+		);
+		assert_eq!(
+			shortfall_turn("rt_turn", true),
+			None,
+			"…however many seals say so"
+		);
+		assert_eq!(
+			shortfall_turn("rt_turn", false),
+			Some(true),
+			"the state ends"
+		);
+		assert_eq!(
+			shortfall_turn("rt_turn", false),
+			None,
+			"still fine is not news"
+		);
+		assert_eq!(
+			shortfall_turn("rt_turn", true),
+			Some(false),
+			"and a lost household starts it again"
+		);
+	}
+
+	/// **A boot is not a transition.** The log is the memory: a box that comes
+	/// up short again, whose log already holds the start row, says nothing —
+	/// one row for a state that never ended, however many boots find it. And
+	/// a row that says `have >= wanted` is an ended state, so the short claim
+	/// after it *is* a start.
+	#[test]
+	fn a_boot_that_finds_the_log_already_short_says_nothing() {
+		crate::test_env::log_db();
+		// (seq, wanted, have, copies, households)
+		log_node("pool_shortfall:rt_reseed", [12, 2, 1, 1, 1]);
+		assert_eq!(
+			shortfall_turn("rt_reseed", true),
+			None,
+			"the log already holds the start row"
+		);
+
+		log_node("pool_shortfall:rt_ended", [12, 2, 2, 2, 2]);
+		assert_eq!(
+			shortfall_turn("rt_ended", true),
+			Some(false),
+			"a cleared row is history, not state"
+		);
 	}
 
 	/// **A `cache.json` tick is not read** (the compatibility rule). The mark

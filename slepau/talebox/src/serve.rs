@@ -32,6 +32,18 @@
 //! [`check_collisions`] refuses to boot when two carried services would
 //! write the same file anyway — an env that is *missing* a prefix is the
 //! failure mode, and it is silent unless something looks for it.
+//!
+//! ## A boot accounts for its lanes
+//!
+//! Every lane's attempt is a record *before* its port binds
+//! (`common::vreji::log_boot_try`), its coming up is a record
+//! (`<service>_boot`), its leaving is a record (`<service>_exit`), and a
+//! build that dies is a record whose key names it (`<service>_boot_error`,
+//! [`lane_error`]) — so a boot that ends with a lane missing is read off
+//! the log instead of inferred from an absence. The node still refuses to
+//! serve with one missing, and still exits: a half-box counted healthy
+//! would never roll a bad build back (`main`'s supervisor counts the
+//! start).
 
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
@@ -132,7 +144,6 @@ pub fn check_collisions(services: &[Carried]) -> Vec<String> {
 		if service.has_db {
 			names.push(("DB_PATH", conf.db_path.clone()));
 			names.push(("CACHE_PATH", conf.cache_path.clone()));
-			names.push(("DB_BACKUP_FOLDER", conf.db_backup_folder.clone()));
 			names.push(("POOL_DATASET", conf.pool_dataset.clone()));
 		}
 		for (name, value) in names {
@@ -148,6 +159,39 @@ pub fn check_collisions(services: &[Carried]) -> Vec<String> {
 		}
 	}
 	clashes
+}
+
+/// Why a lane's build did not come back.
+///
+/// A `JoinError` is silent about a panic's message ("task … panicked"),
+/// and that message is the one part of the failure a person can act on —
+/// `Slepau::bind`'s `panic!` names the port it could not have, `Conf`'s
+/// assertions name the variable. So it is taken out of the payload; a
+/// build that merely stopped says what tokio says.
+fn reason(err: tokio::task::JoinError) -> String {
+	if !err.is_panic() {
+		return err.to_string();
+	}
+	let payload = err.into_panic();
+	payload
+		.downcast_ref::<&str>()
+		.map(|s| (*s).to_owned())
+		.or_else(|| payload.downcast_ref::<String>().cloned())
+		.unwrap_or_else(|| "the task panicked without a message".into())
+}
+
+/// A lane's build died: the row that names the lane, and the sentence to
+/// log beside it.
+///
+/// The two halves are one function so neither can be forgotten. The row's
+/// key *is* the lane's name — `<service>_boot_error` — which is the whole
+/// point of the accounting: a lane that never came up must not look like
+/// one that was never configured. And the reason has to come from here,
+/// because a `u64` column cannot carry a panic's message.
+fn lane_error(service: &'static str, port: u16, err: tokio::task::JoinError) -> String {
+	let why = reason(err);
+	common::vreji::log_boot_error(service, port);
+	why
 }
 
 /// Boots every carried service, serves the embedded dist, and shuts the
@@ -295,10 +339,51 @@ pub async fn run() {
 	}
 
 	// Bound in order, before anything serves: a taken port is a boot
-	// failure, not a service that quietly isn't there.
+	// failure, not a service that quietly isn't there. Each build runs on a
+	// task of its own, so a panic inside one — a port already taken, a
+	// spine that won't open — comes back as an answer this loop can *name*,
+	// instead of ending the process with the reason only on the terminal.
+	// The node still refuses to serve, exactly as the panic always made it:
+	// a lane that cannot come up must not be counted healthy, or the
+	// crash-loop rollback `main` arms would never fire.
+	let mut bound = Vec::new();
+	let mut missing = Vec::new();
 	for service in &services {
 		info!("[talebox] building {}\u{2026}", service.name);
-		let slepau = (service.build)(shutdown_rx.clone()).await;
+		match tokio::spawn((service.build)(shutdown_rx.clone())).await {
+			Ok(slepau) => bound.push(slepau),
+			Err(err) => {
+				// The key names the lane, and the port is the one it was told
+				// to bind; the reason goes on the line beside the row.
+				let port = Conf::of(service.name).socket.port();
+				error!(
+					"[talebox] {} never came up: {}",
+					service.name,
+					lane_error(service.name, port, err)
+				);
+				missing.push(service.name);
+			},
+		}
+	}
+	if !missing.is_empty() {
+		// Every lane that did bind is torn down without serving, and says
+		// so: a `_boot` with no `_exit` is how the next boot reads a crash,
+		// and this was not one (`common::node::Slepau::goodbye`).
+		for slepau in &bound {
+			slepau.goodbye();
+		}
+		error!(
+			"[talebox] Refusing to serve: {} of {} lanes missing ({}). A boot \
+			 that leaves a lane missing is a boot failure \u{2014} the supervisor counts \
+			 it and the record names the lane.",
+			missing.len(),
+			services.len(),
+			missing.join(", ")
+		);
+		std::process::exit(1);
+	}
+	// …and every lane that came up serves, on the one shutdown they share.
+	for slepau in bound {
 		running.push(tokio::spawn(slepau.run(shutdown_rx.clone())));
 	}
 	// …and the blob plane goes with it: the beacon loop's down-sweep is
@@ -383,5 +468,45 @@ pub async fn run() {
 			update::reexec_failed(&err, paths);
 		}
 		std::process::exit(70);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A lane whose build died leaves **one row whose key is its name**, and
+	/// the reason comes back with it. The pairing is the rule: silence here
+	/// was the audit's finding — 21 boots, and nothing in the log said
+	/// whether tavla had failed twenty times or was never configured.
+	#[test]
+	fn a_lane_that_never_came_up_is_named_by_its_own_row() {
+		common::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		let rt = tokio::runtime::Builder::new_current_thread()
+			.build()
+			.unwrap();
+		let err = rt.block_on(async {
+			tokio::spawn(async { panic!("auth couldn't bind 127.0.0.1:4001") })
+				.await
+				.unwrap_err()
+		});
+
+		let why = lane_error("rt_lane", 4001, err);
+
+		assert_eq!(
+			why, "auth couldn't bind 127.0.0.1:4001",
+			"the panic's own sentence, not tokio's 'task panicked'"
+		);
+		assert_eq!(
+			common::test_env::node_logged_since("rt_lane_boot_error", since),
+			vec![[
+				pool::release::version_number(env!("CARGO_PKG_VERSION")),
+				4001,
+				0,
+				0,
+				0
+			]]
+		);
 	}
 }

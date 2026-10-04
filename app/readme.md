@@ -365,8 +365,8 @@ Two decisions worth knowing:
 | `family_get` / `family_set(spec)` | the active family (root, spoken name, first box, token) / boot a key or invite |
 | `families` / `family_switch(root)` | what this install holds, with the running one marked / boot another held family |
 | `logout` | clears the token; the journal stays for a re-login drain |
-| `socket_send(text, stream?)` | nothing; replies arrive as `talebox://socket`. `stream` defaults to `/chunk/stream` |
-| `write(resource, value, base?)` | queues a journal entry |
+| `socket_send(text, stream?)` | nothing; replies arrive as `talebox://socket`. A write's reply is the journal's own answer — `Ok` once the entry is in it, else the reason it wouldn't take it. `stream` defaults to `/chunk/stream` |
+| `write(resource, value, base?)` | the journal's own answer, the same way: `Ok` once the entry is in it, else why it wasn't saved |
 | `request(resource, value?)` | the node, or the cache when it can't be reached |
 | `pending` / `cached(resource)` | the queue / the value the UI should show |
 | `http_fetch(request)` | the transport shim (status, headers, text body) — captures `Set-Cookie: auth=` from login responses, clears on logout |

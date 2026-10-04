@@ -10,7 +10,7 @@ use chrono::{NaiveDateTime, Utc};
 use log::{error, warn};
 use pool::release::version_number;
 use serde::Serialize;
-use sonnerie::{CreateTx, Record, RecordBuilder, WriteFailure, record};
+use sonnerie::{CreateTx, DatabaseReader, Record, RecordBuilder, WriteFailure, record};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use crate::proquint::Proquint;
@@ -118,10 +118,25 @@ type LogJob = (String, NaiveDateTime, LogWrite);
 /// memory — past this, records are dropped and counted instead.
 const WRITER_CAP: usize = 65_536;
 
-static WRITER: OnceLock<Sender<LogJob>> = OnceLock::new();
+/// The node record that carries a dropped count — see [`Writer`].
+const DROPPED_KEY: &str = "vreji_dropped";
+
+/// The log's writer: the queue [`log`] sends records to, and the counter of
+/// records it dropped when that queue was full.
+///
+/// The counter is a field and not a bare `static` so a writer task drains
+/// *its own* queue's count and no other: [`log`] raises it from whatever
+/// thread overflowed, and [`writer_task`] empties it when it next wakes —
+/// the one moment the count can be written down ([`DROPPED_KEY`]) instead
+/// of only warned and lost with the process. Two writers in one binary (two
+/// tests, say) then cannot answer for each other's drops.
+struct Writer {
+	tx: Sender<LogJob>,
+	dropped: Arc<AtomicU64>,
+}
+
+static WRITER: OnceLock<Writer> = OnceLock::new();
 static INLINE: AtomicBool = AtomicBool::new(false);
-/// Records dropped on a full queue since the writer last said so.
-static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Makes every [`log`] write land before the call that made it returns,
 /// for the rest of the process.
@@ -139,15 +154,16 @@ pub fn log_inline() { INLINE.store(true, Ordering::Relaxed); }
 /// drops records and counts them rather than hold them in memory.
 ///
 /// Returns `None` when there's no tokio runtime (e.g. in tests).
-fn writer() -> Option<&'static Sender<LogJob>> {
+fn writer() -> Option<&'static Writer> {
 	if WRITER.get().is_none() {
 		let handle = tokio::runtime::Handle::try_current().ok()?;
 		let (tx, rx) = mpsc::channel::<LogJob>(WRITER_CAP);
-		handle.spawn(writer_task(rx, |jobs: Vec<LogJob>| {
+		let dropped = Arc::new(AtomicU64::new(0));
+		handle.spawn(writer_task(rx, dropped.clone(), |jobs: Vec<LogJob>| {
 			write_batch(jobs.into_iter())
 		}));
 		// On a race the loser's task sees a closed channel and exits.
-		let _ = WRITER.set(tx);
+		let _ = WRITER.set(Writer { tx, dropped });
 	}
 	WRITER.get()
 }
@@ -156,15 +172,16 @@ fn writer() -> Option<&'static Sender<LogJob>> {
 /// queued, orders the batch ([`order_batch`]) and hands it to `sink` —
 /// one transaction per wake-up, and one at a time, so two commits never
 /// race for sonnerie's lock. `sink` is [`write_batch`] in a running box;
-/// a test passes its own. Records dropped on a full queue are reported
-/// here, one warm line per wake that noticed any.
+/// a test passes its own. Records dropped on a full queue are written down
+/// here — a `warn!` and a [`DROPPED_KEY`] node record, one per wake that
+/// noticed any — so the loss outlives the process that suffered it.
 ///
 /// The sink runs on the blocking pool: a commit is disk I/O, and a disk
 /// that hangs must stall this task and nothing else on the runtime
 /// (VREJI-3). A sink that panics loses its batch — said so — and the
 /// writer takes the next one, rather than dying and leaving every later
 /// record to an inline write on a handler's thread.
-async fn writer_task<F>(mut rx: Receiver<LogJob>, sink: F)
+async fn writer_task<F>(mut rx: Receiver<LogJob>, dropped: Arc<AtomicU64>, sink: F)
 where
 	F: Fn(Vec<LogJob>) + Send + Sync + 'static,
 {
@@ -179,12 +196,18 @@ where
 		while let Ok(job) = rx.try_recv() {
 			jobs.push(job);
 		}
-		order_batch(&mut jobs);
 
-		let dropped = DROPPED.swap(0, Ordering::Relaxed);
-		if dropped > 0 {
-			warn!("vreji fell behind: dropped {dropped} records");
+		// A record lost at a full queue is a fact, not a whisper: the count
+		// goes into the batch as its own node record ([`DROPPED_KEY`]), so
+		// "we lost N records at 03:14" is readable afterwards, and a record
+		// never attempted can be told from one that was. The `warn!` stays
+		// for whoever is watching live, but it is no longer the only trace.
+		let lost = dropped.swap(0, Ordering::Relaxed);
+		if lost > 0 {
+			warn!("vreji fell behind: dropped {lost} records");
+			jobs.push(job(DROPPED_KEY, node_record([lost, 0, 0, 0, 0])));
 		}
+		order_batch(&mut jobs);
 
 		let sink = sink.clone();
 		if let Err(err) = tokio::task::spawn_blocking(move || sink(jobs)).await {
@@ -263,12 +286,12 @@ fn log(name: &str, values: impl RecordBuilder + Send + 'static) {
 		return;
 	}
 	match writer() {
-		Some(w) => match w.try_send(job) {
+		Some(w) => match w.tx.try_send(job) {
 			Ok(()) => {},
 			// Queue full: the disk is the bottleneck, and a request path
 			// never blocks on logging — drop the record and count it.
 			Err(mpsc::error::TrySendError::Full(_)) => {
-				DROPPED.fetch_add(1, Ordering::Relaxed);
+				w.dropped.fetch_add(1, Ordering::Relaxed);
 			},
 			// Writer task is gone, fall back to a blocking write
 			Err(mpsc::error::TrySendError::Closed(returned)) => {
@@ -337,15 +360,101 @@ pub fn log_actor_subject(name: &str, ip: IpAddr, actor: &str, subject: &str) {
 /// loop. See the recording rulebook.
 pub fn log_samn(name: &str, value: String) { log(name, record(value)); }
 
-/// This process started. One record per service start, so a restart is a
-/// mark on the canvas and a crash-loop is a row of them.
+/// This build, as a vreji column: `CARGO_PKG_VERSION` through
+/// [`version_number`], the encoding every boot and release row uses.
+fn build() -> u64 { version_number(env!("CARGO_PKG_VERSION")) }
+
+// ── a lane's life, in rows ─────────────────────────────────────────────
+
+// What the lane before this one left behind — a `log_boot` row's third
+// column, written by that function off `previous_life`. The three values,
+// and the rows each one is read from:
+//
+// | value | the rows | the sentence |
+// |---|---|---|
+// | `LIFE_ACCOUNTED` | a `_boot` after the newest `_boot_try`, and an `_exit` after that `_boot` | the previous life has a record of how it went |
+// | `LIFE_NEVER_CAME_UP` | a `_boot_try` newer than every `_boot` | the last attempt left no came-up row |
+// | `LIFE_NO_GOODBYE` | a `_boot` newer than every `_exit` | the lane came up and its life ended with no exit row |
+//
+// They are `pub` because a reader that wants to say "this lane crashed"
+// has to read the same three sentences the writer wrote.
+
+/// The previous life is accounted for: it came up and it said goodbye.
+///
+/// A lane with no history gets this too, and so does a box that cannot read
+/// its log — which is why this value is a silence and not a clean bill of
+/// health: the rows that would make it a fact are exactly the rows that are
+/// not there.
+pub const LIFE_ACCOUNTED: u64 = 0;
+/// The last attempt never came up: no `_boot` row after the newest
+/// `_boot_try`. The port never bound, it bound and the process died before
+/// the queued row landed, or the build panicked — and
+/// `<service>_boot_error` is the row that names *that* one.
+pub const LIFE_NEVER_CAME_UP: u64 = 1;
+/// The lane came up and its life ended with no `_exit` row: a crash, a
+/// kill, or a boot that bound every lane and then refused to serve.
+pub const LIFE_NO_GOODBYE: u64 = 2;
+
+/// The lane's attempt to come up, committed **before** the port binds,
+/// and what the lane's own rows say about the life before this one.
+///
+/// Committed, not queued ([`log_node_now`]): the very next thing
+/// `Slepau::bind` does is bind a port, which panics on a taken one — and a
+/// panic, like an `exec`, unwinds past the writer task and the transaction
+/// it was holding. So a lane that never came up is a row on disk rather
+/// than an absence: the audit of a real box could count 21 boots and not
+/// tell whether tavla had failed twenty times or was never configured —
+/// `tavla_boot` appeared once, and only the other nineteen lanes' rows
+/// hinted at what happened.
+///
+/// The answer belongs in the matching [`log_boot`], and it is read *here*,
+/// before this attempt writes its own row, so it is about the previous
+/// attempt and can never mistake this one for it.
+pub fn log_boot_try(service: &str, port: u16) -> u64 {
+	let previous = previous_life(service);
+	log_node_now(&format!("{service}_boot_try"), [
+		build(),
+		port.into(),
+		0,
+		0,
+		0,
+	]);
+	previous
+}
+
+/// This lane came up: the port bound and it is serving.
 ///
 /// Columns are the build ([`version_number`]'s encoding, as
-/// `release_update` uses) and the port it bound — which is what tells two
-/// lanes of the same service apart in one merged log.
-pub fn log_boot(service: &str, port: u16) {
+/// `release_update` uses), the port it bound — which is what tells two
+/// lanes of the same service apart in one merged log — and what the life
+/// before this one left behind ([`previous_life`], handed over by
+/// [`log_boot_try`]).
+///
+/// Queued, not committed: this is written while the process is alive and
+/// healthy, which is what the batching writer is for. A process that dies
+/// in the milliseconds before the batch lands leaves the try row and no
+/// boot row, and the next boot says so in as many words.
+pub fn log_boot(service: &str, port: u16, previous: u64) {
 	log_node(&format!("{service}_boot"), [
-		version_number(env!("CARGO_PKG_VERSION")),
+		build(),
+		port.into(),
+		previous,
+		0,
+		0,
+	]);
+}
+
+/// This lane was asked to come up and did not: its build died before it
+/// bound a port.
+///
+/// The **key names the lane**, which is the whole point at the top of this
+/// file's table — "a service that never came up must not look like one
+/// that was never configured". Committed before the caller stops the
+/// process ([`log_node_now`]); *why* it died is in the line beside it,
+/// because a `u64` column cannot carry a panic's message.
+pub fn log_boot_error(service: &str, port: u16) {
+	log_node_now(&format!("{service}_boot_error"), [
+		build(),
 		port.into(),
 		0,
 		0,
@@ -353,27 +462,128 @@ pub fn log_boot(service: &str, port: u16) {
 	]);
 }
 
+/// This lane is done: its listener stopped accepting, its tasks were
+/// joined (their final seal taken) and its finish hook ran — or, on a boot
+/// that refused to serve because another lane never came up, it bound and
+/// was torn down without ever serving ([`crate::node::Slepau::goodbye`],
+/// called from `serve::run`).
+///
+/// Committed before the call returns ([`log_node_now`]): it is the last
+/// record a process writes, and an exit (or the `exec` of an update) does
+/// not flush the queued writer. Its *absence* after a `_boot` is what the
+/// next boot's third column reads as a life that ended without saying
+/// goodbye ([`previous_life`]) — so a restart loop is readable off the
+/// log: a run of `_boot` rows and not one `_exit` to close them.
+pub fn log_exit(service: &str, port: u16, alive_secs: u64) {
+	log_node_now(&format!("{service}_exit"), [
+		build(),
+		port.into(),
+		alive_secs,
+		0,
+		0,
+	]);
+}
+
+/// What a lane's own rows say about the life before this one — the third
+/// column of a [`log_boot`] row.
+///
+/// Read, never remembered: the log is the only witness a lane has, and a
+/// second copy of the truth is a second thing to drift. The comparison is
+/// in **nanoseconds** ([`newest_node`]) because a lane's whole life can be
+/// under a second — the audit's box booted three times inside 52 s.
+fn previous_life(service: &str) -> u64 {
+	let boot = newest_node(&format!("{service}_boot")).map(|(at, _)| at);
+	let exit = newest_node(&format!("{service}_exit")).map(|(at, _)| at);
+	let tried = newest_node(&format!("{service}_boot_try")).map(|(at, _)| at);
+	if let Some(tried) = tried
+		&& boot.is_none_or(|boot| tried > boot)
+	{
+		return LIFE_NEVER_CAME_UP;
+	}
+	if let Some(boot) = boot
+		&& exit.is_none_or(|exit| boot > exit)
+	{
+		return LIFE_NO_GOODBYE;
+	}
+	LIFE_ACCOUNTED
+}
+
+/// The newest node record under `key`: its stamp in **nanoseconds** and
+/// its five columns. `None` for a key with no row, and for a box with no
+/// log to read at all.
+///
+/// The fold is `slepau/vreji/src/fed.rs::newest_node`'s, which `common`
+/// cannot call — the graph runs `common` → `vreji`, so `vreji` is the one
+/// that may reach *here* — and which keeps seconds because a screen shows
+/// them. Nanoseconds here, for [`previous_life`]'s reason. The format
+/// check is the same rule from the other side: a row under this key that
+/// is not `UUUUU` (a same-named ip record) is skipped, never read as a
+/// port.
+///
+/// Public because a writer sometimes has to ask what the box's *last* life
+/// already said: `common::init::backup::shortfall_in_log` reads the newest
+/// `pool_shortfall:<dataset>` row so a restart does not re-announce a state
+/// that never ended.
+pub fn newest_node(key: &str) -> Option<(u64, [u64; 5])> {
+	let dir = crate::sonnerie::log_dir()?;
+	let db = DatabaseReader::new(&dir).ok()?;
+	db.get(key)
+		.into_iter()
+		.filter(|r| r.format() == "UUUUU")
+		.fold(None, |best: Option<(u64, [u64; 5])>, r| {
+			let at = r.timestamp_nanos();
+			match best {
+				// Two rows at one nanosecond are the same instant; the later
+				// written wins, as `newest_node` in vreji folds a second's tie.
+				Some((seen, _)) if seen > at => best,
+				_ => Some((at, [
+					r.get::<u64>(0),
+					r.get::<u64>(1),
+					r.get::<u64>(2),
+					r.get::<u64>(3),
+					r.get::<u64>(4),
+				])),
+			}
+		})
+}
+
 /// A record the node writes about itself — no ip, no user, five u64
 /// columns whose meaning is the record's name. What the pool loop, the
 /// release lane and the services' own sweeps log:
 ///
+/// A key that ends in `:<dataset>` is **per dataset**: the pool seals one
+/// dataset per service ([`crate::init::backup`]), a dataset name is not a
+/// number a `u64` column could carry, and a reader asking for "the box's
+/// seal" must not get one lane of three chosen by sort order — so the
+/// dataset rides the key, where the log can read it back
+/// (`slepau/vreji/src/fed.rs::Family`).
+///
 /// | key | columns |
 /// |---|---|
-/// | `pool_seal` | seq, chunks, new chunks, sealed bytes, seconds |
-/// | `pool_shortfall` | seq, copies wanted, copies had, copies, households |
+/// | `pool_seal:<dataset>` | seq, chunks, new chunks, sealed bytes, seconds |
+/// | `pool_shortfall:<dataset>` | seq, copies wanted, copies had, copies, households — written when a dataset *starts* falling short and when it ends (`have >= wanted` is the end) |
 /// | `pool_scrub` | blobs checked, bytes, corrupt, seconds, — |
 /// | `pool_gc` | heads kept, heads dropped, marked, swept, bytes freed |
 /// | `pool_gc_skipped` | unresolvable carrier heads, —, —, —, — |
 /// | `pool_gc_frozen` | unbelievable owner heads (every deletion held), —, —, —, — |
 /// | `release_update` | version from, version to, when, —, — |
 /// | `release_rollback` | version from, version to, failed starts, grace window, when |
+/// | `release_mismatch` | running build, what the newest change record names, when it was written, 1 `release_update` / 2 `release_rollback` (0 neither), what the boot state names (written by the bin at boot, `src/update.rs::reconcile`) |
+/// | `vreji_dropped` | records dropped at a full writer queue since the last row, —, —, —, — |
+/// | `vreji_abandoned` | empty `tx.*` files found and reaped at boot (a commit that never landed), —, —, —, — |
 /// | `node_drill` | when, files, bytes, datasets, — (written by the bin after a restore drill) |
-/// | `<service>_boot` | build, port, —, —, — |
+/// | `<service>_boot_try` | build, port, —, —, — (the attempt, committed before the port binds) |
+/// | `<service>_boot` | build, port, what the life before this one left behind (`LIFE_*`), —, — |
+/// | `<service>_boot_error` | build, port, —, —, — (the lane was asked to come up and its build died) |
+/// | `<service>_exit` | build, port, seconds the lane was up, —, — |
 /// | `node_disk` | free bytes, total bytes, pool bytes, —, — |
 /// | `fed_fence` | who owns it now, doc epoch that moved it, writes refused, —, — |
 /// | `chunk_cycle_cut` | child id, parent id, —, —, — (a persisted parent loop cut at boot) |
+/// | `chunk_unhealable` | chunk id, conflict copies this box counted before saying so, —, —, — (chunk: one row per note, written when a note keeps forking — `slepau/chunk/src/unhealable.rs`) |
 /// | `media_orphans` | orphaned blobs found, their bytes, swept, bytes freed, grace seconds (kurji's boot sweep of its blob store) |
 /// | `media_missing` | recorded blobs checked, missing (nobody can re-materialize), seconds, —, — (kurji's boot pass over the index, the other direction) |
+/// | `media_unaddressed` | records with no full hash (`b3`), —, —, —, — (kurji's boot state: a legacy record's original can't be addressed in the store) |
+/// | `media_sweeps_aborted` | 1 when a boot pass aborted, —, —, —, — (kurji: a panic in the blocking sweep left the passes after it unrun) |
 ///
 /// A column is a `u64`, so the two `release_` rows carry versions encoded
 /// by `pool::release::version_number` — `major`·10⁶ + `minor`·10³ +
@@ -386,19 +596,52 @@ pub fn log_boot(service: &str, port: u16) {
 /// these instead of reading a sequence number as an IPv4 address.
 pub fn log_node(name: &str, values: [u64; 5]) { log(name, node_record(values)); }
 
+/// Whether this box has already said `key` about `id` — a node record
+/// under `key` whose first column is `id`.
+///
+/// For a fact that must be written **once** about a thing rather than once
+/// per occurrence (chunk's `chunk_unhealable`, `slepau/chunk/src/
+/// unhealable.rs`): the log is the memory, so a process that restarts into
+/// the same condition does not say it a second time, and two lanes of one
+/// box cannot each say it from their own private counter.
+///
+/// `false` when there is no log to read — the caller then says it, which is
+/// the safer of the two failures (a duplicate row is noise; a swallowed one
+/// is a failure nobody hears). Said out loud, never silently: an unreadable
+/// log is exactly the state an operator needs to know about.
+pub fn node_said(key: &str, id: u64) -> bool {
+	let Some(dir) = crate::sonnerie::log_dir() else {
+		warn!("No DB_PATH_LOG; assuming '{key}' was never said about {id}.");
+		return false;
+	};
+	let db = match DatabaseReader::new(&dir) {
+		Ok(db) => db,
+		Err(err) => {
+			warn!("Can't read the log for '{key}': {err}. Will say it again.");
+			return false;
+		},
+	};
+	db.get(key)
+		.into_iter()
+		.filter(|r| r.format() == "UUUUU")
+		.any(|r| r.get::<u64>(0) == id)
+}
+
 /// [`log_node`], committed before this call returns.
 ///
 /// The queued path is right for everything a *running* node logs: it keeps
 /// handlers off the disk and batches a burst into one transaction. It is
-/// wrong for the last record a process ever writes, because the two
-/// callers of this are on either side of an `exec` — and an `exec` does
-/// not unwind, run destructors, or flush anything, so the writer task and
-/// its half-built transaction simply cease to exist.
+/// wrong for a record that must survive the next instruction, because the
+/// two shapes of that are an `exec` and a panic — and neither unwinds, runs
+/// destructors, or flushes anything, so the writer task and its half-built
+/// transaction simply cease to exist.
 ///
 /// `release_update` and `release_rollback` are exactly that record: the
-/// node's account of why it is now running different software. Both are
-/// once-in-a-release events, so the blocking write costs nothing and the
-/// account survives.
+/// node's account of why it is now running different software. So are a
+/// lane's three boundary rows ([`log_boot_try`], [`log_boot_error`],
+/// [`log_exit`]), written by `common/src/node.rs::{Slepau::bind,
+/// Slepau::run}`. All of them are once-per-boot events, so the blocking
+/// write costs nothing and the account survives.
 pub fn log_node_now(name: &str, values: [u64; 5]) {
 	write_batch(std::iter::once(job(name, node_record(values))));
 }
@@ -422,7 +665,7 @@ mod tests {
 
 	use super::*;
 	use crate::test_env::{
-		TmpDir, keyed_since, log_db_since, logged_since, node_logged_since,
+		TmpDir, keyed_since, log_db, log_db_since, logged_since, node_logged_since,
 	};
 
 	/// The commit is disk I/O and runs off the runtime: a disk that hangs
@@ -441,7 +684,10 @@ mod tests {
 				landed.fetch_add(jobs.len(), Ordering::SeqCst);
 			}
 		};
-		let writer = tokio::spawn(writer_task(rx, sink));
+		// This writer's own count: no other test can drain it, and this one
+		// drops nothing, so the wake carries exactly the one job.
+		let dropped = Arc::new(AtomicU64::new(0));
+		let writer = tokio::spawn(writer_task(rx, dropped, sink));
 		tx.try_send(job("slow_disk", record("1.2.3.4").add("bob")))
 			.unwrap();
 
@@ -462,6 +708,52 @@ mod tests {
 			1,
 			"the batch reached the disk"
 		);
+	}
+
+	/// **A record lost at a full queue is a fact, not a whisper.** The count
+	/// only ever reached a `warn!` — gone with the process, and afterwards
+	/// indistinguishable from a record that was never attempted. The writer
+	/// writes it down as its own node record ([`DROPPED_KEY`]), first column
+	/// the number lost.
+	#[tokio::test]
+	async fn a_dropped_record_is_written_down() {
+		let dir = test_db("dropped_persisted");
+		let (tx, rx) = mpsc::channel::<LogJob>(WRITER_CAP);
+		// The sink is the production one's shape, aimed at this scratch db:
+		// run every job's write, then commit the one batch.
+		let sink_dir = dir.to_path_buf();
+		let sink = move |jobs: Vec<LogJob>| {
+			let mut t = CreateTx::new(&sink_dir).unwrap();
+			for (_, at, write) in jobs {
+				write(&mut t, at).expect("a log record");
+			}
+			t.commit().expect("the batch");
+		};
+		// Seven records were dropped before this wake. The `Arc` is the
+		// writer's own, so the count cannot leak into another test's writer.
+		let dropped = Arc::new(AtomicU64::new(7));
+		let writer = tokio::spawn(writer_task(rx, dropped, sink));
+		tx.try_send(job("bystander", record("1.2.3.4").add("bob")))
+			.unwrap();
+		drop(tx);
+		writer.await.unwrap();
+
+		let rows = read_key(&dir, DROPPED_KEY)
+			.into_iter()
+			.filter(|r| r.format() == "UUUUU")
+			.map(|r| {
+				[
+					r.get::<u64>(0),
+					r.get::<u64>(1),
+					r.get::<u64>(2),
+					r.get::<u64>(3),
+					r.get::<u64>(4),
+				]
+			})
+			.collect::<Vec<_>>();
+		assert_eq!(rows, vec![[7, 0, 0, 0, 0]], "the loss is written down");
+		// The bystander record rode the same batch, unharmed.
+		assert_eq!(read_key(&dir, "bystander").len(), 1);
 	}
 
 	/// The incident's dying gasp: same-key records enqueued from different
@@ -813,10 +1105,14 @@ mod tests {
 
 	/// The restart mark: one node record per service start, so a box that
 	/// came up nine times overnight doesn't look like one that came up once.
+	///
+	/// The third column is the previous life, and a lane with no rows
+	/// before it has none to report.
 	#[test]
 	fn log_boot_marks_the_start() {
 		let since = log_db_since();
-		log_boot("rt_service", 4501);
+		let previous = log_boot_try("rt_service", 4501);
+		log_boot("rt_service", 4501, previous);
 		let v = node_logged_since("rt_service_boot", since);
 		assert_eq!(v.len(), 1, "one start, one mark");
 		assert_eq!(
@@ -825,8 +1121,77 @@ mod tests {
 			"the build it came up on"
 		);
 		assert_eq!(v[0][1], 4501, "the port it bound");
+		assert_eq!(v[0][2], LIFE_ACCOUNTED, "nothing before it to report");
 		// A boot has no session behind it, so it is not an ip record.
 		assert!(logged_since("rt_service_boot", since).is_empty());
+	}
+
+	/// **The crash record is a row with no partner.** A clean stop writes
+	/// `<service>_exit`; a crash, a kill and a boot that refused to serve
+	/// cannot, so the *next* boot's row carries it — read off the lane's own
+	/// rows and never remembered (`previous_life`). A restart loop is then
+	/// readable: a run of `_boot` rows and not one `_exit` to close them.
+	#[test]
+	fn the_previous_life_of_a_lane_is_read_off_its_own_rows() {
+		let since = log_db_since();
+
+		// Nothing on record: a first attempt has no previous life
+		assert_eq!(log_boot_try("rt_life", 4501), LIFE_ACCOUNTED);
+		log_boot("rt_life", 4501, LIFE_ACCOUNTED);
+		log_exit("rt_life", 4501, 3);
+		assert_eq!(
+			log_boot_try("rt_life", 4501),
+			LIFE_ACCOUNTED,
+			"came up and said goodbye"
+		);
+
+		// A try with no boot after it: the attempt never came up
+		assert_eq!(log_boot_try("rt_never", 4502), LIFE_ACCOUNTED);
+		assert_eq!(
+			log_boot_try("rt_never", 4502),
+			LIFE_NEVER_CAME_UP,
+			"asked twice, and never came up"
+		);
+
+		// A boot with no exit after it: the life ended without a word
+		assert_eq!(log_boot_try("rt_crashed", 4503), LIFE_ACCOUNTED);
+		log_boot("rt_crashed", 4503, LIFE_ACCOUNTED);
+		assert_eq!(log_boot_try("rt_crashed", 4503), LIFE_NO_GOODBYE);
+
+		// …and a failed lane's row names the lane, committed before the
+		// process that could still have served it is stopped
+		log_boot_error("rt_failed", 4504);
+		assert_eq!(node_logged_since("rt_failed_boot_error", since), vec![[
+			version_number(env!("CARGO_PKG_VERSION")),
+			4504,
+			0,
+			0,
+			0
+		]]);
+
+		// Three rows for three moments, and the exit's own columns:
+		// the build, the port, and how long the lane was up
+		assert_eq!(node_logged_since("rt_life_boot_try", since).len(), 2);
+		assert_eq!(node_logged_since("rt_life_exit", since), vec![[
+			version_number(env!("CARGO_PKG_VERSION")),
+			4501,
+			3,
+			0,
+			0
+		]]);
+	}
+
+	/// The reader that decides "did this lane come up" skips a row it cannot
+	/// read: an ip record under a lane's key is not a boot, and its ip read as
+	/// a port would be a wrong answer in a right answer's clothes.
+	#[test]
+	fn a_foreign_row_is_not_a_lane_row() {
+		let dir = log_db();
+		let mut t = CreateTx::new(dir).unwrap();
+		t.add_record("rt_foreign_boot", time(1000), record("1.2.3.4").add("bob"))
+			.unwrap();
+		t.commit().unwrap();
+		assert_eq!(newest_node("rt_foreign_boot"), None);
 	}
 
 	/// samn's writes are the batching writer's now — the same path every
@@ -874,5 +1239,29 @@ mod tests {
 
 		let v = parsed(&dir, "auth_get_user").unwrap();
 		assert_eq!(v.key, "auth_get_user", "the key is what was written");
+	}
+
+	/// [`node_said`] answers for the id the row carries and for nothing else:
+	/// a different id is a different fact, and a key nobody wrote is silence.
+	///
+	/// The log is the memory, so this is the whole of "say it once" — a
+	/// caller that restarts asks the same question of the same rows
+	/// (chunk's `chunk_unhealable`, `slepau/chunk/src/unhealable.rs`).
+	#[test]
+	fn a_said_id_is_told_from_one_never_said() {
+		crate::test_env::log_db();
+		log_node("rt_said_thing", [7, 5, 0, 0, 0]);
+
+		assert!(node_said("rt_said_thing", 7), "the id the row carries");
+		assert!(!node_said("rt_said_thing", 8), "another id is another fact");
+		assert!(
+			!node_said("rt_never_said_thing", 7),
+			"a key with no row says nothing"
+		);
+		// And an ip-log row under the same key is not a node record: its
+		// column 0 is an ip, and reading one as an id is the bug the format
+		// check exists for.
+		log_actor_id("rt_said_thing", IpAddr::from([1, 2, 3, 4]), "bob", 7);
+		assert!(node_said("rt_said_thing", 7), "still only the node row");
 	}
 }

@@ -3,7 +3,7 @@ use std::{
 	time::Duration,
 };
 
-use log::{error, info};
+use log::{error, info, warn};
 use serde_json::json;
 use sonnerie::Record;
 
@@ -128,6 +128,73 @@ pub fn record_json(r: Record) -> Option<serde_json::Value> {
 	Some(json!(v))
 }
 
+/// The node record a boot writes when it reaps an abandoned commit
+/// placeholder — see [`report_abandoned_transactions`].
+const ABANDONED_KEY: &str = "vreji_abandoned";
+
+/// Removes the log folder's abandoned transaction placeholders and returns
+/// how many it removed.
+///
+/// An empty `tx.*` is a writer's **reservation that outlived its commit**:
+/// [`sonnerie::CreateTx::commit`] names its file with a 0-byte `create_new`
+/// placeholder, then renames the data — written to a separate `.tmp` — over
+/// it, so a process that dies in between leaves the placeholder behind. The
+/// release flip's own write window is the one an audit of a real box caught:
+/// 6 of 10 `tx.*` files were 0 bytes, their timestamps right beside the
+/// `release_update` rows. Nothing was ever written into such a file, so
+/// reaping loses nothing; a reader skips it as empty and
+/// `transaction_paths()` never lists it, so the crate's own compaction would
+/// never remove it — which is how it accumulates for ever, unseen.
+///
+/// `main` is a transaction too, and an empty one is a fresh DB rather than
+/// an abandonment, so it is never touched.
+///
+/// Run by the upkeep beside the compaction ([`maintenance_service`]) and
+/// once at boot ([`report_abandoned_transactions`]).
+pub fn reap_abandoned_transactions(dir: &Path) -> std::io::Result<u64> {
+	let reader = sonnerie::DatabaseReader::new(dir)?;
+	let mut reaped = 0;
+	for path in reader.empty_transaction_files() {
+		if path.file_name().is_some_and(|name| name == "main") {
+			continue;
+		}
+		match std::fs::remove_file(path) {
+			Ok(()) => reaped += 1,
+			// A concurrent boot reaped it first — nothing to report.
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+			Err(err) => return Err(err),
+		}
+	}
+	Ok(reaped)
+}
+
+/// A boot's account of those placeholders: reaps them and, when it found
+/// any, warns and writes [`ABANDONED_KEY`] so the count also survives the
+/// process that saw it.
+///
+/// Called beside every service's boot mark ([`crate::node::Slepau::bind`]).
+/// Reaping here as well as in the upkeep is what keeps the record one per
+/// node and not one per service: the first service up clears the folder and
+/// counts what was there, and its neighbours find nothing. The upkeep's
+/// first pass is two hours away, so a node that keeps crash-looping before
+/// it would otherwise keep the dead files.
+pub fn report_abandoned_transactions() {
+	// A service that logs nowhere has no folder to check and nowhere to put
+	// the fact — not an error, and never a panic at boot (`write_batch` set
+	// that rule for logging already).
+	let Some(dir) = log_dir() else { return };
+	match reap_abandoned_transactions(&dir) {
+		Ok(0) => {},
+		Ok(n) => {
+			warn!(
+				"Found and reaped {n} abandoned log transaction(s): a writer reserved each file and its commit never landed."
+			);
+			crate::vreji::log_node(ABANDONED_KEY, [n, 0, 0, 0, 0]);
+		},
+		Err(err) => error!("Couldn't reap abandoned log transactions: {err}"),
+	}
+}
+
 /// The log's upkeep, every 2 hours: this service's retention sweep
 /// ([`retention::Sweep`], docs/persistence.md "Retention"), then a major
 /// compaction — which is also what applies the sweep's delete markers to
@@ -170,6 +237,16 @@ pub async fn maintenance_service(
 				Ok(v) => info!("Compacted {} records.", v),
 				Err(err) => error!("Couldn't compact {err:?}"),
 			}
+			// The abandoned placeholders a compaction cannot see (it lists
+			// only real transactions): reaped, and said so — a failed commit
+			// is a fact about the box, not a file to leave lying.
+			match reap_abandoned_transactions(&dir) {
+				Ok(0) => {},
+				Ok(n) => warn!(
+					"Reaped {n} abandoned log transaction(s): a writer's commit never landed."
+				),
+				Err(err) => error!("Couldn't reap abandoned log transactions: {err}"),
+			}
 		});
 		if let Err(err) = upkeep.await {
 			error!("The log's upkeep died: {err}");
@@ -183,7 +260,7 @@ mod tests {
 	use sonnerie::{CreateTx, DatabaseReader, record};
 
 	use super::*;
-	use crate::test_env::TmpDir;
+	use crate::test_env::{TmpDir, log_db_since, node_logged_since};
 
 	/// A column this reader doesn't know was a `panic!` in a request
 	/// handler — and the fork can write one (`B`, bytes) that nothing here
@@ -212,5 +289,84 @@ mod tests {
 			.filter_map(record_json)
 			.collect::<Vec<_>>();
 		assert_eq!(rows, vec![json!([1_001_000_000_000_u64, 7, "seven"])]);
+	}
+
+	/// **A placeholder whose commit never landed is reaped; a committed
+	/// transaction is not.** Six of the ten `tx.*` files an audit of a real
+	/// box found were zero bytes — each a `CreateTx` placeholder
+	/// (`create_new`) whose `commit_to` never renamed data over it. A reader
+	/// skips an empty file and `transaction_paths()` never lists it, so
+	/// compaction alone leaves it for ever. Reaping it loses nothing (no
+	/// record was ever written into it); the non-empty `tx.*` beside it is a
+	/// real, readable commit and stays.
+	#[test]
+	fn an_abandoned_placeholder_is_reaped_and_a_commit_kept() {
+		let dir = TmpDir::new("sonnerie-test", "reap_abandoned");
+		std::fs::write(dir.join("main"), "").unwrap();
+		let at = |secs: i64| {
+			chrono::DateTime::from_timestamp(secs, 0)
+				.unwrap()
+				.naive_utc()
+		};
+		// The first commit lands in `main` (it is empty); with `main`
+		// non-empty the next one is a real `tx.*` file — the shape the four
+		// readable files in that directory had.
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("x_log", at(1000), record(1_u32)).unwrap();
+		t.commit().unwrap();
+		let mut t = CreateTx::new(&dir).unwrap();
+		t.add_record("x_log", at(1001), record(2_u32)).unwrap();
+		t.commit().unwrap();
+		let committed = std::fs::read_dir(&dir)
+			.unwrap()
+			.filter_map(|e| e.ok())
+			.map(|e| e.file_name().into_string().unwrap())
+			.filter(|n| n.starts_with("tx."))
+			.collect::<Vec<_>>();
+		assert_eq!(
+			committed.len(),
+			1,
+			"one real transaction file: {committed:?}"
+		);
+		assert_ne!(
+			std::fs::metadata(dir.join(&committed[0])).unwrap().len(),
+			0,
+			"a commit is not empty"
+		);
+
+		// Two placeholders a dead writer left: reserved, never written.
+		std::fs::write(dir.join("tx.0000000000000001"), "").unwrap();
+		std::fs::write(dir.join("tx.0000000000000002"), "").unwrap();
+
+		assert_eq!(reap_abandoned_transactions(&dir).unwrap(), 2);
+		assert!(!dir.join("tx.0000000000000001").exists());
+		assert!(!dir.join("tx.0000000000000002").exists());
+		assert!(dir.join(&committed[0]).exists(), "the commit is kept");
+		assert_eq!(
+			DatabaseReader::new(&dir)
+				.unwrap()
+				.get("x_log")
+				.into_iter()
+				.count(),
+			2,
+			"both records still read"
+		);
+	}
+
+	/// A boot says how many it found — a `vreji_abandoned` node record — and
+	/// clears them, so the row is one per boot and the dead file is not left
+	/// for the next reader to wonder at. The count is `>= 1` rather than
+	/// exactly one because this is the shared test log: a neighbour may have
+	/// left a placeholder of its own.
+	#[test]
+	fn a_boot_reports_the_placeholders_it_reaps() {
+		let since = log_db_since();
+		let dir = log_dir().expect("log_db set DB_PATH_LOG");
+		std::fs::write(dir.join("tx.00000000000000dd"), "").unwrap();
+		report_abandoned_transactions();
+		assert!(!dir.join("tx.00000000000000dd").exists());
+		let rows = node_logged_since(ABANDONED_KEY, since);
+		assert_eq!(rows.len(), 1, "one boot, one count");
+		assert!(rows[0][0] >= 1, "the placeholder was found: {rows:?}");
 	}
 }

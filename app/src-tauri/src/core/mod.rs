@@ -374,6 +374,15 @@ impl Shell {
 		Self::open_with(data, family::Env::none())
 	}
 
+	/// A test's core: the [`Handle`] a started one would have left in
+	/// [`Self::core`], so a cell can pin what a command does with the core's
+	/// own answer without a family to boot. The handle comes from
+	/// `client::conn::spawn_with`, whose task journals whether or not a box
+	/// answers (`commands`' own tests, `a_write_door_says_ok_only_once_the_
+	/// journal_has_it`).
+	#[cfg(test)]
+	pub(crate) fn attach_core(&self, handle: Handle) { *self.core.mlock() = Some(handle); }
+
 	/// Where everything this shell keeps lives. Device-wide things sit at
 	/// the root of it (the signing key, the wake-up address); a family's
 	/// journal, cache and token hang under `families/<hex root>/`.

@@ -52,8 +52,6 @@ fn setup() -> TmpDir {
 	// FIXME: Audit that the environment access only happens in single-threaded code.
 	unsafe { std::env::set_var("CHUNK_DB_PATH", dir.join("chunk.db.json")) };
 	// FIXME: Audit that the environment access only happens in single-threaded code.
-	unsafe { std::env::set_var("CHUNK_DB_BACKUP_FOLDER", dir.join("chunk_back")) };
-	// FIXME: Audit that the environment access only happens in single-threaded code.
 	unsafe { std::env::set_var("POOL_FOLDER", dir.join("chunk_pool")) };
 	// FIXME: Audit that the environment access only happens in single-threaded code.
 	unsafe { std::env::set_var("K_FAMILY", dir.join("family.k")) };

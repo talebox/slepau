@@ -15,6 +15,10 @@
 	import { in_front, read_node } from "./lib/read.js"
 	import { acts_of, mine_of, stamp_said, COPY_REFUSED } from "./lib/acts.js"
 	import { chosen, key_of, leave, off_screen, selection_acts, toggle } from "./lib/selection.js"
+	/** **The fold's own vocabulary** (`lib/long.js`) — with one name of its own here:
+	 *  `toggle` is already the selection's (`lib/selection.js`), and one name for two
+	 *  rules would be one too few. */
+	import { step_of, step_to, steps } from "./lib/long.js"
 	import { pane_hue } from "./lib/rooms.js"
 	import ChatSettings from "./ChatSettings.svelte"
 	import Composer from "./Composer.svelte"
@@ -196,6 +200,43 @@
 		if (next.has(key)) next.delete(key)
 		else next.add(key)
 		work_keys = next
+	}
+
+	// ── **The fold on a long message** (`Clamp.svelte`, `lib/long.js`) ───
+	/** **How far each row's body is opened**, by node key — a **step count**, the fold
+	 *  at 0 (`lib/long.js::step_of`) — and which conversation those keys were asked
+	 *  in. Held here for exactly the reason the menu and the ledger are (above): the
+	 *  settle rebuilds the `<article>` (`turns.rs` rekeys it) and a window re-slices
+	 *  the list, so a step kept in the row would fall back under the eye of the reader
+	 *  who took it. A map, not one key: several long messages can stand open in one
+	 *  log. */
+	let long_steps = steps()
+	let long_in = null
+	$: if (long_in !== $current_id) {
+		long_in = $current_id
+		long_steps = steps()
+	}
+
+	/** A tap on a row's fold (`Clamp.svelte`'s `Show more`): **the step the clamp asked
+	 *  for** — one up, or one further where that step would have left less than a
+	 *  whole fold hidden (`lib/long.js::next_step`), so a tap never seats another
+	 *  button over the last line or two. The log lands the act — the tap comes back
+	 *  through it (`Log.svelte::more_long`, which holds the row the eye is on where it
+	 *  stood). */
+	function more_long(key, step) {
+		long_steps = step_to(long_steps, key, step)
+	}
+
+	/** **The jump's own expander** (`lib/jump.js::to_node`, handed to the log and down
+	 *  to the reply bar): a landing takes the target **one step** up — the same tap a
+	 *  reader's hand makes — so the eye lands on a screenful of the words rather than
+	 *  the 24rem teaser, and the reader can keep doubling from there. It steps a row
+	 *  only from the fold (`step_of` > 0 means the reader already opened it) and
+	 *  **never folds one**: a landing must not put back a row the reader had opened,
+	 *  nor leap past the step a first tap would have taken. */
+	function expand_node(key) {
+		if (!key || step_of(long_steps, key) > 0) return
+		long_steps = step_to(long_steps, key, 1)
 	}
 
 	/** One act from the open menu (`lib/acts.js` carries them). It lands and the
@@ -489,6 +530,9 @@
 			menu_key={menu_key}
 			work_keys={work_keys}
 			on_work={toggle_work}
+			long_steps={long_steps}
+			on_more={more_long}
+			on_expand={expand_node}
 			{selecting}
 			{editing_key}
 			on_acts={open_acts}

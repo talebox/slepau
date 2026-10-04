@@ -1,6 +1,5 @@
 # progra's dev lane (`dev service progra`). The one binary reads the same
 # names with the PROGRA_ prefix once progra is wired in.
-DB_BACKUP_FOLDER=".tmp/progra_back"
 CACHE_PATH=".tmp/progra.cache.json"
 DB_PATH=".tmp/progra.db.json"
 

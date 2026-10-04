@@ -2,7 +2,7 @@
 
 Guidance for AI coding agents working in this repository.
 
-> **Last swept against the tree: 2026-09-26.** When a claim here has drifted,
+> **Last swept against the tree: 2026-10-04.** When a claim here has drifted,
 > fix this file — a stale AGENTS.md costs every agent that reads it. The
 > docs' own doctrine lives in `docs/best_practices.md` §9: one owner per
 > fact, the rule and the why rather than the mechanism, a witness rather
@@ -346,8 +346,8 @@ written for LLM consumption. Key points:
 - Use workspace dependencies — add versions to the root `Cargo.toml`
   `[workspace.dependencies]`, then reference with `dep.workspace = true`.
 - Common patterns: View/Set/Data structs, `lazy_static` config,
-  `LockedAtomic<T>` for thread-safe state, boxed errors, axum handlers via
-  `axum-macros`.
+  `LockedAtomic<T>` for thread-safe state, boxed errors, axum handlers with a
+  fixed extractor order.
 - Naming: structs PascalCase, functions/modules snake_case, constants
   SCREAMING_SNAKE, reserved keywords prefixed with `_` (e.g. `_super`,
   `_type`).
@@ -358,7 +358,7 @@ written for LLM consumption. Key points:
   (`editing_id$`), JS functions camelCase, CSS classes kebab-case/abbreviated
   (`fc`, `fac`).
 - Use Parcel path aliases: `@utils/*`, `@comps/*`, `@stores/*`, `@styles/*`,
-  `@pages/*`, `@deps/*` (mapped to `web/common/`).
+  `@pages/*` (mapped to `web/common/`) and `@deps/*` (`web/deps/`).
 - Shared fetch helpers: `fetchE`, `fetchJson` in `web/common/utils/`.
 
 ### Cross-cutting
@@ -367,8 +367,8 @@ written for LLM consumption. Key points:
 - Proquints are separated by underscores `_` — e.g. `losab_barub`, never
   `losab-barub`.
 - Log meaningful events through the vreji integration.
-- Serialization differs between debug and release in places — check `style.md`
-  before changing serde attributes.
+- Serialization is compact in every build — the debug/release split is
+  retired (docs/ram.md, L3); check `style.md` before changing serde attributes.
 
 ### User-facing strings (terminal, prompts, ceremonies, UI, EVERY user-facing string)
 
@@ -477,8 +477,8 @@ Hard rules:
   print and carry on.
 - **Per-IP rate limits are real in dev.** chunk and auth answer one request
   per 2 s per IP with a burst of 5 (`common::utils::rate_limit`,
-  `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a relaxed
-  5/s tier for some routes). Scripts that hit the API back-to-back get 429,
+  `slepau/chunk/src/serve.rs`, `slepau/auth/src/serve.rs`; auth has a second,
+  burstier tier for one route). Scripts that hit the API back-to-back get 429,
   and a burst of writes into the dacru mount lands slowly — pace loops, or set
   `RATE_LIMIT_FACTOR=1000` the way the test lanes do.
 - Raw `cargo` no longer needs `load_env_dev` to *compile* — build scripts bake

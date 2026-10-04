@@ -18,7 +18,7 @@ no levers. The writers' half of the contract is the recording rulebook
 there; the readers' half is four endpoints:
 
 - `GET /query` — counts over the ip-log, grouped and bucketed.
-- `GET /series` — the node records (`pool_seal`, `fed_beacon`, `node_disk`,
+- `GET /series` — the node records (`pool_seal:<dataset>`, `fed_beacon`, `node_disk`,
   …), bucketed and aggregated.
 - `GET /records` — the raw feed, newest first, with a `before` cursor.
 - `GET /safety` — the verdict (`src/safety.rs`).

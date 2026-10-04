@@ -173,7 +173,25 @@ dropping rows (the reach-for-default rule); auth still writes, now the
 fold and not the request alone. `<node>/knobs` is a legacy `box/name`
 dataset name and is **not read** (the clean-install rule): family rows
 come back from auth's facts, this box's rows live in its file, and the
-box-local restore path is the pool's self-snapshot. `SettingsSet` retires
+box-local restore path is the pool's self-snapshot.
+
+**An upgrade does not carry a box's settings, and the keeper re-asks
+them.** The values a pre-`knobs.json` box held are old *data shapes* —
+a site's `max_age` in the imported savefile, the `max_age` config row on
+its spine — and nothing reads them: `DBAuth::read_settings` asks
+`node/knobs.json` alone (`signin.lasts`; nothing turned means the
+binary's default), the savefile is set aside as `.imported` and never
+opened again, and the spine row is deliberately not read
+(`slepau/auth/src/db/spine.rs`:
+`a_stale_settings_row_on_the_spine_is_not_read`). The one road back,
+`auth::knobs::materialize`, reads the pool's `knobs` head — and a box
+that never turned a knob never sealed one. So an upgraded box comes up on
+the defaults, and the setting it notices first is the sign-in: `max_age`
+— 30 days on the box this was found on — falls to `MAX_AGE_DEFAULT`'s
+**one day** (a token was never minted past a week anyway,
+`TOKEN_MAX_AGE_CAP`). The settings page is where it comes back.
+
+`SettingsSet` retires
 with the savefile; `PUT /auth/settings` still saves the file and commits
 it — the named residue.
 
@@ -234,10 +252,16 @@ conversation is not precious enough to justify a compat reader.
 
 **The room's mechanics** (`docs/tavla.md` §0/§4, §9 step 3). A node
 carries its author beside its message, and the markdown line carries it:
-`role [stamp key speaker]: …`; a line with no speaker is the
-conversation's owner when a person said it and the box when the answer
-did — a box with no log writes its own words unsigned, and a keyless line
-is not this shape at all. A save hangs its new nodes
+`role [stamp key speaker]: …`; **a person's line always carries their
+name** — the doors sign the asker's message and the fold puts every fact's
+author on its node — while the box's own words may stay unsigned, because a
+box with no log has no name to sign them with and the role already reads an
+answer as the box's. A person's line with no speaker was written before
+there were speakers, and is not this shape: the reader refuses the file
+whole, as it refuses a keyless line — and nothing on the box has to open a
+drawer to find such a file, because `conversation::manager::survey` walks
+`conversations/**` and names it, with the reason, for
+`talebox spine tavla ls`. A save hangs its new nodes
 under **the newest node the log holds**, so an answer never buries a
 message that landed while the box was working. The registers — head,
 title, effort, the room — are written under the conversation's **owner**,

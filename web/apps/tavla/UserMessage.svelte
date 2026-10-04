@@ -8,7 +8,8 @@
 	import MediaBand from "./MediaBand.svelte"
 	import GutterAct from "./GutterAct.svelte"
 	import MsgSlot from "./MsgSlot.svelte"
-	import { acts_of, line_state, mine_of, side_of, stamp_said } from "./lib/acts.js"
+	import Clamp from "./Clamp.svelte"
+	import { acts_of, line_state, mine_of, stamp_said } from "./lib/acts.js"
 	import { open_pictures } from "./lib/open_pictures.js"
 	import { press } from "./lib/press.js"
 	/** **The speaker's own hue** (`@utils/identity`): somebody else's plate is the
@@ -39,6 +40,17 @@
 	 *  Edit, the selection bar's) — the box is the message's own. */
 	export let ask_edit = false
 	export let on_edit_end = () => {}
+	/** **How far this message's body is opened** — a step count by node key, the fold
+	 *  at 0 (`App.svelte::long_steps`, `lib/long.js`) — so a settle, a re-slice or a
+	 *  window cannot fold a row the reader opened. */
+	export let long_step = 0
+	/** A tap on this row's fold (`Clamp.svelte`'s `Show more`): the App steps this
+	 *  row's key up one. */
+	export let on_more = () => {}
+	/** **The jump's own expander**, handed on to the reply bar's target
+	 *  (`MsgSlot.svelte` → `lib/jump.js::to_node`): a landing opens the row it lands
+	 *  on, because a clamped stub is no landing. */
+	export let on_expand = null
 
 	/** The speaker's face: their photo where auth holds one, the mark their name
 	 *  draws where it does not (`UserImg`), off the roster every island loads
@@ -60,7 +72,6 @@
 	$: items = acts_of(msg, { in_room: $in_room, mine })
 	/** The time's slot: a ghost's state mark, or nothing (`lib/acts.js`). */
 	$: state = line_state(msg)
-	$: side = side_of(msg, { in_room: $in_room, mine })
 	$: press_params = { picking, on_menu: on_acts, on_pick }
 
 	let editing = false
@@ -125,6 +136,18 @@
 				</button>
 				<button class="ghost" on:click={cancel_edit}>Cancel</button>
 			</div>
+			<!-- **The mark hugs the box that is the message while the editor is
+			     open**: the box stands where the message's bubble stood, so it takes
+			     the bubble's corner (`index.scss`) — and it is still a real button
+			     here, because the acts it opens (Copy, Reply, Delete) are about the
+			     message, not about the words in the field. Send and Cancel are the
+			     editor's own, and they stay the editor's own. -->
+			<GutterAct
+				{items}
+				open={menu_open}
+				say={stamp_said(msg, { in_room: $in_room, mine })}
+				{on_acts}
+			/>
 		</div>
 	{:else}
 		<!-- The ghost and the saved line are one drawing: said here, not yet the
@@ -151,6 +174,7 @@
 			{stated}
 			who={owes_name ? msg.name || msg.author : ""}
 			face={msg.author ? face : null}
+			expand={on_expand}
 		/>
 		<!-- A message can be files and no words: then it is the files. Words with
 		     files are the media's caption, and the two are one block: the pictures
@@ -166,26 +190,47 @@
 				{/if}
 				{#if msg.content}
 					<!-- The bubble is the words (`MsgSlot` has already drawn the
-					     message's own facts, above it). -->
-					<div
-						class="bubble"
-						class:sending={msg.ghost && !msg.queued && !msg.failed}
-						class:waiting={msg.queued}
-						class:failed={msg.failed}
-					>
-						<span class="words">{msg.content}</span>
-					</div>
+					     message's own facts, above it) — and the bubble is what the fold
+					     wraps: **the drawing is clamped, the words are not**
+					     (`Clamp.svelte`, `lib/long.js`). The files above it are not folded:
+					     a picture is not something to hide behind a tap. -->
+					<Clamp msg={msg} step={long_step} on_more={on_more}>
+						<div
+							class="bubble"
+							class:sending={msg.ghost && !msg.queued && !msg.failed}
+							class:waiting={msg.queued}
+							class:failed={msg.failed}
+						>
+							<span class="words">{msg.content}</span>
+						</div>
+					</Clamp>
 				{/if}
+				<!-- **The mark hugs this block** — the message's own words and files:
+				     it stands just outside the band's top corner on the side that faces
+				     the middle of the conversation (`index.scss`, `.gutter-act`), for the
+				     same reason it stands inside rather than beside the row: from the row
+				     it can see only the row's edges, and the owner's mark is *next to the
+				     message*. -->
+				<GutterAct
+					{items}
+					open={menu_open}
+					say={stamp_said(msg, { in_room: $in_room, mine })}
+					{on_acts}
+				/>
 			</div>
+		{:else}
+			<!-- **Nothing to hug**: the band is drawn where there are words or files,
+			     and a message with neither is not one this island sends
+			     (`lib/attach.js::sendable` — a box of spaces sends nothing). One handed
+			     to this component anyway keeps its mark, at the row's own corner
+			     (`index.scss`), rather than losing it. -->
+			<GutterAct
+				{items}
+				open={menu_open}
+				say={stamp_said(msg, { in_room: $in_room, mine })}
+				{on_acts}
+			/>
 		{/if}
-
-		<GutterAct
-			{items}
-			{side}
-			open={menu_open}
-			say={stamp_said(msg, { in_room: $in_room, mine })}
-			{on_acts}
-		/>
 	{/if}
 </article>
 

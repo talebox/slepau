@@ -60,7 +60,6 @@ fn per_service(conf: &Conf) -> Vec<(&'static str, String)> {
 	vec![
 		("DB_PATH", conf.db_path.clone()),
 		("CACHE_PATH", conf.cache_path.clone()),
-		("DB_BACKUP_FOLDER", conf.db_backup_folder.clone()),
 		("POOL_DATASET", conf.pool_dataset.clone()),
 		("SOCKET", conf.socket.to_string()),
 	]
@@ -1129,14 +1128,7 @@ fn files_and_ports_are_per_service_and_the_shared_files_are_not() {
 			.unwrap_or_else(|| panic!("config/names.toml should declare {name}"))
 			.scope
 	};
-	for name in [
-		"DB_PATH",
-		"CACHE_PATH",
-		"DB_BACKUP_FOLDER",
-		"POOL_DATASET",
-		"SOCKET",
-		"URL",
-	] {
+	for name in ["DB_PATH", "CACHE_PATH", "POOL_DATASET", "SOCKET", "URL"] {
 		assert_eq!(
 			scope_of(name),
 			Scope::Service,

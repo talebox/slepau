@@ -239,14 +239,17 @@ export const sync = create_sync((body, way) =>
 	).then((r) => r.json()),
 )
 
-/** A view arrived (socket or a PATCH reply — one door). Accepted views
- *  are cached whole: thinking is part of them, not something this device
- *  has to keep — and weighed into the conversation's copy (`lib/messages.js`),
- *  which is the same answer read for the window it can draw. */
+/** A view arrived (socket or a PATCH reply — one door). An accepted view is
+ *  cached as the read it arrived as: the box's own seams ride it
+ *  (`before`/`has_before`/`has_after`), so a page is kept as the page it says
+ *  it is — and `at`, this device's own stamp of when it arrived, is the
+ *  cache's eviction order and nothing else (`lib/storage.js::trim_cache`). It
+ *  is weighed into the conversation's copy too (`lib/messages.js`), which is
+ *  the same answer read for the window it can draw; thinking is part of both. */
 export function on_view(id, v) {
 	if (sync.view(id, v) !== v) return
 	absorb(id, v)
-	cache.transcripts[id] = v
+	cache.transcripts[id] = { ...v, at: Date.now() }
 	schedule_cache()
 }
 

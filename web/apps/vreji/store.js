@@ -2,6 +2,7 @@ import { fetchE } from "@utils/network";
 import { plural } from "@utils/utils";
 import { door_of } from "@stores/registry";
 import { get, writable } from "svelte/store";
+import { shape_growth, shape_marks } from "./history.js";
 import { create_loop } from "./loop.js";
 
 /**
@@ -454,16 +455,8 @@ export function stop() {
 }
 
 // ---------- the drawer's history, on demand ----------
-
-/** What a count-mark says. `<service>_boot` is named from its key. */
-const MARKS = {
-	pool_seal: "sealed a backup",
-	pool_scrub: "scrubbed clean",
-	pool_gc: "cleaned up old backups",
-	release_update: "the box updated itself",
-	release_rollback: "the box rolled an update back",
-};
-const RED = new Set(["release_rollback"]);
+// What a count-mark says, and what the drawer says when the seals answer
+// nothing, is `history.js`'s — rules `node --test` can hold.
 
 /** `{open, loading, err, data}` — the verdict drawer's second half. */
 export const history$ = writable({
@@ -492,15 +485,6 @@ async function load_history() {
 	}
 }
 
-/** The bucket times a count-series actually saw something. */
-const times_of = (resp, group = "all") => {
-	const g = resp?.groups?.[group];
-	if (!g) return [];
-	return g.buckets.flatMap((v, i) =>
-		v > 0 ? [resp.from + i * resp.period] : [],
-	);
-};
-
 async function gather_history() {
 	const now = now_s();
 	const pool = get(room$).data?.verdict?.disk?.pool_bytes;
@@ -516,8 +500,13 @@ async function gather_history() {
 			period: 3600,
 			from: now - 7 * DAY,
 		}),
+		// The seal **family**, not the key: a seal is per dataset and the
+		// writer puts the dataset in the key (`pool_seal:<dataset>`,
+		// `common/src/init/backup.rs::dataset_key`), so the bare `pool_seal`
+		// is a key nothing is written under — it answers no rows at all, and
+		// the piece would vanish without saying anything.
 		actions.series({
-			key: "pool_seal",
+			key: "pool_seal%",
 			agg: "sum",
 			col: 3,
 			period: DAY,
@@ -597,25 +586,6 @@ function shape_space(b, pool) {
 	return { top_place, top_size, top_machine: machines[0]?.host, places, people, machines };
 }
 
-/**
- * Growth: sealed bytes over 90 days, drawn cumulative.
- *
- * Sentence first, spark second — the shape the whole drawer speaks in. The
- * sentence's total is the pool itself (off the verdict), never the curve's
- * sum: ninety days of new bytes is not the tale's size.
- */
-function shape_growth(seals, pool) {
-	const sealed = seals?.groups?.all?.buckets ?? [];
-	if (!sealed.reduce((a, b) => a + b, 0)) return null;
-	const cumulative = [];
-	sealed.reduce((a, b, i) => (cumulative[i] = a + b), 0);
-	return {
-		delta: sealed.slice(-30).reduce((a, b) => a + b, 0),
-		pool,
-		buckets: cumulative,
-	};
-}
-
 /** Disk: free bytes over 30 days. Nulls are gaps — never painted as zero. */
 function shape_disk(disk) {
 	const free = disk?.groups?.all?.buckets ?? [];
@@ -632,60 +602,4 @@ function shape_disk(disk) {
 		steady: pts.length > 1,
 		buckets: free,
 	};
-}
-
-/** Services that come up within this window came up together. */
-const BOOT_TOGETHER = 120;
-
-/**
- * One line per thing the machine did, newest first — with the ledger's
- * folding discipline. Four services rebooting in the same minute is one
- * event ("the box restarted"), and forty seals in a month is one line
- * with ×40: repeats collapse into `{text, time, n}`, keeping the newest
- * time. Red marks never fold into quiet ones (their texts differ).
- */
-function shape_marks(counts, corrupt) {
-	const damaged = new Set(times_of(corrupt));
-	const boots = [];
-	const out = [];
-	for (const key of Object.keys(counts?.groups ?? {})) {
-		const boot = key.endsWith("_boot") ? key.slice(0, -"_boot".length) : null;
-		if (boot) {
-			for (const time of times_of(counts, key)) boots.push({ time, boot });
-			continue;
-		}
-		const text = MARKS[key];
-		if (!text) continue;
-		for (const time of times_of(counts, key)) {
-			const hurt = key === "pool_scrub" && damaged.has(time);
-			out.push({
-				time,
-				text: hurt ? "a scrub found damage" : text,
-				red: hurt || RED.has(key),
-			});
-		}
-	}
-	// The box restarting restarts every service; say it once.
-	boots.sort((a, b) => b.time - a.time);
-	for (let i = 0; i < boots.length; ) {
-		let j = i + 1;
-		while (j < boots.length && boots[j - 1].time - boots[j].time <= BOOT_TOGETHER)
-			j++;
-		const services = new Set(boots.slice(i, j).map((b) => b.boot));
-		out.push({
-			time: boots[i].time,
-			text:
-				services.size > 1 ? "the box restarted" : `${boots[i].boot} restarted`,
-			red: false,
-		});
-		i = j;
-	}
-	out.sort((a, b) => b.time - a.time);
-	const folded = [];
-	for (const m of out) {
-		const last = folded[folded.length - 1];
-		if (last && last.text === m.text) last.n += 1;
-		else folded.push({ ...m, n: 1 });
-	}
-	return folded;
 }

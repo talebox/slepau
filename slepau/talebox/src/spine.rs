@@ -14,6 +14,9 @@
 //! talebox spine auth compact               reclaim redb's never-shrinking file
 //! talebox spine auth config                every policy row
 //! talebox spine auth config max_age 3600   turn one; --unset for the code default
+//! talebox spine tavla ls                   the transcripts on disk, read or not
+//! talebox spine tavla cat ginad_mijij      one transcript, the markdown itself
+//! talebox spine tavla export chats.json    every transcript the reader takes
 //! ```
 //!
 //! **Stopped-box mode only.** redb holds its file exclusively, so a
@@ -27,6 +30,12 @@
 //! the generic [`verb`] — the point of [`Schema`] being a trait. Paths
 //! come from each service's own `spine::path` under `node_env()`
 //! (`main.rs` sets it), never guessed from the cwd.
+//!
+//! **tavla's arm is the exception, and reads files**: a transcript is the
+//! markdown under `conversations/**`, the fact log's materialized view, not a
+//! redb row — so that arm takes no lock and answers on a running box as well
+//! as a stopped one. It is also the one surface a file nothing can read is not
+//! invisible on; see [`tavla_arm`].
 
 use std::{
 	collections::BTreeMap,
@@ -43,7 +52,7 @@ use serde_json::Value;
 
 #[derive(Args, Clone, Debug)]
 pub struct SpineArgs {
-	/// Whose spine: auth, chunk, kurji or zarci.
+	/// Whose spine: auth, chunk, kurji, tavla or zarci.
 	pub service: String,
 	#[command(subcommand)]
 	pub verb: Verb,
@@ -99,6 +108,7 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 		"kurji" => {
 			verb::<kurji::db::spine::KurjiSchema>(&kurji::db::spine::path(), args.verb)
 		},
+		"tavla" => tavla_arm(args.verb),
 		#[cfg(feature = "zarci")]
 		"zarci" => verb::<zarci::store::spine::ZarciSchema>(
 			&zarci::store::spine::path(Conf::of("zarci")),
@@ -109,7 +119,7 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			Err("This build doesn't carry zarci — rebuild with --features zarci.".into())
 		},
 		other => Err(format!(
-			"No spine for '{other}' — auth, chunk, kurji or zarci."
+			"No spine for '{other}' — auth, chunk, kurji, tavla or zarci."
 		)),
 	}
 }
@@ -170,6 +180,167 @@ fn verb<S: Schema>(path: &Path, verb: Verb) -> Result<(), String> {
 			Ok(())
 		},
 	}
+}
+
+/// tavla's arm. The transcripts **are files**, not redb rows: the spine holds
+/// the fact log and the markdown under `conversations/` is that log's
+/// materialized view (`docs/family_services.md`, tavla), so this reads the
+/// files directly and needs no lock — it answers the same on a stopped box and
+/// on one that is serving. Only `ls`, `cat` and `export` have anything to say
+/// here; the table verbs are the redb services'.
+///
+/// **`ls` is the one surface a file nothing can read is not invisible on.**
+/// The drawer skips an unparsable file with a `warn!`, and only when somebody
+/// opens that drawer; a file nothing walks is at once unlistable,
+/// un-exportable and un-deletable. So `ls` walks
+/// `conversations/**` (`tavla::conversation::survey`), names every file and
+/// its bytes, names the ones the reader refuses **with the reason**, and exits
+/// 1 when there is one — a hole an operator can see without opening the chat
+/// at all. A root that is there and cannot be listed is the same hole one
+/// level up, and it is an error too, never a quiet "no conversations".
+fn tavla_arm(verb: Verb) -> Result<(), String> {
+	let root = tavla::conversation::conversations_dir();
+	// A root that will not list is not "no conversations": an inventory that
+	// answered nothing for both would be a lie about the very files it exists
+	// to name. Absent is a box that never saved one, and that is `survey`'s
+	// empty answer.
+	if let Err(why) = fs::read_dir(&root)
+		&& why.kind() != std::io::ErrorKind::NotFound
+	{
+		return Err(format!("Couldn't read {}: {why}", root.display()));
+	}
+	let files = tavla::conversation::survey(&root);
+	match verb {
+		Verb::Ls => {
+			let mut broken = 0;
+			for file in &files {
+				match &file.readable {
+					Ok(()) => println!("{}\t{}\t{}\tok", file.user, file.id, file.bytes),
+					Err(why) => {
+						broken += 1;
+						println!(
+							"{}\t{}\t{}\tUNREADABLE: {why}",
+							file.user, file.id, file.bytes
+						);
+					},
+				}
+			}
+			println!(
+				"{} conversation file(s), {} this box cannot read.",
+				files.len(),
+				broken
+			);
+			match broken {
+				0 => Ok(()),
+				n => Err(format!(
+					"{n} transcript file(s) this box cannot read — named above."
+				)),
+			}
+		},
+		Verb::Cat { id } => tavla_cat(&root, &files, &id),
+		Verb::Export { out } => tavla_export(&root, &files, out),
+		_ => {
+			Err("tavla's transcripts are markdown files — ls, cat <id> or export [out].".into())
+		},
+	}
+}
+
+/// One transcript by its id, the file's own bytes. A room materializes one
+/// file per member (`docs/tavla.md` §1) — the same bytes — so the first copy
+/// the reader takes is the transcript, and one member's damaged copy never
+/// hides a readable one. A file nothing here reads is refused by name and
+/// reason: the reader is what says a transcript can be handed out, and bending
+/// it to hand these bytes out would be the read path weakened, not a door
+/// opened.
+fn tavla_cat(
+	root: &Path,
+	files: &[tavla::conversation::StoredConversation],
+	id: &str,
+) -> Result<(), String> {
+	let held: Vec<&tavla::conversation::StoredConversation> =
+		files.iter().filter(|file| file.id == id).collect();
+	if held.is_empty() {
+		return Err(format!("No transcript '{id}' on this box."));
+	}
+	if let Some(file) = held.iter().find(|file| file.readable.is_ok()) {
+		let path = transcript_path(root, file);
+		let md = fs::read_to_string(&path)
+			.map_err(|e| format!("Reading {}: {e}", path.display()))?;
+		print!("{md}");
+		return Ok(());
+	}
+	let why = held
+		.iter()
+		.map(|file| {
+			let reason = file
+				.readable
+				.as_ref()
+				.err()
+				.map(String::as_str)
+				.unwrap_or("?");
+			format!("{}: {reason}", file.user)
+		})
+		.collect::<Vec<_>>()
+		.join("; ");
+	Err(format!(
+		"'{id}' is here but this box cannot read it — {why}."
+	))
+}
+
+/// Every transcript the reader takes, as one JSON object keyed `<user>/<id>` →
+/// the file's own markdown — the break-glass dump, on a box that is down. A
+/// file nothing reads is **named on stderr with its reason** and left out: an
+/// export that dropped one silently would be the same hole this arm exists to
+/// close, one surface over. It warns before it writes, the way the redb arms
+/// do, and exits 1 when anything was left out.
+fn tavla_export(
+	root: &Path,
+	files: &[tavla::conversation::StoredConversation],
+	out: Option<PathBuf>,
+) -> Result<(), String> {
+	let mut dump = serde_json::Map::new();
+	let mut refused: Vec<String> = Vec::new();
+	for file in files {
+		let at = format!("{}/{}", file.user, file.id);
+		match &file.readable {
+			Ok(()) => match fs::read_to_string(transcript_path(root, file)) {
+				Ok(md) => {
+					dump.insert(at, Value::String(md));
+				},
+				Err(why) => refused.push(format!("{at}: {why}")),
+			},
+			Err(why) => refused.push(format!("{at}: {why}")),
+		}
+	}
+	eprintln!("Careful — this is every transcript this box can read, in the clear.");
+	for line in &refused {
+		eprintln!("Not exported — {line}");
+	}
+	let text =
+		serde_json::to_string_pretty(&Value::Object(dump)).map_err(|e| e.to_string())?;
+	match out {
+		Some(out) => {
+			fs::write(&out, text).map_err(|e| format!("Writing {}: {e}", out.display()))?;
+			eprintln!("Wrote {}.", out.display());
+		},
+		None => println!("{text}"),
+	}
+	match refused.len() {
+		0 => Ok(()),
+		n => Err(format!(
+			"{n} transcript file(s) this box cannot read — named above."
+		)),
+	}
+}
+
+/// The file a [`tavla::conversation::StoredConversation`] was read from:
+/// `conversations/<user>/<id>.md`, [`tavla::conversation::conversations_dir`]
+/// being the root.
+fn transcript_path(
+	root: &Path,
+	file: &tavla::conversation::StoredConversation,
+) -> PathBuf {
+	root.join(&file.user).join(format!("{}.md", file.id))
 }
 
 /// The knob (docs/persistence.md, law 4): every policy row, one row, set
@@ -362,7 +533,7 @@ mod tests {
 			verb: Verb::Ls,
 		})
 		.unwrap_err();
-		assert!(err.contains("auth, chunk, kurji or zarci"), "{err}");
+		assert!(err.contains("auth, chunk, kurji, tavla or zarci"), "{err}");
 
 		#[cfg(not(feature = "zarci"))]
 		{

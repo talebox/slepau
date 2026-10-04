@@ -30,9 +30,12 @@ whole point: **the root key signs the document, not the node key.**
 | `release.k` | "this is a release" | the publisher, and nobody else |
 | `release.pub` | (verifies the above) | every node |
 
-The node signature is what makes a channel monotonic, what GC marks
-from, and what an export packs — for free, because it is the same
-machinery every dataset already uses. The root signature is what a node
+The node signature carries the head — GC marks from it and an export
+packs it, for free, because it is the same machinery every dataset
+already uses. **The root signature is the ordering**: it signs the
+document's `seq`, and *that* is what cannot go backwards — a channel
+keeps no high-water, so the head's own sequence is only the seat its
+carrier took. The root signature is also what a node
 checks before it writes a byte of a stranger's binary beside its own.
 They are not interchangeable: the two signing payloads carry different
 domain strings (`talebox-head-v1`, `talebox-release-v1`), so one key
@@ -54,8 +57,18 @@ are **carrier-verified** — the node key merely carries them, and
 ## What is in a channel head
 
 `stable` and `canary` are datasets: `release_<channel>`, one head per
-publish, high-water and retention like everything else. The head's blob
-is a `SignedRelease` — a JSON document, root-signed:
+publish, retention like every dataset — **but no high-water**. Anyone can
+carrier-sign a channel head, so a monotonic mark would let a stranger
+wedge the channel for the real publisher: `accept` is first-writer-wins
+at a sequence (an identical replay is a no-op), and **the ordering
+authority is the root-signed document inside** — its `seq` must be the
+sequence the head sits at, and a document that is here and wrong is junk
+that must not land. `Channel::latest` walks the heads newest-first and
+serves the newest believable document; a `high.json` an older build may
+have left in a `release_*` folder is not the channel's sequence — read
+the document, never that file (`pool/src/release.rs`,
+`pool/src/tests.rs`: a stranger's head at `u64::MAX` wedges nothing).
+The head's blob is a `SignedRelease` — a JSON document, root-signed:
 
 ```jsonc
 {
@@ -101,8 +114,12 @@ build would leave snapshots the older binary refuses to load.
 
 ## Rollback is not a rewind
 
-A rewind is somebody replaying an old head; the high-water refuses it
-(`StaleSeq`). A rollback moves the channel **forward** — a new sequence,
+A rewind is somebody replaying an old head. A channel has no high-water
+to refuse it, and does not need one: the root-signed document's `seq` is
+the ordering, so `Channel::read` refuses a document riding at a sequence
+its publisher never signed for, and a *different* head where one already
+sits is `StaleSeq` (first-writer-wins; the same head again is a no-op).
+A rollback moves the channel **forward** — a new sequence,
 carrying an *older version*, with `rollback: true`:
 
 ```
@@ -156,6 +173,20 @@ poisoned version is not staged again — which is what keeps the same head
 from walking the node back into the loop it just climbed out of.
 `--force` is for the case where the machine was broken and the build was
 not.
+
+**A promote is a statement of intent, and the boot reconciles it.** The
+`release_update` record is written where the flip is
+(`slepau/talebox/src/update.rs::poll_channel`), before the re-exec,
+because that write is the process's only chance — so it names the build
+that was moved *into place*, not the build that ran. The boot that
+actually ran reconciles the two (`slepau/talebox/src/update.rs::reconcile`,
+before `mark_started` relabels anything): the newest
+`release_update`/`release_rollback` must name the build that is running,
+and a boot state naming another build is the same disagreement. Either
+one is a `release_mismatch` node record and a loud line. The road not
+taken is writing the row from the boot instead: a promote whose build
+dies before `main` (the section above) would then leave no record at all,
+and that promote is exactly the news the log has to carry.
 
 Two rules under all of that. **Boot state nobody can read is an error,
 and nothing resets it.** `talebox.boots.json` remembers a build that

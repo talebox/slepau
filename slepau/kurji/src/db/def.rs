@@ -6,6 +6,7 @@ use std::{
 };
 
 use common::{
+	proquint::Proquint,
 	utils::{DbError, LockRecover, LockedAtomic, get_secs},
 	vreji::log_node,
 };
@@ -1386,10 +1387,34 @@ impl DB {
 	pub fn id_by_hash(&self, hash: &super::meta::BlobHash) -> Option<MediaId> {
 		self.by_hash.get(hash).map(|t| t.id)
 	}
-	/// Every blob the index holds — what a pass that asks the store about
-	/// them walks ([`super::blobs::verify`], at boot).
-	pub fn hashes(&self) -> impl Iterator<Item = &super::meta::BlobHash> {
-		self.by_hash.keys()
+	/// Every blob the index holds, plus — for a record whose own `b3`
+	/// never landed — its original, found in the fanout by the legacy short
+	/// hash that record still carries ([`blobs::find_by_quint`]). What a
+	/// pass that asks the store about them walks ([`super::blobs::verify`],
+	/// at boot).
+	///
+	/// The fallback is why a `b3`-less record is never invisible to this
+	/// direction: its original sits in the store under a full name the
+	/// record never learned, and the short hash is enough to find it. A box
+	/// where every record carries its `b3` (every box that took the fanout
+	/// cut) pays nothing — the walk runs only when [`DB::unaddressed`] is
+	/// non-zero.
+	pub fn hashes(&self) -> impl Iterator<Item = super::meta::BlobHash> {
+		let mut found = Vec::new();
+		if self.unaddressed() > 0
+			&& let Err(e) = self.for_each_record(|m| {
+				if m.meta.b3().is_none()
+					&& let Some(b3) = blobs::find_by_quint(m.meta.hash())
+				{
+					found.push(b3);
+				}
+			}) {
+			log::error!(
+				"Couldn't read every record ({e}) — some `b3`-less originals \
+				 won't be checked this pass."
+			);
+		}
+		self.by_hash.keys().copied().chain(found)
 	}
 	/// Unlinks a blob the index no longer holds, or one every holder can
 	/// re-materialize from the pool — the delete's last step, after
@@ -2648,6 +2673,24 @@ impl DB {
 	/// How many records this box holds — cold rows included.
 	pub fn record_count(&self) -> usize { self.media.count() }
 
+	/// How many records the box holds that cannot be named by a full hash:
+	/// a legacy record whose `b3` never landed (a savefile import whose flat
+	/// original was gone, an interrupted migration). **A state, not a
+	/// loss** — there is no address to stat — and it rides as
+	/// `media_unaddressed` so the count is seen ([`blobs::verify`]).
+	///
+	/// Counted without a walk: the tenant rows' total is the hashed side, so
+	/// the difference is exact however large the corpus.
+	pub fn unaddressed(&self) -> usize {
+		self.record_count().saturating_sub(
+			self
+				.by_hash
+				.values()
+				.map(|t| t.others as usize + 1)
+				.sum::<usize>(),
+		)
+	}
+
 	/// Every record id the box holds, in no order — the tests. A walk
 	/// wants [`DB::for_each_record`].
 	#[cfg(test)]
@@ -3178,8 +3221,10 @@ pub struct Orphans {
 	pub swept_bytes: u64,
 }
 
-/// The blob GC's sweep (MEDIA-4): a blob in the fanout that `by_hash` — the
-/// one index every door keys on — doesn't hold is an orphan. The way one
+/// The blob GC's sweep (MEDIA-4): a blob in the fanout no record answers
+/// for — not by its full `b3` in `by_hash`, and not by the legacy short
+/// hash a `b3`-less record still carries ([`orphan_sweep_in`]) — is an
+/// orphan. The way one
 /// is made is a crash between a land and its add: the door's temp moved
 /// into the store, the record never came, and nothing ever looked at the
 /// fanout again — silent disk growth nobody could see.
@@ -3220,6 +3265,17 @@ pub fn orphan_sweep(db: &DB, since: SystemTime) -> Orphans {
 }
 /// [`orphan_sweep`] over `store`: `.part`s from before `since` go, orphans
 /// from before `cutoff` go — when the index holds anything at all.
+///
+/// **The quint fallback (Finding A).** A blob whose full name `by_hash`
+/// doesn't hold is kept when some record still names its bytes by the
+/// legacy short hash — a record whose own `b3` never landed. The blob's
+/// name begins with that hash's eight bytes
+/// ([`super::meta::digest_to_quint`]), so the match is exact: an original
+/// is never swept as an orphan of a store that merely couldn't see its
+/// record's full hash.
+///
+/// The walk that gathers those hashes removes files, so a partial one
+/// sweeps no blob — the same rule [`cache_sweep_in`] follows.
 pub fn orphan_sweep_in(
 	store: &Path,
 	db: &DB,
@@ -3227,9 +3283,23 @@ pub fn orphan_sweep_in(
 	cutoff: SystemTime,
 ) -> Orphans {
 	let mut out = Orphans::default();
+	let mut claimed: HashSet<Proquint<u64>> = HashSet::new();
+	let mut whole = true;
+	if db.unaddressed() > 0
+		&& let Err(e) = db.for_each_record(|m| {
+			if m.meta.b3().is_none() {
+				claimed.insert(m.meta.hash());
+			}
+		}) {
+		log::error!(
+			"Couldn't read every record ({e}) — the orphan sweep will remove nothing."
+		);
+		whole = false;
+	}
 	// No records, blobs on disk: a spine that didn't load, not a store
-	// full of leftovers. Count, say so, touch nothing.
-	let collect = !db.by_hash.is_empty();
+	// full of leftovers. Count, say so, touch nothing. A record with no
+	// `b3` still counts as a record — the spine is there.
+	let collect = whole && db.record_count() > 0;
 	let dirs = |path: &Path| {
 		std::fs::read_dir(path)
 			.into_iter()
@@ -3255,7 +3325,7 @@ pub fn orphan_sweep_in(
 			let Ok(b3) = name.parse::<super::meta::BlobHash>() else {
 				continue;
 			};
-			if db.by_hash.contains_key(&b3) {
+			if db.by_hash.contains_key(&b3) || claimed.contains(&b3.quint()) {
 				continue;
 			}
 			let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -3270,7 +3340,7 @@ pub fn orphan_sweep_in(
 			}
 		}
 	}
-	if !collect && out.found > 0 {
+	if db.record_count() == 0 && out.found > 0 {
 		log::error!(
 			"{} blob(s) in the store and no records at all — is the spine where it should be? Nothing removed.",
 			out.found
@@ -3832,6 +3902,17 @@ mod test {
 		}
 	}
 
+	/// A record from before the blob store: only the legacy short hash, no
+	/// `b3` — the shape a savefile import whose flat original was gone
+	/// leaves behind.
+	fn legacy_media(id: u64, data: &[u8]) -> Media {
+		serde_json::from_value(serde_json::json!({
+			"id": MediaId::from(id).to_quint(),
+			"meta": { "hash": hash_stable(data).to_quint(), "size": data.len() },
+		}))
+		.unwrap()
+	}
+
 	#[test]
 	fn ownership_and_delete() {
 		test_env::init();
@@ -4383,7 +4464,9 @@ mod test {
 			"the live record stayed — this is a cache, not a delete"
 		);
 		assert!(
-			blobs::verify(db.hashes(), |missing| db.evictable(missing, Some(&pool))).is_empty(),
+			blobs::verify(db.hashes(), db.unaddressed(), |missing| db
+				.evictable(missing, Some(&pool)))
+			.is_empty(),
 			"the verifying pass doesn't call the deliberate absence lost"
 		);
 		assert!(
@@ -4577,6 +4660,89 @@ mod test {
 		assert!(
 			rows.iter().any(|r| r[4] == grace.as_secs()),
 			"the sweep's row names its grace: {rows:?}"
+		);
+	}
+
+	/// **Finding A's red cell, the sweep.** A record whose own `b3` never
+	/// landed still names its bytes by the legacy short hash, and a blob the
+	/// fanout holds under the matching full name is that record's original —
+	/// not an orphan the store may take. The full-hash index can't see it;
+	/// the quint fallback can.
+	#[test]
+	fn a_b3_less_record_keeps_its_original_from_the_sweep() {
+		test_env::init();
+		let dir = test_env::TmpDir::new("orphan_sweep", "unhashed");
+		let store = dir.join("blobs");
+		let grace = Duration::from_secs(*MEDIA_HISTORY_WINDOW_SECS);
+		let mut db = DB::default();
+		let data = vec![80u8, 81, 82];
+		let id = db.add(legacy_media(1, &data), "alice".into()).rlock().id;
+		assert!(
+			db.get(id).unwrap().rlock().meta.b3().is_none(),
+			"a record from before the store"
+		);
+		assert_eq!(db.unaddressed(), 1, "the record carries no full hash");
+		let kept = blob_in(&store, &data); // named by the full hash
+		let orphan = blob_in(&store, b"nobody's bytes");
+		let now = SystemTime::now();
+		let cutoff = now - grace;
+		age(&kept, grace * 2);
+		age(&orphan, grace * 2);
+
+		let found = orphan_sweep_in(&store, &db, now, cutoff);
+		assert_eq!(
+			found,
+			Orphans {
+				found: 1,
+				bytes: 14,
+				swept: 1,
+				swept_bytes: 14
+			},
+			"only the unowned blob is an orphan"
+		);
+		assert!(kept.exists(), "the `b3`-less record's original stays");
+		assert!(!orphan.exists());
+	}
+
+	/// **Finding A, the other direction.** `hashes()` finds a `b3`-less
+	/// record's original in the fanout by its short hash, so the boot pass
+	/// checks it — and a record the index can't name is logged as the state
+	/// `media_unaddressed`, never counted among the missing.
+	#[test]
+	fn hashes_resolves_a_b3_less_record_by_its_short_hash() {
+		test_env::init();
+		crate::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		let mut db = DB::default();
+		let data = vec![83u8, 84, 85];
+		db.add(legacy_media(1, &data), "alice".into());
+		let b3 = BlobHash::from(blake3::hash(&data));
+		// The original landed under the full name the record never learned
+		let at = blobs::path(&b3);
+		std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+		std::fs::write(&at, &data).unwrap();
+
+		assert!(
+			db.hashes().any(|h| h == b3),
+			"the short hash found the full name"
+		);
+		assert!(
+			blobs::verify(db.hashes(), db.unaddressed(), |_| Default::default()).is_empty(),
+			"the original is where it should be"
+		);
+
+		// Wiped: a record with no `b3` can't name its lost bytes, so the pass
+		// can't call it missing — but it is never nothing: the state is
+		// counted, every pass.
+		std::fs::remove_file(&at).unwrap();
+		assert!(
+			!db.hashes().any(|h| h == b3),
+			"nothing names the bytes once the fanout copy is gone"
+		);
+		let rows = common::test_env::node_logged_since("media_unaddressed", since);
+		assert!(
+			rows.iter().any(|r| r[0] == 1),
+			"a `b3`-less record is a counted state, not nothing: {rows:?}"
 		);
 	}
 

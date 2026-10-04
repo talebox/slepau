@@ -50,24 +50,13 @@ const CAP: u64 = 16 * 1024 * 1024;
 /// page slice can carry its own context and the day label or burst clock
 /// does not fire at a boundary the window did not earn), and `has_before` /
 /// `has_after` are the box's own word about what lies beyond the stretch.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 struct Run {
 	keys: Vec<String>,
 	before: Option<String>,
 	has_before: bool,
 	has_after: bool,
-}
-
-impl Default for Run {
-	fn default() -> Self {
-		Self {
-			keys: Vec::new(),
-			before: None,
-			has_before: false,
-			has_after: false,
-		}
-	}
 }
 
 /// What this device holds of one conversation.

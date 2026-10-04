@@ -499,11 +499,20 @@ pub enum Op {
 ///
 /// **The body is flattened**, so the JSON an entry has always been keeps its
 /// spelling: `op` is the tag and the body sits beside it at the top level.
-/// Every fact carries a counter; a counter-less entry is refused, not read
-/// at zero.
+///
+/// **An entry written before counters existed reads at zero, not as an
+/// error.** The counter arrived with the fold, and every op-log row a box
+/// wrote before that is still its own audit truth — a missing key means
+/// "a fact from before this author had an ordinal", which sorts first among
+/// that author's facts and is told from them by author and [`Fold::op_id`],
+/// exactly the order the release that wrote it folded in. Refusing it made a
+/// healthy box's op-log unreadable to the build that replaced the one that
+/// wrote it.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Stamped {
-	/// The author's ordinal for this fact.
+	/// The author's ordinal for this fact; `0` on a fact written before the
+	/// ordinal existed (see above).
+	#[serde(default)]
 	pub counter: u64,
 	#[serde(flatten)]
 	pub op: Op,
@@ -1168,6 +1177,54 @@ impl DBAuth {
 	}
 }
 
+/// **A table this build knows and the spine doesn't hold yet is empty.**
+///
+/// Every read below opens the tables *this* build writes. A spine written by
+/// an older release holds only the tables that existed then — `knobs`
+/// arrived with the settings fold — and one missing table used to fail the
+/// whole read (`Table 'knobs' does not exist`), taking `spine auth ls`,
+/// `... export` and, through [`load`], the box's own boot with it. A read
+/// that finds no table has zero rows to read, which is what the older
+/// release's write path left: the rows are absent, not hidden, and the
+/// knob's default is what a box nobody configured runs on anyway.
+///
+/// This is the same thing redb means on the write side: `open_table` in a
+/// write transaction *creates* what isn't there ([`AuthSchema::apply_rows`]
+/// and [`AuthSchema::import`] both rely on it), so a box that upgrades in
+/// place grows the table on its first commit and this stays a read-side
+/// rule.
+fn table_or_empty<K, V>(
+	txn: &ReadTransaction,
+	def: TableDefinition<K, V>,
+) -> Result<Option<redb::ReadOnlyTable<K, V>>, String>
+where
+	K: redb::Key + 'static,
+	V: redb::Value + 'static,
+{
+	match txn.open_table(def) {
+		Ok(table) => Ok(Some(table)),
+		Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+		Err(e) => Err(e.to_string()),
+	}
+}
+
+/// [`AuthSchema::table_len`] for one table: its rows, `0` when the table
+/// isn't there ([`table_or_empty`]) — the row count an older release's
+/// write path left behind.
+fn row_count<K, V>(
+	txn: &ReadTransaction,
+	def: TableDefinition<K, V>,
+) -> Result<u64, String>
+where
+	K: redb::Key + 'static,
+	V: redb::Value + 'static,
+{
+	match table_or_empty(txn, def)? {
+		Some(table) => table.len().map_err(|e| e.to_string()),
+		None => Ok(0),
+	}
+}
+
 /// Auth's [`Schema`]: five state tables, the roster ([`AuthData`]) plus
 /// the knob registers, the [`Op`] vocabulary above.
 pub struct AuthSchema;
@@ -1293,43 +1350,53 @@ impl Schema for AuthSchema {
 	/// Everything back out, savefile-shaped — one range scan per table.
 	/// `DBAuth::from` then rebuilds exactly as a savefile load always has;
 	/// the knob rows are the file's to materialize (`crate::knobs::publish`).
+	///
+	/// A table this build knows and the spine doesn't hold is read as empty
+	/// ([`table_or_empty`]), so the export of a spine written before that
+	/// table existed is the record it always was — and the box that reads it
+	/// boots.
 	fn export(txn: &ReadTransaction) -> Result<AuthData, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		// The version this build writes: `DBAuth::from` refuses any other,
 		// and a spine is this build's own.
 		let mut data = DBAuthData::default();
 
-		let users = txn.open_table(USERS).map_err(|e| err(&e))?;
-		for row in users.range::<&str>(..).map_err(|e| err(&e))? {
-			let (_, v) = row.map_err(|e| err(&e))?;
-			data
-				.users
-				.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+		if let Some(users) = table_or_empty(txn, USERS)? {
+			for row in users.range::<&str>(..).map_err(|e| err(&e))? {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				data
+					.users
+					.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			}
 		}
-		let invites = txn.open_table(INVITES).map_err(|e| err(&e))?;
-		for row in invites.range::<u32>(..).map_err(|e| err(&e))? {
-			let (_, v) = row.map_err(|e| err(&e))?;
-			data
-				.invites
-				.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+		if let Some(invites) = table_or_empty(txn, INVITES)? {
+			for row in invites.range::<u32>(..).map_err(|e| err(&e))? {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				data
+					.invites
+					.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			}
 		}
-		let joins = txn.open_table(JOINS).map_err(|e| err(&e))?;
-		for row in joins.range::<u32>(..).map_err(|e| err(&e))? {
-			let (_, v) = row.map_err(|e| err(&e))?;
-			data
-				.joins
-				.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+		if let Some(joins) = table_or_empty(txn, JOINS)? {
+			for row in joins.range::<u32>(..).map_err(|e| err(&e))? {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				data
+					.joins
+					.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			}
 		}
-		let departed = txn.open_table(DEPARTED).map_err(|e| err(&e))?;
-		for row in departed.range::<&str>(..).map_err(|e| err(&e))? {
-			let (k, v) = row.map_err(|e| err(&e))?;
-			data.departed.insert(k.value().to_owned(), v.value());
+		if let Some(departed) = table_or_empty(txn, DEPARTED)? {
+			for row in departed.range::<&str>(..).map_err(|e| err(&e))? {
+				let (k, v) = row.map_err(|e| err(&e))?;
+				data.departed.insert(k.value().to_owned(), v.value());
+			}
 		}
 		let mut knobs: Vec<KnobRow> = Vec::new();
-		let table = txn.open_table(KNOBS).map_err(|e| err(&e))?;
-		for row in table.range::<&str>(..).map_err(|e| err(&e))? {
-			let (_, v) = row.map_err(|e| err(&e))?;
-			knobs.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+		if let Some(table) = table_or_empty(txn, KNOBS)? {
+			for row in table.range::<&str>(..).map_err(|e| err(&e))? {
+				let (_, v) = row.map_err(|e| err(&e))?;
+				knobs.push(serde_json::from_slice(v.value()).map_err(|e| err(&e))?);
+			}
 		}
 		knobs.sort_by(|a, b| (&a.scope, &a.name).cmp(&(&b.scope, &b.name)));
 		Ok(AuthData {
@@ -1343,40 +1410,43 @@ impl Schema for AuthSchema {
 		&["users", "invites", "joins", "departed", "knobs"]
 	}
 
+	/// A table this build knows and the spine doesn't hold counts as empty
+	/// ([`row_count`]): `spine auth ls` shows it at `0` rather than refusing
+	/// the whole list, which is what an in-place upgrade of an older box's
+	/// spine asks for.
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
-		let err = |e: &dyn std::fmt::Display| e.to_string();
 		match name {
-			"users" => txn.open_table(USERS).map_err(|e| err(&e))?.len(),
-			"invites" => txn.open_table(INVITES).map_err(|e| err(&e))?.len(),
-			"joins" => txn.open_table(JOINS).map_err(|e| err(&e))?.len(),
-			"departed" => txn.open_table(DEPARTED).map_err(|e| err(&e))?.len(),
-			"knobs" => txn.open_table(KNOBS).map_err(|e| err(&e))?.len(),
-			_ => return Err(format!("auth has no table named '{name}'")),
+			"users" => row_count(txn, USERS),
+			"invites" => row_count(txn, INVITES),
+			"joins" => row_count(txn, JOINS),
+			"departed" => row_count(txn, DEPARTED),
+			"knobs" => row_count(txn, KNOBS),
+			_ => Err(format!("auth has no table named '{name}'")),
 		}
-		.map_err(|e| err(&e))
 	}
 
 	/// `cat <id>`: a person by name, else an invite or join by its quint —
 	/// the things a human asks a stopped box about.
 	fn cat(txn: &ReadTransaction, id: &str) -> Result<Option<serde_json::Value>, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
-		let users = txn.open_table(USERS).map_err(|e| err(&e))?;
-		if let Some(row) = users.get(id).map_err(|e| err(&e))? {
+		if let Some(users) = table_or_empty(txn, USERS)?
+			&& let Some(row) = users.get(id).map_err(|e| err(&e))?
+		{
 			return serde_json::from_slice(row.value())
 				.map(Some)
 				.map_err(|e| err(&e));
 		}
-		drop(users);
 		if let Ok(quint) = id.parse::<InviteId>() {
-			let invites = txn.open_table(INVITES).map_err(|e| err(&e))?;
-			if let Some(row) = invites.get(quint.inner()).map_err(|e| err(&e))? {
+			if let Some(invites) = table_or_empty(txn, INVITES)?
+				&& let Some(row) = invites.get(quint.inner()).map_err(|e| err(&e))?
+			{
 				return serde_json::from_slice(row.value())
 					.map(Some)
 					.map_err(|e| err(&e));
 			}
-			drop(invites);
-			let joins = txn.open_table(JOINS).map_err(|e| err(&e))?;
-			if let Some(row) = joins.get(quint.inner()).map_err(|e| err(&e))? {
+			if let Some(joins) = table_or_empty(txn, JOINS)?
+				&& let Some(row) = joins.get(quint.inner()).map_err(|e| err(&e))?
+			{
 				return serde_json::from_slice(row.value())
 					.map(Some)
 					.map_err(|e| err(&e));
@@ -1603,7 +1673,7 @@ fn merge_knobs(rows: &mut Vec<KnobRow>, tail: &[Fact<Stamped>]) {
 
 #[cfg(test)]
 mod tests {
-	use common::{test_env::TmpDir, utils::get_secs};
+	use common::{spine::OpEntry, test_env::TmpDir, utils::get_secs};
 	use serde_json::{Value, json};
 
 	use super::*;
@@ -1717,6 +1787,113 @@ mod tests {
 		// without holding the write half of the guard.
 		crate::revoke::publish(Default::default());
 		crate::device::publish(Default::default());
+	}
+
+	/// The core's op-log table, spelled for the fixture below: an older
+	/// release's file *is* this layout, and `common::spine` keeps the name
+	/// private. Nothing but the fixture writes through it.
+	const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
+
+	/// **A table the code arrived with, that the spine was written without,
+	/// is an empty table — not a refusal.**
+	///
+	/// The audit's box in one cell: a healthy `auth.spine.redb` written by an
+	/// older release, whose `knobs` table did not exist yet. Today's build
+	/// must list it, cat a record off it, read its op-log, export it and boot
+	/// on it — the knob falling to its default, because no row says otherwise
+	/// — and an op-log entry from before facts carried counters must decode
+	/// ([`Stamped::counter`]). Built with redb's own writer and this crate's
+	/// own table names ([`USERS`] … [`DEPARTED`]), so the fixture *is* the old
+	/// layout rather than a redb file checked into the tree that redb's next
+	/// format would strand.
+	#[test]
+	fn a_spine_from_before_a_table_existed_is_listed_exported_and_booted() {
+		let _knobs = test_env::knobs_guard();
+		let dir = tmp("old_layout");
+		let path = dir.join("auth.spine.redb");
+		let grandma = User::new("grandma", "grandma's pass").unwrap();
+
+		// The older release's file: the four state tables that existed then,
+		// and one op-log entry from before `counter` was a field.
+		{
+			let db = redb::Database::create(&path).unwrap();
+			let txn = db.begin_write().unwrap();
+			{
+				let mut users = txn.open_table(USERS).unwrap();
+				users
+					.insert(grandma.user.as_str(), json(&grandma).unwrap().as_slice())
+					.unwrap();
+				txn.open_table(INVITES).unwrap();
+				txn.open_table(JOINS).unwrap();
+				txn.open_table(DEPARTED).unwrap();
+
+				// Today's entry bytes with the counter key taken out — exactly
+				// what the release that wrote this box produced.
+				let mut entry = serde_json::to_value(OpEntry {
+					seq: 1,
+					time: 1,
+					actor: String::new(),
+					proof: None,
+					op: Stamped::new(0, Op::UserNew {
+						user: Box::new(grandma.clone()),
+					}),
+				})
+				.unwrap();
+				assert!(
+					entry.as_object_mut().unwrap().remove("counter").is_some(),
+					"the fixture has to drop the field it is here to test"
+				);
+				let mut oplog = txn.open_table(OPLOG).unwrap();
+				oplog
+					.insert(1u64, serde_json::to_vec(&entry).unwrap().as_slice())
+					.unwrap();
+			}
+			txn.commit().unwrap();
+		}
+		// The core's own rows ride this file too — the import marker the older
+		// release set, and its op-log cursor — written through the crate's own
+		// accessor, so the fixture doesn't spell the core's layout by hand.
+		{
+			let spine = Spine::open(&path).unwrap();
+			spine.config_put("initialized", &true).unwrap();
+			spine.config_put("oplog_next_seq", &2u64).unwrap();
+			assert!(spine.initialized());
+		}
+
+		// List: every table current, `knobs` at zero — no refusal.
+		let spine = Spine::open(&path).unwrap();
+		let ls: BTreeMap<String, u64> = spine.ls().unwrap().into_iter().collect();
+		assert_eq!(ls.get("users"), Some(&1));
+		assert_eq!(ls.get("knobs"), Some(&0), "the table that isn't there");
+		assert_eq!(ls.get("oplog"), Some(&1));
+
+		// Cat: the rows are there, and always were.
+		assert_eq!(
+			spine.cat("grandma").unwrap().unwrap()["user"],
+			json!("grandma")
+		);
+
+		// The op-log: an entry from before counters existed decodes.
+		let tail = spine.oplog_tail(1);
+		assert_eq!(tail.len(), 1, "the old row is read, not skipped");
+		assert_eq!(tail[0].op.counter, 0);
+		assert!(matches!(tail[0].op.op, Op::UserNew { .. }));
+
+		// Export: the whole record, savefile-shaped, with no knob rows.
+		let data = spine.export().unwrap();
+		assert_eq!(data.roster.users.len(), 1);
+		assert!(
+			data.knobs.is_empty(),
+			"a table that isn't there has no rows"
+		);
+
+		// Boot: the marker makes the spine the truth and `load` rebuilds the
+		// house. No knob row exists, so the door's own default stands.
+		let mut db = load(spine);
+		assert!(db.users.contains_key("grandma"), "the house came back");
+		db.read_settings();
+		assert_eq!(db.max_age, MAX_AGE_DEFAULT);
+		assert!(db.claims.is_empty());
 	}
 
 	/// **The import is a fold, not a pile of rows.** Every row the ladder's
@@ -2066,10 +2243,10 @@ mod tests {
 	/// *beside* the op, flattened into the same top-level map — `op` is
 	/// still the tag and the body is still beside it — and that JSON is what
 	/// [`AuthSchema::op_id`] hashes, so its shape is part of every fact's
-	/// name. A counter-less entry is a pre-counter spelling: refused, not
-	/// read as zero.
+	/// name. An entry with no counter at all is a row an older release wrote,
+	/// and it reads at zero ([`Stamped::counter`]).
 	#[test]
-	fn an_entry_keeps_its_spelling_and_a_missing_counter_is_refused() {
+	fn an_entry_keeps_its_spelling_and_a_missing_counter_reads_at_zero() {
 		let user = User::new("sara", "sara's pass").unwrap();
 		let stamped = Stamped::new(7, Op::UserNew {
 			user: Box::new(user),
@@ -2088,16 +2265,18 @@ mod tests {
 		assert_eq!(back.counter, 7);
 		assert!(matches!(back.op, Op::UserNew { .. }));
 
-		// A map without the counter is the pre-counter spelling, and the one
-		// reader of it is gone: refused.
-		assert!(
-			serde_json::from_value::<Stamped>(json!({
-				"op": "user_del",
-				"user": "sara",
-				"at": 500,
-			}))
-			.is_err()
-		);
+		// A row with no counter at all is one an older release wrote before
+		// the ordinal existed, and it is still that box's own truth: read at
+		// zero — first among this author's facts — rather than refused, which
+		// would leave the op-log unreadable to the build that replaced it.
+		let old: Stamped = serde_json::from_value(json!({
+			"op": "user_del",
+			"user": "sara",
+			"at": 500,
+		}))
+		.expect("a counter-less row is a fact, not an error");
+		assert_eq!(old.counter, 0);
+		assert!(matches!(old.op, Op::UserDel { .. }));
 	}
 
 	/// A tombstone wins over everything older; a newer reclaim revives the

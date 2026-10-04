@@ -322,7 +322,8 @@ beside a plate any more, on a desk or on a screen you hold) —
 cycle, and **never a day word**: the day is said once, above the day's first
 message (the owner's ruling, above); nothing else stands under a message (the
 `MsgLine` row is gone); the acts are behind the hand — a
-small `⋯` in the message's outer gutter on a desk, a right-click, and the
+small `⋯` at the message's own block's top corner on a desk (the side that faces
+the middle of the conversation, ~10px out), a right-click, and the
 header's **selection mode** for a finger — in a menu that names its items; a
 state takes the time's slot as a mark (a clock, a red `!`) with its sentence a
 `title` away, and a failed send's `!` opens the acts that fix it (Send again /

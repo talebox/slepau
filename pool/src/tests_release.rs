@@ -1234,6 +1234,138 @@ fn a_strangers_release_is_refused_at_import() {
 	);
 }
 
+/// **A follower's own export of a channel verifies, and imports.** The heads
+/// in it are carrier-signed by the publisher, not by the box that wrote the
+/// archive: `verify` used to check every head against `index.node` — the
+/// follower's own key — and refuse the whole kit as "signed by an unenrolled
+/// node", and `import`, which verifies first, refused it with it. A
+/// `release_*` head is now checked the way the read path checks it: carrier
+/// signature, plus the root-signed document inside.
+#[test]
+fn a_followers_channel_export_verifies_and_imports() {
+	let (publisher, pdir) = pool("follower_export");
+	let key = root(&pdir);
+	let channel = Channel::open(&publisher, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &pdir, "0.2.0", &program(83, 200_000)).unwrap();
+
+	let kit = pdir.join("publisher.tale");
+	export(&publisher, &ExportOptions {
+		out: kit.clone(),
+		datasets: vec!["release_stable".into()],
+		..Default::default()
+	})
+	.unwrap();
+	assert!(verify(&kit).unwrap().ok, "the publisher's own kit verifies");
+
+	// The follower: its own family and node keys, holding only release.pub.
+	let fdir = tmp("follower_export_box");
+	fs::create_dir_all(fdir.join("keys")).unwrap();
+	fs::copy(pdir.join("keys/release.pub"), fdir.join("keys/release.pub")).unwrap();
+	let follower = open(&fdir);
+	let imported = import(&follower, &ImportOptions {
+		kit,
+		release_pub: Some(fdir.join("keys/release.pub")),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(imported.heads_accepted.len(), 1, "{imported:?}");
+	assert!(
+		imported.heads_refused.is_empty(),
+		"{:?}",
+		imported.heads_refused
+	);
+
+	// The follower's own export — heads it did not sign — and its own verify.
+	let own = fdir.join("follower.tale");
+	export(&follower, &ExportOptions {
+		out: own.clone(),
+		datasets: vec!["release_stable".into()],
+		..Default::default()
+	})
+	.unwrap();
+	let report = verify(&own).unwrap();
+	assert!(report.ok, "a follower's export must verify: {report}");
+	assert_eq!(report.heads.len(), 1, "{report}");
+
+	// And it lands on a third box that holds nothing but release.pub.
+	let tdir = tmp("follower_export_third");
+	fs::create_dir_all(tdir.join("keys")).unwrap();
+	fs::copy(pdir.join("keys/release.pub"), tdir.join("keys/release.pub")).unwrap();
+	let third = open(&tdir);
+	let landed = import(&third, &ImportOptions {
+		kit: own,
+		release_pub: Some(tdir.join("keys/release.pub")),
+		..Default::default()
+	})
+	.unwrap();
+	assert_eq!(landed.heads_accepted.len(), 1, "{landed:?}");
+	assert!(
+		landed.heads_refused.is_empty(),
+		"{:?}",
+		landed.heads_refused
+	);
+}
+
+/// **The follower fix did not weaken the check.** A `release_*` head with a
+/// forged carrier signature still fails `verify`; a document root-signed by a
+/// stranger is still refused by `import`, where the box's own `release.pub`
+/// is the judge — offline `verify` has no keyring to name a root with, and
+/// says so in its report.
+#[test]
+fn a_forged_channel_carrier_or_root_is_still_refused() {
+	let (publisher, pdir) = pool("forged_carrier");
+	let key = root(&pdir);
+	let channel = Channel::open(&publisher, key.public(), STABLE).unwrap();
+	publish_one(&channel, &key, &pdir, "0.3.0", &program(89, 120_000)).unwrap();
+
+	let kit = pdir.join("publisher.tale");
+	export(&publisher, &ExportOptions {
+		out: kit.clone(),
+		datasets: vec!["release_stable".into()],
+		..Default::default()
+	})
+	.unwrap();
+
+	// Forge the carrier: flip one bit of the head's signature. The head still
+	// parses; the signature stops covering it.
+	let head_path = kit.join("heads/release_stable/00000000000000000001.json");
+	let text = fs::read_to_string(&head_path).unwrap();
+	let mut signed: SignedHead = serde_json::from_str(&text).unwrap();
+	signed.sig[0] ^= 0x01;
+	fs::write(&head_path, serde_json::to_vec(&signed).unwrap()).unwrap();
+	let report = verify(&kit).unwrap();
+	assert!(!report.ok, "a forged carrier must not verify: {report}");
+	assert!(
+		report.heads[0]
+			.problem
+			.as_deref()
+			.is_some_and(|p| p.contains("signature")),
+		"{report}"
+	);
+
+	// Forge the root instead: put the honest head back, and land the kit on a
+	// box that trusts a different release root.
+	fs::write(&head_path, &text).unwrap();
+	let sdir = tmp("forged_carrier_stranger");
+	root(&sdir);
+	let stranger = open(&sdir);
+	let landed = import(&stranger, &ImportOptions {
+		kit,
+		release_pub: Some(sdir.join("keys/release.pub")),
+		..Default::default()
+	})
+	.unwrap();
+	assert!(landed.heads_accepted.is_empty(), "{landed:?}");
+	assert_eq!(landed.heads_refused.len(), 1, "{landed:?}");
+	assert!(
+		landed.heads_refused[0]
+			.reason
+			.contains("not the family's release root"),
+		"{}",
+		landed.heads_refused[0].reason
+	);
+}
+
 /// The audit's wedge: anyone can carrier-sign a channel head, so a
 /// stranger's head at a huge sequence must be spam the channel walks past,
 /// never a mark it obeys — reads keep serving the real release, the

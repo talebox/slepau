@@ -240,7 +240,6 @@ def one_env [name: string, port: int, t: string, keys: record]: nothing -> recor
 		URL: $"http://localhost:($port)"
 		DB_PATH: $"($t)/($name).db.json"
 		CACHE_PATH: $"($t)/($name).cache.json"
-		DB_BACKUP_FOLDER: $"($t)/($name)_back"
 		DB_PATH_LOG: $"($t)/vreji_($name)"
 		RATE_LIMIT_FACTOR: "1000"
 		# The per-service stack must seal and read the record in *its own*
@@ -287,7 +286,6 @@ export def node_service_env [home: string, ports: record]: nothing -> record {
 			$e = ($e | merge {
 				$"($p)_DB_PATH": $"($home)/($name).db.json"
 				$"($p)_CACHE_PATH": $"($home)/($name).cache.json"
-				$"($p)_DB_BACKUP_FOLDER": $"($home)/($name)_back"
 			})
 		}
 	}

@@ -54,7 +54,6 @@ use axum::{
 	response::Response,
 };
 use common::{
-	knobs,
 	socket::{ResourceMessage, ResourceSender, SocketMessage, SocketOpts, upgrade_socket},
 	utils::LockRecover,
 };
@@ -332,25 +331,26 @@ struct Page {
 struct UserView {
 	effort: String,
 	/// The name of the row the `thinking` binding asks, and `assistant.name`
-	/// behind it (`docs/tavla.md` §0) — the empty state names the model with
-	/// this, so the web never has to know a knob key, let alone an address. The
-	/// same name a message carries when the box is the one speaking
-	/// (`view::speaker_name`).
+	/// behind it (`docs/tavla.md` §0, `view::model_name`) — the empty state
+	/// names the model with this, so the web never has to know a knob key, let
+	/// alone an address. **Not** the name a message wears: that is the
+	/// assistant's own (`assistant` below), and a household names its model
+	/// `llm-big` and its assistant `Lyra`.
 	model: String,
-	/// **The name the box answers to** (`assistant.name`, `docs/tavla.md` §0):
-	/// the string its own mention parse looks for (`proxy::mentions`), and
-	/// therefore the one a device needs to pick the composer's door — a room's
-	/// plain message takes the plain message door, a mention takes the OpenAI
-	/// one. Not the model's display name: `model` above may be a string nobody
-	/// can name. Empty is honest — a box with no name cannot be named.
+	/// **The name the box answers to** (`view::assistant_name`, `docs/tavla.md`
+	/// §0): the string its own mention parse looks for (`proxy::mentions`), the
+	/// one the transcript draws on every answer, and therefore the one a device
+	/// needs to pick the composer's door — a room's plain message takes the
+	/// plain message door, a mention takes the OpenAI one. Empty is honest — a
+	/// box with no name and no model row cannot be named.
 	assistant: String,
 }
 
 fn user_view(user: &str) -> UserView {
 	UserView {
 		effort: settings::load(user).view().effort,
-		model: view::assistant_name(),
-		assistant: knobs::text("assistant.name"),
+		model: view::model_name(),
+		assistant: view::assistant_name(),
 	}
 }
 
@@ -450,7 +450,7 @@ mod tests {
 		assert!(!model.is_empty(), "a name, not an address");
 		assert!(!model.contains("://"), "never a URL");
 		assert!(
-			model == crate::conversation::view::assistant_name()
+			model == crate::conversation::view::model_name()
 				|| model == knobs::text("assistant.name"),
 			"the thinking model's name, assistant.name behind it — got {model}"
 		);

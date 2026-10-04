@@ -193,12 +193,10 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("AUTH_POOL_DATASET", "auth".to_owned()),
 		("AUTH_DB_PATH", p("auth.db.json")),
 		("AUTH_CACHE_PATH", p("auth.cache.json")),
-		("AUTH_DB_BACKUP_FOLDER", p("auth_back")),
 		("CHUNK_SOCKET", s(ports.chunk)),
 		("CHUNK_POOL_DATASET", "chunk".to_owned()),
 		("CHUNK_DB_PATH", p("chunk.db.json")),
 		("CHUNK_CACHE_PATH", p("chunk.cache.json")),
-		("CHUNK_DB_BACKUP_FOLDER", p("chunk_back")),
 		// kurji's names carry its own prefix, and its values carry the
 		// `kurji` spelling the shipped config carries (docs/kurji.md seam 5;
 		// the dataset rename of 2026-09-11). The two serving folders keep
@@ -207,7 +205,6 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("KURJI_POOL_DATASET", "kurji".to_owned()),
 		("KURJI_DB_PATH", p("kurji.db.json")),
 		("KURJI_CACHE_PATH", p("kurji.cache.json")),
-		("KURJI_DB_BACKUP_FOLDER", p("kurji_back")),
 		("KURJI_MEDIA_FOLDER", p("media")),
 		("KURJI_CACHE_FOLDER", p("media_cache")),
 		("TAVLA_SOCKET", s(ports.tavla)),

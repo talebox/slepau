@@ -84,7 +84,6 @@ fn progra_at(box_: &Node, dir: &Path, port: u16) -> Progra {
 		.env("PROGRA_URL", format!("http://127.0.0.1:{port}"))
 		.env("PROGRA_DB_PATH", p("progra.db.json"))
 		.env("PROGRA_CACHE_PATH", p("progra.cache.json"))
-		.env("PROGRA_DB_BACKUP_FOLDER", p("progra_back"))
 		.env(
 			"PROGRA_KURJI_URL",
 			format!("http://127.0.0.1:{}", box_.ports.kurji),

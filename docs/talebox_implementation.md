@@ -93,11 +93,14 @@ the evaluator.
 
 Four things in the tree are `(name, monotonic counter, value, signature)` with the rules *higher
 wins, lower refused, persist the high-water*: the doc (epoch, root-signed), dataset heads (seq,
-box-signed), release channels, and — after D3 — the applied-set.
+box-signed), release channels — monotonic in the root-signed document's `seq`, with no
+high-water of their own — and, after D3, the applied-set.
 
 `Heads::accept` + `HighWater` is the register, and `pool/src/release.rs` says
-the rest: "a channel is a dataset, so heads, high-water, retention, GC and
-export all already work on it." Two deltas remain: the applied-set (D3)
+the rest: "a channel is a dataset, so heads, retention, GC and export all
+already work on it" — with no high-water of its own: a channel's ordering is
+the root-signed document's `seq`, and a taken sequence is first-writer-wins
+(`docs/talebox_release.md`). Two deltas remain: the applied-set (D3)
 publishes inside the head it already rides; `Fed::accept`'s epoch file folds
 into the same accept shape when someone is next in that file. Anti-rollback
 has **one test surface**.
@@ -123,7 +126,7 @@ Classify every class by "is it safe to hop through an untrusted pocket?":
 | Class | Safety property | Hops today | Should it |
 |---|---|---|---|
 | journal entries | immutable, signed (D1), idempotent | after D2: yes | ✓ |
-| heads, docs, release channels | signed + monotonic + high-water | wire edges only | yes — D5 |
+| heads, docs, release channels | signed + monotonic (a channel's mark is its root-signed document) | wire edges only | yes — D5 |
 | append-only series (vreji, `fed/*`) | union-merge by construction | wire only | yes — D5 |
 | blob payloads | content-addressed, or plaintext under read rights | node HTTP only | budget-gated — D6 |
 | bearer secrets (tokens, invites) | none — until sealed to a device key | can't exist off a live TLS hop | yes — D7 |

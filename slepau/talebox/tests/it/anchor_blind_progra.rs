@@ -104,7 +104,6 @@ impl Sidecar {
 			.env("PROGRA_SOCKET", format!("127.0.0.1:{port}"))
 			.env("PROGRA_DB_PATH", node.file("blind_progra.db.json"))
 			.env("PROGRA_CACHE_PATH", node.file("blind_progra.cache.json"))
-			.env("PROGRA_DB_BACKUP_FOLDER", node.file("blind_progra_back"))
 			.env(
 				"PROGRA_KURJI_URL",
 				format!("http://127.0.0.1:{}", node.ports.kurji),

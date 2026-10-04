@@ -24,6 +24,7 @@ use common::{
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender, SocketOpts},
 	utils::{LockRecover, LockedAtomic},
+	vreji::log_node,
 };
 use hyper::StatusCode;
 use pool::{MarkSource, Pool, PoolError, PoolResult, seal::Address};
@@ -202,6 +203,17 @@ impl MarkSource for Originals {
 	}
 }
 
+/// A boot pass that aborted. [`build`]'s blocking sweep block used to be
+/// ended with `.await.ok()`, so a panic anywhere in it vanished: the
+/// sibling passes wrote no row and the log simply stopped (Finding B).
+/// This is the one place that silence is broken — an `error!` and the
+/// node's own `media_sweeps_aborted` row, so a sweep that didn't finish
+/// is a state a keeper can see.
+fn record_sweep_abort(why: &str) {
+	log::error!("A boot sweep aborted: {why} — the passes after it didn't run.");
+	log_node("media_sweeps_aborted", [1, 0, 0, 0, 0]);
+}
+
 pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
 	// Which converters this box has decides which source kinds are convertible at
@@ -266,7 +278,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		let resource_tx = resource_tx.clone();
 		maintenance_handle = tokio::spawn(async move {
 			let scan_db = db.clone();
-			tokio::task::spawn_blocking(move || {
+			let swept = tokio::task::spawn_blocking(move || {
 				// The DB is the truth about what exists — no folder scan at
 				// boot. What's left is cheap at any scale: crashed uploads'
 				// leftovers, cache and blob orphans. Anything written from here
@@ -317,13 +329,22 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 				{
 					let db = scan_db.rlock();
 					let pool = common::init::pool();
-					db::blobs::verify(db.hashes(), |missing| db.evictable(missing, pool));
+					db::blobs::verify(db.hashes(), db.unaddressed(), |missing| {
+						db.evictable(missing, pool)
+					});
 				}
 				// The op-log keeps its window (MEDIA_HISTORY_WINDOW_SECS)
 				scan_db.rlock().trim_oplog();
 			})
-			.await
-			.ok();
+			.await;
+			if let Err(e) = swept {
+				// A panic anywhere in the passes above used to vanish here —
+				// the `.await.ok()` swallowed it, and the passes after it
+				// simply never ran, so the log showed one row and then
+				// nothing (Finding B). The box keeps serving; the abort is
+				// recorded, never silent.
+				record_sweep_abort(&e.to_string());
+			}
 			// Sent even when a sweep panicked: a conversion service that
 			// never starts would be the worse outcome
 			swept_tx.send(()).ok();
@@ -830,6 +851,22 @@ mod test {
 			.await
 			.unwrap()
 			.status()
+	}
+
+	/// **Finding B's red cell.** A panic in the boot sweep block used to be
+	/// swallowed by `.await.ok()`: the sibling passes wrote no row and the
+	/// log simply stopped. The abort is now an `error!` and its own row, so a
+	/// keeper can see a sweep that didn't finish.
+	#[test]
+	fn an_aborted_boot_sweep_is_recorded() {
+		crate::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		record_sweep_abort("task panicked: a boot pass");
+		let rows = common::test_env::node_logged_since("media_sweeps_aborted", since);
+		assert!(
+			rows.iter().any(|r| r[0] == 1),
+			"the abort is a state, never silent: {rows:?}"
+		);
 	}
 
 	/// The pen moved, so a write is refused — and refused *before* the

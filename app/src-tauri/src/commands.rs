@@ -124,10 +124,12 @@ pub async fn socket_send<R: Runtime>(
 	if is_write {
 		let value = m.value.unwrap_or_default();
 		let base = m.base.or_else(|| shell.base_for(&m.resource));
-		// The journal has it, durably — that is what an Ok means here, so a
-		// write with no journal to land in answers Err instead of pretending.
-		// The grey check (the pending event) tells the truth about the drain.
-		let queued = queue(&shell, &m.resource, &value, base.as_deref());
+		// Answered by the journal, not by the send: `queue` waits on
+		// `Handle::write_journaled`, so this Ok means the line is in the
+		// journal and this Err is the reason it isn't — a write with no
+		// journal to land in included. The grey check (the pending event)
+		// tells the truth about the drain.
+		let queued = queue(&shell, &m.resource, &value, base.as_deref()).await;
 		if let Some(id) = m.id {
 			// The shape chunk answers a write with: Ok, no value
 			reply(&app, &stream, id, m.resource, queued.map(|()| None));
@@ -186,17 +188,23 @@ fn reply<R: Runtime>(
 	core::emit_socket(app, stream, &proto::to_text(&out));
 }
 
-/// Queues a write explicitly, `base` and all. `socket_send` is the path the
-/// SPAs take; this one exists for anything that knows it is journaling.
+/// Queues a write explicitly, `base` and all, and answers with the journal's
+/// own answer: Ok once `Handle::write_journaled` has the entry, else the
+/// reason it wouldn't take it. `socket_send` is the path the SPAs take; this
+/// one exists for anything that knows it is journaling.
+///
+/// The op id the journal answers with is dropped: nothing that opens this
+/// door names one (`socket_send`'s caller hears its op on the acked event).
 #[tauri::command]
-pub fn write(
+pub async fn write(
 	shell: State<'_, Arc<Shell>>,
 	resource: String,
 	value: String,
 	base: Option<String>,
 ) -> Result<(), String> {
+	let shell = shell.inner().clone();
 	let base = base.or_else(|| shell.base_for(&resource));
-	queue(&shell, &resource, &value, base.as_deref())
+	queue(&shell, &resource, &value, base.as_deref()).await
 }
 
 /// A read, answered by a box when one answers and by the cache when not.
@@ -314,10 +322,20 @@ pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 /// Journals a write and mirrors it into the cache, so reopening the app
 /// offline shows what the member typed and not what the box last said.
 ///
+/// **The answer is the journal's own.** `Handle::write_journaled` answers
+/// once the line is in the journal (the op id) or refuses with the reason;
+/// `Handle::write` would answer on the mpsc send instead, and a persist that
+/// then failed would arrive only later, as `Event::Refused`
+/// (`talebox://refused`) — and a kill between the Ok and the append takes a
+/// write somebody was told was saved.
+///
+/// The cache is written first and either way: it is what the screen shows
+/// while the write waits to drain, never a claim about where the write is.
+///
 /// No core means no journal: the write has nowhere durable to land, and an
 /// Ok (or a cache entry the unset family would bequeath to whichever family
 /// is set next) would be a lie.
-fn queue(
+async fn queue(
 	shell: &Shell,
 	resource: &str,
 	value: &str,
@@ -327,7 +345,7 @@ fn queue(
 		return Err(NO_FAMILY.into());
 	};
 	shell.cache_set(resource, value);
-	handle.write(resource, value, base);
+	handle.write_journaled(resource, value, base).await?;
 	Ok(())
 }
 
@@ -394,7 +412,79 @@ fn unreachable(reason: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+	use std::path::PathBuf;
+
+	use client::{conn, journal::Journal};
+
 	use super::*;
+
+	/// A `Shell` with a core on it and no box to reach: the `conn` task
+	/// journals what it is handed whether or not anybody answers, which is
+	/// what "offline is not an error" means. Answers the journal's directory
+	/// too, so a cell can read the line back off the disk.
+	async fn shell_with_core(name: &str, quota: Option<u64>) -> (Shell, PathBuf) {
+		let dir =
+			std::env::temp_dir().join(format!("talebox_app_{name}_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		let journal_dir = dir.join("journal");
+		let mut journal = Journal::open(&journal_dir).unwrap();
+		if let Some(bytes) = quota {
+			journal = journal.with_quota(bytes);
+		}
+		// A box that isn't there: loopback refuses at once, and `dial` keeps
+		// taking commands while it tries.
+		let cfg = conn::Config::at("http://127.0.0.1:9", core::STREAM, false, true).unwrap();
+		let (handle, _events) = conn::spawn_with(cfg, None, journal, None);
+		let shell = Shell::open_bare(dir.clone());
+		shell.attach_core(handle);
+		(shell, journal_dir)
+	}
+
+	/// **An `Ok` from a write door is the journal's own `Ok`.** `socket_send`
+	/// answers the webview on the strength of a write and `write` answers its
+	/// caller, both through `queue` — which waits on
+	/// `Handle::write_journaled`. So at the moment the door says Ok the line
+	/// is on the disk. `Handle::write`'s fire-and-forget send cannot say that:
+	/// its append happens later, and a kill in between takes a write the
+	/// member was told was saved.
+	#[tokio::test]
+	async fn a_write_door_says_ok_only_once_the_journal_has_it() {
+		let (shell, journal_dir) = shell_with_core("door_journaled", None).await;
+		let note = "chunks/niloj_muruz/value";
+		queue(&shell, note, "# Mine\n\ntyped offline", None)
+			.await
+			.unwrap();
+		// Read back off the disk rather than out of the running journal: what
+		// the door answered above is worth something only if it is there.
+		let on_disk = Journal::open(&journal_dir).unwrap();
+		assert_eq!(
+			on_disk.pending_count(),
+			1,
+			"the door's Ok has the journal behind it"
+		);
+		assert_eq!(on_disk.pending_resources(), vec![note.to_owned()]);
+		// And the member is not made to wait for the journal to answer before
+		// they see what they typed: the cache is written either way.
+		assert_eq!(
+			shell.cached(note).as_deref(),
+			Some("# Mine\n\ntyped offline")
+		);
+	}
+
+	/// A journal that won't take the write is what the door answers with — its
+	/// reason, not a cheerful `Ok` and a `refused` event no store listens for.
+	/// `with_quota(0)` is a queue with room for nothing: `Log::push_at` refuses
+	/// rather than evict a write of ours.
+	#[tokio::test]
+	async fn a_journal_that_refuses_the_write_is_what_the_door_answers() {
+		let (shell, _journal) = shell_with_core("door_refused", Some(0)).await;
+		let reason = queue(&shell, "chunks/niloj_muruz/value", "typed", None)
+			.await
+			.expect_err("a journal that can take nothing is not an Ok");
+		assert!(reason.contains("Couldn't save the write"), "{reason}");
+		assert!(reason.contains("queue is full"), "{reason}");
+	}
 
 	#[test]
 	fn only_a_missing_family_lets_the_cache_answer() {

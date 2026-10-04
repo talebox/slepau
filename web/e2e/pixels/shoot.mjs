@@ -339,15 +339,19 @@ const measure_js = `(() => {
 		if (["INPUT", "TEXTAREA", "SELECT", "IMG", "CANVAS", "VIDEO"].includes(el.tagName)) continue
 		if (el.clientWidth <= 0 || el.scrollWidth <= el.clientWidth + 1) continue
 		// **The message's own gutter mark is *meant* to hang past it** (the
-		// human's ruling, docs/ui/plan.md, The chat's own silence: a mark in the
-		// message's outer gutter, where the log's own padding is what holds it).
-		// The article's scrollWidth carries it — an absolutely placed child
-		// overflowing right is the article's overflow, whatever the gutter is
-		// for — so an .msg whose only child past its own right edge is that mark
-		// is not a clip. msg_row measures the same distance as gutter.past_msg;
-		// a band too wide for the box still clips, and its own children are
-		// still counted.
-		if (el.classList?.contains("msg")) {
+		// human's ruling, docs/ui/plan.md, The chat's own silence: a mark at the
+		// message's own corner, where the lane beside the block is what holds it).
+		// The block it hugs carries it — an absolutely placed child overflowing
+		// right is its parent's overflow, whatever the mark is for — so a .msg,
+		// .band or .plate whose only child past its own right edge is that mark
+		// is not a clip. msg_row measures the same distance as gutter.past_msg; a
+		// band too wide for the box still clips, and its own children are still
+		// counted.
+		if (
+			el.classList?.contains("msg") ||
+			el.classList?.contains("band") ||
+			el.classList?.contains("plate")
+		) {
 			const right = el.getBoundingClientRect().right
 			const only_gutter = [...el.children].every(
 				(c) =>
@@ -420,7 +424,7 @@ const measure_js = `(() => {
 		const bubble = m.querySelector(".bubble")
 		const slot = m.querySelector(".msg-slot")
 		const mark = m.querySelector(".state-mark")
-		const gutter = m.querySelector(":scope > .gutter-act")
+		const gutter = m.querySelector(".gutter-act")
 		const b = bubble ? box(bubble) : null
 		const sl = slot ? box(slot) : null
 		const g = gutter ? box(gutter) : null
@@ -451,8 +455,11 @@ const measure_js = `(() => {
 				said: mark.getAttribute("aria-label"),
 				bad: mark.classList.contains("bad"),
 			},
-			// The gutter mark: how far past the message's own box it floats (the
-			// outer gutter), and its quiet-until-hover opacity.
+			// The mark: how far past the message's own box its right edge stands —
+			// **negative** while it hugs a block that leaves a lane (a left-hugging
+			// block carries it on the lane inside the row), positive where the block
+			// is the row's whole width and the mark keeps the outer gutter
+			// (GutterAct.svelte, index.scss) — and its quiet-until-hover opacity.
 			gutter: g && {
 				w: Math.round(g.w),
 				h: Math.round(g.h),

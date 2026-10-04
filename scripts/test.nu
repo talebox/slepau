@@ -66,20 +66,54 @@ def run_suite [
 # and auth's rate limiter is per-ip for the whole run. `node --test <glob>`
 # would sort the files and run them concurrently. `--flags` are extra
 # `node` arguments for one file (e.g. the webview lane's resolve hook).
+#
+# **Every file gets run, and the return is how many of them failed.** The
+# trap this closes: nushell raises a non-zero exit as an error, so the bare
+# `with-env { … }` call aborted the loop at the first red file, and
+# `run_suite` counted the wreck as one check however many files were left.
+# `.mush/scratch/app_lane.log` is that wreck — the app lane stopped inside
+# shell.test.js and no TAP from shell_weather.test.js or webview.test.js ever
+# printed, so a suite that never ran read exactly like one that passed.
+#
+# The count is *files*, not tests: `node --test` exits 1 for a red file
+# whatever the number of red tests in it, and the test count lives only in
+# that file's TAP, which has streamed past by the time the exit code is
+# known (re-reading it means buffering the output a human is watching, and
+# parsing a report format we don't own). The line printed per failed file
+# says which TAP to read.
 def node_tests [
 	files: list<string>
 	suite_env: record
 	--flags: list<string> = []
 ]: nothing -> int {
+	mut failed = 0
 	for f in $files {
-		with-env $suite_env { ^node --test ...$flags $f }
+		# Catch, don't let the loop die: the code is kept and the file's own
+		# output still streams to the console as it runs.
+		let code = (try {
+			with-env $suite_env { ^node --test ...$flags $f }
+			0
+		} catch {|e|
+			# A red file carries `exit_code`. Anything else (no `node`, a bad
+			# flag) is a failure too, and 1 keeps the lane red without
+			# inventing a code — but it says so first, instead of counting a
+			# file that never ran as a suite that failed.
+			if ($e | get -o exit_code) == null {
+				print $"[node_tests] ($f) did not run: ($e.msg? | default 'error above')"
+			}
+			($e | get -o exit_code) | default 1
+		})
+		if $code != 0 {
+			$failed = $failed + 1
+			print $"[node_tests] ($f) failed \(exit ($code)\) — the files after it still run."
+		}
 		# Kept on purpose (audit 2026-09-16): auth's limiter is per-ip for the
 		# whole run, and the first register on a fresh db is the super-admin
 		# bootstrap — one file's spent requests must not be the next file's
 		# first. The long form is the comment above this function.
 		sleep 1sec
 	}
-	0
+	$failed
 }
 
 # `cargo nextest run -p <package>`, then the doctests nextest deliberately
@@ -257,11 +291,15 @@ export def "test app" [--release] {
 		print "[app] running scenarios…"
 		# shell.test.js leaves the door standing \(its `after` restores nginx\),
 		# and the weather file starts from clear skies on the same stack.
-		node_tests [web/e2e/shell.test.js web/e2e/shell_weather.test.js] $e2e_env
+		let scenarios = (node_tests [web/e2e/shell.test.js web/e2e/shell_weather.test.js] $e2e_env)
 		# Lane 2, on the same stack and door: the real bridge and the real
 		# stores over a fresh app_headless. Node can't resolve the bundles'
 		# aliases (`@stores/…`) without the hook (web/e2e/aliases.mjs).
-		node_tests [web/e2e/webview.test.js] $e2e_env --flags ["--import" "./web/e2e/aliases.mjs"]
+		# Summed on purpose: `run_suite` fails the lane on this closure's
+		# *value*, so returning lane 2's count alone would let a red
+		# shell.test.js pass as green — the same hiding trick as a failing
+		# file aborting `node_tests`, one level up.
+		$scenarios + (node_tests [web/e2e/webview.test.js] $e2e_env --flags ["--import" "./web/e2e/aliases.mjs"])
 	} {|| stack down --dir $stack.dir } --logs $"($stack.dir)/logs/"
 }
 

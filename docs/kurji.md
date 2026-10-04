@@ -793,6 +793,15 @@ up` on the 263k box and open the room — places load without a 408, the box
 answers its other doors while they load, thumbs serve during a conversion
 wave. The fix's acceptance is not complete until that box's owner runs it.
 
+**The detector is a `stat`, not a hash — said here so nobody assumes a
+scrub.** `blobs::verify` (the boot walk) and `fare` (the read path's one
+question) ask whether a blob's file is *there*; neither re-hashes the
+bytes on the way past. A store copy that rots in place — right name,
+wrong bytes — still answers to its name. The re-hashing pass is the
+pool's (`pool/src/scrub.rs`, `scrub_flags_exactly_the_flipped_blob`), and
+it checks the pool's own copies, not this store's fanout: D2's detector
+is a missing file, and bit-rot at rest is the gap it leaves.
+
 **The ledger — what each id was, and where it went.**
 
 | id | what it was → where it went |

@@ -789,7 +789,6 @@ axum.workspace = true
 
 ```toml
 # config/auth/dev.toml
-DB_BACKUP_FOLDER=".tmp/auth_back"
 CACHE_PATH=".tmp/auth.cache.json"
 DB_PATH=".tmp/auth.db.json"
 SOCKET="0.0.0.0:4001"

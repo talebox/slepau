@@ -73,7 +73,11 @@ an older build wrote. When a step needs one — a box in the field that must
 read older data — that step is recorded **here first**, and only then does
 its code read the old shape. Until then a shape change is a clean cut: the
 old shape's data is not read, and the box that holds it re-derives,
-re-asks or drops it.
+re-asks or drops it. **One worked case, named:** a box's non-default
+settings lived in the savefile and a spine row before `knobs.json`, and
+today's reader asks that file and the pool's `knobs` head alone — so an
+upgrade re-asks them, and a sign-in the keeper had set to 30 days comes
+back as the binary's one (`docs/family_services.md` §knobs).
 
 ---
 

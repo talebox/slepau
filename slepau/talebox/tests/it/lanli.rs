@@ -122,7 +122,6 @@ pub(crate) fn lanli_at(
 		.env("LANLI_URL", format!("http://127.0.0.1:{port}"))
 		.env("LANLI_DB_PATH", p("lanli.db.json"))
 		.env("LANLI_CACHE_PATH", p("lanli.cache.json"))
-		.env("LANLI_DB_BACKUP_FOLDER", p("lanli_back"))
 		.env(
 			"LANLI_KURJI_URL",
 			format!("http://127.0.0.1:{}", box_.ports.kurji),

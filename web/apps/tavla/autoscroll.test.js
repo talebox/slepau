@@ -266,6 +266,26 @@ test("a prepend holds the row the eye is on, and puts it back where it stood", (
 	assert.equal(milo.node.scrollTop, 700, "and nothing was written")
 })
 
+test("a fold is the prepend's own arithmetic: the row the eye is on stands where it stood", () => {
+	// A row's body opens where it was clamped (`Clamp.svelte`'s `Show more`): the words
+	// that were held back are drawn, and every row below the fold moves down by exactly
+	// that height — the layout change a prepend is, in the other direction. The log's
+	// own `overflow-anchor: none` (`index.scss`) is deliberate, so the same hold and
+	// resume that keep a reader's place under a page is what keeps it under a fold
+	// (`Log.svelte::more_long`).
+	const milo = log()
+	milo.grow(8000)
+	milo.act.update({ parked: true, busy: false, id: "milo" })
+	milo.movedTo(2000) // the eye, parked mid-history
+	const row = milo.draw("n2", 1900) // the row the eye is on, under the one that folds
+	const held = hold_place(milo.node, "n2")
+	row.top += 640 // 24rem of words that were cut are drawn above it
+	milo.grow(640)
+	assert.equal(milo.node.scrollTop, 2000, "the log's own scroll does not follow the growth")
+	assert.equal(resume_place(milo.node, held), true, "the row is drawn: the hold is resumed")
+	assert.equal(milo.node.scrollTop, 2640, "and the eye stands where it stood")
+})
+
 test("a jump's own beat is not a hand, and the beat is only a span", () => {
 	const milo = log({ busy: true })
 	milo.grow(5000) // the transcript: placed at the tail, and the arriving over (a turn streams)

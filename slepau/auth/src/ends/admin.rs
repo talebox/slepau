@@ -187,14 +187,27 @@ impl Default for CursorQuery {
 }
 
 // PUT
+/// **The one door that edits a person — and the other place a revocation
+/// happens.** A demotion, `active` off, a new password or caps shrinking
+/// publishes this box's watermark ([`DBAuth::mod_user`]), exactly as the
+/// revoke button does.
+///
+/// It logs for that reason: `revoked.json`'s register counter moves for a
+/// back-office edit just as it does for `POST /revoke`, and until this
+/// wrote a record the only account of who turned somebody off — and why
+/// their tokens stopped — was auth's own op-log, never the box's log. Actor
+/// = the admin, subject = the person edited, the same halves `auth_revoke`
+/// keeps.
 pub async fn put_user(
 	Path(user_id): Path<String>,
 	State(db): State<LockedAtomic<DBAuth>>,
 	Extension(user_claims): Extension<UserClaims>,
+	ip: ClientIp,
 	Json(v): Json<UserSet>,
 ) -> Result<impl IntoResponse, DbError> {
 	db.wlock().mod_user(&user_claims.user, &user_id, v)?;
 	auth::serve::conf().notify_saved();
+	log_actor_subject("auth_user_mod", ip.0, &user_claims.user, &user_id);
 	Ok(())
 }
 

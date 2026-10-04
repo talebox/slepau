@@ -585,7 +585,7 @@ mod tests {
 	)]
 	use std::sync::{Arc, RwLock};
 
-	use auth::{CAP_STATUS_READ, db::invite::InviteSet};
+	use auth::{CAP_STATUS_READ, db::invite::InviteSet, user::UserSet};
 	use axum::{
 		Router,
 		body::Body,
@@ -1216,6 +1216,56 @@ mod tests {
 
 		// Leave the process-wide files the way we found them: another test's
 		// grandma logs in without holding this guard.
+		crate::revoke::publish(Default::default());
+		crate::device::publish(Default::default());
+	}
+
+	/// **A back-office edit that revokes logs too.** `PUT /user/{id}` is the
+	/// other door onto the watermark — a demotion, `active` off, a new
+	/// password, caps shrinking — and it wrote no record while the revoke
+	/// button did, so tokens could die with nothing in the box's log to
+	/// explain it. Actor = the admin, subject = the person edited, the same
+	/// halves `auth_revoke` keeps.
+	#[tokio::test]
+	async fn a_revoking_edit_logs_the_admin_and_the_person_edited() {
+		let _guard = crate::test_env::revoked_guard();
+		// A revocation republishes the device registry too.
+		let _devices = crate::test_env::devices_guard();
+		let since = common::test_env::log_db_since();
+		let db = household();
+
+		// john12 (the house's super) deactivates grandma — a demotion in the
+		// one field that matters here, and one that revokes.
+		let claims = auth::UserClaims {
+			user: "john12".into(),
+			role: Role::Super,
+			..Default::default()
+		};
+		let ip = ClientIp(std::net::IpAddr::from([203, 0, 113, 7]));
+		let res = admin::put_user(
+			axum::extract::Path("grandma".to_owned()),
+			State(db.clone()),
+			Extension(claims),
+			ip,
+			Json(UserSet {
+				active: Some(false),
+				..Default::default()
+			}),
+		)
+		.await;
+		assert!(res.is_ok(), "deactivating a member should succeed");
+
+		let records = common::test_env::logged_since("auth_user_mod", since);
+		let v = records
+			.iter()
+			.find(|r| r.subject.as_deref() == Some("grandma"))
+			.expect("the edit should have logged an auth_user_mod record");
+		assert_eq!(v.user.as_deref(), Some("john12"), "actor is the admin");
+		assert_eq!(v.ip, "203.0.113.7");
+
+		// Leave the process-wide files the way we found them: the edit
+		// revoked grandma, and another test's grandma logs in without
+		// holding this guard.
 		crate::revoke::publish(Default::default());
 		crate::device::publish(Default::default());
 	}

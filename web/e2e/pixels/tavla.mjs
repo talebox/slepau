@@ -277,10 +277,13 @@ export const TAVLA_NAMED = [
 	".log .day-label",
 	".log .day-sticky",
 	".log .day-sticky.on",
-	// The acts behind the hand: the gutter `⋯`, the menu it opens (icon and
-	// label), and the refusal said where the act was.
+	// The acts behind the hand: the gutter `⋯` on the message's own block — a
+	// right-hugging block wears it on its left, a left-hugging one on its right
+	// (`index.scss`, `GutterAct.svelte`) — the menu it opens (icon and label), and
+	// the refusal said where the act was.
 	".msg .gutter-act",
-	".msg .gutter-act.left",
+	".msg.user.other > .band > .gutter-act",
+	".msg.assistant.participant > .plate > .gutter-act",
 	".msg-menu",
 	".msg-menu .menu-item",
 	".msg-menu .refusal",
@@ -3470,8 +3473,8 @@ async function drive_acts(page, size, shoot, { base, pause_door, resume_door }) 
 	await page.settle(200)
 
 	if (!size.touch) {
-		// The desk's first road: the hand on the message, and the mark that
-		// floats in the message's own outer gutter.
+		// The desk's first road: the hand on the message, and the mark at the
+		// message's own block's top corner.
 		await hover_last(page, ".msg.user")
 		await shoot("gutter-hover", size)
 		await click_last_at(page, ".msg.user .gutter-act")

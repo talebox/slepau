@@ -2,10 +2,10 @@
 //!
 //! One question — *is the family's data safe?* — answered from the
 //! records the box writes about itself. Everything here is read out of
-//! the local vreji DB (`pool_seal`, `pool_scrub`, `pool_gc`,
-//! `pool_shortfall`, chunk's `chunk_conflict`, and the `fed/*` family in
-//! [`crate::fed`]), plus one `df` for the disk row. No new source of
-//! truth, no second query path.
+//! the local vreji DB (`pool_seal:<dataset>`, `pool_scrub`, `pool_gc`,
+//! `pool_shortfall:<dataset>`, chunk's `chunk_conflict`, and the `fed/*`
+//! family in [`crate::fed`]), plus one `df` for the disk row. No new source
+//! of truth, no second query path.
 //!
 //! Three states, and the middle one is the point:
 //!
@@ -41,6 +41,7 @@
 //! column that isn't there.
 
 use std::{
+	collections::BTreeMap,
 	path::Path,
 	process::Command,
 	sync::{Arc, RwLock},
@@ -89,20 +90,41 @@ pub enum State {
 /// here to point at it.
 ///
 /// The columns each one carries are on the struct it fills, below.
-pub const POOL_SEAL: &str = "pool_seal";
+///
+/// A key ending in `:` is a **family**: one row per dataset, the dataset as
+/// the key's own suffix (`common::init::backup::dataset_key`), read through
+/// [`crate::fed::Family`]. A seal is per dataset because every service on
+/// the box seals its own (`conf.pool_dataset`), so there is no single
+/// `pool_seal` lane to read — asking for one was three lanes interleaved,
+/// 1,523 rows under 686 sequences on one box, and the newest row of them
+/// was one lane by accident of sort order.
+pub const POOL_SEAL: &str = "pool_seal:";
 /// A scrub pass over the pool's blobs.
 pub const POOL_SCRUB: &str = "pool_scrub";
 /// A collection: what it kept, what it swept.
 pub const POOL_GC: &str = "pool_gc";
-/// A seal that could not place as many copies as the policy asks for.
-pub const POOL_SHORTFALL: &str = "pool_shortfall";
+/// A dataset whose seal could not place as many copies as the policy asks
+/// for ([`POOL_SEAL`]'s family shape).
+///
+/// Written on the **transition**, not at every seal
+/// (`common::init::backup::shortfall_turn`): the start, and the end — and the
+/// end is the row whose own numbers say `have >= wanted`. [`read`] tells
+/// the two apart by that arithmetic rather than by "a seal came after it",
+/// which compared one dataset's sequence against another's.
+pub const POOL_SHORTFALL: &str = "pool_shortfall:";
 /// A conflict copy chunk made — an actor record, not a node one, counted
 /// here because "did anything lose an edit" is a safety question.
 pub const CHUNK_CONFLICT: &str = "chunk_conflict";
 
-/// `pool_seal` — seq, chunks, new chunks, sealed bytes, seconds
+/// `pool_seal:<dataset>` — the dataset, seq, chunks, new chunks, sealed
+/// bytes, seconds
+///
+/// The row is the newest seal **any** dataset took, and it names the
+/// dataset: the box's seal is a question about the freshest lane, never a
+/// lane chosen by sort order ([`POOL_SEAL`]).
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Seal {
+	pub dataset: String,
 	pub at: u64,
 	pub age_secs: u64,
 	pub seq: u64,
@@ -135,9 +157,15 @@ pub struct Gc {
 	pub bytes_freed: u64,
 }
 
-/// `pool_shortfall` — seq, copies wanted, copies had, copies, households
+/// `pool_shortfall:<dataset>` — the dataset, seq, copies wanted, copies
+/// had, copies, households
+///
+/// The newest **standing** shortfall, with the dataset named. Standing is
+/// the row's own arithmetic — `have < wanted` — because the writer records
+/// the end of the state as a row with `have >= wanted` ([`POOL_SHORTFALL`]).
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Shortfall {
+	pub dataset: String,
 	pub at: u64,
 	pub seq: u64,
 	pub wanted: u64,
@@ -274,15 +302,18 @@ fn disk(path: &str) -> Option<Disk> {
 pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 	let age = |at: u64| now.saturating_sub(at);
 
-	let seal = newest_node(db, POOL_SEAL).map(|(at, v)| Seal {
-		at,
-		age_secs: age(at),
-		seq: v[0],
-		chunks: v[1],
-		new_chunks: v[2],
-		bytes: v[3],
-		took_secs: v[4],
-	});
+	let seal = fed::Family::of(POOL_SEAL)
+		.newest(db)
+		.map(|(dataset, at, v)| Seal {
+			dataset,
+			at,
+			age_secs: age(at),
+			seq: v[0],
+			chunks: v[1],
+			new_chunks: v[2],
+			bytes: v[3],
+			took_secs: v[4],
+		});
 	let scrub = newest_node(db, POOL_SCRUB).map(|(at, v)| Scrub {
 		at,
 		age_secs: age(at),
@@ -300,18 +331,33 @@ pub fn read(db: &DatabaseReader, now: u64, disk: Option<Disk>) -> Safety {
 		swept: v[3],
 		bytes_freed: v[4],
 	});
-	let shortfall = newest_node(db, POOL_SHORTFALL)
-		.map(|(at, v)| Shortfall {
+	// One shortfall per dataset, and only a *standing* one is state: the
+	// newest row for a dataset whose own numbers say `have < wanted`. The
+	// writer records the end of the state as a row with `have >= wanted`
+	// (`common::init::backup::shortfall_turn`), which is what lets it write
+	// one row per state instead of one per seal — and what replaces the old
+	// "a seal came after it" filter, which compared sequences across
+	// datasets the moment the keys got a dataset on them.
+	let mut newest: BTreeMap<String, (u64, [u64; 5])> = BTreeMap::new();
+	for (dataset, at, v) in fed::Family::of(POOL_SHORTFALL).rows(db) {
+		let seen = newest.entry(dataset).or_insert((at, v));
+		if at >= seen.0 {
+			*seen = (at, v);
+		}
+	}
+	let shortfall = newest
+		.into_iter()
+		.filter(|(_, (_, v))| v[2] < v[1])
+		.max_by_key(|(_, (at, _))| *at)
+		.map(|(dataset, (at, v))| Shortfall {
+			dataset,
 			at,
 			seq: v[0],
 			wanted: v[1],
 			have: v[2],
 			copies: v[3],
 			households: v[4],
-		})
-		// A shortfall record older than the newest seal has been answered:
-		// the seal after it either recorded a new one or didn't.
-		.filter(|s| seal.as_ref().map(|v| s.seq >= v.seq).unwrap_or(true));
+		});
 
 	let conflicts = db
 		.get(CHUNK_CONFLICT)
@@ -809,7 +855,7 @@ mod tests {
 	fn green_is_sealed_recently_scrubbed_clean_and_satisfied() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("pool_gc", NOW - 3600, [8, 2, 900, 11, 90_000]),
 		]);
@@ -828,9 +874,9 @@ mod tests {
 	fn the_checklist_carries_per_check_states() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
-			("pool_shortfall", NOW - 30, [12, 2, 1, 1, 1]),
+			("pool_shortfall:auth", NOW - 30, [12, 2, 1, 1, 1]),
 		]);
 
 		let s = read_at(&dir);
@@ -868,9 +914,9 @@ mod tests {
 	fn amber_is_one_household_and_says_so() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
-			("pool_shortfall", NOW - 30, [12, 2, 1, 1, 1]),
+			("pool_shortfall:auth", NOW - 30, [12, 2, 1, 1, 1]),
 		]);
 
 		let s = read_at(&dir);
@@ -890,14 +936,36 @@ mod tests {
 		assert_eq!((short.wanted, short.have, short.households), (2, 1, 1));
 	}
 
-	/// A shortfall the next seal didn't repeat is history, not state.
+	/// **Every dataset's seals, and the row says which.** Three services seal
+	/// their own dataset, so a `get` on `pool_seal` was three lanes
+	/// interleaved and its newest row was one lane by accident of sort order
+	/// — and the lanes' sequences are not comparable (`auth` at 40, `chunk`
+	/// at 12).
 	#[test]
-	fn a_shortfall_older_than_the_newest_seal_is_answered() {
+	fn the_boxs_seal_is_the_newest_lane_and_names_it() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [13, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 7200, [40, 900, 3, 40_000, 1]),
+			("pool_seal:chunk", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:kurji", NOW - 3600, [9, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
-			("pool_shortfall", NOW - 9000, [12, 2, 1, 1, 1]),
+		]);
+
+		let seal = read_at(&dir).seal.unwrap();
+		assert_eq!(seal.dataset, "chunk", "the freshest lane, whatever its seq");
+		assert_eq!(seal.seq, 12);
+	}
+
+	/// A shortfall row the pool has since grown past is history, not state:
+	/// its own numbers say so (`have >= wanted`), which is what lets
+	/// `common::init::backup` write one row per state instead of one per seal.
+	#[test]
+	fn a_shortfall_the_numbers_have_cleared_is_history() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal:auth", NOW - 30, [13, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			("pool_shortfall:auth", NOW - 30, [13, 2, 2, 2, 2]),
 		]);
 
 		let s = read_at(&dir);
@@ -905,14 +973,34 @@ mod tests {
 		assert_eq!(s.state, State::Green);
 	}
 
+	/// A shortfall is per dataset too, and the answer says which one — the
+	/// newest *standing* one, never a lane's row read as the box's.
+	#[test]
+	fn a_shortfall_names_its_dataset() {
+		let dir = test_db();
+		write(&dir, &[
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
+			// auth grew a second household; kurji is still one home
+			("pool_shortfall:auth", NOW - 60, [12, 2, 2, 2, 2]),
+			("pool_shortfall:kurji", NOW - 30, [9, 2, 1, 1, 1]),
+		]);
+
+		let s = read_at(&dir);
+		let short = s.shortfall.unwrap();
+		assert_eq!(short.dataset, "kurji");
+		assert_eq!((short.wanted, short.have), (2, 1));
+		assert_eq!(s.headline, "One household.");
+	}
+
 	/// Acceptance 7: the screen goes red, and the honest remedy is stated.
 	#[test]
 	fn red_is_a_corrupt_blob_with_an_honest_remedy() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 60, [900, 5_000_000, 1, 4, 0]),
-			("pool_shortfall", NOW - 30, [12, 2, 1, 1, 1]),
+			("pool_shortfall:auth", NOW - 30, [12, 2, 1, 1, 1]),
 		]);
 
 		let s = read_at(&dir);
@@ -948,7 +1036,9 @@ mod tests {
 	fn a_stale_seal_is_amber() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - SECS_IN_HOUR * 5, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - SECS_IN_HOUR * 5, [
+				12, 900, 3, 40_000, 1,
+			]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 		]);
 
@@ -971,7 +1061,7 @@ mod tests {
 			.unwrap();
 		}
 		t.add_record(
-			"pool_seal",
+			"pool_seal:auth",
 			time(NOW - 30),
 			record(12u64).add(900u64).add(3u64).add(40_000u64).add(1u64),
 		)
@@ -1011,7 +1101,7 @@ mod tests {
 	fn the_federation_columns_are_quiet_on_a_pool_of_one() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 		]);
 
@@ -1032,7 +1122,7 @@ mod tests {
 	fn k_health_is_green_with_a_household_to_spare() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// checked, below policy, worst copies, wanted, households
 			("fed_k_health", NOW - 60, [900, 0, 2, 2, 3]),
@@ -1063,7 +1153,7 @@ mod tests {
 	fn two_households_on_copies_two_stays_amber() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("fed_k_health", NOW - 60, [900, 0, 2, 2, 2]),
 		]);
@@ -1085,7 +1175,7 @@ mod tests {
 	fn k_health_is_amber_while_blobs_are_short() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("fed_k_health", NOW - 60, [900, 7, 2, 2, 3]),
 			// checked, short, copies placed, deferred, bytes copied
@@ -1109,7 +1199,7 @@ mod tests {
 	fn k_health_is_red_when_a_file_is_down_to_one_copy() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("fed_k_health", NOW - 60, [900, 5, 1, 2, 2]),
 		]);
@@ -1133,9 +1223,9 @@ mod tests {
 	fn one_household_at_one_copy_is_still_only_amber() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
-			("pool_shortfall", NOW - 30, [12, 2, 1, 1, 1]),
+			("pool_shortfall:auth", NOW - 30, [12, 2, 1, 1, 1]),
 			("fed_k_health", NOW - 60, [900, 900, 1, 2, 1]),
 		]);
 
@@ -1153,9 +1243,9 @@ mod tests {
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		write(&dir, &[
 			// The ruler: this pool's own seal history, seq → when.
-			("pool_seal", NOW - 7200, [10, 800, 3, 30_000, 1]),
-			("pool_seal", NOW - 3600, [11, 850, 3, 35_000, 1]),
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 7200, [10, 800, 3, 30_000, 1]),
+			("pool_seal:auth", NOW - 3600, [11, 850, 3, 35_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// peer, epoch, build, head high-water, free bytes
 			("fed_beacon", NOW - 31, [
@@ -1207,8 +1297,8 @@ mod tests {
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		write(&dir, &[
 			// The ruler: this pool's own seal history, seq → when.
-			("pool_seal", NOW - 7200, [10, 800, 3, 30_000, 1]),
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 7200, [10, 800, 3, 30_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// peer, epoch, build, head high-water, free bytes
 			("fed_beacon", NOW - 30, [
@@ -1239,7 +1329,7 @@ mod tests {
 	fn k_health_says_households_never_nodes() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// checked, below policy, worst copies, wanted, households
 			("fed_k_health", NOW - 60, [900, 700, 2, 2, 3]),
@@ -1265,7 +1355,7 @@ mod tests {
 		let dir = test_db();
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("fed_beacon", NOW - 30, [
 				fed::node_id("kilim"),
@@ -1289,7 +1379,7 @@ mod tests {
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		let silent = fed::PEER_DOWN_SECS + 480;
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("fed_beacon", NOW - silent, [
 				fed::node_id("tuvok"),
@@ -1323,7 +1413,7 @@ mod tests {
 		let dir = test_db();
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("fed_beacon", NOW - (fed::PEER_DOWN_SECS - 1), [
 				fed::node_id("tuvok"),
@@ -1343,7 +1433,7 @@ mod tests {
 	fn a_peer_known_only_from_its_down_record_still_shows() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// peer, last beacon heard, seconds silent, its epoch, its build
 			("fed_peer_down", NOW - 60, [
@@ -1371,7 +1461,7 @@ mod tests {
 	fn build_skew_is_visible_and_never_red() {
 		let dir = test_db();
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			// One ahead of us, one behind: both directions, one column.
 			("fed_beacon", NOW - 31, [
@@ -1411,7 +1501,7 @@ mod tests {
 		let dir = test_db();
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		write(&dir, &[
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("pool_scrub", NOW - 3600, [900, 5_000_000, 0, 4, 0]),
 			("fed_beacon", NOW - 30, [
 				fed::node_id("kilim"),
@@ -1434,8 +1524,8 @@ mod tests {
 		let dir = test_db();
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		write(&dir, &[
-			("pool_seal", NOW - 7200, [10, 800, 3, 30_000, 1]),
-			("pool_seal", NOW - 30, [12, 900, 3, 40_000, 1]),
+			("pool_seal:auth", NOW - 7200, [10, 800, 3, 30_000, 1]),
+			("pool_seal:auth", NOW - 30, [12, 900, 3, 40_000, 1]),
 			("fed_epoch", NOW - 600, [
 				fed::node_id("kilim"),
 				48,
@@ -1565,23 +1655,23 @@ mod tests {
 		let now = SECS_IN_DAY * 400;
 		let since = now - fed::HISTORY_WINDOW_SECS;
 		write(&dir, &[
-			("pool_seal", since - SECS_IN_DAY * 200, [1, 100, 1, 1000, 1]),
-			("pool_seal", since - SECS_IN_DAY, [2, 100, 1, 1000, 1]),
-			("pool_seal", since - 1, [3, 100, 1, 1000, 1]),
-			("pool_seal", since, [4, 100, 1, 1000, 1]),
-			("pool_seal", now - 3600, [5, 100, 1, 1000, 1]),
+			("pool_seal:auth", since - SECS_IN_DAY * 200, [
+				1, 100, 1, 1000, 1,
+			]),
+			("pool_seal:auth", since - SECS_IN_DAY, [2, 100, 1, 1000, 1]),
+			("pool_seal:auth", since - 1, [3, 100, 1, 1000, 1]),
+			("pool_seal:auth", since, [4, 100, 1, 1000, 1]),
+			("pool_seal:auth", now - 3600, [5, 100, 1, 1000, 1]),
 		]);
 		let db = DatabaseReader::new(&dir).unwrap();
-		let window = fed::node_records(&db, "pool_seal", since);
+		let seals = fed::Family::of("pool_seal:");
+		let window = seals.since(&db, since);
 		assert_eq!(
-			window.iter().map(|(_, v)| v[0]).collect::<Vec<_>>(),
+			window.iter().map(|(_, _, v)| v[0]).collect::<Vec<_>>(),
 			vec![4, 5],
 			"only the window, oldest first"
 		);
-		assert_eq!(
-			fed::newest_node(&db, "pool_seal").map(|(_, v)| v[0]),
-			Some(5)
-		);
+		assert_eq!(seals.newest(&db).map(|(_, _, v)| v[0]), Some(5));
 	}
 
 	/// …and a box that hasn't sealed inside the window still has its
@@ -1594,8 +1684,8 @@ mod tests {
 		let sealed = now - fed::HISTORY_WINDOW_SECS - SECS_IN_DAY;
 		let build = version_number(env!("CARGO_PKG_VERSION"));
 		write(&dir, &[
-			("pool_seal", sealed - 3600, [11, 100, 1, 1000, 1]),
-			("pool_seal", sealed, [12, 100, 1, 1000, 1]),
+			("pool_seal:auth", sealed - 3600, [11, 100, 1, 1000, 1]),
+			("pool_seal:auth", sealed, [12, 100, 1, 1000, 1]),
 			("fed_beacon", now - 30, [
 				fed::node_id("kilim"),
 				48,

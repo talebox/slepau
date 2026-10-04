@@ -40,6 +40,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet, HashSet},
 	future::{Future, IntoFuture},
 	sync::{Arc, OnceLock, RwLock},
+	time::Instant,
 };
 
 use axum::{Json, Router, routing::get};
@@ -110,6 +111,10 @@ fn health_route(conf: &'static Conf) -> Router {
 /// `talebox` fail on a port collision *before* any service starts serving.
 pub struct Slepau {
 	pub conf: &'static Conf,
+	/// When the attempt to bring this lane up was made. Its `<name>_exit` row
+	/// reports the difference as the seconds the lane was up, which is what
+	/// tells one restart in a loop from ten.
+	since: Instant,
 	/// This service's resource fanout — the channel its sockets broadcast
 	/// on — once [`Slepau::with_resource`] has been told about it. `None`
 	/// for a service that has no socket layer, and for one that hasn't been
@@ -130,6 +135,14 @@ impl Slepau {
 		tasks: Vec<JoinHandle<()>>,
 		finish: Finish,
 	) -> Self {
+		// The attempt, **committed before the port is bound**: the next thing
+		// this call does is bind, which panics on a taken one, and a panic
+		// unwinds past the writer task and its transaction. The fact it
+		// returns is about the *previous* life of this lane — read here,
+		// before this attempt's own row exists, so it can never be mistaken
+		// for it (`common::vreji::previous_life`).
+		let since = Instant::now();
+		let previous = crate::vreji::log_boot_try(conf.service, conf.socket.port());
 		let listener = TcpListener::bind(conf.socket).await.unwrap_or_else(|err| {
 			panic!("{} couldn't bind {}: {err}", conf.service, conf.socket)
 		});
@@ -138,18 +151,42 @@ impl Slepau {
 		// starts — the dev binaries and the one binary alike — and because a
 		// bound port is the first moment there is anything to record. A
 		// crash-loop is a row of these; without them a box that has restarted
-		// nine times overnight looks exactly like one that hasn't.
-		crate::vreji::log_boot(conf.service, conf.socket.port());
+		// nine times overnight looks exactly like one that hasn't. The third
+		// column is what the life before this one left behind.
+		crate::vreji::log_boot(conf.service, conf.socket.port(), previous);
+		// A boot also looks at the log folder's own dead weight: the `tx.*`
+		// files a writer reserved and never filled. Reaped and counted here
+		// (`vreji_abandoned`), rather than left for the upkeep's first
+		// compaction two hours away.
+		crate::sonnerie::report_abandoned_transactions();
 		let router = router.merge(health_route(conf));
 		info!("[{}] Public url is on '{}'.", conf.service, conf.url);
 		Self {
 			conf,
+			since,
 			resource: None,
 			listener,
 			router,
 			tasks,
 			finish,
 		}
+	}
+
+	/// The lane's `<name>_exit` row: it reached its teardown.
+	///
+	/// [`Slepau::run`] writes it when the lane has finished — after the
+	/// listener drained, the tasks joined (and their final seal taken) and
+	/// the finish hook run — so the row's existence is the statement "this
+	/// life said goodbye". The one binary writes it as well, for a lane it
+	/// bound and then refused to *serve* because another lane never came up:
+	/// a boot that dies of a missing lane must not leave every lane it did
+	/// bind looking like a crash (`serve::run`).
+	pub fn goodbye(&self) {
+		crate::vreji::log_exit(
+			self.conf.service,
+			self.conf.socket.port(),
+			self.since.elapsed().as_secs(),
+		);
 	}
 
 	/// Joins this service's resource fanout to the node's ping plane.
@@ -185,9 +222,11 @@ impl Slepau {
 	/// Serves until `shutdown_rx` fires, then joins, then finishes. See
 	/// the module docs for why the order is seal-then-save.
 	pub async fn run(self, mut shutdown_rx: watch::Receiver<()>) {
+		let since = self.since;
 		let Self {
 			conf,
 			resource: _,
+			since: _,
 			listener,
 			router,
 			tasks,
@@ -217,6 +256,12 @@ impl Slepau {
 		}
 		info!("[{service}] Everyone's shut down!");
 		finish();
+		// The lane's own goodbye, and the last record this process writes:
+		// committed ([`crate::vreji::log_exit`]), because the very next thing
+		// after this is an exit — or the `exec` of an update, which flushes
+		// nothing. A lane that never gets here leaves the next boot's third
+		// column saying so.
+		crate::vreji::log_exit(conf.service, conf.socket.port(), since.elapsed().as_secs());
 	}
 }
 

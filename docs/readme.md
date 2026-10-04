@@ -45,7 +45,7 @@ Kinds used below:
 | `docs/dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`. |
 | `docs/ingest_status.md` | plan | the live ingest card — one notification per run, the run view, the watcher's rolling receipt. §7's live-box checks and open questions are what remain. |
 | `docs/notes.md` | record | the note: its shape, its `id:` claim and its field clients. Format v2 is built. |
-| `docs/tavla.md` | plan | the house's chat: rooms, membership, the box as a member, `Seen`. §12 owns what is honestly left. |
+| `docs/tavla.md` | record | the house's chat: rooms, membership, the box as a member, `Seen`. §12 keeps what is honestly left. |
 | `docs/tavla_sync.md` | contract | how a conversation reaches every device — one truth, dumb devices. Tests are written against it. |
 | `docs/persistence.md` | record | the persistence laws, checkpoints, trim, retention, the `talebox spine` door. |
 | `docs/notifications.md` | record | the ping across the edge: the projection contract, the node and client halves. The phone device passes are the named absence. |
@@ -69,7 +69,7 @@ Kinds used below:
 | `docs/room.md` | record | the kurji island's contract: the IA, the snapshot doors, the engine, the rail. |
 | `docs/robustness_2026-09-06.md` | ledger | the whole-stack review, kept as its finding index: `POOL-*`…`WEB-*` with their rulings, and §5's ratified decisions. |
 | `docs/dedup_2026-08-30.md` | ledger | the executed dedup fix plan, kept as its item index (1.1–3.9) because code and scripts cite item numbers. |
-| `docs/readme.md` | — | this file: the map — every doc, its kind and its status, swept 2026-09-26. |
+| `docs/readme.md` | — | this file: the map — every doc, its kind and its status, swept 2026-10-04. |
 
 ## The surface — `docs/ui/` and the room
 

@@ -924,7 +924,10 @@ fn verify_reports_a_stray_head_file_instead_of_aborting() {
 	let report = verify(&kit).expect("a stray file is a finding, not an abort");
 	assert!(!report.ok);
 	assert!(
-		report.problems.iter().any(|p| p.contains("high.json")),
+		report
+			.heads_unreadable
+			.iter()
+			.any(|p| p.contains("high.json")),
 		"{report}"
 	);
 	assert!(report.to_string().contains("PROBLEM"), "{report}");
@@ -938,6 +941,56 @@ fn verify_reports_a_stray_head_file_instead_of_aborting() {
 		report.problems.iter().any(|p| p.contains("escrow.json")),
 		"{report}"
 	);
+}
+
+/// **"The blobs are intact" and "the heads could not be read" are two
+/// different facts, and the report says both.** A format-1/2 head fails the
+/// full parse with `missing field \`ops\``; the old summary printed "N blobs,
+/// 0 missing" beside it and a reader concluded the pool was fine. Now the
+/// head is refused by version, counted on its own line, next to the blobs.
+#[test]
+fn verify_says_both_the_blobs_are_intact_and_the_heads_were_not_read() {
+	let (pool, dir) = pool("verify_old_head");
+	pool
+		.snapshot("chunk", &dbish(2_000, 163), &Budget::unlimited())
+		.unwrap();
+	let kit = dir.join("family.tale");
+	export(&pool, &ExportOptions {
+		out: kit.clone(),
+		..Default::default()
+	})
+	.unwrap();
+
+	// An older layout beside the real head: `applied` with no `ops`, which is
+	// what serde calls "missing field `ops`" before any version check.
+	let old = format!(
+		r#"{{"head":{{"format":{},"dataset":"chunk","manifest":"{}","seq":2,"secs":{},"epoch":0,"applied":{{"marks":{{}}}}}},"node":"{}","sig":"{}"}}"#,
+		HEAD_FORMAT - 1,
+		Address::of(b"an old snapshot"),
+		crate::now_secs(),
+		hex::encode([0u8; 32]),
+		hex::encode([0u8; 64]),
+	);
+	fs::write(kit.join("heads/chunk/00000000000000000002.json"), &old).unwrap();
+	let full = serde_json::from_str::<crate::head::SignedHead>(&old).unwrap_err();
+	assert!(full.to_string().contains("ops"), "{full}");
+
+	let report = verify(&kit).unwrap();
+	assert!(!report.ok);
+	assert_eq!(report.heads.len(), 1, "the real head read");
+	assert_eq!(report.heads_unreadable.len(), 1, "{report}");
+	assert!(
+		report.heads_unreadable[0].contains("older"),
+		"a version question, not corruption: {report}"
+	);
+	assert_eq!(report.missing, vec![], "the blobs are intact");
+	let text = report.to_string();
+	assert!(text.contains("0 missing"), "the blob line: {text}");
+	assert!(
+		text.contains("heads  1 read, 1 not read"),
+		"the head line says both facts: {text}"
+	);
+	assert!(text.contains("FAILED"), "{text}");
 }
 
 #[test]

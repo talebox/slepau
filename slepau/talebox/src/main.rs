@@ -172,6 +172,13 @@ fn main() {
 					Ok(None) => {},
 					Err(err) => log::error!("[talebox] Couldn't finish the last flip: {err}"),
 				}
+				// Then, before anything relabels anything: the log's newest
+				// word on which build moved here has to be the build that is
+				// running. Read *before* `mark_started` below, which relabels
+				// a boot state that disagrees — silently, which is the other
+				// half of the same bug (`update::reconcile`, and the
+				// `release_mismatch` row it writes).
+				update::reconcile(&updater);
 				if let Err(err) = updater.mark_started(VERSION) {
 					log::error!(
 						"[talebox] Couldn't note this start in the boot state: {err}. A crash loop \

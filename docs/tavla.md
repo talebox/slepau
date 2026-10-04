@@ -49,9 +49,10 @@ the house already carries.**
   **that derived half is her threads' alone**: a chat with another person reads
   who it is with, in the header exactly as in the drawer
   (`lib/rooms.js::chat_title`) — a pair above all, which can never be renamed,
-  so its box title is never a name at all. A model is named by the row the
-  `thinking` binding asks (falling back to `assistant.name`) — never the knob,
-  never a URL.
+  so its box title is never a name at all. **The assistant is called what the
+  household named her** (`assistant.name`, falling back to the row the
+  `thinking` binding asks) and **the model behind her** is named by that row
+  (`view::model_name`) — never a URL, never a knob key.
 - **A box 1:1 names itself, once.** A direct chat with the box — one member,
   `assistant` true, never a group and never a person's channel — is asked
   **once**, right after her first reply, for **one line**: `<emoji> <title>`.
@@ -110,7 +111,7 @@ the code).
 |---|---|---|---|
 | `MembersSet { conversation, user, members, assistant }` | the room's people, and whether the box is in it | any member | LWW under the canonical order |
 | `Seen { conversation, user, node }` | the last node this member has seen | that member only | LWW; monotone in practice |
-| `MessageDropped { conversation, user, node, parent, tail, head }` | the read's shape after a person takes a message out (§2) | any member | the tail re-hangs under `parent`, keeping its keys; `head` is where the read goes |
+| `MessageDropped { conversation, user, node, parent, tail, head }` | the read's shape after a person takes a message out (§2) | its author (anyone, when nobody else is in the chat) | the tail re-hangs under `parent`, keeping its keys; `head` is where the read goes |
 | *(existing)* `MessageAdded`, `HeadMoved`, `TitleSet`, `EffortSet`, `ConversationDeleted` | unchanged | | |
 
 A **room today is the special case**: `members = [you]`, `assistant = true`.
@@ -158,8 +159,12 @@ business.
   people (you always among them — a list without the sender is refused) or take
   the box out. It is the one door the chat's settings screen writes through
   (`ChatSettings.svelte`: the people, her place, the name). `drop`
-  stays (a person may take their own message out): the dropped span — a person's
-  own line with the answer it brought, or a whole answer run — leaves the read
+  stays and is the author's: in a **room** a person may take only **their own**
+  message out — another member's line, and the box's answers, are refused,
+  because somebody else's words are not theirs to un-say — while a chat with
+  nobody else in it is all the person's, the box's answers included. The
+  dropped span — a person's own line with the answer it brought, or a whole
+  answer run — leaves the read
   and **the messages after it keep the node keys they had**. A node key is what
   every device keys its log by, what a read mark names and what a notice's
   sentence derives from, so a tail that came back under fresh keys would
@@ -172,7 +177,14 @@ business.
   affordances** — forking a room for everyone is a shared history rewrite and
   stays out of v1.
 - **`DELETE /tavla/conversations/{id}`** — the tombstone, by any member
-  (`ConversationDeleted` already replicates the disappearance).
+  (`ConversationDeleted` already replicates the disappearance). **A file the
+  box can no longer read is still its owner's to take away**: every other door
+  reads the transcript first, so a leftover from before the writer signed a
+  person's line was un-deletable exactly as it was unreadable. The read path is
+  not bent for it — the door asks the membership wall and the reader's verdict
+  apart (`conversation::holds_member`, `conversation::unreadable_copy`) — so a
+  readable file, and a copy in a room the asker is not in, still answer the 404
+  a stranger gets.
 - **`GET /tavla/conversations/{id}/export`** — the markdown the box already
   renders, `Content-Disposition: attachment`. Membership-checked.
 - **The roster the screens tick** — `GET /auth/fed`'s `people` block already carries every
@@ -255,7 +267,7 @@ cold build.
 
 ## 3. The views
 
-`conversations` (the sidebar) grew four fields and kept its shape — the row was
+`conversations` (the sidebar) grew five fields and kept its shape — the row was
 `{id, title, updated, created, effort, running}`:
 
 ```jsonc
@@ -271,6 +283,8 @@ cold build.
   usernames no on that header*): the row beside the title is discs, and the names
   are the title's own business (`chat_title`, the people themselves where nobody
   named the room).
+- `assistant` — whether the box is in the room (§1): the picker's other act, and
+  what a device reads to know a mention here is addressed to nobody.
 - `named` — whether `title` is a name (`Op::TitleSet`: the
   picker's field at the birth, a rename, or the one line a box 1:1 gave itself,
   §0) and not the box's own derivation

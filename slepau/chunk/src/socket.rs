@@ -37,6 +37,7 @@ use crate::{
 		view::{CONFLICT_OF, ChunkValue, ChunkVec, ChunkView, SortType, ViewType},
 	},
 	serve::{AppState, conf},
+	unhealable,
 };
 
 /// This node's stage journal, when a human elected shared-stage mode.
@@ -1188,6 +1189,11 @@ pub(crate) fn write_journaled(
 		.ok();
 
 	log_actor_id("chunk_conflict", ip.0, user, id.inner().into());
+	// The row above says one fork happened. A note that keeps forking is a
+	// different fact and nothing else carries it: the inbox is scoped to a
+	// member, and the screen's count of these rows is all-time telemetry
+	// (`slepau/vreji/src/safety.rs::Conflicts`). Said once, in the log.
+	unhealable::forked(id.inner().into());
 	log_actor_id("chunk_put", ip.0, user, conflict_id.inner().into());
 	// A conflict copy *is* the write landing, as a copy — so it seals like
 	// any other write, and the entry waits for that seal like any other

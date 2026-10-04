@@ -45,11 +45,6 @@ scope = "service"
 about = "this service's savefile, or its spine file"
 
 [[name]]
-name = "DB_BACKUP_FOLDER"
-scope = "service"
-about = "where its 2-hourly plaintext dumps go"
-
-[[name]]
 name = "CACHE_PATH"
 scope = "service"
 about = "where its Cache is kept between runs"

@@ -37,9 +37,11 @@
 //! and printed by every report here.
 //!
 //! One more traveller: a kit can carry a **release channel** to a box that
-//! isn't the publisher. Those heads verify against the box's own
-//! `release.pub` — the root-signed document inside — instead of the node
-//! key that merely carried them.
+//! isn't the publisher. Those heads are carrier-signed, not owner-signed —
+//! the node key merely carries them — so offline `verify` checks the carrier
+//! signature and the document's own root signature, and `import` is where the
+//! box's `release.pub` names the root that actually counts. See
+//! [`check_channel_document`].
 
 use std::{
 	collections::HashSet,
@@ -135,8 +137,10 @@ pub struct Index {
 	pub kind: Kind,
 	pub created_secs: u64,
 	pub created: String,
-	/// The public key every head in here is signed with. Carried so a
-	/// keyless machine can check signatures; not a trust root — see
+	/// The node key of the pool that wrote this archive. An owner-dataset head
+	/// is checked against it; a `release_*` channel head carries its own
+	/// carrier key and is judged by the document inside. Carried so a keyless
+	/// machine can check owner signatures; not a trust root — see
 	/// [`VerifyReport`].
 	#[serde(with = "hex::serde")]
 	pub node: [u8; 32],
@@ -269,12 +273,21 @@ fn read_heads(root: &Path) -> PoolResult<(Vec<SignedHead>, Vec<String>)> {
 			if path.extension().is_none_or(|e| e != "json") {
 				continue;
 			}
-			let parsed = fs::read(&path)
-				.map_err(|e| e.to_string())
-				.and_then(|bytes| {
-					serde_json::from_slice::<SignedHead>(&bytes).map_err(|e| e.to_string())
-				});
-			match parsed {
+			let bytes = match fs::read(&path) {
+				Ok(bytes) => bytes,
+				Err(e) => {
+					problems.push(format!("{}: {e}", relative(root, &path)));
+					continue;
+				},
+			};
+			// An older-format head is refused by version *before* the full
+			// parse: serde would call it "missing field `ops`", which reads as
+			// corruption. See [`crate::head::format_verdict`].
+			if let Some(refusal) = crate::head::format_verdict(&bytes) {
+				problems.push(format!("{}: {refusal}", relative(root, &path)));
+				continue;
+			}
+			match serde_json::from_slice::<SignedHead>(&bytes) {
 				Ok(signed) => out.push(signed),
 				Err(e) => problems.push(format!("{} is not a head: {e}", relative(root, &path))),
 			}
@@ -282,6 +295,43 @@ fn read_heads(root: &Path) -> PoolResult<(Vec<SignedHead>, Vec<String>)> {
 	}
 	out.sort_by(|a, b| (&a.head.dataset, a.head.seq).cmp(&(&b.head.dataset, b.head.seq)));
 	Ok((out, problems))
+}
+
+/// **The offline half of `Channel::read`.** A `release_*` head's authority is
+/// the root-signed document inside, not the node that carried it, so `verify`
+/// reads that document with no pool at all: release blobs are sealed under a
+/// key derived from the dataset name (`release::release_sealer`), publicly,
+/// because a release has no confidentiality.
+///
+/// The one thing a keyless machine can't do is *name* a root to trust — there
+/// is no `release.pub` here — so it checks the document against the root the
+/// document itself carries, exactly as it takes the index's word for an owner
+/// head ([`Index::node`]). `import` is where the box's own `release.pub` is
+/// the judge, and every caller of this one is told that in the report.
+fn check_channel_document(blobs: &Store, signed: &SignedHead) -> PoolResult<()> {
+	let dataset = &signed.head.dataset;
+	let sealer = crate::release::release_sealer(dataset);
+	let manifest =
+		crate::head::Manifest::parse(&sealer.unseal(&blobs.get(&signed.head.manifest)?)?)?;
+	// Not pre-sized from the manifest's claim: a kit is not trusted yet, and
+	// a made-up length must not become a made-up allocation.
+	let mut plain = Vec::new();
+	for address in &manifest.chunks {
+		plain.extend_from_slice(&sealer.unseal(&blobs.get(address)?)?);
+	}
+	if plain.len() as u64 != manifest.len {
+		return Err(PoolError::Format(format!(
+			"the release document in '{dataset}' reassembled to {} bytes, not the {} its \
+			 manifest names",
+			plain.len(),
+			manifest.len
+		)));
+	}
+	let channel = dataset
+		.strip_prefix(crate::release::CHANNEL_PREFIX)
+		.unwrap_or(dataset);
+	let document = crate::release::SignedRelease::from_json(&plain)?;
+	document.check(&document.root, channel, signed)
 }
 
 // ── export ─────────────────────────────────────────────────────────────
@@ -642,9 +692,14 @@ pub struct VerifyReport {
 	pub heads: Vec<VerifiedHead>,
 	/// Head files present but unlisted, or listed but absent.
 	pub index_mismatch: Vec<String>,
-	/// Everything else wrong with the folder, named: a `.json` in `heads/`
-	/// that isn't a head, an envelope that doesn't parse, a blob that can't
-	/// be read. Findings, not aborts — the walk finishes either way.
+	/// Head files in `heads/` that aren't heads this build could read: an
+	/// older format, junk, a copied `high.json`. Kept apart from
+	/// [`Self::problems`] so the report can say the blobs are intact and the
+	/// heads were not read, which are two different facts.
+	pub heads_unreadable: Vec<String>,
+	/// Everything else wrong with the folder, named: an envelope that doesn't
+	/// parse, a blob that can't be read. Findings, not aborts — the walk
+	/// finishes either way.
 	pub problems: Vec<String>,
 	pub escrow: Option<EscrowSummary>,
 	pub ok: bool,
@@ -656,6 +711,7 @@ impl VerifyReport {
 		self.corrupt.len()
 			+ self.missing.len()
 			+ self.index_mismatch.len()
+			+ self.heads_unreadable.len()
 			+ self.problems.len()
 			+ self.heads.iter().filter(|h| h.problem.is_some()).count()
 	}
@@ -683,6 +739,7 @@ pub fn verify(path: &Path) -> PoolResult<VerifyReport> {
 		heads: vec![],
 		index_mismatch: vec![],
 		problems: vec![],
+		heads_unreadable: vec![],
 		escrow: None,
 		ok: false,
 	};
@@ -714,17 +771,32 @@ pub fn verify(path: &Path) -> PoolResult<VerifyReport> {
 	report.extra.sort();
 
 	let (found, head_problems) = read_heads(path)?;
-	report.problems.extend(head_problems);
+	report.heads_unreadable = head_problems;
 	let mut seen: HashSet<(String, u64)> = HashSet::new();
 	for signed in &found {
 		seen.insert((signed.head.dataset.clone(), signed.head.seq));
-		let problem = match signed.verify(&index.node) {
+		// A `release_*` head is carrier-signed, not owner-signed: the index's
+		// node is this pool's, and the publisher's is a stranger. The read
+		// path already knows the difference ([`SignedHead::verify_carrier`],
+		// `Channel::read`); this is the offline half of it
+		// ([`check_channel_document`]). An owner head is checked against the
+		// index's key exactly as before.
+		let carries = crate::release::is_channel_dataset(&signed.head.dataset);
+		let signature = if carries {
+			signed.verify_carrier()
+		} else {
+			signed.verify(&index.node)
+		};
+		let problem = match signature {
+			Err(e) => Some(e.to_string()),
 			Ok(()) if !listed.contains(&signed.head.manifest) => Some(format!(
 				"manifest {} is not in this archive",
 				signed.head.manifest
 			)),
+			Ok(()) if carries => check_channel_document(&blobs, signed)
+				.err()
+				.map(|e| e.to_string()),
 			Ok(()) => None,
-			Err(e) => Some(e.to_string()),
 		};
 		report.heads.push(VerifiedHead {
 			dataset: signed.head.dataset.clone(),
@@ -1276,7 +1348,12 @@ impl fmt::Display for VerifyReport {
 		for stray in &self.strays {
 			writeln!(f, "  stray  '{stray}' in blobs/ is not an address")?;
 		}
-		writeln!(f, "  heads  {}", self.heads.len())?;
+		writeln!(
+			f,
+			"  heads  {} read, {} not read",
+			self.heads.len(),
+			self.heads_unreadable.len()
+		)?;
 		for head in &self.heads {
 			writeln!(
 				f,
@@ -1289,6 +1366,9 @@ impl fmt::Display for VerifyReport {
 					Some(problem) => format!("PROBLEM: {problem}"),
 				}
 			)?;
+		}
+		for problem in &self.heads_unreadable {
+			writeln!(f, "    PROBLEM: {problem}")?;
 		}
 		for problem in &self.index_mismatch {
 			writeln!(f, "    PROBLEM: {problem}")?;
@@ -1319,11 +1399,14 @@ impl fmt::Display for VerifyReport {
 		writeln!(
 			f,
 			"\nWhat that proves: every blob re-hashes to its address, the index\n\
-			 matches what is on disk, and one key signed every head in here.\n\
-			 What it does not prove: that the key is yours. The archive carries\n\
-			 the public key it was written with \u{2014} that is what makes this check\n\
-			 work with no keys, and it is not a trust root. Compare the node\n\
-			 above against the one in your recovery kit."
+			 matches what is on disk, and every head in here that could be read\n\
+			 verified \u{2014} an owner dataset against the node key above, a `release_*`\n\
+			 channel against the node that carried it and the root-signed document\n\
+			 inside.\n\
+			 What it does not prove: that those keys are yours. The archive carries\n\
+			 the public keys it was written with \u{2014} that is what makes this check\n\
+			 work with no keys, and it is not a trust root. Compare them against\n\
+			 the ones in your recovery kit."
 		)?;
 		write!(f, "\n{CONSISTENCY_NOTE}")
 	}

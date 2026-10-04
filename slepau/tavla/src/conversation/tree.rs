@@ -524,6 +524,14 @@ impl ConversationTree {
 	/// the branch the span left — the same nodes, under the same keys, the way
 	/// an edit's old thread stays behind. The head moves to the tail's end.
 	///
+	/// **The span never reaches another person's line.** A user node's span
+	/// ends at the next `Role::User` node, whoever wrote it, and an assistant
+	/// node's span is the run of assistant nodes around it — so dropping your
+	/// own line in a room takes that line and the box's answers it brought,
+	/// while the tail, another member's line included, is moved rather than
+	/// dropped. (Whose line it is at all is the door's to check: in a room only
+	/// the author may drop one, `ends.rs::patch_conversation`.)
+	///
 	/// **The tail keeps its identity.** A node's key is what every device
 	/// keys its log by (`App.svelte`'s `{#each}`), what the read marks name
 	/// (`read.js`) and what a notification's sentence is derived from — so a

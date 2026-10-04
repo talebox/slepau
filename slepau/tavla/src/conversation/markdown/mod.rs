@@ -879,6 +879,75 @@ pub fn from_markdown(md: &str) -> Option<ConversationTree> {
 	Some(tree)
 }
 
+/// **Why this file will not read**, in one sentence — the reason
+/// [`from_markdown`] refuses it, said to an operator who has no drawer to
+/// open (`manager::survey`, `talebox spine tavla ls`).
+///
+/// It asks the reader's own line parser ([`parse_message_line`]) rather than
+/// deriving a second notion of what a message line is, so the sentence and
+/// the refusal cannot disagree about one: the first body line the reader
+/// itself would refuse is named by number and by its own text. A refusal
+/// that is not a line — a first line that is not `# Conversation <id>`, a
+/// `Branch N` section whose header names no node to fork from — is named by
+/// shape. Anything else falls back to the shape's name: this is a witness,
+/// never a second reader, and a file it says nothing specific about is still
+/// refused by [`from_markdown`].
+pub fn unreadable_reason(md: &str) -> String {
+	let mut lines = md.lines().enumerate();
+	// The header is the first line and `from_markdown` reads it alone.
+	match lines.next() {
+		Some((_, head)) if head.strip_prefix("# Conversation ").is_some() => {},
+		_ => return "its first line is not `# Conversation <id>`".to_string(),
+	}
+
+	// The body, line by line and section by section, the way the reader walks
+	// it: everything after the first `## ` is a message line or a branch
+	// marker, and every section header this build writes carries its fork.
+	let clip = |line: &str| -> String {
+		let mut kept: String = line.chars().take(72).collect();
+		if line.chars().nth(72).is_some() {
+			kept.push('…');
+		}
+		kept
+	};
+	let mut linked: Vec<String> = Vec::new();
+	let mut unlinked: Vec<(usize, String)> = Vec::new();
+	let mut body = false;
+	for (n, line) in lines {
+		if let Some(header) = line.strip_prefix("## ") {
+			body = true;
+			let name = header.split(" (").next().unwrap_or("Main").to_string();
+			match parse_branch_header(header) {
+				Some((name, _)) => linked.push(name),
+				None => unlinked.push((n + 1, name)),
+			}
+			continue;
+		}
+		if !body {
+			continue;
+		}
+		let line = line.trim();
+		if line.is_empty() || line.starts_with("|-> ") {
+			continue;
+		}
+		if parse_message_line(line).is_none() {
+			return format!(
+				"line {} is not a line this build reads: `{}`",
+				n + 1,
+				clip(line)
+			);
+		}
+	}
+	for (n, name) in unlinked {
+		// `Main` and `Thread N` carry no fork and are the shape; only a
+		// branch that names none refuses the file (`parse_branch_header`).
+		if name.starts_with("Branch ") && !linked.contains(&name) {
+			return format!("line {n}: `{name}` names no node to fork from");
+		}
+	}
+	"not the shape of a markdown conversation this build writes".to_string()
+}
+
 /// How a branch section says where it forked from: the parent's node key, and
 /// the same node previewed by eye.
 struct BranchLink {

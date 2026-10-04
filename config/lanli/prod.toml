@@ -1,5 +1,4 @@
 # lanli in production, standalone. The one binary uses config/talebox/prod.toml.
-DB_BACKUP_FOLDER="backups/lanli"
 CACHE_PATH="lanli.cache.json"
 DB_PATH="lanli.db.json"
 

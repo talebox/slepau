@@ -12,7 +12,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use common::{federation::Doc, init::backup};
+use common::{federation::Doc, init::backup, proquint::Proquint};
 use kurji::MEDIA_FOLDER;
 use pool::{Budget, Pool, SealStats, seal::Address};
 
@@ -36,6 +36,35 @@ pub fn path(b3: &BlobHash) -> PathBuf {
 /// then the flat file *is* the original.
 pub fn legacy_path(id: MediaId) -> PathBuf {
 	Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint())
+}
+
+/// The store's blob whose name begins with `quint`'s hex — how a record
+/// that carries only its legacy short hash (no `b3`) finds the original it
+/// never learned the full name of.
+///
+/// The record's short hash *is* the full hash's first eight bytes
+/// ([`super::meta::digest_to_quint`]), and the fanout's two levels are the
+/// hash's first four hex digits — the quint's first four — so the search
+/// is one directory. A name longer than a full hash, or one that isn't
+/// hex, is skipped; a directory holding more than one match (a collision
+/// past 64 bits) answers the first, and the bytes still answer to their
+/// own name, so [`verify`] only checks them.
+pub fn find_by_quint(quint: Proquint<u64>) -> Option<BlobHash> {
+	let hex: String = quint
+		.inner()
+		.to_le_bytes()
+		.iter()
+		.map(|b| format!("{b:02x}"))
+		.collect();
+	let leaf = dir().join(&hex[0..2]).join(&hex[2..4]);
+	for entry in std::fs::read_dir(leaf).ok()?.flatten() {
+		let name = entry.file_name();
+		let Some(name) = name.to_str() else { continue };
+		if name.len() == 64 && name.starts_with(&hex) {
+			return name.parse().ok();
+		}
+	}
+	None
 }
 
 /// Full blake3 of a file, streamed — no full-file buffering.
@@ -493,8 +522,13 @@ pub fn holder(ask: &Ask) -> Option<(String, String)> {
 /// One stat per known blob, so it belongs beside the boot sweeps and
 /// nowhere near a request — `serve.rs` calls it there, right after
 /// `orphan_sweep`, which walks the same ground in the other direction.
-pub fn verify<'a>(
-	hashes: impl Iterator<Item = &'a BlobHash>,
+pub fn verify(
+	hashes: impl Iterator<Item = BlobHash>,
+	// Records the index cannot name by a full hash
+	// ([`super::DB::unaddressed`]): there is no path to stat, so they are
+	// never counted among the missing — they are a **state**, logged as
+	// `media_unaddressed`.
+	unaddressed: usize,
 	// Answers which of the missing blobs every holder can re-materialize
 	// (a subset of the slice; empty means none). Called at most once.
 	pool_backed: impl FnOnce(&[BlobHash]) -> std::collections::HashSet<BlobHash>,
@@ -504,8 +538,8 @@ pub fn verify<'a>(
 	let mut missing = Vec::new();
 	for b3 in hashes {
 		checked += 1;
-		if !path(b3).exists() {
-			missing.push(*b3);
+		if !path(&b3).exists() {
+			missing.push(b3);
 		}
 	}
 	let mut evicted = 0u64;
@@ -527,10 +561,20 @@ pub fn verify<'a>(
 		0,
 		0,
 	]);
+	// A record with no full hash is not a loss and not nothing: the count
+	// is named every pass, so a `b3`-less corpus is seen rather than
+	// treated as absent (Finding A).
+	common::vreji::log_node("media_unaddressed", [unaddressed as u64, 0, 0, 0, 0]);
 	if evicted > 0 {
 		log::info!(
 			"{evicted} of {checked} recorded blob(s) aren't in the store — the pool has \
 			 them, and their records re-materialize on the next read."
+		);
+	}
+	if unaddressed > 0 {
+		log::warn!(
+			"{unaddressed} record(s) carry no full hash — their originals can't be \
+			 addressed in the store, and are never counted as missing."
 		);
 	}
 	if !missing.is_empty() {
@@ -700,11 +744,11 @@ mod test {
 		let never = b3_of(b"verify: never landed here");
 
 		assert!(
-			verify([&here].into_iter(), |_| Default::default()).is_empty(),
+			verify([here].into_iter(), 0, |_| Default::default()).is_empty(),
 			"a blob that's there is nothing to say"
 		);
 		assert_eq!(
-			verify([&here, &gone, &never].into_iter(), |_| Default::default()),
+			verify([here, gone, never].into_iter(), 0, |_| Default::default()),
 			vec![gone, never],
 			"the missing ones, in the order they were asked about"
 		);
@@ -728,12 +772,12 @@ mod test {
 		std::fs::remove_file(&landed.dest).unwrap();
 
 		assert_eq!(
-			verify([&gone].into_iter(), |_| Default::default()),
+			verify([gone].into_iter(), 0, |_| Default::default()),
 			vec![gone],
 			"without a pool answer the absence is what it always was"
 		);
 		assert!(
-			verify([&gone].into_iter(), |missing| missing
+			verify([gone].into_iter(), 0, |missing| missing
 				.iter()
 				.copied()
 				.collect())

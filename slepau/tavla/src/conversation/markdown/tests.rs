@@ -1593,3 +1593,42 @@ fn a_line_carries_the_speaker() {
 	let parsed = parse_message_line("tool      [1705340000 bafoj]: [1]");
 	assert!(parsed.is_none(), "a call id is not a node key");
 }
+
+/// **The reason a file refuses to read, in one sentence** — the witness an
+/// operator gets when the file is one the drawer skips
+/// ([`unreadable_reason`], `talebox spine tavla ls`). The reader's own line
+/// parser names the line, so the sentence and the refusal cannot disagree
+/// about what a message line is.
+#[test]
+fn a_refusal_names_the_line_that_refuses_it() {
+	// The shape an audit found in the field: a person's line with a key and no
+	// speaker — refused whole, and the sentence says which line and what it
+	// holds.
+	let file = "# Conversation ginad_mijij\n\ncreated: 1\nupdated: 2\nturns: 1\nbranches: 1\n\
+	            seq: 2\n\n## Main\nuser      [1788876787 babab]: Hi\n\
+	            assistant [1788876788 babac]: Hello.\n";
+	assert!(from_markdown(file).is_none(), "the reader refuses it");
+	let why = unreadable_reason(file);
+	assert!(why.contains("line 10"), "{why}");
+	assert!(
+		why.contains("babab"),
+		"and quotes the line's own text: {why}"
+	);
+	assert!(why.contains("is not a line this build reads"), "{why}");
+
+	// A first line that is not the header is named as the shape, not as a line.
+	let why = unreadable_reason("not a conversation at all\n");
+	assert!(why.contains("# Conversation"), "{why}");
+
+	// A branch whose header names no node to fork from (a truncated file) is
+	// named by its header.
+	let file = "# Conversation x\n\ncreated: 1\nupdated: 1\nturns: 1\nbranches: 1\nseq: 1\n\n\
+	            ## Main\nuser      [1 babab anna]: hi\n\n## Branch 1 (after )\n\
+	            assistant [2 babac]: hi\n";
+	assert!(from_markdown(file).is_none(), "the reader refuses it");
+	let why = unreadable_reason(file);
+	assert!(
+		why.contains("Branch 1") && why.contains("no node to fork from"),
+		"{why}"
+	);
+}

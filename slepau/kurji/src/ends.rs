@@ -2375,10 +2375,9 @@ mod tests {
 				// The error half is an `impl IntoResponse` with no `Debug`, so
 				// `expect` cannot be asked of it
 				.unwrap_or_else(|_| panic!("the upload should be accepted"));
-				let body =
-					axum::body::to_bytes(response.into_response().into_body(), usize::MAX)
-						.await
-						.unwrap();
+				let body = axum::body::to_bytes(response.into_response().into_body(), usize::MAX)
+					.await
+					.unwrap();
 				serde_json::from_slice::<serde_json::Value>(&body).expect("the record")
 			}
 		};

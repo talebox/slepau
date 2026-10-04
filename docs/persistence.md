@@ -11,7 +11,8 @@
 > view); auth's
 > `max_age`/default claims left it too (`knobs.json`, no row = the
 > code default); the CLI door is `talebox spine
-> <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`
+> <auth|chunk|kurji|zarci> ls|cat|oplog|export|verify|compact|config`, plus
+> `talebox spine tavla ls|cat|export` off its transcripts' files
 > (`slepau/talebox/src/spine.rs`), `config` being the knob; the retention
 > sweep is one implementation (`common::sonnerie::retention`) run by
 > samn's and vreji's 2-hourly upkeep. Kept as the laws and the record of
@@ -27,8 +28,8 @@
 > against the derivation by `common::conf`), which made the file name
 > movable, and the clean-install rule made the move safe: no box in the
 > field carries heads under `media`, and `.tmp/` is wiped between runs.
-> So `KURJI_DB_PATH` reads `node/kurji.db.json`, `KURJI_CACHE_PATH` and
-> `KURJI_DB_BACKUP_FOLDER` follow, the pool dataset is `kurji`, and
+> So `KURJI_DB_PATH` reads `node/kurji.db.json`, `KURJI_CACHE_PATH`
+> follows, the pool dataset is `kurji`, and
 > `slepau/talebox/tests/it/config_audit.rs` pins it.
 >
 > Two things deliberately keep their names: the serving folders
@@ -169,6 +170,15 @@ line: stop it first, `slepau/talebox/src/spine.rs`).
 | `verify` | do counts/hashes agree with the pool |
 | `compact` | reclaim redb's never-shrinking file |
 | `config [key [value]]` / `--unset` | the knobs (law 4): list, read, turn, or back to the code default; the core's bookkeeping rows list but never turn |
+
+**tavla's arm is the one that reads files.** Its transcripts are the markdown
+under `conversations/**` — the fact log's materialized view — not rows, so
+`talebox spine tavla ls|cat <id>|export [out]` opens no redb and needs no
+stopped box: it answers a running one too
+(`slepau/talebox/src/spine.rs::tavla_arm`). `ls` is the one surface a file the
+reader refuses is named on — with the reason — and it exits non-zero when
+there is one, because the drawer skips such a file with a `warn!` and only
+when somebody opens it (`conversation::manager::survey`).
 
 ## Migration order
 

@@ -1,7 +1,7 @@
 use std::{
 	collections::HashMap,
 	fs,
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::{Arc, Mutex},
 	time::{SystemTime, UNIX_EPOCH},
 };
@@ -13,7 +13,7 @@ use common::{
 use sha2::{Digest, Sha256};
 
 use super::{
-	markdown::{from_markdown, to_markdown},
+	markdown::{from_markdown, to_markdown, unreadable_reason},
 	proquint::u32_to_proquint,
 	spine::{self, Op, Stamped},
 	tree::{ClientMetrics, ConversationTree},
@@ -22,6 +22,11 @@ use crate::config::data_dir;
 
 /// Default "to" value for conversations (configurable in future)
 const DEFAULT_TO: &str = "localhost";
+
+/// Every user's folder: [`user_dir`]'s parent, and the root [`survey`] walks.
+/// One name for it, so the walk and the doors cannot disagree about where a
+/// transcript lives.
+pub fn conversations_dir() -> PathBuf { data_dir().join("conversations") }
 
 /// Where `user`'s conversations live. Conversations are per-user: whose
 /// token asked is whose transcript loads, never one global dir.
@@ -33,7 +38,7 @@ fn user_dir(user: &str) -> PathBuf {
 		!user.is_empty() && !user.contains(['/', '\\', '.']),
 		"'{user}' isn't a username"
 	);
-	data_dir().join("conversations").join(user)
+	conversations_dir().join(user)
 }
 
 /// Ping every member of the room this tree says it is — or `saver` alone when
@@ -194,6 +199,96 @@ pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
 	trees
 }
 
+/// One conversation file as the disk holds it, readable or not.
+#[derive(Debug, Clone)]
+pub struct StoredConversation {
+	/// The folder's name: whose copy this is (`conversations/<user>/<id>.md`).
+	pub user: String,
+	/// The file's stem, the conversation id.
+	pub id: String,
+	/// The file's size on disk, for an operator reading the inventory.
+	pub bytes: u64,
+	/// `Ok(())` when the reader takes the file; `Err(reason)` when it refuses
+	/// ([`unreadable_reason`]) — the same refusal [`load_conversation`] gives,
+	/// said in one sentence.
+	pub readable: Result<(), String>,
+}
+
+/// **Every conversation file on this box**, sorted by user then id — the
+/// inventory a surface names the unreadable ones from.
+///
+/// [`list_conversations`] answers "what can be shown", and a file it cannot
+/// parse is exactly the one it drops: one `warn!`, and only if somebody opens
+/// that drawer. The file is still there — invisible to the sidebar, to
+/// search, to the export door and to `DELETE`, all of which read through
+/// [`open_conversation`] first — so an operator has nothing to find, count or
+/// act on. This is the one walk that asks the disk instead, and it asks it
+/// with the reader's own verdict ([`from_markdown`]).
+///
+/// It walks `conversations/**` itself rather than through
+/// [`load_conversation`]'s [`user_dir`]: the walk must survive a folder name
+/// the doors' path guard would assert on, and a file nothing can read is the
+/// one thing it exists to name.
+///
+/// `root` is [`conversations_dir`]; taking it rather than reading
+/// `data_dir()` here is what lets a test own its folder.
+pub fn survey(root: &Path) -> Vec<StoredConversation> {
+	let Ok(users) = fs::read_dir(root) else {
+		return Vec::new();
+	};
+	let mut files = Vec::new();
+	for user in users.flatten() {
+		let dir = user.path();
+		let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+			continue;
+		};
+		// A dotfile is not a user, and neither is a plain file: the doors'
+		// own `user_dir` would refuse both names.
+		if name.starts_with('.') || !dir.is_dir() {
+			continue;
+		}
+		let Ok(entries) = fs::read_dir(&dir) else {
+			continue;
+		};
+		for entry in entries.flatten() {
+			let path = entry.path();
+			// The markdown file is the conversation; a pre-`family.md` `.json`
+			// beside it is deleted, not read (`list_conversations`).
+			if path.extension().and_then(|x| x.to_str()) != Some("md") {
+				continue;
+			}
+			let Some(id) = path
+				.file_stem()
+				.and_then(|s| s.to_str())
+				.map(str::to_string)
+			else {
+				continue;
+			};
+			let (bytes, readable) = match fs::read_to_string(&path) {
+				Ok(md) => {
+					let bytes = md.len() as u64;
+					match from_markdown(&md) {
+						Some(_) => (bytes, Ok(())),
+						None => (bytes, Err(unreadable_reason(&md))),
+					}
+				},
+				Err(why) => (
+					fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+					Err(format!("its bytes won't read: {why}")),
+				),
+			};
+			files.push(StoredConversation {
+				user: name.to_string(),
+				id,
+				bytes,
+				readable,
+			});
+		}
+	}
+	files.sort_by(|a, b| a.user.cmp(&b.user).then_with(|| a.id.cmp(&b.id)));
+	files
+}
+
 /// Remove a conversation for good. Its generated images are kurji's
 /// records and follow kurji's own rules (the registry is restated, so
 /// their claim lapses); the transcript itself is gone.
@@ -278,15 +373,41 @@ pub fn open_conversation(
 	id: &str,
 ) -> Option<ConversationTree> {
 	let tree = load_conversation(member, id).ok()?;
-	if let Some(writer) = writer {
-		let guard = writer.spine.rlock();
-		if let Some(owned) = guard.fold().conversations.get(id)
-			&& !owned.holds(member)
-		{
-			return None;
-		}
+	holds_member(writer, member, id).then_some(tree)
+}
+
+/// **The membership wall without the read** — [`open_conversation`]'s second
+/// half alone, for a door that already knows the file will not parse and must
+/// still ask whether this member may touch it (`ends::delete_conversation`).
+/// `true` when the log has no word on the conversation (a box with no writer,
+/// an id it never held) or when the log holds this member; `false` only when
+/// the log holds the conversation and says they are not in it. It opens no
+/// file, so the read path is not bent for it.
+pub fn holds_member(writer: Option<&spine::Writer>, member: &str, id: &str) -> bool {
+	let Some(writer) = writer else {
+		return true;
+	};
+	let guard = writer.spine.rlock();
+	!guard
+		.fold()
+		.conversations
+		.get(id)
+		.is_some_and(|owned| !owned.holds(member))
+}
+
+/// **A file only its owner can act on**: the transcript at
+/// `conversations/<member>/<id>.md` when it is there and nothing on this box
+/// can read it ([`from_markdown`] refuses it). A file that is not there is
+/// `false`, and a file that reads is `false`: a readable copy is governed by
+/// [`open_conversation`], and this is not a way around it.
+pub fn unreadable_copy(member: &str, id: &str) -> bool {
+	let md = user_dir(member).join(format!("{id}.md"));
+	match fs::read_to_string(&md) {
+		Ok(text) => from_markdown(&text).is_none(),
+		// There and not even text: unreadable too. NotFound is the one answer
+		// that means the file is not there at all.
+		Err(why) => why.kind() != std::io::ErrorKind::NotFound,
 	}
-	Some(tree)
 }
 
 /// `NotFound` means exactly that — no file under `id` — so a caller may
@@ -335,9 +456,16 @@ pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTr
 		}
 	}
 	let tree = from_markdown(&bytes).ok_or_else(|| {
+		// The refusal names the line it refused ([`unreadable_reason`]), so the
+		// drawer's one `warn!` (`list_conversations`) and the inventory
+		// ([`survey`]) say the same thing, and both say a line an operator can
+		// go and look at.
 		std::io::Error::new(
 			std::io::ErrorKind::InvalidData,
-			"Conversation file doesn't parse",
+			format!(
+				"Conversation file doesn't parse — {}",
+				unreadable_reason(&bytes)
+			),
 		)
 	})?;
 	#[cfg(test)]
@@ -368,9 +496,13 @@ pub fn load_conversation(user: &str, id: &str) -> std::io::Result<ConversationTr
 /// entry per path, holding the bytes it compared and the tree they parsed to;
 /// a conversation whose file goes away keeps its entry until the process
 /// ends (one tree, under a path nothing reads again).
-static PARSED: std::sync::LazyLock<
-	Mutex<HashMap<PathBuf, (String, Arc<ConversationTree>)>>,
-> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PARSED: std::sync::LazyLock<Mutex<Parses>> =
+	std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The map [`PARSED`] locks: one entry per file, the bytes that were read
+/// beside the tree they parsed to. The pair is the point — the bytes are the
+/// guard and the tree is the answer, and neither is worth holding alone.
+type Parses = HashMap<PathBuf, (String, Arc<ConversationTree>)>;
 
 // How many parses this thread has paid ([`load_conversation`]'s cache misses).
 #[cfg(test)]

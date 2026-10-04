@@ -116,6 +116,20 @@ const frame = () =>
  * the drawing. No `open` is the log as it renders today: what is not in the DOM
  * is nowhere to land.
  *
+ * `expand(key)` is how the target's own body **takes one step** — the fold lifted
+ * by the same tap a reader's first hand makes (`lib/long.js::step_up`, the App's
+ * `App.svelte::expand_node`) — and it is asked **before anything is measured or
+ * scrolled** (`Clamp.svelte`'s fold, the App's step map): the words a reply quoted
+ * may be behind a fold, and landing on a clamped stub is not landing on the words
+ * at all. **One step, and never more**: the landing is a screenful of the words
+ * rather than the 24rem teaser, and the reader can keep doubling from there — a
+ * leap to the whole body would be a step no tap makes, and a reader who wanted all
+ * of it can keep tapping. A frame is given to that drawing before the element is
+ * measured or scrolled into view — the landing centres on the element, and an
+ * element that grows under the hand would be centred on a height it no longer has.
+ * No `expand` is a log with nothing to open, and the jump is the jump it always
+ * was.
+ *
  * **The log is marked for this jump's own beat before the window is asked for**
  * (`mark_jump`): the window opening can itself clamp the log's `scrollTop`, which
  * is the same fake hand as the landing, and it happens first. The log is found by
@@ -124,7 +138,14 @@ const frame = () =>
  */
 export async function to_node(
 	key,
-	{ root = globalThis.document, lit_ms = LIT_MS, open = null, frames = DRAW_FRAMES, wait = frame } = {},
+	{
+		root = globalThis.document,
+		lit_ms = LIT_MS,
+		open = null,
+		expand = null,
+		frames = DRAW_FRAMES,
+		wait = frame,
+	} = {},
 ) {
 	if (!key || !root?.querySelector) return null
 	// The log first, before anything else is asked of the root: the beat is what the
@@ -135,6 +156,15 @@ export async function to_node(
 	// Either road moves the log with no hand in it — the window's own clamp, or the
 	// landing — so the beat is marked for both, before either can happen.
 	if (el || open) mark_jump(log_el)
+	// **The target's own body first** (the App's step map, handed in by the reply
+	// bar's row): one step up, so a fold that opens here grows the element the eye is
+	// about to be sent to by a screenful rather than the whole body — and the
+	// drawing is given a frame, with the growth inside the beat marked above, which
+	// is what keeps the log's autoscroll and its sticky out of a layout no hand made.
+	if (expand) {
+		expand(key)
+		await wait()
+	}
 	if (!el && open && (await open(key))) {
 		for (let i = 0; i <= frames && !el; i++) {
 			el = find()

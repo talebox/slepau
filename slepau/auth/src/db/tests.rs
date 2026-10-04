@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::{Arc, RwLock}};
+use std::{
+	collections::BTreeMap,
+	sync::{Arc, RwLock},
+};
 
 use common::{federation::Tier, utils::LockRecover};
 use rand::distr::{Alphanumeric, SampleString};
@@ -642,18 +645,26 @@ fn a_keeper_only_claim_takes_the_keeper_to_change() {
 	.unwrap();
 	/// What the member's record holds for one claim, read back off the map.
 	fn claim_of(db: &DBAuth, name: &str) -> Option<Value> {
-		db.users.get("kid").unwrap().rlock().claims.get(name).cloned()
+		db.users
+			.get("kid")
+			.unwrap()
+			.rlock()
+			.claims
+			.get(name)
+			.cloned()
 	}
 	assert_eq!(claim_of(&db, "style"), Some(json!(["woman"])));
 
 	// An admin sending the same value back is not changing it: the page save
 	// that carries the keeper's grant has to be allowed through.
 	db.mod_user("grandma", "kid", UserSet {
-		claims: Some([
-			("style".into(), json!(["woman"])),
-			("media_limit".into(), json!(1024)),
-		]
-		.into()),
+		claims: Some(
+			[
+				("style".into(), json!(["woman"])),
+				("media_limit".into(), json!(1024)),
+			]
+			.into(),
+		),
 		..Default::default()
 	})
 	.unwrap();

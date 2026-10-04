@@ -521,11 +521,6 @@ fn default_config(data: &Path) {
 				.display()
 				.to_string(),
 		);
-		p(
-			svc,
-			"DB_BACKUP_FOLDER",
-			&data.join(format!("{file}_back")).display().to_string(),
-		);
 	}
 	// kurji's two folders
 	p(

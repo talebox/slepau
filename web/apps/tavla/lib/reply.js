@@ -44,15 +44,49 @@ export function reply_of(msg) {
 	return msg?.reply?.node ? msg.reply : null
 }
 
-/** One line of a message's words — the box's own last-line preview, read here
- *  for the reference a *tap* builds (`ref_of`), since the wire hands a preview
- *  only for a message that already is a reply. Never trimmed to a width. */
+/** A picture that wrote no alt text, in a preview (`readable_markdown`). */
+export const PICTURE = "a picture"
+
+/** **What a person reads in a line of markdown** — the words a preview is cut
+ *  from: an image embed says its own alt words (`![a cat](url)` → `a cat`, and
+ *  `PICTURE` when it wrote none), a link says its text (`[docs](url)` → `docs`),
+ *  and anything else is left exactly as written. The box's own rule
+ *  (`slepau/tavla/src/conversation/view.rs::readable_markdown`), said again here
+ *  so the reference a tap builds reads like the one the box hands back. */
+export function readable_markdown(line) {
+	const s = String(line ?? "")
+	let out = ""
+	let at = 0
+	while (at < s.length) {
+		const image = s[at] === "!" && s[at + 1] === "["
+		const open = image ? at + 1 : at
+		if (s[at] === "[" || image) {
+			const close = s.indexOf("]", open + 1)
+			const shut = close >= 0 && s[close + 1] === "(" ? s.indexOf(")", close + 2) : -1
+			if (close >= 0 && shut >= 0) {
+				const label = s.slice(open + 1, close).trim()
+				if (label) out += label
+				else if (image) out += PICTURE
+				at = shut + 1
+				continue
+			}
+		}
+		out += s[at]
+		at += 1
+	}
+	return out
+}
+
+/** One line of a message's words as a person reads them — the box's own
+ *  last-line preview (`readable_markdown`), read here for the reference a
+ *  *tap* builds (`ref_of`), since the wire hands a preview only for a message
+ *  that already is a reply. Never trimmed to a width. */
 export function preview_of(content) {
 	const lines = String(content ?? "")
 		.split("\n")
 		.map((line) => line.trim())
 		.filter(Boolean)
-	return lines.length ? lines[lines.length - 1] : ""
+	return lines.length ? readable_markdown(lines[lines.length - 1]).trim() : ""
 }
 
 /** The reference a tap builds from the message it tapped: the address, the
@@ -63,7 +97,8 @@ export function ref_of(msg, { assistant_name = "" } = {}) {
 	if (!msg?.node) return null
 	const author =
 		msg.role === "assistant" ? assistant_name || msg.name || "" : msg.name || msg.author || ""
-	return { node: msg.node, gone: false, author, preview: preview_of(msg.content) }
+	const preview = preview_of(msg.content) || (msg.attachments?.[0]?.name ?? "").trim()
+	return { node: msg.node, gone: false, author, preview }
 }
 
 /**

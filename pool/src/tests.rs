@@ -995,6 +995,74 @@ fn an_old_format_is_refused_as_a_format() {
 	assert_eq!(pool.high_water("chunk").unwrap().seq, 1);
 }
 
+/// **An older head on disk is a format question, not corruption.** A
+/// format-1/2 head's JSON has no `ops` (the pre-`Applied` shape), so the
+/// full parse failed with `missing field \`ops\`` *before* any version
+/// check — and gc, scrub and `verify` read that as "not a head" when the
+/// truth is "older format, refused". [`crate::head::format_verdict`] peeks
+/// the format first, the same move `release::FormatPeek` already made.
+#[test]
+fn an_older_head_on_disk_is_refused_by_version_not_called_corruption() {
+	let (pool, _dir) = pool("older_head_on_disk");
+	let (signed, _) = pool
+		.snapshot("chunk", &dbish(500, 67), &Budget::unlimited())
+		.unwrap();
+
+	// What a format-2 head looked like: `applied` is there, and it is not
+	// this build's `{ ops, marks }` pair.
+	let old = format!(
+		r#"{{"head":{{"format":{},"dataset":"chunk","manifest":"{}","seq":2,"secs":{},"epoch":0,"applied":{{"marks":{{}}}}}},"node":"{}","sig":"{}"}}"#,
+		HEAD_FORMAT - 1,
+		Address::of(b"an older snapshot"),
+		crate::now_secs(),
+		hex::encode([0u8; 32]),
+		hex::encode([0u8; 64]),
+	);
+	// The fixture is the shape serde misnames: the pre-parse exists because
+	// of exactly this error, so pin that it is still this error.
+	let full = serde_json::from_str::<SignedHead>(&old).unwrap_err();
+	assert!(full.to_string().contains("ops"), "{full}");
+	fs::write(
+		pool.root().join("heads/chunk/00000000000000000002.json"),
+		&old,
+	)
+	.unwrap();
+
+	let files = pool.heads().all_checked("chunk").unwrap();
+	assert_eq!(files.believed.len(), 1, "the real head still reads");
+	assert_eq!(files.unbelievable.len(), 1);
+	let (seq, why) = &files.unbelievable[0];
+	assert_eq!(*seq, 2);
+	assert!(
+		why.contains("older") && why.contains("format"),
+		"a version question, said as one: {why}"
+	);
+	assert!(
+		!why.contains("not a head") && !why.contains("ops"),
+		"never read as corruption: {why}"
+	);
+	assert_eq!(
+		pool.heads().all("chunk").unwrap().len(),
+		1,
+		"the lenient reader still drops what it can't believe"
+	);
+	assert_eq!(pool.high_water("chunk").unwrap().seq, signed.head.seq);
+
+	// gc reads the same reason — "older format", never "not a head" — and
+	// freezes deletion rather than pretending there is no head (POOL-5).
+	let gc = pool.gc(&Policy::default(), SECS_IN_DAY).unwrap();
+	assert_eq!(gc.unbelievable, 1, "counted, out loud");
+	assert!(
+		matches!(
+			&gc.skipped,
+			Some(GcSkipped::UnbelievableHead { seq: 2, why, .. })
+				if why.contains("older") && !why.contains("ops")
+		),
+		"{:?}",
+		gc.skipped
+	);
+}
+
 /// **Per-author marks ride the head and only rise, for their own author.**
 /// `docs/replication.md`, "Author marks, not high-waters": a replica refuses
 /// a mark lower than one it has already seen, for that author only; the

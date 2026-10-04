@@ -351,19 +351,19 @@ fn a_value_the_kind_cannot_hold_is_refused() {
 	let of = |name: &str| schema.of(name).unwrap();
 
 	// The seconds knob somebody typed a duration into.
-	let why = holds(&of("signin.lasts"), &json!("1d")).unwrap_err();
+	let why = holds(of("signin.lasts"), &json!("1d")).unwrap_err();
 	assert!(why.contains("seconds"), "{why}");
-	assert!(holds(&of("signin.lasts"), &json!(3600)).is_ok());
+	assert!(holds(of("signin.lasts"), &json!(3600)).is_ok());
 	// A toggle that got a number, a list that got a word, a pick outside its
 	// own choices.
-	assert!(holds(&of("assistant.shell"), &json!(1)).is_err());
-	assert!(holds(&of("assistant.tools"), &json!("weather")).is_err());
-	assert!(holds(&of("updates.channel"), &json!("sometimes")).is_err());
-	assert!(holds(&of("updates.channel"), &json!("canary")).is_ok());
+	assert!(holds(of("assistant.shell"), &json!(1)).is_err());
+	assert!(holds(of("assistant.tools"), &json!("weather")).is_err());
+	assert!(holds(of("updates.channel"), &json!("sometimes")).is_err());
+	assert!(holds(of("updates.channel"), &json!("canary")).is_ok());
 	// The two kinds with a shape of their own are not asked here: their own
 	// readers name the row they refused (`models::saved`).
-	assert!(holds(&of("models.catalogue"), &json!("nonsense")).is_ok());
-	assert!(holds(&of("models.thinking"), &json!(7)).is_ok());
+	assert!(holds(of("models.catalogue"), &json!("nonsense")).is_ok());
+	assert!(holds(of("models.thinking"), &json!(7)).is_ok());
 }
 
 /// **A `zone` row is held to the database, not to words.** Empty is *the

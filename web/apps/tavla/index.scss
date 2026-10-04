@@ -305,7 +305,8 @@ textarea:focus {
 //
 // **A wall, not a scatter** (the owner's rulings, 2026-09-28: *with items on the
 // background so separated the messages don't FEEL as good … look at
-// whatsapp.svg … similar density wise, but with our talebox and tavla's style
+// whatsapp.svg* — a reference file since deleted from the tree — *… similar
+// density wise, but with our talebox and tavla's style
 // instead*, and then *items are still colliding … and yes please a little
 // airier*): 676 marks a tile, none of them touching, every part of the tile
 // claimed by some mark — the pack's rule is the file's own. It is also the
@@ -1074,6 +1075,11 @@ textarea:focus {
 		display: flex;
 		flex-direction: column;
 		gap: 0.35rem;
+		// The mark's own anchor here too (`.msg .gutter-act`): a plate is the block
+		// her answer is, and its width is the one the mark is placed from — which
+		// in this shape is the row's whole width, so the mark stands in the outer
+		// gutter (`&.assistant:not(.participant) > .plate > .gutter-act`).
+		position: relative;
 	}
 
 	// **Her answer where she is one of the room's voices** (`in_room`,
@@ -1653,6 +1659,10 @@ footer .files,
 	gap: 0.35rem;
 	max-width: 75%;
 	min-width: 0;
+	// **The anchor the mark hangs on** (`GutterAct.svelte`, `.msg .gutter-act`):
+	// the band is the block a person's message is, so its own corner is where the
+	// mark is placed from — `100%` of *this* box, whatever the words in it do.
+	position: relative;
 
 	@media (max-width: 40rem) {
 		max-width: 90%;
@@ -1666,6 +1676,86 @@ footer .files,
 // it outranks anything plainer.
 .msg.user .band .bubble {
 	max-width: 100%;
+}
+
+// ── **The fold on a long message** (`lib/long.js`, `Clamp.svelte`) ─────
+// Nothing else in this sheet caps a message's own words: the ledger's raw call
+// (16rem, scrolled *inside* its own box) is for what she asked and what came
+// back, and the composer's field (12rem) is for what is being typed. A message's
+// body is read, so what it gets is a **cap and a tap** — not a second scroller
+// (a body that scrolls inside itself is a page inside a page).
+//
+// **The height is not here.** `--clamp-h` — each row's own step height, out of the
+// module's rule (`lib/long.js::height_at`) — and `--clamp-fade` are handed down by
+// the wrapper (`Clamp.svelte`), so this sheet owns what the cap and the fade *look*
+// like and the module owns how tall and how far — one copy of each number, and the
+// reason for it in the module's doc.
+.clamp {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+}
+
+// The body: capped, and cut. Only a **candidate** is capped at all (`.clamped`,
+// `lib/long.js::clampable`) — the answer still being written is drawn whole, and
+// a body under the cap draws exactly what it drew before. `overflow: hidden` is
+// also what lets the body be a flex item at all: with it the automatic minimum
+// size of a flex item (which would hold the content's own height) is taken away.
+.clamp.clamped .clamp-body {
+	max-height: var(--clamp-h);
+	overflow: hidden;
+}
+
+// **The cut is a fade, not an edge** — and the fade is a *mask* on the body
+// rather than a colour laid over it, because the ground under a message's words
+// is not one colour to lay: `--speech` under mine, `--voice` under somebody
+// else's, the pane's own wash under her 1:1 prose. A gradient in the plate's
+// colour would have to guess which, and a guess is a seam. Masked, the words
+// dissolve into whatever really stands under them, over the short height the
+// module names — and only while the cut is real (`.over`: the measure found more
+// words than the cap draws; a body that fits is faded by nothing).
+.clamp.clamped.over .clamp-body {
+	-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--clamp-fade)), transparent);
+	mask-image: linear-gradient(to bottom, #000 calc(100% - var(--clamp-fade)), transparent);
+}
+
+// **Her own column keeps its rhythm inside the fold**: in her 1:1 the parts stood
+// directly in the plate's flex column (`&.assistant .plate`, above), and inside
+// the wrapper they stand in the wrapper's own — one level down, the same 0.35rem,
+// so a multi-part answer is spaced exactly as it was. A room's plate is a
+// `flow-root` and pays the parts' own margins, which the fold does not touch.
+.msg.assistant:not(.participant) .plate .clamp-body {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+}
+
+// The fold's mark: **a real button**, on the plate's own side (mine right, hers
+// left, like the plate it folds), drawn and never hover-only — a finger has no
+// hover to find it with, and a fold nobody can find is a clamp nobody can lift.
+// Quiet, the way a message's own facts are quiet; full ink under the hand.
+.clamp-more {
+	align-self: flex-start;
+	margin: 0;
+	padding: 0.1rem 0.45rem;
+	border: none;
+	border-radius: 0.3rem;
+	background: none;
+	color: inherit;
+	font-size: 0.78rem;
+	line-height: 1.5;
+	opacity: 0.7;
+	cursor: pointer;
+}
+
+.clamp-more:hover,
+.clamp-more:focus-visible {
+	opacity: 1;
+	background: var(--background-alt, #1a242f);
+}
+
+.msg.user .clamp-more {
+	align-self: flex-end;
 }
 
 // ── **The facts in the message** ──────────────────────────────────────
@@ -1805,15 +1895,22 @@ footer .files,
 	flex: 1 0 100%;
 }
 
-// **The gutter's `⋯`** — a small mark floating in the message's own outer
-// gutter (the empty margin beside the log column): absolutely placed, so it
-// costs the flow nothing, and at the same reach every time. Quiet until the
-// hand comes to the message; never a gate — a right-click opens the same menu
-// wherever the hand stands.
+// **The mark in the message's own corner** (`GutterAct.svelte`) — the acts
+// behind the hand, on a desk. It is a child of the block it belongs to (a
+// person's `.band`, her `.plate`) and stands just outside that block's **top
+// corner**, ~10px away, on the side that faces the middle of the conversation
+// (the owner's ruling, 2026-10-04: *shouldn't it show Next to the user's message
+// so if message is on left side it shows on top right corner + 10 x px and vice
+// versa*) — a left-hand block wears it on its right, a right-hand block on its
+// left, and **never over the words**. Absolute, so it costs the block's flow
+// nothing: the band's and the plate's own layout, the picked block's outline and
+// the fold are all untouched by it. Quiet until the hand comes to the message;
+// never a gate — a right-click opens the same menu wherever the hand stands.
+// **Where** it stands is the rules below, one shape each, and they are the whole
+// placement: the anchor is the block's own `position: relative` (`.band`,
+// `.plate`, `.edit-box`).
 .msg .gutter-act {
 	position: absolute;
-	top: 0.15rem;
-	right: -2.25rem;
 	z-index: 3;
 	display: flex;
 	align-items: center;
@@ -1832,10 +1929,65 @@ footer .files,
 	cursor: pointer;
 }
 
-// Somebody else's message: its own outer gutter is the left one.
-.msg .gutter-act.left {
-	right: auto;
-	left: -2.25rem;
+// **A block that hugs the row's left** — a room's other voice, and her plate
+// where she is one of its voices (`AssistantMessage.svelte`) — wears the mark on
+// its right: the side that faces the middle of the conversation. `100%` is the
+// block's own edge, so the mark moves with the block however wide the words are.
+//
+// **`top: -0.35rem` is the message's own `gap`** (`.msg`, above): the mark's box
+// stops at the message's facts line, which stands directly above the block — the
+// clock at the right over my own bubble (`.msg.user`'s `align-items: flex-end`),
+// the name and the clock at the left over a room's other voice — so the dots
+// never cover it. **Straddling the block's top edge instead is the collision the
+// owner ruled against**: measured at 960px over a two-word bubble, the plate sat
+// on the `3` of `3:50 PM`. The dots stand at the block's corner either way —
+// ~8px below its top edge, never on its words.
+.msg.user.other > .band > .gutter-act,
+.msg.assistant.participant > .plate > .gutter-act {
+	top: -0.35rem;
+	left: calc(100% + 0.6rem);
+}
+
+// …and **a block that hugs the row's right** — my own words, and the editor
+// while it is open (`.edit-box` is the message's block then) — wears it on its
+// left, the same 10px out and the same stop under the facts line.
+.msg.user.mine > .band > .gutter-act,
+.msg.user.mine > .edit-box > .gutter-act {
+	top: -0.35rem;
+	right: calc(100% + 0.6rem);
+}
+
+// **The editor at its narrowest has no lane beside it**: at ≤40rem the box *is*
+// the row (its own cap, below), so the mark stands in the box's own top corner —
+// the row's corner, since the box is the row there — instead of hanging off the
+// pane, where the scroller's padding box would cut it away.
+@media (max-width: 40rem) {
+	.msg.user.mine > .edit-box > .gutter-act {
+		right: auto;
+		left: 0.6rem;
+	}
+}
+
+// **The rows with nothing beside the block** keep the mark where it has always
+// stood for them: the message's own **outer gutter** — the empty margin beside
+// the log column — because a block that is the row's whole width cannot wear a
+// mark beside itself. Two shapes are those rows: her own 1:1 document (a
+// `.plate` with no `.participant` cap, her prose running the column's whole
+// width — `index.scss`, `&.assistant .bubble`), and a row with **no block at
+// all** (her wordless answer, whose ledger of calls is her own `.head`, and a
+// message handed in with neither words nor files). In both, the mark is the
+// row's own child (`AssistantMessage.svelte`, `UserMessage.svelte`), so these
+// offsets are the row's.
+//
+// **Here it straddles the top edge** (half its own height, `top: -0.875rem`):
+// nothing of the message stands at its x — the facts line and the prose both
+// begin at the other edge, and the outer gutter has no words in it at all — so
+// the dots can sit *on* the row's corner, and above her prose's first line
+// rather than in it.
+.msg > .gutter-act,
+.msg.assistant:not(.participant) > .plate > .gutter-act {
+	top: -0.875rem;
+	right: -2.25rem;
 }
 
 .msg .gutter-act:hover,
@@ -1911,12 +2063,42 @@ footer .files,
 	background: color-mix(in oklab, var(--links, #41adff) 8%, transparent);
 }
 
-// The gutter's mark is a desk's own affordance: a finger has no hover to find
-// it with — the header's selection mode is the finger's road — and a window
-// too narrow to have a gutter beside the column must not be given one.
-@media (hover: none), (max-width: 68rem) {
+// **The mark is a desk's own affordance, and every desk keeps it.** A finger
+// has no hover to find it with — there the acts are the header's selection
+// mode, so the mark goes; the test is `any-hover`, not `hover`: a fine pointer
+// anywhere on the machine is a hand that can hover.
+@media (any-hover: none) {
 	.msg .gutter-act {
 		display: none;
+	}
+}
+
+// **A window with no gutter to spare keeps the mark anyway** — it steps to the
+// row's **free corner**, ~10px in: the one *opposite* the side the row's own
+// facts stand on. (Below this width the column fills the log's content box —
+// `.log > *` is capped at `$column` and centred, and the scroller clips at its
+// padding box — so a mark floating at `right: -2.25rem` was drawn past the edge,
+// and the `⋯` with it.) **Only the rows with nothing beside the block come
+// here**: a block with a lane of its own never asks the window how wide it is
+// (the owner's rule — the mark hugs the message — holds at every width, and
+// this block is not about it).
+//
+// A person's own message is the one row whose facts hug the right
+// (`MsgSlot.svelte`'s `.time-slot`, stood there by `.msg.user`'s
+// `align-items: flex-end`), so its free corner is the row's left and every other
+// row's is the right (hers: `.head` carries the clock and the work strip at the
+// left, and her 1:1 prose begins there too). Note what the sides here name: the
+// **row's shape**, not `lib/acts.js::side_of`.
+@media (max-width: 68rem) {
+	.msg.user.mine > .gutter-act {
+		right: auto;
+		left: 0.6rem;
+	}
+
+	.msg.assistant > .gutter-act,
+	.msg.assistant:not(.participant) > .plate > .gutter-act {
+		right: 0.6rem;
+		left: auto;
 	}
 }
 
@@ -1927,6 +2109,10 @@ footer .files,
 	gap: 0.4rem;
 	width: 100%;
 	max-width: 75%;
+	// **The box is the message's block while the editor is open**, so the mark
+	// hangs on it exactly as it hangs on the band (`.msg.user.mine > .edit-box >
+	// .gutter-act`).
+	position: relative;
 
 	@media (max-width: 40rem) {
 		max-width: 100%;

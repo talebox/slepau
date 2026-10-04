@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use common::utils::LockRecover;
+use common::utils::{LockRecover, MutexRecover};
 
 use super::*;
 use crate::{
@@ -1097,9 +1097,7 @@ fn an_unreadable_conversation_is_said_before_it_is_skipped() {
 		fn enabled(&self, metadata: &log::Metadata) -> bool {
 			metadata.level() <= log::Level::Warn
 		}
-		fn log(&self, record: &log::Record) {
-			SAID.lock().unwrap().push(record.args().to_string());
-		}
+		fn log(&self, record: &log::Record) { SAID.mlock().push(record.args().to_string()); }
 		fn flush(&self) {}
 	}
 	let _ = log::set_boxed_logger(Box::new(Said));
@@ -1118,7 +1116,7 @@ fn an_unreadable_conversation_is_said_before_it_is_skipped() {
 		list_conversations(user).is_empty(),
 		"a file that will not parse is not a row"
 	);
-	let said = SAID.lock().unwrap().clone();
+	let said = SAID.mlock().clone();
 	let named: Vec<&String> = said
 		.iter()
 		.filter(|line| line.starts_with(&format!("conversation {id}: ")))
@@ -1129,4 +1127,58 @@ fn an_unreadable_conversation_is_said_before_it_is_skipped() {
 		"and the reason is there: {}",
 		named[0]
 	);
+}
+
+/// **The one walk that names a file nothing can read** (`manager::survey`).
+/// The drawer skips a file it cannot parse with a `warn!` — and only when
+/// somebody opens it; this is the inventory an operator asks instead, and it
+/// gives each refusal the reader's own reason.
+#[test]
+fn the_survey_names_every_file_the_reader_refuses() {
+	let dir = common::test_env::TmpDir::new("tavla", "survey");
+	let root = dir.join("conversations");
+	std::fs::create_dir_all(root.join("anna")).expect("a folder");
+	// The reader's verdict is the box's own: a signed line reads, a person's
+	// line with no name does not
+	// (`a_person_s_line_without_a_name_is_not_read`).
+	std::fs::write(
+		root.join("anna").join("babab_babab.md"),
+		"# Conversation babab_babab\n\ncreated: 1\nupdated: 2\nturns: 1\nbranches: 1\nseq: 2\n\n\
+		 ## Main\nuser      [1 babab anna]: hello\nassistant [2 babac]: hi\n",
+	)
+	.expect("a readable transcript");
+	std::fs::write(
+		root.join("anna").join("babab_babad.md"),
+		"# Conversation babab_babad\n\ncreated: 1\nupdated: 2\nturns: 1\nbranches: 1\nseq: 2\n\n\
+		 ## Main\nuser      [3 babaf]: hello\nassistant [4 babag]: hi\n",
+	)
+	.expect("the shape a pre-speaker build wrote");
+	// A pre-`family.md` `.json` is deleted, not read — and never counted.
+	std::fs::write(root.join("anna").join("old.json"), "{}").expect("a savefile");
+	// A folder the doors' path guard would refuse is walked anyway: the walk
+	// must not panic on what is on disk.
+	std::fs::create_dir_all(root.join(".hidden")).expect("a dot folder");
+
+	let files = survey(&root);
+	assert_eq!(
+		files.len(),
+		2,
+		"the .json and the dot folder are not transcripts"
+	);
+	let sound = files
+		.iter()
+		.find(|file| file.id == "babab_babab")
+		.expect("the readable one");
+	assert!(sound.readable.is_ok(), "{:?}", sound.readable);
+	assert!(sound.bytes > 0, "and its size is read");
+	assert_eq!(sound.user, "anna");
+	let broken = files
+		.iter()
+		.find(|file| file.id == "babab_babad")
+		.expect("the refused one");
+	let why = broken
+		.readable
+		.as_ref()
+		.expect_err("numbered here, shown there");
+	assert!(why.contains("line 10") && why.contains("babaf"), "{why}");
 }

@@ -10,7 +10,9 @@
 	 * in two columns on desktop — the checks one side, the machine's history
 	 * the other. The history speaks sentence-first with sparklines, every
 	 * piece rendering only when its data exists, so a box that never
-	 * federated or never sealed shows no empty frames.
+	 * federated or never sealed shows no empty frames — except growth, which
+	 * says so in a sentence when the pool holds bytes and the seal family
+	 * answered nothing (`history.js::shape_growth`).
 	 *
 	 * **Checks, not stats.** Quiet is one line (the watchman's rule, kept
 	 * here too): the reasons say what's wrong and what to do, three short
@@ -321,8 +323,19 @@
 						{#if hist.growth}
 							<div class="piece">
 								<h4>growth</h4>
-								<p class="sentence">{growth_sentence(hist.growth)}</p>
-								<Spark buckets={hist.growth.buckets} height={40} wide area />
+								{#if hist.growth.stalled}
+									<!-- Bytes in the pool with no seal row behind them, so the
+									     curve is missing for a reason worth reading: a piece
+									     that vanishes reads exactly like "nothing to show",
+									     which is how the seals went missing at all. -->
+									<p class="sentence">
+										{bytes_to_pretty(hist.growth.stalled) ?? "0 B"} of backups, and
+										nothing sealed in three months.
+									</p>
+								{:else}
+									<p class="sentence">{growth_sentence(hist.growth)}</p>
+									<Spark buckets={hist.growth.buckets} height={40} wide area />
+								{/if}
 							</div>
 						{/if}
 

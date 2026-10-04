@@ -43,6 +43,7 @@
 	import { onDestroy } from "svelte"
 	import { autoscroll, hold_place, resume_place } from "./lib/autoscroll.js"
 	import { is_run_head, time_marks } from "./lib/runs.js"
+	import { step_of } from "./lib/long.js"
 	import { key_of } from "./lib/selection.js"
 	import { jumping } from "./lib/jump.js"
 	import { and_names, mention_hint } from "./lib/rooms.js"
@@ -66,6 +67,19 @@
 	/** A tap on a strip: open that answer's ledger, or put it away. Named by the
 	 *  answer's node key. */
 	export let on_work = () => {}
+	/** **How far each message's body is opened**, by node key — the same key-held
+	 *  state the menu and the ledger have, for the same reason
+	 *  (`App.svelte::long_steps`, `lib/long.js`). A step count, and the rule that
+	 *  reads it is the module's own (`lib/long.js::step_of`): a row asks about its
+	 *  own key, and 0 is the fold. */
+	export let long_steps = new Map()
+	/** A tap on a row's fold (`Clamp.svelte`'s `Show more`): the App steps that row's
+	 *  key up one, and the log lands the act (below). Named by the node key. */
+	export let on_more = () => {}
+	/** **The jump's own expander** (`lib/jump.js::to_node`), handed straight down to
+	 *  the rows and on to the reply bar (`App.svelte::expand_node`): a landing opens
+	 *  the body of the message it lands on. */
+	export let on_expand = null
 	/** The picked keys of selection mode, or null (`App.svelte`). */
 	export let selecting = null
 	/** The message whose own editor is open, by its key (`App.svelte`). */
@@ -175,6 +189,39 @@
 			}
 			await next_frame()
 		}
+	}
+
+	/**
+	 * **A tap on a row's fold** (`Clamp.svelte`'s `Show more`) — the clamp's own act,
+	 * and the log's own to land: the App sets the key to **the step the clamp asked
+	 * for** (`App.svelte::more_long` — one up, or one further where that would leave
+	 * only a sliver, `lib/long.js::next_step`), and **the row the eye is on stands
+	 * where it stood**.
+	 *
+	 * A fold is a layout change under the eye exactly as a prepend is — the body a
+	 * row opens moves every row below it — so it is held by the machinery the page
+	 * above the eye already uses (`lib/autoscroll.js::hold_place` / `resume_place`,
+	 * the same two calls `earlier` makes): the row is read before the fold, the fold
+	 * is given **one frame** to be drawn, and the log's scroll is put back where that
+	 * row stands. Where the fold grew the row from its own top edge down — which is
+	 * where a body grows — the held row's place in the log's content did not move,
+	 * and the write is the scroll the log is already on: the same statement, and the
+	 * same arithmetic (`lib/autoscroll.js::park_shift`: the scroll grows by exactly
+	 * the height that landed above a held row, and by nothing where the growth landed
+	 * below it). **Every step lands this way** — the hold only asks that the row the
+	 * eye is on stayed put, whether the body doubled by a screenful or by a page.
+	 *
+	 * What only a browser can confirm: the frame the growth really lands in (one
+	 * frame is the flush Svelte draws on, and the layout a read forces after it), and
+	 * that a reader who was near the tail is not carried off by the ease the growth
+	 * arms (`lib/autoscroll.js::kick`) — that one is the log's own following, and a
+	 * fold does not end it by itself.
+	 */
+	async function more_long(key, step) {
+		const held = log_el ? hold_place(log_el, key) : null
+		on_more(key, step)
+		await next_frame()
+		await place_held(held)
 	}
 
 	/**
@@ -381,6 +428,9 @@
 						on_pick={() => on_pick(key)}
 						ask_edit={editing_key === key}
 						on_edit_end={on_edit_end}
+						long_step={step_of(long_steps, key)}
+						on_more={(step) => more_long(key, step)}
+						on_expand={on_expand}
 					/>
 				{:else}
 					<AssistantMessage
@@ -394,6 +444,9 @@
 						picking={selecting !== null}
 						picked={selecting?.includes(key) ?? false}
 						on_pick={() => on_pick(key)}
+						long_step={step_of(long_steps, key)}
+						on_more={(step) => more_long(key, step)}
+						on_expand={on_expand}
 					/>
 				{/if}
 			{/each}

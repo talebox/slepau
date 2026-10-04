@@ -160,7 +160,6 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		"URL",
 		"DB_PATH",
 		"CACHE_PATH",
-		"DB_BACKUP_FOLDER",
 		"KURJI_SOCKET",
 		"KURJI_URL",
 		"SWEEP_SECS",
@@ -187,7 +186,6 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		("URL".into(), format!("http://127.0.0.1:{port}")),
 		("DB_PATH".into(), p("lanli.db.json")),
 		("CACHE_PATH".into(), p("lanli.cache.json")),
-		("DB_BACKUP_FOLDER".into(), p("lanli_back")),
 		// A pool and a log of its own (as `lanli::lanli_at` gives its
 		// librarian): with the dev lane's pool inherited, a fresh librarian
 		// wakes up with the previous run's judgment cache — and a cell that

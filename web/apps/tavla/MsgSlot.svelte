@@ -59,6 +59,13 @@
 	/** The state mark is a button — `!` opens Send again / Delete, a clock
 	 *  opens Delete. Told the button, so the menu knows where it came from. */
 	export let on_acts = null
+	/** **The jump's own expander** (`lib/jump.js::to_node`'s `expand`, the App's
+	 *  set handed down by the row this bar stands in): a landing opens the body of
+	 *  the message it lands on, because the whole point of the tap is landing on the
+	 *  words it quoted — a clamped stub is no landing. `null` (a bar drawn by a
+	 *  caller with no fold to open) is no expander, and the jump is the jump it
+	 *  always was. */
+	export let expand = null
 
 	/** The relative reading (`13 s ago`) a hover gets, beside the absolute
 	 *  instant the drawer's rows already carry. The clock time stands on screen. */
@@ -93,7 +100,7 @@
 			class="reply-bar"
 			title={bar.said}
 			aria-label={bar.said}
-			on:click={() => to_node(bar.node, { open: open_window })}
+			on:click={() => to_node(bar.node, { open: open_window, expand })}
 		>
 			<span class="reply-author">
 				{#if bar.box}

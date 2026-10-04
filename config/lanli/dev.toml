@@ -1,7 +1,6 @@
 # lanli's dev lane (`dev service lanli`). The one binary reads the same
 # names with the LANLI_ prefix from config/talebox/*.toml, once it
 # carries the librarian.
-DB_BACKUP_FOLDER=".tmp/lanli_back"
 CACHE_PATH=".tmp/lanli.cache.json"
 DB_PATH=".tmp/lanli.db.json"
 

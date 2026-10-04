@@ -8,4 +8,5 @@ pub mod serve;
 pub mod socket;
 #[cfg(test)]
 mod test_env;
+pub mod unhealable;
 pub mod union;

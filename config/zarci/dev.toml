@@ -1,4 +1,3 @@
-DB_BACKUP_FOLDER=".tmp/zarci_back"
 CACHE_PATH=".tmp/zarci.cache.json"
 POOL_DATASET="zarci"
 DB_PATH=".tmp/zarci.db.json"

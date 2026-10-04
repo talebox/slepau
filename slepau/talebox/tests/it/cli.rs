@@ -266,3 +266,123 @@ fn verify_refuses_something_that_isnt_an_archive() {
 	let out = talebox(&dir, &["verify", dir.to_str().unwrap()]);
 	assert!(!out.status.success(), "an empty folder does not verify");
 }
+
+/// **The stopped box's transcripts have a door** (`docs/tavla.md` §2;
+/// `slepau/talebox/src/spine.rs::tavla_arm`): a transcript is the markdown
+/// under `conversations/**`, not a redb row, so the `tavla` arm reads the
+/// files and answers on a down box. It is also the one surface a file this box
+/// **cannot read** is named on — with the reason — instead of being skipped in
+/// silence: `ls` exits nonzero and counts it, `cat` refuses it by name, and an
+/// `export` leaves it out loud rather than dropping it.
+#[test]
+fn spine_tavla_lists_exports_and_names_what_the_reader_refuses() {
+	let dir = tmp("spine_tavla");
+	let conversations = dir.join("tavla").join("conversations").join("rubend");
+	fs::create_dir_all(&conversations).unwrap();
+
+	// The one an audit found in the field: a person's line that carries a node
+	// key and no speaker (`conversation::markdown::parse_message_line`).
+	let broken = conversations.join("ginad_mijij.md");
+	fs::write(
+		&broken,
+		"# Conversation ginad_mijij\n\ncreated: 1788876780\nupdated: 1788876787\n\
+		 turns: 1\nbranches: 1\nseq: 2\n\n## Main\n\
+		 user      [1788876787 babab]: Hi\n\
+		 assistant [1788876788 babac]: Hello.\n",
+	)
+	.unwrap();
+
+	// And one the reader takes, so the door is proven both ways.
+	let sound = conversations.join("babab_babab.md");
+	let markdown = "# Conversation babab_babab\n\ncreated: 1\nupdated: 2\nturns: 1\n\
+		branches: 1\nseq: 2\n\n## Main\n\
+		user      [1 babab anna]: Hello\n\
+		assistant [2 babac]: Hi there.\n";
+	fs::write(&sound, markdown).unwrap();
+
+	// ls: every file, the refused one named with its reason, a count, exit 1.
+	let out = talebox(&dir, &["spine", "tavla", "ls"]);
+	let text = stdout(&out);
+	assert!(
+		!out.status.success(),
+		"a file this box cannot read is a failure, not a listing: {text}"
+	);
+	assert!(
+		text.contains("rubend\tbabab_babab") && text.contains("\tok"),
+		"the readable transcript is listed:\n{text}"
+	);
+	assert!(
+		text.contains("rubend\tginad_mijij") && text.contains("UNREADABLE:"),
+		"the unreadable one is named, not skipped:\n{text}"
+	);
+	assert!(
+		text.contains("line 10") && text.contains("is not a line this build reads"),
+		"and it says why — the line:\n{text}"
+	);
+	assert!(
+		text.contains("2 conversation file(s), 1 this box cannot read."),
+		"the count is the inventory's:\n{text}"
+	);
+
+	// cat: the file's own bytes when the reader takes it; refused by name when
+	// it will not.
+	let out = talebox(&dir, &["spine", "tavla", "cat", "babab_babab"]);
+	assert!(out.status.success());
+	assert_eq!(
+		stdout(&out),
+		markdown,
+		"cat hands back the transcript itself"
+	);
+	let out = talebox(&dir, &["spine", "tavla", "cat", "ginad_mijij"]);
+	assert!(
+		!out.status.success(),
+		"a file nothing reads is not exported"
+	);
+	assert!(
+		String::from_utf8_lossy(&out.stderr).contains("cannot read it"),
+		"{}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+
+	// export: the readable transcript in the dump, the refused one on stderr.
+	let dump = dir.join("chats.json");
+	let out = talebox(&dir, &["spine", "tavla", "export", dump.to_str().unwrap()]);
+	assert!(
+		!out.status.success(),
+		"one file was left out, and it says so"
+	);
+	assert!(
+		String::from_utf8_lossy(&out.stderr).contains("ginad_mijij"),
+		"{}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+	let data: serde_json::Value =
+		serde_json::from_str(&fs::read_to_string(&dump).unwrap()).unwrap();
+	assert_eq!(data["rubend/babab_babab"], markdown);
+	assert!(data.get("rubend/ginad_mijij").is_none());
+
+	// The redb services' verbs have nothing to say about transcripts.
+	let out = talebox(&dir, &["spine", "tavla", "oplog"]);
+	assert!(!out.status.success());
+	assert!(
+		String::from_utf8_lossy(&out.stderr).contains("markdown files"),
+		"{}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+
+	// A root that is there and will not list is the same hole one level up:
+	// the arm says so rather than answering a quiet zero.
+	let blocked = tmp("spine_tavla_blocked");
+	fs::create_dir_all(blocked.join("tavla")).unwrap();
+	fs::write(blocked.join("tavla").join("conversations"), "not a folder").unwrap();
+	let out = talebox(&blocked, &["spine", "tavla", "ls"]);
+	assert!(
+		!out.status.success(),
+		"an unlistable root is not an empty box"
+	);
+	assert!(
+		String::from_utf8_lossy(&out.stderr).contains("Couldn't read"),
+		"{}",
+		String::from_utf8_lossy(&out.stderr)
+	);
+}

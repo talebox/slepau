@@ -1452,22 +1452,7 @@ impl Pool {
 	/// [`MANIFEST_FORMAT`].
 	fn manifest_at(&self, dataset: &str, manifest: &Address) -> PoolResult<Manifest> {
 		let bytes = self.get_sealed_in(dataset, manifest)?;
-		Self::parse_manifest(&bytes)
-	}
-
-	/// [`MANIFEST_FORMAT`]'s one parse — every reader of a manifest goes
-	/// through here, so a newer layout is refused in one voice.
-	fn parse_manifest(bytes: &[u8]) -> PoolResult<Manifest> {
-		let manifest: Manifest = serde_json::from_slice(bytes)
-			.map_err(|e| PoolError::Format(format!("manifest: {e}")))?;
-		if manifest.format > MANIFEST_FORMAT {
-			return Err(PoolError::FromTheFuture {
-				what: "manifest",
-				found: manifest.format,
-				understood: MANIFEST_FORMAT,
-			});
-		}
-		Ok(manifest)
+		Manifest::parse(&bytes)
 	}
 
 	/// Everything a registered [`MarkSource`] names, expanded: each mark's
@@ -1481,7 +1466,7 @@ impl Pool {
 	fn expand_marks(&self, addrs: Vec<Address>) -> PoolResult<Vec<Address>> {
 		let mut out: BTreeSet<Address> = BTreeSet::new();
 		for address in addrs {
-			let manifest = Self::parse_manifest(&self.get_sealed(&address)?)?;
+			let manifest = Manifest::parse(&self.get_sealed(&address)?)?;
 			out.insert(address);
 			out.extend(manifest.chunks);
 		}

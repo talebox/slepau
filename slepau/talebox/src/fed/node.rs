@@ -369,13 +369,36 @@ impl Node {
 
 	/// This node's high-waters, dataset → sequence. What a peer compares
 	/// against instead of asking for a replay.
+	///
+	/// A `release_*` channel is the one exception, because it keeps no
+	/// high-water to read: `Heads::accept_locked`'s channel arm returns
+	/// before the write — a channel's rollback protection is the root-signed
+	/// document inside its head, not a monotonic mark any carrier head could
+	/// shove ([`pool::release::CHANNEL_PREFIX`]) — so its number is the newest
+	/// head this box can believe, [`Heads::latest`]'s, the same one
+	/// [`Heads::accept_next`] walks to hand the next publish its sequence. A
+	/// channel with no head at all is absent, the silence the `> 0` filter
+	/// already keeps. Asking [`Heads::high_water`] instead dropped a fresh
+	/// channel out of the beacon (no `high.json` reads as 0) and, on a box
+	/// that had run an older build, advertised the stale number still on
+	/// disk — and since [`Node::heard`] only answers for the datasets a
+	/// peer's beacon names, that is a channel whose heads never cross the
+	/// wire.
 	fn high_waters(&self) -> BTreeMap<String, u64> {
+		use pool::release::is_channel_dataset;
 		let heads = &self.heads;
 		heads
 			.datasets()
 			.unwrap_or_default()
 			.into_iter()
-			.filter_map(|d| heads.high_water(&d).ok().map(|h| (d, h.seq)))
+			.filter_map(|d| {
+				let seq = if is_channel_dataset(&d) {
+					heads.latest(&d).ok().flatten()?.head.seq
+				} else {
+					heads.high_water(&d).ok()?.seq
+				};
+				Some((d, seq))
+			})
 			.filter(|(_, seq)| *seq > 0)
 			.collect()
 	}

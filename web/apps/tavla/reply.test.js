@@ -19,12 +19,14 @@ import { readFileSync } from "node:fs"
 import { compile } from "svelte/compiler"
 
 import {
+	PICTURE,
 	REPLY_DROP,
 	REPLY_GONE,
 	REPLY_GOTO,
 	REPLY_SAID,
 	REPLY_WORD,
 	preview_of,
+	readable_markdown,
 	ref_of,
 	reply_of,
 	reply_said,
@@ -43,6 +45,10 @@ const log = read("./Log.svelte")
 const jump = read("./lib/jump.js")
 const scss = read("./index.scss")
 const acts_src = read("./lib/acts.js")
+const app = read("./App.svelte")
+
+/** Source with runs of whitespace flattened: a rule read across a line break. */
+const flat = (text) => text.replace(/\s+/g, " ")
 
 const template = (s) =>
 	s.slice(s.lastIndexOf("</script>") + "</script>".length).split("<style>")[0]
@@ -90,6 +96,34 @@ test("the preview is one line of the target, never trimmed", () => {
 	assert.equal(preview_of(""), "")
 	assert.equal(preview_of(undefined), "")
 	assert.equal(preview_of("x".repeat(500)), "x".repeat(500), "no width lives in the rule")
+})
+
+test("a preview says what a person reads, not the markdown that drew it", () => {
+	// The owner's report, 2026-10-04: a reply bar quoting an image embed showed
+	// `![young woman …](/kurji/ragil_hurur_sojif_ju…` — a URL cut mid-path.
+	assert.equal(
+		preview_of("![a young woman leaning back in a chair](/kurji/ragil_hurur_sojif_ju)"),
+		"a young woman leaning back in a chair",
+		"a picture says its own alt words",
+	)
+	assert.equal(preview_of("![](/kurji/ragil)"), PICTURE, "an alt-less picture says so")
+	assert.equal(preview_of("see [the docs](/docs) now"), "see the docs now", "a link says its text")
+	assert.equal(
+		preview_of("look at this ![a bare tree](/kurji/abc)"),
+		"look at this a bare tree",
+		"markdown beside the words keeps them",
+	)
+	// The same rule reads the box's own preview and the reference a tap builds.
+	const tapped = ref_of({ node: "n", role: "user", name: "sara", content: "![](/kurji/a)" })
+	assert.equal(tapped.preview, PICTURE)
+	const file_only = ref_of({
+		node: "n",
+		role: "user",
+		name: "sara",
+		content: "",
+		attachments: [{ id: "hobab_dabab_kizuz_bogab", name: "cat.png" }],
+	})
+	assert.equal(file_only.preview, "cat.png", "a message that said nothing names its file")
 })
 
 test("what the chip and the bar say, and whether the bar is a tap target", () => {
@@ -355,6 +389,29 @@ test("the jump queries the key, never an index, and scrolls the element itself",
 	assert.match(log, /never `data-at` or the loop's `i`/)
 })
 
+test("the jump's expander takes one step, and never more", async () => {
+	// **The landing lifts the fold by the same tap a reader's first hand makes**
+	// (`lib/long.js::step_to`, the step a first tap asks for): one step up, so the words
+	// land a screenful at a time
+	// and the reader keeps doubling from there — a leap to the whole body would be a
+	// step no tap makes. The App's expander steps a row only from the fold and never
+	// collapses: a landing must not fold a row the reader had opened.
+	assert.match(
+		flat(app),
+		/function expand_node\(key\) { if \(!key \|\| step_of\(long_steps, key\) > 0\) return long_steps = step_to\(long_steps, key, 1\) }/
+	)
+	// …and the reason is in the seam's own words, beside the one step it asks for.
+	assert.match(jump, /One step, and never more/)
+
+	// `to_node` asks the expander **exactly once**, however long it waits for the
+	// drawing: a landing is one step, not a walk to the whole body.
+	const el = fake_el()
+	const root = { querySelector: () => el }
+	const asked = []
+	await to_node("n", { root, lit_ms: 0, expand: (key) => asked.push(key), wait: async () => {} })
+	assert.deepEqual(asked, ["n"], "one ask, and so one step")
+})
+
 /** A stand-in element: the two things `to_node` touches, recorded. */
 function fake_el() {
 	const classes = new Set()
@@ -393,7 +450,7 @@ test("the bar stands above the message's own facts, named, and only a live one t
 	// that taps nothing and says so in its name.
 	assert.match(
 		slot,
-		/<button\n\t\t\tclass="reply-bar"\n\t\t\ttitle=\{bar\.said\}\n\t\t\taria-label=\{bar\.said\}\n\t\t\ton:click=\{\(\) => to_node\(bar\.node, \{ open: open_window \}\)\}/,
+		/<button\n\t\t\tclass="reply-bar"\n\t\t\ttitle=\{bar\.said\}\n\t\t\taria-label=\{bar\.said\}\n\t\t\ton:click=\{\(\) => to_node\(bar\.node, \{ open: open_window, expand \}\)\}/,
 		"the whole row lands on the node it names — and a key that is not drawn has its page asked for"
 	)
 	assert.match(slot, /import \{ assistant_name, open_window, people\$ \} from "\.\/store\.js"/, "the store's own opener")

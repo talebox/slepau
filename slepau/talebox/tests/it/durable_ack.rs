@@ -115,7 +115,7 @@ fn an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist() {
 	// shortfall on the box's own log is exactly what the amber is about.
 	assert!(
 		until(Duration::from_secs(60), || {
-			record(&box_.dir, "pool_shortfall").is_some()
+			record(&box_.dir, "pool_shortfall:chunk").is_some()
 		}),
 		"nothing was sealed, so there is no durability question to ask yet:\n{}",
 		box_.output()

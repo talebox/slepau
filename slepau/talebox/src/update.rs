@@ -75,8 +75,10 @@ use std::{
 };
 
 use log::{error, info, warn};
-use pool::release::Release;
+use pool::release::{Release, Updater, version_number};
 use tokio::{sync::watch, task::JoinHandle};
+
+use crate::VERSION;
 
 /// The default channel poll interval. A release is a rare event and a
 /// pool read is not free; an hour is often enough that a family node is
@@ -300,6 +302,156 @@ fn poll_channel(
 			error!("[talebox] Staged but not promoted: {err}");
 			Outcome::Staged(version)
 		},
+	}
+}
+
+// ── the boot's account of itself ───────────────────────────────────────
+
+/// The record that last said this box runs different software, as the log
+/// holds it: which record, what it names, and when it was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Claim {
+	/// [`KIND_UPDATE`] or [`KIND_ROLLBACK`] — which record's word this is.
+	kind: u64,
+	/// Its `to` column: the build this box should be running.
+	to: u64,
+	/// When the record was written (seconds) — not the `when` column it
+	/// carries, so both records are ordered by one clock, the log's own.
+	when: u64,
+}
+
+/// The values of a `release_mismatch` row's fourth column: which record's
+/// word the row is measured against.
+const KIND_NONE: u64 = 0;
+const KIND_UPDATE: u64 = 1;
+const KIND_ROLLBACK: u64 = 2;
+
+/// **A promote that did not take is never remembered as one.**
+///
+/// `release_update` is written where the promote happens — before the
+/// re-exec, because that write is the last chance a process that is about
+/// to be replaced gets ([`poll_channel`], and `main`'s heal) — so it is a
+/// statement of *intent*, and the box can walk away from it: the exec can
+/// die in the linker, the new build can fail to boot, and the box comes
+/// back on the one it left, with a log whose newest word says it moved.
+/// The audit's box did exactly that: six `release_update` rows, a build
+/// that never booted, and the healthy build with no row at all.
+///
+/// So the boot that *actually ran* reconciles the two: the newest record
+/// that moved this box must name the build that is running, and a boot
+/// state that names another build is the same disagreement — `mark_started`
+/// relabels a disagreeing boot state silently, which is the other half of
+/// the same bug. A disagreement is a node record ([`common::vreji`]'s
+/// `release_mismatch`, committed so a re-exec cannot lose it) and a loud
+/// line: the log is the only witness an operator has, and "the account is
+/// wrong" has to be sayable from the log itself.
+///
+/// **The road not taken**: writing `release_update` from the boot that ran
+/// instead of at the promote. It reads better — every row would name a
+/// build that booted — but it throws away the case this machinery exists
+/// for: a promote whose build never reaches `main` (a symbol version this
+/// box's libc has not got, `docs/talebox_release.md`, "When the binary
+/// never reaches `main`"). No boot, no row — and the one record that would
+/// have said "something was moved in front at 03:00" is the record the
+/// promote writes. This boot's row sits beside it and says which build the
+/// box is actually on.
+pub fn reconcile(updater: &Updater) {
+	// The log is where this is said: a box with no `DB_PATH_LOG`, or whose
+	// log won't open, has nowhere for the row and nothing to read the claim
+	// from — and `log_node_now` would answer by dropping it with an error.
+	let Some(dir) = common::sonnerie::log_dir() else {
+		return;
+	};
+	match newest_claim(&dir) {
+		Ok(claim) => reconcile_with(updater, claim),
+		Err(err) => warn!(
+			"[talebox] No release reconciliation: the log at {dir:?} won't open \
+			 ({err}), so nothing can say whether it names the build this box is \
+			 running."
+		),
+	}
+}
+
+/// [`reconcile`] over a claim somebody else read — the decision itself, so
+/// a cell can ask it its question without racing every other test in the
+/// process for one shared log (`common::test_env::log_db`).
+fn reconcile_with(updater: &Updater, claim: Option<Claim>) {
+	let running = version_number(VERSION);
+	// An unreadable boot state is no ground for a *decision*, and
+	// `Boots::read` has already said so out loud; here it is one of two
+	// columns, so the claim still gets its answer.
+	let boots = updater.read_boots().unwrap_or_default();
+	let ledger = boots.version.trim();
+	let disagrees =
+		claim.is_some_and(|c| c.to != running) || (!ledger.is_empty() && ledger != VERSION);
+	if !disagrees {
+		return;
+	}
+	let said = claim.map(|c| c.to).unwrap_or(0);
+	let who = match claim.map(|c| c.kind) {
+		Some(KIND_ROLLBACK) => "release_rollback",
+		Some(KIND_UPDATE) => "release_update",
+		_ => "no release_ record",
+	};
+	// What five numbers can say: the build that is running, the build the
+	// newest record names, when it was written, which record it was, and the
+	// build the boot state had written down.
+	common::vreji::log_node_now("release_mismatch", [
+		running,
+		said,
+		claim.map(|c| c.when).unwrap_or(0),
+		claim.map(|c| c.kind).unwrap_or(KIND_NONE),
+		version_number(ledger),
+	]);
+	error!(
+		"[talebox] The log's account of this box is not the box: {who} names {said}, \
+		 this process is {VERSION}, and the boot state names '{ledger}'. A promote \
+		 whose exec never ran, a build put in front by hand, or a record the log \
+		 never got \u{2014} the release_mismatch row carries the same numbers."
+	);
+}
+
+/// The newest word on which build this box runs: `release_update` or
+/// `release_rollback`, whichever was written last.
+///
+/// A rollback is always after the update it undoes, so a tie at one second
+/// goes to the rollback — and that rule is what keeps a deliberate rollback
+/// from crying mismatch on every boot: the `release_update` that moved the
+/// bad build in stays in the log forever, and reading only it would name a
+/// build the box walked away from on purpose.
+fn newest_claim(dir: &std::path::Path) -> std::io::Result<Option<Claim>> {
+	let db = common::sonnerie::open_at(dir)?;
+	// `from` is read off the row by whoever digs into a mismatch; the
+	// comparison only ever wants what was named and when it was said.
+	let update = vreji::fed::newest_node(&db, "release_update")
+		.map(|(at, row)| claim_of(KIND_UPDATE, at, row));
+	let rollback = vreji::fed::newest_node(&db, "release_rollback")
+		.map(|(at, row)| claim_of(KIND_ROLLBACK, at, row));
+	Ok(later(update, rollback))
+}
+
+/// The claim one change record makes, out of its row.
+///
+/// Both shapes put the build moved **to** in column 1 — `release_update`
+/// is `[from, to, when, —, —]`, `release_rollback` is `[from, to, failed
+/// starts, grace window, when]` — and the moment is the stamp the log
+/// wrote it at, never the `when` column, so the two records are ordered by
+/// one clock ([`later`]).
+fn claim_of(kind: u64, at: u64, row: [u64; 5]) -> Claim {
+	Claim {
+		kind,
+		to: row[1],
+		when: at,
+	}
+}
+
+/// The later of the two words on the same question — separated from the
+/// read so the rule has a cell that needs no log and no clock.
+fn later(update: Option<Claim>, rollback: Option<Claim>) -> Option<Claim> {
+	match (update, rollback) {
+		(Some(update), Some(rollback)) if rollback.when >= update.when => Some(rollback),
+		(Some(update), _) => Some(update),
+		(None, rollback) => rollback,
 	}
 }
 
@@ -719,8 +871,116 @@ mod tests {
 		assert_eq!(channel(), None);
 	}
 
+	fn claim(kind: u64, to: u64, when: u64) -> Claim { Claim { kind, to, when } }
+
+	/// **A promote that did not take is never reported as one.** The log's
+	/// newest word names a build this process is not, so the boot that
+	/// really ran writes the one row that says the account is wrong — with
+	/// both halves of it: what the record claims and what the boot state had
+	/// written down.
+	#[test]
+	fn a_boot_the_log_does_not_name_is_a_release_mismatch_row() {
+		common::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		let tmp = TmpDir::new("reconcile");
+		let updater = Updater::at(&*tmp.0, "talebox");
+		updater.mark_healthy("0.0.1").unwrap();
+
+		// The intended promotion, and the build that booted instead
+		reconcile_with(&updater, Some(claim(KIND_UPDATE, 99000, 1234)));
+
+		let rows = common::test_env::node_logged_since("release_mismatch", since);
+		assert_eq!(rows.len(), 1, "one boot, one verdict");
+		assert_eq!(rows[0][0], version_number(VERSION), "the build that ran");
+		assert_eq!(rows[0][1], 99000, "the build the log claims");
+		assert_eq!(rows[0][2], 1234, "when it claims to have happened");
+		assert_eq!(rows[0][3], KIND_UPDATE, "which record said it");
+		assert_eq!(
+			rows[0][4],
+			version_number("0.0.1"),
+			"and what the boot state had written down"
+		);
+	}
+
+	/// The other half of the same disagreement: a boot state naming another
+	/// build. `mark_started` relabels it silently — a clean slate — and this
+	/// row is what says so out loud.
+	#[test]
+	fn a_boot_state_that_names_another_build_is_a_row_too() {
+		common::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		let tmp = TmpDir::new("reconcile_ledger");
+		let updater = Updater::at(&*tmp.0, "talebox");
+		updater.mark_healthy("0.0.1").unwrap();
+
+		reconcile_with(&updater, None);
+
+		assert_eq!(
+			common::test_env::node_logged_since("release_mismatch", since).len(),
+			1
+		);
+	}
+
+	/// …and the quiet case, which is every ordinary boot: the account agrees
+	/// with the build, so nothing is written. A row here would be the log
+	/// crying wolf, which is how a real mismatch gets ignored.
+	#[test]
+	fn a_boot_the_log_names_writes_nothing() {
+		common::test_env::log_db();
+		let since = common::test_env::log_db_since();
+		let tmp = TmpDir::new("reconcile_agree");
+		let updater = Updater::at(&*tmp.0, "talebox");
+		updater.mark_healthy(VERSION).unwrap();
+
+		reconcile_with(
+			&updater,
+			Some(claim(KIND_UPDATE, version_number(VERSION), 1234)),
+		);
+
+		assert!(common::test_env::node_logged_since("release_mismatch", since).is_empty());
+	}
+
+	/// A claim is read out of the column the record put it in: both shapes
+	/// carry the build moved to in column 1, and the moment is the log's own
+	/// stamp — a promote's `when` column and a rollback's are in different
+	/// places, and reading either would order the two records by a clock
+	/// that is not the log's.
+	#[test]
+	fn a_claim_reads_the_column_the_record_put_it_in() {
+		assert_eq!(
+			claim_of(KIND_UPDATE, 100, [7, 99000, 99, 0, 0]),
+			claim(KIND_UPDATE, 99000, 100)
+		);
+		assert_eq!(
+			claim_of(KIND_ROLLBACK, 200, [99000, 7, 3, 600, 199]),
+			claim(KIND_ROLLBACK, 7, 200)
+		);
+	}
+
+	/// Which record's word counts. A rollback is always the later of the two,
+	/// so reading only `release_update` would call every boot after a
+	/// deliberate rollback a mismatch — a false alarm that costs the row its
+	/// meaning.
+	#[test]
+	fn a_rollback_is_the_later_word_on_the_same_question() {
+		let update = claim(KIND_UPDATE, 99000, 100);
+		let rollback = claim(KIND_ROLLBACK, 7, 200);
+		assert_eq!(later(Some(update), Some(rollback)), Some(rollback));
+		// One second, both: the rollback was still written after it
+		assert_eq!(
+			later(Some(update), Some(claim(KIND_ROLLBACK, 7, 100))),
+			Some(claim(KIND_ROLLBACK, 7, 100))
+		);
+		// …and a box that has only ever promoted reads its update
+		assert_eq!(later(Some(update), None), Some(update));
+		assert_eq!(later(None, Some(rollback)), Some(rollback));
+		assert_eq!(later(None, None), None);
+	}
+
 	#[test]
 	fn a_restart_is_asked_for_over_the_shutdown_channel() {
+		// The whole point: an update takes the SIGTERM path, so every
+		// service saves and seals before anything re-execs
 		// The whole point: an update takes the SIGTERM path, so every
 		// service saves and seals before anything re-execs
 		let (tx, rx) = watch::channel(());

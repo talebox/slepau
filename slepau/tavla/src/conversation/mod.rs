@@ -9,8 +9,9 @@ pub mod view;
 mod tests;
 
 pub use manager::{
-	delete_conversation, get_or_create_conversation, list_conversations, load_conversation,
-	new_metrics, open_conversation, save_conversation,
+	StoredConversation, conversations_dir, delete_conversation, get_or_create_conversation,
+	holds_member, list_conversations, load_conversation, new_metrics, open_conversation,
+	save_conversation, survey, unreadable_copy,
 };
 #[cfg(test)]
 pub use manager::{parses_reset, parses_taken};

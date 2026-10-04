@@ -30,6 +30,7 @@ use crate::{
 	once, proxy,
 	serve::AppState,
 	settings, socket,
+	types::Role,
 };
 
 // ============================================================================
@@ -147,6 +148,29 @@ fn room_needs_you() -> Response {
 		.into_response()
 }
 
+/// The refusal a member reads in a *room* reaching outside their own words
+/// with `drop` (`docs/tavla.md` §2): there is somebody else in the chat, and
+/// the line is not the sender's. Bad request, the status this door's other
+/// refusals use ([`room_needs_you`], [`bad_effort`]): the sender is a member
+/// here, so nothing is concealed and the answer is one sentence about the act.
+fn not_yours() -> Response {
+	(
+		StatusCode::BAD_REQUEST,
+		"That message isn't yours to delete.",
+	)
+		.into_response()
+}
+
+/// The `drop` key names a node this conversation does not read: not on the
+/// path to the head — nobody's, so no author question is reached.
+fn not_in_conversation() -> Response {
+	(
+		StatusCode::NOT_FOUND,
+		"That message isn't in this conversation.",
+	)
+		.into_response()
+}
+
 /// **The room a body starts a conversation with** (`docs/tavla.md` §1/§9 step
 /// 4): the people a device picked, resolved into what a new conversation is
 /// born with — the canonical order, and **the owner always in it**
@@ -216,7 +240,11 @@ pub(crate) fn receipt(id: &str, seq: u64) -> Response {
 
 /// `PATCH /conversations/{id}` — change the effort, name it, set who is in it,
 /// or drop a message. Any member may: the room's name, the room's effort and
-/// the room's people are the room's (`docs/tavla.md` §2).
+/// the room's people are the room's (`docs/tavla.md` §2). A `drop` is the
+/// narrow one: in a **room** a person may take only **their own** message out —
+/// another member's line, and the box's answers, are not theirs to take
+/// ([`not_yours`]) — while a chat with nobody else in it is all the person's,
+/// the box's answers included.
 ///
 /// Refused while the conversation is answering: the running turn holds
 /// the tree in memory and would write over the change at its next save.
@@ -280,14 +308,35 @@ pub async fn patch_conversation(
 	if let Some(title) = &patch.title {
 		tree.metrics.title = view::clean_title(title);
 	}
-	if let Some(key) = &patch.drop
-		&& !tree.drop_message(key)
-	{
-		return (
-			StatusCode::NOT_FOUND,
-			"That message isn't in this conversation.",
-		)
-			.into_response();
+	if let Some(key) = &patch.drop {
+		// **Whose words come out** (`docs/tavla.md` §2): in a chat with nobody
+		// else in it the whole read is the person's to tidy, the box's answers
+		// included, exactly as it always was. A **room** — somebody else's name
+		// in `members`, whatever the box's own place beside it is — keeps the
+		// narrow rule: only the author takes their own message out, so a node
+		// that is not a person's (`Role::User`) or is not the sender's is
+		// refused here, before the read moves and before anything is saved.
+		let others = tree
+			.metrics
+			.room(&user.user)
+			.members
+			.iter()
+			.any(|member| member != &user.user);
+		if others {
+			let Some(node) = tree.node_by_key(key).map(|i| &tree.nodes[i]) else {
+				return not_in_conversation();
+			};
+			if node.message.role != Role::User || node.author != user.user {
+				return not_yours();
+			}
+		}
+		// The span itself is the tree's ([`ConversationTree::drop_message`]),
+		// and its own edge is what keeps a room's other lines safe: a person's
+		// span ends at the next *person's* line, so what leaves the read is
+		// this one message and the box's answers it brought.
+		if !tree.drop_message(key) {
+			return not_in_conversation();
+		}
 	}
 	if let Err(e) =
 		conversation::save_conversation(app.writer.as_ref(), &user.user, &mut tree)
@@ -302,6 +351,17 @@ pub async fn patch_conversation(
 /// §2: `ConversationDeleted` already replicates the disappearance). A turn
 /// still answering is stopped first and given a moment to close, so it can't
 /// write the file back after it's gone.
+///
+/// **A file nothing can read is still its owner's to take away.** Every other
+/// door reads the transcript first, so a conversation this box won't parse — a
+/// leftover from before the writer signed a person's line
+/// (`conversation::markdown::unreadable_reason`) — was un-deletable exactly as
+/// it was unreadable: the drawer skipped it and this door answered 404. The
+/// read path is not bent to open it: the door asks the two questions apart,
+/// *is the file here and unreadable* ([`conversation::unreadable_copy`]) and
+/// *does the log let this member touch it* ([`conversation::holds_member`]),
+/// so a readable file, and a copy in a room the asker is not in, still answer
+/// the 404 a stranger gets.
 pub async fn delete_conversation(
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
@@ -310,7 +370,13 @@ pub async fn delete_conversation(
 	if !socket::valid_id(&id) {
 		return bad_id();
 	}
-	if conversation::open_conversation(app.writer.as_ref(), &user.user, &id).is_none() {
+	// The two walls, asked apart (`conversation::open_conversation` is both at
+	// once, and its read is what refuses a damaged file).
+	let unreadable_here = conversation::unreadable_copy(&user.user, &id)
+		&& conversation::holds_member(app.writer.as_ref(), &user.user, &id);
+	if conversation::open_conversation(app.writer.as_ref(), &user.user, &id).is_none()
+		&& !unreadable_here
+	{
 		return not_found();
 	}
 	if let Some(turn) = app.turns.get(&id) {
@@ -325,6 +391,11 @@ pub async fn delete_conversation(
 			)
 				.into_response();
 		}
+	}
+	if unreadable_here {
+		log::warn!(
+			"deleting conversation {id}: its file does not read, so nothing can open or export it"
+		);
 	}
 	match conversation::delete_conversation(app.writer.as_ref(), &user.user, &id) {
 		Ok(()) => StatusCode::OK.into_response(),
@@ -1480,6 +1551,282 @@ mod tests {
 		}
 	}
 
+	/// **In a room, only the author takes their own words out** (`docs/tavla.md`
+	/// §2): the `drop` a `PATCH` carries is checked against the node's role and
+	/// author before the read moves, so a member cannot drop another member's
+	/// line — and the span a person *may* drop stops at the next person's line,
+	/// so their own drop leaves the rest of the room's lines standing
+	/// (`ConversationTree::drop_message`).
+	///
+	/// A refusal is checked here the way the door promises: the sentence a
+	/// person reads names the act, and the file and the head do not move.
+	#[tokio::test]
+	async fn a_room_drops_a_line_only_its_author_said() {
+		let (state, _dir) = boxed("drop_own_line");
+		let (anna, bob) = ("drop_anna", "drop_bob");
+		forget(anna);
+		forget(bob);
+		// The room as the doors write it: anna's line and the answer it brought,
+		// bob's line, and the answer to that — three speakers in one tree.
+		let id = crate::conversation::u32_to_proquint(0x0A0A_0002);
+		let mut tree = ConversationTree::new(id.clone(), ClientMetrics::default());
+		let ask = tree.add_node(None, Message::user("anna asks about the lake"));
+		tree.nodes[ask].author = anna.to_string();
+		let said = tree.add_node(
+			Some(ask),
+			Message::assistant(Some("the box on the lake".into())),
+		);
+		tree.nodes[said].author = "box".to_string();
+		let theirs = tree.add_node(Some(said), Message::user("bob says hello"));
+		tree.nodes[theirs].author = bob.to_string();
+		let back = tree.add_node(
+			Some(theirs),
+			Message::assistant(Some("the box says hello".into())),
+		);
+		tree.nodes[back].author = "box".to_string();
+		tree.set_head(Some(back));
+		tree.metrics.members = Some(vec![anna.to_string(), bob.to_string()]);
+		tree.metrics.assistant = Some(true);
+		crate::conversation::save_conversation(state.writer.as_ref(), anna, &mut tree)
+			.unwrap();
+		let keys: Vec<String> = [ask, said, theirs, back]
+			.iter()
+			.map(|&i| tree.nodes[i].key.clone())
+			.collect();
+
+		let patch = |body: serde_json::Value, user: &str| {
+			let body: ConversationPatch = serde_json::from_value(body).unwrap();
+			let state = state.clone();
+			let id = id.clone();
+			let user = user.to_string();
+			async move {
+				patch_conversation(State(state), Extension(claims(&user)), Path(id), Json(body))
+					.await
+			}
+		};
+		let answer = |response: Response| async move {
+			(
+				response.status(),
+				String::from_utf8(
+					to_bytes(response.into_body(), usize::MAX)
+						.await
+						.unwrap()
+						.to_vec(),
+				)
+				.unwrap(),
+			)
+		};
+		let file = || std::fs::read_to_string(copy(anna, &id)).unwrap();
+		let head = || held(&state, &id).unwrap().tree.metrics.head.clone();
+		let (before, before_head) = (file(), head());
+
+		// Bob reaches for anna's line: the sentence, and nothing written.
+		let response = patch(serde_json::json!({ "drop": keys[0] }), bob).await;
+		assert_eq!(
+			answer(response).await,
+			(
+				StatusCode::BAD_REQUEST,
+				"That message isn't yours to delete.".to_string()
+			)
+		);
+		// The box's own answer is not a person's to take, in a room either —
+		// not even for the person whose line brought it.
+		let response = patch(serde_json::json!({ "drop": keys[1] }), anna).await;
+		assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+		assert_eq!(file(), before, "a refusal writes nothing");
+		assert_eq!(head(), before_head, "and leaves the head where it was");
+		// A key this conversation does not read is the 404 it always was.
+		let response = patch(serde_json::json!({ "drop": "nope" }), anna).await;
+		assert_eq!(
+			answer(response).await,
+			(
+				StatusCode::NOT_FOUND,
+				"That message isn't in this conversation.".to_string()
+			)
+		);
+
+		// Her own line: it leaves the read with the answer it brought, and the
+		// tail — bob's line and the answer to it — stands where it was.
+		let response = patch(serde_json::json!({ "drop": keys[0] }), anna).await;
+		assert_eq!(response.status(), StatusCode::OK);
+		let read = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let read: serde_json::Value = serde_json::from_slice(&read).unwrap();
+		let texts: Vec<&str> = read["messages"]
+			.as_array()
+			.expect("a transcript")
+			.iter()
+			.filter_map(|m| m["content"].as_str())
+			.collect();
+		assert_eq!(
+			texts,
+			vec!["bob says hello", "the box says hello"],
+			"her line and the answer it brought left the read; bob's line stands"
+		);
+		assert_eq!(head(), before_head, "the read still ends where it did");
+		assert_ne!(file(), before, "her own drop is written down");
+		// The span's edge, said the tree's way: bob's line is the very node it
+		// was — the move kept the key every device keys its log by.
+		assert!(
+			held(&state, &id)
+				.unwrap()
+				.tree
+				.node_by_key(&keys[2])
+				.is_some(),
+			"the tail is the same node, under the same key"
+		);
+
+		for user in [anna, bob] {
+			forget(user);
+		}
+	}
+
+	/// **A chat with nobody else in it is the person's own** (`docs/tavla.md`
+	/// §2): the box's answers are hers to tidy here, and a drop of one takes
+	/// its whole run and leaves the question — while her own line goes too,
+	/// taking the answer it brought (the span, `ConversationTree::drop_message`,
+	/// whose edge is the next person's line).
+	#[tokio::test]
+	async fn a_one_to_one_with_the_box_is_hers_to_tidy() {
+		let (state, _dir) = boxed("drop_own_line_pair");
+		let anna = "drop_pair_anna";
+		forget(anna);
+		let id = crate::conversation::u32_to_proquint(0x0A0A_0003);
+		let mut tree = ConversationTree::new(id.clone(), ClientMetrics::default());
+		let ask = tree.add_node(None, Message::user("the lake photo please"));
+		tree.nodes[ask].author = anna.to_string();
+		// The answer is a run of two nodes (text, tool result): it leaves the
+		// read whole, the way the view folds it.
+		let said = tree.add_node(Some(ask), Message::assistant(Some("here it is".into())));
+		tree.nodes[said].author = "box".to_string();
+		let shown = tree.add_node(
+			Some(said),
+			Message::assistant(Some("one more thing".into())),
+		);
+		tree.nodes[shown].author = "box".to_string();
+		let more = tree.add_node(Some(shown), Message::user("and the news?"));
+		tree.nodes[more].author = anna.to_string();
+		tree.set_head(Some(more));
+		crate::conversation::save_conversation(state.writer.as_ref(), anna, &mut tree)
+			.unwrap();
+		let (ask_key, shown_key, more_key) = (
+			tree.nodes[ask].key.clone(),
+			tree.nodes[shown].key.clone(),
+			tree.nodes[more].key.clone(),
+		);
+
+		let patch = |key: &str| {
+			let body = ConversationPatch {
+				drop: Some(key.to_string()),
+				..Default::default()
+			};
+			let state = state.clone();
+			let id = id.clone();
+			async move {
+				patch_conversation(State(state), Extension(claims(anna)), Path(id), Json(body))
+					.await
+			}
+		};
+		let texts = |response: Response| async move {
+			let read = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+			let read: serde_json::Value = serde_json::from_slice(&read).unwrap();
+			read["messages"]
+				.as_array()
+				.expect("a transcript")
+				.iter()
+				.filter_map(|m| m["content"].as_str().map(String::from))
+				.collect::<Vec<String>>()
+		};
+		let head = || held(&state, &id).unwrap().tree.metrics.head.clone();
+
+		// Her answer: allowed here, whole run and all, and the question it
+		// answered stands where it was.
+		let response = patch(&shown_key).await;
+		assert_eq!(response.status(), StatusCode::OK);
+		assert_eq!(texts(response).await, vec![
+			"the lake photo please",
+			"and the news?"
+		]);
+		assert_eq!(
+			head(),
+			Some(more_key.clone()),
+			"the read still ends at her line"
+		);
+
+		// Her own line, and only itself leaves — nothing follows it now.
+		let response = patch(&more_key).await;
+		assert_eq!(response.status(), StatusCode::OK);
+		assert_eq!(texts(response).await, vec!["the lake photo please"]);
+		assert_eq!(head(), Some(ask_key.clone()), "back to the question");
+
+		forget(anna);
+	}
+
+	/// **Two people are a room, box or no box** (`docs/tavla.md` §2): the rule
+	/// is the *people* in the chat, not the box's own place among them, so a
+	/// one-to-one with no assistant in it still refuses somebody else's line.
+	#[tokio::test]
+	async fn two_people_with_no_box_between_them_still_drop_only_their_own() {
+		let (state, _dir) = boxed("drop_pair_people");
+		let (anna, bob) = ("drop_people_anna", "drop_people_bob");
+		forget(anna);
+		forget(bob);
+		let id = crate::conversation::u32_to_proquint(0x0A0A_0004);
+		let mut tree = ConversationTree::new(id.clone(), ClientMetrics::default());
+		let hers = tree.add_node(None, Message::user("anna says the first thing"));
+		tree.nodes[hers].author = anna.to_string();
+		let his = tree.add_node(Some(hers), Message::user("bob says the second"));
+		tree.nodes[his].author = bob.to_string();
+		tree.set_head(Some(his));
+		tree.metrics.members = Some(vec![anna.to_string(), bob.to_string()]);
+		tree.metrics.assistant = Some(false);
+		crate::conversation::save_conversation(state.writer.as_ref(), anna, &mut tree)
+			.unwrap();
+		let (hers_key, his_key) = (tree.nodes[hers].key.clone(), tree.nodes[his].key.clone());
+
+		let patch = |body: serde_json::Value, user: &str| {
+			let body: ConversationPatch = serde_json::from_value(body).unwrap();
+			let state = state.clone();
+			let id = id.clone();
+			let user = user.to_string();
+			async move {
+				patch_conversation(State(state), Extension(claims(&user)), Path(id), Json(body))
+					.await
+			}
+		};
+		let file = || std::fs::read_to_string(copy(anna, &id)).unwrap();
+		let head = || held(&state, &id).unwrap().tree.metrics.head.clone();
+		let (before, before_head) = (file(), head());
+
+		// Bob reaching for anna's line: the room's refusal, and nothing written.
+		let response = patch(serde_json::json!({ "drop": hers_key }), bob).await;
+		assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+		let refusal = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		assert_eq!(
+			String::from_utf8(refusal.to_vec()).unwrap(),
+			"That message isn't yours to delete."
+		);
+		assert_eq!(file(), before, "a refusal writes nothing");
+		assert_eq!(head(), before_head, "and leaves the head where it was");
+
+		// Her own line: allowed, and bob's line after it stands.
+		let response = patch(serde_json::json!({ "drop": hers_key }), anna).await;
+		assert_eq!(response.status(), StatusCode::OK);
+		let read = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let read: serde_json::Value = serde_json::from_slice(&read).unwrap();
+		let texts: Vec<&str> = read["messages"]
+			.as_array()
+			.expect("a transcript")
+			.iter()
+			.filter_map(|m| m["content"].as_str())
+			.collect();
+		assert_eq!(texts, vec!["bob says the second"]);
+		assert_eq!(head(), Some(his_key.clone()));
+
+		for user in [anna, bob] {
+			forget(user);
+		}
+	}
+
 	/// **The plain message door** (`docs/tavla.md` §2): a person's words and
 	/// files land, the reply is the receipt the OpenAI door also answers, and
 	/// the same `client_id` twice is one message (`crate::once`, §9 P8) — a
@@ -1750,5 +2097,79 @@ mod tests {
 			held(&state, &id).unwrap().seen_of(anna),
 			Some(second_key.as_str())
 		);
+	}
+
+	/// **A file nothing can read is still the owner's to delete.** Every door
+	/// reads the transcript first (`conversation::open_conversation`), so a chat
+	/// this box won't parse — a leftover from before the writer signed a
+	/// person's line — was un-deletable exactly as it was unreadable. The read
+	/// path is not bent for it: the door asks the two walls apart, *is the file
+	/// here and unreadable* and *does the log let this member touch it*.
+	#[tokio::test]
+	async fn an_unreadable_transcript_is_still_its_owners_to_delete() {
+		use axum::{
+			body::Body,
+			http::{Request, StatusCode},
+		};
+		use tower::ServiceExt;
+
+		crate::test_env::init();
+		let (state, _dir) = boxed("unreadable_delete");
+		// Names of their own: the data folder is the whole tree's, so a cell
+		// that reused a neighbour's fixture name would delete its files
+		// (`common::test_env::process_dir` pins only the keys).
+		let (anna, bob) = ("dmg_anna", "dmg_bob");
+		// A failed earlier run's residue is not this cell's fixture.
+		forget(anna);
+		forget(bob);
+		let app = crate::serve::router(state.clone());
+		let ask = |method: &'static str, id: &str, user: &str| {
+			let request = Request::builder()
+				.method(method)
+				.uri(format!("/tavla/conversations/{id}"))
+				.header("cookie", format!("auth={}", crate::test_env::token(user)))
+				.header("x-real-ip", "10.10.0.1")
+				.body(Body::empty())
+				.unwrap();
+			app.clone().oneshot(request)
+		};
+		// The shape from before there were speakers: keys, and a person's line
+		// with no name. Nothing in the log, and nothing on this box can read it.
+		let unreadable = |id: &str| {
+			format!(
+				"# Conversation {id}\n\ncreated: 1\nupdated: 2\nturns: 1\nbranches: 1\nseq: 2\n\n\
+				 ## Main\nuser      [1 babab]: hi\nassistant [2 babac]: hello\n"
+			)
+		};
+
+		// Her own copy of a conversation the log never held: hers to take away.
+		let id = crate::conversation::u32_to_proquint(0x40D1_0001);
+		std::fs::create_dir_all(copy(anna, &id).parent().unwrap()).unwrap();
+		std::fs::write(copy(anna, &id), unreadable(&id)).unwrap();
+		assert!(
+			crate::conversation::open_conversation(state.writer.as_ref(), anna, &id).is_none(),
+			"the read path still refuses it"
+		);
+		let response = ask("DELETE", &id, anna).await.unwrap();
+		assert_eq!(response.status(), StatusCode::OK);
+		assert!(!copy(anna, &id).exists(), "and the file is gone");
+
+		// **The membership wall stands.** A copy a crash left in bob's folder,
+		// for a room the log says he is not in, is not his — unreadable or not.
+		let id = crate::conversation::u32_to_proquint(0x40D1_0002);
+		room(&state, &id, anna, &[anna], "a room bob is not in");
+		std::fs::create_dir_all(copy(bob, &id).parent().unwrap()).unwrap();
+		std::fs::write(copy(bob, &id), unreadable(&id)).unwrap();
+		let response = ask("DELETE", &id, bob).await.unwrap();
+		assert_eq!(
+			response.status(),
+			StatusCode::NOT_FOUND,
+			"a room bob is not in tells him nothing, unreadable copy or not"
+		);
+		assert!(copy(bob, &id).exists(), "and his copy is where it was");
+		assert!(copy(anna, &id).exists(), "the room's own copy is untouched");
+
+		forget(anna);
+		forget(bob);
 	}
 }

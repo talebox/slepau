@@ -17,8 +17,9 @@ const NOW = 1_000_000;
 
 // ── the payloads (`safety.rs::tests`) ────────────────────────────────────
 
-/** `pool_seal` at NOW-30: [seq, chunks, new, bytes, took] */
+/** `pool_seal:<dataset>` at NOW-30: [seq, chunks, new, bytes, took] */
 const seal = (at = NOW - 30) => ({
+	dataset: "auth",
 	at,
 	age_secs: NOW - at,
 	seq: 12,
@@ -49,8 +50,9 @@ const gc = {
 	bytes_freed: 90_000,
 };
 
-/** `pool_shortfall` at NOW-30: [seq, wanted, have, copies, households] */
+/** `pool_shortfall:<dataset>` at NOW-30: [seq, wanted, have, copies, households] */
 const shortfall = {
+	dataset: "auth",
 	at: NOW - 30,
 	age_secs: 30,
 	seq: 12,

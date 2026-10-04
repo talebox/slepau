@@ -11,11 +11,13 @@
 //! a pre-`family.md` seal, stops the boot rather than walking on to the
 //! empty default ([`ladder`]'s `# Panics`).
 
+use std::path::Path;
+
 use log::{error, info};
 use pool::{Pool, head::Marks};
 
 use super::{FactKey, OpEntry, Schema, Spine, seal};
-use crate::{conf::Conf, init};
+use crate::{conf::Conf, federation::Doc, init};
 
 /// First-boot recovery ladder for a spine service: savefile -> pool head
 /// -> default. Returns the folded Data plus any ops-since from an envelope
@@ -147,23 +149,49 @@ fn refuse(dataset: &str, seq: u64, err: &seal::HeadError) -> ! {
 	panic!("{message}");
 }
 
-/// **Installs the box's fact key, when it has one**, so every op
+/// **Installs the box's fact key, when it has one**, at `path`, so every op
 /// committed from here on carries a proof (`docs/replication.md`,
-/// "Idempotence") — the one loading half every spine service's boot runs,
-/// spelled here so the services do not each spell it.
+/// "Idempotence") — the one loading half every signing spine service's boot
+/// runs, spelled here so the services do not each spell it. (auth's boot is
+/// the deliberate exception: keyless, it must not panic on a missing key.)
+/// Answers the box's name ([`Doc::node_name`] of the key) when a key was
+/// installed.
 ///
-/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
+/// **No `node.k` in reach is the test shape**, and a keyless spine takes
 /// unsigned facts on purpose; production always has the key, minted at
 /// pool open. A key file that is there and unreadable is neither shape,
 /// and carrying on would silently return to signing nothing — so that one
 /// is fatal, like a spine that won't open.
-pub fn sign_facts<S: Schema>(spine: &Spine<S>) {
-	let path = crate::home::file("node.k");
-	match FactKey::load(&path) {
-		Ok(key) => spine.sign_facts_with(key),
-		Err(pool::PoolError::NotFound(_)) => {},
+pub fn sign_facts_at<S: Schema>(spine: &Spine<S>, path: &Path) -> Option<String> {
+	match FactKey::load(path) {
+		Ok(key) => {
+			let name = Doc::node_name(&key.public());
+			spine.sign_facts_with(key);
+			Some(name)
+		},
+		Err(pool::PoolError::NotFound(_)) => None,
 		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
 	}
+}
+
+/// [`sign_facts_at`] at the box's own `<home>/node.k`, the name discarded.
+pub fn sign_facts<S: Schema>(spine: &Spine<S>) {
+	let _ = sign_facts_at(spine, &crate::home::file("node.k"));
+}
+
+/// Opens the spine at `path` and installs the box's fact key before anything
+/// can commit — the head of every signing spine service's boot, before its
+/// own `initialized()` branch, spelled here so the services do not each spell
+/// it. (auth opens keyless and keeps its own head; see [`sign_facts_at`].)
+///
+/// A spine that can't open must not serve and quietly rebuild an empty world
+/// over its file, so that one refuses out loud. Answers the spine and the
+/// box's name when a key was installed ([`sign_facts_at`]).
+pub fn open_signed<S: Schema>(path: &Path) -> (Spine<S>, Option<String>) {
+	let spine = Spine::open(path)
+		.unwrap_or_else(|e| panic!("Couldn't open {}'s spine at {path:?}: {e}", S::SERVICE));
+	let name = sign_facts_at(&spine, &crate::home::file("node.k"));
+	(spine, name)
 }
 
 #[cfg(test)]
@@ -379,9 +407,9 @@ mod tests {
 		// The head a seal lane mints: the checkpoint's envelope, its marks.
 		let pool = tmp_pool(&dir);
 		pool
-			.snapshot_with(
+			.snapshot_reader_with(
 				"toy",
-				&sealer.envelope(get_secs()).unwrap(),
+				&sealer.envelope(get_secs()).unwrap()[..],
 				&Budget::default(),
 				Applied::default().with_marks(marks.clone()),
 			)
@@ -433,9 +461,9 @@ mod tests {
 		let marks = sealer.marks();
 		assert_eq!(marks.get(""), 2, "two facts, one author");
 		pool
-			.snapshot_with(
+			.snapshot_reader_with(
 				"toy",
-				&sealer.envelope(get_secs()).unwrap(),
+				&sealer.envelope(get_secs()).unwrap()[..],
 				&Budget::default(),
 				Applied::default().with_marks(marks.clone()),
 			)
@@ -459,9 +487,9 @@ mod tests {
 		let marks = sealer.marks();
 		assert_eq!(marks.get(""), 3, "the head's two, then this box's one");
 		pool
-			.snapshot_with(
+			.snapshot_reader_with(
 				"toy",
-				&sealer.envelope(get_secs()).unwrap(),
+				&sealer.envelope(get_secs()).unwrap()[..],
 				&Budget::default(),
 				Applied::default().with_marks(marks),
 			)

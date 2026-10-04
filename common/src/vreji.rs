@@ -506,17 +506,68 @@ fn previous_life(service: &str) -> u64 {
 	LIFE_ACCOUNTED
 }
 
-/// The newest node record under `key`: its stamp in **nanoseconds** and
-/// its five columns. `None` for a key with no row, and for a box with no
-/// log to read at all.
+/// Nanoseconds in a second. [`node_values`] and [`newest_node_in`] fold the
+/// raw stamp — a lane's whole life can be under a second
+/// ([`previous_life`]'s reason); a reader that shows or compares seconds
+/// divides by this.
+pub const NANOS_PER_SEC: u64 = 1_000_000_000;
+
+/// One [`log_node`] record as (nanoseconds, five columns), or `None` for a
+/// row written under some other schema.
 ///
-/// The fold is `slepau/vreji/src/fed.rs::newest_node`'s, which `common`
-/// cannot call — the graph runs `common` → `vreji`, so `vreji` is the one
-/// that may reach *here* — and which keeps seconds because a screen shows
-/// them. Nanoseconds here, for [`previous_life`]'s reason. The format
-/// check is the same rule from the other side: a row under this key that
-/// is not `UUUUU` (a same-named ip record) is skipped, never read as a
-/// port.
+/// The check is the whole reason a merged multi-box log is safe: an ip-log
+/// row under the same key is skipped rather than read as a sequence number,
+/// exactly as [`RecordValues::parse`] skips these.
+pub fn node_values(r: &Record) -> Option<(u64, [u64; 5])> {
+	if r.format() != "UUUUU" {
+		return None;
+	}
+	Some((r.timestamp_nanos(), [
+		r.get::<u64>(0),
+		r.get::<u64>(1),
+		r.get::<u64>(2),
+		r.get::<u64>(3),
+		r.get::<u64>(4),
+	]))
+}
+
+/// [`node_values`] in **seconds** — the unit a screen and a window query
+/// use. The row reader is one; this is its seconds view.
+pub fn node_value_secs(r: &Record) -> Option<(u64, [u64; 5])> {
+	node_values(r).map(|(at, v)| (at / NANOS_PER_SEC, v))
+}
+
+/// The newest node record under `key`: its stamp in **nanoseconds** and its
+/// five columns. `None` for a key with no row. O(1) memory over any history;
+/// the later-written of two at one nanosecond wins.
+///
+/// **The one fold every node-record reader uses** — the screen
+/// (`slepau/vreji/src/fed.rs`) and the safety and update lanes read it here
+/// through [`newest_node_secs`], which is where the unit changes. `common`
+/// owns it because it owns the row schema; the graph runs `common` → `vreji`,
+/// so `vreji` is the side that reaches *here*.
+pub fn newest_node_in(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
+	db.get(key)
+		.into_iter()
+		.filter_map(|r| node_values(&r))
+		.fold(None, |best: Option<(u64, [u64; 5])>, r| match best {
+			// Two rows at one nanosecond are the same instant; the later
+			// written wins.
+			Some((seen, _)) if seen > r.0 => best,
+			_ => Some(r),
+		})
+}
+
+/// [`newest_node_in`] in **seconds** — the unit a screen shows and the
+/// staleness comparisons use. The fold is one ([`newest_node_in`]); this is
+/// its seconds view, so a reader that shows seconds never divides by hand.
+pub fn newest_node_secs(db: &DatabaseReader, key: &str) -> Option<(u64, [u64; 5])> {
+	newest_node_in(db, key).map(|(at, v)| (at / NANOS_PER_SEC, v))
+}
+
+/// [`newest_node_in`] against the box's own log folder: (nanoseconds, five
+/// columns). `None` for a key with no row, and for a box with no log to read
+/// at all.
 ///
 /// Public because a writer sometimes has to ask what the box's *last* life
 /// already said: `common::init::backup::shortfall_in_log` reads the newest
@@ -525,24 +576,7 @@ fn previous_life(service: &str) -> u64 {
 pub fn newest_node(key: &str) -> Option<(u64, [u64; 5])> {
 	let dir = crate::sonnerie::log_dir();
 	let db = DatabaseReader::new(&dir).ok()?;
-	db.get(key)
-		.into_iter()
-		.filter(|r| r.format() == "UUUUU")
-		.fold(None, |best: Option<(u64, [u64; 5])>, r| {
-			let at = r.timestamp_nanos();
-			match best {
-				// Two rows at one nanosecond are the same instant; the later
-				// written wins, as `newest_node` in vreji folds a second's tie.
-				Some((seen, _)) if seen > at => best,
-				_ => Some((at, [
-					r.get::<u64>(0),
-					r.get::<u64>(1),
-					r.get::<u64>(2),
-					r.get::<u64>(3),
-					r.get::<u64>(4),
-				])),
-			}
-		})
+	newest_node_in(&db, key)
 }
 
 /// A record the node writes about itself — no ip, no user, five u64

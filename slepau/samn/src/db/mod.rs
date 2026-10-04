@@ -145,15 +145,7 @@ impl DB {
 			return;
 		}
 		let Some(spine) = &self.spine else { return };
-		let mut counter = spine.next_counter(&self.author);
-		let stamped: Vec<Stamped> = ops
-			.into_iter()
-			.map(|op| {
-				let fact = Stamped::new(counter, op);
-				counter += 1;
-				fact
-			})
-			.collect();
+		let stamped = spine.stamp(&self.author, ops, Stamped::new);
 		spine.commit(rows, stamped, &self.author, true);
 	}
 

@@ -100,16 +100,6 @@ pub type Series = Vec<SeriesRow>;
 pub struct VrejiSchema;
 
 impl Fold for VrejiSchema {
-	/// The fact's stable name under its author: the canonical bytes hashed,
-	/// auth's counter-carrying spelling. `(author, op_id)` is the whole
-	/// identity, so a re-delivery appends nothing whether it is the same
-	/// box or a carrier's copy of it.
-	fn op_id(op: &Stamped) -> String {
-		blake3::hash(&serde_json::to_vec(op).expect("an op is JSON"))
-			.to_hex()
-			.to_string()
-	}
-
 	/// **The series**: every fact a row, no fact twice, in the published
 	/// merge order. Authors sort by name; inside one author's run the
 	/// counter decides, because it is the ordinal their box minted; `(at,

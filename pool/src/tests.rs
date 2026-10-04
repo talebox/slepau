@@ -795,7 +795,7 @@ fn a_head_carries_what_the_pen_applied_and_the_signature_covers_it() {
 	.into_iter()
 	.collect();
 	let (head, _) = pool
-		.snapshot_with("chunk", &dbish(500, 41), &Budget::unlimited(), applied)
+		.snapshot_reader_with("chunk", &dbish(500, 41)[..], &Budget::unlimited(), applied)
 		.unwrap();
 
 	assert_eq!(head.head.format, HEAD_FORMAT);
@@ -1336,7 +1336,7 @@ fn the_applied_set_stops_at_the_ceiling_and_the_head_still_fits_the_wire() {
 	assert!(!applied.has("anna", "op_000499"), "the oldest waits");
 
 	let (head, _) = pool
-		.snapshot_with("chunk", &dbish(500, 53), &Budget::unlimited(), applied)
+		.snapshot_reader_with("chunk", &dbish(500, 53)[..], &Budget::unlimited(), applied)
 		.unwrap();
 	// `common::wire::WIRE_MAX_BYTES`, spelled out because `pool` can't name
 	// it: a head that doesn't fit the wire is a dataset that stops

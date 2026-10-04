@@ -38,9 +38,10 @@ use std::{
 use bimap::BiMap;
 use common::{
 	conf::Conf,
-	federation::Doc,
 	proquint::Proquint,
-	spine::{Fact, FactKey, Fold, Schema, config_get_txn, config_put_txn, json},
+	spine::{
+		Fact, FactKey, Fold, Schema, boot::open_signed, config_get_txn, config_put_txn, json,
+	},
 };
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use samn_common::node::{NodeAddress, NodeId};
@@ -281,15 +282,6 @@ impl Schema for SamnSchema {
 }
 
 impl Fold for SamnSchema {
-	/// The fact's stable name under its author: its canonical bytes hashed,
-	/// auth's and zarci's spelling. `(author, op_id)` is the whole identity,
-	/// so a re-delivery appends nothing.
-	fn op_id(op: &Stamped) -> String {
-		blake3::hash(&serde_json::to_vec(op).expect("a samn op is JSON"))
-			.to_hex()
-			.to_string()
-	}
-
 	fn fold(facts: &[Fact<Stamped>]) -> Folded { fold_samn(facts) }
 }
 
@@ -393,26 +385,6 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 /// truth sits beside every other service's and the backup story is one line.
 pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
-/// Installs this box's fact key, when it has one, and answers the name its
-/// facts are authored under ([`Doc::node_name`] of the key that signs
-/// them).
-///
-/// **A node key in reach that is unreadable is neither shape** — a keyless
-/// test spine or a signing box — and is fatal, as chunk's, zarci's and
-/// vreji's boots have it.
-fn sign_facts(spine: &Spine) -> Option<String> {
-	let path = common::home::file("node.k");
-	match FactKey::load(&path) {
-		Ok(key) => {
-			let name = Doc::node_name(&key.public());
-			spine.sign_facts_with(key);
-			Some(name)
-		},
-		Err(pool::PoolError::NotFound(_)) => None,
-		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
-	}
-}
-
 /// Is this box the dataset's writer? The record names one; a box with no
 /// record in force is the antenna by chapter 2 (a standalone samn, and the
 /// tests). A `write` this box isn't in — a member or root dataset — folds
@@ -437,9 +409,7 @@ pub fn boot(conf: &'static Conf) -> DB {
 /// [`boot`] at a caller's path — the tests' shape. The schedule file is the
 /// caller's to restate ([`DB::restate_schedule`]).
 pub fn boot_at(path: &Path) -> DB {
-	let spine = Spine::open(path)
-		.unwrap_or_else(|e| panic!("Couldn't open samn's spine at {path:?}: {e}"));
-	let name = sign_facts(&spine);
+	let (spine, name) = open_signed::<SamnSchema>(path);
 	let writer = writer_here(name.as_deref());
 	if !spine.initialized() {
 		spine

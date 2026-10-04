@@ -10,11 +10,10 @@
 use redb::{ReadableDatabase, WriteTransaction};
 use serde_json::Value;
 
-use super::{CONFIG, K_CHECKPOINTS, K_INITIALIZED, K_NEXT_SEQ, Schema, Spine};
-
-/// The core's own keys — bookkeeping, never a knob. The CLI lists them
-/// and refuses to set or unset them; a schema never names them.
-pub const RESERVED: [&str; 3] = [K_INITIALIZED, K_NEXT_SEQ, K_CHECKPOINTS];
+/// The core's own keys — one list, [`super::RESERVED`], beside the keys it
+/// names.
+pub use super::RESERVED;
+use super::{CONFIG, Schema, Spine};
 
 /// Is `key` one of the core's own?
 pub fn is_reserved(key: &str) -> bool { RESERVED.contains(&key) }
@@ -77,7 +76,13 @@ mod tests {
 			("allow_things".to_string(), json!(true)),
 			("initialized".to_string(), json!(true)),
 		]);
-		assert!(is_reserved("initialized") && is_reserved("checkpoints"));
+		assert!(
+			is_reserved("initialized")
+				&& is_reserved("checkpoints")
+				&& is_reserved("base")
+				&& is_reserved("oplog_marks_dropped"),
+			"every core key is refused a CLI set/unset"
+		);
 		assert!(!is_reserved("allow_things"));
 
 		let txn = spine.db.begin_write().unwrap();

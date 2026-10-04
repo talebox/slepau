@@ -33,17 +33,6 @@ use super::{
 };
 
 impl Fold for ZarciSchema {
-	/// A fact is named by its canonical bytes, hashed — stable across every
-	/// replica, and distinct per fact even when two boxes mint the same
-	/// counter for one author. The counter rides inside the hash: two
-	/// structurally identical sales are two facts when their counters
-	/// differ, which is what keeps the union a union.
-	fn op_id(op: &Stamped) -> String {
-		blake3::hash(&serde_json::to_vec(op).expect("a zarci op is JSON"))
-			.to_hex()
-			.to_string()
-	}
-
 	fn fold(facts: &[Fact<Stamped>]) -> Store { fold_store(facts) }
 }
 

@@ -22,11 +22,12 @@
 //! `verify` / `compact` off exactly what this module exposes, for any
 //! `Spine<S>`.
 //!
-//! The core owns two tables — `config` (`&str → &[u8]`, JSON values) and
-//! `oplog` (`u64 → &[u8]`) — and four of config's keys: `initialized`,
-//! `oplog_next_seq`, `checkpoints`, and `oplog_marks_dropped` (the marks a
-//! trim has taken out of the log, so [`Spine::marks`] only ever rises). A
-//! service's own policy keys ride the same config table through
+//! The core owns three tables — `config` (`&str → &[u8]`, JSON values),
+//! `oplog` (`u64 → &[u8]`) and `base` (one row: the newest checkpoint's
+//! fold) — and five of config's keys: `initialized`, `oplog_next_seq`,
+//! `checkpoints`, `base`, and `oplog_marks_dropped` (the marks a trim has
+//! taken out of the log, so [`Spine::marks`] only ever rises). A service's
+//! own policy keys ride the same config table through
 //! [`Spine::config_get`]/[`Spine::config_put`].
 //!
 //! **And under replication the log is the truth.** [`facts`] exposes the
@@ -92,6 +93,19 @@ const K_BASE: &str = "base";
 /// [`Spine::marks`] adds the log's own count to, so a mark does not fall
 /// when the front of the log goes (docs/persistence.md, "Checkpoints, deltas, trim").
 const K_MARKS_DROPPED: &str = "oplog_marks_dropped";
+
+/// **The core's own config keys** — bookkeeping, never a knob. The CLI lists
+/// them and refuses to set or unset them; a schema never names them. One
+/// list, spelled beside the keys it names, so it cannot drift from them (the
+/// `oplog_marks_dropped` row is what [`Spine::marks`] reads to keep a mark
+/// from falling — a CLI that could unset it would let a later head rewind).
+pub const RESERVED: [&str; 5] = [
+	K_INITIALIZED,
+	K_NEXT_SEQ,
+	K_CHECKPOINTS,
+	K_BASE,
+	K_MARKS_DROPPED,
+];
 
 /// What [`Spine::open`] says when the file is held by a running box —
 /// the one refusal a caller acts on differently, so it is a constant both

@@ -566,16 +566,6 @@ impl Stamped {
 /// lane only installs a base it can fold (a checkpoint's trim drops facts
 /// only inside one).
 impl Fold for AuthSchema {
-	/// A fact is named by its canonical bytes, hashed — stable across every
-	/// replica, and distinct per fact even when two boxes mint the same
-	/// counter for one author (a counter alone would collapse them into one
-	/// id).
-	fn op_id(op: &Stamped) -> String {
-		blake3::hash(&serde_json::to_vec(op).expect("an op is JSON"))
-			.to_hex()
-			.to_string()
-	}
-
 	fn fold(facts: &[Fact<Stamped>]) -> AuthData {
 		fold_seeded(&AuthData::default(), facts)
 	}
@@ -1032,15 +1022,7 @@ impl DBAuth {
 	/// only numbers what *this* box writes.
 	pub(crate) fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
 		if let Some(spine) = &self.spine {
-			let mut counter = spine.next_counter(actor);
-			let stamped: Vec<Stamped> = ops
-				.into_iter()
-				.map(|op| {
-					let stamped = Stamped::new(counter, op);
-					counter += 1;
-					stamped
-				})
-				.collect();
+			let stamped = spine.stamp(actor, ops, Stamped::new);
 			spine.commit(rows, stamped, actor, true);
 		}
 	}
@@ -2948,9 +2930,9 @@ mod tests {
 			let marks = sealer.marks();
 			assert_eq!(marks.get(""), 2, "two users, one author");
 			pool
-				.snapshot_with(
+				.snapshot_reader_with(
 					"auth",
-					&sealer.envelope(get_secs()).unwrap(),
+					&sealer.envelope(get_secs()).unwrap()[..],
 					&Budget::default(),
 					Applied::default().with_marks(marks),
 				)
@@ -2986,9 +2968,9 @@ mod tests {
 		let mut sealer = Sealer::new(spine.clone());
 		let marks = sealer.marks();
 		pool
-			.snapshot_with(
+			.snapshot_reader_with(
 				"auth",
-				&sealer.envelope(get_secs()).unwrap(),
+				&sealer.envelope(get_secs()).unwrap()[..],
 				&Budget::default(),
 				Applied::default().with_marks(marks.clone()),
 			)

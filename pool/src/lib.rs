@@ -1113,23 +1113,7 @@ impl Pool {
 		self.snapshot_full(dataset, plain, budget, Applied::default(), None)
 	}
 
-	/// The same seal, with the ops this pen applied riding the head (D3).
-	///
-	/// The buffered half of the pair — [`Pool::snapshot_reader_with`] is what
-	/// the seal lane calls; this is the same seal for bytes already in hand.
-	/// A dataset whose service has no pen — or nothing to report — hands over
-	/// an empty [`Applied`] and gets chapter 2's head back, byte for byte.
-	pub fn snapshot_with(
-		&self,
-		dataset: &str,
-		plain: &[u8],
-		budget: &Budget,
-		applied: Applied,
-	) -> PoolResult<(SignedHead, SealStats)> {
-		self.snapshot_full(dataset, plain, budget, applied, None)
-	}
-
-	/// [`Pool::snapshot_with`] pinned to a sequence: refused with
+	/// [`Pool::snapshot`] pinned to a sequence: refused with
 	/// [`PoolError::StaleSeq`] — before any head lands — if the dataset's
 	/// next sequence isn't `seq`. For callers whose document signs its own
 	/// sequence (a release), so "the dataset moved under me" is a clean
@@ -1163,7 +1147,7 @@ impl Pool {
 	}
 
 	/// [`Pool::snapshot_reader`] with the ops this pen applied riding the
-	/// head — [`Pool::snapshot_with`]'s streaming twin, and what the seal
+	/// head — [`Pool::snapshot`]'s streaming twin, and what the seal
 	/// lane calls once its bytes became a stream
 	/// (docs/ram.md, S2). The head is byte-identical to the buffered
 	/// path's for the same plaintext and the same [`Applied`].

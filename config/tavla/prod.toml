@@ -1,8 +1,6 @@
 # tavla in production, standalone. The one binary uses config/talebox/prod.toml.
-# The spine (DATA_FOLDER/tavla.spine.redb) seals under this dataset; unsaid,
-# the missing DB_PATH would derive `db`.
-POOL_DATASET="tavla"
-DATA_FOLDER="data/tavla"
+# Its spine and its transcripts are `<home>/tavla.spine.redb` and `<home>/tavla/`,
+# derived from the box's home (`common::home`, docs/data_dir.md).
 
 SOCKET="0.0.0.0:4008"
 

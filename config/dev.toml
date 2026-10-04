@@ -1,7 +1,14 @@
 # For compile/debug run usage
 #DB_INIT = "https://chunk.anty.dev"
-DB_PATH = "db.json"
-DB_PATH_LOG=".tmp/vreji_db"
+
+# **The dev lane's one path row.** A box's filesystem is its home
+# (`pool/src/home.rs::home`): every spine, the pool, the keys, the registries,
+# the log and the gossip spool is this home plus a name, so there is nothing
+# else to say here (docs/data_dir.md). `.tmp/…` is anchored at the repo root
+# by `anchor_dev_paths` (`scripts/env.nu`), which is what stops a process
+# started from a package writing into `slepau/<crate>/.tmp` instead.
+TALEBOX_DATA=".tmp/dev"
+POOL_HOUSEHOLD="home"
 
 # `WEB_DIST`, `WEB_DIST_LOGIN` and `HOSTNAME_AUTH` were here and are gone:
 # nothing read them. A slepau serves no static files — nginx does, from the
@@ -10,31 +17,3 @@ DB_PATH_LOG=".tmp/vreji_db"
 # `web/dist/web`, a Parcel target that has never existed, for long enough
 # to prove it: the audit in slepau/talebox/tests/it/config_audit.rs keeps
 # it from coming back.
-
-# The pool (see common/src/init/backup.rs, docs/replication.md).
-#
-# One family key and one node key for the whole box, in the gitignored
-# keys/ folder beside K_SECRET — and, since M3, one POOL_FOLDER for the
-# whole box too. The dataset names were already distinct (derived from
-# each service's DB_PATH), so collapsing five pools into one is a config
-# change and nothing else; it is also what makes vreji's safety screen
-# able to report the node's sealed bytes instead of its own.
-K_FAMILY="keys/family.k"
-K_NODE="keys/node.k"
-POOL_FOLDER=".tmp/pool"
-POOL_HOUSEHOLD="home"
-
-# The auth stores, said outright so they land in scratch rather than beside
-# whatever cwd happens to run: their crate defaults put them in `keys/`,
-# which is for secrets in this lane, and a test binary in `slepau/auth` or
-# `slepau/talebox` used to mint its own `keys/push.json` (scripts/env.nu's
-# `anchor_dev_paths` roots every `.tmp/…`/`keys/…` path at the repo root).
-DEVICES_PATH=".tmp/devices.json"
-REVOKED_PATH=".tmp/revoked.json"
-PUSH_PATH=".tmp/push.json"
-
-# This box's gossip spool (common/src/gossip.rs). Its default is a bare
-# relative `pocket`, so leaving it unset writes registers, envelopes and a
-# device's mint requests into whatever folder the service was started from
-# — which in this lane is the repo root, beside Cargo.toml.
-POCKET_DIR=".tmp/pocket"

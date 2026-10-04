@@ -346,19 +346,19 @@ Measured 2026-09-10 after waves 0–3, re-measured 2026-09-21 and 2026-09-26; a 
   on the write path. Done inside K5's seam work.
   - *Witness:* the replay-equivalence class shrinks to "apply maintains
     indexes".
-- **D4. The pool dataset gets a first-class name.** `{SERVICE}_POOL_DATASET`
-  on `Conf`, default = today's filename derivation
-  (`common::utils::pool_dataset`). The `rename-dataset` verb was refused on
-  correctness (2026-09-10): identity for the most durable data a box holds
-  must not hang off a dead file's name — `KURJI_DB_PATH` keeps pointing at the
-  renamed `.imported` file, or the box orphans every sealed head. The
-  `config_audit` pin flips to "fixed".
+- **D4. The pool dataset gets a first-class name.** Done, and past the plan
+  (2026-10-04): the dataset is the service's own name — a `&'static str` on
+  the handle and on the service's own `SERVICE` const
+  (`common::conf::Conf::pool_dataset`) — so there is no spelling left to set
+  and no filename left to derive it from. The `rename-dataset` verb stays
+  refused (2026-09-10): identity for the most durable data a box holds must
+  not hang off a dead file's name. The `config_audit` pin is "fixed".
 - **D5. Small deletions.** The `magic_bean` module — pinned dead, mounted by
   no service — deleted; `cache.json` for the four spine services — a file, an
   atomic write and a `LockedAtomic<Cache>` threaded through every `serve.rs`
   to persist one u64 — becomes a spine config row; **the savefile lane
-  itself is deleted (2026-10-04)** — `Cache`, `cache.json`, `CACHE_PATH` and
-  the `LockedAtomic<Cache>` every `serve.rs` carried are gone with it; the
+  itself is deleted (2026-10-04)** — `Cache`, `cache.json` and the
+  `LockedAtomic<Cache>` every `serve.rs` carried are gone with it; the
   pretty/compact hand-copies fold into the one writer helper.
 - **D6. Canonical bytes get one owner.** "Same state, same bytes" was a
   distributed invariant across ≥7 unrelated sites — `sorted_versions`,
@@ -412,10 +412,11 @@ Measured 2026-09-10 after waves 0–3, re-measured 2026-09-21 and 2026-09-26; a 
 ### Lane C — config converges
 
 - **C1. The ambient names collapse.** 58 process-env `lazy_static` names
-  across 31 blocks (`SPINE_CACHE_MB`, `PUSH_PATH`, `KNOBS_PATH`, …) were the
-  one-binary collision hazard `Conf` was built to kill. Per-service names move
-  to `Conf::var`; keeper-facing ones become knobs; the box-level residue
-  (`K_FAMILY`…) gets one declared table. Six mechanisms become three — `Conf`
+  across 31 blocks (`SPINE_CACHE_MB`, `PUSH_DEBOUNCE_SECS`, `LOG_LEVEL`, …)
+  were the one-binary collision hazard `Conf` was built to kill. Per-service
+  names move to `Conf::var`; keeper-facing ones become knobs; the box-level
+  residue — the household, the radio — gets one declared table. Six
+  mechanisms become three — `Conf`
   (plumbing), knobs (choices), `routes.toml` (topology) — and after T2 zero
   compile-time ones. Claim: **24 `env::var` sites across 8 blocks at
   2026-09-26 — the burn-down fell, then stalled.** `config_audit.rs` did not

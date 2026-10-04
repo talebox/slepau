@@ -137,33 +137,37 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 }
 
 #[test]
-fn the_pool_is_one_folder_for_the_box() {
-	// The claim M3 inherited: "dataset names are already distinct, so the
+fn the_home_is_one_folder_for_the_box() {
+	// The claim M3 inherited was "dataset names are already distinct, so the
 	// one binary collapses five pools into a single POOL_FOLDER with a
-	// config change and nothing else." Verified by there being exactly
-	// one POOL_FOLDER left to set.
+	// config change and nothing else." The home went further: there is no
+	// pool folder to set, because a box's filesystem is one home
+	// (`pool/src/home.rs::home`) and the pool, every spine, key and registry
+	// is that home plus a name (docs/data_dir.md). So the claim is now
+	// "exactly one home is named, and the shared lane file is where" —
+	// verified by there being no second copy anywhere.
 	let shared = read_env("config/dev.toml");
 	assert!(
-		shared.contains_key("POOL_FOLDER"),
-		"config/dev.toml sets the one pool"
+		shared.contains_key("TALEBOX_DATA"),
+		"config/dev.toml names the lane's one home"
 	);
 	for service in ["auth", "chunk", "kurji", "tavla", "vreji", "samn", "zarci"] {
 		let per = read_env(&format!("config/{service}/dev.toml"));
 		assert!(
-			!per.contains_key("POOL_FOLDER"),
-			"config/{service}/dev.toml still sets its own POOL_FOLDER; \
-			the one binary would have {service} sealing into a pool of its own."
+			!per.contains_key("TALEBOX_DATA"),
+			"config/{service}/dev.toml names a home of its own; a per-service \
+			 home is a second box, and the one binary would write two."
 		);
 	}
 	let node = read_env("config/talebox/dev.toml");
 	assert!(
-		node.contains_key("POOL_FOLDER"),
-		"and the node overrides it"
+		!node.contains_key("TALEBOX_DATA"),
+		"and the node inherits the lane's home rather than naming its own"
 	);
 	for service in CARRIED {
 		assert!(
-			!node.contains_key(&format!("{}_POOL_FOLDER", service.to_uppercase())),
-			"one pool per box, not per service"
+			!node.contains_key(&format!("{}_TALEBOX_DATA", service.to_uppercase())),
+			"one home per box, not per service"
 		);
 	}
 }
@@ -370,37 +374,21 @@ fn the_one_binary_carries_tavlas_own_box() {
 	}
 }
 
-/// **The path names the shipped config still sets and no code reads.**
+/// **The retired path names — empty, and the mechanism kept.**
 ///
-/// The box's filesystem is its home now (`common::home`): a service's spine,
-/// its savefile, its folders, the one pool and the one log are `<home>` plus
-/// a name, so every per-file and per-folder name below is gone as a *reader*.
-/// `config/talebox/dev.toml` still carries the lines.
-///
-/// **A named, temporary exclusion** — the shipped configs are another
-/// lane's, and a harness that quietly dropped lines out of them would be two
-/// lanes editing one file. So this list is the audit saying "yes, I see
-/// them, they are on their way out" rather than a hole in the check: each
-/// row must still be in the shipped file and still be absent from the
-/// table, so the day that lane lands, this fails and the list is deleted
-/// with it.
-const RETIRED: [&str; 15] = [
-	"AUTH_DB_PATH",
-	"AUTH_POOL_DATASET",
-	"CHUNK_DB_PATH",
-	"CHUNK_POOL_DATASET",
-	"DB_PATH_LOG",
-	"KURJI_CACHE_FOLDER",
-	"KURJI_DB_PATH",
-	"KURJI_MEDIA_FOLDER",
-	"KURJI_POOL_DATASET",
-	"LANLI_DB_PATH",
-	"POOL_FOLDER",
-	"POCKET_DIR",
-	"PROGRA_DB_PATH",
-	"TAVLA_DATA_FOLDER",
-	"TAVLA_POOL_DATASET",
-];
+/// The shipped configs are another lane's, and a harness that quietly dropped
+/// lines out of them would be two lanes editing one file. So this list was the
+/// audit saying "yes, I see them, they are on their way out" rather than a
+/// hole in the check: each row had to still be in the shipped file and still
+/// be absent from the table, so the day the config lane landed, this failed
+/// and the row went with it. That day came (2026-10-04): the home-relative
+/// redesign landed, `config/talebox/dev.toml` names no path at all — a box's
+/// filesystem is its home (`common::home`), and a service's spine, its
+/// savefile, its folders, the one pool and the one log are that home plus a
+/// name — and every row went with it. The list stays empty so the next name of
+/// that shape has the place it goes, and the two directions below keep
+/// checking it.
+const RETIRED: [&str; 0] = [];
 
 /// The harness's one env table (`node::env_for`) against the shipped
 /// `config/talebox/dev.toml` — the guard docs/dedup_2026-08-30.md 1.1 asks
@@ -424,10 +412,9 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 		.map(|(key, _)| key)
 		.collect();
 
-	// Shipped → harness. Three deliberate gaps: `URL` keys (the suites dial
+	// Shipped → harness. Two deliberate gaps: `URL` keys (the suites dial
 	// sockets directly, and a test box must never inherit the dev lane's
-	// addresses), the optional slepau this lane never builds, and [`RETIRED`]
-	// — the path names the shipped file still sets and nothing reads.
+	// addresses), and the optional slepau this lane never builds.
 	let optional = ["SAMN_", "ZARCI_"];
 	for key in dev.keys() {
 		if key.contains("URL")
@@ -1110,8 +1097,13 @@ fn every_shipped_config_key_is_declared_somewhere() {
 			}
 		}
 	}
+	// A floor, not a count: its job is to catch a walk that has stopped
+	// finding things. It sat at 100 while the per-path names were still
+	// shipped; the home-relative migration deleted about sixty of them (a
+	// box's paths are its home plus a name now, docs/data_dir.md), so it
+	// sits just under what is left.
 	assert!(
-		checked > 100,
+		checked > 50,
 		"only {checked} keys were read; the walk has drifted and this test is \
 		 asserting nothing"
 	);
@@ -1395,19 +1387,22 @@ fn is_read(before: &str) -> bool {
 	false
 }
 
-/// **The names that are files or ports are per-service, and the shared
-/// files are not** — the two halves of the same rule, pinned by name.
+/// **A port is per-service, and there are no shared-file names left.**
 ///
-/// The first list is what `talebox::serve::check_collisions` refuses to boot
-/// without: two carried services holding one of these is silent data loss or
-/// a failed bind.
+/// `SOCKET` and `URL` are what `talebox::serve::check_collisions` refuses to
+/// boot without: two carried services holding one of these is a failed bind.
 ///
-/// The second is the finding that came out of sorting them. `DEVICES_PATH`
-/// reads like auth's file and is not: `auth::device::{attribute, enroll,
-/// user_of}` are called from chunk (`socket.rs`, `union.rs`, `relay.rs`), so
-/// an `AUTH_DEVICES_PATH` would give auth one registry and chunk another,
-/// and a device enrolled through one door would be invisible at the other.
-/// Every name below it is the same shape: one file, whoever is asking.
+/// The second list here used to pin the *shared files* — the device registry,
+/// the revocation table and its carried watermark, the push registry, the
+/// knobs file, the pool, the activity log — as `Scope::Box`, because "one
+/// file, whoever is asking" was the finding that came out of sorting them:
+/// `auth::device::{attribute, enroll, user_of}` are called from chunk
+/// (`socket.rs`, `union.rs`, `relay.rs`), so an `AUTH_DEVICES_PATH` would give
+/// auth one registry and chunk another, and a device enrolled through one
+/// door would be invisible at the other. None of those names exists any more:
+/// a box's filesystem is its home (`pool/src/home.rs::home`, docs/data_dir.md),
+/// so every one of them is that home plus a name and there is no spelling left
+/// for a config to disagree about. The finding became structural.
 #[test]
 fn files_and_ports_are_per_service_and_the_shared_files_are_not() {
 	use common::conf::Scope;
@@ -1416,27 +1411,12 @@ fn files_and_ports_are_per_service_and_the_shared_files_are_not() {
 			.unwrap_or_else(|| panic!("config/names.toml should declare {name}"))
 			.scope
 	};
-	for name in ["DB_PATH", "POOL_DATASET", "SOCKET", "URL"] {
+	for name in ["SOCKET", "URL"] {
 		assert_eq!(
 			scope_of(name),
 			Scope::Service,
-			"{name} is a file or a port \u{2014} two carried services sharing \
-			 one is data loss or a failed bind"
-		);
-	}
-	for name in [
-		"DEVICES_PATH",
-		"REVOKED_PATH",
-		"PUSH_PATH",
-		"KNOBS_PATH",
-		"POOL_FOLDER",
-		"DB_PATH_LOG",
-	] {
-		assert_eq!(
-			scope_of(name),
-			Scope::Box,
-			"{name} is one file for the whole box; a prefixed second copy of it \
-			 is two answers to a question that has one"
+			"{name} is a port \u{2014} two carried services sharing one is a \
+			 failed bind"
 		);
 	}
 }

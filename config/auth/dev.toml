@@ -1,5 +1,2 @@
-POOL_DATASET="auth"
-DB_PATH=".tmp/auth.db.json"
-
 SOCKET="0.0.0.0:4001"
 URL="http://localhost:4001"

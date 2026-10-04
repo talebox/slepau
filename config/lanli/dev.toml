@@ -1,8 +1,6 @@
 # lanli's dev lane (`dev service lanli`). The one binary reads the same
 # names with the LANLI_ prefix from config/talebox/*.toml, once it
 # carries the librarian.
-DB_PATH=".tmp/lanli.db.json"
-
 SOCKET="0.0.0.0:4009"
 URL="http://localhost:4009"
 

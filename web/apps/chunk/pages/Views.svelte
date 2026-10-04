@@ -13,7 +13,6 @@
 	import Alarms from "./Alarms.svelte";
 	import Clock from "./Clock.svelte";
     import Table from "../comps/Table.svelte";
-    import Emojis from "@comps/Emojis.svelte";
     import TableHtml from "../comps/TableHTML.svelte";
     import Conflicts from "./Conflicts.svelte";
 	import Trash from "./Trash.svelte";
@@ -46,14 +45,11 @@
 	<Route path="calendar" component={Calendar} />
 	<Route path="alarms" component={Alarms} />
 	<Route path="clock" component={Clock} />
-	<!-- Both of these open with a control at 0,0 — a row button, a search field
-	     — and neither is chunk's to indent (one is shared with the editor, one
-	     is common), so the route drops them below the gear (docs/ui/chrome.md). -->
+	<!-- The table opens with its row button at 0,0 — not chunk's to indent
+	     (it is shared with the editor), so the route drops it below the gear
+	     (docs/ui/chrome.md). -->
 	<Route path="table">
 		<div class="notch-drop"><TableHtml /></div>
-	</Route>
-	<Route path="emoji">
-		<div class="notch-drop"><Emojis /></div>
 	</Route>
 
 	<Route path="conflicts" component={Conflicts} />

@@ -300,9 +300,13 @@ routing, storage or asset resolution must be verified under `--bundled`.
 Web (inside `web/`, uses yarn + Parcel):
 
 ```sh
-yarn watch    # parcel watch --public-url /web
+yarn watch    # parcel watch --public-url /web, the default targets
 yarn build    # production build, no source maps
 ```
+
+The default set is `web/targets.js`'s: every app but the demo-only `zarci`
+(the store nothing uses yet, owner 2026-10-04) — `yarn watch:all` and
+`yarn build:all`, or `build web --all`, carry it for the demo road.
 
 Agents: assume the user has `dev up` running — its `yarn watch` already
 rebuilds on every change, so **don't run `agent web` just to check UI
@@ -318,9 +322,10 @@ cache is stale — `rm -rf .parcel-cache dist` and build again.
 Parcel targets are defined per-app in `web/package.json` (`login`, `auth`,
 `chunk`, `talebox`, `emojis`, `samn`, `kurji`, `tavla`, `zarci`, `play`,
 `shell`); vreji has no target of its own — it is only ever an island, loaded
-by `shell` (`web/common/stores/islands.js`). `web/common/optics/gen/` is
-generated and gitignored: run `optics render` once after a fresh clone,
-before `build web` or `atlas render`.
+by `shell` (`web/common/stores/islands.js`). `zarci`'s target is the demo
+road's alone — `web/targets.js` keeps it out of the default build.
+`web/common/optics/gen/` is generated and gitignored: run `optics render`
+once after a fresh clone, before `build web` or `atlas render`.
 
 ## Working with the user
 

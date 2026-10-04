@@ -582,7 +582,9 @@ keeps its views and `Conflicts.svelte` as **the** inbox, badged by the chrome.
 into the identity popover. **auth**: ad-hoc role colors and the ceremonies'
 long theory (→ `/app/fed/how`); its state-aware home stays, and it gains the
 federation map. **vreji**: island; the truth the safety line reads. **samn**
-and **zarci**: not islands — `optional`, off the front door, standalone doors.
+and **zarci**: not islands — `optional`, off the front door, standalone doors;
+the store is not in the default web build either (`web/targets.js`), so its
+page rides only the demo road.
 **login**: not an island — the threshold, crossed before the shell exists, and
 **achromatic**. **emojis**: its picker already lives at `web/common/comps/Emojis.svelte`.
 **talebox**: the guest door, the shell entry and the home island.
@@ -684,7 +686,7 @@ deleted, one line each: id, what, where. A finding whose fix landed is marked
 **The non-kurji surfaces** (audited 2026-09-21; vreji was sound, its one defect — the loop outliving the room — fixed):
 - **C1** chunk's default editor throws on open, so tapping a note does nothing: a create's `init` versus the store's `init_with` — `web/apps/chunk/comps/FieldEditor.svelte`
 - **T1** tavla's ✕ deletes a message for the whole room, no confirm, no authorship check — `web/apps/tavla/UserMessage.svelte`
-- **Z1** zarci's checkout has no handler · **Z2** the cart seeds one item and forgets on reload · **Z3** product photos come from someone else's server · **Z5** the standalone doors have no way home or sign-out — `web/apps/zarci/Cart.svelte`, `web/apps/samn/Index.svelte`
+- **Z1** zarci's checkout has no handler · **Z2** the cart seeds one item and forgets on reload · **Z3** product photos come from someone else's server · **Z5** the standalone doors have no way home or sign-out — `web/apps/zarci/Cart.svelte`, `web/apps/samn/Index.svelte`. The store is not in the default build (owner, 2026-10-04) — these are the demo's surfaces, carried only by `build web --all`.
 - **T3** tavla's room never says the bot answers only when named · **T5** an upload failure is a tooltip — `web/apps/tavla/App.svelte`
 - **C2** chunk's card halves are invisible on touch · **C3** a field save never reaches the chrome's tick · **C4** a new note needs the box · **C5** a dropped socket is "Not saved" and never retried · **C6** the offline notes list is imported but unrouted — `web/apps/chunk/pages/Well.svelte`
 - Fixed since: T2, S1–S3, V1, E1–E2, P1–P2.

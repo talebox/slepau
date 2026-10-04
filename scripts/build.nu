@@ -49,6 +49,12 @@ export def dacru_out_dir [target: string = ""]: nothing -> string {
 # `web/dist` is already newer than every source — a no-op rebuild still
 # costs ~5s and cascades into `app_dist` + a cargo rebuild.
 #
+# The default set is `web/targets.js`'s: every target but the demo-only ones
+# (`zarci`, a store nothing uses yet). `--all` carries them, which is the
+# demo road — `dev node --features samn,zarci` asks for it. The skip is
+# conditional on that too, so a default build of a dist carrying the store
+# rebuilds without it (and vice versa) rather than calling it up to date.
+#
 # Env: `load_env` only — the UI build consumes REGEX_* (regex.toml) and
 # APP_VERSION/APP_BUILD_TIME, full stop. The prod/dev service config
 # (K_FAMILY, POOL_*, DB_*) is irrelevant to parcel, so `load_env_prod` is
@@ -70,9 +76,19 @@ def lint_islands [] {
 	}
 }
 
-export def "build web" [] {
+export def "build web" [--all] {
 	load_env
 	lint_islands
+
+	# Who rides: the default targets, or every one with `--all` (`web/targets.js`
+	# is the one list). A dist already carrying the store is not "up to date"
+	# for a default build, and one without it is not up to date for `--all`.
+	let names = (^node web/targets.js ...(if $all { [--all] } else { [] }) --names
+		| str trim | split row " ")
+	if ($names | is-empty) {
+		error make --unspanned {msg: "build web: web/targets.js named no targets"}
+	}
+	let want_store = ("zarci" in $names)
 
 	if ("web/dist" | path exists) {
 		let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
@@ -81,7 +97,8 @@ export def "build web" [] {
 			| sort
 			| last)
 		let dist_built = (ls -af web/dist | get modified | sort | last)
-		if ($dist_built | into datetime) >= ($newest_src | into datetime) {
+		let have_store = ("web/dist/zarci" | path exists)
+		if (($dist_built | into datetime) >= ($newest_src | into datetime)) and ($want_store == $have_store) {
 			print "web/dist is up to date."
 			return
 		}
@@ -97,10 +114,11 @@ export def "build web" [] {
 	}
 
 	# Generated package.json: distDir → ../dist/<target> (--dist-dir can't
-	# override per-target distDir, so this is the only way).
+	# override per-target distDir, so this is the only way). Only the targets
+	# `names` named, so the default bundle simply has no zarci entry to build.
 	let pkg = (open web/package.json)
 	mut targets = {}
-	for key in ($pkg.targets | columns) {
+	for key in $names {
 		$targets = ($targets | upsert $key ($pkg.targets | get $key | update distDir $"../dist/($key)"))
 	}
 	$pkg | upsert targets $targets | to json | save -f web/.prod_build/package.json

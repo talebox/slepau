@@ -223,14 +223,18 @@ export def "dev up" [
 		# and `dev down` nothing to kill). So the setsid'd shell writes its
 		# own `$$` (which `exec yarn` keeps as both PID and PGID), and `dev
 		# down`'s `kill -$pid` reaches the whole group, parcel included.
-		^sh -c $"cd '($root)/web' && setsid sh -c 'echo \$\$ > ($run)/web.pid; exec yarn watch' > '($run)/web.log' 2>&1 &"
+		# The demo's store page is not in the default watch, so its feature asks
+		# for the full target set (`web/targets.js`).
+		let watch = (if ($features | str contains "zarci") { "yarn watch:all" } else { "yarn watch" })
+		^sh -c $"cd '($root)/web' && setsid sh -c 'echo \$\$ > ($run)/web.pid; exec ($watch)' > '($run)/web.log' 2>&1 &"
 		print "[dev] web watch started"
 	}
 
 	# `dev up --node` runs the one binary, which serves `web/dist` on :4000
-	# (nginx serves `dist_watch` on :8000). Ensure the prod build is fresh.
+	# (nginx serves `dist_watch` on :8000). Ensure the prod build is fresh —
+	# with the store page only when its feature is asked for (`web/targets.js`).
 	if $node {
-		build web
+		if ($features | str contains "zarci") { build web --all } else { build web }
 	}
 
 	# Built, then spawned — a background `cargo run` hides its compile
@@ -546,7 +550,8 @@ export def "dev service" [name: string, --release] {
 #   dev node                          # NODE_FEATURES ride by default (front-routed)
 #   dev node --features samn,zarci    # add the radio and the store (the
 #                                     # radio rides samn's own `samn/radio`,
-#                                     # forwarded by `slepau/talebox/Cargo.toml`)
+#                                     # forwarded by `slepau/talebox/Cargo.toml`;
+#                                     # the store's page rides `build web --all`)
 #   dev node --features ''            # the bare build, for a feature-off check
 export def "dev node" [--release, --features: string = $NODE_FEATURES] {
 	load_env_dev
@@ -561,8 +566,9 @@ export def "dev node" [--release, --features: string = $NODE_FEATURES] {
 	$env.TALEBOX_FIRST_BOOT = "0"
 
 	# The binary serves `web/dist` on :4000 (nginx serves `dist_watch` on
-	# :8000); ensure the prod build is fresh.
-	build web
+	# :8000); ensure the prod build is fresh. The store page is not in the
+	# default dist, so asking for its feature asks for the full target set.
+	if ($features | str contains "zarci") { build web --all } else { build web }
 
 	node_dirs
 

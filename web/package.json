@@ -4,9 +4,11 @@
   "source": "src/index.html",
   "browserslist": "> 0.5%, last 2 versions, not dead",
   "scripts": {
-    "start": "parcel serve --host 0.0.0.0 --port 4005",
-    "watch": "parcel watch --public-url /web",
-    "build": "parcel build --public-url /web --no-source-maps",
+    "start": "parcel serve --host 0.0.0.0 --port 4005 $(node targets.js)",
+    "watch": "parcel watch --public-url /web $(node targets.js)",
+    "watch:all": "parcel watch --public-url /web $(node targets.js --all)",
+    "build": "parcel build --public-url /web --no-source-maps $(node targets.js)",
+    "build:all": "parcel build --public-url /web --no-source-maps $(node targets.js --all)",
     "test": "node --test \"common/**/*.test.js\" \"apps/**/*.test.js\" lint_islands.test.js"
   },
   "devDependencies": {

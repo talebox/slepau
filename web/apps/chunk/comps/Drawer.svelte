@@ -54,9 +54,6 @@
   <button class="menu" on:click={() => navigate(at("/table/"))}>
     Table</button
   >
-  <button class="menu" on:click={() => navigate(at("/emoji/"))}>
-    Emoji</button
-  >
 
   <button class="menu" on:click={() => navigate(at("/well/"))}>
     <!-- <span class="icon">🕳️</span>  -->

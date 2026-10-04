@@ -348,12 +348,6 @@
 	}
 	// `share_origin`, not `location`: in the app the page's origin is the
 	// webview's, and a share link built from it is a link nobody else can open.
-	function share_live() {
-		navigator.clipboard.writeText(`${share_origin()}/preview/${_id}`).then(
-			() => notifications.add(`Preview link copied${carries()}`),
-			() => notifications.addError("Couldn't copy, select it by hand."),
-		);
-	}
 	function share_static() {
 		navigator.clipboard.writeText(`${share_origin()}/page/${_id}`).then(
 			() => notifications.add(`Public page link copied${carries()}`),
@@ -947,20 +941,6 @@
 				</div>
 			</div>
 			<div class="side-actions">
-				<button
-					class="action share icon"
-					title="Copy Live Page Link"
-					on:click={share_live}
-				>
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8zM1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"
-						/>
-						<path
-							d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4.5 8a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0z"
-						/>
-					</svg>
-				</button>
 				<button
 					class="action share icon"
 					title="Copy Static Page Link"

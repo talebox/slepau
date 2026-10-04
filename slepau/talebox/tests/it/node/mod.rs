@@ -120,6 +120,8 @@ pub struct Ports {
 	pub kurji: u16,
 	pub tavla: u16,
 	pub vreji: u16,
+	pub lanli: u16,
+	pub progra: u16,
 	pub web: u16,
 }
 
@@ -131,6 +133,8 @@ impl Ports {
 			kurji: free_port(),
 			tavla: free_port(),
 			vreji: free_port(),
+			lanli: free_port(),
+			progra: free_port(),
 			web: free_port(),
 		}
 	}
@@ -158,6 +162,12 @@ impl Ports {
 /// of them. `TOKIO_WORKER_THREADS` is not in the shipped config at all: it
 /// is the test lane's cap on a runtime that would otherwise size itself to
 /// the machine (see the table's comment on it).
+///
+/// `LANLI_*`/`PROGRA_*` are here for the other lane: a box built with
+/// `--features lanli,progra` carries two more services, and without a
+/// socket, a DB, a cache and a dataset apiece they would all take `Conf`'s
+/// defaults and `check_collisions` would refuse the boot. The bare lane
+/// reads none of them.
 ///
 /// `TALEBOX_FIRST_BOOT` defaults to "0" because every consumer skips the
 /// gate; [`Spawn::start`] overrides it when a ceremony is the point.
@@ -214,6 +224,19 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("TAVLA_POOL_DATASET", "tavla".to_owned()),
 		("TAVLA_DATA_FOLDER", p("tavla")),
 		("VREJI_SOCKET", s(ports.vreji)),
+		// lanli and progra are carried under `--features lanli,progra`, and
+		// without their names a box built with them boots on `Conf`'s
+		// defaults — one `db.json`, one `cache.json` and one `:4000` socket
+		// for two services — and `check_collisions` refuses it. The bare
+		// lane never looks, which is exactly why nobody did.
+		("LANLI_SOCKET", s(ports.lanli)),
+		("LANLI_POOL_DATASET", "lanli".to_owned()),
+		("LANLI_DB_PATH", p("lanli.db.json")),
+		("LANLI_CACHE_PATH", p("lanli.cache.json")),
+		("PROGRA_SOCKET", s(ports.progra)),
+		("PROGRA_POOL_DATASET", "progra".to_owned()),
+		("PROGRA_DB_PATH", p("progra.db.json")),
+		("PROGRA_CACHE_PATH", p("progra.cache.json")),
 		("TALEBOX_WEB_SOCKET", s(ports.web)),
 		("TALEBOX_WEB_DIST", p("dist")),
 		("TALEBOX_FIRST_BOOT", "0".to_owned()),
@@ -529,6 +552,8 @@ impl Spawn {
 				kurji: node.ports.kurji,
 				tavla: node.ports.tavla,
 				vreji: node.ports.vreji,
+				lanli: node.ports.lanli,
+				progra: node.ports.progra,
 				web: node.ports.web,
 			},
 			env: node.env.clone(),

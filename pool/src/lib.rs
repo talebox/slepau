@@ -136,7 +136,8 @@ use crate::{
 
 lazy_static! {
 	/// Where sealed blobs and heads live.
-	pub static ref POOL_FOLDER: String = env::var("POOL_FOLDER").unwrap_or_else(|_| "pool".into());
+	pub static ref POOL_FOLDER: String =
+		env::var("POOL_FOLDER").unwrap_or_else(|_| default_pool_folder());
 	/// The symmetric sealing key, minted at pool open. Escrow object #0.
 	pub static ref K_FAMILY: String = env::var("K_FAMILY").unwrap_or_else(|_| "keys/family.k".into());
 	/// The node's Ed25519 signing key, minted at pool open. Heads sign with
@@ -172,6 +173,17 @@ lazy_static! {
 	pub static ref POOL_HOUSEHOLD: String = env::var("POOL_HOUSEHOLD").unwrap_or_else(|_| "home".into());
 }
 
+/// Where a pool lands when `POOL_FOLDER` is unset: the bare folder, beside
+/// whoever started the process. This crate's own answer — it is used by tools
+/// that have no box to sit beside.
+///
+/// **`common::utils`'s default is deliberately the other one** (beside the
+/// unscoped `DB_PATH`, `.tmp/chunk_pool` rather than a bare `pool` in whatever
+/// directory a `run_*` script started from). One env name with two defaults is
+/// a name with two answers, so both are pinned together in
+/// `common::utils::tests::a_pool_lands_beside_the_db_it_seals`.
+pub fn default_pool_folder() -> String { "pool".into() }
+
 /// The family's standard keyring — what `escrow seal` carries when nobody
 /// names secrets, and what first boot escrows. One list, one place, because
 /// a kit that rebuilds the estate but not the ability to ship the family a
@@ -181,6 +193,12 @@ lazy_static! {
 /// `(name, path)` pairs; the name is the filename the kit stores it under.
 /// Paths that don't exist are still listed — the caller decides whether
 /// absent is skippable (a kit takes what's there) or fatal (a ceremony).
+///
+/// A kit is held by the publisher, so it carries the publisher's half,
+/// `K_RELEASE` — but a family node holds only `release.pub`
+/// (`docs/talebox_recovery.md`: the secret "does not belong on a family
+/// node"). The two are listed here because the *ceremony* decides, not this
+/// list.
 pub fn default_keyring(family: &Path, node: &Path) -> Vec<(String, PathBuf)> {
 	let paths: Vec<PathBuf> = vec![
 		env::var("K_SECRET")

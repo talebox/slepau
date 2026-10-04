@@ -24,9 +24,10 @@ pub(crate) fn read(rest: &str) -> String {
 /// **Every `.rs` in the workspace**, as `(repo-relative path, text)`.
 ///
 /// For the audits that ask "does anything still do X?" — a question a grep
-/// answers in a shell and nothing answers in CI. Skips `target/` and the
-/// app's own workspace, which are build output and not this workspace's
-/// source.
+/// answers in a shell and nothing answers in CI. Skips `target/` and
+/// `node_modules/`, which are build output and vendored bytes rather than
+/// this workspace's source; the app's own workspace is walked, because its
+/// Rust reads this repo's env names like any other reader.
 pub(crate) fn rust_sources() -> Vec<(String, String)> {
 	fn walk(dir: &PathBuf, root: &PathBuf, out: &mut Vec<(String, String)>) {
 		let Ok(entries) = fs::read_dir(dir) else {
@@ -37,10 +38,7 @@ pub(crate) fn rust_sources() -> Vec<(String, String)> {
 			let name = entry.file_name();
 			let name = name.to_string_lossy();
 			if path.is_dir() {
-				if matches!(
-					name.as_ref(),
-					"target" | ".git" | "node_modules" | "app" | ".tmp"
-				) {
+				if matches!(name.as_ref(), "target" | ".git" | "node_modules" | ".tmp") {
 					continue;
 				}
 				walk(&path, root, out);

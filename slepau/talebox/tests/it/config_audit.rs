@@ -18,7 +18,7 @@
 //! `.tmp/node` pool and a port in the 400x block.
 
 use std::{
-	collections::{BTreeSet, HashMap},
+	collections::{BTreeMap, BTreeSet, HashMap},
 	fs,
 };
 
@@ -385,7 +385,9 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 		kurji: 3,
 		tavla: 4,
 		vreji: 5,
-		web: 6,
+		lanli: 6,
+		progra: 7,
+		web: 8,
 	};
 	let table: BTreeSet<String> = node::env_for(std::path::Path::new("/x"), &ports)
 		.into_iter()
@@ -394,8 +396,8 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 
 	// Shipped → harness. Two deliberate gaps: `URL` keys (the suites dial
 	// sockets directly, and a test box must never inherit the dev lane's
-	// addresses), and the optional slepau the test build doesn't carry.
-	let optional = ["SAMN_", "ZARCI_", "LANLI_", "PROGRA_"];
+	// addresses), and the optional slepau this lane never builds.
+	let optional = ["SAMN_", "ZARCI_"];
 	for key in dev.keys() {
 		if key.contains("URL") || optional.iter().any(|p| key.starts_with(p)) {
 			continue;
@@ -1108,6 +1110,229 @@ fn every_declared_name_is_a_name_something_reads() {
 		 A declaration nothing reads is the same lie as config nothing reads \
 		 \u{2014} take the row out, or find where the read went."
 	);
+}
+
+/// **A name read by shipped code and declared nowhere is refused.**
+///
+/// The two directions above both start from a table: a config key must be
+/// declared ([`every_shipped_config_key_is_declared_somewhere`]) and a
+/// declared name must be read ([`every_declared_name_is_a_name_something_reads`]).
+/// Neither catches the leak this closes — a name *read* by shipped code that no
+/// table knows. That is how `config/names.toml` stopped being "every env name
+/// this repo reads": `TALEBOX_DIRECTORY`, `DACRU_FRESH_MS`, the
+/// `TALEBOX_HEAL_*` family, `TALEBOX_CLAIM_MAX_BYTES` and a `LASNA_*` that
+/// skipped the list were all read and undeclared, and nothing failed.
+///
+/// A name passes if `config/names.toml` declares it, or if it is in
+/// [`NOT_CONFIGURATION`] with a reason. Nothing else — and the reason is the
+/// point, because a name that is read and not configuration is a decision
+/// somebody made, not an absence nobody noticed.
+///
+/// Two holes, both named rather than hidden: a name bound to a local before the
+/// read (`let key = "…"; env::var(key)`, which the `IT_*`/`MATRIX_*` harnesses
+/// do with names only they read) and a new wrapper whose name nobody added to
+/// [`READ_HELPERS`].
+#[test]
+fn every_env_name_shipped_code_reads_is_declared() {
+	let roots = [
+		"common/",
+		"pool/",
+		"client/",
+		"dacru/",
+		"slepau/",
+		"app/src-tauri/",
+	];
+	let excluded: HashMap<&str, &str> = NOT_CONFIGURATION.into_iter().collect();
+	let declared: BTreeSet<&str> = common::conf::names()
+		.iter()
+		.map(|name| name.name.as_str())
+		.collect();
+
+	let mut reads: BTreeMap<String, String> = BTreeMap::new();
+	let mut sites = 0;
+	for (path, text) in crate::audit::rust_sources() {
+		if !roots.iter().any(|root| path.starts_with(root)) {
+			continue;
+		}
+		for name in read_names(&text) {
+			sites += 1;
+			reads.entry(name).or_insert_with(|| path.clone());
+		}
+	}
+	assert!(
+		sites > 150 && reads.len() > 100,
+		"only {sites} reads over {} names were found; the walk has drifted \
+		 and this test is asserting nothing",
+		reads.len()
+	);
+
+	// An exclusion that nothing reads, or that the table also declares, is
+	// this file's own lie — the list is only worth having if it is true.
+	for (name, reason) in NOT_CONFIGURATION {
+		assert!(
+			reads.contains_key(name),
+			"config_audit excludes {name} ({reason}), but no shipped source \
+			 reads it any more \u{2014} take the entry out"
+		);
+		assert!(
+			!declared.contains(name),
+			"config_audit excludes {name} and config/names.toml declares it: \
+			 pick one"
+		);
+	}
+
+	let undeclared: Vec<String> = reads
+		.iter()
+		.filter(|(name, _)| {
+			!declared.contains(name.as_str()) && !excluded.contains_key(name.as_str())
+		})
+		.map(|(name, path)| format!("{name} (read in {path})"))
+		.collect();
+	assert!(
+		undeclared.is_empty(),
+		"shipped code reads names config/names.toml does not declare:\n{}\n\n\
+		 Declare each name in config/names.toml, or add it to this file's \
+		 NOT_CONFIGURATION with the reason it is not configuration.",
+		undeclared.join("\n")
+	);
+}
+
+/// The callees that take an environment name as their argument. `var`/`var_os`
+/// is [`Conf`]'s rule and every service's own helper over it; the rest are the
+/// local wrappers this tree reads through (`talebox::heal::number`,
+/// `blob::parse`, `lanli::groups::num`, `first_boot::env_or`). A read that goes
+/// through a new wrapper is checked the day its name is added here.
+const READ_HELPERS: [&str; 6] = ["var", "var_os", "number", "parse", "num", "env_or"];
+
+/// **Names read by shipped code that are deliberately not configuration.**
+///
+/// Every one is a real read and none belongs in `config/names.toml`: a
+/// harness's own handshake, cargo's or a build script's variable, the operating
+/// system's, or a name a unit test invents. The list is the point — each entry
+/// writes down *why* the absence is a decision, so the next reader doesn't have
+/// to guess whether it was a leak.
+const NOT_CONFIGURATION: [(&str, &str); 31] = [
+	// A harness's own, set and read by test code alone.
+	(
+		"BLIND_PROGRA_SIDECAR",
+		"the blind-anchor progra suite's own sidecar",
+	),
+	("IT_ADOPT_DATA", "an IT_* name, the adopt suite's own"),
+	("IT_ADOPT_DIR", "an IT_* name, the adopt suite's own"),
+	("IT_ADOPT_UNDO", "an IT_* name, the adopt suite's own"),
+	("IT_DACRU_DATA", "an IT_* name, the ingest suite's own"),
+	("IT_DACRU_DIR", "an IT_* name, the ingest suite's own"),
+	("IT_LANLI", "an IT_* name, the lanli suite's own"),
+	("IT_PROGRA", "an IT_* name, the progra suite's own"),
+	(
+		"LANLI_BLIND_SERVE",
+		"the blind-anchor filing suite's own sidecar",
+	),
+	("MATRIX_SEED", "a MATRIX_* name, the federation soak's own"),
+	("MATRIX_SOAK", "a MATRIX_* name, the federation soak's own"),
+	(
+		"TALEBOX_DIR_CHILD",
+		"the port lease's child-spawn handshake",
+	),
+	(
+		"TALEBOX_PORT_CHILD",
+		"the port lease's child-spawn handshake",
+	),
+	("TALEBOX_TEST_PORT_BLOCK", "the port lease's block selector"),
+	(
+		"KURJI_RESTORE_DIR",
+		"an #[ignore]d sidecar test's scratch dir",
+	),
+	(
+		"PROFILE_MP",
+		"kurji's evidence-corpus profiling input, set by hand",
+	),
+	(
+		"PROFILE_PHOTO",
+		"kurji's evidence-corpus profiling input, set by hand",
+	),
+	("DB_PATH_CONFTEST", "a name conf.rs's own unit test invents"),
+	("EMPTY_CONFTEST", "a name conf.rs's own unit test invents"),
+	(
+		"NOBODY_SETS_THIS_CONFTEST",
+		"a name conf.rs's own unit test invents",
+	),
+	// The operating system's and cargo's — a box's config never answers them.
+	("HOME", "the OS's, read for dacru's default folders"),
+	("PATH", "the OS's, read to find a tool"),
+	("USER", "the OS's, read by the port lease's lock name"),
+	("XDG_DATA_HOME", "the OS's, dacru's data-dir fallback"),
+	("XDG_CONFIG_HOME", "the OS's, dacru's config-dir fallback"),
+	("NOTIFY_SOCKET", "systemd's, dacru's daemon readiness"),
+	("CARGO_MANIFEST_DIR", "cargo's, read by build scripts"),
+	(
+		"CARGO_FEATURE_EMBED_WEB",
+		"cargo's, the talebox build script's feature probe",
+	),
+	(
+		"CARGO_TARGET_DIR",
+		"cargo's, a test finds the built binary with it",
+	),
+	("OUT_DIR", "cargo's, read by build scripts"),
+	("TARGET", "cargo's, read by the app's build script"),
+];
+
+/// Every environment name `text` reads, by the literals this table reads
+/// through: `env::var`/`env::var_os` any path, [`READ_HELPERS`]' names, and
+/// `Conf::var(SERVICE, "NAME")`'s second argument. Comment lines are skipped
+/// so this file's own prose is not mistaken for a read.
+fn read_names(text: &str) -> Vec<String> {
+	let mut out = vec![];
+	for raw in text.lines() {
+		if raw.trim_start().starts_with("//") || raw.trim_start().starts_with('*') {
+			continue;
+		}
+		let mut at = 0;
+		while let Some(open) = raw[at..].find('"') {
+			let open = at + open;
+			let Some(close) = raw[open + 1..].find('"') else {
+				break;
+			};
+			let close = open + 1 + close;
+			let name = &raw[open + 1..close];
+			if env_shaped(name) && is_read(&raw[..open]) {
+				out.push(name.to_owned());
+			}
+			at = close + 1;
+		}
+	}
+	out
+}
+
+/// Shaped like an environment name — `FOO`, `DB_PATH`, never `AUTH_` or
+/// `lowercase`.
+fn env_shaped(name: &str) -> bool {
+	name.len() >= 3
+		&& name.starts_with(|c: char| c.is_ascii_uppercase())
+		&& !name.ends_with('_')
+		&& name
+			.chars()
+			.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Is the text immediately before a name literal a read of it?
+fn is_read(before: &str) -> bool {
+	let before = before.trim_end();
+	if let Some(head) = before.strip_suffix('(') {
+		let start = head
+			.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+			.map_or(0, |i| i + 1);
+		return READ_HELPERS.contains(&head[start..].rsplit("::").next().unwrap_or(""));
+	}
+	// `Conf::var(SERVICE, "NAME")` — the name is the second argument, so the
+	// callee test above can't see it.
+	if before.ends_with(',')
+		&& let Some(mut at) = before.rfind("Conf::var(")
+	{
+		at += "Conf::var(".len();
+		return !before[at..].contains(')');
+	}
+	false
 }
 
 /// **The names that are files or ports are per-service, and the shared

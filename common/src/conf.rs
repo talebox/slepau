@@ -127,6 +127,11 @@ pub enum Scope {
 	Box,
 	/// The one binary's own — `talebox`, not a slepau it carries.
 	Node,
+	/// A client program's own — the mount, the pocket, the app. One per
+	/// person, never beside a slepau.
+	Client,
+	/// Read by a `build.rs` and baked in at compile time.
+	Build,
 	/// A test harness's, and no config file's.
 	Test,
 }

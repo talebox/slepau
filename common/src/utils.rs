@@ -766,6 +766,11 @@ mod tests {
 		// No folder to sit in: the pool crate's bare default would write
 		// into the source tree, this at least says whose it is
 		assert_eq!(default_pool_folder("db.json"), "db_pool");
+		// **And the pool crate's own answer, pinned in the same test.** One
+		// env name with two defaults is a name with two answers; they are
+		// deliberate (`pool/src/lib.rs::default_pool_folder`) and they are
+		// written down together so neither can move alone.
+		assert_eq!(pool::default_pool_folder(), "pool");
 	}
 
 	#[test]

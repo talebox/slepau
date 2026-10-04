@@ -54,10 +54,16 @@ policy. An app knows a family — never a server.
 | **mobile** | a box that drives away: never counted, never waited on |
 | **blind** | ciphertext only: never folds, serves, writes or signs |
 
-Retired on purpose: *placement doc*, *node*, *owner*, *pen*, *fence*,
-*home*, *prefix*, *stage*, *checkout*, *head*, *high-water*, *caps*,
-*order*, *copies*, *reach*, *keep*, *door*, *spread* — each named a
-mechanism this design deletes or folds into a word above.
+Retired on purpose, in the **ownership** sense this document supersedes —
+each named a mechanism of prefix ownership or of a placement doc that is
+deleted or folds into a word above: *placement doc*, *node*, *owner*,
+*pen*, *fence*, *home*, *prefix*, *stage*, *checkout*, *head*,
+*high-water*, *caps*, *order*, *copies*, *reach*, *keep*, *door*,
+*spread*. Several of these words name live machinery in a *different* sense
+and do **not** retire: a dataset that names one writer keeps the pen's
+fence (`common::fenced`, `common::stage`), a *reach* card is how a box says
+where it is, and a *door* is an address to dial. "What this supersedes, and
+what stays" below is where that line is drawn.
 
 ## The record
 

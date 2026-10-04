@@ -1,10 +1,4 @@
-use std::{
-	collections::HashMap,
-	fs,
-	num::ParseIntError,
-	path::PathBuf,
-	str::FromStr,
-};
+use std::{collections::HashMap, fs, num::ParseIntError, path::PathBuf, str::FromStr};
 
 use common::{
 	conf::Conf,

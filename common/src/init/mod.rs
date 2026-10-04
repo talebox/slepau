@@ -120,9 +120,16 @@ fn refuse_the_future(dataset: &str, err: &PoolError) -> ! {
  * `.tmp` with it, and leaves whatever was at `path` alone.
  *
  * Tavla's transcripts materialize through this
- * (`slepau/tavla/src/conversation`), and it is what to reach for before
- * copying a tmp-then-rename of your own. [`write_atomic_with`] is the same
- * dance for bytes nobody should hold all at once.
+ * (`slepau/tavla/src/conversation`), and so do the box's small files, every
+ * one of them: the record and its epoch (`common::federation`), the
+ * revocation register and the carry beside it (`common::gossip`), the knobs,
+ * auth's device and push projections, the directory's records and reach
+ * cards, samn's schedule — it is what to reach for before copying a
+ * tmp-then-rename of your own, and a module that spells one again is the
+ * drift this replaced. The pool's `store::persist` is the one other
+ * implementation, and it says why (a part name per writer, and a mode).
+ * [`write_atomic_with`] is the same dance for bytes nobody should hold all
+ * at once.
  **/
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 	write_atomic_with(path, |file| file.write_all(bytes))
@@ -238,5 +245,49 @@ mod tests {
 		})
 		.unwrap_err();
 		assert_eq!(names(&dir), vec!["chunk.db.json"], "no .tmp left behind");
+	}
+
+	/// **One atomic write on the box, and this is it.** The copies this
+	/// replaced each spelled the dance themselves, and three of them promised
+	/// durability in a comment while renaming without the fsync — a power cut
+	/// losing `fed/doc.json` or `revoked.json` is a record, or a revocation,
+	/// gone. A module that spells the rename again is the drift coming back;
+	/// the pool's `pool/src/store.rs::persist` is the one other
+	/// implementation, and it says why (a part name per writer, and a mode).
+	///
+	/// The write is what a test can see, and the two above see it. The fsync
+	/// is not: nothing here can tell a `sync_all` from its absence, so this
+	/// pins the shape — one writer, no second dance — and not the durability
+	/// itself.
+	#[test]
+	fn the_box_writes_its_small_files_through_this_one() {
+		let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."));
+		let mut checked = 0;
+		for rel in [
+			"common/src/federation.rs",
+			"common/src/gossip.rs",
+			"common/src/knobs.rs",
+			"slepau/auth/src/push.rs",
+			"slepau/auth/src/device.rs",
+			"slepau/talebox/src/directory.rs",
+			"slepau/talebox/src/fed/node.rs",
+			"slepau/samn/src/db/schedule.rs",
+		] {
+			// A crate built without its neighbours beside it has nothing to
+			// check; a file that is there and spells its own rename is the bug.
+			let Ok(text) = fs::read_to_string(root.join(rel)) else {
+				continue;
+			};
+			checked += 1;
+			for (n, line) in text.lines().enumerate() {
+				assert!(
+					!line.contains("fs::rename("),
+					"{rel}:{} renames a file of its own — land it through \
+					 `init::write_atomic` instead: {line}",
+					n + 1
+				);
+			}
+		}
+		assert!(checked > 0, "no writer file was there to check");
 	}
 }

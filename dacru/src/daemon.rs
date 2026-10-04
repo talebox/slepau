@@ -405,10 +405,19 @@ fn tidied(path: &Path) -> PathBuf {
 fn apply(plan: &Plan) -> Result<(), String> {
 	std::fs::create_dir_all(&plan.mount)
 		.map_err(|err| format!("Couldn't make {}: {err}", plan.mount.display()))?;
-	write_under(&plan.conf, &plan.conf_text)
+	// The systemd user config dir may not exist on a machine that has never
+	// had a unit, and `dacru::atomic::write` makes no parents for you.
+	for path in [&plan.conf, &plan.unit] {
+		let Some(parent) = path.parent() else {
+			continue;
+		};
+		std::fs::create_dir_all(parent)
+			.map_err(|err| format!("Couldn't make {}: {err}", parent.display()))?;
+	}
+	dacru::atomic::write(&plan.conf, plan.conf_text.as_bytes())
 		.map_err(|err| format!("Couldn't write {}: {err}", plan.conf.display()))?;
 	match &plan.own_unit {
-		Some(text) => write_under(&plan.unit, text)
+		Some(text) => dacru::atomic::write(&plan.unit, text.as_bytes())
 			.map_err(|err| format!("Couldn't write {}: {err}", plan.unit.display()))?,
 		// The package's unit already starts this binary, so let it be the
 		// one in force: a copy left here by an older install would shadow
@@ -490,42 +499,6 @@ fn home() -> PathBuf {
 	std::env::var_os("HOME")
 		.map(PathBuf::from)
 		.unwrap_or_else(|| PathBuf::from("."))
-}
-
-/// Writes a file where half of one is worse than none of it: a sibling
-/// tmp, fsync'd, then renamed over the name — so a crash mid-write leaves
-/// yesterday's file rather than a torn `DACRU_MOUNT=/hom` that every verb
-/// then dials. The parent's own fsync is best-effort: the rename already
-/// keeps the old contents whatever happens, and a filesystem that won't
-/// sync a directory shouldn't fail an install over it.
-///
-/// Wave 2 folds this into one `dacru::atomic::write` call — same
-/// tmp+fsync+rename policy, one copy of it — once that module exists.
-fn write_under(path: &Path, text: &str) -> io::Result<()> {
-	use std::io::Write as _;
-	if let Some(parent) = path.parent() {
-		std::fs::create_dir_all(parent)?;
-	}
-	// Beside the real file, so the rename is a rename and not a copy.
-	let mut tmp = path.as_os_str().to_owned();
-	tmp.push(".tmp");
-	let tmp = PathBuf::from(tmp);
-	let done = (|| -> io::Result<()> {
-		let mut file = std::fs::File::create(&tmp)?;
-		file.write_all(text.as_bytes())?;
-		file.sync_all()?;
-		std::fs::rename(&tmp, path)
-	})();
-	if let Err(err) = done {
-		std::fs::remove_file(&tmp).ok();
-		return Err(err);
-	}
-	if let Some(parent) = path.parent()
-		&& let Err(err) = std::fs::File::open(parent).and_then(|dir| dir.sync_all())
-	{
-		log::debug!("Couldn't fsync {}: {err}", parent.display());
-	}
-	Ok(())
 }
 
 // ── readiness ──────────────────────────────────────────────────────────
@@ -1099,27 +1072,32 @@ mod tests {
 		assert_eq!(std::fs::read_to_string(&asked.conf).unwrap(), conf);
 	}
 
-	/// R19: `mount.conf` is written through a tmp and a rename, so a crash
-	/// mid-write leaves the old line rather than half of the new one — and
-	/// a write that can't land leaves no tmp behind either.
+	/// R19: `mount.conf` and the unit go through `dacru::atomic::write`, which
+	/// is where the tmp-and-rename rule lives and is tested — so a crash
+	/// mid-write leaves the old line rather than half of the new one, the
+	/// settled plan above leaves no scrap, and a machine with no user config
+	/// dir yet still gets both files.
+	///
+	/// (The dance's own failure paths are `dacru/src/atomic.rs`'s tests; this
+	/// is the call site that has to have made the folder first.)
 	#[test]
 	fn a_half_written_conf_never_lands() {
 		let t = TmpDir::new("dacru_daemon", "atomic");
 		let conf = t.path().join("deep/down/mount.conf");
-		let tmp = t.path().join("deep/down/mount.conf.tmp");
-		write_under(&conf, "DACRU_MOUNT=/home/anna/tale\n").expect("the first write");
-		assert!(!tmp.exists(), "the tmp is gone once it lands");
-		write_under(&conf, "DACRU_MOUNT=/home/anna/elsewhere\n").expect("and over it");
-		assert_eq!(
-			std::fs::read_to_string(&conf).unwrap(),
-			"DACRU_MOUNT=/home/anna/elsewhere\n"
+		std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+		assert!(dacru::atomic::write(&conf, b"DACRU_MOUNT=/home/anna/tale\n").is_ok());
+		assert!(
+			!conf.with_file_name("mount.conf.tmp").exists(),
+			"no half-written file beside it"
 		);
-		assert!(!tmp.exists());
 		// A name that can't be renamed over — a folder with something in it
 		// — is an error, and still no scrap left
 		let taken = t.path().join("deep/down/taken");
 		std::fs::create_dir_all(taken.join("inside")).unwrap();
-		assert!(write_under(&taken, "no").is_err(), "can't land on a folder");
+		assert!(
+			dacru::atomic::write(&taken, b"no").is_err(),
+			"can't land on a folder"
+		);
 		assert!(
 			!t.path().join("deep/down/taken.tmp").exists(),
 			"and the tmp it tried through is cleaned up"

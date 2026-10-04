@@ -244,8 +244,9 @@ impl RevokedEdit {
 	}
 
 	/// Writes `table` with the counter moved past what was held: every
-	/// write that changes the table is a new register. Atomic —
-	/// tmp-then-rename. The counter written.
+	/// write that changes the table is a new register. Atomic, fsynced —
+	/// [`crate::init::write_atomic`], under the lock this edit holds. The
+	/// counter written.
 	pub fn write(self, table: BTreeMap<String, u64>) -> io::Result<u64> {
 		let counter = self.counter() + 1;
 		self.write_at(counter, table)?;
@@ -257,9 +258,7 @@ impl RevokedEdit {
 	pub fn write_at(self, counter: u64, table: BTreeMap<String, u64>) -> io::Result<()> {
 		let text = serde_json::to_string(&Revoked { counter, table })
 			.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-		let tmp = self.path.with_extension("tmp");
-		fs::write(&tmp, text.as_bytes())?;
-		fs::rename(&tmp, &self.path)
+		crate::init::write_atomic(&self.path, text.as_bytes())
 	}
 }
 
@@ -475,21 +474,14 @@ pub(crate) fn absorb_verified(
 		}
 	}
 	// …and only then keep the envelope verbatim, what we hand the next
-	// pocket.
-	if let Ok(text) = serde_json::to_string(signed) {
-		write_atomic(carry, text.as_bytes());
+	// pocket. Its parent is there: `RevokedEdit::open_at` above made it
+	// for the sibling it holds the lock on.
+	if let Ok(text) = serde_json::to_string(signed)
+		&& let Err(err) = crate::init::write_atomic(carry, text.as_bytes())
+	{
+		error!("[gossip] Writing {carry:?}: {err}");
 	}
 	moved
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) {
-	if let Some(parent) = path.parent() {
-		fs::create_dir_all(parent).ok();
-	}
-	let tmp = path.with_extension("tmp");
-	if let Err(err) = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path)) {
-		error!("[gossip] Writing {path:?}: {err}");
-	}
 }
 
 // ── the seams the node plane carries ────────────────────────────────────

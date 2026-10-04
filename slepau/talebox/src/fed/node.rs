@@ -36,7 +36,6 @@ use log::{debug, error, info, warn};
 use pool::{
 	Installed, Pool, PoolError, PoolResult,
 	head::{Heads, SignedHead},
-	store::part_of,
 };
 use tokio::sync::watch;
 use vreji::fed::PEER_DOWN_SECS;
@@ -1453,8 +1452,9 @@ pub(super) const MAX_CARDS: usize = 256;
 /// **The last card heard from each box**, keyed by the full 32-byte node
 /// key — never by its two-byte name, which collides across families by
 /// construction. Persisted at `<pool>/fed/reach/<hex key>.json` as the
-/// [`SignedReach`] JSON, `.part`-then-rename, so an address learned before
-/// a restart still repairs the first dial after it.
+/// [`SignedReach`] JSON, through [`common::init::write_atomic`] — fsynced,
+/// so an address learned before a restart still repairs the first dial after
+/// it, and a power cut cannot leave a card half-written.
 ///
 /// Only [`Node::hear_reach`] offers cards, and it verifies first; the
 /// consult ([`Node::reach_of`]) re-reads the record in force, so a key the
@@ -1557,23 +1557,16 @@ impl Cards {
 		true
 	}
 
-	/// `.part`-then-rename, the pattern every small file here uses: a torn
-	/// card is an address half-written, which is worse than no address.
+	/// [`common::init::write_atomic`], fsynced: a torn card is an address
+	/// half-written, which is worse than no address.
 	fn persist(&self, key: [u8; 32], signed: &SignedReach) -> Result<(), Error> {
 		let path = self.path_of(&key);
 		let text = serde_json::to_string_pretty(signed)
 			.map_err(|err| Error::internal(format!("a reach card didn't serialize: {err}")))?;
 		fs::create_dir_all(&self.folder)
 			.map_err(|err| Error::internal(format!("{:?}: {err}", self.folder)))?;
-		let part = part_of(&path);
-		if let Err(err) = fs::write(&part, text) {
-			let _ = fs::remove_file(&part);
-			return Err(Error::internal(format!("{part:?}: {err}")));
-		}
-		fs::rename(&part, &path).map_err(|err| {
-			let _ = fs::remove_file(&part);
-			Error::internal(format!("{path:?}: {err}"))
-		})
+		common::init::write_atomic(&path, text.as_bytes())
+			.map_err(|err| Error::internal(format!("{path:?}: {err}")))
 	}
 
 	fn path_of(&self, key: &[u8; 32]) -> PathBuf {

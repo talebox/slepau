@@ -24,7 +24,9 @@ use std::fs;
 use common::push::Registration;
 use log::error;
 
-/// Writes the registry out, tmp-then-rename like [`crate::device::publish`].
+/// Writes the registry out through [`common::init::write_atomic`] — the
+/// box's one tmp-then-rename, which fsyncs the bytes and the directory, so a
+/// power cut cannot leave half a registry where a whole one was.
 ///
 /// Best-effort in the same way and for the same reason: a file we failed to
 /// write is logged and never propagated, because the DB already holds the
@@ -36,9 +38,8 @@ pub fn publish(rows: Vec<Registration>) {
 	if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
 		fs::create_dir_all(parent).ok();
 	}
-	let tmp = file.with_extension("json.tmp");
 	let data = serde_json::to_string(&rows).unwrap();
-	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, &file)) {
+	if let Err(err) = common::init::write_atomic(&file, data.as_bytes()) {
 		error!("Writing {}: {err}", file.display());
 	}
 }

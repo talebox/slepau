@@ -78,7 +78,7 @@ use pool::{
 	head::Heads,
 	scrub::Retention,
 	seal::{Address, read_key32},
-	store::{DirLock, part_of},
+	store::DirLock,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
@@ -1430,22 +1430,17 @@ impl Fed {
 	}
 }
 
-/// `.part`-then-rename, the same as heads: these files are small, and a torn
-/// one is the difference between a fenced node and a confused one. The part
-/// is named for this writer ([`part_of`]) — the CLI signs beside the daemon,
-/// and one shared `doc.part` was two writers truncating each other.
+/// The write heads already do, through the crate's one atomic write: these
+/// files are small, and a torn one is the difference between a fenced node
+/// and a confused one — while a lost one is a box that forgets which record
+/// is in force. [`crate::init::write_atomic`] fsyncs the bytes and then the
+/// directory, which is the half this file used to skip; the signer's lock
+/// ([`Fed::hold`]) is what keeps the CLI and the daemon off each other.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> PoolResult<()> {
 	let text = serde_json::to_string_pretty(value)
 		.map_err(|e| PoolError::Format(format!("{path:?}: {e}")))?;
-	let part = part_of(path);
-	if let Err(e) = fs::write(&part, text) {
-		fs::remove_file(&part).ok();
-		return Err(PoolError::Io(format!("{part:?}: {e}")));
-	}
-	fs::rename(&part, path).map_err(|e| {
-		fs::remove_file(&part).ok();
-		PoolError::Io(format!("{path:?}: {e}"))
-	})
+	crate::init::write_atomic(path, text.as_bytes())
+		.map_err(|e| PoolError::Io(format!("{path:?}: {e}")))
 }
 
 #[cfg(test)]

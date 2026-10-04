@@ -428,7 +428,12 @@ impl Node {
 	/// A refusal here is a warning and no card, never a beacon that can't be
 	/// sent — a card is an improvement on the record's seed, and
 	/// [`ReachCard::check`] already refuses what would not ride a beacon.
-	fn reach_card(&self) -> Option<SignedReach> {
+	///
+	/// `pub(crate)` because [`crate::directory`]'s card publisher PUTs the
+	/// very same card at the configured directories — the NAT/dead-seed
+	/// repair's other half, the road back for a peer that never heard a
+	/// beacon.
+	pub(crate) fn reach_card(&self) -> Option<SignedReach> {
 		let card = ReachCard {
 			// Stamped by the pen, which cannot sign a card that names
 			// another box.

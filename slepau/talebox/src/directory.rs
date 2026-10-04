@@ -111,6 +111,17 @@
 //! `Fed::accept` adopts it, so a behind publisher takes home what it missed.
 //! `talebox doc publish` is the same call by hand.
 //!
+//! The same switch starts a second task, [`publish_cards_loop`]: this box's
+//! own reach card (`Node::reach_card`) PUT at every configured directory's
+//! `/f/<root>/at`, so a peer whose beacons were never heard can dial it. It
+//! is its own loop and not a second PUT in the record round — the record
+//! publisher is driven by an *epoch*, the card by the box *moving*, and a
+//! card PUT beside the record's would make "once per epoch" false for the
+//! same configured directory. It holds the last card it built (a signed card
+//! carries `now`, so every build is new bytes) and republishes only when the
+//! box's own `at`/relay word changes; a `409` is *not* adopted here, unlike a
+//! record's — see [`CardPublished`].
+//!
 //! ## How the tests drive it
 //!
 //! [`routes`] is a plain [`Router`], so a unit test asks it with
@@ -151,6 +162,8 @@ use pool::{PoolResult, store::part_of};
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task::JoinHandle, time};
 use tower_governor::GovernorLayer;
+
+use crate::fed::Node;
 
 /// The default cap on families held, unless `TALEBOX_DIRECTORY_MAX` says
 /// otherwise. ~64 MiB of worst-case records, and a number a deployment can
@@ -888,15 +901,13 @@ pub fn routes(dir: Option<Arc<Directory>>, fed: Option<Arc<Fed>>) -> Router {
 		// **The reach-card door** (`docs/family_directory.md`, "Reach cards"): a
 		// box's signed card, filed here for a peer whose beacons were never heard
 		// — the road back for a phone that never beacons; the module doc sketched
-		// the design above. **Nothing PUTs one and nothing GETs one today**: no
-		// client calls these routes — cards travel by wire beacon instead
-		// (`Node::beacon`/`Node::heard`, the box's own card cache) — and only
-		// this file's tests drive them, though the endpoints do call
-		// `Directory::put_card`/`Directory::cards` on the way through. What
-		// would wire it is a caller for the PUT: a box publishing its own card
-		// under the family key, so the peer that never heard a beacon can dial
-		// it. That, and the peer's matching GET, is the NAT/dead-seed repair's
-		// other half, still owed.
+		// the design above. Both ends are wired: [`publish_cards_loop`] PUTs
+		// this box's own card (from `Node::reach_card`) at every configured
+		// directory, and the client's dialer GETs it on the failure path and
+		// hands it to its `ReachCache` — the NAT/dead-seed repair's other half.
+		// Cards still travel by wire beacon for a peer that hears them
+		// (`Node::beacon`/`Node::heard`); these routes are the road for one that
+		// does not.
 		.route(
 			&format!("{}{{key}}/at", crate::web::routing::DIRECTORY),
 			get(move |UrlPath(key): UrlPath<String>| {
@@ -1215,29 +1226,206 @@ pub async fn publish_loop(
 }
 
 /// Starts the publisher when there is a record to publish and somewhere to
-/// publish it. `None` is the off switch in all three of its shapes: no
+/// publish it. Empty is the off switch in all three of its shapes: no
 /// federation, no `TALEBOX_DIRECTORY_PUBLISH`, or a list that says nothing.
-/// The caller puts the handle on its shutdown list; the task is never
+/// The caller puts the handles on its shutdown list; neither task is ever
 /// awaited on the boot path.
+///
+/// Two tasks come back when there is somewhere to publish: the record's
+/// ([`publish_loop`]) and this box's card's ([`publish_cards_loop`]). They
+/// are separate because their triggers are: an epoch moves rarely and must
+/// be acknowledged once, while the box's own `at` changes when a network
+/// does, and a card PUT folded into the record round would both miss the
+/// move and make "one PUT per epoch" untrue.
 pub fn spawn_publisher(
-	fed: Option<Arc<Fed>>,
+	node: Option<Arc<Node>>,
 	shutdown: watch::Receiver<()>,
-) -> Option<JoinHandle<()>> {
-	let fed = fed?;
+) -> Vec<JoinHandle<()>> {
+	let Some(node) = node else {
+		return Vec::new();
+	};
 	let bases = publish_bases();
 	if bases.is_empty() {
-		return None;
+		return Vec::new();
 	}
 	info!(
 		"[directory] The record in force will be published to: {}",
 		bases.join(", ")
 	);
-	Some(tokio::spawn(publish_loop(
-		fed,
+	let mut running = vec![tokio::spawn(publish_loop(
+		node.fed.clone(),
+		bases.clone(),
+		PUBLISH_EVERY,
+		shutdown.clone(),
+	))];
+	// The card rides the same switch, on its own cadence. `None` from the
+	// supplier (no record in force yet, or a card that can't sign) is a
+	// quiet round, never a beacon that can't be sent.
+	let root = *node.fed.root();
+	let cards = node.clone();
+	info!(
+		"[directory] This box's reach card will be published to: {}",
+		bases.join(", ")
+	);
+	running.push(tokio::spawn(publish_cards_loop(
+		root,
+		move || {
+			// A card says where a box is, and only a record says it is in
+			// the family; with no record there is nothing to file it
+			// against and the directory would refuse it anyway.
+			cards.fed.doc()?;
+			cards.reach_card()
+		},
 		bases,
 		PUBLISH_EVERY,
 		shutdown,
-	)))
+	)));
+	running
+}
+
+/// What one card PUT at one directory did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardPublished {
+	/// Stored — or byte-identical to what was already there, which is the
+	/// same answer.
+	Accepted,
+	/// The directory held a card at least as new for this box, and here is
+	/// its `secs`. **This box does not adopt it.** A record's `409` is
+	/// adopted because the held record is the family's newer word; a card's
+	/// is not, because the held card is this box's own word from a *past*
+	/// run, and this box's card now — signed from `my_addrs()`, whatever the
+	/// clock — is the truth about where it is. Taking the directory's copy
+	/// would re-point peers at a stale address behind a higher timestamp.
+	/// The loop logs it and retries its own card on the backoff.
+	Held(u64),
+	/// The directory said no: its status, and its sentence. Status `0` is a
+	/// body this box couldn't even write, which is our fault and not its.
+	Refused(u16, String),
+	/// Never arrived: no connection, no TLS, or no answer in time.
+	Unreachable(String),
+}
+
+impl fmt::Display for CardPublished {
+	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+		match self {
+			Self::Accepted => write!(f, "accepted"),
+			Self::Held(secs) => write!(
+				f,
+				"the directory holds a newer card (secs {secs}); keeping this box's own"
+			),
+			Self::Refused(status, why) => write!(f, "refused (HTTP {status}): {why}"),
+			Self::Unreachable(err) => write!(f, "unreachable: {err}"),
+		}
+	}
+}
+
+/// **One card PUT**: this box's signed card at one directory's
+/// `/f/<hex root>/at`. The directory verifies it against the record it
+/// holds and keeps the newest per box; a `409` body is the card it kept,
+/// reported as [`CardPublished::Held`] and never adopted — see that
+/// variant.
+pub async fn publish_card(
+	root: &[u8; 32],
+	base: &str,
+	card: &SignedReach,
+) -> CardPublished {
+	let path = format!("{}{}/at", crate::web::routing::DIRECTORY, hex_of(root));
+	let body = match serde_json::to_vec(card) {
+		Ok(body) => body,
+		Err(err) => {
+			return CardPublished::Refused(0, format!("the card didn't serialize: {err}"));
+		},
+	};
+	match crate::blob::Http::fetch(base, "PUT", &path, None, body).await {
+		Err(err) => CardPublished::Unreachable(err),
+		Ok((status, bytes)) => match status.as_u16() {
+			200 => CardPublished::Accepted,
+			409 => match serde_json::from_slice::<SignedReach>(&bytes) {
+				Ok(held) => CardPublished::Held(held.card.secs),
+				Err(err) => {
+					CardPublished::Refused(409, format!("the held card didn't parse: {err}"))
+				},
+			},
+			code => CardPublished::Refused(code, sentence(&bytes)),
+		},
+	}
+}
+
+/// **The card publisher task.** Every [`PUBLISH_EVERY`] it asks `card` for
+/// this box's own card and PUTs it at every configured directory that hasn't
+/// accepted those bytes yet — the mirror of [`publish_loop`], for the peer
+/// that never heard a beacon.
+///
+/// A signed card carries `now`, so `card()` returns new bytes every time; the
+/// loop holds the last card it built and only takes a fresh one when the
+/// box's own `at`/`relay` word changed (its `secs` alone does not count as a
+/// move). That is what makes the per-directory byte ack — the same idea
+/// [`publish_loop`] keeps with a record digest — mean "the box moved", so
+/// identical bytes are not sent twice and a move is news at every directory
+/// again at once.
+///
+/// Failures back off the way a dial does; the first tick is immediate, and
+/// nothing here is on the boot path. `None` from `card()` is a quiet round: a
+/// box with no record in force has nothing to file a card against.
+pub async fn publish_cards_loop(
+	root: [u8; 32],
+	card: impl Fn() -> Option<SignedReach>,
+	bases: Vec<String>,
+	every: Duration,
+	mut shutdown: watch::Receiver<()>,
+) {
+	let mut backoff = Backoff::default();
+	let mut acked: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+	// The last card built: held between rounds so its bytes — and so the
+	// bytes an ack is keyed by — stay still until the box moves.
+	let mut held: Option<SignedReach> = None;
+	let mut tick = time::interval(every);
+	tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+	loop {
+		tokio::select! {
+			_ = shutdown.changed() => return,
+			_ = tick.tick() => {},
+		}
+		let Some(fresh) = card() else {
+			continue;
+		};
+		if held.as_ref().is_none_or(|ours| {
+			ours.card.at != fresh.card.at || ours.card.relay != fresh.card.relay
+		}) {
+			// The box moved (or this is its first card): a new signature,
+			// and every directory has to hear it again.
+			held = Some(fresh);
+			acked.clear();
+		}
+		let card = held.as_ref().expect("just set");
+		let body = match serde_json::to_vec(card) {
+			Ok(body) => body,
+			Err(err) => {
+				warn!("[directory] This box's reach card didn't serialize: {err}");
+				continue;
+			},
+		};
+		let mut behind = false;
+		for base in &bases {
+			if acked.get(base) == Some(&body) {
+				continue;
+			}
+			match publish_card(&root, base, card).await {
+				CardPublished::Accepted => {
+					acked.insert(base.clone(), body.clone());
+				},
+				other => {
+					warn!("[directory] {base} (reach card): {other}");
+					behind = true;
+				},
+			}
+		}
+		if behind {
+			time::sleep(backoff.next_wait()).await;
+		} else {
+			backoff.reset();
+		}
+	}
 }
 
 /// A refusal body as one line: a human reads it in a log, and a status code
@@ -1898,6 +2086,164 @@ mod tests {
 			2,
 			"and it is in force here now, exactly as a peer's delivery would be"
 		);
+		door.abort();
+	}
+
+	/// Waits (up to ~5 real seconds) for the store to hold `key`'s card at
+	/// `at` — the card publisher runs in real time here, so a poll is the
+	/// honest reader, exactly as [`wait_for_epoch`] is for a record.
+	async fn wait_for_card(dir: &Directory, key: &CardKey, at: &str) {
+		for _ in 0..250 {
+			if let Ok(Some(cards)) = dir.cards(&root().public(), None)
+				&& cards
+					.iter()
+					.any(|c| c.card.key == key.public() && c.card.at == vec![at.to_string()])
+			{
+				return;
+			}
+			tokio::time::sleep(Duration::from_millis(20)).await;
+		}
+		panic!("the directory never held this box's card at {at}");
+	}
+
+	/// **This box's own reach card reaches every configured directory on its
+	/// own.** A real HTTP door per directory and the real card publisher: the
+	/// card `Node::reach_card` would sign — same shape, the test's pen — lands
+	/// at both stores without a command.
+	#[tokio::test]
+	async fn a_box_publishes_its_card_to_every_configured_directory() {
+		let (_tmp_a, dir_a) = scratch("card_publish_a");
+		let (_tmp_b, dir_b) = scratch("card_publish_b");
+		let (base_a, door_a) = served(dir_a.clone()).await;
+		let (base_b, door_b) = served(dir_b.clone()).await;
+		let north = pen(1);
+		// The record is the membership, so both directories must hold it
+		// before a card may be filed — exactly a box's own boot order.
+		for dir in [&dir_a, &dir_b] {
+			assert!(
+				matches!(
+					dir.put(&root().public(), &record_naming(1, &[north.public()]), None),
+					Ok(Put::Accepted)
+				),
+				"the record goes in first"
+			);
+		}
+		let card = card_of(&north, 100, "http://n.one.example");
+
+		let (stop, rx) = watch::channel(());
+		let publisher = tokio::spawn(publish_cards_loop(
+			root().public(),
+			{
+				let card = card.clone();
+				move || Some(card.clone())
+			},
+			vec![base_a, base_b],
+			Duration::from_millis(20),
+			rx,
+		));
+		for dir in [&dir_a, &dir_b] {
+			wait_for_card(dir, &north, "http://n.one.example").await;
+		}
+
+		stop.send(()).unwrap();
+		tokio::time::timeout(Duration::from_secs(5), publisher)
+			.await
+			.expect("the card publisher stops on the shutdown watch")
+			.unwrap();
+		door_a.abort();
+		door_b.abort();
+	}
+
+	/// **Once, until the box moves.** A signed card carries `now`, so every
+	/// build is new bytes; the publisher holds the last card it built and its
+	/// per-directory byte ack means "the box moved". Several intervals at one
+	/// address — re-signed each time — are one PUT; a move is exactly one
+	/// more.
+	#[tokio::test]
+	async fn a_card_is_published_once_until_the_box_moves() {
+		use std::sync::atomic::{AtomicU64, Ordering};
+
+		let (_tmp, dir) = scratch("card_publish_once");
+		let (base, puts, door) = counted(dir.clone()).await;
+		let north = pen(1);
+		assert!(matches!(
+			dir.put(&root().public(), &record_naming(1, &[north.public()]), None),
+			Ok(Put::Accepted)
+		));
+
+		// The supplier signs afresh every call, as `reach_card` does; only
+		// the address moves, and that is the test's own decision.
+		let at = Arc::new(Mutex::new("http://n.one.example".to_string()));
+		let seen = Arc::new(AtomicU64::new(0));
+		let supplier = {
+			let (at, seen, key) = (at.clone(), seen.clone(), pen(1));
+			move || {
+				let secs = 100 + seen.fetch_add(1, Ordering::SeqCst);
+				let at = at.mlock().clone();
+				Some(card_of(&key, secs, &at))
+			}
+		};
+		let (stop, rx) = watch::channel(());
+		let publisher = tokio::spawn(publish_cards_loop(
+			root().public(),
+			supplier,
+			vec![base],
+			Duration::from_millis(20),
+			rx,
+		));
+		wait_for_card(&dir, &north, "http://n.one.example").await;
+		tokio::time::sleep(Duration::from_millis(200)).await;
+		assert_eq!(
+			puts.load(Ordering::SeqCst),
+			1,
+			"one PUT for the first card, however many looks it took"
+		);
+
+		*at.mlock() = "http://n.two.example".to_string();
+		wait_for_card(&dir, &north, "http://n.two.example").await;
+		tokio::time::sleep(Duration::from_millis(100)).await;
+		assert_eq!(
+			puts.load(Ordering::SeqCst),
+			2,
+			"one more PUT for the move, and no redelivery"
+		);
+
+		stop.send(()).unwrap();
+		tokio::time::timeout(Duration::from_secs(5), publisher)
+			.await
+			.expect("the card publisher stops")
+			.unwrap();
+		door.abort();
+	}
+
+	/// **A newer card the directory holds is not adopted.** A record's `409`
+	/// is the family's newer word and the publisher takes it home; a card's is
+	/// this box's own *past* word, so the publisher reports it and leaves the
+	/// directory's copy alone rather than re-pointing peers at an old address
+	/// behind a higher timestamp.
+	#[tokio::test]
+	async fn a_publisher_never_takes_a_newer_card_the_directory_kept() {
+		let (_tmp, dir) = scratch("card_publish_held");
+		let north = pen(1);
+		assert!(matches!(
+			dir.put(&root().public(), &record_naming(1, &[north.public()]), None),
+			Ok(Put::Accepted)
+		));
+		let newer = card_of(&north, 200, "http://n.new.example");
+		assert!(matches!(
+			dir.put_card(&root().public(), &newer, None),
+			Ok(CardPut::Accepted)
+		));
+		let (base, door) = served(dir.clone()).await;
+
+		let older = card_of(&north, 100, "http://n.old.example");
+		assert_eq!(
+			publish_card(&root().public(), &base, &older).await,
+			CardPublished::Held(200),
+			"the directory's newer card comes back, unadopted"
+		);
+		let held = dir.cards(&root().public(), None).unwrap().unwrap();
+		assert_eq!(held, vec![newer], "the directory's copy is untouched");
 		door.abort();
 	}
 

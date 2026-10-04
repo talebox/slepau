@@ -23,7 +23,11 @@
 //! and hands it every repaired record. [`adopt`] is the first-contact
 //! repair's one call — `conn` fetches `GET /f/<root>` from the box that just
 //! answered and offers it here, under the same fence, never fatally to the
-//! session. [`Target`] is the plan's atom: one parsed address, keyed by the
+//! session — and [`FamilyCell::take_cards`] is the dead-seed repair's other
+//! half: when every road has failed, `conn` fetches the family's reach cards
+//! from the directory (`GET /f/<root>/at`) and offers each here, under the
+//! cache's verify/record/newer-`secs` rules, so a box whose beacon was never
+//! heard becomes dialable. [`Target`] is the plan's atom: one parsed address, keyed by the
 //! exact spelling `record`'s `at` and the card roads use.
 //!
 //! Nothing in here is global, sleeps, or dials in a test: boot takes its
@@ -44,12 +48,13 @@ use std::{
 use log::debug;
 
 use self::{
-	reach::ReachCache,
-	source::RecordSource,
+	reach::{CardError, ReachCache},
+	source::{Directory, RecordSource},
 	store::{Cached, Store, StoreError},
 };
 use crate::{
 	MutexRecover,
+	reach::SignedReach,
 	record::{Record, RecordError, SignedRecord},
 };
 
@@ -559,6 +564,38 @@ impl FamilyCell {
 			inner.record = record;
 		}
 		Ok(verdict)
+	}
+
+	/// **Ask a directory for the family's reach cards and take what
+	/// verifies.** `GET <base>/f/<root>/at`, one card per box, each offered to
+	/// the cache under its own rules ([`ReachCache::accept`]): verified and
+	/// bounds-checked, refused for a key the record doesn't name, and kept
+	/// only when its `secs` is newer than what is held. Returns how many
+	/// cards moved the cache.
+	///
+	/// This is the dead-seed repair's other half — a box whose beacons were
+	/// never heard publishes its own card at the directory, and a peer whose
+	/// seeds are all spent reads it back here. Nothing here dials: a card
+	/// becomes a road only through [`Self::plan`], and [`reach::roads`] still
+	/// offers it only once every record seed has failed.
+	pub fn take_cards(&self, directory: &Directory) -> usize {
+		let mut moved = 0;
+		for card in directory.cards(&self.root) {
+			match self.accept_card(card) {
+				Ok(true) => moved += 1,
+				Ok(false) => {},
+				Err(err) => debug!("A directory's reach card wasn't taken: {err}"),
+			}
+		}
+		moved
+	}
+
+	/// Offers one card to the cache — the seam a beacon would feed too —
+	/// verifying it against the record in force before it is held.
+	pub fn accept_card(&self, card: SignedReach) -> Result<bool, CardError> {
+		let mut inner = self.mlock();
+		let Inner { cards, record, .. } = &mut *inner;
+		cards.accept(card, record)
 	}
 
 	fn mlock(&self) -> std::sync::MutexGuard<'_, Inner> { self.inner.mlock() }

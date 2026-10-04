@@ -21,10 +21,11 @@
  * family being set.
  *
  * The first screen can also *scan*: where the device has a platform code
- * scanner (Android's, behind `commands::scan`), a
- * Scan button fills the same field. A scan is a paste with a camera, so it
- * is never trusted here either: Continue still hands the string to
- * `family_set`, and the core's `Spec::parse` is the only thing that reads it.
+ * scanner (Android's own camera and ML Kit's on-device detector —
+ * `commands::scan`), a Scan button fills the same field. A scan is a paste
+ * with a camera, so it is never trusted here either: Continue still hands the
+ * string to `family_set`, and the core's `Spec::parse` is the only thing that
+ * reads it.
  *
  * Two behaviours worth knowing:
  *   - a family set *and* signed in, opened at `/` -> straight to the shell.

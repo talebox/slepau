@@ -141,6 +141,47 @@ and says so out loud when they aren't:
 Without a keystore you get an unsigned build, which is fine for a phone you
 own: `app android --debug` produces a sideloadable APK.
 
+### The scanner, and the Google code it ships
+
+The first screen's Scan button is the app's own camera: `QrScanActivity.kt`
+binds a CameraX preview to its lifecycle and feeds frames to ML Kit's
+**bundled** barcode detector (`com.google.mlkit:barcode-scanning`, reached
+through `Scanner.kt` and `commands::scan`). "Bundled" means the model is
+linked into the APK at build time — `assets/mlkit_barcode_models/*.tflite`
+(881 KB) and `lib/arm64-v8a/libbarhopper_v3.so` (4.7 MB) in the debug APK —
+and inference runs on-device. **No Google Play services *app* is needed at
+runtime**, unlike the `play-services-code-scanner` road this replaced, which
+asked the phone's Play services to run the scan on the far side of an Intent.
+
+Bundled ML Kit is still **Google code**, and the resolved graph names these
+libraries, which ship inside the APK (they are not services the device must
+have):
+
+| artifact | version |
+|---|---|
+| `com.google.android.gms:play-services-basement` | 18.4.0 |
+| `com.google.android.gms:play-services-mlkit-barcode-scanning` | 18.3.1 |
+| `com.google.android.gms:play-services-base` | 18.5.0 |
+| `com.google.android.gms:play-services-tasks` | 18.2.0 |
+| `com.google.firebase:firebase-components` | 16.1.0 |
+| `com.google.firebase:firebase-annotations` | 16.0.0 |
+| `com.google.firebase:firebase-encoders` | 16.1.0 |
+| `com.google.firebase:firebase-encoders-json` | 17.1.0 |
+
+together with `com.google.android.datatransport:transport-{api,backend-cct,
+runtime}` and `com.google.android.odml:image:1.0.0-beta1`. In the built debug
+APK that is 3,271,433 bytes of dex under `com.google.android.gms` and 63,283
+under `com.google.firebase` — against 2,350,611 and 63,396 in the
+`play-services-code-scanner` build, so the Google *dex* barely moved.
+
+An `exclude(group = "com.google.android.gms")` was tried and **does not
+build**: ML Kit's own public API (`com.google.mlkit.vision.barcode.
+BarcodeScanning`, `BarcodeScanner`, `BarcodeScannerOptions`) lives in the
+`play-services-mlkit-barcode-scanning` artifact, and `BarcodeScanner.
+process()` returns `com.google.android.gms.tasks.Task` — the classes we call
+*are* the excluded ones, so there is no subset to drop. This is the one place
+the app takes Google code, and the owner knows.
+
 ## Commands
 
 ```nu
@@ -371,7 +412,7 @@ Two decisions worth knowing:
 | `pending` / `cached(resource)` | the queue / the value the UI should show |
 | `http_fetch(request)` | the transport shim (status, headers, text body) — captures `Set-Cookie: auth=` from login responses, clears on logout |
 | `shell_state` | family + pending + version + this device's short id + whether a scanner exists, for the shell's own screen |
-| `scan` | the platform's code scanner, one string back — the same thing the field takes (`null` when the member backs out). Android's is Google Play services' (`Scanner.kt`); everywhere else it refuses in a sentence, and `shell_state.scan` is false so the shell draws no button |
+| `scan` | the platform's code scanner, one string back — the same thing the field takes (`null` when the member backs out). Android's is our own camera + ML Kit's bundled detector (`Scanner.kt`, `QrScanActivity.kt`); everywhere else it refuses in a sentence, and `shell_state.scan` is false so the shell draws no button |
 | `log(level, message)` | nothing; prints the webview's console (see below) |
 
 Login is **not** a dedicated command: the Svelte `/login` app's
@@ -703,14 +744,18 @@ from the browser.
   `is_node_path` claims it. Nothing in the bundles links to it from inside the
   shell, and adding it would change what the `fetch` patch carries too.
 - **QR scanning** is built, the phone's way and only the phone's: the first
-  screen's Scan button (Android) opens Google Play services' own code scanner
-  (`play-services-code-scanner`, `Scanner.kt` + `commands::scan`) and puts the
-  string it reads in the same field a paste fills — no CAMERA permission, no
-  camera code of ours, and a phone without Play services is refused in a
-  sentence rather than shown a dead button. Everywhere else `shell_state.scan`
-  is false and the shell draws no button at all: a desktop webcam is not this
-  road, and the paste / `TALEBOX_ROOT`/`TALEBOX_RECORD` doors are unchanged.
-  The camera paint itself is still a device-pass.
+  screen's Scan button (Android) asks for CAMERA, opens our own CameraX
+  preview (`QrScanActivity.kt`) and reads frames with ML Kit's *bundled*
+  barcode detector (`com.google.mlkit:barcode-scanning`, `Scanner.kt` +
+  `commands::scan`), then puts the string it reads in the same field a paste
+  fills. The model is linked into the APK and inference is on-device, so no
+  Play services *app* is needed; ML Kit is still Google code and the four
+  `com.google.android.gms:*` libraries we ship are named in "The scanner",
+  above. A denied camera, or a phone with none, is refused in a sentence
+  rather than shown a dead button. Everywhere else `shell_state.scan` is false
+  and the shell draws no button at all: a desktop webcam is not this road, and
+  the paste / `TALEBOX_ROOT`/`TALEBOX_RECORD` doors are unchanged. The camera
+  paint itself is still a device-pass.
 - **Share links** work again (F6): `web/common/utils/origin.js` asks the
   bridge's `family()` and caches the family's `at` (`last_good` first), so
   in-app share links and invite snippets name the box, not the webview

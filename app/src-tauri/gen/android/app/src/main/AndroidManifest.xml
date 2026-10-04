@@ -7,6 +7,17 @@
          about nothing is worse than no bubble. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- The scanner's camera. ML Kit's bundled detector turns a frame into
+         barcodes but shows no UI, so the preview and the frame loop are ours
+         (`QrScanActivity.kt`) and the app needs CAMERA itself. required="false"
+         is what keeps the app installable on a phone with no camera: the
+         refusal is a sentence, not a missing install. RECORD_AUDIO is still
+         not ours — a video <input capture> would ask for it, and nothing here
+         records. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
     <!-- Backups and device transfers must not clone device.key — two phones
          signing as one identity is the exact thing the key forbids. -->
     <application
@@ -64,12 +75,21 @@
             </intent-filter>
         </service>
 
-        <!-- The runtime asks CAMERA/RECORD_AUDIO for <input type=file capture>,
-             but with no <uses-permission> declared the ask silently auto-denies.
-             Deliberate until a capture feature lands. The first screen's Scan
-             button is not that feature: it opens Google Play services' own
-             code scanner (Scanner.kt), which needs no CAMERA permission and
-             is declared here on purpose rather than by accident. -->
+        <!-- The scanner's camera, our own (`QrScanActivity.kt`): not exported,
+             because `Scanner` opens it with an explicit Intent and it hands
+             back the one string it read. CAMERA is declared above; the runtime
+             grant is asked before this opens, and a denial is a sentence from
+             `Scanner`, never a dead button. -->
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:theme="@style/Theme.talebox_app" />
+
+        <!-- The runtime asks CAMERA/RECORD_AUDIO for <input type=file capture>.
+             CAMERA is declared above because the scanner owns a camera;
+             RECORD_AUDIO still is not, because nothing records — a video
+             <input capture> ask would still silently auto-deny. The
+             FileProvider below is what shares a picked file with the shell. -->
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"

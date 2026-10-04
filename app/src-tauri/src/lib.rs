@@ -86,8 +86,8 @@ The webview renders; the core owns the network.\n\n"
 	}));
 
 	// The phone's own code scanner: a Kotlin plugin class (`Scanner.kt`)
-	// reached through Google Play services' ML Kit scanner — no camera
-	// permission and no camera code of ours (`commands::scan`). Android only:
+	// that opens our camera (`QrScanActivity.kt`) and reads frames with ML
+	// Kit's bundled, on-device detector (`commands::scan`). Android only:
 	// everywhere else `shell_state.scan` is false and the shell draws no
 	// button at all.
 	#[cfg(target_os = "android")]

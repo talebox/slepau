@@ -327,22 +327,25 @@ pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
 
 /// Does this device have a code scanner the app may open?
 ///
-/// Android does: Google Play services' own code scanner, reached through the
-/// app's `Scanner` Kotlin plugin. Everywhere else there is none — a desktop
-/// webcam is not this road — so the shell offers no button at all rather than
-/// one that silently does nothing (`shell_state.scan`).
+/// Android does: the app's own camera and ML Kit's bundled, on-device
+/// detector, reached through the app's `Scanner` Kotlin plugin. Everywhere
+/// else there is none — a desktop webcam is not this road — so the shell
+/// offers no button at all rather than one that silently does nothing
+/// (`shell_state.scan`).
 fn scan_available() -> bool { cfg!(target_os = "android") }
 
 /// The platform's own code scanner, one string back — the same thing the
 /// first-run field takes, so the human sees what the camera saw before
 /// Continue.
 ///
-/// Android asks Google Play services' code scanner (ML Kit's
-/// `play-services-code-scanner`, through `Scanner.kt`): no camera permission,
-/// no camera code of ours, and the scanning never enters this process. A
-/// phone without Play services is refused in a sentence, not with a dead
-/// button. Everywhere else there is no button (`scan_available`) and this
-/// door answers with a sentence too. `Ok(None)` is the member backing out.
+/// Android opens the app's own camera (`QrScanActivity.kt`, CameraX) and
+/// reads frames with ML Kit's *bundled* barcode detector
+/// (`com.google.mlkit:barcode-scanning`, model linked into this APK,
+/// inference on-device): no Play services *app* is needed, because the
+/// scanning never leaves this process. A denied camera, or a phone with
+/// none, is refused in a sentence, not with a dead button. Everywhere else
+/// there is no button (`scan_available`) and this door answers with a
+/// sentence too. `Ok(None)` is the member backing out.
 ///
 /// Nothing here dials the network or touches the family: it hands the string
 /// to the shell, which fills the field, and `family_set` still walks the

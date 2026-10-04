@@ -88,12 +88,26 @@ dependencies {
     // Its kotlin-stdlib is what pins the Kotlin plugin in the root
     // build.gradle.kts; the two move together.
     implementation("org.unifiedpush.android:connector:3.3.5")
-    // The QR scan door's far side (`commands::scan`): Google Play services'
-    // own code scanner (ML Kit), so this app declares no CAMERA permission
-    // and holds no camera code — the scanning is Play services', on the far
-    // side of an Intent (`Scanner.kt`). A phone without Play services gets a
-    // sentence, not a dead button.
-    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // The QR scan door (`commands::scan`). `barcode-scanning` is ML Kit's
+    // *bundled* flavour: the detector and its model are linked into this APK
+    // and inference runs on-device, so the app needs the Play services *app*
+    // for nothing — unlike `play-services-code-scanner`, which asked the
+    // phone's Play services to run the scan on the far side of an Intent.
+    // ML Kit is still *Google code* (its public API returns
+    // `com.google.android.gms.tasks.Task`), and the resolved graph names
+    // four `com.google.android.gms:*` libraries we ship — see app/readme.md,
+    // "The scanner". The detector has no UI: the camera loop is ours below.
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // Our half of the camera: CameraX binds the back camera to the scan
+    // activity's lifecycle, `camera-view`'s LifecycleCameraController drives
+    // preview plus the frame loop, `camera-camera2` is the implementation.
+    // ML Kit turns one frame into barcodes; the preview, the loop and the
+    // runtime permission are ours (`QrScanActivity.kt`).
+    val cameraxVersion = "1.4.2"
+    implementation("androidx.camera:camera-core:$cameraxVersion")
+    implementation("androidx.camera:camera-camera2:$cameraxVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

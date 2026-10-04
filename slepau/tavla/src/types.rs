@@ -224,10 +224,14 @@ pub struct Message {
 	/// It is part of the message on both sides. In the tree it is kept — the
 	/// transcript shows it on every device, and the markdown format carries it
 	/// in a `[Thinking: …]` clause — so nothing has to remember it on the side.
-	/// Upstream it is attached only to the steps of the turn in flight
-	/// (`execute_tool_batch`), where the model's own last words have to come
-	/// back verbatim for the prompt to stay a token-exact continuation of what
-	/// the engine already holds; history goes without it (`inject_params`).
+	/// **Upstream it rides the whole prompt**: a step's own thinking goes back
+	/// with that step (`execute_tool_batch`, whose loop is a token-exact
+	/// continuation of what the engine already holds) and every earlier turn's
+	/// goes back with *its* turn (`inject_params`), so the model reads its own
+	/// past reasoning about this conversation (the owner's ruling, 2026-10-04:
+	/// *history thinking ALWAYS reaches upstream*). The one thing that never
+	/// arrives this way is a *client's* own `reasoning_content`, dropped at the
+	/// door (`proxy::chat_endpoint`).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub reasoning_content: Option<String>,
 	/// Files this message carries — the user's uploads, as media ids. Part of
@@ -235,6 +239,10 @@ pub struct Message {
 	/// and resolved into the prompt per turn (`crate::attachments`).
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub attachments: Vec<Attachment>,
+	/// A name a *client* put on its message (OpenAI's `name`). Nothing the box
+	/// writes sets it: a call's name rides the assistant step that declared it,
+	/// and a tool result keeps its call id ([`Message::tool`]). A message that
+	/// arrives with one keeps it — the prompt is the client's to spell.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -379,13 +387,18 @@ impl Message {
 		}
 	}
 
-	pub fn tool(
-		call_id: impl Into<String>,
-		name: impl Into<String>,
-		content: String,
-	) -> Self {
+	/// A tool's answer, paired with the call it answers.
+	///
+	/// **No `name`.** The tree's own record of a tool result is the file's line,
+	/// `tool [ts key <call id>]: result` (`conversation::markdown`), which keeps
+	/// the id and nothing else — and the prompt is rebuilt from the tree
+	/// (`inject_params`) on every turn after the one that called. A field only
+	/// the live request carried would be a byte of the prompt that changes the
+	/// moment the turn ends, and the upstream re-reads everything after a byte
+	/// like that (`docs/tavla_sync.md` §Thinking). A call's name is the assistant
+	/// step's above it.
+	pub fn tool(call_id: impl Into<String>, content: String) -> Self {
 		Self {
-			name: Some(name.into()),
 			tool_call_id: Some(call_id.into()),
 			..Self::new(Role::Tool, Some(content))
 		}
@@ -466,6 +479,16 @@ pub struct ChatRequest {
 	/// Omitted reads as the fold's own default, `true`.
 	#[serde(default, skip_serializing)]
 	pub assistant: Option<bool>,
+	/// **The name the room is born with** (`docs/tavla.md` §1/§9 step 4): what
+	/// the picker's own field said, sent with the message that starts the room.
+	/// Read with [`ChatRequest::members`] and only where the door mints the
+	/// conversation ([`crate::ends::born_title`]) — a name on a chat this box
+	/// already holds is `PATCH /conversations/{id}`'s business
+	/// (`crate::ends::ConversationPatch::title`), and a body that carries a name
+	/// and no room mints nothing at all: a name is not a room. Proxy-only:
+	/// never forwarded upstream.
+	#[serde(default, skip_serializing)]
+	pub title: Option<String>,
 	#[serde(flatten)]
 	pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -707,7 +730,7 @@ mod tests {
 
 	#[test]
 	fn test_message_constructors() {
-		let m = Message::tool("id1", "weather", "{}".to_string());
+		let m = Message::tool("id1", "{}".to_string());
 		assert_eq!(m.role, Role::Tool);
 		assert_eq!(m.tool_call_id.as_deref(), Some("id1"));
 		assert!(m.is_ephemeral());

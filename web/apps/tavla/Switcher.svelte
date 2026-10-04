@@ -14,19 +14,26 @@
 	 * list**, on a phone (`(pointer: coarse)`; width is nothing). One
 	 * component, placed by touch.
 	 *
-	 * The desk strip is **the two words**, as in the owner's sketch — the two
-	 * destinations are read, not inferred — and they stand **in one bar**: a
+	 * **The strip wears its marks at both placements** (the owner's ask,
+	 * 2026-09-28: *can we also have these icons on the desktop — why isn't that
+	 * the same component?* It is this one; what kept the marks off a desk was a
+	 * single `display: none` for a fine pointer, never a second component). The
+	 * people mark (`PeopleMark.svelte`, the house's own stroke vocabulary) and
+	 * `LyraMark` stand beside their words **wherever the strip stands**: a
+	 * destination is recognised before it is read, and the drawer's head is the
+	 * same head on every device — only its *placement* is the pointer's
+	 * (`index.scss`: the list column's first row on a desk, the phone's bottom
+	 * bar on a coarse one).
+	 *
+	 * The two destinations stand **in one bar**: a
 	 * single rule across the drawer's head, each destination a segment of it
-	 * with its word centred in its own half, and the destination in force
-	 * bright and wearing the house's own 2px `--selection` mark *on that rule*
-	 * (the tab grammar, `kurji/Tabs.svelte`, `docs/room.md` §1). A switch is
+	 * with its mark and its word centred in its own half, and the destination in
+	 * force bright and wearing the house's own 2px `--selection` mark *on that
+	 * rule* (the tab grammar, `kurji/Tabs.svelte`, `docs/room.md` §1). A switch is
 	 * one control with two ends; two plates that happen to stand together are
-	 * two buttons, which is what this head used to read as. The phone's bottom bar keeps a
-	 * small mark beside each word (a thumb finds a shape before it reads one):
-	 * the people mark is drawn in the house's stroke vocabulary beside
-	 * `LyraMark` (which exists). There is no rail and no mark-only strip: a
-	 * mark alone named only in a `title` is the drawer's head whispering its
-	 * own destination.
+	 * two buttons, which is what this head used to read as. There is no rail and
+	 * no mark-only strip: a mark alone named only in a `title` is the drawer's
+	 * head whispering its own destination.
 	 */
 	import { LYRA, PEOPLE } from "./lib/rooms.js"
 	import LyraMark from "./LyraMark.svelte"
@@ -128,23 +135,19 @@
 		white-space: nowrap;
 	}
 
-	/* **The desk strip is the two words** (the owner's sketch): the marks
-	   stand on the phone's bottom bar alone, where a thumb lands. */
-	.swap :global(.people-mark),
-	.swap :global(.lyra-mark) {
-		display: none;
-	}
+	/* **The mark stands beside its word wherever the strip stands**
+	   (`PeopleMark.svelte`, `LyraMark.svelte`): a desk is not a lesser reading of
+	   the head, and a destination is recognised the same way on every device. The
+	   glyphs carry their own `display` (both are blocks), so nothing
+	   here hides or shows them — what the pointer decides is **where the strip
+	   stands** (`index.scss`), never what it says. */
 
 	@media (pointer: coarse) {
-		.swap :global(.people-mark),
-		.swap :global(.lyra-mark) {
-			display: block;
-		}
-
 		/* The thumb line pays the phone's own edge, and the strip is the
 		   list's floor now, not its ceiling — so the rule it rides is the
 		   bar's *top* edge, and the mark rides that one. The halves are the
-		   width's, which is what a thumb wants: a mark and a word each. */		.swap {
+		   width's, which is what a thumb wants: a mark and a word each. */
+		.swap {
 			border-bottom: none;
 			border-top: 1px solid var(--border, #526980);
 			padding-bottom: env(safe-area-inset-bottom, 0px);

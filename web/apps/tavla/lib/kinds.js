@@ -11,6 +11,13 @@
  * same door is what the box itself knocks on for an attachment's type
  * (`slepau/tavla/src/attachments.rs`'s `Resolver::head`).
  *
+ * **One file this door cannot type is an svg**: it is text, so nothing
+ * magic-byte reads it, and the answer is `text/plain` (kurji's own read of an
+ * untyped file is a sniff, `slepau/kurji/src/ends.rs`). A *chart* is therefore
+ * never recognised here — the call that drew it says so
+ * (`lib/work.js::chart_ids_of`, `charts.test.js`), and the chat inlines it from
+ * there.
+ *
  * A record renders in many messages, so the answer is kept by id for the
  * session; a *refusal* is kept too — a box that is down, or a record since
  * deleted, is not re-asked per message, and the band falls back to the name

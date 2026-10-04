@@ -1,6 +1,5 @@
 <script>
 	import { tick } from "svelte"
-	import UserImg from "@comps/UserImg.svelte"
 	import { edit_user, in_room, people$, me$, room } from "./store.js"
 	import { autogrow } from "./lib/autogrow.js"
 	import { face_of, person_name_owed } from "./lib/rooms.js"
@@ -10,13 +9,22 @@
 	import GutterAct from "./GutterAct.svelte"
 	import MsgSlot from "./MsgSlot.svelte"
 	import { acts_of, line_state, mine_of, side_of, stamp_said } from "./lib/acts.js"
+	import { open_pictures } from "./lib/open_pictures.js"
 	import { press } from "./lib/press.js"
+	/** **The speaker's own hue** (`@utils/identity`): somebody else's plate is the
+	 *  pane's plate with their hue mixed in, and it has to be the hue their disc
+	 *  draws — one hash, or a voice and a face disagree (`index.scss`). */
+	import { hue_of } from "@utils/identity"
 
 	export let msg
 	/** Is this the head of the speaker's run — the one place in a room where the
 	 *  name is owed? A name over every bubble is the redundant line it was meant
 	 *  to replace (`lib/runs.js`'s `is_run_head`). */
 	export let run_head = false
+	/** **Does this message state its time?** Only a burst's head does
+	 *  (`lib/runs.js::time_marks`) — the clock stands above the message, and a
+	 *  message inside a burst draws none. */
+	export let stated = true
 	/** Is this message's menu open? `App.svelte` holds it, by the message's
 	 *  place in the log — the one state that has to outlive a settle. */
 	export let menu_open = false
@@ -36,6 +44,13 @@
 	 *  draws where it does not (`UserImg`), off the roster every island loads
 	 *  once (`store.js`). */
 	$: face = face_of(msg.author, $people$.list)
+
+	/** **Is the speaker's name owed here?** (`lib/rooms.js::person_name_owed`): a
+	 *  room's run head — a pair's messages owe nothing, and my own line owes none
+	 *  of mine (the side says it). It is the same gate the name always had; what
+	 *  changed is only *where* it is drawn (`MsgSlot`, in the clock's row). */
+	$: owes_name =
+		$in_room && !mine && run_head && person_name_owed($room.others) && !!(msg.name || msg.author)
 
 	/** Whose message it is: mine on the right, somebody else's on the left
 	 *  (`lib/acts.js`). */
@@ -93,7 +108,9 @@
 	class:picking
 	class:picked
 	data-at={msg.at ?? ""}
+	style={msg.author ? `--mark-h:${hue_of(msg.author)}` : null}
 	use:press={press_params}
+	use:open_pictures
 >
 	{#if editing}
 		<div class="edit-box">
@@ -116,19 +133,24 @@
 		     arrives (store.js, rule 4) — or, for one the transport never carried,
 		     when the queue drains it (`docs/tavla.md` §9, P8) — and the slot it
 		     wore is the slot the saved message wears. -->
-		{#if $in_room && !mine && run_head && person_name_owed($room.others) && (msg.name || msg.author)}
-			<!-- **Who said it** (`docs/tavla.md` §0): a name is owed only where it
-			     is the one thing that tells two speakers apart (`lib/rooms.js`):
-			     a conversation between two people has one voice per side, so the
-			     other person's name over every run is noise. My own line needs no
-			     name of mine either: the side it stands on says it. Once per run,
-			     at its head: the name says whose words follow, not whose words
-			     these were. -->
-			<span class="who">
-				{#if msg.author}<UserImg size={16} user={msg.author} photo={face.photo} />{/if}
-				<span>{msg.name || msg.author}</span>
-			</span>
-		{/if}
+		<!-- **Who said it — and when, in one row** (`docs/tavla.md` §0): a name is
+		     owed only where it is the one thing that tells two speakers apart
+		     (`lib/rooms.js::person_name_owed`: a room's run head, once per run, never
+		     my own line — the side it stands on says that, and a pair owes nothing) —
+		     and where it is owed it stands **in the clock's own row** (the owner's
+		     ask, 2026-09-28: *on a new message in a group chat can we have the
+		     person's face/name show up in the same row as the clock*). `MsgSlot`
+		     draws both: the face the speaker wears on every other surface (`face_of`),
+		     the name the view gives them, and the burst's clock beside them — one
+		     line for two facts. -->
+		<MsgSlot
+			{msg}
+			{state}
+			on_acts={on_acts}
+			{stated}
+			who={owes_name ? msg.name || msg.author : ""}
+			face={msg.author ? face : null}
+		/>
 		<!-- A message can be files and no words: then it is the files. Words with
 		     files are the media's caption, and the two are one block: the pictures
 		     (or the strip, or the card) and what was said about them
@@ -137,23 +159,13 @@
 		{#if msg.content || msg.attachments?.length}
 			<div class="band">
 				{#if msg.attachments?.length}
-					<!-- The band's own corner is the time's slot when the pictures
-					     are the whole message: a picture still going up wears its
-					     clock there, a refused album its `!` — a failure is never
-					     silent, and a media message is not an exception. -->
 					<div class="band-wrap">
 						<MediaBand files={msg.attachments} />
-						{#if !msg.content}
-							<span class="band-slot"><MsgSlot {msg} {state} on_acts={on_acts} /></span>
-						{/if}
 					</div>
 				{/if}
 				{#if msg.content}
-					<!-- The bubble carries the message's facts (`MsgSlot`): the time is
-					     *placed* just outside it, on the side that faces the middle of the
-					     conversation (`index.scss`, `.msg .time-slot`), and a ghost's state
-					     mark stands in the flow at the last line's tail, where a thumb can
-					     reach it. -->
+					<!-- The bubble is the words (`MsgSlot` has already drawn the
+					     message's own facts, above it). -->
 					<div
 						class="bubble"
 						class:sending={msg.ghost && !msg.queued && !msg.failed}
@@ -161,7 +173,6 @@
 						class:failed={msg.failed}
 					>
 						<span class="words">{msg.content}</span>
-						<MsgSlot {msg} {state} on_acts={on_acts} />
 					</div>
 				{/if}
 			</div>
@@ -178,41 +189,9 @@
 </article>
 
 <style>
-	/* The speaker's name, above their own words — a room's messages are
-	   several people's, and a name is what tells them apart. */
-	.who {
-		display: flex;
-		align-items: center;
-		gap: 0.3rem;
-		align-self: flex-start;
-		font-size: 0.72rem;
-		opacity: 0.55;
-	}
-
-	/* The **state** mark's slot: floated to the bubble's bottom-right corner, so
-	   it rides the last line's tail and the bubble keeps the air it stands in.
-	   The *time* is placed instead — no flow (`index.scss`, `.msg .time-slot`). */
-	.bubble :global(.state-slot) {
-		float: right;
-		margin-left: 0.5rem;
-	}
-
-	/* A media-only message's slot, over the band's own corner — on a plate, so
-	   a numeral reads on any picture. */
+	/* The band's own picture: a flex child that may shrink (a picture is not a
+	   reason for the band to overflow its cap). */
 	.band-wrap {
-		position: relative;
 		min-width: 0;
-	}
-
-	.band-slot {
-		position: absolute;
-		right: 0.35rem;
-		bottom: 0.35rem;
-		display: flex;
-		align-items: center;
-		padding: 0.05rem 0.35rem;
-		border-radius: 0.6rem;
-		background: rgba(0, 0, 0, 0.45);
-		color: #fff;
 	}
 </style>

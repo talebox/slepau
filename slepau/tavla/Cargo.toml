@@ -46,7 +46,9 @@ reqwest.workspace = true
 
 # Time/Date
 chrono = { workspace = true, features = ["serde"] }
-chrono-tz = "0.10"
+# `get_current_time` reads a model's own IANA name; `common::household` is the
+# box's — one dependency, two readers.
+chrono-tz.workspace = true
 
 # UUID (the generate_uuid tool)
 uuid = { version = "1", features = ["serde", "v4"] }

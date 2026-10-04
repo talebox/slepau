@@ -21,6 +21,7 @@ const app = island("App.svelte")
 const drawer = island("Sidebar.svelte")
 const head = island("Header.svelte")
 const settings = island("ChatSettings.svelte")
+const row = island("ConvRow.svelte")
 const env = island("lib/env.js")
 const room = island("store/room.js")
 const sheet = island("index.scss")
@@ -67,6 +68,35 @@ test("the one predicate is the pointer, and every reader asks it", () => {
 	assert.match(sheet, /@media \(pointer: coarse\) \{\n\t\tposition: absolute;\n\t\tinset: 0;/)
 	assert.ok(!/min\(82%, 18rem\)/.test(sheet), "no panel width to cap")
 	assert.ok(!/sidebar-backdrop/.test(sheet + drawer), "a list that is home has no backdrop to tap")
+})
+
+test("the phone's list keeps the gear, so its head pays the corner", () => {
+	// The owner's ask, 2026-10-04: *since on a phone this is a main screen can we
+	// have the main gear stay put (on the right corner [and clickable]) instead of
+	// shifting as this drawer was a dialogue?* The doctrine's own test says the
+	// same (`docs/ui/chrome.md`): the gear **is** tappable here — it is the way out
+	// of the list — so the list is **furniture**, and furniture pays the notch. A
+	// berth is the wrong answer twice: it rolls the gear out of the corner it
+	// parks in, and a berthed gear takes no taps (`Machine.svelte`).
+	assert.ok(!/<Takeover/.test(drawer), "no berth in the list")
+	assert.ok(!/comps\/Takeover/.test(drawer), "and no reader of it either")
+	// What pays is **the one line** that reaches the corner — the head row, whose
+	// right end the parked gear stands on — and, with it, **the row right under
+	// it** (the owner's ask, 2026-10-04: *the first conversation should also shift
+	// along with the search*): the crescent reaches into that row too, so the two
+	// share one edge. Both wear the class, and both only on a phone: on a desk the
+	// drawer is the screen's left edge and the gear's corner is tavla's right one
+	// (`corner`, `@stores/registry`).
+	assert.match(drawer, /<div class="sidebar-top" class:notch-clear=\{\$phone\}>/)
+	assert.match(drawer, /<aside class="sidebar" class:serration-pad=\{!\$phone\}>/)
+	// One place decides which row that is (`notch_head`: the first of whatever
+	// list is up), and both writers of a row wear it — `ConvRow` and the fresh
+	// rows — so a list that starts with either dodges the same way.
+	assert.match(drawer, /const notch_head = \(i\) => \$phone && i === 0/)
+	assert.match(drawer, /class:notch-clear=\{notch_head\(i\)\}/, "the first hit of a search")
+	assert.match(drawer, /notch_clear=\{notch_head\(i\)\}/, "the first chat's row")
+	assert.match(row, /export let notch_clear = false/)
+	assert.match(row, /class:notch-clear=\{notch_clear\}/)
 })
 
 test("phone: the list is home and the chat stands down, not over", () => {

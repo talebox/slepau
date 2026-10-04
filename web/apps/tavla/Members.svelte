@@ -8,7 +8,9 @@
 	 * screen (`ChatSettings.svelte`, the room you are in, edited) and the
 	 * drawer's `New group chat` picker (`NewGroup.svelte`, a group started by
 	 * picking). Each owns what its confirm does; this file owns the rows, the
-	 * ticks, and the one Svelte trap that lives here.
+	 * ticks, and the one Svelte trap that lives here. A **pair** is neither
+	 * surface: its people are not a list (`lib/rooms.js::pair`), so the chat's
+	 * settings screen asks the box's place on its own and never comes here.
 	 *
 	 * **`chosen.includes(...)` is written out in the markup, never reached
 	 * through a helper.** `has(person)` reads better and is a *bug*: Svelte's
@@ -37,8 +39,18 @@
 	/** The names ticked, as they stand (`bind:chosen`). */
 	export let chosen = []
 	/** Is the box in the room? (`bind:kept`.) In, it answers when named; out,
-	 *  the room is people only (`docs/tavla.md` §0/§1). */
+	 *  the room is people only (`docs/tavla.md` §0/§1). Irrelevant where
+	 *  `box` is false: no row, nothing to keep. */
 	export let kept = true
+	/** **Is the box a row here at all?** (the owner's ruling, 2026-09-28: *Lyra
+	 *  shouldn't appear on the group chat creation* — a group is started by
+	 *  picking *people*, and her place is asked afterwards, on the room's own
+	 *  settings screen, as the checkmark that says whether she answers there).
+	 *  The drawer's `New group chat` picker passes `box={false}`; the group's
+	 *  settings screen leaves it true and draws her row. A pair's screen draws
+	 *  none of this at all — its people are not a list (`lib/rooms.js::pair`),
+	 *  so `ChatSettings.svelte` asks her place itself. */
+	export let box = true
 	/** The name the box answers to. Empty: no name, no row — a box nobody can
 	 *  name cannot be put in a room. */
 	export let assistant = ""
@@ -70,7 +82,7 @@
 			<p class="roster-said">Couldn't load people just now.</p>
 		{/if}
 	{/each}
-	{#if assistant}
+	{#if assistant && box}
 		<!-- The box is a member like any other (`docs/tavla.md` §1). One row,
 		     no explanation — the room itself says how she is reached
 		     (`Log.svelte`, its empty state's own sentence). -->

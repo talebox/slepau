@@ -245,10 +245,11 @@ struct Ask {
 #[derive(Debug, Serialize)]
 struct UserView {
 	effort: String,
-	/// `models.big_name`, and `assistant.name` behind it (`docs/tavla.md`
-	/// §0) — the empty state names the model with this, so the web never has
-	/// to know a knob key, let alone an address. The same name a message
-	/// carries when the box is the one speaking (`view::speaker_name`).
+	/// The name of the row the `thinking` binding asks, and `assistant.name`
+	/// behind it (`docs/tavla.md` §0) — the empty state names the model with
+	/// this, so the web never has to know a knob key, let alone an address. The
+	/// same name a message carries when the box is the one speaking
+	/// (`view::speaker_name`).
 	model: String,
 	/// **The name the box answers to** (`assistant.name`, `docs/tavla.md` §0):
 	/// the string its own mention parse looks for (`proxy::mentions`), and
@@ -363,8 +364,9 @@ mod tests {
 		assert!(!model.is_empty(), "a name, not an address");
 		assert!(!model.contains("://"), "never a URL");
 		assert!(
-			model == knobs::text("models.big_name") || model == knobs::text("assistant.name"),
-			"models.big_name, assistant.name behind it — got {model}"
+			model == crate::conversation::view::assistant_name()
+				|| model == knobs::text("assistant.name"),
+			"the thinking model's name, assistant.name behind it — got {model}"
 		);
 	}
 

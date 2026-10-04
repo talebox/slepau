@@ -15,11 +15,48 @@
 /** The route that serves a record. */
 export const media_url = (id) => `/kurji/${id}`
 
+/** **The record a picture's src names** — the inverse of `media_url`, and the
+ *  rule for *which* pictures kurji's stage can walk (`lib/open_pictures.js`).
+ *  A picture is drawn with a *version* of the bytes and opened on the record
+ *  itself, so every key above answers the same id: `/kurji/abc`,
+ *  `/kurji/abc?type=image/webp&max=500_2` and `/kurji/abc?raw=true` are all
+ *  `abc`. Anything kurji does not serve is `null` — a chart the box rendered
+ *  into `/tavla/charts/<file>.svg` before charts were records, a foreign
+ *  hotlink, a blob still uploading are none of them records, and a stage that
+ *  offered to walk them would be offering a black screen. (A chart made since
+ *  *is* one — the box keeps it in kurji like a picture, `tools/gen_chart.rs` —
+ *  and `chart_svg_url` below is where that shows.) */
+export function record_id(src) {
+	const m = /\/kurji\/([^/?#]+)(?:[?#]|$)/.exec(src ?? "")
+	return m ? decodeURIComponent(m[1]) : null
+}
+
 /** The bytes the uploader sent. The one door that still animates: kurji's
  *  derived rasters are frame 0 (`convert.rs`'s ImageMagick selector), so a
  *  gif's animation only exists in the original — and `raw` skips the planner
  *  entirely, which is also why it is the `HEAD` the kind door knocks on. */
 export const raw_url = (url) => `${url}?raw=true`
+
+/** **The SVG a chart is showing**, as the url its own bytes live at — or `null`
+ *  for every other picture a message draws.
+ *
+ *  Two homes, because the box has drawn charts in two. A conversation written
+ *  before a chart was a record names `/tavla/charts/<file>.svg`, and that route
+ *  *is* the SVG (kurji holds nothing of it: `record_id` answers null). A chart
+ *  made since is a record like any other, and **nothing about the record can
+ *  say it is a drawing**: kurji's own read of an untyped svg is `text/plain`
+ *  (it sniffs magic bytes, and an svg is text), so the *call* that drew it is
+ *  what says so — `lib/work.js::chart_ids_of`, the `gen_chart` results in the
+ *  message, handed in as `ids`.
+ *
+ *  The bytes wanted are always the **original** (`raw_url`): the bare route
+ *  serves the planner's raster, which is the drawing rendered to a picture and
+ *  no longer a drawing. */
+export function chart_svg_url(src, ids = new Set()) {
+	if ((src ?? "").startsWith("/tavla/charts/") && src.endsWith(".svg")) return src
+	const id = record_id(src)
+	return id && ids.has(id) ? raw_url(media_url(id)) : null
+}
 
 /** The tray chip's thumbnail — the gallery's own key, pre-warmed for every
  *  kind kurji builds a poster for. */

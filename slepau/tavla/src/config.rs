@@ -8,15 +8,20 @@
 //! `{NAME}` second, so the one binary and the per-service dev lane read the
 //! very same values out of `config/tavla/*.toml` / `config/talebox/*.toml`.
 //!
-//! **Settings** — what a keeper turns: the model addresses, the engines,
-//! the tools. Those come from [`common::knobs`] by name, and they are read
-//! **at the moment of use**, never at boot. A super who types a model
-//! address on a phone gets it on the next turn, without anybody restarting
-//! the box (`docs/auth_super.md`, §9).
+//! **Settings** — what a keeper turns: the models (through [`common::models`],
+//! one catalogue and the bindings that ask it), the engines, the tools. Those
+//! come from [`common::knobs`] by name, and they are read **at the moment of
+//! use**, never at boot. A keeper who points a binding at another row from a
+//! phone is obeyed on the next turn, without anybody restarting the box
+//! (`docs/auth_super.md`, §§9-10).
 
 use std::{path::PathBuf, time::Duration};
 
-use common::{conf::Conf, knobs};
+use common::{
+	conf::Conf,
+	knobs,
+	models::{self, Asked, Row},
+};
 
 use crate::serve::SERVICE;
 
@@ -118,25 +123,31 @@ pub const UPSTREAM_IDLE_SECS: u64 = 300;
 // The settings a keeper turns
 // ============================================================================
 
-/// Where the model that does the thinking answers — `models.big`, asked
-/// **now** rather than at boot. Empty means this box has none yet, and a
-/// turn says so (`proxy::NO_MODEL`) instead of dialling nothing.
-pub fn model_big() -> String { knobs::url("models.big").unwrap_or_default() }
+/// Where the model that does the thinking answers — the `thinking` binding,
+/// asked **now** rather than at boot. `Asked::None` means this box has none
+/// yet, and a turn says so (`proxy::NO_MODEL`) instead of dialling nothing;
+/// `Asked::Refused` is a binding that names a row nobody wrote, or one that
+/// can't read and answer — a sentence, never another endpoint behind the
+/// keeper's back (`common::models::ask`).
+pub fn model_big() -> Asked { models::ask(models::THINKING) }
 
 /// The quick one, for the odd job beside a turn (`gen_image`'s rewrite) —
-/// `models.small`. Empty and the job goes without it.
-pub fn model_small() -> String { knobs::url("models.small").unwrap_or_default() }
+/// `models.quick`. This box has none and the job goes without it.
+pub fn model_small() -> Asked { models::ask(models::QUICK) }
 
-/// Where pictures are made — `models.images`. Empty and `gen_image`
+/// Where pictures are made — `models.draw`. This box has none and `gen_image`
 /// refuses, which is the honest answer on a box with nowhere to draw.
-pub fn model_images() -> String { knobs::url("models.images").unwrap_or_default() }
+pub fn model_images() -> Asked { models::ask(models::DRAW) }
 
-/// Whether the model that does the thinking can see — `models.vision`. Off,
-/// an attached picture still lands in the transcript and still reaches the
-/// model, as a link it can talk about; on, the picture itself goes along as
-/// a part (`crate::attachments`). Off by default: a text model handed image
-/// parts refuses the request, and most boxes have one.
-pub fn model_sees_images() -> bool { knobs::flag("models.vision") }
+/// Whether the model that does the thinking can see — whether the row the
+/// `thinking` binding asks carries `image>text`. Off, an attached picture
+/// still lands in the transcript and still reaches the model, as a link it can
+/// talk about; on, the picture itself goes along as a part
+/// (`crate::attachments`). Off by default: a text model handed image parts
+/// refuses the request, and most boxes have one.
+pub fn model_sees_images() -> bool {
+	matches!(models::ask(models::THINKING), Asked::Model(row) if row.has("image>text"))
+}
 
 /// Which engines the web search asks — `assistant.search_engines`.
 pub fn search_engines() -> Vec<String> { knobs::list("assistant.search_engines") }
@@ -156,11 +167,11 @@ pub struct AppConfig {
 	/// A model address pinned for **this process**, and empty everywhere but
 	/// a test: a knob belongs to the whole box and the tests share one, so a
 	/// test that runs its own model on a port says so here. Everything else
-	/// asks [`AppConfig::upstream_url`], which asks `models.big`.
+	/// asks [`AppConfig::upstream_url`], which asks the `thinking` binding.
 	pub upstream_url: String,
 	/// Whether the model can see pictures, pinned for **this process** the
 	/// same way (a test that runs its own vision model says so here). `None`
-	/// asks the knob, `models.vision`.
+	/// asks the thinking row's own caps, `image>text`.
 	pub vision: Option<bool>,
 	/// Where kurji listens — generated images land there as the user's own
 	/// records, never in tavla's data dir. See [`kurji_url`].
@@ -236,19 +247,32 @@ impl AppConfig {
 		}
 	}
 
-	/// Where the thinking model answers: this process's pin if it has one,
-	/// else `models.big` as it stands **right now** — so the address a super
-	/// just typed is the one the next turn dials.
-	pub fn upstream_url(&self) -> String {
+	/// Where the thinking model answers: this process's pin if it has one —
+	/// **the tests' shape**, an address with no catalogue behind it — else the
+	/// `thinking` binding as it stands **right now**, so the row a keeper just
+	/// pointed it at is the one the next turn dials.
+	pub fn upstream_url(&self) -> Asked {
 		if self.upstream_url.is_empty() {
 			model_big()
 		} else {
-			self.upstream_url.clone()
+			Asked::Model(Row {
+				url: self.upstream_url.clone(),
+				..Default::default()
+			})
+		}
+	}
+
+	/// The address in force as a plain string — the pin, else the thinking
+	/// row's. Empty is *no model*, which is no error anywhere but at a turn.
+	fn address(&self) -> String {
+		match self.upstream_url() {
+			Asked::Model(row) => row.url,
+			_ => String::new(),
 		}
 	}
 
 	/// Whether the model can see pictures: this process's pin if it has one,
-	/// else `models.vision` as it stands right now.
+	/// else the thinking row's `image>text` as it stands right now.
 	pub fn sees_images(&self) -> bool { self.vision.unwrap_or_else(model_sees_images) }
 
 	/// Host to probe in `system_info`: explicit config or the model's host.
@@ -256,7 +280,7 @@ impl AppConfig {
 		if let Some(host) = &self.probe_host {
 			return host.clone();
 		}
-		url::Url::parse(&self.upstream_url())
+		url::Url::parse(&self.address())
 			.ok()
 			.and_then(|u| u.host_str().map(|h| h.to_string()))
 			.unwrap_or_default()
@@ -337,8 +361,9 @@ mod tests {
 
 	#[test]
 	fn a_pinned_model_is_a_test_s_own_and_the_probe_follows_it() {
-		// Nothing is pinned in production, so `models.big` is the answer —
-		// asked here and not at boot, which is the whole point of the lift.
+		// Nothing is pinned in production, so the `thinking` binding is the
+		// answer — asked here and not at boot, which is the whole point of
+		// the lift.
 		let boxed = AppConfig::from_env();
 		assert_eq!(boxed.upstream_url, "", "nothing is frozen at boot");
 		assert_eq!(boxed.upstream_url(), model_big());
@@ -349,8 +374,36 @@ mod tests {
 			upstream_url: "http://here:9000".into(),
 			..Default::default()
 		};
-		assert_eq!(pinned.upstream_url(), "http://here:9000");
+		assert_eq!(
+			pinned.upstream_url(),
+			Asked::Model(Row {
+				url: "http://here:9000".into(),
+				..Default::default()
+			})
+		);
 		assert_eq!(pinned.probe_host(), "here");
+	}
+
+	/// **A pinned box is a box with one address and no row behind it**: the
+	/// pin answers, and the picture gate is still the thinking row's — a pin
+	/// is the tests' shape, never a second source of truth.
+	#[test]
+	fn a_pin_answers_the_address_and_the_row_answers_the_cap() {
+		let pinned = AppConfig {
+			upstream_url: "http://here:9000".into(),
+			..Default::default()
+		};
+		assert!(
+			matches!(pinned.upstream_url(), Asked::Model(row) if row.url == "http://here:9000")
+		);
+		// Nothing is pinned about seeing, so the row's own cap decides…
+		assert_eq!(pinned.sees_images(), model_sees_images());
+		// …and a test that pinned a blind model stays blind either way.
+		let blind = AppConfig {
+			vision: Some(false),
+			..Default::default()
+		};
+		assert!(!blind.sees_images());
 	}
 
 	#[test]
@@ -363,15 +416,27 @@ mod tests {
 			engines,
 			&serde_json::json!(["duckduckgo", "brave", "wikipedia"])
 		);
-		// A box with no model has none. The refusal is at the turn, so
-		// nothing here guesses an address to dial.
+		// A box with no model has none: every binding rests at the empty string,
+		// which means *the thinking row*, and the thinking row is nobody's
+		// until the keeper picks one. The refusal is at the turn, so nothing
+		// here guesses an address to dial.
+		for job in [
+			models::THINKING,
+			models::QUICK,
+			models::JUDGE,
+			models::EMBED,
+			models::HEAR,
+			models::DRAW,
+		] {
+			assert_eq!(
+				schema.of(job).unwrap().default,
+				serde_json::json!(""),
+				"{job}"
+			);
+		}
 		assert_eq!(
-			schema.of("models.big").unwrap().default,
-			serde_json::json!("")
-		);
-		assert_eq!(
-			schema.of("models.images").unwrap().default,
-			serde_json::json!("")
+			schema.of(models::CATALOGUE).unwrap().default,
+			serde_json::json!([])
 		);
 		// The context guard's wall is a setting too, and 150k tokens is the
 		// table's answer — the sentence a person reads at the wall says it back

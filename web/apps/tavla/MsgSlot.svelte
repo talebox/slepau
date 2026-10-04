@@ -2,17 +2,19 @@
 	/**
 	 * **The time's slot** — what a message carries where it used to carry a
 	 * line of its own: when it was said, or the state it is in (`lib/acts.js`
-	 * is both rules). The time stands **beside the message's plate, on the side
-	 * that faces the middle of the conversation** (the human's ruling) — to the
-	 * left of a bubble on the right, to the right of one on the left, in the
-	 * lane the answer's own column keeps for it (`index.scss`,
-	 * `.msg .time-slot`) — and a media-only message wears it over the band's own
-	 * corner.
+	 * is both rules). It stands **above the message**, a line of its own: the
+	 * burst's clock, stated once per burst (`lib/runs.js::time_marks` — one
+	 * voice's messages under a minute apart share their head's clock), on the
+	 * message's own side (the log's alignment carries it — mine right, theirs
+	 * left). Nothing stands *beside* a plate any more: no plate pays a lane or a
+	 * row for a numeral (`index.scss`, `.msg .time-slot`).
 	 *
 	 * The time is a numeral (`lib/time.js::time_of`): the clock time in the
 	 * device's own hour cycle (`09:59` / `9:59 AM`) — never a day word, because
 	 * **the day is said once**, above the day's first message (`Log.svelte`,
-	 * the owner's ruling 2026-09-28). The absolute instant and the relative
+	 * the owner's ruling 2026-09-28). It is **always drawn** (one quiet number
+	 * per burst is not noise, and a screen you hold has no hand to summon it
+	 * with). The absolute instant and the relative
 	 * reading stay in the `title`: a deliberate peek is where "when exactly"
 	 * belongs. A state is a **mark** — a clock, a red `!` — whose sentence
 	 * is the `title`/`aria-label`, and whose click opens the acts that fix it
@@ -20,7 +22,10 @@
 	 * and the acts are behind a deliberately opened surface).
 	 */
 	import { passed_since_pretty } from "@utils/utils"
+	import UserImg from "@comps/UserImg.svelte"
+
 	import ActIcon from "./ActIcon.svelte"
+	import LyraMark from "./LyraMark.svelte"
 	import { anchor_below } from "./lib/press.js"
 	import { time_of, when } from "./lib/time.js"
 
@@ -28,6 +33,25 @@
 	export let msg
 	/** `lib/acts.js::line_state(msg)`: the mark that takes the time's slot. */
 	export let state = null
+	/** **Does this message state its time?** (`lib/runs.js::time_marks`: one
+	 *  clock describes a whole burst, and only the burst's head states it). A
+	 *  message inside a burst draws nothing here — a hover still carries its own
+	 *  instant and relative phrase, so no time is ever lost, only unspoken. */
+	export let stated = true
+	/** **Who said it, where a name is owed** (`lib/rooms.js::person_name_owed` /
+	 *  `box_name_owed` — a room's run head, at most once per run, and never my own
+	 *  line): the speaker's name, drawn **in the clock's own row** (the owner's
+	 *  ask, 2026-09-28: *on a new message in a group chat can we have the person's
+	 *  face/name show up in the same row as the clock*). `""` is nobody — a pair's
+	 *  run needs no name, and a message whose head owes none. */
+	export let who = ""
+	/** The speaker's face — `{user, photo}`, the shape `lib/rooms.js::face_of`
+	 *  already hands around. Left out, the name stands alone (a message whose
+	 *  author the view does not name). */
+	export let face = null
+	/** **The words are the box's**: its disc is her lyre (`LyraMark`), never a
+	 *  person's mark (`UserImg`), so `who` here is the name it answers to. */
+	export let box = false
 	/** The state mark is a button — `!` opens Send again / Delete, a clock
 	 *  opens Delete. Told the button, so the menu knows where it came from. */
 	export let on_acts = null
@@ -58,15 +82,33 @@
 			{#if state.mark === "!"}<span class="bang" aria-hidden="true">!</span>{:else}<ActIcon id="queued" size={14} />{/if}
 		</button>
 	</span>
-{:else if msg?.at}
-	<!-- **The time is placed, not flowed** (the human's ruling): absolutely
-	     beside the message's plate, on the side that faces the middle of the
-	     conversation, so it costs the flow nothing anywhere — and drawn only
-	     under the hand. A screen you hold has no room beside a plate, so there
-	     it keeps the plate's own corner (`index.scss`, the `(hover: none)`
-	     pass). -->
+{:else if who || (msg?.at && stated)}
+	<!-- **The message's facts stand above it, one row of them** (the owner's
+	     ruling, 2026-09-28: the burst's clock; and the ask that followed: the
+	     speaker's face and name **in the same row as the clock**). So a room's
+	     run head reads `[face] sara  14:32` — who, and when — where two facts
+	     used to take two lines; a message the head owes no name for is the clock
+	     alone. A line of its own, in the flow, on the message's own side (the
+	     log's alignment carries it — mine right, theirs left) — never beside a
+	     plate, so no plate pays a lane or a row for a numeral, and the clock is
+	     **always drawn** (one quiet number per burst is not noise). -->
 	<span class="msg-slot time-slot">
-		<time class="at" datetime={at.datetime} title={at.title}>{said}</time>
+		{#if who}
+			<!-- Who, in one row with when: the disc the speaker wears on every other
+			     surface — her lyre for the box's own words, a person's mark otherwise
+			     (`UserImg`, the same 16 the run head always drew). -->
+			<span class="who">
+				{#if box}
+					<LyraMark size={16} />
+				{:else if face?.user}
+					<UserImg size={16} user={face.user} photo={face.photo} />
+				{/if}
+				<span>{who}</span>
+			</span>
+		{/if}
+		{#if msg?.at && stated}
+			<time class="at" datetime={at.datetime} title={at.title}>{said}</time>
+		{/if}
 	</span>
 {/if}
 
@@ -74,6 +116,24 @@
 	.msg-slot {
 		display: inline-flex;
 		align-items: center;
+		/* **The who and the when, one row** (the owner's ask, 2026-09-28): the
+		   speaker's face and name stand beside the burst's clock, so a room's run
+		   head pays one line for two facts — which is also the gap between them. */
+		gap: 0.35rem;
+	}
+
+	/* **Who said it** (`lib/rooms.js::person_name_owed`): quiet, the same size as
+	   the clock beside it — a name is a fact about the message, not a title.
+	   **The clock's own 0.7**, not the 0.55 it wore: on the white theme a name
+	   and a face at 0.55 read thinner than the numeral standing a hair away,
+	   which made the pair look like two weights of one fact (the owner's eye,
+	   2026-10-03). One row, one quiet — the ink is what says the difference. */
+	.who {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		font-size: 0.72rem;
+		opacity: 0.7;
 	}
 
 	/* The time: data, not chrome — small and quiet. **Not a chip**: the shell's

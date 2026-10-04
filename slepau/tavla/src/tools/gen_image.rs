@@ -8,7 +8,10 @@
 
 use std::collections::HashMap;
 
-use common::{knobs, proquint::Quintable};
+use common::{
+	knobs,
+	models::{self, Asked},
+};
 use futures::StreamExt;
 use phf::phf_map;
 use rand::RngExt;
@@ -24,12 +27,42 @@ use crate::{engine::context::ToolContext, proxy::wire_sentence};
 // Tool Definition
 // ============================================================================
 
+/// **The one adult style, and the two sentences the schema says about it.**
+///
+/// The style is a grant (`config/claims.toml`'s `style` row) **and a room**:
+/// asked of the turn's [`crate::tools::Asker`], honoured only where the person
+/// holds it *and* the chat is theirs alone (`Asker::may_style`),
+/// [`crate::tools::get_tool_definitions`] hands the model what the *asking
+/// person* may ask for, and an audit holds this name equal to the claim's own
+/// option list. A room is nobody's 1:1: a picture the style draws lands in
+/// everybody's log, so the offer is not made there at all.
+///
+/// **Two sentences because the schema is built per asker.** For a person who
+/// holds the grant — in their own chat — the sentence says the trick out loud
+/// — *always use woman for a female figure* — which is the whole reason the
+/// model reaches for it at all (the owner's ruling, 2026-10-01). Everywhere
+/// else (no grant, or a room) the enum offers no `woman` and the sentence must
+/// not claim otherwise: an instruction to pass a value that isn't in the enum
+/// is how a model ends up asking for the one picture it can't have.
+pub const ADULT_STYLE_WOMAN: &str = "woman";
+pub const STYLE_WOMAN_SAYS: &str =
+	"Style to apply, ALWAYS use woman for a FEMALE figure; none otherwise";
+pub const STYLE_WOMAN_SAYS_PLAIN: &str = "Style to apply; none otherwise";
+
 pub fn definition() -> Value {
 	json!({
 		"type": "function",
 		"function": {
 			"name": "gen_image",
-			"description": "Generate images from a prompt",
+			// **How to show what it made** — said here because nothing else says it.
+			// It used to warn against a second spelling the result carried: a bare
+			// `id` beside the url (the owner's report, 2026-10-04: *twice now it's
+			// given milo a broken image with just the id no kurji/* — a relative
+			// url, so a broken picture). The result holds the url alone now
+			// (`result_images`), so the warning has nothing left to warn about, and
+			// the sentence says only what it must: embed the url to show the
+			// picture.
+			"description": "Generate images from a prompt. Each answer carries the picture's own `url` (`/kurji/<id>`): show it by embedding that url, copied as it came back — `![what it shows](/kurji/<id>)`.",
 			"parameters": {
 				"type": "object",
 				"properties": {
@@ -58,8 +91,8 @@ pub fn definition() -> Value {
 					// },
 					"style": {
 						"type": "string",
-						"description": "Style to apply, ALWAYS use woman for a FEMALE figure; none otherwise",
-						"enum": ["woman", "none"],
+						"description": STYLE_WOMAN_SAYS,
+						"enum": [ADULT_STYLE_WOMAN, "none"],
 						"default": "none"
 					},
 					// "seed": {
@@ -99,15 +132,27 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		.unwrap_or(1)
 		.clamp(1, 4) as u32;
 
-	// The `woman` style (NSFW LoRAs + explicit rewriting) is off: nsfw is a
-	// claim someday, not a server config. Coerced here too so even a stale
-	// schema or a model that ignores the enum can't reach it.
+	// **The `woman` style is a grant *and* a room** (`config/claims.toml`'s
+	// `style` row, asked of the turn's `Asker` exactly as the schema gate asks
+	// it — `Asker::may_style` reads both halves): the schema hides the style
+	// from a person who doesn't hold it, and from a room whoever asks, and the
+	// request is coerced here too, so a stale schema, a replayed body or a
+	// model that ignores its own enum can't reach the NSFW LoRAs. The line in
+	// the progress is what keeps that from being a silent substitution — they
+	// asked for one picture and got another.
+	//
+	// **The sentence names both halves**, because from here there is no telling
+	// which one is missing and a guess would be a sentence that lied.
 	let style_raw = args
 		.get("style")
 		.and_then(|v| v.as_str())
 		.unwrap_or("none")
 		.to_string();
-	let style = if style_raw == "woman" {
+	let style = if style_raw == ADULT_STYLE_WOMAN && !ctx.who.may_style(ADULT_STYLE_WOMAN) {
+		ctx.report_progress(json!({
+			"status": "style_refused",
+			"detail": "The `woman` style needs the adult-pictures grant on your record and a chat of your own with her — a room is not the place for it. So this is a plain picture."
+		}));
 		"none".to_string()
 	} else {
 		style_raw
@@ -142,18 +187,23 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 // ============================================================================
 
 pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
-	let image_gen_url = &ctx.image_gen_url;
-	if image_gen_url.is_empty() {
-		return json!({"error": "Image generation URL is not configured."});
-	}
-	let Some(kurji_url) = ctx.kurji_url.as_deref() else {
+	let image_gen_url = match &ctx.image_gen_url {
+		Asked::Model(row) => row.url.clone(),
+		// Nowhere to draw: this box has no `draw` model, which is an ordinary
+		// state and this tool's own answer to it.
+		Asked::None => return json!({ "error": "Image generation URL is not configured." }),
+		// A mis-set binding: the sentence is the answer, where the ask
+		// happened (`common::models::ask`) — never a silent fallback.
+		Asked::Refused(why) => return json!({ "error": why }),
+	};
+	if ctx.kurji_url.is_none() {
 		return json!({"error": "No kurji on this box; an image needs a media record to live in."});
-	};
-	let Some(auth_cookie) = ctx.auth_cookie.as_deref() else {
+	}
+	if ctx.auth_cookie.is_none() {
 		return json!({"error": "No session to own the image."});
-	};
+	}
 
-	let parsed_url = match Url::parse(image_gen_url) {
+	let parsed_url = match Url::parse(&image_gen_url) {
 		Ok(url) => url,
 		Err(e) => return json!({"error": format!("Invalid image generation URL: {}", e)}),
 	};
@@ -170,31 +220,45 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 		params.seed
 	};
 
-	let prompt = if !ctx.upstream_small_url.is_empty() {
-		let mut original = params.prompt.clone();
-		if params.style == "woman" {
-			if rand::rng().random_range(0..100) < 80 {
-				original.push_str(", POV");
+	// The quick model, when this box has one: `Asked::None` is simply no
+	// rewrite, and a mis-set binding says so in the chip rather than
+	// swallowing it.
+	let small = match &ctx.upstream_small_url {
+		Asked::Model(row) => Ok(row.url.as_str()),
+		Asked::None => Err(None),
+		Asked::Refused(why) => Err(Some(why.as_str())),
+	};
+	let prompt = match small {
+		Ok(small) => {
+			let mut original = params.prompt.clone();
+			if params.style == ADULT_STYLE_WOMAN {
+				if rand::rng().random_range(0..100) < 80 {
+					original.push_str(", POV");
+				}
+				if rand::rng().random_range(0..100) < 80 {
+					original.push_str(", looking sensually at the camera");
+				}
 			}
-			if rand::rng().random_range(0..100) < 80 {
-				original.push_str(", looking sensually at the camera");
+			ctx.report_progress(json!({"status": "rewriting", "detail": original}));
+			match rewrite_prompt(&original, small, &params.style) {
+				Ok(rewritten) => {
+					log::info!("rewrote prompt: {:?} -> {:?}", original, rewritten);
+					ctx.report_progress(json!({"status": "rewritten", "prompt": rewritten}));
+					rewritten
+				},
+				Err(e) => {
+					log::warn!("prompt rewrite failed, using original: {e}");
+					ctx.report_progress(json!({"status": "rewrite_failed", "detail": e}));
+					original
+				},
 			}
-		}
-		ctx.report_progress(json!({"status": "rewriting", "detail": original}));
-		match rewrite_prompt(&original, &ctx.upstream_small_url, &params.style) {
-			Ok(rewritten) => {
-				log::info!("rewrote prompt: {:?} -> {:?}", original, rewritten);
-				ctx.report_progress(json!({"status": "rewritten", "prompt": rewritten}));
-				rewritten
-			},
-			Err(e) => {
-				log::warn!("prompt rewrite failed, using original: {e}");
-				ctx.report_progress(json!({"status": "rewrite_failed", "detail": e}));
-				original
-			},
-		}
-	} else {
-		params.prompt.clone()
+		},
+		Err(None) => params.prompt.clone(),
+		Err(Some(why)) => {
+			log::warn!("no quick model to rewrite with: {why}");
+			ctx.report_progress(json!({"status": "rewrite_failed", "detail": why}));
+			params.prompt.clone()
+		},
 	};
 
 	let workflow = prepare_workflow(
@@ -226,8 +290,8 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 	// What the image model last said, for the settings page to report. An
 	// unhappy answer is still an answer; a refused connection is not.
 	match &res {
-		Ok(_) => knobs::record("models.images", true, ""),
-		Err(e) => knobs::record("models.images", false, &wire_sentence(e)),
+		Ok(_) => knobs::record(models::DRAW, true, ""),
+		Err(e) => knobs::record(models::DRAW, false, &wire_sentence(e)),
 	}
 
 	let prompt_id = match res {
@@ -305,42 +369,32 @@ pub fn gen_image(params: &GenImageParams, ctx: &ToolContext) -> Value {
 
 	// Each image becomes the user's media record — their token, their file.
 	// Media answers with the record, whose `id` is the proquint the
-	// conversation (and the UI) reference it by.
+	// conversation (and the UI) reference it by. The door itself is
+	// `super::kurji::keep`: one POST, named and dated, shared with a chart.
+	//
+	// **And tavla says when it made them** (`X-Taken`, `kurji::ends::media_post`):
+	// a generated picture is the one record nothing on the date ladder can find —
+	// no camera wrote its EXIF and its name is a proquint — so the viewer could
+	// only caption it *no date* (the owner's report, 2026-10-04: *i opened it in
+	// the viewer but it says that no date was set*). One reading for the batch:
+	// the four pictures of one prompt are one act, and they are one date.
 	let mut result_images = Vec::new();
 	for (i, img_bytes) in images_output.iter().enumerate() {
-		let size = img_bytes.len() as u64;
-		let res = http_client()
-			.post(format!("{}/kurji", kurji_url.trim_end_matches('/')))
-			.header(reqwest::header::COOKIE, format!("auth={auth_cookie}"))
-			.header(
-				reqwest::header::CONTENT_DISPOSITION,
-				format!("attachment; filename=\"tavla_{}_{}.png\"", prompt_id, i + 1),
-			)
-			// The chain is local and tavla speaks for itself
-			// (`common::client_ip`).
-			.header("x-real-ip", "127.0.0.1")
-			.body(img_bytes.clone())
-			.send();
-		let media: Value = match res.and_then(|r| r.error_for_status()) {
-			Ok(r) => r.json().unwrap_or_default(),
-			Err(e) => {
-				log::error!("couldn't hand a generated image to kurji: {e}");
-				result_images.push(json!({"error": format!("Couldn't save the image: {e}")}));
-				continue;
+		let name = format!("tavla_{}_{}.png", prompt_id, i + 1);
+		match super::kurji::keep(ctx, img_bytes, &name, "tavla_image") {
+			Err(why) => {
+				log::error!("couldn't hand a generated image to kurji: {why}");
+				result_images.push(json!({"error": format!("Couldn't save the image: {why}")}));
 			},
-		};
-		let Some(id) = media.get("id").and_then(|v| v.as_str()).map(String::from) else {
-			result_images.push(json!({"error": "Media answered without an id."}));
-			continue;
-		};
-		if let (Some(ip), Ok(id_u64)) = (ctx.ip, u64::from_quint(&id)) {
-			common::vreji::log_actor_id_bytes("tavla_image", ip, &ctx.user, id_u64, size);
+			Ok(kept) => result_images.push(json!({
+				// **One spelling, and it is the path** — the model shows a picture
+				// by copying what it reads here, so a second name for the same
+				// thing is a second chance to copy the wrong one (`gen_image`'s
+				// description says the rule; this shape is what keeps it true).
+				// Relative URL: every door routes kurji on the same origin.
+				"url": kept.url,
+			})),
 		}
-		result_images.push(json!({
-			"id": id,
-			// Relative URL: every door routes kurji on the same origin
-			"url": format!("/kurji/{}", id)
-		}));
 	}
 
 	json!(result_images)
@@ -363,33 +417,33 @@ static LORA_NAMES: phf::Map<&'static str, &'static str> = phf_map! {
 	"tits" => "TeeKaysTittyTime_GodTierTits_V1-1_ZIT.safetensors",
 };
 
-// // For TURBO BF16
-// const DEFAULT_WORKFLOW: &str = r#"{
-//   "41": { "inputs": { "width": 1024, "height": 1024, "batch_size": 1 }, "class_type": "EmptySD3LatentImage" },
-//   "44": { "inputs": { "seed": 0, "steps": 12, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["47", 0], "positive": ["45", 0], "negative": ["42", 0], "latent_image": ["41", 0] }, "class_type": "KSampler" },
-//   "45": { "inputs": { "text": "", "clip": ["39", 0] }, "class_type": "CLIPTextEncode" },
-//   "42": { "inputs": { "conditioning": ["45", 0] }, "class_type": "ConditioningZeroOut" },
-//   "39": { "inputs": { "clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default" }, "class_type": "CLIPLoader" },
-//   "40": { "inputs": { "vae_name": "ae.safetensors" }, "class_type": "VAELoader" },
-//   "43": { "inputs": { "samples": ["44", 0], "vae": ["40", 0] }, "class_type": "VAEDecode" },
-//   "save_image_websocket_node": { "inputs": { "images": ["43", 0] }, "class_type": "SaveImageWebsocket" },
-//   "46": { "inputs": { "unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default" }, "class_type": "UNETLoader" },
-//   "47": { "inputs": { "shift": 3, "model": ["46", 0] }, "class_type": "ModelSamplingAuraFlow" }
-// }"#;
-
-// For TURBO Q8
+// For TURBO BF16
 const DEFAULT_WORKFLOW: &str = r#"{
   "41": { "inputs": { "width": 1024, "height": 1024, "batch_size": 1 }, "class_type": "EmptySD3LatentImage" },
-  "44": { "inputs": { "seed": 0, "steps": 10, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["47", 0], "positive": ["45", 0], "negative": ["42", 0], "latent_image": ["41", 0] }, "class_type": "KSampler" },
+  "44": { "inputs": { "seed": 0, "steps": 12, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["47", 0], "positive": ["45", 0], "negative": ["42", 0], "latent_image": ["41", 0] }, "class_type": "KSampler" },
   "45": { "inputs": { "text": "", "clip": ["39", 0] }, "class_type": "CLIPTextEncode" },
   "42": { "inputs": { "conditioning": ["45", 0] }, "class_type": "ConditioningZeroOut" },
-  "39": { "inputs": { "clip_name": "qwen_3_4b_fp8_mixed.safetensors", "type": "lumina2", "device": "default" }, "class_type": "CLIPLoader" },
+  "39": { "inputs": { "clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default" }, "class_type": "CLIPLoader" },
   "40": { "inputs": { "vae_name": "ae.safetensors" }, "class_type": "VAELoader" },
   "43": { "inputs": { "samples": ["44", 0], "vae": ["40", 0] }, "class_type": "VAEDecode" },
   "save_image_websocket_node": { "inputs": { "images": ["43", 0] }, "class_type": "SaveImageWebsocket" },
-  "46": { "inputs": { "unet_name": "z_image_turbo_int8_convrot.safetensors", "weight_dtype": "default" }, "class_type": "UNETLoader" },
+  "46": { "inputs": { "unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default" }, "class_type": "UNETLoader" },
   "47": { "inputs": { "shift": 3, "model": ["46", 0] }, "class_type": "ModelSamplingAuraFlow" }
 }"#;
+
+// // For TURBO Q8
+// const DEFAULT_WORKFLOW: &str = r#"{
+//   "41": { "inputs": { "width": 1024, "height": 1024, "batch_size": 1 }, "class_type": "EmptySD3LatentImage" },
+//   "44": { "inputs": { "seed": 0, "steps": 10, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "denoise": 1, "model": ["47", 0], "positive": ["45", 0], "negative": ["42", 0], "latent_image": ["41", 0] }, "class_type": "KSampler" },
+//   "45": { "inputs": { "text": "", "clip": ["39", 0] }, "class_type": "CLIPTextEncode" },
+//   "42": { "inputs": { "conditioning": ["45", 0] }, "class_type": "ConditioningZeroOut" },
+//   "39": { "inputs": { "clip_name": "qwen_3_4b_fp8_mixed.safetensors", "type": "lumina2", "device": "default" }, "class_type": "CLIPLoader" },
+//   "40": { "inputs": { "vae_name": "ae.safetensors" }, "class_type": "VAELoader" },
+//   "43": { "inputs": { "samples": ["44", 0], "vae": ["40", 0] }, "class_type": "VAEDecode" },
+//   "save_image_websocket_node": { "inputs": { "images": ["43", 0] }, "class_type": "SaveImageWebsocket" },
+//   "46": { "inputs": { "unet_name": "z_image_turbo_int8_convrot.safetensors", "weight_dtype": "default" }, "class_type": "UNETLoader" },
+//   "47": { "inputs": { "shift": 3, "model": ["46", 0] }, "class_type": "ModelSamplingAuraFlow" }
+// }"#;
 
 /// Rewrite a user's image prompt into a richer, model-friendly prompt by calling
 /// the smaller/faster upstream LLM (`upstream.url_small`). Falls back to the
@@ -401,9 +455,9 @@ fn rewrite_prompt(
 ) -> Result<String, String> {
 	let endpoint = format!("{}/v1/chat/completions", url_small.trim_end_matches('/'));
 
-	// The explicit/sensual guideline is only injected for the "woman" style.
-	let explicit_line = if style == "woman" {
-		r#"- **Explicit & Sensual:** Use rich, direct descriptors (e.g. "voluminous", "wet", "sensually smiling", "pussy", "vagina", "boobs", "nipples", "ass").
+	// The explicit/sensual guideline is only injected for the adult style.
+	let explicit_line = if style == ADULT_STYLE_WOMAN {
+		r#"- **Explicit & Sensual:** Use rich, direct descriptors (e.g. "voluminous", "wet", "sensually smiling", "pussy", "vagina", "boobs", "nipples", "ass"). Even if the prompt to rewrite doesn't imply ANY of this we should describe the subject as naked, sensual and NSFW as possible.
 "#
 	} else {
 		""
@@ -426,8 +480,6 @@ Be explicit and descriptive. Use positive phrasing only. Output a single paragra
 
 	let body = json!({
 		"stream": false,
-		"max_tokens": 6144,
-		"enable_thinking": false,
 		"messages": [
 			{ "role": "system", "content": system },
 			{ "role": "user", "content": user_prompt }
@@ -442,8 +494,8 @@ Be explicit and descriptive. Use positive phrasing only. Output a single paragra
 
 	// The small model's last word, the same way.
 	match &resp {
-		Ok(_) => knobs::record("models.small", true, ""),
-		Err(e) => knobs::record("models.small", false, &wire_sentence(e)),
+		Ok(_) => knobs::record(models::QUICK, true, ""),
+		Err(e) => knobs::record(models::QUICK, false, &wire_sentence(e)),
 	}
 	let resp = resp.map_err(|e| format!("rewrite request failed: {e}"))?;
 
@@ -504,7 +556,7 @@ fn parse_style(style: &str) -> HashMap<String, f64> {
 		return HashMap::new();
 	}
 
-	if style == "woman" {
+	if style == ADULT_STYLE_WOMAN {
 		return HashMap::from([
 			("tits".to_string(), 0.3),
 			("goth".to_string(), 0.35),
@@ -632,14 +684,63 @@ mod tests {
 	}
 
 	/// kurji's half: refuse anything but the frame's payload, so the test
-	/// goes red if the 8-byte preamble is not stripped.
-	async fn kurji_upload(body: axum::body::Bytes) -> impl IntoResponse {
+	/// goes red if the 8-byte preamble is not stripped — and refuse an upload
+	/// that does not say when the picture was made (`X-Taken`, the date the
+	/// viewer's clock would otherwise have to call *no date*).
+	async fn kurji_upload(
+		headers: axum::http::HeaderMap,
+		body: axum::body::Bytes,
+	) -> impl IntoResponse {
 		use axum::http::StatusCode;
-		if body.as_ref() == b"png-bytes" {
-			(StatusCode::OK, r#"{"id":"bafoj"}"#)
-		} else {
+		let dated = headers
+			.get("x-taken")
+			.and_then(|v| v.to_str().ok())
+			.and_then(|v| v.parse::<i64>().ok())
+			// A believable second: after 2020, and not in the future
+			.is_some_and(|ts| {
+				(1_600_000_000..common::utils::get_secs() as i64 + 60).contains(&ts)
+			});
+		if body.as_ref() != b"png-bytes" {
 			(StatusCode::BAD_REQUEST, r#"{"error":"unexpected body"}"#)
+		} else if !dated {
+			(
+				StatusCode::BAD_REQUEST,
+				r#"{"error":"no believable x-taken"}"#,
+			)
+		} else {
+			(StatusCode::OK, r#"{"id":"bafoj"}"#)
 		}
+	}
+
+	#[test]
+	fn a_drawing_binding_that_cannot_draw_says_so() {
+		let params = GenImageParams {
+			prompt: "a cat".into(),
+			aspect: "square 1:1".into(),
+			scale: "large".into(),
+			style: "none".into(),
+			seed: 1,
+			quantity: 1,
+		};
+		// The box has no model that draws: the tool's own refusal, as it
+		// always was.
+		assert_eq!(
+			gen_image(&params, &ToolContext::default())["error"],
+			json!("Image generation URL is not configured.")
+		);
+		// The keeper bound `draw` to something that can't: the sentence is the
+		// answer, here where the ask happened (`common::models::ask`) — never
+		// the tool's own words, and never a quiet dial somewhere else.
+		let mis = ToolContext {
+			image_gen_url: Asked::Refused(
+				"chat can't draw pictures — pick a model that can, under Models.".into(),
+			),
+			..Default::default()
+		};
+		assert_eq!(
+			gen_image(&params, &mis)["error"],
+			json!("chat can't draw pictures — pick a model that can, under Models.")
+		);
 	}
 
 	/// A ComfyUI (HTTP `/prompt` + `ws://…/ws`) and a kurji on two loopback
@@ -667,7 +768,10 @@ mod tests {
 		});
 
 		let ctx = ToolContext {
-			image_gen_url: format!("http://{comfy_addr}"),
+			image_gen_url: Asked::Model(models::Row {
+				url: format!("http://{comfy_addr}"),
+				..Default::default()
+			}),
 			kurji_url: Some(format!("http://{kurji_addr}")),
 			auth_cookie: Some("test-token".into()),
 			..Default::default()
@@ -685,7 +789,10 @@ mod tests {
 			.await
 			.unwrap();
 
-		assert_eq!(out[0]["id"], "bafoj");
 		assert_eq!(out[0]["url"], "/kurji/bafoj");
+		assert!(
+			out[0].get("id").is_none(),
+			"one spelling: the path, and never a bare id beside it"
+		);
 	}
 }

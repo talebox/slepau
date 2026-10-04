@@ -1,5 +1,6 @@
 //! Tool execution context.
 
+use common::models::Asked;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -10,11 +11,11 @@ use tokio::sync::mpsc::UnboundedSender;
 /// with the user's own token, so the image is their record, and vreji logs
 /// name them.
 ///
-/// The addresses and the engines are the box's settings as they stood when
-/// this turn began (`config::model_images`, `config::model_small`,
-/// `config::search_engines`) — built here per turn rather than pinned at
-/// boot, so a super who types a new one on a phone is answered on the next
-/// one. Which tools exist is asked later still, at the call itself
+/// The models and the engines are the box's settings as they stood when this
+/// turn began (`config::model_images`, `config::model_small`,
+/// `config::search_engines`) — built here per turn rather than pinned at boot,
+/// so a keeper who points a binding somewhere else from a phone is answered on
+/// the next one. Which tools exist is asked later still, at the call itself
 /// (`tools::allowed`).
 ///
 /// `progress` is an optional channel for tools to report multi-step status
@@ -24,9 +25,14 @@ use tokio::sync::mpsc::UnboundedSender;
 /// `report_progress` without `.await`ing.
 #[derive(Clone, Default)]
 pub struct ToolContext {
-	pub image_gen_url: String,
-	/// Smaller/faster model endpoint, used for auxiliary tasks (e.g. prompt rewriting).
-	pub upstream_small_url: String,
+	/// Where pictures are made — the `draw` binding as it stands this turn.
+	/// `Asked::None` is a box with nowhere to draw and `Asked::Refused` the
+	/// sentence a mis-set binding answers with, both of which `gen_image`
+	/// says in its own words.
+	pub image_gen_url: Asked,
+	/// The quick model for auxiliary tasks (the prompt rewrite), the same
+	/// shape — no model is simply no rewrite.
+	pub upstream_small_url: Asked,
 	/// Where kurji listens; generated images land there. `None` = no kurji
 	/// on this box, `gen_image` refuses.
 	pub kurji_url: Option<String>,

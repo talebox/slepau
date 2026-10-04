@@ -1,8 +1,8 @@
 <script>
 	import { onDestroy, onMount } from "svelte"
 	import {
-		messages, busy, close_settings, current_id, sidebar_open, transcript,
-		attach, in_room, me$, load_people, room,
+		messages, busy, close_settings, current_id, current_title, sidebar_open, transcript,
+		conversations, attach, in_room, me$, load_people, room,
 		assistant_name, marks,
 		retry, delete_message, drop_owed, send_again, settings_open,
 	} from "./store.js"
@@ -14,8 +14,10 @@
 	import { in_front } from "./lib/read.js"
 	import { acts_of, mine_of, stamp_said, COPY_REFUSED } from "./lib/acts.js"
 	import { chosen, key_of, leave, selection_acts, toggle } from "./lib/selection.js"
+	import { pane_hue } from "./lib/rooms.js"
 	import ChatSettings from "./ChatSettings.svelte"
 	import Composer from "./Composer.svelte"
+	import Gallery from "./Gallery.svelte"
 	import Header from "./Header.svelte"
 	import Log from "./Log.svelte"
 	import Sidebar from "./Sidebar.svelte"
@@ -164,6 +166,28 @@
 		menu_said = null
 	}
 
+	// ── Her work, opened (`Work.svelte`) ────────────────────────────────
+	/** **Which answers have their work opened**, by their place in the log — and
+	 *  which conversation those places were in. Held here for exactly the reason
+	 *  the menu is (above): the settle rebuilds the `<article>`, and a ledger
+	 *  kept in the message would shut under the hand that opened it *while she
+	 *  was still working*, which is when it is worth reading. A set, not one
+	 *  place: several ledgers can stand open in one log, unlike the one menu. */
+	let work_at = new Set()
+	let work_in = null
+	$: if (work_in !== $current_id) {
+		work_in = $current_id
+		work_at = new Set()
+	}
+
+	/** A tap on a strip: open that answer's ledger, or put it away. */
+	function toggle_work(i) {
+		const next = new Set(work_at)
+		if (next.has(i)) next.delete(i)
+		else next.add(i)
+		work_at = next
+	}
+
 	/** One act from the open menu (`lib/acts.js` carries them). It lands and the
 	 *  menu goes with it — a refusal keeps it open, said in red where the act
 	 *  was. */
@@ -292,12 +316,14 @@
 		}
 	}
 
-	/** A click anywhere else puts a menu away — the header's own two, which
-	 *  answer for themselves — and puts a message's open menu away too; the
+	/** A click anywhere else puts a menu away — the header's own two, and the
+	 *  effort menu on the settings screen while it stands, which answer for
+	 *  themselves — and puts a message's open menu away too; the
 	 *  click that opens one lands inside it (or on the mark that asked) and is
 	 *  left alone (App's own click is the *window*'s, after the button's). */
 	function on_window_click(e) {
 		header?.click_away(e)
+		settings?.click_away(e)
 		if (menu_at !== null && !e.target?.closest?.(".msg-menu, .gutter-act, .state-mark"))
 			menu_at = null
 	}
@@ -313,7 +339,8 @@
 	function on_window_keydown(e) {
 		if (e.key !== "Escape") return
 		// **The settings screen is the surface on top while it stands**: Escape
-		// puts its confirm away first, and the screen itself only after that.
+		// puts its effort menu away first, then its confirm, and the screen itself
+		// only after that.
 		if (settings?.escape()) return
 		if ($settings_open) {
 			close_settings()
@@ -366,6 +393,26 @@
 	$: hello = threshold
 		? greeting({ me: $me$, box: $assistant_name, others: $room.others.length, now: new Date() })
 		: null
+
+	// ── **Who the pane is painted after** (`docs/ui/plan.md`, the chat's own
+	// ground) ─────────────────────────────────────────────────────────────
+	/** The box's own flag on the sidebar row for the chat on screen
+	 *  (`view.rs::Summary.named`): true only where a title was **decided** — a
+	 *  rename, the picker's field, the one line a box 1:1 gave itself — and false
+	 *  where the only title is `conversation::view::title`'s derivation from the
+	 *  first thing said. Read off the same row `Header.svelte` reads
+	 *  `last.author` from, and the transcript view does not carry it. */
+	$: named_chat = $conversations.find((c) => c.id === $current_id)?.named ?? false
+	/** **The pane's own hue** (`lib/rooms.js::pane_hue`): the room's colour — the
+	 *  person in a pair, the name somebody gave a room, the people in a group
+	 *  nobody has named — and **out of her band**, which is kept for a chat with
+	 *  her alone (`@utils/identity::BOX_HUES`). **A number, never a word**: `null`
+	 *  is a conversation with no name to paint at all — `New chat` (a box nobody
+	 *  can name) — and the sheet's own `--h` stands then, so the ground is never a
+	 *  colour that is nobody's. */
+	$: ground_h = pane_hue($current_title, named_chat, $room.others, $assistant_name)
+	/** …and the style it is handed in as (`index.scss`, `.chat-area`). */
+	$: ground = ground_h === null ? null : `--ground-h:${ground_h}`
 </script>
 
 <!-- A click anywhere but the menu puts it away, and so does Escape, wherever
@@ -389,7 +436,11 @@
 		<Sidebar bind:this={sidebar} {front} on_leave={left_a_chat} />
 	{/if}
 
-	<div class="chat-area" class:fresh={!!hello}>
+	<div
+		class="chat-area"
+		class:fresh={!!hello}
+		style={ground}
+	>
 		<Header
 			bind:this={header}
 			{selecting}
@@ -403,6 +454,8 @@
 
 		<Log
 			{menu_at}
+			{work_at}
+			on_work={toggle_work}
 			{selecting}
 			{editing_key}
 			on_acts={open_acts}
@@ -416,6 +469,13 @@
 		{/if}
 
 		<Composer bind:this={composer} {hello} />
+
+		<!-- **The chat's one stage** (`Gallery.svelte`): kurji's lightbox, mounted here
+		     and not inside the message that was tapped, because a picture can be opened
+		     from three places in a message (the band, her own words, a call's ledger)
+		     and all three mean the same tap (`lib/gallery.js`). It is the chat's own
+		     layer: over the log's furniture, under the phone's drawer. -->
+		<Gallery />
 
 		{#if $settings_open}
 			<!-- **The chat's own settings screen** (`ChatSettings.svelte`): a

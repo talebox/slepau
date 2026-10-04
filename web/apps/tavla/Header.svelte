@@ -1,7 +1,8 @@
 <script>
 	/**
-	 * **The header** — the room's name, who is in it, the effort mark and the
-	 * ⋯ — or, while selection mode is on, **the selection surface itself**.
+	 * **The header** — the room's name, the effort mark (on the box's own
+	 * threads; `Effort.svelte`) and the ⋯ — or, while selection mode is on,
+	 * **the selection surface itself**.
 	 *
 	 * A finger has no hover to find a message's `⋯` with, so `Select messages…`
 	 * turns taps into picks and the header becomes the bar: the count (a
@@ -10,24 +11,27 @@
 	 * (`docs/ui/plan.md` §The chat's own silence).
 	 *
 	 * The state the App keeps (the picked keys, the mode) arrives as props; what
-	 * is this surface's own — both menus, the copy's quiet confirmation, the
-	 * chips' faces — lives here and goes no further. Escape and the click-away
+	 * is this surface's own — both menus, the copy's quiet confirmation — lives
+	 * here and goes no further. Escape and the click-away
 	 * are answered to `App.svelte`, which owns the ladders: one owner of
 	 * `<svelte:window>`, or Escape's priority would be registration order.
 	 */
 	import { onDestroy } from "svelte"
 	import {
-		assistant_name, busy, copy_export, current_id, current_title, load_people, open_settings,
-		people$, room, set_thinking, show_list, sidebar_open, thinking, thinking_changed, transcript,
+		assistant_name, conversations, copy_export, current_id, current_title, load_people, me$,
+		open_settings, people$, room, show_list, sidebar_open, thinking, thinking_changed, transcript,
 	} from "./store.js"
 	import { phone } from "./lib/env.js"
 	import { COPY_REFUSED } from "./lib/acts.js"
-	import { EFFORT_LEVELS, EFFORT_WORD, effort_bars, effort_said } from "./lib/effort.js"
+	import { EFFORT_WORD } from "./lib/effort.js"
+	import { chat_face } from "./lib/face.js"
 	import { href as export_href, file_name } from "./lib/export_md.js"
-	import { and_names, faces_of, named_room } from "./lib/rooms.js"
+	import { box_thread, faces_of } from "./lib/rooms.js"
 	import ActIcon from "./ActIcon.svelte"
+	import Effort from "./Effort.svelte"
+	import LyraMark from "./LyraMark.svelte"
 	import RefusalMark from "./RefusalMark.svelte"
-	import RoomChips from "./RoomChips.svelte"
+	import FaceStack from "./FaceStack.svelte"
 
 	/** Is selection mode on, and how many messages it holds? (`App.svelte`.) */
 	export let selecting = false
@@ -50,37 +54,62 @@
 
 	// ── Who is in this chat (`docs/tavla.md` §0/§9 step 4) ─────────────
 	// The people besides you, as faces — a photo where auth holds one, the mark
-	// their name draws where it does not — the box as the name it answers to.
-	// The chips are a mark (`RoomChips.svelte`): the room's people are changed
-	// on its own settings screen, `Settings` in this header's `⋯` menu.
+	// their name draws where it does not. **Faces alone** (the owner's ruling,
+	// 2026-09-28: *faces YES, usernames no on that header*): the names this row
+	// used to spell went, because the line beside it is already the room's own
+	// name — the people themselves where nobody named the room
+	// (`lib/rooms.js::chat_title`) — and a second spelling of them was noise.
+	// The row is a mark (`FaceStack.svelte`): the room's people are changed on
+	// its own settings screen, `Settings` in this header's `⋯` menu.
 	$: faces = faces_of($room.others, $people$.list)
-	/** Who the chips say is in this chat, in words — only when the header's own
-	 *  line is a name rather than the people themselves, so a room is never
-	 *  introduced twice (`lib/rooms.js`, `named_room`): a pair's line *is* the
-	 *  person (`chat_title`), so the chips keep quiet there too. */
-	let member_names = ""
-	$: member_names = named_room($transcript?.title, $room.others) ? and_names($room.others) : ""
+	/** **Who spoke last**, off the row the box keeps for this room
+	 *  (`Summary.last.author`, `docs/tavla.md` §3; `lib/rooms.js::spoken_last` puts
+	 *  them first): the same word a drawer row reads, so the header's line and the
+	 *  left column agree about who spoke last — and `""` while the room is a draft
+	 *  the box has not minted, where nobody has said anything yet. */
+	$: last_author = $conversations.find((c) => c.id === $current_id)?.last?.author ?? ""
 	// A room's faces want auth's photos, and the roster is one request a
 	// session (`store.js`): asked the moment a room on screen holds people,
 	// and never for the assistant's own chat.
 	$: if ($room.others.length) load_people()
 
+	/** **Is this chat hers** — `lib/rooms.js::box_thread` (`docs/tavla.md` §0):
+	 *  you and the box, nobody else. The one chat whose name *is* her, and the gate
+	 *  the two marks below share. */
+	$: her_thread = box_thread($room.members, $room.assistant, $me$)
+
+	/** **She is a participant here, not the room** (`docs/tavla.md` §0): a room
+	 *  with people she is in draws her lyre dim in the right cluster — the twin of
+	 *  the effort mark's gate (`Effort.svelte`: her own threads take it, people
+	 *  rooms take the settings screen). A box nobody can name has nothing to
+	 *  draw (an empty disc is not a face): the name is part of the answer. */
+	$: lyra_here = $room.assistant && !!$assistant_name && !her_thread
+
+	/** **The chat's own face** (`lib/face.js::chat_face`, `docs/tavla.md` §0): the
+	 *  leading emoji of the name this header reads, and the name with it spliced
+	 *  off — **on her own thread only**, the chat the box named itself
+	 *  (`<emoji> <title>` in its own `title`), so it reads as its face (below,
+	 *  where her lyre stands) plus the words, never the emoji twice; a rename
+	 *  *without* an emoji is the default face again, because there is nothing to
+	 *  take. A room **with people** keeps its name whole: the emoji a person put
+	 *  in it stays in the words, because the mark beside them is the room's people
+	 *  (`FaceStack.svelte`), and her own mark there means *she is in this room* —
+	 *  a face lifted out of a group's name into that slot would say neither. */
+	$: face = chat_face($current_title, her_thread)
+
 	// ── The header's two menus ────────────────────────────────────────
-	/** The effort picker, closed until the mark is asked. */
-	let effort_open = false
-	let effort_el
+	/** The effort control (`Effort.svelte`), which stands here **only on the
+	 *  box's own threads** — the owner's ruling (2026-09-28): a room with people
+	 *  she is in wears it on its settings screen instead. What is left here is the
+	 *  component's handle: its menu is one of the transients this header answers
+	 *  for (`escape`, `click_away`, `close_menus`). */
+	let effort = null
 	/** The transcript's own ⋯ menu. */
 	let menu_open = false
 	/** The copy item's quiet confirmation: "" | "copied" | "failed". */
 	let copy_state = ""
 	let copy_timer = null
 	let menu_el
-
-	/** Picking a rung is one act: the menu goes and the box hears about it. */
-	function pick_effort(level) {
-		effort_open = false
-		set_thinking(level)
-	}
 
 	function close_menu() {
 		menu_open = false
@@ -112,25 +141,21 @@
 			menu_open = false
 			return true
 		}
-		if (effort_open) {
-			effort_open = false
-			return true
-		}
-		return false
+		return effort?.escape() ?? false
 	}
 
 	/** A click anywhere but a menu puts it away — either of them (`App.svelte`'s
 	 *  window click hands it over). */
 	export function click_away(e) {
 		if (menu_open && menu_el && !menu_el.contains(e.target)) menu_open = false
-		if (effort_open && effort_el && !effort_el.contains(e.target)) effort_open = false
+		effort?.click_away(e)
 	}
 
-	/** Both menus go with the chat they were opened on (`App.svelte`'s
+	/** The menus go with the chat they were opened on (`App.svelte`'s
 	 *  `close_transients` fan-out). */
 	export function close_menus() {
 		menu_open = false
-		effort_open = false
+		effort?.close()
 	}
 
 	onDestroy(() => {
@@ -142,18 +167,15 @@
 	{#if selecting}
 		<!-- **The header is the selection surface** (`docs/ui/plan.md`
 		     §The chat's own silence, the finger's half): a finger has no
-		     hover to find a message's `⋯` with, so the acts stand here — the
-		     count (a numeral, data), the marks every picked set can carry, and
-		     the `✕` out. The acts are marks with their names a `title` away;
-		     the bar is not a sentence. -->
+		     hover to find a message's `⋯` with, so the acts stand here — the marks
+		     every picked set can carry, and **at the bar's right end the count and
+		     the way out** (the owner's ask, 2026-09-28: *the message selection count
+		     + X on the right, with X on the right side*): the marks are read first,
+		     the numeral says how many are picked, and the `✕` — the last thing on
+		     the line, where a thumb reaches on a phone — is how the mode ends. The
+		     acts are marks with their names a `title` away; the bar is not a
+		     sentence. -->
 		<div class="sel-bar notch-clear">
-			<button
-				class="ghost icon sel-leave"
-				title="Leave selection"
-				aria-label="Leave selection"
-				on:click={on_leave}>✕</button
-			>
-			<span class="sel-count" aria-label={`${picked} selected`}>{picked}</span>
 			<span class="sel-acts">
 				{#each acts as act (act.id)}
 					<button
@@ -170,80 +192,78 @@
 			{#if said}
 				<RefusalMark said={said} />
 			{/if}
+			<span class="sel-count" aria-label={`${picked} selected`}>{picked}</span>
+			<button
+				class="ghost icon sel-leave"
+				title="Leave selection"
+				aria-label="Leave selection"
+				on:click={on_leave}>✕</button
+			>
 		</div>
 	{:else}
 	<div class="header-left">
 		<button class="ghost icon" on:click={chats_or_back} title="Chats" aria-label="Chats">{$phone ? "←" : "☰"}</button>
-		<h1 title={$current_title}>{$current_title}</h1>
-		<!-- Who is in this chat (`docs/tavla.md` §0/§9 step 4): the people
-		     besides you as faces, the box as the name it answers to. A mark,
-		     not a door: the room's people are edited on its settings screen. -->
-		<RoomChips
-			faces={faces}
-			names={member_names}
-			assistant={$assistant_name}
-			assistant_in={$room.assistant}
-		/>
+		<h1 title={$current_title}>{face.name}</h1>
+		<!-- **Who is in this chat: the faces, and only the faces** (the owner's
+		     ruling, 2026-09-28: *faces YES, usernames no on that header*). A room
+		     reads by who is in it at a glance; the words this row used to spell —
+		     and the `+` before them — are gone, and the title standing beside it is
+		     the room's own name (`lib/rooms.js::chat_title`, its people where
+		     nobody named it). A mark, never a door: the room's people are edited on
+		     its settings screen. **She is not one of the faces** — she stands dim
+		     in the right cluster, beside the `⋯` (`Header.svelte`). -->
+		<FaceStack {faces} last={last_author} size={18} most={4} />
 	</div>
 	<div class="header-right notch-clear">
-		<!-- The effort control: the level as shape, the ladder's words
-		     behind the mark (`docs/ui/plan.md` §The vocabulary). How much
-		     thinking a turn gets is not something anybody watches, so it is
-		     not drawn at the size of something they do: one small mark —
-		     three rungs, the ones the level in force climbs filled — and a
-		     menu with one word per rung, the one in force ticked. The mark is
-		     a real button, and the level is its name. A room the box is not
-		     in has no thinking to set: there the control is not drawn at all
-		     (`$room.assistant`, `docs/tavla.md` §0). -->
-		{#if $room.assistant}
-			<div class="effort-menu" bind:this={effort_el}>
-				<button
-					class="ghost icon effort-btn"
-					class:changed={$thinking_changed}
-					disabled={$busy}
-					aria-label={effort_said($thinking)}
-					title={`${effort_said($thinking)} — ` +
-						($current_id
-							? "reasoning effort for this conversation, on every device. Changing it mid-chat makes the model re-read the whole conversation."
-							: "the reasoning effort new chats start at.")}
-					aria-haspopup="menu"
-					aria-expanded={effort_open}
-					on:click={() => (effort_open = !effort_open)}
-				>
-					<span class="effort-mark" aria-hidden="true">
-						{#each EFFORT_LEVELS as level, n}
-							<i class:on={effort_bars($thinking) > n}></i>
-						{/each}
-					</span>
-					<span class="effort-word" aria-hidden="true"
-						>{EFFORT_WORD[$thinking] ?? $thinking}</span
-					>
-				</button>
-				{#if effort_open}
-					<div class="menu" role="menu">
-						{#each EFFORT_LEVELS as level, n}
-							<button
-								class="menu-item effort-pick"
-								role="menuitemradio"
-								aria-checked={$thinking === level}
-								on:click={() => pick_effort(level)}
-							>
-								<span class="effort-mark" aria-hidden="true">
-									<i class:on={effort_bars(level) > n}></i>
-								</span>
-								{EFFORT_WORD[level]}
-								{#if $thinking === level}<span class="tick" aria-hidden="true">✓</span>{/if}
-							</button>
-						{/each}
-					</div>
-				{/if}
-			</div>
+		<!-- **Her mark, dim, when she is a participant and not the room** (the
+		     owner's ask, 2026-09-28: *in people<>people and group chats can we have
+		     the lyra icon show up dim next to the ⋯ when she's participating
+		     instead of next to all the other ppls icons*): the faces say who the
+		     room is *with*, and the box is not a person in it — she is the one who
+		     answers when named, so her lyre stands here beside the menu that holds
+		     the room's own settings. A mark, never a door (like every other face on
+		     this line), and quiet: present, not loud — and a room she is not in
+		     promises nothing (`docs/tavla.md` §0).
+
+		     **And the chat's own face stands here instead of it, on her own thread
+		     and where it has one** (the owner's ruling: the emoji a self-named chat
+		     wears replaces her generic mark in the drawer row *and the chat header*
+		     — `lib/face.js::chat_face`). Full ink, not the lyre's whisper: this is
+		     the chat, not a participant in it — and her own thread says it here,
+		     where the title *is* her. Both at once is nothing either mark means,
+		     so the face wins wherever there is one. -->
+		{#if lyra_here || face.face}
+			<span
+				class="lyra-here"
+				class:face={face.face}
+				role="img"
+				title={face.face ? $current_title : `${$assistant_name} answers here`}
+				aria-label={face.face ? $current_title : `${$assistant_name} answers here`}
+			>
+				{#if face.face}<span class="chat-face" aria-hidden="true">{face.face}</span
+					>{:else}<LyraMark size={18} />{/if}
+			</span>
+		{/if}
+		<!-- The effort control (`Effort.svelte`: the level as shape, the ladder's
+		     words behind the mark — `docs/ui/plan.md` §The vocabulary) stands in
+		     this header **only on the box's own threads** (the owner's ruling,
+		     2026-09-28: *move the header's reasoning effort on people/group chat
+		     conversations where lyra participates into the settings*). Her own
+		     thread is where the dial *is* the room, so it stays under the thumb;
+		     a room with people wears it on its settings screen, beside the name
+		     and her place, and a room she is not in has no thinking to set — so
+		     neither surface draws it there (`docs/tavla.md` §0). The notice below
+		     the header speaks either way: it reads the room's effort against the
+		     effort its last turn ran with, wherever the change was made. -->
+		{#if box_thread($room.members, $room.assistant, $me$)}
+			<Effort bind:this={effort} />
 		{/if}
 		{#if exportable}
 			<!-- The transcript leaving the page: the file itself, and the
-			     same bytes on the clipboard. Quiet until the header is
-			     hovered — and standing there on a touch screen, which has no
-			     hover to reveal it with. -->
+			     same bytes on the clipboard. The mark *stands* — every pointer, every
+			     width (the owner's ask, 2026-09-28) — because it is the one door to
+			     the chat's own screen, and a door you have to hover to find is one
+			     most people never open. -->
 			<div class="conv-menu" bind:this={menu_el}>
 				<button
 					class="ghost icon menu-btn"
@@ -298,7 +318,18 @@
 	{/if}
 </header>
 
-{#if $thinking_changed}
+{#if $thinking_changed && box_thread($room.members, $room.assistant, $me$)}
+	<!-- **The warning is the dial's own** (the owner's ruling, 2026-09-28: *this
+	     warning shouldn't show up in people<>people conversations or group chats
+	     where lyra is only participating*). It says the level in force differs from
+	     the one the last turn ran with, and that the next reply pays a full re-read
+	     — which is the header's own business only where the header *is* the dial
+	     (`Effort.svelte`'s gate, the same predicate): her own threads. In a room
+	     with people the effort is a setting on its settings screen, and the box
+	     answers there only when named — a band across the top of a room you are
+	     talking in, about a knob you did not touch, is noise. The state itself is
+	     unchanged and still says so where it is read (the dial's own ink, and the
+	     tooltip on it). -->
 	<div class="thinking-notice">
 		Thinking set to <b>{EFFORT_WORD[$thinking] ?? $thinking}</b> for this chat — the next
 		reply re-reads the whole conversation, so the first token will take a while.
@@ -307,6 +338,36 @@
 
 <style>
 	/* ── The header titles the room ──────────────────────────────────── */
+	/* **Her mark, dim** — a participant, not the room: present beside the `⋯`,
+	   quiet (the owner's ask; the people the room is with are said by the
+	   conversation itself, and she is not one of them — the header draws no who
+	   row at all, the owner's ruling of the same day). It is a mark and not a
+	   button, so it takes no hover.
+	   **The 2px are the `⋯`'s own**: a mark is drawn on its centre, and the dots'
+	   ink sits a touch under the middle of the button's line box, so centres that
+	   agree on paper read as the lyre floating high (the owner's report,
+	   2026-09-28: *it feels like the lyra icon is just a few pixels higher than
+	   it*). A
+	   `transform`, never a margin: layout, row height and the button's own padding
+	   stay exactly as they were. */
+	:global(main.tavla .chat-area) header .lyra-here {
+		display: flex;
+		align-items: center;
+		opacity: 0.55;
+		transform: translateY(2px);
+	}
+
+	/* **The chat's own face**, at full ink: a dim mark is a participant's, and
+	   this one is the chat itself (`lib/face.js::split_face`). */
+	:global(main.tavla .chat-area) header .lyra-here.face {
+		opacity: 1;
+	}
+
+	:global(main.tavla .chat-area) header .chat-face {
+		font-size: 1rem;
+		line-height: 1;
+	}
+
 	:global(main.tavla .chat-area) header .header-left {
 		flex: 1;
 		min-width: 0;
@@ -327,23 +388,14 @@
 		display: flex;
 	}
 
-	/* Quiet until the header is hovered or something in it has focus — a touch
-	   screen has no hover, so it stands there instead. */
+	/* **Standing, at every pointer** (the owner's ask, 2026-09-28: *on desktop can
+	   we not hide the ⋯ corner on the header*). It used to be quiet until the
+	   header was hovered, and standing only where there is no hover to reveal it
+	   with (`@media (hover: none)`) — so on a desk the one door to the chat's own
+	   screen was a mark you had to find by accident. It stands now, the same 0.8
+	   the touch rule gave it, on both grounds and at every width. */
 	:global(main.tavla .chat-area) header .menu-btn {
-		opacity: 0;
-		transition: opacity 0.15s ease;
-	}
-
-	:global(main.tavla .chat-area) header:hover .menu-btn,
-	:global(main.tavla .chat-area) header:focus-within .menu-btn,
-	:global(main.tavla .chat-area) header .menu-btn[aria-expanded="true"] {
 		opacity: 0.8;
-	}
-
-	@media (hover: none) {
-		:global(main.tavla .chat-area) header .menu-btn {
-			opacity: 0.8;
-		}
 	}
 
 	:global(main.tavla .chat-area) header .menu {
@@ -418,7 +470,11 @@
 		display: flex;
 		align-items: center;
 		gap: 0.15rem;
-		margin-left: auto;
+		/* **The acts are the left, the count and the ✕ are the right** (the owner's
+		   ask, 2026-09-28: *the message selection count + X on the right, with X on
+		   the right side*): `margin-right: auto` is what holds the rest of the bar
+		   at the far end, the `✕` last of all. */
+		margin-right: auto;
 	}
 
 	:global(main.tavla .chat-area) header .sel-act {

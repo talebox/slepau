@@ -20,7 +20,7 @@ use axum::{
 	http::{HeaderMap, StatusCode, header},
 	response::{IntoResponse, Response},
 };
-use common::utils::REGEX_USERNAME;
+use common::{models::Asked, utils::REGEX_USERNAME};
 use serde::Deserialize;
 use tokio_util::io::ReaderStream;
 
@@ -88,6 +88,11 @@ pub struct MessageBody {
 	pub members: Option<Vec<String>>,
 	#[serde(default)]
 	pub assistant: Option<bool>,
+	/// **The name the room is born with**: read with [`MessageBody::members`],
+	/// only where this message mints the conversation, and cleaned exactly as a
+	/// rename is ([`born_title`]).
+	#[serde(default)]
+	pub title: Option<String>,
 }
 
 /// What the watermark door takes: the node this member has just seen.
@@ -174,6 +179,19 @@ pub(crate) fn born_room(
 		room.into_iter().collect(),
 		assistant.unwrap_or(true),
 	)))
+}
+
+/// **The name a room is born with** (`docs/tavla.md` §1/§9 step 4): the
+/// picker's own field, read exactly where [`born_room`] is — the same send, the
+/// same mint, so a group is named once and never needs a second request after
+/// it. A name is not a room: a body that carries one and no people mints
+/// nothing (its 404 stands), and on a chat this box already holds a name is
+/// `PATCH /conversations/{id}`'s (`ConversationPatch::title`). The words go
+/// through the same [`view::clean_title`] a rename obeys, so a field left to
+/// whitespace is no name here either — the room is named after its first words
+/// instead, exactly as every group was before this field.
+pub(crate) fn born_title(title: Option<&str>) -> Option<String> {
+	title.and_then(view::clean_title)
 }
 
 /// The message door's reply, and the OpenAI door's detached receipt: what a
@@ -415,6 +433,9 @@ pub async fn post_message(
 				);
 				tree.metrics.members = Some(born.0);
 				tree.metrics.assistant = Some(born.1);
+				// **The name the picker gave it** (`born_title`): the same mint, and
+				// the same reading — one save, one room, named once.
+				tree.metrics.title = born_title(body.title.as_deref());
 				tree
 			},
 		};
@@ -625,7 +646,17 @@ pub async fn forward(State(state): State<AppState>, req: Request) -> Response {
 		.map(|pq| pq.as_str())
 		.unwrap_or("");
 	let path = path.strip_prefix("/tavla").unwrap_or(path);
-	let upstream = format!("{}{}", state.config.upstream_url(), path);
+	let upstream = match state.config.upstream_url() {
+		Asked::Model(row) => format!("{}{path}", row.url),
+		// This door has no model to forward to, and the sentence is the answer
+		// — the same one a turn gives (`proxy::dial_url`).
+		Asked::None => {
+			return (StatusCode::SERVICE_UNAVAILABLE, proxy::NO_MODEL).into_response();
+		},
+		Asked::Refused(why) => {
+			return (StatusCode::SERVICE_UNAVAILABLE, why).into_response();
+		},
+	};
 	let method = req.method().clone();
 
 	// Prepare headers: drop host and content-length (reqwest recomputes them)
@@ -1126,6 +1157,11 @@ mod tests {
 	/// order with **you always in it**, the box's place as the body says, and
 	/// **the model is not touched**: being born is not being addressed (§0).
 	///
+	/// **The name rides the same send** (`ends::born_title`): the picker's own
+	/// field, read where the room is minted, through the same `clean_title` a
+	/// rename obeys — so a group is named once, at the birth, and a name on a
+	/// chat the box already holds is the `PATCH` door's (`§2`).
+	///
 	/// A plain line with no room in it is still the stranger's 404 — a chat that
 	/// is not a picked room is born by the OpenAI door, whose reply is an answer
 	/// — so an offline queue still carries only chats that exist.
@@ -1146,15 +1182,28 @@ mod tests {
 		};
 		let id = crate::conversation::u32_to_proquint(0x0A0A_0002);
 
-		// Nobody has saved this id, and the body names no room: a stranger's 404.
-		let response = post(&id, serde_json::json!({ "text": "hello?" }), anna).await;
+		// Nobody has saved this id, and the body names no room: a stranger's 404 —
+		// **a name is not a room**, so a body that carries one and no people mints
+		// nothing either (`born_title` is read where `born_room` is).
+		let response = post(
+			&id,
+			serde_json::json!({ "text": "hello?", "title": "a name, and nobody in it" }),
+			anna,
+		)
+		.await;
 		assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
 		// The picker's first line: the room rides it, and the receipt is the one
-		// every device's ghost dies on (`docs/tavla_sync.md`, Send).
+		// every device's ghost dies on (`docs/tavla_sync.md`, Send). The picker's
+		// field named it too, with a name the door has to clean (the extra spaces
+		// are the field's, not the room's).
 		let response = post(
 			&id,
-			serde_json::json!({ "text": "morning all", "members": [bob, anna, anna] }),
+			serde_json::json!({
+				"text": "morning all",
+				"members": [bob, anna, anna],
+				"title": "  the lake   plan ",
+			}),
 			anna,
 		)
 		.await;
@@ -1187,6 +1236,10 @@ mod tests {
 		);
 		assert_eq!(room_held.tree.nodes.len(), 1, "the line landed");
 		assert_eq!(room_held.tree.nodes[0].author, anna);
+		// **The name the picker gave it**, cleaned exactly as a rename is: one
+		// line, trimmed (`view::clean_title`) — and it is a register the file
+		// keeps, so every member's copy says the same room by the same name.
+		assert_eq!(room_held.tree.metrics.title.as_deref(), Some("the lake plan"));
 		// One file each, both saying the same room — materialized on this box.
 		for user in [anna, bob] {
 			let file = std::fs::read_to_string(copy(user, &id)).unwrap_or_default();
@@ -1198,14 +1251,21 @@ mod tests {
 
 		// **Once the room exists, the body's room is ignored** (`docs/tavla.md`
 		// §1): membership is the `PATCH` door's from then on, whichever member
-		// sends.
+		// sends — and so is the name, for the same reason: a register is written
+		// where it is changed (§2), never by a send that happens to carry one
+		// (§1's rename is the settings screen's `PATCH`).
 		let response = post(
 			&id,
-			serde_json::json!({ "text": "and again", "members": [bob] }),
+			serde_json::json!({ "text": "and again", "members": [bob], "title": "not the name" }),
 			bob,
 		)
 		.await;
 		assert_eq!(response.status(), StatusCode::ACCEPTED);
+		assert_eq!(
+			held(&state, &id).unwrap().tree.metrics.title.as_deref(),
+			Some("the lake plan"),
+			"a send does not rename a room"
+		);
 		assert_eq!(
 			held(&state, &id)
 				.unwrap()

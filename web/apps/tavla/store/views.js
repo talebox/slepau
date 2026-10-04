@@ -39,9 +39,10 @@ import { writable, derived, get } from "svelte/store"
 
 import { SocketDB } from "../../../common/stores/socket"
 import { make_socket, in_app } from "../../../common/stores/bridge"
+import { user_promise } from "@stores/user"
 import { fetchE, fetchJson } from "@utils/network"
 import { create_sync, as_message } from "../lib/sync.js"
-import { load_cache, save_cache } from "../lib/storage.js"
+import { load_cache, save_cache, empty_cache, belongs_to, forget_cache } from "../lib/storage.js"
 import { room_href, room_in } from "../lib/link.js"
 import { DOOR_PLAIN } from "../lib/rooms.js"
 import { create_chats } from "../lib/notices.js"
@@ -60,6 +61,12 @@ export function schedule_cache() {
 	cache_timer = setTimeout(() => save_cache(cache), 500)
 }
 
+/** The rows the blob carried into this boot, and the one value in the views
+ *  no box has vouched for: the socket's `init_with` keeps this very array
+ *  until its first answer, so the gate below can tell a painted seed from an
+ *  answered list by identity. */
+const boot_rows = cache.conversations.length ? cache.conversations : null
+
 // ── The socket and its views ───────────────────────────────────────────
 // A ping — a bare `{resource}`, no id, no value — is the box saying it
 // saved (or grew) something of ours, and every one means "ask again".
@@ -74,14 +81,148 @@ class TavlaDB extends SocketDB {
 }
 export const socket = new TavlaDB(`${API}/stream`, make_socket)
 
+/**
+ * **The corner gear's tick contract, tavla's own half**
+ * (`common/stores/socket.ts`, `docs/ui/chrome.md`): a resource ping is a
+ * *remote save* and turns the gear, which is right for a save and wrong for
+ * **a turn in flight** — while she answers, the box pings
+ * `conversations/<id>` to say *pending grew*, four times a second
+ * (`turns.rs::ping`, `PING_EVERY`), and a gear that never stops turning says
+ * nothing at all.
+ *
+ * So every per-conversation ping is the box doing its homework, not news, and
+ * the two ticks that remain are exactly the two the owner asked for
+ * (2026-09-28: *can we not have the gear running constantly while lyra is
+ * answering, just 1 tick at message send, and 1 tick on lyra finished
+ * replying* — *don't tick the gear for seen req/responses: the user didn't
+ * actually do anything other than open the chat*):
+ *
+ *   • **the send** — a write, so `@utils/network` reports it already, whoever's
+ *     door it went through;
+ *   • **her answer landing** — the finishing save pings the *list* resource
+ *     (`proxy.rs`, the pen's release), which this rule leaves alone.
+ *
+ * A ping for the bare `conversations` is still news and still turns the gear:
+ * somebody's message, her answer, a room's change. Nothing is silenced but the
+ * turn's own streaming — and the refetch is untouched (`TavlaDB.on_message`).
+ */
+socket.quiet_resources = ["conversations/"]
+
 const conversations_view = socket.subscribeTo("conversations", {
 	// `null` until the box answers, even when the cache holds nothing: `[]`
 	// cannot say both "no view and no seed" and "answered, and it is empty",
 	// and the drawer has to tell those apart (App.svelte's empty state). A
-	// device with cached rows still paints them before the socket speaks.
-	init_with: cache.conversations.length ? cache.conversations : null,
+	// device with cached rows still paints them before the socket speaks —
+	// once they are known to be the signed-in person's (below).
+	init_with: boot_rows,
 })
-export const user_view = socket.subscribeTo("user", { init_with: cache.user })
+// The settings are not seeded from the blob, whoever it belonged to: the
+// stamp that used to sit here was the view itself, and a view cannot say
+// whose it is. The box answers for this session in a moment.
+export const user_view = socket.subscribeTo("user", { init_with: null })
+
+// ── Whose blob is it (bug 2026-09-28) ──────────────────────────────────
+/**
+ * **A cache belongs to one person** — the owner's ruling, verbatim: *a
+ * user's data/fetch caches aren't automatically carried over to the next
+ * signed in user*. The drawer painted `cache.conversations` before the socket
+ * had said a word, for whoever had just signed in: on a shared browser
+ * Rubend's first look was Milo's chats (report 2026-09-28).
+ *
+ * The blob carries the name of the person it was saved for (`lib/storage.js`
+ * — `user` is that stamp, not the settings view it held before this fix),
+ * and `trusted$` is the one gate every read of it waits on. `verify` is the
+ * one place the stamp is read (with `recheck`, its later word for a session
+ * that changed under the page):
+ *
+ *   - `/auth/user` — the ask the shell already makes — names the person
+ *     signed in. A stamp equal to that name is this person's blob, and the
+ *     seeded views paint at once: the instant paint the cache is for.
+ *   - any other stamp — absent, a different name, a view an older build
+ *     wrote — cannot prove the blob is ours, so it is forgotten: the key
+ *     removed, the in-memory copy emptied and restamped as this person's, so
+ *     a later boot on this device can prove it. The drop is said on the
+ *     console (never silent) and the screen shows the box's own answer,
+ *     never a stranger's rows.
+ *   - the box's own `user` view answers for the live socket session; the
+ *     view itself names nobody (`{effort, model, assistant}` —
+ *     `slepau/tavla/src/socket.rs::user_view`), so the name checked there is
+ *     `/auth/user`'s, asked again. That answer is the only place a session
+ *     swapped under a live page (another tab signing in) shows — the box
+ *     re-answers `user` on every reconnect — and a blob that belongs to the
+ *     name before the swap must not keep being read or written after it.
+ */
+/** True once the signed-in person is known and the blob in memory is
+ *  theirs: before it, nothing the blob holds is read. */
+const trusted$ = writable(false)
+/** Did the bytes this boot read *from disk* belong to the signed-in person?
+ *  A blob that could not claim them never opens its `boot_rows`. */
+let boot_owned = false
+/** The name `/auth/user` last answered for this page. */
+let me = null
+/** The stamp has been judged once; a later name is `recheck`'s business. */
+let decided = false
+
+/** The blob is not ours: drop it on disk and in memory, and stamp the empty
+ *  cache as `name`'s — the next boot on this device can prove it. A device
+ *  with nothing to drop says nothing; a dropped blob is said on the console,
+ *  never silently. */
+function drop_blob(name) {
+	const held = !!cache.user || cache.conversations.length > 0 || Object.keys(cache.transcripts).length > 0
+	boot_owned = false
+	forget_cache()
+	Object.assign(cache, empty_cache(), { user: name })
+	if (held) console.warn(`tavla: dropped a cache that was not ${name}'s`)
+	schedule_cache()
+}
+
+/** The one judgement: the name `/auth/user` answered is compared with the
+ *  blob's stamp. Nothing here reads a cached view. */
+function verify(name) {
+	if (decided || !name) return
+	decided = true
+	me = name
+	if (belongs_to(cache, name)) boot_owned = true
+	else drop_blob(name)
+	open_notices()
+	trusted$.set(true)
+}
+
+/** A later name for the same page: `/auth/user` is asked once per load, and
+ *  the box's `user` view answers again on every reconnect — so ask home who
+ *  the socket is speaking for *now*, and judge the blob against that name. A
+ *  different session is a different person: the room that was open does not
+ *  stay open. */
+function recheck(name) {
+	if (!name || !decided || name === me) return
+	me = name
+	if (belongs_to(cache, name)) return
+	drop_blob(name)
+	current_id.set(null)
+}
+
+user_promise
+	.then(({ claims, logged_in }) => verify(logged_in ? claims.user : null))
+	.catch(() => {})
+
+/** The box's word, second: `user` answers the moment the socket speaks for a
+ *  session, and once more on every reconnect. The first answer is the page's
+ *  own session — `/auth/user` already named it — so only a later one can be
+ *  somebody else's. */
+let answered = false
+user_view.subscribe(($u) => {
+	if (!$u) return
+	if (!answered) {
+		answered = true
+		return
+	}
+	fetchE("/auth/user", { cache: "no-store" })
+		.then((r) => r.json())
+		.then((claims) =>
+			recheck(claims?.user && claims.user !== "public" ? claims.user : null),
+		)
+		.catch(() => {})
+})
 
 // ── The rules ──────────────────────────────────────────────────────────
 // `post(body, door)` is the one way out, and the door is the room's rule
@@ -107,16 +248,41 @@ export function on_view(id, v) {
 
 /** The open conversation's id, or null for a new chat. A room in the address
  *  bar wins over the cache: a notice's click is a link, and the link says
- *  where it meant to go (`lib/link.js`). */
-export const current_id = writable(room_in(location.search) ?? cache.current_id)
+ *  where it meant to go (`lib/link.js`). The blob's own id waits for
+ *  `trusted$` — another person's last room is not a room to open, and the
+ *  box must not be asked about it under the wrong name. */
+export const current_id = writable(room_in(location.search) ?? null)
+/** The id the blob left open, held from module load: the subscriber below
+ *  writes `cache.current_id` on its first run, so the blob's own value has to
+ *  be read before that can clobber it. */
+const boot_id = cache.current_id
 /** The first run of the subscriber is the store's own boot, not a move: an
  *  address bar written *during* the island's mount would wake the shell's
- *  seam before there is an island to be on. */
+ *  seam before there is an island to be on. Nothing is written before
+ *  `trusted$` either, so the blob is only edited once it is known whose it
+ *  is. */
 let booted = false
 current_id.subscribe((id) => {
+	if (!get(trusted$)) return
 	cache.current_id = id
 	schedule_cache()
 	if (booted) keep_room(id)
+	booted = true
+})
+
+/** The blob's own room, restored the moment the blob is known to be its
+ *  person's — the boot's move, so the address bar is left where it was (as
+ *  it always was when the cache seeded the id). A room the address bar names
+ *  is a link the person followed, and wins; a room the person moved to before
+ *  this landed is theirs too, and is kept. */
+trusted$.subscribe(($trusted) => {
+	if (!$trusted) return
+	const now = get(current_id)
+	if (boot_owned && !room_in(location.search) && boot_id && now === null) current_id.set(boot_id)
+	else {
+		cache.current_id = now
+		schedule_cache()
+	}
 	booted = true
 })
 
@@ -146,9 +312,9 @@ function keep_room(id) {
  * real view.
  */
 export const transcript = derived(
-	current_id,
-	($id, set) => {
-		if (!$id) {
+	[current_id, trusted$],
+	([$id, $trusted], set) => {
+		if (!$trusted || !$id) {
 			set(null)
 			return
 		}
@@ -180,28 +346,50 @@ export const transcript = derived(
  * so the boot's own view reaches the budget too.
  */
 let chats = null
+/** The way to a room a bubble names — `switch_chat` (`store/room.js`),
+ *  handed in by the rooms (`notices` below). */
+let to_room = null
 
-export function notices(open_room) {
-	if (in_app) return
+/** Built on the first of the two things it needs: the rooms' callback, and
+ *  the judgement of whose blob this is — the floor is `cache.conversations`,
+ *  and a stranger's rows are not a floor for this person's count. Called
+ *  from both (`notices` below and `verify` above), so the boot's own view
+ *  still reaches the budget before anything watches the rows. */
+function open_notices() {
+	if (chats || !to_room || !decided) return
 	chats = create_chats({
 		// What this device already held — the bubble budget's floor
 		// (`docs/tavla.md` §5): a room with no cache entry is a dot, never a
 		// bubble, so a fresh install shows dots and not a storm.
 		knew: cache.conversations,
-		speak: create_tab({ open: (id) => id && open_room(id) }),
+		speak: create_tab({ open: (id) => id && to_room(id) }),
 		open: () => get(current_id),
 		front: in_front,
 	})
 }
 
+export function notices(open_room) {
+	if (in_app) return
+	to_room = open_room
+	open_notices()
+}
+
 // ── Reactive views for the components ──────────────────────────────────
 /** Has the box answered the list yet? `null` is the same "no view and no
  *  seed" the transcript's boot uses — the drawer reads it so a quiet moment
- *  says "Looking…" instead of "Nothing yet" (docs/ui/plan.md §Owed, T2). */
-export const conversations_arrived = derived(conversations_view, ($rows) => $rows !== null)
+ *  says "Looking…" instead of "Nothing yet" (docs/ui/plan.md §Owed, T2).
+ *  The blob's seeded rows are not an answer: they are another device's last
+ *  look, and count only while they are this person's. */
+export const conversations_arrived = derived(
+	[conversations_view, trusted$],
+	([$rows, $trusted]) => $trusted && $rows !== null && (boot_owned || $rows !== boot_rows),
+)
 
-/** Sidebar rows: `{ id, title, updated (ms), running }`, newest first. */
-export const conversations = derived(conversations_view, ($rows) => {
+/** Sidebar rows: `{ id, title, updated (ms), running }`, newest first. The
+ *  blob's rows paint only while the blob is the signed-in person's; the box's
+ *  own answer is drawn whoever it is for. */
+export const conversations = derived([conversations_view, trusted$], ([$rows, $trusted]) => {
+	if (!$trusted || ($rows === boot_rows && !boot_owned)) return []
 	const rows = Array.isArray($rows) ? $rows : []
 	cache.conversations = rows
 	schedule_cache()
@@ -218,6 +406,43 @@ export const busy = derived(
 	([$t, $ghosts, $id]) => !!$id && (!!$t?.pending || $ghosts.has($id)),
 )
 
+/**
+ * **The turns this device watched**, per conversation: the box's own start stamp
+ * of the turn in flight (`pending.at`, `turns.rs` — when the answer began), and
+ * how long each settled answer took, by node.
+ *
+ * The length is the box's own arithmetic — the saved message's `at` (the node's
+ * own stamp) minus that start — so **no device's clock is ever in the number**.
+ * A device that did not watch the turn (a chat opened later, a reload) has no
+ * entry, and the strip honestly says less (`lib/work.js::line_of`): a fact on
+ * top of the work, never a promise.
+ *
+ * What the last turn measured is dropped when the next one starts: only the
+ * newest answer's length is ever asked for.
+ */
+const watched = new Map()
+/** A turn longer than an hour is not a turn (`proxy.rs`'s three-minute wall,
+ *  the reaper) — a number past it is two clocks disagreeing, and no number is
+ *  better than a wrong one. */
+const TURN_CAP = 3600
+const watched_of = (id) => {
+	let w = watched.get(id)
+	if (!w) watched.set(id, (w = { start: 0, took: new Map() }))
+	return w
+}
+
+/**
+ * **The answer that just landed**, on this device: `{node, ms}`, set the instant
+ * a turn this device watched settles.
+ *
+ * It is not a fact about the box — it is *how fresh* the landing is here, which
+ * is what `Work.svelte` reads to play its one tick at the end of a turn and
+ * nowhere else. A reload, a chat opened an hour later, a log re-rendered: no
+ * entry, no tick. (The strip's `12s` is the box's own arithmetic, above; this is
+ * the animation's own clock, and the only place device time is honest.)
+ */
+export const landed = writable(null)
+
 /** The log: the view's messages, then `pending` as a message, then what this
  *  device still owes the box, then the send on the wire. Every message is
  *  rendered as the box composed it — the owed ones as the device holds them. */
@@ -226,7 +451,35 @@ export const messages = derived(
 	([$t, $ghosts, $owed, $id]) => {
 		if (!$id) return []
 		const out = [...($t?.messages || [])]
-		if ($t?.pending) out.push(as_message($t.pending))
+		const w = watched_of($id)
+		if ($t?.pending) {
+			// The turn in flight: the box's own start stamp, and the last turn's
+			// lengths retired with it.
+			if ($t.pending.at && $t.pending.at !== w.start) {
+				if (w.start) w.took = new Map()
+				w.start = $t.pending.at
+			}
+			out.push(as_message($t.pending))
+		} else if (w.start) {
+			// It settled: the newest answer that began after that start is the one
+			// it belongs to, and its own stamp says when it landed.
+			const answer = [...out]
+				.reverse()
+				.find((m) => m.role === "assistant" && m.at && m.at >= w.start)
+			if (answer) {
+				const took = answer.at - w.start
+				if (took > 0 && took <= TURN_CAP) w.took.set(answer.node, took)
+				// The one tick at the end of a turn (`lib/work.js`'s strip): this
+				// device watched it land, and says so once.
+				landed.set({ node: answer.node, ms: Date.now() })
+			}
+			w.start = 0
+		}
+		if (w.took.size) {
+			out.forEach((m, i) => {
+				if (m.node && w.took.has(m.node)) out[i] = { ...m, took: w.took.get(m.node) }
+			})
+		}
 		// Offline sends (`docs/tavla.md` §9, P8): the message the transport never
 		// answered, in its own words, marked queued — quiet, never an error. A
 		// refused one stays too (the box said no; the words are still the

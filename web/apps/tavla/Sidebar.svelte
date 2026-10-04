@@ -7,7 +7,8 @@
 	 * partitions by who you are talking to** (`lib/rooms.js`: `people_rows` /
 	 * `lyra_rows`). *People* is the household's roster — one row per person,
 	 * always standing, the channel you have with them where there is one and a
-	 * fresh draft where there is not, with the group chats riding under them and
+	 * fresh draft where there is not, the group chats among them, **every chat by
+	 * its newest message** (the owner's ask, 2026-09-28) and
 	 * **`New group chat` at the floor** — and *Lyra* is the box's own threads,
 	 * each reading its own name, with her fresh-thread row at that tab's floor.
 	 * A person's row opens or starts their chat; the two floor rows are the
@@ -51,7 +52,6 @@
 	 * one transient it owns — the group picker.
 	 */
 	import { onDestroy } from "svelte"
-	import Takeover from "@comps/Takeover.svelte"
 	import {
 		assistant_name, conversations, conversations_arrived, current_id,
 		drawer_tab, enter_chat, load_people, me$, new_chat, people$,
@@ -59,7 +59,7 @@
 	} from "./store.js"
 	import { phone } from "./lib/env.js"
 	import {
-		face_of, LYRA, lyra_hits, lyra_rows, one_to_one_with, others, PEOPLE,
+		EXIT_GROUP, door_lit, face_of, faces_of, LYRA, lyra_hits, lyra_rows, one_to_one_with, others, PEOPLE,
 		people_matching, people_rows,
 	} from "./lib/rooms.js"
 	import {
@@ -222,25 +222,29 @@
 		load_people()
 	}
 
-	/** The picker is done without starting anything (its `✕`, a tab tap, a query
-	 *  typed over it): the drawer stays where it is, and nothing was saved. */
+	/** The picker is done without starting anything (its own row at the floor,
+	 *  `lib/rooms.js::EXIT_GROUP`, a tab tap, a query typed over it): the drawer
+	 *  stays where it is, and nothing was saved. */
 	function close_group() {
 		group_picking = false
 	}
 
 	/** **The confirm starts the group** (`store/room.js::start_room`): the people
-	 *  picked, and whether the box is one of them. A group is a conversation of
-	 *  its own, so this leaves the chat you were in for a fresh draft — the way
-	 *  a person's fresh row does (`pick_person`) — and the first send carries
-	 *  the room (`hold_room`): nothing is saved before you say something, and no
-	 *  empty room appears on anybody else's screen. */
-	function start_group(names, assistant) {
+	 *  picked, whether the box is one of them, and the room's own name when the
+	 *  picker's field carried one. A group is a conversation of its own, so this
+	 *  leaves the chat you were in for a fresh draft — the way a person's fresh
+	 *  row does (`pick_person`) — and the first send carries the room
+	 *  (`hold_room`): nothing is saved before you say something, and no empty
+	 *  room appears on anybody else's screen. The name is set at that birth, by
+	 *  the box itself (`ends.rs::born_title`), so nothing here renames anything
+	 *  afterwards. */
+	function start_group(names, assistant, title) {
 		clear_search()
 		on_leave()
 		new_chat()
 		if ($phone) enter_chat()
 		group_picking = false
-		start_room(names, assistant)
+		start_room(names, assistant, title)
 	}
 
 	/** Escape, wherever the focus is: the group picker comes first in the App's
@@ -284,23 +288,31 @@
 	onDestroy(() => {
 		clearTimeout(search_timer)
 	})
+
+	/** **The list's head row wears the corner's dodge with the search** (the owner's
+	 *  ask, 2026-10-04: *the first conversation should also shift along with the
+	 *  search*). On a phone the drawer is the whole screen, so the parked gear's
+	 *  corner sits over the list's top: the search row pays it sideways
+	 *  (`.notch-clear`, `.sidebar-top`) and the row right under it is the one the
+	 *  crescent reaches — so it takes the same class, and the two read as one edge.
+	 *  It is the **first row of whatever list is up**, which is why this is asked
+	 *  here and worn by both writers (`ConvRow` and the fresh rows). On a desk
+	 *  nothing dodges: the drawer is the screen's left edge and the gear's corner
+	 *  is tavla's right one (`corner`, `@stores/registry`). */
+	const notch_head = (i) => $phone && i === 0
 </script>
 
-{#if $phone}
-	<!-- **The machine's berth while the list owns the screen.** The list is the
-	     phone's whole screen (a takeover, `docs/ui/chrome.md`), and the corner it
-	     leaves free is the **top-right**: its floor is the switcher — two
-	     destinations and the lit rule that marks the one in force — so the gear
-	     cannot stand on it, and the search field's right end is the one place on
-	     the list with no word and no mark in it (the berthed gear takes no taps,
-	     `Machine.svelte`, so the field still takes them). It is the machine's own
-	     side too: tavla's registry entry asks for the right corner, and that is
-	     where the gear parks on this island — a berth one short trip away. -->
-	<Takeover edge="top" align="end" />
-{/if}
-<!-- Neither notch class nor berth's dodge here: the gear's corner is tavla's
-     right one (`corner`, `@stores/registry`), so the drawer's own edge is free
-     — and a takeover must wear no notch class anyway (docs/ui/chrome.md). -->
+<!-- **The machine stays parked** — and that is the test the doctrine asks
+     (`docs/ui/chrome.md`): *would you expect the corner gear to be tappable
+     right now?* On a phone the list **is** the main screen (the chat stands down
+     behind it, `App.svelte`'s `list-front`), so the gear is the way out of it
+     and keeps the corner it parks in — a `Takeover` would roll it out to a
+     berth, where it takes no taps (`Machine.svelte`) and the ask is the wrong
+     one. So the list is **furniture** and pays the notch: on a phone the head
+     row and the row right under it, sideways (`.sidebar-top` and the list's
+     first row, `notch_head`). On a desk the drawer is the screen's left
+     edge and the gear's corner is tavla's right one (`corner`,
+     `@stores/registry`), so nothing here pays anything. -->
 <aside class="sidebar" class:serration-pad={!$phone}>
 	<!-- **The drawer's head** (`Switcher.svelte`): the two destinations,
 	     `People | Lyra` — the list column's own switch at its top, and the
@@ -308,7 +320,13 @@
 	     the pointer; the words are a destination switcher — the drawer's own
 	     head, not the chat's). One component, and one list below it. -->
 	<Switcher {tab} assistant={$assistant_name} on_pick={pick_tab} />
-	<div class="sidebar-top">
+	<div class="sidebar-top" class:notch-clear={$phone}>
+		<!-- **The head row pays the corner on a phone** (the notch discipline,
+		     `docs/ui/chrome.md`): the list is the whole screen there, so the
+		     search field's right end is where the parked gear stands — one line,
+		     so it starts past it (`.notch-clear`). On a desk the drawer's own
+		     edge is the screen's left one and the gear's is the right: the same
+		     class would indent a column that collides with nothing. -->
 		<!-- Search first. The input is the one thing a hand reaches for
 		     without looking, and it stays put while its answers replace the
 		     list below; the list itself is the people and the chats, with no
@@ -328,17 +346,38 @@
 	<nav class="conv-list">
 		{#if group_picking}
 			<!-- **The group door's picker** takes the list's place, the way the
-			     search's answers do: one list, one answer, nothing to close
-			     afterwards but the ✕. It picks people and her place, and its
-			     `Start` begins a room of its own (`NewGroup.svelte`,
-			     `start_group`). -->
+			     search's answers do: one list, one answer. It picks people, and its
+			     confirm — wearing the door's own name, `New group chat` — begins a room
+			     of its own (`NewGroup.svelte`, `start_group`), named at the birth when
+			     the field above it carried one.
+			     **The way out is the door's own row**, standing at the floor below
+			     (the owner's ruling, 2026-09-28): the ✕ was a reach up the screen on
+			     a phone, and this row is where the thumb already is. -->
 			<NewGroup
 				people={$people$}
 				me={$me$}
 				assistant={$assistant_name}
 				on_start={start_group}
-				on_close={close_group}
 			/>
+			<!-- The same row, saying how to leave (`lib/rooms.js::EXIT_GROUP`): the
+			     drawer's own floor, the shape the door wore — the group's mark, the
+			     words in its place. A tap closes the picker, and nothing was saved.
+			     **It is lit while it stands**: the picker is the state on screen, and
+			     this is the door that mode is entered and left by — the same edge a
+			     conversation's row wears while it is the chat (`conv-item.active`),
+			     so a mode reads like a room. It is only ever drawn while the picker
+			     is on, which is why the class is not a condition. -->
+			<div
+				class="conv-item fresh new-group active"
+				role="button"
+				tabindex="0"
+				title={EXIT_GROUP}
+				on:click={close_group}
+				on:keydown={(e) => e.key === "Enter" && close_group()}
+			>
+				<PeopleMark size={22} plus />
+				<span class="conv-text"><span class="conv-title">{EXIT_GROUP}</span></span>
+			</div>
 		{:else if searching && tab === LYRA}
 			<!-- **Lyra's search is the box's** (`search_chats`, `docs/tavla.md`
 			     §3): her answers, narrowed to her threads — this tab is hers,
@@ -351,6 +390,7 @@
 					class="conv-item"
 					class:active={hit.id === $current_id}
 					class:cursor={i === cursor}
+					class:notch-clear={notch_head(i)}
 					role="button"
 					tabindex="0"
 					title={hit.title}
@@ -420,17 +460,16 @@
 					</svg>
 				</div>
 			{/if}
-			{#each listed as r (r.key)}
+			{#each listed as r, i (r.key)}
 				{#if r.conv}
 					{@const row = row_view(r.conv, $me$, $current_id, front, r.title)}
-					{@const who = others(r.conv.members, $me$)[0] ?? ""}
 					<ConvRow
 						conv={r.conv}
 						{row}
-						{who}
-						photo={face_of(who, $people$.list).photo}
+						faces={faces_of(others(r.conv.members, $me$), $people$.list)}
 						assistant={$assistant_name}
 						active={r.conv.id === $current_id}
+						notch_clear={notch_head(i)}
 						on_open={() => open(r.conv.id)}
 					/>
 				{:else}
@@ -444,10 +483,19 @@
 					     starts a group, `start_group`). Face and name only: no
 					     second line, no time, no dot, no acts, because there is no
 					     conversation to say them about. -->
+					<!-- **A door alight when it is the chat on screen**
+					     (`lib/rooms.js::door_lit`): a tap on this row put a draft in the
+					     pane — the box's new chat, or a person you have no channel with —
+					     and there is no conversation row to wear the lit class for it, so
+					     the door does. It is also dashed (`new-thread`/`new-group`, the
+					     sheet's own rule): the one thing a row shaped like a chat must
+					     still say is that it is not one. -->
 					<div
 						class="conv-item fresh"
+						class:notch-clear={notch_head(i)}
 						class:new-thread={r.draft}
 						class:new-group={r.group}
+						class:active={door_lit(r, $room, $current_id, $me$)}
 						role="button"
 						tabindex="0"
 						title={r.title}
@@ -487,10 +535,21 @@
 	   own new-thread row at the Lyra tab's (`lib/rooms.js::lyra_rows` — the box
 	   is a place to work, many threads, and this row is where another begins) and
 	   `New group chat` at People's (`people_rows`). One rule, both floors, so
-	   the two tabs read alike. */
+	   the two tabs read alike.
+
+	   **A door, not a thread** (the owner's ask, 2026-10-02): both wear a mark
+	   and a name in the shape of a row that is a chat, and neither is one — there
+	   is no conversation behind either until the tap. A **dashed** edge is how
+	   this sheet already says *this is not what it is shaped like*
+	   (`.message.failed`, `index.scss`), and it is the one mark that survives
+	   being dimmed, hovered and lit like the rows above it. The person's own
+	   fresh row is not one of these: there is a chat to be had with them, and
+	   its row reads as that chat. */
 	:global(main.tavla) .sidebar .conv-item.new-thread,
 	:global(main.tavla) .sidebar .conv-item.new-group {
 		margin-top: auto;
+		outline: 1px dashed var(--border, #526980);
+		outline-offset: -1px;
 	}
 
 	/* A list not yet answered is a pulse, not a sentence (`docs/ui/plan.md`
@@ -530,8 +589,13 @@
 		outline: none;
 	}
 
+	/* **In the island's own hue** (the owner's word, 2026-09-28): the field's edge
+	   turns the shell's focus colour — `--focus`, the accent chroma at the hue
+	   this island was tilted to — never a fixed amber, and never a ring (taken
+	   back in `index.scss`). The token is the island's (`--focus-edge`), so this
+	   file names no colour of its own. */
 	:global(main.tavla) .sidebar .conv-search:focus {
-		border-color: #d0a34c;
+		border-color: var(--focus-edge);
 	}
 
 	/* A result row is a title over an excerpt, with the time beside them —

@@ -162,6 +162,7 @@ async fn send(app: &AppState, id: &str, text: &str) -> (StatusCode, Value) {
 		client_id: None,
 		members: None,
 		assistant: None,
+		title: None,
 		extra: serde_json::Map::new(),
 	};
 	let resp = proxy::chat_endpoint(
@@ -440,11 +441,12 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 		false
 	);
 	assert_eq!(v["messages"].as_array().unwrap().len(), 1);
-	assert!(
-		reasoning_of(&v["pending"])
-			.unwrap()
-			.contains("[Using tools: tell_librarian]"),
-		"the aside rides the reasoning part\n{v}"
+	assert_eq!(
+		reasoning_of(&v["pending"]),
+		Some("they keep the dates"),
+		"the reasoning is the model's own words and nothing else — the box \
+		 narrates the calls through the chips, never inside the thinking it \
+		 sends back upstream\n{v}"
 	);
 
 	// The librarian answers; the chip settles, the batch saves, and the
@@ -496,9 +498,9 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	);
 	assert_eq!(
 		reasoning_of(&messages[1]),
-		Some("they keep the dates\n[Using tools: tell_librarian]\n\n"),
+		Some("they keep the dates"),
 		"the thinking the device watched is in the tree now — nothing to keep \
-		 on the side, the aside included\n{v}"
+		 on the side, and nothing added to it\n{v}"
 	);
 	assert_eq!(messages[1]["parts"][0]["kind"], "reasoning");
 	assert_eq!(
@@ -1026,6 +1028,7 @@ async fn a_plain_openai_client_still_streams_sse_on_the_post() {
 		client_id: None,
 		members: None,
 		assistant: None,
+		title: None,
 		extra: serde_json::Map::new(),
 	};
 	let resp = proxy::chat_endpoint(

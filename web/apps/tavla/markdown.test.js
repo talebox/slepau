@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { lex_blocks, render_md_blocks } from "./lib/markdown.js"
+import { lex_blocks, render_md_blocks, tail_code } from "./lib/markdown.js"
 
 const shape = (r) => r.tokens.map((t) => `${t.type}:${JSON.stringify(t.raw)}`)
 const html = (blocks) => blocks.map((b) => b.html)
@@ -162,6 +162,53 @@ test("CRLF text lexes with honest offsets", () => {
 		[0, 5],
 	)
 	assert.equal(r.text, "one\n\ntwo\nthree")
+})
+
+// ── A fence is drawn, not re-injected ────────────────────────────
+//
+// While a fence is being written, the reveal sweeps **the code's own text** and the
+// template draws the block (`AssistantMessage.svelte`'s `<pre><code>{shown}</code>`)
+// instead of re-injecting its html every frame — the stutter and then the jump the
+// owner reported (2026-10-03: *the whole thing just stutters*, then *it still jumps
+// on every update to the codeblock*). So what `tail_code` answers with has to be
+// marked's own block, piece for piece: the offset the lexer keys it by, the class
+// word its renderer takes from the info string, and the text it puts inside
+// `<code>` — the lines between the fences, dedented by the fence's own indent, the
+// closing fence line left out, no trailing newline.
+const marked_tail = (text) => {
+	const r = lex_blocks(text)
+	const token = r.tokens.filter((t) => t.type !== "space").pop()
+	const block = r.blocks[r.blocks.length - 1]
+	if (!token || token.type !== "code" || !block) return null
+	return {
+		at: block.key,
+		lang: /<code class="language-([^"]*)"/.exec(block.html)?.[1] ?? "",
+		text: token.text,
+	}
+}
+
+test("the fence a text ends with is marked's own block, piece for piece", () => {
+	for (const text of [
+		"prose first.\n\n```js\nlet a = 1\n",
+		"```rs title=x\nlet a = 1;\n\ntail line\n",
+		"```\nplain, and no lang\n```\n",
+		"~~~py\nprint(1)\n",
+		"  ```sh\n    indented content\n    more\n  ```\n",
+		"prose\n\n```md\ninline `code` and <tags>\n```\n",
+	])
+		assert.deepEqual(tail_code(text), marked_tail(text), `not marked's own block: ${JSON.stringify(text)}`)
+})
+
+test("and a text with anything else at its tail has no fence", () => {
+	assert.equal(tail_code(""), null, "no text, no fence")
+	assert.equal(tail_code("Just a paragraph, and it is not code."), null)
+	assert.equal(tail_code("```js\nlet a = 1\n```\n\nAnd now some prose after it."), null)
+	assert.equal(tail_code("one `inline` span is not a fence"), null)
+	assert.equal(
+		tail_code("prose\n\n    ```\n    indented four\n    ```\n"),
+		null,
+		"four spaces is an indented code block to marked, not a fence — and a box writes fences"
+	)
 })
 
 // ── The growing part takes one slot; the transcript's blocks stay put ─

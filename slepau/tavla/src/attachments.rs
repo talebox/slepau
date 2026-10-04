@@ -11,7 +11,8 @@
 //! asked (a `HEAD`: the type, the size, a document's page count — no body),
 //! and its answer decides:
 //!
-//! - **A picture, when the model can see it** (`models.vision`): the rung a
+//! - **A picture, when the thinking row can see** (its `image>text` cap): the
+//!   rung a
 //!   vision model reads is asked for — JPEG, bounded, `strict` so a WebP is
 //!   never handed over as one (llama.cpp hallucinates over WebP; lanli's
 //!   `look` learned that first) — and inlined as a data-URL part, the shape
@@ -25,7 +26,7 @@
 //!   (`type=text/plain`, poppler's `pdftotext`), bounded by the turn's word
 //!   budget and cut at a page, with the pages that rode said in the prompt
 //!   (`pages 1-8 of 40`). A scan has no words to read, so it becomes its
-//!   first pages as pictures — the same `models.vision` gate every picture
+//!   first pages as pictures — the same `image>text` gate every picture
 //!   meets — and a file neither path opens is named.
 //! - **Anything else** (a zip, a movie): named, with its route. The
 //!   model is told what it wasn't handed rather than sent something the
@@ -182,7 +183,8 @@ pub struct Resolver {
 	/// kurji's access rules — not this module — decide what they may read.
 	pub cookie: Option<String>,
 	pub cache: Arc<Cache>,
-	/// Whether the model in force can see pictures (`models.vision`).
+	/// Whether the model in force can see pictures — the thinking row's own
+	/// `image>text` cap (`tavla::config::model_sees_images`).
 	pub sees_images: bool,
 }
 
@@ -1041,6 +1043,7 @@ mod tests {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 			extra: serde_json::Map::new(),
 		}
 	}

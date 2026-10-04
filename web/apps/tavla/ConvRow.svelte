@@ -20,25 +20,43 @@
 	 * does not exist yet, or that you are not in, simply has nothing to say.
 	 */
 	import { when } from "./lib/time.js"
+	import { chat_face } from "./lib/face.js"
+	import FaceStack from "./FaceStack.svelte"
 	import LyraMark from "./LyraMark.svelte"
-	import UserImg from "@comps/UserImg.svelte"
 
 	export let conv
 	/** The facts the tab's rule named it with: `{title, dot, preview, at, box}`. */
 	export let row
-	/** The room's first person besides you — the face the row draws. `""` for
-	 *  a room with nobody else (the box's own thread wears her mark). */
-	export let who = ""
-	export let photo
+	/** **The room's people besides you, as faces** (`lib/rooms.js::faces_of`): one
+	 *  disc for a channel with a person, **a stack for a group** — and a group is
+	 *  exactly a room whose row says more than one, because a pair has one channel
+	 *  of its own and stands as that person's row (`lib/rooms.js::people_rows`).
+	 *  `[]` for the box's own thread: it wears her mark instead. */
+	export let faces = []
 	export let assistant = ""
 	export let active = false
+	/** **The list's head row takes the corner's dodge with the search** on a phone
+	 *  (`Sidebar.svelte`'s `notch_head`: the parked gear stands over the list's
+	 *  top, so the row under the search field wears `.notch-clear` too). A prop
+	 *  and not a rule of its own: the row at the head of a list is the list's
+	 *  fact, not this row's. */
+	export let notch_clear = false
 	export let on_open = () => {}
 
 	$: at = row.at ? when(row.at) : null
+	/** **The chat's own face** (`lib/face.js::chat_face`, `docs/tavla.md` §0):
+	 *  a chat the box named itself once carries `<emoji> <title>` in its own
+	 *  title, and the emoji is the face it wears where her generic mark stood —
+	 *  with the words alone in the name beside it, never the emoji twice.
+	 *  **Only a chat that is hers** ([`chat_face`]'s `hers`, `row.box`): a group's
+	 *  mark is its own people (`FaceStack.svelte`), so its title keeps whatever
+	 *  it carries, emoji and all. */
+	$: face = chat_face(row.title, row.box)
 </script>
 
 <div
 	class="conv-item"
+	class:notch-clear={notch_clear}
 	role="button"
 	tabindex="0"
 	class:active
@@ -49,16 +67,27 @@
 	{#if conv.running}
 		<span class="conv-spinner" />
 	{/if}
-	<!-- **One face and one name, every row** — the title's own story
+	<!-- **One face, or a room's worth of them** — the title's own story
 	     (`lib/rooms.js`, `tab_title`: a one-to-one the person, the box's
 	     thread its own name, a room its people) said again at a glance: the
-	     box's rows wear her mark, a person's their own disc (`UserImg` — the
-	     photo auth holds, or the mark their name draws), a room the first of
-	     its people, which is the name its title begins with. -->
+	     box's rows wear her mark — **or the chat's own face, where the chat is
+	     hers and named itself once** (`lib/face.js::chat_face`) — a person's their
+	     own disc
+	     (`UserImg` — the photo auth holds, or the mark their name draws), and a
+	     **group wears all of its people**, a stack the header's own line readers
+	     already know (`FaceStack.svelte`; the owner's ask, 2026-09-28: *actually
+	     show all the participants icons … in a way that won't read as too small
+	     or busy*). -->
 	{#if row.box && assistant}
-		<LyraMark size={22} />
-	{:else if who}
-		<UserImg size={22} user={who} {photo} />
+		{#if face.face}
+			<span class="conv-face" role="img" title={row.title} aria-label={row.title}
+				>{face.face}</span
+			>
+		{:else}
+			<LyraMark size={22} />
+		{/if}
+	{:else if faces.length}
+		<FaceStack {faces} last={conv.last?.author} />
 	{/if}
 	{#if row.dot}
 		<!-- The member's own dot (`docs/tavla.md` §5): the box's `unread`,
@@ -66,7 +95,7 @@
 		<span class="conv-dot" role="img" aria-label="Unread" />
 	{/if}
 	<span class="conv-text">
-		<span class="conv-title">{row.title}</span>
+		<span class="conv-title">{face.name}</span>
 		{#if row.preview}<span class="conv-preview">{row.preview}</span>{/if}
 	</span>
 	{#if at}
@@ -86,6 +115,17 @@
 		margin: 0 0.1rem;
 		border-radius: 999px;
 		background: #d0a34c;
+	}
+
+	/* **The chat's own face** (`lib/face.js::split_face`): the emoji the title
+	   opens with, in her mark's 22px leading slot — the row's own text size, a
+	   shade up, so it reads as a mark and not as a word. */
+	:global(main.tavla .sidebar) .conv-face {
+		flex: 0 0 auto;
+		width: 1.375rem;
+		font-size: 1.1rem;
+		line-height: 1;
+		text-align: center;
 	}
 
 	/* The row's second line: what was last said (`Summary.last`), dim under the

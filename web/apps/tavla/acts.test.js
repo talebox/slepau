@@ -3,11 +3,13 @@
  * the drawings of them, held to the human's ruling ("lets do ii", WhatsApp's
  * shape):
  *
- * - the time lives **beside** the message, on the side that faces the middle
- *   of the conversation (the human's ruling): placed outside a person's
- *   bubble — left of one on the right, right of one on the left — in the lane
- *   the box's answers keep at their column's inner edge, and over the band's
- *   own corner for a media-only message;
+ * - the time is **stated once per burst, above the message** (the owner's
+ *   ruling, 2026-09-28: one voice's messages under a minute apart share one
+ *   clock — `lib/runs.js::time_marks`): a line of its own in the flow, on the
+ *   message's own side, always drawn — and *nothing* stands **beside** a plate
+ *   any more (no gutter, no lane, no row, no floor under a plate's width). A
+ *   message inside a burst states nothing; its hover still carries its own
+ *   instant and relative phrase;
  * - **nothing else stands under a message**: the `.msg-line` row is gone —
  *   from the stylesheet, from both message components, and from the log;
  * - the acts are **behind the hand**: a small `⋯` floating in the message's
@@ -47,6 +49,7 @@ const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const src = read("./App.svelte")
 const log = read("./Log.svelte")
 const head = read("./Header.svelte")
+const chips = read("./FaceStack.svelte")
 const drawer = read("./Sidebar.svelte")
 const assistant = read("./AssistantMessage.svelte")
 const user = read("./UserMessage.svelte")
@@ -255,38 +258,75 @@ test("the time is the clock time beside the message's plate, never a day word", 
 	assert.ok(!/\{at\.text\}/.test(slot), "no day word (or date) stands on a message's line any more")
 	assert.ok(!/PassedSince/.test(markup(slot)), "no ticking phrase stands in the flow any more")
 
-	// Both messages carry it — and it is *placed*, outside the plate, on the side
-	// that faces the middle of the conversation (the human's ruling): the hand is
-	// what draws it, and no line of words pays for it.
-	assert.match(user, /<MsgSlot \{msg\} \{state\} on_acts=\{on_acts\} \/>/, "the bubble carries it")
-	assert.match(assistant, /<MsgSlot \{msg\} \/>/, "the box's answer carries its own")
-	assert.match(rule(scss, ".msg .time-slot"), /position: absolute/, "placed, not flowed")
-	assert.match(rule(scss, ".msg .time-slot"), /left: 100%/, "a plate on the left wears it on its right")
+	// Both messages carry their facts — and **they stand in one row**: the burst's
+	// clock, and the speaker's face and name **in the clock's own row** where a
+	// name is owed (the owner's ask, 2026-09-28: *on a new message in a group chat
+	// can we have the person's face/name show up in the same row as the clock* —
+	// and only where it is already owed: `lib/rooms.js`'s two rules, a room's run
+	// head). One clock describes a whole *burst* (`lib/runs.js::time_marks`), so
+	// nothing stands **beside** a plate any more — no gutter, no lane, no row
+	// reserved inside a plate, no floor under a plate's width — and the numeral is
+	// always drawn (a screen you hold has no hand to summon it with).
 	assert.match(
-		rule(scss, ".msg.user:not(.other) .time-slot"),
-		/right: 100%/,
-		"mine stands on the right: its time faces the middle on its left"
+		user,
+		/<MsgSlot[\s\S]{0,60}\{msg\}[\s\S]{0,400}who=\{owes_name \? msg\.name \|\| msg\.author : ""\}[\s\S]{0,160}face=\{msg\.author \? face : null\}/,
+		"a person's message carries it, above the band"
 	)
 	assert.match(
-		rule(scss, ".msg.assistant"),
-		/padding-right: \$time-lane/,
-		"the answer has no plate, so its column keeps the lane clear"
+		assistant,
+		/<MsgSlot \{msg\} \{stated\} box=\{true\} who=\{owes_name \? \$assistant_name \|\| msg\.name : ""\} \/>/,
+		"the box's answer carries its own"
 	)
-	assert.match(rule(scss, ".msg .at"), /opacity: 0/, "quiet until the hand comes")
-	assert.match(rule(scss, ".msg:focus-within .at"), /opacity: 0\.7/, "and drawn under it")
-	assert.ok(!/padding: 0\.45rem 0\.8rem 1\.3rem/.test(scss), "the bubble pays no air for the time any more")
+	// **The names are the ones they always were** — `person_name_owed` /
+	// `box_name_owed`, a room's run head, once per run — and only their *row*
+	// moved: neither message draws a `who` of its own any more, and `MsgSlot`
+	// draws the face, the name and the clock as the one line they are.
+	assert.match(
+		user,
+		/\$: owes_name =\n\t\t\$in_room && !mine && run_head && person_name_owed\(\$room\.others\)/,
+		"a pair still owes no name"
+	)
+	assert.match(assistant, /\$: owes_name = run_head && box_name_owed\(\$room\.others\)/)
+	assert.ok(
+		!/<span class="who">/.test(markup(user) + markup(assistant)),
+		"no who row of their own — it stands in the clock's now"
+	)
+	assert.match(slot, /<span class="msg-slot time-slot">/, "the message's facts are one row")
+	assert.match(slot, /\{#if who\}[\s\S]{0,500}\{#if msg\?\.at && stated\}/, "the name before the clock")
+	assert.match(
+		slot,
+		/<UserImg size=\{16\} user=\{face\.user\} photo=\{face\.photo\} \/>/,
+		"the disc a person wears on every other surface"
+	)
+	assert.match(slot, /<LyraMark size=\{16\} \/>/, "and hers where the words are the box's")
+	assert.ok(
+		user.indexOf("<MsgSlot") < user.indexOf('class="band"'),
+		"and it stands above what was said"
+	)
+	assert.match(rule(scss, ".msg .time-slot"), /display: flex/, "in the flow, never placed")
+	assert.ok(!/position: absolute/.test(rule(scss, ".msg .time-slot")), "never absolute")
+	assert.match(rule(scss, ".msg .at"), /opacity: 0\.7/, "drawn always — desk and hand alike")
+	assert.ok(!/\$time-lane|\$time-gap/.test(scss), "no lane, no gutter air, anywhere")
+	assert.ok(!/band-slot/.test(user + scss), "no corner plate over a picture either")
+	// **The rule the view asks** (`lib/runs.js::time_marks`): the head of a burst
+	// states the time, the rest of it say nothing.
+	assert.match(log, /import \{ is_run_head, time_marks \} from "\.\/lib\/runs\.js"/)
+	assert.match(
+		log,
+		/\$: marks = new Set\(time_marks\(\$messages\)\.map\(\(m\) => m\.i\)\)/,
+		"the log draws the rule's own answer"
+	)
+	assert.match(log, /stated=\{marks\.has\(i\)\}/, "and hands each message its own")
 
-	// The **state** is the exception: a fact the message carries, in the flow,
-	// where a thumb reaches it — riding the last line's tail.
+	// The **state** takes the time's slot — and it is the one thing never
+	// hidden: a failure is never silent, and the mark is the act's door.
+	assert.match(slot, /\{#if state\}/, "the state stands in the slot's place")
+	assert.match(slot, /\{:else if who \|\| \(msg\?\.at && stated\)\}/, "and a burst's head states its time")
 	assert.match(
-		rule(read("./UserMessage.svelte").split("<style>")[1], ".bubble :global(.state-slot)"),
-		/float: right/,
-		"the state slot rides the last line's tail"
+		rule(read("./UserMessage.svelte").split("<style>")[1], ".band-wrap"),
+		/min-width: 0/,
+		"the picture is still a flexible child"
 	)
-
-	// A media message is not an exception: its band's corner is the slot.
-	assert.match(user, /<span class="band-slot"><MsgSlot \{msg\} \{state\} on_acts=\{on_acts\} \/><\/span>/)
-	assert.match(rule(scss, ".msg.user .band-slot .time-slot"), /position: static/, "the band's plate is already placed")
 })
 
 test("the state mark takes the time's slot, is named, and opens the acts that fix it", () => {
@@ -303,9 +343,11 @@ test("the state mark takes the time's slot, is named, and opens the acts that fi
 	)
 	assert.ok(!/Didn't send\.[^"]*<\/?span/.test(markup(slot)), "the sentence is never drawn")
 
-	// The media message is not an exception: its band's corner is the slot.
-	assert.match(user, /<span class="band-slot"><MsgSlot \{msg\} \{state\} on_acts=\{on_acts\} \/><\/span>/)
-	assert.match(rule(read("./UserMessage.svelte").split("<style>")[1], ".band-slot"), /position: absolute/)
+	// The media message is not an exception: its pictures and its words are one
+	// block, the slot stands above both like any other message's, and the corner
+	// plate that used to hang over a picture is gone with the lane it sat in.
+	assert.match(user, /<MsgSlot[\s\S]{0,60}\{msg\}[\s\S]{0,120}\{state\}[\s\S]{0,240}\{stated\}/)
+	assert.match(user, /<div class="band-wrap">\s*<MediaBand files=\{msg\.attachments\} \/>/)
 })
 
 test("the acts are marks behind the hand: the gutter ⋯, the menu that names them", () => {
@@ -378,12 +420,21 @@ test("one owner of the window's keydown: each surface answers `escape()`", () =>
 	// §2 trap 3: if Header and Sidebar each registered their own window
 	// listener, Escape's priority would be registration order. They answer for
 	// their own transients instead, and the App orders them.
-	assert.match(head, /export function escape\(\)/, "the header answers for its two menus")
+	assert.match(head, /export function escape\(\)/, "the header answers for its menus")
 	assert.match(
 		head,
-		/if \(menu_open\) \{[\s\S]*?return true[\s\S]*?if \(effort_open\) \{/,
-		"the ⋯ before the effort menu — the order the old ladder kept"
+		/if \(menu_open\) \{[\s\S]*?return true[\s\S]*?return effort\?\.escape\(\) \?\? false/,
+		"the ⋯ first, then the effort control it hosts — the order the old ladder kept"
 	)
+	// **The effort control answers for its own menu** (`Effort.svelte`), wherever
+	// it stands: the header hands its `escape()`/`click_away()`/`close()` over, and
+	// so does the settings screen (the owner's ruling moved the control there for
+	// a room with people she is in).
+	const effort = read("./Effort.svelte")
+	assert.match(effort, /export function escape\(\)/, "the control answers for its menu")
+	assert.match(effort, /if \(!effort_open\) return false/, "and only when it is open")
+	assert.match(effort, /export function click_away\(e\)/, "and for a click elsewhere")
+	assert.match(effort, /export function close\(\)/, "and for a chat switch")
 	assert.match(drawer, /export function escape\(\)/, "the drawer answers for its group picker")
 	assert.match(drawer, /if \(!group_picking\) return false/, "…and only that comes first in the App's ladder")
 	// **The chat's own settings screen**, which stands over the chat itself:
@@ -392,13 +443,20 @@ test("one owner of the window's keydown: each surface answers `escape()`", () =>
 	assert.match(settings, /export function escape\(\)/, "the settings screen answers too")
 	assert.match(
 		settings,
-		/if \(!confirming\) return false[\s\S]*?confirming = false[\s\S]*?return true/,
-		"its confirm first, the screen after"
+		/if \(effort\?\.escape\(\)\) return true[\s\S]*?if \(!confirming\) return false[\s\S]*?confirming = false[\s\S]*?return true/,
+		"its effort menu, then its confirm, the screen after"
 	)
+	assert.match(settings, /export function click_away\(e\)/, "and for a click elsewhere")
 	assert.match(src, /if \(settings\?\.escape\(\)\) return/, "and the App asks it before anything else")
 	const hooks = (text) => (text.match(/^\s*<svelte:window/gm) ?? []).length
 	assert.equal(
-		hooks(src) + hooks(head) + hooks(drawer) + hooks(log) + hooks(composer) + hooks(read("./Wait.svelte")),
+		hooks(src) +
+			hooks(head) +
+			hooks(drawer) +
+			hooks(log) +
+			hooks(composer) +
+			hooks(read("./Wait.svelte")) +
+			hooks(effort),
 		1,
 		"and exactly one window hook stands in the app (a comment naming it is not one)"
 	)
@@ -479,7 +537,16 @@ test("the line under every message is gone — from the flow and from the sheet"
 		/\.msg \.gutter-act \{\n\t\tdisplay: none;/,
 		"a finger, and a window with no gutter beside the column, get no mark"
 	)
-	assert.match(rule(scss, ".msg.picked"), /background: color-mix/, "a picked message wears its own tint")
+	// …and a picked message wears the island's own light on its **own block**, not
+	// on the lane (the owner's ask, 2026-10-04: *could we style the message
+	// selection a little nicer*) — the whole rule, and why, is pinned where the
+	// selection is (`selection.test.js`, "a picked message wears the light on its
+	// own block, not on the lane").
+	assert.match(
+		rule(scss, ".msg.picked > .band,\n.msg.picked > .plate"),
+		/outline: 1px solid color-mix/,
+		"the box hugs the message's own block"
+	)
 })
 
 // ── the empty state: the shapes, and not one word ──────────────────────
@@ -516,6 +583,7 @@ test("every touched component still compiles, marks and all", () => {
 		["Header.svelte", head],
 		["Sidebar.svelte", drawer],
 		["AssistantMessage.svelte", assistant],
+		["Work.svelte", read("./Work.svelte")],
 		["UserMessage.svelte", user],
 		["MsgSlot.svelte", slot],
 		["GutterAct.svelte", gutter],
@@ -526,7 +594,7 @@ test("every touched component still compiles, marks and all", () => {
 		["Members.svelte", read("./Members.svelte")],
 		["NewGroup.svelte", read("./NewGroup.svelte")],
 		["PeopleMark.svelte", read("./PeopleMark.svelte")],
-		["RoomChips.svelte", read("./RoomChips.svelte")],
+		["FaceStack.svelte", chips],
 	]) {
 		const { warnings } = compile(text, { generate: "dom", filename: name })
 		assert.deepEqual(warnings.map((w) => `${w.code}: ${w.message}`), [], name)

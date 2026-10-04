@@ -23,6 +23,7 @@ const src = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
 const head = readFileSync(new URL("./Header.svelte", import.meta.url), "utf8")
 const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
+const sheet = readFileSync(new URL("./index.scss", import.meta.url), "utf8")
 
 const msg = (fields) => ({ role: "user", content: "the words", node: "n1", ...fields })
 const ids = (list) => list.map((a) => a.id)
@@ -137,4 +138,26 @@ test("a tap in the mode picks; a drag that selected text is not a tap", () => {
 	assert.match(press, /picking/, "the press rules know the mode")
 	assert.match(press, /had_selection/, "…and whether the press began with a selection already standing")
 	assert.match(press, /window\.getSelection\(\)\?\.removeAllRanges\(\)/, "a stale selection is dropped, not picked under words")
+})
+
+test("a picked message wears the light on its own block, not on the lane", () => {
+	// The owner's ask, 2026-10-04: *could we style the message selection a little
+	// nicer*. The row is the whole lane — a short `Hi` was a wide empty rectangle
+	// with the burst's clock line caught inside it — so the box belongs to the
+	// message's **own block**: a person's `.band` (words and pictures, one block,
+	// `UserMessage.svelte`) and her `.plate` (`AssistantMessage.svelte`), leaving the
+	// clock and the name row outside it.
+	assert.match(sheet, /\.msg\.picked > \.band,\n\.msg\.picked > \.plate \{/)
+	assert.ok(!/^\.msg\.picked \{/m.test(sheet), "the lane itself pays nothing")
+	// The wash goes **over** the plate's own colour, never instead of it: that colour
+	// is a fact about the speaker (`--speech` mine, `--voice` theirs), and being
+	// picked is not a reason for it to be a lie.
+	assert.match(
+		sheet,
+		/\.msg\.user\.picked \.bubble,\n\.msg\.assistant\.picked > \.plate \{\n\tbackground-image: linear-gradient\(/
+	)
+	assert.ok(
+		!/\.msg\.picked[^{]*\{\n\tbackground: /.test(sheet),
+		"no `background` — a plate's own colour survives being picked"
+	)
 })

@@ -8,7 +8,7 @@ import { derived, get, writable } from "svelte/store"
 
 import { fetchJson } from "@utils/network"
 import { DEFAULT_EFFORT } from "../lib/effort.js"
-import { API, cache, current_id, schedule_cache, sync, transcript, user_view } from "./views.js"
+import { API, cache, current_id, sync, transcript, user_view } from "./views.js"
 import { fail, patch_conversation } from "./errors.js"
 
 // ── Effort ─────────────────────────────────────────────────────────────
@@ -16,13 +16,11 @@ import { fail, patch_conversation } from "./errors.js"
  *  first POST carries it. Cleared on `new_chat`/`switch_chat` (`store/room.js`). */
 export const new_chat_effort = writable(null)
 
-export const user_settings = derived(user_view, ($u) => {
-	if ($u) {
-		cache.user = $u
-		schedule_cache()
-	}
-	return $u
-})
+/** The box's settings view, as the header's picker reads it. Nothing here
+ *  is written to the cache: the blob's `user` field is the *name* of the
+ *  person the cache belongs to (`store/views.js`), and this view cannot say
+ *  whose it is — the seed went with the carry-over fix (bug 2026-09-28). */
+export const user_settings = derived(user_view, ($u) => $u)
 
 /** The name the box answers to when named: the very string its mention parse
  *  reads (`assistant.name`, `socket::UserView::assistant`). Empty on a box

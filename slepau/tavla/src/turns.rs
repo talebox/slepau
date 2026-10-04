@@ -45,7 +45,7 @@ use tokio::sync::{broadcast, watch};
 use crate::{
 	conversation::{
 		spine::Writer,
-		view::{Part, Pending, ToolView, ViewMessage, ViewRole, speaker_name},
+		view::{Part, Pending, ToolView, ViewMessage, ViewRole, has_words, speaker_name},
 	},
 	socket,
 	types::{Role, ToolCall},
@@ -91,6 +91,13 @@ impl PendingState {
 	/// Fold text in the way `view::project` does: grow the last text part
 	/// or start one, and keep `content` the concatenation of all of them.
 	fn push_text(&mut self, text: &str) {
+		// **Whitespace is not words** (`view::has_words`, the rule the fold below
+		// mirrors): a blank chunk is no step of its own, and it may not open a
+		// part either — `"\n\n"` before a call would otherwise leave a bubble
+		// with padding and no line in it (the owner's report, 2026-10-04).
+		if !has_words(text) {
+			return;
+		}
 		self.msg.content.push_str(text);
 		match self.msg.parts.last_mut() {
 			Some(Part::Text { text: t, full, .. }) => {
@@ -116,22 +123,6 @@ impl PendingState {
 			_ => self.msg.parts.push(Part::Reasoning {
 				text: text.to_string(),
 			}),
-		}
-	}
-
-	/// The proxy's own aside ("[Using tools: …]") belongs to the step that just
-	/// declared the calls — whose thinking the model may already have followed
-	/// with text — so it goes *there*, not into a part of its own at the end.
-	fn append_thinking(&mut self, text: &str) {
-		match self
-			.msg
-			.parts
-			.iter_mut()
-			.rev()
-			.find(|p| matches!(p, Part::Reasoning { .. }))
-		{
-			Some(Part::Reasoning { text: t }) => t.push_str(text),
-			_ => self.push_thinking(text),
 		}
 	}
 }
@@ -311,18 +302,10 @@ impl Turn {
 		self.ping();
 	}
 
-	/// A proxy-made aside ("[Using tools: …]"), streamed as thinking — and
-	/// kept in the reasoning part of the step it is about.
-	pub fn note_thinking(&self, text: &str) {
-		self.touch();
-		self.frame(&delta_json(text, true));
-		self.pending.mlock().append_thinking(text);
-		self.ping();
-	}
-
 	/// The calls a tool batch is about to run: a tools part, every chip
-	/// still unfinished. Nothing rides the plain stream — the aside above
-	/// already said it in words.
+	/// still unfinished. Nothing rides the plain stream, and nothing of the
+	/// box's own rides the thinking (`proxy::process_upstream_stream`): the
+	/// chips are the reading, and the model's own words the rest.
 	pub fn tool_start(&self, calls: &[ToolCall]) {
 		self.touch();
 		{
@@ -665,6 +648,16 @@ mod tests {
 		);
 
 		turn.delta(&json!({}), Some("Let me look. "), Some("hmm"));
+
+		// **A blank chunk opens no part** (the owner's report, 2026-10-04: an empty
+		// plate under her name while she works). `"\n\n"` is what a model writes
+		// between a thought and a call, and it says nothing — the same rule the
+		// view folds by (`view::has_words`, which this fold mirrors).
+		turn.delta(&json!({}), Some("\n\n"), None);
+		let p = turn.pending();
+		assert_eq!(p.parts.len(), 2, "…and opened none: {:?}", p.parts);
+		assert_eq!(p.content, "Let me look. ", "and said nothing");
+
 		turn.tool_start(&[call("jarob", "find_photos")]);
 		turn.tool_progress("jarob", &json!({ "status": "searching" }));
 
@@ -724,14 +717,9 @@ mod tests {
 			Some("one"),
 			None,
 		);
-		turn.note_thinking("\n[Using tools: weather]\n\n");
 		assert_eq!(
 			text(live.next().await.unwrap()),
 			"data: {\"choices\":[{\"delta\":{\"content\":\"one\"}}]}\n\n"
-		);
-		assert_eq!(
-			text(live.next().await.unwrap()),
-			"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\\n[Using tools: weather]\\n\\n\"}}]}\n\n"
 		);
 
 		// Tool traffic is view-only: nothing rides the plain stream.

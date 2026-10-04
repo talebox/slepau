@@ -210,7 +210,7 @@ fn test_tool_response_multiline_strict() {
 	// Tool response with complex multiline content
 	let multiline_response =
 		"Result 1: Found\nResult 2: Also found\nPath: C:\\Users\\test\\file.txt";
-	let tool_resp_msg = Message::tool("bafoj", "search", multiline_response.to_string());
+	let tool_resp_msg = Message::tool("bafoj", multiline_response.to_string());
 	add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
 
 	let md = to_markdown(&tree);
@@ -268,7 +268,7 @@ fn test_tool_call_new_format() {
 	)]);
 	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
 
-	let tool_resp_msg = Message::tool("bafoj", "gen_image", "cat.png".to_string());
+	let tool_resp_msg = Message::tool("bafoj", "cat.png".to_string());
 	add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
 
 	let md = to_markdown(&tree);
@@ -316,10 +316,10 @@ fn test_multiple_tool_calls_same_line() {
 	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
 
 	// Tool responses come separately (different timestamps)
-	let tool_resp1 = Message::tool("bafoj", "gen_image", "cat.png".to_string());
+	let tool_resp1 = Message::tool("bafoj", "cat.png".to_string());
 	let n3 = add_node_with_timestamp(&mut tree, Some(n2), tool_resp1, 1705340010);
 
-	let tool_resp2 = Message::tool("bufog", "gen_image", "dog.png".to_string());
+	let tool_resp2 = Message::tool("bufog", "dog.png".to_string());
 	add_node_with_timestamp(&mut tree, Some(n3), tool_resp2, 1705340012);
 
 	let md = to_markdown(&tree);
@@ -391,11 +391,7 @@ fn test_tool_call_with_leading_content_roundtrip() {
 	);
 	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
 
-	let tool_resp = Message::tool(
-		"bafoj",
-		"gen_chart",
-		r#"{"url":"/charts/x.svg"}"#.to_string(),
-	);
+	let tool_resp = Message::tool("bafoj", r#"{"url":"/charts/x.svg"}"#.to_string());
 	add_node_with_timestamp(&mut tree, Some(n2), tool_resp, 1705340010);
 
 	let md = to_markdown(&tree);
@@ -806,7 +802,7 @@ fn test_full_tool_roundtrip_new_format() {
 	)]);
 	let n2 = add_node_with_timestamp(&mut tree, Some(n1), tool_call_msg, 1705340005);
 
-	let tool_resp_msg = Message::tool("bafoj", "gen_image", "cat.png".to_string());
+	let tool_resp_msg = Message::tool("bafoj", "cat.png".to_string());
 	let n3 = add_node_with_timestamp(&mut tree, Some(n2), tool_resp_msg, 1705340010);
 
 	add_node_with_timestamp(
@@ -1155,7 +1151,7 @@ fn a_line_carries_the_speaker() {
 	let t = add_node_with_timestamp(
 		&mut tree,
 		Some(a),
-		Message::tool("bafoj", "search", "nothing".to_string()),
+		Message::tool("bafoj", "nothing".to_string()),
 		1705340010,
 	);
 	tree.nodes[u].author = "anna".to_string();
@@ -1202,7 +1198,7 @@ fn a_line_carries_the_speaker() {
 	let t = add_node_with_timestamp(
 		&mut solo,
 		Some(a),
-		Message::tool("bafoj", "search", "nothing".to_string()),
+		Message::tool("bafoj", "nothing".to_string()),
 		1705340010,
 	);
 	let md = to_markdown(&solo);

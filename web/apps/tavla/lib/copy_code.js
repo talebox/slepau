@@ -1,7 +1,7 @@
 /**
  * Svelte action: attach a hover-revealed copy button to every <pre> block
- * inside a message bubble. Like export_images, re-runs after {@html}
- * re-renders (MutationObserver).
+ * inside a message bubble. Like `inline_charts`, re-runs after {@html}
+ * re-renders (`lib/re_run.js`).
  */
 import { re_run } from "./re_run.js"
 

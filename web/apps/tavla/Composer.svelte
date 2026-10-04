@@ -147,7 +147,19 @@
 		</p>
 	{/if}
 	<div class="composer-row">
-		<button class="attach" title="Attach files" aria-label="Attach files" on:click={() => file_el?.click()}>📎</button>
+		<button class="attach" title="Attach files" aria-label="Attach files" on:click={() => file_el?.click()}>
+			<!-- The clip that means Attach, drawn: the plane's own kin, in the 24-box
+			     the house draws every mark in (`ActIcon.svelte`, and the wallpaper
+			     that scatters the same ones). The path is the wire in its own frame —
+			     a run down, the wrap that makes it a clip, a turn, the inner run — and
+			     the transform stands that frame's middle (12, 11.25) on the box's,
+			     on the diagonal the plane leans along. -->
+			<svg class="attach-mark" viewBox="0 0 24 24" aria-hidden="true">
+				<g transform="translate(12 12) rotate(45) scale(1.09) translate(-12 -11.25)">
+					<path d="M8.4 4V14.9a3.6 3.6 0 0 0 7.2 0V7.6a1.8 1.8 0 0 0-3.6 0v4.9" />
+				</g>
+			</svg>
+		</button>
 		<textarea
 			rows="1"
 			placeholder="Message…"

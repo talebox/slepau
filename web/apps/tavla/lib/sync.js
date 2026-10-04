@@ -181,7 +181,7 @@ export function create_sync(post, { mint = mint_id } = {}) {
 	 * when the transport never answered and the message is owed instead.
 	 */
 	async function send(id, text, extra = {}) {
-		const { attachments = [], door = DOOR_TURN, members, assistant, ...rest } = extra
+		const { attachments = [], door = DOOR_TURN, members, assistant, title, ...rest } = extra
 		// **The id this message will be retried under** (`docs/tavla.md` §9,
 		// P8). Minted here, once, and carried by every attempt at this message
 		// — the box's dedupe is keyed by `(conversation, client_id)`, so the
@@ -194,6 +194,7 @@ export function create_sync(post, { mint = mint_id } = {}) {
 		const room = {
 			...(members ? { members } : {}),
 			...(assistant === undefined ? {} : { assistant }),
+			...(title ? { title } : {}),
 		}
 		const body =
 			door === DOOR_PLAIN

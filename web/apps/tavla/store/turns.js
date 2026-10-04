@@ -110,6 +110,12 @@ export async function send(text) {
 	if (fresh && pickup) {
 		extra.members = pickup.members
 		extra.assistant = pickup.assistant
+		// **The name the picker gave the room rides the same send**
+		// (`docs/tavla.md` §1/§9 step 4): a name, like the people, is read where
+		// the door mints the conversation — a chat the box already holds takes
+		// one through the settings screen's `rename_chat` (`PATCH`). Empty (the
+		// picker's field left alone) is nothing to carry.
+		if (pickup.title) extra.title = pickup.title
 	}
 	if (files.length) extra.attachments = files
 	// Which door this goes through is the room's rule (`lib/rooms.js`): in a

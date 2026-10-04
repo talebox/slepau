@@ -16,7 +16,7 @@
 //! like any other: it lives in the tree, so it is in `messages` once a turn
 //! settles, and no device has to keep a copy of what it watched.
 
-use common::knobs;
+use common::{knobs, models};
 use serde::Serialize;
 
 use super::{list_conversations, spine::Owned, tree::ConversationTree};
@@ -30,12 +30,16 @@ const TITLE_CHARS: usize = 50;
 const PREVIEW_CHARS: usize = 80;
 
 /// **What the box answers as** (`docs/tavla.md` §0): what the household calls
-/// its model, and behind it what the assistant calls itself — `models.big_name`,
-/// never `models.big`, never a URL, and never a knob key the web would have to
-/// know. Read now rather than at boot, so a super who renames either from a
-/// phone is heard on the next view.
+/// its model, and behind it what the assistant calls itself — the name of the
+/// row the `thinking` binding asks, never its address, and never a knob key the
+/// web would have to know. Read now rather than at boot, so a super who points
+/// the thinking model elsewhere, or renames the assistant, is heard on the next
+/// view.
 pub fn assistant_name() -> String {
-	let named = knobs::text("models.big_name");
+	let named = match models::ask(models::THINKING) {
+		models::Asked::Model(row) => row.name,
+		_ => String::new(),
+	};
 	if named.is_empty() {
 		knobs::text("assistant.name")
 	} else {
@@ -198,6 +202,15 @@ pub struct Transcript {
 pub struct Summary {
 	pub id: String,
 	pub title: String,
+	/// **Whether the title is a name** (`Op::TitleSet` — the settings screen's
+	/// `rename`, the name a picker typed at the birth
+	/// ([`crate::ends::born_title`]), or the one line a box 1:1 gave itself from
+	/// its first exchange, [`crate::naming`]) and not the box's own derivation
+	/// from the first thing said ([`title`]). A header reads the chat's name
+	/// either way; a **drawer** needs them apart, because a room's row is who it
+	/// is with: a chat that wears a name says it, and one that has none says its
+	/// people rather than its first line.
+	pub named: bool,
 	/// Unix seconds.
 	pub updated: u64,
 	pub created: u64,
@@ -321,6 +334,21 @@ pub fn title(tree: &ConversationTree) -> String {
 		.unwrap_or_else(|| "New chat".to_string())
 }
 
+/// **Whitespace is not words** — the send end's own rule
+/// (`web/apps/tavla/lib/attach.js::sendable`: *a box of spaces sends nothing*),
+/// said again for what comes the other way. A model that emits a blank content
+/// said nothing, and a part for it is a part that draws nothing: the bubble it
+/// claims is a plate with padding and no line in it — the empty olive blob the
+/// owner found under her name while she called a tool (2026-10-04), which is
+/// exactly where a box writes one: `"\n\n"` between a thought and a call.
+///
+/// The *text* is never trimmed — a part is kept byte for byte (`Let me look. `
+/// keeps its trailing space, pinned below); only a part with nothing in it is
+/// not a part.
+pub fn has_words(text: &str) -> bool {
+	!text.trim().is_empty()
+}
+
 /// Fold the visible path into displayed messages. `upto` is the node a
 /// running turn continues from — the turn's own words past it ride `pending`,
 /// while a person's message that landed there is shown ([`path_under_turn`]).
@@ -370,13 +398,16 @@ pub fn project(tree: &ConversationTree, upto: Option<&str>) -> Vec<ViewMessage> 
 				// Thinking came before anything this step said, and is its own
 				// part: a step that thought, called, thought again, then answered
 				// reads in that order.
-				if let Some(thinking) = msg.reasoning_content.as_deref().filter(|t| !t.is_empty())
+				if let Some(thinking) = msg
+					.reasoning_content
+					.as_deref()
+					.filter(|t| has_words(t))
 				{
 					a.parts.push(Part::Reasoning {
 						text: thinking.to_string(),
 					});
 				}
-				if let Some(text) = msg.content.as_deref().filter(|c| !c.is_empty()) {
+				if let Some(text) = msg.content.as_deref().filter(|c| has_words(c)) {
 					a.content.push_str(text);
 					match a.parts.last_mut() {
 						Some(Part::Text { text: t, full, .. }) => {
@@ -575,6 +606,7 @@ pub fn summary(
 	Summary {
 		id: tree.id.clone(),
 		title: title(tree),
+		named: tree.metrics.title.as_deref().is_some_and(|t| !t.is_empty()),
 		updated: tree.metrics.last_seen,
 		created: tree.metrics.first_seen,
 		effort: tree.metrics.effort.clone(),
@@ -765,7 +797,7 @@ mod tests {
 		);
 		let r1 = t.add_node(
 			Some(a1),
-			Message::tool("jarob", "find_photos", "[1]".into()),
+			Message::tool("jarob", "[1]".into()),
 		);
 		let a2 = t.add_node(Some(r1), Message::assistant(Some("Found it".into())));
 		let u2 = t.add_node(Some(a2), Message::user("thanks"));
@@ -798,6 +830,39 @@ mod tests {
 		}
 		assert!(matches!(&a.parts[2], Part::Text { text, .. } if text == "Found it"));
 		assert_eq!(msgs[3].content, "Bye");
+	}
+
+	/// **A blank step is no part** (the owner's report, 2026-10-04: an empty plate
+	/// under her name, with the spinner above it, while she called a tool). A box
+	/// writes `"\n\n"` between a thought and a call, and the part it would open is
+	/// a `.bubble` whose whole content is its padding — an empty plate; a blank
+	/// *thinking* is the ledger's empty row. The text itself is never trimmed:
+	/// `Let me look. ` above keeps its trailing space, and stays.
+	#[test]
+	fn a_blank_step_is_no_part() {
+		let mut t = ConversationTree::new("blank_test".into(), ClientMetrics::default());
+		let u = t.add_node(None, Message::user("draw me a duck"));
+		let a1 = t.add_node(
+			Some(u),
+			Message::assistant_tool_calls(Some("\n\n".into()), vec![call(
+				"vubok",
+				"gen_image",
+			)])
+			.with_reasoning(Some("  \n ".into())),
+		);
+		let r1 = t.add_node(Some(a1), Message::tool("vubok", "[]".into()));
+		t.add_node(Some(r1), Message::assistant(Some("Here it is.\n".into())));
+
+		let msgs = project(&t, None);
+		let a = &msgs[1];
+		assert_eq!(a.parts.len(), 2, "the call, then her words: {:?}", a.parts);
+		assert!(matches!(&a.parts[0], Part::Tools { .. }), "{:?}", a.parts);
+		assert!(
+			matches!(&a.parts[1], Part::Text { text, .. } if text == "Here it is.\n"),
+			"{:?}",
+			a.parts
+		);
+		assert_eq!(a.content, "Here it is.\n", "her words, and none of the blank");
 	}
 
 	/// A pending as a turn would hand out, for view tests: message-shaped,
@@ -930,7 +995,7 @@ mod tests {
 			Some(u),
 			Message::assistant_tool_calls(None, vec![call("jarob", "find_photos")]),
 		);
-		t.add_node(Some(a), Message::tool("jarob", "find_photos", "[1]".into()));
+		t.add_node(Some(a), Message::tool("jarob", "[1]".into()));
 		let t = spoken(t);
 		let last = last_message(&t, &assistant_name()).expect("a message");
 		assert_eq!(last.author, "box", "not the tool result it is folded into");
@@ -1049,7 +1114,7 @@ mod tests {
 			)])
 			.with_reasoning(Some("a cat, then another".into())),
 		);
-		let r1 = t.add_node(Some(a1), Message::tool("bafoj", "gen_image", "[1]".into()));
+		let r1 = t.add_node(Some(a1), Message::tool("bafoj", "[1]".into()));
 		t.add_node(
 			Some(r1),
 			Message::assistant(Some("Here they are.".into()))

@@ -24,6 +24,7 @@ const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "ut
 const log = readFileSync(new URL("./Log.svelte", import.meta.url), "utf8")
 const head = readFileSync(new URL("./Header.svelte", import.meta.url), "utf8")
 const settings = readFileSync(new URL("./ChatSettings.svelte", import.meta.url), "utf8")
+const lyra = readFileSync(new URL("./LyraMark.svelte", import.meta.url), "utf8")
 const members = readFileSync(new URL("./Members.svelte", import.meta.url), "utf8")
 const user = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
 const assistant = readFileSync(new URL("./AssistantMessage.svelte", import.meta.url), "utf8")
@@ -117,28 +118,96 @@ test("the drawer's rows are named by their people, not by the topic title", () =
 	assert.ok(!/conv_title/.test(drawer + src), "the drifted copy is gone")
 })
 
-test("the drawer's head is the two destinations, in words", () => {
+test("the drawer's head is the two destinations, mark and word", () => {
 	// The owner's ruling: the switcher is the drawer's own head — `People |
 	// Lyra`, the list column's top on a desk, and the list's floor on a phone
 	// (the pointer decides, never the width). The two words are a
 	// **destination**, the drawer's own surface, not the chat's
 	// (`docs/ui/plan.md` §The chat's own silence: a deliberately opened surface
-	// may name its items). The phone's bar keeps a small mark beside each word
-	// for the thumb; the desk strip is the words alone, and there is no icon
-	// rail.
+	// may name its items) — and each wears its mark (the owner's ask,
+	// 2026-09-28: *can we also have these icons on the desktop — why isn't that
+	// the same component?* It is this one; what kept them off a desk was one
+	// `display: none` for a fine pointer). The marks stand wherever the strip
+	// stands, and there is no icon rail.
 	assert.match(swap, /class="swap-word">People</)
 	assert.match(swap, /class="swap-word">\{box\}</)
 	assert.match(swap, /class="swap-btn lyra"/)
+	assert.match(swap, /<PeopleMark size=\{20\} \/>/, "the people mark is drawn beside its word")
+	assert.match(swap, /<LyraMark size=\{20\} \/>/, "and hers beside hers — on every device")
+	// **Nothing in the head is hidden by the pointer** — read off the sheet, not
+	// the words: the docstring above cites the rule that used to do it.
+	const sheet = switcher.slice(switcher.indexOf("<style>"))
+	assert.ok(!/display: none/.test(sheet), "no mark is hidden on a desk")
 	assert.ok(!/rail/.test(swap), "no rail is drawn")
 	assert.match(
 		switcher,
 		/@media \(pointer: coarse\) \{/,
-		"the marks stand on the thumb line alone — the touch line, no width in it"
+		"the thumb line's own edge and halves — placement, never the marks"
 	)
 	assert.ok(
 		!/max-width/.test(switcher),
 		"and the switcher's own sheet asks the width nothing"
 	)
+})
+
+test("her mark is drawn in ink, never a plate of its own", () => {
+	// The owner's ask, 2026-09-28: *can we make lyra's icon not be filled with a
+	// color.* A fill is a colour that stands still while the row around it moves —
+	// hover, the lit state, being dimmed all reach a mark drawn in `currentColor`,
+	// and none of them reached a teal plate. So the mark is the lyre itself, in the
+	// house's own stroke vocabulary — `PeopleMark.svelte`'s 24-box and 1.7, the
+	// hand beside her in the drawer's head.
+	assert.match(lyra, /viewBox="0 0 24 24"/, "the house's own box")
+	assert.match(lyra, /stroke="currentColor"/, "the ink it stands in, never a hue of its own")
+	assert.match(lyra, /stroke-width="1\.7"/, "the house's weight")
+	assert.ok(!/\.disc\b|fill: oklch/.test(lyra), "no plate and no paint left to fill")
+	// A drawing, never a name: `aria-hidden`, and every caller keeps her name
+	// beside it (`Switcher.svelte`, `ConvRow.svelte`, the fresh-thread row).
+	assert.match(lyra, /aria-hidden="true"/)
+})
+
+test("a room's row wears all of its people, a person's their own face", () => {
+	// The owner's ask, 2026-09-28: *how can we make the icon on the left panel
+	// show that it's a group chat — actually show all the participants icons … in
+	// a way that won't read as too small or busy.* So the discs stay at their own
+	// size and overlap — never shrunk into a mosaic nobody can read — a room of
+	// several says how many more past the third, and the stack is **one
+	// component** the header's line wears too (`FaceStack.svelte`; the header
+	// hands it `size={18}`). A pair is not a row of its own
+	// (`lib/rooms.js::people_rows`: it stands as the person's row), so a stack in
+	// the drawer is a group by construction.
+	assert.match(row, /import FaceStack from "\.\/FaceStack\.svelte"/, "the stack is one component")
+	assert.match(
+		conv_row,
+		/\{:else if faces\.length\}\n\t\t<FaceStack \{faces\} last=\{conv\.last\?\.author\} \/>/,
+		"the row draws the room's people, led by whoever spoke last"
+	)
+	assert.ok(!/export let who|export let photo/.test(conv_row), "the first person alone is not the row's face")
+	assert.match(
+		list,
+		/faces=\{faces_of\(others\(r\.conv\.members, \$me\$\), \$people\$\.list\)\}/,
+		"and they are the room's members, in the box's order"
+	)
+	const stack = readFileSync(new URL("./FaceStack.svelte", import.meta.url), "utf8")
+	assert.match(stack, /export let size = 22/, "a row's discs are a row's own size")
+	assert.match(stack, /export let most = 3/, "a drawer row's leading slot holds three")
+	// **Whoever spoke last leads** (the owner's ask, 2026-09-28: *order top/bottom
+	// by whoever messaged last, animating their position when a new message is
+	// sent and the order changes*): the order is the lib rule's, taken **before**
+	// the count, so the freshest voice is always one of the discs drawn — and the
+	// move is animated by `animate:flip`, which is the whole point of the ask.
+	assert.match(stack, /import \{ flip \} from "svelte\/animate"/)
+	assert.match(stack, /\$: order = spoken_last\(faces, last\)/, "the rule, once")
+	assert.match(stack, /order\.slice\(0, most\)/, "the count comes off the order")
+	assert.match(stack, /animate:flip=\{\{ duration: \d+ \}\}/, "a face slides to its new place")
+	assert.match(stack, /style=\{`z-index:\$\{shown\.length - i\}`\}/, "and the freshest paints whole")
+	// **A tighter stack, by margin alone** (the owner's ask: *stack them a bit
+	// more*): a `gap` on the row fought the discs' own pull and left them barely
+	// touching.
+	assert.match(stack, /margin-left: -0\.5rem/, "a disc pulls under its neighbour")
+	assert.ok(!/gap:/.test(template(stack)), "and no gap eats the pull")
+	assert.match(stack, /\+\{rest\}/, "past the slot, a count")
+	assert.ok(!/<button|on:click/.test(template(stack)), "a mark, never a door")
 })
 
 test("the ticks' empty roster says nothing; its failure keeps its sentence", () => {
@@ -186,14 +255,30 @@ test("a message's whole band stands in no sentence: state is a mark", () => {
 	assert.match(menu, /role="menu"/, "…and it is a menu, not the flow")
 })
 
-test("the box's answering state keeps the turn's dots as its mark, and no sentence", () => {
-	// The pending bubble is the dots and nothing else: three pulsing spans, no
-	// word beside them (`docs/ui/plan.md` §The chat's own silence).
-	assert.match(
-		assistant,
-		/<div class="bubble pending"><span class="dots"><span \/><span \/><span \/><\/span><\/div>/
-	)
-	assert.ok(!/pending"><[^>]*>[^<]*[A-Za-z]{3,}/.test(assistant), "no sentence stands in the pending mark")
+test("the box's answering state is the strip's spinner, and its one word is the box's own", () => {
+	// **The pending turn's mark moved out of a dots bubble into the answer's own
+	// strip** (`Work.svelte` — the owner's ask of 2026-09-28: *one expandable row
+	// with the spinner*). What stands there is a spinner, one word for what she is
+	// doing (`{word}`: a tool's name while a call runs, `processing` until the
+	// model's own thinking arrives and `thinking` while it does — the box's kind
+	// of word, the way a chat's title is), and numbers — and never a sentence the
+	// UI wrote. Her thinking is only ever behind a tap.
+	const work = readFileSync(new URL("./Work.svelte", import.meta.url), "utf8")
+	/** Every run of literal text in a template — the words the UI itself would
+	 *  say, expressions and comments out of the way. */
+	const literal = (t) =>
+		[...t.replace(/<!--[\s\S]*?-->/g, "").replace(/\{[^{}]*\}/g, "").matchAll(/>([^<>]+)</g)]
+			.map((m) => m[1].trim())
+			.filter((s) => /[A-Za-z]{2,}/.test(s))
+	assert.deepEqual(literal(template(work)), [], "no sentence stands in the strip")
+	assert.match(work, /<span class="doing">\{word\}<\/span>/, "what she is doing is named by the box's own word")
+	assert.match(work, /class="facts">\{facts\.join\(" · "\)\}/, "…and the rest of the line is numbers")
+	// **Motion says coming** (the owner's report: *I can't really see any spinner
+	// next to her icon while she's reasoning (it just looks like a circle)*): the
+	// strip's live mark is the house's own spinner, turning — the same mark a
+	// call's row wears in the opened ledger.
+	assert.match(work, /<span class="spinner" aria-hidden="true" \/>/, "the live mark is a spinner")
+	assert.ok(!/class="dots"/.test(assistant), "the dots bubble is gone with it")
 	assert.match(composer, /class="stop-mark" aria-hidden="true" \/>/, "and the composer's Stop is a square, not a word")
 })
 

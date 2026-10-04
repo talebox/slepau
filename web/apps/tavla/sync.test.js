@@ -153,11 +153,14 @@ test("a room rides the send that starts a chat, on either door", async () => {
 		{ mint: () => "d-1" },
 	)
 	// A room's first line is plain and the chat is unborn: the people travel
-	// with it, and nothing a model would read is in the body.
+	// with it — and the name the picker's field gave the room, which the box reads
+	// where it mints the conversation (`ends.rs::born_title`) — and nothing a
+	// model would read is in the body.
 	await sync.send("c", "morning all", {
 		door: DOOR_PLAIN,
 		members: ["me", "anna"],
 		assistant: false,
+		title: "the lake plan",
 	})
 	assert.deepEqual(posts[0][0], {
 		text: "morning all",
@@ -165,13 +168,15 @@ test("a room rides the send that starts a chat, on either door", async () => {
 		client_id: "d-1",
 		members: ["me", "anna"],
 		assistant: false,
+		title: "the lake plan",
 	})
 	// The same room through the OpenAI door — the first line names the box —
-	// carries the same two fields beside the message.
+	// carries the same three fields beside the message.
 	await sync.send("c", "@lyra, morning", {
 		door: DOOR_TURN,
 		members: ["me", "anna"],
 		assistant: true,
+		title: "the lake plan",
 	})
 	assert.deepEqual(posts[1][0], {
 		messages: [{ role: "user", content: "@lyra, morning" }],
@@ -180,11 +185,29 @@ test("a room rides the send that starts a chat, on either door", async () => {
 		client_id: "d-1",
 		members: ["me", "anna"],
 		assistant: true,
+		title: "the lake plan",
+	})
+	// **An empty name is nothing to carry** (the picker's field left alone): the
+	// box names the room after its first words, exactly as it did before the
+	// field existed — and a name that is only spaces is the box's to clean
+	// (`view::clean_title`), never this layer's to guess at.
+	await sync.send("c", "morning all", {
+		door: DOOR_PLAIN,
+		members: ["me", "anna"],
+		assistant: false,
+		title: "",
+	})
+	assert.deepEqual(posts[2][0], {
+		text: "morning all",
+		conversation: "c",
+		client_id: "d-1",
+		members: ["me", "anna"],
+		assistant: false,
 	})
 	// A send that says nothing about a room says nothing about a room: the
 	// assistant's own chat, and every plain OpenAI client.
 	await sync.send("c", "hello", { door: DOOR_TURN })
-	assert.deepEqual(posts[2][0], {
+	assert.deepEqual(posts[3][0], {
 		messages: [{ role: "user", content: "hello" }],
 		conversation: "c",
 		detach: true,

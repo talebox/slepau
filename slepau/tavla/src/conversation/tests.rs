@@ -38,7 +38,7 @@ fn build_sample_tree() -> ConversationTree {
 	let asst = Message::assistant_tool_calls(None, vec![tool_call.clone()]);
 	let asst_id = tree.add_node(Some(root), asst);
 	// tool result
-	let tool_msg = Message::tool("call_1", "gen_image", "cat.png".to_string());
+	let tool_msg = Message::tool("call_1", "cat.png".to_string());
 	let _ = tree.add_node(Some(asst_id), tool_msg);
 	// branch after root
 	let branch_asst = Message::assistant(Some("Hi there".to_string()));

@@ -23,7 +23,12 @@ pub fn run(_args: Value, ctx: &ToolContext) -> Value {
 }
 
 fn gen_system_prompt(probe_host: &str) -> String {
-	let now_local = chrono::Local::now()
+	// **"Local" is the household's clock**, not the machine's
+	// (`common::household`): a box whose services inherit no `TZ` reads
+	// `chrono::Local` as UTC, and the model would be told the house is five
+	// hours ahead of the family sitting in it. The UTC line beside it stays
+	// UTC on purpose — it is the one reading a machine can compare.
+	let now_local = common::household::now()
 		.format("%Y-%m-%d %H:%M:%S %Z")
 		.to_string();
 	let now_utc = chrono::Utc::now()

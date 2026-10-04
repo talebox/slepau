@@ -345,6 +345,7 @@ fn send_as(
 		client_id: None,
 		members: None,
 		assistant: None,
+		title: None,
 		extra: json!({ "stream": stream }).as_object().cloned().unwrap(),
 	};
 	let claims = claims_of(user);
@@ -478,7 +479,7 @@ fn fresh_id(n: u32) -> String {
 }
 
 // ============================================================================
-// The prompt rule: thinking stops at the turn
+// The prompt rule: the box's thinking goes upstream, a client's does not
 // ============================================================================
 
 /// An upstream that hands every request body back to the test — how a test
@@ -554,6 +555,7 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 		client_id: None,
 		members: None,
 		assistant: None,
+		title: None,
 		extra: serde_json::Map::new(),
 	};
 	let res = proxy::chat_endpoint(
@@ -596,7 +598,7 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 		messages
 			.iter()
 			.all(|m| m.get("reasoning_content").is_none()),
-		"history goes without its thinking:\n{body}"
+		"nothing the client wrote as the box's thinking is in the prompt:\n{body}"
 	);
 
 	// …and nothing of it is on disk either: the transcript keeps the box's
@@ -620,9 +622,12 @@ async fn thinking_a_client_sends_never_reaches_the_model() {
 	);
 }
 
-/// The other half of the rule: the thinking *this* turn's model emitted before
-/// a tool call comes back to it — the loop has to stay a continuation of what
-/// the engine already holds, and only the turn in flight is continued.
+/// The in-flight half of the rule: the thinking *this* turn's model emitted
+/// before a tool call comes back to it — the loop has to stay a continuation of
+/// what the engine already holds, so a step's own thinking rides with it the
+/// moment the next request goes out (`execute_tool_batch`). The history half is
+/// the box's whole prompt now (`inject_params`), and the client half is dropped
+/// at the door; this cell holds the middle one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turns_own_thinking_goes_back_upstream() {
 	let _keep_sender_alive = pings();
@@ -668,23 +673,220 @@ async fn a_turns_own_thinking_goes_back_upstream() {
 		.iter()
 		.find(|m| m.get("tool_calls").is_some())
 		.expect("the call it made is in the prompt");
-	// The step's own thinking, verbatim — *and* the box's aside about the
-	// tools it reached for: the aside is part of the step on every device
-	// (`view::project`) and in the tree, so it is part of what goes back.
-	assert_eq!(
-		call["reasoning_content"],
-		"I should tell the librarian\n[Using tools: tell_librarian]\n\n"
-	);
+	// The step's own thinking, verbatim — the model's words and nothing else.
+	// Nothing the box wrote joins them, so the round-trip is the token-exact
+	// continuation the engine holds: this is the byte a narration would
+	// invalidate.
+	assert_eq!(call["reasoning_content"], "I should tell the librarian");
 	assert_eq!(
 		messages
 			.iter()
 			.filter(|m| m.get("reasoning_content").is_some())
 			.count(),
 		1,
-		"the step being continued, and nothing older:\n{second}"
+		"the step being continued — the only thinking this conversation has:\n{second}"
 	);
 	// The script is out, so the answer is empty: the finishing save adds no
 	// word to the view, and this cell asserts only what went upstream.
+}
+
+/// **A new turn is the last prompt, the model's own reply, and one message**
+/// (the owner's ask, 2026-10-04: *assert that a new turn from a user has
+/// exactly what server replied reasoning+final answer AND only the new user's
+/// message … so it only has to process the new user message*).
+///
+/// That is what an upstream's KV cache is worth, and it is a property of the
+/// prompt the box builds rather than of the model: what a turn was answered on
+/// comes back **byte for byte** — the same system prompt, the same line with its
+/// speaker prefix (`inject_params`, `docs/tavla.md` §0), the same
+/// `reasoning_content` the server replied with
+/// (`history_thinking_always_reaches_the_upstream`) — and appended to it is
+/// exactly what the model said, then the new message. One reworded byte in the
+/// middle re-reads the whole conversation, so **the third turn is the one that
+/// matters**: its prefix is what the second turn sent with the second turn's
+/// reply, and the reply has to be identical, thinking and all.
+///
+/// **A tool round is the sharpest case of it.** A turn that calls a tool dials
+/// the upstream twice, and the second dial is the first prompt *plus* the step
+/// the model declared — its own `reasoning_content` and its call — and the
+/// result it got. Nothing of the box's own may sit in there: not one word of
+/// narration in the model's thinking, because the upstream re-reads every byte
+/// after it on every turn that follows (`proxy::process_upstream_stream`).
+/// The second turn below reaches for the librarian for exactly that reason.
+///
+/// **The one tail the box may rewrite** is the time note: it rides only when the
+/// hour changed, it never enters the tree, and it goes last (`inject_params`) —
+/// so a fresh chat's first prompt ends with one and the turns after it do not.
+/// The cell drops that note from the comparison and says why, rather than
+/// letting its absence read as churn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_turn_is_the_last_prompt_plus_the_reply_plus_one_message() {
+	let _keep_sender_alive = pings();
+	let id = fresh_id(0x11FE_0008);
+	let reply = |thought: &str, said: &str| {
+		scripted_frames(&[
+			json!({ "choices": [{ "delta": { "reasoning_content": thought } }] }),
+			json!({ "choices": [{ "delta": { "content": said } }] }),
+		])
+	};
+	let ask_librarian = r#"{"b3s":[],"text":"when is the beach one from?"}"#;
+	let call = |thought: &str, arguments: &str| {
+		scripted_frames(&[
+			json!({ "choices": [{ "delta": { "reasoning_content": thought } }] }),
+			json!({ "choices": [{ "delta": { "tool_calls": [{
+				"index": 0, "id": "call_1",
+				"function": { "name": "tell_librarian", "arguments": arguments },
+			}] } }] }),
+		])
+	};
+	let (upstream, mut seen) = recording(vec![
+		reply("the lake one is from 2019", "It's from 2019."),
+		call("the beach one is the librarian's", ask_librarian),
+		reply("the librarian says 2021", "That one's 2021."),
+		reply("the mountain is oldest", "Mountain: 2014."),
+	])
+	.await;
+	let app = state(quick(&upstream));
+
+	// A prompt of `n` messages that is settled: the turn is over, saved, and
+	// nothing is riding `pending` (`writer: None` here, so the transcript view is
+	// what says so — `answered` is the two-message case of this).
+	let settled_at = |n: usize| {
+		move |v: &Value| {
+			v["pending"].is_null() && v["messages"].as_array().is_some_and(|m| m.len() == n)
+		}
+	};
+	// One question, and the prompts it dialled the upstream with — a plain turn
+	// dials once, a turn that calls a tool dials again with the step and its
+	// result appended.
+	let mut ask = async |text: &str, dials: usize| {
+		let res = send(&app, &id, text, true, true).await;
+		assert_eq!(res.status(), StatusCode::ACCEPTED);
+		let mut sent = Vec::new();
+		for _ in 0..dials {
+			sent.push(
+				tokio::time::timeout(Duration::from_secs(10), seen.recv())
+					.await
+					.expect("the turn was dialled upstream, promptly")
+					.expect("a body to read"),
+			);
+		}
+		sent
+	};
+
+	// A fresh chat's first turn: system prompt, the question, the time note.
+	let first = ask("when is the lake photo from?", 1).await.remove(0);
+	view_when(&app, &id, settled_at(2)).await;
+	let was = first["messages"].as_array().unwrap().clone();
+	let note = usize::from(was.last().is_some_and(|m| m["role"] == "system"));
+	assert_eq!(
+		note, 1,
+		"a fresh chat's first prompt ends with the time note"
+	);
+	let cached = &was[..was.len() - note];
+	assert_eq!(
+		cached.len(),
+		2,
+		"system, then the question — nothing else yet"
+	);
+
+	// The second turn asks the librarian: it thinks, declares the call, reads
+	// the result (there is no librarian on this box, so the tool refuses), and
+	// only then says the date. Two dials, and the first is the promise again.
+	let asked = "and the beach one? — ask the librarian";
+	let question = format!("{USER}: {asked}");
+	let second = ask(asked, 2).await;
+	view_when(&app, &id, settled_at(4)).await;
+	let was2 = second[0]["messages"].as_array().unwrap();
+	assert_eq!(
+		&was2[..cached.len()],
+		cached,
+		"the earlier prompt came back byte for byte:\n{}",
+		second[0]
+	);
+	assert_eq!(
+		was2.len(),
+		cached.len() + 2,
+		"the reply and the new message, nothing else:\n{}",
+		second[0]
+	);
+	assert_eq!(
+		was2[cached.len()],
+		json!({
+			"role": "assistant",
+			"content": "It's from 2019.",
+			"reasoning_content": "the lake one is from 2019",
+		}),
+		"the server's own thinking and answer, exactly as they came back"
+	);
+	assert_eq!(
+		was2[cached.len() + 1],
+		json!({ "role": "user", "content": question }),
+		"and the question that was just asked — not the one before it again"
+	);
+
+	// **The tool round continues that very prompt** — the step the model
+	// declared and the result it was handed, and not a byte besides. The step's
+	// thinking is the model's own words: an aside of the box's in here would be
+	// re-read by the upstream on every turn after it, which is the whole point
+	// of this cell.
+	let after_tool = second[1]["messages"].as_array().unwrap();
+	assert_eq!(
+		&after_tool[..was2.len()],
+		was2,
+		"the tool round is the first dial's prompt, untouched:\n{}",
+		second[1]
+	);
+	assert_eq!(
+		after_tool.len(),
+		was2.len() + 2,
+		"the declared step and its result, nothing else:\n{}",
+		second[1]
+	);
+	let step = &after_tool[was2.len()];
+	assert_eq!(
+		step["reasoning_content"], "the beach one is the librarian's",
+		"the model's thinking and nothing else — the box narrates the call \
+		 through the chips, never inside the thinking it sends back\n{}",
+		second[1]
+	);
+	assert_eq!(step["tool_calls"][0]["function"]["name"], "tell_librarian");
+	assert_eq!(
+		step["tool_calls"][0]["function"]["arguments"], ask_librarian,
+		"the call exactly as the model declared it:\n{}",
+		second[1]
+	);
+	assert_eq!(after_tool[was2.len() + 1]["role"], "tool");
+
+	// **The third turn is the promise**: everything the second turn's last dial
+	// sent comes back whole — the call's own step among it, thinking and
+	// arguments — and one reply and one question are all that is added. This is
+	// the byte a cache would have re-read.
+	let third = ask("and the mountain?", 1).await.remove(0);
+	let was3 = third["messages"].as_array().unwrap();
+	assert_eq!(
+		&was3[..after_tool.len()],
+		after_tool,
+		"the whole prompt the last dial was answered on, untouched:\n{third}"
+	);
+	assert_eq!(
+		was3.len(),
+		after_tool.len() + 2,
+		"the second reply and the new message, nothing else:\n{third}"
+	);
+	assert_eq!(
+		was3[after_tool.len()],
+		json!({
+			"role": "assistant",
+			"content": "That one's 2021.",
+			"reasoning_content": "the librarian says 2021",
+		})
+	);
+	assert_eq!(
+		was3[after_tool.len() + 1],
+		json!({ "role": "user", "content": format!("{USER}: and the mountain?") }),
+		"…and the one sentence that is new"
+	);
 }
 
 // ============================================================================
@@ -772,6 +974,7 @@ async fn an_attachment_reaches_the_model_and_the_transcript_keeps_it() {
 		client_id: None,
 		members: None,
 		assistant: None,
+		title: None,
 		extra: serde_json::Map::new(),
 	};
 	let res = proxy::chat_endpoint(
@@ -1016,6 +1219,7 @@ async fn a_rooms_head_is_the_newest_message() {
 			client_id: Some("d-1".into()),
 			members: None,
 			assistant: None,
+			title: None,
 		}),
 	)
 	.await;
@@ -1077,14 +1281,26 @@ async fn a_rooms_head_is_the_newest_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 	let _keep_sender_alive = pings();
+	let (anna, bob) = ("anna", "bob");
 	let id = fresh_id(0x21FE_000D);
+	// **The markdown outlives the run** (`config::data_dir()` is the process's,
+	// not the log's): `fresh_id` clears the test user's copy of the id, and this
+	// cell's people are anna and bob — a room still on disk under either name
+	// would make the first send a plain save into a chat the box already holds,
+	// and no mint, no room and no name would be read at all.
+	for who in [anna, bob] {
+		conversation::delete_conversation(None, who, &id).ok();
+	}
 	let (upstream, _seen) = recording(vec![scripted_frames(&[json!({
 		"choices": [{ "delta": { "content": "Morning, both." } }]
 	})])])
 	.await;
 	let (app, _dir) = logged(quick(&upstream), "door_room");
 
-	let ask = |members: Option<Vec<String>>, assistant: Option<bool>, user: &str| {
+	let ask = |members: Option<Vec<String>>,
+	           assistant: Option<bool>,
+	           title: Option<String>,
+	           user: &str| {
 		let request = ChatRequest {
 			messages: vec![Message::user("@lyra, morning")],
 			tools: None,
@@ -1094,6 +1310,7 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 			client_id: None,
 			members,
 			assistant,
+			title,
 			extra: serde_json::Map::new(),
 		};
 		let app = app.clone();
@@ -1112,11 +1329,13 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 
 	// The device picked bob and named itself too: the room is the two of them,
 	// once each, in the canonical order. (An actual household's names —
-	// `REGEX_USERNAME` is the door's, and these must pass it to have files.)
-	let (anna, bob) = ("anna", "bob");
+	// `REGEX_USERNAME` is the door's, and these must pass it to have files.) The
+	// picker's own field named the room on the same send, and the door cleans it
+	// (`ends::born_title` → `view::clean_title`), so the sidebar reads a name.
 	let res = ask(
 		Some(vec![bob.into(), anna.into(), bob.into()]),
 		Some(true),
+		Some("  the lake   plan ".into()),
 		anna,
 	)
 	.await;
@@ -1130,20 +1349,38 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 			"{who} reads the room the first send carried him into"
 		);
 		assert_eq!(
+			mine["title"],
+			json!("the lake plan"),
+			"{who} reads the name the picker gave the room, cleaned"
+		);
+		assert_eq!(
 			mine["last"]["preview"],
 			json!("Morning, both."),
 			"the answer to the mention is the room's newest word"
 		);
 	}
 
-	// A conversation this box already holds ignores both fields: the room is
-	// not something a send can change (`docs/tavla.md` §1).
-	let res = ask(Some(vec![anna.into()]), Some(false), bob).await;
+	// A conversation this box already holds ignores all three fields: the room
+	// is not something a send can change (`docs/tavla.md` §1) and neither is the
+	// name (§2's `PATCH` is).
+	let res = ask(
+		Some(vec![anna.into()]),
+		Some(false),
+		Some("not the name".into()),
+		bob,
+	)
+	.await;
 	assert_eq!(res.status(), StatusCode::ACCEPTED);
+	let mine = row(&sidebar(&app, anna), &id);
 	assert_eq!(
-		row(&sidebar(&app, anna), &id)["members"],
+		mine["members"],
 		json!([anna, bob]),
 		"a send cannot shrink a room"
+	);
+	assert_eq!(
+		mine["title"],
+		json!("the lake plan"),
+		"a send cannot rename one"
 	);
 
 	// A name that can't be a username is refused with a sentence, and the chat
@@ -1158,6 +1395,7 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 		client_id: None,
 		members: Some(vec!["not a name".into()]),
 		assistant: None,
+		title: None,
 		extra: serde_json::Map::new(),
 	};
 	let res = proxy::chat_endpoint(
@@ -1219,6 +1457,7 @@ async fn the_sidebar_row_carries_the_room_the_dot_and_the_last_word() {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 		}),
 	)
 	.await;
@@ -1267,6 +1506,7 @@ async fn the_sidebar_row_carries_the_room_the_dot_and_the_last_word() {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 		}),
 	)
 	.await;

@@ -23,8 +23,14 @@ use axum::{
 	response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use chrono::{Datelike, Timelike};
-use common::{client_ip::ClientIp, knobs, utils::LockRecover, vreji};
+use chrono::{DateTime, Datelike, Timelike};
+use common::{
+	client_ip::ClientIp,
+	household, knobs,
+	models::{self, Asked},
+	utils::LockRecover,
+	vreji,
+};
 use futures::{FutureExt, Stream, StreamExt, stream::FuturesUnordered};
 use reqwest::Client;
 use tokio::sync::mpsc;
@@ -33,7 +39,7 @@ use crate::{
 	attachments,
 	config::auth_cookie,
 	conversation::{
-		self, ConversationNode, ConversationTree, get_or_create_conversation,
+		self, ConversationNode, ConversationTree, Room, get_or_create_conversation,
 		is_u32_proquint, load_conversation, new_metrics, proquint::hash_str_to_proquint,
 		save_conversation, spine,
 	},
@@ -42,7 +48,7 @@ use crate::{
 		context::ToolContext,
 		executor::{ToolProgress, execute_tool_call},
 	},
-	once,
+	naming, once,
 	serve::AppState,
 	settings, socket,
 	tools::get_tool_definitions,
@@ -79,11 +85,15 @@ const STOPPED_TOOL_NOTE: &str = "[Stopped before this finished.]";
 /// name for us — never a name baked in here), and what this household wants
 /// of it (`assistant.house_rules`). Read per turn, so a keeper renaming it
 /// on a phone is answered by the next one.
-fn system_prompt() -> String {
+///
+/// The fourth answer is the room's (`room_voice`): a conversation with somebody
+/// else in it is not her own chat, and she talks in it as one of the people.
+fn system_prompt(room: &Room) -> String {
 	system_prompt_from(
 		&knobs::text("assistant.name"),
 		box_name().as_deref(),
 		&knobs::text("assistant.house_rules"),
+		room,
 	)
 }
 
@@ -101,7 +111,12 @@ fn box_name() -> Option<String> {
 /// The house rules are **appended**, never a replacement: the Tools section
 /// below has to stay true as tools are turned on and off, and a household's
 /// own words can't know which ones this box has.
-fn system_prompt_from(name: &str, house: Option<&str>, rules: &str) -> String {
+fn system_prompt_from(
+	name: &str,
+	house: Option<&str>,
+	rules: &str,
+	room: &Room,
+) -> String {
 	let name = name.trim();
 	let identity = if name.is_empty() {
 		"You are a professional, sharp, and resourceful assistant with a touch of sass."
@@ -142,9 +157,7 @@ fn system_prompt_from(name: &str, house: Option<&str>, rules: &str) -> String {
 - Short answers by default; expand only when detail is requested or required.
 
 # Tools
-- Image generation: always use the `gen_image` tool.
-- The household's photos: `find_photos` finds the user's own from a description; `tell_librarian` remembers what they say about them (or sets a date) — only when they ask you to.
-- Only provide URLs that were returned by a tool — never invent them."#
+- The household's photos: `find_photos` finds the user's own from a description; `tell_librarian` remembers what they say about them (or sets a date) — only when they ask you to."#
 	);
 
 	let rules = rules.trim();
@@ -152,16 +165,76 @@ fn system_prompt_from(name: &str, house: Option<&str>, rules: &str) -> String {
 		prompt.push_str("\n\n# House rules\n");
 		prompt.push_str(rules);
 	}
+	// **The room speaks last** — the one block that is about *this* conversation
+	// rather than about the box, so it sits where the situational words go: the
+	// last thing read before the messages.
+	if let Some(voice) = room_voice(room) {
+		prompt.push_str("\n\n");
+		prompt.push_str(&voice);
+	}
 	prompt
 }
 
-/// Current local time truncated to the hour, formatted as "Time Jul 7 2026, 2pm".
-/// Used as situational context so the model knows the current time without a tool call.
-fn current_time_context() -> String {
-	let now = chrono::Local::now();
+/// **In a room she is one of the people** (the owner's ask, 2026-10-04: *can we
+/// have the system prompt to lyra when she only participates in conversations
+/// NOT to end things in a follow-up and act more like just another person in the
+/// chat*).
+///
+/// Her own chat is the box's: one person, and she is that person's assistant —
+/// there an offer of the next thing (“want me to…?”) is the point. A
+/// conversation with somebody else in it is not that. She is one of the voices
+/// in a room, and the closing offer is the assistant's tic, which is exactly
+/// what nobody in a chat does: a message ends where its speaker stopped talking.
+///
+/// **More than one person** is the condition — `room.members.len() > 1`, the same
+/// reading `docs/tavla.md` §0 and the app's own `in_room` make
+/// (`web/apps/tavla/store/room.js`) — and the section is **appended** like the
+/// house rules, so a conversation's prompt keeps its shape and only gains a
+/// paragraph the day a second person joins it (the rule the speaker prefix
+/// follows too).
+///
+/// **Silence is not mentioned at all** (the owner's ruling, 2026-10-04: *just
+/// remove that last line entirely, no need to overspecify*). An earlier draft of
+/// this section closed by licensing silence, which the box cannot do — a turn
+/// with no words and no call is said as a fault on her behalf (`run_loop`: *The
+/// model didn't answer. Try again.*) — so the line was a sentence that lied about
+/// the code, and spelling out why was worse. The section says the shape of her
+/// voice and stops there.
+fn room_voice(room: &Room) -> Option<String> {
+	if room.members.len() <= 1 {
+		return None;
+	}
+	let people = room.members.iter().cloned().collect::<Vec<_>>().join(", ");
+	Some(format!(
+		r#"# In this room
+You are one of the people in this conversation — not the household's assistant, and not on call. The people here are {people}.
+- **Say your piece and stop.** Never close with a follow-up: no "want me to…?", no "let me know if…", no offer of what you could do next, no summary of what you just did. A question you actually want answered is fine.
+- Short, the way a person types in a chat: a line or two, in your own voice."#
+	))
+}
+
+/// Current local time truncated to the hour, as the sentence the prompt
+/// carries: *"FYI, the local time is Jul 7 2026, 2pm."* — situational context
+/// so the model knows the time without a tool call.
+///
+/// **A sentence, not a fragment**: it rides the prompt on its own as a system
+/// message after the last word said (`inject_params`), so the last thing the
+/// model reads has to read as one line of information rather than as a stray
+/// token it reconciles with the ask. Short by intent — a bucket, not a clock:
+/// the hour is what a chat needs, and `conversation::tree::ClientMetrics::last_context`
+/// holds it so the same bucket is said once rather than every turn.
+///
+/// **The clock is the household's, not the machine's** (`common::household`).
+/// `chrono::Local` is UTC on a box whose services inherit no `TZ`, so this line
+/// used to tell the model *the local time is Oct 4, 1am* while the family was
+/// still living the evening of the 3rd (the owner's report, 2026-10-04) — and
+/// the assistant then greeted them from tomorrow. The instant is handed in
+/// rather than read here for the same reason `web/apps/tavla/lib/time.js::stamp`
+/// takes `now`: the rule is a cell's, not a machine's.
+fn current_time_context(now: DateTime<household::Tz>) -> String {
 	let (is_pm, hour12) = now.hour12();
 	format!(
-		"Time {} {} {}, {}{}",
+		"FYI, the local time is {} {} {}, {}{}.",
 		now.format("%b"),
 		now.day(),
 		now.year(),
@@ -181,10 +254,13 @@ struct TurnState {
 	/// not a connection's: it starts its next turn itself when a mention lands
 	/// under it (`docs/tavla.md` §4), through the very same door.
 	app: AppState,
-	/// Where this turn dials: `models.big` as it stood when the turn began,
-	/// with the completions path on it. `None` is a box with no model, and
-	/// then the turn answers [`NO_MODEL`] without dialling anything.
-	upstream_url: Option<String>,
+	/// Where this turn dials: the `thinking` binding as it stood when the
+	/// turn began, with the completions path on it. `Asked::None` is a box
+	/// with no model, and then the turn answers [`NO_MODEL`] without dialling
+	/// anything; `Asked::Refused` is a binding that names a row nobody wrote
+	/// — a sentence, and never another endpoint behind the keeper's back
+	/// (`crate::config::model_big`).
+	upstream_url: Asked,
 	request: ChatRequest,
 	tree: ConversationTree,
 	current_node_idx: Option<usize>,
@@ -300,9 +376,15 @@ impl TurnState {
 	/// for somebody to press something.
 	fn finish(&mut self, content: Option<String>, reasoning: Option<String>) {
 		self.closed = true;
+		// **Did this turn write words?** The naming gate's own fact
+		// (`naming::first_exchange`): a turn that lost the pen adds no node, and
+		// a tree that still holds an earlier answer must not read as a first
+		// reply all over again.
+		let mut spoke = false;
 		if self.app.turns.holds(&self.turn) {
 			let message =
 				Message::assistant(content.filter(|c| !c.is_empty())).with_reasoning(reasoning);
+			spoke = message.content.is_some();
 			// A step that only thought still happened: every watching device
 			// saw it, so it is a node of its own rather than nothing.
 			if message.content.is_some() || message.reasoning_content.is_some() {
@@ -358,6 +440,21 @@ impl TurnState {
 			);
 		}
 		self.turn.end();
+		// **And now the chat may name itself** (`naming`, `docs/tavla.md` §0/§3):
+		// her first reply is saved and every device has been told, so the ask —
+		// one line from the quick model — rides a task of its own and nothing
+		// above it waited on a second call. A chat that already wears a name, is
+		// not a box 1:1, or has answered before is not asked at all
+		// (`naming::first_exchange`), so a refusal is never retried.
+		if let Some((first, reply)) = naming::first_exchange(&self.tree, &self.user, spoke) {
+			spawn_naming(
+				self.app.clone(),
+				self.tree.id.clone(),
+				self.user.clone(),
+				first,
+				reply,
+			);
+		}
 		// After `end`, so the pen is free for the turn the chain rule starts.
 		chain_after_turn(&self.app, &self.turn, self.ip);
 	}
@@ -528,6 +625,7 @@ fn spawn_chain(app: AppState, member: String, conversation: String, ip: IpAddr) 
 		client_id: None,
 		members: None,
 		assistant: None,
+		title: None,
 		extra: serde_json::json!({ "stream": true })
 			.as_object()
 			.cloned()
@@ -545,6 +643,158 @@ fn spawn_chain(app: AppState, member: String, conversation: String, ip: IpAddr) 
 		)
 		.await;
 	});
+}
+
+/// **The chat may now name itself** (`naming`, `docs/tavla.md` §0/§3): a box
+/// 1:1 whose first reply just landed asks the **quick** binding (`models::quick`,
+/// `config::model_small`) for one line — `<emoji> <title>` — and saves it as
+/// the conversation's own `title`. No new field and no new op: it is the
+/// string a rename writes, and it rides the same `Op::TitleSet` register
+/// (`conversation::spine::commit`), so every device reads it.
+///
+/// Spawned, and **after the turn's own save** (`TurnState::finish`): the reply
+/// was written and pinged before this dials anything, so no person's answer
+/// waits behind a second model call — and nothing here can fail one.
+/// [`naming::first_exchange`] has already decided that this turn's answer
+/// opened a box 1:1 with no name standing.
+fn spawn_naming(
+	app: AppState,
+	conversation: String,
+	owner: String,
+	first: String,
+	reply: String,
+) {
+	tokio::spawn(async move {
+		name_the_chat(app, conversation, owner, first, reply).await;
+	});
+}
+
+/// One line from the quick model, or nothing. **A refusal, an absent quick
+/// model, or an answer that does not parse keeps the derived title** (the
+/// parse is all of [`naming::title_from_answer`]), with no retry and no nag —
+/// and never silently: the dial's own outcome is recorded under `models::QUICK`
+/// where it happened (`knobs::record`), exactly as a prompt rewrite records it
+/// (`tools::gen_image::rewrite_prompt`), which is what the Models page's
+/// "answered 3 min ago" and its refusal sentence follow. Every other arm says
+/// so in the log.
+///
+/// **A name a person gave is never overwritten**: the conversation is re-read
+/// here, at the moment of the write, so a rename that landed while the call was
+/// out wins and the answer is dropped.
+async fn name_the_chat(
+	app: AppState,
+	conversation: String,
+	owner: String,
+	first: String,
+	reply: String,
+) {
+	let row = match crate::config::model_small() {
+		Asked::Model(row) => row,
+		// No quick model: the ordinary state of a box with one big model, and
+		// nobody to name a chat with. Never a dial to nobody.
+		Asked::None => {
+			log::info!("conversation {conversation}: no quick model to name it with");
+			return;
+		},
+		// A mis-set binding: the sentence is the answer, where the ask happened
+		// (`common::models::ask`), never another endpoint behind the keeper's
+		// back.
+		Asked::Refused(why) => {
+			log::warn!("conversation {conversation}: no quick model to name it with: {why}");
+			return;
+		},
+	};
+	let endpoint = format!("{}/v1/chat/completions", row.url.trim_end_matches('/'));
+	let body = serde_json::json!({
+		"stream": false,
+		// One line, no thinking: what is asked for is a name, and a box that
+		// reasons first spends the whole budget thinking — a thinking model
+		// that never got the switch answers with an empty `content`, which is
+		// a name that never was.
+		"max_tokens": 64,
+		// **The switch rides the template's own kwargs**, where a Qwen's chat
+		// template reads it: the bare top-level flag is not one every server
+		// honours, and the one this box dials is such a server (measured:
+		// 64 tokens of reasoning and no answer beside it).
+		"chat_template_kwargs": { "enable_thinking": false },
+		"messages": [{ "role": "user", "content": naming::ask(&first, &reply) }],
+	});
+	let mut request = app
+		.client
+		.post(&endpoint)
+		.json(&body)
+		// Bounded: this call is nobody's answer, so it may not sit on a socket
+		// for the turn's own deadlines (`config::UPSTREAM_*`) — a name that
+		// arrives a minute late is no name at all, and the derived title stands.
+		.timeout(std::time::Duration::from_secs(60));
+	if !row.key.is_empty() {
+		request = request.bearer_auth(&row.key);
+	}
+	let sent = request.send().await;
+	// What the quick model last said, the way `gen_image`'s rewrite records it.
+	// An unhappy answer is still an answer; a refused connection is not.
+	match &sent {
+		Ok(_) => knobs::record(models::QUICK, true, ""),
+		Err(e) => knobs::record(models::QUICK, false, &wire_sentence(e)),
+	}
+	let answered = match sent {
+		Ok(response) => response,
+		Err(_) => return,
+	};
+	if !answered.status().is_success() {
+		log::warn!(
+			"conversation {conversation}: naming it answered {}",
+			answered.status()
+		);
+		return;
+	}
+	let parsed: serde_json::Value = match answered.json().await {
+		Ok(parsed) => parsed,
+		Err(e) => {
+			log::warn!("conversation {conversation}: couldn't read the naming answer: {e}");
+			return;
+		},
+	};
+	let said = parsed
+		.pointer("/choices/0/message/content")
+		.and_then(|content| content.as_str())
+		.unwrap_or("");
+	let Some(title) = naming::title_from_answer(said) else {
+		let lines = said.trim().lines().filter(|line| !line.trim().is_empty());
+		log::warn!(
+			"conversation {conversation}: the naming answer was no title: {} chars, {} lines",
+			said.trim().chars().count(),
+			lines.count()
+		);
+		return;
+	};
+	// **Not while the conversation is answering** (`turns::Turns::is_running`): a
+	// running turn holds a tree it loaded *before* this name, and its own
+	// finishing save would write the title back to empty — the very reason
+	// `ends::patch_conversation` refuses a rename while a turn is on the pen.
+	// The answer is dropped rather than written and lost: no retry, no nag, and
+	// the derived title stands.
+	if app.turns.is_running(&conversation) {
+		log::info!("conversation {conversation}: answering; the box's own name is dropped");
+		return;
+	}
+	// **Re-read at write time** (`conversation::open_conversation`): a rename, or
+	// the picker's own title, that landed while this call was out wins — the
+	// answer is dropped rather than written over a person's name.
+	let Some(mut tree) =
+		conversation::open_conversation(app.writer.as_ref(), &owner, &conversation)
+	else {
+		log::warn!("conversation {conversation}: gone before the box could name it");
+		return;
+	};
+	if tree.metrics.title.as_deref().is_some_and(|t| !t.is_empty()) {
+		log::info!("conversation {conversation}: a name stands; the box's own is dropped");
+		return;
+	}
+	tree.metrics.title = Some(title);
+	if let Err(e) = save_conversation(app.writer.as_ref(), &owner, &mut tree) {
+		log::warn!("conversation {conversation}: couldn't save its own name: {e}");
+	}
 }
 
 /// **The mention parse** (`docs/tavla.md` §0): the box's name behind an `@`.
@@ -606,9 +856,11 @@ pub async fn chat_endpoint(
 	// the tree from what the model said (`execute_tool_batch`, `TurnState::finish`)
 	// and folded into the view from there, so nothing a client sends back can be
 	// *news* — only a replay of what we already have, or a history of its own
-	// making. Keeping it out here is also what holds the prompt rule: a plain
-	// OpenAI client echoing our own frames back would otherwise put an earlier
-	// turn's thinking before the last user message, where no model is promised it.
+	// making, and a client's "thinking" would then be shown on every device as
+	// the box's own. **The box's own history keeps its thinking, and the prompt
+	// carries it** (`inject_params`; the owner's ruling, 2026-10-04: *history
+	// thinking ALWAYS reaches upstream*) — this strip is the one place thinking
+	// does not come from the model, so it is the one place it is not kept.
 	for m in &mut request.messages {
 		m.reasoning_content = None;
 	}
@@ -695,14 +947,21 @@ pub async fn chat_endpoint(
 	if let Some((members, assistant)) = born {
 		tree.metrics.members = Some(members);
 		tree.metrics.assistant = Some(assistant);
+		// **The name the room is born with** (`ends::born_title`): the same
+		// mint, read from the same request — one save, one room, named once.
+		tree.metrics.title = ends::born_title(request.title.as_deref());
 	}
 
 	// The effort this turn thinks at — the conversation's, unless the body
 	// says otherwise — applied here so every device runs the same prompt.
 	resolve_effort(&mut request, &mut tree, &user_claims.user);
 
+	// **How hot the turn samples** — the box's own number, and the body is
+	// the door's last word on it (a caller that names one keeps it).
+	resolve_temperature(&mut request);
+
 	// Compute situational context: only inject if changed since last time.
-	let time_ctx = current_time_context();
+	let time_ctx = current_time_context(household::now());
 	let context_update = if tree.metrics.last_context.as_deref() != Some(time_ctx.as_str())
 	{
 		Some(time_ctx.clone())
@@ -711,6 +970,22 @@ pub async fn chat_endpoint(
 	};
 	let context_changed = context_update.is_some();
 
+	// **The room this turn answers in** (`docs/tavla.md` §1): the spine's own
+	// reading where a writer holds the log — a `MembersSet` set a moment ago is
+	// this turn's — and the tree's otherwise. Read *before* the prompt, because
+	// the prompt says it (`room_voice`): more than one person means she is one of
+	// the voices in a chat, not the household's assistant. And read once: the pen
+	// refusal below asks the same question of the same fact.
+	let room = spine::held_room(app.writer.as_ref(), &tree.id)
+		.map_or_else(|| tree.metrics.room(&user_claims.user), |(room, _)| room);
+
+	// **Is this chat the asker's own?** — nobody else in the room. Read once,
+	// here, because three things hang off it: which tools this turn is handed
+	// (`gen_image`'s style is a 1:1's alone — `tools::Asker::may_style`), the
+	// pen's rule below (a one-to-one is told somebody is answering; a room has
+	// its message saved and queued), and the turn's own record of who asks.
+	let alone = room.members.len() <= 1;
+
 	// Inject system prompt + tool specs. The prompt is built *before* the pen
 	// is taken and before anything is saved: the wall below is asked about
 	// this very body, and a refusal has nothing of its own to take back.
@@ -718,8 +993,9 @@ pub async fn chat_endpoint(
 		&mut request,
 		&tree,
 		current_node_idx,
-		&crate::tools::Asker::of(&user_claims),
+		&crate::tools::Asker::of(&user_claims, alone),
 		context_update,
+		&room,
 	);
 
 	// Track what we injected so we can diff next turn.
@@ -769,10 +1045,9 @@ pub async fn chat_endpoint(
 			// second device waits, nothing saved (`docs/tavla_sync.md`, Send).
 			// A room does not: the second mention is *saved and queued*, never
 			// a 409 that loses a message — the turn on the pen answers it when
-			// it settles (`docs/tavla.md` §4).
-			let room = spine::held_room(app.writer.as_ref(), &tree.id)
-				.map_or_else(|| tree.metrics.room(&user_claims.user), |(room, _)| room);
-			if room.members.len() <= 1 {
+			// it settles (`docs/tavla.md` §4). The room was read once, above,
+			// for the prompt: one fact, one turn.
+			if alone {
 				return (
 					StatusCode::CONFLICT,
 					"Still answering that one. Wait for it, or stop it.",
@@ -808,13 +1083,13 @@ pub async fn chat_endpoint(
 	let mut state = TurnState {
 		app: app.clone(),
 		// The address in force when the turn starts, not one read at boot.
-		upstream_url: dial_url(&app.config.upstream_url()),
+		upstream_url: app.config.upstream_url(),
 		request,
 		tree,
 		current_node_idx,
 		start_time,
 		user: user_claims.user.clone(),
-		who: crate::tools::Asker::of(&user_claims),
+		who: crate::tools::Asker::of(&user_claims, alone),
 		ip: ip.0,
 		auth_cookie: auth_cookie(&headers),
 		media: Arc::new(Default::default()),
@@ -1004,10 +1279,17 @@ fn resolve_insertion_point(
 	}
 }
 
-/// Where a turn dials, from the model address in force. `None` on a box
-/// with no model yet — the turn answers [`NO_MODEL`] instead.
-fn dial_url(model: &str) -> Option<String> {
-	(!model.is_empty()).then(|| format!("{model}/v1/chat/completions"))
+/// Where a turn dials, from the model in force: the OpenAI chat door on the
+/// thinking row's address, or **the sentence the turn answers instead** —
+/// [`NO_MODEL`] when this box has no model yet, and the binding's own sentence
+/// when it is mis-set (`common::models::ask`). One sentence, said in the
+/// transcript and on the wire, exactly like any other answer.
+fn dial_url(asked: &Asked) -> Result<String, String> {
+	match asked {
+		Asked::Model(row) => Ok(format!("{}/v1/chat/completions", row.url)),
+		Asked::None => Err(NO_MODEL.to_string()),
+		Asked::Refused(why) => Err(why.clone()),
+	}
 }
 
 /// The prompt for this turn: our system message, then the conversation as
@@ -1023,21 +1305,32 @@ fn dial_url(model: &str) -> Option<String> {
 /// (the role already says who is speaking) and get none, which is also what
 /// keeps the tool loop's own steps byte-exact (`docs/tavla_sync.md`, Thinking).
 ///
-/// **Reasoning stops at the turn.** The tree keeps thinking — the transcript
-/// shows it on every device (`view::project`), and the markdown file carries
-/// it — but the prompt never carries thinking from before the turn at hand.
-/// Two reasons, one rule: a model that reasons between tool calls has to get
-/// *its own* last steps back verbatim, which `execute_tool_batch` does as it
-/// goes, and a backend that refuses `reasoning_content` in history at all
-/// would break on every turn after the first. So thinking rides upstream only
-/// for the steps of the turn in flight; here, where everything is history,
-/// that means none of it.
+/// **Reasoning reaches upstream, history included.** The tree keeps thinking —
+/// the transcript shows it on every device (`view::project`), and the markdown
+/// file carries it — and the prompt carries it whole: a step's own thinking
+/// goes back with that step, and every earlier turn's thinking goes back with
+/// *its* turn, so the model reads its own past reasoning about this
+/// conversation rather than being handed a transcript of conclusions (the
+/// owner's ruling, 2026-10-04: *history thinking ALWAYS reaches upstream*).
+///
+/// It used to stop at the turn: history went without any, on the grounds that a
+/// backend might refuse `reasoning_content` in history at all. That is not this
+/// box's backend's answer (the same field already rides the turn in flight,
+/// `execute_tool_batch`, and the bytes are one messages array either way), and
+/// the cost of being wrong was the model's memory of its own thinking.
+///
+/// **What it is not**: a step that only thought is still dropped whole
+/// ([`is_silent`]) — an assistant turn with neither words nor a call, which no
+/// backend takes — and a client's own reasoning never arrives at all
+/// (`chat_endpoint` clears it: what a *client* writes as the assistant's
+/// thinking is not the assistant's thinking).
 fn inject_params(
 	request: &mut ChatRequest,
 	tree: &ConversationTree,
 	current_node_idx: Option<usize>,
 	who: &crate::tools::Asker,
 	context_update: Option<String>,
+	room: &Room,
 ) {
 	// Re-construct history from tree to ensure consistency. The *nodes*, not
 	// their messages: the speaker rides the node.
@@ -1053,18 +1346,19 @@ fn inject_params(
 
 	let system_msg = Message::system(format!(
 		"You are a helpful assistant with access to tools.{}",
-		system_prompt()
+		system_prompt(room)
 	));
 
 	request.messages = std::iter::once(system_msg)
 		.chain(history.into_iter().filter_map(|node| {
 			let mut m = node.message.clone();
-			m.reasoning_content = None;
 			// A step that only thought — Stop pressed before it said anything,
 			// a turn that went quiet — is a node the transcript shows
 			// (`view::project`) and a message no backend takes: an assistant
-			// turn with neither words nor a call. The thinking stays in the
-			// tree either way.
+			// turn with neither words nor a call. Its thinking goes with it, and
+			// the tree keeps it either way: a thought is the work *before* an
+			// answer, not an answer, so a step that never got past it is not a
+			// step the model is handed back.
 			if is_silent(&m) {
 				return None;
 			}
@@ -1164,6 +1458,35 @@ fn resolve_effort(request: &mut ChatRequest, tree: &mut ConversationTree, user: 
 	tree.metrics.effort_used = Some(effort);
 }
 
+/// **How hot the turn samples** — the number the box asks for.
+///
+/// The box sent *nothing* before this, so every turn ran on whatever the model
+/// server defaults to: a number nobody here chose, and not the same number on
+/// two boxes (the owner's finding, 2026-10-04: *what temperature are we sending
+/// the requests to Lyra on? 1? If so raise it to 1.4*). It rides the flattened
+/// `extra` the way the effort does, so the field is one the upstream already
+/// takes and nothing in the wire shape changes.
+///
+/// 1.4 is the household's taste for her voice: hot enough that she improvises
+/// rather than parrots, and still a real model's answer. **Only where the
+/// caller names none** — the chat itself always does — because this door is
+/// also an OpenAI passthrough, and a client asking for `temperature: 0.2` wants
+/// a transcription, not Lyra.
+///
+/// **This is a knob-shaped number** (`config/knobs.toml`): the settings table
+/// has no fractional control yet (`Count`, `Secs` and `Bytes` are all whole
+/// numbers), so until one exists the dial lives here rather than nowhere.
+const TURN_TEMPERATURE: f64 = 1.4;
+
+/// Put the box's own heat on a turn that names none. A body that carries a
+/// `temperature` is left exactly as it stands — it is the caller's turn.
+fn resolve_temperature(request: &mut ChatRequest) {
+	request
+		.extra
+		.entry("temperature".to_string())
+		.or_insert_with(|| serde_json::json!(TURN_TEMPERATURE));
+}
+
 // ============================================================================
 // The context guard
 // ============================================================================
@@ -1215,10 +1538,10 @@ fn dense_tokens(s: &str) -> u64 { tokens_at(s, DENSE_BYTES_PER_TOKEN) }
 /// rather than asked of the model.
 ///
 /// **What it measures**: every text part the model will actually read — the
-/// system prompt, each message's words and tool traffic, the names of the
-/// files on it, the tool schemas — at the ratios above, plus a fixed overhead
-/// per message and per file, because the scaffolding between them costs tokens
-/// too.
+/// system prompt, each message's words, its thinking and its tool traffic, the
+/// names of the files on it, the tool schemas — at the ratios above, plus a
+/// fixed overhead per message and per file, because the scaffolding between
+/// them costs tokens too.
 ///
 /// **Why it errs high.** An overcount costs a chat a sentence a little early;
 /// an undercount hands the model more than it can read and ends the turn in an
@@ -1234,6 +1557,13 @@ fn estimated_tokens(request: &ChatRequest) -> u64 {
 			} else {
 				said_tokens(content)
 			};
+		}
+		// **Thinking is read too.** Since history's rides upstream with the turn's
+		// (`inject_params`), reasoning is no longer invisible to the prompt — and
+		// a wall that could not see it would let a long-reasoning chat walk past
+		// the limit it exists to hold, which is the one way this count errs.
+		if let Some(thought) = &message.reasoning_content {
+			tokens += said_tokens(thought);
 		}
 		if let Some(name) = &message.name {
 			tokens += said_tokens(name);
@@ -1368,12 +1698,12 @@ async fn post_upstream(
 ) -> Result<reqwest::Response, String> {
 	let response = match client.post(url).json(body).send().await {
 		Ok(response) => {
-			knobs::record("models.big", true, "");
+			knobs::record(models::THINKING, true, "");
 			response
 		},
 		Err(e) => {
 			let why = wire_sentence(&e);
-			knobs::record("models.big", false, &why);
+			knobs::record(models::THINKING, false, &why);
 			return Err(why);
 		},
 	};
@@ -1440,11 +1770,15 @@ fn sse_response(stream: impl Stream<Item = Bytes> + Send + 'static) -> Response 
 
 async fn run_stream_loop(mut state: TurnState) {
 	let turn = state.turn.clone();
-	// Nothing to dial: the box has no model yet, and the turn says so — in
-	// the transcript and on the wire, like any other answer.
-	let Some(url) = state.upstream_url.clone() else {
-		state.finish_with_note(NO_MODEL.to_string());
-		return;
+	// Nothing to dial: the box has no model yet — or the binding that should
+	// name one is mis-set — and the turn says the sentence it got, in the
+	// transcript and on the wire, like any other answer.
+	let url = match dial_url(&state.upstream_url) {
+		Ok(url) => url,
+		Err(sentence) => {
+			state.finish_with_note(sentence);
+			return;
+		},
 	};
 
 	for iteration in 1..=state.max_iterations() {
@@ -1611,7 +1945,6 @@ async fn process_upstream_stream(
 	let mut reasoning_accum = String::new();
 	let mut tool_accum = ToolCallAccumulator::default();
 	let mut has_tool_calls = false;
-	let mut tool_names_sent = false;
 
 	loop {
 		// Stop is a word, not a dropped connection: it reaches a loop parked
@@ -1657,21 +1990,6 @@ async fn process_upstream_stream(
 					*usage = Some(tokens);
 				}
 				turn.delta(&data, content.as_deref(), thinking.as_deref());
-			}
-
-			// Announce tool names once, as soon as they are known
-			if has_tool_calls
-				&& !tool_names_sent
-				&& let Some(names) = tool_accum.get_tool_names()
-			{
-				let msg = format!("\n[Using tools: {}]\n\n", names.join(", "));
-				turn.note_thinking(&msg);
-				// …and into the thinking the tree will keep: the aside is part
-				// of the step on every device, saved as well as live, or a
-				// device that watched the turn watches it vanish when the
-				// answer settles.
-				reasoning_accum.push_str(&msg);
-				tool_names_sent = true;
 			}
 		}
 	}
@@ -1744,7 +2062,11 @@ fn process_sse_line(
 	}
 
 	// Kept so the assistant message we send back upstream can carry the thinking
-	// verbatim (see `execute_tool_batch`).
+	// verbatim (see `execute_tool_batch`). **And the box adds nothing of its
+	// own to it**: what the model thought is all that goes back, because a word
+	// it never wrote is a byte the upstream re-reads — everything after it
+	// invalidated — and what a reader sees of the calls is the pending
+	// message's own tools part (`turns::tool_start`).
 	if let Some(reasoning) = &choice.delta.reasoning_content {
 		reasoning_accum.push_str(reasoning);
 	}
@@ -1800,9 +2122,12 @@ async fn run_non_stream_loop(
 	let mut accumulated_reasoning = String::new();
 	// Same refusal as the streaming loop's: the sentence is the turn's
 	// answer, and this client is told the same thing in its body.
-	let Some(url) = state.upstream_url.clone() else {
-		state.finish_with_note(NO_MODEL.to_string());
-		return Err(NO_MODEL.to_string());
+	let url = match dial_url(&state.upstream_url) {
+		Ok(url) => url,
+		Err(sentence) => {
+			state.finish_with_note(sentence.clone());
+			return Err(sentence);
+		},
 	};
 
 	for iteration in 1..=state.max_iterations() {
@@ -1860,7 +2185,9 @@ async fn run_non_stream_loop(
 					calls.len()
 				);
 
-				// Accumulate reasoning
+				// Accumulate reasoning — the model's own words, and only those
+				// (see `process_upstream_stream`: the box never narrates a call
+				// inside the thinking it hands back).
 				if let Some(reasoning) = resp
 					.choices
 					.first()
@@ -1868,12 +2195,6 @@ async fn run_non_stream_loop(
 				{
 					accumulated_reasoning.push_str(reasoning);
 				}
-
-				// Note tools in reasoning
-				let tool_names: Vec<&str> =
-					calls.iter().map(|c| c.function.name.as_str()).collect();
-				accumulated_reasoning
-					.push_str(&format!("\n\nUsing tools: {}\n\n", tool_names.join(", ")));
 
 				// Keep any content and thinking produced alongside the tool calls
 				let content = resp.choices.first().and_then(|c| c.message.content.clone());
@@ -1961,11 +2282,11 @@ async fn execute_tool_batch(
 	// copy is the transcript's (`view::project`), and it is the only place the
 	// thinking of a finished turn is kept.
 	//
-	// The thinking is the one the stream accumulated, the box's own
-	// `[Using tools: …]` aside included: it is part of the step on every
-	// device, so it is part of the step here. That costs a handful of tokens
-	// the model didn't generate at the tail of this step — right before the
-	// call the aside is about — not a re-render of the turn.
+	// The thinking is exactly what the model generated: the box adds no word
+	// of its own to it (`process_upstream_stream`), so this step goes back to
+	// the engine byte for byte. What a reader sees of the calls is the pending
+	// message's own tools part (`turns::tool_start`), never something smuggled
+	// into the model's thinking.
 	let asst_msg =
 		Message::assistant_tool_calls(content, calls.to_vec()).with_reasoning(reasoning);
 	let asst_node_id = state
@@ -2085,11 +2406,7 @@ async fn execute_tool_batch(
 
 	// 3. Append tool results to tree & request in original call order
 	for (call, result) in calls.iter().zip(results) {
-		let tool_msg = Message::tool(
-			call.id.clone(),
-			call.function.name.clone(),
-			result.unwrap_or_default(),
-		);
+		let tool_msg = Message::tool(call.id.clone(), result.unwrap_or_default());
 
 		let tool_node_id = state
 			.tree
@@ -2128,16 +2445,6 @@ impl ToolCallAccumulator {
 				entry.function.arguments.push_str(args);
 			}
 		}
-	}
-
-	fn get_tool_names(&self) -> Option<Vec<String>> {
-		let names: Vec<String> = self
-			.map
-			.values()
-			.filter(|tc| !tc.function.name.is_empty())
-			.map(|tc| tc.function.name.clone())
-			.collect();
-		if names.is_empty() { None } else { Some(names) }
 	}
 
 	fn finalize(self) -> Vec<ToolCall> {
@@ -2233,7 +2540,7 @@ mod tests {
 			Message::assistant_tool_calls(None, vec![call])
 				.with_reasoning(Some("I should search".into())),
 		);
-		let n3 = tree.add_node(Some(n2), Message::tool("jarob", "web_search", "{}".into()));
+		let n3 = tree.add_node(Some(n2), Message::tool("jarob", "{}".into()));
 		tree.add_node(
 			Some(n3),
 			Message::assistant(Some("Yes.".into()))
@@ -2243,10 +2550,12 @@ mod tests {
 	}
 
 	#[test]
-	fn history_thinking_never_reaches_the_upstream() {
-		// The tree keeps thinking; the prompt does not. Everything here is
-		// history — at or before the last user message — and thinking rides
-		// upstream only for the steps of the turn in flight.
+	fn history_thinking_always_reaches_the_upstream() {
+		// The tree keeps thinking, and so does the prompt — every turn's, not only
+		// the turn in flight (the owner's ruling, 2026-10-04: *history thinking
+		// ALWAYS reaches upstream*). The model reads its own past reasoning about
+		// this conversation instead of a transcript of conclusions; a step that
+		// only thought is still dropped whole (`a_step_that_only_thought_is_...`).
 		let tree = reasoned_turn();
 		let head = tree.head_idx();
 		let mut request = ChatRequest {
@@ -2258,27 +2567,43 @@ mod tests {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 			extra: serde_json::Map::new(),
 		};
 		let who = crate::tools::Asker {
 			keeper: false,
 			tools: Default::default(),
+			..Default::default()
 		};
-		inject_params(&mut request, &tree, head, &who, None);
+		inject_params(
+			&mut request,
+			&tree,
+			head,
+			&who,
+			None,
+			&tree.metrics.room("anna"),
+		);
 
 		assert_eq!(
 			request.messages.len(),
 			5,
 			"system + the whole turn (no time note this call)"
 		);
-		assert!(
-			request
-				.messages
-				.iter()
-				.all(|m| m.reasoning_content.is_none()),
-			"history goes without its thinking"
-		);
-		// The tree still has it — the prompt is a view, not a move.
+		// The two steps of the last turn carry their own thinking back, in order,
+		// and the person's question carries none (there is nothing to carry).
+		let thoughts = request
+			.messages
+			.iter()
+			.map(|m| m.reasoning_content.as_deref())
+			.collect::<Vec<_>>();
+		assert_eq!(thoughts, vec![
+			None,
+			None,
+			Some("I should search"),
+			None,
+			Some("the results say so")
+		]);
+		// The tree keeps it too — the prompt is a view, not a move.
 		assert_eq!(
 			tree.nodes[1].message.reasoning_content.as_deref(),
 			Some("I should search")
@@ -2286,6 +2611,21 @@ mod tests {
 		assert_eq!(
 			tree.nodes[3].message.reasoning_content.as_deref(),
 			Some("the results say so")
+		);
+	}
+
+	/// **The wall sees the thinking now too** (`estimated_tokens`): a prompt that
+	/// carries every turn's reasoning is a bigger prompt, and a count that ignored
+	/// it would undercount exactly the chats that think hardest.
+	#[test]
+	fn the_wall_counts_the_thinking_it_sends() {
+		let mut quiet = Message::user("look");
+		let without = estimated_tokens(&asked(vec![quiet.clone()]));
+		quiet.reasoning_content = Some("I should look at the lake first".into());
+		let with = estimated_tokens(&asked(vec![quiet]));
+		assert!(
+			with > without,
+			"thinking is read by the model, so it is counted: {with} > {without}"
 		);
 	}
 
@@ -2312,13 +2652,22 @@ mod tests {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 			extra: serde_json::Map::new(),
 		};
 		let who = crate::tools::Asker {
 			keeper: false,
 			tools: Default::default(),
+			..Default::default()
 		};
-		inject_params(&mut request, &tree, head, &who, None);
+		inject_params(
+			&mut request,
+			&tree,
+			head,
+			&who,
+			None,
+			&tree.metrics.room("anna"),
+		);
 
 		let sent = serde_json::to_value(&request.messages).unwrap();
 		assert!(
@@ -2340,6 +2689,35 @@ mod tests {
 		);
 	}
 
+	/// **The time context reads as a sentence** (the owner's ask, 2026-10-02):
+	/// it is the last thing in the prompt, and a fragment there is something for
+	/// the model to puzzle over instead of answer. Short by intent — a bucket of
+	/// an hour, not a clock — and one line, so it can sit in the file's metrics.
+	#[test]
+	fn the_time_context_is_a_sentence() {
+		let said = current_time_context(household::now());
+		assert!(said.starts_with("FYI, the local time is "), "{said}");
+		assert!(said.ends_with('.'), "{said}");
+		assert!(!said.contains('\n'), "{said}");
+	}
+
+	/// **The same instant, two houses** (`common::household`): the box's own
+	/// line for the moment this whole task is about — `2026-10-04T01:20Z`, an
+	/// evening the family was still living on the 3rd — reads as nine in the
+	/// evening where they live and as one in the morning on UTC's clock. The
+	/// zone is handed in, so the cell says the same thing on any machine.
+	#[test]
+	fn the_time_context_reads_the_households_clock() {
+		let said = |zone: &str| {
+			current_time_context(household::at(zone.parse().unwrap(), 1_791_076_800))
+		};
+		assert_eq!(
+			said("America/New_York"),
+			"FYI, the local time is Oct 3 2026, 9pm."
+		);
+		assert_eq!(said("UTC"), "FYI, the local time is Oct 4 2026, 1am.");
+	}
+
 	/// **The speaker rides the prompt** (`docs/tavla.md` §0): everyone in a room
 	/// arrives as the `user` role, so the name on the content is what tells them
 	/// apart — for the people reading a group *and* for the model. The box's own
@@ -2359,8 +2737,16 @@ mod tests {
 		let who = crate::tools::Asker {
 			keeper: false,
 			tools: Default::default(),
+			..Default::default()
 		};
-		inject_params(&mut request, &tree, Some(u2), &who, None);
+		inject_params(
+			&mut request,
+			&tree,
+			Some(u2),
+			&who,
+			None,
+			&tree.metrics.room("anna"),
+		);
 
 		let sent = serde_json::to_value(&request.messages).unwrap();
 		assert_eq!(sent[0]["role"], "system");
@@ -2376,7 +2762,14 @@ mod tests {
 		let mut bare = ConversationTree::new("unsaid_prompt".to_string(), Default::default());
 		let u = bare.add_node(None, Message::user("hello"));
 		let mut request = request_with(serde_json::json!({}));
-		inject_params(&mut request, &bare, Some(u), &who, None);
+		inject_params(
+			&mut request,
+			&bare,
+			Some(u),
+			&who,
+			None,
+			&bare.metrics.room("anna"),
+		);
 		assert_eq!(request.messages[1].content.as_deref(), Some("hello"));
 	}
 
@@ -2387,11 +2780,8 @@ mod tests {
 		acc.process_delta(&delta(0, None, Some("ther"), Some("\":1}")));
 		acc.process_delta(&delta(1, Some("call_y"), Some("execute"), Some("{}")));
 
-		let names = acc.get_tool_names().unwrap();
-		assert_eq!(names.len(), 2);
-		assert!(names.contains(&"weather".to_string()));
-
 		let mut calls = acc.finalize();
+		assert_eq!(calls.len(), 2, "one call per index, deltas merged");
 		calls.sort_by(|a, b| a.function.name.cmp(&b.function.name));
 		assert_eq!(calls[1].function.name, "weather");
 		assert_eq!(calls[1].function.arguments, "{\"loc\":1}");
@@ -2506,6 +2896,7 @@ mod tests {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 			extra: serde_json::Map::new(),
 		}
 	}
@@ -2534,7 +2925,7 @@ mod tests {
 
 		let n1 = tree.add_node(None, Message::user("research this"));
 		let n2 = tree.add_node(Some(n1), Message::assistant_tool_calls(None, vec![call]));
-		let n3 = tree.add_node(Some(n2), Message::tool("jarob", "web_search", "{}".into()));
+		let n3 = tree.add_node(Some(n2), Message::tool("jarob", "{}".into()));
 		let n4 = tree.add_node(Some(n3), Message::assistant(Some("So far I fou".into())));
 
 		let keys = [n1, n2, n3, n4]
@@ -2599,6 +2990,7 @@ mod tests {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 			extra: serde_json::Map::new(),
 		};
 		let (idx, cursor) = resolve_insertion_point(&tree, &request, true);
@@ -2625,6 +3017,7 @@ mod tests {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 			extra: extra.as_object().cloned().unwrap_or_default(),
 		}
 	}
@@ -2645,6 +3038,7 @@ mod tests {
 			client_id: None,
 			members: None,
 			assistant: None,
+			title: None,
 			extra: serde_json::Map::new(),
 		};
 		// (Nothing is written: `sync_conversation_tree` only reads.)
@@ -2712,6 +3106,31 @@ mod tests {
 		tree
 	}
 
+	/// **The turn's heat is the box's** (the owner's ask, 2026-10-04: *what
+	/// temperature are we sending the requests to Lyra on? 1? If so raise it to
+	/// 1.4*). The box sent **no** sampling number at all before this, so every
+	/// turn ran on the model server's own default — a number nobody here chose.
+	/// Now every turn names one, and a caller's own number is left exactly as it
+	/// came: this door is an OpenAI passthrough too.
+	#[test]
+	fn test_the_turn_samples_at_the_boxs_own_temperature() {
+		assert_eq!(TURN_TEMPERATURE, 1.4, "the number the owner asked for");
+
+		let mut req = request_with(serde_json::json!({}));
+		assert!(
+			req.extra.get("temperature").is_none(),
+			"a body from the chat says nothing about sampling"
+		);
+		resolve_temperature(&mut req);
+		assert_eq!(req.extra["temperature"], serde_json::json!(1.4));
+
+		// A client that names its own keeps it — asking for 0.2 is asking for a
+		// transcription, not for Lyra.
+		let mut req = request_with(serde_json::json!({ "temperature": 0.2 }));
+		resolve_temperature(&mut req);
+		assert_eq!(req.extra["temperature"], serde_json::json!(0.2));
+	}
+
 	#[test]
 	fn test_effort_the_body_wins_and_is_remembered() {
 		let mut tree = effort_tree(Some("high"));
@@ -2764,18 +3183,34 @@ mod tests {
 	#[test]
 	fn a_box_with_no_model_says_one_sentence() {
 		// Nothing to dial, and nothing dialled: the turn's answer is the
-		// sentence, and it is the same one the tale says.
-		assert_eq!(dial_url(""), None);
+		// sentence, and it is the same one the tale says. A mis-set binding
+		// answers its own sentence — the refusal is at the ask either way
+		// (`common::models::ask`).
+		assert_eq!(dial_url(&Asked::None), Err(NO_MODEL.to_string()));
 		assert_eq!(NO_MODEL, "No model yet — a super sets one up in Settings.");
 		assert_eq!(
-			dial_url("http://tarak:8079").as_deref(),
-			Some("http://tarak:8079/v1/chat/completions")
+			dial_url(&Asked::Model(models::Row {
+				url: "http://tarak:8079".into(),
+				..Default::default()
+			})),
+			Ok("http://tarak:8079/v1/chat/completions".to_string())
+		);
+		assert_eq!(
+			dial_url(&Asked::Refused("attic can't read and answer words.".into())),
+			Err("attic can't read and answer words.".to_string())
 		);
 	}
 
 	#[test]
 	fn the_prompt_is_named_by_the_box_and_the_house_rules_are_appended() {
-		let p = system_prompt_from("Ivy", Some("losab_barub"), "We speak Spanish at dinner.");
+		// A one-to-one: the owner alone, the box in it — her own chat.
+		let alone = Room::of("anna");
+		let p = system_prompt_from(
+			"Ivy",
+			Some("losab_barub"),
+			"We speak Spanish at dinner.",
+			&alone,
+		);
 		assert!(
 			p.contains("Ivy"),
 			"the assistant is called what a keeper says"
@@ -2791,15 +3226,67 @@ mod tests {
 			.find("We speak Spanish at dinner.")
 			.expect("and the rules land");
 		assert!(tools < rules);
+		// …and the assistant keeps its own voice there: the room's section is the
+		// room's (`room_voice`), and a one-to-one is not one.
+		assert!(!p.contains("# In this room"), "her own chat is the box's");
 
 		// A box in no federation just doesn't name a house.
-		let p = system_prompt_from("Lyra", None, "");
+		let p = system_prompt_from("Lyra", None, "", &alone);
 		assert!(p.contains("Lyra") && !p.contains("Tarak"));
 		assert!(!p.contains("# House rules"));
 
 		// Nobody's name is invented for them either.
-		let p = system_prompt_from("", None, "");
+		let p = system_prompt_from("", None, "", &alone);
 		assert!(!p.contains("Lyra") && p.contains("# Identity"));
+	}
+
+	/// **In a room she is one of the people** (the owner's ask, 2026-10-04: *when
+	/// she only participates in conversations, NOT to end things in a follow-up —
+	/// act more like just another person in the chat*). The line between the two
+	/// prompts is one person or two: her own chat keeps the assistant's voice,
+	/// a room of two does not, and the closing offer is named there so it can be
+	/// refused.
+	#[test]
+	fn a_room_gets_the_voice_of_one_of_its_people() {
+		let room = Room {
+			members: Room::canonical(&["milo".to_string(), "rubend".to_string()]),
+			assistant: true,
+		};
+		let p = system_prompt_from("Lyra", None, "", &room);
+		assert!(p.contains("# In this room"), "the room speaks last");
+		assert!(p.contains("milo, rubend"), "and names who is in it");
+		assert!(
+			p.contains("Say your piece and stop") && p.contains("want me to…?"),
+			"the follow-up is the thing that is refused, by name"
+		);
+		// Appended, like the house rules: everything above it is still true.
+		let rules = p.find("# House rules").unwrap_or(0);
+		let open = p.find("# Identity").expect("identity");
+		let voice = p.find("# In this room").expect("the room's own section");
+		assert!(
+			open < voice && rules < voice,
+			"the last block is the room's"
+		);
+	}
+
+	/// **And nothing about silence** (the owner's ruling, 2026-10-04: *just remove
+	/// that last line entirely, no need to overspecify*). The section had a closing
+	/// line licensing it — which was a lie (a turn with no words is said as a fault,
+	/// `run_loop`) — and then a line explaining that, which was worse. Two bullets,
+	/// and neither of them promises that she can go quiet.
+	#[test]
+	fn the_rooms_section_says_nothing_about_silence() {
+		let room = Room {
+			members: Room::canonical(&["milo".to_string(), "rubend".to_string()]),
+			assistant: true,
+		};
+		let p = system_prompt_from("Lyra", None, "", &room);
+		let voice = &p[p.find("# In this room").expect("the room's section")..];
+		assert_eq!(voice.matches("\n- ").count(), 2, "two bullets: {voice}");
+		assert!(
+			!p.contains("nothing at all") && !p.contains("Going quiet"),
+			"neither the lie nor its explanation is back"
+		);
 	}
 
 	#[test]
@@ -3010,7 +3497,7 @@ mod tests {
 				recent: crate::once::Once::new(),
 				..crate::test_env::state()
 			},
-			upstream_url: None,
+			upstream_url: Asked::None,
 			request: request_with(serde_json::json!({})),
 			tree,
 			current_node_idx: Some(idx),

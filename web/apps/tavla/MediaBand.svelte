@@ -13,10 +13,12 @@
 	 * the uploader's extension, and a picture that refuses to render falls
 	 * back to a card: a band is never a broken image.
 	 *
-	 * Tapping a picture or a video opens kurji's own deep screen over the chat
-	 * (`../kurji/stage.js` — one stage, and ←/→ walks the album this message is;
-	 * the lightbox lives with its data, `docs/ui/plan.md` §3). A card is a link
-	 * to the record, because a pdf's reader is the browser, not us.
+	 * **Tapping a picture opens kurji's own deep screen** over the chat, with this
+	 * message's own pictures as the walk — and the tap is not this file's
+	 * (`lib/open_pictures.js`, `use:`d by the message itself, so a picture she
+	 * wrote into her words and a call's picture in the ledger open the same
+	 * way). A card is a link to the record, because a pdf's reader is the
+	 * browser, not us.
 	 */
 	import { OUTLINE } from "../kurji/file_icons.js"
 	import { bytes_to_pretty } from "@utils/utils"
@@ -93,26 +95,12 @@
 		return big ? band_url(url) : thumb_url(url)
 	}
 
-	// ── the deep screen ───────────────────────────────────────────────
-	// Kurji's lightbox, lazily: a chat that never taps a picture never loads
-	// it, and one that does gets the room's own stage with this message's
-	// album in the walk.
-	let Stage = null
-	let viewing = null
-	$: album = band.tiles.map((file) => file.id)
-
-	async function open(id) {
-		if (!Stage) {
-			try {
-				Stage = (await import("../kurji/stage.js")).Stage
-			} catch {
-				// No stage to open: the tap leaves the band as it was rather
-				// than pretending something happened.
-				return
-			}
-		}
-		viewing = id
-	}
+	// ── the tap ───────────────────────────────────────────────────────
+	// A tile is a button so a hand and a keyboard both reach it; what a tap
+	// *does* is the message's own (`lib/open_pictures.js`, `use:`d by
+	// `UserMessage.svelte`/`AssistantMessage.svelte`): the picture the hand
+	// landed on, and every other record the message draws, in the order it
+	// draws them.
 </script>
 
 {#if files?.length}
@@ -120,18 +108,18 @@
 		{#if collage.top}
 			{#if !collage.rest.length}
 				<!-- One picture is the message: its own aspect, fitted to the band. -->
-				<button class="tile one" aria-label={collage.top.file.name} on:click={() => open(collage.top.file.id)}>
+				<button class="tile one" aria-label={collage.top.file.name}>
 					<img src={src_of(collage.top.file, true)} alt="" data-file={collage.top.file.id} on:error={no_picture} />
 					{#if collage.top.shape === "video"}<span class="play" />{/if}
 				</button>
 			{:else}
 				<div class="collage cols{collage.rest.length}">
-					<button class="tile top" aria-label={collage.top.file.name} on:click={() => open(collage.top.file.id)}>
+					<button class="tile top" aria-label={collage.top.file.name}>
 						<img src={src_of(collage.top.file, true)} alt="" data-file={collage.top.file.id} loading="lazy" on:error={no_picture} />
 						{#if collage.top.shape === "video"}<span class="play" />{/if}
 					</button>
 					{#each collage.rest as tile, i (tile.key)}
-						<button class="tile" aria-label={tile.file.name} on:click={() => open(tile.file.id)}>
+						<button class="tile" aria-label={tile.file.name}>
 							<img src={src_of(tile.file, false)} alt="" data-file={tile.file.id} loading="lazy" on:error={no_picture} />
 							{#if tile.shape === "video"}<span class="play" />{/if}
 							{#if i === collage.rest.length - 1 && collage.more > 0}
@@ -362,15 +350,3 @@
 		opacity: 0.65;
 	}
 </style>
-
-{#if viewing && Stage}
-	<!-- kurji's lightbox, over the chat: the machine takes its berth and the
-	     album walks with ←/→ (`Details.svelte`). -->
-	<svelte:component
-		this={Stage}
-		list={album}
-		id={viewing}
-		on_walk={(next) => (viewing = next)}
-		on_close={() => (viewing = null)}
-	/>
-{/if}

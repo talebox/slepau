@@ -32,6 +32,7 @@ pub mod config;
 pub mod conversation;
 pub mod ends;
 pub mod engine;
+pub mod naming;
 pub mod once;
 pub mod proxy;
 pub mod relay;

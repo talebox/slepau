@@ -14,14 +14,14 @@ import { globalHistory } from "routing"
 import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
 import { user_promise } from "@stores/user"
-import { assistant_in, box_thread, chat_title, members_of, one_to_one_with, others, PEOPLE, pickup_for, row_unread } from "../lib/rooms.js"
+import { assistant_in, born_title, box_thread, chat_title, door_lit, her_chat, LYRA, members_of, one_to_one_with, others, PEOPLE, pickup_for, row_unread, tab_of } from "../lib/rooms.js"
 import { phone } from "../lib/env.js"
 import { chat_entry, screen_in, SETTINGS, settings_entry } from "../lib/screens.js"
 import { create_marks } from "../lib/read.js"
 import { room_in } from "../lib/link.js"
 import { API, busy, cache, conversations, current_id, notices, on_view, schedule_cache, sync, transcript } from "./views.js"
 import { clear, fail, patch_conversation } from "./errors.js"
-import { born, new_chat_effort } from "./effort.js"
+import { born, new_chat_effort, assistant_name } from "./effort.js"
 import { clear_attachments } from "./tray.js"
 
 /** Where this island lives — `/app/tavla` in the shell, and the same answer
@@ -92,10 +92,18 @@ export const in_room = derived(room, ($room) => $room.members.length > 1)
  *  box's own title wherever it can be a name — her threads, and a room you
  *  named — and who the chat is with anywhere else, a pair above all: the box's
  *  title for a one-to-one is only ever its first line, and a chat you have
- *  with somebody is named by them (`docs/tavla.md` §0). */
+ *  with somebody is named by them (`docs/tavla.md` §0). **A room the box has
+ *  not minted yet has no title at all**, so the one a picker typed at the
+ *  birth is what the header reads until that send's view lands
+ *  (`lib/rooms.js::born_title`). */
 export const current_title = derived(
-	[transcript, room],
-	([$t, $room]) => chat_title($t?.title, $room.others),
+	[transcript, room, armed$, current_id, assistant_name],
+	([$t, $room, $armed, $id, $assistant]) =>
+		chat_title(
+			born_title($t?.title, pickup_for($armed, $id)?.title),
+			$room.others,
+			$assistant,
+		),
 )
 
 /** Sidebar rows, named by the **tab they stand in** (`lib/rooms.js`,
@@ -257,7 +265,9 @@ export async function set_room(id, names, assistant) {
  * abandoned pick leaves no empty room behind on every device.
  *
  * A draft needs no name of our own: what the box is handed is the people
- * picked, and it puts the sender in when it mints the chat.
+ * picked, and it puts the sender in when it mints the chat — and the *name*,
+ * when the picker's field carried one ([`hold_room`]'s `title`, read where the
+ * door mints: `ends::born_title`).
  *
  * **Her place is an argument, never a default** (the owner's report: tapping a
  * person's name started the chat with the box already in it). A conversation
@@ -268,7 +278,7 @@ export async function set_room(id, names, assistant) {
  * Resolves the box's view (a transcript) or the held pickup — truthy either
  * way, so the caller closes its panel; null when it was refused.
  */
-export async function start_room(names, assistant) {
+export async function start_room(names, assistant, title = "") {
 	const id = get(current_id)
 	if (id && born(id)) return set_room(id, names, assistant)
 	// **A pair has one channel** (`docs/tavla.md` §0): a pick that is exactly one
@@ -286,7 +296,7 @@ export async function start_room(names, assistant) {
 			return view
 		}
 	}
-	return hold_room(names, assistant)
+	return hold_room(names, assistant, title)
 }
 
 /**
@@ -299,11 +309,23 @@ export async function start_room(names, assistant) {
  * `tavla-drawer`, waiting 30s for a panel that could no longer be closed).
  * Resolving is [`start_room`]'s, and that is the confirm's.
  */
-export async function hold_room(names, assistant) {
+export async function hold_room(names, assistant, title = "") {
 	const id = get(current_id)
-	const members = room_list(await my_name(), names)
-	armed$.set({ id, members, assistant })
-	return { id, members, assistant }
+	// **The room lands in the tap's own task where your name is in hand**
+	// (`me$`): `my_name` is a promise, and one microtask is long enough for the
+	// drawer to draw a pane nobody asked for — a fresh chat reads as the box's
+	// (`lib/rooms.js::her_chat`) until the pickup is set, so the list under it
+	// moves and every face in it re-decodes (the owner's report, 2026-10-02:
+	// *every user icon flashes when selecting sara*). The ask is the fallback,
+	// never the road.
+	const held = get(me$)
+	const members = room_list(held || (await my_name()), names)
+	// The name rides the pick like the people do (`store/turns.js`, and the box's
+	// `born_title` where the room is minted). Whitespace is the box's to read: an
+	// empty field is nothing to carry, and anything else it cleans itself
+	// (`view::clean_title`), the same rule a rename obeys.
+	armed$.set({ id, members, assistant, title: String(title ?? "").trim() })
+	return { id, members, assistant, title: String(title ?? "").trim() }
 }
 
 // ── The drawer / the phone's list ─────────────────────────────────────
@@ -349,6 +371,28 @@ export function show_list() {
  *  because the drawer is unmounted while it is shut on a phone and the
  *  destination you left it in is not a thing to forget. */
 export const drawer_tab = writable(PEOPLE)
+
+/** **And the head follows the chat you are in** (the owner's ask, 2026-10-02):
+ *  the list beside a conversation is the one that conversation belongs to
+ *  (`lib/rooms.js::tab_of`) — one of the box's own threads leaves you looking
+ *  at her list, a person's or a group's at the household's. **With nothing open
+ *  at all** it is the room on screen that answers, draft and all
+ *  (`lib/rooms.js::her_chat`): the pane is her new chat, so her list stands.
+ *
+ *  A tap on the switcher still wins for as long as that chat is on screen: this
+ *  speaks only when the chat moves to a partition the drawer is not already
+ *  showing, and says nothing at all before the box has told us who is looking. */
+const follows = derived(
+	[conversations, current_id, me$, room],
+	([$rows, $id, $me, $room]) => {
+		if (!$me) return null
+		const row = $rows.find((conv) => conv.id === $id)
+		return row ? tab_of(row, $me) : her_chat($room, $me) ? LYRA : PEOPLE
+	},
+)
+follows.subscribe((tab) => {
+	if (tab && tab !== get(drawer_tab)) drawer_tab.set(tab)
+})
 
 // ── The chat's own settings screen ────────────────────────────────────
 /** **The screen behind the header's `Settings` item** — a screen, not a panel

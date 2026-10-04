@@ -50,9 +50,9 @@ pub fn def_current_time() -> Value {
 			"parameters": {
 				"type": "object",
 				"properties": {
-					"timezone_name": {"type": "string", "description": "IANA timezone like \"America/New_York\" or \"UTC\" (not abbreviations like EST)"}
+					"timezone_name": {"type": "string", "description": "IANA timezone like \"America/New_York\" (not abbreviations like EST). Leave it out for this house's own clock."}
 				},
-				"required": ["timezone_name"]
+				"required": []
 			}
 		}
 	})
@@ -64,15 +64,29 @@ pub fn run_current_time(args: Value, _ctx: &ToolContext) -> Value {
 		.get("timezone_name")
 		.or_else(|| args.get("timezone"))
 		.and_then(|v| v.as_str())
-		.unwrap_or("UTC");
+		.map(str::trim)
+		.filter(|z| !z.is_empty());
 	let now: DateTime<Utc> = Utc::now();
-	match timezone.parse::<chrono_tz::Tz>() {
-		Ok(tz) => json!(now.with_timezone(&tz).to_rfc3339()),
-		Err(_) => json!({
-			"time_utc": now.to_rfc3339(),
-			"warning": format!("Unknown timezone '{}', returning UTC. Use an IANA name like \"America/New_York\".", timezone),
-		}),
-	}
+	// **A model that names no zone is asking about this house**, nothing else
+	// (`common::household`): the box's own clock is the household's, and UTC was
+	// only ever what the machine fell back to for having no `TZ` — it answered a
+	// model asking the time with a family five hours into tomorrow.
+	let tz = match timezone {
+		Some(named) => match named.parse::<chrono_tz::Tz>() {
+			Ok(tz) => tz,
+			// A zone it named and this box cannot read is still a sentence, never
+			// a quiet answer in some other zone: UTC is what the *machine's* own
+			// reading falls back to, and the model is told so.
+			Err(_) => {
+				return json!({
+					"time_utc": now.to_rfc3339(),
+					"warning": format!("Unknown timezone '{named}', returning UTC. Use an IANA name like \"America/New_York\"."),
+				});
+			},
+		},
+		None => common::household::zone(),
+	};
+	json!(now.with_timezone(&tz).to_rfc3339())
 }
 
 // ============================================================================
@@ -131,6 +145,8 @@ pub fn run_calculate_expression(args: Value, _ctx: &ToolContext) -> Value {
 
 #[cfg(test)]
 mod tests {
+	use chrono::Offset;
+
 	use super::*;
 
 	#[test]
@@ -146,6 +162,23 @@ mod tests {
 	fn test_current_time_accepts_timezone_alias() {
 		let out = run_current_time(json!({"timezone": "UTC"}), &Default::default());
 		assert!(out.is_string());
+	}
+
+	/// **No zone named is this house's own clock** (`common::household`): the box
+	/// answered `UTC` here, which told a model asking what the time is here five
+	/// hours into tomorrow — and an empty name is *no* name, not a zone.
+	#[test]
+	fn test_current_time_defaults_to_the_households_clock() {
+		let household = common::household::now().offset().fix();
+		for args in [
+			json!({}),
+			json!({"timezone_name": ""}),
+			json!({"timezone_name": "  "}),
+		] {
+			let out = run_current_time(args, &Default::default());
+			let said = DateTime::parse_from_rfc3339(out.as_str().unwrap()).unwrap();
+			assert_eq!(said.offset().fix(), household, "{out}");
+		}
 	}
 
 	#[test]

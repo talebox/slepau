@@ -17,6 +17,7 @@ use common::{
 	Cache,
 	conf::Conf,
 	init::backup::spine_backup_service,
+	models::Asked,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender},
 	utils::{LockRecover, governor},
@@ -78,8 +79,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
 	let config = AppConfig::from_env();
 	// A box with no model still boots — the refusal is at the turn, and a
-	// super can name one from Settings without restarting anything.
-	if config.upstream_url().is_empty() {
+	// keeper can point the thinking binding somewhere from Settings without
+	// restarting anything.
+	if !matches!(config.upstream_url(), Asked::Model(_)) {
 		warn!("No model yet; chats say so until a super sets one up in Settings.");
 	}
 	if config.kurji_url.is_none() {

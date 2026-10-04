@@ -23,6 +23,29 @@ main.tavla {
 	min-height: 0;
 	width: 100%;
 	overflow: hidden;
+	// **A field focuses in the island's own hue** (the owner's word, 2026-09-28:
+	// *i'd rather it be the current slepau's (in this case tavla's) hue*). The
+	// shell's base sheet already owns that colour — `--focus`, `oklch(0.6
+	// var(--c-acc) var(--h) / 0.67)`: the accent chroma at the hue this island
+	// was tilted to — so that is what the edge turns, and the amber stands only
+	// as the fallback for a sheet that loaded bare. One name, because every
+	// field here answers focus the same way (`footer textarea`, the drawer's
+	// `.conv-search`, the settings screen's field and the picker's): the token is
+	// *the edge*, never a ring (the ring is taken back further down).
+	--focus-edge: var(--focus, #d0a34c);
+
+// **The plate the three voices ride** — a tavla-local token, never
+// `water.css`'s (that sheet is every island's, and no other island speaks),
+// and **defined inside the pane** (`.chat-area`) because what it is made of is
+// the room: the same hue the wall is washed with. **Mine is neutral**: a
+// grey-in-the-room's-hue, the chroma a hair (0.02) so it reads as *this room's*
+// grey and not a slab of blue. In dark the old `--button-base` (0.33) over the
+// pane (0.27 + the 6% wash ≈ 0.30) was a 0.03 gap: my own bubble read as part
+// of the background, which is the owner's report. 0.40 is the ~0.10 gap that
+// makes a plate a plate, and light keeps the lightness it already read fine at
+// (0.9 — only the chroma moves, 0.036 → 0.02). A voice with a hue of its own
+// mixes into this same token (`--voice`, `.msg`), so **one spelling of the
+// plate serves all three voices, in both themes**.
 
 // **A time is data, not chrome** (`docs/ui/plan.md` §The chat's own silence):
 // the shell's base sheet (`common/optics/styles/water.css`) dresses *every*
@@ -41,6 +64,24 @@ time {
 	font-size: inherit;
 }
 
+// **A field's focus is its own amber edge, never a ring** (the owner's report:
+// *a weird double focus/outline on the message textarea*). The shell's base
+// sheet draws a `--focus` box-shadow on every `input:focus`, `select:focus`
+// and `textarea:focus` (`common/optics/styles/water.css`), and every field
+// here answers focus its own way — the composer's box and the drawer's search
+// and the settings screen's name all turn their `border-color` to the house's
+// amber. Two answers to one question: the cyan ring outside the amber edge.
+// One rule takes the ring back, for the whole island, exactly as the `time`
+// rule above takes the chip back — so a field that grows a focus state
+// tomorrow cannot inherit it. **Buttons keep theirs**: a mark's focus ring is
+// the only thing that says a keyboard is on it, and these now wear no border
+// to turn amber.
+input:focus,
+select:focus,
+textarea:focus {
+	box-shadow: none;
+}
+
 // ── The drawer ─────────────────────────────────────────────────────
 // One aside, two poses, and **the pointer decides which** — never the width
 // (the owner's ruling: on a phone `People | Lyra` is at the bottom, on a desk
@@ -50,8 +91,10 @@ time {
 // **right** one (`corner`, `@stores/registry`), so the left edge is the
 // drawer's alone — nothing is reserved on it. A coarse pointer gets the
 // phone's list: the whole screen, the chat standing down behind it
-// (`App.svelte`'s `list-front`, and `Takeover` for the gear's berth), wearing
-// neither, and padding the top itself.
+// (`App.svelte`'s `list-front`), wearing neither class itself — the gear
+// **keeps its corner** there, so the list's head pays the notch sideways: the
+// search row and the first row under it (`.notch-clear`, `Sidebar.svelte`'s
+// `.sidebar-top` and `notch_head`) — and padding the top itself.
 .sidebar {
 	width: 15rem;
 	flex-shrink: 0;
@@ -105,10 +148,19 @@ time {
 			background: var(--background-body, #202b38);
 		}
 
+		/* **The row you are in is a plate, not a bar** (the owner's ask, 2026-10-02:
+		   *change this left border color upon selection to be instead a more
+		   distinguishable background color*): the island's own hue mixed into the
+		   tone a hovered row wears, so the row you are in is told apart from the
+		   drawer's ground **and** from whatever the pointer is over — and no word
+		   changes weight as the drawer moves. */
 		&.active {
 			opacity: 1;
-			background: var(--background-body, #202b38);
-			font-weight: 600;
+			background: color-mix(
+				in srgb,
+				var(--selection, #d0a34c) 22%,
+				var(--background-body, #202b38)
+			);
 		}
 
 		.conv-spinner {
@@ -174,11 +226,16 @@ time {
 
 // **The drawer's edge is free** (`docs/ui/chrome.md`, the notch discipline):
 // the parked gear rests as a crescent down tavla's *right* border (the island's
-// `corner`, `@stores/registry`), and this drawer is the screen's left edge — so
-// the one surface that edge belongs to is the one the gear no longer stands on.
-// Nothing in the drawer pays the notch. Not the first row's sideways dodge
-// (`.notch-clear`, `Switcher.svelte`/`.sidebar-top`): the dodge would shorten a
-// full-bleed bar and its rule. And not the crescent's height: the head is a
+// `corner`, `@stores/registry`), and on a desk this drawer is the screen's left
+// edge — so the one surface that edge belongs to is the one the gear no longer
+// stands on, and nothing in the drawer pays the notch. **A phone is the other
+// case**, because there the drawer is the whole screen: its head row does reach
+// the gear's corner, and pays it sideways (`.notch-clear`, `Sidebar.svelte`'s
+// `.sidebar-top`) — with the row under it, which the crescent also reaches
+// (`notch_head`). What still pays nothing here is the
+// first row's dodge in the *desk* pose (`.notch-clear`,
+// `Switcher.svelte`/`.sidebar-top` against the corner): the dodge would shorten
+// a full-bleed bar and its rule. And not the crescent's height: the head is a
 // **bar** now (`Switcher.svelte`), and a bar is the height of the words in it —
 // `--gear-notch-h` (the machine's own band, the parked gear's `r + drop + tip`,
 // ≈109px at tavla's 22 teeth) used to stretch that first row, so the drawer
@@ -242,38 +299,166 @@ time {
 }
 
 // **The parlor's wallpaper** (`docs/ui/plan.md` §The chat's own silence):
-// character, not words — the house's own marks (the paper plane, the square,
-// the clock, the pencil, the `!`) scattered over one seamless tile
-// (`wallpaper.svg`), behind the conversation and nothing else. The drawer,
-// the plates and every field keep the exact colour they had.
+// character, not words — the house's own marks, **packed the way a doodle wall
+// is** (`wallpaper.svg`, 44rem of tile), behind the conversation and nothing
+// else. The drawer, the plates and every field keep the exact colour they had.
 //
-// The tile is drawn as an **alpha mask** and painted in the text colour,
-// which is what makes it theme-true: an SVG referenced from CSS is its own
-// document and cannot see `currentColor`, so the file carries only the
-// shape and the pane carries the paint (`background-color`, `opacity` a
-// whisper — the conversation stays the loudest thing in the pane). The
-// `position`/`isolation` are the pseudo-element's own: it has to sit *under*
-// the pane's content (`z-index: -1`) without escaping behind the drawer.
+// **A wall, not a scatter** (the owner's rulings, 2026-09-28: *with items on the
+// background so separated the messages don't FEEL as good … look at
+// whatsapp.svg … similar density wise, but with our talebox and tavla's style
+// instead*, and then *items are still colliding … and yes please a little
+// airier*): 676 marks a tile, none of them touching, every part of the tile
+// claimed by some mark — the pack's rule is the file's own. It is also the
+// reason there is **one** tile: two tiles at two sizes are two *independent*
+// packs, and their lattices drift against each other across the pane until a
+// big mark from one lands on a mark from the other. One packed tile cannot
+// collide with itself. And 44rem is what keeps the repeat out of the eye's way:
+// a dense wall has no landmark to find twice, and a desk pane is barely one
+// tile wide.
+//
+// The marks are drawn as an **alpha mask** and painted in the person's own hue,
+// which is what makes them theme-true: an SVG referenced from CSS is its own
+// document and cannot see the paint, so the file carries only the shape and the
+// pane carries the colour (`background-color`, `opacity` its own whisper — the
+// conversation stays the loudest thing in the pane). The `position`/`isolation`
+// are the pseudo-elements' own: they have to sit *under* the pane's content
+// (`z-index: -1`) without escaping behind the drawer.
+//
+// **And the ground wears the same colour twice** (the owner's finding,
+// 2026-09-28: *I can barely see the tint — and in white theme it doesn't come
+// through at all*). Measured on the two real grounds before anything moved: a
+// 1.4px stroke at 0.07 of the paint carries only 0.011 of its chroma of its
+// own, against the ground's 0.024 at another hue — so the marks read *grey*,
+// and on the near-white ground they were past noticing at all. **A hue reads by
+// area, not by hairline.** So the whisper is split: a **wash** under everything
+// (`::before`), and the **marks** over it (`::after`), louder now because they
+// carry the pattern and the wash carries the colour.
 .chat-area {
 	position: relative;
 	isolation: isolate;
 
-	&::before {
+	// **The wall's own ground is this pane's** (`--background-body`, the room's
+	// neutral — below): without it the wall sat on the *page*, which is the
+	// island's own hue, so the ground was a blend of two hues while the bands and
+	// every plate in there were the room's — the owner's finding (2026-10-02:
+	// *the header/footer feel different than the background hue on the milo
+	// chat*, whose room is a blue-violet and whose wall therefore read green).
+	// The room's own painting stands **over** it (`::before`/`::after`, at the foot
+	// of this block — both at `z-index: -1`, which is above an element's own
+	// background and below its content).
+	background: var(--background-body);
+
+	// **The pane is one colour: the room's** (`--ground-h`, the room's own name
+	// hashed — `App.svelte`; with `--paint-l`, the kit's lightness that flips by
+	// theme). Every surface *inside* the pane rides this one hue, so the wall, the
+	// bands, the composer's field, her ledger, a call's chip and a message's menu
+	// are one family; the shell's `--h` stands behind it for a pane with no name
+	// at all, which is exactly what the island painted before there were rooms.
+	--neutral-h: var(--ground-h, var(--h, 150));
+
+	// **The house's own neutrals, at the room's hue** — the same lightnesses
+	// `water.css` gives them (0.99/0.975 light, 0.27/0.25 dark; the chroma is the
+	// house's own `--c-bg`), because what is *inside* the pane is the room's
+	// furniture: the composer's field and its verbs, her work's ledger, a tool
+	// call's chip, a message's menu, the gutter's marks. The drawer and every
+	// other surface keep the island's, because they are not in this room.
+	--background-body: oklch(0.99 var(--c-bg) var(--neutral-h));
+	--background-alt: oklch(0.975 var(--c-bg) var(--neutral-h));
+	--speech: oklch(0.9 0.02 var(--neutral-h));
+
+	// **And the code family rides the room too** (the owner's ask, 2026-10-04:
+	// *could we also style Lyra's codeblocks/charts etc.. so they don't jump out
+	// and look strange*): `water.css` draws a code block's ground from
+	// `--background` and its ink from `--code`, both on the **island's** `--h` —
+	// so a fence inside a room of another hue was a teal-black card with cyan
+	// type on a red wall: a slab from a page that is not this one. Here they are
+	// the room's, the same move as the two neutrals above — the house's own two
+	// lightnesses at `--neutral-h`, a **recess** 0.04 under the wall, and the ink
+	// at the accent chroma of the room's own hue. One pair of tokens, so every
+	// block she draws is one family: an inline chip, a fence, a `mermaid` block,
+	// the ledger's raw call — and a chart's plate (`svg.chart`, below).
+	--background: oklch(0.955 var(--c-bg) var(--neutral-h));
+	--code: oklch(0.45 var(--c-acc) var(--neutral-h));
+
+	// **The bands are the pane's colour too, not a blend of two** (the owner's
+	// finding, 2026-10-02: *background seems to be a different hue than
+	// header/footer*): the house's veil rebuilt at the room's hue — its own
+	// lightness and alpha pair, from `water.css`'s dark and light blocks — rather
+	// than the island's veil with the room's paint stirred into it, which is what
+	// this was for an hour: a mix of two hues is a third one, and a band that is
+	// *between* the wall's colour and the chrome's reads as neither.
+	--room-veil: oklch(0.99 calc(var(--c-bg) * 2) var(--neutral-h) / 0.72);
+
+	@media (prefers-color-scheme: dark) {
+		--background-body: oklch(0.27 var(--c-bg) var(--neutral-h));
+		--background-alt: oklch(0.25 var(--c-bg) var(--neutral-h));
+		--speech: oklch(0.4 0.02 var(--neutral-h));
+		// …the code family's dark pair (above): the same two tokens, the dark
+		// theme's own lightnesses, so a fence is a recess in this wall and not a
+		// card from the island's page.
+		--background: oklch(0.23 var(--c-bg) var(--neutral-h));
+		--code: oklch(0.8 var(--c-acc) var(--neutral-h));
+		--room-veil: oklch(0.2 calc(var(--c-bg) * 2) var(--neutral-h) / 0.76);
+	}
+
+	// **The room's colour, as this pane's own painting**: a wash under everything
+	// (`::before`) and the packed wall over it (`::after`), both at the room's own
+	// hue — the paint itself, the disc's own expression (`UserImg.svelte`,
+	// `LyraMark.svelte`'s profile): the kit's lightness and chroma at **the room's
+	// own hue** (`lib/rooms.js::pane_hue` — the person in a pair, a name somebody
+	// gave a room, the people in a group nobody named, and her own chat's own words
+	// out of her own band, 240–300), handed in by `App.svelte` as `--ground-h`.
+	// Never the reader's — a
+	// ground that wore your own hue said *this room is you*, which is the one thing
+	// it is not (the owner's ruling, 2026-10-03). No name yet (a cold load, an
+	// offline one) is not a guess: the house's own `--h` stands behind it, so the
+	// pane is never painted a colour that is nobody's.
+	//
+	// **And a room's colour arrives at once** — the owner's ruling, 2026-10-03:
+	// *just drop the transition completely … its not worth all the browser work*.
+	// It began as a `transition` on every surface that carries the room (*make that
+	// background transition over a 1s period*), which repainted the pane's masked
+	// wall sixty times a second; it became a layer cross-faded by `opacity` on the
+	// compositor, which was still more of the browser's time than a whisper of tint
+	// is worth (*its still REALLY slow*). So the wash and the wall are painted
+	// **once**, when the room changes, and nothing here transitions at all.
+	&::before,
+	&::after {
 		content: "";
 		position: absolute;
 		inset: 0;
 		z-index: -1;
 		pointer-events: none;
-		background-color: var(--text-main, currentColor);
-		opacity: 0.05;
-		// The prefixed pair is for older WebKit (the app's own webview); the
+		background-color: oklch(var(--paint-l, 0.55) 0.16 var(--ground-h, var(--h, 150)));
+	}
+
+	// **The wash**: the whole pane, at the alpha a *field* needs — the two numbers
+	// (this one and the marks') are the whole dial; 0.06 leaves the ground
+	// unmistakably yours and still a ground, 0.12 is a tinted room. The owner's
+	// eyes, 2026-09-28: the wash at 0.06 is *fine* — it is the marks that moved.
+	&::before {
+		opacity: 0.06;
+	}
+
+	// **The marks**, over the wash (`::after` paints after `::before`, and after the
+	// element's own background): the **packed wall** (`wallpaper.svg`), as an alpha
+	// mask. The number is the eye's, and it is **one number for both themes** (the
+	// owner's calls, 2026-09-28: first *tone the opacity of the background to
+	// 0.14*, which retired the dark theme's 0.11 exception, then *0.07 for
+	// `::after`*, after living with the packed wall a while). Seven percent is
+	// quieter than the *sparse* ground ever was — the wall here is a texture the
+	// room is *in*, not a picture it stands on, and the wash under it is what
+	// carries the hue.
+	&::after {
+		opacity: 0.07;
+		// The prefixed set is for older WebKit (the app's own webview); the
 		// shorthand is not used, so nothing else of `mask` is reset here.
 		-webkit-mask-image: url("./wallpaper.svg");
 		-webkit-mask-repeat: repeat;
-		-webkit-mask-size: 22rem 22rem;
+		-webkit-mask-size: 44rem 44rem;
 		mask-image: url("./wallpaper.svg");
 		mask-repeat: repeat;
-		mask-size: 22rem 22rem;
+		mask-size: 44rem 44rem;
 	}
 }
 
@@ -303,7 +488,67 @@ time {
 		margin-bottom: auto;
 		// No rule between the greeting and the box it stands on.
 		border-top: none;
+		// **And no band either** (the owner's report: *the new chat with lyra
+		// looks a little strange with that background opacity in the center*).
+		// The veil is the composer's ground **at the pane's foot** — a strip
+		// under the words, so the tray and the verbs read against the wall and
+		// the wall still shows through. Here the composer is not at the foot: the
+		// greeting and the box are centred as one group, so the same ground
+		// paints a floating rectangle mid-pane, its two rounded corners a shape
+		// nobody asked for. An empty room shows the wall — the band is the
+		// furniture of a room with something in it.
+		background: none;
+		border-radius: 0;
 	}
+}
+
+// **The effort mark's own geometry** — the rungs, and the level's word beside
+// them — at the island's level, not the header's (the owner's ruling,
+// 2026-09-28: *move the header's reasoning effort on people/group chat
+// conversations where lyra participates into the settings*). The control is one
+// component (`Effort.svelte`) and stands in two places now: the header on the
+// box's own threads, the settings screen on a room with people she is in. What
+// is the *mark* is the island's; what is the button and its menu is the
+// component's; and the one header-only thing — the word yielding to a narrow
+// pane — stays in the header block below.
+.effort-mark {
+	display: inline-flex;
+	align-items: flex-end;
+	gap: 0.1rem;
+	height: 0.8rem;
+
+	i {
+		width: 0.18rem;
+		background: currentColor;
+		border-radius: 1px;
+		opacity: 0.3;
+
+		&.on {
+			opacity: 1;
+		}
+	}
+
+	i:nth-child(1) {
+		height: 0.36rem;
+	}
+
+	i:nth-child(2) {
+		height: 0.58rem;
+	}
+
+	i:nth-child(3) {
+		height: 0.8rem;
+	}
+}
+
+// The rung in force, said in the button: lowercase because it is a state
+// being read, not a title being set. Marked `aria-hidden`: the button's own
+// name is the level said once (`aria-label`), not this word heard twice.
+.effort-word {
+	font-size: 0.78rem;
+	line-height: 1;
+	text-transform: lowercase;
+	opacity: 0.75;
 }
 
 // Slim floating header. `.serration-pad` owns its top (the gap is ours, and
@@ -331,6 +576,22 @@ time {
 	padding-inline: 1rem;
 	padding-bottom: 0.6rem;
 	box-sizing: border-box;
+	// **A translucent ground under the header's own items** (the owner's ask:
+	// *so their items don't clash with the background*). It is the shell's
+	// `--veil` — the pane's ground with alpha, and the one token in the house
+	// that means exactly "the ground, in front of the ground" (`water.css`) —
+	// with the room's own paint in it (`--room-veil`, `.chat-area`'s) so the band
+	// is the pane's colour and not the island's: it keeps showing the packed wall
+	// through it, faintly, and the title, the faces and the `⋯` read against a
+	// surface instead of against a scatter. The band is the column's width, like
+	// the composer's rule below it.
+	background: var(--room-veil, var(--veil, transparent));
+	// **Only the corners that face the pane's inside are round** (the owner's
+	// ask). The header's top edge *is* the pane's top — a screen edge — so those
+	// two corners stay square and the band reads as a sheet slid down from off
+	// the screen; its bottom is where the wall starts again. 0.5rem is the
+	// composer field's own radius, one band below.
+	border-radius: 0 0 0.5rem 0.5rem;
 	--serration-gap: calc(0.6rem + env(safe-area-inset-top, 0px));
 	--notch-inset: calc(max(0px, (100vw - #{$column}) / 2) + 1rem);
 
@@ -343,7 +604,14 @@ time {
 
 	button.ghost {
 		background: transparent;
-		border: 1px solid var(--border, #526980);
+		// **Ink, not a box** (the owner's ask, 2026-09-28: *take the borders off the
+		// header and footer buttons/icons*): these are marks — the ☰/←, the faces,
+		// the rungs, the `⋯` — and a hairline around a mark says the mark needs a
+		// frame. It is spelled transparent rather than dropped because the box is
+		// the button's *size*: the same 1px the composer row's verbs keep, so a
+		// mark and its neighbours do not shift when one of them gains a border for
+		// a reason of its own (the focus ring is the browser's, untouched).
+		border: 1px solid transparent;
 		color: inherit;
 		font-size: 0.85rem;
 		padding: 0.35rem 0.8rem;
@@ -374,114 +642,21 @@ time {
 		gap: 0.4rem;
 	}
 
-	// The effort control: one small mark, the ladder's words behind it
-	// (`docs/ui/plan.md` §The vocabulary — the level as shape). It used to
-	// stand open in the header as three boxes of rungs: the right picture at
-	// the size of something a person watches all day, which this is not. Now
-	// the header spends one icon-button on it — the rungs the level in force
-	// climbs — and the words live in the menu, one row per rung.
-	.effort-menu {
-		position: relative;
-		display: flex;
-	}
-
-	.effort-btn {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		max-width: 100%;
-	}
-
-	// The trigger is the header's own icon button (`button.ghost.icon`, above)
-	// with the mark in it — so the rules that must beat the button's quiet
-	// border are spelled the same way, whatever order the stylesheets land in.
-	button.ghost.icon.effort-btn {
-		// Effort differs from what the last request used: the next turn pays a
-		// full prompt re-read upstream.
-		&.changed {
-			border-color: #d0a34c;
-			opacity: 1;
-		}
-	}
-
-	// The level as shape: three rungs, ascending, the ones this level climbs
-	// at full strength and the rest barely there. Small on purpose — the mark
-	// is a reminder, not a dashboard.
-	.effort-mark {
-		display: inline-flex;
-		align-items: flex-end;
-		gap: 0.1rem;
-		height: 0.8rem;
-
-		i {
-			width: 0.18rem;
-			background: currentColor;
-			border-radius: 1px;
-			opacity: 0.3;
-
-			&.on {
-				opacity: 1;
-			}
-		}
-
-		i:nth-child(1) {
-			height: 0.36rem;
-		}
-
-		i:nth-child(2) {
-			height: 0.58rem;
-		}
-
-		i:nth-child(3) {
-			height: 0.8rem;
-		}
-	}
-
-	// The rung in force, said in the button: lowercase because it is a state
-	// being read, not a title being set. Marked `aria-hidden`: the button's own
-	// name is the level said once (`aria-label`), not this word heard twice.
-	.effort-word {
-		font-size: 0.78rem;
-		line-height: 1;
-		text-transform: lowercase;
-		opacity: 0.75;
-	}
-
-	// In a pane this narrow the title is what a person actually reads, and the
-	// *word* is the level's third carrier — the mark draws it, the button's own
-	// name says it, the menu's rows spell it. It yields first (the chips are
-	// the only place that says who else is in the room, so they stay). A
+	// The effort control stands in this header **only on the box's own threads**
+	// (see `Effort.svelte`, and the gate in `Header.svelte`). In a pane this
+	// narrow the title is what a person actually reads, and the *word* is the
+	// level's third carrier — the mark draws it, the button's own name says it,
+	// the menu's rows spell it. It yields first: what stands beside the title is
+	// the room's own name and the **faces** of the people in it — marks, never
+	// words (the owner's ruling, 2026-09-28: *faces YES, usernames no on that
+	// header*) — so the title is what a person actually reads. A
 	// **width** rule, deliberately: a phone's pane is narrow and a desk's
-	// window can be too, and a tablet has room for the word either way.
+	// window can be too, and a tablet has room for the word either way. It is
+	// the *header's* rule, not the control's: on a settings screen the row has
+	// the whole width and the word always stands.
 	@media (max-width: 40rem) {
 		.effort-word {
 			display: none;
-		}
-	}
-
-	// A rung in the picker: its own mark, its word, and a tick when it is the
-	// one in force (`aria-checked` carries the same fact for whoever listens).
-	// Two classes deep so it beats the header's own `.menu-item` rule, whatever
-	// order the stylesheets land in.
-	.effort-menu .menu-item.effort-pick {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-
-		.tick {
-			margin-left: auto;
-		}
-	}
-
-	// A finger is not a mouse pointer: the same control with more metal to hit
-	// — the mark that opens it, and the rows it opens onto.
-	@media (pointer: coarse) {
-		button.ghost.icon.effort-btn {
-			padding: 0.5rem 0.6rem;
-		}
-
-		.effort-menu .menu-item.effort-pick {
-			padding: 0.6rem;
 		}
 	}
 }
@@ -531,10 +706,18 @@ time {
 	// which (`.msg`, below) — so a run reads as one block, not as rows of a
 	// table.
 	gap: 0;
-	padding: 0.6rem 1rem 1.5rem;
+	// **No top padding, and that is load-bearing** (the owner's eye,
+	// 2026-09-28: the day stood off the pane's top edge): a sticky `top: 0`
+	// resolves against the scrollport's *content* box, while the scroller clips
+	// at its *padding* box — so a top padding held the plate exactly that far
+	// below the line the words disappear at, and the day read as detached from
+	// the top while it was stuck. The breath the padding paid is the first row's
+	// own: the log always opens on a day label, and that label's `margin-block`
+	// start (`.day-label`, below) is a real 1.1rem — more than this was.
+	padding: 0 1rem 1.5rem;
 
 	@media (max-width: 40rem) {
-		padding: 0.5rem 0.75rem 1.25rem;
+		padding: 0 0.75rem 1.25rem;
 	}
 	// No scroll-behavior:smooth here: smooth autoscroll is done by a rAF
 	// loop (lib/autoscroll.js) that tags its own writes, so user scrolls
@@ -608,20 +791,39 @@ time {
 //
 // A date is **data, not chrome** (`docs/ui/plan.md` §The chat's own silence),
 // so the register is the time numeral's own: quiet, small, tabular, the pane's
-// own palette — no plate, no border, nothing that reads as a control. The
-// label row is centreed like the day it says; the sticky hangs from the top
-// edge over whatever scrolled under it, and the pane's own colour is what
-// keeps the words legible without becoming a chip.
+// own palette — no plate, no border, nothing that reads as a control.
+//
+// **The day is set into a rule** (the owner's eye, 2026-09-28: a bare word
+// floating in the band looks lost on a fullscreen desk): the hairline takes the
+// column's own width, so the break is drawn where the conversation stands, and
+// the word only says which break it is. Still no plate and no border — a rule
+// is a mark, and it wears the same ink as every other edge in the house
+// (`--border`). The sticky is the exception: it hangs **over** the words it
+// covers, so it keeps the pane's own plate to stay legible.
 .log .day-label {
 	display: flex;
+	align-items: center;
+	gap: 0.7rem;
 	justify-content: center;
-	margin: 1rem 0 0.4rem;
+	// **`margin-block`, never the shorthand**: the shorthand's zeros would take
+	// the `margin-inline: auto` away that centres every child of the log
+	// (`.log > *`, above) — and the label, its own rule and all, would stand at
+	// the pane's left edge on a wide desk instead of under its conversation.
+	margin-block: 1.1rem 0.6rem;
 	pointer-events: none;
 	font-size: 0.72rem;
 	line-height: 1.2;
 	font-variant-numeric: tabular-nums;
 	letter-spacing: 0.02em;
 	opacity: 0.7;
+
+	&::before,
+	&::after {
+		content: "";
+		flex: 1;
+		height: 1px;
+		background: var(--border, #526980);
+	}
 }
 
 .log .day-sticky {
@@ -634,6 +836,14 @@ time {
 	height: 0;
 	display: flex;
 	justify-content: center;
+	// **`align-items`, and the default would be wrong**: a zero-height flex
+	// container stretches its item to the line's cross size — zero — so the
+	// plate was its own padding and nothing else (a 10px strip), and the words
+	// hung out of the bottom of it, cut across the top by the plate's own edge
+	// wherever something stood behind them (the owner's eye, 2026-09-28: the day
+	// stood half out of its plate over a photo). The item keeps its own height;
+	// the standee still costs the log nothing.
+	align-items: flex-start;
 	pointer-events: none;
 	z-index: 3;
 	opacity: 0;
@@ -674,8 +884,32 @@ time {
 	// re-keys one node, and a drop re-hangs the tail without touching its keys —
 	// must not read as a newly arrived one.
 
-	// User: accent bubble, capped width. Mine on the right; in a room somebody
-	// else's on the left, in a quieter bubble — the side is who said it.
+	// **A voice with a hue of its own** — somebody else's words, and hers where she
+	// is one of a room's voices (`store/room.js::in_room`). The tint is the plate
+	// the three ride (`--speech`, above) with the speaker's own hue mixed in: the
+	// very hue their mark draws (`hue_of`, `web/common/utils/identity.js`, handed
+	// to the message as `--mark-h` by `UserMessage.svelte`/`AssistantMessage.svelte`),
+	// so a voice and a face can never disagree. **One rule, both themes**: only
+	// the hue and the chroma move; the lightness is the plate's — light
+	// `oklch(0.84 …)` and dark `oklch(0.45 …)`, a hair off the neutral plate
+	// either way, and never a coloured slab. The chroma is a 16th of the disc's,
+	// so a voice reads as *grey in their hue*: enough to tell two speakers apart
+	// at a glance, not enough to shout. The property is spelled on the message
+	// (where `--mark-h` is), so `var()` resolves per speaker, and the two voices
+	// below only name it.
+	&.user.other,
+	&.assistant.participant {
+		--voice: color-mix(
+			in srgb,
+			oklch(var(--paint-l, 0.55) 0.16 var(--mark-h, 150)) 16%,
+			var(--speech)
+		);
+	}
+
+	// User: capped width. Mine on the right, neutral — **the room's grey, never my
+	// hue** (the owner's ruling, 2026-10-03); in a room somebody else's on the
+	// left, wearing their own hue mixed into the same plate. The side is who said
+	// it; the hue is whose it is.
 	&.user {
 		align-items: flex-end;
 
@@ -683,12 +917,12 @@ time {
 			align-items: flex-start;
 
 			.bubble {
-				background: var(--background-alt, #1a242f);
+				background: var(--voice);
 			}
 		}
 
 		.bubble {
-			background: var(--button-base, #0c2d48);
+			background: var(--speech);
 			white-space: pre-wrap;
 			max-width: 75%;
 			// The message's own facts stand **beside the plate, on the side that
@@ -732,37 +966,91 @@ time {
 		}
 	}
 
-	// Assistant: no bubble — flows like document text
+	// **Assistant: no bubble in her own chat — she flows like document text there**
+	// (the owner's ruling). That is her 1:1, where her prose *is* the message:
+	// full width, no cap, no plate — the wide document column the whole transcript
+	// was shaped for. **In a room she is a voice like anybody's** (the same
+	// ruling, 2026-10-03): one plate per answer, the same cap, radius and padding
+	// a person's plate wears, and her own hue mixed in — `.participant`, below,
+	// which is `store/room.js::in_room`.
 	&.assistant .bubble {
 		background: none;
 		padding: 0;
 		max-width: 100%;
 	}
 
+	// **The wrapper her parts stand in** (`AssistantMessage.svelte`): the answer's
+	// own block, and **not** a `.bubble` — the markdown blocks are the bubbles, and
+	// a second one would make every reading of `.msg .bubble` count her answer
+	// twice (`web/e2e/pixels/tavla.mjs` lists a message's words by that selector).
+	// In her own chat it is **nothing** — the plate rule below does not apply, and
+	// this rule only gives the parts back the column rhythm they had as the
+	// article's own children (its `gap`, which a plain block would swallow), so the
+	// document look is untouched to the pixel.
+	&.assistant .plate {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+
+	// **Her answer where she is one of the room's voices** (`in_room`,
+	// `AssistantMessage.svelte`): the plate a person's bubble wears, tinted with
+	// her own hue (`--voice`, above). `align-self` and not the article's
+	// `align-items`: the head row above keeps the column's full width (the ledger
+	// wraps on it), while the plate itself stands where a left-hand plate stands.
+	// In her 1:1 the `participant` class is absent and this rule never applies:
+	// the wrapper above is the plain column it was.
+	&.assistant.participant .plate {
+		background: var(--voice);
+		align-self: flex-start;
+		max-width: 75%;
+		position: relative;
+		display: flow-root;
+		box-sizing: border-box;
+		padding: 0.45rem 0.8rem;
+		border-radius: 0.5rem;
+		overflow-wrap: break-word;
+
+		@media (max-width: 40rem) {
+			max-width: 90%;
+		}
+	}
+
+	// **The answer's own facts, one row** (the owner's ask, 2026-09-28: *fold the
+	// clock on the left side so it sits on the same row as the thinking and
+	// lyra's icon*): the clock (and, in a room, the name before it) stands on the
+	// left, her work's strip after it — and `flex-wrap` is what puts the opened
+	// ledger on its own full-width line under the two, however long the row ran.
+	&.assistant .head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.5rem;
+
+		.ledger {
+			flex: 1 0 100%;
+		}
+	}
+
+	// **One voice, still talking** (the owner's ask, 2026-09-28: the words she
+	// says between two calls are *part of the final answer*, and want the air a
+	// paragraph wants): the two blocks of an answer — what she said before she
+	// went looking, and what she answered after — stand a paragraph apart, not
+	// the hair the message's own rows stand apart by.
+	&.assistant .bubble.md + .bubble.md {
+		margin-top: 0.5rem;
+	}
+
 	.bubble {
 		box-sizing: border-box;
 		line-height: 1.6;
-
-		&.pending {
-			opacity: 0.6;
-
-			.dots span {
-				display: inline-block;
-				width: 0.4rem;
-				height: 0.4rem;
-				margin-right: 0.25rem;
-				border-radius: 50%;
-				background: currentColor;
-				animation: dot-pulse 1.2s infinite ease-in-out;
-
-				&:nth-child(2) {
-					animation-delay: 0.2s;
-				}
-				&:nth-child(3) {
-					animation-delay: 0.4s;
-				}
-			}
-		}
+		// **A plate wears the room's hue, and nothing here animates it**: `--speech`
+		// is that hue at a chroma of 0.02, and `--voice` is `--speech` with the
+		// *speaker's* own hue mixed in, which a room never moves. A turn of rooms
+		// moves a plate by a whisper, and the pane's own colour is painted, not
+		// crossed (`.chat-area`'s wash and wall arrive in one paint): one less
+		// surface for the browser to turn over, and nothing here has a hover of its
+		// own to slow down either.
 
 		// A refused turn's sentence (`$error`): dark red on a light page, so its
 		// text is a light tint of its own — the page's own `--text-main` is a
@@ -781,62 +1069,53 @@ time {
 			img {
 				max-width: 100%;
 				border-radius: 0.4rem;
+
+				// **A picture is a thing you open** (`lib/open_pictures.js`): the pointer
+				// a band tile wears, so the hand knows before the tap — and only where
+				// kurji serves the record (`lib/media.js::record_id`; this selector is
+				// its reading of a src, because a picture arrives while the answer is
+				// still streaming and a marker an action set would be a frame behind
+				// it). A chart and a foreign hotlink are no record and keep the plain
+				// cursor: a pointer that promises a stage is a lie.
+				&[src*="/kurji/"] {
+					cursor: pointer;
+				}
 			}
 
 			// Inlined chart SVGs (see lib/inline_charts.js): transparent
 			// background + currentColor chrome from the server, so they follow
 			// the browser theme; scale to the column keeping aspect ratio.
+			//
+			// **And the ink is the page's own**, said here rather than inherited:
+			// the bytes carry a fallback `color` on their root for the places no
+			// page is there to say (kurji's grid, the stage, a download someone
+			// opens — `gen_chart.rs::CHROME_INK`), and a presentation attribute
+			// loses to this rule, which is exactly what the fallback is for.
+			//
+			// **And a chart stands on the plate a code block does** (the owner's
+			// ask, 2026-10-04: *codeblocks/charts etc.. so they don't jump out and
+			// look strange*): its chrome is `currentColor` and its ground was
+			// nothing at all, so axes, labels and the wallpaper's marks shared one
+			// square of pane. The room's own ground (`--background`, remapped by
+			// `.chat-area`) and a little of its own air: one inset block, the same
+			// corners a fence has.
 			svg.chart {
 				display: block;
 				width: 100%;
 				height: auto;
 				margin: 0.5rem 0;
-			}
+				padding: 0.6rem;
+				box-sizing: border-box;
+				color: var(--text-main);
+				background: var(--background);
+				border-radius: 0.4rem;
 
-			// Hover-revealed export button (lib/export_images.js)
-			// For svg.chart: button is a child of the svg (position relative on svg)
-			// For <img>: button is inside a span.img-wrap sibling
-			.img-wrap {
-				position: relative;
-				display: inline-block;
-				max-width: 100%;
-			}
-
-			.img-export {
-				position: absolute;
-				top: 0.3rem;
-				right: 0.3rem;
-				display: flex;
-				align-items: center;
-				justify-content: center;
-				width: 1.5rem;
-				height: 1.5rem;
-				padding: 0;
-				margin: 0;
-				font-size: 0.8rem;
-				line-height: 1;
-				border: none;
-				border-radius: 0.3rem;
-				background: var(--background-alt, #1a242f);
-				color: inherit;
-				opacity: 0;
-				cursor: pointer;
-				transition: opacity 0.15s ease;
-				z-index: 10;
-
-				&:hover {
-					opacity: 1;
-				}
-			}
-
-			.img-wrap:hover .img-export {
-				opacity: 1;
-			}
-
-			// Touch screens have no hover — keep export visible
-			@media (hover: none) {
-				.img-export {
-					opacity: 1;
+				// …and where the chart *is* a record it is a thing you open, like every
+				// other picture in the message (`lib/open_pictures.js`). A chart of the
+				// old kind — rendered on tavla's own route — is no record and keeps the
+				// plain cursor: a pointer that promises a stage is a lie.
+				&[data-record] {
+					cursor: pointer;
 				}
 			}
 
@@ -898,238 +1177,255 @@ time {
 	}
 }
 
-.reasoning,
-.tool {
-	// Full reset of water.css details/summary chrome (flex-start shrink-wrap,
-	// negative margins, separate summary background)
-	display: block;
-	font-size: 0.85rem;
-	margin: 0;
-	padding: 0.4rem 0.75rem;
-	border-radius: 0.4rem;
-	background: var(--background-alt, #1a242f);
-	opacity: 0.85;
-	overflow: hidden;
+// ── Her work, as one line (`Work.svelte`) ──────────────────────────────
+// **A call is not a second kind of event** (the owner's ask, 2026-09-28: a tool
+// call is *just the model doing stuff before giving you a final answer*), so a
+// turn's thinking and every call it led to are drawn as one strip at the
+// answer's head instead of a plate per call — opened, on a tap, into the
+// ledger.
+//
+// **Closed, the strip has no plate at all** (the owner's ask: *the way that
+// reasoning strip doesn't nag is taking off that background*): dim ink on the
+// wall — lower opacity, not transparency — lifted under the hand and while the
+// ledger is open, which is the one thing here with a ground of its own, because
+// raw thinking over a wall is a smudge.
+.work {
+	// **The work block draws no box of its own** (the owner's ask, 2026-09-28:
+	// *fold the clock on the left side so it sits on the same row as the thinking
+	// and lyra's icon*): the strip is a row the answer's own facts share, and the
+	// opened ledger belongs on the line under it — `display: contents` is what
+	// lets one component's two children take two lines of one row, because the
+	// box a wrapper would draw between them is exactly what must not stand
+	// there. The marks below are still keyed off this element in the DOM.
+	display: contents;
 
-	&[open] {
-		padding: 0.4rem 0.75rem;
-	}
+	// **A tick, not a turn** — said of the *gear* (the owner's ask, 2026-09-28),
+	// not of her line: what stands beside her icon while she works is the house's
+	// own spinner (`.spinner`, below — motion says *coming*, `Wait.svelte`), and
+	// the `✓` that replaces it beats once, on the device that watched the answer
+	// land (`Work.svelte`'s `just_landed`).
+	.mark {
+		flex-shrink: 0;
 
-	summary {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		width: 100%;
-		box-sizing: border-box;
-		margin: 0;
-		padding: 0;
-		background: none;
-		cursor: pointer;
-		list-style: none;
-
-		&:hover,
-		&:focus {
-			text-decoration: none;
-		}
-
-		&::-webkit-details-marker {
-			display: none;
-		}
-
-		&::before {
-			content: "▸";
-			flex-shrink: 0;
-			opacity: 0.5;
-			line-height: 1;
-			transition: transform 0.15s ease;
-		}
-
-		// Undo water.css inline-code chrome; the chip is the container
-		code {
-			flex-shrink: 0;
-			background: none;
-			padding: 0;
-			margin: 0;
-			font-size: 0.95em;
-			font-weight: 600;
-			color: inherit;
-		}
-
-		.status {
-			flex-shrink: 0;
-			line-height: 1;
-
-			&.done {
-				color: #2e8b57;
-				font-weight: 700;
-			}
-
-			&.stopped {
-				color: #a05050;
-				font-weight: 700;
-			}
-		}
-
-		.spinner {
-			flex-shrink: 0;
-			width: 0.7rem;
-			height: 0.7rem;
-			border: 2px solid #b8860b;
-			border-top-color: transparent;
-			border-radius: 50%;
-			animation: spin 0.7s linear infinite;
-		}
-
-		.args {
-			flex: 1;
-			min-width: 0;
-			opacity: 0.55;
-			font-family: var(--font-mono, monospace);
-			font-size: 0.9em;
-			white-space: nowrap;
-			overflow: hidden;
-			text-overflow: ellipsis;
+		&.tick {
+			animation: tick 0.4s ease-out;
 		}
 	}
 
-	pre {
-		max-height: 16rem;
-		overflow: auto;
-		white-space: pre-wrap;
-		word-break: break-word;
-		margin: 0.4rem 0;
+	// The two state marks, wherever they stand — the strip's own lead and a
+	// call's row in the ledger. One definition, so `✓` is the same `✓`.
+	.spinner {
+		flex-shrink: 0;
+		width: 0.7rem;
+		height: 0.7rem;
+		border: 2px solid #b8860b;
+		border-top-color: transparent;
+		border-radius: 50%;
+		animation: spin 0.7s linear infinite;
 	}
 
-	&[open] > summary::before {
-		transform: rotate(90deg);
-	}
+	.state {
+		flex-shrink: 0;
+		font-size: 0.8rem;
+		line-height: 1;
 
-	&[open] > summary {
-		margin-bottom: 0.4rem;
+		&.done {
+			color: #2e8b57;
+			font-weight: 700;
+		}
+
+		&.stopped {
+			color: #a05050;
+			font-weight: 700;
+		}
 	}
 }
 
-.tool {
-	border-left: 3px solid #b8860b;
+// The strip: her mark, one word for what she is doing — a call's own name while
+// one runs, `processing` until the model's thinking arrives and `thinking` while
+// it does (`lib/work.js::doing_of`) — and two numbers when it is over. It is a
+// button — a finger has to be able to open the ledger — but it reads as a line
+// of ink, not a control: no plate, no border, no padding of its own beyond the
+// line's air.
+.work-strip {
+	display: flex;
+	align-items: center;
+	gap: 0.45rem;
+	width: fit-content;
+	max-width: 100%;
+	margin: 0;
+	padding: 0.1rem 0;
+	border: none;
+	background: none;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+	opacity: 0.5;
+	transition: opacity 0.15s ease;
 
-	&.done {
-		border-left-color: #2e8b57;
+	&:hover,
+	&:focus-visible {
+		opacity: 1;
 	}
 
-	&.stopped {
-		border-left-color: #a05050;
-		opacity: 0.6;
+	// **Her lyre is drawn by `LyraMark` at its own size (`size={16}`,
+	// `Work.svelte`) — ink in the ink it stands in — and the word for what she
+	// is doing now (a call's name, `processing`, `thinking`) stands in the box's
+	// own word for it: mono, because it is a name and not a sentence.
+	.doing {
+		font-family: var(--font-mono, monospace);
+		font-size: 0.8rem;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
-	.running {
-		opacity: 0.6;
-		margin: 0.3rem 0;
+	// **The live mark, in the house's own ink**: amber means *won't come*
+	// (`Wait.svelte`), and she is coming — so the strip's spinner wears
+	// `currentColor` and a touch more of it, while a call's row inside the
+	// opened ledger keeps the amber the old chips had.
+	.spinner {
+		border-color: currentColor;
+		border-top-color: transparent;
+		opacity: 0.8;
 	}
 
-	.tool-args {
-		opacity: 0.5;
-		font-size: 0.85em;
+	// How long it took, how many calls: numbers, and nothing else.
+	.facts {
+		font-size: 0.8rem;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.8;
+	}
+}
+
+// An opened ledger takes the strip to full ink with it: the row that opened it
+// is part of what was asked for.
+.work.open .work-strip {
+	opacity: 1;
+}
+
+// **The ledger** — her work in her own order, under the strip that opened it.
+.ledger {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+	padding: 0.55rem 0.75rem;
+	border-radius: 0.4rem;
+	background: var(--background-alt, #1a242f);
+	font-size: 0.85rem;
+
+	// Her thinking, as it came: mono, and never the loudest ink in the pane —
+	// the answer under it is.
+	.thought {
+		max-height: 16rem;
+		overflow: auto;
+		margin: 0;
+		white-space: pre-wrap;
+		word-break: break-word;
+		font-size: 0.85rem;
+		opacity: 0.75;
 	}
 
-	// ── gen_image card ──────────────────────────────────────────────
-	&.gen-image {
-		.gen-image-body {
+	// One call's row: a mark, what she called, and the one word of its
+	// arguments that says what for. No plate of its own — the ledger is the
+	// plate — and the raw call and result are one tap down.
+	.call {
+		display: block;
+		margin: 0;
+
+		summary {
 			display: flex;
-			flex-direction: column;
-			gap: 0.6rem;
-		}
-
-		.prompt-section {
-			display: flex;
-			flex-direction: column;
-			gap: 0.15rem;
-		}
-
-		.prompt-label {
-			font-size: 0.7rem;
-			text-transform: uppercase;
-			letter-spacing: 0.05em;
-			opacity: 0.4;
-			font-weight: 600;
-		}
-
-		.prompt-text {
+			align-items: center;
+			gap: 0.45rem;
 			margin: 0;
-			padding: 0.4rem 0.6rem;
-			background: var(--background, #161f27);
-			border-radius: 0.3rem;
-			font-size: 0.85em;
-			line-height: 1.4;
-			max-height: 8rem;
-			overflow: auto;
-		}
+			padding: 0;
+			background: none;
+			cursor: pointer;
+			list-style: none;
 
-		.prompt-wrap {
-			position: relative;
-		}
-
-		.param-tags {
-			position: absolute;
-			bottom: 0.25rem;
-			right: 0.35rem;
-			display: flex;
-			gap: 0.2rem;
-		}
-
-		.param-tag {
-			font-size: 0.65rem;
-			font-weight: 600;
-			padding: 0.05rem 0.3rem;
-			border-radius: 0.2rem;
-			line-height: 1.5;
-			color: #fff;
-
-			&.tag-style {
-				background: #8e44ad;
+			&:hover,
+			&:focus {
+				text-decoration: none;
 			}
 
-			&.tag-aspect {
-				background: #2980b9;
+			&::-webkit-details-marker {
+				display: none;
 			}
 
-			&.tag-qty {
-				background: #c0392b;
-			}
-
-			&.tag-scale {
-				background: #27ae60;
+			&::before {
+				content: "▸";
+				flex-shrink: 0;
+				opacity: 0.4;
+				line-height: 1;
+				transition: transform 0.15s ease;
 			}
 		}
 
-		.prompt-section.rewritten {
-			.prompt-label {
-				color: #b8860b;
-				opacity: 0.7;
-			}
-
-			.prompt-text {
-				border-left: 2px solid #b8860b;
-			}
+		&[open] > summary::before {
+			transform: rotate(90deg);
 		}
 
-		.image-grid {
-			display: grid;
-			grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
-			gap: 0.4rem;
-			margin-top: 0.2rem;
+		&.stopped {
+			opacity: 0.6;
 		}
 
-		.image-thumb {
+		.label {
+			flex-shrink: 0;
+		}
+
+		.detail {
+			min-width: 0;
+			overflow: hidden;
+			white-space: nowrap;
+			text-overflow: ellipsis;
+			opacity: 0.5;
+			font-family: var(--font-mono, monospace);
+			font-size: 0.9em;
+		}
+	}
+
+	// The raw call and the raw result: what she actually asked, and what came
+	// back. Dim, scrollable, and only ever behind two taps.
+	.call .raw {
+		max-height: 16rem;
+		overflow: auto;
+		margin: 0.4rem 0 0;
+		padding: 0.35rem 0.5rem;
+		border-radius: 0.3rem;
+		background: var(--background, #161f27);
+		white-space: pre-wrap;
+		word-break: break-word;
+		font-size: 0.8rem;
+		opacity: 0.6;
+
+		&.result {
+			opacity: 0.75;
+		}
+	}
+
+	// A picture call answers with pictures (`Work.svelte::images_of`) — and a tap
+	// on one opens kurji's stage on it, the message's own pictures the walk
+	// (`lib/open_pictures.js`), so these are buttons and not links to the record.
+	.pictures {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+		gap: 0.4rem;
+		margin-top: 0.4rem;
+
+		button {
 			display: block;
+			padding: 0;
 			overflow: hidden;
 			border-radius: 0.3rem;
 			border: 1px solid var(--border, #526980);
+			background: none;
+			cursor: pointer;
+		}
 
-			img {
-				display: block;
-				width: 100%;
-				height: auto;
-			}
+		img {
+			display: block;
+			width: 100%;
+			height: auto;
 		}
 	}
 }
@@ -1304,9 +1600,12 @@ footer .files,
 // the message carries, so it keeps a place in the flow where a thumb can
 // reach it (`MsgSlot.svelte`'s `state-slot`).
 //
-// The answer has no plate at all — its prose *is* the message — so its column
-// keeps the lane clear instead of standing the numeral outside it: the prose
-// ends one lane short of the column's edge, and the time stands in that room.
+// The answer has no plate at all **in her own chat** — its prose *is* the
+// message there — so its column keeps the lane clear instead of standing the
+// numeral outside it: the prose ends one lane short of the column's edge, and
+// the time stands in that room. (In a room she is a voice with a plate of her
+// own, `.msg.assistant.participant`, and the clock stands above it like
+// anybody's: the lane's old job is done by the clock's own line below.)
 //
 // What stood here before was a line of its own under every message
 // (`MsgLine.svelte`, 28px a desk, 44 a finger) whose main content was a lone
@@ -1314,88 +1613,28 @@ footer .files,
 // now: this gutter mark, a right-click, and the header's selection mode for
 // a finger.
 
-// The air between a plate and its time, and the lane the answer's column keeps
-// for it: a numeral is `Yesterday` wide at most (`.at`, below), plus that air.
-$time-gap: 0.45rem;
-$time-lane: 4rem;
-
+// **The clock is a line of its own, above the message** (the owner's ruling,
+// 2026-09-28): one clock describes a whole *burst* — one voice's stretch of
+// messages under a minute apart (`lib/runs.js::time_marks`) — so it stands
+// where the burst begins, above its first plate, **on that plate's own side**
+// (the message's own alignment carries it: mine right, theirs left), and it is
+// **always drawn**: one quiet number per burst is not noise, and a screen you
+// hold has no hand to summon it with.
+//
+// Nothing stands *beside* a plate any more. What that retires: the gutter
+// placement and the air it needed, the lane the answer's column kept, the media
+// band's corner plate, the row every held plate paid for the numeral, and the
+// `min-width` floor under it — a numeral that takes its own line costs no plate
+// anything, and the hover's instant + relative phrase (`MsgSlot.svelte`) is
+// where one message's own time is read.
 .msg .time-slot {
-	position: absolute;
-	// A plate standing on the left (somebody else's line): its time is on its
-	// right, the side that faces the middle of the conversation.
-	left: 100%;
-	margin-left: $time-gap;
-	bottom: 0.15rem;
+	// In the flow, above the band: the message's alignment (`align-items`)
+	// stands it on the plate's side, and the message's own `gap` is its air.
+	display: flex;
 }
 
-// …and mine stands on the right, so its time faces the middle on its left.
-.msg.user:not(.other) .time-slot {
-	left: auto;
-	margin-left: 0;
-	right: 100%;
-	margin-right: $time-gap;
-}
-
-// The answer: no plate to stand outside of, so the lane is reserved with the
-// column's own padding — that is what the prose stops short of, and the room
-// the numeral is placed in.
-.msg.assistant {
-	padding-right: $time-lane;
-
-	.time-slot {
-		left: calc(100% - #{$time-lane} + #{$time-gap});
-		margin-left: 0;
-	}
-}
-
-// A media-only message's slot keeps the band's own plate (its carrier is
-// already placed), so it is not positioned twice — and the offsets above are
-// no business of a box that is not placed.
-.msg .band-slot .time-slot,
-.msg.user .band-slot .time-slot {
-	position: static;
-	left: auto;
-	right: auto;
-	margin: 0;
-}
-
-// The numeral itself: quiet until the hand comes to the message.
 .msg .at {
-	opacity: 0;
-	transition: opacity 0.12s ease;
-}
-
-.msg:hover .at,
-.msg:focus-within .at {
 	opacity: 0.7;
-}
-
-// A screen you hold has no hand to come, and no room beside a plate: there the
-// numeral stands in the message's own corner, as it always did — inside the
-// bubble for a person's line, at the column's edge for the box's, whose prose
-// then reaches that edge again. The plates pay the air it needs.
-@media (hover: none) {
-	.msg .at {
-		opacity: 0.7;
-	}
-
-	.msg .time-slot,
-	.msg.user:not(.other) .time-slot,
-	.msg.assistant .time-slot {
-		left: auto;
-		right: 0.5rem;
-		margin: 0;
-		bottom: 0.25rem;
-	}
-
-	.msg.user .bubble {
-		padding-bottom: 1.3rem;
-	}
-
-	.msg.assistant {
-		padding-right: 0;
-		padding-bottom: 1.3rem;
-	}
 }
 // **The gutter's `⋯`** — a small mark floating in the message's own outer
 // gutter (the empty margin beside the log column): absolutely placed, so it
@@ -1453,12 +1692,36 @@ $time-lane: 4rem;
 	display: none;
 }
 
-// A picked message: its own tint, so the header's count has a *where*.
-.msg.picked {
-	border-radius: 0.4rem;
-	background: color-mix(in oklab, var(--links, #41adff) 16%, transparent);
+// **A picked message: the mark is the message's own block, not the row** (the
+// owner's ask, 2026-10-04: *could we style the message selection a little nicer*).
+// The row is the whole lane — a short `Hi` was a wide empty rectangle, and the
+// burst's clock line stood *inside* the box (the clock belongs to the burst, not
+// to this message). `.band` is a person's words and pictures
+// (`UserMessage.svelte`), `.plate` the parts of her answer
+// (`AssistantMessage.svelte`), so the box now hugs what was said and the clock
+// and the name row are left outside it. The tint is the island's own light as
+// before (the header's count has a *where*); what moved is where it lands.
+.msg.picked > .band,
+.msg.picked > .plate {
+	border-radius: 0.5rem;
 	outline: 1px solid color-mix(in oklab, var(--links, #41adff) 40%, transparent);
 	outline-offset: 2px;
+}
+
+// …and the plate under it takes that light — **over whatever it already was**
+// (`background-image`, never `background`): the plate's own colour is a fact
+// about the speaker (`--speech` mine, `--voice` theirs, mixed with their own
+// hue), and being picked is not a reason for it to be a lie. Her own chat has
+// no plate at all (`.msg.assistant .bubble`, the document look) — there the
+// wrapper above is the block, and the wash shows through its prose. A message's
+// **pictures** are left alone: a wash over a photograph says nothing the ring
+// does not, and it costs the picture its own colour.
+.msg.user.picked .bubble,
+.msg.assistant.picked > .plate {
+	background-image: linear-gradient(
+		color-mix(in oklab, var(--links, #41adff) 20%, transparent),
+		color-mix(in oklab, var(--links, #41adff) 20%, transparent)
+	);
 }
 
 // The gutter's mark is a desk's own affordance: a finger has no hover to find
@@ -1518,11 +1781,6 @@ $time-lane: 4rem;
 	}
 }
 
-.tools {
-	display: flex;
-	flex-direction: column;
-	gap: 0.3rem;
-}
 
 // Centered composer: the files being attached, then the pill row
 footer {
@@ -1533,10 +1791,28 @@ footer {
 	max-width: $column;
 	width: 100%;
 	margin: 0 auto;
+	// **A translucent ground under the composer** (the owner's ask: *so their
+	// items don't clash with the background*): the same `--room-veil` the header
+	// wears — the house veil with the room's own paint in it (`.chat-area`'s).
+	// The field inside keeps its solid plate (`textarea`, below) — what is
+	// muted is the wall behind the tray, the note and the row of verbs. Its
+	// rounding is the header's, upside down: the composer's bottom edge is the
+	// pane's bottom (the screen's), so those corners stay square and the two
+	// facing the transcript are round. **No hairline of its own**: a border would
+	// cut a line across the wall the veil is meant to let through, so the shape is
+	// the whole boundary (the owner's ask).
+	background: var(--room-veil, var(--veil, transparent));
+	border-radius: 0.5rem 0.5rem 0 0;
 	// safe-area inset: keep the composer above the iOS home indicator
 	padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
 	box-sizing: border-box;
-	border-top: 1px solid var(--border, #526980);
+	// **`none`, spelled out**: the shell's base sheet dresses *every* `<footer>`
+	// with a hairline of its own (`common/optics/styles/water.css`, plain and
+	// again under `prefers-color-scheme: dark`) — removing this sheet's rule only
+	// lets water.css's back through. The property has to be taken, the way the
+	// sheet's own `time` rule takes water.css's chip back. Mine wins on
+	// specificity (`main.tavla footer`), and only an explicit `none` uses it.
+	border-top: none;
 
 	@media (max-width: 40rem) {
 		padding: 0.4rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
@@ -1597,7 +1873,7 @@ footer {
 
 		&:focus {
 			outline: none;
-			border-color: #d0a34c;
+			border-color: var(--focus-edge);
 		}
 	}
 
@@ -1613,28 +1889,31 @@ footer {
 
 		// The paper plane: the send verb, drawn — the same box the word "Send"
 		// filled, its words now the title and the aria-label (`docs/ui/plan.md`
-		// §The chat's own silence).
+		// §The chat's own silence). **The row's marks are one size** (the owner's
+		// ruling, 2026-09-28): a verb is something you aim at, so the plane, the
+		// clip and the stop square grew together. Padding plus the mark is the
+		// textarea's own 2.85rem, so the row's boxes stay level.
 		&.send-btn {
-			padding: 0.9rem 0.95rem;
+			padding: 0.75rem 0.95rem;
 		}
 
 		.send-mark {
 			display: block;
-			width: 1.05rem;
-			height: 1.05rem;
+			width: 1.35rem;
+			height: 1.35rem;
 			fill: currentColor;
 		}
 
 		.stop-mark {
 			display: block;
-			width: 0.7rem;
-			height: 0.7rem;
+			width: 0.9rem;
+			height: 0.9rem;
 			background: currentColor;
 			border-radius: 2px;
 		}
 
 		&.stop-btn {
-			padding: 1.075rem;
+			padding: 0.975rem;
 			opacity: 0.7;
 
 			&:hover {
@@ -1644,10 +1923,12 @@ footer {
 
 		// The verbs beside the field wear the app's own clothes, not the
 		// browser's default slab, and a verb that cannot act yet is dim rather
-		// than a grey block that reads as broken.
+		// than a grey block that reads as broken. **No box of their own** either
+		// (the same owner's ask): the plane, the clip and the stop square are
+		// marks, and the shared transparent 1px above is what keeps their boxes
+		// the field's own height.
 		&:not(.attach):not(.stop-btn) {
 			background: transparent;
-			border-color: var(--border, #526980);
 			color: inherit;
 			opacity: 0.9;
 			cursor: pointer;
@@ -1662,17 +1943,31 @@ footer {
 			}
 		}
 
-		// The paperclip: a glyph, not a word — same box height, no chrome
+		// The clip: Attach, drawn — the plane's own kin, its box a shade larger
+		// (a wire's ink fills its 24-box less than a plane's, so the two read the
+		// same size), and no chrome: a verb that opens a file picker is not a
+		// surface. Padding plus the mark is the field's own 2.85rem.
 		&.attach {
-			padding: 0.7rem 0.5rem;
+			padding: 0.7rem 0.9rem;
 			background: transparent;
-			border-color: transparent;
-			opacity: 0.6;
-			font-size: 1.1rem;
+			opacity: 0.7;
 
 			&:hover {
 				opacity: 1;
 			}
+		}
+
+		// A wire, not a slab. A shade over `ActIcon`'s 1.7, because this mark
+		// stands at 1.45rem beside the solid plane and has to hold there.
+		.attach-mark {
+			display: block;
+			width: 1.45rem;
+			height: 1.45rem;
+			fill: none;
+			stroke: currentColor;
+			stroke-width: 2.2;
+			stroke-linecap: round;
+			stroke-linejoin: round;
 		}
 	}
 }
@@ -1703,16 +1998,9 @@ footer {
 	}
 }
 
-@keyframes dot-pulse {
-	0%,
-	80%,
-	100% {
-		opacity: 0.25;
-		transform: scale(0.8);
-	}
-	40% {
-		opacity: 1;
-		transform: scale(1);
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
 	}
 }
 
@@ -1722,6 +2010,17 @@ footer {
 	}
 }
 
+// **One beat as a mark arrives** — her `✓` when the answer lands (the owner's
+// ask: *1 tick on lyra finished replying*). Transformed only: an animated
+// `opacity` would stick at its end value.
+@keyframes tick {
+	from {
+		transform: scale(0.55);
+	}
+	to {
+		transform: scale(1);
+	}
+}
 // The drawer's and the log's placeholder: a not-yet-answered list breathes.
 @keyframes conv-pulse {
 	0%,

@@ -14,11 +14,14 @@ import {
 	box_door,
 	box_thread,
 	chat_title,
+	born_title,
 	door,
+	door_lit,
 	DOOR_PLAIN,
 	DOOR_TURN,
 	face_of,
 	faces_of,
+	spoken_last,
 	LYRA,
 	lyra_hits,
 	lyra_rows,
@@ -32,19 +35,27 @@ import {
 	group_ready,
 	one_to_one_with,
 	others,
+	pair,
+	pane_hue,
 	PEOPLE,
 	people_matching,
 	people_rows,
+	her_chat,
 	pickup_for,
 	renamable,
 	roster_of,
+	room_hue_name,
 	room_title,
 	row_title,
 	row_unread,
 	same_names,
 	SETTINGS_HEAD,
+	tab_of,
 	tab_title,
 } from "./lib/rooms.js"
+// **Her band, from the one hash** (`common/utils/identity.js`): imported by its own
+// path, the way the rule's own module is from here (`rooms.js` does the same).
+import { BOX_HUES } from "../../common/utils/identity.js"
 
 // ── The mention parse: the box's rule, mirrored ────────────────────────
 test("a mention is the box's name behind an @, whatever the case", () => {
@@ -264,6 +275,63 @@ test("a person's door opens their one-to-one, the newest the drawer holds", () =
 	assert.equal(one_to_one_with(undefined, me, "anna"), null)
 })
 
+// ── Which partition a chat is at home in ──────────────────────────────
+test("the drawer's head follows the chat you are in", () => {
+	// Her own thread is her list's, a person's or a group's the roster's —
+	// the same rule the two lists are built on (`box_thread`), so a row
+	// cannot stand in one partition and send the drawer to the other.
+	assert.equal(tab_of({ members: ["alice"], assistant: true }, "alice"), LYRA)
+	assert.equal(tab_of({ members: ["alice"], assistant: undefined }, "alice"), LYRA)
+	assert.equal(tab_of({ members: ["alice", "bob"], assistant: true }, "alice"), PEOPLE)
+	// A room the box was taken out of is the people's, and a room we know
+	// nothing about is nobody's (the drawer's own default).
+	assert.equal(tab_of({ members: ["alice"], assistant: false }, "alice"), PEOPLE)
+	assert.equal(tab_of(undefined, "alice"), PEOPLE)
+	// Nobody is looking yet: no opinion, not the wrong one.
+	assert.equal(tab_of({ members: ["alice"], assistant: true }, ""), PEOPLE)
+})
+
+test("the pane with nothing open is the box's chat, and a person's draft is not", () => {
+	// `her_chat` is `tab_of` one step earlier: there is no row yet, so the
+	// room on screen answers — a draft nobody else was named in is hers (the
+	// box is in it by the fold's default), a draft with a person is theirs,
+	// and a room is its people's.
+	assert.equal(her_chat({ members: [], assistant: true }, "alice"), true)
+	assert.equal(her_chat({ members: ["alice"], assistant: true }, "alice"), true)
+	assert.equal(her_chat({ members: ["alice", "bob"], assistant: true }, "alice"), false)
+	assert.equal(her_chat({ members: ["alice", "bob"], assistant: false }, "alice"), false)
+	// A draft with somebody in it names them, even before the box is asked.
+	assert.equal(her_chat({ members: ["alice", "bob"], assistant: undefined }, "alice"), false)
+})
+
+test("a door lights when the draft it opened is the chat on screen", () => {
+	// Nothing is saved before the first send (`docs/tavla.md` §1), so a draft
+	// has no conversation row to wear the lit class: the row that put it in the
+	// pane does — her own new chat, or a person you have no channel with.
+	assert.equal(door_lit({ draft: true }, { members: [], assistant: true }, null, "alice"), true)
+	assert.equal(
+		door_lit({ user: "sara" }, { members: ["alice", "sara"], assistant: true }, null, "alice"),
+		true,
+	)
+	// Her door is not alight over a person's draft, and neither is a person's
+	// over hers: the pane is one chat, and the door onto it is one row.
+	assert.equal(
+		door_lit({ draft: true }, { members: ["alice", "sara"], assistant: true }, null, "alice"),
+		false,
+	)
+	assert.equal(
+		door_lit({ user: "bob" }, { members: ["alice", "sara"], assistant: true }, null, "alice"),
+		false,
+	)
+	// The group door is nobody's draft (its picker takes the list's place,
+	// `Sidebar.svelte`), and a conversation that exists has its own row.
+	assert.equal(
+		door_lit({ group: true }, { members: ["alice", "sara", "bob"], assistant: true }, null, "alice"),
+		false,
+	)
+	assert.equal(door_lit({ draft: true }, { members: [], assistant: true }, "b2", "alice"), false)
+})
+
 test("only the box's own thread wears the box's mark", () => {
 	// A chat of one: you and the box, which is what a fresh thread is.
 	assert.ok(box_thread(["alice"], true, "alice"))
@@ -288,15 +356,21 @@ test("the settings screen's head says what the surface is", () => {
 })
 
 // ── What the drawer calls a chat ───────────────────────────────────────
-test("the drawer names a chat by who it is with, never by its topic", () => {
+test("the drawer names a chat by its own name where it wears one, else by who it is with", () => {
 	const me = "alice"
 	const topic = "what's the weather doing for the ride home?"
 	// A one-to-one is the person, whatever the box titled the thread — the
 	// topic title belongs to the header and the export.
 	assert.equal(row_title({ members: ["alice", "bob"], title: topic }, me, "Lyra"), "bob")
 	// …and it stays the person's with the box in it: the box answers in every
-	// one-to-one, and the chat is still bob's.
+	// one-to-one, and the chat is still bob's. **A pair takes no name at all**
+	// (`renamable`): the box's `title` for one is its first line, and a drawer
+	// never wears that.
 	assert.equal(row_title({ members: ["bob", "alice"], assistant: true }, me, "Lyra"), "bob")
+	assert.equal(
+		row_title({ members: ["alice", "bob"], title: "The Trio", named: true }, me, "Lyra"),
+		"bob"
+	)
 	// A room is its people, said out loud (`and_names`).
 	assert.equal(
 		row_title({ members: ["alice", "bob", "milo"], assistant: false }, me, "Lyra"),
@@ -308,6 +382,35 @@ test("the drawer names a chat by who it is with, never by its topic", () => {
 		"bob, milo and Lyra"
 	)
 	assert.equal(row_title({ members: ["alice", "bob", "milo"] }, me, "Lyra"), "bob, milo and Lyra")
+	// **A room that wears a name of its own says it** (the owner's ask,
+	// 2026-09-28: the name picked in the group door never showed up in the
+	// drawer): `Summary::named` is the box's own word that the title is the name
+	// the room wears — the picker's at the birth, a `rename`, or the one line a
+	// box 1:1 gave itself (`slepau/tavla/src/naming.rs`) — and the row is that
+	// name, whoever is in the room.
+	assert.equal(
+		row_title({ members: ["alice", "bob", "milo"], title: "The Trio", named: true }, me, "Lyra"),
+		"The Trio"
+	)
+	assert.equal(
+		row_title(
+			{ members: ["alice", "bob", "milo"], assistant: false, title: "The Trio", named: true },
+			me,
+			"Lyra"
+		),
+		"The Trio"
+	)
+	// …and a room **nobody** named is still who it is with: the box's title there
+	// is its derivation from the first thing said (`view::title`), and a drawer
+	// that wore it would read `hi guys` where every other group reads its people.
+	assert.equal(
+		row_title({ members: ["alice", "bob", "milo"], title: "hi guys", named: false }, me, "Lyra"),
+		"bob, milo and Lyra"
+	)
+	assert.equal(
+		row_title({ members: ["alice", "bob", "milo"], title: NEW_CHAT, named: true }, me, "Lyra"),
+		"bob, milo and Lyra"
+	)
 	// The box's own thread is the box — her mark rides the row with the name.
 	assert.equal(row_title({ members: ["alice"], assistant: true }, me, "Lyra"), "Lyra")
 	assert.equal(row_title({ members: ["alice"], title: topic }, me, "Lyra"), "Lyra")
@@ -332,7 +435,7 @@ test("her fresh-thread row stands whether or not she has threads", () => {
 	assert.equal(out.at(-1).draft, true)
 	// **A door, not a thread**: the row says what the tap does, and the name a
 	// second time would tell nobody which thread they are looking at.
-	assert.equal(out.at(-1).title, "New thread with Lyra")
+	assert.equal(out.at(-1).title, "New chat with Lyra")
 	// A box with no name cannot be named, so there is no row to draw.
 	assert.ok(!lyra_rows(threads, "alice", "").some((r) => r.draft))
 	assert.ok(box_door("Lyra"))
@@ -343,7 +446,7 @@ test("her fresh-thread row stands whether or not she has threads", () => {
 
 // ── The drawer's two partitions (docs/tavla.md §3) ─────────────────────
 
-test("People is one row per person, always standing, with the groups under them", () => {
+test("People is one row per person, always standing, the rooms among them", () => {
 	const me = "alice"
 	const rows = [
 		{ id: "b1", members: ["alice"], assistant: true }, // the box's own thread
@@ -352,9 +455,12 @@ test("People is one row per person, always standing, with the groups under them"
 	]
 	const roster = [{ user: "alice" }, { user: "bob" }, { user: "milo" }, { user: "zoe" }]
 	const out = people_rows(rows, roster, me, "Lyra")
-	// You are never a row, the roster's own order is the people's, and a person
-	// with a channel carries it — `bob`'s one-to-one; milo and zoe have none,
-	// and their rows a tap starts a draft from.
+	// **Nothing here carries a stamp** (no `last` on any row): with nothing to sort
+	// by — every `at` is 0 — the rows stand as they were built, which is the
+	// roster's own people first (`lib/rooms.js::people_rows`), then the rooms.
+	// You are never a row, and a person with a channel carries it — `bob`'s
+	// one-to-one; milo and zoe have none, and their rows a tap starts a draft
+	// from.
 	assert.deepEqual(
 		out.slice(0, 3).map((r) => [r.user, r.conv?.id ?? null]),
 		[
@@ -363,7 +469,7 @@ test("People is one row per person, always standing, with the groups under them"
 			["zoe", null],
 		]
 	)
-	// …and the group rides under them, named by its people, the box among them
+	// …and the group stands among them, named by its people, the box among them
 	// because she is in that room.
 	assert.deepEqual(
 		out.slice(3, 4).map((r) => [r.conv.id, r.title]),
@@ -396,6 +502,39 @@ test("People is one row per person, always standing, with the groups under them"
 	assert.deepEqual(
 		people_rows([], [{ user: "zoe" }, { user: "milo" }], me).map((r) => r.user),
 		["zoe", "milo", undefined]
+	)
+})
+
+test("the drawer's chats stand newest first, whoever they are with", () => {
+	// The owner's ask, 2026-09-28: *order the chats on the pane by most recent at
+	// the top, same as conversations with Lyra.* One list — a person's channel and
+	// a group alike — by the stamp of its newest message (`Summary.last.at`), and
+	// a person you have never spoken to (no message, `at` 0) stands under the
+	// chats, in the roster's own order, above the door. Which order the box sent
+	// its rows in is not the drawer's rule any more.
+	const me = "alice"
+	const rows = [
+		{ id: "r1", members: ["alice", "bob", "milo"], assistant: true, last: { at: 300 } },
+		{ id: "c1", members: ["alice", "bob"], last: { at: 500 } },
+		{ id: "c2", members: ["alice", "milo"], last: { at: 300 } },
+	]
+	const roster = [{ user: "alice" }, { user: "bob" }, { user: "milo" }, { user: "zoe" }]
+	assert.deepEqual(
+		people_rows(rows, roster, me, "Lyra").map((r) => [r.key, r.at]),
+		[
+			["u:bob", 500],
+			["u:milo", 300],
+			["r1", 300], // the same second as milo: built order, which is stable
+			["u:zoe", 0], // never spoken to: under the chats, and no stamp
+			["new-group", undefined], // the door is not a chat and carries none
+		]
+	)
+	// A row that lost its `last` (a view the box has not answered, a cache from
+	// another build) is simply a row with no stamp: it falls under the chats,
+	// and nothing crashes.
+	assert.deepEqual(
+		people_rows([{ id: "c1", members: ["alice", "bob"] }], roster, me, "Lyra").map((r) => r.key),
+		["u:bob", "u:milo", "u:zoe", "new-group"]
 	)
 })
 
@@ -441,7 +580,7 @@ test("Lyra is her threads, each reading its own name, and a fresh one at the foo
 		[
 			["b2", "New chat"],
 			["b1", "what's the weather doing"],
-			["new", "New thread with Lyra"],
+			["new", "New chat with Lyra"],
 		]
 	)
 	// **A person's or a group's row never stands here** either.
@@ -554,12 +693,67 @@ test("a room with no name of its own is called by who is in it", () => {
 	assert.equal(and_names(["anna", "john"]), "anna and john")
 	assert.equal(and_names(["anna", "john", "maria"]), "anna, john and maria")
 	assert.equal(and_names([]), "")
-	// The header's own line: a name the room carries, or the people themselves
-	// — which is the one case the chips do not say again (`named_room`).
+	// The header's own line: a name the room carries, or the people themselves.
+	// **A name's own reader is a notice now** — the header draws the faces alone
+	// (the owner's ruling, 2026-09-28: *faces YES, usernames no on that header*),
+	// so this rule is what a notice's sentence asks (`lib/notices.js::words`)
+	// before it names a room by its title.
 	assert.ok(named_room("Groceries"))
 	assert.ok(!named_room("New chat"))
 	assert.ok(!named_room(""))
 	assert.ok(!named_room(undefined))
+})
+
+test("the room's faces, the one who spoke last first", () => {
+	// The owner's ask, 2026-09-28: *order top/bottom by whoever messaged last,
+	// animating their position when a new message is sent and the order changes.*
+	// The stack's order is newest-first (`FaceStack.svelte` takes the count off
+	// this order, so the freshest voice is always drawn), and the box's own order
+	// is what the rest keep.
+	const me = "alice"
+	const roster = [
+		{ user: "bob", photo: "p1" },
+		{ user: "milo" },
+		{ user: "sara" },
+	]
+	const faces = faces_of(["bob", "milo", "sara"], roster)
+	assert.deepEqual(
+		faces,
+		[
+			{ user: "bob", photo: "p1" },
+			{ user: "milo", photo: undefined },
+			{ user: "sara", photo: undefined },
+		],
+		"the box's order, and auth's photos where auth has them"
+	)
+	// The last speaker leads — and the same faces, nothing added or dropped.
+	assert.deepEqual(
+		spoken_last(faces, "sara").map((f) => f.user),
+		["sara", "bob", "milo"],
+		"the newest voice first, the rest as they were"
+	)
+	assert.deepEqual(
+		spoken_last(faces, "bob").map((f) => f.user),
+		["bob", "milo", "sara"],
+		"already leading: the order stands"
+	)
+	assert.equal(spoken_last(faces, "milo")[0].photo, undefined, "a face comes whole")
+	// **Nobody spoke, nobody leads**: the box's own answers are the box's
+	// (`ConversationNode::author` — her name is not a face in the room), an empty
+	// room has no word at all, and a name no member wears is not this room's.
+	assert.equal(spoken_last(faces, "Lyra"), faces, "her answer leaves the order alone")
+	assert.deepEqual(
+		spoken_last(faces, "Lyra").map((f) => f.user),
+		["bob", "milo", "sara"]
+	)
+	assert.equal(spoken_last(faces, ""), faces)
+	assert.equal(spoken_last(faces, undefined), faces)
+	assert.equal(spoken_last(faces, "  "), faces, "whitespace is nobody")
+	assert.equal(spoken_last(faces, "nobody"), faces)
+	assert.equal(spoken_last([], "bob").length, 0)
+	assert.deepEqual(spoken_last(undefined, "bob"), [], "no faces, no order to give")
+	// A pair's own channel: one face, and nothing moves.
+	assert.deepEqual(spoken_last([{ user: "bob" }], "bob"), [{ user: "bob" }])
 })
 
 test("a chat with another person is called by them, never by what was first said", () => {
@@ -575,11 +769,123 @@ test("a chat with another person is called by them, never by what was first said
 	assert.equal(chat_title("Hi", ["anna", "john"]), "Hi")
 	assert.equal(chat_title("New chat", ["anna", "john"]), "anna, john")
 	assert.equal(chat_title(undefined, ["milo"]), "milo")
-	// The pair rule reaches the chips too: the header's line *is* the person,
-	// so `milo` may not stand twice in one header.
+	// **The box's own chat says who it is with** where nobody has named it (the
+	// owner's ask): `New chat` is a drawer row's word for a chat that has not
+	// begun, and the header is not that row.
+	assert.equal(chat_title(undefined, [], "Lyra"), "Chat with Lyra")
+	assert.equal(chat_title("New chat", [], "Lyra"), "Chat with Lyra")
+	assert.equal(chat_title("", [], "Lyra"), "Chat with Lyra")
+	// A name a person gave it still stands, and a box nobody can name has no
+	// *with whom* to say.
+	assert.equal(chat_title("Groceries", [], "Lyra"), "Groceries")
+	assert.equal(chat_title(undefined, [], ""), "New chat")
+	// **A pair is never named**: its line is the person, and `named_room` — a
+	// notice's reader now — says so too.
 	assert.ok(!named_room("Hi", ["milo"]))
 	assert.ok(named_room("Groceries", ["anna", "john"]))
 	assert.ok(named_room("Hi", []))
+})
+
+test("a room reads the name it was given at its birth until the box has one of its own", () => {
+	// The owner's ask (2026-09-28): *the group chat name selected doesn't show up
+	// on the first message screen.* A group is born by its first send — the name
+	// rides the pickup (`store/room.js::hold_room` → `store/turns.js`), and the
+	// box reads it where it mints the room (`ends.rs::born_title`) — so until
+	// that send's view lands there is no transcript to read a title off, and the
+	// header says the name it was given rather than the people it is not yet
+	// named after.
+	assert.equal(born_title(undefined, "The Trio"), "The Trio")
+	assert.equal(born_title("", "The Trio"), "The Trio")
+	assert.equal(born_title("  ", "The Trio"), "The Trio", "whitespace is the box's to clean, not a name")
+	// **The box's own word wins** the moment it is here: a name set elsewhere, or
+	// cleared there, is read as the box has it.
+	assert.equal(born_title("The Trio 2", "The Trio"), "The Trio 2")
+	assert.equal(born_title("The Trio 2", undefined), "The Trio 2")
+	assert.equal(born_title("The Trio 2", null), "The Trio 2")
+	// Nothing anywhere: nothing is said — `chat_title`'s own fallback (a pair
+	// its person, a room its people) takes it from there.
+	assert.equal(born_title(undefined, undefined), "")
+	assert.equal(born_title(null, ""), "")
+})
+
+test("the pane wears the room's own name, never mine — and hers only once named", () => {
+	// The owner's ruling, 2026-10-03: the ground is painted by the *room*, not by
+	// the reader, and the four cases are the four kinds of room there are. The
+	// fourth is the one with a trap in it: her 1:1 has no people, so it reads her
+	// own stable words — `named` is the box's flag (`view.rs::Summary.named`:
+	// true only where a title was *decided*), and the box's derived first line
+	// (`conversation::view::title`) must not drive a colour.
+	assert.equal(room_hue_name("Hi", false, ["bob"], "Lyra"), "bob", "a pair is called by them")
+	assert.equal(
+		room_hue_name("The Trio", true, ["bob", "milo"], "Lyra"),
+		"The Trio",
+		"a name somebody gave"
+	)
+	assert.equal(
+		room_hue_name("Hi", false, ["bob", "milo"], "Lyra"),
+		"bob, milo",
+		"a group nobody has named reads its people"
+	)
+	// A pair keeps its person whatever the title says — the box's title for one
+	// is only ever its first line, and a pair cannot be renamed.
+	assert.equal(room_hue_name("Hi", true, ["bob"], "Lyra"), "bob")
+	// **Her chat, before the name is decided**: the derived title is *right
+	// there* — the box titled the thread after its first line — and it still
+	// reads `Chat with Lyra`, because `named` is false.
+	assert.equal(room_hue_name("Hi", false, [], "Lyra"), "Chat with Lyra")
+	assert.equal(room_hue_name("", false, [], "Lyra"), "Chat with Lyra", "and with no title at all")
+	// …and it moves **once**, when the title is decided, to the name itself (a
+	// face and a name, `lib/face.js`) — never back.
+	assert.equal(room_hue_name("🌊 Sea shanties", true, [], "Lyra"), "🌊 Sea shanties")
+	// A box nobody can name has no word of its own (`box_chat`): the caller
+	// paints nothing then (`App.svelte`, `ground`).
+	assert.equal(room_hue_name("Hi", false, [], ""), NEW_CHAT)
+})
+
+test("the pane wears a number, and a chat of hers wears one out of her band", () => {
+	// The owner's ruling, 2026-10-04: *I want her in the hue range 240 to 300,
+	// everything else from <230 and >310 is everyone else's range.* The word comes
+	// from `room_hue_name`; **which wheel it is hashed onto** is the whole rule —
+	// a conversation with nobody else in it is hers (`box_thread`'s own reading,
+	// on the same `others`), so it is painted from her band however the chat is
+	// called and whether or not the box has named it yet.
+	const [low, high] = BOX_HUES
+	for (const [title, named] of [
+		["🌊 Sea shanties", true],
+		["Hi", false],
+		["🐱 Cat Meow", true],
+		["", false],
+	]) {
+		const h = pane_hue(title, named, [], "Lyra")
+		assert.ok(
+			h >= low && h < high,
+			`${JSON.stringify(title)} is one of hers: ${h} is in ${low}..${high}`
+		)
+	}
+	// Two of her chats are two colours — the fold's own risk, named in
+	// `identity.js`: a wheel with a band cut out of it collides as often as a
+	// smaller wheel always does, and the chat's own emoji face is what tells two
+	// of hers apart when it does.
+	assert.notEqual(
+		pane_hue("🌊 Sea shanties", true, [], "Lyra"),
+		pane_hue("Hi", false, [], "Lyra")
+	)
+	// **Everyone else is out of the band** — a pair is its person, a named room
+	// its name, a group nobody has named its people, and none of the three may
+	// land in hers (that is the rule the fold buys: not a nudge out of the band,
+	// a wheel that does not contain it).
+	for (const [title, named, others] of [
+		["Hi", false, ["bob"]],
+		["The Trio", true, ["bob", "milo"]],
+		["Hi", false, ["bob", "milo"]],
+	]) {
+		const h = pane_hue(title, named, others, "Lyra")
+		assert.ok(h < low || h >= high, `${others.join(", ")} draws ${h}, out of her band`)
+	}
+	// A box nobody can name has no word of its own to paint with (`box_chat`),
+	// and the sheet's own `--h` stands then (`App.svelte`, `ground`).
+	assert.equal(pane_hue("Hi", false, [], ""), null)
+	assert.equal(pane_hue(NEW_CHAT, false, [], ""), null)
 })
 
 test("the room's one sentence about the box, and none when it has no name", () => {
@@ -587,6 +893,33 @@ test("the room's one sentence about the box, and none when it has no name", () =
 	assert.equal(mention_hint(""), "")
 	assert.equal(mention_hint(undefined), "")
 	assert.equal(mention_hint("  "), "")
+})
+
+test("a direct channel is a pair: one thread, no list to edit, no name to give", () => {
+	// The owner's ruling, 2026-09-28: **a chat with one other person cannot
+	// change its participants.** The pair is keyed person-to-person — nobody to
+	// add (a third name is a group, which is a different chat, `one_to_one_with`
+	// the door it goes through) and nobody to remove (a room of one is no pair) —
+	// so the one thing its settings screen can change is whether the box answers
+	// in it (`assistant_in`, the screen's own checkmark).
+	assert.ok(pair(["me", "bob"], "me"), "two people are a pair")
+	assert.ok(pair(["bob", "me"], "me"), "the pair, whichever order")
+	assert.ok(!pair(["me"], "me"), "you alone are not a pair")
+	assert.ok(!pair([], "me"), "nor a room with nobody in it")
+	assert.ok(!pair(["me", "bob", "milo"], "me"), "a third name is a group")
+	assert.ok(!pair(undefined, "me"), "and a room the box has not answered for is not one either")
+	// **One rule, not two.** The name question *is* the pair question
+	// (`renamable` reads `pair`), so a direct channel cannot grow a list any more
+	// than it can grow a name — and the pair rule is the one the screen hands to
+	// `Members.svelte` as `pick={!direct}` (`settings.test.js`).
+	const src = readFileSync(new URL("./lib/rooms.js", import.meta.url), "utf8")
+	assert.match(src, /return !pair\(members, me\)/)
+	for (const people of [["me", "bob"], ["bob", "me"], ["me"], [], ["me", "bob", "milo"]])
+		assert.equal(
+			renamable(people, "me"),
+			!pair(people, "me"),
+			`renamable is !pair, for ${JSON.stringify(people)}`
+		)
 })
 
 test("a name is only given where a name is read: a group's, or the box's thread", () => {
@@ -620,7 +953,7 @@ test("a pick of one person opens the channel you have — never a second", () =>
 	)
 	assert.match(body, /await set_room\(one\.id, names, assistant\)/, "edits it — her flag and all")
 	assert.match(body, /if \(view\) switch_chat\(one\.id\)/, "and opens it, once the box agreed")
-	assert.match(body, /return hold_room\(names, assistant\)/, "everything else is only *held*")
+	assert.match(body, /return hold_room\(names, assistant, title\)/, "everything else is only *held* — the name with it")
 })
 
 test("the group door's confirm is the one act; nothing is held on a tick", () => {
@@ -638,14 +971,32 @@ test("the group door's confirm is the one act; nothing is held on a tick", () =>
 		!/one_to_one_with|switch_chat|set_room\(/.test(hold),
 		"holding opens no channel and PATCHes no room"
 	)
-	assert.match(hold, /armed\$\.set\(\{ id, members, assistant \}\)/, "it holds the pickup, and only that")
+	assert.match(hold, /armed\$\.set\(\{ id, members, assistant, title: String\(title \?\? ""\)\.trim\(\) \}\)/, "it holds the pickup, and only that")
 	const picker = readFileSync(new URL("./NewGroup.svelte", import.meta.url), "utf8")
 	assert.ok(!/on_tick/.test(picker), "a tick holds nothing: the confirm is the one act")
 	assert.ok(!/hold_room\(/.test(picker), "and the picker holds no room of its own")
 	assert.match(picker, /disabled=\{!group_ready\(chosen\)\}/, "and it waits for the second name")
 	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
-	assert.match(drawer, /start_room\(names, assistant\)/, "the confirm goes through the start")
+	assert.match(drawer, /start_room\(names, assistant, title\)/, "the confirm goes through the start, name and all")
 	assert.ok(!/arm_pick|hold_room\(/.test(drawer), "the drawer holds nothing of its own")
+})
+
+test("a tap's room lands in the tap's own task", () => {
+	// **The pickup is set without yielding** where your name is already in hand
+	// (`me$`, `store/room.js::my_name`): a draft nobody is named in yet reads as
+	// the box's own (`lib/rooms.js::her_chat`), so one microtask between the tap
+	// and the hold is a pane the drawer draws and takes back — the list moves
+	// under it and every face re-decodes (the owner's report, 2026-10-02:
+	// *every user icon flashes when selecting sara to start a new conversation*).
+	const store = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
+	const at = store.indexOf("export async function hold_room(")
+	const hold = store.slice(at, store.indexOf("\n}", at))
+	assert.match(hold, /const held = get\(me\$\)/, "the name in hand is read first")
+	assert.match(
+		hold,
+		/room_list\(held \|\| \(await my_name\(\)\), names\)/,
+		"and the ask is only the fallback: nothing awaits when it is known"
+	)
 })
 
 test("a person's own chat begins with the two of you — her place is an argument", () => {
@@ -657,13 +1008,17 @@ test("a person's own chat begins with the two of you — her place is an argumen
 	const store = readFileSync(new URL("./store/room.js", import.meta.url), "utf8")
 	assert.match(
 		store,
-		/export async function start_room\(names, assistant\)/,
-		"no default: her place is asked for at every door"
+		/export async function start_room\(names, assistant, title = ""\)/,
+		"no default for her place: it is asked for at every door (the name is optional)"
 	)
 	assert.match(store, /export async function set_room\(id, names, assistant\)/, "and the same where a room is edited")
 	const drawer = readFileSync(new URL("./Sidebar.svelte", import.meta.url), "utf8")
 	assert.match(drawer, /start_room\(\[person\], false\)/, "a person's door starts people only")
-	assert.match(drawer, /start_room\(names, assistant\)/, "and the group's door passes what its ticks say")
+	assert.match(
+		drawer,
+		/start_room\(names, assistant, title\)/,
+		"and the group's door passes what its ticks — and its name field — say"
+	)
 })
 
 // ── The dot ────────────────────────────────────────────────────────────

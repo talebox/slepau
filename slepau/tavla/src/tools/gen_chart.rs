@@ -30,7 +30,7 @@ pub fn definition() -> Value {
 		"type": "function",
 		"function": {
 			"name": "gen_chart",
-			"description": "Render a beautiful themed chart; returns a URL to embed in markdown with ![title](url). Default SVG adapts to the viewer's light/dark theme and renders emoji; use png only when a raster export is explicitly needed (emoji won't render there).",
+			"description": "Render a beautiful themed chart. The answer carries the chart's own `url` — show it by embedding that url in markdown: `![title](url)`. Default SVG adapts to the viewer's light/dark theme and renders emoji; use png only when a raster export is explicitly needed (emoji won't render there).",
 			"parameters": {
 				"type": "object",
 				"properties": {
@@ -67,7 +67,7 @@ struct ChartOpts {
 	height: f32,
 }
 
-pub fn run(args: Value, _ctx: &ToolContext) -> Value {
+pub fn run(args: Value, ctx: &ToolContext) -> Value {
 	let data = match args.get("data") {
 		Some(d) => d.clone(),
 		None => {
@@ -122,7 +122,7 @@ pub fn run(args: Value, _ctx: &ToolContext) -> Value {
 		Err(e) => return json!({"error": e}),
 	};
 
-	write_chart(&svg, format, kind, &opts)
+	write_chart(&svg, format, &opts, ctx)
 }
 
 /// Apply shared options to any charts-rs chart struct (they share common
@@ -229,44 +229,80 @@ fn render_svg(data: &Value, kind: &str, opts: &ChartOpts) -> Result<String, Stri
 }
 
 /// Hide the legend when there's just one auto-named series (it adds noise).
-fn write_chart(svg: &str, format: &str, kind: &str, opts: &ChartOpts) -> Value {
-	let dir = data_dir().join("charts");
-	if !dir.exists() {
-		fs::create_dir_all(&dir).unwrap_or(());
-	}
+/// **Where a chart goes: the household's library, like a made picture.**
+///
+/// The bytes are rendered here and then handed to kurji (`super::kurji::keep`) —
+/// the same POST `gen_image` makes, with the asking user's own token, the name a
+/// download wears and the moment it was made — so the conversation references it
+/// as `/kurji/<id>` and *every* surface treats it as the picture it is: the
+/// chat opens it in kurji's stage like any other record, the library shows it,
+/// dates it and renders it, and the original `.svg` can always be downloaded
+/// (kurji's own record route, `?raw=true`).
+///
+/// Before this, a chart was the one thing the box made and kept in *its own* data
+/// dir, served by `/tavla/charts/{id}` — so it was a picture in the chat and
+/// nothing at all in the library, and two client hacks (inlining it for the
+/// theme, an export button for the download) stood in for a record (the owner's
+/// report, 2026-10-04: *the charts should be uploaded as an svg to kurji which
+/// should be able to render them/show them correctly and allow downloads of said
+/// svg regardless*).
+///
+/// **The old route stays** (`serve_chart`), because conversations already written
+/// reference it and markdown on disk is not ours to rewrite; and it is the
+/// fallback here — a box with no kurji (or a refusal from it) still gets a chart,
+/// on tavla's own route, with the same name, and a line in the log saying why.
+fn write_chart(svg: &str, format: &str, opts: &ChartOpts, ctx: &ToolContext) -> Value {
 	// Short human-readable ID (e.g. "lipug-mutap"): long digit strings get
-	// mistranscribed when the LLM copies the URL into its markdown reply.
+	// mistranscribed when the model copies a url into its markdown reply — and
+	// it is the file's own name in both homes (the record's name, and the name
+	// on tavla's own route), so a download of the record and a file on the
+	// fallback route are the same name.
 	let id = u32_to_proquint(rand::rng().random_range(0..=u32::MAX));
 
 	let (filename, bytes): (String, Vec<u8>) = if format != "png" {
 		// Theme-adaptive SVG: transparent background + currentColor chrome so the
-		// chat UI (which inlines chart SVGs) can restyle it per browser theme.
-		(format!("{}.svg", id), theme_adaptive(svg).into_bytes())
+		// chat UI (which inlines chart SVGs) can restyle it per browser theme —
+		// and a plain `color` on the root, so the *same* bytes read correctly
+		// anywhere the page isn't there to say: kurji's grid, the stage, a
+		// download someone opens. A presentation attribute loses to any CSS rule,
+		// which is exactly the split `index.scss`'s `svg.chart` leans on.
+		(
+			format!("tavla_chart_{id}.svg"),
+			theme_adaptive(svg).into_bytes(),
+		)
 	} else {
 		// Render PNG at 2x for crisp text on high-DPI displays
 		let png = match svg_to_png_with_size(svg, Some(opts.width as u32 * 2), None) {
 			Ok(p) => p,
 			Err(e) => return json!({"error": format!("PNG encoding failed: {}", e)}),
 		};
-		(format!("{}.png", id), png)
+		(format!("tavla_chart_{id}.png"), png)
 	};
 
-	let path: &Path = &dir.join(&filename);
-	if let Err(e) = fs::write(path, bytes) {
-		return json!({"error": format!("Failed to write chart file: {}", e)});
-	}
-
-	json!({
-		"id": id,
-		"kind": kind,
-		"theme": opts.theme,
-		// Relative URL, with the service prefix: every door routes `/tavla/`
-		// to this service, so the same string works from the shell, a
-		// subdomain door and the model's own markdown.
-		"url": format!("/tavla/charts/{}", filename)
-	})
+	// **One spelling, and it is the path** — the same shape a made picture has
+	// (`gen_image`'s `result_images`). The model shows a chart by copying what it
+	// reads here, and a second name for the same thing is a second chance to copy
+	// the wrong one: the `id` above is the *file's* stub (`tavla_chart_<id>.svg`),
+	// never a path — `![x](lipug_mutap)` is a relative url, so a broken picture.
+	let url = match super::kurji::keep(ctx, &bytes, &filename, "tavla_chart") {
+		Ok(kept) => kept.url,
+		Err(why) => {
+			log::warn!(
+				"couldn't hand a chart to kurji ({why}) — keeping it on tavla's own route."
+			);
+			let dir = data_dir().join("charts");
+			if !dir.exists() {
+				fs::create_dir_all(&dir).unwrap_or(());
+			}
+			let path: &Path = &dir.join(&filename);
+			if let Err(e) = fs::write(path, bytes) {
+				return json!({"error": format!("Failed to write chart file: {}", e)});
+			}
+			format!("/tavla/charts/{filename}")
+		},
+	};
+	json!({ "url": url })
 }
-
 // ============================================================================
 // Theme-adaptive SVG post-processing
 // ============================================================================
@@ -277,9 +313,19 @@ fn write_chart(svg: &str, format: &str, kind: &str, opts: &ChartOpts) -> Value {
 /// grid lines) becomes `currentColor`. Series colors are left untouched —
 /// charts-rs puts chrome strokes on `<g stroke="...">` groups and series
 /// strokes/fills on individual shapes, and all text is chrome.
+///
+/// **And the root says what `currentColor` is when nobody else does**
+/// (`CHROME_INK`): the record is a library record now, so the same bytes are
+/// rendered by kurji, thumbnailed by the grid, opened in the stage and
+/// downloaded — every one of those a context with no page colour in it, where
+/// `currentColor` would fall back to black and the chrome would vanish into a
+/// dark ground. A *presentation attribute* is the one spelling that loses to any
+/// CSS rule, so the chat's own sheet (`svg.chart { color: … }`) still wins
+/// wherever the chart is inlined.
 fn theme_adaptive(svg: &str) -> String {
 	let svg = strip_background_rect(svg);
 	let svg = map_tag_attr(&svg, "<text", "fill", "currentColor");
+	let svg = root_color(&svg, CHROME_INK);
 	// Axis + grid line groups: currentColor at reduced opacity reads well on
 	// both light and dark page backgrounds.
 	let mut out = String::with_capacity(svg.len());
@@ -295,6 +341,24 @@ fn theme_adaptive(svg: &str) -> String {
 	}
 	out.push_str(rest);
 	out
+}
+
+/// The ink a chart's chrome falls back to where no page says otherwise: a mid
+/// grey that reads on the library's dark ground *and* on a light one, which is
+/// all a record's own render can know. The chat overrides it with the theme's
+/// own ink (a presentation attribute loses to any CSS rule).
+const CHROME_INK: &str = "#8a8a8a";
+
+/// Put `color="…"` on the root `<svg` element, after its existing attributes.
+fn root_color(svg: &str, ink: &str) -> String {
+	let Some(start) = svg.find("<svg") else {
+		return svg.to_string();
+	};
+	let Some(end) = svg[start..].find('>') else {
+		return svg.to_string();
+	};
+	let at = start + end;
+	format!("{} color=\"{ink}\"{}", &svg[..at], &svg[at..])
 }
 
 /// Remove the first full-canvas `<rect x="0" y="0" .../>` background element.
@@ -556,6 +620,7 @@ fn pairs_to_flat(arr: &[Value]) -> Result<Vec<f32>, String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::tools::kurji::fake;
 
 	fn opts() -> ChartOpts {
 		ChartOpts {
@@ -677,6 +742,45 @@ mod tests {
 		let _ = fs::remove_file(path);
 	}
 
+	/// **A chart is a record** (`tools/kurji.rs`): the same door a made picture
+	/// goes through, so the library holds the SVG itself — a name a download can
+	/// wear, a date, renders, the stage — and tavla's own data dir holds nothing.
+	#[test]
+	fn a_chart_is_kept_by_kurji_not_on_tavlas_own_route() {
+		let kor = fake::a_kurji();
+		let ctx = ToolContext {
+			kurji_url: Some(kor.base.clone()),
+			auth_cookie: Some("test-token".into()),
+			..Default::default()
+		};
+		let charts = data_dir().join("charts");
+		let before = fs::read_dir(&charts).map(Iterator::count).unwrap_or(0);
+
+		let out = run(
+			json!({"data": {"a": 1, "b": 2}, "kind": "bar", "title": "T"}),
+			&ctx,
+		);
+		assert!(out.get("error").is_none(), "unexpected error: {out}");
+		assert_eq!(out["url"], format!("/kurji/{}", fake::ID));
+		assert!(
+			out.get("id").is_none() && out.get("saved").is_none(),
+			"one spelling and it is the path — no bare id beside the url: {out}"
+		);
+
+		let seen = kor.last();
+		let name = seen.name.expect("the record wears a name");
+		assert!(
+			name.starts_with("tavla_chart_") && name.ends_with(".svg"),
+			"a name a download can wear: {name}"
+		);
+		assert!(
+			seen.body.starts_with(b"<svg"),
+			"…holding the chart itself, not a render of it"
+		);
+		let after = fs::read_dir(&charts).map(Iterator::count).unwrap_or(0);
+		assert_eq!(before, after, "nothing landed in tavla's own charts dir");
+	}
+
 	#[test]
 	fn test_default_format_is_adaptive_svg() {
 		let out = run(
@@ -694,6 +798,12 @@ mod tests {
 		assert!(!content.contains("<rect x=\"0\" y=\"0\""));
 		assert!(content.contains("<text") && content.contains("fill=\"currentColor\""));
 		assert!(content.contains("<g stroke=\"currentColor\" stroke-opacity=\"0.35\""));
+		// …and the root says what that ink *is* where no page is there to say it
+		// (kurji's grid, the stage, a download someone opens): `CHROME_INK`.
+		assert!(
+			content.contains("color=\"#8a8a8a\""),
+			"the root carries the fallback ink"
+		);
 		assert!(content.contains("🌞"), "emoji should survive to the svg");
 		let _ = fs::remove_file(path);
 	}

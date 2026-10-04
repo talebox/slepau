@@ -6,7 +6,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { load_cache, save_cache, empty_cache } from "./lib/storage.js"
+import { load_cache, save_cache, empty_cache, belongs_to, forget_cache } from "./lib/storage.js"
 
 const store = new Map()
 globalThis.localStorage = {
@@ -43,11 +43,41 @@ test("a cache round-trips the shape this build writes", () => {
 	const cache = {
 		conversations: [{ id: "babab" }],
 		transcripts: { babab: { seq: 1, messages: [], pending: null } },
-		user: { effort: "high" },
+		// The stamp is the owner's *name*: the settings view that used to sit
+		// here could not say whose blob it was (bug 2026-09-28).
+		user: "rubend",
 		current_id: "babab",
 	}
 	save_cache(cache)
 	assert.deepEqual(load_cache(), cache)
+})
+
+// ── whose blob is it ──────────────────────────────────────────────────
+test("a stamped cache belongs to the person its stamp names, and to no one else", () => {
+	reset()
+	const cache = { ...empty_cache(), user: "rubend" }
+	assert.equal(belongs_to(cache, "rubend"), true)
+	assert.equal(belongs_to(cache, "milo"), false)
+})
+
+test("an unstamped cache belongs to nobody", () => {
+	reset()
+	assert.equal(belongs_to(empty_cache(), "rubend"), false)
+	assert.equal(belongs_to({ ...empty_cache(), user: "rubend" }, ""), false)
+	assert.equal(belongs_to({ ...empty_cache(), user: "rubend" }, null), false)
+	// The old shape: the user view sat under `user`, and a view cannot claim
+	// a name — so it is read as no stamp at all.
+	assert.equal(belongs_to({ ...empty_cache(), user: { effort: "high" } }, "rubend"), false)
+})
+
+test("forget_cache takes the blob and leaves every other key", () => {
+	reset()
+	save_cache({ conversations: [{ id: "babab" }], transcripts: {}, user: "rubend", current_id: "babab" })
+	localStorage.setItem("period", "3600")
+	forget_cache()
+	assert.equal(localStorage.getItem("tavla:cache"), null)
+	assert.equal(localStorage.getItem("period"), "3600")
+	assert.deepEqual(load_cache(), empty_cache())
 })
 
 test("nothing at all reads as the empty cache", () => {

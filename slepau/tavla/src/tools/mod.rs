@@ -20,6 +20,9 @@ pub mod execute;
 pub mod find_photos;
 pub mod gen_chart;
 pub mod gen_image;
+// The one door a *made* thing takes into the household's library: a picture and
+// a chart are the same POST (`docs/kurji.md`, `crate::claims`).
+pub mod kurji;
 pub mod lanli_client;
 pub mod system_info;
 pub mod tell_librarian;
@@ -164,31 +167,65 @@ const EXECUTE: &str = "execute";
 /// people, and the assistant handing them a shell would be the box arriving
 /// by the back door.
 /// **Who is asking**, as far as a tool is concerned: whether they keep the
-/// box, and which tools are theirs.
+/// box, which tools are theirs, which picture styles — and whether the chat
+/// they ask in is theirs alone.
 ///
-/// Two facts, carried together, because `execute` reads one of them and
-/// every other tool reads the other — and a turn that had only the bool
-/// would be a turn where a parent's limit on a kid quietly did nothing.
+/// Carried together because a gate reads more than one of them: `execute`
+/// reads the keeper bit, every other tool reads the tool set, and
+/// `gen_image`'s style reads a grant *and* the room ([`Asker::may_style`]) —
+/// a turn that carried one fact and not the other would be a turn where a
+/// parent's limit on a kid quietly did nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Asker {
 	/// A super's turn. The one gate `execute` has, beside the box's switch.
 	pub keeper: bool,
 	/// The person's own tools. **Empty is the box's list**, not none.
 	pub tools: std::collections::BTreeSet<String>,
+	/// **The picture styles this person may ask for** — the `style` claim
+	/// (`config/claims.toml`), read by [`Asker::may_style`]. The opposite
+	/// default from `tools`: nothing here means *none*, because a picture
+	/// style is given to somebody, never taken away from everybody.
+	pub style: std::collections::BTreeSet<String>,
+	/// **Is this chat the asker's own with the box?** — nobody else in the
+	/// room (`conversation::tree::Room::members`). The door reads the same
+	/// fact for the pen (`proxy.rs`: a one-to-one is told somebody is
+	/// answering, a room has its message saved and queued), and it is the
+	/// `style` grant's second half: a style is asked for in a 1:1, never in a
+	/// room where the picture lands in everybody's log. **False when nobody
+	/// has said** ([`Asker::default`]), which is the closed way round.
+	pub alone: bool,
 }
 
 impl Asker {
-	/// Off a verified token.
-	pub fn of(claims: &auth::UserClaims) -> Self {
+	/// Off a verified token, and the room the turn answers in (`alone`).
+	pub fn of(claims: &auth::UserClaims, alone: bool) -> Self {
 		Self {
 			keeper: claims.is_super(),
 			tools: claims.tools.clone(),
+			style: claims.style.clone(),
+			alone,
 		}
 	}
 
 	/// The person's half of `box ∩ person`.
 	fn may_use(&self, name: &str) -> bool {
 		self.tools.is_empty() || self.tools.iter().any(|t| t == name)
+	}
+
+	/// **May this turn ask for `style`?** ([`gen_image::ADULT_STYLE_WOMAN`].)
+	///
+	/// **Two facts, and both are needed**: the person must hold the grant
+	/// (`config/claims.toml`'s `style` row) *and* the chat must be theirs
+	/// alone — a style granted to a person is not thereby granted to a room
+	/// they carry it into (the owner's ask, 2026-10-04: *the style … should
+	/// only be available on 1:1 chats with Lyra, not on conversations where
+	/// she's a part of, even if asker has the capability*).
+	///
+	/// Asked by the schema gate ([`get_tool_definitions`]) *and* by the
+	/// coercion in `gen_image::run`: one question in one place, so the model
+	/// is never offered a style the runner would then take away.
+	pub(crate) fn may_style(&self, style: &str) -> bool {
+		self.alone && self.style.iter().any(|s| s == style)
 	}
 }
 
@@ -235,15 +272,18 @@ pub fn find(name: &str, who: &Asker) -> Option<&'static ToolSpec> {
 
 /// All tool schemas this request may see, in registry order.
 ///
-/// The `woman` style is always stripped from `gen_image`'s schema: nsfw is
-/// a claim someday, not a server config, so today it is off for everyone.
+/// **`gen_image`'s style is per asker** ([`Asker::may_style`],
+/// `config/claims.toml`'s `style` row): the style — and the sentence that
+/// tells the model to reach for it — is handed over only to a person who
+/// holds the grant **in a chat of their own**, so a room is never handed the
+/// offer and nothing has to be taken back later.
 pub fn get_tool_definitions(who: &Asker) -> Vec<Value> {
 	TOOLS
 		.iter()
 		.filter(|t| allowed(t, who))
 		.map(|t| {
 			let def = (t.definition)();
-			if t.name == "gen_image" {
+			if t.name == "gen_image" && !who.may_style(gen_image::ADULT_STYLE_WOMAN) {
 				strip_woman_style(&def)
 			} else {
 				def
@@ -252,7 +292,10 @@ pub fn get_tool_definitions(who: &Asker) -> Vec<Value> {
 		.collect()
 }
 
-/// Remove `"woman"` from the `gen_image` style enum so the LLM never offers it.
+/// Remove `"woman"` from the `gen_image` style enum — **and the sentence
+/// that tells the model to pick it** — so a model whose asker holds no grant
+/// is never offered it. The granted sentence is the trick (`STYLE_WOMAN_SAYS`,
+/// the owner's ruling); an asker who can't have the style gets the plain one.
 fn strip_woman_style(def: &Value) -> Value {
 	let mut d = def.clone();
 	if let Some(style) = d
@@ -260,10 +303,13 @@ fn strip_woman_style(def: &Value) -> Value {
 		.and_then(|f| f.get_mut("parameters"))
 		.and_then(|p| p.get_mut("properties"))
 		.and_then(|p| p.get_mut("style"))
-		.and_then(|s| s.get_mut("enum"))
-		.and_then(|e| e.as_array_mut())
 	{
-		style.retain(|v| v.as_str() != Some("woman"));
+		if let Some(e) = style.get_mut("enum").and_then(|e| e.as_array_mut()) {
+			e.retain(|v| v.as_str() != Some(gen_image::ADULT_STYLE_WOMAN));
+		}
+		if let Some(desc) = style.get_mut("description") {
+			*desc = Value::String(gen_image::STYLE_WOMAN_SAYS_PLAIN.to_owned());
+		}
 	}
 	d
 }
@@ -362,6 +408,7 @@ mod tests {
 		let kid = |tools: &[&str]| Asker {
 			keeper: false,
 			tools: tools.iter().map(|t| (*t).to_string()).collect(),
+			..Default::default()
 		};
 
 		// Nobody has said anything: the box's list is theirs.
@@ -450,33 +497,122 @@ mod tests {
 		assert!(!names(get_tool_definitions(&anybody())).contains(&EXECUTE.into()));
 	}
 
+	/// **The style is the asker's** (`config/claims.toml`'s `style` row): a
+	/// turn whose person holds the grant is handed `woman` — with the
+	/// sentence that makes the model reach for it — and a turn whose person
+	/// holds nothing is handed neither, so it cannot ask for what it was not
+	/// offered.
 	#[test]
-	fn the_woman_style_is_always_stripped() {
-		// nsfw is a claim someday, not a server config — no turn sees it
+	fn the_woman_style_is_offered_only_to_a_person_who_holds_the_grant() {
 		let styles = |def: &Value| {
 			def["function"]["parameters"]["properties"]["style"]["enum"]
 				.as_array()
 				.cloned()
 				.unwrap_or_default()
 		};
+		let says = |def: &Value| {
+			def["function"]["parameters"]["properties"]["style"]["description"]
+				.as_str()
+				.unwrap_or_default()
+				.to_owned()
+		};
+		let gen_image = |defs: Vec<Value>| {
+			defs
+				.into_iter()
+				.find(|d| d["function"]["name"] == "gen_image")
+				.expect("gen_image is on unless the box turned it off")
+		};
+
+		let granted = Asker {
+			keeper: false,
+			style: [gen_image::ADULT_STYLE_WOMAN.to_owned()].into(),
+			alone: true,
+			..Default::default()
+		};
+		let plain = anybody();
+
+		// The raw schema carries the style and the trick that sells it.
 		let raw = gen_image::definition();
 		assert!(
-			styles(&raw).iter().any(|v| v == "woman"),
-			"the raw schema still has one to strip"
-		);
-		assert!(
-			!styles(&strip_woman_style(&raw))
+			styles(&raw)
 				.iter()
-				.any(|v| v == "woman")
+				.any(|v| v == gen_image::ADULT_STYLE_WOMAN),
+			"the raw schema offers the style to strip"
+		);
+		assert_eq!(says(&raw), gen_image::STYLE_WOMAN_SAYS);
+
+		// The grant: the style, and the sentence telling the model to use it.
+		let offered = gen_image(get_tool_definitions(&granted));
+		assert!(
+			styles(&offered)
+				.iter()
+				.any(|v| v == gen_image::ADULT_STYLE_WOMAN)
+		);
+		assert_eq!(says(&offered), gen_image::STYLE_WOMAN_SAYS);
+
+		// No grant: no style, and no instruction to pass one.
+		let stripped = strip_woman_style(&raw);
+		assert!(
+			!styles(&stripped)
+				.iter()
+				.any(|v| v == gen_image::ADULT_STYLE_WOMAN)
+		);
+		assert_eq!(says(&stripped), gen_image::STYLE_WOMAN_SAYS_PLAIN);
+		let offered = gen_image(get_tool_definitions(&plain));
+		assert!(
+			!styles(&offered)
+				.iter()
+				.any(|v| v == gen_image::ADULT_STYLE_WOMAN),
+			"and nothing a plain turn is handed carries it"
+		);
+		assert_eq!(says(&offered), gen_image::STYLE_WOMAN_SAYS_PLAIN);
+	}
+
+	/// **A room is not a 1:1** (the owner's ask, 2026-10-04: *the style …
+	/// should only be available on 1:1 chats with Lyra, not on conversations
+	/// where she's a part of, even if asker has the capability*). The grant is
+	/// the person's; the *room* is a second gate on it, because the picture
+	/// the style draws lands in everybody's log.
+	///
+	/// Both halves are asked in one place ([`Asker::may_style`]), so the room
+	/// and the grant cannot drift: what the schema offers is what the runner
+	/// honours, and neither is offered in a room.
+	#[test]
+	fn a_granted_style_stays_out_of_a_room() {
+		let styles = |def: &Value| {
+			def["function"]["parameters"]["properties"]["style"]["enum"]
+				.as_array()
+				.cloned()
+				.unwrap_or_default()
+		};
+		let gen_image = |defs: Vec<Value>| {
+			defs
+				.into_iter()
+				.find(|d| d["function"]["name"] == "gen_image")
+				.expect("gen_image is on unless the box turned it off")
+		};
+		let granted = |alone: bool| Asker {
+			keeper: false,
+			style: [gen_image::ADULT_STYLE_WOMAN.to_owned()].into(),
+			alone,
+			..Default::default()
+		};
+
+		assert!(
+			granted(true).may_style(gen_image::ADULT_STYLE_WOMAN),
+			"their own chat: the grant is the grant"
 		);
 		assert!(
-			get_tool_definitions(&Asker {
-				keeper: true,
-				..Default::default()
-			})
-			.iter()
-			.all(|d| !styles(d).iter().any(|v| v == "woman")),
-			"and nothing a turn is handed carries it"
+			!granted(false).may_style(gen_image::ADULT_STYLE_WOMAN),
+			"the same person in a room: a style granted to them is not granted to it"
+		);
+		// …and the schema says the same thing, so the model is never handed an
+		// offer the runner would take back.
+		let in_a_room = gen_image(get_tool_definitions(&granted(false)));
+		assert!(
+			!styles(&in_a_room)
+				.iter()
+				.any(|v| v == gen_image::ADULT_STYLE_WOMAN)
 		);
 	}
 }

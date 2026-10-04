@@ -61,6 +61,11 @@ export function when(secs, { ago = null } = {}) {
  *  blocks, so an evening and the next morning are "yesterday" and not "22 h". */
 const DAY = 86400000
 const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+
+/** The local midnight a moment belongs to — **the key a day is cut by**: the
+ *  label rows' own cut (`day_labels`), and a burst's (`lib/runs.js::time_marks`:
+ *  one clock never describes two days). */
+export const day_of = (secs) => midnight(new Date((secs || 0) * 1000))
 const pad = (n) => String(n).padStart(2, "0")
 
 /** Sunday first, the way `getDay` counts. */
@@ -160,7 +165,7 @@ export function day_labels(instants = [], now = new Date(), locale = undefined) 
 	const out = []
 	let held = null
 	;(Array.isArray(instants) ? instants : []).forEach((secs, i) => {
-		const day = midnight(new Date((secs || 0) * 1000))
+		const day = day_of(secs)
 		if (day === held) return
 		held = day
 		out.push({ i, secs, text: day_label(secs, now, locale) })

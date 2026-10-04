@@ -22,7 +22,7 @@
 	 */
 	import { onDestroy } from "svelte"
 	import { autoscroll } from "./lib/autoscroll.js"
-	import { is_run_head } from "./lib/runs.js"
+	import { is_run_head, time_marks } from "./lib/runs.js"
 	import { key_of } from "./lib/selection.js"
 	import { and_names, mention_hint } from "./lib/rooms.js"
 	import { STICKY_MS, edge_at } from "./lib/sticky.js"
@@ -36,6 +36,11 @@
 
 	/** Which message's acts are open, by its place in the log (`App.svelte`). */
 	export let menu_at = null
+	/** Which answers have their work opened, by place in the log — the same
+	 *  place-held state, for the same reason (`App.svelte`). */
+	export let work_at = new Set()
+	/** A tap on a strip: open that answer's ledger, or put it away. */
+	export let on_work = () => {}
 	/** The picked keys of selection mode, or null (`App.svelte`). */
 	export let selecting = null
 	/** The message whose own editor is open, by its key (`App.svelte`). */
@@ -63,6 +68,15 @@
 			(d) => [d.i, d.text]
 		)
 	)
+
+	/**
+	 * **Which messages state a time** (`lib/runs.js::time_marks`): one clock
+	 * describes a whole *burst* — one voice's stretch of messages under a minute
+	 * apart — and only the burst's head states it, above its own plate. A message
+	 * inside a burst says nothing; its hover still carries its instant and
+	 * relative phrase (`MsgSlot.svelte`).
+	 */
+	$: marks = new Set(time_marks($messages).map((m) => m.i))
 
 	/** The sticky's words while it stands, and whether it stands. Raised by a
 	 *  scroll back, retired `STICKY_MS` after the last scroll (`on_scroll`). */
@@ -190,11 +204,14 @@
 				{/if}
 			{/if}
 
-			<!-- Keyed by the box's node — pending carries the node its save will
-			     have, so the DOM survives the pending→saved swap. A ghost has no node
-			     yet, and there may be several owed at once (a room offline), so each
-			     stands under the id it will be retried by (`lib/sync.js`). A drop is
-			     the other edge of the same key: the box moves the tail onto a branch
+			<!-- Keyed by the box's node — and the **pending's key is a placeholder,
+			     not a promise** (`turns.rs`): a save through a writer rekeys the
+			     answer to its content-derived spelling, so a settle *does* rebuild the
+			     `<article>` — which is why the states that must outlive it (the acts
+			     menu, an opened ledger) are the App's, by place in the log. A ghost has
+			     no node yet, and there may be several owed at once (a room offline), so
+			     each stands under the id it will be retried by (`lib/sync.js`). A drop
+			     is the other edge of the same key: the box moves the tail onto a branch
 			     keeping every node key it had (`conversation/tree.rs`), so a message
 			     after the dropped one is never re-mounted — which is why `.msg` wears
 			     no entry animation (index.scss). -->
@@ -209,6 +226,7 @@
 					<UserMessage
 						{msg}
 						run_head={is_run_head($messages, i)}
+						stated={marks.has(i)}
 						menu_open={menu_at === i}
 						on_acts={(at) => on_acts(i, at)}
 						picking={selecting !== null}
@@ -221,7 +239,10 @@
 					<AssistantMessage
 						{msg}
 						run_head={is_run_head($messages, i)}
+						stated={marks.has(i)}
 						menu_open={menu_at === i}
+						work_open={work_at.has(i)}
+						on_work={() => on_work(i)}
 						on_acts={(at) => on_acts(i, at)}
 						picking={selecting !== null}
 						picked={selecting?.includes(key_of(msg)) ?? false}

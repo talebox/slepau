@@ -27,9 +27,11 @@ Data (conversations, generated charts, `system_prompt.md` override) lives in
 `.tmp/tavla` in debug, `./data` in release — `TAVLA_DATA_FOLDER` overrides.
 
 Env (via `common::conf`, `TAVLA_{NAME}` then `{NAME}`): `SOCKET`, `URL`,
-`DATA_FOLDER`, `UPSTREAM_URL`, `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL`,
-`KURJI_URL`/`KURJI_SOCKET`, `SEARCH_ENGINES`, `MAX_ITERATIONS`,
-`PROBE_HOST`, `TOOL_WHITELIST`.
+`DATA_FOLDER`, `KURJI_URL`/`KURJI_SOCKET`, `SEARCH_ENGINES`, `MAX_ITERATIONS`,
+`PROBE_HOST`, `TOOL_WHITELIST`. **The models are not env any more**: which row
+answers which job is the keeper's Models list (`common::models::ask`) —
+`models.thinking` for a turn, `models.quick` for a prompt rewrite,
+`models.draw` for a picture.
 
 ## Every device, one conversation
 
@@ -110,11 +112,13 @@ it costs animation, never the message.
   while the turn runs — every watching device sees it — and the turn's save
   writes it into the tree, so a saved answer shows the same thinking on
   every device (`docs/tavla_sync.md`). It is not `content`: copy takes the
-  words the model said, not the ones it thought. **Upstream it stops at the
-  turn**: a step's own thinking goes back with it, because the tool loop has
-  to stay a token-exact continuation of what the engine already holds, and
-  history goes without any — the prompt carries thinking only for steps
-  after the last user message.
+  words the model said, not the ones it thought. **Upstream the thinking
+  reaches the model whole**: a step's own goes back with it, because the tool
+  loop has to stay a token-exact continuation of what the engine already
+  holds, and every earlier turn's goes back with *its* turn — the prompt
+  carries history's reasoning too (the owner's ruling, 2026-10-04: *history
+  thinking ALWAYS reaches upstream*). Only a *client's* `reasoning_content`
+  is cleared, at the door.
 - **Files are references, and the prompt is the only place bytes land**
   (`src/attachments.rs`): a message carries `attachments` — media ids in
   kurji — the transcript shows them as chips and thumbnails, the file keeps
@@ -126,7 +130,8 @@ it costs animation, never the message.
   `HEAD`: the type and the size, never the name the uploader gave it) and
   then hands the model what it can take: a picture at the rung a vision
   model reads (JPEG, ~1000px — never the original, which history would
-  re-send every turn) when `models.vision` is on, a text file's own words,
+  re-send every turn) when the thinking row carries `image>text`, a text
+  file's own words,
   and a name with its route for anything else (a pdf, a zip, a movie).
   Bounds: 8 files per message, 4 MiB per picture, 64 KiB per text file and
   256 KiB of words per prompt; past them the file is named, not inlined, and

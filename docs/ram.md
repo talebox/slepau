@@ -51,18 +51,20 @@ The diagnosis as measured 2026-09-10 at 274k records, before Part II's waves; th
   seal 80); `S-e` a checkpoint materializes the whole `Data` and copies it
   again; `S-f` a checkpoint scatters ops across the id space so ~every CDC
   chunk changes; `S-g` restore parses the whole head into `serde_json::Value`
-  first (OOM at 1M); `S-h` the savefile lane's `seal()` serializes the whole
-  live DB to a `Vec` per debounced save (150 MB per seal on lanli); `S-i`
-  `save_db` builds the whole DB as one JSON `String`, pretty-printed in debug
-  builds.
+  first (OOM at 1M); `S-h` the savefile lane's `seal()` serialized the whole
+  live DB to a `Vec` per debounced save (150 MB per seal on lanli) and `S-i`
+  `save_db` built the whole DB as one JSON `String`, pretty-printed in debug
+  builds — **both are deleted with the lane (2026-10-04); the numbers stay
+  as what it cost**.
 - **lanli** (`slepau/lanli/`): `L-a` `B3 = String` — 64-char hex, ~104 B/copy
   against 32 raw, in every index and candidate `Vec` (160–270 MB duplicated
   hex @274k); `L-b` the sweep holds four corpus-sized structures at once
   (`rows`, the dir-chain `spots`, the replacement `facts` map, the old
   `facts`) then rebuilds every derived index (~1–1.3 GB peak per sweep); `L-c`
   `Facts` is fat (~15 `String`s plus sets and vecs per row, with cache-derived
-  look fields); `L-d` savefile + pool seal + 2-hourly `legacy_backup` are
-  three separate whole-DB serializations; `L-e` 15 threads × glibc arenas keep
+  look fields); `L-d` savefile + pool seal + 2-hourly `legacy_backup` were
+  three separate whole-DB serializations — the savefile's went with the lane
+  (2026-10-04); `L-e` 15 threads × glibc arenas keep
   the peaks (4.33 → 7.25 GB in 45 min, +65 MB/min, ~370 MB retained per cycle,
   no plateau).
 - **kurji** (`slepau/kurji/`): `K-a` a full RAM mirror plus six derived
@@ -97,9 +99,9 @@ Nothing here changes a wire format, a savefile format (`FORMAT` stays 7), an env
   becomes a spool file written once per checkpoint through
   `Schema::export_writer`; `envelope_reader()` chains the header, the spool
   and the ops streamed in bounded pages off a redb range iterator, into the
-  existing `pool.snapshot_reader`. The savefile lane spools under the read
-  guard and reads `applied` first, so the applied-before-bytes order is
-  untouched. Kills S-a/S-b/S-c/S-h.
+  existing `pool.snapshot_reader`. The applied-before-bytes order is
+  untouched. Kills S-a/S-b/S-c; S-h went with the savefile lane
+  (2026-10-04).
   - *Compat pin:* byte-for-byte identity with the buffered path, asserted the
     way `a_streamed_snapshot_is_the_buffered_one` already does.
 - **S3. Ask before encrypting.** `snapshot_chunks` consults an in-process
@@ -120,8 +122,9 @@ Nothing here changes a wire format, a savefile format (`FORMAT` stays 7), an env
   the rest) then deserializes `EnvelopeIn` directly: two scans, near-zero
   intermediate heap, same refusals (`FromTheFuture` before any fold, torn
   bytes as `Parse`, a head with no `spine_seal` as `Parse`). Kills S-g.
-- **S-h.** The savefile lane's own whole-DB serialization per debounced save —
-  150 MB per seal on lanli — is S2's spool.
+- **S-h. Deleted with the lane (2026-10-04).** The savefile's own whole-DB
+  serialization per debounced save — 150 MB per seal on lanli — has no code
+  left to fix; the measurement stands as what it cost.
 
 ### Lane L — lanli (`slepau/lanli/`)
 
@@ -138,13 +141,13 @@ Nothing here changes a wire format, a savefile format (`FORMAT` stays 7), an env
   `absorb_sweep` semantics and `lock_ms` honesty. Replaces L-b.
   - *Witness:* a no-change sweep reports `changed == 0` and does not rebuild
     the facts map.
-- **L3. Save and seal stream.** `save_db` writes compact JSON with
+- **L3. Save and seal stream — superseded (2026-10-04: the savefile lane is
+  deleted).** It made `save_db` write compact JSON with
   `to_writer(BufWriter(tmp))` into `write_atomic`'s temp file in every build —
-  the debug/release pretty split retires; `talebox doc` and `jq` are the
-  pretty-printers. The pool seal and `legacy_backup` ride S2's spool. Kills
-  L-d; the pretty/compact hand-copies fold into the same writer helper (D5).
-  - *Compat:* compact JSON is what release always wrote; dev savefiles get
-    smaller, nothing changes shape.
+  the debug/release pretty split retired, `talebox doc` and `jq` are the
+  pretty-printers — and the pool seal and `legacy_backup` ride S2's spool.
+  Kills L-d; what is left of it is the one writer helper
+  (`common::init::write_atomic_with`, D5).
 - **L4. `Facts` goes on a diet — declined on accounting (2026-09-10).** The
   savefile bytes stay exactly as they are; the look fields stay persisted. The
   deep slim beyond this is deferred by name.
@@ -200,7 +203,8 @@ Nothing here changes a wire format, a savefile format (`FORMAT` stays 7), an env
   every service main, before the runtime spawns threads (linux-gnu only, no-op
   elsewhere).
 - **A2.** `common::alloc::trim()` — `malloc_trim(0)` after the big cycles:
-  seal completion, `absorb_sweep`'s landing, `save_db`. A few ms each, off the
+  seal completion, `absorb_sweep`'s landing. (Its third caller, `save_db`,
+  went with the savefile lane, 2026-10-04.) A few ms each, off the
   hot path. These are hygiene, not the fix; jemalloc (with background purge)
   is the named fallback, decided by measurement.
 
@@ -354,9 +358,10 @@ Measured 2026-09-10 after waves 0–3, re-measured 2026-09-21 and 2026-09-26; a 
 - **D5. Small deletions.** The `magic_bean` module — pinned dead, mounted by
   no service — deleted; `cache.json` for the four spine services — a file, an
   atomic write and a `LockedAtomic<Cache>` threaded through every `serve.rs`
-  to persist one u64 — becomes a spine config row (`Cache` stays for the
-  savefile services); the pretty/compact hand-copies fold into L3's writer
-  helper.
+  to persist one u64 — becomes a spine config row; **the savefile lane
+  itself is deleted (2026-10-04)** — `Cache`, `cache.json`, `CACHE_PATH` and
+  the `LockedAtomic<Cache>` every `serve.rs` carried are gone with it; the
+  pretty/compact hand-copies fold into the one writer helper.
 - **D6. Canonical bytes get one owner.** "Same state, same bytes" was a
   distributed invariant across ≥7 unrelated sites — `sorted_versions`,
   `TreeData`'s sort, redb range order, envelope field order,
@@ -396,7 +401,7 @@ Measured 2026-09-10 after waves 0–3, re-measured 2026-09-21 and 2026-09-26; a 
   readers on the global, so the burn-down never starts; reversed, every commit
   is green and the count only falls: (1) `common::socket::PenWatch` takes a
   plane through `SocketOpts`; (2) `init::backup::applied` takes one through
-  `backup_service`; (3) `common::gossip::{take, answer, exchange}` take
+  `spine_backup_service`; (3) `common::gossip::{take, answer, exchange}` take
   `&Plane`; (4) `auth::DB` gets a close-sessions callback instead of the free
   function — the one design decision, not a parameter; (5) *then* `bind` takes
   the `Arc<Plane>`, the ten call sites change mechanically, and

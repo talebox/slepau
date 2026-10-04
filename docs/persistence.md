@@ -18,6 +18,14 @@
 > samn's and vreji's 2-hourly upkeep. Kept as the laws and the record of
 > why.
 >
+> **The savefile lane is deleted** (2026-10-04). The whole-DB
+> `db.json`/`cache.json` save-and-seal loop — `backup_service`, `save_db`,
+> `Cache` and the `CACHE_PATH` it was kept in — is gone
+> (`common/src/init/backup.rs`, `common/src/init/mod.rs`), and with it the
+> last whole-DB serialization on a timer: what seals is
+> `spine_backup_service`, checkpoint + ops-since, for every service, and
+> the one atomic write left is `common::init::write_atomic_with`.
+>
 > **A naming note (2026-09-11).** `media` was renamed `kurji` — the
 > service and its doors on 2026-09-08 (`docs/kurji.md` seam 5), its pool
 > dataset and data-at-rest names on 2026-09-11. The delay was the point:
@@ -28,8 +36,8 @@
 > against the derivation by `common::conf`), which made the file name
 > movable, and the clean-install rule made the move safe: no box in the
 > field carries heads under `media`, and `.tmp/` is wiped between runs.
-> So `KURJI_DB_PATH` reads `node/kurji.db.json`, `KURJI_CACHE_PATH`
-> follows, the pool dataset is `kurji`, and
+> So `KURJI_DB_PATH` reads `node/kurji.db.json`, the pool dataset is
+> `kurji`, and
 > `slepau/talebox/tests/it/config_audit.rs` pins it.
 >
 > Two things deliberately keep their names: the serving folders
@@ -128,7 +136,9 @@ household RPO ≈ 0 — while pool bytes go *down*.
 
 Plaintext dumps survive only as an **explicit, on-demand CLI export** —
 break-glass against our own crypto bugs, never a scheduled rotation in the
-clear.
+clear. The 2-hourly plaintext dump, and the `cache.json` tick that paced
+it, went with the savefile lane (2026-10-04): the bytes a seal reads are
+the checkpoint spool and the ops after it, and the pool holds them sealed.
 
 ## Retention (observations only)
 
@@ -191,7 +201,8 @@ All five steps landed, in order: 1 auth (`common::spine`), 2 zarci,
 
 - **redb is single-process.** No CLI against a running box's file, no shared
   redb log across processes — why sonnerie keeps the shared-append role.
-- **`save_db` and `cache.json` share one atomic write** —
-  `common::init::write_atomic` (tmp → fsync → rename → fsync the dir; a
-  failed save takes its tmp): auth's revoke table, `reset_pass` and first
-  boot predate it.
+- **One atomic write.** `common::init::write_atomic_with` — tmp → fsync →
+  rename → fsync the dir; a failed write takes its tmp — is what the seal
+  lane's checkpoint spool, tavla's transcripts, `reset_pass` and first
+  boot write through. The `db.json` save loop it used to serve is deleted
+  (2026-10-04).

@@ -128,8 +128,8 @@ pub struct Want {
 ///
 /// The user rides beside the entry rather than inside it because that is
 /// where it already lives: a [`crate::journal::Journal`] is one person's
-/// queue, and a stage keeps one per user in a directory
-/// (`common::stage::StageJournal`). Widening
+/// queue, and a stage keeps one per user in a directory ([`common::stage`]
+/// says what it stores them in). Widening
 /// [`Entry`](crate::journal::Entry) would change a format four other things
 /// read, to say something the file name says.
 ///

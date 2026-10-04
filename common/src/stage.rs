@@ -124,8 +124,6 @@ pub enum Verdict {
 }
 
 impl Verdict {
-	pub fn is_staged(&self) -> bool { matches!(self, Self::Staged { .. }) }
-
 	/// The node whose pen this write is waiting on, when it is waiting on
 	/// one — for the journal's log line and the badge's sentence.
 	pub fn owner(&self) -> Option<&str> {

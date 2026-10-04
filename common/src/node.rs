@@ -279,7 +279,6 @@ where
 		.filter_or("LOG_LEVEL", "info")
 		.write_style_or("LOG_STYLE", "auto");
 	env_logger::init_from_env(env);
-	crate::utils::log_env();
 	print!("{greeting}");
 
 	let (shutdown_tx, shutdown_rx) = watch::channel(());

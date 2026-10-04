@@ -62,14 +62,6 @@ pub enum Mode {
 }
 
 impl Mode {
-	/// May a request under this name carry a value?
-	pub fn takes_value(self) -> bool {
-		matches!(self, Mode::Write | Mode::ReadWrite | Mode::Ask)
-	}
-	/// Does a reply carry one?
-	pub fn answers_value(self) -> bool {
-		matches!(self, Mode::Read | Mode::ReadWrite | Mode::Ask)
-	}
 	/// Is this a name the node pushes rather than one a client asks for?
 	pub fn is_push(self) -> bool { matches!(self, Mode::Push) }
 }

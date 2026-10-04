@@ -27,8 +27,9 @@ use talebox::{VERSION, doc, first_boot, serve, settings, spine, status, update};
 	name = "talebox",
 	version = VERSION,
 	about = "The Talebox node \u{2014} every service in one process",
-	long_about = "Run with no subcommand to serve: auth, chunk, kurji and vreji \
-	              on their own ports, plus the embedded web dist.\n\
+	long_about = "Run with no subcommand to serve: auth, chunk, kurji, tavla and \
+	              vreji on their own ports, plus any optional slepau this build \
+	              carries, and the embedded web dist.\n\
 	              The subcommands get your data out (see `talebox export --help`); \
 	              `verify` needs no keys at all."
 )]

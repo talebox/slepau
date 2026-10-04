@@ -1249,7 +1249,7 @@ export def fed_stage_dir [t: string, box: string]: nothing -> string {
 # **What one box's stage journal still owes an owner**, as
 # `[{user, op, resource, base}]`.
 #
-# `common::stage::StageJournal` is one `client::journal::Journal` per user, one
+# A stage keeps one `client::journal::Journal` per user, one
 # JSON record per line, externally tagged — `{"Put": …}`, `{"Ack": …}`,
 # `{"Durable": …}`, `{"Sealed": …}`. `journal::replay`'s rule is "last `Put`
 # per op, minus every op an `Ack` or a `Durable` named", restated here because

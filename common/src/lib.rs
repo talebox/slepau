@@ -12,7 +12,6 @@ pub mod household;
 /// one and the pool's own command line sit above); this is the spelling
 /// every slepau and the node use.
 pub use pool::home;
-pub mod http;
 pub mod init;
 pub mod knobs;
 pub mod models;

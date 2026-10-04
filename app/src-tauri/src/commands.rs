@@ -189,44 +189,8 @@ fn reply<R: Runtime>(
 	core::emit_socket(app, stream, &proto::to_text(&out));
 }
 
-/// Queues a write explicitly, `base` and all, and answers with the journal's
-/// own answer: Ok once `Handle::write_journaled` has the entry, else the
-/// reason it wouldn't take it. `socket_send` is the path the SPAs take; this
-/// one exists for anything that knows it is journaling.
-///
-/// The op id the journal answers with is dropped: nothing that opens this
-/// door names one (`socket_send`'s caller hears its op on the acked event).
-#[tauri::command]
-pub async fn write(
-	shell: State<'_, Arc<Shell>>,
-	resource: String,
-	value: String,
-	base: Option<String>,
-) -> Result<(), String> {
-	let shell = shell.inner().clone();
-	let base = base.or_else(|| shell.base_for(&resource));
-	queue(&shell, &resource, &value, base.as_deref()).await
-}
-
-/// A read, answered by a box when one answers and by the cache when not.
-#[tauri::command]
-pub async fn request(
-	shell: State<'_, Arc<Shell>>,
-	resource: String,
-	value: Option<String>,
-) -> Result<Option<String>, String> {
-	let shell = shell.inner().clone();
-	read(&shell, core::STREAM, &resource, value.as_deref()).await
-}
-
 #[tauri::command]
 pub fn pending(shell: State<'_, Arc<Shell>>) -> Pending { shell.pending() }
-
-/// Canonical-as-of-last-sync with our own queued writes on top.
-#[tauri::command]
-pub fn cached(shell: State<'_, Arc<Shell>>, resource: String) -> Option<String> {
-	shell.cached(&resource)
-}
 
 /// The transport shim behind the bridge's `fetch`: one HTTP request to the
 /// family's boxes, with the core's cookie on it.

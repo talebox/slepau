@@ -360,7 +360,7 @@ fn knock(
 fn nowhere_to_ask() -> PoolResult<()> {
 	println!();
 	println!("I have your key but nowhere to ask for it yet.");
-	println!("Ask for an invite with an address, or re-run once the directory is up.");
+	println!("Ask your admin for the invite link, or the box's address.");
 	Err(join::nowhere())
 }
 

@@ -17,7 +17,6 @@ use axum::{
 };
 use common::{
 	conf::Conf,
-	http::static_routes,
 	init::backup::spine_backup_service,
 	node::Slepau,
 	utils::{LockRecover, LockedAtomic, governor},
@@ -219,8 +218,6 @@ pub fn router(state: AppState) -> Router {
 				.layer(GovernorLayer::new(governor_conf_relaxed.clone())),
 		)
 		.layer(axum::middleware::from_fn(crate::validate::authenticate))
-		// Serves static assets
-		.fallback_service(static_routes())
 		.layer(TimeoutLayer::with_status_code(
 			StatusCode::REQUEST_TIMEOUT,
 			Duration::from_secs(30),

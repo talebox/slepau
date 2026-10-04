@@ -51,7 +51,6 @@ pub async fn build(
 		.layer(axum::middleware::from_fn(auth::validate::authenticate))
 		// The request limiter :)
 		.layer(GovernorLayer::new(governor_conf.clone()))
-		// .fallback_service(static_routes())
 		.layer(TimeoutLayer::with_status_code(
 			StatusCode::REQUEST_TIMEOUT,
 			Duration::from_secs(30),

@@ -1013,7 +1013,6 @@ dependencies = [
  "tokio",
  "toml 1.1.5+spec-1.1.0",
  "tower 0.5.3",
- "tower-http 0.7.1",
  "tower_governor",
 ]
 
@@ -6244,19 +6243,11 @@ checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
 dependencies = [
  "bitflags 2.13.1",
  "bytes",
- "futures-core",
- "futures-util",
  "http 1.5.0",
  "http-body 1.1.0",
- "http-body-util",
- "http-range-header",
- "httpdate",
- "mime",
- "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "tokio",
- "tokio-util",
  "tower-layer",
  "tower-service",
 ]

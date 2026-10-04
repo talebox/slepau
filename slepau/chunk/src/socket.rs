@@ -14,8 +14,9 @@ use client::journal::Journal;
 use common::{
 	client_ip::ClientIp,
 	fenced::Fence,
+	resource::Hit,
 	socket::{
-		Hit, MessageType, ResourceMessage, SEALED, SocketCtx, SocketMessage, SocketOpts,
+		MessageType, ResourceMessage, SEALED, SocketCtx, SocketMessage, SocketOpts,
 		upgrade_socket,
 	},
 	stage::Verdict,

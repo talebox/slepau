@@ -19,7 +19,6 @@ pool.workspace = true
 hyper.workspace = true
 axum.workspace = true
 tower.workspace = true
-tower-http.workspace = true
 tower_governor.workspace = true
 # The middleware type `utils::governor` returns (`NoOpMiddleware`).
 governor.workspace = true

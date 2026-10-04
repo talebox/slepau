@@ -3038,24 +3038,17 @@ impl DB {
 /// author the log already holds; a batch numbers its ops consecutively, so
 /// a commit's order inside itself is the order it was made.
 fn stamp(spine: &super::spine::Spine, actor: &str, ops: Vec<Op>) -> Vec<Stamped> {
-	// **An empty batch mints nothing** — no op, no counter, and, the point,
-	// no walk of the op-log for a counter nobody reads. The hit flusher's
-	// rows-only commit ran every five seconds and parsed the whole log
-	// each time; the rows and the barrier are the whole of that write.
+	// **An empty batch mints nothing** — no op, no counter, and no walk of the
+	// op-log for a counter nobody reads (the shared
+	// [`common::spine::Spine::stamp`] answers it without one). This guard is
+	// what keeps the rows-only commit's counter unmoved, the hit flusher's
+	// every five seconds.
 	if ops.is_empty() {
 		return Vec::new();
 	}
 	#[cfg(test)]
 	test_counters::bump(&test_counters::COUNTERS);
-	let mut counter = spine.next_counter(actor);
-	ops
-		.into_iter()
-		.map(|op| {
-			let stamped = Stamped::new(counter, op);
-			counter += 1;
-			stamped
-		})
-		.collect()
+	spine.stamp(actor, ops, Stamped::new)
 }
 
 /// The state rows one batch of tree ops implies, appended to `rows` —

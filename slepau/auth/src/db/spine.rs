@@ -1022,15 +1022,7 @@ impl DBAuth {
 	/// only numbers what *this* box writes.
 	pub(crate) fn commit(&self, rows: Rows, ops: Vec<Op>, actor: &str) {
 		if let Some(spine) = &self.spine {
-			let mut counter = spine.next_counter(actor);
-			let stamped: Vec<Stamped> = ops
-				.into_iter()
-				.map(|op| {
-					let stamped = Stamped::new(counter, op);
-					counter += 1;
-					stamped
-				})
-				.collect();
+			let stamped = spine.stamp(actor, ops, Stamped::new);
 			spine.commit(rows, stamped, actor, true);
 		}
 	}

@@ -773,6 +773,36 @@ impl<S: Fold> Spine<S> {
 		marks.get(author) + 1
 	}
 
+	/// **Numbers a batch of ops from one author's run**: one
+	/// [`Spine::next_counter`] read, then one past each op minted after it — the
+	/// stamp every service's write-through commit does before it hands the ops
+	/// to [`Spine::commit`]/[`Spine::try_commit`].
+	///
+	/// `with` is the service's own constructor — `Stamped::new(counter, op)` in
+	/// every slepau today — so the ops (and the counter [`Fold::op_id`] hashes
+	/// inside them) are exactly what each service's spelled-out loop made; this
+	/// only moves the loop to one home. An empty batch mints nothing and reads
+	/// no counter: no op, no numbering, no walk.
+	pub fn stamp<O>(
+		&self,
+		actor: &str,
+		ops: Vec<O>,
+		mut with: impl FnMut(u64, O) -> S::Op,
+	) -> Vec<S::Op> {
+		if ops.is_empty() {
+			return Vec::new();
+		}
+		let mut counter = self.next_counter(actor);
+		ops
+			.into_iter()
+			.map(|op| {
+				let stamped = with(counter, op);
+				counter += 1;
+				stamped
+			})
+			.collect()
+	}
+
 	/// [`Spine::facts`] in the canonical order the fold is handed:
 	/// sorted by `(author, op_id)`, deduped by the same pair.
 	fn canonical(&self) -> Vec<Fact<S::Op>> {
@@ -1408,6 +1438,49 @@ mod tests {
 		assert_eq!(spine.next_counter("anna"), 3);
 		assert_eq!(spine.next_counter("john"), 2);
 		assert_eq!(spine.next_counter("nobody"), 1);
+	}
+
+	/// **The stamp loop's one home numbers a batch exactly as the copies
+	/// did**: one [`Spine::next_counter`] read, then one past the last fact
+	/// minted, and the next batch picks up where this one left off. This is
+	/// the proof the shared stamp cannot move a signed counter — [`Fold::op_id`]
+	/// hashes the counter inside the fact, and replicas compare that identity.
+	#[test]
+	fn stamp_numbers_a_batch_from_the_authors_run() {
+		let dir = tmp("stamp");
+		let spine = spine_at(&dir);
+		// Pack the minted counter into the op so the test can read it back.
+		let stamped = spine.stamp("anna", vec!["a", "b"], |counter, text| ToyOp::Put {
+			id: counter,
+			text: text.into(),
+		});
+		assert_eq!(stamped, vec![
+			ToyOp::Put {
+				id: 1,
+				text: "a".into(),
+			},
+			ToyOp::Put {
+				id: 2,
+				text: "b".into(),
+			},
+		]);
+		spine.commit(Default::default(), stamped, "anna", true);
+		assert_eq!(spine.next_counter("anna"), 3, "the batch advanced the run");
+
+		let again = spine.stamp("anna", vec!["c"], |counter, text| ToyOp::Put {
+			id: counter,
+			text: text.into(),
+		});
+		assert_eq!(again, vec![ToyOp::Put {
+			id: 3,
+			text: "c".into(),
+		}]);
+
+		// An empty batch mints nothing — and reads no counter to say so.
+		let none = spine.stamp("anna", Vec::<&str>::new(), |counter, _| ToyOp::Del {
+			id: counter,
+		});
+		assert!(none.is_empty());
 	}
 
 	/// **The counter cache answers what the walk would, and stops walking.**

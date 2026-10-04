@@ -145,29 +145,29 @@ impl Ports {
 /// consume this and layer their deltas on top, instead of keeping a table
 /// each — the copies had already drifted.
 ///
-/// It is `config/talebox/dev.toml`'s shape with every path under `dir`: one
-/// pool, one log, one gossip spool, and every per-service name carrying its
-/// prefix. `config_audit::the_harness_env_table_tracks_the_shipped_config`
-/// pins this key set against the shipped file, so a renamed key or a new
-/// slepau fails a test instead of silently pointing a lane at a default
-/// path — including the repo's real `keys/`.
+/// **`TALEBOX_DATA` is the whole of the box's shape now.** Every path a box
+/// writes is that home plus a name (`common::home`), so the table no longer
+/// has one: it used to name five per-service `_DB_PATH`s, five
+/// `_POOL_DATASET`s, `POOL_FOLDER`, `DB_PATH_LOG`, kurji's two folders,
+/// `TAVLA_DATA_FOLDER` and every `K_*` — thirty-odd names, each one a chance
+/// for a lane to write somewhere the assertion wasn't looking. What is left
+/// is what an environment can still get wrong: the sockets, and the tuning
+/// knobs a test lane turns.
 ///
-/// Five keys here are ones the release suite's old copy omitted, now
-/// inherited deliberately: `TALEBOX_DATA`, `K_ROOT` and `K_ROOT_PUB` keep
-/// every key default inside `dir` (the release tests set the paths they
-/// care about explicitly, so these only close escape hatches), and the two
-/// test cadences `ARGON2_LIGHT`/`TALEBOX_JOIN_POLL_MS` are knobs on the
-/// *shipped* loops, not alternative code paths — harmless to a suite that
-/// never joins or seals escrow. The release suite passes unchanged on top
-/// of them. `TOKIO_WORKER_THREADS` is not in the shipped config at all: it
-/// is the test lane's cap on a runtime that would otherwise size itself to
-/// the machine (see the table's comment on it).
+/// `config_audit::the_harness_env_table_tracks_the_shipped_config` pins this
+/// key set against the shipped file, so a renamed key or a new slepau fails
+/// a test instead of silently pointing a lane at a default socket — including
+/// a `SOCKET` fallback onto the front door's port.
+///
+/// `TALEBOX_BINARY` is here because the supervisor's boot mark lands beside
+/// the binary: point it at this run's folder so it doesn't accumulate next to
+/// the shared `target/debug/talebox` that every test shares.
 ///
 /// `LANLI_*`/`PROGRA_*` are here for the other lane: a box built with
-/// `--features lanli,progra` carries two more services, and without a
-/// socket, a DB, a cache and a dataset apiece they would all take `Conf`'s
-/// defaults and `check_collisions` would refuse the boot. The bare lane
-/// reads none of them.
+/// `--features lanli,progra` carries two more services, and without a socket
+/// apiece they would take `Conf`'s own `:4000` and `check_collisions` would
+/// refuse the boot. The bare lane reads none of them — which is exactly why
+/// nobody noticed.
 ///
 /// `TALEBOX_FIRST_BOOT` defaults to "0" because every consumer skips the
 /// gate; [`Spawn::start`] overrides it when a ceremony is the point.
@@ -176,67 +176,16 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 	let s = |port: u16| format!("127.0.0.1:{port}");
 	[
 		("LOG_LEVEL", "info".to_owned()),
+		// The box's home: every file below it is `common::home`'s to name.
 		("TALEBOX_DATA", p("")),
-		("K_PUBLIC", p("public.k")),
-		("K_SECRET", p("secret.k")),
-		("K_FAMILY", p("family.k")),
-		("K_NODE", p("node.k")),
-		("K_ROOT", p("root.k")),
-		("K_ROOT_PUB", p("root.pub")),
-		("REVOKED_PATH", p("revoked.json")),
-		("DEVICES_PATH", p("devices.json")),
-		("PUSH_PATH", p("push.json")),
-		("DB_PATH_LOG", p("vreji_db")),
-		("POOL_FOLDER", p("pool")),
-		// Each box gets its own gossip spool; unset, the default is a bare
-		// relative `pocket`, and the dev shell's own `.tmp/pocket` would
-		// otherwise be inherited by every box at once.
-		("POCKET_DIR", p("pocket")),
-		// The supervisor's boot mark lands beside the binary; point it at
-		// this run's folder so it doesn't accumulate next to the shared
-		// `target/debug/talebox` that every test shares.
 		("TALEBOX_BINARY", p("talebox")),
 		("AUTH_SOCKET", s(ports.auth)),
-		// The dataset each service seals under, said outright rather than
-		// derived from `DB_PATH`'s filename (D4). The values are what the
-		// derivation gave, so nothing a suite already sealed moves.
-		("AUTH_POOL_DATASET", "auth".to_owned()),
-		("AUTH_DB_PATH", p("auth.db.json")),
-		("AUTH_CACHE_PATH", p("auth.cache.json")),
 		("CHUNK_SOCKET", s(ports.chunk)),
-		("CHUNK_POOL_DATASET", "chunk".to_owned()),
-		("CHUNK_DB_PATH", p("chunk.db.json")),
-		("CHUNK_CACHE_PATH", p("chunk.cache.json")),
-		// kurji's names carry its own prefix, and its values carry the
-		// `kurji` spelling the shipped config carries (docs/kurji.md seam 5;
-		// the dataset rename of 2026-09-11). The two serving folders keep
-		// their `media` names; they are not the dataset.
 		("KURJI_SOCKET", s(ports.kurji)),
-		("KURJI_POOL_DATASET", "kurji".to_owned()),
-		("KURJI_DB_PATH", p("kurji.db.json")),
-		("KURJI_CACHE_PATH", p("kurji.cache.json")),
-		("KURJI_MEDIA_FOLDER", p("media")),
-		("KURJI_CACHE_FOLDER", p("media_cache")),
 		("TAVLA_SOCKET", s(ports.tavla)),
-		// The dataset, said outright: tavla's spine has no DB_PATH for the
-		// derivation to read, and the one binary's collision check holds it
-		// to this name.
-		("TAVLA_POOL_DATASET", "tavla".to_owned()),
-		("TAVLA_DATA_FOLDER", p("tavla")),
 		("VREJI_SOCKET", s(ports.vreji)),
-		// lanli and progra are carried under `--features lanli,progra`, and
-		// without their names a box built with them boots on `Conf`'s
-		// defaults — one `db.json`, one `cache.json` and one `:4000` socket
-		// for two services — and `check_collisions` refuses it. The bare
-		// lane never looks, which is exactly why nobody did.
 		("LANLI_SOCKET", s(ports.lanli)),
-		("LANLI_POOL_DATASET", "lanli".to_owned()),
-		("LANLI_DB_PATH", p("lanli.db.json")),
-		("LANLI_CACHE_PATH", p("lanli.cache.json")),
 		("PROGRA_SOCKET", s(ports.progra)),
-		("PROGRA_POOL_DATASET", "progra".to_owned()),
-		("PROGRA_DB_PATH", p("progra.db.json")),
-		("PROGRA_CACHE_PATH", p("progra.cache.json")),
 		("TALEBOX_WEB_SOCKET", s(ports.web)),
 		("TALEBOX_WEB_DIST", p("dist")),
 		("TALEBOX_FIRST_BOOT", "0".to_owned()),
@@ -264,11 +213,10 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 
 /// **The box's Models list**, written where every process beside it reads it.
 ///
-/// `common::knobs` reads a box's settings from its `knobs.json` —
-/// `common::knobs::beside_the_pool` is `POOL_FOLDER`'s parent plus that name,
-/// and no suite here sets `KNOBS_PATH` — so writing the file into `dir` (the
-/// pool's parent: the box's own home) before the child boots is the whole of
-/// telling a box which model does what. Nothing reads an env var for this any
+/// `common::knobs` reads a box's settings from `<home>/knobs.json`
+/// (`common::knobs::path`), so writing the file into `dir` — the box's own
+/// home — before the child boots is the whole of telling a box which model
+/// does what. Nothing reads an env var for this any
 /// more (`config/knobs.toml`'s Models group): a name the table doesn't have is
 /// not a setting.
 ///
@@ -318,29 +266,27 @@ pub fn models(dir: &Path, dial: &[(&str, &str, &str)]) {
 }
 
 /// The CLI runners' env (docs/dedup_2026-08-30.md 1.5), built for
-/// `env_clear()`: `PATH` is the one thing carried over, and every key and
-/// the pool point inside `dir`. The four runners this replaced each
-/// guarded against the dev shell's `keys/` with a different subset of
-/// overrides — three of them were one inherited env var away from signing
-/// with the developer's real keys.
+/// `env_clear()`: `PATH` is the one thing carried over, and the box is
+/// `dir` — the home every path comes off, so a one-shot verb finds its own
+/// pool, its own keys and its own record without a name per file. The four
+/// runners this replaced each guarded against the dev shell's `keys/` with a
+/// different subset of overrides — three of them were one inherited env var
+/// away from signing with the developer's real keys.
+///
+/// `K_RELEASE*`/`K_APK_*` are still named: they are the **publisher's** key
+/// material, placed by hand and read from the environment on purpose
+/// (`pool/src/lib.rs`), so the harness points them at `dir` and no further.
 pub fn cli_env(dir: &Path) -> Vec<(String, String)> {
 	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
 	[
 		("PATH", std::env::var("PATH").unwrap_or_default()),
 		("TALEBOX_DATA", p("")),
 		("TALEBOX_FIRST_BOOT", "0".to_owned()),
-		("POOL_FOLDER", p("pool")),
 		// The road every one-shot CLI box is told it has. A record needs one
 		// box anyone can dial (Wave 0's `check`), and this table has no ports
 		// to name: these commands never bind the address, `doc init` just
 		// records it, and the checkout nudges override it with the real one.
 		("TALEBOX_ADDR", "http://127.0.0.1:4000".to_owned()),
-		("K_FAMILY", p("family.k")),
-		("K_NODE", p("node.k")),
-		("K_ROOT", p("root.k")),
-		("K_ROOT_PUB", p("root.pub")),
-		("K_SECRET", p("secret.k")),
-		("K_PUBLIC", p("public.k")),
 		("K_RELEASE", p("release.k")),
 		("K_RELEASE_PUB", p("release.pub")),
 		("K_APK_KEYSTORE", p("apk-release.jks")),
@@ -367,21 +313,42 @@ pub fn cli(dir: &Path, args: &[&str]) -> Output {
 	cmd.stdin(Stdio::null()).output().expect("talebox to run")
 }
 
-/// Hands a sidecar process the record in force, so a box-signed cookie
-/// verifies there — `auth::session` reads `<pool>/fed/doc.json` behind
-/// `K_ROOT_PUB`, and a sidecar that can't read the box's record refuses
-/// every session the box mints as `403`.
+/// Hands a sidecar process **the box's identity** — the record in force, the
+/// key it verifies against, and the two secrets that make it the same box.
 ///
-/// The sidecar keeps its own pool (that separation is deliberate): the box's
-/// `fed` is symlinked into it, so an epoch signed later is read live rather
-/// than copied stale, and `K_ROOT_PUB` names the key the record verifies
-/// against.
-pub fn share_record_with(cmd: &mut Command, box_: &Node, pool_dir: &Path) {
-	let fed = pool_dir.join("fed");
-	std::fs::create_dir_all(pool_dir).unwrap();
+/// A sidecar is its own process with its own home (its own pool, its own log,
+/// its own node key), which is what keeps a librarian's bytes off the box's
+/// disk — so the things that have to *agree* are linked into that home rather
+/// than pointed at by name: `public.k` and `secret.k` (a user's cookie and a
+/// service token are minted by auth and verified here, so "same keys = same
+/// box" is the whole of it), `revoked.json` (a token is checked against the
+/// box's watermark), and the box's `pool/fed` (its record, symlinked so an
+/// epoch signed later is read live rather than copied stale).
+///
+/// `root.pub` rides along because the record is the CA: a box-signed cookie
+/// is verified against the key its box is *named* with, and the reader that
+/// finds that name opens `<home>/root.pub` beside `<home>/pool`
+/// (`auth::session::Record::open`). Three keys, a watermark and a record —
+/// and no environment at all.
+///
+/// The paths are the sidecar's own home plus a name — `common::home` — so
+/// this is five links and no environment at all, and `cmd` is here for the
+/// one thing the links are worth nothing without: the home the child will
+/// actually read them through.
+pub fn share_the_box_with(cmd: &mut Command, box_: &Node, home: &Path) {
+	cmd.env("TALEBOX_DATA", home.as_os_str());
+	std::fs::create_dir_all(home.join("pool")).expect("the sidecar's home");
+	for name in ["public.k", "secret.k", "revoked.json", "root.pub"] {
+		let at = home.join(name);
+		std::fs::remove_file(&at).ok();
+		let from = box_.dir.join(name);
+		if from.exists() {
+			std::os::unix::fs::symlink(&from, &at).expect("the box's file to link");
+		}
+	}
+	let fed = home.join("pool/fed");
 	std::fs::remove_dir_all(&fed).ok();
 	std::os::unix::fs::symlink(box_.file("pool/fed"), &fed).expect("the box's fed to link");
-	cmd.env("K_ROOT_PUB", box_.file("root.pub"));
 }
 
 /// The re-exec trick, in one place (docs/dedup_2026-08-30.md 2.19): this
@@ -402,10 +369,11 @@ pub fn sidecar(test_fn: &str, envs: &[(&str, String)]) -> Command {
 }
 
 /// A fresh boot, no TTY (docs/dedup_2026-08-30.md 2.22): `env_clear` so
-/// the gate sees a genuinely fresh box — the dev shell exports `K_FAMILY`
-/// and friends at the repo's own `keys/`, and first-boot must default them
-/// into the data dir instead. The binary mints keys, opens the pool, then
-/// refuses at the ceremony for want of a terminal.
+/// the gate sees a genuinely fresh box — the dev shell's own `TALEBOX_DATA`
+/// (and every socket and knob beside it) would otherwise decide where this
+/// box lives, and first-boot has to mint into `dir` instead. The binary
+/// mints keys, opens the pool, then refuses at the ceremony for want of a
+/// terminal.
 pub fn fresh_boot(dir: &Path) -> Output {
 	Command::new(env!("CARGO_BIN_EXE_talebox"))
 		.env_clear()
@@ -521,7 +489,12 @@ pub struct Spawn {
 impl Spawn {
 	pub fn new(what: &str, test: &str) -> Self {
 		let dir = TmpDir::new(what, test);
-		for sub in ["", "vreji_db", "media", "media_cache", "dist"] {
+		// The three a suite writes into *by hand*, before any box boots: its
+		// home, the originals folder a savefile-era fixture lands in
+		// (`kurji/<id>`), and the dist the front door answers paths from.
+		// Everything else is made by the thing that writes into it
+		// (`common::home`), so there is nothing here to keep in step.
+		for sub in ["", "kurji", "dist"] {
 			std::fs::create_dir_all(dir.join(sub)).unwrap();
 		}
 		fake_dist(&dir.join("dist"));
@@ -538,11 +511,12 @@ impl Spawn {
 
 	/// The *same box*, rebooted: same data dir, same ports, same env.
 	///
-	/// Not a new `Spawn` pointed at an old `TALEBOX_DATA` — that only moves one
-	/// of the twenty paths and leaves the pool, the keys and the DBs in a fresh
-	/// folder, which is a different box wearing the old one's name. The scratch
-	/// dir is shared rather than copied, so it is removed once, by whichever
-	/// `Node` outlives the other.
+	/// Not a new `Spawn` handed the old box's `TALEBOX_DATA`: this builder
+	/// mints its own PASETO pair and writes its own founding record into the
+	/// scratch dir it was born with, so that would be a different box wearing
+	/// the old one's home — and `common::conf::Conf`/`common::init::pool`
+	/// memoize per process anyway. The scratch dir is shared rather than
+	/// copied, so it is removed once, by whichever `Node` outlives the other.
 	pub fn again(node: &Node) -> Self {
 		Self {
 			dir: node.dir.clone(),

@@ -5,7 +5,6 @@ use axum::{
 	response::{IntoResponse, Response},
 };
 use axum_extra::{TypedHeader, headers::Cookie};
-use common::utils::{K_PUBLIC, K_SECRET};
 use hyper::StatusCode;
 use lazy_static::lazy_static;
 use pasetors::{
@@ -13,7 +12,7 @@ use pasetors::{
 	version4::V4,
 };
 
-use crate::UserClaims;
+use crate::{UserClaims, keys};
 
 lazy_static! {
 	/// The shared PASETO pair, now **service tokens only** ([`crate::service`]):
@@ -31,31 +30,32 @@ pub mod flow;
 mod tests;
 
 fn public_key() -> AsymmetricKeyPair<V4> {
+	let (public_file, secret_file) = (keys::public(), keys::secret());
 	let kp;
 	match (
-		std::fs::read(K_PUBLIC.as_str())
+		std::fs::read(&public_file)
 			.ok()
 			.and_then(|b| AsymmetricPublicKey::from(b.as_slice()).ok()),
-		std::fs::read(K_SECRET.as_str())
+		std::fs::read(&secret_file)
 			.ok()
 			.and_then(|b| AsymmetricSecretKey::from(b.as_slice()).ok()),
 	) {
 		(Some(public), Some(secret)) => {
 			kp = AsymmetricKeyPair::<V4> { public, secret };
 			println!(
-				"Using keys at K_PUBLIC:'{}', and K_SECRET:'{}'.",
-				K_PUBLIC.as_str(),
-				K_SECRET.as_str()
+				"Using keys at '{}', and '{}'.",
+				public_file.display(),
+				secret_file.display()
 			)
 		},
 		_ => {
 			panic!(
 				"\
-			Keys not found at K_PUBLIC:'{}', and K_SECRET:'{}'.\n\
+			Keys not found at '{}', and '{}'.\n\
 			Check they exist or generate them with 'gen_key' otherwise.\n\
 			",
-				K_PUBLIC.as_str(),
-				K_SECRET.as_str()
+				public_file.display(),
+				secret_file.display()
 			)
 		},
 	}
@@ -106,7 +106,7 @@ pub async fn authenticate(req: Request, next: Next) -> Result<Response, StatusCo
 /// The key half is [`crate::session::resolve`]'s: the untrusted `iss` picks
 /// the box key the record names for it, and this is where "the record in
 /// force" is fetched from — the plane's `Fed` in the one binary, the
-/// `K_ROOT_PUB`-verified file on disk otherwise. A box with no record in
+/// `root.pub`-verified file on disk otherwise. A box with no record in
 /// force resolves nobody's session.
 ///
 /// The watermark is asked *before* the shape, off the raw claims: a revoked

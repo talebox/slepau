@@ -837,9 +837,12 @@ pub fn materialize_all(folded: &Folded, dir: &Path) -> Result<usize, String> {
 	Ok(changed)
 }
 
-/// Where tavla's spine lives: in the service's data folder, beside the
-/// `conversations/` and `users/` trees it materializes.
-pub fn path() -> PathBuf { crate::config::data_dir().join("tavla.spine.redb") }
+/// Where tavla's spine lives: [`common::home::spine`] —
+/// `<home>/tavla.spine.redb`, flat in the home, **not** inside
+/// [`crate::config::data_dir`] with the `conversations/` tree it
+/// materializes. The markdown is a human's to read and edit; the spine is
+/// the fold's truth, and the two are separate names for that reason.
+pub fn path() -> PathBuf { common::home::spine("tavla") }
 
 /// **The box's local writer**: the spine every save commits through, and
 /// the name its answers are authored under. Built by the boot that opens
@@ -1475,8 +1478,8 @@ fn next_counter(
 }
 
 /// Installs this box's fact key, when it has one, so every op committed
-/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A `K_NODE`
-/// in reach that is unreadable is neither shape — a keyless test spine or a
+/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A node
+/// key in reach that is unreadable is neither shape — a keyless test spine or a
 /// signing box — and is fatal, as chunk's, zarci's and vreji's boots have
 /// it. Answers the box's name when a key was installed.
 fn sign_facts_at(spine: &Spine, path: &Path) -> Option<String> {
@@ -1491,15 +1494,15 @@ fn sign_facts_at(spine: &Spine, path: &Path) -> Option<String> {
 	}
 }
 
-/// Opens tavla's spine at `path`, signs it with `K_NODE` when the box has
-/// one, and writes the initialized marker on a fresh file. No recovery
+/// Opens tavla's spine at `path`, signs it with the box's node key when it
+/// has one, and writes the initialized marker on a fresh file. No recovery
 /// ladder — there is no savefile to import, because the plan's first boot is
 /// empty and the markdown files are this fold's view, not its input. Answers
 /// the box's name when a key was installed.
 fn open_signed(path: &Path) -> (Spine, Option<String>) {
 	let spine = Spine::open(path)
 		.unwrap_or_else(|e| panic!("Couldn't open tavla's spine at {path:?}: {e}"));
-	let name = sign_facts_at(&spine, Path::new(pool::K_NODE.as_str()));
+	let name = sign_facts_at(&spine, &common::home::file("node.k"));
 	if !spine.initialized() {
 		spine
 			.import(&Folded::default())
@@ -1898,7 +1901,7 @@ mod tests {
 	}
 
 	/// One message fact, its node key computed the way every writer must.
-	/// Boot opens, initializes and (where the test process has no `K_NODE`)
+	/// Boot opens, initializes and (where the test process has no node key)
 	/// stays keyless; the fresh spine folds to nothing.
 	#[test]
 	fn boot_opens_and_initializes_a_spine() {
@@ -1909,7 +1912,7 @@ mod tests {
 	}
 
 	/// **The box key rides boot** (`docs/replication.md`, "Idempotence"): with a
-	/// `K_NODE` in reach the spine signs what it commits and refuses an
+	/// node key in reach, the spine signs what it commits and refuses an
 	/// unsigned fact — the production shape the keyless tests deliberately
 	/// do not cover.
 	#[test]

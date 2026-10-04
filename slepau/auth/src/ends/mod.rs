@@ -598,11 +598,11 @@ mod tests {
 
 	/// One process, one harness. This module used to carry its own copy
 	/// (from when `ends` lived in the bin crate and ran as a separate test
-	/// binary); now that `ends` is in the lib, a second `Once` setting
-	/// `K_PUBLIC`/`K_SECRET` raced [`crate::test_env::init`] over which
-	/// keypair the process's `KP` would read — losing the race half-set
-	/// meant tokens minted with one dir's secret and verified against the
-	/// other's public. It is also where every login's key comes from now:
+	/// binary); now that `ends` is in the lib, a second `Once` writing the
+	/// token pair raced [`crate::test_env::init`] over which keypair the
+	/// process's `KP` would read — losing the race half-set meant tokens
+	/// minted with one home's secret and verified against another's public.
+	/// It is also where every login's key comes from now:
 	/// [`crate::test_env`] installs the node key and the record that names
 	/// it, so `ends::mint` signs and `resolve` verifies without a door.
 	fn keys() { crate::test_env::init(); }
@@ -698,8 +698,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_box_with_no_readable_record_refuses_at_the_login_door() {
 		let db = household();
-		let pool = std::env::var("POOL_FOLDER").expect("test_env::init sets it");
-		let doc = std::path::Path::new(&pool).join("fed").join("doc.json");
+		let doc = common::home::pool().join("fed").join("doc.json");
 		let bytes = std::fs::read(&doc).expect("the record test_env::init signed");
 		std::fs::remove_file(&doc).expect("the record goes missing");
 

@@ -576,8 +576,7 @@ mod tests {
 	/// Lands `data` in the blob store directly, like a finished ingest.
 	fn land(data: &[u8]) -> BlobHash {
 		let b3 = BlobHash::from(blake3::hash(data));
-		let temp = std::path::Path::new(kurji::MEDIA_FOLDER.as_str())
-			.join(format!("{}.part", b3.hex()));
+		let temp = kurji::media_folder().join(format!("{}.part", b3.hex()));
 		std::fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		std::fs::write(&temp, data).unwrap();
 		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();

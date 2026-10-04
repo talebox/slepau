@@ -63,14 +63,10 @@ const PROFILE: TableDefinition<&str, &[u8]> = TableDefinition::new("profile");
 /// `vectors`. Never facts, and never touched by an adoption's row diff.
 const LOCAL: TableDefinition<&str, &[u8]> = TableDefinition::new("local");
 
-/// Where the spine lives: beside the savefile the box used to write —
-/// `LANLI_DB_PATH`'s folder, `lanli.spine.redb`.
-pub fn path(conf: &Conf) -> PathBuf {
-	Path::new(&conf.db_path)
-		.parent()
-		.unwrap_or_else(|| Path::new(""))
-		.join("lanli.spine.redb")
-}
+/// Where the spine lives: [`common::home::spine`], i.e.
+/// `<home>/lanli.spine.redb` — flat in the box's home, where the box's live
+/// truth sits beside every other service's and the backup story is one line.
+pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
 /// The registers a cargo's fresh facts name, deduped — the only rows a
 /// fold is allowed to move. An op absent from this set leaves its row

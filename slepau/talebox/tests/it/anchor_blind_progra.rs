@@ -90,9 +90,6 @@ impl Sidecar {
 	fn spawn(node: &Node) -> Self { Self::spawn_on(node, free_port()) }
 
 	fn spawn_on(node: &Node, port: u16) -> Self {
-		for sub in ["blind_progra_back", "blind_progra_vreji"] {
-			std::fs::create_dir_all(node.file(sub)).unwrap();
-		}
 		let mut child = Command::new(std::env::current_exe().unwrap())
 			.args([
 				"anchor_blind_progra::progra_sidecar",
@@ -101,28 +98,19 @@ impl Sidecar {
 			])
 			.env("BLIND_PROGRA_SIDECAR", "1")
 			.env("LOG_LEVEL", "info")
+			// The shelf runs in the *box's own home*, which is what this cell
+			// is about: its bundles have to be sealed into the one pool the box
+			// serves from, under the one keyring the box verifies with. So
+			// every path below is a name the box would use
+			// (`common::home`) — its savefile, its spine, its log, the one
+			// pool — rather than a table of overrides that agree with the box
+			// by hand.
+			.env("TALEBOX_DATA", node.dir.as_os_str())
 			.env("PROGRA_SOCKET", format!("127.0.0.1:{port}"))
-			.env("PROGRA_DB_PATH", node.file("blind_progra.db.json"))
-			.env("PROGRA_CACHE_PATH", node.file("blind_progra.cache.json"))
 			.env(
 				"PROGRA_KURJI_URL",
 				format!("http://127.0.0.1:{}", node.ports.kurji),
 			)
-			.env("DB_PATH_LOG", node.file("blind_progra_vreji"))
-			.env("K_PUBLIC", node.file("public.k"))
-			.env("K_SECRET", node.file("secret.k"))
-			// The same node-scoped keys and pool the box itself gets
-			// ([`node::env_for`]): without these the sidecar inherits the
-			// dev shell's shared `keys/family.k` and `.tmp/pool`, finds its DB
-			// missing in a fresh test dir, and recovers a *previous run's*
-			// sealed head from the shared pool — the shelf then starts with
-			// repos no test pushed.
-			.env("K_FAMILY", node.file("family.k"))
-			.env("K_NODE", node.file("node.k"))
-			// …and the record in force, so the node's box-signed cookies
-			// resolve here (`auth::session`).
-			.env("K_ROOT_PUB", node.file("root.pub"))
-			.env("POOL_FOLDER", node.file("pool"))
 			.env("RATE_LIMIT_FACTOR", "1000")
 			.stdout(Stdio::piped())
 			.stderr(Stdio::piped())

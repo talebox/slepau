@@ -126,7 +126,7 @@ fn a_record_whose_bytes_live_only_at_the_other_box_opens_through_a_307() {
 		.to_string(),
 	)
 	.unwrap();
-	std::fs::remove_file(south.file("media/spine.redb"))
+	std::fs::remove_file(south.file("kurji.spine.redb"))
 		.expect("south founded once, so its spine is there to clear");
 	let south = Spawn::again(&south).start();
 

@@ -43,9 +43,9 @@ pub fn tune() {
 /// Return free arena pages to the kernel — a few milliseconds, off the hot
 /// path, after a cycle that allocated a lot and freed it again.
 ///
-/// The call sites are the big cycles by name: a completed seal (both
-/// backup loops), `absorb_sweep`'s landing, `save_db`. Anywhere else and
-/// it is either noise or a hot-path cost; the rule is *after* the peak,
+/// The call sites are the big cycles by name: a completed seal
+/// (`common/src/init/backup.rs`), `absorb_sweep`'s landing. Anywhere else
+/// and it is either noise or a hot-path cost; the rule is *after* the peak,
 /// never during it.
 ///
 /// A no-op off linux-gnu, like [`tune`].

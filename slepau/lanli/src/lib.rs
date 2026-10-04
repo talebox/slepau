@@ -60,22 +60,29 @@ pub mod when;
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.
 pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }
 
-/// Key files for the tokens the tests mint — `auth::validate::KP` panics
+/// Where lanli's vector sidecars live: `<home>/cache/lanli/`
+/// ([`common::home::cache`]). Derived bytes — a rebuild at inference cost —
+/// so a deletion cannot hurt and "what may go on a full disk" is one
+/// folder's answer. The models' own names are composed inside it
+/// ([`smuni::vectors::VectorFile::in_dir`]), and the compaction's scratch
+/// keeps them company: the rename it ends with never crosses a filesystem.
+pub(crate) fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli") }
+
+/// Key files for the tokens the tests mint — [`auth::validate::KP`] panics
 /// without them, and a fresh clone has none. tavla grows its own for the
 /// same reason (`tavla::lifecycle`): auth's `test_env` is `pub(crate)`
 /// over there. Sessions are not minted with this pair any more: the box
 /// key and record behind a member's cookie live in [`test_env`].
 ///
-/// **One pair per test process**, which is why it lives here and not in
-/// each test module. The pair goes in this process's own leaf under the
-/// repo's gitignored `.tmp/test_lanli_keys`
-/// ([`common::test_env::process_dir`], the same folder [`test_env::init`]
-/// fills): a fixed path had every process of a nextest run (one process per
-/// test, docs/testing.md) rewriting the pair the others were signing with.
-/// Two `Once`s writing two pairs can still interleave — `K_PUBLIC` from the
-/// second, `K_SECRET` from the first — and `KP` then holds halves of
-/// different keys for the life of the process: every token it signs verifies
-/// against nothing, and every door reads the asker as `public`.
+/// **One pair per test process, in that process's own home.** A shared
+/// folder had every process of a nextest run (one process per test,
+/// docs/testing.md) rewriting the pair the others were signing with: two
+/// `Once`s writing two pairs can still interleave — `public.k` from the
+/// second, `secret.k` from the first — and `KP` then holds halves of
+/// different keys for the life of the process, so every token it signs
+/// verifies against nothing and every door reads the asker as `public`.
+/// [`common::test_env::log_db`] is what makes the home this process's own,
+/// and it runs first so both files land inside it.
 #[cfg(test)]
 pub(crate) fn test_keys() {
 	static ONCE: std::sync::Once = std::sync::Once::new();
@@ -84,25 +91,11 @@ pub(crate) fn test_keys() {
 			keys::{AsymmetricKeyPair, Generate},
 			version4::V4,
 		};
-		let dir = test_keys_dir();
+		common::test_env::log_db();
 		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
-		std::fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
-		std::fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
+		std::fs::write(common::home::file("public.k"), kp.public.as_bytes()).unwrap();
+		std::fs::write(common::home::file("secret.k"), kp.secret.as_bytes()).unwrap();
 	});
-}
-
-/// The one `.tmp/test_lanli_keys/<pid>-<start>/` folder this test process
-/// owns — shared by [`test_keys`] and [`test_env::init`], so the token
-/// keypair, the node key and the record always land together. One tag, one
-/// folder per process; the next run of either sweeps it once this process is
-/// gone (one process per test under nextest, docs/testing.md).
-#[cfg(test)]
-pub(crate) fn test_keys_dir() -> std::path::PathBuf {
-	common::test_env::process_dir("test_lanli_keys")
 }
 
 /// Where media listens, if this box knows: `LANLI_KURJI_URL`, `KURJI_URL`

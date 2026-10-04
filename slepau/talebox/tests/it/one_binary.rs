@@ -200,7 +200,7 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 		"chunk's spine is on disk"
 	);
 	assert!(
-		node.dir.join("media/spine.redb").is_file(),
+		node.dir.join("kurji.spine.redb").is_file(),
 		"kurji's spine is on disk"
 	);
 	let pool = pool::Pool::open_at(
@@ -243,7 +243,6 @@ fn a_head_from_the_future_stops_the_whole_node() {
 	};
 
 	let dir = TmpDir::new("future", "head");
-	fs::create_dir_all(dir.join("vreji_db")).unwrap();
 	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
 
 	// A head this build's node key signs happily, naming a manifest from a
@@ -281,30 +280,16 @@ fn a_head_from_the_future_stops_the_whole_node() {
 	fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
 	fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
 
-	// No chunk.db.json, so the pool head is what it would boot from
+	// No savefile and no spine, so the pool head is what it would boot from.
+	// The home is `dir`: one name, and every path the box writes is under it.
 	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env("K_PUBLIC", p("public.k"))
-		.env("K_SECRET", p("secret.k"))
-		.env("K_FAMILY", p("family.k"))
-		.env("K_NODE", p("node.k"))
-		.env("REVOKED_PATH", p("revoked.json"))
-		.env("DEVICES_PATH", p("devices.json"))
-		.env("DB_PATH_LOG", p("vreji_db"))
-		.env("POOL_FOLDER", p("pool"))
+		.env("TALEBOX_DATA", dir.as_os_str())
 		.env("TALEBOX_BINARY", p("talebox"))
 		.env("TALEBOX_FIRST_BOOT", "0")
 		.env("TALEBOX_WEB", "0")
 		.env("AUTH_SOCKET", format!("127.0.0.1:{}", free_port()))
-		.env("AUTH_DB_PATH", p("auth.db.json"))
-		.env("AUTH_CACHE_PATH", p("auth.cache.json"))
 		.env("CHUNK_SOCKET", format!("127.0.0.1:{}", free_port()))
-		.env("CHUNK_DB_PATH", p("chunk.db.json"))
-		.env("CHUNK_CACHE_PATH", p("chunk.cache.json"))
 		.env("KURJI_SOCKET", format!("127.0.0.1:{}", free_port()))
-		.env("KURJI_DB_PATH", p("kurji.db.json"))
-		.env("KURJI_CACHE_PATH", p("kurji.cache.json"))
-		.env("KURJI_MEDIA_FOLDER", p("media"))
-		.env("KURJI_CACHE_FOLDER", p("media_cache"))
 		.env("VREJI_SOCKET", format!("127.0.0.1:{}", free_port()))
 		.output()
 		.expect("talebox to run");
@@ -316,8 +301,8 @@ fn a_head_from_the_future_stops_the_whole_node() {
 		"and it must say why: {text}"
 	);
 	assert!(
-		!dir.join("chunk.db.json").exists(),
-		"nothing was written over that head"
+		!common::spine::initialized_at(&dir.join("chunk.spine.redb")),
+		"nothing was written over that head: the box never booted empty"
 	);
 }
 
@@ -374,7 +359,7 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 	let b3 = field(&text, "b3");
 	let blob = node
 		.dir
-		.join("media")
+		.join("kurji")
 		.join("blobs")
 		.join(&b3[0..2])
 		.join(&b3[2..4])
@@ -467,28 +452,35 @@ fn a_notes_image_survives_the_gallery_and_collects_when_the_note_lets_go() {
 }
 
 #[test]
-fn a_missing_prefix_is_a_refusal_not_a_shared_db() {
-	// One DB_PATH for every service is the failure mode of one env, and
-	// it is silent unless something looks for it. `check_collisions`
-	// looks; the binary refuses to boot on it.
-	let dir = TmpDir::new("clash", "db_path");
+fn a_missing_prefix_is_a_refusal_not_a_shared_socket() {
+	// One socket for every service is the failure mode of one env, and it is
+	// silent unless something looks for it: unset, every service takes
+	// `Conf`'s own `0.0.0.0:4000` and the box fights itself for one bind.
+	// `check_collisions` looks; the binary refuses to boot on it.
+	//
+	// It used to be `DB_PATH` this cell pointed at one file for everybody —
+	// that cannot collide any more, because no name decides a path: every one
+	// of them is the box's home plus a name (`common::home`), and the home is
+	// one value.
+	let dir = TmpDir::new("clash", "socket");
 
 	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
-		.env("DB_PATH", dir.join("everyones.db.json"))
-		.env("CACHE_PATH", dir.join("everyones.cache.json"))
-		.env("DB_PATH_LOG", dir.join("vreji_db"))
-		.env("POOL_FOLDER", dir.join("pool"))
+		.env("TALEBOX_DATA", dir.as_os_str())
 		.env("TALEBOX_BINARY", dir.join("talebox"))
 		.env("TALEBOX_FIRST_BOOT", "0")
-		.env("K_PUBLIC", dir.join("public.k"))
-		.env("K_SECRET", dir.join("secret.k"))
+		.env("SOCKET", "127.0.0.1:4321")
+		.env_remove("AUTH_SOCKET")
+		.env_remove("CHUNK_SOCKET")
+		.env_remove("KURJI_SOCKET")
+		.env_remove("TAVLA_SOCKET")
+		.env_remove("VREJI_SOCKET")
 		.output()
 		.expect("talebox to run");
 
 	assert!(!out.status.success(), "it must not boot");
 	let text = String::from_utf8_lossy(&out.stderr);
 	assert!(
-		text.contains("would both use DB_PATH"),
+		text.contains("SOCKET"),
 		"and it must say which name and which two services: {text}"
 	);
 }

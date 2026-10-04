@@ -29,24 +29,27 @@ use std::{
 
 use crate::{utils::MutexRecover, vreji::RecordValues};
 
-/// The repo's gitignored scratch root, `<repo>/.tmp/` — [`LOG_BASE`], every
+/// The repo's gitignored scratch root, `<repo>/.tmp/` — [`HOME_BASE`], every
 /// [`TmpDir::new_disk`] folder and every [`process_dir`] hang off it.
 /// `CARGO_MANIFEST_DIR` is *this* crate's at compile time, so the path is
 /// the repo's no matter which crate calls.
 const TMP_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp");
 
-/// Where the workspace's test logs live — **one folder per test binary and
-/// process**, under the repo's [`TMP_BASE`].
-pub const LOG_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_log");
+/// Where the workspace's test homes live — **one folder per test binary and
+/// process**, under the repo's [`TMP_BASE`]. A test's home is where the box
+/// it is driving writes everything: the log ([`crate::home::local`]`("vreji")`),
+/// the spines, the pool, the keys.
+pub const HOME_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_log");
 
-/// [`LOG_BASE`] plus this binary's own name and this process's token —
-/// because [`log_db`] *empties* the folder once per process, and the folder
-/// used to be shared by everything wearing the same name.
+/// A test's home: [`HOME_BASE`] plus this binary's own name and this
+/// process's token — because [`log_db`] *empties* the folder once per
+/// process, and the folder used to be shared by everything wearing the same
+/// name.
 ///
 /// chunk, auth, tavla, vreji and common all call [`log_db`]; cargo runs
 /// their binaries back to back but a human (or CI, or a parallel agent)
 /// runs several at once — and under `cargo nextest` *one binary* is many
-/// processes at once. Two processes sharing a folder wipe each other's
+/// processes at once. Two processes sharing a home wipe each other's
 /// records mid-run. The symptom is whatever the racing test happened to be
 /// asserting — ten `vreji::ends` failures from a change that touched two
 /// unrelated files, green on a re-run — which is the same shape as kurji's
@@ -55,7 +58,7 @@ pub const LOG_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_lo
 ///
 /// The exe's file name, not `CARGO_PKG_NAME`: that macro would expand to
 /// `common` for every caller, since this code is compiled once, here.
-fn log_dir() -> &'static Path {
+fn home_dir() -> &'static Path {
 	static DIR: OnceLock<PathBuf> = OnceLock::new();
 	DIR.get_or_init(|| {
 		let who = std::env::current_exe()
@@ -68,9 +71,15 @@ fn log_dir() -> &'static Path {
 
 static LOG: Once = Once::new();
 
-/// Points `DB_PATH_LOG` at [`LOG_DIR`], empty, with the `main` file
+/// Points `TALEBOX_DATA` at [`home_dir`], empty, with the `main` file
 /// sonnerie insists on, and makes log writes land *before the call that
 /// made them returns*.
+///
+/// **One name, one folder.** It used to set `DB_PATH_LOG` alone, in a
+/// process that read a dozen per-path names; now it names the home and
+/// everything the box writes — the log, the spines, the pool, the keys, the
+/// registries — lands under it, which is what a real box does and what a
+/// test should be exercising.
 ///
 /// Three properties, each one a bug that happened:
 ///
@@ -86,20 +95,20 @@ static LOG: Once = Once::new();
 ///   with no runtime writes inline anyway. [`crate::vreji::log_inline`]
 ///   makes both cases the same deterministic one.
 ///
-/// Call it from the crate's test bootstrap, *before* anything logs:
-/// records written earlier go wherever the dev environment points.
+/// Call it from the crate's test bootstrap, *before* anything logs: records
+/// written earlier go wherever the dev home points.
 pub fn log_db() -> &'static Path {
 	LOG.call_once(|| {
-		let dir = log_dir();
+		let dir = home_dir();
 		fs::remove_dir_all(dir).ok();
 		fs::create_dir_all(dir)
 			.unwrap_or_else(|err| panic!("can't make {}: {err}", dir.display()));
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("DB_PATH_LOG", dir) };
+		unsafe { std::env::set_var("TALEBOX_DATA", dir) };
 		crate::sonnerie::init();
 		crate::vreji::log_inline();
 	});
-	log_dir()
+	home_dir()
 }
 
 /// [`log_db`], plus the stamp to hand [`logged_since`]: take it *before*
@@ -189,7 +198,7 @@ impl TmpDir {
 	/// pools, DBs, media folders, a sonnerie log — so one kept behind for a
 	/// post-mortem costs disk, not memory. `CARGO_MANIFEST_DIR` is *this*
 	/// crate's at compile time, so the path is the repo's `.tmp/` no matter
-	/// which crate calls — the same trick [`LOG_BASE`] uses.
+	/// which crate calls — the same trick [`HOME_BASE`] uses.
 	pub fn new_disk(prefix: &str, test: &str) -> Self {
 		Self::at(PathBuf::from(TMP_BASE), prefix, test)
 	}

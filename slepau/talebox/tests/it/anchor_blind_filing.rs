@@ -126,10 +126,14 @@ impl Drop for Librarian {
 /// Boots the real lanli against `box_`'s media, with this cell's config.
 /// `extra` pairs override the defaults; every name is set both bare and
 /// `LANLI_`-prefixed (the config file documents both spellings).
+///
+/// **The librarian runs in the box's own home** — `TALEBOX_DATA` is
+/// `box_.dir`. Every path it writes is that home plus a name
+/// (`common::home`): its savefile (`lanli.db.json`), its spine, its vector
+/// cache under `cache/lanli/`, its log. That is also what puts the box's
+/// `knobs.json` in front of it, which is how [`judging`] hands it a model.
 fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 	let port = node::free_port();
-	let p = |n: &str| box_.file(n).to_string_lossy().into_owned();
-	std::fs::create_dir_all(box_.file("lanli_back")).ok();
 	let log = box_.file("lanli.log");
 	let out = std::fs::File::create(&log).unwrap();
 	let err = out.try_clone().unwrap();
@@ -147,19 +151,18 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		.env("LANLI_BLIND_SERVE", "1")
 		.env("LOG_LEVEL", "debug")
 		.env("RATE_LIMIT_FACTOR", "1000")
-		.env("K_PUBLIC", p("public.k"))
-		.env("K_SECRET", p("secret.k"));
+		.env("TALEBOX_DATA", box_.dir.as_os_str());
 
 	// The parent test process runs under the dev env (KURJI_SOCKET and
 	// friends point at the dev lane) — scrub every name this child reads
-	// before setting the ones this cell means. The models are not here to
-	// scrub: a cell points them at its stub by writing the box's Models
-	// list (`judging`, `node::models`).
+	// before setting the ones this cell means. There are no paths in here:
+	// every path is `TALEBOX_DATA` plus a name, so the ambient environment
+	// has nothing left to move. The models are not here to scrub either: a
+	// cell points them at its stub by writing the box's Models list
+	// (`judging`, `node::models`).
 	for k in [
 		"SOCKET",
 		"URL",
-		"DB_PATH",
-		"CACHE_PATH",
 		"KURJI_SOCKET",
 		"KURJI_URL",
 		"SWEEP_SECS",
@@ -171,32 +174,14 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		"LISTING_CAP",
 		"NEAR_DUP_BITS",
 		"BLOB_MAX",
-		"POOL_FOLDER",
-		"K_FAMILY",
-		"K_NODE",
-		"DB_PATH_LOG",
 	] {
 		cmd.env_remove(k);
 		cmd.env_remove(format!("LANLI_{k}"));
 	}
 
-	std::fs::create_dir_all(box_.file("lanli_vreji_db")).ok();
 	let mut pairs: Vec<(String, String)> = vec![
 		("SOCKET".into(), format!("127.0.0.1:{port}")),
 		("URL".into(), format!("http://127.0.0.1:{port}")),
-		("DB_PATH".into(), p("lanli.db.json")),
-		("CACHE_PATH".into(), p("lanli.cache.json")),
-		// A pool and a log of its own (as `lanli::lanli_at` gives its
-		// librarian): with the dev lane's pool inherited, a fresh librarian
-		// wakes up with the previous run's judgment cache — and a cell that
-		// counts calls counts none.
-		("POOL_FOLDER".into(), p("lanli_pool")),
-		("K_FAMILY".into(), p("lanli_family.k")),
-		("K_NODE".into(), p("lanli_node.k")),
-		// The record in force, so the box's box-signed cookies verify here
-		// (`auth::session`). The fed itself is linked in below, live.
-		("K_ROOT_PUB".into(), p("root.pub")),
-		("DB_PATH_LOG".into(), p("lanli_vreji_db")),
 		(
 			"KURJI_URL".into(),
 			format!("http://127.0.0.1:{}", box_.ports.kurji),
@@ -216,12 +201,6 @@ fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 		cmd.env(k, v);
 		cmd.env(format!("LANLI_{k}"), v);
 	}
-	// The librarian keeps its own pool; the box's record is linked into it,
-	// live, so an epoch signed later is read rather than copied stale.
-	let fed = box_.file("lanli_pool/fed");
-	std::fs::create_dir_all(box_.file("lanli_pool")).unwrap();
-	std::fs::remove_dir_all(&fed).ok();
-	std::os::unix::fs::symlink(box_.file("pool/fed"), &fed).unwrap();
 
 	let child = cmd.spawn().expect("the librarian to start");
 	Librarian { child, port, log }
@@ -1145,8 +1124,12 @@ fn a_lost_savefile_rebuilds_identical_facets() {
 	);
 	drop(l); // killed, never graceful — the savefile is simply gone
 
+	// Two things, and only two, can hold a sweep's work outside the spine:
+	// the pre-spine savefile, and the derived bytes it can rebuild — the
+	// vector sidecars under `cache/lanli/`. Between them they are the whole
+	// of what this promise is about, so both go.
 	std::fs::remove_file(box_.file("lanli.db.json")).ok();
-	std::fs::remove_file(box_.file("lanli.cache.json")).ok();
+	std::fs::remove_dir_all(box_.file("cache/lanli")).ok();
 
 	let l = librarian(&box_, &[]);
 	wait_uniques(&l, &cookie, 4);

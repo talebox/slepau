@@ -69,18 +69,17 @@ use crate::{
 };
 
 lazy_static! {
-	/// Where auth publishes the registry — beside `revoked.json` and
-	/// `devices.json`, for the same reason: `keys/` is the one folder every
-	/// slepau already resolves identically.
-	pub static ref PUSH_PATH: String =
-		env::var("PUSH_PATH").unwrap_or_else(|_| "keys/push.json".into());
-
 	/// One wake per endpoint per this many seconds.
 	pub static ref DEBOUNCE_SECS: u64 = env::var("PUSH_DEBOUNCE_SECS")
 		.ok()
 		.and_then(|v| v.parse().ok())
 		.unwrap_or(300);
 }
+
+/// Where auth publishes the registry — flat in the box's home
+/// ([`crate::home::file`]), beside `revoked.json` and `devices.json`,
+/// which every slepau resolves for the same reason.
+pub fn path() -> std::path::PathBuf { crate::home::file("push.json") }
 
 /// How long we'll wait on a distributor before giving up on this wake.
 ///
@@ -179,10 +178,12 @@ fn reload(cache: &mut Cache, path: &str, mtime: Option<SystemTime>) {
 /// waits for the mtime to move, and only a moved mtime takes the write
 /// lock: a quiet registry answers under the read lock, so the pings of a
 /// burst don't queue behind one another for a file that didn't change.
-pub fn registrations() -> Vec<Registration> { registrations_at(PUSH_PATH.as_str()) }
+pub fn registrations() -> Vec<Registration> {
+	registrations_at(&path().to_string_lossy())
+}
 
 /// [`registrations`] with the path in hand — the seam the cache cells drive,
-/// so one test's scratch file is never another's `PUSH_PATH`.
+/// so one test's scratch file is never another's registry.
 fn registrations_at(path: &str) -> Vec<Registration> {
 	let mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
 	{

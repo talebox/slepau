@@ -14,13 +14,11 @@ AUTH_SOCKET="0.0.0.0:4001"
 AUTH_URL="http://localhost:4001"
 AUTH_POOL_DATASET="auth"
 AUTH_DB_PATH=".tmp/node/auth.db.json"
-AUTH_CACHE_PATH=".tmp/node/auth.cache.json"
 
 CHUNK_SOCKET="0.0.0.0:4002"
 CHUNK_URL="http://localhost:4002"
 CHUNK_POOL_DATASET="chunk"
 CHUNK_DB_PATH=".tmp/node/chunk.db.json"
-CHUNK_CACHE_PATH=".tmp/node/chunk.cache.json"
 
 # kurji, once `media`. The dataset and the DB, cache and backup names
 # moved with the service: the clean-install rule means no box in the field
@@ -31,7 +29,6 @@ KURJI_SOCKET="0.0.0.0:4003"
 KURJI_URL="http://localhost:4003"
 KURJI_POOL_DATASET="kurji"
 KURJI_DB_PATH=".tmp/node/kurji.db.json"
-KURJI_CACHE_PATH=".tmp/node/kurji.cache.json"
 KURJI_MEDIA_FOLDER=".tmp/node/media"
 KURJI_CACHE_FOLDER=".tmp/node/media_cache"
 
@@ -56,12 +53,10 @@ TAVLA_DATA_FOLDER=".tmp/node/tavla"
 SAMN_SOCKET="0.0.0.0:4005"
 SAMN_URL="http://localhost:4005"
 SAMN_DB_PATH=".tmp/node/samn.db.json"
-SAMN_CACHE_PATH=".tmp/node/samn.cache.json"
 
 ZARCI_SOCKET="0.0.0.0:4007"
 ZARCI_URL="http://localhost:4007"
 ZARCI_DB_PATH=".tmp/node/zarci.db.json"
-ZARCI_CACHE_PATH=".tmp/node/zarci.cache.json"
 
 # Optional too, but front-routed (config/routes.toml [front].slepau): the
 # built-in door proxies /lanli/* and /progra/* to these sockets, so they
@@ -71,7 +66,6 @@ ZARCI_CACHE_PATH=".tmp/node/zarci.cache.json"
 LANLI_SOCKET="0.0.0.0:4009"
 LANLI_URL="http://localhost:4009"
 LANLI_DB_PATH=".tmp/node/lanli.db.json"
-LANLI_CACHE_PATH=".tmp/node/lanli.cache.json"
 # The librarian's models are the same keeper's list: the look asks
 # `models.quick`, the judgments `models.judge`, the listens `models.hear`, the
 # vectors `models.embed` — a binding with nothing behind it means that job
@@ -81,7 +75,6 @@ LANLI_CACHE_PATH=".tmp/node/lanli.cache.json"
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_URL="http://localhost:4010"
 PROGRA_DB_PATH=".tmp/node/progra.db.json"
-PROGRA_CACHE_PATH=".tmp/node/progra.cache.json"
 
 # One pool for the box, five datasets inside it (named after each
 # service's DB_PATH). This is M3's collapse.

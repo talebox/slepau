@@ -1257,12 +1257,11 @@ mod tests {
 		SocketCtx,
 		broadcast::Receiver<ResourceMessage>,
 	) {
-		// Keep test vreji logging out of the dev database
+		// The home first: test vreji logging stays out of the dev database, and
+		// enrolments out of whatever registry the dev box reads — the box's own
+		// home is emptied once per process, so the table is wiped before any
+		// test in this binary can enrol into it.
 		crate::test_env::log_db();
-		// …and enrolled devices out of the dev box's keys/. Here rather than
-		// in the signing tests alone, so the file is wiped before any test in
-		// this binary can enrol into it.
-		crate::test_env::devices();
 
 		let (tx_resource, rx_resource) = broadcast::channel(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
@@ -3775,7 +3774,6 @@ mod tests {
 
 	#[test]
 	fn a_pocket_bundle_spools_and_a_receipt_clears_it() {
-		crate::test_env::pocket();
 		let (db, ctx, _rx) = test_setup();
 		let key = DeviceKey::mint();
 		let now = common::utils::get_secs();
@@ -3821,7 +3819,6 @@ mod tests {
 
 	#[test]
 	fn the_blobs_arm_takes_nothing_a_box_with_no_pool_could_hold() {
-		crate::test_env::pocket();
 		let (db, ctx, _rx) = test_setup();
 		let r = dispatch(
 			union_msg("union/blobs", &Bundle {

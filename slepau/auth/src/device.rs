@@ -25,8 +25,8 @@
 
 use std::{
 	collections::{BTreeMap, HashMap},
-	env, fs,
-	path::Path,
+	fs,
+	path::PathBuf,
 	sync::RwLock,
 	time::SystemTime,
 };
@@ -35,13 +35,11 @@ use common::utils::{LockRecover, get_secs};
 use lazy_static::lazy_static;
 use log::error;
 
-lazy_static! {
-	/// Where the registry lives — beside `revoked.json`, for the same
-	/// reason: `keys/` is the one folder every slepau already resolves
-	/// identically.
-	pub static ref DEVICES_PATH: String =
-		env::var("DEVICES_PATH").unwrap_or_else(|_| "keys/devices.json".into());
-}
+/// Where the registry lives: `<home>/devices.json` ([`common::home::file`]),
+/// flat in the box's home beside `revoked.json` — every slepau on the box
+/// resolves it identically, and that is now one rule in one place rather
+/// than a folder each of them agreed about by spelling.
+fn path() -> PathBuf { common::home::file("devices.json") }
 
 /// Most devices we keep per member.
 ///
@@ -68,14 +66,12 @@ lazy_static! {
 fn reload(cache: &mut Cache, now: u64, force: bool) {
 	cache.checked = now;
 
-	let mtime = fs::metadata(DEVICES_PATH.as_str())
-		.and_then(|m| m.modified())
-		.ok();
+	let mtime = fs::metadata(path()).and_then(|m| m.modified()).ok();
 	if !force && mtime == cache.mtime {
 		return;
 	}
 
-	match fs::read(DEVICES_PATH.as_str()) {
+	match fs::read(path()) {
 		Ok(bytes) => match serde_json::from_slice::<HashMap<String, String>>(&bytes) {
 			Ok(table) => {
 				cache.mtime = mtime;
@@ -83,7 +79,7 @@ fn reload(cache: &mut Cache, now: u64, force: bool) {
 			},
 			// Keep whatever we already knew and retry on the next change: a
 			// corrupt file must not silently un-name everybody's devices.
-			Err(err) => error!("Parsing {}: {err}", DEVICES_PATH.as_str()),
+			Err(err) => error!("Parsing {}: {err}", path().display()),
 		},
 		Err(_) => {
 			cache.mtime = mtime;
@@ -157,14 +153,14 @@ pub fn refresh() {
 /// the caller has already recorded the device in the DB, which is the
 /// source of truth this file is only a projection of.
 pub fn publish(table: BTreeMap<String, String>) {
-	let path = DEVICES_PATH.as_str();
-	if let Some(parent) = Path::new(path).parent() {
+	let file = path();
+	if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
 		fs::create_dir_all(parent).ok();
 	}
-	let tmp = format!("{path}.tmp");
+	let tmp = file.with_extension("json.tmp");
 	let data = serde_json::to_string(&table).unwrap();
-	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, path)) {
-		error!("Writing {path}: {err}");
+	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, &file)) {
+		error!("Writing {}: {err}", file.display());
 		return;
 	}
 	let mut cache = CACHE.wlock();
@@ -182,18 +178,18 @@ pub fn enroll(device: &str, user: &str) {
 	reload(&mut cache, get_secs(), true);
 	cache.table.insert(device.to_owned(), user.to_owned());
 	let table: BTreeMap<&String, &String> = cache.table.iter().collect();
-	let path = DEVICES_PATH.as_str();
-	if let Some(parent) = Path::new(path).parent() {
+	let file = path();
+	if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
 		fs::create_dir_all(parent).ok();
 	}
-	let tmp = format!("{path}.tmp");
+	let tmp = file.with_extension("json.tmp");
 	let data = serde_json::to_string(&table).unwrap();
-	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, path)) {
-		error!("Writing {path}: {err}");
+	if let Err(err) = fs::write(&tmp, &data).and_then(|()| fs::rename(&tmp, &file)) {
+		error!("Writing {}: {err}", file.display());
 		return;
 	}
 	// Ours now, so the next read doesn't have to go to disk to agree
-	cache.mtime = fs::metadata(path).and_then(|m| m.modified()).ok();
+	cache.mtime = fs::metadata(path()).and_then(|m| m.modified()).ok();
 }
 
 /// Is this a device key at all? 32 bytes, hex — the shape

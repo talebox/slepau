@@ -27,10 +27,11 @@ use crate::{node, tmp::TmpDir};
 
 fn tmp(name: &str) -> TmpDir { TmpDir::new("doc", name) }
 
-/// The binary, with every key and the pool pointed inside `dir`.
+/// The binary, with its home — and so every key and the pool — pointed
+/// inside `dir`.
 ///
-/// `env_clear` (inside `node::cli`) because the dev shell exports `K_FAMILY`
-/// and friends at the repo's own `keys/` — a test that signed a placement
+/// `env_clear` (inside `node::cli`) because the dev shell's own
+/// `TALEBOX_DATA` names the repo's real box — a test that signed a placement
 /// doc there would be a test that federated the developer's laptop. This
 /// used to be the only runner of four that cleared; now they all share one
 /// (docs/dedup_2026-08-30.md 1.5).
@@ -730,13 +731,14 @@ fn checkout_fences_the_node_running_here_before_it_returns() {
 		.next()
 		.cloned()
 		.expect("first boot named this box");
-	// The dataset this box's chunk seals under: a bare name, and a `write`
-	// line in the doc below names this box as the pen for it.
+	// The dataset this box's chunk seals under: the service's own name,
+	// which is what the `write` line in the doc below names this box as the
+	// pen for. `{SVC}_POOL_DATASET` used to set it; no environment decides
+	// it any more (`Conf::pool_dataset` is the service's name), so there is
+	// nothing to point at and nothing that could disagree with the doc.
 	let dataset = "chunk".to_string();
 	box_.shut_down();
-	let box_ = node::Spawn::again(&box_)
-		.env("CHUNK_POOL_DATASET", &dataset)
-		.start();
+	let box_ = node::Spawn::again(&box_).start();
 	box_.waits_up();
 	let cookie = node::login_super(&box_);
 	node::write_note(&box_, &cookie, "# Before the pen moves\n");

@@ -64,7 +64,11 @@ fn tmp(name: &str) -> TmpDir { TmpDir::new("release", name) }
 /// the node open the *same* pool), and `<dir>/talebox` pointing at the
 /// binary under test.
 fn scaffold(dir: &Path) {
-	for sub in ["vreji_db", "media", "media_cache", "dist"] {
+	// The box's own folders, spelled the way `common::home` names them:
+	// the log under `vreji/`, kurji's originals under `kurji/` and its
+	// derived renders under `cache/kurji/`, and the dist the door answers
+	// paths from.
+	for sub in ["vreji", "kurji", "cache/kurji", "dist"] {
 		fs::create_dir_all(dir.join(sub)).unwrap();
 	}
 	// sonnerie wants an (empty) main db file to exist before anything can
@@ -72,7 +76,7 @@ fn scaffold(dir: &Path) {
 	// node old enough to have promoted a build has therefore always had
 	// one, which is what lets the crash-loop path write its record before
 	// any service has started.
-	fs::write(dir.join("vreji_db/main"), "").unwrap();
+	fs::write(dir.join("vreji/main"), "").unwrap();
 	let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
 	fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
 	fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
@@ -235,7 +239,7 @@ fn boots(dir: &Path) -> Boots {
 /// log. `None` when it never wrote one. `pub(crate)` because `durable_ack.rs`
 /// asks a box that is still up the same question — its shortfall, its scrub.
 pub(crate) fn record(dir: &Path, key: &str) -> Option<[u64; 5]> {
-	let db = sonnerie::DatabaseReader::new(&dir.join("vreji_db")).ok()?;
+	let db = sonnerie::DatabaseReader::new(&dir.join("vreji")).ok()?;
 	let last = db.get(key).into_iter().last()?;
 	Some([
 		last.get::<u64>(0),
@@ -509,7 +513,7 @@ fn the_channel_moves_and_the_node_updates_itself() {
 		"chunk's spine is on disk"
 	);
 	assert!(
-		dir.join("media/spine.redb").is_file(),
+		dir.join("kurji.spine.redb").is_file(),
 		"kurji's spine is on disk"
 	);
 	let pool = open_pool(&dir);
@@ -678,11 +682,12 @@ fn a_nudge_ends_the_wait_for_the_next_tick() {
 /// *"A deliberately broken build rolls back without a human, and the
 /// vreji record says so."*
 ///
-/// The broken build is this binary, given an env it refuses: one
-/// unprefixed `DB_PATH` for five services, which `check_collisions`
-/// refuses to boot on. That is a real boot failure of the real binary, three times
-/// inside the grace window — the supervisor's own definition of a
-/// crash-loop — and the kept build is a stand-in that says it ran.
+/// The broken build is this binary, given an env it refuses: a bare
+/// `SOCKET` with no per-service prefix, which would have five carried
+/// services bind one port and `check_collisions` refuses to boot on. That
+/// is a real boot failure of the real binary, three times inside the grace
+/// window — the supervisor's own definition of a crash-loop — and the kept
+/// build is a stand-in that says it ran.
 ///
 /// Seeded: `<dir>/talebox.prev` and the `previous` field, which is what a
 /// promote leaves behind. The crash-loop itself is not seeded.
@@ -771,26 +776,25 @@ fn a_crash_looping_build_rolls_itself_back_and_the_record_says_so() {
 }
 
 /// One start of the real binary that runs the supervisor step and nothing
-/// after it. The env is one the node refuses — one `DB_PATH` for five
-/// services, which `check_collisions` refuses to boot on — so the process marks
-/// its boot, finishes any flip the last process left half-done, decides
-/// about a rollback, and then dies where the services would have started.
-/// The crash-loop test's own ladder, shared with the crash-window ones.
+/// after it. The env is one the node refuses — a bare `SOCKET`, so all five
+/// carried services would bind one port and `check_collisions` refuses the
+/// boot — so the process marks its boot, finishes any flip the last process
+/// left half-done, decides about a rollback, and then dies where the
+/// services would have started. The crash-loop test's own ladder, shared
+/// with the crash-window ones.
+///
+/// It is deliberately **not** [`node::env_for`]: the refusal has to be the
+/// whole of what this process is told, and a table that gives every service
+/// its own port is the opposite of that.
 fn supervisor_only_boot(dir: &Path, extra: &[(&str, &str)]) -> Output {
-	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
 	let mut cmd = Command::new(env!("CARGO_BIN_EXE_talebox"));
 	cmd
-		.env("TALEBOX_BINARY", p("talebox"))
+		// The box's home: one name, and every path comes off it.
+		.env("TALEBOX_DATA", dir)
+		.env("TALEBOX_BINARY", dir.join("talebox"))
 		.env("TALEBOX_FIRST_BOOT", "0")
-		.env("DB_PATH_LOG", p("vreji_db"))
-		.env("POOL_FOLDER", p("pool"))
-		.env("K_FAMILY", p("family.k"))
-		.env("K_NODE", p("node.k"))
-		.env("K_PUBLIC", p("public.k"))
-		.env("K_SECRET", p("secret.k"))
-		// The refusal: one DB_PATH, five services
-		.env("DB_PATH", p("everyones.db.json"))
-		.env("CACHE_PATH", p("everyones.cache.json"));
+		// The refusal: one `SOCKET`, five services.
+		.env("SOCKET", "127.0.0.1:4000");
 	for (key, value) in extra {
 		cmd.env(key, value);
 	}

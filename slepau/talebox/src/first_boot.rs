@@ -42,7 +42,7 @@ use std::{
 
 use common::federation::{Doc, Fed};
 use pool::{
-	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, Pool, PoolError, PoolResult,
+	Pool, PoolError, PoolResult,
 	escrow::{Secrets, escrow_seal},
 };
 
@@ -87,7 +87,7 @@ pub fn run() -> PoolResult<()> {
 	// yet (the admin hadn't approved, or the box rebooted before the doc
 	// landed). Resume polling rather than re-asking the question.
 	if join::pending_file(&data_dir).is_file() {
-		default_config(&data_dir);
+		default_config();
 		ensure_paseto_keys()?;
 		let pool = ensure_pool()?;
 		println!();
@@ -166,13 +166,11 @@ pub fn run() -> PoolResult<()> {
 		// here" — and not "does one read back now": a doc on disk that cannot
 		// be verified must not found a new one over it (FED-2), so that box
 		// keeps today's road and `doc::bootstrap` refuses.
-		BootPath::AlreadySetup if !Fed::held_a_doc(&pool_root(&data_dir)) => {
-			Some(record_addrs()?)
-		},
+		BootPath::AlreadySetup if !Fed::held_a_doc(&pool_root()) => Some(record_addrs()?),
 		_ => None,
 	};
 
-	default_config(&data_dir);
+	default_config();
 	ensure_paseto_keys()?;
 	let pool = ensure_pool()?;
 
@@ -424,22 +422,18 @@ fn wait_at_the_door(
 #[cfg(test)]
 mod tests;
 
-/// Where the box lives. `TALEBOX_DATA` wins; otherwise `node/` beside the
-/// binary — the same name `config/talebox/prod.toml` uses, so a box
-/// booting under either comes to the same place.
+/// Where the box lives: **the home**, [`common::home::home`].
+///
+/// `TALEBOX_DATA` when a lane, a test or an operator says so; else
+/// `<the folder the binary is in>/node` in a release build (which is the
+/// name `config/talebox/prod.toml` used to spell in every path, now one
+/// name deciding them all); else `<workspace>/.tmp/node` in a debug one.
+/// The rule and its reasons live in `pool/src/home.rs` — one reader, and
+/// this is the node's spelling of it.
 ///
 /// `crate::doc` resolves against this too: the keys first boot writes here
 /// are the ones `talebox doc …` has to find in a later, plainer shell.
-pub fn data_dir() -> PathBuf {
-	std::env::var("TALEBOX_DATA")
-		.map(PathBuf::from)
-		.unwrap_or_else(|_| PathBuf::from("node"))
-}
-
-/// The same env defaulting `serve` gets, for the exit hatch: a pool
-/// subcommand has to find this box's own pool and keys, never mint a
-/// stranger's in the cwd.
-pub fn node_env() { default_config(&data_dir()); }
+pub fn data_dir() -> PathBuf { common::home::home() }
 
 /// **What this box knows about its own door** — the addresses its doc entry
 /// lists, where a peer dials it.
@@ -694,99 +688,39 @@ fn local_ips() -> Vec<std::net::IpAddr> {
 	sock.local_addr().map(|a| vec![a.ip()]).unwrap_or_default()
 }
 
-/// **One service's place on a box with no config file** — the file names it
-/// owns, and whether it owns any at all.
+/// **Every service this binary can carry**, in `serve::carried`'s order.
 ///
 /// This is the other half of `serve::Carried`: that is what the binary
-/// *builds* (its `#[cfg]`s, chosen by the crate's features), this is what a
-/// built service *needs* of the env. The two could disagree, and a release
-/// found out how: `scripts/build.nu` carries lanli and progra, neither had a
-/// row here, and both fell back to `Conf`'s own defaults — `0.0.0.0:4000` and
-/// `db.json` — so a person who did exactly what the Run page said
-/// (`chmod +x talebox && ./talebox`) watched the whole founding ceremony
-/// succeed and then the process refuse to boot (`serve::check_collisions`, 4
-/// collisions, audit B1).
+/// *builds* (its `#[cfg]`s, chosen by the crate's features), this is every
+/// name a build *could* build — and the two could disagree. A release found
+/// out how: `scripts/build.nu` carries lanli and progra, neither had a row
+/// anywhere, and both fell back to `Conf`'s own defaults (one socket for
+/// five services) so a person who did exactly what the Run page said
+/// (`chmod +x talebox && ./talebox`) watched the founding ceremony succeed
+/// and then the process refuse to boot, four collisions deep (audit B1).
 ///
-/// Sockets are not here: they come from [`DEFAULT_PORTS`]/[`OPTIONAL_PORTS`],
-/// generated from `config/routes.toml`, so a port moved in the one routing
-/// table moves here.
-struct ServiceDefaults {
-	/// The service, as `serve::Carried::name` — also its env prefix.
-	name: &'static str,
-	/// Whether it writes DB/cache/pool names of its own
-	/// (`serve::Carried::has_db`), restated because this table describes
-	/// services this build's features may not compile in.
-	has_db: bool,
-	/// The stem of its `*.db.json`/`*.cache.json` under the data dir, and the
-	/// pool dataset it seals under — one string, named outright
-	/// (docs/persistence.md, the naming note). `None` for a service with no
-	/// DB of its own.
-	stem: Option<&'static str>,
-}
-
-/// Every service [`crate::serve::carried`] can return, in its order, and the
-/// files it owns on a box with no config file.[^order]
+/// **What the row is for now.** It used to carry a stem and a `DB_PATH` per
+/// service; the paths are the home's (`common::home`), and a dataset is the
+/// service's own name, so the only thing left that a service needs from the
+/// environment is its **socket**. The row's job is therefore one assertion,
+/// made at the first call of [`default_config`]: every name here has a
+/// socket in [`DEFAULT_PORTS`]/[`OPTIONAL_PORTS`], which are generated from
+/// `config/routes.toml` — the one routing table — so a service added to a
+/// feature must be added to the table, and one deleted from it is caught
+/// here rather than at a port collision on a stranger's box.
 ///
 /// [^order]: the order is `carried`'s — auth, chunk, kurji, tavla, vreji, then
 /// the optional four by the feature that carries them.
-const SERVICE_DEFAULTS: &[ServiceDefaults] = &[
-	ServiceDefaults {
-		name: "auth",
-		has_db: true,
-		stem: Some("auth"),
-	},
-	ServiceDefaults {
-		name: "chunk",
-		has_db: true,
-		stem: Some("chunk"),
-	},
-	ServiceDefaults {
-		name: "kurji",
-		has_db: true,
-		stem: Some("kurji"),
-	},
-	// tavla's spine is `TAVLA_DATA_FOLDER/tavla.spine.redb` and it seals under
-	// the `tavla` dataset, so its pool name has to differ like every DB_PATH
-	// service's — and it keeps a DB_PATH it doesn't read, as it always has.
-	ServiceDefaults {
-		name: "tavla",
-		has_db: true,
-		stem: Some("tavla"),
-	},
-	// vreji's records are sonnerie's, under the shared DB_PATH_LOG.
-	ServiceDefaults {
-		name: "vreji",
-		has_db: false,
-		stem: None,
-	},
-	ServiceDefaults {
-		name: "samn",
-		has_db: true,
-		stem: Some("samn"),
-	},
-	ServiceDefaults {
-		name: "zarci",
-		has_db: true,
-		stem: Some("zarci"),
-	},
-	ServiceDefaults {
-		name: "lanli",
-		has_db: true,
-		stem: Some("lanli"),
-	},
-	ServiceDefaults {
-		name: "progra",
-		has_db: true,
-		stem: Some("progra"),
-	},
+const SERVICE_DEFAULTS: &[&str] = &[
+	"auth", "chunk", "kurji", "tavla", "vreji", "samn", "zarci", "lanli", "progra",
 ];
 
 /// **The table has to answer `serve::carried`** — every service this build
-/// builds, and every service a build *could* build, with files of its own and
-/// a socket in one of the two generated tables.
+/// builds, and every service a build *could* build, with a socket in one of
+/// the two generated tables.
 ///
 /// This is the loud half of the fix: a service `serve::carried` returns and
-/// [`SERVICE_DEFAULTS`] doesn't describe is a boot that refuses *after* the
+/// [`SERVICE_DEFAULTS`] doesn't name is a boot that refuses *after* the
 /// ceremony, which is exactly the failure nobody was told about (audit B1).
 /// It is asserted here, at the first call of [`default_config`], and again as
 /// a cell ([`tests::every_service_the_binary_can_carry_has_its_own_place`]);
@@ -794,145 +728,79 @@ const SERVICE_DEFAULTS: &[ServiceDefaults] = &[
 /// not, which is why the cell drives the table rather than `carried()` alone.
 fn check_defaults() {
 	for service in crate::serve::carried() {
-		let row = SERVICE_DEFAULTS.iter().find(|row| row.name == service.name);
 		assert!(
-			row.is_some_and(|row| row.has_db == service.has_db),
-			"serve::carried builds `{}` (has_db: {}) and SERVICE_DEFAULTS has no \
-			 matching row: it would boot on `Conf`'s own defaults \u{2014} `:4000` \
-			and `db.json` \u{2014} and collide with the front door. Add the row.",
-			service.name,
-			service.has_db
+			SERVICE_DEFAULTS.contains(&service.name),
+			"serve::carried builds `{}` and SERVICE_DEFAULTS has no row: it \
+			 would boot on `Conf`'s own defaults \u{2014} one socket for five \
+			 services \u{2014} and collide with the front door. Add the name.",
+			service.name
 		);
 	}
-	for row in SERVICE_DEFAULTS {
-		let socket = format!("{}_SOCKET", row.name.to_uppercase());
+	for service in SERVICE_DEFAULTS {
+		let socket = format!("{}_SOCKET", service.to_uppercase());
 		assert!(
 			DEFAULT_PORTS
 				.iter()
 				.chain(OPTIONAL_PORTS)
 				.any(|(name, _)| *name == socket),
-			"no socket default for `{}`: add it to config/routes.toml, the one \
-			 routing table both socket tables are generated from.",
-			row.name
+			"no socket default for `{service}`: add it to config/routes.toml, \
+			 the one routing table both socket tables are generated from."
 		);
 	}
 }
 
 /// Sets the per-service env defaults a fresh box needs, if they aren't
-/// already set by a config file. Prints what it chose.
+/// already set by a config file — and makes the folders a writer needs
+/// before it writes.
 ///
-/// Everything that differs per service carries the service prefix
-/// (`common::conf` resolves `{SERVICE}_{NAME}` first). The pool is one
-/// folder for the box; the datasets inside it are named after each
-/// service's `DB_PATH`, so they don't collide.
-fn default_config(data: &Path) {
+/// **Sockets are all that is left of it.** Everything that differs per
+/// service carries the service prefix (`common::conf` resolves
+/// `{SERVICE}_{NAME}` first) and a socket is the one such thing that is not
+/// a path: the paths come from the home ([`common::home`]), a dataset is the
+/// service's own name, and the box's own files are its home plus a name. Five
+/// per-service `_DB_PATH`s, five `_POOL_DATASET`s, `POOL_FOLDER`, `K_*`, the
+/// registries, the log folder and kurji's two folders all used to be set
+/// here; there is nothing left to disagree about, so there is nothing left to
+/// set.
+///
+/// The folders a writer needs *before* it writes are made here all the same
+/// — sonnerie creates `main` inside its folder rather than the folder, and
+/// kurji's uploads land inside `kurji/` — so a box that founds successfully
+/// has a home everything can write into.
+fn default_config() {
 	check_defaults();
-	let set = |name: &str, val: String| {
+	let set = |name: &str, val: &str| {
 		if std::env::var_os(name).is_none() {
 			// First boot is single-threaded: nothing reads the environment
 			// concurrently until the services spawn, well after this.
-			unsafe { std::env::set_var(name, &val) };
+			unsafe { std::env::set_var(name, val) };
 		}
-	};
-	let p = |svc: &str, name: &str, val: &str| {
-		set(&format!("{}_{name}", svc.to_uppercase()), val.into());
 	};
 
 	for &(name, val) in DEFAULT_PORTS.iter().chain(OPTIONAL_PORTS) {
-		set(name, val.into());
+		set(name, val);
 	}
-	// Per-service DB/cache/backup paths, under the data dir. The env
-	// *names* carry each service's own prefix, and the file names match
-	// their datasets — kurji's moved from `media.*` with the dataset
-	// rename, which the clean-install rule frees: no box in the field
-	// holds heads under the old name.
-	//
-	// **The dataset is named outright** (D4), and that is what lets the
-	// file names move. It used to be derived from `DB_PATH`'s filename, so
-	// identity for the most durable data a box holds hung off the spelling
-	// of a file that first boot renames to `.imported` and never opens
-	// again: rename it and the box orphans every head it ever sealed. The
-	// value below is what the derivation gives today; what matters is that
-	// the two facts are no longer the same string.
-	//
-	// tavla's spine lives under `TAVLA_DATA_FOLDER` (`tavla.spine.redb`),
-	// not at the DB_PATH below — but it seals under a dataset like the rest,
-	// and an unnamed one would derive `db` and share it.
-	for row in SERVICE_DEFAULTS {
-		let Some(stem) = row.stem else {
-			continue;
-		};
-		p(row.name, "POOL_DATASET", stem);
-		p(
-			row.name,
-			"DB_PATH",
-			&data.join(format!("{stem}.db.json")).display().to_string(),
-		);
-		p(
-			row.name,
-			"CACHE_PATH",
-			&data
-				.join(format!("{stem}.cache.json"))
-				.display()
-				.to_string(),
-		);
+	for dir in [
+		data_dir(),
+		common::home::local("kurji"),
+		common::home::cache("kurji"),
+		common::sonnerie::log_dir(),
+	] {
+		std::fs::create_dir_all(dir).ok();
 	}
-	// kurji's two folders
-	p(
-		"kurji",
-		"MEDIA_FOLDER",
-		&data.join("media").display().to_string(),
-	);
-	p(
-		"kurji",
-		"CACHE_FOLDER",
-		&data.join("media_cache").display().to_string(),
-	);
-	// tavla's savefiles (conversations, charts, the system prompt)
-	p(
-		"tavla",
-		"DATA_FOLDER",
-		&data.join("tavla").display().to_string(),
-	);
-	// The shared things
-	set("POOL_FOLDER", data.join("pool").display().to_string());
-	set("DB_PATH_LOG", data.join("vreji_db").display().to_string());
-	// sonnerie assumes DB_PATH_LOG's directory already exists (it creates
-	// `main` inside it, not the folder itself) — so does kurji's folder.
-	// Create them now, before any service tries to open them.
-	for sub in ["vreji_db", "media", "media_cache"] {
-		std::fs::create_dir_all(data.join(sub)).ok();
-	}
-	// The pool keys default to keys/ — point them at the data dir so a box
-	// with no keys/ folder still finds them.
-	set("K_FAMILY", data.join("family.k").display().to_string());
-	set("K_NODE", data.join("node.k").display().to_string());
-	// The family root, which signs the record. Same treatment, same
-	// folder: it is a secret of this box like any other, and the recovery
-	// ceremony below can only escrow what it can find.
-	set("K_ROOT", data.join("root.k").display().to_string());
-	set("K_ROOT_PUB", data.join("root.pub").display().to_string());
-	// The PASETO keys default to keys/ too — same fix, so a fresh box keeps
-	// every secret in one place: the data dir.
-	set("K_SECRET", data.join("secret.k").display().to_string());
-	set("K_PUBLIC", data.join("public.k").display().to_string());
 }
 
-/// Where this box's pool lives: the env when it says, the data dir otherwise.
+/// Where this box's pool lives: the home's `pool/`
+/// ([`common::home::pool`]).
 ///
-/// One expression, read by [`default_config`] (which sets `POOL_FOLDER`),
-/// [`ensure_pool`] (which opens it) and the [`Fed::held_a_doc`] question the
-/// address decision asks *before* either has run — a box that already has a
-/// record must not be asked for a door it will not use.
-fn pool_root(data: &Path) -> PathBuf {
-	PathBuf::from(env_or(
-		"POOL_FOLDER",
-		&data.join("pool").display().to_string(),
-	))
-}
+/// One expression, read by [`ensure_pool`] (which opens it) and the
+/// [`Fed::held_a_doc`] question the address decision asks *before* either
+/// has run — a box that already has a record must not be asked for a door it
+/// will not use.
+fn pool_root() -> PathBuf { common::home::pool() }
 
 /// Mints the PASETO signing/verification keys if they're missing. The
-/// pool's own keys (`K_FAMILY`/`K_NODE`) are minted by `Pool::open_at`.
+/// pool's own keys are minted by `Pool::open_at`.
 fn ensure_paseto_keys() -> PoolResult<()> {
 	match auth::keys::generate(false) {
 		Ok(_) => Ok(()),
@@ -940,15 +808,13 @@ fn ensure_paseto_keys() -> PoolResult<()> {
 	}
 }
 
-/// Opens the pool, which mints `K_FAMILY`/`K_NODE` on first open. Returns
+/// Opens the pool, which mints `family.k`/`node.k` on first open. Returns
 /// the handle so the escrow check can use it.
 fn ensure_pool() -> PoolResult<Pool> {
-	let root = pool_root(&data_dir());
-	let family = env_or("K_FAMILY", K_FAMILY.as_str());
-	let node = env_or("K_NODE", K_NODE.as_str());
-	let family_path = Path::new(&family);
-	let node_path = Path::new(&node);
-	let pool = Pool::open_at(&root, family_path, node_path)?;
+	let root = pool_root();
+	let family = common::home::file("family.k");
+	let node = common::home::file("node.k");
+	let pool = Pool::open_at(&root, &family, &node)?;
 	Ok(pool)
 }
 
@@ -968,8 +834,8 @@ fn ensure_pool() -> PoolResult<Pool> {
 /// box will ever mint. The human should meet it now, not the first time
 /// they see it in a URL.
 fn ensure_doc(pool: &Pool, household: &str, addrs: Vec<String>) -> PoolResult<()> {
-	let secret = PathBuf::from(env_or("K_ROOT", K_ROOT.as_str()));
-	let public = PathBuf::from(env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
+	let secret = common::home::file("root.k");
+	let public = common::home::file("root.pub");
 	match crate::doc::bootstrap(pool, household, &secret, &public, addrs)? {
 		Bootstrapped::Already { epoch, .. } => {
 			println!("Record: found (epoch {epoch})");
@@ -1244,9 +1110,9 @@ fn ask_hidden(prompt: &str) -> PoolResult<String> {
 fn refusal(err: &common::utils::DbError) -> String { err.to_string() }
 
 /// The savefile, through the one atomic write
-/// (`common::init::write_atomic_with`) — which is what `save_db` uses, so
-/// there is one implementation of tmp-then-rename rather than a hand copy
-/// beside it. It also *fsyncs*, which the hand copy never did.
+/// (`common::init::write_atomic_with`) — so there is one implementation of
+/// tmp-then-rename rather than a hand copy beside it. It also *fsyncs*,
+/// which the hand copy never did.
 ///
 /// Compact in every build: the debug/release pretty split retired with
 /// docs/ram.md's L3, because a corpus-sized savefile pretty-printed in
@@ -1286,8 +1152,8 @@ fn is_tty() -> bool {
 /// signing keys included). Files that don't exist yet are skipped — they
 /// join the kit on a later `talebox escrow seal` once they exist.
 fn collect_secrets() -> PoolResult<Secrets> {
-	let family = PathBuf::from(env_or("K_FAMILY", K_FAMILY.as_str()));
-	let node = PathBuf::from(env_or("K_NODE", K_NODE.as_str()));
+	let family = common::home::file("family.k");
+	let node = common::home::file("node.k");
 	let mut secrets = Secrets::new();
 	for (_name, path) in pool::default_keyring(&family, &node) {
 		if path.is_file() {
@@ -1302,8 +1168,8 @@ fn collect_secrets() -> PoolResult<Secrets> {
 /// the box prints is a thing the box accepts.
 ///
 /// `kit` is the kit as the human will type it; `out` is where the keys
-/// land, which for a talebox is the data dir — the keyring folder
-/// [`default_config`] points every `K_*` at.
+/// land, which for a talebox is the box's home — the one folder every
+/// `K_*` is read from.
 fn restore_commands(kit: &str, out: &Path) -> [String; 2] {
 	[
 		format!("talebox escrow open {kit} --out {}", out.display()),

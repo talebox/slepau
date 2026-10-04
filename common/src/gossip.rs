@@ -52,7 +52,6 @@ use client::{
 	pocket::{BLOB_CARRY_MAX, Blob, Bundle, Pocket, WANTS_MAX},
 };
 use ed25519_dalek::{Signer, SigningKey};
-use lazy_static::lazy_static;
 use log::{debug, error, info, warn};
 use pool::{
 	head::SignedHead,
@@ -71,21 +70,26 @@ use crate::{
 /// signature in the tree.
 pub const WATERMARK_DOMAIN: &[u8] = b"talebox-watermark-v1";
 
-lazy_static! {
-	/// Where the revocation watermarks live — auth writes it, every slepau
-	/// reads it (`auth::revoke` re-exports this). Defined here because the
-	/// gossip plane merges into the same file.
-	pub static ref REVOKED_PATH: String =
-		std::env::var("REVOKED_PATH").unwrap_or_else(|_| "keys/revoked.json".into());
-	/// The signed watermark this box last accepted off an edge, verbatim —
-	/// what a box that cannot sign one (every box but auth's pen) hands out.
-	pub static ref REVOKED_CARRY_PATH: String = std::env::var("REVOKED_CARRY_PATH")
-		.unwrap_or_else(|_| "keys/revoked.carry.json".into());
-	/// This node's gossip spool. A node's spool is a pocket — the same
-	/// type a phone carries, on a box that doesn't move.
-	pub static ref POCKET_DIR: String =
-		std::env::var("POCKET_DIR").unwrap_or_else(|_| "pocket".into());
+/// Where the revocation watermarks live — auth writes it, every slepau
+/// reads it (`auth::revoke` re-exports this). Defined here because the
+/// gossip plane merges into the same file.
+///
+/// Flat in the box's home ([`crate::home::file`]), beside `family.k` and
+/// `node.k`: the five names that used to default to a cwd-relative `keys/`
+/// were how a box started from anywhere but its home booted believing
+/// every device it had ever revoked was still trusted — silent, and the
+/// dangerous one is this file.
+pub fn revoked_path() -> std::path::PathBuf { crate::home::file("revoked.json") }
+
+/// The signed watermark this box last accepted off an edge, verbatim —
+/// what a box that cannot sign one (every box but auth's pen) hands out.
+pub fn revoked_carry_path() -> std::path::PathBuf {
+	crate::home::file("revoked.carry.json")
 }
+
+/// This node's gossip spool. A node's spool is a pocket — the same type a
+/// phone carries, on a box that doesn't move.
+pub fn pocket_dir() -> std::path::PathBuf { crate::home::local("pocket") }
 
 // ── the revocation file, as every writer sees it ────────────────────────
 
@@ -180,8 +184,8 @@ pub struct RevokedEdit {
 }
 
 impl RevokedEdit {
-	/// Takes the lock on [`REVOKED_PATH`] and reads it.
-	pub fn open() -> io::Result<Self> { Self::open_at(Path::new(REVOKED_PATH.as_str())) }
+	/// Takes the lock on [`revoked_path`] and reads it.
+	pub fn open() -> io::Result<Self> { Self::open_at(&revoked_path()) }
 
 	/// Takes the lock beside `path` and reads. `Err` is a file that is
 	/// there and cannot be read — and then nothing may be written over it,
@@ -347,7 +351,7 @@ fn node_key() -> Option<&'static SigningKey> {
 	static KEY: OnceLock<Option<SigningKey>> = OnceLock::new();
 	KEY
 		.get_or_init(|| {
-			read_key32(Path::new(pool::K_NODE.as_str()))
+			read_key32(&crate::home::file("node.k"))
 				.ok()
 				.flatten()
 				.map(|bytes| SigningKey::from_bytes(&bytes))
@@ -361,13 +365,13 @@ fn node_key() -> Option<&'static SigningKey> {
 pub fn watermark_handout() -> Option<SignedWatermark> {
 	if i_hold_auth_pen() {
 		let key = node_key()?;
-		let revoked = Revoked::read(Path::new(REVOKED_PATH.as_str())).ok()?;
+		let revoked = Revoked::read(&revoked_path()).ok()?;
 		if revoked.table.is_empty() {
 			return None;
 		}
 		return Some(SignedWatermark::sign(key, revoked.table, revoked.counter));
 	}
-	serde_json::from_slice(&fs::read(REVOKED_CARRY_PATH.as_str()).ok()?).ok()
+	serde_json::from_slice(&fs::read(revoked_carry_path()).ok()?).ok()
 }
 
 /// **A watermark off an edge.** Verified against auth's pen, kept verbatim
@@ -390,11 +394,7 @@ pub fn absorb_watermark(signed: &SignedWatermark) -> bool {
 		// Our file is the original; a carried copy of it is never news here.
 		return false;
 	}
-	let moved = absorb_verified(
-		signed,
-		Path::new(REVOKED_CARRY_PATH.as_str()),
-		Path::new(REVOKED_PATH.as_str()),
-	);
+	let moved = absorb_verified(signed, &revoked_carry_path(), &revoked_path());
 	if moved.is_empty() {
 		return false;
 	}
@@ -531,16 +531,16 @@ pub trait Minter: Send + Sync {
 }
 
 /// This node's spool — a [`Pocket`], because a node's spool is a pocket
-/// on a box that doesn't move. Opened once, at [`POCKET_DIR`].
+/// on a box that doesn't move. Opened once, at [`pocket_dir`].
 pub fn pocket() -> Option<&'static Mutex<Pocket>> {
 	static POCKET: OnceLock<Option<Mutex<Pocket>>> = OnceLock::new();
 	POCKET
-		.get_or_init(|| match Pocket::open(POCKET_DIR.as_str()) {
+		.get_or_init(|| match Pocket::open(pocket_dir()) {
 			Ok(pocket) => Some(Mutex::new(pocket)),
 			Err(err) => {
 				error!(
 					"[gossip] Couldn't open the spool at '{}': {err}",
-					POCKET_DIR.as_str()
+					pocket_dir().display()
 				);
 				None
 			},

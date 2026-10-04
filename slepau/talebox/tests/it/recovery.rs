@@ -155,9 +155,11 @@ fn a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware() {
 	assert!(ok, "restoring the pool's heads:\n{out}");
 
 	// And it boots, and the note is there. This is the assertion the promise
-	// actually makes; everything above is the ceremony that earns it. Every
-	// path has to move together, not just `TALEBOX_DATA` — the keys, the pool
-	// and the service DBs all live in the folder that was carried.
+	// actually makes; everything above is the ceremony that earns it. **One
+	// name moves the whole box**: `TALEBOX_DATA` is the carried directory, so
+	// the keys, the pool, the spines and the log the kit restored are all
+	// found there — which a per-path keyring used to spell out by hand, one
+	// file at a time, and get wrong the day a box wrote somewhere else.
 	let rebuilt = Spawn::new("recovery", "rebuilt")
 		// Booted the way `docs/talebox_recovery.md` step 3 says to: "re-run
 		// talebox". The gate is *on*, which is what re-signs a record —
@@ -167,18 +169,6 @@ fn a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware() {
 		// gives a rebuilt estate a doc.
 		.first_boot(true)
 		.env("TALEBOX_DATA", blank.to_string_lossy())
-		.env("POOL_FOLDER", blank.join("pool").to_string_lossy())
-		.env("K_PUBLIC", blank.join("public.k").to_string_lossy())
-		.env("K_SECRET", blank.join("secret.k").to_string_lossy())
-		.env("K_FAMILY", blank.join("family.k").to_string_lossy())
-		.env("K_NODE", blank.join("node.k").to_string_lossy())
-		.env("K_ROOT", blank.join("root.k").to_string_lossy())
-		.env("K_ROOT_PUB", blank.join("root.pub").to_string_lossy())
-		.env("AUTH_DB_PATH", blank.join("auth.db.json").to_string_lossy())
-		.env(
-			"CHUNK_DB_PATH",
-			blank.join("chunk.db.json").to_string_lossy(),
-		)
 		.start();
 	rebuilt.waits_up();
 	let cookie = node::login_super(&rebuilt);
@@ -188,9 +178,9 @@ fn a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware() {
 		res.contains("Groceries"),
 		"the note is the whole point of the estate:\n{res}"
 	);
-	// Read out of `blank`, not out of the `Spawn`'s own scratch folder: every
-	// path this box runs on was pointed at the carried directory, so that is
-	// where its pool is.
+	// Read out of `blank`, not out of the `Spawn`'s own scratch folder: the
+	// box's home was pointed at the carried directory, so that is where its
+	// pool is.
 	let epoch: Option<u64> = fs::read_to_string(blank.join("pool/fed/epoch.json"))
 		.ok()
 		.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())

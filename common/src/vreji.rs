@@ -232,15 +232,13 @@ fn order_batch(jobs: &mut [LogJob]) {
 }
 
 fn write_batch(jobs: impl Iterator<Item = LogJob>) {
-	// `DB_PATH_LOG` is required config, and asking for it here rather than
-	// panicking is deliberate: logging must never be the thing that kills a
-	// process, and the sharpest case is `talebox`'s crash-loop rollback —
-	// it writes its record before any service has read any config, and a
-	// panic there would strand a node between two binaries.
-	let Some(dir) = crate::sonnerie::log_dir() else {
-		error!("DB_PATH_LOG isn't set; dropping log record(s).");
-		return;
-	};
+	// The log's folder is the box's home plus `vreji/`, so the only way to
+	// ask and get nothing would be to panic here — and logging must never
+	// be the thing that kills a process. The sharpest case is `talebox`'s
+	// crash-loop rollback: it writes its record before any service has read
+	// any config, and a panic there would strand a node between two
+	// binaries.
+	let dir = crate::sonnerie::log_dir();
 	let mut t = match CreateTx::new(&dir) {
 		Ok(t) => t,
 		Err(err) => {
@@ -525,7 +523,7 @@ fn previous_life(service: &str) -> u64 {
 /// `pool_shortfall:<dataset>` row so a restart does not re-announce a state
 /// that never ended.
 pub fn newest_node(key: &str) -> Option<(u64, [u64; 5])> {
-	let dir = crate::sonnerie::log_dir()?;
+	let dir = crate::sonnerie::log_dir();
 	let db = DatabaseReader::new(&dir).ok()?;
 	db.get(key)
 		.into_iter()
@@ -610,10 +608,7 @@ pub fn log_node(name: &str, values: [u64; 5]) { log(name, node_record(values)); 
 /// is a failure nobody hears). Said out loud, never silently: an unreadable
 /// log is exactly the state an operator needs to know about.
 pub fn node_said(key: &str, id: u64) -> bool {
-	let Some(dir) = crate::sonnerie::log_dir() else {
-		warn!("No DB_PATH_LOG; assuming '{key}' was never said about {id}.");
-		return false;
-	};
+	let dir = crate::sonnerie::log_dir();
 	let db = match DatabaseReader::new(&dir) {
 		Ok(db) => db,
 		Err(err) => {
@@ -1186,8 +1181,11 @@ mod tests {
 	/// a port would be a wrong answer in a right answer's clothes.
 	#[test]
 	fn a_foreign_row_is_not_a_lane_row() {
-		let dir = log_db();
-		let mut t = CreateTx::new(dir).unwrap();
+		// The log is the home's own `vreji/` — `log_db` mints and empties the
+		// home, and every name is derived from it.
+		log_db();
+		let dir = crate::sonnerie::log_dir();
+		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record("rt_foreign_boot", time(1000), record("1.2.3.4").add("bob"))
 			.unwrap();
 		t.commit().unwrap();

@@ -60,7 +60,7 @@ use client::{
 };
 use common::federation::{Doc, Fed, SignedDoc};
 use log::debug;
-use pool::{K_ROOT_PUB, Pool, PoolError, PoolResult, seal::write_key32};
+use pool::{Pool, PoolError, PoolResult, seal::write_key32};
 use serde::{Deserialize, Serialize};
 
 use crate::blob::Http;
@@ -197,7 +197,7 @@ pub fn decode_root(hex_str: &str) -> PoolResult<[u8; 32]> {
 /// the pen. Pinning the public half is the whole of the trust decision this
 /// ceremony makes, and it is made before anything is posted.
 pub fn pin_root(root: &[u8; 32]) -> PoolResult<()> {
-	let path = PathBuf::from(crate::first_boot::env_or("K_ROOT_PUB", K_ROOT_PUB.as_str()));
+	let path = common::home::file("root.pub");
 	write_key32(&path, root)
 }
 

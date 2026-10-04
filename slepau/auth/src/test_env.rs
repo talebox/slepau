@@ -1,6 +1,6 @@
-//! One scratch dir per test process for the things this crate reads off
-//! disk: the service-token keypair, the box's own node key and record, the
-//! revocation watermarks, and the two registries a device enrolment
+//! One home per test process for everything this crate reads off disk: the
+//! service-token keypair, the box's own node key and record, the revocation
+//! watermark, the settings, and the two registries a device enrolment
 //! publishes — who owns which key, and which endpoint wakes whom.
 //!
 //! Tests never touch the repo's `keys/`, never need a running stack, and
@@ -8,7 +8,7 @@
 //!
 //! The record is the session path's CA ([`crate::session`]): [`init`]
 //! mints one root key, one node key ([`NODE_SEED`]) and a one-box doc
-//! naming the node, signed and installed at `<dir>/pool/fed/doc.json` —
+//! naming the node, signed and installed at `<home>/pool/fed/doc.json` —
 //! where [`crate::session::Signer::open`], [`crate::ends::mint`] and
 //! [`crate::validate::authenticate`] read it. One box, one key, one record,
 //! for the whole process.
@@ -32,10 +32,16 @@ static REVOKED: RwLock<()> = RwLock::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
 static KNOBS: Mutex<()> = Mutex::new(());
 
-/// Points `K_PUBLIC`/`K_SECRET`/`K_NODE`/`K_ROOT_PUB`/`POOL_FOLDER`/
-/// `REVOKED_PATH`/`DEVICES_PATH`/`PUSH_PATH` at a freshly generated keypair,
-/// node key and record in a temp dir, and the activity log at the
-/// workspace's one test log ([`common::test_env::log_db`]).
+/// Takes this process's own home ([`common::test_env::log_db`]) and fills
+/// it: a freshly generated token keypair at `public.k`/`secret.k`, the node
+/// key at `node.k`, the record at `pool/fed/doc.json`, and the activity log
+/// under `vreji/`.
+///
+/// **The home is a test's filesystem, and one name is what makes it.** It
+/// used to set `DB_PATH_LOG` alone, in a process that read a dozen per-path
+/// names; now the home holds the log, the spines, the pool, the keys, the
+/// registries and the settings, which is what a real box does and what a
+/// test should be exercising. No other path name is set.
 ///
 /// The log belongs *here*, in the bootstrap every test goes through,
 /// rather than in the one test that reads records back: auth's handlers
@@ -46,17 +52,18 @@ static KNOBS: Mutex<()> = Mutex::new(());
 /// green.
 ///
 /// Must run before anything dereferences [`KP`](crate::validate::KP) or
-/// [`REVOKED_PATH`](crate::revoke::REVOKED_PATH); every test that mints or
+/// [`revoked_path`](crate::revoke::revoked_path); every test that mints or
 /// revokes does.
 ///
-/// The folder has to outlive every test in the process — the `lazy_static`s
-/// above read it whenever they are first touched — so there is no scope to
-/// hang a drop guard on. Instead it is a *process* folder in the repo's
-/// `.tmp/` (the documented scratch area, gitignored): one per test process,
-/// swept by [`common::test_env::process_dir`] once the process that owned it
-/// is gone.
+/// The home has to outlive every test in the process — those readers hold
+/// their paths whenever they are first touched, and there is no scope to
+/// hang a drop guard on — so [`common::test_env::log_db`] owns it: one
+/// folder per binary and process under the repo's `.tmp/test_log/`, emptied
+/// once per process and swept
+/// ([`common::test_env::process_dir`]) after the process that owned it is
+/// gone.
 ///
-/// One per *process*, not one fixed path, because `cargo nextest` gives
+/// One home per *process*, not one fixed path, because `cargo nextest` gives
 /// every test its own process (docs/testing.md): under a fixed
 /// `.tmp/test_auth_keys` each process's `init` emptied the folder while the
 /// others were mid-test — the suite was 184 tests of key-not-found until
@@ -69,26 +76,23 @@ pub fn init() {
 			version4::V4,
 		};
 
-		let dir = common::test_env::process_dir("test_auth_keys");
+		// The home first, emptied: every name below is a file in it, and
+		// `log_db` is the one call that makes it this process's own.
+		common::test_env::log_db();
 
 		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
-		let public = dir.join("public.k");
-		let secret = dir.join("secret.k");
-		std::fs::write(&public, kp.public.as_bytes()).unwrap();
-		std::fs::write(&secret, kp.secret.as_bytes()).unwrap();
+		std::fs::write(common::home::file("public.k"), kp.public.as_bytes()).unwrap();
+		std::fs::write(common::home::file("secret.k"), kp.secret.as_bytes()).unwrap();
 
 		// The box's own half: a node key and the record that names it. A
 		// session is minted by `Signer::open` and verified against the record
 		// in force, so both have to be on disk before the first login — the
 		// `Fed` sign is the production write, one box of one household.
-		let node = dir.join("node.k");
-		std::fs::write(&node, NODE_SEED).unwrap();
+		std::fs::write(common::home::file("node.k"), NODE_SEED).unwrap();
 		let root = pool::release::RootKey::mint();
-		let root_pub = dir.join("root.pub");
-		std::fs::write(&root_pub, root.public()).unwrap();
-		let pool_root = dir.join("pool");
+		std::fs::write(common::home::file("root.pub"), root.public()).unwrap();
 		let node_pk = node_public();
-		Fed::open(&pool_root, root.public())
+		Fed::open(&common::home::pool(), root.public())
 			.unwrap()
 			.sign(
 				&root,
@@ -98,42 +102,18 @@ pub fn init() {
 			)
 			.unwrap();
 
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_PUBLIC", public) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_SECRET", secret) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_NODE", &node) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_ROOT_PUB", &root_pub) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("POOL_FOLDER", &pool_root) };
-		// Resolve the record here, before any test runs, so a path that didn't
-		// take fails in the fixture instead of in whichever test happens to
-		// read the record first. The reader is per-call, so this asserts the
-		// paths above, not a cache someone else primed.
+		// Resolve the record here, before any test runs, so a home that
+		// didn't take fails in the fixture instead of in whichever test
+		// happens to read the record first. The reader is per-call, so this
+		// asserts the paths above, not a cache someone else primed.
 		assert!(
 			crate::session::doc_in_force().is_some(),
 			"the test record has to be the one `session::resolve` reads"
 		);
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
-		// The push registry rides with the device one — same writer, same
-		// breath — so it needs the same scratch path, or a test enrolment
-		// would publish capability URLs into the repo's real `keys/`.
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("PUSH_PATH", dir.join("push.json")) };
-		// The box's own settings, for the same reason: auth is the only
-		// writer of `knobs.json`, and a test that saved one must not write
-		// into the dev box's real store.
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("KNOBS_PATH", dir.join("knobs.json")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("KNOBS_STATE_PATH", dir.join("knobs.state.json")) };
-
-		common::test_env::log_db();
+		// Nothing else needs a name: the registries are `<home>/devices.json`
+		// and `<home>/push.json`, the watermark `<home>/revoked.json`, the
+		// settings `<home>/knobs.json`, and the log `<home>/vreji` — all
+		// under the home just emptied, none of them an environment's to say.
 	});
 }
 
@@ -141,8 +121,8 @@ pub fn init() {
 fn node_public() -> [u8; 32] { common::wire::WireKey::from_bytes(NODE_SEED).public() }
 
 /// The box's own signer: the same key [`Signer::open`](crate::session::Signer::open)
-/// builds from `K_NODE` and the record [`init`] installed — the two things a
-/// [`Record`](crate::session::Record) reads.
+/// builds from `<home>/node.k` and the record [`init`] installed — the two
+/// things a [`Record`](crate::session::Record) reads.
 ///
 /// Fixtures that go through a door get it for free (`ends::mint`); the ones
 /// that shape claims by hand sign with it directly, then [`doc`] is what

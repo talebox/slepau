@@ -1028,7 +1028,7 @@ mod tests {
 		log_db();
 		// The old spelling's row, written the way that build wrote it: the
 		// pre-rename key, in the shape of its day.
-		let mut tx = CreateTx::new(log_db()).unwrap();
+		let mut tx = CreateTx::new(&common::sonnerie::log_dir()).unwrap();
 		tx.add_record(
 			"auth_get_user",
 			chrono::DateTime::from_timestamp(now() as i64, 0)

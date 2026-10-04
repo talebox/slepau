@@ -25,10 +25,11 @@ nu -c 'source scripts/source.nu; dev up auth chunk kurji tavla'
 
 The web app builds with the rest (`yarn watch` in `web/`, target `tavla`).
 Data (conversations, generated charts, `system_prompt.md` override) lives in
-`.tmp/tavla` in debug, `./data` in release — `TAVLA_DATA_FOLDER` overrides.
+`<home>/tavla` — the box's home (`TALEBOX_DATA`, else the folder beside the
+binary) plus tavla's name, with no environment of its own to re-point it.
 
 Env (via `common::conf`, `TAVLA_{NAME}` then `{NAME}`): `SOCKET`, `URL`,
-`DATA_FOLDER`, `KURJI_URL`/`KURJI_SOCKET`, `SEARCH_ENGINES`, `MAX_ITERATIONS`,
+`KURJI_URL`/`KURJI_SOCKET`, `SEARCH_ENGINES`, `MAX_ITERATIONS`,
 `PROBE_HOST`, `TOOL_WHITELIST`. **The models are not env any more**: which row
 answers which job is the keeper's Models list (`common::models::ask`) —
 `models.thinking` for a turn, `models.quick` for a prompt rewrite,
@@ -67,8 +68,8 @@ it costs animation, never the message.
   (`common::node::Intake`), so another box's cargo lands here — parse,
   verify the proving box, adopt and fold in one transaction, materialize
   the changed files — and this box's saves ride the same log out. Boot
-  signs with `K_NODE` when the box has one, and repairs stale files from
-  the log.
+  signs with the box's node key when it has one, and repairs stale files
+  from the log.
 - **A turn is a record on the box** (`src/turns.rs`), and the view tells
   its story: while it runs, `pending` is the answer so far, shaped
   exactly like the message it will become — same parts, its `node`, the

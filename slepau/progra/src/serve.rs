@@ -19,7 +19,6 @@ use axum::{
 	routing::{get, post},
 };
 use common::{
-	Cache,
 	conf::Conf,
 	init::backup::spine_backup_service,
 	node::Slepau,
@@ -45,7 +44,9 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// progra's slice of the environment: `PROGRA_DB_PATH`, else `DB_PATH`, …
+/// progra's slice of the environment: `PROGRA_SOCKET`, else `SOCKET` — the url
+/// to it. The box's *paths* are its home's ([`common::home`]) and are not an
+/// environment's to name.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// Shared handler state: the repo index and the anchor its bundles' bytes
@@ -161,12 +162,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		warn!("No KURJI_URL/KURJI_SOCKET; bundles have nowhere to live, pushes will refuse.");
 	}
 
-	// The seal loop's tick seed. Nothing is read off disk for it: an old
-	// `cache.json` — the savefile era's spelling, which nothing writes here
-	// any more — is not read, and the first boot after an upgrade simply
-	// seals once more than a box that had already marked its tick
-	// (`common::init::backup`).
-	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The spine (docs/persistence.md, step 2): redb is the truth once it
 	// exists; the savefile imports into it exactly once. Every repo and
 	// every push is committed durably at ack time — the push is a fact, so
@@ -195,12 +190,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
 	// there is nothing to save on a timer anymore.
 	let spine = db.rlock().spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(
-		conf,
-		cache.clone(),
-		spine,
-		shutdown_rx.clone(),
-	));
+	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
 
 	Slepau::bind(
 		conf,

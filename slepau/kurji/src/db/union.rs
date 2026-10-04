@@ -88,7 +88,8 @@ mod tests {
 	};
 
 	/// A fresh box with a spine attached and the test key installed — the
-	/// shape a boot builds, with the shell's `K_NODE` out of the picture.
+	/// shape a boot builds, with whatever node key the home holds out of the
+	/// picture.
 	fn box_at(test: &str) -> (TmpDir, DB) {
 		let dir = tmp("kurji_union", test);
 		let db = adopted(&dir);

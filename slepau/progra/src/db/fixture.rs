@@ -1,13 +1,13 @@
 //! **The deterministic spine fixture** every progra test that holds facts
 //! builds.
 //!
-//! [`adopt`] installs the key the shell names (`K_NODE`) when there is one,
-//! so a fixture that took it would sign under `agent test` and stand keyless
-//! under a bare `cargo test` — and the hand-built unsigned facts the second
-//! shape admits are refused by the first. These helpers give each test a
-//! fixed key, install it over whatever [`adopt`] found, and sign every
-//! hand-built fact with it, so a cell answers the same whatever the shell
-//! exports.
+//! [`adopt`] installs the key the box's home names (`node.k`) when there is
+//! one, so a fixture that took it would sign under `agent test` and stand
+//! keyless under a bare `cargo test` — and the hand-built unsigned facts the
+//! second shape admits are refused by the first. These helpers give each
+//! test a fixed key, install it over whatever [`adopt`] found, and sign
+//! every hand-built fact with it, so a cell answers the same whatever the
+//! shell exports.
 
 use std::{collections::BTreeMap, path::Path};
 

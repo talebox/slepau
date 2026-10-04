@@ -46,14 +46,10 @@ pub type Spine = common::spine::Spine<PrograSchema>;
 /// progra), so the table only ever grows.
 const REPOS: TableDefinition<u64, &[u8]> = TableDefinition::new("repos");
 
-/// Where the spine lives: beside the savefile the box used to write —
-/// `PROGRA_DB_PATH`'s folder, `progra.spine.redb`.
-pub fn path(conf: &Conf) -> PathBuf {
-	Path::new(&conf.db_path)
-		.parent()
-		.unwrap_or_else(|| Path::new(""))
-		.join("progra.spine.redb")
-}
+/// Where the spine lives: [`common::home::spine`], i.e.
+/// `<home>/progra.spine.redb` — flat in the box's home, where the box's live
+/// truth sits beside every other service's and the backup story is one line.
+pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
 /// The row-level half of one commit. One register moves whole, so there is
 /// one put and no deletes: no door deletes a repo, and a row no fact can
@@ -264,14 +260,14 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 /// Installs this box's fact key, when it has one, so every op committed
 /// from here on carries a proof (`docs/replication.md`, "Idempotence").
 ///
-/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
+/// **No node key in reach is the test shape**, and a keyless spine takes
 /// unsigned facts on purpose; production always has the key, minted at
 /// pool open. A key file that is there and unreadable is neither shape,
 /// and carrying on would silently return to signing nothing — so that one
 /// is fatal, like a spine that won't open.
 fn sign_facts(spine: &Spine) {
-	let path = Path::new(pool::K_NODE.as_str());
-	match FactKey::load(path) {
+	let path = common::home::file("node.k");
+	match FactKey::load(&path) {
 		Ok(key) => spine.sign_facts_with(key),
 		Err(pool::PoolError::NotFound(_)) => {},
 		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
@@ -474,15 +470,12 @@ mod tests {
 		use pool::{Budget, head::Applied};
 
 		let dir = tmp("progra_spine", "restore_seal");
-		// The process pool is opened once, off env (`common::init::pool`):
-		// point it at a throwaway folder before anything dereferences it.
-		// Nextest runs one test per process, so nothing here leaks.
+		// The home first: the pool, its `family.k`/`node.k` and the spine this
+		// box restores into are all names under it, and `common::init::pool`
+		// reads them once for the whole process. Nextest runs one test per
+		// process, so nothing here leaks.
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe {
-			std::env::set_var("POOL_FOLDER", dir.join("pool"));
-			std::env::set_var("K_FAMILY", dir.join("family.k"));
-			std::env::set_var("K_NODE", dir.join("node.k"));
-		}
+		unsafe { std::env::set_var("TALEBOX_DATA", dir.path()) };
 		let pool = common::init::pool().expect("a throwaway pool opens");
 
 		// The world that gets restored: two anna facts, sealed with her marks.
@@ -507,12 +500,9 @@ mod tests {
 		}
 
 		// The restore: no savefile, no redb — the head and `high.json` stand.
-		let conf: &'static Conf =
-			Box::leak(Box::new(Conf::resolve_from("progra", |name| match name {
-				"DB_PATH" => Some(dir.join("progra.db.json").display().to_string()),
-				"POOL_DATASET" => Some("progra".into()),
-				_ => None,
-			})));
+		// The paths in it are the home's own (`home::spine("progra")`,
+		// `home::file("progra.db.json")`), which is `dir` above.
+		let conf: &'static Conf = Box::leak(Box::new(Conf::resolve_from("progra", |_| None)));
 		let mut restored = boot(conf);
 
 		// One new fact, sealed under the same high-water: accepted, not a rewind.

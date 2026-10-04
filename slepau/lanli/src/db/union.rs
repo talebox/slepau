@@ -89,8 +89,8 @@ mod tests {
 	fn spine_at(dir: &Path) -> Spine { Spine::open(&dir.join("lanli.spine.redb")).unwrap() }
 
 	/// A fresh box with a keyless spine attached — the shape a boot builds,
-	/// minus the process-wide node key (tests open `Spine::open` + `import`
-	/// rather than `adopt`, so no `K_NODE` can change what they prove).
+	/// minus the process home's node key (tests open `Spine::open` + `import`
+	/// rather than `adopt`, so no signing key can change what they prove).
 	fn box_at(test: &str) -> (TmpDir, DB) {
 		let dir = tmp(test);
 		let spine = spine_at(&dir);

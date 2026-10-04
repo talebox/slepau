@@ -230,7 +230,7 @@ impl PenWatch {
 		if plane.doc().is_none() {
 			return Self::never();
 		}
-		let dataset = conf.pool_dataset.clone();
+		let dataset = conf.pool_dataset;
 		let owner = move || {
 			plane
 				.doc()

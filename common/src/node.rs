@@ -20,13 +20,12 @@
 //! 1. the listener stops accepting and in-flight requests finish
 //!    (axum's `with_graceful_shutdown`);
 //! 1. its background tasks are joined — which is where
-//!    [`crate::init::backup::backup_service`] takes its **final seal**, of
-//!    the live DB, so it covers every write the server just accepted;
-//! 1. [`Slepau::finish`] runs: the DB file and the cache are written.
-//!
-//! Seal before save is deliberate. Both read the same in-memory DB, so
-//! both are complete; doing the seal first means a kill during the save
-//! still leaves the snapshot in the pool.
+//!    [`crate::init::backup::spine_backup_service`] cuts its free checkpoint
+//!    and takes its **final seal**, so it covers every write the server just
+//!    accepted;
+//! 1. [`Slepau::finish`] runs: whatever the service itself has left to land
+//!    (kurji's hit counters), and nothing about the DB — every accepted write
+//!    was already committed durably.
 //!
 //! ## The node around it
 //!
@@ -68,8 +67,8 @@ use crate::{
 	wire::{Ping, WireHandle},
 };
 
-/// Run at shutdown, after every task has stopped: save the DB, flush the
-/// cache. Boxed because each service saves a different type.
+/// Run at shutdown, after every task has stopped: whatever the service
+/// itself still has to land. Boxed because each service has its own.
 pub type Finish = Box<dyn FnOnce() + Send>;
 
 /// `GET /health` — "this service is answering", and nothing else.
@@ -220,7 +219,7 @@ impl Slepau {
 	pub fn resource(&self) -> Option<&ResourceSender> { self.resource.as_ref() }
 
 	/// Serves until `shutdown_rx` fires, then joins, then finishes. See
-	/// the module docs for why the order is seal-then-save.
+	/// the module docs for the order of the teardown.
 	pub async fn run(self, mut shutdown_rx: watch::Receiver<()>) {
 		let since = self.since;
 		let Self {
@@ -453,8 +452,9 @@ pub trait Intake: Send + Sync {
 	/// versions a plan compares a queued write's `base` against, and the ops
 	/// the pen that sealed it had already absorbed.
 	///
-	/// `snapshot` is the plaintext [`crate::init::backup`] sealed: this
-	/// service's whole DB as JSON. Which means turning it back into resource
+	/// `snapshot` is the plaintext the seal lane sealed — this service's own
+	/// envelope ([`crate::spine::seal`]), whose shape only the service knows.
+	/// Which means turning it back into resource
 	/// versions is **necessarily** the service's own arithmetic — for `chunk`
 	/// a resource is `chunks/<id>/value` and its version is `fnv1a` of the raw
 	/// value — and neither this crate nor `client` may learn that, the same
@@ -794,9 +794,9 @@ impl Plane {
 	pub fn fence(&self, conf: &Conf) -> Fence {
 		match &self.fed {
 			Some(fed) => {
-				Fence::of(fed.clone(), &conf.pool_dataset).with_stage(self.stage.clone())
+				Fence::of(fed.clone(), conf.pool_dataset).with_stage(self.stage.clone())
 			},
-			None => Fence::solo("", &conf.pool_dataset),
+			None => Fence::solo("", conf.pool_dataset),
 		}
 	}
 
@@ -1029,7 +1029,7 @@ async fn fanout(
 pub fn fence(conf: &Conf) -> Fence {
 	match Plane::current() {
 		Some(plane) => plane.fence(conf),
-		None => Fence::solo("", &conf.pool_dataset),
+		None => Fence::solo("", conf.pool_dataset),
 	}
 }
 

@@ -9,15 +9,18 @@
 //! without its sidecar, or a row cut short mid-append, rebuilds on the
 //! next sweep instead of standing forever as a vector nobody can read.
 //!
-//! The path comes from the caller: the mmap is this crate's one
-//! impurity, and it reads a file somebody else named.
+//! The *folder* comes from the caller: the mmap is this crate's one
+//! impurity, and it reads a file somebody else named. One model, one flat
+//! file per model slug, inside that folder — so what a deletion costs is
+//! a folder's name (a box fixes it as `<home>/cache/lanli`) and never
+//! arithmetic over somebody's savefile path.
 //!
 //! Two doors onto that file, and the split is deliberate.
 //! [`Sidecar`] is the writer: one open fd, one running offset, and a
 //! `&mut` append that makes the single-writer rule the type's business
 //! instead of a convention two files away. Everything that writes goes
 //! through it. [`VectorFile`] is what is left once that is true — the
-//! name rule ([`VectorFile::beside`]) and a read-only map
+//! name rule ([`VectorFile::in_dir`]) and a read-only map
 //! ([`VectorFile::map`]), because [`Sidecar::open`] **creates** the file
 //! and a reader must never bring one into being: lanli opens this on
 //! every read door it has.
@@ -152,17 +155,23 @@ pub struct VectorFile {
 }
 
 impl VectorFile {
-	/// The sidecar beside a caller's own file: `<path>.vec.<model>`, the
-	/// model slugged so any identity string is a legal filename. Two
-	/// models never share a file, so swapping one leaves the old vectors
-	/// on disk, simply unread.
-	pub fn beside(db_path: &str, model: &str) -> Self {
+	/// The sidecar for one model inside the folder a caller named:
+	/// `<dir>/<model>.vec`, the model slugged so any identity string is a
+	/// legal filename. Two models never share a file, so swapping one
+	/// leaves the old vectors on disk, simply unread.
+	///
+	/// A **folder** and not a savefile the name is glued to. The floats are
+	/// derived bytes — a rebuild at inference cost — so where they sit is a
+	/// cache's business (the caller picks it), and a name built out of
+	/// another file's path was a second place for a box's layout to be
+	/// written down.
+	pub fn in_dir(dir: &Path, model: &str) -> Self {
 		let slug: String = model
 			.chars()
 			.map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
 			.collect();
 		Self {
-			path: PathBuf::from(format!("{db_path}.vec.{slug}")),
+			path: dir.join(format!("{slug}.vec")),
 		}
 	}
 
@@ -194,7 +203,7 @@ impl VectorFile {
 /// unrepresentable inside a process, which is where the borrow checker
 /// can help and a comment two files away cannot.
 ///
-/// Two *processes* over one savefile directory are still two appenders,
+/// Two *processes* over one box's cache folder are still two appenders,
 /// and nothing here locks the file (a lock is a dependency this crate
 /// refuses — `docs/smuni.md`). One lanli per savefile is the assumption
 /// every consumer already makes; this is where it is written down.
@@ -225,9 +234,9 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-	/// Opens the sidecar for one model beside a caller's own file,
-	/// **creating it if it isn't there**. The name is
-	/// [`VectorFile::beside`]'s — one rule, one file, whichever door you
+	/// Opens the sidecar for one model in a caller's folder, **making the
+	/// folder and the file if they aren't there**. The name is
+	/// [`VectorFile::in_dir`]'s — one rule, one file, whichever door you
 	/// came through — and the creating is why a read-only caller uses
 	/// [`VectorFile::map`] instead.
 	///
@@ -237,8 +246,10 @@ impl Sidecar {
 	/// loss, and that starts with opening cleanly on nothing.
 	///
 	/// Single writer, single process: see the type's own note.
-	pub fn open(db_path: &str, model: &str) -> std::io::Result<Self> {
-		let path = VectorFile::beside(db_path, model).path;
+	pub fn open(dir: &Path, model: &str) -> std::io::Result<Self> {
+		// The writer makes the folder: `home::cache` only ever answers.
+		std::fs::create_dir_all(dir)?;
+		let path = VectorFile::in_dir(dir, model).path;
 		let file = std::fs::OpenOptions::new()
 			.create(true)
 			.read(true)
@@ -457,8 +468,7 @@ mod tests {
 	fn mapping_a_sidecar_that_is_not_there_creates_nothing() {
 		let dir = std::env::temp_dir().join(format!("smuni_vec_{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
-		let db_path = dir.join("db.json").to_string_lossy().into_owned();
-		let vf = VectorFile::beside(&db_path, "household-embed");
+		let vf = VectorFile::in_dir(&dir, "household-embed");
 		std::fs::remove_file(&vf.path).ok();
 
 		assert!(vf.map().is_none(), "no file, no map, no error");
@@ -467,12 +477,12 @@ mod tests {
 		// The name rule: any identity string is a legal filename, and two
 		// models never share a file
 		assert!(
-			vf.path.to_string_lossy().ends_with(".vec.household_embed"),
+			vf.path.file_name() == Some("household_embed.vec".as_ref()),
 			"{:?}",
 			vf.path
 		);
 		assert_ne!(
-			VectorFile::beside(&db_path, "potion-base-8M-f16").path,
+			VectorFile::in_dir(&dir, "potion-base-8M-f16").path,
 			vf.path,
 			"two models, two files"
 		);
@@ -486,19 +496,18 @@ mod tests {
 
 	/// One test's own directory under the system temp, so the suite still
 	/// runs in parallel. The caller takes it away again.
-	fn a_dir(name: &str) -> (PathBuf, String) {
+	fn a_dir(name: &str) -> PathBuf {
 		let dir =
 			std::env::temp_dir().join(format!("smuni_sidecar_{}_{name}", std::process::id()));
 		std::fs::remove_dir_all(&dir).ok();
 		std::fs::create_dir_all(&dir).unwrap();
-		let db_path = dir.join("db.json").to_string_lossy().into_owned();
-		(dir, db_path)
+		dir
 	}
 
 	#[test]
 	fn what_goes_into_a_sidecar_comes_back_out() {
-		let (dir, db_path) = a_dir("roundtrip");
-		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
+		let dir = a_dir("roundtrip");
+		let mut s = Sidecar::open(&dir, "potion-base-8M-f16").unwrap();
 		let vecs = [[1.0f32, 0.0, 0.5], [-0.25, 0.75, 1.0], [0.1, -0.1, 0.0]];
 		let offsets: Vec<u64> = vecs.iter().map(|v| s.append(v).unwrap()).collect();
 		// Before any sync: the map was taken on an empty file, so these
@@ -519,8 +528,8 @@ mod tests {
 
 	#[test]
 	fn a_sidecars_offsets_are_the_rows_before_them() {
-		let (dir, db_path) = a_dir("offsets");
-		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
+		let dir = a_dir("offsets");
+		let mut s = Sidecar::open(&dir, "potion-base-8M-f16").unwrap();
 		assert_eq!(s.reach(), 0, "a sidecar with nothing in it reaches nothing");
 		let row = row_bytes(4) as u64;
 		for i in 0..3u64 {
@@ -538,9 +547,9 @@ mod tests {
 
 	#[test]
 	fn a_row_cut_short_is_no_vector() {
-		let (dir, db_path) = a_dir("truncated");
+		let dir = a_dir("truncated");
 		let model = "potion-base-8M-f16";
-		let mut s = Sidecar::open(&db_path, model).unwrap();
+		let mut s = Sidecar::open(&dir, model).unwrap();
 		let row = row_bytes(4) as u64;
 		s.append(&[1.0f32; 4]).unwrap();
 		s.append(&[-1.0f32; 4]).unwrap();
@@ -556,7 +565,7 @@ mod tests {
 			.set_len(2 * row + 3)
 			.unwrap();
 
-		let s = Sidecar::open(&db_path, model).unwrap();
+		let s = Sidecar::open(&dir, model).unwrap();
 		assert_eq!(s.reach(), 2 * row + 3, "reach is where the floats stop");
 		let mut out = vec![0f32; 4];
 		assert!(!s.get_into(cut, &mut out), "half a row is no vector");
@@ -568,16 +577,16 @@ mod tests {
 
 	#[test]
 	fn a_reopened_sidecar_appends_after_what_is_there() {
-		let (dir, db_path) = a_dir("reopen");
+		let dir = a_dir("reopen");
 		let model = "potion-base-8M-f16";
 		let row = row_bytes(3) as u64;
 		// Seeded straight into the file: what a previous run left behind,
 		// with no handle of ours open on it
 		let first = vec![1.0f32, 0.5, 0.0];
-		let vf = VectorFile::beside(&db_path, model);
+		let vf = VectorFile::in_dir(&dir, model);
 		std::fs::write(&vf.path, encode(&first)).unwrap();
 
-		let mut s = Sidecar::open(&db_path, model).unwrap();
+		let mut s = Sidecar::open(&dir, model).unwrap();
 		assert_eq!(s.reach(), row, "it starts from what the file already holds");
 		let second = vec![0.0f32, -0.5, 1.0];
 		let landed = s.append(&second).unwrap();
@@ -588,7 +597,7 @@ mod tests {
 		s.sync().unwrap();
 		drop(s);
 
-		let mut s = Sidecar::open(&db_path, model).unwrap();
+		let mut s = Sidecar::open(&dir, model).unwrap();
 		assert_eq!(s.append(&second).unwrap(), 2 * row, "and again, and again");
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -597,8 +606,8 @@ mod tests {
 	fn a_zero_vector_is_a_vector() {
 		// "Nothing to say" is an answer, not a failure: it takes a row like
 		// any other and reads back as what it is
-		let (dir, db_path) = a_dir("zero");
-		let mut s = Sidecar::open(&db_path, "potion-base-8M-f16").unwrap();
+		let dir = a_dir("zero");
+		let mut s = Sidecar::open(&dir, "potion-base-8M-f16").unwrap();
 		let off = s.append(&[0f32; 6]).unwrap();
 		assert_eq!((off, s.reach()), (0, row_bytes(6) as u64));
 		let mut out = vec![9f32; 6];
@@ -608,18 +617,18 @@ mod tests {
 	}
 
 	/// The writing door and the reading door are one file — the exact
-	/// path a reader takes: `beside` for the name, `map` for the bytes,
+	/// path a reader takes: `in_dir` for the name, `map` for the bytes,
 	/// `decode_into` for the floats.
 	#[test]
 	fn the_sidecar_and_the_vector_file_read_one_file() {
-		let (dir, db_path) = a_dir("agree");
+		let dir = a_dir("agree");
 		let model = "household-embed";
-		let mut s = Sidecar::open(&db_path, model).unwrap();
+		let mut s = Sidecar::open(&dir, model).unwrap();
 		let (a, b) = (vec![1.0f32, 0.0, 0.5], vec![0.0f32, 1.0, -0.5]);
 		let (off_a, off_b) = (s.append(&a).unwrap(), s.append(&b).unwrap());
 		s.sync().unwrap();
 
-		let vf = VectorFile::beside(&db_path, model);
+		let vf = VectorFile::in_dir(&dir, model);
 		assert_eq!(s.path(), vf.path, "one model, one name, one file");
 		let map = vf.map().expect("synced floats are there to map");
 		let row = |off: u64| {

@@ -13,8 +13,8 @@ common.workspace = true
 # carries: the facts face `relay.rs` registers speaks `client`'s
 # vocabulary.
 client.workspace = true
-# The node key's path (`pool::K_NODE`, which `db::spine::boot` signs facts
-# with) — the same dependency chunk's spine has, for the same one line.
+# The pool itself: kurji seals every original into it (`serve::Pool`,
+# `db::blobs`), and `db::spine::boot` reads its heads and marks.
 pool.workspace = true
 # The eight kinds, decided in one place (docs/kurji.md, item 4): kurji's
 # `KindFacet` and lanli's `kind_of` both call `smuni::rules::kind_of_parts`,

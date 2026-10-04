@@ -1,6 +1,6 @@
 //! **M0b's boot-migration gate** (docs/anchor.md, "the spine transplant"),
 //! end to end: a box carrying a savefile from the savefile era boots,
-//! imports it into the spine (`media_/spine.redb`) exactly once, and
+//! imports it into the spine (`<home>/kurji.spine.redb`) exactly once, and
 //! serves the old record through the same door as ever. Then the savefile
 //! is deleted outright and the box boots again — redb is the truth, the
 //! import never re-runs, nothing was lost with the file.
@@ -21,9 +21,10 @@ fn a_savefile_boots_into_the_spine_and_the_second_boot_never_reads_it() {
 	let spawn = Spawn::new("kurji_spine", "migrate");
 
 	// The old world: one record, savefile-shaped, its original flat in
-	// MEDIA_FOLDER under its id — exactly what a savefile-era box left
+	// kurji's originals folder under its id — exactly what a savefile-era box
+	// left, in the home this box has now
 	let id = kurji::db::MediaId::from(42u64).to_quint();
-	fs::write(spawn.path(&format!("media/{id}")), b"hello spine").unwrap();
+	fs::write(spawn.path(&format!("kurji/{id}")), b"hello spine").unwrap();
 	fs::write(
 		spawn.path("kurji.db.json"),
 		json!({
@@ -48,7 +49,7 @@ fn a_savefile_boots_into_the_spine_and_the_second_boot_never_reads_it() {
 	assert!(body.contains("hello spine"), "the original's bytes: {body}");
 	box_.shut_down();
 	assert!(
-		box_.file("media/spine.redb").is_file(),
+		box_.file("kurji.spine.redb").is_file(),
 		"redb is the truth now, and the marker rode the import"
 	);
 	assert!(
@@ -92,11 +93,11 @@ fn an_old_tier_field_folds_and_the_counter_stays_the_same() {
 	let curated_id = kurji::db::MediaId::from(43u64).to_quint();
 	let kept_id = kurji::db::MediaId::from(44u64).to_quint();
 	fs::write(
-		spawn.path(&format!("media/{curated_id}")),
+		spawn.path(&format!("kurji/{curated_id}")),
 		b"on the counter",
 	)
 	.unwrap();
-	fs::write(spawn.path(&format!("media/{kept_id}")), b"off the counter").unwrap();
+	fs::write(spawn.path(&format!("kurji/{kept_id}")), b"off the counter").unwrap();
 	fs::write(
 		spawn.path("kurji.db.json"),
 		json!({

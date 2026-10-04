@@ -45,35 +45,19 @@ use log::error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::utils::{LockRecover, POOL_FOLDER, get_secs};
+use crate::utils::{LockRecover, get_secs};
 
 /// The schema, baked in at build. One copy, in the repo, read by both sides.
 const SCHEMA_TOML: &str = include_str!("../../config/knobs.toml");
 
-/// A file beside the pool — `node/knobs.json` for `node/pool`.
-///
-/// Resolved rather than spelled with a `..`, because the parent is what gets
-/// created: `create_dir_all` on a path with a `..` component in it does not
-/// reliably make the folder a write then lands in.
-fn beside_the_pool(name: &str) -> String {
-	std::path::Path::new(POOL_FOLDER.as_str())
-		.parent()
-		.unwrap_or_else(|| std::path::Path::new("."))
-		.join(name)
-		.to_string_lossy()
-		.into_owned()
-}
+/// Where the turned values live. Flat in the box's home
+/// ([`crate::home::file`]), because they are the box's own choices and
+/// travel with it.
+pub fn path() -> std::path::PathBuf { crate::home::file("knobs.json") }
 
-lazy_static! {
-	/// Where the turned values live. Beside the pool, because they are the
-	/// box's own choices and travel with it.
-	pub static ref KNOBS_PATH: String =
-		env::var("KNOBS_PATH").unwrap_or_else(|_| beside_the_pool("knobs.json"));
-	/// …and what happened last time each address was dialled. Never sealed:
-	/// it is about this box's traffic, not about anybody's choices.
-	pub static ref STATE_PATH: String =
-		env::var("KNOBS_STATE_PATH").unwrap_or_else(|_| beside_the_pool("knobs.state.json"));
-}
+/// What happened last time each address was dialled. Never sealed: it is
+/// about this box's traffic, not about anybody's choices.
+pub fn state_path() -> std::path::PathBuf { crate::home::file("knobs.state.json") }
 
 // ── the schema ──────────────────────────────────────────────────────────────
 
@@ -315,7 +299,7 @@ pub fn turned() -> BTreeMap<String, Value> {
 		}
 	}
 	let mut cache = TURNED.wlock();
-	reload(&mut cache, KNOBS_PATH.as_str(), now);
+	reload(&mut cache, &path().to_string_lossy(), now);
 	cache.rows.clone()
 }
 
@@ -538,16 +522,17 @@ pub fn allows(name: &str, member: &str) -> bool {
 /// protocol beyond the atomic rename below, and it is what makes "the page
 /// saves one group at a time" safe: auth reads, merges that group, writes.
 pub fn write(rows: &BTreeMap<String, Value>) -> std::io::Result<()> {
-	let path = KNOBS_PATH.as_str();
-	if let Some(parent) = std::path::Path::new(path).parent() {
+	let path_buf = path();
+	if let Some(parent) = path_buf.parent() {
 		fs::create_dir_all(parent)?;
 	}
+	let path = path_buf.to_string_lossy();
 	// Rename, not truncate-and-write: a reader that catches the box
 	// mid-save would otherwise parse half a file and log a settings box as
 	// broken. `reload` survives that anyway; this makes it impossible.
 	let tmp = format!("{path}.part");
 	fs::write(&tmp, serde_json::to_vec_pretty(rows)?)?;
-	fs::rename(&tmp, path)?;
+	fs::rename(&tmp, path.as_ref())?;
 	forget();
 	Ok(())
 }
@@ -607,18 +592,19 @@ pub fn record(knob: &str, answered: bool, why: &str) {
 		answered,
 		why: why.chars().take(160).collect(),
 	});
-	let path = STATE_PATH.as_str();
-	if let Some(parent) = std::path::Path::new(path).parent() {
+	let path = state_path();
+	if let Some(parent) = path.parent() {
 		let _ = fs::create_dir_all(parent);
 	}
 	if let Ok(bytes) = serde_json::to_vec_pretty(&all) {
-		let _ = fs::write(path, bytes);
+		let _ = fs::write(&path, bytes);
 	}
 }
 
 /// Every address's last word. Empty is a box that has dialled nothing yet.
 pub fn outcomes() -> BTreeMap<String, Outcome> {
-	fs::read(STATE_PATH.as_str())
+	let path = state_path();
+	fs::read(&path)
 		.ok()
 		.and_then(|b| serde_json::from_slice(&b).ok())
 		.unwrap_or_default()

@@ -33,11 +33,13 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// vreji's slice of the environment: `VREJI_SOCKET`, else `SOCKET`, …
+/// vreji's slice of the environment: `VREJI_SOCKET`, else `SOCKET` — the url
+/// to it. The box's *paths* are its home's ([`common::home`]) and are not an
+/// environment's to name.
 ///
-/// It has no DB of its own; the records are sonnerie's, under the shared
-/// `DB_PATH_LOG` — one log for the box, which is what the safety screen
-/// needs it to be.
+/// It has no DB of its own; the records are sonnerie's, under the box's one
+/// log (`<home>/vreji`) — one log for the box, which is what the safety
+/// screen needs it to be.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// The knob the log's window sits on.

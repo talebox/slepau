@@ -72,34 +72,23 @@ impl Drop for Progra {
 }
 
 fn progra_at(box_: &Node, dir: &Path, port: u16) -> Progra {
-	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
-	for sub in ["progra_back", "vreji_db"] {
-		fs::create_dir_all(dir.join(sub)).unwrap();
-	}
 	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
 	let mut cmd = node::sidecar("progra::progra_child", &[("IT_PROGRA", "1".into())]);
 	cmd
 		.env("LOG_LEVEL", "info")
+		// The shelf's own home: its pool, its log, its savefile and its
+		// bundles all come off this one name (`common::home`).
+		.env("TALEBOX_DATA", dir)
 		.env("PROGRA_SOCKET", format!("127.0.0.1:{port}"))
 		.env("PROGRA_URL", format!("http://127.0.0.1:{port}"))
-		.env("PROGRA_DB_PATH", p("progra.db.json"))
-		.env("PROGRA_CACHE_PATH", p("progra.cache.json"))
 		.env(
 			"PROGRA_KURJI_URL",
 			format!("http://127.0.0.1:{}", box_.ports.kurji),
-		)
-		// The box's identity: same keys = same box — the user's cookie
-		// verifies here, and progra's own claim verifies at kurji
-		.env("K_PUBLIC", box_.dir.join("public.k"))
-		.env("K_SECRET", box_.dir.join("secret.k"))
-		.env("REVOKED_PATH", box_.dir.join("revoked.json"))
-		// A pool and a log of its own, so nothing collides with the box's
-		.env("POOL_FOLDER", p("pool"))
-		.env("K_FAMILY", p("family.k"))
-		.env("K_NODE", p("node.k"))
-		.env("DB_PATH_LOG", p("vreji_db"));
-	// The box's record, so the box's box-signed cookies verify here too.
-	node::share_record_with(&mut cmd, box_, &dir.join("pool"));
+		);
+	// The box's identity — its PASETO pair, its watermark and the record in
+	// force — linked into the shelf's home: the user's cookie verifies here,
+	// and progra's own claim verifies at kurji.
+	node::share_the_box_with(&mut cmd, box_, dir);
 	let mut child = cmd
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())

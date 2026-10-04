@@ -303,8 +303,8 @@ pub struct DB {
 	#[cfg(test)]
 	regroups: u64,
 	/// The rows a door test's corpus wears ([`crate::near::Vectors::held`]).
-	/// A unit test cannot write a sidecar beside the process's configured
-	/// `DB_PATH`, and the ends cells drive the real handlers — so
+	/// The ends cells drive the real handlers, and a real handler reads its
+	/// floats out of the box's home (`<home>/cache/lanli`) — so
 	/// [`DB::vectors`] answers these rows when a box was handed any, and
 	/// `cfg(test)` keeps the field out of a running box entirely.
 	#[cfg(test)]

@@ -11,8 +11,6 @@
 //! a pre-`family.md` seal, stops the boot rather than walking on to the
 //! empty default ([`ladder`]'s `# Panics`).
 
-use std::path::Path;
-
 use log::{error, info};
 use pool::{Pool, head::Marks};
 
@@ -160,8 +158,8 @@ fn refuse(dataset: &str, seq: u64, err: &seal::HeadError) -> ! {
 /// and carrying on would silently return to signing nothing — so that one
 /// is fatal, like a spine that won't open.
 pub fn sign_facts<S: Schema>(spine: &Spine<S>) {
-	let path = Path::new(pool::K_NODE.as_str());
-	match FactKey::load(path) {
+	let path = crate::home::file("node.k");
+	match FactKey::load(&path) {
 		Ok(key) => spine.sign_facts_with(key),
 		Err(pool::PoolError::NotFound(_)) => {},
 		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),

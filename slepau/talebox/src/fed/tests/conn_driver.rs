@@ -78,9 +78,13 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// `cargo nextest` gives every test its own process: under one path, each
 /// process's `session_fed` emptied the folder while the others were mid-
 /// read, which is 13 red cells the first time this suite met nextest.
+/// This process's home — [`common::test_env::log_db`], which points
+/// `TALEBOX_DATA` at a fresh folder, empties it once and hands it back. Every
+/// path the fixture below writes is that home plus a name, so there is no
+/// second name to keep in step with it.
 fn fixture_dir() -> &'static std::path::Path {
-	static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
-	DIR.get_or_init(|| common::test_env::process_dir("test_talebox_conn_keys"))
+	static DIR: OnceLock<&'static std::path::Path> = OnceLock::new();
+	DIR.get_or_init(common::test_env::log_db)
 }
 
 /// The seed of the box whose sessions this process's doors verify — fixed,
@@ -197,16 +201,10 @@ pub(crate) fn bootstrap() {
 		fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
 		fs::write(dir.join("secret.k"), kp.secret.as_bytes()).unwrap();
 
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_PUBLIC", dir.join("public.k")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_SECRET", dir.join("secret.k")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("DEVICES_PATH", dir.join("devices.json")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("PUSH_PATH", dir.join("push.json")) };
+		// The five names that used to be set here (`K_PUBLIC`, `K_SECRET`,
+		// `REVOKED_PATH`, `DEVICES_PATH`, `PUSH_PATH`) are the home's now, and
+		// the files above are written into it — one reader, one folder, and no
+		// name to fall out of step with either.
 		common::test_env::log_db();
 		// The plane, before any door opens: `auth::session` reads its fed first.
 		plane();

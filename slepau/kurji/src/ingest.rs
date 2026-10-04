@@ -80,7 +80,7 @@ use common::{
 	vreji::{log_actor_id, log_actor_id_bytes, log_actor_subject},
 };
 use hyper::StatusCode;
-use kurji::MEDIA_FOLDER;
+use kurji::media_folder;
 use pool::{Pool, seal::Address};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
@@ -516,9 +516,9 @@ pub async fn blobs(
 	let arrival = crate::db::Arrival::ingested(crate::db::Arrival::batch_of(&headers));
 	note_run(&db, &headers, &user_claims.user);
 
-	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
+	let folder = media_folder();
 	if !folder.exists() {
-		tokio::fs::create_dir_all(folder).await.map_err(|e| {
+		tokio::fs::create_dir_all(&folder).await.map_err(|e| {
 			(
 				StatusCode::INTERNAL_SERVER_ERROR,
 				format!("Couldn't create media folder: {e}"),
@@ -867,7 +867,7 @@ pub struct BlobOut {
 /// resume key. Distinct from the batch door's per-request
 /// `ingest_<hash>_<id>.part`, so the two never collide.
 fn slice_part(b3: &BlobHash) -> std::path::PathBuf {
-	std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("ingest_{}.part", b3.hex()))
+	media_folder().join(format!("ingest_{}.part", b3.hex()))
 }
 
 /// Beside the part, what's acked: `<offset> <total>`, replaced (by
@@ -876,7 +876,7 @@ fn slice_part(b3: &BlobHash) -> std::path::PathBuf {
 /// this says — a torn append from a kill mid-write — and the next opener
 /// truncates it back instead of letting it poison the final verify.
 fn slice_off(b3: &BlobHash) -> std::path::PathBuf {
-	std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("ingest_{}.off", b3.hex()))
+	media_folder().join(format!("ingest_{}.off", b3.hex()))
 }
 
 /// What the sidecar vouches for: `(acked, total)`. Anything unreadable
@@ -977,7 +977,7 @@ pub async fn blob_slice(
 		))
 	};
 
-	let folder = std::path::Path::new(MEDIA_FOLDER.as_str());
+	let folder = media_folder();
 	if !folder.exists() {
 		tokio::fs::create_dir_all(folder).await.map_err(|e| {
 			(
@@ -1972,8 +1972,7 @@ mod tests {
 	/// no record: what a crash between a land and its add leaves.
 	fn land(data: &[u8]) -> BlobHash {
 		let b3 = BlobHash::from(blake3::hash(data));
-		let temp =
-			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		let temp = media_folder().join(format!("{}.part", b3.hex()));
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, data).unwrap();
 		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
@@ -1984,7 +1983,7 @@ mod tests {
 	/// hash, a random id keeps two requests apart.
 	fn temps_of(hex: &str) -> Vec<std::path::PathBuf> {
 		let prefix = format!("ingest_{hex}_");
-		fs::read_dir(MEDIA_FOLDER.as_str())
+		fs::read_dir(media_folder())
 			.expect("the media folder")
 			.flatten()
 			.map(|e| e.path())

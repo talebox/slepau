@@ -1,28 +1,32 @@
 //! Per-service configuration — the one binary's answer to one env.
 //!
-//! Every slepau used to read `DB_PATH`, `CACHE_PATH`, `SOCKET` … straight
-//! out of the process environment through a `lazy_static`. That is exactly
-//! right for one process per service, and impossible for M3's `talebox`
-//! bin, which runs five of them side by side: five services cannot share
-//! one `DB_PATH`.
+//! Every slepau used to read `DB_PATH`, `SOCKET` … straight out of the
+//! process environment through a `lazy_static`. That is exactly right for
+//! one process per service, and impossible for M3's `talebox` bin, which
+//! runs five of them side by side: five services cannot share one
+//! `DB_PATH`.
 //!
-//! So config resolution grew a prefix. Every name is looked up as
-//! `{SERVICE}_{NAME}` first and `{NAME}` second:
+//! So config resolution grew a prefix, and it keeps it where a prefix is
+//! what is wanted — a socket, a URL, a tuning number. Every name is looked
+//! up as `{SERVICE}_{NAME}` first and `{NAME}` second:
 //!
 //! ```text
-//! CHUNK_DB_PATH=.tmp/one/chunk.db.json   # the one binary sets these
-//! DB_PATH=.tmp/chunk.db.json             # config/chunk/dev.toml, unchanged
+//! CHUNK_SOCKET=0.0.0.0:4002   # the one binary's own port for chunk
+//! SOCKET=0.0.0.0:4000         # config/chunk/dev.toml, unchanged
 //! ```
 //!
-//! The fallback is the old behavior, byte for byte, so `run_chunk` and
-//! `config/chunk/dev.toml` mean today what they meant yesterday.
+//! **The paths are not here any more.** A box's filesystem is its home
+//! ([`crate::home`]), one reader and one name per file, so `<SVC>_DB_PATH`,
+//! `<SVC>_CACHE_PATH` and `<SVC>_POOL_DATASET` are gone as readers: two
+//! services cannot collide on a path the way they can collide on a socket,
+//! because they were never asked for one.
 //!
 //! ## Why a handle and not an ambient name
 //!
 //! The obvious shape — "set the service name once in `main`, let the
 //! `lazy_static`s read it" — cannot work here. A `lazy_static` resolves
 //! once per *process*, and the one binary's process is five services; an
-//! ambient name would give all of them `chunk`'s DB. So the name is not
+//! ambient name would give all of them `chunk`'s socket. So the name is not
 //! ambient: [`Conf::of`] takes it, and everything per-service hangs off
 //! the returned handle. Reading per-service config without naming a
 //! service is then not a runtime error but a *compile* error, because the
@@ -47,6 +51,7 @@ use std::{
 	collections::BTreeMap,
 	env,
 	net::SocketAddr,
+	path::PathBuf,
 	str::FromStr,
 	sync::{OnceLock, RwLock},
 };
@@ -54,7 +59,7 @@ use std::{
 pub use client::proto::Sealed;
 use tokio::sync::{Notify, watch};
 
-use crate::utils::{LockRecover, pool_dataset};
+use crate::{home, utils::LockRecover};
 
 /// Every slepau there is. [`Conf::of`] accepts these names and no others,
 /// so `CHNUK_DB_PATH` fails loudly instead of silently defaulting.
@@ -174,10 +179,10 @@ pub fn declared(name: &str) -> Option<&'static Name> {
 /// What a config key means: the declared name it resolves to, and the
 /// service whose prefix it carried, if any.
 ///
-/// `AUTH_DB_PATH` is `DB_PATH` for `auth`; a bare `DB_PATH` is `DB_PATH`
-/// for whoever reads it. `KURJI_SOCKET` is declared whole *and* resolves as
-/// `SOCKET` for kurji — the same fact said twice, and either reading is
-/// right, so the whole name is tried first.
+/// `AUTH_SOCKET` is `SOCKET` for `auth`; a bare `SOCKET` is `SOCKET` for
+/// whoever reads it. `KURJI_URL` is declared whole *and* resolves as `URL`
+/// for kurji — the same fact said twice, and either reading is right, so
+/// the whole name is tried first.
 ///
 /// `None` is a key this repo reads nowhere.
 pub fn declared_key(key: &str) -> Option<(&'static Name, Option<&'static str>)> {
@@ -197,19 +202,31 @@ pub fn declared_key(key: &str) -> Option<(&'static Name, Option<&'static str>)> 
 pub struct Conf {
 	/// Which slepau this is, lowercase — the env prefix, minus the case.
 	pub service: &'static str,
-	/// Use this file as your db storage.
-	pub db_path: String,
-	/// Where [`crate::Cache`] is kept between runs.
-	pub cache_path: String,
-	/// The dataset this service's DB seals under, inside the *one*
-	/// [`crate::utils::POOL_FOLDER`]. Distinct names are what let the one
-	/// binary collapse five pools into one.
+	/// The spine's file: [`home::spine`], i.e. `<home>/<service>.spine.redb`.
 	///
-	/// `{SERVICE}_POOL_DATASET`, and the shipped configs all set it. The
-	/// fallback derives it from `db_path`'s filename, which is what it used
-	/// to be and only that — see [`pool_dataset`] for why a name of its own
-	/// matters and why renaming one has no verb.
-	pub pool_dataset: String,
+	/// This is the service's live truth, and no name decides it: a box's
+	/// filesystem is its home, and the home is one reader.
+	pub spine_path: PathBuf,
+	/// The **pre-spine savefile** the recovery ladder still reads as its
+	/// first rung — `<home>/<service>.db.json`.
+	///
+	/// Nothing writes one any more except the founding ceremony's people
+	/// file, and the import rung that reads it is on its way out with it: the
+	/// ladder and this field go together. It is here rather than in each
+	/// caller so a savefile-era box has exactly one rung left to fall
+	/// through, in one place.
+	pub db_path: String,
+	/// The dataset this service's spine seals under, inside the *one*
+	/// [`home::pool`]. Distinct names are what let the one binary collapse
+	/// five pools into one.
+	///
+	/// **It is the service's own name, and it is a `&'static str`.** No
+	/// environment sets it and nothing derives it from the spelling of a
+	/// file: `{SERVICE}_POOL_DATASET` and the filename derivation both used
+	/// to, and both are what let identity for the most durable data a box
+	/// holds hang off something that could move. [`SEALS`] says which
+	/// services seal at all; one outside it has a name it never uses.
+	pub pool_dataset: &'static str,
 	/// The socket we listen to requests from.
 	pub socket: SocketAddr,
 	/// The URL is where users go to access this slepau.
@@ -300,13 +317,14 @@ impl Conf {
 	}
 
 	fn build(service: &'static str, var: impl Fn(&str) -> Option<String>) -> Conf {
-		let db_path = var("DB_PATH").unwrap_or_else(|| "db.json".into());
 		let url = var("URL").unwrap_or_else(|| "http://localhost:4000".into());
 		Conf {
 			service,
-			pool_dataset: var("POOL_DATASET").unwrap_or_else(|| pool_dataset(&db_path)),
-			db_path,
-			cache_path: var("CACHE_PATH").unwrap_or_else(|| "cache.json".into()),
+			spine_path: home::spine(service),
+			db_path: home::file(&format!("{service}.db.json"))
+				.to_string_lossy()
+				.into_owned(),
+			pool_dataset: service,
 			socket: SocketAddr::from_str(
 				var("SOCKET")
 					.unwrap_or_else(|| "0.0.0.0:4000".into())
@@ -324,9 +342,10 @@ impl Conf {
 	///
 	/// Cheap, non-blocking and coalescing: a burst of these is one seal,
 	/// [`crate::init::backup::SEAL_DEBOUNCE_SECS`] after the burst
-	/// settles. [`crate::init::save_db`] calls it; so should any write
-	/// path that changes the DB without saving, which is how the RPO
-	/// against the local disk stays in seconds.
+	/// settles. Every door that changes the DB without a save calls it
+	/// (chunk's `ends`, samn's socket and radio, zarci's socket, auth's
+	/// refresh), which is how the RPO against the local disk stays in
+	/// seconds.
 	pub fn notify_saved(&self) { self.saved.notify_one(); }
 
 	/// Resolves on the next [`Conf::notify_saved`]. A notify raised while
@@ -336,7 +355,7 @@ impl Conf {
 	/// What this service has sealed, and when — the value of the `sealed`
 	/// socket resource.
 	///
-	/// `None` until [`crate::init::backup::backup_service`] has opened a
+	/// `None` until [`crate::init::backup::spine_backup_service`] has opened a
 	/// pool, and `None` forever on a node that can't: a node that doesn't
 	/// seal must not promise durability it can't deliver, and a client
 	/// that gets no sequence keeps today's behavior (the entry clears at
@@ -376,8 +395,8 @@ impl std::fmt::Debug for Conf {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("Conf")
 			.field("service", &self.service)
+			.field("spine_path", &self.spine_path)
 			.field("db_path", &self.db_path)
-			.field("cache_path", &self.cache_path)
 			.field("pool_dataset", &self.pool_dataset)
 			.field("socket", &self.socket)
 			.field("url", &self.url)
@@ -395,40 +414,40 @@ mod tests {
 	#[test]
 	fn a_prefix_wins_and_a_missing_one_falls_back() {
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::set_var("DB_PATH_CONFTEST", ".tmp/shared.json") };
+		unsafe { std::env::set_var("URL_CONFTEST", "http://shared.test") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::set_var("CHUNK_DB_PATH_CONFTEST", ".tmp/chunk.json") };
+		unsafe { std::env::set_var("CHUNK_URL_CONFTEST", "http://chunk.test") };
 		assert_eq!(
-			Conf::var("chunk", "DB_PATH_CONFTEST").as_deref(),
-			Some(".tmp/chunk.json"),
+			Conf::var("chunk", "URL_CONFTEST").as_deref(),
+			Some("http://chunk.test"),
 			"the service's own name wins"
 		);
 		assert_eq!(
-			Conf::var("auth", "DB_PATH_CONFTEST").as_deref(),
-			Some(".tmp/shared.json"),
+			Conf::var("auth", "URL_CONFTEST").as_deref(),
+			Some("http://shared.test"),
 			"no prefix set: the old, unscoped value — bit for bit"
 		);
 		assert_eq!(Conf::var("auth", "NOBODY_SETS_THIS_CONFTEST"), None);
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::remove_var("DB_PATH_CONFTEST") };
+		unsafe { std::env::remove_var("URL_CONFTEST") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::remove_var("CHUNK_DB_PATH_CONFTEST") };
+		unsafe { std::env::remove_var("CHUNK_URL_CONFTEST") };
 	}
 
 	#[test]
 	fn an_empty_prefixed_value_is_no_value() {
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::set_var("EMPTY_CONFTEST", "shared") };
+		unsafe { std::env::set_var("EMPTY_CONFTEST", "shared") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::set_var("KURJI_EMPTY_CONFTEST", "") };
+		unsafe { std::env::set_var("KURJI_EMPTY_CONFTEST", "") };
 		assert_eq!(
 			Conf::var("kurji", "EMPTY_CONFTEST").as_deref(),
 			Some("shared")
 		);
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::remove_var("EMPTY_CONFTEST") };
+		unsafe { std::env::remove_var("EMPTY_CONFTEST") };
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { env::remove_var("KURJI_EMPTY_CONFTEST") };
+		unsafe { std::env::remove_var("KURJI_EMPTY_CONFTEST") };
 	}
 
 	/// **A dataset name is bare or it is not a channel.** The retired `media`
@@ -461,62 +480,35 @@ mod tests {
 		assert!(!std::ptr::eq(Conf::of("auth"), Conf::of("chunk")));
 	}
 
-	/// **`POOL_DATASET`'s default is exactly the filename derivation**, for
-	/// every path a real deployment points a service at.
-	///
-	/// The shipped configs and `first_boot::default_config` say the name
-	/// outright (D4), because identity for the most durable data a box holds
-	/// must not hang off the spelling of a file. They only stay honest while
-	/// the explicit value agrees with what [`pool_dataset`] would have
-	/// answered, which is what this pins: file and dataset moved together
-	/// for kurji on 2026-09-11, and the default still follows the filename
-	/// everywhere else.
+	/// **`POOL_DATASET` is gone**, and this is what keeps it gone: the
+	/// dataset is the service's own name, a `&'static str` on the handle — so
+	/// there is no name to set, no filename to derive it from, and no way for
+	/// a carried service to seal under a dataset nobody chose. That was the
+	/// class of bug audit B1/#202 read: a carried service with no defaults
+	/// row, booting on whatever the fallback said.
 	#[test]
-	fn the_dataset_default_is_exactly_the_filename_derivation() {
-		let derived = |service: &'static str, db_path: &'static str| {
-			Conf::resolve_from(service, |name| {
-				(name == "DB_PATH").then(|| db_path.to_owned())
-			})
-			.pool_dataset
-		};
-		for (service, db_path, dataset) in [
-			// What `first_boot::default_config` and config/talebox/prod.toml
-			// point a released box at…
-			("auth", "node/auth.db.json", "auth"),
-			("chunk", "node/chunk.db.json", "chunk"),
-			("kurji", "node/kurji.db.json", "kurji"),
-			// …the dev lanes, one binary and per-service…
-			("kurji", ".tmp/node/kurji.db.json", "kurji"),
-			("chunk", ".tmp/chunk.db.json", "chunk"),
-			("zarci", ".tmp/zarci.db.json", "zarci"),
-			// …and the two shapes the derivation itself is about: a generic
-			// file name takes the folder's, and nothing at all is `db`.
-			("chunk", ".tmp/chunk/db.json", "chunk"),
-			("auth", "db.json", "db"),
-		] {
-			assert_eq!(derived(service, db_path), dataset, "{db_path}");
-			assert_eq!(
-				derived(service, db_path),
-				pool_dataset(db_path),
-				"the default has to *be* the derivation, not agree with it today"
+	fn a_dataset_is_the_services_own_name() {
+		for service in SERVICES {
+			let conf = Conf::of(service);
+			assert_eq!(conf.pool_dataset, service);
+			assert!(
+				conf.pool_dataset.len() <= 32,
+				"what `pool`'s Heads::check_name accepts"
 			);
 		}
-	}
-
-	#[test]
-	fn a_named_dataset_beats_the_filename() {
-		// The point of naming it: `DB_PATH` can move without the box losing
-		// its heads. The clean install moved kurji's file to `kurji.db.json`
-		// and its dataset to `kurji` together; what the name in
-		// `POOL_DATASET` buys is that the durable one is the dataset, whatever
-		// the file is called.
+		// …and the two spellings that used to decide it are dead: no name in
+		// the environment reaches the dataset, and none reaches the files.
 		let conf = Conf::resolve_from("kurji", |name| match name {
-			"KURJI_DB_PATH" => Some("node/moved.db.json".to_owned()),
-			"KURJI_POOL_DATASET" => Some("kurji".to_owned()),
+			"KURJI_POOL_DATASET" | "POOL_DATASET" => Some("elsewhere".to_owned()),
+			"KURJI_DB_PATH" | "DB_PATH" => Some("node/moved.db.json".to_owned()),
 			_ => None,
 		});
-		assert_eq!(conf.db_path, "node/moved.db.json");
 		assert_eq!(conf.pool_dataset, "kurji");
+		assert_eq!(
+			conf.spine_path,
+			home::spine("kurji"),
+			"and the spine is the home's, whatever a DB_PATH might have said"
+		);
 	}
 
 	#[test]
@@ -524,16 +516,16 @@ mod tests {
 		// The table's own floor — `config_audit` checks it against the
 		// shipped files; this checks the resolution rule underneath.
 		assert_eq!(
-			declared_key("DB_PATH").map(|(n, s)| (n.scope, s)),
+			declared_key("SOCKET").map(|(n, s)| (n.scope, s)),
 			Some((Scope::Service, None))
 		);
 		assert_eq!(
-			declared_key("CHUNK_DB_PATH").map(|(n, s)| (n.name.as_str(), s)),
-			Some(("DB_PATH", Some("chunk")))
+			declared_key("CHUNK_SOCKET").map(|(n, s)| (n.name.as_str(), s)),
+			Some(("SOCKET", Some("chunk")))
 		);
 		// A typo'd prefix is not a namespace, and a name nothing reads is
 		// not configuration.
-		assert!(declared_key("CHNUK_DB_PATH").is_none());
+		assert!(declared_key("CHNUK_SOCKET").is_none());
 		assert!(declared_key("WEB_DIST").is_none());
 	}
 

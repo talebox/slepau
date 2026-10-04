@@ -5,7 +5,7 @@ use std::{
 
 use common::utils::{DbError, LockRecover, LockedAtomic};
 use image::{DynamicImage, ImageFormat};
-use kurji::CACHE_FOLDER;
+use kurji::cache_folder;
 use log::{debug, error, info, warn};
 
 use crate::db::{
@@ -38,10 +38,10 @@ pub fn do_convert(
 	_ref: VersionReference,
 	threads: usize,
 ) -> Converted {
-	let out_folder = std::path::Path::new(CACHE_FOLDER.as_str());
+	let out_folder = cache_folder();
 	// Idempotent: parallel tasks (the worker pool spawns several at once) all
 	// race to create the cache folder, and `create_dir` panics on EEXIST.
-	std::fs::create_dir_all(out_folder).expect("Should be able to mkdir?");
+	std::fs::create_dir_all(&out_folder).expect("Should be able to mkdir?");
 	let path_in = db.rlock().original_path(_ref.id);
 	let path_out = out_folder.join(_ref.filename_out());
 	// Written with a `.part` suffix first: a crash never leaves a file that

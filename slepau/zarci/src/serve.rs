@@ -12,7 +12,6 @@ use std::{
 use auth::validate::KP;
 use axum::{Router, error_handling::HandleErrorLayer, routing::get};
 use common::{
-	Cache,
 	conf::Conf,
 	init::backup::spine_backup_service,
 	node::Slepau,
@@ -41,7 +40,9 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// zarci's slice of the environment: `ZARCI_DB_PATH`, else `DB_PATH`, …
+/// zarci's slice of the environment: `ZARCI_SOCKET`, else `SOCKET` — the url
+/// to it. The box's *paths* are its home's ([`common::home`]) and are not an
+/// environment's to name.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// The socket options zarci's `/stream` runs with.
@@ -107,12 +108,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// The seal loop's tick seed. Nothing is read off disk for it: an old
-	// `cache.json` — the savefile era's spelling, which nothing writes here
-	// any more — is not read, and the first boot after an upgrade simply
-	// seals once more than a box that had already marked its tick
-	// (`common::init::backup`).
-	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The spine (docs/persistence.md, step 2): redb is the truth once it
 	// exists; a savefile or a pool head imports into it exactly once. Every
 	// sale/inventory event is committed durably at ack time — the 2-hour
@@ -142,12 +137,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
 	// there is nothing to save on a timer anymore.
 	let spine = db.rlock().spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(
-		conf,
-		cache.clone(),
-		spine,
-		shutdown_rx.clone(),
-	));
+	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
 
 	Slepau::bind(
 		conf,

@@ -238,7 +238,7 @@ impl Plane {
 		let Some(pool) = common::init::pool() else {
 			return Ok(None);
 		};
-		let key = BlobKey::load(std::path::Path::new(pool::K_NODE.as_str()))?;
+		let key = BlobKey::load(&common::home::file("node.k"))?;
 		Ok(Some(Arc::new(Self::new(fed, key, pool))))
 	}
 

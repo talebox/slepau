@@ -549,7 +549,7 @@ pub async fn gossip_sweep(node: &crate::fed::Node, plane: &Plane) {
 	let Some(doc) = node.doc() else {
 		return;
 	};
-	let dataset = &common::conf::Conf::of("auth").pool_dataset;
+	let dataset = common::conf::Conf::of("auth").pool_dataset;
 	let Some(owner) = doc.owner_of(dataset) else {
 		return;
 	};
@@ -715,7 +715,7 @@ pub async fn deliver_held(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 		// The dataset a stage staged *for*: `Fence::verdict_socket` decides
 		// off `Conf::pool_dataset` and the journal is what it wrote into, so
 		// asking the same config here is asking the same question.
-		let dataset = &common::conf::Conf::of(service).pool_dataset;
+		let dataset = common::conf::Conf::of(service).pool_dataset;
 		let Some(owner) = doc.owner_of(dataset) else {
 			// Nobody owns it, so nobody was ever fenced out of it and nothing
 			// here was staged for anyone.
@@ -780,7 +780,7 @@ pub async fn deliver_facts(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 	for (service, intake) in current.intakes() {
 		// The same question [`deliver_held`] asks of the same config: which
 		// dataset a service's facts live under.
-		let dataset = &common::conf::Conf::of(service).pool_dataset;
+		let dataset = common::conf::Conf::of(service).pool_dataset;
 		if lane(Some(doc.as_ref()), dataset) != Lane::Fold {
 			// A one-writer dataset is the mailbox's, and `deliver_held` carries
 			// its entries to the writer.
@@ -809,7 +809,7 @@ pub async fn deliver_facts(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 		for (peer, addrs) in peers {
 			total.offered += held.len();
 			let offer = Offer {
-				dataset: dataset.clone(),
+				dataset: dataset.to_owned(),
 				held: held.clone(),
 			};
 			let want: Want = match post_json(plane, &addrs, &offer_path(), &offer).await {
@@ -843,7 +843,7 @@ pub async fn deliver_facts(node: &crate::fed::Node, plane: &Plane) -> Unioned {
 				.collect();
 			let sent = entries.len();
 			let cargo = Cargo {
-				dataset: dataset.clone(),
+				dataset: dataset.to_owned(),
 				entries,
 			};
 			let landings: Landings = match post_json(plane, &addrs, &cargo_path(), &cargo).await

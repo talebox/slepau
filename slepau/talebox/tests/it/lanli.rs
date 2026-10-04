@@ -101,7 +101,7 @@ impl Drop for Lanli {
 /// ("LANLI_SOCKET", …)`. `extra` is per-suite env — budgets, cadences and
 /// the like. **Which model answers which job is not env**
 /// (`common::models::ask`): it is the `knobs.json` beside this process's
-/// pool, so `dir` is the librarian's home (`<dir>/pool` is its pool) and a
+/// pool, so `dir` is the librarian's home (its `TALEBOX_DATA`) and a
 /// suite points the models at its stub with [`node::models`] before
 /// calling here.
 pub(crate) fn lanli_at(
@@ -110,18 +110,16 @@ pub(crate) fn lanli_at(
 	port: u16,
 	extra: &[(&str, String)],
 ) -> Lanli {
-	let p = |name: &str| dir.join(name).to_string_lossy().into_owned();
-	for sub in ["lanli_back", "vreji_db"] {
-		fs::create_dir_all(dir.join(sub)).unwrap();
-	}
 	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
 	let mut cmd = node::sidecar("lanli::lanli_child", &[("IT_LANLI", "1".into())]);
 	cmd
 		.env("LOG_LEVEL", "info")
+		// The librarian's own home: its pool, its log, its vector sidecars
+		// and its savefile all come off this one name (`common::home`), so
+		// nothing here can leave a path behind in the box's own folder.
+		.env("TALEBOX_DATA", dir)
 		.env("LANLI_SOCKET", format!("127.0.0.1:{port}"))
 		.env("LANLI_URL", format!("http://127.0.0.1:{port}"))
-		.env("LANLI_DB_PATH", p("lanli.db.json"))
-		.env("LANLI_CACHE_PATH", p("lanli.cache.json"))
 		.env(
 			"LANLI_KURJI_URL",
 			format!("http://127.0.0.1:{}", box_.ports.kurji),
@@ -136,19 +134,11 @@ pub(crate) fn lanli_at(
 		// and `scripts/stack.nu` gives the stack — the limit is real
 		// everywhere else, including dev.
 		.env("RATE_LIMIT_FACTOR", "1000")
-		// The box's identity: same keys = same box, which is exactly what
-		// lets the service token verify at kurji's librarian door
-		.env("K_PUBLIC", box_.dir.join("public.k"))
-		.env("K_SECRET", box_.dir.join("secret.k"))
-		.env("REVOKED_PATH", box_.dir.join("revoked.json"))
-		// A pool and a log of its own, so nothing collides with the box's
-		.env("POOL_FOLDER", p("pool"))
-		.env("K_FAMILY", p("family.k"))
-		.env("K_NODE", p("node.k"))
-		.env("DB_PATH_LOG", p("vreji_db"))
 		.envs(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
-	// The box's record, so the box's box-signed cookies verify here too.
-	node::share_record_with(&mut cmd, box_, &dir.join("pool"));
+	// The box's identity — its PASETO pair, its watermark and the record in
+	// force — linked into the librarian's home, so the box's cookies verify
+	// here and this service's token verifies at kurji's librarian door.
+	node::share_the_box_with(&mut cmd, box_, dir);
 	let mut child = cmd
 		.stdin(Stdio::null())
 		.stdout(Stdio::piped())

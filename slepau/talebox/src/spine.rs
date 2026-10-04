@@ -28,8 +28,8 @@
 //! Synchronous, like `status` and `doc`: a stopped box's file wants no
 //! runtime spun up over it. Dispatch is one match from a service name to
 //! the generic [`verb`] — the point of [`Schema`] being a trait. Paths
-//! come from each service's own `spine::path` under `node_env()`
-//! (`main.rs` sets it), never guessed from the cwd.
+//! come from each service's own `spine::path` — the box's home plus the
+//! service's name ([`common::home::spine`]), never guessed from the cwd.
 //!
 //! **tavla's arm is the exception, and reads files**: a transcript is the
 //! markdown under `conversations/**`, the fact log's materialized view, not a
@@ -93,8 +93,9 @@ pub enum Verb {
 }
 
 /// The service-name → schema dispatch. Each arm hands [`verb`] the
-/// service's own spine path — kurji's takes no conf, the others resolve
-/// beside their `DB_PATH`.
+/// service's own spine file, which every service answers with the same
+/// expression now: the box's home plus its own name
+/// ([`common::home::spine`], through [`common::conf::Conf::spine_path`]).
 pub fn run(args: SpineArgs) -> Result<(), String> {
 	match args.service.as_str() {
 		"auth" => verb::<auth::db::spine::AuthSchema>(
@@ -105,9 +106,10 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			&chunk::db::spine::path(Conf::of("chunk")),
 			args.verb,
 		),
-		"kurji" => {
-			verb::<kurji::db::spine::KurjiSchema>(&kurji::db::spine::path(), args.verb)
-		},
+		"kurji" => verb::<kurji::db::spine::KurjiSchema>(
+			&kurji::db::spine::path(Conf::of("kurji")),
+			args.verb,
+		),
 		"tavla" => tavla_arm(args.verb),
 		#[cfg(feature = "zarci")]
 		"zarci" => verb::<zarci::store::spine::ZarciSchema>(
@@ -409,7 +411,7 @@ fn verify<S: Schema>(path: &Path) -> Result<(), String> {
 	let end = spine.oplog_end();
 	drop(spine);
 
-	let dataset = Conf::of(S::SERVICE).pool_dataset.clone();
+	let dataset = Conf::of(S::SERVICE).pool_dataset;
 	let pool = pool::cli::PoolArgs::default()
 		.open()
 		.map_err(|e| format!("Couldn't open the pool: {e}"))?;

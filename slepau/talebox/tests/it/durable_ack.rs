@@ -21,7 +21,7 @@ use serde_json::json as j;
 
 use crate::node::{self, Node, Spawn, claimed, json, request, safety, until, write_note};
 // A box's own log, read the way `release.rs` reads it: the newest row under a
-// key, out of the `vreji_db` the process is still writing.
+// key, out of the `vreji` folder the process is still writing.
 use crate::release::record;
 
 /// A box whose policy asks for more copies than it can possibly have. Every

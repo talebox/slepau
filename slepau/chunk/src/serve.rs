@@ -20,7 +20,6 @@ use axum::{
 };
 use client::journal::Journal;
 use common::{
-	Cache,
 	conf::Conf,
 	fenced::{Fence, fence_writes},
 	init::backup::spine_backup_service,
@@ -48,7 +47,9 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// chunk's slice of the environment: `CHUNK_DB_PATH`, else `DB_PATH`, …
+/// chunk's slice of the environment: `CHUNK_SOCKET`, else `SOCKET` — the url
+/// to it. The box's *paths* are its home's ([`common::home`]) and are not an
+/// environment's to name.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// Shared handler state: the DB, the fanout the edit pings ride, the
@@ -171,14 +172,11 @@ pub fn router(state: AppState) -> Router {
 		.with_state(state)
 }
 
-/// `<db dir>/stage/` — beside the DB, because the two are the same
-/// campsite's state and a human moving one has to move the other.
-fn stage_dir(conf: &Conf) -> PathBuf {
-	PathBuf::from(&conf.db_path)
-		.parent()
-		.unwrap_or_else(|| std::path::Path::new("."))
-		.join("stage")
-}
+/// `<home>/stage/` — the box's own folder ([`common::home::local`]), where
+/// the journal a shared stage writes sits beside the spines it fences: the
+/// two are the same campsite's state and a human moving one has to move the
+/// other.
+fn stage_dir() -> PathBuf { common::home::local("stage") }
 
 /// Shared-stage mode, if a human elected it: the journal that makes the
 /// fence's posture honest.
@@ -202,7 +200,7 @@ fn staging(conf: &Conf, fence: Fence) -> (Fence, Staging) {
 	if !fence.stage().enabled() {
 		return (fence, None);
 	}
-	let dir = stage_dir(conf);
+	let dir = stage_dir();
 	match Journal::open(&dir) {
 		Ok(journal) => {
 			log::warn!(
@@ -244,15 +242,11 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	}
 
 	// The seal loop's tick lives in the spine's own config table (docs/ram.md,
-	// D5). The retired `cache.json` is not read: it is a file only an older
-	// build wrote, and the box drops it and seals — one extra seal on the
-	// first boot after an upgrade, which is the loop's own cost.
-	let cache = Arc::new(RwLock::new(Cache::default()));
-	// The spine is chunk's truth (docs/persistence.md, step 3): first boot
-	// runs the recovery ladder and imports what it finds exactly once.
-	// Every mutation is committed durably at ack time, so a stale db.json
-	// can never outrank a newer pool head again: the ladder only runs
-	// pre-import.
+	// D5) — beside the spine that is chunk's truth (docs/persistence.md,
+	// step 3): first boot runs the recovery ladder and imports what it finds
+	// exactly once. Every mutation is committed durably at ack time, so a
+	// stale db.json can never outrank a newer pool head again: the ladder
+	// only runs pre-import.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);
@@ -299,12 +293,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// the debounce, not a 2-hour timer. No plaintext dumps — the spine is
 	// write-through, so there is nothing to save on a timer anymore.
 	let spine = db::read(&db).spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(
-		conf,
-		cache.clone(),
-		spine,
-		shutdown_rx.clone(),
-	));
+	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
 
 	// The claims reconciler: kurji's reference registry learns what notes
 	// reference, off the same pings the apps react to. See `crate::claims`.

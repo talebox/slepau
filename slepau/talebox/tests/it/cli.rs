@@ -87,12 +87,15 @@ fn seal_export_verify_runs_through_the_bin() {
 		String::from_utf8_lossy(&out.stderr)
 	);
 
-	// The cheap one, and the one that matters: offline, no keys at all
+	// The cheap one, and the one that matters: offline, no keys at all — a
+	// cleared environment and an empty home, so nothing about this box can be
+	// what makes the kit verify. (The four `K_*` removals that used to be
+	// here were the same claim made one name at a time.)
 	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
 		.args(["verify", kit.to_str().unwrap()])
-		.env_remove("K_FAMILY")
-		.env_remove("K_NODE")
-		.env_remove("POOL_FOLDER")
+		.env_clear()
+		.env("PATH", std::env::var("PATH").unwrap_or_default())
+		.env("TALEBOX_DATA", dir.join("no_keys"))
 		.output()
 		.expect("talebox to run");
 	assert!(
@@ -133,8 +136,9 @@ fn spine_help_lists_the_six_verbs() {
 }
 
 /// The six verbs against a real auth spine, exactly where a stopped box
-/// keeps it: `TALEBOX_DATA` is the scratch dir, so `node_env` resolves
-/// `AUTH_DB_PATH` there and the spine sits beside it.
+/// keeps it: `TALEBOX_DATA` is the scratch dir, so the spine is
+/// `<scratch>/auth.spine.redb` and every other path the verbs resolve comes
+/// off the same one name.
 #[test]
 fn spine_reads_verifies_and_compacts_a_stopped_auth_box() {
 	let dir = tmp("spine");

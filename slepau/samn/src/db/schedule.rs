@@ -245,13 +245,12 @@ impl From<&str> for Schedule {
 	}
 }
 
-/// The schedule's view: a plain-text file next to the spine, written by
-/// [`DB::restate_schedule`] from the fold's register. Plain text because
-/// the schedule IS a human-editable DSL — but the register in the log is
-/// the truth, and a boot restates the file from it.
-pub fn schedule_file(conf: &Conf) -> PathBuf {
-	Path::new(&conf.db_path).with_file_name("schedule.txt")
-}
+/// The schedule's view: `<home>/schedule.txt` ([`common::home::file`]),
+/// written by [`DB::restate_schedule`] from the fold's register. Flat in the
+/// box's home rather than beside a path: plain text, because the schedule IS
+/// a human-editable DSL — but the register in the log is the truth, and a
+/// boot restates the file from it.
+pub fn schedule_file() -> PathBuf { common::home::file("schedule.txt") }
 
 impl DB {
 	/// Boot: remembers where the file is and restates it from the fold. A

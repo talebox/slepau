@@ -1,9 +1,9 @@
 //! The blob store: originals, content-addressed by full blake3 in fanout
-//! dirs (`blobs/ab/cd/<hex>` under `MEDIA_FOLDER`), write-once, verified on
-//! land (docs/anchor.md, "The spine").
+//! dirs (`blobs/ab/cd/<hex>` under [`crate::media_folder`]), write-once,
+//! verified on land (docs/anchor.md, "The spine").
 //!
 //! Only originals live here — cache artifacts keep their quint filenames
-//! ([`super::meta::digest_to_quint`]) in `CACHE_FOLDER`, because the
+//! ([`super::meta::digest_to_quint`]) in [`crate::cache_folder`], because the
 //! planner rebuilds those at will and their names hash the *request*, not
 //! the content.
 
@@ -13,13 +13,13 @@ use std::{
 };
 
 use common::{federation::Doc, init::backup, proquint::Proquint};
-use kurji::MEDIA_FOLDER;
+use kurji::media_folder;
 use pool::{Budget, Pool, SealStats, seal::Address};
 
 use super::{MediaId, meta::BlobHash};
 
-/// Where the fanout lives, under `MEDIA_FOLDER`.
-pub fn dir() -> PathBuf { Path::new(MEDIA_FOLDER.as_str()).join("blobs") }
+/// Where the fanout lives, under [`crate::media_folder`].
+pub fn dir() -> PathBuf { media_folder().join("blobs") }
 
 /// `blobs/ab/cd/<hex>`: two fanout levels keep any one directory small
 /// (65536 leaf dirs, a handful of files each at a million blobs).
@@ -28,15 +28,13 @@ pub fn path(b3: &BlobHash) -> PathBuf {
 	dir().join(&hex[0..2]).join(&hex[2..4]).join(&hex)
 }
 
-/// Where a pre-fanout original lives: flat in `MEDIA_FOLDER`, named by
-/// media id. One shape reaches it — a record a savefile carried in with no
+/// Where a pre-fanout original lives: flat in [`crate::media_folder`], named
+/// by media id. One shape reaches it — a record a savefile carried in with no
 /// `b3`, whose file the import could not land (missing at that boot, or a
 /// failed [`stage`]). The import rehashes what it can into the store
 /// (`super::spine`'s landing) and the record then names [`path`]; until
 /// then the flat file *is* the original.
-pub fn legacy_path(id: MediaId) -> PathBuf {
-	Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint())
-}
+pub fn legacy_path(id: MediaId) -> PathBuf { media_folder().join(id.to_quint()) }
 
 /// The store's blob whose name begins with `quint`'s hex — how a record
 /// that carries only its legacy short hash (no `b3`) finds the original it
@@ -264,11 +262,11 @@ pub fn stage(src: &Path, b3: &BlobHash) -> std::io::Result<PathBuf> {
 	Ok(dest)
 }
 
-/// The pool dataset kurji's originals seal under — the name every shipped
-/// config declares (`POOL_DATASET="kurji"`). Said here once, because
-/// [`seal_spool`] and [`claim_sealed`] must agree with each other and with
-/// what a record's dataset entry names.
-pub const POOL_DATASET: &str = "kurji";
+/// The pool dataset kurji's originals seal under — the service's own name,
+/// which is what [`common::conf::Conf::pool_dataset`] carries. Said here
+/// once, because [`seal_spool`] and [`claim_sealed`] must agree with each
+/// other and with what a record's dataset entry names.
+pub const POOL_DATASET: &str = crate::serve::SERVICE;
 
 /// Seals a finished spool into the pool and answers its manifest address.
 ///
@@ -595,9 +593,9 @@ mod test {
 
 	fn b3_of(data: &[u8]) -> BlobHash { blake3::hash(data).into() }
 
-	/// A temp file inside `MEDIA_FOLDER`, like an upload's `.part`
+	/// A temp file inside [`crate::media_folder`], like an upload's `.part`
 	fn temp(name: &str, data: &[u8]) -> PathBuf {
-		let path = Path::new(MEDIA_FOLDER.as_str()).join(format!("{name}.part"));
+		let path = media_folder().join(format!("{name}.part"));
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 		std::fs::write(&path, data).unwrap();
 		path
@@ -907,7 +905,7 @@ mod test {
 		test_env::init();
 		let data = b"stage me";
 		let b3 = b3_of(data);
-		let src = Path::new(MEDIA_FOLDER.as_str()).join("stage_src");
+		let src = media_folder().join("stage_src");
 		std::fs::create_dir_all(src.parent().unwrap()).unwrap();
 		std::fs::write(&src, data).unwrap();
 

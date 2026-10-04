@@ -1325,7 +1325,7 @@ impl Node {
 			let done = drain_every_user(
 				&mut journal,
 				&format!("{service}'s stage"),
-				&common::conf::Conf::of(service).pool_dataset,
+				common::conf::Conf::of(service).pool_dataset,
 			);
 			total.fast_forwards += done.fast_forwards;
 			total.conflict_copies += done.conflict_copies;
@@ -1639,12 +1639,12 @@ pub fn open(shutdown: watch::Receiver<()>) -> PoolResult<Option<Arc<Node>>> {
 	};
 	let node = Node::at(
 		pool.root(),
-		Path::new(pool::K_ROOT_PUB.as_str()),
-		Path::new(pool::K_NODE.as_str()),
+		&common::home::file("root.pub"),
+		&common::home::file("node.k"),
 		WireHandle::new(),
 		shutdown,
 	)?;
-	node.set_custody(Custody::new(pool, Path::new(pool::K_ROOT.as_str())));
+	node.set_custody(Custody::new(pool, &common::home::file("root.k")));
 	Ok(Some(node))
 }
 

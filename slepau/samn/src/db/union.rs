@@ -108,7 +108,7 @@ mod tests {
 	fn key() -> FactKey { FactKey::from_bytes(SEED) }
 
 	/// A box with a spine attached and the test key installed — the shape a
-	/// boot builds, with the shell's `K_NODE` out of the picture.
+	/// boot builds, with the process home's `node.k` out of the picture.
 	fn box_at(test: &str, writer: bool) -> (TmpDir, DB) {
 		let dir = TmpDir::new("samn_union", test);
 		let spine = Arc::new(Spine::open(&dir.join("samn.spine.redb")).unwrap());

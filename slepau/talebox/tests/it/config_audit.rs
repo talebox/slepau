@@ -53,15 +53,21 @@ fn read_env(rest: &str) -> HashMap<String, String> {
 		.collect()
 }
 
-/// Every name that is a *file or a port* — i.e. every name where two
-/// services sharing a value is data loss or a failed bind, rather than a
-/// setting they are both meant to agree on.
+/// Every value that is a *file or a port* — i.e. every one where two
+/// services holding the same one is data loss or a failed bind, rather
+/// than a setting they are both meant to agree on.
+///
+/// These are the [`Conf`]'s own fields, not the environment's: a box's
+/// paths are its home plus a name and a dataset is the service's own name,
+/// so the socket is the only one an env can still move. The rest are here
+/// because "no two carried services share a file" is the claim the one
+/// binary rests on, and checking it costs four strings.
 fn per_service(conf: &Conf) -> Vec<(&'static str, String)> {
 	vec![
-		("DB_PATH", conf.db_path.clone()),
-		("CACHE_PATH", conf.cache_path.clone()),
-		("POOL_DATASET", conf.pool_dataset.clone()),
-		("SOCKET", conf.socket.to_string()),
+		("spine", conf.spine_path.to_string_lossy().into_owned()),
+		("savefile", conf.db_path.clone()),
+		("dataset", conf.pool_dataset.to_owned()),
+		("socket", conf.socket.to_string()),
 	]
 }
 
@@ -88,19 +94,11 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	for service in CARRIED {
 		let conf = carried(service, &env);
 		for (name, value) in per_service(&conf) {
-			// vreji has no DB of its own — its records are sonnerie's, under
-			// the one DB_PATH_LOG — so it is allowed to fall back. tavla's
-			// spine is under TAVLA_DATA_FOLDER, not at a DB_PATH, but it
-			// seals under a pool dataset like every service that does.
-			if service == "vreji" && name != "SOCKET" {
-				continue;
-			}
 			if let Some(other) = seen.insert((name, value.clone()), service) {
 				panic!(
-					"config/talebox/dev.toml: {other} and {service} would both use \
-					{name}='{value}'. One process is one env \u{2014} set \
-					{}_{name}.",
-					service.to_uppercase()
+					"config/talebox/dev.toml: {other} and {service} would both \
+					 use one {name}='{value}'. One process is one env \
+					 \u{2014} no two carried services can share a {name}."
 				);
 			}
 		}
@@ -108,7 +106,7 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 
 	// And the datasets specifically, which is what the pool keys on: two
 	// services sealing into one dataset would overwrite each other's
-	// snapshots inside the one POOL_FOLDER
+	// snapshots inside the one pool.
 	assert_eq!(carried("auth", &env).pool_dataset, "auth");
 	assert_eq!(carried("chunk", &env).pool_dataset, "chunk");
 	// …and kurji's too, since the dataset rename of 2026-09-11: the file
@@ -116,25 +114,24 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// the field holds heads under `media` to orphan; docs/persistence.md
 	// keeps the naming record).
 	assert_eq!(carried("kurji", &env).pool_dataset, "kurji");
-	// tavla's `Conf` has no DB_PATH for the derivation to read, so this
-	// name is the whole fix: unsaid, it answered `db` and would share the
-	// one POOL_FOLDER with any other fallback (docs/family_services.md,
-	// tavla's built note).
+	// tavla's `Conf` has no DB_PATH for a derivation to read, so this name
+	// was once the whole fix: unsaid, it answered `db` and would share the
+	// one pool with any other fallback (docs/family_services.md, tavla's
+	// built note).
 	assert_eq!(carried("tavla", &env).pool_dataset, "tavla");
 
-	// **And each one is said outright** (D4). This used to be derived from
-	// `DB_PATH`'s filename, which put identity for the most durable data a
-	// box holds on the spelling of a file first boot renames to `.imported`
-	// and never opens again — rename it and the box orphans every head it
-	// ever sealed. Naming it outright is what let `KURJI_DB_PATH` move to
-	// `kurji.db.json`; the two facts are two strings, and only this one is
-	// load-bearing.
-	for service in ["AUTH", "CHUNK", "KURJI", "TAVLA"] {
-		assert!(
-			env.contains_key(&format!("{service}_POOL_DATASET")),
-			"config/talebox/dev.toml leaves {service}'s dataset to be derived \
-			 from its DB_PATH's filename; name it, or the file name can never \
-			 move again"
+	// **And each one is settled by the code now, not by the file** (D4).
+	// The dataset used to be derived from `DB_PATH`'s filename — identity
+	// for the most durable data a box holds, hanging off the spelling of a
+	// file first boot renames to `.imported` and never opens again — and
+	// then it was a `{SVC}_POOL_DATASET` line a config could disagree with.
+	// `Conf::pool_dataset` is a `&'static str` whose only value is the
+	// service's name, so there is no name left to get wrong.
+	for service in CARRIED {
+		assert_eq!(
+			carried(service, &env).pool_dataset,
+			service,
+			"{service}'s dataset is the service's own name"
 		);
 	}
 }
@@ -344,9 +341,9 @@ fn confs_nothing_configured_floor_is_the_front_doors_port() {
 	}
 }
 
-/// TOML has no includes, so the two values tavla and the one-binary config must
-/// agree on are copied by hand into both; this pins the pairs per lane so the
-/// copies can't drift (docs/dedup_2026-08-30.md 3.5).
+/// TOML has no includes, so the value tavla and the one-binary config must
+/// agree on is copied by hand into both; this pins it per lane so the copy
+/// can't drift (docs/dedup_2026-08-30.md 3.5).
 ///
 /// **The model endpoints used to be here** — `UPSTREAM_URL`,
 /// `UPSTREAM_SMALL_URL`, `IMAGE_GEN_URL` — and are not any more: which row
@@ -357,10 +354,11 @@ fn the_one_binary_carries_tavlas_own_box() {
 	for lane in ["dev", "prod"] {
 		let tavla = read_env(&format!("config/tavla/{lane}.toml"));
 		let node = read_env(&format!("config/talebox/{lane}.toml"));
-		for (theirs, ours) in [
-			("POOL_DATASET", "TAVLA_POOL_DATASET"),
-			("KURJI_SOCKET", "KURJI_SOCKET"),
-		] {
+		// `POOL_DATASET`/`TAVLA_POOL_DATASET` used to be the second pair here,
+		// copied by hand into both files. There is nothing to copy any more:
+		// the dataset is the service's own name (`Conf::pool_dataset`), so a
+		// config that says otherwise says nothing.
+		for (theirs, ours) in [("KURJI_SOCKET", "KURJI_SOCKET")] {
 			assert_eq!(
 				node.get(ours),
 				tavla.get(theirs),
@@ -371,11 +369,42 @@ fn the_one_binary_carries_tavlas_own_box() {
 	}
 }
 
+/// **The path names the shipped config still sets and no code reads.**
+///
+/// The box's filesystem is its home now (`common::home`): a service's spine,
+/// its savefile, its folders, the one pool and the one log are `<home>` plus
+/// a name, so every per-file and per-folder name below is gone as a *reader*.
+/// `config/talebox/dev.toml` still carries the lines.
+///
+/// **A named, temporary exclusion** — the shipped configs are another
+/// lane's, and a harness that quietly dropped lines out of them would be two
+/// lanes editing one file. So this list is the audit saying "yes, I see
+/// them, they are on their way out" rather than a hole in the check: each
+/// row must still be in the shipped file and still be absent from the
+/// table, so the day that lane lands, this fails and the list is deleted
+/// with it.
+const RETIRED: [&str; 15] = [
+	"AUTH_DB_PATH",
+	"AUTH_POOL_DATASET",
+	"CHUNK_DB_PATH",
+	"CHUNK_POOL_DATASET",
+	"DB_PATH_LOG",
+	"KURJI_CACHE_FOLDER",
+	"KURJI_DB_PATH",
+	"KURJI_MEDIA_FOLDER",
+	"KURJI_POOL_DATASET",
+	"LANLI_DB_PATH",
+	"POOL_FOLDER",
+	"POCKET_DIR",
+	"PROGRA_DB_PATH",
+	"TAVLA_DATA_FOLDER",
+	"TAVLA_POOL_DATASET",
+];
+
 /// The harness's one env table (`node::env_for`) against the shipped
 /// `config/talebox/dev.toml` — the guard docs/dedup_2026-08-30.md 1.1 asks
 /// for. A key renamed or a slepau added in the shipped config now fails
-/// here instead of silently leaving a test lane on a default path; the nu
-/// side rides `node_service_env`.
+/// here instead of silently leaving a test lane on a default socket.
 #[test]
 fn the_harness_env_table_tracks_the_shipped_config() {
 	let dev = read_env("config/talebox/dev.toml");
@@ -394,19 +423,39 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 		.map(|(key, _)| key)
 		.collect();
 
-	// Shipped → harness. Two deliberate gaps: `URL` keys (the suites dial
+	// Shipped → harness. Three deliberate gaps: `URL` keys (the suites dial
 	// sockets directly, and a test box must never inherit the dev lane's
-	// addresses), and the optional slepau this lane never builds.
+	// addresses), the optional slepau this lane never builds, and [`RETIRED`]
+	// — the path names the shipped file still sets and nothing reads.
 	let optional = ["SAMN_", "ZARCI_"];
 	for key in dev.keys() {
-		if key.contains("URL") || optional.iter().any(|p| key.starts_with(p)) {
+		if key.contains("URL")
+			|| optional.iter().any(|p| key.starts_with(p))
+			|| RETIRED.contains(&key.as_str())
+		{
 			continue;
 		}
 		assert!(
 			table.contains(key),
 			"config/talebox/dev.toml sets {key} and node::env_for doesn't — a box \
-			the harness boots would run that name on its default path. Add it to \
-			the table."
+			the harness boots would run that name on its default value. Add it \
+			to the table."
+		);
+	}
+
+	// …and the exclusion is a list of names that are really there and really
+	// unread. The day the config lane takes one out, this fails and the row
+	// goes with it — which is the whole reason it is a list here and not
+	// silence.
+	for name in RETIRED {
+		assert!(
+			dev.contains_key(name),
+			"config/talebox/dev.toml no longer sets {name} — the config lane \
+			 has landed; take the row out of RETIRED."
+		);
+		assert!(
+			!table.contains(name),
+			"node::env_for sets {name} and RETIRED calls it retired: pick one."
 		);
 	}
 
@@ -1123,10 +1172,13 @@ fn every_declared_name_is_a_name_something_reads() {
 /// `TALEBOX_HEAL_*` family, `TALEBOX_CLAIM_MAX_BYTES` and a `LASNA_*` that
 /// skipped the list were all read and undeclared, and nothing failed.
 ///
-/// A name passes if `config/names.toml` declares it, or if it is in
-/// [`NOT_CONFIGURATION`] with a reason. Nothing else — and the reason is the
-/// point, because a name that is read and not configuration is a decision
-/// somebody made, not an absence nobody noticed.
+/// A name passes if `config/names.toml` declares it — whole, or as
+/// `{SERVICE}_{NAME}` over a declared name, which is the same rule
+/// [`every_shipped_config_key_is_declared_somewhere`] applies to the shipped
+/// files (`AUTH_SOCKET` is `SOCKET` for auth, `common/src/conf.rs`) — or if
+/// it is in [`NOT_CONFIGURATION`] with a reason. Nothing else — and the
+/// reason is the point, because a name that is read and not configuration is
+/// a decision somebody made, not an absence nobody noticed.
 ///
 /// Two holes, both named rather than hidden: a name bound to a local before the
 /// read (`let key = "…"; env::var(key)`, which the `IT_*`/`MATRIX_*` harnesses
@@ -1159,8 +1211,14 @@ fn every_env_name_shipped_code_reads_is_declared() {
 			reads.entry(name).or_insert_with(|| path.clone());
 		}
 	}
+	// A floor, not a count: its job is to catch a walk that has stopped
+	// finding things — a `roots` entry that no longer matches, a helper whose
+	// call site moved — not to pin today's number. It was `150`/`100` while
+	// the per-path names were still read; the migration retired about
+	// twenty-five of them (a box's paths are its home plus a name now), so it
+	// sits just under what is left.
 	assert!(
-		sites > 150 && reads.len() > 100,
+		sites > 140 && reads.len() > 95,
 		"only {sites} reads over {} names were found; the walk has drifted \
 		 and this test is asserting nothing",
 		reads.len()
@@ -1184,7 +1242,7 @@ fn every_env_name_shipped_code_reads_is_declared() {
 	let undeclared: Vec<String> = reads
 		.iter()
 		.filter(|(name, _)| {
-			!declared.contains(name.as_str()) && !excluded.contains_key(name.as_str())
+			common::conf::declared_key(name).is_none() && !excluded.contains_key(name.as_str())
 		})
 		.map(|(name, path)| format!("{name} (read in {path})"))
 		.collect();
@@ -1251,7 +1309,7 @@ const NOT_CONFIGURATION: [(&str, &str); 31] = [
 		"PROFILE_PHOTO",
 		"kurji's evidence-corpus profiling input, set by hand",
 	),
-	("DB_PATH_CONFTEST", "a name conf.rs's own unit test invents"),
+	("URL_CONFTEST", "a name conf.rs's own unit test invents"),
 	("EMPTY_CONFTEST", "a name conf.rs's own unit test invents"),
 	(
 		"NOBODY_SETS_THIS_CONFTEST",
@@ -1356,7 +1414,7 @@ fn files_and_ports_are_per_service_and_the_shared_files_are_not() {
 			.unwrap_or_else(|| panic!("config/names.toml should declare {name}"))
 			.scope
 	};
-	for name in ["DB_PATH", "CACHE_PATH", "POOL_DATASET", "SOCKET", "URL"] {
+	for name in ["DB_PATH", "POOL_DATASET", "SOCKET", "URL"] {
 		assert_eq!(
 			scope_of(name),
 			Scope::Service,

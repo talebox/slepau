@@ -109,9 +109,9 @@ fn a_box_lists_the_door_it_knows_and_none_it_doesnt() {
 
 // ── the config a box with no env file gets (audit B1) ──────────────────
 
-/// `serve::check_collisions` reads `name` and `has_db` and nothing else, so a
-/// service this build's features don't compile in still has a `Carried` to
-/// answer with.
+/// `serve::check_collisions` reads nothing of a service but its name (the
+/// socket comes off `Conf::of`), so a service this build's features don't
+/// compile in still has a `Carried` to answer with.
 fn unbuilt(_rx: tokio::sync::watch::Receiver<()>) -> Unbuilt {
 	unreachable!("check_collisions never builds a service")
 }
@@ -119,35 +119,31 @@ fn unbuilt(_rx: tokio::sync::watch::Receiver<()>) -> Unbuilt {
 type Unbuilt =
 	std::pin::Pin<Box<dyn std::future::Future<Output = common::node::Slepau> + Send>>;
 
-/// One `serve::Carried` per row of [`SERVICE_DEFAULTS`] — the set of services
+/// One `serve::Carried` per name in [`SERVICE_DEFAULTS`] — the set of services
 /// the binary *can* carry, whatever this build's `#[cfg]`s turned on.
 fn carriable() -> Vec<crate::serve::Carried> {
 	SERVICE_DEFAULTS
 		.iter()
-		.map(|row| crate::serve::Carried {
-			name: row.name,
-			has_db: row.has_db,
+		.map(|name| crate::serve::Carried {
+			name,
 			build: unbuilt,
 		})
 		.collect()
 }
 
-/// Every name [`default_config`] can write for a service, cleared — a box
-/// with no env file at all is the box this cell is about, and the test
-/// runner's own environment must not answer for it.
+/// Every per-service name [`default_config`] can write, cleared — a box with
+/// no env file at all is the box this cell is about, and the test runner's own
+/// environment must not answer for it. Sockets are all that is left of the
+/// table; a path is the home's and no name decides one.
 fn clear_service_env() {
 	let names: Vec<String> = SERVICE_DEFAULTS
 		.iter()
-		.flat_map(|row| {
-			["SOCKET", "DB_PATH", "CACHE_PATH", "POOL_DATASET"]
+		.flat_map(|service| {
+			["SOCKET", "URL"]
 				.iter()
-				.map(|name| format!("{}_{name}", row.name.to_uppercase()))
+				.map(|name| format!("{}_{name}", service.to_uppercase()))
 		})
-		.chain(
-			["SOCKET", "DB_PATH", "CACHE_PATH", "POOL_DATASET"]
-				.iter()
-				.map(|name| (*name).to_owned()),
-		)
+		.chain(["SOCKET", "URL"].iter().map(|name| (*name).to_owned()))
 		.collect();
 	unsafe {
 		for name in &names {
@@ -176,20 +172,18 @@ fn every_service_the_binary_can_carry_has_its_own_place() {
 	// fails here, and again at `default_config`'s own [`check_defaults`].
 	for service in crate::serve::carried() {
 		assert!(
-			SERVICE_DEFAULTS
-				.iter()
-				.any(|row| row.name == service.name && row.has_db == service.has_db),
-			"serve::carried builds `{}` (has_db: {}) and SERVICE_DEFAULTS has no \
-			 matching row: the box would boot it on `Conf`'s own defaults \u{2014} \
-			 `:4000` and `db.json` \u{2014} and refuse to boot after the ceremony.",
-			service.name,
-			service.has_db
+			SERVICE_DEFAULTS.contains(&service.name),
+			"serve::carried builds `{}` and SERVICE_DEFAULTS has no row: the box \
+			 would boot it on `Conf`'s own default — one socket for five services — \
+			 and refuse to boot after the ceremony.",
+			service.name
 		);
 	}
 
 	let dir = tmp("collisions");
 	clear_service_env();
-	default_config(&dir);
+	unsafe { std::env::set_var("TALEBOX_DATA", &dir) };
+	default_config();
 
 	let clashes = crate::serve::check_collisions(&carriable());
 	assert!(
@@ -199,15 +193,17 @@ fn every_service_the_binary_can_carry_has_its_own_place() {
 	);
 }
 
-/// **Two carried services still cannot share a socket or a file**: the same
-/// config, with one service's socket pointed at another's. `check_collisions`
-/// still refuses, and still names the variable to set — the fix above is a
-/// table of defaults, not a weaker rule.
+/// **Two carried services still cannot share a socket**: the same config, with
+/// one service's socket pointed at another's. `check_collisions` still
+/// refuses, and still names the variable to set — the fix above is a table of
+/// defaults, not a weaker rule. (It used to audit the *files* as well; those
+/// cannot collide any more, because no name decides one.)
 #[test]
 fn a_hand_written_collision_is_still_refused_by_name() {
 	let dir = tmp("hand_collision");
 	clear_service_env();
-	default_config(&dir);
+	unsafe { std::env::set_var("TALEBOX_DATA", &dir) };
+	default_config();
 	unsafe { std::env::set_var("PROGRA_SOCKET", "127.0.0.1:4001") };
 
 	let clashes = crate::serve::check_collisions(&carriable());
@@ -227,9 +223,8 @@ fn a_hand_written_collision_is_still_refused_by_name() {
 /// it has no record to serve.
 ///
 /// The pair is minted with `pasetors` rather than through
-/// `auth::keys::generate`, whose paths are `lazy_static`s resolved once per
-/// process: a cell that needs *this* directory to hold the keys must not
-/// depend on which test touched that static first.
+/// `auth::keys::generate`, whose file is the home's: a cell that needs *this*
+/// directory to hold the keys says so once, with `TALEBOX_DATA`.
 fn keys_without_a_record(test: &str) -> PathBuf {
 	use pasetors::{
 		keys::{AsymmetricKeyPair, Generate},
@@ -241,9 +236,6 @@ fn keys_without_a_record(test: &str) -> PathBuf {
 	fs::write(dir.join("public.k"), kp.public.as_bytes()).unwrap();
 	unsafe {
 		std::env::set_var("TALEBOX_DATA", &dir);
-		std::env::remove_var("POOL_FOLDER");
-		std::env::set_var("K_SECRET", dir.join("secret.k").display().to_string());
-		std::env::set_var("K_PUBLIC", dir.join("public.k").display().to_string());
 		std::env::set_var("TALEBOX_FIRST_BOOT", "1");
 		std::env::set_var("TALEBOX_ADDR", "");
 		std::env::set_var("TALEBOX_WEB_SOCKET", "0.0.0.0:4000");
@@ -616,28 +608,98 @@ fn the_restore_ceremony_prints_commands_the_cli_accepts() {
 	}
 }
 
-/// The gate pins `root.pub` into the data dir, which is the path the node
-/// reads later. Three resolvers exist for that one file (`env_or` here,
-/// `pool`'s lazy_static, and `doc::resolve`), and they coincide only because
-/// `default_config` runs first — which it does not under
-/// `TALEBOX_FIRST_BOOT=0`.
+/// **The gate writes sockets and nothing else**, and never overrules an
+/// environment that already answers.
 ///
-/// Only the deterministic half is asserted here. Comparing this against
-/// `pool::K_ROOT_PUB` in-process cannot work and must not be attempted: a
-/// `lazy_static` resolves **once per process** and cargo runs every test in
-/// this binary in one, so whichever test touches it first decides the value
-/// for all of them. Such a test passes or fails on test *ordering*, which
-/// makes it worse than no test — it goes green on a run that reordered rather
-/// than a run that fixed anything. The cross-resolver claim is a claim about a
-/// booting process, and it is asserted against one in
-/// `tests/first_boot.rs::the_key_the_gate_pins_is_the_key_the_node_reads`.
+/// It used to set some thirty names: five per-service `_DB_PATH`s, five
+/// `_POOL_DATASET`s, the pool, the log, both keyrings, kurji's two folders,
+/// `TAVLA_DATA_FOLDER` and the five registries whose cwd-relative defaults
+/// made a box started anywhere but its home boot believing every device it had
+/// revoked was still trusted. Every one of them is the home's now
+/// (`common::home`), so what is left to default is the one per-service name
+/// that is still an environment name — the socket — and what is left to prove
+/// is that the gate writes no path at all.
 #[test]
-fn the_gate_pins_the_root_key_into_the_data_dir() {
-	let dir = tmp("resolve");
-	default_config(&dir);
+fn the_gate_defaults_sockets_and_nothing_else() {
+	let dir = tmp("gate_defaults");
+	// The runner's own environment must not answer for the box, and must be
+	// left as it was found.
+	let spoken = ("CHUNK_SOCKET", "127.0.0.1:4199");
+	let was: Vec<(&str, Option<std::ffi::OsString>)> = [
+		"TALEBOX_DATA",
+		"AUTH_SOCKET",
+		spoken.0,
+		"REVOKED_PATH",
+		"DEVICES_PATH",
+		"PUSH_PATH",
+		"POOL_FOLDER",
+		"DB_PATH_LOG",
+		"POCKET_DIR",
+		"K_FAMILY",
+		"K_NODE",
+		"K_ROOT_PUB",
+		"K_SECRET",
+		"K_PUBLIC",
+	]
+	.iter()
+	.map(|name| (*name, std::env::var_os(name)))
+	.collect();
+	unsafe {
+		for (name, _) in &was {
+			std::env::remove_var(name);
+		}
+		std::env::set_var("TALEBOX_DATA", &dir);
+		std::env::set_var(spoken.0, spoken.1);
+	}
+	default_config();
+
+	let generated = DEFAULT_PORTS
+		.iter()
+		.chain(OPTIONAL_PORTS)
+		.find(|(name, _)| *name == "AUTH_SOCKET")
+		.map(|(_, value)| *value)
+		.expect("a generated socket for auth");
 	assert_eq!(
-		PathBuf::from(env_or("K_ROOT_PUB", pool::K_ROOT_PUB.as_str())),
-		dir.join("root.pub"),
-		"the gate has to pin the key the node will later read"
+		std::env::var("AUTH_SOCKET").ok().as_deref(),
+		Some(generated),
+		"a socket nothing said is defaulted"
 	);
+	assert_eq!(
+		std::env::var(spoken.0).unwrap(),
+		spoken.1,
+		"`set` must never overrule an environment that already answers"
+	);
+
+	// And no path: one of these being set is a box whose filesystem has two
+	// answers again, which is the whole of what this change deleted.
+	for name in [
+		"REVOKED_PATH",
+		"DEVICES_PATH",
+		"PUSH_PATH",
+		"POOL_FOLDER",
+		"DB_PATH_LOG",
+		"POCKET_DIR",
+		"K_FAMILY",
+		"K_NODE",
+		"K_ROOT_PUB",
+		"K_SECRET",
+		"K_PUBLIC",
+		"AUTH_DB_PATH",
+		"AUTH_POOL_DATASET",
+	] {
+		assert!(
+			std::env::var_os(name).is_none(),
+			"the gate wrote {name}; every path is the home's (`common::home`) \
+			 and no name decides one"
+		);
+	}
+
+	unsafe {
+		for (name, old) in was {
+			match old {
+				Some(val) => std::env::set_var(name, val),
+				None => std::env::remove_var(name),
+			}
+		}
+	}
 }

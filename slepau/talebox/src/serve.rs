@@ -27,10 +27,12 @@
 //!
 //! ## One env, five services
 //!
-//! Five services cannot share one `DB_PATH`, so config resolution is
-//! per-service (`common::conf`): `CHUNK_DB_PATH` first, `DB_PATH` second.
-//! [`check_collisions`] refuses to boot when two carried services would
-//! write the same file anyway — an env that is *missing* a prefix is the
+//! Five services cannot share one socket, so config resolution is
+//! per-service (`common::conf`): `CHUNK_SOCKET` first, `SOCKET` second.
+//! Every *path* is the box's home plus a name ([`common::home`]) — one
+//! reader, one answer — so the only thing left for an env to get wrong is a
+//! port, and [`check_collisions`] refuses to boot on that rather than letting
+//! two lanes fight over one bind: an env that is *missing* a prefix is the
 //! failure mode, and it is silent unless something looks for it.
 //!
 //! ## A boot accounts for its lanes
@@ -60,13 +62,17 @@ use crate::{blob, fed, heal, update, web};
 
 type Built = Pin<Box<dyn Future<Output = Slepau> + Send>>;
 
-/// One carried slepau: its name, whether it owns a DB, and its library
-/// entry point — the very function its own `main.rs` shim calls.
+/// One carried slepau: its name and its library entry point — the very
+/// function its own `main.rs` shim calls.
+///
+/// **No file names, and no dataset.** Each service's own `SERVICE` const is
+/// both, through [`Conf::pool_dataset`](common::conf::Conf::pool_dataset) and
+/// [`common::home`] — so a carried service cannot lack either, which is the
+/// class of bug audit B1 read (#202: a service the build carries and the
+/// config table forgot, booting on a fallback nobody chose). What is left
+/// here is only what the node itself must know: who to build.
 pub struct Carried {
 	pub name: &'static str,
-	/// Whether it writes a DB/cache/pool dataset of its own, i.e. whether
-	/// those names have to differ from every other carried service's.
-	pub has_db: bool,
 	pub build: fn(watch::Receiver<()>) -> Built,
 }
 
@@ -76,86 +82,77 @@ pub fn carried() -> Vec<Carried> {
 	let mut v = vec![
 		Carried {
 			name: auth::serve::SERVICE,
-			has_db: true,
 			build: |rx| Box::pin(auth::serve::build(rx)),
 		},
 		Carried {
 			name: chunk::serve::SERVICE,
-			has_db: true,
 			build: |rx| Box::pin(chunk::serve::build(rx)),
 		},
 		Carried {
 			name: kurji::serve::SERVICE,
-			has_db: true,
 			build: |rx| Box::pin(kurji::serve::build(rx)),
 		},
 		Carried {
 			name: tavla::serve::SERVICE,
-			// tavla's transcripts live in a spine under TAVLA_DATA_FOLDER
-			// (`tavla.spine.redb`) and seal under the `tavla` dataset, so its
-			// pool name has to differ like every DB_PATH service's.
-			has_db: true,
 			build: |rx| Box::pin(tavla::serve::build(rx)),
 		},
 		Carried {
 			name: vreji::serve::SERVICE,
-			// vreji's records are sonnerie's, under the shared DB_PATH_LOG
-			has_db: false,
+			// vreji keeps a spine but runs no seal lane of its own
+			// (`slepau/vreji/src/relay.rs`); its dataset is its name like
+			// everyone else's, and no config has to say so.
 			build: |rx| Box::pin(vreji::serve::build(rx)),
 		},
 	];
 	#[cfg(feature = "samn")]
 	v.push(Carried {
 		name: samn::serve::SERVICE,
-		has_db: true,
 		build: |rx| Box::pin(samn::serve::build(rx)),
 	});
 	#[cfg(feature = "zarci")]
 	v.push(Carried {
 		name: zarci::serve::SERVICE,
-		has_db: true,
 		build: |rx| Box::pin(zarci::serve::build(rx)),
 	});
 	#[cfg(feature = "lanli")]
 	v.push(Carried {
 		name: lanli::serve::SERVICE,
-		has_db: true,
 		build: |rx| Box::pin(lanli::serve::build(rx)),
 	});
 	#[cfg(feature = "progra")]
 	v.push(Carried {
 		name: progra::serve::SERVICE,
-		has_db: true,
 		build: |rx| Box::pin(progra::serve::build(rx)),
 	});
 	v
 }
 
-/// Two services writing one file is data loss with a config file for a
+/// Two services binding one socket is a failed boot with a config file for a
 /// cause, so it is a refusal, listing the name that is missing a prefix.
+///
+/// **Sockets are the whole of it now.** The audit used to cover `DB_PATH`,
+/// `CACHE_PATH` and `POOL_DATASET` as well — the names where two services
+/// sharing a value is data loss — and those are gone: a dataset is the
+/// service's own name (`Conf::pool_dataset`) and every path is the box's home
+/// plus a name ([`common::home`]), so no two services *can* be pointed at one
+/// file. What is left is the one per-service name that still collides
+/// when an env is missing its prefix, and it is silent unless something looks
+/// for it.
 ///
 /// Returns the offending pairs; empty is a clean env.
 pub fn check_collisions(services: &[Carried]) -> Vec<String> {
-	let mut seen: BTreeMap<(&str, String), &str> = BTreeMap::new();
+	let mut seen: BTreeMap<String, &str> = BTreeMap::new();
 	let mut clashes = Vec::new();
 	for service in services {
-		let conf = Conf::of(service.name);
-		let mut names = vec![("SOCKET", conf.socket.to_string())];
-		if service.has_db {
-			names.push(("DB_PATH", conf.db_path.clone()));
-			names.push(("CACHE_PATH", conf.cache_path.clone()));
-			names.push(("POOL_DATASET", conf.pool_dataset.clone()));
-		}
-		for (name, value) in names {
-			if let Some(other) = seen.insert((name, value.clone()), service.name) {
-				clashes.push(format!(
-					"{other} and {} would both use {name}='{value}' \u{2014} \
-					set {}_{name} (and {}_{name}).",
-					service.name,
-					other.to_uppercase(),
-					service.name.to_uppercase()
-				));
-			}
+		let value = Conf::of(service.name).socket.to_string();
+		if let Some(other) = seen.insert(value.clone(), service.name) {
+			clashes.push(format!(
+				"{other} and {} would both bind SOCKET='{value}' \u{2014} set \
+				 {}_SOCKET (and {}_SOCKET).",
+				service.name,
+				other.to_uppercase(),
+				service.name.to_uppercase()
+			));
 		}
 	}
 	clashes
@@ -201,12 +198,11 @@ fn lane_error(service: &'static str, port: u16, err: tokio::task::JoinError) -> 
 ///
 /// One `watch` channel, one signal handler, every service listening. On
 /// SIGINT/SIGTERM each carried service independently: stops accepting →
-/// joins its tasks, which is where its `backup_service` takes the
-/// **final seal** of the live DB → then writes the DB file and its cache
-/// (`common::node::Slepau::run`). `talebox` waits for all of them before
-/// it returns, so nothing exits with a DB unsaved or a snapshot unsealed
-/// — which is the difference between a self-update being safe and being
-/// a data-loss bug.
+/// joins its tasks, which is where its seal lane cuts its free
+/// checkpoint and takes the **final seal** → the finish hook runs, and
+/// `talebox` waits for all of them before it returns, so nothing exits
+/// with a snapshot unsealed — which is the difference between a self-update
+/// being safe and being a data-loss bug.
 ///
 /// A self-update is that same shutdown with a re-exec on the end
 /// ([`crate::update`]), which is why it is one signal and not two paths.

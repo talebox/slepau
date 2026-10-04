@@ -70,7 +70,6 @@ use std::{
 	collections::hash_map::DefaultHasher,
 	env,
 	hash::{Hash, Hasher},
-	path::Path,
 	sync::{
 		Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
 	},
@@ -137,14 +136,17 @@ lazy_static! {
 // differs per service moved to [`crate::conf::Conf`] — see its docs for
 // why an ambient name couldn't work.
 lazy_static! {
-	pub static ref K_PUBLIC: String = env::var("K_PUBLIC").unwrap_or_else(|_| "keys/public.k".into());
-	pub static ref K_SECRET: String = env::var("K_SECRET").unwrap_or_else(|_| "keys/secret.k".into());
-	// `DB_INIT` was here, and it is deliberately gone — see
+	// `K_PUBLIC`/`K_SECRET` were here, and they are gone: auth's PASETO pair
+	// is a secret of the box like every other, so it is
+	// [`crate::home::file`] — flat in the home, with no name to disagree
+	// with it.
+	//
+	// `DB_INIT` was here too, and it is deliberately gone — see
 	// [`crate::init::init`]. One unprefixed URL that made *every* carried
 	// service boot an empty DB is the one-binary hazard this module's
 	// header is about, and the feature behind it was never mounted.
 	//
-	// `WEB_DIST`/`WEB_DIST_LOGIN` are gone too, and for the opposite
+	// `WEB_DIST`/`WEB_DIST_LOGIN` are gone as well, and for the opposite
 	// reason: no slepau serves static files any more. nginx does, from the
 	// roots `scripts/nginx.nu` renders out of `config/routes.toml`, and the
 	// one binary does from `TALEBOX_WEB_DIST` (`talebox::web`). The shipped
@@ -156,126 +158,6 @@ lazy_static! {
 		.and_then(|v| v.parse().ok())
 		.filter(|v| *v > 0)
 		.unwrap_or(1);
-}
-
-// The pool this node seals into, see [`crate::init::backup`].
-lazy_static! {
-	/// Where sealed blobs and heads live.
-	///
-	/// **One pool per box**, not per service: the dataset names are already
-	/// distinct ([`crate::conf::Conf::pool_dataset`]), so the one binary
-	/// collapses five pools into this one folder with a config change and
-	/// nothing else. `common::init::pool()` opens it once per process and
-	/// every service seals through it.
-	///
-	/// Defaults *beside* the unscoped `DB_PATH` (`.tmp/chunk.db.json` →
-	/// `.tmp/chunk_pool`) rather than to the pool crate's bare `pool`,
-	/// which would land in whatever directory the binary was started from
-	/// — the source tree, for every `run_*` script. A one-binary node has
-	/// no unscoped `DB_PATH` to sit beside, and names this outright.
-	pub static ref POOL_FOLDER: String = env::var("POOL_FOLDER")
-		.unwrap_or_else(|_| default_pool_folder(
-			&env::var("DB_PATH").unwrap_or_else(|_| "db.json".into())
-		));
-}
-
-/// Deliberately *not* [`standardize`]: dataset names persist in pool
-/// heads and on disk, so this normalization is pinned to the ASCII rule
-/// they were minted under while `standardize` (refs, recomputed on every
-/// load) is free to grow Unicode.
-fn dataset_segment(v: &str) -> String {
-	v.trim()
-		.to_lowercase()
-		.chars()
-		.map(|v| match v {
-			'-' => '_',
-			' ' => '_',
-			_ => v,
-		})
-		.filter(|v| matches!(v, 'a'..='z' | '0'..='9' | '_'))
-		.collect()
-}
-
-/// The pool dataset a `DB_PATH` implies: the file name's first
-/// dot-separated component, or the folder it sits in when that component
-/// is the generic `db`.
-///
-/// `.tmp/chunk.db.json` → `chunk`, `.tmp/chunk/db.json` → `chunk`,
-/// `db.json` → `db`. Normalized to `[a-z0-9_]` ([`dataset_segment`]) and
-/// cut to 32 characters, which is exactly what `pool`'s
-/// `Heads::check_name` accepts — a DB path can never invent a folder name
-/// inside the pool.
-///
-/// **This is the fallback, not the answer.** `{SERVICE}_POOL_DATASET` is
-/// what the shipped configs and `talebox::first_boot::default_config` set,
-/// because identity for the most durable data a box holds should not hang
-/// off the spelling of a file — least of all one that gets renamed
-/// `.imported` at first boot and never opened again (docs/ram.md, D4). The
-/// two agree byte for byte, pinned by
-/// `conf::tests::the_dataset_default_is_exactly_the_filename_derivation`;
-/// what the name buys is that `DB_PATH` may now move without a box
-/// orphaning every head it ever sealed.
-///
-/// **Renaming the dataset itself is a different operation, and there is
-/// deliberately no verb for it.** Three things would have to move together
-/// and only the first is inside the pool:
-///
-/// - every head re-signed, because `Head::signing_payload` covers the
-///   dataset — so only a box holding the pen, whose own key signed every
-///   head under the old name, could do it at all. A replica's heads are a
-///   peer's history and re-signing them is claiming authorship;
-/// - the record, which names datasets in `[datasets.*]`, in every
-///   `pin`, and as the `write` that binds their owner. A rename that
-///   skipped it would leave pins pinning nothing and peers replicating a
-///   name this box no longer writes. That is an epoch, i.e.
-///   `talebox doc checkout`'s shape, not a pool operation;
-/// - `{SERVICE}_POOL_DATASET`, on the box, before the service starts
-///   again. Miss it and the service seals under the old name into a
-///   directory the rename removed — a brand-new dataset at seq 1, losing
-///   nothing on disk and losing the durability chain entirely.
-///
-/// A verb can do the first and refuse on the second; it can neither make
-/// the third atomic with the other two nor tell whether the box is
-/// stopped. A rename that is right only when a human also remembers two
-/// things is worse than no rename at all.
-pub fn pool_dataset(db_path: &str) -> String {
-	let path = Path::new(db_path);
-	let folder = || {
-		path
-			.parent()
-			.and_then(|v| v.file_name())
-			.and_then(|v| v.to_str())
-			// `.tmp/` and friends are scaffolding, not a dataset
-			.filter(|v| !v.starts_with('.'))
-			.map(dataset_segment)
-			.filter(|v| !v.is_empty())
-	};
-	let name = path
-		.file_name()
-		.and_then(|v| v.to_str())
-		.and_then(|v| v.split('.').find(|v| !v.is_empty()))
-		.map(dataset_segment)
-		.filter(|v| !v.is_empty());
-	let name = match name {
-		// A generic file name says nothing; the folder usually does
-		Some(v) if v == "db" => folder().unwrap_or(v),
-		Some(v) => v,
-		None => folder().unwrap_or_else(|| "db".into()),
-	};
-	name.chars().take(32).collect()
-}
-
-/// `<DB_PATH's folder>/<dataset>_pool`, a sibling of the `_back` folder
-/// the plaintext dumps used to write.
-fn default_pool_folder(db_path: &str) -> String {
-	let name = format!("{}_pool", pool_dataset(db_path));
-	match Path::new(db_path)
-		.parent()
-		.filter(|v| !v.as_os_str().is_empty())
-	{
-		Some(dir) => dir.join(name).to_string_lossy().into_owned(),
-		None => name,
-	}
 }
 
 /// A per-ip rate limit, as `(period in millis, burst)` for
@@ -587,8 +469,7 @@ mod tests {
 	use serde_json::json;
 
 	use super::{
-		DbError, LockRecover, MutexRecover, default_pool_folder, diff_calc, err_string,
-		fnv1a, pool_dataset, standardize,
+		DbError, LockRecover, MutexRecover, diff_calc, err_string, fnv1a, standardize,
 	};
 
 	/// **An error's words, not its debug.** The helper every row applier
@@ -723,23 +604,6 @@ mod tests {
 	}
 
 	#[test]
-	fn a_db_path_names_its_dataset() {
-		// What the per-service dev/prod configs actually set
-		assert_eq!(pool_dataset(".tmp/chunk.db.json"), "chunk");
-		assert_eq!(pool_dataset(".tmp/auth.db.json"), "auth");
-		assert_eq!(pool_dataset(".tmp/samn.db.json"), "samn");
-		// The bare default, and a per-service folder instead of a prefix
-		assert_eq!(pool_dataset("db.json"), "db");
-		assert_eq!(pool_dataset(".tmp/chunk/db.json"), "chunk");
-		// Scaffolding folders don't get to name a dataset
-		assert_eq!(pool_dataset(".tmp/db.json"), "db");
-		// Whatever a path throws at it comes out as [a-z0-9_], 1..=32
-		assert_eq!(pool_dataset("/srv/Talebox Notes.db.json"), "talebox_notes");
-		assert_eq!(pool_dataset(""), "db");
-		assert_eq!(pool_dataset(&"x".repeat(64)).len(), 32);
-	}
-
-	#[test]
 	fn standardize_speaks_unicode() {
 		// The ASCII shapes are untouched: `-`/space → `_`, lowercased
 		assert_eq!(standardize("Groceries"), "groceries");
@@ -758,19 +622,6 @@ mod tests {
 		assert_eq!(standardize("Cafe\u{301}"), "café");
 		// Genuinely unnameable degrades to empty (dacru's `<id>.md` case)
 		assert_eq!(standardize("!!!"), "");
-	}
-
-	#[test]
-	fn a_pool_lands_beside_the_db_it_seals() {
-		assert_eq!(default_pool_folder(".tmp/chunk.db.json"), ".tmp/chunk_pool");
-		// No folder to sit in: the pool crate's bare default would write
-		// into the source tree, this at least says whose it is
-		assert_eq!(default_pool_folder("db.json"), "db_pool");
-		// **And the pool crate's own answer, pinned in the same test.** One
-		// env name with two defaults is a name with two answers; they are
-		// deliberate (`pool/src/lib.rs::default_pool_folder`) and they are
-		// written down together so neither can move alone.
-		assert_eq!(pool::default_pool_folder(), "pool");
 	}
 
 	#[test]

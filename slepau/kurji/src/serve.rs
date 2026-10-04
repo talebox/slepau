@@ -17,7 +17,6 @@ use axum::{
 	routing::{get, post},
 };
 use common::{
-	Cache,
 	conf::Conf,
 	fenced::{Fence, fence_writes},
 	init::backup::spine_backup_service,
@@ -45,11 +44,10 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// kurji's slice of the environment: `KURJI_DB_PATH`, else `DB_PATH`, …
-///
-/// `MEDIA_FOLDER` and [`crate::CACHE_FOLDER`] resolve the same way, in
-/// this crate: kurji is their only reader, so they were never a collision
-/// — but they are per-service names all the same.
+/// kurji's slice of the environment: `KURJI_<NAME>`, else `<NAME>` —
+/// [`common::conf::Conf`]'s rule, for the knobs above and nothing
+/// path-shaped. Every path kurji reads or writes is the box's home plus a
+/// name ([`common::home`], [`crate::media_folder`], [`crate::cache_folder`]).
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// Every boot-time singleton kurji's doors reach for, in one place.
@@ -242,7 +240,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `Slepau::with_resource`, so the one binary wakes once (`common::push`).
 	common::push::subscribe(resource_tx.clone());
 
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine (docs/anchor.md M0b): redb is the truth once it exists; a
 	// savefile (or pool head, or legacy backup) imports into it exactly once
 	let db = db::spine::boot(conf);
@@ -392,12 +389,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// spine is write-through, so there is nothing to save on a timer
 	// anymore (`talebox spine kurji export` is the break-glass).
 	let spine = db.rlock().spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(
-		conf,
-		cache.clone(),
-		spine,
-		shutdown_rx.clone(),
-	));
+	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
 
 	Slepau::bind(
 		conf,
@@ -412,10 +404,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			// instead of being lost.
 			db.rlock().flush_hits();
 			db.rlock().persist_barrier();
-			// No `cache.save` here: the backup tick lives in a spine config
-			// row now (docs/ram.md, D5) and this only ever rewrote
-			// `cache.json` with the value the box booted with. auth, chunk
-			// and zarci dropped theirs with the move; kurji's was the last.
+			// And nothing to write for the seal loop's mark: the backup tick
+			// is a spine config row (docs/ram.md, D5), set when it turns.
 		}),
 	)
 	.await

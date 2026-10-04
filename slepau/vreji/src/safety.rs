@@ -50,10 +50,9 @@ use std::{
 use auth::{CAP_STATUS_READ, UserClaims};
 use axum::{Extension, Json, response::IntoResponse};
 use common::{
+	home,
 	sonnerie::{log_dir, open_at},
-	utils::{
-		DbError, LockRecover, LockedAtomic, POOL_FOLDER, SECS_IN_DAY, SECS_IN_HOUR, get_secs,
-	},
+	utils::{DbError, LockRecover, LockedAtomic, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
 	vreji::{RecordValues, log_node},
 };
 use lazy_static::lazy_static;
@@ -192,9 +191,9 @@ pub struct Disk {
 	/// What the pool folder itself holds, or `None` when there is no such
 	/// folder yet.
 	///
-	/// One `POOL_FOLDER` per box (M3 collapsed the per-service ones; the
-	/// datasets keep them apart), so this is the box's number: every
-	/// slepau's sealed bytes, whichever process is asking.
+	/// One pool folder per box (M3 collapsed the per-service ones; the
+	/// datasets keep them apart), so this is the box's number: every slepau's
+	/// sealed bytes, whichever process is asking.
 	pub pool_bytes: Option<u64>,
 	pub free_bytes: u64,
 	pub total_bytes: u64,
@@ -280,8 +279,7 @@ fn nearest_existing(path: &Path) -> Option<&Path> {
 /// `df` and not a `statvfs` binding: one row on one screen isn't worth a
 /// new crate in every service's tree, and a box with no `df` gets an
 /// honest "unknown" instead of a wrong number.
-fn disk(path: &str) -> Option<Disk> {
-	let folder = Path::new(path);
+fn disk(folder: &Path) -> Option<Disk> {
 	let target = nearest_existing(folder).unwrap_or(Path::new("."));
 	let out = Command::new("df").arg("-Pk").arg(target).output().ok()?;
 	let text = String::from_utf8(out.stdout).ok()?;
@@ -290,7 +288,7 @@ fn disk(path: &str) -> Option<Disk> {
 	// Filesystem, 1024-blocks, Used, Available, Capacity, Mounted on
 	let kib = |i: usize| cols.get(i).and_then(|v| v.parse::<u64>().ok());
 	Some(Disk {
-		path: path.to_owned(),
+		path: folder.display().to_string(),
 		pool_bytes: folder.is_dir().then(|| folder_bytes(folder)),
 		free_bytes: kib(3)? * 1024,
 		total_bytes: kib(1)? * 1024,
@@ -692,7 +690,7 @@ const DISK_SAMPLE_SECS: u64 = SECS_IN_HOUR;
 /// One sample, written down. Absent when `df` had no answer — an unknown
 /// beats a zero that reads as "the disk is full".
 pub fn sample_disk() {
-	let Some(d) = disk(POOL_FOLDER.as_str()) else {
+	let Some(d) = disk(&home::pool()) else {
 		return;
 	};
 	log_node(NODE_DISK, [
@@ -744,7 +742,7 @@ pub async fn safety(
 	// the pool folder and a pass over the log are nothing a worker thread
 	// should sit on (VREJI-1)
 	tokio::task::spawn_blocking(|| {
-		let log = log_dir().ok_or("DB_PATH_LOG isn't set")?;
+		let log = log_dir();
 		cached(&SCREEN, get_secs(), || {
 			serde_json::to_value(screen(&log, get_secs())?)
 				.map_err(|err| DbError::from(err.to_string()))
@@ -763,7 +761,7 @@ pub fn screen(log: &Path, now: u64) -> Result<Safety, DbError> {
 	let db = open_at(log).map_err(|err| {
 		DbError::from(format!("Can't open the log at {}: {err}", log.display()))
 	})?;
-	Ok(read(&db, now, disk(POOL_FOLDER.as_str())))
+	Ok(read(&db, now, disk(&home::pool())))
 }
 
 /// How long a rendered screen is served before it's computed again.
@@ -1078,7 +1076,7 @@ mod tests {
 	fn the_disk_row_survives_a_pool_that_hasnt_been_written_yet() {
 		let missing = std::env::temp_dir().join("vreji-safety-no-such-pool/deeper");
 		assert!(!missing.exists());
-		let d = disk(missing.to_str().unwrap()).expect("df should still answer");
+		let d = disk(&missing).expect("df should still answer");
 		assert_eq!(d.pool_bytes, None, "no pool here, rather than '0 B'");
 		assert!(d.total_bytes > 0);
 		assert_eq!(
@@ -1596,7 +1594,7 @@ mod tests {
 		let Some(sample) = v.last() else {
 			// A box with no `df` gets an honest nothing, here as on the screen.
 			assert!(
-				disk(POOL_FOLDER.as_str()).is_none(),
+				disk(&home::pool()).is_none(),
 				"df answered, the sampler didn't"
 			);
 			return;

@@ -1065,7 +1065,7 @@ fn a_whole_home_ingest_mints_zero_conversions_and_leaves_the_gallery_alone() {
 /// Everything under the box's conversion cache, sorted.
 fn cache_of(box_: &Node) -> Vec<String> {
 	let mut cached = Vec::new();
-	node::visit(&box_.file("media_cache"), &mut |path: &Path| {
+	node::visit(&box_.file("cache/kurji"), &mut |path: &Path| {
 		cached.push(path.to_string_lossy().into_owned())
 	});
 	cached.sort();

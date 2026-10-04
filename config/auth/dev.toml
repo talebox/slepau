@@ -1,4 +1,3 @@
-CACHE_PATH=".tmp/auth.cache.json"
 POOL_DATASET="auth"
 DB_PATH=".tmp/auth.db.json"
 

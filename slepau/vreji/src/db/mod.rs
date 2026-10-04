@@ -54,21 +54,19 @@ use self::spine::{Series, Spine, Stamped, VrejiSchema};
 
 pub mod spine;
 
-/// Where vreji's spine lives: beside the sonnerie log `DB_PATH_LOG` names,
-/// so one folder holds the pair a human backs up or wipes — chunk's
-/// `path` rule, over the one path vreji actually has.
-pub fn path() -> Option<PathBuf> {
-	common::sonnerie::log_dir().map(|dir| dir.with_file_name("vreji.spine.redb"))
-}
+/// Where vreji's spine lives: [`common::home::spine`], i.e.
+/// `<home>/vreji.spine.redb` — flat in the box's home beside the log
+/// (`<home>/vreji`), so one folder holds the pair a human backs up or wipes.
+pub fn path() -> PathBuf { common::home::spine("vreji") }
 
 /// Installs this box's fact key, when it has one, so every fact committed
-/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A `K_NODE`
-/// in reach that is unreadable is neither shape — a keyless test spine or a
+/// from here on carries a proof (`docs/replication.md`, "Idempotence"). A node
+/// key in reach that is unreadable is neither shape — a keyless test spine or a
 /// signing box — and is fatal, exactly as chunk's and auth's boot have it.
-fn sign_facts(spine: &Spine) { sign_facts_at(spine, Path::new(pool::K_NODE.as_str())); }
+fn sign_facts(spine: &Spine) { sign_facts_at(spine, &common::home::file("node.k")); }
 
 /// [`sign_facts`] over one path, so the key-loading half is testable
-/// without the process-wide `K_NODE` env var.
+/// without the home's own `node.k`.
 fn sign_facts_at(spine: &Spine, path: &Path) {
 	match FactKey::load(path) {
 		Ok(key) => spine.sign_facts_with(key),
@@ -77,9 +75,9 @@ fn sign_facts_at(spine: &Spine, path: &Path) {
 	}
 }
 
-/// Boots vreji's spine at `path`: opens it, signs with `K_NODE` when the
-/// box has one, and writes the initialized marker on a fresh file. Mirrors
-/// chunk's and auth's `boot`, with no recovery ladder — there is no
+/// Boots vreji's spine at `path`: opens it, signs with the box's node key
+/// when there is one, and writes the initialized marker on a fresh file.
+/// Mirrors chunk's and auth's `boot`, with no recovery ladder — there is no
 /// savefile to import, because the only state this spine has is its facts.
 pub fn boot_at(path: &Path) -> Spine {
 	let spine = Spine::open(path)
@@ -93,15 +91,8 @@ pub fn boot_at(path: &Path) -> Spine {
 	spine
 }
 
-/// [`boot_at`] at the box's own path. Panics when `DB_PATH_LOG` is unset,
-/// the same moment [`common::sonnerie::init`] would: a box that doesn't
-/// know where its log goes cannot place the spine beside it.
-pub fn boot() -> Spine {
-	let path = path().unwrap_or_else(|| {
-		panic!("DB_PATH_LOG isn't set, so vreji's spine has no folder to live beside.")
-	});
-	boot_at(&path)
-}
+/// [`boot_at`] at the box's own path ([`path`]).
+pub fn boot() -> Spine { boot_at(&path()) }
 
 /// **The fresh facts, into sonnerie, in one transaction** — one
 /// `CreateTx` per batch, under each record's key and time.
@@ -179,7 +170,7 @@ mod tests {
 
 	use super::{spine::LogRecord, *};
 
-	fn tmp(test: &str) -> TmpDir { TmpDir::new("vreji_db", test) }
+	fn tmp(test: &str) -> TmpDir { TmpDir::new("vreji_spine", test) }
 
 	fn record(key: &str, at: u64) -> LogRecord {
 		LogRecord {
@@ -198,7 +189,7 @@ mod tests {
 	}
 
 	/// Boot opens, initializes and signs (or stays keyless where the test
-	/// process has no `K_NODE`), and the fresh spine folds to nothing.
+	/// process has no `node.k`), and the fresh spine folds to nothing.
 	#[test]
 	fn boot_opens_and_initializes_a_spine() {
 		let dir = tmp("boot");
@@ -208,7 +199,7 @@ mod tests {
 	}
 
 	/// **The box key rides boot** (`docs/replication.md`, "Idempotence"): with a
-	/// `K_NODE` in reach the spine signs what it commits and refuses an
+	/// node key in reach the spine signs what it commits and refuses an
 	/// unsigned fact, which is the production shape the keyless tests
 	/// deliberately do not cover.
 	#[test]

@@ -388,25 +388,21 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<SamnSchema>(path)
 }
 
-/// Where the spine lives: beside the savefile the box used to write —
-/// `SAMN_DB_PATH`'s folder, `samn.spine.redb`.
-pub fn path(conf: &Conf) -> PathBuf {
-	Path::new(&conf.db_path)
-		.parent()
-		.unwrap_or_else(|| Path::new(""))
-		.join("samn.spine.redb")
-}
+/// Where the spine lives: [`common::home::spine`], i.e.
+/// `<home>/samn.spine.redb` — flat in the box's home, where the box's live
+/// truth sits beside every other service's and the backup story is one line.
+pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
 /// Installs this box's fact key, when it has one, and answers the name its
 /// facts are authored under ([`Doc::node_name`] of the key that signs
 /// them).
 ///
-/// **A `K_NODE` in reach that is unreadable is neither shape** — a keyless
+/// **A node key in reach that is unreadable is neither shape** — a keyless
 /// test spine or a signing box — and is fatal, as chunk's, zarci's and
 /// vreji's boots have it.
 fn sign_facts(spine: &Spine) -> Option<String> {
-	let path = Path::new(pool::K_NODE.as_str());
-	match FactKey::load(path) {
+	let path = common::home::file("node.k");
+	match FactKey::load(&path) {
 		Ok(key) => {
 			let name = Doc::node_name(&key.public());
 			spine.sign_facts_with(key);
@@ -434,7 +430,7 @@ fn writer_here(name: Option<&str>) -> bool {
 /// (`docs/family_services.md`, samn; the clean-install rule).
 pub fn boot(conf: &'static Conf) -> DB {
 	let mut db = boot_at(&path(conf));
-	db.restate_schedule(schedule_file(conf));
+	db.restate_schedule(schedule_file());
 	db
 }
 

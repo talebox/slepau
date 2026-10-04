@@ -81,14 +81,10 @@ const DEPARTED: TableDefinition<&str, u64> = TableDefinition::new("departed");
 /// union cargo by [`Stamped::crosses`].
 const KNOBS: TableDefinition<&str, &[u8]> = TableDefinition::new("knobs");
 
-/// Where the spine lives: beside the savefile a first boot writes —
-/// `AUTH_DB_PATH`'s folder, `auth.spine.redb`.
-pub fn path(conf: &Conf) -> PathBuf {
-	Path::new(&conf.db_path)
-		.parent()
-		.unwrap_or_else(|| Path::new(""))
-		.join("auth.spine.redb")
-}
+/// Where the spine lives: [`common::home::spine`], i.e.
+/// `<home>/auth.spine.redb` — flat in the box's home, where the box's live
+/// truth sits beside every other service's and the backup story is one line.
+pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
 /// The row-level half of one commit. Deletes apply before puts, per
 /// table, so a batch that vacates a slot and refills it lands right.
@@ -1475,9 +1471,9 @@ pub fn boot(conf: &'static Conf) -> DBAuth {
 	// **The box key, when there is one**: from here every fact this spine
 	// commits carries a proof, and an unsigned fact off a peer is refused.
 	// Tests open keyless spines directly and stay as they were; a box with
-	// no `K_NODE` stays keyless rather than inventing an identity the fact
-	// lane doesn't own.
-	if let Ok(key) = FactKey::load(Path::new(pool::K_NODE.as_str())) {
+	// no `<home>/node.k` stays keyless rather than inventing an identity the
+	// fact lane doesn't own.
+	if let Ok(key) = FactKey::load(&common::home::file("node.k")) {
 		spine.sign_facts_with(key);
 	}
 	if spine.initialized() {

@@ -807,7 +807,7 @@ mod tests {
 		sync::{Arc, RwLock},
 	};
 
-	use kurji::MEDIA_FOLDER;
+	use kurji::media_folder;
 	use serde_json::{Value, json};
 
 	use super::*;
@@ -833,8 +833,7 @@ mod tests {
 	/// Lands `data` in the store directly, like a finished ingest did.
 	fn land(data: &[u8]) -> BlobHash {
 		let b3 = BlobHash::from(blake3::hash(data));
-		let temp =
-			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		let temp = media_folder().join(format!("{}.part", b3.hex()));
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, data).unwrap();
 		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();
@@ -1570,7 +1569,7 @@ mod tests {
 		let data: Vec<u8> = vec![4, 2, 0, 2, 6];
 		let b3 = BlobHash::from(blake3::hash(&data));
 		// The spool is sealed the way a batch door seals one (S1)…
-		let spool = std::path::Path::new(kurji::MEDIA_FOLDER.as_str()).join("undo_pool.part");
+		let spool = kurji::media_folder().join("undo_pool.part");
 		fs::write(&spool, &data).unwrap();
 		let (address, _) = store::seal_spool(pool, &spool).unwrap();
 		fs::remove_file(&spool).unwrap();
@@ -1756,8 +1755,7 @@ mod tests {
 		let mut sealed = Vec::new();
 		for (n, byte) in [1u8, 2u8].into_iter().enumerate() {
 			let data = vec![byte; 40_000];
-			let spool =
-				std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("rewind_{n}.part"));
+			let spool = media_folder().join(format!("rewind_{n}.part"));
 			fs::write(&spool, &data).unwrap();
 			let before: std::collections::BTreeSet<_> =
 				pool.store().addresses().unwrap().into_iter().collect();
@@ -1901,7 +1899,7 @@ mod tests {
 		let data = b"the twin's pool address".to_vec();
 		let b3 = BlobHash::from(blake3::hash(&data));
 		// The spool is sealed the way a batch door seals one (S1)…
-		let spool = std::path::Path::new(MEDIA_FOLDER.as_str()).join("twin_reach.part");
+		let spool = media_folder().join("twin_reach.part");
 		fs::write(&spool, &data).unwrap();
 		let (address, _) = store::seal_spool(pool, &spool).unwrap();
 		fs::remove_file(&spool).unwrap();

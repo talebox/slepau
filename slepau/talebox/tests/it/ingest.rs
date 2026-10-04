@@ -303,14 +303,14 @@ fn bulk_fixture(root: &Path, n: usize) -> BTreeMap<String, Vec<u8>> {
 
 /// The fanout home of one hash inside the box's store.
 fn blob_path(box_: &Node, hex: &str) -> PathBuf {
-	box_.file(&format!("media/blobs/{}/{}/{hex}", &hex[..2], &hex[2..4]))
+	box_.file(&format!("kurji/blobs/{}/{}/{hex}", &hex[..2], &hex[2..4]))
 }
 
 /// Every file under the box's blob store, `(hex name, path)` — the
 /// harness's walker (docs/dedup_2026-08-30.md 3.1).
 fn store_blobs(box_: &Node) -> Vec<(String, PathBuf)> {
 	let mut out = Vec::new();
-	node::visit(&box_.dir.join("media/blobs"), &mut |path| {
+	node::visit(&box_.dir.join("kurji/blobs"), &mut |path| {
 		out.push((
 			path.file_name().unwrap().to_string_lossy().into_owned(),
 			path.to_path_buf(),
@@ -319,11 +319,11 @@ fn store_blobs(box_: &Node) -> Vec<(String, PathBuf)> {
 	out
 }
 
-/// Any `.part`-style temp anywhere under the media folder — the
+/// Any `.part`-style temp anywhere under kurji's originals — the
 /// half-landed garbage the gate says must not survive.
 fn stray_parts(box_: &Node) -> Vec<PathBuf> {
 	let mut out = Vec::new();
-	node::visit(&box_.dir.join("media"), &mut |path| {
+	node::visit(&box_.dir.join("kurji"), &mut |path| {
 		if path.to_string_lossy().ends_with(".part") {
 			out.push(path.to_path_buf());
 		}
@@ -347,11 +347,12 @@ fn run_dir(data: &Path) -> PathBuf {
 
 /// kurji's DB, after [`Node::shut_down`] — the tiers, the owners and the
 /// tree, exactly as the box will boot them next time. Since M0b that is
-/// the spine (`media_/spine.redb`), not a savefile: every mutation was
-/// committed as it happened, so a stopped box's truth is already on disk.
-/// Shared with `progra`, which reads the bundle's record and claim off it.
+/// the spine (`<home>/kurji.spine.redb`), not a savefile: every mutation
+/// was committed as it happened, so a stopped box's truth is already on
+/// disk. Shared with `progra`, which reads the bundle's record and claim
+/// off it.
 pub(crate) fn media_db(box_: &Node) -> Value {
-	kurji::db::spine::export_json(&box_.file("media").join("spine.redb"))
+	kurji::db::spine::export_json(&box_.file("kurji.spine.redb"))
 		.expect("kurji's spine reads back")
 }
 
@@ -779,8 +780,8 @@ fn a_kill_9_mid_big_file_picks_up_where_it_left_off() {
 	// 64 KiB slices: the 4 MiB file is 64 requests, each fsynced on the
 	// node — a wide-open window to die in, and to resume from
 	let slice = [("INGEST_SLICE_BYTES", "65536".to_string())];
-	let off_file = box_.file(&format!("media/ingest_{big_hex}.off"));
-	let part_file = box_.file(&format!("media/ingest_{big_hex}.part"));
+	let off_file = box_.file(&format!("kurji/ingest_{big_hex}.off"));
+	let part_file = box_.file(&format!("kurji/ingest_{big_hex}.part"));
 	let mut dacru = dacru_with(&data, &root, &slice);
 	let acked = poll(RUN, Duration::from_millis(5), || {
 		dacru.assert_alive();

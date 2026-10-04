@@ -18,7 +18,7 @@
 //! to try, the key that verifies must be the doc's for that name, and the
 //! claims are read only after the signature stands.
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use common::federation::{Doc, doc_source::DocSource};
 use pasetors::{
@@ -54,9 +54,9 @@ pub const AUDIENCE: &str = "talebox";
 
 /// **This box's session key**, once there is a record to name it.
 ///
-/// Built from `K_NODE` and the doc in force: the name the doc records for
-/// this key is the token's `iss`, and the key itself does the signing. No
-/// half of it travels.
+/// Built from `<home>/node.k` and the doc in force: the name the doc records
+/// for this key is the token's `iss`, and the key itself does the signing.
+/// No half of it travels.
 pub struct Signer {
 	/// The box's name in the record — what `iss` carries.
 	pub name: String,
@@ -71,7 +71,7 @@ impl Signer {
 	/// plane): it signs nothing, and [`crate::ends::mint`] refuses.
 	pub fn open(record: &Record) -> Option<Self> {
 		let doc = record.in_force()?;
-		let seed = pool::seal::read_key32(Path::new(pool::K_NODE.as_str())).ok()??;
+		let seed = pool::seal::read_key32(&common::home::file("node.k")).ok()??;
 		Self::from_doc(&doc, seed)
 	}
 
@@ -83,7 +83,7 @@ impl Signer {
 	}
 
 	/// The signer for a raw node seed — what the tests and the matrix cell
-	/// use, where the doc exists but no `K_NODE` file does.
+	/// use, where the doc exists but no `node.k` file does.
 	pub fn from_seed(name: impl Into<String>, seed: [u8; 32]) -> Option<Self> {
 		// PASETO's Ed25519 secret is the seed concatenated with its public
 		// half; the public half is derived the same way the pool derives
@@ -118,11 +118,11 @@ impl Signer {
 /// In the one binary the plane's `Fed` answers first — the box's live
 /// record, epoch bumps noticed immediately. A standalone service has no
 /// plane, so it reads the same record the way any long-lived reader does
-/// ([`DocSource`]): `<pool>/fed/doc.json`, verified against `K_ROOT_PUB`,
-/// re-read when the file moves. That is what lets a service in a process of
-/// its own verify a box-signed session at all; without a doc on disk the
-/// box is the federation of zero it always was, and nobody's session
-/// verifies.
+/// ([`DocSource`]): `<pool>/fed/doc.json`, verified against the box's own
+/// `<home>/root.pub`, re-read when the file moves. That is what lets a
+/// service in a process of its own verify a box-signed session at all;
+/// without a doc on disk the box is the federation of zero it always was,
+/// and nobody's session verifies.
 pub struct Record {
 	/// The standalone half, opened once here because [`DocSource`] is the
 	/// long-lived, re-reading handle — every read is then one `stat`, not a
@@ -131,8 +131,8 @@ pub struct Record {
 }
 
 impl Record {
-	/// Opens the standalone reader from this process's own paths,
-	/// `K_ROOT_PUB` and `POOL_FOLDER` — what `auth::serve::build` calls,
+	/// Opens the standalone reader from this process's own home —
+	/// `<home>/root.pub` and `<home>/pool` — what `auth::serve::build` calls,
 	/// once, before its doors exist.
 	///
 	/// No root key on this box means no reader — and that is the guard that
@@ -141,12 +141,12 @@ impl Record {
 	/// and reads as no record until it does; the plane, when this process
 	/// has one, is consulted first anyway.
 	pub fn open() -> Self {
-		let root_pub = Path::new(pool::K_ROOT_PUB.as_str());
+		let root_pub = common::home::file("root.pub");
 		if !root_pub.is_file() {
 			return Self { source: None };
 		}
-		let pool_root = Path::new(common::utils::POOL_FOLDER.as_str());
-		match DocSource::open(pool_root, root_pub) {
+		let pool_root = common::home::pool();
+		match DocSource::open(&pool_root, &root_pub) {
 			Ok(source) => Self { source },
 			Err(err) => {
 				log::warn!(

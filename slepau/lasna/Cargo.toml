@@ -18,8 +18,8 @@ socket2 = "0.6"
 # the record — no root store, so no `webpki-roots` here: WebPKI is a
 # guest-door concern and must not creep onto this plane.
 tokio-rustls.workspace = true
-# `Fed` / `SignedDoc` read `<pool>/fed/doc.json`, and `K_NODE` is read with
-# the same `read_key32` every other key file in the tree uses.
+# `Fed` / `SignedDoc` read `<home>/pool/fed/doc.json`, and the node key is
+# read with the same `read_key32` every other key file in the tree uses.
 pool.workspace = true
 # Node keys in refusal messages, hex like every other 32-byte field here.
 hex.workspace = true

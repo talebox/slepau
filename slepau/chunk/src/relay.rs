@@ -369,7 +369,6 @@ mod tests {
 	/// relay in front of it.
 	fn owner() -> (LockedAtomic<DB>, Relay) {
 		crate::test_env::log_db();
-		crate::test_env::devices();
 
 		let (tx_resource, _rx) = broadcast::channel::<ResourceMessage>(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));

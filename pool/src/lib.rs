@@ -12,30 +12,33 @@
 //! ## On disk
 //!
 //! ```text
-//! <POOL_FOLDER>/
+//! <home>/pool/
 //!   blobs/<aa>/<bb>/<address>        sealed chunks, manifests and artifacts
 //!   heads/<dataset>/<seq>.json       signed heads, zero-padded seq
 //!   heads/<dataset>/high.json        the seq high-water (+ the epoch byte)
 //!   heads/release_<channel>/         a release channel, like any other dataset
 //!   heal.json                        blobs seen short, and since when
 //!   enrolled.json                    every node a record ever enrolled here
-//! <K_FAMILY>                         32 raw bytes, the symmetric sealing key
-//! <K_NODE>                           32 raw bytes, the Ed25519 node key
-//! <K_RELEASE_PUB>                    32 raw bytes, the release root's public half
+//! <home>/family.k                    32 raw bytes, the symmetric sealing key
+//! <home>/node.k                      32 raw bytes, the Ed25519 node key
+//! <home>/root.k, root.pub            the family root's pair, which signs the doc
 //! ```
 //!
-//! The family and node keys are minted at pool open if absent and live
-//! under `keys/` by default, which is gitignored — same convention as
-//! auth's `K_SECRET`. The release root is not minted at pool open: a node
-//! only ever needs the public half, and the secret is the publisher's.
+//! `<home>` is [`home::home`] — `TALEBOX_DATA`, else the folder beside the
+//! binary in a release build. The family and node keys are minted at pool
+//! open if absent, flat in that home; there is no `keys/` inside it, and no
+//! environment name decides one file any more.
 //!
 //! ## Environment
 //!
+//! What is left is the **publisher's** key material — placed by hand, read
+//! and never written by a box — plus the household's own name. These keep
+//! their own spelling rather than moving under the home: moving where an
+//! existing key is *read* from would silently switch a working box's
+//! release check off.
+//!
 //! | Var | Default | Meaning |
 //! |---|---|---|
-//! | `POOL_FOLDER` | `pool` | Where blobs and heads live |
-//! | `K_FAMILY` | `keys/family.k` | The symmetric sealing key — everything but `release_*`, which is sealed under a public dataset-derived key ([`release::release_sealer`]) |
-//! | `K_NODE` | `keys/node.k` | The node's Ed25519 signing key |
 //! | `K_RELEASE` | `keys/release.k` | The release root's secret — publisher only |
 //! | `K_RELEASE_PUB` | `keys/release.pub` | Its public half — every node |
 //! | `K_APK_KEYSTORE` | `keys/apk-release.jks` | The Android signing keystore, escrowed and never read here |
@@ -121,6 +124,8 @@ mod tests_place;
 #[cfg(test)]
 mod tests_release;
 
+pub mod home;
+
 use crate::{
 	head::{
 		Applied, HEAD_FORMAT, Head, HeadFiles, Heads, HighWater, MANIFEST_FORMAT, Manifest,
@@ -135,25 +140,6 @@ use crate::{
 };
 
 lazy_static! {
-	/// Where sealed blobs and heads live.
-	pub static ref POOL_FOLDER: String =
-		env::var("POOL_FOLDER").unwrap_or_else(|_| default_pool_folder());
-	/// The symmetric sealing key, minted at pool open. Escrow object #0.
-	pub static ref K_FAMILY: String = env::var("K_FAMILY").unwrap_or_else(|_| "keys/family.k".into());
-	/// The node's Ed25519 signing key, minted at pool open. Heads sign with
-	/// this and never with the root key.
-	pub static ref K_NODE: String = env::var("K_NODE").unwrap_or_else(|_| "keys/node.k".into());
-	/// The **family root's** Ed25519 secret — what signs the record
-	/// (`common::federation`). Minted at first boot on the founding node and
-	/// escrowed with everything else; it never travels, and a node that
-	/// doesn't hold it simply can't sign a doc, which is the whole point.
-	///
-	/// Distinct from [`K_RELEASE`], which is the *publisher's*: one says
-	/// "this is our federation", the other says "this is a Talebox release".
-	pub static ref K_ROOT: String = env::var("K_ROOT").unwrap_or_else(|_| "keys/root.k".into());
-	/// Its public half — what every node verifies the doc with, and the only
-	/// half that belongs on a node that isn't root-tier.
-	pub static ref K_ROOT_PUB: String = env::var("K_ROOT_PUB").unwrap_or_else(|_| "keys/root.pub".into());
 	/// The release root's Ed25519 **secret**, held by the publisher alone.
 	/// Signs release channel heads and nothing else, ever.
 	pub static ref K_RELEASE: String = env::var("K_RELEASE").unwrap_or_else(|_| "keys/release.k".into());
@@ -173,17 +159,6 @@ lazy_static! {
 	pub static ref POOL_HOUSEHOLD: String = env::var("POOL_HOUSEHOLD").unwrap_or_else(|_| "home".into());
 }
 
-/// Where a pool lands when `POOL_FOLDER` is unset: the bare folder, beside
-/// whoever started the process. This crate's own answer — it is used by tools
-/// that have no box to sit beside.
-///
-/// **`common::utils`'s default is deliberately the other one** (beside the
-/// unscoped `DB_PATH`, `.tmp/chunk_pool` rather than a bare `pool` in whatever
-/// directory a `run_*` script started from). One env name with two defaults is
-/// a name with two answers, so both are pinned together in
-/// `common::utils::tests::a_pool_lands_beside_the_db_it_seals`.
-pub fn default_pool_folder() -> String { "pool".into() }
-
 /// The family's standard keyring — what `escrow seal` carries when nobody
 /// names secrets, and what first boot escrows. One list, one place, because
 /// a kit that rebuilds the estate but not the ability to ship the family a
@@ -201,16 +176,12 @@ pub fn default_pool_folder() -> String { "pool".into() }
 /// list.
 pub fn default_keyring(family: &Path, node: &Path) -> Vec<(String, PathBuf)> {
 	let paths: Vec<PathBuf> = vec![
-		env::var("K_SECRET")
-			.unwrap_or_else(|_| "keys/secret.k".into())
-			.into(),
-		env::var("K_PUBLIC")
-			.unwrap_or_else(|_| "keys/public.k".into())
-			.into(),
+		home::file("secret.k"),
+		home::file("public.k"),
 		family.into(),
 		node.into(),
-		K_ROOT.as_str().into(),
-		K_ROOT_PUB.as_str().into(),
+		home::file("root.k"),
+		home::file("root.pub"),
 		K_RELEASE.as_str().into(),
 		K_RELEASE_PUB.as_str().into(),
 		K_APK_KEYSTORE.as_str().into(),
@@ -725,14 +696,10 @@ pub fn retired_key_path(family: &Path) -> PathBuf {
 }
 
 impl Pool {
-	/// Opens (creating if needed) the pool at `POOL_FOLDER`, with the family
-	/// and node keys at `K_FAMILY` / `K_NODE`.
+	/// Opens (creating if needed) the pool at [`home::pool`], with the family
+	/// and node keys flat in the same home.
 	pub fn open() -> PoolResult<Self> {
-		Self::open_at(
-			POOL_FOLDER.as_str(),
-			Path::new(K_FAMILY.as_str()),
-			Path::new(K_NODE.as_str()),
-		)
+		Self::open_at(home::pool(), &home::file("family.k"), &home::file("node.k"))
 	}
 
 	/// `open` with explicit paths — what tests and the CLI's `--pool` use.
@@ -1148,9 +1115,10 @@ impl Pool {
 
 	/// The same seal, with the ops this pen applied riding the head (D3).
 	///
-	/// The one call `backup_service` makes. A dataset whose service has no
-	/// pen — or nothing to report — hands over an empty [`Applied`] and gets
-	/// chapter 2's head back, byte for byte.
+	/// The buffered half of the pair — [`Pool::snapshot_reader_with`] is what
+	/// the seal lane calls; this is the same seal for bytes already in hand.
+	/// A dataset whose service has no pen — or nothing to report — hands over
+	/// an empty [`Applied`] and gets chapter 2's head back, byte for byte.
 	pub fn snapshot_with(
 		&self,
 		dataset: &str,
@@ -1195,8 +1163,8 @@ impl Pool {
 	}
 
 	/// [`Pool::snapshot_reader`] with the ops this pen applied riding the
-	/// head — [`Pool::snapshot_with`]'s streaming twin, and what the two
-	/// backup lanes call once their bytes became a spool file
+	/// head — [`Pool::snapshot_with`]'s streaming twin, and what the seal
+	/// lane calls once its bytes became a stream
 	/// (docs/ram.md, S2). The head is byte-identical to the buffered
 	/// path's for the same plaintext and the same [`Applied`].
 	pub fn snapshot_reader_with(

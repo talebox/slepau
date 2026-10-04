@@ -11,12 +11,9 @@ use pool::{
 	Pool, PoolError,
 	head::{Marks, SignedHead},
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 
-use crate::{
-	conf::Conf,
-	utils::{LockRecover, LockedAtomic, POOL_FOLDER},
-};
+use crate::{conf::Conf, home};
 
 pub mod backup;
 
@@ -24,7 +21,7 @@ pub mod backup;
 ///
 /// `None` — loudly — when it can't be opened: a node that can't seal
 /// still has to serve. Both [`init`] (recovery) and
-/// [`backup::backup_service`] (sealing) come through here, so the family
+/// [`backup::spine_backup_service`] (sealing) come through here, so the family
 /// and node keys are minted exactly once and both see the same folder.
 ///
 /// One per *process*, which under the `talebox` bin means one for every
@@ -35,20 +32,17 @@ pub fn pool() -> Option<&'static Pool> {
 	static POOL: OnceLock<Option<Pool>> = OnceLock::new();
 	POOL
 		.get_or_init(|| {
-			let root = POOL_FOLDER.as_str();
-			match Pool::open_at(
-				root,
-				Path::new(pool::K_FAMILY.as_str()),
-				Path::new(pool::K_NODE.as_str()),
-			) {
+			let root = home::pool();
+			match Pool::open_at(&root, &home::file("family.k"), &home::file("node.k")) {
 				Ok(v) => {
-					info!("Pool '{root}' open.");
+					info!("Pool '{}' open.", root.display());
 					Some(v)
 				},
 				Err(err) => {
 					error!(
-						"Couldn't open the pool at '{root}': {err}. \
-						This node will serve, but it will not seal."
+						"Couldn't open the pool at '{}': {err}. \
+						This node will serve, but it will not seal.",
+						root.display()
 					);
 					None
 				},
@@ -90,8 +84,10 @@ pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
 /// [`init`]'s recovery ladder with its paths spelled out, so the order is
 /// testable without a process-wide environment.
 ///
-/// 1. **The DB file.** Normally authoritative: it is what the last save
-///    wrote, and it is never older than the newest snapshot.
+/// 1. **The DB file.** A box that has one: the savefile a first-boot
+///    ceremony wrote (`slepau/talebox/src/first_boot.rs::save_auth_db`), or
+///    the one a savefile-era build left — and never older than the newest
+///    snapshot.
 /// 1. **The pool head.** The recovery path — taken when the file is
 ///    missing or unreadable — at the highest sequence the node key
 ///    verifies. M1's acceptance is this line: delete the DB, and the node
@@ -103,9 +99,9 @@ pub async fn init<T: DeserializeOwned + Default>(conf: &Conf) -> T {
 /// On a pool head this build cannot read: one sealed by a newer build
 /// ([`PoolError::FromTheFuture`]), or one that verified and still doesn't
 /// parse. Old code never loads a snapshot from the future, and a head that
-/// *exists* must never quietly become an empty DB: it would be saved back
-/// over that head within the hour. The empty default is for a box with no
-/// head at all.
+/// *exists* must never quietly become an empty DB: starting empty here is
+/// how a box overwrites what it could not read. The empty default is for a
+/// box with no head at all.
 fn init_at<T: DeserializeOwned + Default>(
 	db_path: &str,
 	pool: Option<&Pool>,
@@ -216,76 +212,28 @@ fn refuse_the_future(dataset: &str, err: &PoolError) -> ! {
 }
 
 /**
- * Instead of taking a &T, we take the locked atomic and handle errors accordingly right here.
+ * **The one atomic write in the crate.** `bytes` go to `<path>.tmp`, are
+ * fsynced, renamed onto `path`, and the directory is fsynced — the rename
+ * is never durable before the bytes are, so a power cut can't leave a file
+ * that looks complete, or forget the file ever had its final name (the
+ * shape `pool::store::persist` has). A write or rename that fails takes its
+ * `.tmp` with it, and leaves whatever was at `path` alone.
  *
- * Only allow clearing poison if we're shutting down, otherwise leave it false.
+ * Tavla's transcripts materialize through this
+ * (`slepau/tavla/src/conversation`), and it is what to reach for before
+ * copying a tmp-then-rename of your own. [`write_atomic_with`] is the same
+ * dance for bytes nobody should hold all at once.
  **/
-pub fn save_db<T: Serialize>(conf: &Conf, db: &LockedAtomic<T>, clear_poison: bool) {
-	save_db_quiet(conf, db, clear_poison);
-	conf.notify_saved();
-}
-
-/// [`save_db`] without waking the seal loop — what the seal loop itself
-/// uses, so its own save can't schedule another seal forever.
-pub(crate) fn save_db_quiet<T: Serialize>(
-	conf: &Conf,
-	db: &LockedAtomic<T>,
-	clear_poison: bool,
-) {
-	if db.is_poisoned() {
-		if clear_poison {
-			error!(
-				"DB was poisoned, we'll clear it for now. \
-				This probaly happened because of an error. \
-				Logging service will soon be implemented to notify of these."
-			);
-			db.clear_poison();
-		} else {
-			error!("DB was poisoned and we're not allowed to unpoison it, so we can't save.");
-			return;
-		}
-	}
-
-	// **The savefile streams, and it is compact in every build**
-	// (docs/ram.md, L3). It used to be one `String` — 191 MB on lanli's
-	// dev box, and `to_string_pretty` in debug made it worse than the
-	// release it was meant to help debug. serde writes into the temp file
-	// through `write_atomic_with`'s `BufWriter` now, so the peak is the
-	// buffer and not the corpus, and `talebox doc`/`jq` are the
-	// pretty-printers they always should have been. The bytes a release
-	// wrote are unchanged; a dev savefile just gets smaller.
-	let db_path = conf.db_path.clone();
-	let saved = write_atomic_with(Path::new(&db_path), |out| {
-		serde_json::to_writer(out, &*db.rlock()).map_err(io::Error::other)
-	});
-	match saved {
-		Ok(()) => info!("DB saved on {db_path}"),
-		Err(e) => {
-			error!("Saving DB to path {db_path}: {e}");
-		},
-	};
-	// A whole-DB serialization just came and went (docs/ram.md, A2).
-	crate::alloc::trim();
-}
-
-/// **The one atomic write in the crate.** `bytes` go to `<path>.tmp`, are
-/// fsynced, renamed onto `path`, and the directory is fsynced — the rename
-/// is never durable before the bytes are, so a power cut can't leave a
-/// file that looks complete, or forget the file ever had its final name
-/// (the shape `pool::store::persist` has). A write or rename that fails
-/// takes its `.tmp` with it, and leaves whatever was at `path` alone.
-///
-/// What [`save_db`] and [`crate::Cache::save`] write through, and what to
-/// reach for before copying a tmp-then-rename of your own.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 	write_atomic_with(path, |file| file.write_all(bytes))
 }
 
-/// [`write_atomic`] for bytes nobody should hold all of at once
+/// [`write_atomic`] for bytes nobody should hold all at once
 /// (docs/ram.md, L3/S2): the closure writes straight into the temp file,
 /// through a [`BufWriter`], and the same fsync-then-rename-then-fsync
-/// dance lands it. `save_db` and the seal lanes' spool go through here —
-/// a corpus-sized savefile is a stream, never a `String`.
+/// dance lands it — which is how the seal lane's checkpoint spool
+/// (`common::spine::seal`), `reset_pass` and the first-boot ceremony land,
+/// and why a corpus-sized file is a stream, never a `String`.
 ///
 /// The closure's error takes the temp file with it, exactly as a failed
 /// `write_all` does, so a refused serialization can't leave a half file
@@ -323,8 +271,6 @@ where
 
 #[cfg(test)]
 mod tests {
-	use std::sync::{Arc, RwLock};
-
 	use pool::{
 		Budget,
 		head::{HEAD_FORMAT, Head, MANIFEST_FORMAT, Manifest, NodeKey},
@@ -495,13 +441,7 @@ mod tests {
 		);
 	}
 
-	// Saving: a whole file or nothing, and nothing left beside it
-
-	/// A [`Conf`] whose DB lives in `dir`, resolved from nothing else.
-	fn conf_in(dir: &Path) -> Conf {
-		let db_path = dir.join("chunk.db.json").to_string_lossy().into_owned();
-		Conf::resolve_from("chunk", |name| (name == "DB_PATH").then(|| db_path.clone()))
-	}
+	// Writing: a whole file or nothing, and nothing left beside it
 
 	/// What's in `dir`, by name, sorted.
 	fn names(dir: &Path) -> Vec<String> {
@@ -513,28 +453,28 @@ mod tests {
 		names
 	}
 
-	/// **A save is a whole file or nothing.** The bytes go to a `.tmp`
-	/// beside the DB and are renamed onto it, so every save is a *new*
+	/// **A write is a whole file or nothing.** The bytes go to a `.tmp`
+	/// beside the file and are renamed onto it, so every write is a *new*
 	/// file — never a rewrite in place a crash could truncate — and a
-	/// finished save leaves no `.tmp` behind. The fsyncs before and after
+	/// finished write leaves no `.tmp` behind. The fsyncs before and after
 	/// the rename are the part a test can't see.
 	#[test]
-	fn a_save_is_a_new_file_and_leaves_no_tmp_behind() {
+	fn a_write_is_a_new_file_and_leaves_no_tmp_behind() {
 		let dir = tmp_dir("save");
-		let conf = conf_in(&dir);
-		let held: LockedAtomic<Value> = Arc::new(RwLock::new(db("one")));
-		save_db_quiet(&conf, &held, false);
-		assert_eq!(read_db::<Value>(&conf.db_path), Some(db("one")));
-		let first = fs::metadata(&conf.db_path).unwrap();
+		let path = dir.join("chunk.db.json");
+		write_atomic_with(&path, |out| out.write_all(db("one").to_string().as_bytes()))
+			.unwrap();
+		assert_eq!(read_db::<Value>(path.to_str().unwrap()), Some(db("one")));
+		let first = fs::metadata(&path).unwrap();
 
-		*held.wlock() = db("two");
-		save_db_quiet(&conf, &held, false);
-		assert_eq!(read_db::<Value>(&conf.db_path), Some(db("two")));
+		write_atomic_with(&path, |out| out.write_all(db("two").to_string().as_bytes()))
+			.unwrap();
+		assert_eq!(read_db::<Value>(path.to_str().unwrap()), Some(db("two")));
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::MetadataExt;
 			assert_ne!(
-				fs::metadata(&conf.db_path).unwrap().ino(),
+				fs::metadata(&path).unwrap().ino(),
 				first.ino(),
 				"replaced by a new file, not rewritten in place"
 			);
@@ -542,18 +482,20 @@ mod tests {
 		assert_eq!(names(&dir), vec!["chunk.db.json"], "no .tmp beside it");
 	}
 
-	/// **A save that fails takes its `.tmp` with it.** Here the rename
-	/// can't land — something is sitting where the DB goes — and what's
+	/// **A write that fails takes its `.tmp` with it.** Here the rename
+	/// can't land — something is sitting where the file goes — and what's
 	/// left is what was there before, not a stray `.tmp` beside it for the
 	/// next boot to wonder about.
 	#[test]
-	fn a_failed_save_takes_its_tmp_with_it() {
+	fn a_failed_write_takes_its_tmp_with_it() {
 		let dir = tmp_dir("save_fails");
-		let conf = conf_in(&dir);
+		let path = dir.join("chunk.db.json");
 		// A directory where the file goes: `rename` won't put a file over it
-		fs::create_dir(&conf.db_path).unwrap();
-		let held: LockedAtomic<Value> = Arc::new(RwLock::new(db("lost")));
-		save_db_quiet(&conf, &held, false);
+		fs::create_dir(&path).unwrap();
+		write_atomic_with(&path, |out| {
+			out.write_all(db("lost").to_string().as_bytes())
+		})
+		.unwrap_err();
 		assert_eq!(names(&dir), vec!["chunk.db.json"], "no .tmp left behind");
 	}
 }

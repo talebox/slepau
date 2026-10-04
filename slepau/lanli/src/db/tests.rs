@@ -978,7 +978,8 @@ fn an_offset_past_what_the_row_wrote_down_is_not_a_vector() {
 #[test]
 fn a_row_no_mark_can_prove_is_re_embedded_once() {
 	let dir = common::test_env::TmpDir::new("lanli_db", "reconcile");
-	let file = dir.path().join("db.json.vec.m");
+	// The sidecar's own name rule, not a spelling of the test's own.
+	let file = smuni::vectors::VectorFile::in_dir(dir.path(), "m").path;
 	std::fs::write(&file, vec![0u8; 8]).unwrap();
 	let mut db = DB::default();
 	db.vectors.insert("m".into(), VecIndex {

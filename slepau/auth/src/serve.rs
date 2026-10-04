@@ -16,7 +16,6 @@ use axum::{
 	routing::{delete, get, patch, post},
 };
 use common::{
-	Cache,
 	conf::Conf,
 	http::static_routes,
 	init::backup::spine_backup_service,
@@ -41,7 +40,9 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// auth's slice of the environment: `AUTH_DB_PATH`, else `DB_PATH`, …
+/// auth's slice of the environment: `AUTH_SOCKET`, else `SOCKET` — the url
+/// to it. The box's *paths* are its home's ([`common::home`]) and are not an
+/// environment's to name.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// **Every boot-time singleton auth's doors read**, in one handle.
@@ -63,9 +64,8 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 /// exactly what extensions are for; `authenticate` writes them on the way
 /// in and every door reads them off the request, not off the box.
 ///
-/// The cache and the shutdown receiver [`build`] also holds are the seal
-/// lane's and the exit's — auth has no socket, so no handler ever asked for
-/// either.
+/// The shutdown receiver [`build`] also holds is the seal lane's and the
+/// exit's — auth has no socket, so no handler ever asked for it.
 #[derive(Clone, FromRef)]
 pub struct AppState {
 	pub db: LockedAtomic<db::DBAuth>,
@@ -167,8 +167,9 @@ pub fn router(state: AppState) -> Router {
 				)),
 		)
 		// The doc in force, member tier: the home island's family line is
-		// every member's, not the signer's. The doc is public at /fed/doc
-		// anyway; the per-caller counts stay honest on their own — see
+		// every member's, not the signer's. The doc is public at this
+		// router's own `/fed/doc` anyway — `/auth/fed/doc` from the box's
+		// front door; the per-caller counts stay honest on their own — see
 		// `ends::fed::member_routes`.
 		.merge(ends::fed::member_routes().layer(axum::middleware::from_fn(
 			crate::validate::flow::auth_required,
@@ -248,10 +249,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// The old `cache.json`, read once so the seal loop can seed its config
-	// row from it on the first boot after an upgrade (docs/ram.md, D5).
-	// Nothing writes it here any more.
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine (docs/persistence.md, step 1): redb is the truth once it
 	// exists; a savefile (or pool head) imports into it exactly once. Every
 	// mutation is committed durably at ack time — the 2-hour crash window is
@@ -340,12 +337,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
 	// there is nothing to save on a timer anymore.
 	let spine = db.rlock().spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(
-		conf,
-		cache.clone(),
-		spine,
-		shutdown_rx,
-	));
+	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx));
 
 	Slepau::bind(
 		conf,

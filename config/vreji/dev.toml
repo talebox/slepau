@@ -1,4 +1,3 @@
-CACHE_PATH=".tmp/log.cache.json"
 # Retention is the `storage.log_keep` setting, counted in **seconds**: 0
 # keeps every activity record, the default and what this lane runs on; N
 # keeps the last N seconds, floored at a day. The old `LOG_RETENTION_DAYS`

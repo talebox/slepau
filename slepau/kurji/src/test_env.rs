@@ -1,48 +1,46 @@
 //! Where kurji's tests are allowed to put bytes.
 //!
-//! Two separate messes this module exists to prevent:
+//! One home per *test process*, and [`common::test_env::log_db`] is what
+//! makes it: it points `TALEBOX_DATA` at a fresh, emptied per-process folder,
+//! and every path the crate reads or writes hangs off that home — kurji's
+//! uploaded originals at `<home>/kurji`, the derived bytes at
+//! `<home>/cache/kurji`, the log under `<home>/vreji`. No path variable is
+//! set, because there is none left to set: the per-path environment is gone,
+//! and with it the cwd-relative `media_/` and `cache/` this module used to
+//! have to point elsewhere.
 //!
-//! - [`MEDIA_FOLDER`](crate::MEDIA_FOLDER) and
-//!   [`CACHE_FOLDER`](crate::CACHE_FOLDER) default to paths *relative to the
-//!   cwd*, and cargo runs a test binary with the crate directory as its cwd
-//!   — so without [`init`] the suite drops a `media_/` and a `cache/` full
-//!   of scratch files into the source tree. See [`init`].
-//! - the per-test scratch folders, which used to be keyed by pid and never
-//!   removed. `/tmp` is tmpfs here, i.e. RAM held for the rest of the boot.
-//!   See [`TmpDir`].
+//! The per-test scratch folders — a separate mess, and one this module still
+//! owns — used to be keyed by pid and never removed. `/tmp` is tmpfs here,
+//! i.e. RAM held for the rest of the boot. See [`TmpDir`].
 //!
-//! The media and cache scratch is one folder per *test process*, keyed and
-//! swept by [`common::test_env::process_dir`] — see [`init`].
+//! One home per *process*, not one fixed path, because `cargo nextest` gives
+//! every test its own process (docs/testing.md): a shared folder would be
+//! emptied by whichever process got there first, while the others were
+//! mid-test, and whatever media a racing test was reading decided whether it
+//! failed. [`common::test_env::process_dir`] keys and sweeps it.
 
 use std::{path::Path, sync::Once};
 
 static ONCE: Once = Once::new();
 
-/// Points `MEDIA_FOLDER`/`CACHE_FOLDER` at a scratch folder.
+/// Takes this process's own home ([`common::test_env::log_db`], which empties
+/// it) and makes the two folders under it that kurji's media paths write
+/// into.
 ///
-/// Must run before anything dereferences either of them — they are
-/// `lazy_static`s, so the *first* deref in the process decides them for
-/// every test that follows. Call it first thing in any test that can reach
-/// a path helper, whether or not it writes.
+/// Must run before any test that can reach a path helper, whether or not it
+/// writes: a test that ingests or sweeps without it would land in whatever
+/// `TALEBOX_DATA` the shell exported, which is a real box's home.
 ///
-/// The folder is this process's own leaf under the repo's gitignored
-/// `.tmp/test_media` ([`common::test_env::process_dir`]) rather than in
-/// tmpfs: keyed by pid and start time, swept once the process that owned it
-/// is gone, and emptied on the way in — so a failed run's files are still
-/// there afterwards to be looked at. One per *process*, not one fixed path,
-/// because `cargo nextest` gives every test its own process (docs/testing.md):
-/// under a fixed `.tmp/test_media` every process's `init` emptied the folder
-/// while the others were mid-test, and whatever media a racing test was
-/// reading decided whether it failed.
+/// The folders are made here rather than by the things that write into them
+/// because a read path — a plan's artifact lookup, a `.part` sweep — may run
+/// first and must find the folder it was told about, empty, rather than a
+/// path that does not exist.
 pub fn init() {
 	ONCE.call_once(|| {
-		let dir = common::test_env::process_dir("test_media");
-		std::fs::create_dir_all(dir.join("files")).unwrap();
-		std::fs::create_dir_all(dir.join("cache")).unwrap();
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("MEDIA_FOLDER", dir.join("files")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("CACHE_FOLDER", dir.join("cache")) };
+		common::test_env::log_db();
+		for dir in [common::home::local("kurji"), common::home::cache("kurji")] {
+			std::fs::create_dir_all(dir).unwrap();
+		}
 	});
 }
 

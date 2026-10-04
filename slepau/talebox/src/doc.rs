@@ -59,8 +59,8 @@ use common::{
 	wire::WireKey,
 };
 use pool::{
-	K_FAMILY, K_NODE, K_ROOT, K_ROOT_PUB, POOL_FOLDER, POOL_HOUSEHOLD, Pool, PoolError,
-	PoolResult, Width, head::Heads, release::RootKey, seal::read_key32,
+	POOL_HOUSEHOLD, Pool, PoolError, PoolResult, Width, head::Heads, release::RootKey,
+	seal::read_key32,
 };
 
 #[derive(Subcommand, Clone, Debug)]
@@ -87,27 +87,30 @@ pub enum DocCmd {
 
 /// Where this box keeps the things a doc command needs.
 ///
-/// The same four files every other subcommand reads, with the same
-/// environment names — see [`resolve`] for why the flags are only the first
-/// of four answers.
+/// The same files every other subcommand reads, and the same rule for each:
+/// the flag when a human typed one, and the box's own home
+/// ([`common::home`]) otherwise. There used to be four answers — flag,
+/// environment name, the data dir first boot wrote into, and `pool`'s
+/// repo-relative default — and the environment step is what made a fresh
+/// shell's `talebox doc show` answer about a different box.
 #[derive(Args, Clone, Debug, Default)]
 pub struct DocArgs {
-	/// Where blobs, heads and `fed/` live (default: $POOL_FOLDER).
+	/// Where blobs, heads and `fed/` live (default: <home>/pool).
 	#[arg(long, value_name = "DIR")]
 	pub pool: Option<PathBuf>,
-	/// The symmetric sealing key (default: $K_FAMILY).
+	/// The symmetric sealing key (default: <home>/family.k).
 	#[arg(long = "k-family", value_name = "FILE")]
 	pub family: Option<PathBuf>,
-	/// This box's Ed25519 signing key (default: $K_NODE). Its public half
-	/// is this box's name in the record.
+	/// This box's Ed25519 signing key (default: <home>/node.k). Its public
+	/// half is this box's name in the record.
 	#[arg(long = "k-node", value_name = "FILE")]
 	pub node: Option<PathBuf>,
-	/// The family root's secret (default: $K_ROOT). Only the root-tier box
-	/// has one, and only it can sign.
+	/// The family root's secret (default: <home>/root.k). Only the
+	/// root-tier box has one, and only it can sign.
 	#[arg(long = "k-root", value_name = "FILE")]
 	pub root: Option<PathBuf>,
-	/// Its public half (default: $K_ROOT_PUB) — what every box checks the
-	/// record against.
+	/// Its public half (default: <home>/root.pub) — what every box checks
+	/// the record against.
 	#[arg(long = "k-root-pub", value_name = "FILE")]
 	pub root_pub: Option<PathBuf>,
 }
@@ -179,52 +182,34 @@ pub struct CheckoutArgs {
 }
 
 impl DocArgs {
-	fn pool_dir(&self) -> PathBuf {
-		resolve(self.pool.as_deref(), "POOL_FOLDER", "pool", &POOL_FOLDER)
-	}
+	fn pool_dir(&self) -> PathBuf { self.pool.clone().unwrap_or_else(common::home::pool) }
 	fn family_key(&self) -> PathBuf {
-		resolve(self.family.as_deref(), "K_FAMILY", "family.k", &K_FAMILY)
+		self
+			.family
+			.clone()
+			.unwrap_or_else(|| common::home::file("family.k"))
 	}
 	fn node_key(&self) -> PathBuf {
-		resolve(self.node.as_deref(), "K_NODE", "node.k", &K_NODE)
+		self
+			.node
+			.clone()
+			.unwrap_or_else(|| common::home::file("node.k"))
 	}
 	fn root_secret(&self) -> PathBuf {
-		resolve(self.root.as_deref(), "K_ROOT", "root.k", &K_ROOT)
+		self
+			.root
+			.clone()
+			.unwrap_or_else(|| common::home::file("root.k"))
 	}
 	fn root_public(&self) -> PathBuf {
-		resolve(
-			self.root_pub.as_deref(),
-			"K_ROOT_PUB",
-			"root.pub",
-			&K_ROOT_PUB,
-		)
+		self
+			.root_pub
+			.clone()
+			.unwrap_or_else(|| common::home::file("root.pub"))
 	}
 	fn open_pool(&self) -> PoolResult<Pool> {
 		Pool::open_at(self.pool_dir(), &self.family_key(), &self.node_key())
 	}
-}
-
-/// Where a file actually is, in the order a box knows it: the flag a human
-/// typed, the environment a config file set, the data dir first boot put it
-/// in, and only then `pool`'s repo-relative default.
-///
-/// The data-dir step is not a convenience. First boot moves every secret
-/// under `TALEBOX_DATA` and sets the environment *in-process*, so a later
-/// `talebox doc show` in a fresh shell would look in `keys/`, find nothing,
-/// and report a federated box as unfederated. A wrong answer is worse than
-/// an error, and this is the one line that prevents it.
-fn resolve(flag: Option<&Path>, env: &str, name: &str, fallback: &str) -> PathBuf {
-	if let Some(path) = flag {
-		return path.to_path_buf();
-	}
-	if let Some(set) = std::env::var_os(env) {
-		return set.into();
-	}
-	let data = crate::first_boot::data_dir();
-	if data.is_dir() {
-		return data.join(name);
-	}
-	fallback.into()
 }
 
 /// Runs one `doc` subcommand, printing its report.

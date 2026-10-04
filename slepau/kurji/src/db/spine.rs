@@ -20,7 +20,9 @@
 //! fsync per request, never one per record, and nothing is acknowledged
 //! to a client before it is durable.
 //!
-//! **Boot.** [`boot`] opens `MEDIA_FOLDER/spine.redb`. Initialized →
+//! **Boot.** [`boot`] opens the spine at [`path`] —
+//! `<home>/kurji.spine.redb`, flat in the home beside the pool and the
+//! originals folder. Initialized →
 //! it is the truth and the savefile is ignored. Not yet → the common
 //! recovery ladder (savefile, pool head, legacy backups) is read one
 //! last time and imported in a single transaction; a crash mid-import
@@ -41,7 +43,7 @@ use common::{
 	},
 	utils::err_string as err,
 };
-use kurji::MEDIA_FOLDER;
+use kurji::media_folder;
 use log::{error, info};
 use pool::head::Marks;
 use redb::{
@@ -331,8 +333,13 @@ pub(super) fn load_run_states(txn: &ReadTransaction) -> plans::RunStates {
 	states
 }
 
-/// Where the spine lives: under kurji's data folder, beside the blobs.
-pub fn path() -> PathBuf { Path::new(MEDIA_FOLDER.as_str()).join("spine.redb") }
+/// Where the spine lives: [`common::home::spine`] — `<home>/kurji.spine.redb`,
+/// flat in the home beside the pool and `kurji/`, not inside the latter.
+/// Unlike every other path here it is the spine's own name and not
+/// [`crate::media_folder`]'s: the spine is the service's estate, and the
+/// folders under the home are for the bytes that are somebody's to read,
+/// edit or lose.
+pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
 impl DB {
 	/// Many record rows, one transaction — the batch lane's multi-row
@@ -1043,7 +1050,7 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 /// kurji's boot: the spine when it's the truth, the old recovery ladder
 /// (savefile → pool head → legacy backups) imported once when it isn't.
 pub fn boot(conf: &'static Conf) -> DB {
-	let path = path();
+	let path = path(conf);
 	let spine = Spine::open(&path).unwrap_or_else(|e| {
 		// A kurji that can't open its truth must not serve and quietly
 		// rebuild an empty world over it
@@ -1123,7 +1130,7 @@ pub fn boot(conf: &'static Conf) -> DB {
 /// The pre-fanout heal, at the one moment the shape can enter the spine.
 ///
 /// A savefile from before the fanout names its original flat in
-/// `MEDIA_FOLDER`, under the record's id, and knows only the short hash.
+/// [`crate::media_folder`], under the record's id, and knows only the short hash.
 /// Every door has hashed its bytes on the way in since M0a, so this is the
 /// only producer left — and here is where the record is healed: the flat
 /// file is rehashed, staged into the blob store under its full hash, and
@@ -1143,7 +1150,7 @@ fn land_flat_originals(data: &mut DBData) -> Vec<PathBuf> {
 		if media.meta.b3().is_some() {
 			continue;
 		}
-		let flat = Path::new(MEDIA_FOLDER.as_str()).join(media.id.to_quint());
+		let flat = media_folder().join(media.id.to_quint());
 		let Ok(b3) = blobs::hash_file(&flat) else {
 			continue;
 		};
@@ -1804,7 +1811,7 @@ mod test {
 
 	/// **The transplant's pre-fanout shape.** A savefile from before the
 	/// blob store carries records with no `b3` and their originals flat in
-	/// `MEDIA_FOLDER`, named by id — the shape merge #203 read as dead,
+	/// [`crate::media_folder`], named by id — the shape merge #203 read as dead,
 	/// and rightly: no door mints it. The savefile rung is the producer it
 	/// missed, so the import heals it: the flat file is rehashed into the
 	/// store under its full hash and the record taught it, before its rows
@@ -1826,8 +1833,8 @@ mod test {
 		}))
 		.unwrap();
 		assert!(media.meta.b3().is_none(), "the savefile predates the store");
-		// …with its original sitting flat in `MEDIA_FOLDER`, named by id
-		let flat = Path::new(MEDIA_FOLDER.as_str()).join(id.to_quint());
+		// …with its original sitting flat in [`crate::media_folder`], named by id
+		let flat = media_folder().join(id.to_quint());
 		std::fs::create_dir_all(flat.parent().unwrap()).unwrap();
 		std::fs::write(&flat, &bytes).unwrap();
 
@@ -3528,15 +3535,13 @@ mod test {
 		use common::{conf::Conf, spine::seal::Sealer};
 		use pool::{Budget, head::Applied};
 
-		// This process runs one test (`--exact`): point every path at the
-		// parent's scratch before the first dereference.
+		// This process runs one test (`--exact`): point the box's home at the
+		// parent's scratch before the first dereference. **One name for the
+		// four it replaces** (`MEDIA_FOLDER`/`POOL_FOLDER`/`K_FAMILY`/`K_NODE`):
+		// the pool is `<home>/pool`, the keys are `<home>/family.k` and
+		// `<home>/node.k`, and the spine and savefile are the home's own names.
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe {
-			std::env::set_var("MEDIA_FOLDER", &dir);
-			std::env::set_var("POOL_FOLDER", dir.join("pool"));
-			std::env::set_var("K_FAMILY", dir.join("family.k"));
-			std::env::set_var("K_NODE", dir.join("node.k"));
-		}
+		unsafe { std::env::set_var("TALEBOX_DATA", &dir) };
 		let pool = common::init::pool().expect("a throwaway pool opens");
 
 		// The world that gets restored: two anna uploads, sealed with her marks.
@@ -3559,12 +3564,11 @@ mod test {
 		}
 
 		// The restore: no savefile, no redb — the head and `high.json` stand.
-		let conf: &'static Conf =
-			Box::leak(Box::new(Conf::resolve_from("kurji", |name| match name {
-				"DB_PATH" => Some(dir.join("kurji.db.json").display().to_string()),
-				"POOL_DATASET" => Some("kurji".into()),
-				_ => None,
-			})));
+		// `resolve_from` with nothing set is the box's own config: the home
+		// just named decides the spine (`<home>/kurji.spine.redb`, absent) and
+		// the savefile (`<home>/kurji.db.json`, likewise), which is what makes
+		// the ladder fall through to the head.
+		let conf: &'static Conf = Box::leak(Box::new(Conf::resolve_from("kurji", |_| None)));
 		let mut restored = boot(conf);
 
 		// One new fact, sealed under the same high-water: accepted, not a rewind.

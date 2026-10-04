@@ -95,7 +95,7 @@ fn write_doc(dir: &Path, root: &RootKey, doc: &Doc) {
 }
 
 /// A box that holds `doc`, keyed by `secret`: pool dir, root public half and
-/// `K_NODE`, laid out where `Tls::open` looks for them.
+/// node key, laid out where `Tls::open` looks for them.
 fn federated_box(what: &str, root: &RootKey, doc: &Doc, secret: [u8; 32]) -> TmpDir {
 	let dir = tmp(what);
 	write_doc(dir.path(), root, doc);

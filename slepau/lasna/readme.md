@@ -46,7 +46,7 @@ On a federated box the whole exchange above happens **inside TLS 1.3**
 (`src/tls.rs`). There is no X.509 and no WebPKI: both ends present their
 Ed25519 node key as an RFC 7250 raw public key, and each admits the other
 only if that key appears in the root-signed placement doc
-(`<pool>/fed/doc.json`, verified against `K_ROOT_PUB`). A relay refusing an
+(`<pool>/fed/doc.json`, verified against the root key `root.pub`). A relay refusing an
 unenrolled peer names the key and the doc epoch it looked in.
 
 - **`LASNA_SECRET` demotes.** It still authenticates — it is what says
@@ -88,10 +88,14 @@ lasna has no `config/lasna/*.toml`; it reads plain environment variables.
 | `LASNA_RELAY_URL` | device | The relay's public base (e.g. `https://relay.example`). The device's own URL is its `DEVICE_ID` in front of the base's host — `https://losab.relay.example` — and that is the word its reach card (`talebox-reach-v1`) carries. |
 | `LASNA_SECRET` | server, device | Shared secret, same value on both ends. **Required** — lasna exits with an error without it, because an open `:7000` lets anyone claim a device's subdomain or steal a pending session. |
 | `LASNA_TLS` | server, device | `off`, `auto` (default) or `require`. See below. |
-| `POOL_FOLDER`, `K_ROOT_PUB`, `K_NODE` | server, device | Where `auto`/`require` look for the placement doc and this box's node key. Same defaults as everywhere else (`pool`, `keys/root.pub`, `keys/node.k`). |
 | `DEVICE_ID` | device | This device's proquint (e.g. `lasob`). Required; no default. |
 | `LOCAL_ADDR` | device | Where sessions are forwarded, default `127.0.0.1:80`. |
 | `SOCKET`, `URL` | server | Status API, as in every slepau. |
+
+Nothing above says where the placement doc and the keys are. No environment
+does any more: the box has one home (`pool::home`, `TALEBOX_DATA` or the
+folder beside the binary) and `auto`/`require` read `<home>/pool/fed/doc.json`,
+`<home>/root.pub` and `<home>/node.k` under it.
 
 **Someone must be dialable.** Replication removes homing, not NAT: a box
 with no road of its own is reached through the relay, so its composed
@@ -139,8 +143,8 @@ Both server and device mode exit with a clear error without it.
 that needs no flag day:
 
 1. Enroll the relay's and each device's node key in the placement doc, and
-   get the doc + `K_ROOT_PUB` + `K_NODE` onto every box (the join ceremony
-   does this; paths in the table above).
+   get the doc + `root.pub` + `node.k` onto every box (the join ceremony
+   does this).
 2. Leave everything on `auto`. The relay wraps and still accepts plaintext;
    each device upgrades by itself on its next reconnect — boot order
    doesn't matter.

@@ -84,14 +84,10 @@ const OP_RING: TableDefinition<&str, &[u8]> = TableDefinition::new("op_ring");
 /// ring; no op of its own, because it folds out of `ChunkSet`/`ChunkDel`.
 const HISTORY: TableDefinition<u32, &[u8]> = TableDefinition::new("history");
 
-/// Where the spine lives: beside the box's db path — `CHUNK_DB_PATH`'s
-/// folder, `chunk.spine.redb`.
-pub fn path(conf: &Conf) -> PathBuf {
-	Path::new(&conf.db_path)
-		.parent()
-		.unwrap_or_else(|| Path::new(""))
-		.join("chunk.spine.redb")
-}
+/// Where the spine lives: [`common::home::spine`], i.e.
+/// `<home>/chunk.spine.redb` — flat in the box's home, where the box's live
+/// truth sits beside every other service's and the backup story is one line.
+pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
 /// The row-level half of one commit. Deletes apply before puts, so a
 /// batch that vacates a slot and refills it lands right.
@@ -611,14 +607,14 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 /// Installs this box's fact key, when it has one, so every op committed from
 /// here on carries a proof (`docs/replication.md`, "Idempotence").
 ///
-/// **No `K_NODE` in reach is the test shape**, and a keyless spine takes
+/// **No node key in reach is the test shape**, and a keyless spine takes
 /// unsigned facts on purpose; production always has the key, minted at pool
 /// open. A key file that is there and unreadable is neither shape, and
 /// carrying on would silently return to signing nothing — so that one is
 /// fatal, like a spine that won't open.
 fn sign_facts(spine: &Spine) {
-	let path = Path::new(pool::K_NODE.as_str());
-	match FactKey::load(path) {
+	let path = common::home::file("node.k");
+	match FactKey::load(&path) {
 		Ok(key) => spine.sign_facts_with(key),
 		Err(pool::PoolError::NotFound(_)) => {},
 		Err(e) => panic!("Couldn't load the node key at {path:?}: {e}"),
@@ -1126,25 +1122,22 @@ mod tests {
 	///
 	/// It runs inside [`the_ladders_data_imports_once_then_the_spine_is_the_truth`]
 	/// rather than as a test of its own: the process pool is opened once off
-	/// env (`common::init::pool`), the first deref deciding it for the whole
-	/// process, so the scenario rides a parent that already points it at a
-	/// throwaway folder. (The fixed test-devices fixture that once also forced
-	/// the nesting is per-process since 2026-09-12; the pool latch is why it
-	/// still rides.)
+	/// the home (`common::init::pool`), the first deref deciding it for the
+	/// whole process, so the scenario has to own the home before it — and the
+	/// parent it rides leaves that to here. (The fixed test-devices fixture
+	/// that once also forced the nesting is per-process since 2026-09-12; the
+	/// pool latch is why it still rides.)
 	fn restored_box_seals_over_the_head_it_came_from() {
 		use common::{conf::Conf, spine::seal::Sealer, utils::get_secs};
 		use pool::{Budget, head::Applied};
 
 		let dir = tmp("restore_seal");
-		// The process pool is opened once, off env (`common::init::pool`):
-		// point it at a throwaway folder before anything dereferences it.
-		// Nextest runs one test per process, so nothing here leaks.
+		// The home first: the pool, its `family.k`/`node.k` and the spine this
+		// box restores into are all names under it, and `common::init::pool`
+		// reads them once for the whole process. Nextest runs one test per
+		// process, so nothing here leaks.
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe {
-			std::env::set_var("POOL_FOLDER", dir.join("pool"));
-			std::env::set_var("K_FAMILY", dir.join("family.k"));
-			std::env::set_var("K_NODE", dir.join("node.k"));
-		}
+		unsafe { std::env::set_var("TALEBOX_DATA", dir.path()) };
 		let pool = common::init::pool().expect("a throwaway pool opens");
 
 		// The world that gets restored: anna's two notes, sealed as a
@@ -1171,12 +1164,9 @@ mod tests {
 		}
 
 		// The restore: no savefile, no redb — the head and `high.json` stand.
-		let conf: &'static Conf =
-			Box::leak(Box::new(Conf::resolve_from("chunk", |name| match name {
-				"DB_PATH" => Some(dir.join("chunk.db.json").display().to_string()),
-				"POOL_DATASET" => Some("chunk".into()),
-				_ => None,
-			})));
+		// The paths in it are the home's own (`home::spine("chunk")`,
+		// `home::file("chunk.db.json")`), which is `dir` above.
+		let conf: &'static Conf = Box::leak(Box::new(Conf::resolve_from("chunk", |_| None)));
 		let mut restored = boot(conf);
 
 		// One new fact, sealed under the same high-water. On a restore that

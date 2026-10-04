@@ -9,12 +9,10 @@
 AUTH_SOCKET="0.0.0.0:4001"
 AUTH_POOL_DATASET="auth"
 AUTH_DB_PATH="node/auth.db.json"
-AUTH_CACHE_PATH="node/auth.cache.json"
 
 CHUNK_SOCKET="0.0.0.0:4002"
 CHUNK_POOL_DATASET="chunk"
 CHUNK_DB_PATH="node/chunk.db.json"
-CHUNK_CACHE_PATH="node/chunk.cache.json"
 
 # kurji, once `media`. The dataset and the DB, cache and backup names
 # moved with the service: the clean-install rule means no box in the field
@@ -24,7 +22,6 @@ CHUNK_CACHE_PATH="node/chunk.cache.json"
 KURJI_SOCKET="0.0.0.0:4003"
 KURJI_POOL_DATASET="kurji"
 KURJI_DB_PATH="node/kurji.db.json"
-KURJI_CACHE_PATH="node/kurji.cache.json"
 KURJI_MEDIA_FOLDER="node/media"
 KURJI_CACHE_FOLDER="node/media_cache"
 
@@ -36,14 +33,12 @@ VREJI_SOCKET="0.0.0.0:4004"
 # which is the door itself. Both find kurji through the bare KURJI_SOCKET.
 LANLI_SOCKET="0.0.0.0:4009"
 LANLI_DB_PATH="node/lanli.db.json"
-LANLI_CACHE_PATH="node/lanli.cache.json"
 # The librarian's models are the keeper's Models list, not this file: the look
 # asks `models.quick`, the judgments `models.judge`, the listens `models.hear`,
 # the vectors `models.embed` (config/lanli/dev.toml has the notes).
 
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_DB_PATH="node/progra.db.json"
-PROGRA_CACHE_PATH="node/progra.cache.json"
 
 TAVLA_SOCKET="0.0.0.0:4008"
 # tavla's spine is `TAVLA_DATA_FOLDER/tavla.spine.redb`, not a DB_PATH, so

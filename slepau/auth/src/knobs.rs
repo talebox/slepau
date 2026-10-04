@@ -311,9 +311,7 @@ pub fn seal(pool: Option<&'static Pool>, node: &str, rows: &BTreeMap<String, Val
 /// pool, no node name, or no head — all three are ordinary states of a box
 /// that has simply never been restored.
 pub fn materialize(pool: Option<&'static Pool>, node: &str) {
-	if !knobs::turned().is_empty()
-		|| std::path::Path::new(knobs::KNOBS_PATH.as_str()).exists()
-	{
+	if !knobs::turned().is_empty() || common::knobs::path().exists() {
 		return;
 	}
 	let Some(pool) = pool else { return };

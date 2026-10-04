@@ -14,7 +14,6 @@ use axum::{
 	routing::{delete, get, post},
 };
 use common::{
-	Cache,
 	conf::Conf,
 	init::backup::spine_backup_service,
 	node::Slepau,
@@ -41,7 +40,10 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// lanli's slice of the environment: `LANLI_DB_PATH`, else `DB_PATH`, …
+/// lanli's slice of the environment: `LANLI_SOCKET`, else `SOCKET` — the url
+/// to it. Everything else it reads is a knob ([`common::knobs`]) or a name
+/// that stays (`LANLI_KURJI_URL`); its paths are its home's
+/// ([`common::home`]), which no environment names.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// The boot-time singletons the doors reach for, handed to [`router`] as
@@ -76,7 +78,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
-	let cache = Arc::new(RwLock::new(Cache::init(conf)));
 	// The spine is lanli's truth (`docs/family_services.md`, lanli): the old
 	// format-7 savefile is deleted at boot, not read, and every write below
 	// commits through redb before its door answers.
@@ -96,12 +97,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `notify_saved`. No plaintext dumps — the spine is write-through, so
 	// there is nothing to save on a timer anymore.
 	let spine = db.rlock().spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(
-		conf,
-		cache.clone(),
-		spine,
-		shutdown_rx.clone(),
-	));
+	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
 
 	// The facts face (`docs/replication.md`, "Facts and union"): the union lane finds
 	// lanli's spine here and lands cargoes through it. Unconditionally, not

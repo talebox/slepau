@@ -22,8 +22,8 @@
 //!   final seal and its DB write, which turns an update into data loss.
 //!   `serve::run` fans the request out over the same `watch` channel a
 //!   SIGTERM uses, so an update and a `systemctl stop` take the identical
-//!   path — listeners drain, `backup_service` takes the final seal, the DB
-//!   and cache files are written — and only then does anything re-exec.
+//!   path — listeners drain, the seal lane takes the final seal — and only
+//!   then does anything re-exec.
 //! - [`restart_pending`] / [`reexec`] — checked and called by `serve::run`
 //!   *after* every service has joined and finished.
 //!
@@ -356,12 +356,10 @@ const KIND_ROLLBACK: u64 = 2;
 /// promote writes. This boot's row sits beside it and says which build the
 /// box is actually on.
 pub fn reconcile(updater: &Updater) {
-	// The log is where this is said: a box with no `DB_PATH_LOG`, or whose
-	// log won't open, has nowhere for the row and nothing to read the claim
-	// from — and `log_node_now` would answer by dropping it with an error.
-	let Some(dir) = common::sonnerie::log_dir() else {
-		return;
-	};
+	// The log is where this is said: a box whose log won't open has nowhere
+	// for the row and nothing to read the claim from — and `log_node_now`
+	// would answer by dropping it with an error.
+	let dir = common::sonnerie::log_dir();
 	match newest_claim(&dir) {
 		Ok(claim) => reconcile_with(updater, claim),
 		Err(err) => warn!(

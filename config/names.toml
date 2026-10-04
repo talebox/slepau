@@ -54,11 +54,6 @@ scope = "service"
 about = "this service's savefile, or its spine file"
 
 [[name]]
-name = "CACHE_PATH"
-scope = "service"
-about = "where its Cache is kept between runs"
-
-[[name]]
 name = "POOL_DATASET"
 scope = "service"
 about = "the dataset it seals under, inside the one pool"

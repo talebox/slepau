@@ -319,7 +319,7 @@ pub(super) fn redirect(permanent: bool, to: &str, query: Option<&str>) -> Respon
 /// needs. The token travels because host binding died in the
 /// token switch — a session is minted by the box's own node key under
 /// `talebox-session-v1` and verified against that box's key in the record;
-/// `K_PUBLIC` verifies service tokens only.
+/// the box's public key (`<home>/public.k`) verifies service tokens only.
 pub(super) fn elsewhere(to: &str, query: Option<&str>) -> Response {
 	let to = match query {
 		Some(q) => format!("{to}?{q}"),

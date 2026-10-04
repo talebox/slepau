@@ -3,6 +3,8 @@
 // resolves only through this alias.
 extern crate self as kurji;
 
+use std::path::PathBuf;
+
 use common::conf::Conf;
 use lazy_static::lazy_static;
 
@@ -25,13 +27,23 @@ pub mod views;
 /// these would be a trap.
 fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }
 
+/// kurji's uploaded originals: the filesystem is the **live truth** here,
+/// and the pool is the backup ([`crate::db::blobs`]), so this is where a
+/// person's bytes live and what the pool seals *from*.
+///
+/// [`common::home::local`] — the box's home plus `kurji`. No environment
+/// names it: one name decides where a box lives, and every folder under it
+/// is that name and a word, so a "where are my files" answer cannot
+/// disagree with the home.
+pub fn media_folder() -> PathBuf { common::home::local("kurji") }
+
+/// Where derivable conversions land — thumbnails, conversions, derived
+/// renders. Never pooled and never the truth: the planner rebuilds them, so
+/// a deletion here cannot hurt, and [`common::home::cache`] is the name
+/// that says so (the one folder a full disk may clear).
+pub fn cache_folder() -> PathBuf { common::home::cache("kurji") }
+
 lazy_static! {
-	pub static ref MEDIA_FOLDER: String =
-		var("MEDIA_FOLDER").unwrap_or_else(|| "media_".into());
-	/// Where derivable conversions land. Never pooled — the planner
-	/// rebuilds them.
-	pub static ref CACHE_FOLDER: String =
-		var("CACHE_FOLDER").unwrap_or_else(|| "cache".into());
 	/// The history window, in seconds (default 90 days): op-log entries
 	/// older than this are trimmed at boot (`db::spine`). The anchor's
 	/// invariant — **blob GC's grace period ≥ this window** — lives here:

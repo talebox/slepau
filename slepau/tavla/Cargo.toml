@@ -12,8 +12,8 @@ common.workspace = true
 # The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
 # carries: the facts face this crate registers speaks `client`'s vocabulary.
 client.workspace = true
-# The node key's path (`pool::K_NODE`, which `conversation::spine::boot`
-# signs facts with) — the same dependency chunk's and zarci's spines have.
+# The node key is read through `common::home`, and `pool::PoolError` is what
+# `conversation::spine::boot`'s key load answers with.
 pool.workspace = true
 # The spine (`docs/family_services.md`, tavla): redb holds the fact log the
 # transcripts fold from. No state tables — the log is the state.

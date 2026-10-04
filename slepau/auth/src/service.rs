@@ -3,8 +3,8 @@
 //!
 //! The reference registry's transport half (`docs/anchor.md`, M0d): chunk
 //! telling kurji "this note references these files". The shared PASETO pair
-//! ([`KP`] holds both halves, because `K_SECRET` lives beside `K_PUBLIC` in
-//! the same `keys/` folder) is held by every process on the box, so
+//! ([`KP`] holds both halves, because `secret.k` lives beside `public.k` in
+//! the box's own home) is held by every process on the box, so
 //! possession of the signing key is what "inside the box" already means —
 //! minting here grants nothing a service didn't hold. Sessions are a
 //! different path entirely ([`crate::session`]).

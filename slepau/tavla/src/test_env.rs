@@ -7,21 +7,27 @@
 //! has neither, so this mints both the way `auth::test_env` does — auth's is
 //! `pub(crate)`, so a neighbouring crate restates it here.
 //!
-//! One scratch dir per test process, under the repo's `.tmp/` (gitignored)
-//! and keyed by pid (`common::test_env::process_dir`, docs/testing.md): the
-//! node key, the root key and the signed record at
-//! `<dir>/pool/fed/doc.json`. A fixed path was a race — 128 nextest
-//! processes all `remove_dir_all`-ing and rebuilding the same tree, and the
-//! loser signed its epoch-1 record over another's `.part` (the 184-tests-of-
-//! key-not-found lesson, auth's `test_env`).
+//! **One home per test process, and `log_db` is what makes it.** The node
+//! key lands at `<home>/node.k`, the root key at `<home>/root.pub`, the
+//! signed record at `<home>/pool/fed/doc.json` — exactly where
+//! [`auth::session::Record::open`] and [`crate::conversation::spine::boot`]
+//! read them, because every one of those readers is `common::home` now. The
+//! home is under the repo's `.tmp/` (gitignored) and keyed by pid
+//! ([`common::test_env::log_db`], docs/testing.md); a fixed path was a race
+//! — 128 nextest processes all `remove_dir_all`-ing and rebuilding the same
+//! tree, and the loser signed its epoch-1 record over another's `.part`
+//! (the 184-tests-of-key-not-found lesson, auth's `test_env`).
+//!
+//! This used to be a `process_dir` of its own plus a path variable per file;
+//! there is no path variable left to set, and the fixture writes the same
+//! files a real box has under the one home it just took.
 //!
 //! **The record rides the plane, not the disk reader.** `common::knobs`
-//! latches `common::utils::POOL_FOLDER` to its default the moment any test
-//! asks it for a setting, and libtest runs modules in parallel — so a
-//! fixture that pointed the disk reader's environment at its scratch dir
-//! loses that race as often as not. [`auth::session::doc_in_force`] reads
-//! `Plane::current()` first, and this is the only tavla test that installs
-//! one.
+//! reads its file per call now, but libtest still runs modules in parallel,
+//! and a fixture that moved the environment under a reader mid-run would be
+//! a race against every test in the same binary. [`auth::session::doc_in_force`]
+//! reads `Plane::current()` first, and this is the only tavla test that
+//! installs one.
 
 use std::sync::{Arc, Once};
 
@@ -55,15 +61,16 @@ static ONCE: Once = Once::new();
 /// cookie is offered.
 pub fn init() {
 	ONCE.call_once(|| {
-		let dir = common::test_env::process_dir("test_tavla_keys");
+		// The home first, emptied: every name below is a file under it, and
+		// `log_db` is the one call that makes it this process's own.
+		common::test_env::log_db();
 
 		// The box's own half: the node key every session is signed with and
 		// the record that names it. The `Fed` sign is the production write.
-		let node = dir.join("node.k");
-		std::fs::write(&node, NODE_SEED).unwrap();
+		std::fs::write(common::home::file("node.k"), NODE_SEED).unwrap();
 		let root = pool::release::RootKey::mint();
-		std::fs::write(dir.join("root.pub"), root.public()).unwrap();
-		let pool_root = dir.join("pool");
+		std::fs::write(common::home::file("root.pub"), root.public()).unwrap();
+		let pool_root = common::home::pool();
 		let node_pk = node_public();
 		let fed = Fed::open(&pool_root, root.public()).unwrap();
 		fed
@@ -75,16 +82,12 @@ pub fn init() {
 			)
 			.unwrap();
 
-		// The watermark `auth::session::resolve` checks (`revoke::accepts`):
-		// without this it reads the dev box's real `keys/revoked.json`, where
-		// a mark somebody left on a fixture name would refuse the token just
-		// minted.
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
-		// `common::knobs`' state cache, which otherwise lands as
-		// `knobs.state.json` beside whatever directory the test binary runs in.
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("KNOBS_STATE_PATH", dir.join("knobs.state.json")) };
+		// Nothing else needs a name, and one of them is load-bearing: the
+		// watermark `auth::session::resolve` checks (`revoke::accepts`) is
+		// `<home>/revoked.json` here, where it starts empty. Reading the dev
+		// box's own watermark instead would refuse a token the moment somebody
+		// left a mark on a fixture name — which is what the home exists to
+		// stop. `common::knobs`' state is `<home>/knobs.json` the same way.
 
 		// The reader's first stop (`auth::session::doc_in_force`'s plane
 		// half), and the only install in this test binary.

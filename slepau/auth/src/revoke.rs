@@ -16,22 +16,24 @@
 use std::{
 	collections::{BTreeMap, HashMap},
 	fs,
+	path::Path,
 	sync::RwLock,
 	time::SystemTime,
 };
 
-/// Where the watermarks live.
-///
-/// Beside the keys, because `keys/` is the one folder every slepau
-/// already resolves identically (see `K_PUBLIC`) and every slepau needs
-/// to read this. A missing file means "nothing revoked", so a box that
-/// never had one behaves exactly as it did before.
+/// Where the watermarks live: `<home>/revoked.json`
+/// ([`common::gossip::revoked_path`]), flat in the box's home between its
+/// keys and its registries. Every slepau on the box resolves it identically
+/// because the name is written down once, in one module, and not because
+/// they all happen to spell a `keys/` folder the same way. A missing file
+/// means "nothing revoked", so a box that never had one behaves exactly as
+/// it did before.
 ///
 /// Owned by `common::gossip` since D5, because the gossip plane max-merges
 /// a carried watermark into the same file — one path, defined once. Every
 /// write to it, here and there, is a [`common::gossip::RevokedEdit`]: one
 /// lock, one read-modify-write, and the register's counter in the body.
-pub use common::gossip::REVOKED_PATH;
+pub use common::gossip::revoked_path;
 use common::{
 	gossip::{Found, Revoked, RevokedEdit},
 	utils::{LockRecover, get_secs},
@@ -73,7 +75,7 @@ struct Stamp {
 	changed: (i64, i64),
 }
 
-fn stamp(path: &str) -> Option<Stamp> {
+fn stamp(path: &Path) -> Option<Stamp> {
 	let meta = fs::metadata(path).ok()?;
 	Some(Stamp {
 		modified: meta.modified().ok()?,
@@ -105,9 +107,9 @@ fn kept(table: &HashMap<String, u64>) -> String {
 /// Only a file that has never existed here means "nothing revoked".
 fn reload(cache: &mut Cache, now: u64, force: bool) {
 	cache.checked = now;
-	let path = REVOKED_PATH.as_str();
+	let path = revoked_path();
 
-	let stamp = stamp(path);
+	let stamp = stamp(&path);
 	if !force && stamp == cache.stamp {
 		return;
 	}
@@ -116,7 +118,7 @@ fn reload(cache: &mut Cache, now: u64, force: bool) {
 	// — where a change is anything the ctime notices, a `chmod` included.
 	cache.stamp = stamp;
 
-	match fs::read(path) {
+	match fs::read(&path) {
 		// Today's shape — a counter and a table. The counter is the
 		// writers' business, a reader wants the table.
 		Ok(bytes) => match serde_json::from_slice::<Revoked>(&bytes) {
@@ -124,19 +126,20 @@ fn reload(cache: &mut Cache, now: u64, force: bool) {
 				cache.table = revoked.table.into_iter().collect();
 				cache.loaded = true;
 			},
-			Err(err) => error!("Parsing {path}: {err}; {}.", kept(&cache.table)),
+			Err(err) => error!("Parsing {}: {err}; {}.", path.display(), kept(&cache.table)),
 		},
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
 			// A box that never had the file is a box with nobody revoked; a
 			// file that went missing under a loaded table is not.
 			if cache.loaded {
 				error!(
-					"{path} is gone; {}. A missing file un-revokes nobody.",
+					"{} is gone; {}. A missing file un-revokes nobody.",
+					path.display(),
 					kept(&cache.table)
 				);
 			}
 		},
-		Err(err) => error!("Reading {path}: {err}; {}.", kept(&cache.table)),
+		Err(err) => error!("Reading {}: {err}; {}.", path.display(), kept(&cache.table)),
 	}
 }
 
@@ -204,9 +207,9 @@ pub fn still_valid(claims: &UserClaims) -> Box<dyn Fn() -> bool + Send + Sync> {
 /// and can't be read is one of those failures — see [`RevokedEdit`] for
 /// why nothing is renamed over it.
 pub fn publish(table: BTreeMap<String, u64>) {
-	let path = REVOKED_PATH.as_str();
+	let path = revoked_path();
 	if let Err(err) = RevokedEdit::open().and_then(|edit| edit.write(table)) {
-		error!("Writing {path}: {err}");
+		error!("Writing {}: {err}", path.display());
 		return;
 	}
 	let mut cache = CACHE.wlock();
@@ -228,7 +231,7 @@ pub fn publish(table: BTreeMap<String, u64>) {
 /// fold that moves nothing writes nothing, so a boot is not a new
 /// register for every carrier to pick up.
 pub fn merge(table: BTreeMap<String, u64>) {
-	let path = REVOKED_PATH.as_str();
+	let path = revoked_path();
 	let edit = match RevokedEdit::open() {
 		Ok(edit) => edit,
 		Err(err) => {
@@ -237,8 +240,9 @@ pub fn merge(table: BTreeMap<String, u64>) {
 			// carried in — the loss this fold exists to end. The file stays
 			// for a human; the DB's word holds at this door meanwhile.
 			error!(
-				"Reading {path}: {err}. Left as is — writing over it would drop what it \
-				 holds. Refusing what the DB knows meanwhile; the file needs a look."
+				"Reading {}: {err}. Left as is — writing over it would drop what it \
+				 holds. Refusing what the DB knows meanwhile; the file needs a look.",
+				path.display()
 			);
 			let mut cache = CACHE.wlock();
 			for (user, mark) in table {
@@ -247,14 +251,17 @@ pub fn merge(table: BTreeMap<String, u64>) {
 			}
 			// Said once: the next stat finds the same file and doesn't re-read
 			// — until something about it changes, a `chmod` included.
-			cache.stamp = stamp(path);
+			cache.stamp = stamp(&path);
 			return;
 		},
 	};
 	if let Found::Corrupt { why, .. } = &edit.found {
 		// Corrupt bytes are provably not a table — nothing in them is kept
 		// by keeping them — and the DB's own marks are the repair.
-		error!("Parsing {path}: {why}. Writing it again from what the DB knows.");
+		error!(
+			"Parsing {}: {why}. Writing it again from what the DB knows.",
+			path.display()
+		);
 	}
 	let mut merged = Revoked {
 		counter: 0,
@@ -264,7 +271,7 @@ pub fn merge(table: BTreeMap<String, u64>) {
 	if !(moved.is_empty() && edit.holds(&merged.table))
 		&& let Err(err) = edit.write(merged.table)
 	{
-		error!("Writing {path}: {err}");
+		error!("Writing {}: {err}", path.display());
 		return;
 	}
 	let mut cache = CACHE.wlock();

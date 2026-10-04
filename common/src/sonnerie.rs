@@ -11,24 +11,21 @@ use crate::utils::SECS_IN_HOUR;
 
 pub mod retention;
 
-/// Where this box's log lives: `$DB_PATH_LOG`, read **on every call**.
+/// Where this box's log lives: [`crate::home::local`]`("vreji")`, read
+/// **on every call**.
 ///
 /// It was a `lazy_static` once, and that cache had exactly one shape of
 /// bug: something logs, the path is fixed for the life of the process, and
-/// whoever sets the variable *afterwards* is ignored — a test's throwaway
-/// folder, `talebox status`'s `--log`. The records then land wherever the
-/// dev environment points, and a test asserting on them reads a folder
+/// whoever points the box somewhere else *afterwards* is ignored — a
+/// test's throwaway folder, `talebox status`'s `--log`. The records then
+/// land in the dev box's home, and a test asserting on them reads a folder
 /// nobody emptied, so it goes green on the *previous* run's records. That
 /// happened; it hid a missing `auth_revoke` write.
 ///
-/// Reading an environment variable costs nothing next to opening a
-/// sonnerie transaction, so there is nothing to cache here.
-pub fn log_dir() -> Option<PathBuf> { std::env::var_os("DB_PATH_LOG").map(PathBuf::from) }
-
-/// [`log_dir`] for the callers that have no answer without it. Same
-/// failure as the `lazy_static`'s `unwrap` before them: a box that doesn't
-/// know where its log goes is misconfigured, and says so.
-fn log_dir_set() -> PathBuf { log_dir().expect("DB_PATH_LOG isn't set") }
+/// It kept its shape when the home replaced `DB_PATH_LOG`: the reader is
+/// still per call, so a harness that sets `TALEBOX_DATA` and then logs
+/// writes into the home it just named.
+pub fn log_dir() -> PathBuf { crate::home::local("vreji") }
 
 /// Creates a new sonnerie DB at [`log_dir`] if non-existent, **directory
 /// included**.
@@ -44,7 +41,7 @@ fn log_dir_set() -> PathBuf { log_dir().expect("DB_PATH_LOG isn't set") }
 /// that can't write its log is broken at boot, and that is when a human is
 /// looking.
 pub fn init() {
-	let dir = log_dir_set();
+	let dir = log_dir();
 	let dir = dir.as_path();
 	std::fs::create_dir_all(dir)
 		.unwrap_or_else(|err| panic!("Can't make the log folder at {dir:?}: {err}"));
@@ -77,7 +74,7 @@ pub fn open_at(dir: &Path) -> std::io::Result<sonnerie::DatabaseReader> {
 }
 
 /// [`open_at`] the box's own log ([`log_dir`]).
-pub fn open() -> std::io::Result<sonnerie::DatabaseReader> { open_at(&log_dir_set()) }
+pub fn open() -> std::io::Result<sonnerie::DatabaseReader> { open_at(&log_dir()) }
 
 /// [`open`] for the callers that have no answer without it — the CLI,
 /// the tests. A log deleted from under a running box panics here, on
@@ -179,10 +176,9 @@ pub fn reap_abandoned_transactions(dir: &Path) -> std::io::Result<u64> {
 /// first pass is two hours away, so a node that keeps crash-looping before
 /// it would otherwise keep the dead files.
 pub fn report_abandoned_transactions() {
-	// A service that logs nowhere has no folder to check and nowhere to put
-	// the fact — not an error, and never a panic at boot (`write_batch` set
-	// that rule for logging already).
-	let Some(dir) = log_dir() else { return };
+	// A service's log lives in its box's home, so there is always a folder
+	// to check and a place to put the fact.
+	let dir = log_dir();
 	match reap_abandoned_transactions(&dir) {
 		Ok(0) => {},
 		Ok(n) => {
@@ -226,7 +222,7 @@ pub async fn maintenance_service(
 			}
 		}
 		let sweep = sweep();
-		let dir = log_dir_set();
+		let dir = log_dir();
 		let upkeep = tokio::task::spawn_blocking(move || {
 			match sweep.run(&dir, crate::utils::get_secs()) {
 				Ok(swept) if swept.is_nothing() => {},
@@ -361,7 +357,7 @@ mod tests {
 	#[test]
 	fn a_boot_reports_the_placeholders_it_reaps() {
 		let since = log_db_since();
-		let dir = log_dir().expect("log_db set DB_PATH_LOG");
+		let dir = log_dir();
 		std::fs::write(dir.join("tx.00000000000000dd"), "").unwrap();
 		report_abandoned_transactions();
 		assert!(!dir.join("tx.00000000000000dd").exists());

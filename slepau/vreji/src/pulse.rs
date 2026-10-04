@@ -255,8 +255,7 @@ enum News {
 /// The tick's evidence, off the box's own log: the safety screen's verdict,
 /// and whether the drill is due beside it. `None` is a log we couldn't
 /// read, which is a tick to skip rather than a state to react to: reacting
-/// to it would mean a misconfigured `DB_PATH_LOG` reading as "everything's
-/// fine".
+/// to it would mean an unreadable log reading as "everything's fine".
 ///
 /// One open serves both questions — the state and the drill row come off
 /// the same handle, so a read that fails costs the tick once instead of
@@ -264,8 +263,7 @@ enum News {
 /// pool walk are the screen's rendering, and the watcher reads only the
 /// state.
 fn verdict(now: u64) -> Option<(State, bool)> {
-	let log = log_dir()?;
-	let db = open_at(&log)
+	let db = open_at(&log_dir())
 		.map_err(|err| debug!("The watcher couldn't read the log: {err:?}"))
 		.ok()?;
 	let state = safety::read(&db, now, None).state;

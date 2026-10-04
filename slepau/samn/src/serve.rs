@@ -20,7 +20,6 @@ use axum::{
 	routing::{get, post},
 };
 use common::{
-	Cache,
 	conf::Conf,
 	init::backup::spine_backup_service,
 	node::Slepau,
@@ -44,7 +43,9 @@ pub const GREETING: &str = "\
 	\n\
 	";
 
-/// samn's slice of the environment: `SAMN_DB_PATH`, else `DB_PATH`, …
+/// samn's slice of the environment: `SAMN_SOCKET`, else `SOCKET` — the url
+/// to it. The box's *paths* are its home's ([`common::home`]) and are not an
+/// environment's to name.
 pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 
 /// The socket options samn's `/stream` runs with.
@@ -118,12 +119,6 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		lazy_static::initialize(&KP);
 	}
 
-	// The seal loop's tick seed. Nothing is read off disk for it: an old
-	// `cache.json` — the savefile era's spelling, which nothing writes here
-	// any more — is not read, and the first boot after an upgrade simply
-	// seals once more than a box that had already marked its tick
-	// (`common::init::backup`).
-	let cache = Arc::new(RwLock::new(Cache::default()));
 	// The spine (docs/family_services.md, "samn — the antenna keeps its
 	// pen"): redb is the truth once it exists, and there is no savefile
 	// ladder under it — first boot is empty, and nodes appear when they
@@ -144,12 +139,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `notify_saved`. No two-hourly plaintext dump — the spine is
 	// write-through, so the only snapshot is the writer's own sealed head.
 	let spine = db.rlock().spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(
-		conf,
-		cache,
-		spine,
-		shutdown_rx.clone(),
-	));
+	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
 	// The readings' retention (docs/persistence.md): a year raw, then
 	// 5-minute means — swept on the same 2-hourly beat as the compaction
 	let compact = tokio::spawn(maintenance_service(Sweep::samn, shutdown_rx.clone()));

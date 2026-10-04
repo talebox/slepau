@@ -30,9 +30,10 @@ fn p(path: &Path, name: &str) -> String { path.join(name).to_string_lossy().into
 fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 	let dir = TmpDir::new("first_boot", "fresh");
 
-	// A genuinely fresh box: `fresh_boot` clears the env, so first-boot
-	// defaults the keys into the data dir rather than inheriting
-	// `keys/family.k` from config/dev.toml (docs/dedup_2026-08-30.md 2.22).
+	// A genuinely fresh box: `fresh_boot` clears the env and points the home
+	// at `dir`, so first-boot mints the keys into this folder instead of
+	// reading whatever box the dev shell's own `TALEBOX_DATA` names
+	// (docs/dedup_2026-08-30.md 2.22).
 	let out = node::fresh_boot(&dir);
 
 	// It must not come up — the ceremony is mandatory and there's no TTY
@@ -52,7 +53,8 @@ fn a_fresh_boot_mints_keys_and_pool_then_asks_for_a_tty() {
 	);
 
 	// But everything before the ceremony landed:
-	// 1. PASETO keys (K_SECRET/K_PUBLIC; the legacy K_PRIVATE is gone)
+	// 1. PASETO keys — `<home>/secret.k` and `public.k` (the legacy
+	// `private.k` is gone, and so is every name that used to decide these)
 	assert!(dir.join("secret.k").is_file(), "secret.k minted");
 	assert!(dir.join("public.k").is_file(), "public.k minted");
 	assert!(
@@ -172,17 +174,13 @@ fn the_first_boot_gate_can_be_skipped() {
 	let web = free_port();
 	let auth_port = free_port();
 
+	// The home and the sockets: everything else — the keys, the pool, the
+	// log, the registries — is that home plus a name (`common::home`).
 	let out = Command::new(env!("CARGO_BIN_EXE_talebox"))
 		.env("TALEBOX_FIRST_BOOT", "0")
 		.env("TALEBOX_DATA", dir.to_string_lossy().as_ref())
 		.env("TALEBOX_WEB_SOCKET", format!("127.0.0.1:{web}"))
 		.env("AUTH_SOCKET", format!("127.0.0.1:{auth_port}"))
-		.env("K_PUBLIC", p(&dir, "public.k"))
-		.env("K_SECRET", p(&dir, "secret.k"))
-		.env("K_FAMILY", p(&dir, "family.k"))
-		.env("K_NODE", p(&dir, "node.k"))
-		.env("POOL_FOLDER", p(&dir, "pool"))
-		.env("DB_PATH_LOG", p(&dir, "vreji_db"))
 		.env("TALEBOX_BINARY", p(&dir, "talebox"))
 		.env("TALEBOX_WEB", "0")
 		.stdin(Stdio::null())

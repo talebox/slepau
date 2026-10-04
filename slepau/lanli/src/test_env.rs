@@ -7,19 +7,20 @@
 //! has neither, so this mints both the way `auth::test_env` does — auth's is
 //! `pub(crate)`, so a neighbouring crate restates it here.
 //!
-//! One scratch dir per test process under the repo's `.tmp/` (gitignored),
-//! keyed and swept by [`common::test_env::process_dir`]: the token keys, the
-//! node key, the root key and the signed record at `<dir>/pool/fed/doc.json`.
-//! [`crate::test_keys`] and this share the tag, so they share the folder.
+//! One home per test process, and everything lands in it: the token keys
+//! (`public.k`, `secret.k`), the node key (`node.k`), the root key
+//! (`root.pub`) and the signed record at `<home>/pool/fed/doc.json`.
+//! [`crate::test_keys`] and this share that home, so the two fixtures
+//! cannot disagree about where the box lives.
 //!
-//! **The record rides the plane, not the disk reader.** `common::knobs`
-//! latches `common::utils::POOL_FOLDER` to its default the moment a pass or
-//! sweep test asks for a setting, and libtest runs modules in parallel — so
-//! a fixture that pointed the disk reader's environment at its scratch dir
-//! loses that race as often as not. [`auth::session::doc_in_force`] reads
-//! `Plane::current()` first, and this is the only lanli test that installs
-//! one; the one binary's conn tests make the same choice for the same
-//! reason.
+//! **The record rides the plane, not the disk reader.**
+//! [`auth::session::doc_in_force`]'s disk fallback is a `OnceLock`, and
+//! libtest runs a module's cells in parallel — so a fixture that only wrote
+//! the record to disk could lose the race to a thread that cached "no
+//! record" for the rest of the process.
+//! [`auth::session::doc_in_force`] reads `Plane::current()` first, and this
+//! is the only lanli test that installs one; the one binary's conn tests
+//! make the same choice for the same reason.
 
 use std::sync::{Arc, Once};
 
@@ -51,18 +52,22 @@ static ONCE: Once = Once::new();
 /// way).
 pub fn init() {
 	ONCE.call_once(|| {
+		// The home first, emptied: every path below is that home plus a
+		// name, and `test_keys` writes its pair into the same one.
+		common::test_env::log_db();
 		crate::test_keys();
-		let dir = crate::test_keys_dir();
 
 		// The box's own half: the node key every session is signed with and
 		// the record that names it. The `Fed` sign is the production write.
-		let node = dir.join("node.k");
-		std::fs::write(&node, NODE_SEED).unwrap();
+		std::fs::write(common::home::file("node.k"), NODE_SEED).unwrap();
 		let root = pool::release::RootKey::mint();
-		std::fs::write(dir.join("root.pub"), root.public()).unwrap();
-		let pool_root = dir.join("pool");
+		std::fs::write(common::home::file("root.pub"), root.public()).unwrap();
 		let node_pk = node_public();
-		let fed = Fed::open(&pool_root, root.public()).unwrap();
+		// The record's pool is the home's own, which is where
+		// `doc_in_force`'s disk fallback and the watermark read it from:
+		// a fresh home holds no revocation, so no mark can refuse the
+		// token this fixture mints.
+		let fed = Fed::open(&common::home::pool(), root.public()).unwrap();
 		fed
 			.sign(
 				&root,
@@ -71,16 +76,6 @@ pub fn init() {
 				]),
 			)
 			.unwrap();
-
-		// The watermark `auth::session::resolve` checks (`revoke::accepts`):
-		// without this it reads the dev box's real `keys/revoked.json`, where
-		// a mark somebody left on `anna` would refuse the token just minted.
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("REVOKED_PATH", dir.join("revoked.json")) };
-		// `common::knobs`' state cache, which otherwise lands as
-		// `knobs.state.json` beside whatever directory the test binary runs in.
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("KNOBS_STATE_PATH", dir.join("knobs.state.json")) };
 
 		// The reader's first stop (`auth::session::doc_in_force`'s plane
 		// half), and the only install in this test binary.

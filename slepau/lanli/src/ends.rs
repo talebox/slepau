@@ -549,7 +549,7 @@ pub async fn resolve(
 	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
 	let (user, filters) = (user_claims.user, body.filters);
 	let (ids, near_capped) = off_the_workers(db, move |db| {
-		let vecs = db.vectors(&crate::serve::conf().db_path);
+		let vecs = db.vectors(&crate::vectors_dir());
 		db.resolve(&user, &filters, &vecs)
 	})
 	.await?;
@@ -579,7 +579,7 @@ pub async fn members(
 	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
 	let (user, filters) = (user_claims.user, body.filters);
 	let (sets, near_capped) = off_the_workers(db, move |db| {
-		let vecs = db.vectors(&crate::serve::conf().db_path);
+		let vecs = db.vectors(&crate::vectors_dir());
 		db.members(&user, &filters, &vecs)
 	})
 	.await?;
@@ -611,7 +611,7 @@ pub async fn closest(
 	at_most(body.filters.len(), MAX_FILTERS, "filters")?;
 	let (user, filters) = (user_claims.user, body.filters);
 	let (out, near_capped) = off_the_workers(db, move |db| {
-		let vecs = db.vectors(&crate::serve::conf().db_path);
+		let vecs = db.vectors(&crate::vectors_dir());
 		db.closest(&user, &filters, &vecs)
 	})
 	.await?;
@@ -678,7 +678,7 @@ pub async fn colours(
 	at_most(body.ids.len(), MAX_COLOUR_IDS, "records to colour")?;
 	at_most(body.places.len(), MAX_COLOUR_IDS, "folders to colour")?;
 	let db = read_db(&db);
-	let vecs = db.vectors(&crate::serve::conf().db_path);
+	let vecs = db.vectors(&crate::vectors_dir());
 	let user = &user_claims.user;
 	let row = |id: &str, p: near::Placement| json!([id, p.anchor, p.purity]);
 	// One walk whichever way it was asked: a grid of two hundred cells
@@ -783,7 +783,7 @@ pub async fn marks(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Json<resolve::Marks> {
 	let db = read_db(&db);
-	let vecs = db.vectors(&crate::serve::conf().db_path);
+	let vecs = db.vectors(&crate::vectors_dir());
 	Json(db.marks_after(
 		&user_claims.user,
 		&vecs,
@@ -1336,10 +1336,9 @@ mod tests {
 
 	/// A box holding `n` identical `dim`-wide vectors, one fact apiece —
 	/// the scan cap counts records, not dimensions. The vectors ride the
-	/// test-only held fixture ([`DB::hold_vectors`]): a unit test cannot
-	/// write a sidecar beside the process's configured `DB_PATH`, and the
-	/// doors still read and walk what a running box's sidecar would hand
-	/// them.
+	/// test-only held fixture ([`DB::hold_vectors`]): the doors still read
+	/// and walk what a running box's sidecar would hand them, without a
+	/// test writing floats into the box's own home.
 	fn held_db(n: usize, dim: usize) -> LockedAtomic<DB> {
 		let mut db = DB::default();
 		let mut facts = BTreeMap::new();

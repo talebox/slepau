@@ -449,7 +449,7 @@ fn the_boxs_choices_seal_and_materialize_on_a_box_with_a_record() {
 	assert_eq!(head.node, pool.node_public(), "the box's own snapshot");
 
 	// A restored box has no `knobs.json`: materialize is the whole way back.
-	fs::remove_file(common::knobs::KNOBS_PATH.as_str()).unwrap();
+	fs::remove_file(common::knobs::path()).unwrap();
 	common::knobs::forget();
 	materialize(Some(pool), &node);
 	assert_eq!(common::knobs::text("assistant.name"), "Ada");

@@ -1,15 +1,17 @@
 //! Backups: the pool seals, and nothing is dumped in the clear.
 //!
-//! The 2-hourly trigger is the one this module always had. What changed
-//! is what it does with it:
+//! The 2-hourly trigger is the one this module always had. What it does
+//! with it:
 //!
-//! - **The pool seals.** `DB → serde_json → a spool file →
-//!   pool.snapshot_reader(dataset)`, content-defined-chunked and deduped,
-//!   on the 2-hourly tick *and* on a debounced [`super::notify_saved`].
-//!   [`SEAL_DEBOUNCE_SECS`] after a burst of saves settles, one snapshot
+//! - **The pool seals.** What seals is **checkpoint + ops-since**
+//!   (`common::spine::seal`), chained with the ops into
+//!   `pool.snapshot_reader(dataset)` — content-defined-chunked and deduped
+//!   — on the 2-hourly tick *and* on a debounced [`super::notify_saved`].
+//!   [`SEAL_DEBOUNCE_SECS`] after a burst of saves settles, one seal
 //!   covers all of them: the RPO against the local disk is seconds, not
-//!   hours. The spool is there because the corpus may not be in RAM
-//!   (docs/ram.md, S2) — see [`Spool`].
+//!   hours. The checkpoint is spooled to a file because the corpus may not
+//!   be in RAM (docs/ram.md, S2) — `common::spine::seal`, never a whole
+//!   live DB.
 //! - **The first seal is budgeted.** `POOL_SEAL_MAX_BYTES` of *new*
 //!   sealed bytes per pass; `BudgetExhausted` is a pause, logged as
 //!   progress and resumed [`SEAL_RESUME_SECS`] later. First boot after an
@@ -31,21 +33,15 @@
 //! **every pass**: turn it from a phone and the box has it by the next
 //! wake, with no restart.
 //!
-//! ## The spine lane ([`spine_backup_service`])
+//! ## The lane ([`spine_backup_service`])
 //!
-//! [`backup_service`]'s successor for services on `common::spine`
-//! (docs/persistence.md): the same debounced pool lane, but what seals is
-//! **checkpoint + ops-since** (`common::spine::seal`) instead of a whole
-//! snapshot per seal — and the 2-hourly plaintext dump is gone for every
-//! service. The savefile is a service's own truth, never a rotation, and
-//! plaintext survives only as the CLI's explicit `export`. The savefile
-//! loop stays beside it for services without a spine.
+//! Every service runs it (docs/persistence.md). The savefile is a
+//! service's own truth, never a rotation, and plaintext survives only as
+//! the CLI's explicit `export`.
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
-	fs,
-	io::{self, Write},
-	path::PathBuf,
+	io,
 	sync::{Mutex, OnceLock},
 	time::{Duration, Instant},
 };
@@ -58,15 +54,13 @@ use pool::{
 	scrub::{GC_GRACE_SECS, GcResult},
 	seal::Address,
 };
-use serde::Serialize;
 use tokio::{sync::watch, time};
 
 use crate::{
-	Cache,
 	conf::Conf,
 	federation::Doc,
 	knobs,
-	utils::{LockRecover, LockedAtomic, MutexRecover, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
+	utils::{MutexRecover, SECS_IN_DAY, SECS_IN_HOUR, get_secs},
 	vreji::log_node,
 };
 
@@ -162,131 +156,32 @@ fn budget(service: &str) -> Budget {
 // a process-global static until the one binary put five services in one
 // process, where "what has this node sealed" has five different answers.
 
-pub async fn backup_service<T: Serialize>(
-	conf: &'static Conf,
-	cache: LockedAtomic<Cache>,
-	db: LockedAtomic<T>,
-	mut shutdown_rx: watch::Receiver<()>,
-) {
-	let dataset = conf.pool_dataset.clone();
-	let pool = super::pool();
-	publish_high_water(conf, pool, &dataset);
-
-	// Neither of these runs at boot: a scrub of a big pool the moment the
-	// service comes up is the "looks like a hang" failure again. `last_scrub`
-	// and not `next_scrub`, because the interval is asked for again every
-	// pass — a keeper who shortens it shouldn't wait out the old one first.
-	let mut last_scrub = get_secs();
-	let mut next_gc = get_secs() + GC_EVERY_SECS;
-	// A seal that is owed but not yet due: the debounce, and the resume
-	// after a budget ran out. An `Instant`, where the schedule above is
-	// whole seconds, because the debounce is a knob a test sets in
-	// milliseconds ([`seal_debounce`]) — the one deadline of the four
-	// that has to survive a sub-second clock.
-	let mut seal_at: Option<Instant> = None;
-
-	// **S1's skip is the spine lane's, not this one's** (docs/ram.md).
-	// `spine_backup_service` can prove a seal has nothing to say —
-	// `(checkpoint_seq, oplog_end)` is a ledger, and an envelope built from
-	// two identical readings is the head already in the pool, byte for
-	// byte. This lane has no such fact. `notify_saved` is a hint a writer
-	// chooses to raise, so "nobody notified" is not "nothing changed", and
-	// the seal here reads the **live DB**, not the file — skipping on a
-	// hint would silently narrow "the last thing a node does is make the
-	// last thing it did durable" into "…if someone remembered to say so".
-	// The measurement agrees it would buy nothing: lanli, the one savefile
-	// service whose corpus is big, was watched to confirmation on
-	// 2026-09-10 and *none* of its seals were no-ops — its ratchet is the
-	// transient shape (L2/L3) and arena retention (A2), which this loop
-	// already trims after every seal.
-	loop {
-		let now = get_secs();
-		let next_backup = cache.rlock().last_backup + BACKUP_EVERY_SECS;
-
-		if now >= next_backup {
-			cache.wlock().last_backup = now;
-			// The loop's own save must not schedule another seal, or the
-			// two would chase each other every five seconds forever
-			super::save_db_quiet(conf, &db, false);
-			seal_at = Some(Instant::now());
-		}
-		if seal_at.is_some_and(|at| at <= Instant::now()) {
-			seal_at = match seal(conf, pool, &dataset, &db).await {
-				// The budget ran out: pick up where we left off, soon
-				Some(Paused) => Some(Instant::now() + Duration::from_secs(SEAL_RESUME_SECS)),
-				_ => None,
-			};
-		}
-		if now >= last_scrub + scrub_every() {
-			scrub(pool).await;
-			last_scrub = get_secs();
-		}
-		if now >= next_gc {
-			gc(pool).await;
-			next_gc = get_secs() + GC_EVERY_SECS;
-		}
-
-		let wake = [next_backup, last_scrub + scrub_every(), next_gc]
-			.into_iter()
-			.min()
-			.unwrap_or(next_backup);
-		// The seal's deadline joins the wait here rather than in `wake`: the
-		// three above are whole seconds off the wall clock, and it is not
-		let wait = Duration::from_secs(wake.saturating_sub(get_secs()));
-		let wait = match seal_at {
-			Some(at) => wait.min(at.saturating_duration_since(Instant::now())),
-			None => wait,
-		};
-		tokio::select! {
-			_ = time::sleep(wait) => {},
-			// The debounce. Every save pushes the seal out again, so a
-			// burst is one snapshot; the 2-hourly tick is what bounds a
-			// stream of saves that never settles.
-			_ = conf.saved() => {
-				seal_at = Some(Instant::now() + seal_debounce());
-			},
-			_ = shutdown_rx.changed() => break,
-		}
-	}
-
-	// The last thing a node does is make the last thing it did durable.
-	// It seals the *live* DB, not the file, so it covers every write the
-	// server accepted before the listener stopped — which is why
-	// `common::node::Slepau::run` saves only after this has returned.
-	seal(conf, pool, &dataset, &db).await;
-}
-
-/// The spine services' lane — see the module docs. Same debounce, same
-/// scrub/GC schedule, same final seal; what's gone is every plaintext
-/// write, and what's new is the checkpoint bookkeeping: the 2-hourly tick
-/// survives only as a floor (it bounds a stream of saves that never
-/// settles, and a quiet day still gets the seal where the 24 h checkpoint
-/// policy runs), and a clean shutdown cuts one free checkpoint so the
-/// next boot starts from a fresh base.
+/// The seal lane every service runs — see the module docs. The debounce,
+/// the scrub/GC schedule, the final seal, and the checkpoint bookkeeping:
+/// the 2-hourly tick survives as a floor (it bounds a stream of saves that
+/// never settles, and a quiet day still gets the seal where the 24 h
+/// checkpoint policy runs), and a clean shutdown cuts one free checkpoint
+/// so the next boot starts from a fresh base.
 pub async fn spine_backup_service<S: crate::spine::Fold>(
 	conf: &'static Conf,
-	_cache: LockedAtomic<Cache>,
 	spine: std::sync::Arc<crate::spine::Spine<S>>,
 	mut shutdown_rx: watch::Receiver<()>,
 ) where
 	S::Data: Default,
 {
-	let dataset = conf.pool_dataset.clone();
+	let dataset = conf.pool_dataset;
 	let pool = super::pool();
 	publish_high_water(conf, pool, &dataset);
 
-	// **The tick's mark is a spine config row** (docs/ram.md, D5), not
-	// `cache.json`. A file, an atomic write and a `LockedAtomic<Cache>`
-	// threaded through every `serve.rs` — to persist one `u64` — beside a
-	// store that was already keeping this service's durable bookkeeping
-	// three feet away. `Cache` stays for the savefile services, which have
-	// no spine to put it in; the `_cache` a spine service still passes is
-	// not read (the compatibility rule).
+	// **The tick's mark is a spine config row** (docs/ram.md, D5) —
+	// [`K_LAST_BACKUP`], beside the store that already keeps this service's
+	// durable bookkeeping. A file and an atomic write to hold one `u64`
+	// were the savefile lane's, and went with it.
 	let config = spine.clone();
 	let mut last_backup = backup_tick(&config);
 
 	let mut sealer = crate::spine::seal::Sealer::new(spine);
-	// See [`backup_service`]: the interval is a knob, asked every pass.
+	// The interval is a knob, asked every pass.
 	let mut last_scrub = get_secs();
 	let mut next_gc = get_secs() + GC_EVERY_SECS;
 	let mut seal_at: Option<Instant> = None;
@@ -330,7 +225,8 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 			.into_iter()
 			.min()
 			.unwrap_or(next_tick);
-		// See [`backup_service`]: the seal's deadline is not whole seconds
+		// The seal's deadline joins the wait here rather than in `wake`: the
+		// three above are whole seconds off the wall clock, and it is not.
 		let wait = Duration::from_secs(wake.saturating_sub(get_secs()));
 		let wait = match seal_at {
 			Some(at) => wait.min(at.saturating_duration_since(Instant::now())),
@@ -365,10 +261,8 @@ pub async fn spine_backup_service<S: crate::spine::Fold>(
 
 /// Where the 2-hourly tick keeps its mark, in the spine's config table.
 ///
-/// The row is the only place the tick lives. A `last_backup` in a
-/// `cache.json` beside it is **not read** (the compatibility rule,
-/// `docs/timeline.md`): a box that never wrote the row starts at zero and
-/// pays one extra 2-hourly seal.
+/// The row is the only place the tick lives: a box that has never sealed
+/// has none, starts at zero and pays one seal at boot.
 const K_LAST_BACKUP: &str = "last_backup";
 
 /// Writes the tick's mark, durably, on its own transaction.
@@ -407,92 +301,6 @@ fn publish_high_water(conf: &Conf, pool: Option<&'static Pool>, dataset: &str) {
 
 /// A seal that stopped on its budget rather than finishing.
 struct Paused;
-
-/// A corpus-sized scratch file that takes itself away again.
-///
-/// The savefile lane's plaintext has to exist *somewhere* while the pool
-/// chunks it, and the one place it must not exist is RAM — that `to_vec`
-/// was 150 MB per debounced seal on lanli (docs/ram.md, S-h). So it is
-/// written beside the savefile, on the disk that already holds the same
-/// plaintext under the same permissions, and streamed from there.
-///
-/// `Drop` removes it, which is the whole reason this is a guard: the
-/// budget-paused path and every error path leave by a different door, and
-/// a leaked spool is a corpus of plaintext nobody remembers writing.
-struct Spool(PathBuf);
-
-impl Spool {
-	/// `<db path>.seal` — deliberately not `.json`, so it can never be
-	/// mistaken for a backup by anything scanning for dumps.
-	fn beside(db_path: &str) -> Self { Self(PathBuf::from(format!("{db_path}.seal"))) }
-
-	/// Writes the spool through a `BufWriter`. **No fsync and no
-	/// temp-then-rename**, and that is load-bearing rather than lazy.
-	///
-	/// Nothing ever reads a spool a *later* process wrote, so its
-	/// durability is worth exactly nothing — and this write happens with
-	/// the DB's read guard held, which is what makes the bytes one
-	/// consistent reading. An fsync here would hold every writer out for
-	/// a corpus-sized flush to the platter. Unsynced, the guard covers a
-	/// serialization plus a memcpy into the page cache, which is the same
-	/// order of work the `to_vec` it replaced did under the same guard.
-	fn write<F>(&self, write: F) -> io::Result<()>
-	where
-		F: FnOnce(&mut dyn io::Write) -> io::Result<()>,
-	{
-		let mut out = io::BufWriter::new(fs::File::create(&self.0)?);
-		write(&mut out)?;
-		out.flush()
-	}
-
-	fn open(&self) -> io::Result<fs::File> { fs::File::open(&self.0) }
-}
-
-impl Drop for Spool {
-	fn drop(&mut self) { fs::remove_file(&self.0).ok(); }
-}
-
-/// One snapshot. `None` when there's no pool to seal into.
-async fn seal<T: Serialize>(
-	conf: &Conf,
-	pool: Option<&'static Pool>,
-	dataset: &str,
-	db: &LockedAtomic<T>,
-) -> Option<Paused> {
-	let pool = pool?;
-	// **Before the bytes, and that order is the promise.** Every op named
-	// here has to be *in* the snapshot this head points at, because the head
-	// clears it out of somebody's journal for good — read the ring second and
-	// a write that landed in the gap would be acked by a snapshot that never
-	// held it, which is silent loss with a signature on it. Reading it first
-	// can only under-report, and an op that misses this head rides the next.
-	let applied = applied(conf);
-	let spool = Spool::beside(&conf.db_path);
-	// **The bytes are cut while the read guard is held**, which is the
-	// whole reason that ordering survives the move to a stream: the head
-	// covers one consistent reading of the DB, exactly as the `to_vec`
-	// under this same guard used to, and only the *chunking* of those
-	// bytes happens afterwards.
-	let cut = {
-		let Ok(db) = db.read() else {
-			error!("DB is poisoned; not sealing a snapshot we can't trust.");
-			return None;
-		};
-		spool.write(|out| serde_json::to_writer(out, &*db).map_err(io::Error::other))
-	};
-	if let Err(err) = cut {
-		error!("Couldn't serialize the DB to seal it: {err}");
-		return None;
-	}
-	let plain = match spool.open() {
-		Ok(file) => file,
-		Err(err) => {
-			error!("Couldn't read the DB back to seal it: {err}");
-			return None;
-		},
-	};
-	seal_bytes(conf, pool, dataset, applied, plain).await
-}
 
 /// **The seal lane's floor** — what a checkpoint's trim may drop to,
 /// read off the heads live peers advertise right now (`docs/replication.md`,
@@ -566,9 +374,8 @@ fn live_floor_with(
 	}
 }
 
-/// [`seal`]'s spine-shaped twin: the bytes are checkpoint + ops-since
-/// ([`crate::spine::seal::Sealer::envelope_reader`]) instead of the whole
-/// DB.
+/// One seal: the bytes are checkpoint + ops-since
+/// ([`crate::spine::seal::Sealer::envelope_reader`]), never a whole DB.
 async fn seal_spine<S: crate::spine::Fold>(
 	conf: &Conf,
 	pool: Option<&'static Pool>,
@@ -584,8 +391,13 @@ where
 	if sealer.nothing_to_seal(get_secs()) {
 		return None;
 	}
-	// Before the bytes — the same promise `seal` keeps, spelled out there.
-	// A streamed envelope only strengthens it: the bytes are read *after*
+	// **Before the bytes, and that order is the promise.** Every op named
+	// here has to be *in* the envelope this head points at, because the head
+	// clears it out of somebody's journal for good — read the ring second and
+	// a write that landed in the gap would be acked by a seal that never held
+	// it, which is silent loss with a signature on it. Reading it first can
+	// only under-report, and an op that misses this head rides the next.
+	// The streamed envelope only strengthens it: the bytes are read *after*
 	// this, so the head can cover more than `applied` names, never less.
 	// The marks are read *before* the envelope too: `envelope_reader` may
 	// cut a checkpoint and trim the log behind it, and the head has to name
@@ -608,13 +420,12 @@ where
 	paused
 }
 
-/// The shared tail of both lanes: the bytes, whoever shaped them, into
-/// the pool off the runtime — then the bookkeeping (vreji, the published
-/// sequence, the durability claim).
+/// The tail of the lane: the envelope's bytes into the pool off the
+/// runtime — then the bookkeeping (vreji, the published sequence, the
+/// durability claim).
 ///
-/// A `Read` and not a `Vec<u8>` since S2: a spool file for the savefile
-/// lane, a chained checkpoint+ops reader for the spine lane, and never a
-/// corpus in RAM on either. [`Pool::snapshot_reader_with`] cuts the same
+/// A `Read` and not a `Vec<u8>` since S2: a chained checkpoint+ops stream,
+/// never a corpus in RAM. [`Pool::snapshot_reader_with`] cuts the same
 /// chunks the buffered call did, so the heads are byte-identical and old
 /// and new deployments dedup against each other.
 async fn seal_bytes<R: io::Read + Send + 'static>(
@@ -1112,29 +923,19 @@ mod tests {
 		);
 	}
 
-	/// **A `cache.json` tick is not read** (the compatibility rule). The mark
-	/// moved to the spine (docs/ram.md, D5); a file left beside the spine by
-	/// a savefile-era box says nothing — the box starts at zero and pays one
-	/// extra seal, and the row is the only place the tick lives.
+	/// **The tick is a spine config row** (docs/ram.md, D5): what a restart
+	/// reads back is the row, and a box that never sealed has none.
 	#[test]
-	fn a_cache_json_tick_is_not_read() {
+	fn the_backup_tick_is_a_spine_config_row() {
 		let dir = tmp_dir("last_backup_row");
-		let cache_path = dir.join("cache.json").to_string_lossy().into_owned();
-		let conf = crate::conf::Conf::resolve_from("kurji", |name| {
-			(name == "CACHE_PATH").then(|| cache_path.clone())
-		});
 		let spine =
 			crate::spine::Spine::<crate::spine::toy::Toy>::open(&dir.join("toy.redb"))
 				.expect("a spine");
 
-		Cache {
-			last_backup: 1_700_000_000,
-		}
-		.save(&conf);
 		assert_eq!(
 			backup_tick(&spine),
 			0,
-			"the file's old tick is not the box's tick"
+			"a box that has never sealed starts at zero"
 		);
 		note_backup(&spine, 1_700_007_200);
 		assert_eq!(

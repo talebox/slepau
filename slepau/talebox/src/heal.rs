@@ -20,7 +20,7 @@
 //!
 //! Four reasons, in the order they'd bite:
 //!
-//! 1. **One pool, five carried services.** `backup_service` runs once per
+//! 1. **One pool, five carried services.** The seal lane runs once per
 //!    service ([`crate::serve::carried`]) over the *one*
 //!    [`common::init::pool`]. A heal loop there would be five loops over one
 //!    pool, five censuses of every peer, and five `fed_heal` records per

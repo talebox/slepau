@@ -62,7 +62,8 @@ mod tests {
 	};
 
 	/// A fresh box with a spine attached and the test key installed — the
-	/// shape a boot builds, with the shell's `K_NODE` out of the picture.
+	/// shape a boot builds, with the process home's `node.k` out of the
+	/// picture.
 	fn box_at(test: &str) -> (TmpDir, DB) {
 		let dir = tmp("progra_union", test);
 		let db = adopted(&dir);

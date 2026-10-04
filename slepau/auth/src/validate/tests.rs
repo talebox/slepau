@@ -461,8 +461,7 @@ fn revoked_on_disk() -> std::collections::BTreeMap<String, u64> { on_disk().tabl
 
 /// The whole file, counter included.
 fn on_disk() -> common::gossip::Revoked {
-	common::gossip::Revoked::read(std::path::Path::new(revoke::REVOKED_PATH.as_str()))
-		.unwrap()
+	common::gossip::Revoked::read(&revoke::revoked_path()).unwrap()
 }
 
 /// Seeds `revoked.json` in **today's shape** — the register's counter beside
@@ -471,7 +470,7 @@ fn on_disk() -> common::gossip::Revoked {
 /// has to spell the counter.
 fn seed_revoked(table: serde_json::Value) {
 	std::fs::write(
-		revoke::REVOKED_PATH.as_str(),
+		revoke::revoked_path(),
 		json!({ "counter": get_secs(), "table": table }).to_string(),
 	)
 	.unwrap();
@@ -514,9 +513,12 @@ async fn a_publish_in_the_same_second_is_a_new_register_and_an_idle_boot_is_not(
 struct Tidy;
 impl Drop for Tidy {
 	fn drop(&mut self) {
-		let path = revoke::REVOKED_PATH.as_str();
-		if std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false) {
-			std::fs::remove_dir(path).ok();
+		let path = revoke::revoked_path();
+		if std::fs::metadata(&path)
+			.map(|m| m.is_dir())
+			.unwrap_or(false)
+		{
+			std::fs::remove_dir(&path).ok();
 		}
 		revoke::publish(Default::default());
 	}
@@ -604,7 +606,7 @@ async fn a_boots_own_newer_watermark_still_wins_the_max() {
 async fn an_unreadable_revoked_file_keeps_the_last_set_in_force() {
 	let _guard = test_env::revoked_guard();
 	let _tidy = Tidy;
-	let path = revoke::REVOKED_PATH.as_str();
+	let path = revoke::revoked_path();
 	let mark = get_secs() - 60;
 	let old = mint_aged("grandma", 60 * 60);
 	let bystander = mint_aged("john12", 60 * 60);
@@ -615,8 +617,8 @@ async fn an_unreadable_revoked_file_keeps_the_last_set_in_force() {
 	// A directory where the file was: `read` fails for every uid (a chmod
 	// is a no-op for root, and a test shouldn't care who runs it), and it
 	// isn't `NotFound` — the one error that may mean "nothing revoked".
-	std::fs::remove_file(path).unwrap();
-	std::fs::create_dir(path).unwrap();
+	std::fs::remove_file(&path).unwrap();
+	std::fs::create_dir(&path).unwrap();
 	revoke::refresh();
 
 	assert_eq!(
@@ -635,7 +637,7 @@ async fn an_unreadable_revoked_file_keeps_the_last_set_in_force() {
 		"and nobody else is touched"
 	);
 
-	std::fs::remove_dir(path).unwrap();
+	std::fs::remove_dir(&path).unwrap();
 	revoke::publish(Default::default());
 	assert_eq!(
 		resolve(Some(&old)).await.user,
@@ -645,14 +647,14 @@ async fn an_unreadable_revoked_file_keeps_the_last_set_in_force() {
 }
 
 /// **A deleted file un-revokes nobody.** `revoked.json` goes missing under
-/// a table already in force — someone tidied `keys/`, a restore didn't
-/// carry it — and the table stays. Only a box that never had the file
+/// a table already in force — someone tidied the box's home, a restore
+/// didn't carry it — and the table stays. Only a box that never had the file
 /// reads its absence as "nothing revoked": that is the fresh-box case,
 /// and it is quiet.
 #[tokio::test]
 async fn a_deleted_revoked_file_un_revokes_nobody() {
 	let _guard = test_env::revoked_guard();
-	let path = revoke::REVOKED_PATH.as_str();
+	let path = revoke::revoked_path();
 	let mark = get_secs() - 60;
 	let old = mint_aged("grandma", 60 * 60);
 
@@ -682,17 +684,17 @@ async fn a_deleted_revoked_file_un_revokes_nobody() {
 async fn a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db() {
 	let _guard = test_env::revoked_guard();
 	let _tidy = Tidy;
-	let path = revoke::REVOKED_PATH.as_str();
+	let path = revoke::revoked_path();
 	let mark = get_secs() - 60;
 	let old = mint_aged("grandma", 60 * 60);
 
 	revoke::publish(Default::default());
-	std::fs::remove_file(path).unwrap();
-	std::fs::create_dir(path).unwrap();
+	std::fs::remove_file(&path).unwrap();
+	std::fs::create_dir(&path).unwrap();
 
 	revoke::merge([("grandma".to_owned(), mark)].into());
 	assert!(
-		std::fs::metadata(path).unwrap().is_dir(),
+		std::fs::metadata(&path).unwrap().is_dir(),
 		"what was there is still there"
 	);
 	assert_eq!(
@@ -701,7 +703,7 @@ async fn a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db() {
 		"and the DB's word holds at this door"
 	);
 
-	std::fs::remove_dir(path).unwrap();
+	std::fs::remove_dir(&path).unwrap();
 	revoke::publish(Default::default());
 	assert_eq!(resolve(Some(&old)).await.user, "grandma");
 }
@@ -721,26 +723,26 @@ async fn a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db() {
 async fn a_file_that_comes_back_readable_under_the_same_mtime_is_read_again() {
 	let _guard = test_env::revoked_guard();
 	let _tidy = Tidy;
-	let path = revoke::REVOKED_PATH.as_str();
+	let path = revoke::revoked_path();
 	let mark = get_secs() - 60;
 
 	revoke::publish([("grandma".to_owned(), mark)].into());
 	assert_eq!(revoke::revoked_at("grandma"), mark);
 
 	// The unreadable stretch, stamped: the cache remembers this stat.
-	std::fs::remove_file(path).unwrap();
-	std::fs::create_dir(path).unwrap();
+	std::fs::remove_file(&path).unwrap();
+	std::fs::create_dir(&path).unwrap();
 	revoke::refresh();
 	assert_eq!(
 		revoke::revoked_at("grandma"),
 		mark,
 		"kept in force meanwhile"
 	);
-	let stamped = std::fs::metadata(path).unwrap().modified().unwrap();
+	let stamped = std::fs::metadata(&path).unwrap().modified().unwrap();
 
 	// Readable again, under the very same mtime: nobody is revoked now.
-	std::fs::remove_dir(path).unwrap();
-	let tmp = format!("{path}.swap");
+	std::fs::remove_dir(&path).unwrap();
+	let tmp = path.with_extension("json.swap");
 	std::fs::write(
 		&tmp,
 		json!({ "counter": get_secs(), "table": {} }).to_string(),
@@ -752,9 +754,9 @@ async fn a_file_that_comes_back_readable_under_the_same_mtime_is_read_again() {
 		.unwrap()
 		.set_modified(stamped)
 		.unwrap();
-	std::fs::rename(&tmp, path).unwrap();
+	std::fs::rename(&tmp, &path).unwrap();
 	assert_eq!(
-		std::fs::metadata(path).unwrap().modified().unwrap(),
+		std::fs::metadata(&path).unwrap().modified().unwrap(),
 		stamped,
 		"the swap kept the mtime, so only the ctime says anything changed"
 	);

@@ -19,10 +19,10 @@
 //!
 //! The alternative was a doc-derived CA: the family root key issuing node
 //! certs. It is more conventional and it was refused, because it would put a
-//! second signing hierarchy beside `K_ROOT` (which signs docs) and `K_NODE`
-//! (which signs heads) — and the whole point of enrollment is that the doc
-//! already *is* the list of who is real. A certificate would only restate it,
-//! with an expiry date that can disagree with it.
+//! second signing hierarchy beside the root key (which signs docs) and the
+//! node key (which signs heads) — and the whole point of enrollment is that
+//! the doc already *is* the list of who is real. A certificate would only
+//! restate it, with an expiry date that can disagree with it.
 //!
 //! WebPKI stays a guest-door concern: the browser-facing TLS the nginx lanes
 //! terminate is a different plane with a different trust root, and nothing in
@@ -30,10 +30,11 @@
 //!
 //! ## Why a key type of its own
 //!
-//! [`common::wire::WireKey`] wraps the same `K_NODE` secret and deliberately
-//! exposes only `prove()`, so a handshake signature can never be spent as a
-//! durability record; [`common::blob::BlobKey`] is a separate newtype over the
-//! same bytes for the same reason. [`TunnelKey`] is the third. It never signs
+//! [`common::wire::WireKey`] wraps the same node key (`<home>/node.k`) and
+//! deliberately exposes only `prove()`, so a handshake signature can never
+//! be spent as a durability record; [`common::blob::BlobKey`] is a separate
+//! newtype over the same bytes for the same reason. [`TunnelKey`] is the
+//! third. It never signs
 //! anything this repo chose the bytes of — what it signs is TLS 1.3's
 //! `CertificateVerify`, whose payload begins with 64 space characters and a
 //! fixed context string, so those bytes cannot collide with a
@@ -181,7 +182,8 @@ pub use common::federation::doc_source::DocSource;
 
 // ── this box's identity on the tunnel ──────────────────────────────────
 
-/// The `K_NODE` secret, in the one shape rustls can hold it.
+/// The box's node key (`<home>/node.k`), in the one shape rustls can hold
+/// it.
 ///
 /// See the module docs for why this is a newtype and not a method on
 /// [`common::wire::WireKey`].
@@ -217,7 +219,7 @@ impl TunnelKey {
 		})
 	}
 
-	/// Reads `K_NODE`. Absent is an error rather than a mint, exactly as it is
+	/// Reads the node key. Absent is an error rather than a mint, exactly as it is
 	/// for the wire and the blob plane: the tunnel is not the thing that
 	/// should be inventing this box's identity.
 	pub fn load(path: &Path, provider: &CryptoProvider) -> PoolResult<Self> {
@@ -574,9 +576,9 @@ impl Tls {
 		)
 	}
 
-	/// Reads `LASNA_TLS`, the doc and `K_NODE`, and says out loud which mode
-	/// the relay came up in — an operator looking at a tunnel that is or isn't
-	/// encrypted should not have to infer it from a packet capture.
+	/// Reads `LASNA_TLS`, the doc and the box's node key, and says out loud
+	/// which mode the relay came up in — an operator looking at a tunnel that
+	/// is or isn't encrypted should not have to infer it from a packet capture.
 	///
 	/// `Err` only ever means [`TlsMode::Require`] couldn't be honoured; every
 	/// [`TlsMode::Auto`] shortfall is a warning and a plaintext tunnel.
@@ -589,11 +591,14 @@ impl Tls {
 			);
 			return Ok(Self::off());
 		}
+		// Every path is the box's home plus a name (`pool::home`): the
+		// placement doc under `<home>/pool`, the root key that verifies it
+		// and this box's node key flat beside it.
 		Self::open(
 			mode,
-			Path::new(pool::POOL_FOLDER.as_str()),
-			Path::new(pool::K_ROOT_PUB.as_str()),
-			Path::new(pool::K_NODE.as_str()),
+			&common::home::pool(),
+			&common::home::file("root.pub"),
+			&common::home::file("node.k"),
 		)
 	}
 
@@ -725,9 +730,9 @@ impl Tls {
 	/// [`Tls::upgraded`], from the same paths [`Tls::from_env`] reads.
 	pub fn upgraded_from_env(&self) -> Option<Self> {
 		self.upgraded(
-			Path::new(pool::POOL_FOLDER.as_str()),
-			Path::new(pool::K_ROOT_PUB.as_str()),
-			Path::new(pool::K_NODE.as_str()),
+			&common::home::pool(),
+			&common::home::file("root.pub"),
+			&common::home::file("node.k"),
 		)
 	}
 

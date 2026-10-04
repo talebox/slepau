@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fmt::Display, path::PathBuf, str::FromStr};
 
 use common::utils::DbError;
-use kurji::CACHE_FOLDER;
+use kurji::cache_folder;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -475,9 +475,7 @@ impl VersionReference {
 	// The original's path is the *record's* to answer now, not the id's:
 	// blobs are content-addressed (`db::blobs`), so resolving it takes the
 	// media's full hash — see `Media::original_path`/`DB::original_path`.
-	pub fn path_out(&self) -> PathBuf {
-		std::path::Path::new(CACHE_FOLDER.as_str()).join(self.filename_out())
-	}
+	pub fn path_out(&self) -> PathBuf { cache_folder().join(self.filename_out()) }
 	/// Stable across compiler versions, so cache files survive upgrades
 	pub fn filename_out(&self) -> String {
 		hash_stable(format!("{}:{}", self.id, self.version).as_bytes()).to_quint()

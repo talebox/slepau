@@ -29,6 +29,7 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap},
+	path::Path,
 	sync::Arc,
 };
 
@@ -273,9 +274,9 @@ pub struct Vectors {
 }
 
 impl Vectors {
-	/// The sidecar beside a savefile. An absent file, an empty one, or a
-	/// model this box has never embedded under all read the same: no
-	/// vectors, which is honestly nothing rather than an error.
+	/// The sidecar in the box's vectors folder. An absent file, an empty
+	/// one, or a model this box has never embedded under all read the same:
+	/// no vectors, which is honestly nothing rather than an error.
 	///
 	/// **A file that is not the one the offsets were written against is no
 	/// vectors either.** A compaction writes a fresh file and renames it
@@ -285,11 +286,11 @@ impl Vectors {
 	/// downstream could tell. The row carries the file's identity for
 	/// exactly this question (`VecIndex::generation_stands`), and the
 	/// pass re-embeds what it drops (`VecIndex::reconcile_sidecar`).
-	pub fn open(db_path: &str, index: Option<&VecIndex>) -> Self {
+	pub fn open(dir: &Path, index: Option<&VecIndex>) -> Self {
 		let Some(index) = index else {
 			return Self::default();
 		};
-		let file = VectorFile::beside(db_path, SIDECAR);
+		let file = VectorFile::in_dir(dir, SIDECAR);
 		if !index.generation_stands(&file.path) {
 			return Self {
 				dim: index.dim,
@@ -593,18 +594,19 @@ impl Budget {
 }
 
 impl DB {
-	/// The sidecar this box's recipe writes into, mapped for one question.
+	/// The sidecar this box's recipe writes into, mapped for one question:
+	/// the folder a caller names — [`crate::vectors_dir`] is what the doors
+	/// pass, `<home>/cache/lanli`.
 	///
-	/// A unit test cannot write a sidecar beside the process's configured
-	/// `DB_PATH`, so under `cfg(test)` a box that was handed rows by
+	/// Under `cfg(test)` a box that was handed rows by
 	/// [`DB::hold_vectors`] answers those instead — the door's own path,
 	/// with the door's own scan walking it.
-	pub fn vectors(&self, db_path: &str) -> Vectors {
+	pub fn vectors(&self, dir: &Path) -> Vectors {
 		#[cfg(test)]
 		if let Some(held) = self.held_vectors() {
 			return Vectors::held(held.clone());
 		}
-		Vectors::open(db_path, self.vec_index(SIDECAR))
+		Vectors::open(dir, self.vec_index(SIDECAR))
 	}
 
 	/// The folder each record sits in, as a path with `hosts/` stripped —
@@ -2381,8 +2383,7 @@ mod tests {
 	#[test]
 	fn a_sidecar_that_is_not_the_rows_own_is_nobody_s_vectors() {
 		let dir = common::test_env::TmpDir::new("lanli_near", "generation");
-		let db_path = dir.path().join("db.json").to_string_lossy().into_owned();
-		let file = VectorFile::beside(&db_path, SIDECAR).path;
+		let file = VectorFile::in_dir(dir.path(), SIDECAR).path;
 		// Two rows of floats, as a rewritten sidecar would hold them; the
 		// offsets below are the ones the *old* file held, and both land in
 		// range of this one.
@@ -2407,7 +2408,7 @@ mod tests {
 			let other = dir.path().join("other.vec");
 			std::fs::write(&other, b"not this file").unwrap();
 			index.generation = Some(Gen::of(&other, 2 * row));
-			let stale = Vectors::open(&db_path, Some(&index));
+			let stale = Vectors::open(dir.path(), Some(&index));
 			assert!(
 				stale.get(&b3("aa")).is_none() && stale.get(&b3("bb")).is_none(),
 				"the row names a file that is not there any more"
@@ -2416,14 +2417,14 @@ mod tests {
 		// The same row, naming the file that is here: every offset reads
 		// its own floats back
 		index.generation = Some(Gen::of(&file, 2 * row));
-		let fresh = Vectors::open(&db_path, Some(&index));
+		let fresh = Vectors::open(dir.path(), Some(&index));
 		assert_eq!(fresh.get(&b3("aa")), Some(one));
 		assert_eq!(fresh.get(&b3("bb")), Some(two));
 		// A row with no mark written down has nothing to compare and
 		// reads by the length-and-bounds rule alone.
 		index.generation = None;
 		assert!(
-			Vectors::open(&db_path, Some(&index))
+			Vectors::open(dir.path(), Some(&index))
 				.get(&b3("bb"))
 				.is_some()
 		);
@@ -2442,7 +2443,8 @@ mod tests {
 		};
 		Arc::make_mut(&mut index.offsets).insert(b3("aa"), 0);
 		assert_eq!(Arc::strong_count(&index.offsets), 1);
-		let opened = Vectors::open("", Some(&index));
+		let dir = common::test_env::TmpDir::new("lanli_near", "one_map");
+		let opened = Vectors::open(dir.path(), Some(&index));
 		assert_eq!(
 			Arc::strong_count(&index.offsets),
 			2,

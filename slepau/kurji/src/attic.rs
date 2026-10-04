@@ -1073,7 +1073,7 @@ mod tests {
 		sync::{Arc, RwLock},
 	};
 
-	use kurji::MEDIA_FOLDER;
+	use kurji::media_folder;
 
 	use super::*;
 	use crate::db::{
@@ -1600,8 +1600,7 @@ mod tests {
 	/// what an ingest leaves behind.
 	fn ingested(db: &LockedAtomic<DB>, owner: &str, data: &[u8]) -> BlobHash {
 		let b3 = BlobHash::from(blake3::hash(data));
-		let temp =
-			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		let temp = media_folder().join(format!("{}.part", b3.hex()));
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, data).unwrap();
 		store::settle(&store::land(&temp, &b3).unwrap()).unwrap();

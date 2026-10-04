@@ -10,7 +10,7 @@ use common::{
 	utils::{DbError, LockRecover, LockedAtomic, get_secs},
 	vreji::log_node,
 };
-use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_HISTORY_WINDOW_SECS};
+use kurji::{MEDIA_HISTORY_WINDOW_SECS, cache_folder, media_folder};
 use log::info;
 use pool::{Pool, head::Marks, seal::Address};
 use serde::{Deserialize, Serialize};
@@ -3148,9 +3148,7 @@ fn is_resumable_slice(name: &str) -> bool {
 /// only once it is older than the history window
 /// ([`kurji::MEDIA_HISTORY_WINDOW_SECS`]) — long past any upload anybody
 /// is still coming back to, and the same grace the blob GC keeps.
-pub fn clean_parts(since: SystemTime) {
-	clean_parts_in(Path::new(MEDIA_FOLDER.as_str()), since)
-}
+pub fn clean_parts(since: SystemTime) { clean_parts_in(&media_folder(), since) }
 pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 	let Ok(entries) = std::fs::read_dir(folder) else {
 		return;
@@ -3180,7 +3178,7 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 /// (orphans left by crashes, hash changes, ...) — the ones written
 /// before `since`; a younger one is a conversion finishing right now.
 pub fn cache_sweep(db: &DB, since: SystemTime) {
-	cache_sweep_in(Path::new(CACHE_FOLDER.as_str()), db, since)
+	cache_sweep_in(&cache_folder(), db, since)
 }
 pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 	// Every filename any record still points at. A walk that broke
@@ -3887,11 +3885,12 @@ mod test {
 		task::Task,
 	};
 
-	// Every test in here can reach `MEDIA_FOLDER`/`CACHE_FOLDER`, directly or
-	// through one of `DB`'s path helpers. They default to paths relative to
-	// the cwd — the crate directory, under cargo — and the first deref in
-	// the process decides them for all the rest, so `test_env::init()` goes
-	// first in every one of them, reading or writing.
+	// Every test in here can reach [`crate::media_folder`] or
+	// [`crate::cache_folder`], directly or through one of `DB`'s path
+	// helpers. Both are the box's home plus a name, and a test's home is its
+	// own process's (`common::test_env::log_db`), so `test_env::init()` goes
+	// first in every one of them, reading or writing — a cell that skipped it
+	// would be writing into whatever home the shell exported.
 
 	/// A media with real content-derived metadata (hash, size), like an upload would produce
 	fn test_media(id: u64, data: &Vec<u8>) -> Media {
@@ -5409,7 +5408,7 @@ mod test {
 			.count;
 		assert_eq!(count, 2, "every hit counts, eviction needs real usage data");
 
-		// Only the artifact this test made. The folder is `CACHE_FOLDER`,
+		// Only the artifact this test made. The folder is [`crate::cache_folder`],
 		// shared with every other test in the process — removing it when it
 		// happens to be empty pulls it out from under whoever is writing into
 		// it right now. `test_env::init` empties it once per run instead.

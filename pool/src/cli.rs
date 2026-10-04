@@ -27,13 +27,13 @@ use clap::{Args, Subcommand};
 use log::warn;
 
 use crate::{
-	Budget, K_FAMILY, K_NODE, K_RELEASE, K_RELEASE_PUB, POOL_FOLDER, Pool, PoolError,
-	PoolResult,
+	Budget, K_RELEASE, K_RELEASE_PUB, Pool, PoolError, PoolResult,
 	escrow::{DICEWARE_WORDS, ESCROW_FILE, Escrow, Kdf, Secrets, escrow_seal_with},
 	exit::{
 		DrillOptions, DrillReport, ExportOptions, ImportOptions, drill, export, human_bytes,
 		import, parse_as_of, verify,
 	},
+	home,
 	release::{
 		Channel, Kind, NewArtifact, PublishOptions, RootKey, STABLE, Updater, Want,
 		host_target, root_public, seed, version_cmp,
@@ -45,10 +45,10 @@ use crate::{
 /// needs the keys but builds its own throwaway pool.
 #[derive(Args, Clone, Debug, Default)]
 pub struct KeyArgs {
-	/// The symmetric sealing key (default: $K_FAMILY, else keys/family.k).
+	/// The symmetric sealing key (default: <this box's home>/family.k).
 	#[arg(long = "k-family", value_name = "FILE")]
 	pub family: Option<PathBuf>,
-	/// The node's Ed25519 signing key (default: $K_NODE, else keys/node.k).
+	/// The node's Ed25519 signing key (default: <this box's home>/node.k).
 	#[arg(long = "k-node", value_name = "FILE")]
 	pub node: Option<PathBuf>,
 }
@@ -58,10 +58,10 @@ impl KeyArgs {
 		self
 			.family
 			.clone()
-			.unwrap_or_else(|| K_FAMILY.as_str().into())
+			.unwrap_or_else(|| home::file("family.k"))
 	}
 	pub fn node(&self) -> PathBuf {
-		self.node.clone().unwrap_or_else(|| K_NODE.as_str().into())
+		self.node.clone().unwrap_or_else(|| home::file("node.k"))
 	}
 }
 
@@ -100,7 +100,7 @@ impl RootArgs {
 
 #[derive(Args, Clone, Debug, Default)]
 pub struct PoolArgs {
-	/// Where the box's storage lives (default: $POOL_FOLDER, else ./pool).
+	/// Where the box's storage lives (default: <this box's home>/pool).
 	#[arg(long, value_name = "DIR")]
 	pub pool: Option<PathBuf>,
 	#[command(flatten)]
@@ -109,10 +109,7 @@ pub struct PoolArgs {
 
 impl PoolArgs {
 	pub fn open(&self) -> PoolResult<Pool> {
-		let root = self
-			.pool
-			.clone()
-			.unwrap_or_else(|| POOL_FOLDER.as_str().into());
+		let root = self.pool.clone().unwrap_or_else(home::pool);
 		Pool::open_at(root, &self.keys.family(), &self.keys.node())
 	}
 }

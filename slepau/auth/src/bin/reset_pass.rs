@@ -60,9 +60,9 @@ fn load() -> Result<DBAuth, String> {
 }
 
 /// The savefile write, for a box whose spine isn't the truth yet — through
-/// the one atomic write `save_db` uses (`common::init::write_atomic_with`)
-/// rather than a hand copy of it, and compact in every build now that
-/// docs/ram.md's L3 retired the debug/release pretty split.
+/// the one atomic write (`common::init::write_atomic_with`) rather than a
+/// hand copy of it, and compact in every build now that docs/ram.md's L3
+/// retired the debug/release pretty split.
 fn save(db: &DBAuth) -> Result<(), String> {
 	let path = conf().db_path.as_str();
 	common::init::write_atomic_with(std::path::Path::new(path), |out| {

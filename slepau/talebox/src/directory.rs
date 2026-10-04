@@ -59,12 +59,13 @@
 //!
 //! ## The store, and its switches
 //!
-//! `<data_dir>/directory/<hex>.json`, `.part`-then-rename so a torn file is
+//! `<home>/directory/<hex>.json`, `.part`-then-rename so a torn file is
 //! never a record, and the reach cards under `<hex>.at/<box>.json`, the same
 //! write for the same reason. A card is filed by the box key the record
 //! names; accepting a newer record drops the cards of boxes it dropped, so
 //! the store tracks membership and nothing else.
-//! `TALEBOX_DIRECTORY_FOLDER` moves the folder, `TALEBOX_DIRECTORY=0` turns
+//! The folder is the home's own (`common::home::local("directory")`);
+//! `TALEBOX_DIRECTORY=0` turns
 //! the routes off (`TALEBOX_WEB=0`'s convention), and `TALEBOX_DIRECTORY_MAX`
 //! caps the families held (default [`MAX_FAMILIES`]) — a public write
 //! endpoint is a disk-fill surface, and the cap answers `507` rather than
@@ -301,9 +302,7 @@ impl Directory {
 			info!("[directory] TALEBOX_DIRECTORY is off; /f/ answers nothing.");
 			return None;
 		}
-		let folder = std::env::var_os("TALEBOX_DIRECTORY_FOLDER")
-			.map(PathBuf::from)
-			.unwrap_or_else(|| crate::first_boot::data_dir().join("directory"));
+		let folder = common::home::local("directory");
 		let max = std::env::var("TALEBOX_DIRECTORY_MAX")
 			.ok()
 			.and_then(|v| v.parse().ok())
@@ -1954,8 +1953,8 @@ mod tests {
 
 	// ── the reach-card siblings (W4) ───────────────────────────────────
 
-	/// A box's card pen — `K_NODE` in a real box; its public half is what a
-	/// record names.
+	/// A box's card pen — the box's own node key (`<home>/node.k`) in a real
+	/// box; its public half is what a record names.
 	fn pen(byte: u8) -> CardKey { CardKey::from_bytes([byte; 32]) }
 
 	/// One enrolled box, dialable only when an address is given.

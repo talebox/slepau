@@ -30,7 +30,10 @@
 //!   facet index (`render_labels`), never a move: the librarian holds no
 //!   pen (`docs/lanli.md`, seam 4 — kurji's `lanli:file` cap is withdrawn).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	path::PathBuf,
+};
 
 use common::{
 	knobs, models,
@@ -561,8 +564,10 @@ pub struct PassEnv {
 	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes. A tuning constant,
 	/// not a setting: it stays on the environment.
 	pub blob_max: u64,
-	/// The savefile's path — the vector sidecars live beside it.
-	pub db_path: String,
+	/// The folder lanli's vector sidecars live in — `<home>/cache/lanli`
+	/// ([`crate::vectors_dir`]). Derived bytes in the box's one cache, so
+	/// nothing here derives a path out of another file's name.
+	pub vectors: PathBuf,
 }
 
 impl PassEnv {
@@ -627,7 +632,7 @@ impl PassEnv {
 			blob_max: crate::var("BLOB_MAX")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(DEFAULT_BLOB_MAX),
-			db_path: crate::serve::conf().db_path.clone(),
+			vectors: crate::vectors_dir(),
 		}
 	}
 }
@@ -2318,10 +2323,7 @@ async fn lease_pass(
 /// says the vector on disk is still true of the evidence, and the walk
 /// costs one string build and one blake3 per record.
 fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
-	if env.db_path.is_empty() {
-		return; // no savefile, nowhere to put a sidecar beside it
-	}
-	let mut sidecar = match Sidecar::open(&env.db_path, near::SIDECAR) {
+	let mut sidecar = match Sidecar::open(&env.vectors, near::SIDECAR) {
 		Ok(sidecar) => sidecar,
 		Err(err) => {
 			warn!("Couldn't open the vector sidecar ({err}).");
@@ -2392,7 +2394,7 @@ async fn tier3_pass(
 	nudges: &Nudges,
 	stats: &mut PassStats,
 ) {
-	let mut sidecar = match Sidecar::open(&env.db_path, &env.embed_model) {
+	let mut sidecar = match Sidecar::open(&env.vectors, &env.embed_model) {
 		Ok(sidecar) => sidecar,
 		Err(err) => {
 			warn!("Couldn't open the vector sidecar ({err}).");
@@ -2547,8 +2549,8 @@ const COMPACT_DEAD_MIN: u64 = 1024 * 1024;
 /// new one — it simply re-embeds, at inference cost, which is the
 /// sidecar's own promise.
 fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
-	if env.db_path.is_empty() || model.is_empty() {
-		return false; // no savefile, nowhere a sidecar could sit
+	if model.is_empty() {
+		return false; // no model, no flat file to tidy
 	}
 	let Some(index) = ({ read_db(db).vec_index(model).cloned() }) else {
 		return false;
@@ -2557,7 +2559,7 @@ fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
 		return false;
 	}
 	let row = smuni::vectors::row_bytes(index.dim) as u64;
-	let old = match Sidecar::open(&env.db_path, model) {
+	let old = match Sidecar::open(&env.vectors, model) {
 		Ok(sidecar) => sidecar,
 		Err(err) => {
 			warn!("Couldn't open the vector sidecar to tidy it ({err}).");
@@ -2592,10 +2594,10 @@ fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
 		return false;
 	}
 
-	// A name nothing else opens, beside the savefile so the rename never
-	// crosses a filesystem
-	let scratch = format!("{}.compacting", env.db_path);
-	let mut fresh = match Sidecar::open(&scratch, model) {
+	// A name nothing else opens, in the sidecars' own folder so the rename
+	// never crosses a filesystem
+	let scratch = format!("{model}.compacting");
+	let mut fresh = match Sidecar::open(&env.vectors, &scratch) {
 		Ok(sidecar) => sidecar,
 		Err(err) => {
 			warn!("Couldn't open a fresh vector sidecar ({err}).");
@@ -2689,17 +2691,13 @@ fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
 /// itself, so a file is only ever removed once nothing at all addresses
 /// it: the offsets went with the facts, or the model did.
 fn forget_stale_sidecars(env: &PassEnv, db: &LockedAtomic<DB>) -> usize {
-	if env.db_path.is_empty() {
-		return 0;
-	}
-	let path = std::path::Path::new(&env.db_path);
-	let (Some(dir), Some(stem)) = (path.parent(), path.file_name()) else {
-		return 0;
-	};
-	let prefix = format!("{}.vec.", stem.to_string_lossy());
+	// The sidecars' folder holds the models' flat files and the scratch a
+	// compaction writes a fresh one into — every byte in it is derived — so
+	// a name no model holds is nobody's vectors and goes.
+	let dir = &env.vectors;
 	// The names are the sidecar's own to compose, so they are asked for
 	// rather than spelled out here — through
-	// [`smuni::vectors::VectorFile::beside`] and never
+	// [`smuni::vectors::VectorFile::in_dir`] and never
 	// [`Sidecar::open`], which *creates*: the two models this box writes
 	// are on the keep list unconditionally, and one of them may never
 	// have been embedded under at all. Composing a name must not bring a
@@ -2713,7 +2711,7 @@ fn forget_stale_sidecars(env: &PassEnv, db: &LockedAtomic<DB>) -> usize {
 			.collect()
 	};
 	for model in models {
-		if let Some(name) = smuni::vectors::VectorFile::beside(&env.db_path, &model)
+		if let Some(name) = smuni::vectors::VectorFile::in_dir(dir, &model)
 			.path
 			.file_name()
 		{
@@ -2727,9 +2725,6 @@ fn forget_stale_sidecars(env: &PassEnv, db: &LockedAtomic<DB>) -> usize {
 	for entry in entries.flatten() {
 		let name = entry.file_name();
 		if keep.contains(&name) {
-			continue;
-		}
-		if !name.to_string_lossy().starts_with(&prefix) {
 			continue;
 		}
 		match std::fs::remove_file(entry.path()) {
@@ -2780,9 +2775,9 @@ fn ladder_choice(env: &PassEnv, db: &LockedAtomic<DB>) -> (String, f32, u64) {
 			_ => (near::SIDECAR.to_string(), near::NEAR_DUP_COSINE),
 		}
 	};
-	let reach = (!env.db_path.is_empty())
-		.then(|| Sidecar::open(&env.db_path, &model).ok().map(|s| s.reach()))
-		.flatten()
+	let reach = Sidecar::open(&env.vectors, &model)
+		.ok()
+		.map(|s| s.reach())
 		.unwrap_or(0);
 	(model, threshold, reach)
 }
@@ -2804,11 +2799,10 @@ fn ladder_stale(env: &PassEnv, db: &LockedAtomic<DB>) -> bool {
 /// still gets the free rung.
 fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> bool {
 	let (model, threshold, reach) = ladder_choice(env, db);
-	// Read-only here, and `open` would create the file — a box with no
-	// savefile has nowhere to keep one, and the stem rung stands alone
-	let sidecar = (!env.db_path.is_empty())
-		.then(|| Sidecar::open(&env.db_path, &model).ok())
-		.flatten();
+	// A model nothing was embedded under yet has no floats, and the stem
+	// rung stands alone — the same answer an empty file gives, since an
+	// empty file has no rows either.
+	let sidecar = Sidecar::open(&env.vectors, &model).ok();
 
 	// Snapshot the projection, then cluster without the lock.
 	//
@@ -3288,7 +3282,7 @@ mod tests {
 			hear_key: None,
 			hear_budget: 32,
 			blob_max: DEFAULT_BLOB_MAX,
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.to_path_buf(),
 		}
 	}
 
@@ -4550,7 +4544,7 @@ mod tests {
 	fn a_settled_sweep_skips_the_ladder_and_a_reload_never_does() {
 		let dir = scratch("settled");
 		let env = PassEnv {
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			..Default::default()
 		};
 		let mut db = DB::default();
@@ -4663,7 +4657,7 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
-		let sidecar = Sidecar::open(&env.db_path, near::SIDECAR)
+		let sidecar = Sidecar::open(&env.vectors, near::SIDECAR)
 			.unwrap()
 			.path()
 			.to_path_buf();
@@ -4689,7 +4683,7 @@ mod tests {
 		assert_eq!(p.vectored, 2, "both, from nothing: {p:?}");
 		let db_r = db.rlock();
 		let index = db_r.vec_index(near::SIDECAR).unwrap();
-		let reader = Sidecar::open(&env.db_path, near::SIDECAR).unwrap();
+		let reader = Sidecar::open(&env.vectors, near::SIDECAR).unwrap();
 		let mut row = vec![0f32; index.dim as usize];
 		for b3 in index.offsets.keys() {
 			assert!(
@@ -4726,7 +4720,7 @@ mod tests {
 
 		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2, "{p:?}");
-		let file = smuni::vectors::VectorFile::beside(&env.db_path, near::SIDECAR).path;
+		let file = smuni::vectors::VectorFile::in_dir(&env.vectors, near::SIDECAR).path;
 		let ino = Gen::of(&file, 0).ino;
 		if ino == 0 {
 			return; // a platform that cannot name a file writes no mark to lose
@@ -4758,7 +4752,7 @@ mod tests {
 	fn dead_sidecar(name: &str, live_rows: usize) -> (PassEnv, LockedAtomic<DB>, u64) {
 		let dir = scratch(name);
 		let env = PassEnv {
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			..Default::default()
 		};
 		let row = smuni::vectors::row_bytes(embed("a").len() as u32) as u64;
@@ -4799,7 +4793,7 @@ mod tests {
 	fn a_sidecar_gone_mostly_dead_is_rewritten_and_every_vector_still_reads() {
 		let live_rows = (COMPACT_DEAD_MIN / 512 + 1) as usize;
 		let (env, db, row) = dead_sidecar("compact", live_rows);
-		let path = Sidecar::open(&env.db_path, near::SIDECAR)
+		let path = Sidecar::open(&env.vectors, near::SIDECAR)
 			.unwrap()
 			.path()
 			.to_path_buf();
@@ -4809,7 +4803,7 @@ mod tests {
 		let was: BTreeMap<B3, Vec<f32>> = {
 			let db = read_db(&db);
 			let index = db.vec_index(near::SIDECAR).unwrap();
-			let sidecar = Sidecar::open(&env.db_path, near::SIDECAR).unwrap();
+			let sidecar = Sidecar::open(&env.vectors, near::SIDECAR).unwrap();
 			let mut buf = vec![0f32; index.dim as usize];
 			index
 				.offsets
@@ -4826,14 +4820,15 @@ mod tests {
 		let after = std::fs::metadata(&path).unwrap().len();
 		assert_eq!(after, live_rows as u64 * row, "only the live rows are left");
 		assert!(after < before);
-		assert!(
-			!std::path::Path::new(&format!("{}.compacting", env.db_path)).exists(),
-			"nothing half-written left beside it"
-		);
+		let left: Vec<String> = std::fs::read_dir(&env.vectors)
+			.unwrap()
+			.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+			.collect();
+		assert_eq!(left.len(), 1, "one sidecar, nothing half-written: {left:?}");
 		{
 			let db_r = read_db(&db);
 			let index = db_r.vec_index(near::SIDECAR).unwrap();
-			let sidecar = Sidecar::open(&env.db_path, near::SIDECAR).unwrap();
+			let sidecar = Sidecar::open(&env.vectors, near::SIDECAR).unwrap();
 			let mut buf = vec![0f32; index.dim as usize];
 			assert_eq!(index.offsets.len(), live_rows);
 			for (b3, at) in index.offsets.iter() {
@@ -4863,7 +4858,7 @@ mod tests {
 		);
 		// A tidy file is not worth tidying again
 		assert!(!compact_sidecar(&env, &db, near::SIDECAR));
-		std::fs::remove_dir_all(std::path::Path::new(&env.db_path).parent().unwrap()).ok();
+		std::fs::remove_dir_all(&env.vectors).ok();
 	}
 
 	/// **The offsets reach the durable row in the step the rename does.**
@@ -4878,7 +4873,7 @@ mod tests {
 	fn a_compaction_makes_its_offsets_durable_before_the_pass_ends() {
 		let dir = scratch("compact_durable");
 		let env = PassEnv {
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			..Default::default()
 		};
 		let spine_path = dir.join("lanli.spine.redb");
@@ -4954,7 +4949,7 @@ mod tests {
 			live as u64 * row,
 			"written down at the new length"
 		);
-		let file = smuni::vectors::VectorFile::beside(&env.db_path, near::SIDECAR).path;
+		let file = smuni::vectors::VectorFile::in_dir(&env.vectors, near::SIDECAR).path;
 		assert!(
 			index.generation_stands(&file),
 			"and the file at the path is the one it names"
@@ -4971,7 +4966,7 @@ mod tests {
 		// the share says yes, but there is nothing there worth the copy
 		let (env, db, _) =
 			dead_sidecar("compact_small", (COMPACT_DEAD_MIN / 512 / 100) as usize);
-		let path = Sidecar::open(&env.db_path, near::SIDECAR)
+		let path = Sidecar::open(&env.vectors, near::SIDECAR)
 			.unwrap()
 			.path()
 			.to_path_buf();
@@ -4981,7 +4976,7 @@ mod tests {
 			"not worth it yet"
 		);
 		assert_eq!(std::fs::metadata(&path).unwrap().len(), before);
-		std::fs::remove_dir_all(std::path::Path::new(&env.db_path).parent().unwrap()).ok();
+		std::fs::remove_dir_all(&env.vectors).ok();
 	}
 
 	/// A model is a household's choice, and swapping one used to leave its
@@ -4991,13 +4986,13 @@ mod tests {
 	fn a_sidecar_no_model_names_any_more_is_dropped() {
 		let dir = scratch("stale_vec");
 		let env = PassEnv {
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			embed_model: "fake-embed".into(),
 			..Default::default()
 		};
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let file_of = |model: &str| {
-			Sidecar::open(&env.db_path, model)
+			Sidecar::open(&env.vectors, model)
 				.unwrap()
 				.path()
 				.to_path_buf()
@@ -5055,7 +5050,7 @@ mod tests {
 		const LIVE: usize = 20_000;
 		let dir = scratch("measured");
 		let env = PassEnv {
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			blob_max: DEFAULT_BLOB_MAX,
 			..Default::default()
 		};
@@ -5088,7 +5083,7 @@ mod tests {
 		assert_eq!(stats.vectored, HELD as u64);
 
 		// P12's gate: the read guard the queue is composed under
-		let reach = Sidecar::open(&env.db_path, near::SIDECAR).unwrap().reach();
+		let reach = Sidecar::open(&env.vectors, near::SIDECAR).unwrap().reach();
 		let at = Instant::now();
 		let queued = {
 			let db = read_db(&db);
@@ -5100,7 +5095,7 @@ mod tests {
 		let hold = at.elapsed();
 		assert_eq!(queued, 0, "an unchanged corpus queues nothing");
 
-		let sidecar = Sidecar::open(&env.db_path, near::SIDECAR)
+		let sidecar = Sidecar::open(&env.vectors, near::SIDECAR)
 			.unwrap()
 			.path()
 			.to_path_buf();
@@ -5224,7 +5219,7 @@ mod tests {
 		let dir = scratch("idle");
 		let env = PassEnv {
 			media: Some("http://127.0.0.1:1".into()), // never dialed
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			..Default::default()
 		};
 		// A stem family: fourteen renames of one resume, different bytes

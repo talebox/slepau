@@ -914,7 +914,7 @@ fn every_landed_blob_verifies_against_its_address_and_fans_out() {
 	);
 
 	let fan = box_.file(&format!(
-		"media/blobs/{}/{}/{}",
+		"kurji/blobs/{}/{}/{}",
 		&hash[0..2],
 		&hash[2..4],
 		hash

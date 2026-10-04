@@ -1294,7 +1294,7 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 		std::fs::create_dir_all(&dir).unwrap();
 		let env = PassEnv {
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			..Default::default()
 		};
 
@@ -1806,7 +1806,7 @@ mod tests {
 		std::fs::remove_dir_all(&dir).ok();
 		std::fs::create_dir_all(&dir).unwrap();
 		let env = PassEnv {
-			db_path: dir.join("db.json").to_string_lossy().into_owned(),
+			vectors: dir.clone(),
 			..Default::default()
 		};
 		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));

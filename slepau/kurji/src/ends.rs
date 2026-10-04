@@ -28,7 +28,7 @@ use common::{
 };
 use futures::future::join_all;
 use hyper::StatusCode;
-use kurji::{CACHE_FOLDER, MEDIA_FOLDER, MEDIA_XACCEL};
+use kurji::{MEDIA_XACCEL, cache_folder, media_folder};
 use log::info;
 use pool::{Pool, seal::Address};
 use serde::{Deserialize, Serialize};
@@ -766,9 +766,9 @@ fn accel_uri(path: &std::path::Path) -> Option<String> {
 /// in the blob store's fanout (`blobs/ab/cd/<hex>`) now, and nginx's
 /// `alias` maps everything after the location prefix, subdirs included.
 fn accel_uri_with(prefix: &str, path: &std::path::Path) -> Option<String> {
-	let rel = if let Ok(rel) = path.strip_prefix(MEDIA_FOLDER.as_str()) {
+	let rel = if let Ok(rel) = path.strip_prefix(media_folder()) {
 		format!("original/{}", rel.to_str()?)
-	} else if let Ok(rel) = path.strip_prefix(CACHE_FOLDER.as_str()) {
+	} else if let Ok(rel) = path.strip_prefix(cache_folder()) {
 		format!("cache/{}", rel.to_str()?)
 	} else {
 		return None;
@@ -873,7 +873,7 @@ async fn remove_media_files(
 	media: &Media,
 	pool: Option<&'static Pool>,
 ) -> Result<bool, DbError> {
-	let cache = std::path::Path::new(CACHE_FOLDER.as_str());
+	let cache = cache_folder();
 	let removes = media
 		.versions
 		.iter()
@@ -1306,7 +1306,7 @@ pub(crate) fn sanitize_filename(name: &str) -> String {
 /// Takes a spooled `.part` with it on drop — including the drop nobody
 /// writes code after: this handler's future dying with its client
 /// mid-stream. Every exit that isn't the happy one is a crash this cleans
-/// up at once instead of leaving up to a whole body in `MEDIA_FOLDER`
+/// up at once instead of leaving up to a whole body in [`crate::media_folder`]
 /// until the next boot's [`crate::db::def::clean_parts`] (the hardening
 /// plan's R3).
 ///
@@ -1369,7 +1369,7 @@ pub async fn media_post(
 	// with nothing to land still leaves only an entry the prune forgets.
 	crate::ingest::note_run(&db, &headers, &user_claims.user);
 
-	let path = std::path::Path::new(MEDIA_FOLDER.as_str());
+	let path = media_folder();
 	if !path.exists() {
 		tokio::fs::create_dir(&path).await.map_err(|e| {
 			(
@@ -1809,9 +1809,12 @@ mod tests {
 		}
 	}
 
-	/// A png owned by `alice`, with its original written to `MEDIA_FOLDER`
+	/// A png owned by `alice`, with its original written under
+	/// [`crate::media_folder`] — this process's own, once `init` below has
+	/// taken the home.
 	fn seed(db: &LockedAtomic<DB>, id: u64, shared: bool) -> MediaId {
-		// …which defaults to a path relative to the cwd, i.e. the source tree
+		// The home first: a read before `init` would land in the dev box's
+		// home instead of this process's.
 		crate::test_env::init();
 		// Keep test vreji logging out of the dev database
 		crate::test_env::log_db();
@@ -2140,7 +2143,7 @@ mod tests {
 		let data: Vec<u8> = vec![9, 8, 7, 6, 5, 4];
 		let b3 = FileMeta::from(&data).b3().unwrap();
 		// Sealed first, so the manifest is the record's by the time it exists
-		let spool = std::path::Path::new(MEDIA_FOLDER.as_str()).join("pool_spool.part");
+		let spool = media_folder().join("pool_spool.part");
 		fs::write(&spool, &data).unwrap();
 		let (address, _) = blobs::seal_spool(pool, &spool).unwrap();
 		fs::remove_file(&spool).unwrap();
@@ -2228,7 +2231,7 @@ mod tests {
 		let b3 = FileMeta::from(&data).b3().unwrap();
 
 		// B's door lands the same bytes: the store has them (A's), the temp stays
-		let temp = std::path::Path::new(MEDIA_FOLDER.as_str()).join("b_door.part");
+		let temp = media_folder().join("b_door.part");
 		fs::write(&temp, &data).unwrap();
 		let landing = blobs::land(&temp, &b3).unwrap();
 
@@ -2446,7 +2449,7 @@ mod tests {
 	}
 
 	/// An upload lands in the content-addressed store: fanout path, the
-	/// full hash on the record, nothing flat in `MEDIA_FOLDER`.
+	/// full hash on the record, nothing flat in [`crate::media_folder`].
 	#[tokio::test]
 	async fn upload_lands_in_the_blob_store() {
 		crate::test_env::init();
@@ -2490,9 +2493,7 @@ mod tests {
 		);
 		assert_eq!(media.original_path(), blob);
 		assert!(
-			!std::path::Path::new(MEDIA_FOLDER.as_str())
-				.join(media.id.to_quint())
-				.exists(),
+			!media_folder().join(media.id.to_quint()).exists(),
 			"nothing lands flat anymore"
 		);
 	}
@@ -2634,11 +2635,11 @@ mod tests {
 		);
 	}
 
-	/// Every `.part` in `MEDIA_FOLDER` whose bytes start with `mark` —
+	/// Every `.part` in [`crate::media_folder`] whose bytes start with `mark` —
 	/// the only way to tell this test's spool from a parallel test's, since
 	/// the folder is one for the whole binary and the name is a minted id.
 	fn spools_of(mark: &[u8]) -> Vec<std::path::PathBuf> {
-		fs::read_dir(MEDIA_FOLDER.as_str())
+		fs::read_dir(media_folder())
 			.expect("the media folder is there")
 			.filter_map(|e| e.ok())
 			.map(|e| e.path())
@@ -2651,7 +2652,7 @@ mod tests {
 	/// future is dropped where it stands — no error path runs, no line
 	/// after the `await` executes — so only a drop-guard can take the
 	/// spool with it. Up to a whole 200 MB body used to sit in
-	/// `MEDIA_FOLDER` until the next boot's `clean_parts`.
+	/// [`crate::media_folder`] until the next boot's `clean_parts`.
 	#[tokio::test]
 	async fn an_aborted_upload_leaves_no_part_behind() {
 		crate::test_env::init();
@@ -2828,13 +2829,13 @@ mod tests {
 			))
 		);
 		// Cache artifacts stay flat under their own root
-		let artifact = std::path::Path::new(CACHE_FOLDER.as_str()).join("movog_dadab");
+		let artifact = cache_folder().join("movog_dadab");
 		assert_eq!(
 			accel_uri_with("/_media/", &artifact),
 			Some("/_media/cache/movog_dadab".into())
 		);
 		// A name we can't vouch for streams instead
-		let part = std::path::Path::new(MEDIA_FOLDER.as_str()).join("babab_dabab.part");
+		let part = media_folder().join("babab_dabab.part");
 		assert_eq!(accel_uri_with("/_media/", &part), None);
 		// Outside both roots: never
 		assert_eq!(
@@ -3637,8 +3638,7 @@ mod tests {
 		// the probe the record is planned from, then the add.
 		let at = Instant::now();
 		let b3 = BlobHash::from(blake3::hash(&data));
-		let temp =
-			std::path::Path::new(MEDIA_FOLDER.as_str()).join(format!("{}.part", b3.hex()));
+		let temp = media_folder().join(format!("{}.part", b3.hex()));
 		fs::create_dir_all(temp.parent().unwrap()).unwrap();
 		fs::write(&temp, &data).unwrap();
 		blobs::settle(&blobs::land(&temp, &b3).unwrap()).unwrap();

@@ -132,7 +132,7 @@ impl Device {
 	///
 	/// An admin listing devices is looking for a phone they don't recognise,
 	/// which the key's short name answers. The endpoint is a capability URL,
-	/// and `keys/push.json` is the one place it belongs.
+	/// and the box's `push.json` is the one place it belongs.
 	fn unlisted(&self) -> Self {
 		Self {
 			push: None,

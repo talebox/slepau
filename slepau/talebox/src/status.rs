@@ -29,7 +29,7 @@ pub struct StatusArgs {
 	/// test lane asserts on instead of parsing a table.
 	#[arg(long)]
 	pub json: bool,
-	/// Where this box's activity log lives (default: $DB_PATH_LOG).
+	/// Where this box's activity log lives (default: <this box's home>/vreji).
 	#[arg(long, value_name = "DIR")]
 	pub log: Option<PathBuf>,
 }
@@ -49,14 +49,9 @@ pub fn run(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
 		);
 		return Ok(());
 	}
-	// `common::sonnerie::db()` reads `DB_PATH_LOG` through a `lazy_static`,
-	// and nothing in this process has touched it yet. Set it, because first
-	// boot moves the data dir's paths into the environment *in-process*: a
-	// fresh shell would otherwise look wherever the repo's default points
-	// and report a busy federation as a box with no records — a wrong
-	// answer, which is worse than an error. Same trap `doc::resolve` names.
-	// Still single-threaded here: the CLI hasn't spawned anything yet.
-	unsafe { std::env::set_var("DB_PATH_LOG", &dir) };
+	// `common::sonnerie::db()` reads the log's folder per call, and the
+	// folder is the home's now, so there is nothing to move into the
+	// environment: a fresh shell and a found box resolve the same one.
 
 	let status = vreji::fed::status(&common::sonnerie::db(), common::utils::get_secs());
 	match args.json {
@@ -67,11 +62,7 @@ pub fn run(args: StatusArgs) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Where the log actually is, in the order a box knows it: the flag a human
-/// typed, the environment a config file set, and then the data dir first
-/// boot put it in (`<TALEBOX_DATA>/vreji_db`, which is the one
-/// `first_boot::default_config` writes).
+/// typed, and then the home's own `vreji/` ([`common::sonnerie::log_dir`]).
 fn log_dir(flag: Option<PathBuf>) -> PathBuf {
-	flag
-		.or_else(|| std::env::var_os("DB_PATH_LOG").map(PathBuf::from))
-		.unwrap_or_else(|| crate::first_boot::data_dir().join("vreji_db"))
+	flag.unwrap_or_else(common::sonnerie::log_dir)
 }

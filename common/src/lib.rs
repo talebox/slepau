@@ -1,8 +1,5 @@
-use serde::{Deserialize, Serialize};
-
 pub mod alloc;
 pub mod blob;
-pub mod cache;
 pub mod client_ip;
 pub mod conf;
 pub mod error;
@@ -10,6 +7,11 @@ pub mod federation;
 pub mod fenced;
 pub mod gossip;
 pub mod household;
+/// **Where a box writes** — [`home`], one environment read and every path
+/// derived from it. The reader itself lives in `pool` (the crate both this
+/// one and the pool's own command line sit above); this is the spelling
+/// every slepau and the node use.
+pub use pool::home;
 pub mod http;
 pub mod init;
 pub mod knobs;
@@ -30,9 +32,3 @@ pub mod tls;
 pub mod utils;
 pub mod vreji;
 pub mod wire;
-
-#[derive(Serialize, Deserialize, Default, Debug)]
-#[serde(default)]
-pub struct Cache {
-	pub last_backup: u64,
-}

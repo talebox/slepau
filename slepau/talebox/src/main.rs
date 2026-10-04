@@ -102,28 +102,26 @@ fn main() {
 				std::process::exit(1);
 			}
 		},
-		// Synchronous like `doc`: a stopped box's file, no runtime. `node_env`
-		// so the verbs find *this box's* spine, never the cwd's.
+		// Synchronous like `doc`: a stopped box's file, no runtime. The
+		// spine is the home's own, so the verbs find *this box's* one from
+		// any shell.
 		Some(Cmd::Spine(args)) => {
-			first_boot::node_env();
 			if let Err(err) = spine::run(args) {
 				eprintln!("{err}");
 				std::process::exit(1);
 			}
 		},
 		// The same, for the one file every service on the box reads its
-		// settings from. `node_env` for the same reason: `KNOBS_PATH` sits
-		// beside *this box's* pool.
+		// settings from: `knobs.json` is flat in the home, beside the pool.
 		Some(Cmd::Settings(args)) => {
-			first_boot::node_env();
 			if let Err(err) = settings::run(args) {
 				eprintln!("{err}");
 				std::process::exit(1);
 			}
 		},
 		Some(Cmd::Pool(cmd)) => {
-			// The exit hatch works on this box's own pool, not the cwd's.
-			first_boot::node_env();
+			// The exit hatch works on this box's own pool, not the cwd's:
+			// `pool::cli`'s defaults are the home's.
 			match pool::cli::run(cmd) {
 				Ok(drilled) => record_drill(drilled.map(|report| report.vreji())),
 				Err(err) => {

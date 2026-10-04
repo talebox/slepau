@@ -60,7 +60,7 @@ nu -c 'source scripts/source.nu; fed down'
 |---|---|---|---|
 | Wire protocol | `SocketMessage`/`MessageType` + text/brotli codec, incl. `op`/`base` omission | `client/src/proto.rs` tests | ✅ |
 | Socket loop | `reply`/`encode`/`decode`/`handle_resource`: broadcast filtering, echo-skip, user scoping, brotli | `common/src/socket.rs` tests | ✅ |
-| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | each service's `src/socket.rs` tests | ✅ chunk, kurji, samn, zarci — n/a vreji |
+| Service dispatch | Resource parsing, access control, DB mutation, notify fan-out | each service's `src/socket.rs` tests | ✅ chunk, kurji, lanli, samn, tavla, zarci — n/a vreji |
 | Journaled writes | Op-id dedupe ring, client-minted creates, `IdTaken`, fast-forward, conflict copies, readers refused | `chunk/src/db/ops.rs` + `chunk/src/socket.rs` tests | ✅ |
 | Client journal | FIFO, coalescing (oldest base, newest value, creates stay creates), every outcome clears, kill -9 + torn-record replay, compaction | `client/src/journal.rs` tests | ✅ |
 | Client cache | Persist/reopen, corrupt file degrades to empty, optimistic overlay flags pending | `client/src/cache.rs` tests | ✅ |

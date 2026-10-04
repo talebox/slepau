@@ -31,6 +31,7 @@
 //! | [`doc`] | the record's CLI — show, sign, push, checkout |
 //! | [`first_boot`] | the terminal ceremony that turns a binary into a box |
 //! | [`heal`] | the pool's maintenance pass |
+//! | [`pair`] | the door a pair code points at: `/pair`, public and script-free |
 //! | [`release`] | the release lane this box serves to its peers |
 //! | [`spine`] | `talebox spine` — a stopped box's tables, inspected |
 //! | [`status`] | `talebox status` — the merged `fed/*` view |
@@ -43,6 +44,7 @@ pub mod doc;
 pub mod fed;
 pub mod first_boot;
 pub mod heal;
+pub mod pair;
 pub mod release;
 pub mod serve;
 pub mod settings;

@@ -56,9 +56,10 @@ export def dacru_out_dir [target: string = ""]: nothing -> string {
 # rebuilds without it (and vice versa) rather than calling it up to date.
 #
 # Env: `load_env` only — the UI build consumes REGEX_* (regex.toml) and
-# APP_VERSION/APP_BUILD_TIME, full stop. The prod/dev service config
-# (K_FAMILY, POOL_*, DB_*) is irrelevant to parcel, so `load_env_prod` is
-# wrong here: it would load service config the build never reads. Calling
+# APP_VERSION/APP_BUILD_TIME, full stop. The service config `load_env_prod`
+# would set — the box's home and the keys and pools under it
+# (docs/data_dir.md) — is irrelevant to parcel, so it is wrong here: it would
+# load config the build never reads. Calling
 # this from a dev or stack flow is therefore safe — nothing flavor-specific
 # leaks into `$env`.
 # The island lint (web/lint_islands.js): a cross-island <Link>/navigate()

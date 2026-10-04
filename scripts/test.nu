@@ -740,7 +740,7 @@ export def "test fed" [
 		let was = (fed_epoch $t south --profile $lane.profile)
 		# `doc sign` with no `--file`: the doc in force, re-signed — nothing
 		# changes and the epoch goes up by one, the fence and nothing but it.
-		fed_cli $lane.profile doc sign ...(fed_flags $t north) | ignore
+		with-env {TALEBOX_DATA: (fed_home $t north)} { fed_cli $lane.profile doc sign | ignore }
 		let want = $was + 1
 		let fenced = (fed_until --within (wire_round) {
 			(fed_epoch $t south --profile $lane.profile) >= $want
@@ -777,7 +777,7 @@ export def "test fed" [
 			let page = (fed_req $"($lane.nodes.south.door)/f/" | get body | from json)
 			($page.families | any {|f| $f.key == $root and $f.epoch >= $want })
 		})
-		fed_cli $lane.profile doc sign ...(fed_flags $t south) | ignore
+		with-env {TALEBOX_DATA: (fed_home $t south)} { fed_cli $lane.profile doc sign | ignore }
 		let want_south = (fed_epoch $t south --profile $lane.profile)
 		let reached_north = (fed_until --within (wire_round) {
 			let page = (fed_req $"($lane.nodes.north.door)/f/" | get body | from json)
@@ -923,7 +923,7 @@ export def "test fed" [
 		let live_at = ($live | get boxes | get $mover_name | get at)
 		let dead = ($live | merge {boxes: ($live.boxes | merge {($mover_name): ($live.boxes | get $mover_name | update at ["http://127.0.0.1:1"])})})
 		$dead | to toml | save --force $dead_file
-		fed_cli $lane.profile doc sign "--file" $dead_file ...(fed_flags $t $dialer) | ignore
+		with-env {TALEBOX_DATA: (fed_home $t $dialer)} { fed_cli $lane.profile doc sign "--file" $dead_file | ignore }
 		let dead_epoch = (fed_epoch $t $dialer --profile $lane.profile)
 		let delivered = (fed_until --within (wire_round) {
 			(fed_epoch $t $mover --profile $lane.profile) >= $dead_epoch
@@ -965,7 +965,7 @@ export def "test fed" [
 		let back_body = ($back | merge {boxes: ($back.boxes | merge {($mover_name): ($back.boxes | get $mover_name | update at $live_at)})})
 		let back_file = $"($t)/ceremony/address-back.toml"
 		$back_body | to toml | save --force $back_file
-		fed_cli $lane.profile doc sign "--file" $back_file ...(fed_flags $t $dialer) | ignore
+		with-env {TALEBOX_DATA: (fed_home $t $dialer)} { fed_cli $lane.profile doc sign "--file" $back_file | ignore }
 		let restored = (fed_until --within (wire_round) {
 			(fed_epoch $t $mover --profile $lane.profile) > $dead_epoch
 		})
@@ -1243,9 +1243,10 @@ def fed_walk_2 [lane: record]: nothing -> int {
 		$"($FED_USER) at ($north.door)")
 
 	# The other household never heard of this user — its auth DB is its own —
-	# and serves the request anyway, because the family's `K_PUBLIC` verifies
-	# the token offline. The anonymous 403 beside it is what makes the 200 mean
-	# "the token was read" rather than "this door lets everybody in".
+	# and serves the request anyway, because the family's `public.k`
+	# (`<home>/public.k`) verifies the token offline. The anonymous 403 beside
+	# it is what makes the 200 mean "the token was read" rather than "this door
+	# lets everybody in".
 	let anon = (fed_read $south.door)
 	let away = (fed_read $south.door --cookie $session)
 	$bad = $bad + (fed_check "…and verifies at the other household: verification is local"
@@ -1492,9 +1493,9 @@ def fed_walk_5 [lane: record, pen: string]: nothing -> int {
 		$"the Pi on :($pi.ports.web), north and south dark")
 
 	# **Verification is local.** The Pi's auth DB never heard of this user and
-	# there is no auth to ask; the family's `K_PUBLIC` is on every box, so the
-	# token reads. The anonymous 403 beside it is what makes the 200 mean "the
-	# token was verified" rather than "this door lets everybody in".
+	# there is no auth to ask; the family's `public.k` is in every box's home,
+	# so the token reads. The anonymous 403 beside it is what makes the 200
+	# mean "the token was verified" rather than "this door lets everybody in".
 	let anon = (fed_read $pi.door)
 	let camper = (fed_read $pi.door --cookie $session)
 	$bad = $bad + (fed_check "a token minted at home verifies at the campsite, offline"

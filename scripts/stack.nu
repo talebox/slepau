@@ -20,7 +20,7 @@ use weather.nu [weather_spawn, weather_stop, weather_ports]
 # lane whose leftovers nothing can find (the `.tmp/app_e2e` hole was real).
 export def lanes []: nothing -> record {
 	{
-		dev: {home: ".tmp/run", run: ".tmp/run", ports: "dev"}
+		dev: {home: ".tmp/dev", run: ".tmp/dev/run", ports: "dev"}
 		stack: {home: ".tmp/app_stack", run: ".tmp/app_stack/logs", ports: "stack"}
 		# The pixels lane (`web/e2e/pixels/shoot.mjs`) raises its stack at the
 		# **main checkout's** `.tmp/pixels/stack` — resolved from git, so the
@@ -71,27 +71,16 @@ def stack_dead_record [
 		error make {msg: $"the dead record never replaced '($node)' — the doc spelling drifted"}
 	}
 	$body | save --force $"($t)/dead.doc.toml"
-	let args = [
-		doc sign --file $"($t)/dead.doc.toml"
-		--pool $scratch
-		--k-family $"($t)/family.k"
-		--k-node $"($t)/node.k"
-		--k-root $"($t)/root.k"
-		--k-root-pub $"($t)/root.pub"
-	]
-	let r = (^$exe ...$args | complete)
+	# `--pool` is the one flag kept: this signs a **second** record in a
+	# scratch pool, with the lane's own keys read off `$t` as the home.
+	let args = [doc sign --file $"($t)/dead.doc.toml" --pool $scratch]
+	let r = (with-env {TALEBOX_DATA: $t} { ^$exe ...$args | complete })
 	if $r.exit_code != 0 {
 		error make {msg: $"`talebox doc sign --file` (the dead record) failed \(($r.exit_code)\):\n($r.stdout)($r.stderr)"}
 	}
 	# …and the live record moves one epoch ahead of it, so a client that
 	# cached the dead one moves forward at reunion instead of holding still.
-	let grew = (^$exe doc sign
-		--pool $"($t)/pool"
-		--k-family $"($t)/family.k"
-		--k-node $"($t)/node.k"
-		--k-root $"($t)/root.k"
-		--k-root-pub $"($t)/root.pub"
-		| complete)
+	let grew = (with-env {TALEBOX_DATA: $t} { ^$exe doc sign | complete })
 	if $grew.exit_code != 0 {
 		error make {msg: $"`talebox doc sign` (the live record) failed \(($grew.exit_code)\):\n($grew.stdout)($grew.stderr)"}
 	}
@@ -122,17 +111,11 @@ def stack_family [
 	node: string
 ]: nothing -> record {
 	let exe = $"($root)/target/($profile)/talebox"
-	# The flags name the pool and every key explicitly, so no dev-shell
-	# default can leak in; `TALEBOX_ADDR` is the one dialable address.
-	let args = [
-		doc init --household stack
-		--pool $"($t)/pool"
-		--k-family $"($t)/family.k"
-		--k-node $"($t)/node.k"
-		--k-root $"($t)/root.k"
-		--k-root-pub $"($t)/root.pub"
-	]
-	let r = (with-env {TALEBOX_ADDR: $node} { ^$exe ...$args | complete })
+	# `TALEBOX_DATA` is the whole environment now: the box's home decides its
+	# pool and every key under it (docs/data_dir.md), so the explicit flags are
+	# gone. `TALEBOX_ADDR` is the one dialable address.
+	let args = [doc init --household stack]
+	let r = (with-env {TALEBOX_DATA: $t, TALEBOX_ADDR: $node} { ^$exe ...$args | complete })
 	if $r.exit_code != 0 {
 		error make {msg: $"`talebox doc init` failed \(($r.exit_code)\):\n($r.stdout)($r.stderr)"}
 	}
@@ -188,36 +171,12 @@ export def stack_dir []: nothing -> string { $env.PWD | path join (lanes).stack.
 # The stack lane's ports: `{auth: 4121, …, web: 4120, nginx: 8123}`.
 export def stack_ports []: nothing -> record { route_ports "stack" }
 
-# The keys a throwaway stack seals into — all under `$t`, never the repo's
-# real `keys/`, which config/dev.toml would otherwise point them at.
-#
-# The files beside the keys go with them: auth *writes* `devices.json` and
-# `revoked.json` (its DB projected, at boot and on every login), and every
-# slepau re-reads them by mtime. Left at their `keys/` defaults, a lane's
-# auth would overwrite the dev lane's registry with its own seed users, and
-# the dev box would forget every device it had enrolled until its next
-# restart — a mount then gets "the device isn't enrolled here" every quarter
-# hour. Same list as the `tests/it` node harness (`node/mod.rs`).
-def stack_keys [t: string]: nothing -> record {
-	{
-		K_PUBLIC: $"($t)/public.k"
-		K_SECRET: $"($t)/secret.k"
-		K_FAMILY: $"($t)/family.k"
-		K_NODE: $"($t)/node.k"
-		# Sessions are box-key-signed against the record in force, and every
-		# service verifies against the root public half — a lane that signed
-		# its own record but handed the services no root refused every
-		# session (and auth panicked minting the first).
-		K_ROOT: $"($t)/root.k"
-		K_ROOT_PUB: $"($t)/root.pub"
-		REVOKED_PATH: $"($t)/revoked.json"
-		REVOKED_CARRY_PATH: $"($t)/revoked.carry.json"
-		DEVICES_PATH: $"($t)/devices.json"
-		PUSH_PATH: $"($t)/push.json"
-		# Unset, the default is a bare relative `pocket`, and the dev shell's
-		# own `.tmp/pocket` would be inherited.
-		POCKET_DIR: $"($t)/pocket"
-	}
+# The one path a stack's boxes need: their own home. Every key, registry and
+# folder is that home plus a name (docs/data_dir.md) — `common::home` derives
+# them — so a row per path was both redundant and a second answer to where the
+# box lives.
+def lane_home [t: string]: nothing -> record {
+	{TALEBOX_DATA: $t}
 }
 
 # **The household's clock** (`common::household`, config/knobs.toml
@@ -233,20 +192,13 @@ def house_env []: nothing -> record {
 }
 
 # One service, out of a temp dir. `RATE_LIMIT_FACTOR` is effectively off: a
-# suite drives a stack harder than a family does.
-def one_env [name: string, port: int, t: string, keys: record]: nothing -> record {
+# suite drives a stack harder than a family does. The home row carries the
+# pool, the log and every registry (docs/data_dir.md).
+def one_env [port: int, keys: record]: nothing -> record {
 	$keys | merge {
 		SOCKET: $"127.0.0.1:($port)"
 		URL: $"http://localhost:($port)"
-		DB_PATH: $"($t)/($name).db.json"
-		DB_PATH_LOG: $"($t)/vreji_($name)"
 		RATE_LIMIT_FACTOR: "1000"
-		# The per-service stack must seal and read the record in *its own*
-		# pool: sessions are box-key-signed against the record in force, and
-		# without this the caller's ambient `POOL_FOLDER` (the dev shell's
-		# `.tmp/pool`) leaks in — the lane's auth then verifies against the
-		# dev family and the stack's own record goes unread.
-		POOL_FOLDER: $"($t)/pool"
 		POOL_HOUSEHOLD: "stack"
 	} | merge (house_env)
 }
@@ -261,19 +213,19 @@ export def node_slepau []: nothing -> list<string> {
 	| get name
 }
 
-# The per-service half of the one binary's environment — sockets and urls
-# for every carried slepau, db paths under `home` for the ones that keep
-# one. **The one copy of this table in nu** (docs/dedup_2026-08-30.md,
-# item 1.1): `node_env` below and fed.nu's `fed_env` both build on it, so
-# a new slepau lands in every lane by being marked in routes.toml, once.
-# The tavla hole this closes was real: three lanes missing `TAVLA_SOCKET`
-# had two boxes fighting over the compiled-in `:4000`.
+# The per-service half of the one binary's environment — a socket and a url
+# for every carried slepau, and the box's home for all of them. **The one copy
+# of this table in nu** (docs/dedup_2026-08-30.md, item 1.1): `node_env` below
+# and fed.nu's `fed_env` both build on it, so a new slepau lands in every lane
+# by being marked in routes.toml, once. The tavla hole this closes was real:
+# three lanes missing `TAVLA_SOCKET` had two boxes fighting over the
+# compiled-in `:4000`.
 #
-# vreji's records are sonnerie's, and tavla's savefiles are markdown under
-# its own data folder — neither has a db of its own. tavla's debug default
-# is the repo-wide .tmp/tavla, which no lane may share.
+# Every path a service keeps is `home` plus a name (docs/data_dir.md): its
+# spine is `<home>/<svc>.spine.redb`, kurji's originals are `<home>/kurji/` and
+# its renders `<home>/cache/kurji/`, tavla's transcripts `<home>/tavla/`.
 export def node_service_env [home: string, ports: record]: nothing -> record {
-	mut e = {}
+	mut e = {TALEBOX_DATA: $home}
 	for name in (node_slepau) {
 		let p = ($name | str uppercase)
 		let port = ($ports | get $name)
@@ -281,19 +233,8 @@ export def node_service_env [home: string, ports: record]: nothing -> record {
 			$"($p)_SOCKET": $"127.0.0.1:($port)"
 			$"($p)_URL": $"http://localhost:($port)"
 		})
-		if $name not-in [vreji tavla] {
-			$e = ($e | merge {
-				$"($p)_DB_PATH": $"($home)/($name).db.json"
-			})
-		}
 	}
-	# kurji's two folders keep their `media` *values* — the rename moved the
-	# prefix, never a path (config/talebox/*.toml says why at length).
-	$e | merge {
-		TAVLA_DATA_FOLDER: $"($home)/tavla"
-		KURJI_MEDIA_FOLDER: $"($home)/media"
-		KURJI_CACHE_FOLDER: $"($home)/media_cache"
-	}
+	$e
 }
 
 # The one binary carrying the same routers on the same ports. Per-service
@@ -301,8 +242,6 @@ export def node_service_env [home: string, ports: record]: nothing -> record {
 # {NAME}).
 def node_env [t: string, root: string, keys: record, ports: record]: nothing -> record {
 	$keys | merge {
-		POOL_FOLDER: $"($t)/pool"
-		DB_PATH_LOG: $"($t)/vreji_node"
 		TALEBOX_WEB_SOCKET: $"127.0.0.1:($ports.web)"
 		TALEBOX_WEB_DIST: $"($root)/web/dist"
 		TALEBOX_FIRST_BOOT: "0"
@@ -535,12 +474,13 @@ export def "stack up" [
 	rm -rf $t
 	mkdir $t
 	lease_mark $t $lease
-	nginx render stack --out $t --web $"($root)/web/dist" --media-dir $"($t)/media" --media-cache-dir $"($t)/media_cache" --quiet
-	mkdir ...($names | each {|n| $"($t)/vreji_($n)" }) $"($t)/vreji_node" $"($t)/media" $"($t)/media_cache"
+	nginx render stack --out $t --web $"($root)/web/dist" --media-dir $"($t)/kurji" --media-cache-dir $"($t)/cache/kurji" --quiet
 
-	let keys = (stack_keys $t)
-	with-env $keys { ^$"($root)/target/($profile)/gen_key" }
-	print $"[(($label))] keys + dirs ready"
+	# One row: the lane's home. The log, the media and the pool are created by
+	# the first boot that needs them (docs/data_dir.md).
+	let home_env = (lane_home $t)
+	with-env $home_env { ^$"($root)/target/($profile)/gen_key" }
+	print $"[(($label))] keys ready"
 
 	# The stack's family: a real root key and a signed record naming this
 	# door, so key-first clients boot from `TALEBOX_ROOT` + `TALEBOX_RECORD`
@@ -558,30 +498,24 @@ export def "stack up" [
 
 	let logs = $"($t)/logs"
 	if $one_binary {
-		spawn_service "talebox" $logs (node_env $t $root $keys $ports) --profile $profile
+		spawn_service "talebox" $logs (node_env $t $root $home_env $ports) --profile $profile
 		print $"[($label)] one binary spawned \(web on :($ports.web)\)"
 	} else {
 		for name in $names {
-			# Per-service extras, the things no `{NAME}_{VAR}` convention can
-			# guess: kurji's two folders (MEDIA_XACCEL stays off, so nothing
-			# depends on sites/media.internal), and the librarian's one address —
-			# the per-service lane has no `*_URL` table (`node_service_env` is
-			# the one binary's), and a lanli with no `KURJI_URL` idles ("no facts
-			# to read") instead of erroring: the island would still be empty and
-			# nothing would say why.
+			# Per-service extras, the one thing no `{NAME}_{VAR}` convention can
+			# guess: the librarian's address. The per-service lane has no `*_URL`
+			# table (`node_service_env` is the one binary's), and a lanli with no
+			# `KURJI_URL` idles ("no facts to read") instead of erroring: the
+			# island would still be empty and nothing would say why. A tavla with
+			# no address for kurji cannot hand it the conversations' media
+			# references (`claims.rs`).
 			let extra = match $name {
-				"kurji" => { {MEDIA_FOLDER: $"($t)/media", CACHE_FOLDER: $"($t)/media_cache"} }
 				"lanli" => { {KURJI_URL: $"http://localhost:($ports.kurji)"} }
-				# tavla's savefiles are markdown under its own data folder, which no
-				# `*_DB_PATH` convention can name; without it the debug build falls
-				# back to the repo's `.tmp/tavla`, which every lane would share.
-				# `KURJI_URL` is the other half: a tavla with no address for kurji
-				# can't hand it the conversations' media references (`claims.rs`).
-				"tavla" => { {DATA_FOLDER: $"($t)/tavla", KURJI_URL: $"http://localhost:($ports.kurji)"} }
+				"tavla" => { {KURJI_URL: $"http://localhost:($ports.kurji)"} }
 				_ => { {} }
 			}
 			spawn_service $name $logs (
-				one_env $name ($ports | get $name) $t $keys | merge $extra
+				one_env ($ports | get $name) $home_env | merge $extra
 			) --profile $profile
 		}
 		print $"[($label)] services spawned \(($names | str join ', ')\)"

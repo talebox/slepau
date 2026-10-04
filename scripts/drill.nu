@@ -342,10 +342,11 @@ export def drill_screen_say [s: record]: nothing -> string {
 
 # The blob store, weighed: what kurji actually holds on disk. The delta
 # across a leg is how the drill says "nothing was duplicated" — a second
-# copy of a blob would be a second file. `media/` is KURJI_MEDIA_FOLDER's
-# value, which the rename left alone.
+# copy of a blob would be a second file. `kurji/blobs` is
+# `common::home::local("kurji")` (docs/data_dir.md), content-addressed two
+# nibbles deep.
 export def drill_store [home: string]: nothing -> record {
-	let dir = $"($home | path expand)/media/blobs"
+	let dir = $"($home | path expand)/kurji/blobs"
 	if not ($dir | path exists) { return {files: 0, bytes: 0} }
 	let rows = (drill_walk $dir)
 	{files: ($rows | length), bytes: ($rows | get size | math sum | default 0)}
@@ -354,7 +355,7 @@ export def drill_store [home: string]: nothing -> record {
 # Every blob the store holds, by name — the name *is* the blake3, so this
 # is the node's own list of what it has, read off the fanout.
 export def drill_blobs [home: string]: nothing -> list<string> {
-	let dir = $"($home | path expand)/media/blobs"
+	let dir = $"($home | path expand)/kurji/blobs"
 	if not ($dir | path exists) { return [] }
 	drill_walk $dir | get rel | each {|r| $r | path basename }
 }

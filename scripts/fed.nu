@@ -24,33 +24,42 @@
 #
 # ## What makes it a federation and not two boxes
 #
-# | key | shared? | why |
+# Each box has its own home (`fed_home`, the lane directory plus the box's
+# name), and every path below is that home plus a name (docs/data_dir.md).
+#
+# | file | shared? | why |
 # |---|---|---|
-# | `K_FAMILY` | shared | the family key **seals**; two of them and south can't read north's blobs |
-# | `K_ROOT` / `K_ROOT_PUB` | shared | the root key **signs the doc**; a doc signed under another root is a stranger's |
-# | `K_SECRET`/`K_PUBLIC` | shared | the service-token pair only; sessions are box-signed (`talebox-session-v1`, `iss = <box>`) and verified against the record in force |
-# | `K_NODE` | **per node** | the node key **signs heads** and proves the box on the wire; two nodes sharing one are one node with two addresses, and `Doc::check` refuses the doc outright |
+# | `family.k` | **copied into each home** | the family key **seals**; two of them and south can't read north's blobs |
+# | `root.k` / `root.pub` | **copied into each home** | the root key **signs the doc**; a doc signed under another root is a stranger's |
+# | `secret.k` / `public.k` | **copied into each home** | the service-token pair only; sessions are box-signed (`talebox-session-v1`, `iss = <box>`) and verified against the record in force |
+# | `node.k` | **minted per box** | the node key **signs heads** and proves the box on the wire; two nodes sharing one are one node with two addresses, and `Doc::check` refuses the doc outright |
 # | `POOL_HOUSEHOLD` | **per node** | the unit a number on `facts`/`blobs` counts — two boxes under one roof are one fire, so `blobs = 2` over one household can never be satisfied |
 # | `TALEBOX_STAGE` | **the Pi's alone** | shared-stage mode is one box's local posture, not a field the record grants; on a household it would set `Pen::Stage` and stop it sealing its own notes |
-# | `REVOKED_PATH` / `DEVICES_PATH` / `PUSH_PATH` / `POCKET_DIR` | **per node** | auth's projections and the gossip spool — what a *box* knows about devices and revocations. Shared, the file would carry what the wire is supposed to, and the lane would pass with the gossip broken; at the `keys/` defaults it also overwrites the dev lane's own registry |
+# | the registries, the log, the spool | **each box's own** | `revoked.json` and its carry, `devices.json`, `push.json`, `vreji/`'s log and `pocket/` are all `<home>/<name>` — what a *box* knows about devices and revocations, and the gossip it carries. Shared, a registry would carry what the wire is supposed to, and the lane would pass with the gossip broken |
 #
-# Getting that table wrong is the one bug this lane can't detect for you, so
-# it is written down rather than implied by the code below.
+# The five shared files are placed by `fed join`'s ceremony below, and the node
+# key is minted inside each box's own home and never travels. Getting that
+# wrong is the one bug this lane can't detect for you, so it is written down
+# rather than implied by the code below.
 #
 # ## The ceremony, in the order `fed up` runs it
 #
 # All of it through the real CLI — a lane that fakes the join tests nothing.
 #
-# 1. `talebox doc init --household north` on north's pool. Mints the family
-#    key, north's node key and the family root key, and signs an epoch-1 doc
-#    naming north (root tier).
-# 2. `talebox doc init --household south` on south's pool, then the same on the
-#    Pi's with `--household campsite`, **all under the same root key**. Each
-#    mints its own box key and signs its own epoch-1 doc. The step exists to
-#    get each box `key` out of the tool that owns it; the docs it writes are
-#    replaced two steps later. The Pi is here even though nothing starts it —
-#    a key written down in this file is a node that cannot prove itself on the
-#    wire the day something asks it to.
+# 1. `gen_key` into north's home, then `talebox doc init --household north`
+#    there. The pair mints the family's PASETO keyring and, in north's own
+#    home, `family.k`, north's `node.k`, the family root (`root.k`/`root.pub`)
+#    and an epoch-1 doc naming north (root tier).
+# 2. The five family files are copied into south's and the Pi's home, and then
+#    each runs `doc init` there — **all under the same root key**. A box opens
+#    its pool under `<home>/family.k`, so a box that found none would mint its
+#    own and seal blobs north could never read; and a box that finds a
+#    `root.k` keeps it rather than minting a second family root. Only `node.k`
+#    is not copied, so each box mints its own and signs its own epoch-1 doc.
+#    The step exists to get each box `key` out of the tool that owns it; the
+#    docs it writes are replaced two steps later. The Pi is here even though
+#    nothing starts it — a key written down in this file is a node that cannot
+#    prove itself on the wire the day something asks it to.
 # 3. `talebox doc show --body` on each — the signed TOML, which is the thing
 #    you redirect, edit, and hand back to `doc sign --file`.
 # 4. The edit: one body naming all three boxes, north and south keeping their
@@ -183,62 +192,25 @@ export def fed_ports [box: string]: nothing -> record {
 	route_ports (fed_lane $box)
 }
 
-# The keys the whole family shares, all under `<t>/keys` — never the repo's
-# real `keys/`, which config/dev.toml would otherwise point them at.
-export def fed_keys [t: string]: nothing -> record {
-	{
-		K_FAMILY: $"($t)/keys/family.k"
-		K_ROOT: $"($t)/keys/root.k"
-		K_ROOT_PUB: $"($t)/keys/root.pub"
-		K_SECRET: $"($t)/keys/secret.k"
-		K_PUBLIC: $"($t)/keys/public.k"
-	}
-}
-
-# One box's directory: nginx prefix, logs, dbs, pool and its own node key.
+# One box's directory: the whole home — nginx prefix, logs, pool, keys, log
+# and every registry (docs/data_dir.md).
 export def fed_home [t: string, node: string]: nothing -> string { $"($t)/($node)" }
 
-# The `--pool/--k-*` flags every `talebox doc`/`seal` invocation takes. Passed
-# explicitly rather than through the environment because these commands run
-# from a shell that has `load_env_dev`'s `keys/` paths in it, and a ceremony
-# that silently signed with the developer's own root key would be a very bad
-# surprise.
-export def fed_flags [t: string, node: string]: nothing -> list<string> {
-	let k = (fed_keys $t)
-	[
-		"--pool" $"(fed_home $t $node)/pool"
-		"--k-family" $k.K_FAMILY
-		"--k-node" $"(fed_home $t $node)/node.k"
-		"--k-root" $k.K_ROOT
-		"--k-root-pub" $k.K_ROOT_PUB
-	]
-}
-
 # One box's whole environment. The per-service prefixes are `stack.nu`'s
-# `node_env`, because it is the same binary carrying the same routers; what
-# this adds is the half of the table at the top of this file that differs per
-# node.
+# `node_service_env`, because it is the same binary carrying the same routers;
+# what this adds is the half of the table at the top of this file that differs
+# per node.
 export def fed_env [t: string, node: string]: nothing -> record {
 	let root = $env.PWD
 	let home = (fed_home $t $node)
 	let ports = (fed_ports $node)
-	mut e = (fed_keys $t) | merge {
-		K_NODE: $"($home)/node.k"
-		# Per box, like a real one: auth writes the device registry and the
-		# revocation watermarks beside its keys, and every slepau on *that* box
-		# reads them. At their `keys/` defaults every box would share one file
-		# — and share it with the dev lane, whose auth would then forget its
-		# own devices (see `stack.nu`'s `stack_keys`). Gossip carries a
-		# watermark between boxes; the filesystem must not.
-		REVOKED_PATH: $"($home)/revoked.json"
-		REVOKED_CARRY_PATH: $"($home)/revoked.carry.json"
-		DEVICES_PATH: $"($home)/devices.json"
-		PUSH_PATH: $"($home)/push.json"
-		POCKET_DIR: $"($home)/pocket"
-		POOL_FOLDER: $"($home)/pool"
-		POOL_HOUSEHOLD: $node
-		DB_PATH_LOG: $"($home)/vreji_db"
+	# One row: the box's own home. Every path under it — the pool, the node
+	# key, auth's device and revocation registries, `push.json`, the log and
+	# the gossip spool — is that home plus a name (docs/data_dir.md), so the
+	# table this replaces was a second, disagreeable answer.
+	mut e = {
 		TALEBOX_DATA: $home
+		POOL_HOUSEHOLD: $node
 		# The ceremony above already minted every key and signed the doc, and
 		# the escrow step wants a TTY a test hasn't got.
 		TALEBOX_FIRST_BOOT: "0"
@@ -279,24 +251,9 @@ export def fed_env [t: string, node: string]: nothing -> record {
 		$e = ($e | merge {TALEBOX_STAGE: "1"})
 	}
 	# The per-service table is stack.nu's `node_service_env` — one copy for
-	# every lane (docs/dedup_2026-08-30.md, item 1.1). This box's DB_PATH_LOG
-	# above stays: the node's vreji folder is per-box, not per-service.
+	# every lane (docs/dedup_2026-08-30.md, item 1.1). It carries the same home
+	# as the row above, so a service and the node it rides share one box.
 	$e = ($e | merge (node_service_env $home $ports))
-	# **Every box seals chunk's history into the bare `chunk` dataset; the pen
-	# is the record's explicit line, not a prefix.**
-	#
-	# Ownership follows `[datasets.chunk] write` (`common::federation::
-	# Doc::owner_of`), and the join body below names north — so north is the
-	# box that folds chunk's writes and `talebox doc checkout chunk` is the
-	# ceremony that moves the pen. Nothing per-box is spelled here: a dataset
-	# name is bare only now (`Heads::check_name` refuses the slash), and the
-	# Pi's chunk writes are foreign by construction, which is the posture
-	# walkthrough 5's stage legs assert.
-	#
-	# Only chunk is named: `auth` is the one deliberately global dataset and
-	# stays on its own default, or a box would fence itself out of its own
-	# logins.
-	$e = ($e | merge {CHUNK_POOL_DATASET: "chunk"})
 	$e
 }
 
@@ -322,7 +279,7 @@ def fed_spawn [t: string, node: string, --profile: string = "debug"] {
 def fed_nginx_render [t: string, box: string] {
 	if $box == $FED_PI_BOX { return }
 	let home = (fed_home $t $box)
-	nginx render (fed_lane $box) --out $home --web $"($env.PWD)/web/dist" --media-dir $"($home)/media" --media-cache-dir $"($home)/media_cache" --quiet
+	nginx render (fed_lane $box) --out $home --web $"($env.PWD)/web/dist" --media-dir $"($home)/kurji" --media-cache-dir $"($home)/cache/kurji" --quiet
 }
 
 # One box's nginx — the household's front door, and the address the doc
@@ -353,7 +310,9 @@ export def fed_cli [profile: string, ...args: string]: nothing -> string {
 
 # The doc body a box holds, as the signed TOML — `doc show --body`, parsed.
 export def fed_body [t: string, node: string, --profile: string = "debug"]: nothing -> record {
-	fed_cli $profile doc show "--body" ...(fed_flags $t $node) | from toml
+	with-env {TALEBOX_DATA: (fed_home $t $node)} {
+		fed_cli $profile doc show "--body" | from toml
+	}
 }
 
 # One box's whole `talebox doc show` report, as text.
@@ -363,14 +322,14 @@ export def fed_body [t: string, node: string, --profile: string = "debug"]: noth
 # a human is meant to read before signing. Re-deriving it from the body would
 # assert the rule and not the sentence.
 export def fed_show [t: string, node: string, --profile: string = "debug"]: nothing -> string {
-	fed_cli $profile doc show ...(fed_flags $t $node)
+	with-env {TALEBOX_DATA: (fed_home $t $node)} { fed_cli $profile doc show }
 }
 
 # The epoch a box is fenced at, off its own `doc show`. The reporting surface
 # a human uses, on purpose: a lane that read `fed/epoch.json` directly would
 # pass on a box whose `doc show` lies.
 export def fed_epoch [t: string, node: string, --profile: string = "debug"]: nothing -> int {
-	let out = (fed_cli $profile doc show ...(fed_flags $t $node))
+	let out = (with-env {TALEBOX_DATA: (fed_home $t $node)} { fed_cli $profile doc show })
 	# A box with no doc at all prints the friendly "federation of zero"
 	# notice, which has no epoch line — that is a 0, not a parse failure.
 	let line = ($out | lines | where {|l| $l | str trim | str starts-with "epoch " } | get -o 0)
@@ -510,27 +469,45 @@ export def "fed join" [
 	}
 	# Self-contained, so the ceremony can be run against a bare directory
 	# without `fed up` having laid one out first.
-	mkdir $"($t)/keys" $"($t)/ceremony" ...($FED_BOXES | each {|b| fed_home $t $b })
+	mkdir $"($t)/ceremony" ...($FED_BOXES | each {|b| fed_home $t $b })
 
-	# 1 + 2 — each box writes its own epoch-1 doc, under one root key. Three
-	# boxes and not two: the Pi's box key has to come out of the tool that owns
-	# it as well, even though nothing starts its process until walkthrough 5.
-	# The alternative — a key written down in this file — is a box that cannot
-	# prove itself on the wire the day the lane asks it to.
+	# 1 — the family's PASETO keyring, minted once into north's home; then
+	# north's own `doc init`, which mints `family.k`, north's `node.k`, the
+	# family root and its epoch-1 doc there.
 	#
 	# `doc init` refuses a box that knows no address of its own
 	# (`first_boot::my_addrs`, and the dev config's `TALEBOX_WEB_SOCKET` is a
-	# wildcard, which names no host). Each box founds itself at its own door;
-	# the join then replaces north's and south's with the shim's twins when the
-	# lane asked for weather.
-	for box in $FED_BOXES {
+	# wildcard, which names no host), and each box founds itself at its own
+	# door. The join replaces north's and south's with the shim's twins when
+	# the lane asked for weather.
+	let north_home = (fed_home $t north)
+	with-env {TALEBOX_DATA: $north_home} { ^$"($env.PWD)/target/($profile)/gen_key" }
+	with-env {TALEBOX_DATA: $north_home, TALEBOX_ADDR: $"http://127.0.0.1:((fed_ports north).nginx)"} {
+		fed_cli $profile doc init "--household" north | ignore
+	}
+	# 2 — every other box founds itself **after** the family's own files land in
+	# its home. A box opens its pool under `<home>/family.k`, so one that found
+	# none would mint its own and seal blobs north could never read; a box that
+	# finds a `root.k` keeps it rather than minting a second family root; and
+	# the PASETO pair is copied so a session minted at either door verifies at
+	# the other. Only `node.k` is left out: each box mints its own, which is the
+	# whole difference between two boxes and one box twice.
+	#
+	# Three boxes and not two: the Pi's box key has to come out of the tool that
+	# owns it as well, even though nothing starts its process until walkthrough
+	# 5. The alternative — a key written down in this file — is a box that
+	# cannot prove itself on the wire the day the lane asks it to.
+	for box in [south $FED_PI_BOX] {
+		for f in ["family.k" "root.k" "root.pub" "secret.k" "public.k"] {
+			cp $"($north_home)/($f)" $"((fed_home $t $box))/($f)"
+		}
 		let door = if $box == $FED_PI_BOX {
 			$"http://127.0.0.1:((fed_ports $box).web)"
 		} else {
 			$"http://127.0.0.1:((fed_ports $box).nginx)"
 		}
-		with-env {TALEBOX_ADDR: $door} {
-			fed_cli $profile doc init ...(fed_flags $t $box) "--household" $box | ignore
+		with-env {TALEBOX_DATA: (fed_home $t $box), TALEBOX_ADDR: $door} {
+			fed_cli $profile doc init "--household" $box | ignore
 		}
 	}
 	# 3 — the signed bodies, out of the tool that owns them.
@@ -541,10 +518,10 @@ export def "fed join" [
 	let join = $"($t)/ceremony/join.toml"
 	fed_join_body $north $south $pi $addr $south_addr | save --force $join
 	# 5 — epoch+1, root key required.
-	fed_cli $profile doc sign "--file" $join ...(fed_flags $t north) | ignore
+	with-env {TALEBOX_DATA: $north_home} { fed_cli $profile doc sign "--file" $join | ignore }
 	# 6 — push says who it would reach and how a peer takes it today; then
 	# the lane does exactly that.
-	fed_cli $profile doc push ...(fed_flags $t north) | ignore
+	with-env {TALEBOX_DATA: $north_home} { fed_cli $profile doc push | ignore }
 	for box in [south $FED_PI_BOX] {
 		cp $"($t)/north/pool/fed/doc.json" $"($t)/($box)/pool/fed/doc.json"
 	}
@@ -592,7 +569,6 @@ export def --env "fed up" [
 ]: nothing -> record {
 	load_env_dev
 
-	let root = $env.PWD
 	let base = (fed_base $dir)
 	# A shift of our own, or the one an outer suite already holds. Set before
 	# any port is read, so all three boxes' lanes move together — and set in
@@ -619,26 +595,21 @@ export def --env "fed up" [
 		| append (fed_weather_ports | values))
 
 	rm -rf $t
-	# `fed join` lays out the rest; this one is needed before it, because
-	# `gen_key` writes the family's PASETO keyring into it. The lease marker
-	# lands before anything that can fail, so a bring-up that dies half-way
-	# still releases its shift from the lane's own home.
-	mkdir $"($t)/keys"
+	# `fed join` lays out the rest; this one is the lane's outer dir. The lease
+	# marker lands before anything that can fail, so a bring-up that dies
+	# half-way still releases its shift from the lane's own home.
+	mkdir $t
 	lease_mark $t $lease
 	for box in $FED_BOXES {
 		let home = (fed_home $t $box)
 		fed_nginx_render $t $box
-		# `media`/`media_cache` are KURJI_MEDIA_FOLDER/KURJI_CACHE_FOLDER's
-		# *values* (stack.nu's `node_service_env`) — the rename moved the env
-		# prefix and left every path alone.
-		mkdir $"($home)/logs" $"($home)/vreji_db" $"($home)/media" $"($home)/media_cache"
+		# The logs dir is where this box's pid file and its log land; every
+		# other folder under the home — the pool, the media, the registries —
+		# is created by the first boot that needs it (docs/data_dir.md).
+		mkdir $"($home)/logs"
 	}
-	# One PASETO keyring for the family: a session minted at either door
-	# verifies at the other, which is what "one family" means to a phone — and
-	# what lets a token minted at home verify at a campsite with no WAN.
-	with-env (fed_keys $t) { ^$"($root)/target/($profile)/gen_key" }
-	print $"[($label)] keys + dirs ready"
-
+	# The family's keyring and every box's keys are `fed join`'s to place: it
+	# mints north's own and copies the family's files into the other homes.
 	let doc = (fed join --dir $t --profile $profile --weather=$weather)
 	print $"[($label)] joined: north is '($doc.north)', south is '($doc.south)', the Pi is '($doc | get $FED_PI_BOX)', doc epoch ($doc.epoch)"
 
@@ -805,7 +776,7 @@ export def "fed doc" [box?: string, --dir: string] {
 	let profile = ($state | get -o profile | default "debug")
 	for node in (if ($box | is-empty) { $FED_BOXES } else { [$box] }) {
 		print $"── ($node) ────────────────────────────────────────────────────"
-		print (fed_cli $profile doc show ...(fed_flags $t $node))
+		print (fed_show $t $node --profile $profile)
 	}
 }
 
@@ -820,7 +791,7 @@ export def "fed current" [box?: string, --dir: string] {
 	let exe = (fed_exe $profile)
 	for node in (if ($box | is-empty) { $FED_BOXES } else { [$box] }) {
 		print $"── ($node) ────────────────────────────────────────────────────"
-		with-env {DB_PATH_LOG: $"(fed_home $t $node)/vreji_db"} { ^$exe status }
+		with-env {TALEBOX_DATA: (fed_home $t $node)} { ^$exe status }
 	}
 }
 
@@ -905,8 +876,9 @@ export def fed_seal [t: string, node: string, dataset: string, text: string, --p
 	# A dataset name is bare (`Heads::check_name`), so it is a legal file name.
 	let path = $"($t)/ceremony/($dataset)-(random chars --length 6).txt"
 	$text | save --force $path
-	let k = (fed_keys $t)
-	fed_cli $profile seal "--dataset" $dataset "--pool" $"(fed_home $t $node)/pool" "--k-family" $k.K_FAMILY "--k-node" $"(fed_home $t $node)/node.k" $path | ignore
+	with-env {TALEBOX_DATA: (fed_home $t $node)} {
+		fed_cli $profile seal "--dataset" $dataset $path | ignore
+	}
 }
 
 # Winds one box's head for `dataset` back to `seq`, the way a restored backup
@@ -935,16 +907,17 @@ export def fed_rollback [t: string, node: string, dataset: string, seq: int] {
 # instead — so the day it is mounted, the `if` below goes and nothing that
 # asserts on this has to move.
 #
-# `DB_PATH_LOG` is passed in the environment because the command reads it
-# through a `lazy_static` and this shell's own points at the repo's dev log.
+# The box's home is passed in the environment: `talebox status` reads its log
+# dir off `common::home` (docs/data_dir.md), and this shell's own points at the
+# dev lane's.
 export def fed_status_of [t: string, node: string, --profile: string = "debug"]: nothing -> record {
 	let exe = (fed_exe $profile)
-	let log = $"(fed_home $t $node)/vreji_db"
-	let json = (with-env {DB_PATH_LOG: $log} { ^$exe status "--json" | complete })
+	let home = (fed_home $t $node)
+	let json = (with-env {TALEBOX_DATA: $home} { ^$exe status "--json" | complete })
 	if $json.exit_code == 0 {
 		return (try { $json.stdout | from json } catch { fed_status_empty })
 	}
-	let text = (with-env {DB_PATH_LOG: $log} { ^$exe status | complete })
+	let text = (with-env {TALEBOX_DATA: $home} { ^$exe status | complete })
 	if $text.exit_code != 0 {
 		error make {msg: $"`talebox status` failed for ($node):\n($text.stdout)($text.stderr)"}
 	}
@@ -1117,10 +1090,11 @@ export def fed_checkout [
 	--profile: string = "debug"
 ]: nothing -> record {
 	let exe = (fed_exe $profile)
-	mut args = [doc checkout $dataset "--to" $to] | append (fed_flags $t $node)
+	mut args = [doc checkout $dataset "--to" $to]
 	if $dead { $args = ($args | append "--dead") }
 	if $dry_run { $args = ($args | append "--dry-run") }
-	let r = (^$exe ...$args | complete)
+	let run_args = $args
+	let r = (with-env {TALEBOX_DATA: (fed_home $t $node)} { ^$exe ...$run_args | complete })
 	{ok: ($r.exit_code == 0), out: $"($r.stdout)($r.stderr)"}
 }
 
@@ -1168,7 +1142,7 @@ export def fed_pin [
 	dataset: string
 	--profile: string = "debug"
 ]: nothing -> record {
-	let body = (fed_cli $profile doc show "--body" ...(fed_flags $t $node))
+	let body = (with-env {TALEBOX_DATA: (fed_home $t $node)} { fed_cli $profile doc show "--body" })
 	let header = $"[boxes.($on)]"
 	if not ($body | str contains $header) {
 		error make {msg: $"The record in force at ($node) has no ($header) to pin onto."}
@@ -1205,7 +1179,7 @@ export def fed_pin [
 	let path = $"($t)/ceremony/pin-(random chars --length 6).toml"
 	$next | save --force $path
 	let exe = (fed_exe $profile)
-	let r = (^$exe doc sign "--file" $path ...(fed_flags $t $node) | complete)
+	let r = (with-env {TALEBOX_DATA: (fed_home $t $node)} { ^$exe doc sign "--file" $path | complete })
 	{ok: ($r.exit_code == 0), out: $"($r.stdout)($r.stderr)", file: $path}
 }
 
@@ -1238,10 +1212,9 @@ export def fed_pin_closure [t: string, box: string, owner: string]: nothing -> r
 # ── the writes a shared stage is holding ──────────────────────────────
 
 # Where a shared stage holds writes taken on an unreachable owner's behalf:
-# chunk's `serve::stage_dir`, which is `<db dir>/stage/`. This lane's
-# `CHUNK_DB_PATH` is `<home>/chunk.db.json`, so it is `<home>/stage` — and the
-# path the box's own boot warning prints, which is what an assertion compares
-# against rather than trusting this arithmetic.
+# chunk's `serve::stage_dir`, which is `common::home::local("stage")` —
+# `<home>/stage/`. And the path the box's own boot warning prints, which is
+# what an assertion compares against rather than trusting this arithmetic.
 export def fed_stage_dir [t: string, box: string]: nothing -> string {
 	$"(fed_home $t $box)/stage"
 }

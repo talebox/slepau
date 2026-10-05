@@ -36,6 +36,16 @@ def node_binary [target: string]: nothing -> string {
 	$"(node_out_dir (out_target $target))/talebox"
 }
 
+# The file a `node:` row names: the bare build `build node` left, or the copy
+# of it that carries this release's seed (`seeded_binary`, build.nu) when there
+# is anything to carry. One answer, asked by the dry run, by the seed step and
+# by the row itself — so a printed plan cannot name a file the publish does not
+# write.
+def node_artifact [target: string, carries: bool]: nothing -> string {
+	let bare = (node_binary $target)
+	if $carries { (seeded_binary $bare) } else { $bare }
+}
+
 # Where `build dacru --target X` leaves the filesystem door.
 def dacru_binary [target: string]: nothing -> string {
 	$"(dacru_out_dir (out_target $target))/dacru"
@@ -146,11 +156,16 @@ def arch_package [version: string]: nothing -> record {
 #   release publish --dry-run     # print the publish, build nothing
 #
 # **The node carries its release.** After the APK and the package are built,
-# the non-node artifacts are sealed into a seed and appended to each node
-# binary, so a box founded from that binary serves its apps from the first
-# second — no publish, no deploy, no `release.pub` (docs/talebox_release.md,
-# "The seed"). The head then names the seeded binary. `--no-seed` produces
-# exactly the artifact this lane shipped before the seed existed.
+# the non-node artifacts are sealed into a seed and written onto a *copy* of
+# each node binary — `<bare>.seeded` beside the build (`seeded_binary`,
+# scripts/build.nu) — so a box founded from that binary serves its apps from
+# the first second: no publish, no deploy, no `release.pub`
+# (docs/talebox_release.md, "The seed"). The head's `node:` row names that
+# copy and never the bare file, so the build is an *input*: byte-identical
+# from one publish to the next, and a second publish overwrites the copy from
+# it instead of growing anything. `--no-seed` produces exactly the artifact
+# this lane shipped before the seed existed — every node row is the bare
+# build, and no copy is written at all.
 #
 # The defaults are safe because the failure comes before the build and names
 # the missing thing: the APK needs the Android SDK/NDK and the family's
@@ -180,15 +195,17 @@ def arch_package [version: string]: nothing -> record {
 # `target/release`, so the default would sign the channel into the build
 # directory (one `cargo clean` from gone) and mint that box's keys there. So:
 # `--home`, else `TALEBOX_DATA`, else **this checkout's own box** — the dev
-# lane's home, read from `config/dev.toml` so the two cannot drift. Whichever
-# it is, the line is printed before anything is built, and the choice has to
-# reach the child processes (`TALEBOX_DATA` is what `pool/src/home.rs::home`
-# reads).
+# lane's home, read from `config/dev.toml` so the two cannot drift. The chain
+# is `channel_home`'s, shared with the reading verbs, so a publish and a
+# `release show` cannot disagree about which box they mean — and neither
+# founds one. Whichever it is, the line is printed before anything is built,
+# and the choice has to reach the child processes (`TALEBOX_DATA` is what
+# `pool/src/home.rs::home` reads).
 export def "release publish" [
 	--channel: string = "stable"
 	--targets: string = ""      # comma-separated Rust triples; empty is this host
 	--notes: string = ""
-	--home: string = ""         # the box whose pool the channel is signed into
+	--home: string = ""         # the box whose pool the channel is signed into; it must exist (channel_home)
 	--no-apk                    # skip the signed Android package (built by default)
 	--no-desktop                # skip the desktop pacman package (built by default)
 	--no-seed                   # do not append the release's apps to the node binary
@@ -209,20 +226,33 @@ export def "release publish" [
 		$targets | split row "," | each {|t| $t | str trim } | where {|t| $t != "" }
 	}
 
-	# **Where the channel lands** — see the header: `--home`, else
-	# `TALEBOX_DATA`, else this checkout's own box (the dev lane's home).
-	let home = if $home != "" {
-		$home
-	} else {
-		$env | get -o TALEBOX_DATA | default (open config/dev.toml | get TALEBOX_DATA)
-	}
-	$env.TALEBOX_DATA = ($home | path expand)
-	print $"[release] the channel lands in ($env.TALEBOX_DATA | path expand)/pool — dataset release_($channel)."
+	# **Where the channel lands** — `channel_home`, the one chain (this verb
+	# had its own copy of it, so the writer and the readers could drift). The
+	# printed line is publish's own: it names the dataset no reader needs.
+	let home = (channel_home $home)
+	$env.TALEBOX_DATA = $home
+	print $"[release] the channel lands in ($home)/pool — dataset release_($channel)."
+
+	# What rides beside the nodes: the filesystem door, the APK, the desktop
+	# package and its repo metadata. Planned here, before anything is built,
+	# because *is there anything to carry at all* decides whether the seed is
+	# on — and therefore whether each `node:` row names the bare build or the
+	# copy of it that carries them.
+	let carrying = (
+		[
+			(dacru_targets $targets | each {|t| $"dacru:($t)" })
+			(if $apk { ["apk:android"] } else { [] })
+			(if $desktop {
+				[$"desktop:(host_triple)" $"arch:(pacman_arch)" $"arch:(pacman_arch)"]
+			} else { [] })
+		] | flatten
+	)
+	let carries = ($seeded and ($carrying | is-not-empty))
 
 	if $dry_run {
 		let specs = (
 			[
-				($targets | each {|t| $"node:($t):(node_binary $t)" })
+				($targets | each {|t| $"node:($t):(node_artifact $t $carries)" })
 				(dacru_targets $targets | each {|t| $"dacru:($t):(dacru_binary $t)" })
 				(if $apk { ["apk:android:<the signed .apk>"] } else { [] })
 				(if $desktop {
@@ -234,24 +264,26 @@ export def "release publish" [
 				} else { [] })
 			] | flatten
 		)
+		# The rows in the order the publish above hands them over, flag for
+		# flag: a plan that prints something the real path does not do is the
+		# bug this lane keeps having.
 		print $"pool release publish --channel ($channel) --version ($version) \\"
+		print $"  --notes \"($notes)\" \\"
 		for s in $specs { print $"  --artifact ($s) \\" }
-		print $"  --notes \"($notes)\""
+		if $rollback { print "  --rollback" }
 		for t in $targets {
 			print $"  (node_features $t) — ($t)'s node features"
 		}
-		if $seeded {
-			print "  (then: the non-node artifacts are appended to each node binary as its seed.)"
+		if $no_apk { print "  (--no-apk: the release carries no apk row.)" }
+		if $no_desktop { print "  (--no-desktop: the release carries no desktop or arch row.)" }
+		if $no_seed {
+			print "  (--no-seed: no seed at all — every node row is the bare build.)"
+		} else if $carries {
+			print "  (then: the seed is written onto a copy of each build — `talebox.seeded` beside it — and each node row names that copy, never the bare file.)"
+		} else {
+			print "  (then: nothing but nodes to carry — no seed, so every node row is the bare build.)"
 		}
 		return
-	}
-
-	# A home under the repo's `target/` is the build directory: a channel
-	# signed there does not survive a clean, and the box keys it seals with
-	# are minted there fresh — so this is refused *before* `gate` opens that
-	# pool, not after it has made one.
-	if ($env.TALEBOX_DATA | str starts-with $"($env.PWD)/target/") {
-		error make {msg: $"The channel would be signed into ($env.TALEBOX_DATA) — the build directory, which `cargo clean` deletes, and where the box keys would be minted fresh. Name the box that should hold it: `release publish --home <dir>`."}
 	}
 
 	# The same refusal publish gives, moved before the build it would waste.
@@ -266,21 +298,22 @@ export def "release publish" [
 	# The one binary embeds the web dist at compile time.
 	build web
 
-	mut artifacts = []
+	mut nodes = []
 	for t in $targets {
 		let feats = (node_features $t)
 		print $"\n[release] node binary for ($t)."
 		if $feats != $NODE_FEATURES {
-			print $"[release] ($t) carries no `web-search`: no cross OpenSSL to link it against (see `node_features`)."
+			print $"[release] ($t) carries no `web-search`: no cross OpenSSL to link it against \(see `node_features`\)."
 		}
 		build node --target (out_target $t) --features $feats
 		let path = (node_binary $t)
 		if not ($path | path exists) {
 			error make {msg: $"`build node` left no ($path) — nothing published."}
 		}
-		$artifacts = ($artifacts | append $"node:($t):($path)")
+		$nodes = ($nodes | append {target: $t, bare: $path})
 	}
 
+	mut carried = []
 	for t in (dacru_targets $targets) {
 		print $"\n[release] the filesystem door for ($t)."
 		if $t == (host_triple) { build dacru } else { build dacru --target $t }
@@ -288,7 +321,7 @@ export def "release publish" [
 		if not ($path | path exists) {
 			error make {msg: $"`build dacru` left no ($path) — nothing published."}
 		}
-		$artifacts = ($artifacts | append $"dacru:($t):($path)")
+		$carried = ($carried | append $"dacru:($t):($path)")
 	}
 
 	if $apk {
@@ -298,7 +331,7 @@ export def "release publish" [
 		if $path == "" {
 			error make {msg: "No signed .apk under app/src-tauri/gen/android/app/build/outputs/ — nothing published."}
 		}
-		$artifacts = ($artifacts | append $"apk:android:($path)")
+		$carried = ($carried | append $"apk:android:($path)")
 	}
 
 	if $desktop {
@@ -309,7 +342,7 @@ export def "release publish" [
 		# home island's update strip pick it by exact triple); the repo-add
 		# metadata rides as `arch`, and the node serves all of it by filename
 		# under /release/arch/ (slepau/talebox/src/release.rs).
-		$artifacts = ($artifacts | append [
+		$carried = ($carried | append [
 			$"desktop:(host_triple):($repo.pkg)"
 			$"arch:(pacman_arch):($repo.db)"
 			$"arch:(pacman_arch):($repo.files)"
@@ -317,31 +350,46 @@ export def "release publish" [
 	}
 
 	# The node carries its release. The seed is the release with its node rows
-	# removed — root-signed, every non-node artifact appended — so a box
-	# founded from this binary serves the apps from the first second, with
-	# nothing published and nothing deployed (docs/talebox_release.md, "The
-	# seed"). It is appended here, after the APK and the package exist and
-	# before the publish seals the binary, so the head names the seeded build.
-	if $seeded {
-		let carried = ($artifacts | where {|a| not ($a | str starts-with "node:") })
-		if ($carried | is-empty) {
-			print "[release] Nothing but nodes to publish — no seed to append."
-		} else {
-			for t in $targets {
-				let binary = (node_binary $t)
-				mut seed_args = [
-					seed
-					--channel $channel
-					--version $version
-					--append-to $binary
-				]
-				if $notes != "" { $seed_args = ($seed_args | append [--notes $notes]) }
-				for spec in $carried { $seed_args = ($seed_args | append [--artifact $spec]) }
-				print $"\n[release] ($binary) carries ($carried | length) artifact\(s) in its seed."
-				pool_release $seed_args
-			}
+	# removed — root-signed, every non-node artifact inside — so a box founded
+	# from this binary serves the apps from the first second, with nothing
+	# published and nothing deployed (docs/talebox_release.md, "The seed").
+	#
+	# **It lands on a copy, never on the build.** `build node`'s file is an
+	# input: a fresh copy of it is made beside it (`<bare>.seeded`) and the seed
+	# is appended *there*, so the build is byte-identical from one publish to the
+	# next, this publish's `node:` row names the copy, and one left over from an
+	# earlier publish — or by hand — is overwritten from this build before
+	# anything is sealed: a stale copy cannot be published silently. The step
+	# runs after the APK and the package exist and before the publish seals the
+	# binary, so the head names the copy that carries them.
+	if $seeded and not $carries {
+		print "[release] Nothing but nodes to publish — no seed to append."
+	}
+	if $carries {
+		for n in $nodes {
+			let seeded_path = (seeded_binary $n.bare)
+			cp $n.bare $seeded_path
+			mut seed_args = [
+				seed
+				--channel $channel
+				--version $version
+				--append-to $seeded_path
+			]
+			if $notes != "" { $seed_args = ($seed_args | append [--notes $notes]) }
+			for spec in $carried { $seed_args = ($seed_args | append [--artifact $spec]) }
+			print $"\n[release] ($seeded_path) carries ($carried | length) artifact\(s) in its seed; ($n.bare) is the bare build."
+			pool_release $seed_args
 		}
 	}
+
+	# The rows the publish signs, in the order the dry run above prints them:
+	# the nodes first — each naming the copy that carries the release when there
+	# is one, the bare build when there is not — then everything they carry.
+	mut artifacts = []
+	for n in $nodes {
+		$artifacts = ($artifacts | append $"node:($n.target):(node_artifact $n.target $carries)")
+	}
+	$artifacts = ($artifacts | append $carried)
 
 	mut args = [publish --channel $channel --version $version --notes $notes]
 	for a in $artifacts { $args = ($args | append [--artifact $a]) }
@@ -351,17 +399,23 @@ export def "release publish" [
 	pool_release $args
 }
 
-# **The box whose pool holds the channel** — one chain, for every verb that
-# has to find it: `--home`, else `TALEBOX_DATA`, else this checkout's own box
-# (the dev lane's home, `config/dev.toml`).
+# **The box whose pool holds the channel** — one chain, and the two refusals
+# that keep a verb from *inventing* the box it could not find: `--home`, else
+# `TALEBOX_DATA`, else this checkout's own box (the dev lane's home,
+# `config/dev.toml`).
 #
 # `release publish` had this chain and the readers did not, so `release show`
 # opened the *release build's* default home instead (`pool/src/home.rs::home`:
 # with no `TALEBOX_DATA` a box's home is `node/` beside the binary) — an empty
 # pool at `target/release/node`, where opening a box **mints its keys**, and
-# then answered 'never published' about a channel sitting in `.tmp/dev`. A home
-# under `target/` is exactly what `release publish` refuses by name; a verb that
-# cannot find a box says so rather than making one.
+# then answered 'never published' about a channel sitting in `.tmp/dev`.
+#
+# A home under `target/` is the build directory — `cargo clean` deletes it and
+# the box keys are minted there fresh — and a home that isn't there is refused
+# rather than founded, because opening a box **mints its keys**: a verb that
+# cannot find a box says so, and a publish lands a channel *in* a box instead
+# of making one on the way. The refusals live here, once, so no verb can be
+# the one that still founds a box.
 #
 # `--home` is deliberately on the reading verbs too: a keeper with two boxes
 # asks one of them what it holds.
@@ -372,21 +426,24 @@ def channel_home [home: string]: nothing -> string {
 		$env | get -o TALEBOX_DATA | default (open config/dev.toml | get TALEBOX_DATA)
 	}
 	let dir = ($dir | path expand)
+	if $dir == $"($env.PWD)/target" or ($dir | str starts-with $"($env.PWD)/target/") {
+		error make {msg: $"($dir) is under the build directory — `cargo clean` deletes a channel signed there, and the box keys are minted there fresh. Name the box that should hold it: `--home <dir>`."}
+	}
 	if not ($dir | path exists) {
-		error make {msg: $"No box at ($dir). Name the one whose pool holds the channel: `--home <dir>`."}
+		error make {msg: $"No box at ($dir) — a box's pool is where a channel lives, and opening one mints its keys. Run the node there first, or name the box that has it: `--home <dir>`."}
 	}
 	$dir
 }
 
 # What a channel points at, and what it pointed at before.
-export def "release show" [--channel: string = "stable", --home: string = ""] {
+export def "release show" [--channel: string = "stable", --home: string = ""] {  # --home: the box whose pool holds the channel (see channel_home)
 	load_env_prod
 	$env.TALEBOX_DATA = (channel_home $home)
 	pool_release [show --channel $channel]
 }
 
 # Is this box behind its channel? Needs only keys/release.pub.
-export def "release check" [--channel: string = "stable", --into: string = "", --running: string = "", --home: string = ""] {
+export def "release check" [--channel: string = "stable", --into: string = "", --running: string = "", --home: string = ""] {  # --home: see channel_home
 	load_env_prod
 	$env.TALEBOX_DATA = (channel_home $home)
 	mut args = [check --channel $channel]
@@ -397,10 +454,33 @@ export def "release check" [--channel: string = "stable", --into: string = "", -
 
 # Point the head back: a new sequence carrying the build before this one.
 # Fleet-wide, and needs the release secret like `release publish` does.
-export def "release rollback" [--channel: string = "stable", --home: string = ""] {
+export def "release rollback" [--channel: string = "stable", --home: string = ""] {  # --home: see channel_home
 	load_env_prod
 	$env.TALEBOX_DATA = (channel_home $home)
 	pool_release [rollback --channel $channel]
+}
+
+# One command on the far end, and a *refusal here* when it failed there.
+#
+# A bare external in a nu script leaves its exit code in `$env.LAST_EXIT_CODE`
+# and carries on, so this verb used to print `Done.` after a failed rsync or a
+# refused import. `complete` is what makes the code readable; the far end's own
+# words go into the refusal, because they are the only thing that says why.
+def remote [dest: string, script: string]: nothing -> string {
+	let run = (^ssh $dest $script out+err>| complete)
+	if $run.exit_code != 0 {
+		error make {msg: $"($dest) failed that \(ssh exit ($run.exit_code)\): ($run.stdout? | default "" | str trim)\n($run.stderr? | default "" | str trim)"}
+	}
+	$run.stdout
+}
+
+# The same, for pieces of the archive on their way over.
+def send [src: string, dest: string] {
+	let run = (^rsync -av $src $dest out+err>| complete)
+	if $run.exit_code != 0 {
+		error make {msg: $"rsync ($src) → ($dest) failed \(($run.exit_code)\): ($run.stderr? | default "" | str trim)"}
+	}
+	if ($run.stdout? | default "" | str trim) != "" { print ($run.stdout | str trim) }
 }
 
 # Export a sealed archive of one channel, verify it, and send it to a node.
@@ -409,6 +489,14 @@ export def "release rollback" [--channel: string = "stable", --home: string = ""
 #   release deploy                        # just build and verify the archive
 #   release deploy anty.dev               # …and send it, as root
 #   release deploy rubend@rubendpc --into '~/tale'   # …or as any user
+#
+# `--into` is the folder the far end's **binary** is in, not a folder the
+# archive is unpacked into: `./talebox` is run from there, its home is the
+# `node/` beside it (`pool/src/home.rs::home`, a release build), and it reads
+# `keys/release.pub` from there because `K_RELEASE_PUB`'s default is the
+# relative `keys/release.pub` (`pool/src/lib.rs::K_RELEASE_PUB`) and that
+# folder is the working directory. `/srv/talebox` is a system install
+# (`slepau/talebox/pkg/boot-contract.conf`); `~/tale` is a user-service one.
 export def "release deploy" [
 	host: string = ""
 	--channel: string = "stable"
@@ -423,6 +511,10 @@ export def "release deploy" [
 	print $"[release] exporting release_($channel) → ($kit)"
 	cargo run --quiet --release --bin pool -- export --dataset $"release_($channel)" --out $kit
 	cargo run --quiet --release --bin pool -- verify $kit
+	# What the archive names, before it travels: a deploy of the wrong version is
+	# otherwise invisible until the far end's node restarts into it.
+	print "[release] it holds:"
+	pool_release [show --channel $channel]
 
 	if $host == "" {
 		print $"\n($kit) is ready. `release deploy <host>` sends it, or copy it by hand —"
@@ -432,20 +524,89 @@ export def "release deploy" [
 
 	# A bare host deploys as root; user@host deploys as that user.
 	let dest = if ($host | str contains "@") { $host } else { $"root@($host)" }
-	print $"\n[release] ($kit) → ($dest):($into)/incoming/"
-	# mkdir over ssh rather than rsync --mkpath: that flag is rsync 3.2.3+
-	# Through `sh -c`: the remote login shell may not be POSIX (nushell boxes).
-	ssh $dest $"sh -c 'mkdir -p ($into)/incoming ($into)/keys'"
-	rsync -av $"($kit)/" $"($dest):($into)/incoming/($channel).tale/"
-	# The public half, and never the secret one.
-	if ("keys/release.pub" | path exists) {
-		rsync -av keys/release.pub $"($dest):($into)/keys/"
+	# The public half, and never the secret one — at the path this lane's own
+	# verbs read it from, so the two cannot disagree about the family's key.
+	let pub_key = ($env | get -o K_RELEASE_PUB | default "keys/release.pub")
+
+	print $"\n[release] ($kit) → ($dest):($into)"
+	# **Ask the far end before sending anything.** One round trip answers the
+	# things this verb used to assume, and every one of them was a silent
+	# failure: whether `./talebox` is there to import with, whether the box has
+	# a `release.pub` (the import refuses a head it cannot verify, and exits 0
+	# doing it), and which channel the box follows — `updates.channel`, `off` by
+	# default (`slepau/talebox/src/update.rs::channel`), so a deploy onto a box
+	# with it off lands a head nothing will ever act on. Through `sh -c` with the
+	# path single-quoted: the far end's login shell may not be POSIX, and the
+	# inner `sh` is what expands `~` in ($into).
+	let probe = $"cd ($into) 2>/dev/null || { echo into-missing; exit 0; }\necho into-ok\n[ -x ./talebox ] && echo binary-ok || echo binary-missing\n[ -f ./keys/release.pub ] && echo release-pub-here || echo release-pub-missing\n./talebox settings updates.channel 2>/dev/null | head -1 | while read -r said; do echo channel:$said; done"
+	let facts = (remote $dest $"sh -c '($probe)'")
+	print "\n[release] the far end says:"
+	for line in ($facts | lines | where {|l| $l | is-not-empty }) { print $"  ($line)" }
+
+	if ($facts | str contains "into-missing") {
+		error make {msg: $"($dest) has no ($into) — a deploy lands in the folder the far end's binary is in. Name it with `--into`: `~/tale` for a user-service box, /srv/talebox for a system one."}
 	}
+	if ($facts | str contains "binary-missing") {
+		error make {msg: $"($dest):($into) has no ./talebox, so nothing there can import a release. Put the node binary there first, or `--into` the folder it is in."}
+	}
+	let sending_pub = ($pub_key | path exists)
+	if ($facts | str contains "release-pub-missing") and (not $sending_pub) {
+		error make {msg: $"($dest):($into)/keys/release.pub is missing, and there is no ($pub_key) here to send. A box judges a release head by its own release.pub \(pool/src/release.rs::root_public\): without one the import lands the blobs and refuses the head."}
+	}
+	# Which channel that box follows, and therefore whether any of this matters.
+	let said = ($facts | lines | where {|l| $l | str starts-with "channel:" } | first | default "")
+	let followed = ($said | str replace "channel:" "" | str trim | split words | first | default "")
+	if $followed == "off" {
+		print $"\n[release] ⚠ ($dest) follows no channel: `updates.channel` is off, which is its default. The head will land in its pool and nothing there will take it — turn it on with `talebox settings updates.channel ($channel)` on that box \(or TALEBOX_UPDATE=($channel) in its unit\) and restart it."
+	} else if $followed != "" and $followed != $channel {
+		print $"\n[release] ⚠ ($dest) follows '($followed)', and this archive is '($channel)': the head lands in its pool and that node will not look at it."
+	}
+
+	# mkdir over ssh rather than rsync --mkpath: that flag is rsync 3.2.3+
+	remote $dest $"sh -c 'mkdir -p ($into)/incoming ($into)/keys'"
+	send $"($kit)/" $"($dest):($into)/incoming/($channel).tale/"
+	if $sending_pub {
+		send $pub_key $"($dest):($into)/keys/"
+	} else {
+		print $"[release] ($pub_key) is not here; ($dest) verifies with its own."
+	}
+
 	print "\n[release] importing it there."
-	ssh $dest $"sh -c 'cd ($into) && ./talebox import incoming/($channel).tale'"
-	# The node polls its channel on a timer; a HUP ends the current sleep,
-	# so the box takes the release now instead of at its next tick.
-	ssh $dest "sh -c 'pkill -HUP -x talebox || true'"
-	print $"\nDone. This box is taking it now; every other node on '($channel)'"
-	print $"at its next check. `talebox release check --channel ($channel)` says so."
+	let report = (remote $dest $"sh -c 'cd ($into) && ./talebox import incoming/($channel).tale'")
+	print ($report | str trim)
+	# **Did the head land?** `import` exits 0 with a head it refused, so the
+	# report's own numbers are the only answer — and `Done.` over a refused head
+	# is the failure this verb was twice caught in. A `-1` is a report this
+	# script cannot read, which is not a yes.
+	let heads = ($report | parse --regex 'heads\s+(?<accepted>\d+) accepted, (?<present>\d+) already held, (?<refused>\d+) refused' | first | default {accepted: -1, present: -1, refused: -1})
+	let accepted = ($heads.accepted | into int)
+	let present = ($heads.present | into int)
+	let refused = ($heads.refused | into int)
+	if $accepted < 0 {
+		error make {msg: $"($dest) didn't say what it took from the archive — an older build? Its own words are above."}
+	}
+	if $refused > 0 {
+		error make {msg: $"($dest) refused the '($channel)' head, and said why above \(usually a missing or different keys/release.pub, or a newer head already there\) — nothing here nudged it."}
+	}
+	if $accepted == 0 and $present == 0 {
+		error make {msg: $"($dest) took no head from the archive: it carries no release_($channel) head at all. `release show` here says what it does hold."}
+	}
+
+	# What the box itself says it holds now, and the nudge that makes it act: a
+	# HUP ends the poll loop's sleep, so the box takes the release now instead of
+	# at its next tick (`slepau/talebox/src/update.rs::spawn_gated`). Only a
+	# running node hears it — and only a box that follows this channel does
+	# anything with what it hears.
+	let after = (remote $dest $"sh -c 'cd ($into) && ./talebox release show --channel ($channel); pkill -HUP -x talebox && echo NUDGED || echo NOT-RUNNING'")
+	print $"\n[release] what ($dest) holds now:"
+	for line in ($after | lines | where {|l| ($l | is-not-empty) and $l != "NUDGED" and $l != "NOT-RUNNING" }) { print $"  ($line)" }
+	let nudged = (($after | str trim) | str ends-with "NUDGED")
+	if $followed != $channel {
+		let follows = if $followed == "" { "didn't say which channel it follows" } else { $"follows '($followed)'" }
+		print $"\nThe head is in ($dest)'s pool, and that box ($follows) — so whether it takes this one is its own answer: `talebox release check --channel ($channel)` there says where it stands."
+	} else if $nudged {
+		print $"\nDone. ($dest) is taking it now; every other node on '($channel)' at its next check."
+	} else {
+		print $"\nThe head is in ($dest)'s pool, and no talebox process there answered the signal: it looks at the channel when it next starts."
+	}
 }

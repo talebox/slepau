@@ -274,10 +274,85 @@ carry the metasearch too.
 it on the far end; the box verifies the head against its own
 `keys/release.pub`, so the archive can come from any machine. A bare host
 deploys as root; `release deploy user@host --into '~/tale'` works on a
-non-root, user-service box. It ends with a SIGHUP to the node, which cuts
-the poll loop's sleep short — the box takes the release now instead of at
-its next tick, and a node that follows no channel just ignores the
-signal.
+non-root, user-service box. **`--into` is the folder the far end's binary is
+in**, not a folder the archive is unpacked into: `./talebox` is run there,
+its home is the `node/` beside it, and it reads `keys/release.pub` from
+there because that folder is its working directory (`K_RELEASE_PUB`'s
+default is the relative `keys/release.pub`). `/srv/talebox` is a system
+install ([`boot-contract.conf`](../slepau/talebox/pkg/boot-contract.conf));
+`~/tale` is a user-service one.
+
+It asks before it sends. One `ssh` round trip finds out whether `./talebox`
+and `keys/release.pub` are there and which channel `updates.channel` has that
+box following, and a missing either-or is a refusal naming the fix — not the
+`Done.` that used to sit over an import that exited 0 having *refused* the
+head (it does that whenever the box cannot verify the signature). It reads
+the import's own counts back, so "accepted" or "already held" is what the
+last line rests on, and it ends with a SIGHUP to the node, which cuts the
+poll loop's sleep short so the box takes the release now instead of at its
+next tick. A node that follows no channel — the default,
+`updates.channel = off` — or a different one, is named in the report: the
+head is in its pool and nothing there acts on it until somebody turns the
+setting on.
+
+### A release, end to end
+
+The four verbs the publisher types, in order — and one `ssh` to ask the box
+itself. Every one of them is `scripts/release.nu`, run from the repo root
+with nushell:
+
+```sh
+# 1. The version. `[workspace.package] version` in Cargo.toml is the one
+#    number every artifact is built from — binary, web bundle, APK
+#    versionCode, package — so bumping it there is the whole bump.
+
+# 2. What would go out. Builds nothing, and prints the `--artifact` rows the
+#    publish below would sign, the features per triple, and where the seed
+#    lands (`out/bin_node[_<triple>]/talebox.seeded`). It resolves the box
+#    first and refuses one that isn't there: a publish lands a channel *in* a
+#    box, it never founds one.
+nu -c 'source scripts/source.nu; release publish --dry-run'
+
+# 3. Publish. Builds the web dist, the node binaries, dacru, the signed APK
+#    and the pacman package; seals the non-node artifacts into each node
+#    binary's seed *copy*; signs the channel head into this box's pool (in a
+#    checkout that is `.tmp/dev`, from config/dev.toml; `--home <dir>` names
+#    another box, which must already exist).
+nu -c 'source scripts/source.nu; release publish --channel stable --notes "what changed"'
+
+# 4. What the head says now — version, sequence, every artifact.
+nu -c 'source scripts/source.nu; release show --channel stable'
+
+# 5. Send it to the family's own server. `--into` is the folder that box's
+#    binary is in; the deploy says what the far end has before it sends.
+nu -c 'source scripts/source.nu; release deploy rubend@rubendpc --into "~/tale"'
+
+# 6. Did that box take it? (Its own binary has the same verbs.)
+ssh rubend@rubendpc 'cd ~/tale && ./talebox release check --channel stable'
+```
+
+The three things the far end needs, all of them checked by step 5 before it
+sends anything:
+
+- **`~/tale/talebox`** — the node binary, in the folder `--into` names.
+  Deploying to a folder with no `talebox` in it is a refusal, not a `cd`
+  that failed quietly.
+- **`~/tale/keys/release.pub`** — the family's public half, under the
+  folder the node runs from (its working directory is what decides;
+  `K_RELEASE_PUB` is relative). `release deploy` sends the publisher's own
+  when it has one.
+- **`updates.channel = stable`** — the setting that makes a box act on what
+  lands. It is a knob and it defaults to `off`, so a head can be sitting in
+  a box's pool with nothing there ever looking at it; turn it on with
+  `./talebox settings updates.channel stable` on that box (or
+  `TALEBOX_UPDATE=stable` in its unit) and restart it.
+
+`release publish` refuses a version that is not newer than the head, and the
+version already at the head is not a rollback whatever the flag says: bump
+Cargo.toml. Shipping an *older* version on purpose is `release publish
+--rollback --version <older>`, or `release rollback` to point the head at the
+build before the one it names now — which prints the version and sequence it
+landed on.
 
 ## Android: the family's own APK, from the node
 
@@ -425,15 +500,21 @@ The fix is a **seed**: a portable, root-signed bundle of the release's
 artifacts, appended to the node binary at build time and served from the
 running file itself when the box has no channel of its own.
 
-**Wiring status (2026-10-04): built.** `pool::release::seed` builds,
-parses and finds the container (`build`, `parse`, `from_tail`,
-`append_to`, pinned by `pool/src/tests_release.rs`); `pool release seed
---append-to <binary>` writes one onto a build; `build node --seed
-[<specs>]` (`scripts/build.nu`) and `release publish` (on by default —
-`--no-seed` produces the bare binary) append it, so the node the publish
-seals is the seeded one; and `slepau/talebox/src/release.rs` serves the
-release lane from a published head when there is one and from the
-carried seed when there is not.
+**Wiring status (2026-10-05): built, and it lands on a sibling.**
+`pool::release::seed` builds, parses and finds the container (`build`,
+`parse`, `from_tail`, `append_to`, pinned by `pool/src/tests_release.rs`);
+`pool release seed --append-to <file>` writes one onto the file it names, and
+**the two lanes that use it write a copy, never the build**: `build node
+--seed [<specs>]` (`scripts/build.nu`) and `release publish` (on by default —
+`--no-seed` produces the bare binary) copy the bare binary to
+`<binary>.seeded` and append *there*. So `out/bin_node[_<triple>]/talebox` is
+an **input**: byte-identical from one publish to the next, and the head's
+`node:` row names the copy — a publish is idempotent, the same bare bytes
+giving the same seeded bytes, and a `.seeded` left over from an earlier
+publish is overwritten from this build's bare file before anything is sealed,
+so a stale one cannot be published silently. And
+`slepau/talebox/src/release.rs` serves the release lane from a published head
+when there is one and from the carried seed when there is not.
 
 The container (`pool::release::seed`, little-endian): magic `TBS1`; the
 release root's public half; a signature over the payload; a `u64`

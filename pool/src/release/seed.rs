@@ -499,14 +499,21 @@ pub fn from_tail(path: &Path) -> PoolResult<Option<Seed>> {
 	Ok(Some(parse(&seed)?))
 }
 
-/// Appends a built seed — trailer and all — to a binary. The build
-/// step's half: plain file IO, so an ELF that had one appended is still an
-/// ELF with bytes at the end.
+/// Appends a built seed — trailer and all — to the file it names. The
+/// build step's half: plain file IO, so an ELF that had one appended is
+/// still an ELF with bytes at the end.
 ///
-/// One seed per binary: a file that already carries one is truncated back
-/// to its bare self first. A rebuild that lands on a fresh copy and
-/// appends again would otherwise leave two seeds stacked and a binary that
-/// grows every publish.
+/// **The lane hands this a copy, never the build.** `build node --seed`
+/// (`scripts/build.nu`) and `release publish` (`scripts/release.nu`) copy
+/// the bare binary to `<binary>.seeded` and append *there*, so the built
+/// file is an input — byte-identical from one publish to the next, and a
+/// second publish overwrites the sibling from it instead of growing
+/// anything (`docs/talebox_release.md`, "The seed").
+///
+/// One seed per file, by construction: a file that already carries one is
+/// truncated back to its bare self first, so even a hand that appends twice
+/// leaves one seed and not two — the trailer is a claim about the bytes
+/// behind it, and two claims in a row would read as one long seed.
 pub fn append_to(binary: &Path, seed: &[u8]) -> PoolResult<()> {
 	let mut file = fs::OpenOptions::new()
 		.read(true)

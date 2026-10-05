@@ -787,6 +787,33 @@ fn version_parts(version: &str) -> Vec<u64> {
 		.collect()
 }
 
+/// The refusal a version that is not newer than the head gets, in one
+/// place because two callers word it: [`Channel::publish`] and `gate`
+/// (`pool/src/cli.rs`), which exists to give the *same* refusal before
+/// anything is built.
+///
+/// The two cases want opposite advice, and one sentence for both was the
+/// bug: an *older* version is `--rollback` doing its job, while the version
+/// already at the head wants a bumped Cargo.toml. Telling that maintainer to
+/// publish with `--rollback` was worse than unhelpful — it is allowed, and
+/// it signs the identical build as a rollback, which every node behind the
+/// head then takes as an update to the build it is already running.
+pub fn not_newer(channel: &str, shipped: &str, asked: &str) -> PoolError {
+	match version_cmp(asked, shipped) {
+		Ordering::Equal => PoolError::Refused(format!(
+			"'{channel}' already ships {shipped} — that is the version at the head, not \
+			 one behind it, and a release needs a new one. Bump \
+			 `workspace.package.version` in Cargo.toml (`scripts/release.nu` builds every \
+			 artifact from it) and publish again. `release rollback` is what moves a \
+			 channel back."
+		)),
+		_ => PoolError::Refused(format!(
+			"'{channel}' already ships {shipped}, and {asked} is not newer. Publish it with \
+			 --rollback if a rollback is what you mean; otherwise --version is a typo."
+		)),
+	}
+}
+
 /// A version as one number, for a vreji column: `0.4.2` \u{2192} 4002.
 ///
 /// vreji records are five `u64`s, so "rolled back from 0.2.0 to 0.1.0" has
@@ -1071,16 +1098,20 @@ impl<'a> Channel<'a> {
 		// Junk in the walk is tolerated here on purpose: a spammed channel
 		// must still be publishable, or the spam wins.
 		let (current, _) = self.read_down(|_| true)?;
-		if let Some(cur) = &current
-			&& !opts.rollback
-			&& version_cmp(&opts.version, &cur.release.version) != Ordering::Greater
-		{
-			return Err(PoolError::Refused(format!(
-				"'{}' already ships {}, and {} is not newer. Publish it with \
-					 --rollback if a rollback is what you mean; otherwise --version is a \
-					 typo.",
-				self.name, cur.release.version, opts.version
-			)));
+		if let Some(cur) = &current {
+			let asked = &opts.version;
+			let shipped = &cur.release.version;
+			// `Equal` is refused whatever the flags say: a `--rollback` publish of
+			// the version already at the head is not a rollback, it is a second
+			// head at the next sequence carrying the *same* build, labelled a
+			// rollback (`Release::rollback`, which `release show` prints) and read
+			// as an update by every node behind the head.
+			if version_cmp(asked, shipped) == Ordering::Equal {
+				return Err(not_newer(&self.name, shipped, asked));
+			}
+			if !opts.rollback && version_cmp(asked, shipped) == Ordering::Less {
+				return Err(not_newer(&self.name, shipped, asked));
+			}
 		}
 		// The sequence this publish lands at, walked and refused up front:
 		// sealing is the expensive half of a publish, and a full channel

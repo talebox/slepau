@@ -78,8 +78,13 @@ fn publish_one(
 	version: &str,
 	bytes: &[u8],
 ) -> PoolResult<crate::release::Published> {
+	channel.publish(key, &publish_options(dir, version, bytes))
+}
+
+/// The options every publish in this file uses: one node row, this machine's.
+fn publish_options(dir: &Path, version: &str, bytes: &[u8]) -> PublishOptions {
 	let path = built(dir, &format!("talebox-{version}"), bytes);
-	channel.publish(key, &PublishOptions {
+	PublishOptions {
 		version: version.into(),
 		artifacts: vec![NewArtifact {
 			kind: Kind::Node,
@@ -89,7 +94,7 @@ fn publish_one(
 		}],
 		notes: format!("release {version}"),
 		..Default::default()
-	})
+	}
 }
 
 /// A stand-in for a built node binary that actually runs: a shell script
@@ -464,6 +469,46 @@ fn the_wave_moves_the_reader_first_and_the_owner_last() {
 		..gate
 	};
 	assert!(together.satisfied(0, 0, true));
+}
+
+/// **The version already at the head is not a rollback, whatever the flag
+/// says.** The refusal used to invite `--rollback` for it — and `--rollback`
+/// *works*, which is the bug: a head at the next sequence carrying the same
+/// artifacts, labelled a rollback (`release show` prints it) and read as an
+/// update by every node behind the head. A lower version with the flag is
+/// still the thing the flag is for, and still lands.
+#[test]
+fn the_version_at_the_head_is_refused_even_with_a_rollback() {
+	let (pool, dir) = pool("same_version");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let build = program(23, 32_000);
+	publish_one(&channel, &key, &dir, "0.8.0", &build).unwrap();
+
+	// The same version, no flag: refused, and told what to do about it rather
+	// than offered a rollback that would not be one.
+	let err = publish_one(&channel, &key, &dir, "0.8.0", &build).unwrap_err();
+	assert!(err.to_string().contains("version at the head"), "{err}");
+	assert!(!err.to_string().contains("--rollback"), "{err}");
+
+	// Same version with `--rollback`: refused as well, and nothing is signed —
+	// not even labelled, so `release show` never prints a rollback that rolled
+	// nothing back.
+	let mut same = publish_options(&dir, "0.8.0", &build);
+	same.rollback = true;
+	let err = channel.publish(&key, &same).unwrap_err();
+	assert!(err.to_string().contains("version at the head"), "{err}");
+	assert!(
+		channel.latest().unwrap().unwrap().release.seq == 1,
+		"the head did not move"
+	);
+
+	// A *lower* version, on purpose: the one thing `--rollback` is for.
+	let mut lower = publish_options(&dir, "0.7.0", &build);
+	lower.rollback = true;
+	let rolled = channel.publish(&key, &lower).unwrap();
+	assert!(rolled.rollback);
+	assert_eq!(rolled.version, "0.7.0");
 }
 
 #[test]
@@ -2726,6 +2771,10 @@ fn a_trailer_is_how_a_seed_is_found_and_a_cut_one_is_refused() {
 /// The trailer is a claim, not a lie: a seed is found from the tail, and a
 /// build that already carries one is truncated back to bare before the next
 /// is appended — never two stacked.
+///
+/// The lane's half of that promise is the *sibling* cell below: no verb in
+/// `scripts/` appends to the build, so this truncation is the safety net for
+/// a hand and not the mechanism a publish relies on.
 #[test]
 fn a_seed_is_replaced_not_stacked_when_a_build_is_appended_twice() {
 	let (pool, dir) = pool("seed_replace");
@@ -2757,6 +2806,50 @@ fn a_seed_is_replaced_not_stacked_when_a_build_is_appended_twice() {
 	assert_eq!(twice.len(), 50_000 + second.len());
 	let found = seed::from_tail(&bare).unwrap().expect("a seed");
 	assert_eq!(found.release().version, "0.9.1");
+}
+
+/// **The lane's shape, pinned: the seed lands on a sibling and the build is
+/// an input.** `build node --seed` (`scripts/build.nu`) and `release publish`
+/// (`scripts/release.nu`) copy the bare binary to `<binary>.seeded` and
+/// append there — so the same bare bytes give the same seeded bytes every
+/// time (a publish is idempotent), a rebuild under an existing sibling
+/// replaces it rather than stacking on it, and the file `build node` left is
+/// never the one that grew. A stale sibling cannot be published silently
+/// either: it is overwritten from this build's bare file first.
+#[test]
+fn the_seed_lands_on_a_sibling_and_the_build_is_untouched() {
+	let (pool, dir) = pool("seed_sibling");
+	let key = root(&dir);
+	let seed = seeded_dacru(&pool, &key, &dir);
+	// `out/bin_node/talebox.seeded`, as the lane spells it.
+	let sibling = dir.join("build/talebox.seeded");
+
+	// Two publishes, the build rebuilt underneath the sibling each time.
+	for tag in [121u64, 123] {
+		let build = built(&dir, "talebox", &program(tag, 50_000));
+		fs::copy(&build, &sibling).unwrap();
+		seed::append_to(&sibling, &seed).unwrap();
+		let whole = fs::read(&sibling).unwrap();
+		assert_eq!(
+			whole[..50_000],
+			program(tag, 50_000)[..],
+			"this build's bytes, not the one before it"
+		);
+		assert_eq!(whole.len(), 50_000 + seed.len(), "one seed, not two");
+		assert_eq!(
+			fs::read(&build).unwrap(),
+			program(tag, 50_000),
+			"the build is an input: seeding copied it and left it alone"
+		);
+		assert_eq!(
+			seed::from_tail(&sibling)
+				.unwrap()
+				.expect("a seed")
+				.release()
+				.version,
+			"0.9.0"
+		);
+	}
 }
 
 /// The one hole a root-signed, node-less release would otherwise open: its

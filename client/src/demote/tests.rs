@@ -46,6 +46,41 @@ fn queued(j: &Journal) -> Vec<(String, String, Option<String>)> {
 
 // ── the two things a replay is allowed to do ───────────────────────────
 
+/// **A fold travels unsigned; a run of one keeps its proof.** A folded
+/// run is the head's id and base carrying the last op's value — a write
+/// nobody signed — so it must not wear the head author's device, or every
+/// door it reaches would refuse it. A run of one is the op itself,
+/// signature and all.
+#[test]
+fn a_folded_run_is_unsigned_and_a_run_of_one_keeps_its_proof() {
+	use crate::secret::DeviceKey;
+	let key = DeviceKey::mint();
+	let mut head = op(1, "chunks/babab_dabab/value", "one", Some("h_a"));
+	head.sign(&key);
+	let mut second = op(2, "chunks/babab_dabab/value", "two", Some("h_a"));
+	second.sign(&key);
+	let canon = CanonView::new().holds("chunks/babab_dabab/value", "h_a", Some("ridif"));
+
+	// Two edits on one resource fold into one write — and that write is
+	// nobody's, because nobody typed those bytes as they now stand.
+	let folded = plan(&[head.clone(), second], &canon);
+	let Replay::FastForward(run) = &folded[0] else {
+		panic!("expected a fast-forward: {folded:?}")
+	};
+	assert_eq!(run.covers.len(), 2);
+	assert_eq!(run.op.value, "two", "the net effect wins");
+	assert_eq!(run.op.device, None, "a folded run is nobody's write");
+	assert_eq!(run.op.sig, None);
+	assert_eq!(run.op.signed_by(), None);
+
+	// A run of one *is* its op, proof and all.
+	let alone = plan(&[head], &canon);
+	let Replay::FastForward(run) = &alone[0] else {
+		panic!("expected a fast-forward: {alone:?}")
+	};
+	assert_eq!(run.op.signed_by(), Some(key.public()));
+}
+
 #[test]
 fn a_tail_canon_never_touched_fast_forwards() {
 	let dir = tmp_dir("fast_forward");

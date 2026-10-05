@@ -433,7 +433,10 @@ fn dispatch(
 						resource: m.resource.clone(),
 						value,
 						op: m.op,
-						base: m.base,
+						base: m.base.clone(),
+						// A whole value names its base on the entry, so the two
+						// are one.
+						signed_base: m.base,
 						// A whole value is what it is: nothing to assemble
 						applied: None,
 						device: m.device,
@@ -541,7 +544,13 @@ fn dispatch(
 					value: raw,
 					applied: Some(value),
 					op: m.op,
+					// The version the patch edits from, resolved out of its own
+					// fields — what the write is judged against.
 					base,
+					// The entry keeps the base the author signed, which for a patch
+					// is whatever the wire carried (nothing, from the app): the
+					// proof covers the fields as they arrived, not as they resolve.
+					signed_base: m.base,
 					device: m.device,
 					sig: m.sig,
 					at: m.at,
@@ -781,7 +790,18 @@ pub(crate) struct Write {
 	/// `None` is the ordinary whole-value write, where the two are one.
 	pub applied: Option<String>,
 	pub op: Option<String>,
+	/// The version this write is judged against, which for a field patch
+	/// is the one named *inside* the patch ([`dbchunk::Patch::base`]).
 	pub base: Option<String>,
+	/// The `base` exactly as the author's entry carried it — the field the
+	/// signature covers. It differs from [`Self::base`] for every journaled
+	/// patch: a patch names its base in its own fields, so the app hangs
+	/// none on the entry ([`client::proto`], and the app's `base_for`
+	/// refuses a patch) while `base` above is the version it is edited
+	/// from. Rebuilding the proof against the wrong one is the "claims a
+	/// device and doesn't prove it" refusal, so the two are separate
+	/// fields and neither is guessed from the other.
+	pub signed_base: Option<String>,
 	/// The author's proof, as it arrived: the device's public half, the
 	/// signature, and the clock the signature covers. All three or none —
 	/// a client that doesn't journal sends none, and gets the door it had
@@ -892,6 +912,7 @@ pub(crate) fn write_journaled(
 		applied,
 		op,
 		base,
+		signed_base,
 		device,
 		sig,
 		at,
@@ -929,7 +950,8 @@ pub(crate) fn write_journaled(
 		op: op.clone().unwrap_or_default(),
 		resource,
 		value,
-		base: base.clone(),
+		// What the author signed, never the patch's resolved version.
+		base: signed_base,
 		queued_at: at.unwrap_or_default(),
 		device,
 		sig,
@@ -3350,6 +3372,171 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		body_as(&r)
+	}
+
+	/// **A field edit made on a device lands.** The app queues a note's
+	/// fields as a patch (`docs/offline.md`): the entry is
+	/// `chunks/<id>/patch` with the base it was edited from *inside* its own
+	/// JSON, so the entry itself carries `base: None` and that is what the
+	/// device signed. The write lands — it must not be refused as a proof
+	/// that covers nothing, which is what rebuilding the entry against the
+	/// patch's resolved base did (`Write::signed_base`).
+	#[test]
+	fn a_journaled_field_edit_lands_even_though_its_base_rides_the_patch() {
+		use client::journal::Journal;
+		let (db, ctx, _rx) = test_setup();
+		let key = device_of("john");
+		let id = ChunkId::from(203u32);
+		let dir = std::env::temp_dir().join(format!("chunk_edit_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		let mut j = Journal::open(&dir).unwrap().signed_by(Arc::new(key));
+		// A create (no base at all) is a birth.
+		let op0 = j
+			.push(
+				&format!("chunks/{id}/patch"),
+				&json!({"title": "Notes", "body": "tent\n"}).to_string(),
+				None,
+			)
+			.unwrap();
+		let create = j.iter().find(|e| e.op == op0).unwrap().clone();
+		let r = dispatch(
+			SocketMessage::write(&create),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], json!("created"), "{r:?}");
+		j.ack(&op0, client::journal::Outcome::Created, None).unwrap();
+		// An edit carries the base it was made against, in the patch itself.
+		let base = base_of(&db, id);
+		let op1 = j
+			.push(
+				&format!("chunks/{id}/patch"),
+				&json!({"body": "tent and car\n", "base": base}).to_string(),
+				None,
+			)
+			.unwrap();
+		let edit = j.iter().find(|e| e.op == op1).unwrap().clone();
+		assert!(
+			edit.signed_by().is_some(),
+			"the device's own queue proves itself: {edit:?}"
+		);
+		assert_eq!(edit.base, None, "a patch names its base in its fields");
+		let r = dispatch(
+			SocketMessage::write(&edit),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap_or_else(|why| panic!("the field edit was refused: {why}"))
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], json!("applied"), "{r:?}");
+		assert!(
+			value_of(&db, id).contains("tent and car"),
+			"the edit is the note now"
+		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A stage holds a field edit as a whole value nobody signed.** The
+	/// patch's proof covers the patch's bytes, and what the owner must
+	/// replay is the note they assembled to — under the name the owner
+	/// knows it by. Wearing the patch's signature on a different value would
+	/// hand the owner an entry its own proof refuses, so the held entry is
+	/// `chunks/<id>/value` with no `device` (the stage wrote nothing).
+	#[test]
+	fn a_stage_holds_a_field_edit_as_an_unsigned_whole_value() {
+		let (db, ctx, _rx) = test_setup();
+		let (staging, dir) = staging_at("patch_value");
+		let id = ChunkId::from(202u32);
+		let key = device_of("john");
+		let mut entry = client::journal::Entry {
+			op: "babab_dabab".into(),
+			resource: format!("chunks/{id}/patch"),
+			value: json!({"title": "Notes", "body": "tent\n"}).to_string(),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		entry.sign(&key);
+		let r = staged_dispatch(
+			SocketMessage::write(&entry),
+			&ctx,
+			&db,
+			&user("john"),
+			&staging,
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], json!("created"), "{r:?}");
+		let held = Journal::open(&dir).unwrap();
+		let tail = held.tail("john");
+		assert_eq!(tail.len(), 1);
+		assert_eq!(tail[0].resource, format!("chunks/{id}/value"), "{tail:?}");
+		assert_eq!(tail[0].device, None, "no proof rides a different value");
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A field edit a pocket carries home lands at the pen.** The design's
+	/// route, end to end: a device writes the fields at a stage, the stage
+	/// assembles them into the one value the carried set is allowed to hold
+	/// (`union/pickup`), the pocket hands that value on over
+	/// `union/cargo`, and the pen takes it — nothing signed by the wrong
+	/// value, nothing refused.
+	#[test]
+	fn a_field_edit_a_device_made_is_carried_home_by_a_pocket_and_lands() {
+		let (stage_db, ctx, _rx) = test_setup();
+		let (pen_db, pen_ctx, _pen_rx) = test_setup();
+		let (staging, dir) = staging_at("carried_edit");
+		let id = ChunkId::from(204u32);
+		let key = device_of("john");
+		let mut entry = client::journal::Entry {
+			op: "lusab_babad".into(),
+			resource: format!("chunks/{id}/patch"),
+			value: json!({"title": "Notes", "body": "tent\n"}).to_string(),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		entry.sign(&key);
+		staged_dispatch(
+			SocketMessage::write(&entry),
+			&ctx,
+			&stage_db,
+			&user("john"),
+			&staging,
+		)
+		.unwrap();
+
+		// The pocket picks up what the stage holds for him (his own write,
+		// now the assembled whole value), then delivers it to the pen.
+		let picked = pickup_as(&stage_db, &ctx, &staging, "john", &Offer::default());
+		assert_eq!(picked.entries.len(), 1, "the stage holds his field edit");
+		assert_eq!(
+			picked.entries[0].entry.resource,
+			format!("chunks/{id}/value")
+		);
+		assert_eq!(picked.entries[0].entry.device, None);
+		let landings = cargo_as(&pen_db, &pen_ctx, "john", &Cargo {
+			dataset: String::new(),
+			entries: picked.entries,
+		});
+		assert_eq!(
+			landings.landings[0].outcome,
+			Some(client::journal::Outcome::Created),
+			"refused: {:?}",
+			landings.landings[0].why
+		);
+		assert!(
+			pen_db
+				.rlock()
+				.get_chunk_(id)
+				.is_some_and(|c| c.chunk().value.contains("tent")),
+			"the field edit is the note at the pen"
+		);
+		std::fs::remove_dir_all(&dir).ok();
 	}
 
 	#[test]

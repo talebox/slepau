@@ -166,9 +166,9 @@ pub fn list_conversations(user: &str) -> Vec<ConversationTree> {
 		.flatten()
 		.filter_map(|e| {
 			let path = e.path();
-			// The markdown file is the conversation. The pre-`family.md`
-			// `.json` savefiles are deleted, not read (`docs/family_services.md`,
-			// tavla) — nothing lists one.
+			// The markdown file is the conversation. A pre-`family.md` `.json`
+			// savefile is not read (`docs/family_services.md`, tavla) — nothing
+			// lists one.
 			if path.extension().and_then(|x| x.to_str()) != Some("md") {
 				return None;
 			}

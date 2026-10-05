@@ -1,6 +1,6 @@
 //! The first-boot recovery ladder for a spine service (docs/persistence.md):
-//! what a boot reads while the spine has no `initialized` marker yet —
-//! savefile, pool head, empty default.
+//! what a boot reads while the spine holds no world yet — the pool head, or
+//! the empty default.
 //!
 //! The one difference from [`crate::init`]'s ladder is the pool half: a
 //! spine service seals **checkpoint + ops-since** ([`seal`]), so its head
@@ -19,9 +19,9 @@ use pool::{Pool, head::Marks};
 use super::{FactKey, OpEntry, Schema, Spine, seal};
 use crate::{conf::Conf, federation::Doc, init};
 
-/// First-boot recovery ladder for a spine service: savefile -> pool head
-/// -> default. Returns the folded Data plus any ops-since from an envelope
-/// head for the service to replay.
+/// First-boot recovery ladder for a spine service: pool head -> default.
+/// Returns the folded Data plus any ops-since from an envelope head for the
+/// service to replay.
 ///
 /// **A restore path must not use this spelling**: it drops the head's
 /// [`Marks`], and the box whose first fact follows a restore would have
@@ -52,49 +52,43 @@ where
 /// box's own next seal — a mark only ever rises, and a restored box that
 /// forgot one would be refused as a rewind.
 ///
-/// A savefile or an empty world carries no marks: those rungs never had a
-/// head's claim to inherit.
+/// A savefile's world is gone, and an empty one carries no marks: that rung
+/// never had a head's claim to inherit.
 pub fn ladder_with_marks<S: Schema>(
 	conf: &'static Conf,
 ) -> (S::Data, Vec<OpEntry<S::Op>>, Marks)
 where
 	S::Data: Default,
 {
-	ladder_at_with_marks::<S>(&conf.db_path, init::pool(), conf.pool_dataset)
+	ladder_at_with_marks::<S>(init::pool(), conf.pool_dataset)
 }
 
 /// [`ladder`] with its paths spelled out, so the order is testable
 /// without a process-wide environment.
 #[cfg(test)]
 fn ladder_at<S: Schema>(
-	db_path: &str,
 	pool: Option<&Pool>,
 	dataset: &str,
 ) -> (S::Data, Vec<OpEntry<S::Op>>)
 where
 	S::Data: Default,
 {
-	let (data, ops, _) = ladder_at_with_marks::<S>(db_path, pool, dataset);
+	let (data, ops, _) = ladder_at_with_marks::<S>(pool, dataset);
 	(data, ops)
 }
 
 /// [`ladder_at`] plus the head's marks — the shared body of both doors.
 fn ladder_at_with_marks<S: Schema>(
-	db_path: &str,
 	pool: Option<&Pool>,
 	dataset: &str,
 ) -> (S::Data, Vec<OpEntry<S::Op>>, Marks)
 where
 	S::Data: Default,
 {
-	if let Some(data) = init::read_db::<S::Data>(db_path) {
-		info!("Read {db_path}");
-		return (data, Vec::new(), Marks::default());
-	}
 	if let Some(found) = pool.and_then(|pool| pool_head::<S>(pool, dataset)) {
 		return found;
 	}
-	info!("Reading {db_path} failed, initializing empty DB");
+	info!("No pool head for '{dataset}', initializing empty DB");
 	(S::Data::default(), Vec::new(), Marks::default())
 }
 
@@ -181,7 +175,7 @@ pub fn sign_facts<S: Schema>(spine: &Spine<S>) {
 
 /// Opens the spine at `path` and installs the box's fact key before anything
 /// can commit — the head of every signing spine service's boot, before its
-/// own `initialized()` branch, spelled here so the services do not each spell
+/// own `has_world()` branch, spelled here so the services do not each spell
 /// it. (auth opens keyless and keeps its own head; see [`sign_facts_at`].)
 ///
 /// A spine that can't open must not serve and quietly rebuild an empty world
@@ -196,7 +190,7 @@ pub fn open_signed<S: Schema>(path: &Path) -> (Spine<S>, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-	use std::{fs, path::Path, sync::Arc};
+	use std::{path::Path, sync::Arc};
 
 	use pool::{Budget, head::Applied};
 
@@ -220,8 +214,8 @@ mod tests {
 		}
 	}
 
-	fn run(dir: &TmpDir, pool: Option<&Pool>) -> (ToyData, Vec<OpEntry<ToyOp>>) {
-		ladder_at::<Toy>(dir.join("toy.db.json").to_str().unwrap(), pool, "toy")
+	fn run(pool: Option<&Pool>) -> (ToyData, Vec<OpEntry<ToyOp>>) {
+		ladder_at::<Toy>(pool, "toy")
 	}
 
 	fn put(spine: &Spine<Toy>, id: u64, text: &str) {
@@ -248,28 +242,6 @@ mod tests {
 	}
 
 	#[test]
-	fn the_savefile_wins_when_present() {
-		let dir = tmp_dir("savefile");
-		fs::write(
-			dir.join("toy.db.json"),
-			serde_json::to_string(&data(&[(1, "file")])).unwrap(),
-		)
-		.unwrap();
-		let pool = tmp_pool(&dir);
-		pool
-			.snapshot(
-				"toy",
-				&sealed(&dir, &data(&[(1, "head")])),
-				&Budget::default(),
-			)
-			.unwrap();
-
-		let (got, ops) = run(&dir, Some(&pool));
-		assert_eq!(got, data(&[(1, "file")]), "the file is the newest truth");
-		assert!(ops.is_empty(), "a savefile carries no ops to replay");
-	}
-
-	#[test]
 	fn an_envelope_head_folds_data_plus_ops() {
 		let dir = tmp_dir("envelope");
 		let spine = Arc::new(Spine::<Toy>::open(&dir.join("spine.redb")).unwrap());
@@ -288,7 +260,7 @@ mod tests {
 			)
 			.unwrap();
 
-		let (mut got, ops) = run(&dir, Some(&pool));
+		let (mut got, ops) = run(Some(&pool));
 		assert_eq!(got, data(&[(1, "a")]), "the checkpoint's Data, folded");
 		assert_eq!(ops.len(), 2, "the ops-since come back to replay");
 		for entry in &ops {
@@ -319,33 +291,14 @@ mod tests {
 			)
 			.unwrap();
 
-		run(&dir, Some(&pool));
+		run(Some(&pool));
 	}
 
-	#[test]
-	fn a_corrupt_savefile_falls_through_to_the_pool() {
-		let dir = tmp_dir("corrupt");
-		fs::write(dir.join("toy.db.json"), "{ this isn't json").unwrap();
-		let pool = tmp_pool(&dir);
-		pool
-			.snapshot(
-				"toy",
-				&sealed(&dir, &data(&[(1, "head")])),
-				&Budget::default(),
-			)
-			.unwrap();
-
-		let (got, _) = run(&dir, Some(&pool));
-		assert_eq!(got, data(&[(1, "head")]));
-	}
-
-	/// **Neither savefile nor head** — the ladder's last rung is the empty
-	/// world, and it is a world, not an error.
 	#[test]
 	fn nothing_anywhere_is_the_default() {
 		let dir = tmp_dir("empty");
 		let pool = tmp_pool(&dir);
-		let (got, ops) = run(&dir, Some(&pool));
+		let (got, ops) = run(Some(&pool));
 		assert_eq!(got, ToyData::default());
 		assert!(ops.is_empty());
 	}
@@ -371,7 +324,7 @@ mod tests {
 		let bytes = envelope_from_the_future(&dir);
 		let pool = tmp_pool(&dir);
 		pool.snapshot("toy", &bytes, &Budget::default()).unwrap();
-		run(&dir, Some(&pool));
+		run(Some(&pool));
 	}
 
 	/// A head that verified and still doesn't fold is not "no head": the
@@ -384,7 +337,7 @@ mod tests {
 		let pool = tmp_pool(&dir);
 		let torn = br#"{"spine_seal":1,"checkpoint_seq":1,"data":{"notes":"no"},"ops":[]}"#;
 		pool.snapshot("toy", torn, &Budget::default()).unwrap();
-		run(&dir, Some(&pool));
+		run(Some(&pool));
 	}
 
 	/// **A restored spine reports the head's marks.** A head carries how far
@@ -418,11 +371,7 @@ mod tests {
 		// A fresh box boots off it: the ladder hands the head's marks
 		// through, the import mints its own facts, and the seed keeps the
 		// head's claim at the top.
-		let (data, ops, head_marks) = ladder_at_with_marks::<Toy>(
-			dir.join("fresh.db.json").to_str().unwrap(),
-			Some(&pool),
-			"toy",
-		);
+		let (data, ops, head_marks) = ladder_at_with_marks::<Toy>(Some(&pool), "toy");
 		assert_eq!(head_marks, marks, "the ladder carried the head's marks");
 		assert!(ops.is_empty(), "the checkpoint covered every op");
 		let fresh = Spine::<Toy>::open(&dir.join("fresh.redb")).unwrap();
@@ -470,11 +419,7 @@ mod tests {
 			.unwrap();
 
 		// The restore: ladder, import, seed, then one fact of its own.
-		let (data, ops, head_marks) = ladder_at_with_marks::<Toy>(
-			dir.join("fresh.db.json").to_str().unwrap(),
-			Some(&pool),
-			"toy",
-		);
+		let (data, ops, head_marks) = ladder_at_with_marks::<Toy>(Some(&pool), "toy");
 		assert_eq!(head_marks, marks, "the ladder carried the head's marks");
 		assert!(ops.is_empty(), "the checkpoint covered every op");
 		let fresh = Arc::new(Spine::<Toy>::open(&dir.join("fresh.redb")).unwrap());

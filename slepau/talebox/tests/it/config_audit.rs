@@ -85,7 +85,6 @@ fn read_env(rest: &str) -> HashMap<String, String> {
 fn per_service(conf: &Conf) -> Vec<(&'static str, String)> {
 	vec![
 		("spine", conf.spine_path.to_string_lossy().into_owned()),
-		("savefile", conf.db_path.clone()),
 		("dataset", conf.pool_dataset.to_owned()),
 		("socket", conf.socket.to_string()),
 	]
@@ -143,10 +142,10 @@ fn the_shipped_one_binary_config_gives_every_service_its_own_files() {
 	// **And each one is settled by the code now, not by the file** (D4).
 	// The dataset used to be derived from `DB_PATH`'s filename — identity
 	// for the most durable data a box holds, hanging off the spelling of a
-	// file first boot renames to `.imported` and never opens again — and
-	// then it was a `{SVC}_POOL_DATASET` line a config could disagree with.
-	// `Conf::pool_dataset` is a `&'static str` whose only value is the
-	// service's name, so there is no name left to get wrong.
+	// file nothing writes any more — and then it was a `{SVC}_POOL_DATASET`
+	// line a config could disagree with. `Conf::pool_dataset` is a
+	// `&'static str` whose only value is the service's name, so there is no
+	// name left to get wrong.
 	for service in always_carried() {
 		assert_eq!(
 			carried(service, &env).pool_dataset,

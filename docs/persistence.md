@@ -131,8 +131,8 @@ household RPO ≈ 0 — while pool bytes go *down*.
   data from the future, as the pool head enforces one layer down — and
   refuses equally a head that verified and doesn't fold. A head with no
   `spine_seal`, or one that *exists*, is never folded as plain Data or made
-  an empty default: the ladder is savefile → pool head → empty, and the
-  savefile is this build's own export, transplanted once, not a rotation.
+  an empty default: the ladder is pool head → empty, and the empty world is
+  only for a box with no head at all.
 
 Plaintext dumps survive only as an **explicit, on-demand CLI export** —
 break-glass against our own crypto bugs, never a scheduled rotation in the

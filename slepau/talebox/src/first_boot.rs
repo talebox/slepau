@@ -1010,10 +1010,10 @@ fn ensure_super(pool: &Pool) -> PoolResult<()> {
 	let conf = auth::serve::conf();
 	let path = auth::db::spine::path(conf);
 
-	// The spine is the truth once it holds a world. `initialized_at` is the
+	// The spine is the truth once it holds a world. `has_world_at` is the
 	// cheap probe a set-up box pays for: no file is created, and redb's
 	// lock is held only for the read.
-	let mut db = if common::spine::initialized_at(&path) {
+	let mut db = if common::spine::has_world_at(&path) {
 		let spine = auth::db::spine::Spine::open(&path).map_err(|err| {
 			PoolError::Io(format!(
 				"Couldn't open auth's spine at {}: {err}",

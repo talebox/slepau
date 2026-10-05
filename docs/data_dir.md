@@ -67,7 +67,6 @@ requirement instead of two.
 | `<home>/tavla/conversations/<user>/<id>.md` | `common::home::local("tavla")` (`slepau/tavla/src/config.rs::data_dir`, `conversation/spine.rs::conversation_path`) | one materialized transcript per member. **Three writers land here** (`slepau/tavla/src/conversation/manager.rs`): a save, another box's adoption materialized locally, and a human with an editor — which is why this is not under `cache/` |
 | `<home>/tavla/claims_scratch/` | same | what a claim being shaped by hand is written to before it is published (`slepau/tavla/src/claims.rs`) |
 | `<home>/schedule.txt` | `common::home::file("schedule.txt")` (`slepau/samn/src/db/schedule.rs::schedule_file`) | the schedule's plain-text view; the log's register is the truth, and a boot restates the file |
-| `<home>/<svc>.db.json` | `common::conf::Conf::db_path` | the **pre-spine savefile**, and the recovery ladder's remaining first rung (`common/src/init/mod.rs::read_db`); nothing but the founding ceremony's people file writes one, and the import path is on its way out with it |
 
 Every writer stages and renames, so a reader walks past half-names: the pool
 writes `<name>.<pid>-<n>.part` (`pool/src/store.rs::part_of`), everything else

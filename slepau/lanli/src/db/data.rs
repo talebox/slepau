@@ -9,9 +9,9 @@
 //!
 //! **The format-7 savefile is not read.** It was a pre-`family.md`
 //! spelling (docs/family_services.md, lanli): the spine is the truth now,
-//! and boot deletes the old file rather than importing it
-//! ([`super::spine::boot`]). What that costs — `told` and `profile` are
-//! gone with the old world — is named there, where the deletion happens.
+//! and a stray `lanli.db.json` is nobody's input. What that costs — `told`
+//! and `profile` are gone with the old world — is named in
+//! `docs/family_services.md`, lanli.
 
 use std::collections::BTreeMap;
 

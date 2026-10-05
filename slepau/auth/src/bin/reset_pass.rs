@@ -39,7 +39,7 @@ fn help() {
 /// rather than inventing an empty one.
 fn load() -> Result<DBAuth, String> {
 	let path = spine::path(conf());
-	if !common::spine::initialized_at(&path) {
+	if !common::spine::has_world_at(&path) {
 		return Err(format!(
 			"auth's spine at {} has no world yet — nothing to reset. Run `talebox` \
 			 once to set the box up.",

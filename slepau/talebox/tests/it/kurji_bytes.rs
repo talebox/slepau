@@ -5,7 +5,7 @@
 //! bytes. South is the family's byte-less member (`share = 0` — "a box with
 //! a small disk" in `docs/family.md`'s words), so north's ingest places
 //! nothing there by policy, not by accident. South gets the *record*
-//! (through the recovery ladder, so this cell is about the read and not
+//! (imported once into its own spine, so this cell is about the read and not
 //! about the union), and its own store and pool hold neither the original
 //! nor the manifest. The read at south's front door must answer a 307 to
 //! north — the one cross-box redirect the family keeps — and north must
@@ -115,19 +115,21 @@ fn a_record_whose_bytes_live_only_at_the_other_box_opens_through_a_307() {
 	let media: serde_json::Value =
 		serde_json::from_slice(&patch.body).expect("the patched record");
 
-	// South: the same record, no bytes. The savefile rung makes the setup
-	// exact — a record this box holds, whose bytes it never had.
-	std::fs::write(
-		south.file("kurji.db.json"),
-		json!({
+	// South: the same record, no bytes. South's spine is seeded with the
+	// one-time import the ladder used to run, minus the file — a record
+	// this box holds, whose bytes it never had.
+	{
+		let spine = kurji::db::spine::Spine::open(&south.file("kurji.spine.redb"))
+			.expect("south's spine is there to seed");
+		let data: kurji::db::def::DBData = serde_json::from_value(json!({
 			"media": [media],
 			"by_owner": { SUPER.0: [id] },
-		})
-		.to_string(),
-	)
-	.unwrap();
-	std::fs::remove_file(south.file("kurji.spine.redb"))
-		.expect("south founded once, so its spine is there to clear");
+		}))
+		.expect("the record row's shape");
+		spine
+			.import(&data)
+			.expect("the record lands in south's spine");
+	}
 	let south = Spawn::again(&south).start();
 
 	// The read: the record is here, the bytes are not, and the record names

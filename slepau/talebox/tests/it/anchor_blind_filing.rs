@@ -129,9 +129,9 @@ impl Drop for Librarian {
 ///
 /// **The librarian runs in the box's own home** — `TALEBOX_DATA` is
 /// `box_.dir`. Every path it writes is that home plus a name
-/// (`common::home`): its savefile (`lanli.db.json`), its spine, its vector
-/// cache under `cache/lanli/`, its log. That is also what puts the box's
-/// `knobs.json` in front of it, which is how [`judging`] hands it a model.
+/// (`common::home`): its spine, its vector cache under `cache/lanli/`, its
+/// log. That is also what puts the box's `knobs.json` in front of it, which
+/// is how [`judging`] hands it a model.
 fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
 	let port = node::free_port();
 	let log = box_.file("lanli.log");
@@ -1102,7 +1102,7 @@ fn a_name_date_beats_mtime_in_by_date() {
 }
 
 /// docs/lanli.md, "Facets": "Regenerable and proven so: dropping the
-/// savefile and re-sweeping rebuilds identical facets."
+/// derived bytes and re-sweeping rebuilds identical facets."
 #[test]
 fn a_lost_savefile_rebuilds_identical_facets() {
 	let box_ = Spawn::new("blind_filing", "regen").start();
@@ -1125,10 +1125,10 @@ fn a_lost_savefile_rebuilds_identical_facets() {
 	drop(l); // killed, never graceful — the savefile is simply gone
 
 	// Two things, and only two, can hold a sweep's work outside the spine:
-	// the pre-spine savefile, and the derived bytes it can rebuild — the
-	// vector sidecars under `cache/lanli/`. Between them they are the whole
-	// of what this promise is about, so both go.
-	std::fs::remove_file(box_.file("lanli.db.json")).ok();
+	// the pre-spine savefile (gone — nothing reads one any more), and the
+	// derived bytes it can rebuild — the vector sidecars under
+	// `cache/lanli/`. The second is the whole of what this promise is about
+	// now, so it goes.
 	std::fs::remove_dir_all(box_.file("cache/lanli")).ok();
 
 	let l = librarian(&box_, &[]);
@@ -1137,7 +1137,7 @@ fn a_lost_savefile_rebuilds_identical_facets() {
 	assert_eq!(
 		before,
 		after,
-		"dropping the savefile and re-sweeping must rebuild IDENTICAL facets (docs/lanli.md, Facets)\n— librarian said —\n{}",
+		"dropping the derived bytes and re-sweeping must rebuild IDENTICAL facets (docs/lanli.md, Facets)\n— librarian said —\n{}",
 		llog(&l)
 	);
 }

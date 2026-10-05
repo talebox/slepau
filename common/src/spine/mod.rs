@@ -24,10 +24,10 @@
 //!
 //! The core owns three tables — `config` (`&str → &[u8]`, JSON values),
 //! `oplog` (`u64 → &[u8]`) and `base` (one row: the newest checkpoint's
-//! fold) — and five of config's keys: `initialized`, `oplog_next_seq`,
-//! `checkpoints`, `base`, and `oplog_marks_dropped` (the marks a trim has
-//! taken out of the log, so [`Spine::marks`] only ever rises). A service's
-//! own policy keys ride the same config table through
+//! fold) — and four of config's keys: `oplog_next_seq`, `checkpoints`,
+//! `base`, and `oplog_marks_dropped` (the marks a trim has taken out of
+//! the log, so [`Spine::marks`] only ever rises). A service's own policy
+//! keys ride the same config table through
 //! [`Spine::config_get`]/[`Spine::config_put`].
 //!
 //! **And under replication the log is the truth.** [`facts`] exposes the
@@ -47,11 +47,11 @@ use std::{
 	},
 };
 
-use log::{error, info};
+use log::error;
 use pool::head::Marks;
 use redb::{
 	Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable,
-	ReadableTableMetadata, TableDefinition, WriteTransaction,
+	ReadableTableMetadata, TableDefinition, TableHandle, WriteTransaction,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -72,8 +72,8 @@ pub(crate) mod toy;
 pub use boot::ladder;
 pub use facts::{Fact, FactKey, Fold, Proof, admit_fact, cargo_json};
 
-/// The scalars: the `initialized` marker, the op-log's next seq, the
-/// checkpoint list, plus the service's own policy keys.
+/// The scalars: the op-log's next seq, the checkpoint list, plus the
+/// service's own policy keys.
 const CONFIG: TableDefinition<&str, &[u8]> = TableDefinition::new("config");
 /// `seq → OpEntry` (JSON) — the op-log.
 const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
@@ -84,7 +84,6 @@ const OPLOG: TableDefinition<u64, &[u8]> = TableDefinition::new("oplog");
 /// that cannot fold keeps its facts instead of losing them.
 const BASE: TableDefinition<&str, &[u8]> = TableDefinition::new("base");
 
-const K_INITIALIZED: &str = "initialized";
 const K_NEXT_SEQ: &str = "oplog_next_seq";
 const K_CHECKPOINTS: &str = "checkpoints";
 /// The [`BASE`] table's one row.
@@ -99,13 +98,7 @@ const K_MARKS_DROPPED: &str = "oplog_marks_dropped";
 /// list, spelled beside the keys it names, so it cannot drift from them (the
 /// `oplog_marks_dropped` row is what [`Spine::marks`] reads to keep a mark
 /// from falling — a CLI that could unset it would let a later head rewind).
-pub const RESERVED: [&str; 5] = [
-	K_INITIALIZED,
-	K_NEXT_SEQ,
-	K_CHECKPOINTS,
-	K_BASE,
-	K_MARKS_DROPPED,
-];
+pub const RESERVED: [&str; 4] = [K_NEXT_SEQ, K_CHECKPOINTS, K_BASE, K_MARKS_DROPPED];
 
 /// What [`Spine::open`] says when the file is held by a running box —
 /// the one refusal a caller acts on differently, so it is a constant both
@@ -139,7 +132,7 @@ fn cache_mb(service: &str) -> usize {
 /// What a service teaches the core about its data: the state tables, the
 /// savefile shape, the op vocabulary. Everything here runs inside a
 /// transaction the core opened — the core decides durability, verifies
-/// the import marker, and owns the op-log.
+/// the import, and owns the op-log.
 pub trait Schema: Sized + Send + Sync + 'static {
 	const SERVICE: &'static str;
 	/// The savefile-shaped full state — the import/export/checkpoint unit.
@@ -158,7 +151,7 @@ pub trait Schema: Sized + Send + Sync + 'static {
 	fn apply_rows(txn: &WriteTransaction, rows: &Self::Rows) -> Result<(), String>;
 	/// The one-time import: every state table written from `data`,
 	/// counts verified before returning. `Err` aborts the transaction —
-	/// no marker, nothing half-adopted, the savefile intact.
+	/// no world half-adopted, nothing written.
 	fn import(txn: &WriteTransaction, data: &Self::Data) -> Result<(), String>;
 	/// Everything back out, savefile-shaped — one range scan per table.
 	fn export(txn: &ReadTransaction) -> Result<Self::Data, String>;
@@ -381,27 +374,41 @@ impl<S: Schema> Spine<S> {
 	/// checkpoint beside.
 	pub fn path(&self) -> &Path { &self.path }
 
-	/// Has a savefile (or an empty world) been imported here already? Set
-	/// in the same transaction as the import, so a crash mid-import means
-	/// "not yet" and the next boot imports again.
-	pub fn initialized(&self) -> bool { read_config(&self.db, K_INITIALIZED).is_some() }
+	/// Does this spine hold a world?
+	///
+	/// **The op-log table's existence is the mark.** [`Spine::import`]
+	/// creates it "from day one, even empty" in the same transaction as the
+	/// world it wrote, so the table is the durable, crash-safe record that
+	/// there is something here to load — a file [`Spine::open`] created but
+	/// never imported reads as no world, and the caller boots into one.
+	///
+	/// This replaced the `initialized` config row, which meant the same
+	/// thing but had to be kept in step with the table it described. The
+	/// table *is* the thing, so the boot asks it directly — and it works
+	/// for a schema like tavla's whose only durable content is the log.
+	pub fn has_world(&self) -> bool {
+		let Ok(txn) = self.db.begin_read() else {
+			return false;
+		};
+		let Ok(tables) = txn.list_tables() else {
+			return false;
+		};
+		tables.into_iter().any(|t| t.name() == OPLOG.name())
+	}
 
 	/// The one-time import: the schema writes and verifies every state
-	/// table, then the marker lands in the same transaction —
-	/// last-but-together. An `Err` from the schema aborts the whole
-	/// transaction, savefile intact.
+	/// table, then the op-log table lands in the same transaction —
+	/// last-but-together, and it is what [`Spine::has_world`] reads. An
+	/// `Err` from the schema aborts the whole transaction, leaving the
+	/// spine as it was.
 	pub fn import(&self, data: &S::Data) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut txn = self.db.begin_write().map_err(|e| err(&e))?;
 		txn.set_durability(Durability::Immediate).ok();
 		{
 			S::import(&txn, data)?;
-			let mut config = txn.open_table(CONFIG).map_err(|e| err(&e))?;
-			config
-				.insert(K_INITIALIZED, json(&true)?.as_slice())
-				.map_err(|e| err(&e))?;
-			drop(config);
-			// The op-log table exists from day one, even empty
+			// The op-log table exists from day one, even empty — and its
+			// existence is the world's mark
 			txn.open_table(OPLOG).map_err(|e| err(&e))?;
 		}
 		txn.commit().map_err(|e| err(&e))
@@ -1279,15 +1286,21 @@ fn core_len<K: redb::Key + 'static, V: redb::Value + 'static>(
 	}
 }
 
-/// Whether a spine at `path` exists and finished its one-time import —
-/// the `initialized` marker, read without creating anything. A cheap
-/// probe (open, read, drop) for gates that run before the service does;
-/// redb's exclusive lock is held only for the read.
-pub fn initialized_at(path: &Path) -> bool {
+/// Whether a spine at `path` holds a world — [`Spine::has_world`], read
+/// without creating anything. A cheap probe (open, read, drop) for gates
+/// that run before the service does; redb's exclusive lock is held only
+/// for the read.
+pub fn has_world_at(path: &Path) -> bool {
 	let Ok(db) = Database::open(path) else {
 		return false;
 	};
-	read_config(&db, K_INITIALIZED).is_some()
+	let Ok(txn) = db.begin_read() else {
+		return false;
+	};
+	let Ok(tables) = txn.list_tables() else {
+		return false;
+	};
+	tables.into_iter().any(|t| t.name() == OPLOG.name())
 }
 
 /// The whole spine as savefile-shaped JSON — a stopped box's state, the
@@ -1300,20 +1313,6 @@ pub fn export_json<S: Schema>(path: &Path) -> Result<serde_json::Value, String> 
 	let spine = Spine::<S>::open(path)?;
 	let data = spine.export()?;
 	serde_json::to_value(&data).map_err(|e| e.to_string())
-}
-
-/// The imported savefile, set aside rather than deleted — the
-/// pre-transplant original survives verbatim at `<path>.imported`.
-pub fn set_aside_savefile(db_path: &str) {
-	let savefile = Path::new(db_path);
-	if !savefile.is_file() {
-		return;
-	}
-	let aside = format!("{db_path}.imported");
-	match std::fs::rename(savefile, &aside) {
-		Ok(()) => info!("Savefile set aside at {aside}."),
-		Err(e) => error!("Couldn't set the savefile aside at {aside}: {e}"),
-	}
 }
 
 #[cfg(test)]
@@ -1389,16 +1388,16 @@ mod tests {
 		}
 	}
 
-	/// The core's whole life in one file: a verified import sets the
-	/// marker, commits journal, the CLI verbs answer, and a reopen finds
+	/// The core's whole life in one file: a verified import gives the spine
+	/// a world, commits journal, the CLI verbs answer, and a reopen finds
 	/// the same world at the same seq.
 	#[test]
 	fn a_spine_imports_once_commits_and_reads_back() {
 		let dir = tmp("core");
 		let spine = spine_at(&dir);
-		assert!(!spine.initialized(), "a fresh spine has no marker");
+		assert!(!spine.has_world(), "a fresh spine holds no world");
 		spine.import(&data(&[(1, "a")])).unwrap();
-		assert!(spine.initialized());
+		assert!(spine.has_world());
 
 		// One commit: rows + op in one transaction, seqs answered
 		let mut rows = ToyRows::default();
@@ -1425,10 +1424,10 @@ mod tests {
 		assert_eq!(tail.len(), 1);
 		assert_eq!(tail[0].actor, "anna");
 
-		// Reopened: the marker, the state and the seq counter survive
+		// Reopened: the world, the state and the seq counter survive
 		drop(spine);
 		let mut spine = spine_at(&dir);
-		assert!(spine.initialized(), "redb is the truth now, and says so");
+		assert!(spine.has_world(), "redb is the truth now, and says so");
 		assert_eq!(spine.oplog_end(), 2);
 		assert_eq!(spine.export().unwrap(), data(&[(1, "a"), (2, "b")]));
 		spine.compact().unwrap();
@@ -1840,6 +1839,6 @@ mod tests {
 			!spine.config_del(&["allow_things"]).unwrap(),
 			"a heal that finds nothing says so (and writes nothing)"
 		);
-		assert!(spine.initialized(), "the marker never went anywhere");
+		assert!(spine.has_world(), "the world never went anywhere");
 	}
 }

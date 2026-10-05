@@ -29,14 +29,14 @@
 //! [`Op::ChunkDel`] names the id, whose note went for the audit trail, and
 //! the value hash it took.
 //!
-//! **Boot.** [`boot`] opens the spine beside the box's db path.
-//! Initialized → it is the truth and the ladder is never read again —
-//! which closes the old bug where a boot preferred a 2-hour-old db.json
-//! over a newer pool head: the ladder only runs before the one-time
+//! **Boot.** [`boot`] opens the spine in the box's home. A spine that holds
+//! a world is the truth ([`Spine::has_world`]) and the ladder is never read
+//! again — which closed the old bug where a boot preferred a 2-hour-old
+//! db.json over a newer pool head: the ladder only runs before the one-time
 //! import, and after it the spine is write-through. Not yet → the recovery
 //! ladder ([`common::spine::boot`]) is read one last time and imported in a
-//! single transaction; a crash mid-import leaves no marker and the next
-//! boot imports again.
+//! single transaction; a crash mid-import leaves no world and the next boot
+//! imports again.
 
 use std::{
 	collections::BTreeSet,
@@ -294,7 +294,7 @@ impl Schema for ChunkSchema {
 
 	/// The one-time import: every state table written from the ladder's
 	/// data, counts verified before returning. A count that doesn't
-	/// match aborts the whole transaction — no marker, nothing
+	/// match aborts the whole transaction — no world
 	/// half-adopted, the data intact.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
@@ -608,19 +608,16 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 	Ok(db)
 }
 
-/// chunk's boot: the spine when it's the truth, the recovery ladder
-/// imported once when it isn't.
+/// chunk's boot: the spine when it holds a world, the recovery ladder
+/// (pool head → empty) imported once when it doesn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
 	let (spine, _) = open_signed::<ChunkSchema>(&path);
-	if spine.initialized() {
+	if spine.has_world() {
 		load(spine)
 	} else {
 		let (mut db, marks) = ladder(conf);
 		adopt_with_marks(&mut db, spine, marks);
-		// The file the ladder read is imported and verified — set it aside
-		// rather than delete it, so the pre-import original survives verbatim.
-		common::spine::set_aside_savefile(&conf.db_path);
 		db
 	}
 }
@@ -736,8 +733,8 @@ mod tests {
 
 	/// The first-boot gate, in-crate: the data the recovery ladder found —
 	/// round-tripped through the shape a checkpoint carries, ring row
-	/// included — imports in one transaction; the marker says redb is the
-	/// truth; the second boot reads the spine and never the ladder.
+	/// included — imports in one transaction; [`Spine::has_world`] says redb
+	/// is the truth; the second boot reads the spine and never the ladder.
 	#[test]
 	fn the_ladders_data_imports_once_then_the_spine_is_the_truth() {
 		let dir = tmp("import");
@@ -756,15 +753,15 @@ mod tests {
 		// First boot: the ladder's parse, then the one-time import
 		let mut db: DB = serde_json::from_str(&world).unwrap();
 		let spine = spine_at(&dir);
-		assert!(!spine.initialized(), "a fresh spine has no marker");
+		assert!(!spine.has_world(), "a fresh spine holds no world");
 		adopt(&mut db, spine);
 		let before = canonical(&DBData::from(&db));
 		// redb holds its file exclusively — the reboot needs it back
 		drop(db);
 
-		// Second boot: the marker is what skips the import
+		// Second boot: the world is what skips the import
 		let spine = spine_at(&dir);
-		assert!(spine.initialized(), "redb is the truth now, and says so");
+		assert!(spine.has_world(), "redb is the truth now, and says so");
 		let db = load(spine);
 		assert_eq!(
 			canonical(&DBData::from(&db)),
@@ -1142,9 +1139,9 @@ mod tests {
 				.unwrap();
 		}
 
-		// The restore: no savefile, no redb — the head and `high.json` stand.
-		// The paths in it are the home's own (`home::spine("chunk")`,
-		// `home::file("chunk.db.json")`), which is `dir` above.
+		// The restore: no local world, no redb — the head and `high.json` stand.
+		// The path in it is the home's own (`home::spine("chunk")`), which is
+		// `dir` above.
 		let conf: &'static Conf = Box::leak(Box::new(Conf::resolve_from("chunk", |_| None)));
 		let mut restored = boot(conf);
 

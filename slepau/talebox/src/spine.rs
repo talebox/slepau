@@ -347,8 +347,8 @@ fn transcript_path(
 
 /// The knob (docs/persistence.md, law 4): every policy row, one row, set
 /// one, or drop one back to the code default. The core's own rows —
-/// `initialized`, `oplog_next_seq`, `checkpoints` — list but never turn:
-/// bookkeeping isn't a knob.
+/// `oplog_next_seq`, `checkpoints`, `base`, `oplog_marks_dropped` — list
+/// but never turn: bookkeeping isn't a knob.
 ///
 /// The CLI doesn't know a key's type; the service does. A value it can't
 /// read is, to it, the default — so `max_age` wants a number, and the
@@ -583,7 +583,7 @@ mod tests {
 		);
 		drop(db);
 
-		let err = set("initialized", "false").unwrap_err();
+		let err = set("oplog_next_seq", "false").unwrap_err();
 		assert!(err.contains("bookkeeping"), "{err}");
 
 		verb::<AuthSchema>(&path, Verb::Config {

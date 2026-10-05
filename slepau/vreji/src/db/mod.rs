@@ -55,12 +55,12 @@ use self::spine::{Series, Spine, Stamped, VrejiSchema};
 pub mod spine;
 
 /// Boots vreji's spine at `path`: opens it, signs with the box's node key
-/// when there is one, and writes the initialized marker on a fresh file.
+/// when there is one, and gives a fresh file a world (the empty import).
 /// Mirrors chunk's and auth's `boot`, with no recovery ladder — there is no
 /// savefile to import, because the only state this spine has is its facts.
 pub fn boot_at(path: &Path) -> Spine {
 	let (spine, _) = common::spine::boot::open_signed(path);
-	if !spine.initialized() {
+	if !spine.has_world() {
 		spine
 			.import(&Series::default())
 			.unwrap_or_else(|e| panic!("Couldn't initialize vreji's spine at {path:?}: {e}"));
@@ -162,13 +162,14 @@ mod tests {
 		Fact::new(author, Stamped::new(counter, record(key, at)))
 	}
 
-	/// Boot opens, initializes and signs (or stays keyless where the test
-	/// process has no `node.k`), and the fresh spine folds to nothing.
+	/// Boot opens, gives the spine a world and signs (or stays keyless where
+	/// the test process has no `node.k`), and the fresh spine folds to
+	/// nothing.
 	#[test]
 	fn boot_opens_and_initializes_a_spine() {
 		let dir = tmp("boot");
 		let spine = boot_at(&dir.join("vreji.spine.redb"));
-		assert!(spine.initialized());
+		assert!(spine.has_world());
 		assert!(spine.fold().is_empty());
 	}
 

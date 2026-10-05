@@ -13,11 +13,11 @@
 //! is on disk, and a `kill -9` one millisecond later loses nothing —
 //! which is the 2-hour window this migration closes.
 //!
-//! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
-//! it is the truth and the savefile is ignored. Not yet → the recovery
-//! ladder (savefile → pool head → empty) is read one last time and
-//! imported in a single transaction; a crash mid-import leaves no marker
-//! and the next boot simply imports again.
+//! **Boot.** [`boot`] opens the spine. A spine that holds a world is the
+//! truth ([`Spine::has_world`]) and the ladder is never read again. Not
+//! yet → the recovery ladder (pool head → empty) is read one last time
+//! and imported in a single transaction; a crash mid-import leaves no
+//! world and the next boot simply imports again.
 //!
 //! **The facts face** (`docs/family_services.md`, zarci): on a fold-lane
 //! dataset every member holds the whole log, and this is where a cargo of
@@ -205,8 +205,8 @@ impl Schema for ZarciSchema {
 
 	/// The one-time import: every state table written from the savefile's
 	/// shape, counts verified before returning. A count that doesn't
-	/// match aborts the whole transaction — no marker, nothing
-	/// half-adopted, the savefile intact.
+	/// match aborts the whole transaction — no world
+	/// half-adopted, nothing written.
 	fn import(txn: &WriteTransaction, data: &Store) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut events = txn.open_table(EVENTS).map_err(|e| err(&e))?;
@@ -409,19 +409,16 @@ pub fn reload(spine: &Arc<Spine>) -> Result<Store, String> {
 	Ok(store)
 }
 
-/// zarci's boot: the spine when it's the truth, the old recovery ladder
-/// (savefile → pool head → empty) imported once when it isn't.
+/// zarci's boot: the spine when it holds a world, the recovery ladder
+/// (pool head → empty) imported once when it doesn't.
 pub fn boot(conf: &'static Conf) -> Store {
 	let path = path(conf);
 	let (spine, _) = open_signed::<ZarciSchema>(&path);
-	if spine.initialized() {
+	if spine.has_world() {
 		load(spine)
 	} else {
 		let (mut store, marks) = ladder(conf);
 		adopt_with_marks(&mut store, spine, marks);
-		// The savefile is imported and verified — set it aside rather than
-		// delete it, so the pre-transplant original survives verbatim.
-		common::spine::set_aside_savefile(&conf.db_path);
 		store
 	}
 }
@@ -530,12 +527,12 @@ mod tests {
 		);
 	}
 
-	/// The boot-migration gate, in-crate: a savefile built the old way —
+	/// The boot-migration gate, in-crate: a world built the old way —
 	/// `stock` serialized and all — imports on first boot with the stock
-	/// key ignored and refolded; the marker says redb is the truth; the
-	/// second boot reads the spine and never the savefile.
+	/// key ignored and refolded; [`Spine::has_world`] says redb is the
+	/// truth; the second boot reads the spine.
 	#[test]
-	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
+	fn a_fresh_world_imports_once_then_the_spine_is_the_truth() {
 		let dir = tmp("zarci_spine", "import");
 
 		// The old world, exactly as a savefile-era zarci wrote it: the
@@ -551,23 +548,23 @@ mod tests {
 		let mut savefile = canonical(&old);
 		savefile["stock"] = json!({ "55": 3 });
 
-		// First boot: the ladder's parse (stock ignored), the fold, then
-		// the one-time import
+		// First boot: the parse (stock ignored), the fold, then the
+		// one-time import
 		let mut db: Store = serde_json::from_value(savefile).unwrap();
 		assert!(db.stock.is_empty(), "the serialized stock is ignored");
 		db.take_stock();
 		assert_eq!(db.stock.get(&55), Some(&3), "the fold rebuilt it");
 		let spine = spine_at(&dir);
-		assert!(!spine.initialized(), "a fresh spine has no marker");
+		assert!(!spine.has_world(), "a fresh spine holds no world");
 		adopt_signed(&mut db, spine);
 		let before = canonical(&db);
 		let stock = db.stock.clone();
 		// redb holds its file exclusively — the reboot needs it back
 		drop(db);
 
-		// Second boot: the marker is what skips the import
+		// Second boot: the world is what skips the import
 		let spine = spine_at(&dir);
-		assert!(spine.initialized(), "redb is the truth now, and says so");
+		assert!(spine.has_world(), "redb is the truth now, and says so");
 		let db = load(spine);
 		assert_eq!(canonical(&db), before, "everything rode the transplant");
 		assert_eq!(db.stock, stock, "the stock refolds to the same counts");
@@ -708,9 +705,9 @@ mod tests {
 				.unwrap();
 		}
 
-		// The restore: no savefile, no redb — the head and `high.json` stand.
-		// The paths in it are the home's own (`home::spine("zarci")`,
-		// `home::file("zarci.db.json")`), which is `dir` above.
+		// The restore: no local world, no redb — the head and `high.json` stand.
+		// The path in it is the home's own (`home::spine("zarci")`), which is
+		// `dir` above.
 		let conf: &'static Conf = Box::leak(Box::new(Conf::resolve_from("zarci", |_| None)));
 		let mut restored = boot(conf);
 

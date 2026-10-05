@@ -16,12 +16,13 @@
 //! the cache of ([`Spine::commit`], the swallowing door — a sweep
 //! re-derives, so a transient disk error must not go deaf).
 //!
-//! **Boot.** [`boot`] opens the spine; initialized means it is the truth.
-//! Not yet means this is a fresh world: **the old format-7 savefile is
-//! deleted, not read** ([`forget_the_old_world`]), because the plan's cut
-//! says so and names the one loss that costs — told, answers and profiles
-//! are gone with the old world; facts and judgments come back from kurji
-//! with the next sweep and pass (`docs/family_services.md`, lanli).
+//! **Boot.** [`boot`] opens the spine; a spine that holds a world is the
+//! truth ([`Spine::has_world`]). Not yet means this is a fresh world: the
+//! old format-7 savefile was never read — the plan's cut deleted it, and a
+//! stray `lanli.db.json` is nobody's input now. What that cost — told,
+//! answers and profiles — is named where it belongs
+//! (`docs/family_services.md`, lanli); facts and judgments come back from
+//! kurji with the next sweep and pass.
 //!
 //! **The facts face** (`docs/replication.md`, "Facts and union"): [`adopt_facts`] lands
 //! a cargo, folds the whole log and writes the row diff in **one**
@@ -43,7 +44,7 @@ use common::{
 	},
 	utils::err_string as err,
 };
-use log::{error, info, warn};
+use log::info;
 use redb::{
 	ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition,
 	WriteTransaction,
@@ -288,7 +289,7 @@ impl Schema for LanliSchema {
 
 	/// The one-time import: every table written from the shape, counts
 	/// verified before returning. A count that doesn't match aborts the
-	/// whole transaction — no marker, nothing half-adopted.
+	/// whole transaction — no world half-adopted.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
 		let mut facts = txn.open_table(FACTS).map_err(|e| err(&e))?;
 		for (b3, row) in &data.facts {
@@ -633,8 +634,8 @@ impl DB {
 	}
 }
 
-/// lanli's boot: the spine when it's the truth, a fresh world when it
-/// isn't — **and the format-7 savefile is deleted, not read**.
+/// lanli's boot: the spine when it holds a world, a fresh one when it
+/// doesn't — **the format-7 savefile is never read** (the plan's cut).
 ///
 /// The old savefile was a pre-`family.md` spelling. Importing it would
 /// carry its `told`, `answers` and `profile` forward, and the plan's cut
@@ -642,14 +643,13 @@ impl DB {
 /// says no installed box is worth keeping (`docs/family_services.md`,
 /// lanli, "Materialize. Migrate."). Facts and judgments are re-derivable —
 /// the sweep and the pass rebuild them from kurji — so the one
-/// irrecoverable loss is named where it happens.
+/// irrecoverable loss is named where it belongs.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
 	let (spine, _) = open_signed::<LanliSchema>(&path);
-	if spine.initialized() {
+	if spine.has_world() {
 		load(spine)
 	} else {
-		forget_the_old_world(&conf.db_path);
 		let mut db = DB::default();
 		adopt(&mut db, spine);
 		db
@@ -674,7 +674,7 @@ pub fn load(spine: Spine) -> DB {
 }
 
 /// First boot: the empty world goes into the spine in one transaction,
-/// counts verified before the marker, and the spine is the truth from
+/// counts verified before it commits, and the spine is the truth from
 /// here on.
 pub fn adopt(db: &mut DB, spine: Spine) {
 	// A caller that builds a spine here rather than through [`boot`] — the
@@ -690,29 +690,6 @@ pub fn adopt(db: &mut DB, spine: Spine) {
 		data.facts.len()
 	);
 	db.spine = Some(Arc::new(spine));
-}
-
-/// **The cut's one deletion.** A format-7 savefile on disk is not read:
-/// reading it is the migration the plan rules out, and leaving it would
-/// have a future reader guess which file is the truth. It goes, and the
-/// loss is said in one breath.
-fn forget_the_old_world(path: &str) {
-	if path.is_empty() {
-		return;
-	}
-	let file = Path::new(path);
-	if !file.exists() {
-		return;
-	}
-	warn!(
-		"Found the old savefile at {path}. This build doesn't read it — the family \
-		 cut deletes it, not opens it. What people told the librarian (told, answers, \
-		 profiles) is gone with the old world; facts and judgments come back from \
-		 kurji with the next sweep and pass."
-	);
-	if let Err(e) = std::fs::remove_file(file) {
-		error!("Couldn't delete the old savefile at {path}: {e}");
-	}
 }
 
 #[cfg(test)]
@@ -767,21 +744,6 @@ mod tests {
 		one("the box-local rows", &|rows| {
 			rows.local = Some(Local::default())
 		});
-	}
-
-	/// **The old savefile is deleted, not read.** The bytes it held are
-	/// never parsed — the plan's cut says so, and names the loss on the way
-	/// out (`docs/family_services.md`, lanli).
-	#[test]
-	fn the_old_savefile_is_deleted_not_opened() {
-		let dir = tmp("delete");
-		let path = dir.join("lanli.db.json");
-		std::fs::write(&path, r#"{"format":7,"told":{}}"#).unwrap();
-		forget_the_old_world(path.to_str().unwrap());
-		assert!(!path.exists(), "the old world goes");
-		// A boot with no old file is a shrug, not an error.
-		forget_the_old_world(path.to_str().unwrap());
-		forget_the_old_world("");
 	}
 
 	/// **The box-local rows are written when they moved, and only then.**

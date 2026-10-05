@@ -231,8 +231,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// D5) — beside the spine that is chunk's truth (docs/persistence.md,
 	// step 3): first boot runs the recovery ladder and imports what it finds
 	// exactly once. Every mutation is committed durably at ack time, so a
-	// stale db.json can never outrank a newer pool head again: the ladder
-	// only runs pre-import.
+	// stale world can never outrank a newer pool head again: the ladder only
+	// runs pre-import.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(128);

@@ -63,7 +63,7 @@ mod tests {
 
 	/// The listing shows every row — the core's and the service's — and a
 	/// delete inside a caller's transaction takes exactly the one it's
-	/// told to, leaving the core's marker where it was.
+	/// told to, leaving the core's own rows where they were.
 	#[test]
 	fn the_listing_shows_every_row_and_a_txn_delete_takes_one() {
 		let dir = TmpDir::new("common_spine", "config_ls");
@@ -72,12 +72,9 @@ mod tests {
 		spine.config_put("allow_things", &true).unwrap();
 
 		let rows = spine.config_ls().unwrap();
-		assert_eq!(rows, vec![
-			("allow_things".to_string(), json!(true)),
-			("initialized".to_string(), json!(true)),
-		]);
+		assert_eq!(rows, vec![("allow_things".to_string(), json!(true))]);
 		assert!(
-			is_reserved("initialized")
+			!is_reserved("initialized")
 				&& is_reserved("checkpoints")
 				&& is_reserved("base")
 				&& is_reserved("oplog_marks_dropped"),
@@ -90,6 +87,6 @@ mod tests {
 		assert!(!config_del_txn(&txn, "never_was").unwrap());
 		txn.commit().unwrap();
 		assert_eq!(spine.config_get::<bool>("allow_things"), None);
-		assert!(spine.initialized(), "the marker never went anywhere");
+		assert!(spine.has_world(), "the world never went anywhere");
 	}
 }

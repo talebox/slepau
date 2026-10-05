@@ -3409,7 +3409,8 @@ mod tests {
 		.unwrap()
 		.unwrap();
 		assert_eq!(value_json(&r)["outcome"], json!("created"), "{r:?}");
-		j.ack(&op0, client::journal::Outcome::Created, None).unwrap();
+		j.ack(&op0, client::journal::Outcome::Created, None)
+			.unwrap();
 		// An edit carries the base it was made against, in the patch itself.
 		let base = base_of(&db, id);
 		let op1 = j

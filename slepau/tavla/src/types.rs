@@ -343,7 +343,7 @@ impl<'de> Deserialize<'de> for Message {
 							// convert them. Refused with the format named, never
 							// forwarded.
 							if let Some(rest) = url.strip_prefix("data:") {
-								let mime = rest.split(|c| c == ';' || c == ',').next().unwrap_or("");
+								let mime = rest.split([';', ',']).next().unwrap_or("");
 								return Err(D::Error::custom(format!(
 									"an inline `{mime}` picture isn't taken: upload the file to \
 									 /kurji/ and send its id, and the box stores it and \

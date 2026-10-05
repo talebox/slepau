@@ -241,11 +241,14 @@ The page's doctrine is that nothing on it knows a knob by name. The
 **Where peers dial this box** card (`Address.svelte`) is the deliberate
 exception, and it is deliberately not a row in the table: the address is not
 a local preference, it is a line in the root-signed record every peer dials
-(`docs/family_directory.md`). So it is a *signature* card, not a Save: one
-text line, a server `dry_run` (`POST /auth/fed/address`) that reads what the
-record would keep and refuses by name what it can't, and a `Confirm` that
-restates *this is a signature, not a save* — a new epoch, and every peer takes
-it. Signing the same address twice signs no epoch at all.
+(`docs/family_directory.md`). It draws as **one `<details class="slice">` row,
+the row the knob bands wear** — a bold title, the address in force as the dim
+line, the reason it is not a knob on the summary's tooltip — and behind the
+marker there is only the work: one text line, a server `dry_run`
+(`POST /auth/fed/address`) that reads what the record would keep and refuses
+by name what it can't, and a `Confirm` that restates *this is a signature, not
+a save* — a new epoch, and every peer takes it. Signing the same address twice
+signs no epoch at all.
 
 `TALEBOX_ADDR` stays env, read at boot: it is what this box says about itself
 on its reach card. When the two disagree the record wins for peers, and the

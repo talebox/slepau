@@ -1,17 +1,20 @@
 <script>
 	/**
-	 * **Where peers dial this box** — a card of its own on the settings page.
+	 * **Where peers dial this box** — one `<details class="slice">` row on the
+	 * settings page, the row the knob bands wear (`Settings.svelte`): a bold
+	 * title, one dim line about itself, the work folded under the marker.
 	 *
 	 * Deliberately **not a knob**: that page's doctrine is that nothing on it
 	 * knows a knob by name, and the address is not a local preference — it is
 	 * a line in the root-signed family record (`docs/family_directory.md`).
-	 * Every change is a signature, so the card says what that means before the
+	 * Every change is a signature, so the row says what that means before the
 	 * click; the words live in `./address.js` so a test can pin them.
 	 *
 	 * Nothing is computed here. The record in force is `GET /fed` (this box's
-	 * own node row); the addresses the box would keep and every refusal come
-	 * from the server's `dry_run`, exactly as the flip's and the pins' do, so
-	 * the sentence on the button and the thing behind it cannot drift.
+	 * own node row), which is the dim line in the summary and the line the
+	 * input starts from; the addresses the box would keep and every refusal
+	 * come from the server's `dry_run`, exactly as the flip's and the pins' do,
+	 * so the sentence on the button and the thing behind it cannot drift.
 	 */
 	import Confirm from "@comps/Confirm.svelte";
 	import { notifications } from "/common/stores/notifications";
@@ -73,80 +76,97 @@
 	}
 </script>
 
-<h2>Where peers dial this box</h2>
-<p class="not-a-knob">{NOT_A_KNOB}</p>
+<details class="slice">
+	<!-- A band's tooltip, not a paragraph on the page: the reason this row is
+	     not a knob is what a keeper wonders about, and it fits on hover. -->
+	<summary title={NOT_A_KNOB}>
+		<span class="stripe">
+			<b>Where peers dial this box</b>
+			<span class="said">
+				{mine ? mine.addrs.join(", ") || "no address" : "…"}
+			</span>
+		</span>
+	</summary>
 
-{#if mine}
-	<p>
-		Now: <code>{mine.addrs.join(", ") || "no address"}</code>
+	<label>
+		Address
+		<input
+			class="border"
+			bind:value={typed}
+			title={ENV_VS_RECORD}
+			placeholder="https://north.example, 192.168.1.5:4000"
+		/>
+	</label>
+	<p class="hint">
+		One or a few, comma-separated. A bare <code>host:port</code> is fine — the
+		box adds the scheme — and anything that still isn't dialable is refused by
+		name.
 	</p>
-{/if}
 
-<label>
-	Address
-	<textarea
-		class="border"
-		bind:value={typed}
-		rows="2"
-		placeholder="https://north.example, 192.168.1.5:4000"
-	></textarea>
-</label>
-<p class="hint">
-	One or a few, comma-separated. A bare <code>host:port</code> is fine — the
-	box adds the scheme — and anything that still isn't dialable is refused by
-	name.
-</p>
+	<p class="consequence">{CONSEQUENCE}</p>
+	<button class="good" disabled={!typed.trim() || busy} on:click={preview}
+		>{SIGN}</button
+	>
 
-<p class="consequence">{CONSEQUENCE}</p>
-<p class="hint">{ENV_VS_RECORD}</p>
+	{#if blocked}
+		<div class="plan warn">{blocked}</div>
+	{/if}
 
-<button class="good" disabled={!typed.trim() || busy} on:click={preview}
-	>{SIGN}</button
->
-
-{#if blocked}
-	<div class="plan warn">{blocked}</div>
-{/if}
-
-{#if plan}
-	<div class="plan">
-		<h3>What signing does</h3>
-		<p>
-			<b>epoch {plan.epoch + 1}</b>, signed with the family root key.
-			<code>{plan.node}</code> answers at
-			<code>{plan.after.join(", ") || "no address"}</code>.
-		</p>
-		{#if plan.changed}
-			<button class="good" on:click={() => (confirming = true)}>
-				Sign it — epoch {plan.epoch + 1}
-			</button>
-		{:else}
+	{#if plan}
+		<div class="plan">
+			<h3>What signing does</h3>
 			<p>
-				Nothing to sign: the record already lists that address, so no new
-				epoch and nothing for every peer to re-fetch.
-			</p>
-		{/if}
-	</div>
-{/if}
-
-{#if confirming && plan}
-	<Confirm action={commit}>
-		<h2 style="text-align:center">Sign this box's address?</h2>
-		<div class="about">
-			<p>{CONSEQUENCE}</p>
-			<p>
+				<b>epoch {plan.epoch + 1}</b>, signed with the family root key.
 				<code>{plan.node}</code> answers at
-				<code>{plan.after.join(", ") || "no address"}</code>, from epoch
-				{plan.epoch + 1}.
+				<code>{plan.after.join(", ") || "no address"}</code>.
 			</p>
-			<p class="hint">{ENV_VS_RECORD}</p>
+			{#if plan.changed}
+				<button class="good" on:click={() => (confirming = true)}>
+					Sign it — epoch {plan.epoch + 1}
+				</button>
+			{:else}
+				<p>
+					Nothing to sign: the record already lists that address, so no new
+					epoch and nothing for every peer to re-fetch.
+				</p>
+			{/if}
 		</div>
-	</Confirm>
-{/if}
+	{/if}
+
+	{#if confirming && plan}
+		<Confirm action={commit}>
+			<h2 style="text-align:center">Sign this box's address?</h2>
+			<div class="about">
+				<p>{CONSEQUENCE}</p>
+				<p>
+					<code>{plan.node}</code> answers at
+					<code>{plan.after.join(", ") || "no address"}</code>, from epoch
+					{plan.epoch + 1}.
+				</p>
+				<p class="hint">{ENV_VS_RECORD}</p>
+			</div>
+		</Confirm>
+	{/if}
+</details>
 
 <style>
-	.not-a-knob {
-		opacity: 0.8;
+	/* The bands' own row, borrowed: `.stripe`/`.said` are scoped to
+	   `Settings.svelte`'s style, so this card's one row carries its own copy of
+	   the same two rules and reads as the same kind of row. */
+	.stripe {
+		display: flex;
+		flex-flow: row;
+		gap: 0.5em;
+		align-items: baseline;
+	}
+	.said {
+		opacity: 0.7;
+		font-size: 0.9em;
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	/* The sentence the whole card exists for: set apart, never a footnote. */
 	.consequence {
@@ -175,7 +195,7 @@
 		display: block;
 		margin-block: 0.5em;
 	}
-	textarea {
+	input {
 		display: block;
 		width: 100%;
 		font-family: inherit;

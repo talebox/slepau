@@ -155,11 +155,15 @@ The chip row is **one row for two kinds of fact** — a parent and a reader —
 because both are a name at a thing, each a tap. A share chip is the parent
 chip's shape, same `×` and all: it names the person and their level
 (`r`/`w`/`a`), and the level is a real button — a tap cycles it. `+ parent`
-and `+ share` open the same floating picker; the share one offers the users
-the notes already name, the owners they carry and `public` (the one name a
-note answers to at `/page/<id>`, the rail's "Copy Static Page Link"), plus
-whatever is typed. chunk has no member directory door and the picker fetches
-nothing, so this works offline. Only the note's owner, or someone an `Admin`
+and `+ share` open the same floating picker; the share one offers the
+household's members first (`GET /auth/fed`'s people, asked on the tap that
+opens it — auth's own roster, nothing new stored), then the users the notes
+already name, the owners they carry and `public` (the one name a note answers
+to at `/page/<id>`, the rail's "Copy Static Page Link"), plus whatever is
+typed. A roster that cannot be fetched — a signed-out device, no auth,
+offline, chunk's own guest door with nobody home — leaves the rows' names as
+the floor, and the picker says nothing extra; the menu scrolls, so a household
+of twenty is offered whole. Only the note's owner, or someone an `Admin`
 share names, gets the editable row; everyone else sees the shares as words
 and a sentence saying who may change them. The fence itself is
 `DBChunk::try_clone_to`'s — the screen does not offer a write the box would

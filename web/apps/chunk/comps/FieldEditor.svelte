@@ -19,6 +19,7 @@
 	import { actions, db, draft_answered } from "../store";
 	import { user_claims } from "@stores/user";
 	import { debounce, debounce_clear } from "@utils/timeout";
+	import { fetchE } from "@utils/network";
 	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
@@ -189,17 +190,19 @@
 				)));
 
 	/**
-	 * The share picker's options: the names the rows already hold, plus what
-	 * is typed, plus `public`. **No fetch and no member directory** — chunk
-	 * has neither, so this is offline-safe by construction (`share_names`).
+	 * The share picker's options: the household's roster (`members` above),
+	 * then the names the rows already hold, plus what is typed, plus `public`
+	 * (`share_names`). **No cap**: the menu scrolls (`.menu`'s max-height),
+	 * so a household of twenty is offered whole, roster names first. A roster
+	 * that could not be fetched leaves the rows' names as the floor.
 	 */
 	$: share_options = share_names({
 		view,
 		notes: $notes$,
 		around,
+		members,
 		query,
 		exclude: fields.access.map((entry) => entry.user),
-		cap: 8,
 	});
 
 	/**
@@ -236,10 +239,36 @@
 	}
 	onDestroy(() => debounce_clear(SEARCH_KEY));
 
+	/**
+	 * The household the share picker offers first: auth's own roster
+	 * (`GET /auth/fed`'s `members`), asked on the tap that opens the picker,
+	 * never on load. A read that refuses — a signed-out device, no auth,
+	 * offline, chunk's own guest door with nobody home — leaves `members`
+	 * empty and says nothing: the rows' names are still the floor, exactly as
+	 * before this asked, and the next open may ask again.
+	 */
+	let members = [];
+	let members_asking = null;
+	function load_members() {
+		if (members_asking) return;
+		members_asking = fetchE("/auth/fed")
+			.then((r) => r.json())
+			.then((doc) => {
+				if (Array.isArray(doc?.members))
+					members = doc.members.map((m) => m?.user).filter(Boolean);
+				return members;
+			})
+			.catch(() => {
+				members_asking = null;
+				return members;
+			});
+	}
+
 	const open_picker = (what) => {
 		picking = what;
 		query = "";
 		hits = [];
+		if (what === "share") load_members();
 	};
 	const add_parent = (option) => {
 		if (!option?.id || fields.parents.includes(option.id)) return;

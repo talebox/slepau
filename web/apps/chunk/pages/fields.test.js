@@ -402,6 +402,31 @@ test("the share picker offers the names the rows hold, plus public and free text
 		share_names({ notes: [], query: "kajad_dokot" }).map((o) => o.name),
 		["kajad_dokot"],
 	)
+	// The household's roster leads, and a member the notes never named is
+	// still findable (auth's own `GET /auth/fed` people, handed in as data)
+	assert.deepEqual(
+		share_names({
+			members: [{ user: "milo" }, { user: "nina" }],
+			view: { props: { access: [{ user: "nina", access: "Read" }] }, owner: "john" },
+		}).map((o) => o.name),
+		["milo", "nina", "john", "public"],
+	)
+	// …and `exclude` still rules a roster name already standing as a chip
+	assert.deepEqual(
+		share_names({ members: ["milo"], exclude: ["milo"] }).map((o) => o.name),
+		["public"],
+	)
+	// The query filters the roster too
+	assert.deepEqual(
+		share_names({ members: ["milo", "nina"], query: "mil" }).map((o) => o.name),
+		["milo"],
+	)
+	// **No cap**: a household of twenty is offered whole — the menu scrolls,
+	// nothing is silently dropped (…plus `public`)
+	assert.equal(
+		share_names({ members: Array.from({ length: 20 }, (_, i) => `p${i}`) }).length,
+		21,
+	)
 })
 
 test("a level's short spelling, and the tap that cycles it", () => {

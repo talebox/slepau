@@ -2,14 +2,10 @@
 	/**
 	 * The playground's front door — `docs/ui/plan.md`, "The motion layer".
 	 *
-	 * A room per vocabulary the design docs are settled in — **hue** (the
-	 * palette), **gears** (the chrome's motion), **atoms** (the islands'
-	 * motion) — and the ones that grew as the tree found questions only the eye
-	 * could answer: **fed** (the family map), **marks** (the no-photo face),
-	 * **pieces** (any piece of talebox, out on a bench), **strips** (the view
-	 * builder as filters) and **type** (the root font size). Gates, not
-	 * destinations: when their knobs stop moving the values land in the code
-	 * and the pages can go.
+	 * Three sandboxes live here, one per vocabulary the design docs are settled
+	 * in: **hue** (the palette), **gears** (the chrome's motion), and **atoms**
+	 * (the islands' motion). Gates, not destinations: when their knobs stop
+	 * moving the values land in the code and the pages can go.
 	 *
 	 * One SPA, one router: `/play` is this door, `/play/hue`, `/play/gears`,
 	 * `/play/atoms` are the rooms. nginx rewrites every `/play*` path to this
@@ -30,7 +26,6 @@
 	import Marks from "./Marks.svelte";
 	import Pieces from "./Pieces.svelte";
 	import Strips from "./Strips.svelte";
-	import Type from "./Type.svelte";
 	import Door from "./Door.svelte";
 
 	const rooms = [
@@ -41,7 +36,6 @@
 		["marks", "Marks", "The no-photo face — four marks, a wheel of hues, one hash."],
 		["pieces", "Pieces", "The workbench — any piece of talebox, one section each, out to be fiddled with."],
 		["strips", "Strips", "The view builder as filter strips — hover is a lens, touch commits."],
-		["type", "Type", "The root font size — the ramp, the share, the drawer's row."],
 	];
 
 	const getProps = ({ isCurrent }) => ({
@@ -71,7 +65,6 @@
 	<Route path="marks" component={Marks} />
 	<Route path="pieces" component={Pieces} />
 	<Route path="strips" component={Strips} />
-	<Route path="type" component={Type} />
 	<Route component={Door} {rooms} />
 </Router>
 

@@ -231,6 +231,9 @@ impl Intake for Relay {
 				applied: None,
 				op: Some(entry.op.clone()),
 				base: entry.base.clone(),
+				// A carried entry is a whole value, so its base is on the entry
+				// and the two are one.
+				signed_base: entry.base.clone(),
 				device: entry.device.clone(),
 				sig: entry.sig.clone(),
 				// The same rule `client::proto::SocketMessage::write` applies on

@@ -403,6 +403,14 @@ their name prefixed onto its content (`Anna: …`), because everyone in a room
 arrives as the `user` role; the box's own turns carry none, their role already
 says who is speaking.
 
+**And a picture rides it as jpeg or png, ever.** A llama.cpp image loader
+decodes those two honestly and hallucinates over the rest — a WebP above all
+is an answer about a picture it never decoded. `attachments.rs::for_model` is
+the one rule: a record already jpeg or png goes as it is, anything else is
+asked of kurji as a jpeg (`type=…&strict=1`), and bytes that still come back
+in another type are named with their format rather than sent. lanli's
+`look::readable` is the same rule, learned first.
+
 **And the prompt knows when she is one of the people** (the owner's ask,
 2026-10-04: *when she only participates in conversations, not to end things in a
 follow-up — act more like just another person in the chat*). A conversation with

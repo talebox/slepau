@@ -164,10 +164,31 @@ def arch_package [version: string]: nothing -> record {
 # Every artifact goes in one `pool release publish`, and nothing is published
 # unless every artifact was actually built. Non-host targets need a cross
 # toolchain (readme.md, "For arm").
+#
+# **The path arguments are the lane's own scratch**, never typed here: the
+# `--artifact kind:target:path` rows this script hands `pool release publish`
+# are built into `out/` a few lines above and are a *read* location — the head
+# carries `{kind, target, name, address}`, and the pool's file for those bytes
+# is named by its hash. `--dry-run` prints them so a person can see what will
+# be sealed.
+#
+# **Which box the channel lands in** is the one thing a publish has to decide:
+# a channel is a dataset (`release_<channel>`) in *a box's* pool, and the pool
+# CLI is the box it runs as — `TALEBOX_DATA`, else the `node/` folder beside
+# the binary. On a published box that default is the box's own home and nobody
+# names it; in a checkout `cargo run --release --bin pool` lives in
+# `target/release`, so the default would sign the channel into the build
+# directory (one `cargo clean` from gone) and mint that box's keys there. So:
+# `--home`, else `TALEBOX_DATA`, else **this checkout's own box** — the dev
+# lane's home, read from `config/dev.toml` so the two cannot drift. Whichever
+# it is, the line is printed before anything is built, and the choice has to
+# reach the child processes (`TALEBOX_DATA` is what `pool/src/home.rs::home`
+# reads).
 export def "release publish" [
 	--channel: string = "stable"
 	--targets: string = ""      # comma-separated Rust triples; empty is this host
 	--notes: string = ""
+	--home: string = ""         # the box whose pool the channel is signed into
 	--no-apk                    # skip the signed Android package (built by default)
 	--no-desktop                # skip the desktop pacman package (built by default)
 	--no-seed                   # do not append the release's apps to the node binary
@@ -188,18 +209,15 @@ export def "release publish" [
 		$targets | split row "," | each {|t| $t | str trim } | where {|t| $t != "" }
 	}
 
-	# **Where the channel lands.** The pool CLI opens `<home>/pool`
-	# (`pool/src/cli.rs::PoolArgs::open`, `pool/src/home.rs::home`), and a home
-	# nobody set is the *binary's* folder plus `node`: for `cargo run
-	# --release --bin pool` that is `target/release/node`. A signed channel in
-	# a build directory is a release one `cargo clean` erases — and the box
-	# keys it seals with are minted there too — so the default is refused
-	# rather than discovered after the fact. A publish is pointed at the
-	# publisher's own home:
-	#
-	#     TALEBOX_DATA=$HOME/talebox-publisher release publish …
-	let home = ($env | get -o TALEBOX_DATA | default "target/release/node")
-	print $"[release] the channel lands in (($home | path expand))/pool — dataset release_($channel)."
+	# **Where the channel lands** — see the header: `--home`, else
+	# `TALEBOX_DATA`, else this checkout's own box (the dev lane's home).
+	let home = if $home != "" {
+		$home
+	} else {
+		$env | get -o TALEBOX_DATA | default (open config/dev.toml | get TALEBOX_DATA)
+	}
+	$env.TALEBOX_DATA = ($home | path expand)
+	print $"[release] the channel lands in ($env.TALEBOX_DATA | path expand)/pool — dataset release_($channel)."
 
 	if $dry_run {
 		let specs = (
@@ -228,12 +246,12 @@ export def "release publish" [
 		return
 	}
 
-	# A home under the repo's `target/` is the build directory (see the note
-	# above the dry run): a channel signed there does not survive a clean, and
-	# the box keys it seals with are minted there fresh — so this is refused
-	# *before* `gate` opens that pool, not after it has made one.
-	if (($home | path expand) | str starts-with $"($env.PWD)/target/") {
-		error make {msg: $"The channel would be signed into ($home) — the build directory, which `cargo clean` deletes, and where the box keys would be minted fresh. Set TALEBOX_DATA to the publisher box's own home: `TALEBOX_DATA=$HOME/talebox-publisher`."}
+	# A home under the repo's `target/` is the build directory: a channel
+	# signed there does not survive a clean, and the box keys it seals with
+	# are minted there fresh — so this is refused *before* `gate` opens that
+	# pool, not after it has made one.
+	if ($env.TALEBOX_DATA | str starts-with $"($env.PWD)/target/") {
+		error make {msg: $"The channel would be signed into ($env.TALEBOX_DATA) — the build directory, which `cargo clean` deletes, and where the box keys would be minted fresh. Name the box that should hold it: `release publish --home <dir>`."}
 	}
 
 	# The same refusal publish gives, moved before the build it would waste.

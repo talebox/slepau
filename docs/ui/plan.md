@@ -267,7 +267,10 @@ per person always standing (`row_title`: a pair the person, a group its own name
 where it wears one else its people)
 with a fresh draft where there is no channel, **every chat in the one list by
 its newest message** (the owner's ask, 2026-09-28: *order the chats on the pane by
-most recent at the top, same as conversations with Lyra*; a person you have never
+most recent at the top, same as conversations with Lyra*; on a **phone** the list
+is drawn the other way up — oldest first, so the newest chat stands nearest the
+thumb, and it opens at its floor — the owner's ask, 2026-10-05:
+`lib/rooms.js::thumb_rows` and `lib/pin.js`; a person you have never
 spoken to has no stamp and stands under the chats), and **Lyra**, the box's own
 threads, each reading its own name. Each tab has its own floor: `New group
 chat` at People's (a group is started by picking people, `NewGroup.svelte`)

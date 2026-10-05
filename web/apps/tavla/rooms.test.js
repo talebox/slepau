@@ -52,6 +52,7 @@ import {
 	SETTINGS_HEAD,
 	tab_of,
 	tab_title,
+	thumb_rows,
 } from "./lib/rooms.js"
 // **Her band, from the one hash** (`common/utils/identity.js`): imported by its own
 // path, the way the rule's own module is from here (`rooms.js` does the same).
@@ -536,6 +537,56 @@ test("the drawer's chats stand newest first, whoever they are with", () => {
 		people_rows([{ id: "c1", members: ["alice", "bob"] }], roster, me, "Lyra").map((r) => r.key),
 		["u:bob", "u:milo", "u:zoe", "new-group"]
 	)
+})
+
+test("the thumb's order: the chats turned over, the doors still at the floor", () => {
+	// The owner's ask, 2026-10-05: *make the most recent chats start at the bottom
+	// … I just don't want my finger to hurt every time I want to open my most
+	// recent chat.* The list `people_rows`/`lyra_rows` built is newest first (the
+	// desk's); on a phone it is drawn the other way up — oldest first, the newest
+	// chat at the content's end — and the two door rows keep the floor (a *begin*
+	// belongs where it already stands, whichever way the chats run). The desk
+	// keeps `rows` as it was: this is the phone's list alone (`Sidebar.svelte`
+	// asks it of `$phone` only).
+	const me = "alice"
+	const rows = [
+		{ id: "c1", members: ["alice", "bob"], last: { at: 500 } },
+		{ id: "r1", members: ["alice", "bob", "milo"], assistant: true, last: { at: 100 } },
+		{ id: "c2", members: ["alice", "milo"], last: { at: 300 } },
+	]
+	const roster = [{ user: "alice" }, { user: "bob" }, { user: "milo" }, { user: "zoe" }]
+	// The People tab, newest first: bob's channel, milo's, the group, then the one
+	// person never spoken to, then the door.
+	assert.deepEqual(
+		people_rows(rows, roster, me, "Lyra").map((r) => r.key),
+		["u:bob", "u:milo", "r1", "u:zoe", "new-group"]
+	)
+	// The thumb's order is that list turned over — the oldest chat at the top, the
+	// newest above the floor — with the door still last.
+	assert.deepEqual(
+		thumb_rows(people_rows(rows, roster, me, "Lyra")).map((r) => r.key),
+		["u:zoe", "r1", "u:milo", "u:bob", "new-group"]
+	)
+	// The Lyra tab's door is a different key (`draft`, not `group`) and keeps the
+	// floor just the same.
+	assert.deepEqual(
+		thumb_rows(lyra_rows([{ id: "b1", members: [me], assistant: true, title: "one" }], me, "Lyra")).map(
+			(r) => r.key
+		),
+		["b1", "new"]
+	)
+	// A list of one chat and its door: the door stays put, and nothing is turned
+	// over that is not a chat.
+	assert.deepEqual(thumb_rows([{ key: "a", conv: {} }]).map((r) => r.key), ["a"])
+	assert.deepEqual(thumb_rows([{ key: "new", draft: true }]).map((r) => r.key), ["new"])
+	// A list with no door at all is simply turned over — and an empty list, or one
+	// that is not here, is no crash.
+	assert.deepEqual(
+		thumb_rows([{ key: "a", conv: {} }, { key: "b", conv: {} }]).map((r) => r.key),
+		["b", "a"]
+	)
+	assert.deepEqual(thumb_rows(undefined), [])
+	assert.deepEqual(thumb_rows([]), [])
 })
 
 test("a group needs two people besides you — the door's own rule", () => {

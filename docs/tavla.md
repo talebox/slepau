@@ -308,7 +308,13 @@ its last line and its stamp) and a fresh draft where there is not (a tap opens
 or starts it; nothing is saved before the first send) — and the **group
 chats** among them: **one list, newest first** (the owner's ask, 2026-09-28:
 *order the chats on the pane by most recent at the top, same as conversations
-with Lyra*), people and rooms alike by the stamp of their newest message
+with Lyra*; **on a phone the same list is drawn the other way up** — oldest
+first, so the newest chat stands nearest the thumb, and the list opens at its
+floor — the owner's ask, 2026-10-05: *I just don't want my finger to hurt every
+time I want to open my most recent chat*; `lib/rooms.js::thumb_rows` turns the
+chats over, the two door rows keeping the floor, and `lib/pin.js` places the
+floor and lets go the moment a hand scrolls), people and rooms alike by the
+stamp of their newest message
 (`Summary.last.at`; a person you have never spoken to has none, so their row
 stands under the chats in the roster's own order), a group named by its own
 name where it wears one (`Summary::named`) and by its people where it does

@@ -212,7 +212,9 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   waits for its `Online` inside the wake's own patience. That is one extra
   connection for the length of a wake, dropped with the rest — still no socket
   held. A wire that never answered leaves the chat row for the next open, as
-  before.
+  before. Every durable tavla save pings `conversations` to the room's members
+  (`conversation::manager::save_conversation` → `common::push::subscribe`), so
+  the sentence a message earns is one the doorbell can now actually say.
 - **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
   so a peer's ping wakes local registrations — what makes a write at north reach a
   phone at south. But an op-log replay puts the same device record on every box, so

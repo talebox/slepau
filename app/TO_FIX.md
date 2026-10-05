@@ -24,7 +24,6 @@ feature, or time.
   deliberately absent until a capture feature lands (the manifest says
   so in place); adding CAMERA/RECORD_AUDIO with no feature would widen
   the permission surface for nothing.
-
 ## Device-test checklist (nothing here is provable on a desktop)
 
 Swipe-away vs `RunEvent::Exit` race (expected: flush never runs — the
@@ -32,9 +31,7 @@ Suspended-flush covers it), live dark-mode toggle, predictive-back
 animation with the back callback, real half-open window length on
 cellular, the SAF save sheet on a real download, an external link
 opening the system browser, a pasted invite link landing on the invite
-page, `versionCode` in the next release's merged manifest (`app android`'s
-formula — `app/Cargo.toml`'s version through `v0*10⁶+v1*10³+v2` — not gradle's
-fallback 1), `readelf -l` showing `Align 0x4000` on the release `.so`,
+page, `readelf -l` showing `Align 0x4000` on the release `.so`,
 the stripped APK's actual size (C4's ndkVersion pin), video playback
 through the capped media range window (§3.2 — first play should start
 promptly and re-request 206 windows), and #7's redirect delivery.
@@ -72,26 +69,41 @@ promptly and re-request 206 windows), and #7's redirect delivery.
   views, speaks, and sleeps. No foreground service, no sticky notice, no
   held socket.
 
-  **The device checklist.** Nothing below is provable at a desk — there is
-  no NDK here, so none of the Android half has even been compiled, let
-  alone run. Phase 9's device pass:
+  **What the desk proved** (2026-10-05): `app android --debug` builds the
+  Android half against the NDK installed here, and the packaged manifest reads
+  back with `aapt2 dump xmltree` as the design says — the `Doorbell` service
+  under the connector's `PUSH_EVENT` filter, the permissions it needs
+  (`INTERNET`, `POST_NOTIFICATIONS`, and the connector's merged `WAKE_LOCK`),
+  both channel strings in the resources, and a `versionCode` from
+  `app/Cargo.toml` through `app android`'s formula (`0.8.1` → `8001`), not
+  gradle's fallback 1. Running it is the phone's half.
 
-  - UP registration against a real ntfy: the picker, or the silence when no
-    distributor is installed, and `push.json` landing on the node carrying
-    this phone's address.
+  **The device checklist.** Phase 9's device pass:
+
+  - `adb install -r` the debug APK, then a distributor — the family's own ntfy,
+    or any UP distributor: the picker, or the silence when none is installed,
+    and `push.json` landing on the node carrying this phone's address.
   - Uninstall the distributor, open the app: the next enrolment sends
     `push: null` and the wakes stop.
   - A wake with the app **killed**. The connector binds our service for five
     seconds and holds a ten-second lock; the doorbell takes one of its own.
     Does the pass finish, or does this want WorkManager after all?
+  - A chat turn with the app **killed** — the bubble the owner asked for, one
+    per room, and a tap landing in it. Every durable tavla save pings
+    `conversations` to the room's members
+    (`conversation::manager::save_conversation` → `common::push::subscribe`), so
+    a message does wake this phone, and the wake now carries tavla's wire
+    (`core::ALONE_STREAMS`) and composes the room's sentence; what this APK
+    cannot prove is the bubble itself.
   - The OS channel's bubble: one per kind, a second replacing the first, and
     the channel's name where a person meets it in Settings.
   - A click landing on the inbox — and on a **cold** start, where the tap is
     what launched the app and the webview may not be listening yet.
   - Battery over a week of family-normal traffic.
   - The Kotlin plugin moved 1.9.25 → 2.2.20 because every connector 3.x
-    wants a kotlin-stdlib ≥ 2.0. That is the riskiest unverified line in the
-    feature — it affects the whole Android build, not just this — so *does
-    the app still build and run* is the first thing to check. If it goes
-    badly, the fallback is to drop the library and speak the UnifiedPush
-    intents directly: the spec is small and our wake decrypts nothing.
+    wants a kotlin-stdlib ≥ 2.0. That is the riskiest line in the feature — it
+    affects the whole Android build, not just this. The desk's half is done
+    (the APK above compiles), so *does it still run* is the phone's question
+    and the first thing to watch. If it goes badly, the fallback is to drop the
+    library and speak the UnifiedPush intents directly: the spec is small and
+    our wake decrypts nothing.

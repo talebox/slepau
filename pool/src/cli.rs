@@ -36,7 +36,7 @@ use crate::{
 	home,
 	release::{
 		Channel, Kind, NewArtifact, PublishOptions, RootKey, STABLE, Updater, Want,
-		host_target, root_public, seed, version_cmp,
+		host_target, not_newer, root_public, seed, version_cmp,
 	},
 	tree,
 };
@@ -264,9 +264,10 @@ pub enum ReleaseCmd {
 	/// Seal the release's non-node artifacts and sign a node-less document
 	/// into a seed — the release the node binary it is appended to will
 	/// carry. Seals blobs, writes no head: `release publish` lands that.
-	/// `--append-to` puts it on the running file itself, which is how
+	/// `--append-to` puts it on the file it names, which is how
 	/// `build node --seed` and `release publish` make a build carry its
-	/// apps (`docs/talebox_release.md`, "The seed").
+	/// apps — onto `<binary>.seeded`, a *copy* of the build, never the
+	/// build itself (`docs/talebox_release.md`, "The seed").
 	Seed(ReleaseSeedArgs),
 	/// What a channel points at, and what it pointed at before.
 	Show(ReleaseShowArgs),
@@ -345,9 +346,13 @@ pub struct ReleaseSeedArgs {
 	/// `--append-to` alone is the release lane's use.
 	#[arg(long, value_name = "FILE")]
 	pub out: Option<PathBuf>,
-	/// Append the seed — trailer and all — to this executable, so the build
-	/// carries its own release. `build node --seed` and `release publish`
-	/// pass their freshly built node binary here.
+	/// Append the seed — trailer and all — to this file, mutating it. The
+	/// lane's shape is a sibling: `build node --seed` and `release publish`
+	/// copy the bare build to `<binary>.seeded` and append *there*, so the
+	/// build stays byte-identical and a publish never grows the file it
+	/// built (`docs/talebox_release.md`, "The seed"). A second append to
+	/// one file replaces the seed it already carries rather than stacking
+	/// one on it ([`seed::append_to`]).
 	#[arg(long, value_name = "BINARY")]
 	pub append_to: Option<PathBuf>,
 }
@@ -739,17 +744,17 @@ fn release(cmd: ReleaseCmd) -> PoolResult<()> {
 			let channel =
 				Channel::open(&pool, root_public(&args.root.public())?, &args.channel)?;
 			match channel.latest()? {
-				// The same refusal `publish` gives, word for word — just earlier.
+				// The same refusal `publish` gives, in the same words — just
+				// earlier. `release::not_newer` is the one place it is spelled.
 				Some(cur)
 					if version_cmp(&args.version, &cur.release.version)
 						!= std::cmp::Ordering::Greater =>
 				{
-					return Err(PoolError::Refused(format!(
-						"'{}' already ships {}, and {} is not newer. Publish it with \
-						 --rollback if a rollback is what you mean; otherwise --version is a \
-						 typo.",
-						args.channel, cur.release.version, args.version
-					)));
+					return Err(not_newer(
+						&args.channel,
+						&cur.release.version,
+						&args.version,
+					));
 				},
 				Some(cur) => println!(
 					"'{}' ships {} — {} is clear to publish.",

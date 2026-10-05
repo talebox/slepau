@@ -41,6 +41,17 @@ export def dacru_out_dir [target: string = ""]: nothing -> string {
 	if $target == "" { "out/bin_dacru" } else { $"out/bin_dacru_($target)" }
 }
 
+# **Where a release's node row points**, and where its seed is written.
+#
+# `build node` leaves a bare binary; the seed is a *copy* of it with the
+# container on its tail — `<bare>.seeded`, beside it — and never the bare
+# file itself. So the build is an input: byte-identical from one publish to
+# the next, and a second publish overwrites the copy from it instead of
+# growing anything (`docs/talebox_release.md`, "The seed"). One spelling,
+# asked by `build node --seed`, `release publish` and its dry run, so the
+# artifact row cannot name a file the seed step did not write.
+export def seeded_binary [bare: string]: nothing -> string { $"($bare).seeded" }
+
 # The production web bundles, into `web/dist` — the canonical UI every
 # downstream reads (the rendered nginx roots, `build node`'s embed, the
 # Tauri shell's `app/dist`). `web/package.json` targets `dist_watch` (the
@@ -201,7 +212,10 @@ def heal_web_dist [] {
 # `release publish --artifact` uses), one per carried artifact; it refuses
 # a `node` spec, because a binary cannot contain its own final digest. It
 # needs the release root secret, and it writes no channel head — `release
-# publish` lands that.
+# publish` lands that. The seed lands on a **sibling** (`seeded_binary`):
+# the build is never appended to, so a rebuild is never a half-seeded file,
+# and a second run overwrites the sibling rather than stacking a seed on the
+# one already there.
 export def "build node" [
 	--target: string = ""
 	--features: string = $NODE_FEATURES
@@ -230,14 +244,21 @@ export def "build node" [
 	let binary = $"($dir)/talebox"
 
 	if ($seed | is-not-empty) {
+		# **The build is an input.** The seed goes on a *copy* of it, beside
+		# it: the file cargo just wrote stays byte-identical, the copy is
+		# written fresh from it, and a sibling an earlier run left behind is
+		# overwritten rather than grown.
+		let seeded = (seeded_binary $binary)
+		cp $binary $seeded
 		# `pool release …` is release.nu's shim, spelled here because
 		# release.nu is the file that uses this one — one cargo line is
 		# cheaper than the cycle.
-		mut seed_args = [release seed --channel $channel --version $env.APP_VERSION --append-to $binary]
+		mut seed_args = [release seed --channel $channel --version $env.APP_VERSION --append-to $seeded]
 		if $notes != "" { $seed_args = ($seed_args | append [--notes $notes]) }
 		for spec in $seed { $seed_args = ($seed_args | append [--artifact $spec]) }
 		cargo run --quiet --release --bin pool -- ...$seed_args
-		print $"($binary) carries its release: ($seed | length) artifact\(s)."
+		print $"The node binary is ($binary), bare — and ($seeded) carries its release: ($seed | length) artifact\(s)."
+		return
 	}
 	print $"The node binary is ($binary) — one file."
 }

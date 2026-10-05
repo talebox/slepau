@@ -55,7 +55,7 @@ pub struct FamilyInfo {
 	pub signed_in: bool,
 }
 
-/// One row of the identity card's family list: what a switch hands back (the
+/// One row of the account page's family list: what a switch hands back (the
 /// canonical root in hex), what a person reads (the spoken name), and which
 /// one is running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

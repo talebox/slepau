@@ -79,6 +79,17 @@ export function reach_of(addrs = []) {
 	return list.every(at_home) ? "home" : "internet";
 }
 
+/**
+ * The addresses the record lists for *this* box — its own node row, or the
+ * only row a one-box record has (there is nothing to mark `is_me` on). The
+ * one reader of where the line's addresses come from, so a second screen
+ * cannot invent its own opinion about where this box lives.
+ */
+export function my_addrs(doc) {
+	const me = doc?.nodes?.find((n) => n.is_me) ?? doc?.nodes?.[0];
+	return me?.addrs ?? [];
+}
+
 /** The one honest line, with the address that answers it. */
 export function reach_line(addrs = []) {
 	const list = (addrs ?? []).map((a) => String(a ?? "").trim()).filter(Boolean);

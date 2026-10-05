@@ -30,7 +30,7 @@ test("without a bridge nothing is in-app, nothing is pending", () => {
 })
 
 test("a browser holds no family, and no switch to make", async () => {
-	// The identity card's family section hangs off the list being non-empty;
+	// The account page's family section hangs off the list being non-empty;
 	// in a browser it must stay away, and `origin.js` must fall back to the
 	// page's own origin rather than a box it could never reach.
 	assert.equal(await family_info(), undefined)

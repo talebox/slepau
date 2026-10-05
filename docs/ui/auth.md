@@ -216,6 +216,16 @@ with one **Sign out everywhere**, self-scoped so the request can only ever
 be about you (`GET /auth/user/sessions`, `POST /auth/user/revoke`) — the
 non-admin's front desk for "my phone is gone".
 
+The families this install holds live here too — the list, the running one
+tagged `here`, a tap on another to move the whole app there (a real page
+load, never a route), and **Add a family** (the shell's `/#change-node`) —
+and with them the one line saying which road reaches this box, read off
+`/auth/fed`'s own node row (`@utils/reach`). Both rode elsewhere until now:
+the list in the identity card, the road a strip on home. Neither is about
+arriving — the card is identity, the road is a fact about the box, and the
+page behind the gear is where the rest of what is yours lives
+(docs/ui/chrome.md, "Relocations"; docs/family_client.md, "Multi-family").
+
 ## Users
 
 The deep screen — sessions, revoke-with-watermark, claims — with the claims

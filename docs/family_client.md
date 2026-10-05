@@ -172,7 +172,12 @@ one is active; "add a family" is a key, never a server. Each family's cell
 (record, target list, `last_good`) is opened by the store and handed to a
 `conn` core; switching retires the old core and starts the new one against
 its own journal. The chrome shows the active family's spoken name beside
-`safety` — one status surface.
+`safety` — one status surface. The switcher itself is the account page's
+(`Account.svelte`): every family this install holds, the running one tagged
+`here`, a tap on another to move the whole app there — a real page load,
+never a route — and "Add a family". It rode the identity card until the
+list and the card's own job were told apart (docs/ui/chrome.md,
+"Relocations").
 
 ## The app (G5)
 

@@ -34,7 +34,6 @@
 	import { identity$ } from "@stores/chrome";
 	import { logout, login, bytes_to_pretty } from "@utils/utils";
 	import { app_href } from "@stores/registry";
-	import { in_app, families, switch_family } from "@stores/bridge";
 	import UserImg from "@comps/UserImg.svelte";
 
 	// Settings is one page for the whole system — your auth-owned account. It
@@ -83,39 +82,6 @@
 					.filter(Boolean)
 					.join(" · ")
 			: "";
-
-	// ── the families this install holds ───────────────────────────────────
-	// The multi-family switcher lives in the one identity card because that
-	// card is mounted on both kinds of door — home's panel and a standalone
-	// door's drawer — and the list is account-level, like Settings and Sign
-	// out (docs/family_client.md, F6). A browser holds none: the bridge
-	// answers [], the section stays away, and nothing here invents a family.
-	let held = [];
-	let switching = null;
-	let switch_error = "";
-	if (in_app)
-		families().then(
-			(v) => (held = v),
-			() => {}
-		);
-	/**
-	 * Move to another family this install holds. A real page load on success,
-	 * not a swap: every island re-mounts against the new family's journal,
-	 * token and caches, and no router ever learns a second family exists.
-	 * A refusal is the core's sentence, verbatim — and the card stays put.
-	 */
-	function switch_to(root) {
-		if (switching) return;
-		switching = root;
-		switch_error = "";
-		switch_family(root).then(
-			() => (location.href = "/app"),
-			(reason) => {
-				switching = null;
-				switch_error = String(reason);
-			}
-		);
-	}
 </script>
 
 <div class="card fc">
@@ -198,30 +164,6 @@
 	{:else}
 		<button class="act wide" on:click={login}>Sign in</button>
 	{/if}
-
-	<!-- The families this install holds. One of them is just "here"; a tap on
-	     another moves the whole app there (a real page load, never a route).
-	     "Add a family" is a key, never a server, so it leaves the SPA for the
-	     shell's own screen — the same door `#change-node` has always been. -->
-	{#if held.length}
-		<div class="families">
-			{#each held as f (f.root)}
-				<button
-					class="fam"
-					class:here={f.active}
-					disabled={f.active || !!switching}
-					title={f.active ? "The family you're in" : `Switch to ${f.name}`}
-					on:click={() => switch_to(f.root)}
-				>
-					<code>{f.name}</code>
-					{#if f.active}<span class="tag">here</span>{/if}
-					{#if switching === f.root}<span class="tag">switching…</span>{/if}
-				</button>
-			{/each}
-			<a class="fam add" href="/#change-node">Add a family</a>
-		</div>
-		{#if switch_error}<p class="err">{switch_error}</p>{/if}
-	{/if}
 </div>
 
 <style>
@@ -267,56 +209,6 @@
 	}
 	.grow {
 		flex: 1;
-	}
-	/* Families: the rows are the switches; "here" is a stamp, not a second
-	   tap target, so the active row is disabled and reads as the answer. */
-	.families {
-		display: flex;
-		flex-direction: column;
-		gap: 0.15em;
-		border-top: 1px solid var(--border);
-		padding-top: 0.5em;
-	}
-	.fam {
-		font: inherit;
-		font-size: 0.85em;
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		gap: 0.5em;
-		text-align: left;
-		padding: 0.25em 0.45em;
-		margin: 0;
-		background: none;
-		border: 1px solid transparent;
-		border-radius: 6px;
-		color: var(--text-main);
-		text-decoration: none;
-	}
-	.fam:hover:not(:disabled) {
-		background: var(--button-hover);
-	}
-	.fam:disabled {
-		cursor: default;
-	}
-	.fam.here {
-		border-color: var(--border);
-	}
-	.fam code {
-		/* undressed like `.name`: a family row is a row, not a chip */
-		padding: 0;
-		background: none;
-	}
-	.fam .tag {
-		margin-left: auto;
-	}
-	.fam.add {
-		color: var(--text-muted);
-	}
-	.err {
-		margin: 0;
-		font-size: 0.85em;
-		color: var(--tone-bad, red);
 	}
 	.acts {
 		display: flex;

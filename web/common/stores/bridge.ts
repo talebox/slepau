@@ -167,15 +167,15 @@ export const app_info = (): Promise<
 /**
  * The family the shell is in, or `undefined` where no shell is hosting us.
  * One read per caller at boot is enough: a switch is a full page load (the
- * identity card lands on `/app`), so nothing here has to stay live.
+ * account page's list lands on `/app`), so nothing here has to stay live.
  */
 export const family_info = (): Promise<FamilyInfo | undefined> =>
 	bridge?.family ? bridge.family().catch(() => undefined) : Promise.resolve(undefined)
 
 /**
  * Every family this install holds, display order, the running one marked.
- * Empty where no shell is hosting us — which is what keeps the identity
- * card's switcher away where it means nothing.
+ * Empty where no shell is hosting us — which is what keeps the account
+ * page's switcher away where it means nothing.
  */
 export const families = (): Promise<FamilyEntry[]> =>
 	bridge?.families ? bridge.families().catch(() => []) : Promise.resolve([])

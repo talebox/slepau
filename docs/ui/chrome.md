@@ -345,6 +345,12 @@ answer a jam with the stop — the question `escape.js` leaves here.
   path shape and ignored cross-origin; `app_href` handles the chunk endpoint
   on an auth page. One `docs/ui/plan.md` sentence ("one tap from home") was the
   right's expression, not the right.
+- **The family list and the reach line → the account page.** The families
+  this install holds rode the identity card, and "which road reaches this
+  box" was a strip on home. Neither is about arriving: the card is identity
+  — face, standing, the gear, the way out — and the road is a fact about the
+  box, so both sit behind the gear (`Account.svelte`), with the list's `Add a
+  family` key and `@utils/reach`'s one sentence.
 - **Safety: ambient everywhere, detail in auth.** The frame's hue *is* the
   safety channel on every screen, the ring's hue the same on home: the frame
   is always present, so safety is never absent, and the day it turns amber

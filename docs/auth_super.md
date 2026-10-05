@@ -313,7 +313,7 @@ reads has its own control; there is no key box, no value box, no "Add".**
 | `tools` — **new** | the assistant's tools, one toggle each, **within the box's ceiling** (`assistant.tools`, §10): a tool the box has off shows disabled, `off for the whole box`. Absent means the box's list; the first toggle off writes the explicit list — the same *empty means all* the box's own knob has. tavla's `allowed()` (`tools/mod.rs:145-151`) reads it as a second filter: box ∩ person. `execute` is never here (§10: `assistant.shell`, and a super's turn). **A person's, never a household default** (`everyone = false` in the table): the box's knob is the one tools list on the settings page — two lists of the same thirteen toggles on one screen is how a keeper turns the wrong one. | admin / super, per person |
 | `style` — **new** | one toggle per **picture style** — today `woman`: the NSFW LoRAs, the sensual rewrite and the POV / *looking sensually at the camera* touches in `gen_image` (`tools/gen_image.rs`, `ADULT_STYLE_WOMAN`). **The model is offered the style only where the person holds it**: `tools::get_tool_definitions` builds the schema per asker and strips both the enum member and the sentence that sells it (*always use woman for a female figure* — the trick is deliberate, the owner's ruling), and `gen_image::run` asks the same question again before the LoRAs, with a line in the progress when it takes the style away. The claim's `options` and tavla's `ADULT_STYLE_*` names are one list, held equal by the audit test. **And a 1:1's alone**: the grant's second half is the room — `tools::Asker::may_style` reads both facts, and `alone` is `Room::members` read once at the door (`proxy.rs`, the same fact the pen's own rule reads), so the model in a chat with other people in it is never offered the style either. A picture a style draws lands in everybody's log, and *the capability is the person's, not the room's* (the owner's ask, 2026-10-04). **The keeper's alone** (`who = "super"`): an admin may not change it on anybody, and may not put it on an invite either (`claims::keeper_only_change`, read by both doors that write a claims map — and only a *change* is refused, so an admin saving a page that already carries the grant sends it back untouched and nothing moves). | **a super**, per person |
 | `caps` | one toggle per known grant, with its sentence — `status:read` *sees the safety screen*, `lanli:read` *reads the librarian's facts* (`auth/src/lib.rs:32-53`). A service account's bread and butter; on a person they're rare and the section says so. **A person's too** (`everyone = false`): a grant handed to everyone — including whoever is invited next — is a door left open, not a default. | admin / super, per person |
-| `birthday`, `photo` | theirs, on Account (`Account.svelte:60-66`) — shown read-only as `their own` | the member |
+| `birthday`, `photo` | theirs, on Account (`Account.svelte:75-76`) — shown read-only as `their own` | the member |
 | `user`, `role`, `iat`, `exp` | never shown; refused **by name** at the door, not "ours and get overwritten" | the box |
 | anything else already on a record | shown as it is, in `code`, with `×` — removable, never addable from a screen. The map stays open for *services* (`lib.rs:81`): a service that reads a new claim adds it to `claims.toml` with a sentence and a control, and that is the contract. | — |
 
@@ -361,13 +361,13 @@ Vec<String>`** (`slepau/auth/src/fed.rs`) is that list.
 | surface | member | admin | super |
 |---|---|---|---|
 | gears on Home (`registry.js:26-36,79-85` `requires`) | apps | + auth | + vreji |
-| identity tag (`Identity.svelte:133`, `Account.svelte:176`) | none | `admin` | `super` |
+| identity tag (`Identity.svelte:99`, `Account.svelte:284`) | none | `admin` | `super` |
 | Desk bands | — | Invites (people links), the house line | + Waiting (joins), node invites |
 | Desk doors (`Desk.svelte:264-267`) | — | People, Invites | + Federation, Settings |
 | `/fed` page | — | — | map, inventory, woken devices, every ceremony |
 | `/settings` | — | — | ✓ |
 | a person's record | own Account | claims, sessions, reset, on members | + on admins and supers, role |
-| Account | photo, birthday, **their allowances** read-only | → | → |
+| Account | photo, birthday, the families this install holds, the box's road, **their allowances** read-only | → | → |
 
 The whole family page is super's. "Admins see nothing they cannot act on"
 applies to the map too: Home's family strip is the admin's view of the

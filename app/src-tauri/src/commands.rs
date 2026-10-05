@@ -40,7 +40,7 @@ pub async fn family_set<R: Runtime>(
 }
 
 /// What this install holds: one row per family, display order, the running
-/// one marked — the identity card's switcher reads it.
+/// one marked — the account page's switcher reads it.
 #[tauri::command]
 pub fn families(shell: State<'_, Arc<Shell>>) -> Vec<FamilyEntry> { shell.families() }
 

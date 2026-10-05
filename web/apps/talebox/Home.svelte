@@ -15,6 +15,10 @@
 	 * (`Account.svelte`, docs/ui/chrome.md "Relocations"). Home is where you
 	 * arrive — this is a thing you do once, deliberately, about your account.
 	 *
+	 * **The reach line left too.** Which road reaches this box is a fact about
+	 * the box, not about arriving: it says itself on your account page now
+	 * (`Account.svelte`), and the families this install holds moved with it.
+	 *
 	 * **The machine is no longer here.** It is the shell's, and it never
 	 * unmounts (docs/ui/chrome.md, "one machine, four poses"). This island
 	 * begins *below* it — `--machine-h`, set in `shell.scss`, is the one number
@@ -68,7 +72,6 @@
 	import Identity from "@comps/Identity.svelte";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
-	import { reach_line } from "@utils/reach";
 
 	/** true on the guest door: the train snaps to the top and fades below */
 	export let door = false;
@@ -186,14 +189,6 @@
 	// Waiting is the admin's queue (a member is answered 0): boxes knocking,
 	// drawn as marks that aren't solid yet.
 	$: waiting = Array(Math.min(doc?.waiting ?? 0, 3)).fill(0);
-
-	// ── where this box lives, and how a device finds it ───────────────────
-	// This box's own entry in the record: its `at` is the road to it. Read
-	// from there, never from the hostname this page is served on —
-	// `@utils/hosts` answers a different question (what shape the doors
-	// take), and a box behind a proxy answers on a name nobody dials.
-	$: me_node = doc?.nodes?.find((n) => n.is_me) ?? doc?.nodes?.[0];
-	$: my_addrs = (me_node?.addrs ?? []).filter(Boolean);
 </script>
 
 {#if door}
@@ -219,17 +214,6 @@
 			     search field and the standalone doors mount in a drawer, so
 			     there is exactly one answer to "how do I get out". -->
 			<div class="strip"><Identity /></div>
-
-			<!-- Which road reaches this box. One honest line, read from the
-			     record's `at`: at home only, from the internet, or none. The
-			     keeper's pair code — the root key, the link, the blob and their
-			     squares — lives on the family page (auth's `/fed`, the super's),
-			     not here: a QR is not something a member wants on their Home. -->
-			{#if doc}
-				<div class="strip reach">
-					<span>{reach_line(my_addrs)}</span>
-				</div>
-			{/if}
 
 			{#if safety_down}
 				<div class="strip"><Safety down /></div>
@@ -538,10 +522,5 @@
 		margin: 0;
 		padding: 0.5em 0.8em;
 		overflow-x: auto;
-	}
-	/* Which road reaches this box: one quiet line, never a heading. */
-	.strip.reach {
-		font-size: 0.9em;
-		color: var(--text-muted);
 	}
 </style>

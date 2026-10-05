@@ -4,11 +4,12 @@
  * The line is the difference between "your family can reach this box from
  * anywhere" and "only from your sofa" — a claim about the record's addresses,
  * so the cells are the addresses that could make it lie: a private IP read as
- * public, a public domain read as home, a name-as-IP misread.
+ * public, a public domain read as home, a name-as-IP misread. `my_addrs` is
+ * the other half — which row of the record is this box's.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { at_home, host_of, reach_line, reach_of } from "./reach.js";
+import { at_home, host_of, my_addrs, reach_line, reach_of } from "./reach.js";
 
 test("an address's authority survives scheme, path and port", () => {
 	assert.equal(host_of("http://192.168.1.10:4000"), "192.168.1.10:4000");
@@ -73,6 +74,34 @@ test("the one line, said the three ways", () => {
 	);
 	assert.equal(
 		reach_line([]),
+		"No address yet — nobody dials it; it dials out.",
+	);
+});
+
+test("this box's addresses are its own row, or the only row there is", () => {
+	// The wider road wins, and it is read off the row marked `is_me`, never
+	// off the row the record happens to list first.
+	const two = {
+		nodes: [
+			{ name: "a", addrs: ["http://192.168.88.44:47400"] },
+			{ name: "b", is_me: true, addrs: ["https://home.talebox.dev"] },
+		],
+	};
+	assert.deepEqual(my_addrs(two), ["https://home.talebox.dev"]);
+	assert.equal(
+		reach_line(my_addrs(two)),
+		"Reachable from the internet — https://home.talebox.dev.",
+	);
+	// A one-box record has nothing to mark: the only row is this box.
+	assert.deepEqual(my_addrs({ nodes: [{ name: "a", addrs: ["box.local"] }] }), [
+		"box.local",
+	]);
+	// A record with no rows, or one that never arrived: no addresses, and the
+	// line is the honest sentence for that.
+	assert.deepEqual(my_addrs(undefined), []);
+	assert.deepEqual(my_addrs({}), []);
+	assert.equal(
+		reach_line(my_addrs({ nodes: [{ is_me: true }] })),
 		"No address yet — nobody dials it; it dials out.",
 	);
 });

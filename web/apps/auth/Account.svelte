@@ -30,12 +30,20 @@
 	 * moved here, where the rest of what is yours already lives
 	 * (docs/ui/chrome.md, "Relocations").
 	 *
+	 * **The families this install holds** live here too — the list, the one
+	 * you're in tagged `here`, a tap on another to move the whole app there,
+	 * and "Add a family" (a key, so it leaves the SPA for the shell's own
+	 * screen) — with the one line saying which road reaches this box. The
+	 * first rode the identity card, the second a strip on home; the card is
+	 * identity, and both facts are the account's (docs/family_client.md,
+	 * "Multi-family"; docs/ui/chrome.md, "Relocations").
+	 *
 	 * The **system strip** at the bottom is the device's row of the same page:
 	 * which family home is (its spoken name, and the box carrying it —
 	 * `family_get`), and, inside the app, the build you run, a "Check for
 	 * updates" that shares the home strip's comparison (`@utils/updates`),
 	 * and "Change family" — a real page load out to the shell's screen
-	 * (`/#change-node`), the one place that can add or move a family. Sign out
+	 * (`/#change-node`), the one place that can add a family. Sign out
 	 * (this device) lives here too.
 	 */
 	import { user_claims, user_promise, user_assert_logged_in } from "@stores/user";
@@ -48,8 +56,9 @@
 	import UserImg from "@comps/UserImg.svelte";
 	import { login, logout, second_to_pretty } from "@utils/utils";
 	import { ua_pretty } from "@utils/ua";
-	import { in_app, app_info, family_info } from "@stores/bridge";
+	import { in_app, app_info, families, family_info, switch_family } from "@stores/bridge";
 	import { share_origin } from "@utils/origin";
+	import { my_addrs, reach_line } from "@utils/reach";
 	import { app_href } from "@stores/registry";
 	import { check_update, linux_desktop, pacman_snippet } from "@utils/updates";
 	import { actions, refusal } from "./store";
@@ -203,6 +212,52 @@
 			.then((u) => (checked = u ?? null))
 			.finally(() => (checking = false));
 	}
+
+	// ── the families this install holds ───────────────────────────────────
+	// These rode the identity card, which is mounted on every island's chrome;
+	// the list is account-level, like Settings and Sign out, so it lives here
+	// now (docs/family_client.md, "Multi-family"). A browser holds none: the
+	// bridge answers [], the section stays away, and nothing here invents a
+	// family.
+	let held = [];
+	let switching = null;
+	let switch_error = "";
+	if (in_app)
+		families().then(
+			(v) => (held = v),
+			() => {}
+		);
+	/**
+	 * Move to another family this install holds. A real page load on success,
+	 * not a swap: every island re-mounts against the new family's journal,
+	 * token and caches, and no router ever learns a second family exists.
+	 * A refusal is the core's sentence, verbatim — and the page stays put.
+	 */
+	function switch_to(root) {
+		if (switching) return;
+		switching = root;
+		switch_error = "";
+		switch_family(root).then(
+			() => (location.href = "/app"),
+			(reason) => {
+				switching = null;
+				switch_error = String(reason);
+			}
+		);
+	}
+
+	// ── which road reaches this box ───────────────────────────────────────
+	// The record's own node row, out of the same door home's strip read it
+	// (`/auth/fed`): `my_addrs` takes this box's row and `reach_line` says what
+	// its addresses mean (`@utils/reach`) — never the hostname this page is
+	// served on (`@utils/hosts` answers a different question). Silent when the
+	// box won't answer, like every strip here.
+	let doc;
+	actions
+		.get_fed()
+		.then((r) => r.json())
+		.then((v) => (doc = v))
+		.catch(() => {});
 </script>
 
 <Gate assert={user_assert_logged_in} what="This is a member's room.">
@@ -350,6 +405,50 @@
 			</div>
 		</section>
 
+		<!-- The families this install holds. One of them is just "here"; a tap
+		     on another moves the whole app there (a real page load, never a
+		     route). "Add a family" is a key, never a server, so it leaves the
+		     SPA for the shell's own screen — the same door `#change-node` has
+		     always been. In a browser the bridge answers [] and the strip is
+		     simply not there. -->
+		{#if held.length}
+			<section class="strip fc">
+				<h2>Your families</h2>
+				<p class="hint">
+					The families this install carries. Tap another to move there.
+				</p>
+				<div class="families">
+					{#each held as f (f.root)}
+						<button
+							class="fam"
+							class:here={f.active}
+							disabled={f.active || !!switching}
+							title={f.active ? "The family you're in" : `Switch to ${f.name}`}
+							on:click={() => switch_to(f.root)}
+						>
+							<code>{f.name}</code>
+							{#if f.active}<span class="tag">here</span>{/if}
+							{#if switching === f.root}<span class="tag"
+									>switching…</span
+								>{/if}
+						</button>
+					{/each}
+					<a class="fam add" href="/#change-node">Add a family</a>
+				</div>
+				{#if switch_error}<p class="hint err">{switch_error}</p>{/if}
+			</section>
+		{/if}
+
+		<!-- Which road reaches this box: one line, read from the record's own
+		     node row (`@utils/reach`). It was a strip on home; it is a fact
+		     about the box, so it belongs where the box does. -->
+		{#if doc}
+			<section class="strip fc">
+				<h2>This box</h2>
+				<p class="hint">{reach_line(my_addrs(doc))}</p>
+			</section>
+		{/if}
+
 		<!-- The system strip: where home is, what build you carry, and the way
 		     out. In a browser only the first and last rows mean anything, so
 		     only they show. -->
@@ -364,7 +463,7 @@
 				</span>
 				{#if in_app}
 					<!-- A real page load out of the SPA: the shell's own screen is
-					     the one place that can add or move a family (#change-node,
+					     the one place that can add a family (#change-node,
 					     app/src/shell.js). Journals are per family — nothing is lost. -->
 					<a class="btn" href="/#change-node">Change family</a>
 				{/if}
@@ -527,6 +626,54 @@
 		font-size: 0.85em;
 		color: var(--text-muted);
 		margin: 0;
+	}
+	/* A refusal is the core's own sentence; the colour is all this adds. */
+	.err {
+		color: var(--tone-bad, red);
+	}
+	/* The families, moved whole from the identity card (`Identity.svelte`):
+	   the rows are the switches; "here" is a stamp, not a second tap target,
+	   so the active row is disabled and reads as the answer. */
+	.families {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15em;
+	}
+	.fam {
+		font: inherit;
+		font-size: 0.9em;
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		text-align: left;
+		padding: 0.25em 0.45em;
+		margin: 0;
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		color: var(--text-main);
+		text-decoration: none;
+	}
+	.fam:hover:not(:disabled) {
+		background: var(--button-hover);
+	}
+	.fam:disabled {
+		cursor: default;
+	}
+	.fam.here {
+		border-color: var(--border);
+	}
+	.fam code {
+		/* undressed like `.name`: a family row is a row, not a chip */
+		padding: 0;
+		background: none;
+	}
+	.fam .tag {
+		margin-left: auto;
+	}
+	.fam.add {
+		color: var(--text-muted);
 	}
 	.parsed {
 		font-size: 0.85em;

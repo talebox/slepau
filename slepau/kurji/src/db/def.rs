@@ -3402,11 +3402,10 @@ fn heal(media: &mut Media) {
  * in `unread_views` while every readable view stays in `views`, instead
  * of failing the whole parse. Where that parse bites is the boot road
  * (`serve`'s `db::spine::boot` → `common::spine::boot`'s recovery
- * ladder): its savefile rung is `common::init::read_db::<DBData>`, which
- * logs and answers `None` on any decode error and walks on to the pool
- * head or an empty world — so one bad view used to discard the box's
- * whole savefile — and a sealed pool head goes through the same shape in
- * `seal::fold_pool_head`, where a decode error refuses the boot outright.
+ * ladder): a sealed pool head goes through this shape in
+ * `seal::fold_pool_head`, where a decode error refuses the boot outright
+ * — rather than falling through to the empty world, and rather than the
+ * whole-box loss the deleted savefile rung used to risk on one bad view.
  * `adopt` writes what this read produced; it never re-parses it.
  * [`spine::views_bytes`]'s per-view salvage is the same rule at the store
  * blob.
@@ -4947,10 +4946,11 @@ mod test {
 	/// **verbatim** in `unread_views` while every readable view stays in
 	/// `views`. Re-serializing emits both, so no road that restates a
 	/// `DBData` (export, checkpoint, repair, import) can drop it. The
-	/// whole-parse failure this replaces is the ladder's savefile rung:
-	/// `common::init::read_db::<DBData>` answers `None` on any decode
-	/// error, so one bad view in `media.db.json` discarded the box's whole
-	/// savefile and fell through to the pool head or an empty world.
+	/// whole-parse failure this replaces was the ladder's deleted savefile
+	/// rung: one bad view in `media.db.json` discarded the box's whole
+	/// savefile and fell through to the pool head or an empty world. A pool
+	/// head today goes through this same shape in `seal::fold_pool_head`, and
+	/// a decode error there refuses the boot rather than falling through.
 	#[test]
 	fn one_undecodable_view_does_not_cost_the_savefile() {
 		test_env::init();

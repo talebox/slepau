@@ -137,8 +137,8 @@ keeps one sale out of the log.
 **Materialize. Migrate.** Fold → `events` rows in canonical order,
 `products` rows, `stock` rebuilt in memory; one transaction; `items` has
 no op and no writer. Savefile-import rows have no facts, which is why
-migration deletes them: the savefile, the recovery ladder and the ignored
-`stock` key retire, first boot is empty, `.tmp/` wiped, old spine formats
+migration deletes them: the savefile rung and the ignored `stock` key
+retire, first boot is empty, `.tmp/` wiped, old spine formats
 dropped. A shop re-enters products; events are new.
 
 **Tests.** In `slepau/zarci/src/store/`: two in-process spines, events
@@ -181,8 +181,8 @@ them.** The values a pre-`knobs.json` box held are old *data shapes* —
 a site's `max_age` in the imported savefile, the `max_age` config row on
 its spine — and nothing reads them: `DBAuth::read_settings` asks
 `node/knobs.json` alone (`signin.lasts`; nothing turned means the
-binary's default), the savefile is set aside as `.imported` and never
-opened again, and the spine row is deliberately not read
+binary's default), no savefile is written or read any more, and the spine
+row is deliberately not read
 (`slepau/auth/src/db/spine.rs`:
 `a_stale_settings_row_on_the_spine_is_not_read`). The one road back,
 `auth::knobs::materialize`, reads the pool's `knobs` head — and a box
@@ -445,13 +445,12 @@ and nothing lost anyway, since the loser's bundle is anchored under its
 own hash and the person pulls and re-pushes. No tombstone: no door
 deletes a repo. `updated` is the winning fact's counter, not a wall clock.
 
-**Materialize. Migrate.** A new spine beside the savefile, `repos_put` in
+**Materialize. Migrate.** A new spine in the home, `repos_put` in
 one transaction; the conservative rule (rows no fact speaks for survive),
-the import run once and set aside as kurji's and chunk's ladders already
-do. The savefile and the fallback are deleted, not read; `.tmp/progra`
-wiped; first boot empty. Repos return on the next push (the bundle header
-carries its refs); a repo nobody re-pushes does not exist — the clean
-cut's price, said out loud.
+the import run once from the pool head. The savefile is deleted, not
+read; `.tmp/progra` wiped; first boot empty. Repos return on the next push
+(the bundle header carries its refs); a repo nobody re-pushes does not
+exist — the clean cut's price, said out loud.
 
 **Tests.** In `slepau/progra/src/`: two in-process spines; opening the
 same repo at both boxes converges to one id; concurrent pushes with
@@ -480,12 +479,12 @@ sidecars are derived, stay where the bytes are, and a replica re-embeds
 or reads numbers; leases are runtime state. No `blobs` policy: lanli
 places no bytes.
 
-**Materialize. Migrate.** A spine beside the savefile carrying the same
+**Materialize. Migrate.** A spine in the home carrying the same
 table shape (`LanliSchema`), one transaction per materialize; the index
 and facets rebuild from the rows as they already do. A `JudgmentCached`
 whose fact set has since moved is still a row — the cache is a cache.
-Format 7 is a pre-`family.md` spelling: the savefile is deleted, not
-read, and `.tmp/lanli` wiped. A re-sweep rebuilds facts and judgments for
+Format 7 is a pre-`family.md` spelling: the savefile is not read, and
+`.tmp/lanli` wiped. A re-sweep rebuilds facts and judgments for
 whatever bytes are in kurji; **told, answers and profiles are gone** with
 the old world — the one irrecoverable loss of this cut, and the
 clean-install rule owns it.

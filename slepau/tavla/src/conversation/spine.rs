@@ -354,9 +354,9 @@ impl Folded {
 }
 
 /// tavla's [`Schema`]: the log is the state, so there are no state tables
-/// and no savefile. `import`'s only real effect is the initialized marker;
-/// `export` is deliberately empty — a reader asks [`Spine::fold`], never the
-/// rows, because there are none.
+/// and no savefile. `import`'s only real effect is the op-log table — the
+/// world [`Spine::has_world`] reads; `export` is deliberately empty — a
+/// reader asks [`Spine::fold`], never the rows, because there are none.
 pub struct TavlaSchema;
 
 impl Schema for TavlaSchema {
@@ -1468,13 +1468,14 @@ fn next_counter(
 }
 
 /// Opens tavla's spine at `path`, signs it with the box's node key when it
-/// has one, and writes the initialized marker on a fresh file. No recovery
-/// ladder — there is no savefile to import, because the plan's first boot is
-/// empty and the markdown files are this fold's view, not its input. Answers
-/// the box's name when a key was installed.
+/// has one, and gives a fresh file a world (the empty import, whose real
+/// effect is the op-log table). No recovery ladder — there is no savefile to
+/// import, because the plan's first boot is empty and the markdown files are
+/// this fold's view, not its input. Answers the box's name when a key was
+/// installed.
 fn open_signed(path: &Path) -> (Spine, Option<String>) {
 	let (spine, name) = open_spine(path);
-	if !spine.initialized() {
+	if !spine.has_world() {
 		spine
 			.import(&Folded::default())
 			.unwrap_or_else(|e| panic!("Couldn't initialize tavla's spine at {path:?}: {e}"));
@@ -1872,13 +1873,13 @@ mod tests {
 	}
 
 	/// One message fact, its node key computed the way every writer must.
-	/// Boot opens, initializes and (where the test process has no node key)
-	/// stays keyless; the fresh spine folds to nothing.
+	/// Boot opens, gives the spine a world and (where the test process has no
+	/// node key) stays keyless; the fresh spine folds to nothing.
 	#[test]
 	fn boot_opens_and_initializes_a_spine() {
 		let dir = tmp("boot");
 		let spine = boot_at(&dir.join("tavla.spine.redb"));
-		assert!(spine.initialized());
+		assert!(spine.has_world());
 		assert!(spine.fold().conversations.is_empty());
 	}
 

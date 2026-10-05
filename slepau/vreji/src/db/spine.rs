@@ -152,7 +152,8 @@ impl Schema for VrejiSchema {
 	fn apply_rows(_txn: &WriteTransaction, _rows: &()) -> Result<(), String> { Ok(()) }
 
 	/// No savefile ever becomes a vreji spine: the first import is the
-	/// empty series, and its only real effect is the initialized marker.
+	/// empty series, and its only real effect is the op-log table — the
+	/// world [`Spine::has_world`] reads.
 	fn import(_txn: &WriteTransaction, _data: &Series) -> Result<(), String> { Ok(()) }
 
 	/// The empty series, deliberately: the log is the state, and the way to

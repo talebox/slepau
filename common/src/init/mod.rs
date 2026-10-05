@@ -11,7 +11,6 @@ use pool::{
 	Pool, PoolError,
 	head::{Marks, SignedHead},
 };
-use serde::de::DeserializeOwned;
 
 use crate::home;
 
@@ -49,18 +48,6 @@ pub fn pool() -> Option<&'static Pool> {
 			}
 		})
 		.as_ref()
-}
-
-/// The DB file, or `None` when it isn't there or doesn't parse.
-pub(crate) fn read_db<T: DeserializeOwned>(db_path: &str) -> Option<T> {
-	let text = fs::read_to_string(db_path).ok()?;
-	match serde_json::from_str(&text) {
-		Ok(v) => Some(v),
-		Err(err) => {
-			error!("Failed parsing {db_path}: {err}. Trying the pool head.");
-			None
-		},
-	}
 }
 
 /// The dataset's highest verified head, unsealed to its plain bytes plus
@@ -189,6 +176,13 @@ mod tests {
 
 	fn db(name: &str) -> Value { json!({ "notes": [name] }) }
 
+	/// A file back, or `None` when it isn't there or doesn't parse — what
+	/// the write tests below assert against, now that the savefile reader
+	/// they used to share is gone.
+	fn read(path: &Path) -> Option<Value> {
+		serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+	}
+
 	// Writing: a whole file or nothing, and nothing left beside it
 
 	/// What's in `dir`, by name, sorted.
@@ -209,15 +203,15 @@ mod tests {
 	#[test]
 	fn a_write_is_a_new_file_and_leaves_no_tmp_behind() {
 		let dir = tmp_dir("save");
-		let path = dir.join("chunk.db.json");
+		let path = dir.join("notes.json");
 		write_atomic_with(&path, |out| out.write_all(db("one").to_string().as_bytes()))
 			.unwrap();
-		assert_eq!(read_db::<Value>(path.to_str().unwrap()), Some(db("one")));
+		assert_eq!(read(&path), Some(db("one")));
 		let first = fs::metadata(&path).unwrap();
 
 		write_atomic_with(&path, |out| out.write_all(db("two").to_string().as_bytes()))
 			.unwrap();
-		assert_eq!(read_db::<Value>(path.to_str().unwrap()), Some(db("two")));
+		assert_eq!(read(&path), Some(db("two")));
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::MetadataExt;
@@ -227,7 +221,7 @@ mod tests {
 				"replaced by a new file, not rewritten in place"
 			);
 		}
-		assert_eq!(names(&dir), vec!["chunk.db.json"], "no .tmp beside it");
+		assert_eq!(names(&dir), vec!["notes.json"], "no .tmp beside it");
 	}
 
 	/// **A write that fails takes its `.tmp` with it.** Here the rename
@@ -237,14 +231,14 @@ mod tests {
 	#[test]
 	fn a_failed_write_takes_its_tmp_with_it() {
 		let dir = tmp_dir("save_fails");
-		let path = dir.join("chunk.db.json");
+		let path = dir.join("notes.json");
 		// A directory where the file goes: `rename` won't put a file over it
 		fs::create_dir(&path).unwrap();
 		write_atomic_with(&path, |out| {
 			out.write_all(db("lost").to_string().as_bytes())
 		})
 		.unwrap_err();
-		assert_eq!(names(&dir), vec!["chunk.db.json"], "no .tmp left behind");
+		assert_eq!(names(&dir), vec!["notes.json"], "no .tmp left behind");
 	}
 
 	/// **One atomic write on the box, and this is it.** The copies this

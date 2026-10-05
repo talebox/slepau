@@ -50,7 +50,7 @@ enum Cmd {
 	/// their builds, and how far behind this box's datasets are.
 	Status(status::StatusArgs),
 	/// A stopped box's spine, read straight off the file: ls / cat / oplog /
-	/// export / verify / compact — the inspection door db.json used to be.
+	/// export / verify / compact.
 	Spine(spine::SpineArgs),
 	/// The box's settings, from a shell — list them, read one, turn one, or
 	/// put one back to the default. A running box is turned from the page.

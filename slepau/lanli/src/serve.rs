@@ -79,7 +79,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
 	// The spine is lanli's truth (`docs/family_services.md`, lanli): the old
-	// format-7 savefile is deleted at boot, not read, and every write below
+	// format-7 savefile is never read (the plan's cut), and every write below
 	// commits through redb before its door answers.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 

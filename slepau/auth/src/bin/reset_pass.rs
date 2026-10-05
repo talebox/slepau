@@ -34,41 +34,26 @@ fn help() {
 	);
 }
 
-/// The spine when it's the truth; the savefile on a box that hasn't
-/// imported it yet — a fresh box, before the service's own first boot,
-/// which does the same dance.
+/// auth's spine when it holds a world. A box whose first boot never ran has
+/// no world to open — nobody to list and nobody to reset — and says so
+/// rather than inventing an empty one.
 fn load() -> Result<DBAuth, String> {
-	let conf = conf();
-	let path = spine::path(conf);
-	if path.is_file() {
-		let opened = spine::Spine::open(&path).map_err(|err| {
-			format!(
-				"Couldn't open {} — stop the box first, it holds the spine while it \
-				 runs.\n({err})",
-				path.display()
-			)
-		})?;
-		if opened.initialized() {
-			return Ok(spine::load(opened));
-		}
+	let path = spine::path(conf());
+	if !common::spine::has_world_at(&path) {
+		return Err(format!(
+			"auth's spine at {} has no world yet — nothing to reset. Run `talebox` \
+			 once to set the box up.",
+			path.display()
+		));
 	}
-	// Not imported yet: the savefile is still the truth.
-	let db_path = conf.db_path.as_str();
-	let data = std::fs::read_to_string(db_path)
-		.map_err(|err| format!("Reading {db_path}: {err}"))?;
-	serde_json::from_str(&data).map_err(|err| format!("Parsing {db_path}: {err}"))
-}
-
-/// The savefile write, for a box whose spine isn't the truth yet — through
-/// the one atomic write (`common::init::write_atomic_with`) rather than a
-/// hand copy of it, and compact in every build now that docs/ram.md's L3
-/// retired the debug/release pretty split.
-fn save(db: &DBAuth) -> Result<(), String> {
-	let path = conf().db_path.as_str();
-	common::init::write_atomic_with(std::path::Path::new(path), |out| {
-		serde_json::to_writer(out, db).map_err(std::io::Error::other)
-	})
-	.map_err(|err| format!("Writing {path}: {err}"))
+	let opened = spine::Spine::open(&path).map_err(|err| {
+		format!(
+			"Couldn't open {} — stop the box first, it holds the spine while it \
+			 runs.\n({err})",
+			path.display()
+		)
+	})?;
+	Ok(spine::load(opened))
 }
 
 fn list(db: &DBAuth) {
@@ -95,13 +80,10 @@ fn run(args: Vec<String>) -> Result<String, String> {
 		return Err("Expected a user and a password, see --help.".into());
 	};
 
-	// With the spine attached the reset (and its revocation) commits
-	// durably right here; a box without a spine still needs the write below.
+	// The spine is the truth, so the reset (and its revocation) commits
+	// durably right here.
 	db.reset(user, pass, None)
 		.map_err(|err| format!("{err:?}"))?;
-	if db.spine().is_none() {
-		save(&db)?;
-	}
 
 	Ok(format!("Password of '{user}' reset."))
 }

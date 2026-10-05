@@ -25,13 +25,12 @@
 //! brings a restored box's own choices back at boot, and the knob is a CLI
 //! away).
 //!
-//! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
-//! it is the truth and the savefile is ignored. Not yet → the recovery
-//! ladder (savefile, pool head) is read and imported in a single
-//! transaction; a crash mid-import leaves no marker and the next boot
-//! simply imports again. The ladder itself lives in
-//! [`common::spine::boot::ladder`], envelope-aware — a checkpoint+ops
-//! head folds by replay ([`DBAuth::apply`]).
+//! **Boot.** [`boot`] opens the spine. A spine that holds a world is the
+//! truth ([`Spine::has_world`]). Not yet → the recovery ladder (pool head,
+//! empty) is read and imported in a single transaction; a crash mid-import
+//! leaves no world and the next boot simply imports again. The ladder
+//! itself lives in [`common::spine::boot::ladder`], envelope-aware — a
+//! checkpoint+ops head folds by replay ([`DBAuth::apply`]).
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -1266,8 +1265,8 @@ impl Schema for AuthSchema {
 
 	/// The one-time import: every state table written from the ladder's
 	/// data, counts verified before returning. A count that doesn't
-	/// match aborts the whole transaction — no marker, nothing
-	/// half-adopted, the savefile intact.
+	/// match aborts the whole transaction — no world
+	/// half-adopted, nothing written.
 	fn import(txn: &WriteTransaction, full: &AuthData) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let data = &full.roster;
@@ -1441,8 +1440,8 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<AuthSchema>(path)
 }
 
-/// auth's boot: the spine when it's the truth, the recovery ladder
-/// (savefile → pool head) imported once when it isn't.
+/// auth's boot: the spine when it holds a world, the recovery ladder
+/// (pool head → empty) imported once when it doesn't.
 pub fn boot(conf: &'static Conf) -> DBAuth {
 	let path = path(conf);
 	let spine = Spine::open(&path).unwrap_or_else(|e| {
@@ -1458,14 +1457,11 @@ pub fn boot(conf: &'static Conf) -> DBAuth {
 	if let Ok(key) = FactKey::load(&common::home::file("node.k")) {
 		spine.sign_facts_with(key);
 	}
-	if spine.initialized() {
+	if spine.has_world() {
 		load(spine)
 	} else {
 		let (mut db, knobs, marks) = ladder(conf);
 		adopt_data(&mut db, spine, knobs, marks);
-		// The savefile is imported and verified — set it aside rather than
-		// delete it, so the pre-transplant original survives verbatim.
-		common::spine::set_aside_savefile(&conf.db_path);
 		db
 	}
 }
@@ -1698,9 +1694,9 @@ mod tests {
 
 	fn node_key(fill: u8) -> String { hex::encode([fill; 32]) }
 
-	/// The boot gate, in-crate: the ladder's find imports on first boot;
-	/// the marker says redb is the truth; the second boot reads the spine
-	/// and never the ladder again.
+	/// The boot gate, in-crate: the world a fresh box adopts imports on
+	/// first boot; [`Spine::has_world`] says redb is the truth; the second
+	/// boot reads the spine and never the ladder again.
 	#[test]
 	fn a_first_boot_imports_once_then_the_spine_is_the_truth() {
 		let _knobs = test_env::knobs_guard();
@@ -1736,17 +1732,17 @@ mod tests {
 		found.new_user("nina", "nina's pass", Role::Member).unwrap();
 		found.del_user("john12", "nina").unwrap();
 
-		// First boot: the ladder's find, imported whole
+		// First boot: the world a fresh box adopts, imported whole
 		let spine = spine_at(&dir);
-		assert!(!spine.initialized(), "a fresh spine has no marker");
+		assert!(!spine.has_world(), "a fresh spine holds no world");
 		adopt(&mut found, spine);
 		let before = canonical(&found);
 		// redb holds its file exclusively — the reboot needs it back
 		drop(found);
 
-		// Second boot: the marker is what skips the import
+		// Second boot: the world is what skips the import
 		let spine = spine_at(&dir);
-		assert!(spine.initialized(), "redb is the truth now, and says so");
+		assert!(spine.has_world(), "redb is the truth now, and says so");
 		let db = load(spine);
 		assert_eq!(canonical(&db), before, "everything rode the transplant");
 		assert!(db.departed.contains_key("nina"), "the tombstone survived");
@@ -1828,14 +1824,15 @@ mod tests {
 			}
 			txn.commit().unwrap();
 		}
-		// The core's own rows ride this file too — the import marker the older
-		// release set, and its op-log cursor — written through the crate's own
-		// accessor, so the fixture doesn't spell the core's layout by hand.
+		// The core's own cursor rides this file too — the op-log's next seq —
+		// written through the crate's own accessor, so the fixture doesn't
+		// spell the core's layout by hand. (The old release also set an
+		// `initialized` marker row; this build no longer reads one, and the
+		// op-log table it wrote is the world.)
 		{
 			let spine = Spine::open(&path).unwrap();
-			spine.config_put("initialized", &true).unwrap();
 			spine.config_put("oplog_next_seq", &2u64).unwrap();
-			assert!(spine.initialized());
+			assert!(spine.has_world());
 		}
 
 		// List: every table current, `knobs` at zero — no refusal.
@@ -1865,7 +1862,7 @@ mod tests {
 			"a table that isn't there has no rows"
 		);
 
-		// Boot: the marker makes the spine the truth and `load` rebuilds the
+		// Boot: the world makes the spine the truth and `load` rebuilds the
 		// house. No knob row exists, so the door's own default stands.
 		let mut db = load(spine);
 		assert!(db.users.contains_key("grandma"), "the house came back");

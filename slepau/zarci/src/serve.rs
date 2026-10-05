@@ -99,7 +99,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	}
 
 	// The spine (docs/persistence.md, step 2): redb is the truth once it
-	// exists; a savefile or a pool head imports into it exactly once. Every
+	// holds a world; a pool head imports into it exactly once. Every
 	// sale/inventory event is committed durably at ack time — the 2-hour
 	// crash window is gone.
 	let db = Arc::new(RwLock::new(store::spine::boot(conf)));

@@ -189,8 +189,8 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 
 	// auth's, chunk's and kurji's truth is their spine (persistence.md
 	// steps 1 and 3, M0b): every accepted write is already committed, so
-	// there is nothing to save on the way out — the file's existence and
-	// the marker inside it are the promise now
+	// there is nothing to save on the way out — the file and the world inside
+	// it are the promise now
 	assert!(
 		node.dir.join("auth.spine.redb").is_file(),
 		"auth's spine is on disk"
@@ -202,6 +202,16 @@ fn the_one_binary_carries_every_service_and_shuts_down_saving_and_sealing() {
 	assert!(
 		node.dir.join("kurji.spine.redb").is_file(),
 		"kurji's spine is on disk"
+	);
+	// No service writes a pre-spine `<home>/<svc>.db.json` any more, and
+	// there is no ladder rung left to set one aside as `.imported`.
+	assert!(
+		!node.dir.join("auth.db.json").exists(),
+		"no auth savefile is written"
+	);
+	assert!(
+		!node.dir.join("auth.db.json.imported").exists(),
+		"and none is set aside"
 	);
 	let pool = pool::Pool::open_at(
 		node.dir.join("pool"),
@@ -301,7 +311,7 @@ fn a_head_from_the_future_stops_the_whole_node() {
 		"and it must say why: {text}"
 	);
 	assert!(
-		!common::spine::initialized_at(&dir.join("chunk.spine.redb")),
+		!common::spine::has_world_at(&dir.join("chunk.spine.redb")),
 		"nothing was written over that head: the box never booted empty"
 	);
 }

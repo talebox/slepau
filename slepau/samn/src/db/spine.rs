@@ -176,7 +176,7 @@ impl Schema for SamnSchema {
 
 	/// The one-time import: the two tables and the schedule's register,
 	/// counts verified before returning. A count that doesn't match aborts
-	/// the whole transaction — no marker, nothing half-adopted.
+	/// the whole transaction — no world half-adopted.
 	fn import(txn: &WriteTransaction, data: &Folded) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut addresses = txn.open_table(ADDRESSES).map_err(|e| err(&e))?;
@@ -409,7 +409,7 @@ pub fn boot(conf: &'static Conf) -> DB {
 pub fn boot_at(path: &Path) -> DB {
 	let (spine, name) = open_signed::<SamnSchema>(path);
 	let writer = writer_here(name.as_deref());
-	if !spine.initialized() {
+	if !spine.has_world() {
 		spine
 			.import(&Folded::default())
 			.unwrap_or_else(|e| panic!("Couldn't initialize samn's spine at {path:?}: {e}"));

@@ -10,11 +10,11 @@
 //! `try_commit` hands a failure back rather than swallowing it, and the
 //! caller refuses instead of reporting a push that never landed.
 //!
-//! **Boot.** [`boot`] opens the spine beside the savefile. Initialized →
-//! it is the truth. Not yet → the recovery ladder (savefile → pool head →
-//! empty) is read once, imported in one transaction, and the savefile is
-//! set aside (`docs/family_services.md`, progra: the import runs once, as
-//! kurji's and chunk's ladders already do).
+//! **Boot.** [`boot`] opens the spine. A spine that holds a world is the
+//! truth ([`Spine::has_world`]). Not yet → the recovery ladder (pool head →
+//! empty) is read once and imported in one transaction
+//! (`docs/family_services.md`, progra: the import runs once, as kurji's and
+//! chunk's ladders already do).
 //!
 //! **The facts face** (`docs/replication.md`, "Facts and union"): [`adopt_facts`] lands
 //! a cargo, folds the whole log and writes the row diff in **one**
@@ -146,7 +146,7 @@ impl Schema for PrograSchema {
 
 	/// The one-time import: every repo written, counts verified before
 	/// returning. A count that doesn't match aborts the whole transaction —
-	/// no marker, nothing half-adopted, the savefile intact.
+	/// no world half-adopted, nothing written.
 	fn import(txn: &WriteTransaction, data: &DB) -> Result<(), String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
 		let mut repos = txn.open_table(REPOS).map_err(|e| err(&e))?;
@@ -261,25 +261,22 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 	Ok(db)
 }
 
-/// progra's boot: the spine when it's the truth, the recovery ladder
-/// (savefile → pool head → empty) imported once when it isn't.
+/// progra's boot: the spine when it holds a world, the recovery ladder
+/// (pool head → empty) imported once when it doesn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
 	let (spine, _) = open_signed::<PrograSchema>(&path);
-	if spine.initialized() {
+	if spine.has_world() {
 		load(spine)
 	} else {
 		let (mut db, marks) = ladder(conf);
 		adopt_with_marks(&mut db, spine, marks);
-		// The savefile is imported and verified — set it aside rather than
-		// delete it, so the pre-transplant original survives verbatim.
-		common::spine::set_aside_savefile(&conf.db_path);
 		db
 	}
 }
 
 /// Second boot onward: the spine is the truth, loaded whole into the same
-/// in-memory shape a savefile load always built.
+/// in-memory shape a load always built.
 pub fn load(spine: Spine) -> DB {
 	let mut db = spine
 		.export()
@@ -293,9 +290,9 @@ pub fn load(spine: Spine) -> DB {
 	db
 }
 
-/// First boot: whatever the ladder found — a real savefile, a pool head,
-/// or an empty world — goes into the spine in one transaction, counts
-/// verified before the commit, and the savefile is never read again.
+/// First boot: whatever the ladder found — a pool head or an empty world —
+/// goes into the spine in one transaction, counts verified before the
+/// commit.
 pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::default()); }
 
 /// [`adopt`] with the coverage a restored pool head advertised. The marks
@@ -344,24 +341,23 @@ mod tests {
 		fixture::{adopt_signed, adopted, key, pushed, signed, spine_at, tmp},
 	};
 
-	/// A savefile's shape imports once, then the spine is the truth: the
-	/// rows export back byte-for-byte, and the second boot doesn't read the
-	/// savefile again.
+	/// A fresh box's world imports once, then the spine is the truth: the
+	/// rows export back byte-for-byte, and the second boot reads the spine.
 	#[test]
-	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
+	fn a_fresh_world_imports_once_then_the_spine_is_the_truth() {
 		let dir = tmp("progra_spine", "import");
-		let mut savefile = DB::default();
-		let (id, _) = savefile.create_or_match("anna", "notes", None).unwrap();
-		savefile
+		let mut world = DB::default();
+		let (id, _) = world.create_or_match("anna", "notes", None).unwrap();
+		world
 			.set_bundle(id, Default::default(), "b3-one", "media_one", "anna")
 			.unwrap();
 
-		let mut booted = savefile;
+		let mut booted = world;
 		adopt_signed(&mut booted, spine_at(&dir));
 		assert_eq!(booted.get(id).unwrap().bundle.as_deref(), Some("b3-one"));
 
 		drop(booted);
-		// The spine alone, off the same path, says everything the savefile did
+		// The spine alone, off the same path, says everything the world did
 		let again = load(spine_at(&dir));
 		assert_eq!(again.repos.len(), 1);
 		assert_eq!(again.get(id).unwrap().bundle.as_deref(), Some("b3-one"));
@@ -478,9 +474,9 @@ mod tests {
 				.unwrap();
 		}
 
-		// The restore: no savefile, no redb — the head and `high.json` stand.
-		// The paths in it are the home's own (`home::spine("progra")`,
-		// `home::file("progra.db.json")`), which is `dir` above.
+		// The restore: no local world, no redb — the head and `high.json` stand.
+		// The path in it is the home's own (`home::spine("progra")`), which is
+		// `dir` above.
 		let conf: &'static Conf = Box::leak(Box::new(Conf::resolve_from("progra", |_| None)));
 		let mut restored = boot(conf);
 

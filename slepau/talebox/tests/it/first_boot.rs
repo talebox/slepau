@@ -204,6 +204,44 @@ fn the_first_boot_gate_can_be_skipped() {
 
 // ── the founding ceremony, one question longer ─────────────────────────
 
+/// **The founding ceremony lands the super in auth's spine.** The first
+/// account is committed through auth's own mutation path into
+/// `<home>/auth.spine.redb`; the pre-spine `<home>/auth.db.json` is never
+/// written, and nothing is ever set aside as `.imported`. The account
+/// survives a reboot — the spine, not a savefile, is the truth.
+#[test]
+fn the_founding_ceremony_lands_the_super_in_auths_spine() {
+	let mut box_ = node::founded("first_boot", "spine_super", &[]);
+
+	assert!(
+		box_.file("auth.spine.redb").is_file(),
+		"the ceremony writes into auth's spine"
+	);
+	assert!(
+		!box_.file("auth.db.json").exists(),
+		"no pre-spine savefile is written any more"
+	);
+	assert!(
+		!box_.file("auth.db.json.imported").exists(),
+		"and none is set aside: there is no rung left to read one"
+	);
+	// The account the ceremony minted is the truth the box serves.
+	let cookie = node::login_super(&box_);
+	node::write_note(&box_, &cookie, "# Landed\nin the spine\n");
+	box_.shut_down();
+
+	// A reboot reads the spine — the file, not a savefile — back.
+	let mut again = node::Spawn::again(&box_).start();
+	again.waits_up();
+	let cookie = node::login_super(&again);
+	let (status, res) = node::chunk_read(&again, &cookie, "Landed");
+	assert_eq!(
+		status, 200,
+		"the super and their write survive a reboot:\n{res}"
+	);
+	again.shut_down();
+}
+
 /// **Where does this box live?** The household is the fire a number on
 /// `facts` or `blobs` counts, so first boot asks before it signs — with the
 /// box's own derived name offered, because a box that says nothing is a

@@ -156,7 +156,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	}
 
 	// The spine (docs/persistence.md, step 2): redb is the truth once it
-	// exists; the savefile imports into it exactly once. Every repo and
+	// holds a world; a pool head imports into it exactly once. Every repo and
 	// every push is committed durably at ack time — the push is a fact, so
 	// there is no second write to lose it.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));

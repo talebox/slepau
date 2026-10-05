@@ -35,7 +35,7 @@ pub fn spine_at(dir: &Path) -> Spine {
 	Spine::open(&dir.join("progra.spine.redb")).unwrap()
 }
 
-/// A fresh box: an empty savefile imported into its own spine, with the test
+/// A fresh box: an empty world imported into its own spine, with the test
 /// key installed over whatever [`adopt`] read from the environment.
 pub fn adopted(dir: &Path) -> DB {
 	let mut db = DB::default();

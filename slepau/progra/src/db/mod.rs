@@ -3,10 +3,10 @@
 //! op_id)` on the fact lane (`docs/family_services.md`, progra), and a
 //! derived [`RepoId`], so a repo asked for at two boxes is one repo.
 //!
-//! The savefile is the pre-spine shape: [`DB`] is what the spine imports
-//! once ([`spine::boot`]) and exports, and what a stopped box could still
-//! read. Once the marker is in, redb is the truth (`docs/persistence.md`,
-//! step 2).
+//! The in-memory shape is the pre-spine one: [`DB`] is what the spine
+//! imports once ([`spine::boot`]) and exports, and what a stopped box could
+//! still read. Once its world exists, redb is the truth
+//! (`docs/persistence.md`, step 2).
 
 pub mod fold;
 pub mod spine;

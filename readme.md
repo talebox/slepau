@@ -199,7 +199,7 @@ Nushell scripts to automate the dev, test, build, app and release lanes.
 
 ## Tmp 🧪
 
-Slepau temporary savefiles/cache when running locally for debugging/testing.
+Slepau temporary data/cache when running locally for debugging/testing.
 
 ## Out 📦
 

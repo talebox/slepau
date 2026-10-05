@@ -240,9 +240,8 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	}
 
 	// The spine (docs/persistence.md, step 1): redb is the truth once it
-	// exists; a savefile (or pool head) imports into it exactly once. Every
-	// mutation is committed durably at ack time — the 2-hour crash window is
-	// gone.
+	// holds a world; a pool head imports into it exactly once. Every mutation
+	// is committed durably at ack time — the 2-hour crash window is gone.
 	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
 
 	// The record beside the pool, and the root key that can sign the

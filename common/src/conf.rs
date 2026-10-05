@@ -209,15 +209,6 @@ pub struct Conf {
 	/// This is the service's live truth, and no name decides it: a box's
 	/// filesystem is its home, and the home is one reader.
 	pub spine_path: PathBuf,
-	/// The **pre-spine savefile** the recovery ladder still reads as its
-	/// first rung — `<home>/<service>.db.json`.
-	///
-	/// Nothing writes one any more except the founding ceremony's people
-	/// file, and the import rung that reads it is on its way out with it: the
-	/// ladder and this field go together. It is here rather than in each
-	/// caller so a savefile-era box has exactly one rung left to fall
-	/// through, in one place.
-	pub db_path: String,
 	/// The dataset this service's spine seals under, inside the *one*
 	/// [`home::pool`]. Distinct names are what let the one binary collapse
 	/// five pools into one.
@@ -323,9 +314,6 @@ impl Conf {
 		Conf {
 			service,
 			spine_path: home::spine(service),
-			db_path: home::file(&format!("{service}.db.json"))
-				.to_string_lossy()
-				.into_owned(),
 			pool_dataset: service,
 			socket: SocketAddr::from_str(
 				var("SOCKET")
@@ -398,7 +386,6 @@ impl std::fmt::Debug for Conf {
 		f.debug_struct("Conf")
 			.field("service", &self.service)
 			.field("spine_path", &self.spine_path)
-			.field("db_path", &self.db_path)
 			.field("pool_dataset", &self.pool_dataset)
 			.field("socket", &self.socket)
 			.field("url", &self.url)

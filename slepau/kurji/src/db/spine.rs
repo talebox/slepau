@@ -22,11 +22,11 @@
 //!
 //! **Boot.** [`boot`] opens the spine at [`path`] —
 //! `<home>/kurji.spine.redb`, flat in the home beside the pool and the
-//! originals folder. Initialized →
-//! it is the truth and the savefile is ignored. Not yet → the common
-//! recovery ladder (savefile, pool head, legacy backups) is read one
-//! last time and imported in a single transaction; a crash mid-import
-//! leaves no marker and the next boot simply imports again.
+//! originals folder. A spine that holds a world is the truth
+//! ([`Spine::has_world`]) and the ladder is never read. Not yet → the
+//! common recovery ladder (pool head, empty) is read one last time and
+//! imported in a single transaction; a crash mid-import leaves no world
+//! and the next boot simply imports again.
 
 use std::{
 	collections::{BTreeMap, BTreeSet, HashMap},
@@ -599,8 +599,8 @@ impl Schema for KurjiSchema {
 
 	/// The one-time import: every state table written from the savefile's
 	/// shape, counts verified before returning. A count that doesn't
-	/// match aborts the whole transaction — no marker, nothing
-	/// half-adopted, the savefile intact.
+	/// match aborts the whole transaction — no world
+	/// half-adopted, nothing written.
 	fn import(txn: &WriteTransaction, data: &DBData) -> Result<(), String> {
 		let mut records = txn.open_table(RECORDS).map_err(|e| err(&e))?;
 		for media in &data.media {
@@ -1048,12 +1048,12 @@ pub fn export_json(path: &Path) -> Result<serde_json::Value, String> {
 	common::spine::export_json::<KurjiSchema>(path)
 }
 
-/// kurji's boot: the spine when it's the truth, the old recovery ladder
-/// (savefile → pool head → legacy backups) imported once when it isn't.
+/// kurji's boot: the spine when it holds a world, the common recovery
+/// ladder (pool head → empty) imported once when it doesn't.
 pub fn boot(conf: &'static Conf) -> DB {
 	let path = path(conf);
 	let (spine, _) = open_signed::<KurjiSchema>(&path);
-	if spine.initialized() {
+	if spine.has_world() {
 		return load(spine);
 	}
 	// First boot: the recovery ladder, once
@@ -1062,8 +1062,8 @@ pub fn boot(conf: &'static Conf) -> DB {
 	let (mut data, ops, marks) =
 		common::spine::boot::ladder_with_marks::<KurjiSchema>(conf);
 	let db = if ops.is_empty() {
-		// **Straight in** (docs/ram.md, D1). A savefile, a legacy backup
-		// or an empty world is already `DBData`, which is already the
+		// **Straight in** (docs/ram.md, D1). A pool head's checkpoint or
+		// an empty world is already `DBData`, which is already the
 		// import's shape — so it goes into the spine as it stands and the
 		// ordinary load reads it back. It used to go
 		// `DBData` → `DB::from` → `DBData::from(&DB)` → import, which held
@@ -1077,9 +1077,8 @@ pub fn boot(conf: &'static Conf) -> DB {
 		//
 		// The one shape the import itself has to heal: a record from
 		// before the blob store, whose original sits flat under its id
-		// ([`land_flat_originals`]). No door can mint it, so the deleted
-		// boot migration was right about boxes that took the cut — but a
-		// savefile is precisely the crate a pre-fanout box arrives in.
+		// ([`land_flat_originals`]). No door can mint it, and only a
+		// restored pre-fanout head still carries it.
 		let landed = land_flat_originals(&mut data);
 		import(&data, &spine);
 		// The flat copies can go now that the rows naming the store are
@@ -1114,9 +1113,6 @@ pub fn boot(conf: &'static Conf) -> DB {
 		adopt_with_marks(&mut db, spine, marks);
 		db
 	};
-	// The savefile is imported and verified — set it aside rather than
-	// delete it, so the pre-transplant original survives verbatim.
-	common::spine::set_aside_savefile(&conf.db_path);
 	db
 }
 
@@ -1691,9 +1687,9 @@ pub fn reload(spine: &Arc<Spine>) -> Result<DB, String> {
 /// and only a `DB` knows what that state is, and every test that wants a
 /// spine behind a box it built by hand.
 ///
-/// The savefile rung doesn't come through here any more (docs/ram.md,
-/// D1): its `DBData` goes straight to [`import`], with no `DB` in
-/// between to convert back out of.
+/// The ladder's `DBData` no longer comes through here (docs/ram.md, D1): a
+/// no-ops fold goes straight to [`import`], with no `DB` in between to
+/// convert back out of.
 pub fn adopt(db: &mut DB, spine: Spine) { adopt_with_marks(db, spine, Marks::default()); }
 
 /// [`adopt`] with the coverage a restored pool head advertised. The marks
@@ -1802,16 +1798,16 @@ mod test {
 		}
 	}
 
-	/// **The transplant's pre-fanout shape.** A savefile from before the
-	/// blob store carries records with no `b3` and their originals flat in
-	/// [`crate::media_folder`], named by id — the shape merge #203 read as dead,
-	/// and rightly: no door mints it. The savefile rung is the producer it
-	/// missed, so the import heals it: the flat file is rehashed into the
-	/// store under its full hash and the record taught it, before its rows
-	/// are written. The move of the flat file is the caller's, after the
-	/// commit — so this test also pins that the heal alone leaves it.
+	/// **The transplant's pre-fanout shape.** A record from before the blob
+	/// store carries no `b3`, its original flat in [`crate::media_folder`]
+	/// named by id — the shape merge #203 read as dead, and rightly: no door
+	/// mints it. A restored pre-fanout head is the producer it missed, so the
+	/// import heals it: the flat file is rehashed into the store under its
+	/// full hash and the record taught it, before its rows are written. The
+	/// move of the flat file is the caller's, after the commit — so this test
+	/// also pins that the heal alone leaves it.
 	#[test]
-	fn a_savefiles_flat_original_lands_in_the_blob_store() {
+	fn a_pre_fanout_flat_original_lands_in_the_blob_store() {
 		test_env::init();
 		let bytes = b"hello spine".to_vec();
 		let id = MediaId::from(77u64);
@@ -1825,7 +1821,7 @@ mod test {
 			},
 		}))
 		.unwrap();
-		assert!(media.meta.b3().is_none(), "the savefile predates the store");
+		assert!(media.meta.b3().is_none(), "the record predates the store");
 		// …with its original sitting flat in [`crate::media_folder`], named by id
 		let flat = media_folder().join(id.to_quint());
 		std::fs::create_dir_all(flat.parent().unwrap()).unwrap();
@@ -2878,9 +2874,9 @@ mod test {
 		);
 	}
 
-	/// M0b's boot-migration gate, in-crate: a savefile built the old way
-	/// imports on first boot; the marker says redb is the truth; the second
-	/// boot reads the spine and never the savefile.
+	/// The boot-migration gate, in-crate: a fresh world imports on first
+	/// boot; [`Spine::has_world`] says redb is the truth; the second boot
+	/// reads the spine and never the ladder.
 	#[test]
 	fn a_savefile_imports_once_then_the_spine_is_the_truth() {
 		test_env::init();
@@ -2922,16 +2918,16 @@ mod test {
 		// First boot: the ladder's parse, then the one-time import
 		let mut db: DB = serde_json::from_str(&savefile).unwrap();
 		let spine = spine_at(&dir);
-		assert!(!spine.initialized(), "a fresh spine has no marker");
+		assert!(!spine.has_world(), "a fresh spine holds no world");
 		adopt(&mut db, spine);
 		let before = canonical(&db);
 		// redb holds its file exclusively — the reboot needs it back
 		drop(db);
 
-		// Second boot: the marker is what skips the import — `boot` never
+		// Second boot: the world is what skips the import — `boot` never
 		// touches the ladder again
 		let spine = spine_at(&dir);
-		assert!(spine.initialized(), "redb is the truth now, and says so");
+		assert!(spine.has_world(), "redb is the truth now, and says so");
 		let db = load(spine);
 		assert_eq!(canonical(&db), before, "everything rode the transplant");
 
@@ -3556,11 +3552,10 @@ mod test {
 				.unwrap();
 		}
 
-		// The restore: no savefile, no redb — the head and `high.json` stand.
+		// The restore: no local world, no redb — the head and `high.json` stand.
 		// `resolve_from` with nothing set is the box's own config: the home
-		// just named decides the spine (`<home>/kurji.spine.redb`, absent) and
-		// the savefile (`<home>/kurji.db.json`, likewise), which is what makes
-		// the ladder fall through to the head.
+		// just named decides the spine (`<home>/kurji.spine.redb`, absent),
+		// which is what makes the ladder fall through to the head.
 		let conf: &'static Conf = Box::leak(Box::new(Conf::resolve_from("kurji", |_| None)));
 		let mut restored = boot(conf);
 

@@ -1236,7 +1236,9 @@
 	   a handed-over glide. The sheet is what covers the machine at rest (the
 	   shell's island is z 1), and a gear crossing its edge mid-flight would be
 	   sliced by it. Under the machine's raised layer (3), so a dive's disc, the
-	   search and the cover all stay in front. */
+	   search and the cover all stay in front. **Not on home**: there the sheet
+	   covers the machine *by design*, moving or not, and the shell answers this
+	   class with `auto` (`shell.scss`) so a gear is never pasted on the strips. */
 	.gears-box.above {
 		z-index: 2;
 	}

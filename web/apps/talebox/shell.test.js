@@ -196,3 +196,53 @@ test("the parked corner is the island's, and the vocabulary follows it", () => {
 		"the sheet follows the body hook"
 	);
 });
+
+test("the hand reads the ramp's floor, never its narrow end (SHELL-14)", () => {
+	// A `devicePixelRatio` share was baked, judged on the phone and taken off
+	// (owner, 2026-10-05: *we went a little too hard on the dpr* … *take that
+	// DRP scaling off*). A browser reports density, never the size of the
+	// screen, so what stands is the half that needs no proxy: a finger does not
+	// read the narrow end of a desk's ramp, and the desk reads what it always
+	// did. The ladder's rungs are gone with it — a `dppx` query left in the
+	// sheet would be the correction creeping back.
+	assert.match(
+		optics,
+		/html \{\s*font-size: min\(15px \+ 0\.25vw, 19px\);\s*\}/,
+		"the desk's ramp stands as it was"
+	);
+	assert.match(
+		optics,
+		/@media \(pointer: coarse\) \{\s*html \{\s*font-size: max\(17px, min\(15px \+ 0\.25vw, 19px\)\);\s*\}\s*\}/,
+		"…and a coarse pointer floors at 17px"
+	);
+	assert.ok(!/min-resolution|dppx/.test(optics), "no density ladder is left behind");
+});
+
+test("the sheet covers the machine while it moves, too (SHELL-13)", () => {
+	// `Gears` raises its own box above the island's 1 for the length of an
+	// entrance or a glide (`.gears-box.above`, z 2): a gear crossing the
+	// sheet's edge mid-flight shouldn't be sliced by it. Home is the one pose
+	// where that is backwards — there the sheet is exactly what covers the
+	// machine, so a gear lifted over it is pasted on the cards: drawn over the
+	// strips as they scroll up, and taking the taps under it, for the whole of
+	// a staggered entrance (`docs/ui/chrome.md`, "one machine, four poses";
+	// owner, 2026-10-05). The shell answers the class with `auto`, and this is
+	// the sentence a next reader would delete.
+	const sheet = code("./shell.scss");
+	const hero = sheet.match(/#chrome \.gears-box \{(?:(?!\n\t\}).)*/s);
+	assert.ok(hero, "the home pose still declares the hero's box");
+	assert.match(
+		hero[0],
+		/&\.above \{\s*z-index: auto;?\s*\}/,
+		`the hero may not raise itself over the island: ${hero[0]}`
+	);
+	// …and the island is still the one that covers it, at z 1
+	assert.match(sheet, /#island \{[\s\S]*?z-index: 1;/, "the island still rides above the hero");
+	// …while the rule the raise exists for is still in `Gears`, for the poses
+	// where an overlay's gear crosses an island's content
+	assert.match(
+		code("../../common/comps/Gears.svelte"),
+		/\.gears-box\.above \{\s*z-index: 2;?\s*\}/,
+		"the raise itself stays"
+	);
+});

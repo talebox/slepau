@@ -81,11 +81,12 @@ body {
 // own layers land in the root at the z each asked for: the hero behind the
 // island's 1, `.mach-layer` (3, 11 raised), the search (10) and the cover (12)
 // in front of it. So the sheet draws over the gears, a dive's disc draws over
-// the sheet, and a crossing is still hidden. Pinning is each part's own
-// business — the hero by the rule below, everything else is `fixed` already —
-// because a `fixed` (or `sticky`) host is a stacking context, and one that
-// closed its children in would put the gears and the disc on the same side of
-// the sheet.
+// the sheet, and a crossing is still hidden. The one thing that may not raise
+// itself here is the hero's own box — see `&.above` below. Pinning is each
+// part's own business — the hero by the rule below, everything else is `fixed`
+// already — because a `fixed` (or `sticky`) host is a stacking context, and one
+// that closed its children in would put the gears and the disc on the same side
+// of the sheet.
 //
 // …and the island is transparent to the pointer, because the band above the
 // sheet is the machine's: a gear takes its own tap there (the `:is(a, button)`
@@ -105,6 +106,21 @@ body[data-island="talebox"] {
 		position: fixed;
 		inset: 0 0 auto 0;
 		height: var(--machine-h);
+
+		// **And it stays under the sheet while it moves.** `Gears` raises its own
+		// box above the island's 1 for the length of an entrance or a glide
+		// (`.gears-box.above`, z 2), so a gear crossing the sheet's edge mid-flight
+		// isn't sliced by it — right in every pose but this one, where the sheet is
+		// exactly what covers the machine: the gears are the ground and the strips
+		// are the paper. Raised here, a gear is pasted on the cards — drawn over
+		// the strips as they scroll up, and *taking the taps under it*, because
+		// #chrome's gears are the one thing in this layer that answers the pointer
+		// — for the whole of a staggered entrance (owner, 2026-10-05). An entrance
+		// on home rolls in over the band the sheet hasn't reached yet; anything
+		// past that edge is behind the paper, which is what the paper is for.
+		&.above {
+			z-index: auto;
+		}
 	}
 	#island {
 		// the sheet's height, not the viewport's leftover: the document scrolls it

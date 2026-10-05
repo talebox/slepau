@@ -91,12 +91,40 @@ img {
   display: block;
 }
 
+/* **The root's size — a desk ramp, and a floor under the hand's end of it.**
+
+   One line governs the whole tree (~234 `em`/`rem` font-size declarations are
+   small fractions of it), and it is a *desk* ramp read at both ends: `min(15px
+   + 0.25vw, 19px)` resolves to ≈16px at a phone's 390 CSS px against 19px on a
+   desk, so tavla's drawer row (`.conv-item`, `apps/tavla/index.scss`) read
+   13.6px in the hand and 16.2px at the desk. The hand got the smaller end of a
+   desk's rule, which is the tiny feeling the owner named (2026-10-05).
+
+   A correction by `devicePixelRatio` was tried and taken off (owner, same day:
+   *take that DRP scaling off*). A browser gives no ppi, no physical size and no
+   viewing distance, so the density is a proxy *for* the screen and not the
+   screen; what stands is the one thing that needs no proxy — **a finger never
+   reads the narrow end of a desk's ramp**. So a coarse pointer floors at 17px
+   and the desk is untouched (the rule above it is byte for byte what it was).
+
+   What does *not* ride this, and is owed its own decision: the machine's
+   `--serration-h` / `--gear-notch-w|h` (`Machine.svelte` writes them in px from
+   `@utils/chrome`'s KNOBS), the px handed to the marks beside the words
+   (`LyraMark size={22}`), `home.scss`'s second and steeper ramp, and kurji's
+   one-off px font sizes. */
 :root {
   --button-icon-size: 64px;
 }
 
 html {
   font-size: min(15px + 0.25vw, 19px);
+}
+
+/* In the hand: never the narrow end of a desk's ramp. */
+@media (pointer: coarse) {
+  html {
+    font-size: max(17px, min(15px + 0.25vw, 19px));
+  }
 }
 
 /* The icon default — and *only* a default.

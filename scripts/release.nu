@@ -188,6 +188,19 @@ export def "release publish" [
 		$targets | split row "," | each {|t| $t | str trim } | where {|t| $t != "" }
 	}
 
+	# **Where the channel lands.** The pool CLI opens `<home>/pool`
+	# (`pool/src/cli.rs::PoolArgs::open`, `pool/src/home.rs::home`), and a home
+	# nobody set is the *binary's* folder plus `node`: for `cargo run
+	# --release --bin pool` that is `target/release/node`. A signed channel in
+	# a build directory is a release one `cargo clean` erases — and the box
+	# keys it seals with are minted there too — so the default is refused
+	# rather than discovered after the fact. A publish is pointed at the
+	# publisher's own home:
+	#
+	#     TALEBOX_DATA=$HOME/talebox-publisher release publish …
+	let home = ($env | get -o TALEBOX_DATA | default "target/release/node")
+	print $"[release] the channel lands in (($home | path expand))/pool — dataset release_($channel)."
+
 	if $dry_run {
 		let specs = (
 			[
@@ -213,6 +226,14 @@ export def "release publish" [
 			print "  (then: the non-node artifacts are appended to each node binary as its seed.)"
 		}
 		return
+	}
+
+	# A home under the repo's `target/` is the build directory (see the note
+	# above the dry run): a channel signed there does not survive a clean, and
+	# the box keys it seals with are minted there fresh — so this is refused
+	# *before* `gate` opens that pool, not after it has made one.
+	if (($home | path expand) | str starts-with $"($env.PWD)/target/") {
+		error make {msg: $"The channel would be signed into ($home) — the build directory, which `cargo clean` deletes, and where the box keys would be minted fresh. Set TALEBOX_DATA to the publisher box's own home: `TALEBOX_DATA=$HOME/talebox-publisher`."}
 	}
 
 	# The same refusal publish gives, moved before the build it would waste.

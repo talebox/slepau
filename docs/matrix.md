@@ -665,10 +665,16 @@ two cells, each green alone and red only beside the suite:
   alone; #269's measurement.
 - `slepau/samn/src/socket.rs::socket::tests::views_nodes_single` — the cell
   seeds one limb for node 16 through the test-log DB and reads the node view
-  straight back. `node_previews`'s dropoff keeps a lone record with certainty
-  only while the read lands in the seed's own wall-clock second; one second
-  on, it survives with ~1 % luck. Green alone; under the suite's load the
-  seed/read gap is usually past that second — #289's and #287's runs.
+  straight back. `node_previews`'s dropoff measured a record's age to `now`,
+  so a lone record *was* its own window (`x = 1`, "the oldest") and went with
+  98.98 % luck once the read landed in the next wall-clock second — the view
+  answered `null`, "unknown node", for a node the log holds. **Fixed
+  (2026-10-04):** the dropoff now samples by the window the records
+  themselves span, so the newest record of a selection is never dropped.
+  `socket::tests::a_lone_record_an_hour_old_is_still_a_preview` pins it, and
+  the cell is 600/600 green under the loop that took 7 of 600 red — #289's
+  and #287's runs.
 
-Neither is classified further: both were measured red under load and green alone.
+Measured red under load and green alone, and the samn cell's cause is fixed
+above; the talebox one is not classified further.
 

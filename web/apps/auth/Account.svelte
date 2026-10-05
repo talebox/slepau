@@ -66,6 +66,22 @@
 	import Claims from "./Claims.svelte";
 	import { is_set, summary } from "./claims.js";
 	import { parseDate } from "chrono-node";
+	import { shown, turn_off, turn_on } from "../../tavla/lib/alerts.js";
+
+	/**
+	 * **Chat alerts** (`web/apps/tavla/lib/alerts.js`): tavla's tab can bubble a
+	 * message while it is hidden, and this is the one deliberate ask for it. It
+	 * is a **device** fact, not an account one — the browser owns the permission
+	 * (one answer per origin, and the shell serves every island from one), so
+	 * the switch reads the real permission and says a denial rather than
+	 * pretending. `turn_on` waits for this hand's tap, so nothing is asked on
+	 * load; in the app there is no tab voice at all (`notify.rs` is the voice),
+	 * so the strip does not stand.
+	 */
+	let alerts = in_app ? "unsupported" : shown();
+	async function toggle_alerts() {
+		alerts = alerts === "on" ? turn_off() : await turn_on();
+	}
 
 	let photoInput;
 	// `user_claims` is filled in by the `/auth/user` fetch, which lands *after*
@@ -446,6 +462,36 @@
 			<section class="strip fc">
 				<h2>This box</h2>
 				<p class="hint">{reach_line(my_addrs(doc))}</p>
+			</section>
+		{/if}
+
+		<!-- **Chat alerts** (`web/apps/tavla/lib/alerts.js`): the switch that lets
+		     tavla's tab bubble a hidden chat, asked once and remembered on this
+		     device. The browser owns the permission, so the switch reads it and a
+		     denial is said; only a browser has one — in the app tavla's voice is
+		     `notify.rs`, and this tab's voice is not built there. -->
+		{#if !in_app}
+			<section class="strip fc">
+				<h2>Chat alerts</h2>
+				<p class="hint">
+					{#if alerts === "unsupported"}
+						This browser can't show alerts.
+					{:else if alerts === "denied"}
+						Your browser is blocking alerts for this house — turn them back on in its own
+						settings.
+					{:else}
+						A bubble from tavla when a chat has a new message and this tab is hidden.
+					{/if}
+				</p>
+				<div class="row">
+					<span>{alerts === "on" ? "Alerts are on" : "Alerts are off"}</span>
+					<button
+						role="switch"
+						aria-checked={alerts === "on"}
+						disabled={alerts === "unsupported" || alerts === "denied"}
+						on:click={toggle_alerts}
+					>{alerts === "on" ? "On" : "Off"}</button>
+				</div>
 			</section>
 		{/if}
 

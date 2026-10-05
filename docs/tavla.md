@@ -557,9 +557,15 @@ nobody else learns that you looked.
 - **Nothing new is stored.** The wake is still an empty POST; the told-set stays
   device-local; the words come off a view the device fetches anyway.
 - **A click opens the room** at the head — the shell's `talebox://open` path.
-- The web tab's half (title, favicon dot, hidden-tab Web Notification) is the
-  cheap follow-up `docs/notifications.md` already names; the app's half is one
-  more kind in `app/src-tauri/src/notify.rs`.
+- **The web tab's half is built** (`lib/tab.js`) and its ask is deliberate and
+  once (`lib/alerts.js`, the switch on the account page): where the browser
+  allows one, the person has asked and the tab is hidden, the tab bubbles the
+  same sentence. The browser owns the permission, so the switch reads it and a
+  denial is said; the ask waits for the tap and never runs on load. **A phone
+  browser is not a target** — the dev lane is plain HTTP (no secure context) and
+  Android Chrome's `Notification` throws outside a service worker — so the
+  phone's voice is the app's, one more kind in `app/src-tauri/src/notify.rs`,
+  and the tab's is a desktop browser's `new Notification` and nothing more.
 
 ## 7. What the room does not change
 

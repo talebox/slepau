@@ -1,14 +1,20 @@
 /**
  * The tab's half of the chat's notifications (`docs/tavla.md` §6): the title's
- * count, a dot on the favicon, and — where the browser allows one and nobody
- * is looking — a Web Notification. The budget itself — what is worth saying,
- * when, and to whom — is `lib/notices.js`; this is only the voice.
+ * count, a dot on the favicon, and — where the browser allows one, the person
+ * has asked, and nobody is looking — a Web Notification. The budget itself —
+ * what is worth saying, when, and to whom — is `lib/notices.js`; this is only
+ * the voice. Whether the person wants that voice is the one deliberate ask
+ * (`lib/alerts.js`), reached from the device's own settings.
  *
  * Three deliberate refusals, all of them `docs/notifications.md`'s:
  *
- *   - **No permission sheet.** A browser that has not granted notifications
- *     says nothing; the count and the dot need no permission and carry the
- *     same truth. Failures say nothing, ever.
+ *   - **No phone.** A phone browser is not the target here: the dev lane
+ *     serves this over plain HTTP, where a LAN IP or a hostname is not a
+ *     secure context, and Android Chrome's `Notification` constructor throws
+ *     outside a service worker. So the tab's voice is a desktop browser's
+ *     `new Notification(title, { tag })` and nothing more; on a phone the
+ *     voice is the app's (`notify.rs`), and inside the app this tab has no
+ *     voice at all (below). A failure says nothing, ever.
  *   - **No icon fetching.** The dot is drawn, not composited over the app's
  *     icon: an `<img>` load is a race the first notification would lose, and
  *     a favicon that arrives late is worse than one that is plain.
@@ -19,6 +25,7 @@
  * It speaks in the *island's* own tab: inside the app there is no tab (and
  * `notify.rs` is the voice), so store.js does not build one at all.
  */
+import { speaks } from "./alerts.js"
 
 /** The size a tab's favicon wants to be. Nothing reads more than 64. */
 const DOT_SIZE = 64
@@ -110,11 +117,12 @@ export function create_tab({
 	})
 
 	function show({ tag, title, chat }) {
-		// Where the browser allows it and the tab is hidden — the budget said
-		// the person is not looking, and this is the other half of the same
-		// sentence.
+		// Where the browser allows it, the person asked for it (`lib/alerts.js`),
+		// and the tab is hidden — the budget said the person is not looking, and
+		// this is the other half of the same sentence. A browser that never
+		// granted, or a device that never asked, says nothing at all.
 		const Note = win?.Notification
-		if (!Note || Note.permission !== "granted" || !doc?.hidden) return
+		if (!Note || !speaks(Note) || !doc?.hidden) return
 		close()
 		bubble = new Note(title, { tag })
 		bubble.onclick = () => {

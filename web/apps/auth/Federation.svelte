@@ -14,6 +14,7 @@
 	import { hue_of } from "@utils/fed_map";
 	import { plural } from "@utils/utils";
 	import FedMap from "@comps/FedMap.svelte";
+	import PassedSince from "@comps/PassedSince.svelte";
 	import { demo } from "@utils/demo";
 	import { share_origin } from "@utils/origin";
 	import { pair_blob, pair_link } from "@utils/pair";
@@ -118,6 +119,29 @@
 	}
 	const copy_says = (what) =>
 		copied === what ? (copied_ok ? "Copied ✓" : "✗") : "Copy";
+
+	/**
+	 * **Which phones this box can ring** — the keeper's one read that makes a
+	 * silent phone diagnosable, and the reason this section is on the page at
+	 * all (`docs/notifications.md`).
+	 *
+	 * `undefined` is still in flight, `[]` is the door truly answering none,
+	 * and `wake_failed` is the door not answering at all — an empty answer and
+	 * a failed fetch are two different sentences, never one lie.
+	 */
+	let wake;
+	let wake_failed = false;
+	function load_wake() {
+		return actions
+			.get_wake()
+			.then((v) => v.json())
+			.then((v) => {
+				wake = v;
+				wake_failed = false;
+			})
+			.catch(() => (wake_failed = true));
+	}
+	load_wake();
 
 	refresh();
 </script>
@@ -386,6 +410,53 @@
 			</p>
 		</div>
 	{/if}
+
+	<!-- Which phones this box can ring. A row says *who*, never where: the
+	     endpoint a wake dials is a capability URL and rides auth's own home
+	     (`slepau/auth/src/push.rs`), so no address reaches this page. -->
+	<details class="slice" open={wake_failed}>
+		<summary>
+			<b>Woken devices</b>
+			<span class="hint">
+				{#if wake_failed}
+					couldn't be read
+				{:else if wake}
+					{wake.length === 0
+						? "none registered"
+						: plural(wake.length, "device", "devices")}
+				{/if}
+			</span>
+		</summary>
+
+		{#if wake_failed}
+			<p>
+				The list of woken devices couldn't be read — that is not the
+				same as none being registered.
+			</p>
+		{:else if wake}
+			{#if wake.length === 0}
+				<p>
+					No device is registered to be woken — a phone registers one
+					when it has a UnifiedPush distributor (ntfy or any other)
+					installed and the app is opened.
+				</p>
+			{:else}
+				{#each wake as r (r.user + ":" + r.device)}
+					<div class="row">
+						<code>{r.user}</code>
+						<span class="tier {r.role}">{r.role}</span>
+						<code class="hint">{r.device}</code>
+						<span class="hint">{r.kind}</span>
+						<div style="flex-grow:1" />
+						<span class="hint">
+							enrolled <PassedSince epoch_seconds={r.at} /> ago · seen
+							<PassedSince epoch_seconds={r.seen} /> ago
+						</span>
+					</div>
+				{/each}
+			{/if}
+		{/if}
+	</details>
 </div>
 
 <style>

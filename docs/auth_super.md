@@ -364,7 +364,7 @@ Vec<String>`** (`slepau/auth/src/fed.rs`) is that list.
 | identity tag (`Identity.svelte:133`, `Account.svelte:176`) | none | `admin` | `super` |
 | Desk bands | — | Invites (people links), the house line | + Waiting (joins), node invites |
 | Desk doors (`Desk.svelte:264-267`) | — | People, Invites | + Federation, Settings |
-| `/fed` page | — | — | map, inventory, every ceremony |
+| `/fed` page | — | — | map, inventory, woken devices, every ceremony |
 | `/settings` | — | — | ✓ |
 | a person's record | own Account | claims, sessions, reset, on members | + on admins and supers, role |
 | Account | photo, birthday, **their allowances** read-only | → | → |
@@ -372,3 +372,12 @@ Vec<String>`** (`slepau/auth/src/fed.rs`) is that list.
 The whole family page is super's. "Admins see nothing they cannot act on"
 applies to the map too: Home's family strip is the admin's view of the
 boxes, and the desk's house line (`N boxes · epoch E`) is a fact, not a door.
+
+**Woken devices** rides the same page as a read of its own: `GET /auth/fed/wake`
+(`ends::fed::get_wake`) answers the keeper with one row per device registered
+to be woken — who, their role, the device's short name, when it first
+enrolled and when it was last heard from — so a silent phone is diagnosable
+without a shell on the box. It reads auth's DB, not `push.json`, and its row
+has no endpoint field at all: the capability URL a wake dials belongs in the
+box's own home and nowhere a screen can see it (`docs/notifications.md`). The
+gate is `get_joins`'s — `assert_super` at the DB.

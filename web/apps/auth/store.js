@@ -40,6 +40,9 @@ export const actions = {
 	// The four ceremonies. Every write below signs the record at
 	// epoch+1 with the family root key — the click *is* the signature.
 	get_fed: () => fetchE(`/auth/fed`),
+	// The devices somebody registered to be woken — the keeper's read of the
+	// push registry, answered without the endpoints (`docs/notifications.md`).
+	get_wake: () => fetchE(`/auth/fed/wake`),
 	get_node_invites: () => fetchE(`/auth/fed/invites`),
 	new_node_invite: (invite) => fetchJson(`/auth/fed/invites`, { body: invite }),
 	del_node_invite: (id) => fetchE(`/auth/fed/invites/${id}`, { method: "DELETE" }),

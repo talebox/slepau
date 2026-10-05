@@ -92,6 +92,27 @@ pub struct Settings {
 	pub claims: BTreeMap<String, Value>,
 }
 
+/// One row of [`DBAuth::wake`] — a device registered to be woken, as the
+/// family page reads it.
+///
+/// No `endpoint` field **by construction**: the capability URL is auth's to
+/// dial and the box's home to keep, and a type that cannot hold it is a
+/// door that cannot leak it (`docs/notifications.md`).
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct WakeRow {
+	pub user: String,
+	pub role: String,
+	/// `unifiedpush` today; carried as the device said it, never guessed.
+	pub kind: String,
+	/// The device's short name (`Device::id`), the same a family screen
+	/// shows — never its key or its address.
+	pub device: String,
+	/// Second it first enrolled.
+	pub at: u64,
+	/// Second it was last heard from — a device re-enrols at every login.
+	pub seen: u64,
+}
+
 impl DBAuth {
 	/// The spine, once [`spine::boot`] attached it — what the seal lane
 	/// rides.
@@ -370,6 +391,35 @@ impl DBAuth {
 			}
 		}
 		out
+	}
+
+	/// Every device that asked to be woken, as the keeper's family page shows
+	/// it — **without the endpoint**.
+	///
+	/// The row is deliberately not a [`Registration`]: that one carries the
+	/// capability URL the pusher dials, and a screen must never see it
+	/// (`docs/notifications.md`). The address is dropped here, at the source,
+	/// so there is no field a serializer could leak — the same shape
+	/// [`Device::unlisted`](crate::user::Device) takes for a person's own
+	/// devices.
+	pub fn wake(&self, keeper: &str) -> Result<Vec<WakeRow>, DbError> {
+		self.assert_super(keeper)?;
+		let mut out = vec![];
+		for user in self.users.values() {
+			let user = user.rlock();
+			for device in &user.devices {
+				let Some(push) = &device.push else { continue };
+				out.push(WakeRow {
+					user: user.user.clone(),
+					role: user.role.name().to_owned(),
+					kind: push.kind.clone(),
+					device: device.id(),
+					at: device.at,
+					seen: device.seen,
+				});
+			}
+		}
+		Ok(out)
 	}
 
 	/// Publishes the watermark and drops the sockets `user` is holding.

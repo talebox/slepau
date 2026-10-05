@@ -351,15 +351,44 @@ export def "release publish" [
 	pool_release $args
 }
 
+# **The box whose pool holds the channel** — one chain, for every verb that
+# has to find it: `--home`, else `TALEBOX_DATA`, else this checkout's own box
+# (the dev lane's home, `config/dev.toml`).
+#
+# `release publish` had this chain and the readers did not, so `release show`
+# opened the *release build's* default home instead (`pool/src/home.rs::home`:
+# with no `TALEBOX_DATA` a box's home is `node/` beside the binary) — an empty
+# pool at `target/release/node`, where opening a box **mints its keys**, and
+# then answered 'never published' about a channel sitting in `.tmp/dev`. A home
+# under `target/` is exactly what `release publish` refuses by name; a verb that
+# cannot find a box says so rather than making one.
+#
+# `--home` is deliberately on the reading verbs too: a keeper with two boxes
+# asks one of them what it holds.
+def channel_home [home: string]: nothing -> string {
+	let dir = if $home != "" {
+		$home
+	} else {
+		$env | get -o TALEBOX_DATA | default (open config/dev.toml | get TALEBOX_DATA)
+	}
+	let dir = ($dir | path expand)
+	if not ($dir | path exists) {
+		error make {msg: $"No box at ($dir). Name the one whose pool holds the channel: `--home <dir>`."}
+	}
+	$dir
+}
+
 # What a channel points at, and what it pointed at before.
-export def "release show" [--channel: string = "stable"] {
+export def "release show" [--channel: string = "stable", --home: string = ""] {
 	load_env_prod
+	$env.TALEBOX_DATA = (channel_home $home)
 	pool_release [show --channel $channel]
 }
 
 # Is this box behind its channel? Needs only keys/release.pub.
-export def "release check" [--channel: string = "stable", --into: string = "", --running: string = ""] {
+export def "release check" [--channel: string = "stable", --into: string = "", --running: string = "", --home: string = ""] {
 	load_env_prod
+	$env.TALEBOX_DATA = (channel_home $home)
 	mut args = [check --channel $channel]
 	if $into != "" { $args = ($args | append [--into $into]) }
 	if $running != "" { $args = ($args | append [--running $running]) }
@@ -368,8 +397,9 @@ export def "release check" [--channel: string = "stable", --into: string = "", -
 
 # Point the head back: a new sequence carrying the build before this one.
 # Fleet-wide, and needs the release secret like `release publish` does.
-export def "release rollback" [--channel: string = "stable"] {
+export def "release rollback" [--channel: string = "stable", --home: string = ""] {
 	load_env_prod
+	$env.TALEBOX_DATA = (channel_home $home)
 	pool_release [rollback --channel $channel]
 }
 
@@ -383,8 +413,10 @@ export def "release deploy" [
 	host: string = ""
 	--channel: string = "stable"
 	--into: string = "/srv/talebox"
+	--home: string = ""   # the box whose pool holds the channel (see channel_home)
 ] {
 	load_env_prod
+	$env.TALEBOX_DATA = (channel_home $home)
 	let kit = $"out/release/($channel).tale"
 	mkdir out/release
 

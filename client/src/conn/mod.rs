@@ -59,7 +59,7 @@ pub use self::{
 };
 pub use crate::family::{Target, TargetError};
 use crate::{
-	family::FamilyCell,
+	family::{FamilyCell, source::Directory},
 	journal::{Journal, Outcome},
 	proto::SocketMessage,
 	upload::{Spool, Upload},
@@ -164,15 +164,44 @@ impl Config {
 	}
 
 	/// A connection over a booted family, standing on the first road the
-	/// plan offers. `Err` is the record that names nowhere to dial — the
-	/// app shows it instead of a URL prompt.
+	/// plan offers.
+	///
+	/// When the record names nowhere to dial, the card door is asked before
+	/// the answer is no: the configured directories' reach cards are taken
+	/// and the plan is read again ([`Config::over_with`]), so a box whose
+	/// peer published a card is still reachable. This is blocking, exactly
+	/// as the boot ladder's own fetches are, and it runs only in the no-road
+	/// case. `Err` is [`TargetError::NoRoad`]: neither the record nor the
+	/// directories left a road — the app shows that sentence instead of a
+	/// URL prompt.
 	pub fn over(
 		family: Arc<FamilyCell>,
 		stream: impl Into<String>,
 		brotli: bool,
 		primary: bool,
 	) -> Result<Self, TargetError> {
-		let target = family.first_target().ok_or(TargetError::NoRoad)?;
+		Self::over_with(family, stream, brotli, primary, &dial::directory_of_env())
+	}
+
+	/// [`Config::over`], with the directories the no-road door asks injected:
+	/// the configured list in production, a loopback stub in a test. The
+	/// record's own road wins; only a record that names nowhere to dial asks
+	/// the directory for the family's reach cards and re-plans
+	/// ([`dial::take_cards_from`]) — a card is a repair, never the first word.
+	pub(crate) fn over_with(
+		family: Arc<FamilyCell>,
+		stream: impl Into<String>,
+		brotli: bool,
+		primary: bool,
+		directory: &Directory,
+	) -> Result<Self, TargetError> {
+		let target = match family.first_target() {
+			Some(target) => target,
+			None => {
+				dial::take_cards_from(&family, directory);
+				family.first_target().ok_or(TargetError::NoRoad)?
+			},
+		};
 		Ok(Self {
 			target,
 			stream: stream.into(),

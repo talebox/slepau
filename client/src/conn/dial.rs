@@ -21,8 +21,11 @@
 //! family's reach cards (`GET /f/<root>/at` through
 //! [`crate::family::source::Directory`]) and hands each to the cell — the
 //! other half of the dead-seed repair, for a box whose beacons were never
-//! heard. A fetched card joins the plan only through the seed-then-card
-//! rule, so it is never dialed before a record seed.
+//! heard. [`crate::conn::Config::over`] runs the same step once at the boot
+//! door, when the record names nowhere to dial at all, so a no-road family
+//! is not refused before the card door is tried. A fetched card joins the
+//! plan only through the seed-then-card rule, so it is never dialed before a
+//! record seed.
 //!
 //! The transport lives here too — one TLS stack for the websocket and for
 //! the hand-rolled HTTP (`super::http`), so the core has exactly one
@@ -359,28 +362,41 @@ fn repair(family: Arc<FamilyCell>, base: String) {
 	});
 }
 
-/// **The dead-seed repair's other half**: ask the configured directories
-/// for the family's reach cards and hand every one to the cell, off the
-/// runtime's worker (the fetcher is blocking, exactly as [`repair`]'s is).
+/// **The directories the card door asks**: the configured bases
+/// (`TALEBOX_DIRECTORY`, the compiled default when unset), spoken to by the
+/// one TLS fetcher. An off or empty list is no base at all — the door then
+/// finds no card rather than failing, exactly as [`Directory::cards`] says.
+pub(crate) fn directory_of_env() -> Directory {
+	let bases = bases_from(std::env::var("TALEBOX_DIRECTORY").ok().as_deref());
+	Directory::with_fetch(bases, Arc::new(TlsFetch))
+}
+
+/// **The one card door.** Ask the directories for the family's reach cards
+/// and take what verifies ([`FamilyCell::take_cards`]). Both halves of the
+/// dead-seed repair are this call — [`Config::over`]'s no-road door, and
+/// `run`'s all-roads-failed branch — so a card becomes a road by exactly one
+/// rule, whatever road it arrived by. Returns how many cards moved the
+/// cache.
 ///
-/// A box that never heard a beacon publishes its own card at the directory
-/// (`slepau/talebox/src/directory.rs`'s card publisher); a peer whose seeds
-/// are all spent reads it back here. The cell verifies each card, refuses one
-/// for a key the record doesn't name and keeps only a newer `secs` — so this
-/// can fill the cache but can never widen the family. Every failure — no
-/// directory, an empty list, a card the cache refused — is a debug line,
-/// never fatal to the session.
+/// Blocking, as the boot ladder's own fetches are; `run` calls it on the
+/// blocking pool. Every failure — no directory, an empty list, a card the
+/// cache refused — is a log line there, never fatal to the session.
+pub(super) fn take_cards_from(family: &FamilyCell, directory: &Directory) -> usize {
+	let moved = family.take_cards(directory);
+	if moved > 0 {
+		info!("A directory answered {moved} new reach card(s); the plan will use them.");
+	}
+	moved
+}
+
+/// The dead-seed repair's other half, on the blocking pool: ask the
+/// configured directories and fill the cache, so the next [`Failover::pick`]
+/// can plan a road nobody had heard of. The boot door
+/// ([`Config::over`]) runs the same [`take_cards_from`] synchronously, since
+/// it is already on the boot thread.
 fn ask_directory_for_cards(family: Arc<FamilyCell>) {
 	tokio::task::spawn_blocking(move || {
-		let bases = bases_from(std::env::var("TALEBOX_DIRECTORY").ok().as_deref());
-		let directory = Directory::with_fetch(bases, Arc::new(TlsFetch));
-		let moved = family.take_cards(&directory);
-		if moved > 0 {
-			info!(
-				"A directory answered {} new reach card(s); the plan will use them.",
-				moved
-			);
-		}
+		take_cards_from(&family, &directory_of_env());
 	});
 }
 

@@ -94,6 +94,15 @@ dedup folding the second laptop, provenance (which machine, which path, which
 drop, which day), and every hand placement in `tree/`. *Zero LLM tokens
 spent; most of "organized" already true.* Nothing above may break it.
 
+**A record kurji can't describe is not on a shelf** (`docs/kurji.md`, "A
+record the box can't describe is not a member yet"): an ingest sends its
+content first and its paths last, so between the two legs a record is bytes
+with no name and no place — crossing, and no view, count or page of kurji's
+holds it. The sweep reads kurji's own predicate
+(`slepau/kurji/src/db/mod.rs::Media::still_arriving`) and holds those
+records out of the shelves, so a media id never stands where a filename
+belongs.
+
 ### 2. Groups — the unit of judgment
 
 A person never meets a group; it is the unit of *judgment*, never of

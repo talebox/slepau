@@ -656,11 +656,21 @@ pub struct BlobQuery {
 /// the plain answer. `headers` arrives carrying the content-type (and
 /// whatever else the door decided); `log` is told how many bytes moved.
 /// Shared by the owner's blob door and the librarian's byte lease.
+///
+/// `checked` is the name an *original* was fetched under — its path and
+/// its blake3 — and only a whole-file answer can be held to it: a range
+/// moves a slice, and a hash of part of a file says nothing about the
+/// file. The whole-file arm wraps the reader in [`store::Checking`], which
+/// hashes the bytes already on their way out (no extra read) and answers
+/// a mismatch exactly as a missing blob is answered ([`store::rot`]).
+/// `None` for an artifact — a cache name hashes the request, not the
+/// content — and for every door that doesn't serve an original.
 pub(crate) async fn stream_blob(
 	mut file: tokio::fs::File,
 	file_size: u64,
 	range: Option<headers::Range>,
 	mut headers: HeaderMap,
+	checked: Option<(BlobHash, std::path::PathBuf)>,
 	log: impl Fn(u64),
 ) -> Result<Response, (StatusCode, String)> {
 	headers.insert(
@@ -723,7 +733,16 @@ pub(crate) async fn stream_blob(
 	}
 
 	log(file_size);
-	let body = Body::from_stream(ReaderStream::with_capacity(file, BUF));
+	// The whole copy, so it can be held to its name ([`store::Checking`]):
+	// a body a client drains to the end is the one read that gets this for
+	// free, and a body nobody drains verifies nothing (never wrongly).
+	let body = match checked {
+		Some((b3, blob)) => Body::from_stream(ReaderStream::with_capacity(
+			store::Checking::new(file, b3, blob),
+			BUF,
+		)),
+		None => Body::from_stream(ReaderStream::with_capacity(file, BUF)),
+	};
 	Ok((StatusCode::OK, headers, body).into_response())
 }
 
@@ -785,6 +804,8 @@ pub async fn blob(
 		file_size,
 		range.map(|TypedHeader(r)| r),
 		headers,
+		// An original, fetched by the name of its own bytes
+		Some((b3, path)),
 		|bytes| log_actor_id_bytes("media_blob", ip.0, &user, media_id.inner(), bytes),
 	)
 	.await
@@ -1059,7 +1080,12 @@ pub async fn thumb(
 	);
 
 	let user = user_claims.user.clone();
-	stream_blob(file, file_size, None, headers, |bytes| {
+	// A small-enough original can stand for its own thumb, and then this is
+	// an original read too ([`stream_blob`]'s `checked`): the record's b3
+	// names these bytes, so the stream can hold them to it. An artifact's
+	// name hashes the request instead.
+	let checked = (path == store::path(&b3)).then(|| (b3, path.clone()));
+	stream_blob(file, file_size, None, headers, checked, |bytes| {
 		log_actor_id_bytes("media_thumb", ip.0, &user, media_id.inner(), bytes)
 	})
 	.await

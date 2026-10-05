@@ -613,7 +613,7 @@ pub fn newest_node(key: &str) -> Option<(u64, [u64; 5])> {
 /// | `chunk_cycle_cut` | child id, parent id, —, —, — (a persisted parent loop cut at boot) |
 /// | `chunk_unhealable` | chunk id, conflict copies this box counted before saying so, —, —, — (chunk: one row per note, written when a note keeps forking — `slepau/chunk/src/unhealable.rs`) |
 /// | `media_orphans` | orphaned blobs found, their bytes, swept, bytes freed, grace seconds (kurji's boot sweep of its blob store) |
-/// | `media_missing` | recorded blobs checked, missing (nobody can re-materialize), seconds, —, — (kurji's boot pass over the index, the other direction) |
+/// | `media_missing` | recorded blobs checked, missing (nobody can re-materialize), seconds, —, — (kurji's boot pass over the index, the other direction — and one row per read that moved a copy which didn't answer to its own name: `1, 1, 0, 0, 0`) |
 /// | `media_unaddressed` | records with no full hash (`b3`), —, —, —, — (kurji's boot state: a legacy record's original can't be addressed in the store) |
 /// | `media_sweeps_aborted` | 1 when a boot pass aborted, —, —, —, — (kurji: a panic in the blocking sweep left the passes after it unrun) |
 ///

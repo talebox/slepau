@@ -1,6 +1,8 @@
 //! The blob store: originals, content-addressed by full blake3 in fanout
 //! dirs (`blobs/ab/cd/<hex>` under [`crate::media_folder`]), write-once,
-//! verified on land (docs/anchor.md, "The spine").
+//! verified on land (docs/anchor.md, "The spine") — and held to their
+//! names again on the way out, by the reads that already move them
+//! ([`Checking`], [`rot`]).
 //!
 //! Only originals live here — cache artifacts keep their quint filenames
 //! ([`super::meta::digest_to_quint`]) in [`crate::cache_folder`], because the
@@ -520,6 +522,12 @@ pub fn holder(ask: &Ask) -> Option<(String, String)> {
 /// One stat per known blob, so it belongs beside the boot sweeps and
 /// nowhere near a request — `serve.rs` calls it there, right after
 /// `orphan_sweep`, which walks the same ground in the other direction.
+///
+/// A stat is all this can afford, so a copy that is *there and wrong* is
+/// not this pass's to find: that one is caught by the reads that move the
+/// bytes ([`Checking`], on the way out of this process for free) and
+/// answered as missing by [`rot`]. What this pass buys that they don't is
+/// the blob nobody ever fetches.
 pub fn verify(
 	hashes: impl Iterator<Item = BlobHash>,
 	// Records the index cannot name by a full hash
@@ -583,6 +591,120 @@ pub fn verify(
 		);
 	}
 	missing
+}
+
+/// **Bytes that don't answer to their name — the answer a *missing* blob
+/// already gets.** A read that is moving an original's bytes out of this
+/// process is the one place the whole copy can be hashed for nothing
+/// ([`Checking`]), and this is what a mismatch does: the lie is named
+/// (an `error!` line and one `media_missing` vreji row, one blob checked
+/// and one gone — the row [`verify`] writes), and the file goes.
+///
+/// **The file goes because the record has to be able to answer.**
+/// [`materialize`] returns early on a path that exists, so bytes left
+/// under a name they don't answer to would block their own repair, and
+/// every read of them would serve the lie again. Removed, the record is
+/// the ordinary absence the read door already knows: [`fare`] answers
+/// `Restore` when this box's pool can produce the sealed manifest, a
+/// holder's 307 when one is named, and the honest 404 otherwise — and the
+/// boot pass counts it as missing if nothing asked again. A re-upload of
+/// the same content heals it too.
+///
+/// Neither error is raised: the caller is mid-body and has no answer left
+/// to give, so a store that won't unlink (or one where it is already
+/// gone) is a logged line, never a silent one.
+///
+/// **The cost is not a read.** The hash rides bytes that were already on
+/// their way to a client ([`Checking`]): zero extra bytes read per
+/// request, zero at boot — one blake3 pass over the served copy, and
+/// blake3 runs at gigabytes a second. What this is *not* is a sweep: a
+/// blob nobody fetches is never looked at here.
+pub fn rot(path: &Path, b3: &BlobHash) {
+	log::error!(
+		"Blob {} doesn't answer to its own name — '{}' isn't the bytes the store \
+		 promised. It goes, and the record answers missing until the pool \
+		 re-materializes it (a re-upload of the same content heals it too).",
+		b3.hex(),
+		path.to_string_lossy()
+	);
+	common::vreji::log_node("media_missing", [1, 1, 0, 0, 0]);
+	match std::fs::remove_file(path) {
+		Ok(()) => {},
+		// The state this call exists to make: already absent is the answer
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+		Err(e) => log::error!(
+			"Couldn't remove the rotted blob '{}': {e} — the record keeps \
+			 serving bytes that aren't its own.",
+			path.to_string_lossy()
+		),
+	}
+}
+
+/// A reader that holds a streamed copy to the name it was fetched under.
+///
+/// **The cheap half of the store's other direction.** A read that is
+/// already moving an original's bytes to a client is the one place a full
+/// blake3 pass costs nothing extra — no byte is read for this that wasn't
+/// read anyway. Poll to EOF and the digest is compared with the name the
+/// record holds: a mismatch is [`rot`]'s, exactly as if the file had never
+/// been there.
+///
+/// **What it can't hold.** A read that doesn't reach the end: a range
+/// slice, a prefix, a client that hangs up mid-body. A hash of part of a
+/// file says nothing about the file, so those are unchecked rather than
+/// checked wrongly — and the bytes already on the wire can't be recalled,
+/// so it is this door's *next* read that answers missing (and, with a
+/// pool that can restore the manifest, the real bytes). An artifact is
+/// never handed here: its name hashes the request, not its content.
+pub struct Checking<R> {
+	inner: R,
+	hasher: blake3::Hasher,
+	expected: BlobHash,
+	/// Where these bytes came from — what [`rot`] removes and names.
+	path: PathBuf,
+	/// The stream is over and the verdict is given; a reader polled again
+	/// past EOF has nothing new to say.
+	done: bool,
+}
+
+impl<R> Checking<R> {
+	/// Wrap `inner`, whose bytes are supposed to be `expected` — the bytes
+	/// at `path`, so [`rot`] can name and remove the copy that lied.
+	pub fn new(inner: R, expected: BlobHash, path: PathBuf) -> Self {
+		Self {
+			inner,
+			hasher: blake3::Hasher::new(),
+			expected,
+			path,
+			done: false,
+		}
+	}
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Checking<R> {
+	fn poll_read(
+		self: std::pin::Pin<&mut Self>,
+		cx: &mut std::task::Context<'_>,
+		buf: &mut tokio::io::ReadBuf<'_>,
+	) -> std::task::Poll<std::io::Result<()>> {
+		let me = self.get_mut();
+		let before = buf.filled().len();
+		let poll = std::pin::Pin::new(&mut me.inner).poll_read(cx, buf);
+		if let std::task::Poll::Ready(Ok(())) = &poll {
+			let filled = buf.filled().len();
+			me.hasher.update(&buf.filled()[before..filled]);
+			// Ok with nothing filled is EOF (`AsyncRead`'s own contract),
+			// and the only moment the whole copy can be spoken for
+			if filled == before && !me.done {
+				me.done = true;
+				let actual: BlobHash = me.hasher.finalize().into();
+				if actual != me.expected {
+					rot(&me.path, &me.expected);
+				}
+			}
+		}
+		poll
+	}
 }
 
 #[cfg(test)]

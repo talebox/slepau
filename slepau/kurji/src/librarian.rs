@@ -186,6 +186,10 @@ pub async fn blob_lease(
 		file_size,
 		range.map(|TypedHeader(r)| r),
 		headers,
+		// An original, fetched by the name of its own bytes — the bytes
+		// lanli embeds, so a rotted copy is caught on the way to a vector
+		// rather than silently indexed
+		Some((b3, path)),
 		|bytes| log_actor_id_bytes("lanli_bytes", ip.0, LIBRARIAN, media_id, bytes),
 	)
 	.await
@@ -308,7 +312,8 @@ pub async fn hear_lease(
 	let (file, file_size) = open_sized(&path, nothing).await?;
 	let mut headers = HeaderMap::new();
 	headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
-	crate::attic::stream_blob(file, file_size, None, headers, |bytes| {
+	// A rendered excerpt, not the original: nothing here to hold to a name
+	crate::attic::stream_blob(file, file_size, None, headers, None, |bytes| {
 		log_actor_id_bytes("lanli_bytes", ip.0, LIBRARIAN, media_id.inner(), bytes)
 	})
 	.await
@@ -445,7 +450,11 @@ pub async fn thumb_lease(
 	file.rewind().await.map_err(could_not_read)?;
 	let mut headers = HeaderMap::new();
 	headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-	crate::attic::stream_blob(file, file_size, None, headers, |bytes| {
+	// A small-enough original stands for its own look, and then this is an
+	// original read: the leased b3 names these bytes. A built artifact's
+	// name hashes the request instead.
+	let checked = (path == store::path(&b3)).then(|| (b3, path.clone()));
+	crate::attic::stream_blob(file, file_size, None, headers, checked, |bytes| {
 		log_actor_id_bytes("lanli_bytes", ip.0, LIBRARIAN, media_id.inner(), bytes)
 	})
 	.await

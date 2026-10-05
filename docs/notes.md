@@ -104,10 +104,10 @@ assembled where the bytes are. Four things make that true:
   off that terminator (`pages/fields.js`'s `fields_of`); `build`/`set_body`
   write it back, so a save of the stripped body changes no byte of the value.
 - **Writes are field-shaped.** The resource table grows one row under
-  `chunks/{id}/`: a patch (`title?`, `body?`, `parents?`, `base`) the server
-  assembles into a value with the note's own block kept intact — `id:`,
-  `conflict_of:`, shares and unknown props preserved. A field op queues like
-  any other op, and the assembly happens where the value lives.
+  `chunks/{id}/`: a patch (`title?`, `body?`, `parents?`, `access?`, `base`)
+  the server assembles into a value with the note's own block kept intact —
+  `id:`, `conflict_of:`, shares and unknown props preserved. A field op
+  queues like any other op, and the assembly happens where the value lives.
 - **The conflict page's "keep this copy" is a patch too** — not a JS line-1
   splice (`web/apps/chunk/pages/conflicts.js::keep_value`).
 - **The mount remains the only whole-value writer**: it holds the text and
@@ -143,7 +143,7 @@ is the interface — and in an island it is a **device setting**, in chunk's
 drawer (`web/apps/chunk/comps/Drawer.svelte`) and offered on every screen,
 the phone included (owner's ruling, 2026-09-25): `Edit.svelte`'s `raw` is
 the setting alone, no width turns it off. What every screen opens unless you
-ask for the textarea is the field editor: title input, parent chips, and a
+ask for the textarea is the field editor: a title input, one chip row, and a
 body that takes emoji and media like the raw door always could.
 
 That is honest because **the body is the note's body**: `(image/<id>)`,
@@ -151,10 +151,29 @@ That is honest because **the body is the note's body**: `(image/<id>)`,
 fields into the note that is there — the same words land exactly where the
 raw textarea would have put them.
 
-Nothing the field editor hides can be lost on save: it sends only the fields
-it changed and the server keeps the block. Candidate parents come from
-`views/notes` (cached, offline-safe), then search while typing, then the
-graph for "around me"; offline, a field edit queues like any other op.
+The chip row is **one row for two kinds of fact** — a parent and a reader —
+because both are a name at a thing, each a tap. A share chip is the parent
+chip's shape, same `×` and all: it names the person and their level
+(`r`/`w`/`a`), and the level is a real button — a tap cycles it. `+ parent`
+and `+ share` open the same floating picker; the share one offers the users
+the notes already name, the owners they carry and `public` (the one name a
+note answers to at `/page/<id>`, the rail's "Copy Static Page Link"), plus
+whatever is typed. chunk has no member directory door and the picker fetches
+nothing, so this works offline. Only the note's owner, or someone an `Admin`
+share names, gets the editable row; everyone else sees the shares as words
+and a sentence saying who may change them. The fence itself is
+`DBChunk::try_clone_to`'s — the screen does not offer a write the box would
+refuse, and a refusal the box still makes is shown as the box's own word.
+
+Nothing the field editor hides can be lost on save: it sends its fields
+(title, body, parents, access) and the base, and the server splices them into
+the note that is there — the claim, `conflict_of:`, the props nobody edited
+and every block line it didn't name all stay. `access` rides every save like
+the rest, collapsed to one entry per user; an unchanged set is written back
+as the same `share:` line, so naming it always costs no bytes. Candidate
+parents come from `views/notes` (cached, offline-safe), then search while
+typing, then the graph for "around me"; offline, a field edit queues like any
+other op.
 
 A diff stays raw on purpose — it is a repair tool and should show the whole
 truth, block included.

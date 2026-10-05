@@ -7,23 +7,27 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+	access_of,
 	candidates,
 	chip_label,
 	descendants_of,
 	fields_of,
+	level_short,
+	next_level,
 	parents_of,
 	patch_of,
 	rejection_of,
 	row_title,
 	same_fields,
 	seed_of,
+	share_names,
 	snapshot_of,
 	titles_of,
 } from "./fields.js"
 
 /** A view, in the shape `ChunkView` sends: fields, and the version hash */
-const view = (title, body, parents = [], hash = "h1") => ({
-	props: { title, parents },
+const view = (title, body, parents = [], hash = "h1", access = []) => ({
+	props: { title, parents, access },
 	body,
 	value_hash: hash,
 })
@@ -36,10 +40,16 @@ test("a view's fields are what an editor opens on", () => {
 		// `"Pack socks\n"`); the editor holds the writer's text.
 		body: "pack socks",
 		parents: ["babab_dabab"],
+		access: [],
 	})
 	// A note with no parents carries no `parents` prop at all
 	assert.deepEqual(fields_of(view("Trip", "")).parents, [])
-	assert.deepEqual(fields_of(undefined), { title: "", body: "", parents: [] })
+	assert.deepEqual(fields_of(undefined), {
+		title: "",
+		body: "",
+		parents: [],
+		access: [],
+	})
 	assert.deepEqual(parents_of({ props: { parents: ["a", 3, ""] } }), ["a"])
 })
 
@@ -100,12 +110,18 @@ test("a snapshot is a value: a keystroke must not move it", () => {
 		title: "Trip",
 		body: "pack socks",
 		parents: ["babab_dabab"],
+		access: [],
 	})
 	assert.ok(!same_fields(live, snapshot), "a keystroke makes the editor dirty")
 	// A copy all the way down: the array is the snapshot's own
 	assert.notEqual(snapshot.parents, live.parents)
 	// Absent fields normalize like `fields_of`'s
-	assert.deepEqual(snapshot_of(undefined), { title: "", body: "", parents: [] })
+	assert.deepEqual(snapshot_of(undefined), {
+		title: "",
+		body: "",
+		parents: [],
+		access: [],
+	})
 })
 
 test("a patch carries every field, and the base only when there is one", () => {
@@ -114,6 +130,7 @@ test("a patch carries every field, and the base only when there is one", () => {
 		title: "Trip",
 		body: "pack socks\n",
 		parents: ["babab_dabab"],
+		access: [],
 		base: "abc",
 	})
 	// No base: a birth, which is exactly what a note the box hasn't answered
@@ -122,12 +139,18 @@ test("a patch carries every field, and the base only when there is one", () => {
 		title: "Trip",
 		body: "pack socks\n",
 		parents: ["babab_dabab"],
+		access: [],
 	})
 	assert.equal("base" in patch_of(fields, ""), false, "an empty base is no base")
-	// **All three, never a delta**: a queued run of saves coalesces on the
+	// **All four, never a delta**: a queued run of saves coalesces on the
 	// resource and the newest value wins (`client/src/journal.rs`), so a
 	// patch that named only what changed would drop an earlier save's field.
-	assert.deepEqual(Object.keys(patch_of(fields)).sort(), ["body", "parents", "title"])
+	assert.deepEqual(Object.keys(patch_of(fields)).sort(), [
+		"access",
+		"body",
+		"parents",
+		"title",
+	])
 })
 
 test("a rejected save: a give-up goes again, a refusal stands", () => {
@@ -151,7 +174,7 @@ test("a rejected save: a give-up goes again, a refusal stands", () => {
 test("a note's own draft is the seed; another note's is not", () => {
 	const draft = {
 		id: "babab_dabab",
-		fields: { title: "T", body: "b", parents: ["losab_badub"] },
+		fields: { title: "T", body: "b", parents: ["losab_badub"], access: [] },
 	}
 	const seed = seed_of(draft, "babab_dabab")
 	assert.deepEqual(seed, draft.fields)
@@ -166,7 +189,12 @@ test("a note's own draft is the seed; another note's is not", () => {
 	seed.title = "T "
 	seed.body = "and a map"
 	seed.parents.push("kajad_dokot")
-	assert.deepEqual(draft.fields, { title: "T", body: "b", parents: ["losab_badub"] })
+	assert.deepEqual(draft.fields, {
+		title: "T",
+		body: "b",
+		parents: ["losab_badub"],
+		access: [],
+	})
 	assert.notEqual(seed.parents, draft.fields.parents, "a copy all the way down")
 	// `Edit.svelte`'s gate is `value || view || seed`: a draft for a different
 	// id must not open this note on someone else's words
@@ -259,4 +287,128 @@ test("titles we know, by id — chips and rows say what they can", () => {
 	assert.equal(known.get("c"), undefined)
 	assert.deepEqual(chip_label("a", known), { id: "a", title: "Trip" })
 	assert.deepEqual(chip_label("c", known), { id: "c", title: undefined })
+})
+
+test("an expanded access set collapses to the highest per user", () => {
+	// `nina a` reaches a view as three rows (`extract_access`: `a` implies
+	// `w` and `r`); the editor holds one per person, at the top of them.
+	assert.deepEqual(
+		access_of({
+			props: {
+				access: [
+					{ user: "nina", access: "Read" },
+					{ user: "nina", access: "Admin" },
+					{ user: "nina", access: "Write" },
+					{ user: "poca", access: "Read" },
+				],
+			},
+		}),
+		[
+			{ user: "nina", access: "Admin" },
+			{ user: "poca", access: "Read" },
+		],
+	)
+	// …and the collapsed set is what the editor opens on
+	assert.deepEqual(
+		fields_of(view("T", "", [], "h1", [{ user: "nina", access: "Write" }])).access,
+		[{ user: "nina", access: "Write" }],
+	)
+	assert.deepEqual(access_of(undefined), [])
+})
+
+test("a level change is a change; a re-order is not", () => {
+	const fields = (access) => ({ title: "T", body: "b", parents: [], access })
+	assert.ok(
+		same_fields(
+			fields([{ user: "nina", access: "Read" }]),
+			fields([{ user: "nina", access: "Read" }]),
+		),
+	)
+	// The box sends the expanded set in a `HashSet`'s order, so an order that
+	// mattered would call every reopen dirty
+	assert.ok(
+		same_fields(
+			fields([
+				{ user: "nina", access: "Read" },
+				{ user: "poca", access: "Read" },
+			]),
+			fields([
+				{ user: "poca", access: "Read" },
+				{ user: "nina", access: "Read" },
+			]),
+		),
+		"a re-order is not a change",
+	)
+	assert.ok(
+		!same_fields(
+			fields([{ user: "nina", access: "Read" }]),
+			fields([{ user: "nina", access: "Write" }]),
+		),
+		"a level is",
+	)
+	assert.ok(
+		!same_fields(fields([{ user: "nina", access: "Read" }]), fields([])),
+		"adding is",
+	)
+})
+
+test("patch_of names the access it holds, collapsed", () => {
+	const expanded = fields_of(
+		view("T", "b", [], "h1", [
+			{ user: "nina", access: "Admin" },
+			{ user: "nina", access: "Write" },
+			{ user: "nina", access: "Read" },
+			{ user: "poca", access: "Read" },
+		]),
+	)
+	assert.deepEqual(expanded.access, [
+		{ user: "nina", access: "Admin" },
+		{ user: "poca", access: "Read" },
+	])
+	assert.deepEqual(patch_of(expanded, "h1").access, [
+		{ user: "nina", access: "Admin" },
+		{ user: "poca", access: "Read" },
+	])
+})
+
+test("the share picker offers the names the rows hold, plus public and free text", () => {
+	const options = share_names({
+		view: { props: { access: [{ user: "nina", access: "Read" }] }, owner: "john" },
+		notes: [{ owner: "sara" }],
+		around: [{ props: { access: [{ user: "poca", access: "Read" }] } }],
+	})
+	assert.deepEqual(
+		options.map((o) => o.name),
+		["nina", "john", "sara", "poca", "public"],
+	)
+	// The names already standing as chips are not offered twice
+	assert.deepEqual(
+		share_names({
+			view: { props: { access: [{ user: "nina", access: "Read" }] } },
+			exclude: ["nina"],
+		}).map((o) => o.name),
+		["public"],
+	)
+	// `public` earns its honest line, and nothing else does
+	assert.match(options.find((o) => o.name === "public").hint, /page\/<id>/)
+	assert.equal(options.find((o) => o.name === "nina").hint, undefined)
+	// Filtered by what is typed …
+	assert.deepEqual(
+		share_names({ notes: [{ owner: "sara" }], query: "sa" }).map((o) => o.name),
+		["sara"],
+	)
+	// … and a name nobody has mentioned is still offerable: the box decides
+	assert.deepEqual(
+		share_names({ notes: [], query: "kajad_dokot" }).map((o) => o.name),
+		["kajad_dokot"],
+	)
+})
+
+test("a level's short spelling, and the tap that cycles it", () => {
+	assert.equal(level_short("Read"), "r")
+	assert.equal(level_short("Write"), "w")
+	assert.equal(level_short("Admin"), "a")
+	assert.equal(next_level("Read"), "Write")
+	assert.equal(next_level("Write"), "Admin")
+	assert.equal(next_level("Admin"), "Read")
 })

@@ -4,10 +4,11 @@
  * parent picker may offer.
  *
  * **Nothing here assembles a note.** A save is the fields the editor holds —
- * title, body, parents — plus the base they were read at, and the server
- * splices them into the note that is there. That is the whole reason the
- * editor can hide a block: `id:`, `conflict_of:`, the shares and every prop
- * nobody edited are the server's to keep, because the editor never had them.
+ * title, body, parents, access — plus the base they were read at, and the
+ * server splices them into the note that is there. That is the whole reason
+ * the editor can hide a block: `id:`, `conflict_of:`, the shares and every
+ * prop nobody edited are the server's to keep, because the editor never had
+ * them.
  */
 
 import { is_transient } from "./autosave.js"
@@ -17,6 +18,47 @@ export const parents_of = (view) =>
 	Array.isArray(view?.props?.parents)
 		? view.props.parents.filter((v) => typeof v === "string" && v)
 		: []
+
+/**
+ * The rights a note can be shared at, lowest first. A `share:` line can
+ * grant any of them, and [`access_of`] picks the highest a user holds.
+ */
+export const LEVELS = ["Read", "Write", "Admin"]
+
+/** Where a level sits in `LEVELS`, so two levels compare. `Owner` is above
+ *  them all — never on a line, but the box's enum carries it. */
+const rank = (access) => {
+	const at = LEVELS.indexOf(access)
+	return at === -1 ? (access === "Owner" ? LEVELS.length : -1) : at
+}
+
+/**
+ * **The access a view carries, collapsed to one entry per user.** The box's
+ * `props.access` is *expanded* — `extract_access` reads `w` as `w` and `r`,
+ * and `a` as all three — because that is what the block's one line means as
+ * rights. The editor wants one row per person, and sends exactly that
+ * ([`patch_of`]); ordering here is by user so the chip row is stable.
+ */
+export const access_of = (view) => {
+	const by_user = new Map()
+	for (const entry of Array.isArray(view?.props?.access) ? view.props.access : []) {
+		const user = entry?.user
+		if (typeof user !== "string" || !user) continue
+		const held = by_user.get(user)
+		if (held === undefined || rank(entry.access) > rank(held))
+			by_user.set(user, entry.access)
+	}
+	return [...by_user.entries()]
+		.map(([user, access]) => ({ user, access }))
+		.sort((a, b) => (a.user < b.user ? -1 : a.user > b.user ? 1 : 0))
+}
+
+/** A level as the `share:` line writes it, and the share chip shows it */
+export const level_short = (access) =>
+	access === "Write" ? "w" : access === "Admin" || access === "Owner" ? "a" : "r"
+
+/** The next level a tap cycles a share chip to: `r` → `w` → `a` → `r` */
+export const next_level = (access) => LEVELS[(rank(access) + 1) % LEVELS.length] ?? "Read"
 
 /**
  * The fields a view carries, as an editor holds them.
@@ -48,6 +90,7 @@ export const fields_of = (view) => {
 		title: String(view?.props?.title ?? ""),
 		body: body.endsWith("\n") ? body.slice(0, -1) : body,
 		parents: parents_of(view),
+		access: access_of(view),
 	}
 }
 
@@ -62,17 +105,36 @@ export const fields_of = (view) => {
  * an in-place binding landed over snapshots that assumed the whole object was
  * assigned, and no save reached the door).
  *
- * The three keys and their normalization mirror `fields_of`, with one
- * difference that is the whole point: `parents` is *copied*, never filtered
- * or sorted. A snapshot that dropped an entry the live fields hold would
- * leave `same_fields` false for good — an editor permanently dirty, saving
- * on every keystroke.
+ * The four keys and their normalization mirror `fields_of`, with one
+ * difference that is the whole point: `parents` and `access` are *copied*,
+ * never filtered or sorted. A snapshot that dropped an entry the live fields
+ * hold would leave `same_fields` false for good — an editor permanently
+ * dirty, saving on every keystroke.
  */
 export const snapshot_of = (fields) => ({
 	title: String(fields?.title ?? ""),
 	body: typeof fields?.body === "string" ? fields.body : "",
 	parents: [...(Array.isArray(fields?.parents) ? fields.parents : [])],
+	access: (Array.isArray(fields?.access) ? fields.access : []).map((entry) => ({
+		user: entry?.user,
+		access: entry?.access,
+	})),
 })
+
+/** One access pair, as a key a `Set` can compare: order is not a change */
+const access_key = (entry) => `${entry?.user}\u0000${entry?.access}`
+
+/**
+ * Access is a **set of pairs**: a re-order is not a change, a level is
+ * (`docs/notes.md`, "The touch editor"). The box's prop arrives in a
+ * `HashSet`'s own order, so a comparison that cared would call every reopen
+ * dirty.
+ */
+const same_access = (a, b) => {
+	const A = new Set((Array.isArray(a) ? a : []).map(access_key))
+	const B = new Set((Array.isArray(b) ? b : []).map(access_key))
+	return A.size === B.size && [...A].every((key) => B.has(key))
+}
 
 /** Are these the same fields, in the same order? (Parents are text order.) */
 export const same_fields = (a, b) =>
@@ -81,24 +143,34 @@ export const same_fields = (a, b) =>
 	a.title === b.title &&
 	a.body === b.body &&
 	a.parents.length === b.parents.length &&
-	a.parents.every((v, i) => v === b.parents[i])
+	a.parents.every((v, i) => v === b.parents[i]) &&
+	same_access(a.access, b.access)
 
 /**
  * The patch a save sends: **every field the editor holds**, plus the base
  * when it has one.
  *
- * All three and never a delta, and that is not laziness: a queued run of
+ * All four and never a delta, and that is not laziness: a queued run of
  * saves coalesces on the resource alone (`client/src/journal.rs`,
  * `Log::push_at` — newest value wins), so a patch naming only what changed
  * would drop the field an earlier save named. The base is what makes the
  * write an *edit*: without one it is a create (`slepau/chunk`'s `Patch`),
  * which is exactly right for a note the box has not answered for yet.
+ *
+ * `access` names the **collapsed** set ([`access_of`]): one entry per user,
+ * and the server writes exactly that. A save that changes nothing splices
+ * the same `share:` line back (`dbchunk`'s `shares`), so naming it always
+ * costs no bytes.
  */
 export const patch_of = (fields, base) => {
 	const patch = {
 		title: fields.title,
 		body: fields.body,
 		parents: [...fields.parents],
+		access: (Array.isArray(fields.access) ? fields.access : []).map((entry) => ({
+			user: entry.user,
+			access: entry.access,
+		})),
 	}
 	if (typeof base === "string" && base) patch.base = base
 	return patch
@@ -229,4 +301,58 @@ export const titles_of = (rows) => {
 	const map = new Map()
 	for (const row of rows ?? []) if (row?.id) map.set(row.id, row_title(row))
 	return map
+}
+
+/** The people one row already names: users in its `props.access`, and owner */
+const row_people = (row) => {
+	const out = []
+	if (Array.isArray(row?.props?.access))
+		for (const entry of row.props.access)
+			if (typeof entry?.user === "string" && entry.user) out.push(entry.user)
+	if (typeof row?.owner === "string" && row.owner) out.push(row.owner)
+	return out
+}
+
+/** The one honest line `public` earns in the share picker: it is the name a
+ *  public note answers to at `/page/<id>` (the rail's "Copy Static Page
+ *  Link"), and nothing else. */
+export const PUBLIC_HINT =
+	"Anyone with the link — the rail's “Copy Static Page Link” (/page/<id>) answers for it"
+
+/**
+ * **The names the share picker offers** (`docs/notes.md`, "The touch
+ * editor"). chunk has **no member directory door**, and this must not fetch
+ * one: what there is, offline-safe, is what the rows already hold — every
+ * distinct user a note's `props.access` names, and every owner — plus
+ * `public`, plus what is typed. A name nobody has mentioned is still
+ * offerable: it is free text, and the box decides whether it means anyone.
+ */
+export const share_names = ({
+	view,
+	notes = [],
+	around = [],
+	query = "",
+	exclude = [],
+	cap = 8,
+} = {}) => {
+	const seen = new Set(exclude.filter(Boolean))
+	const found = []
+	const add = (name) => {
+		if (!name || name === "public" || seen.has(name)) return
+		seen.add(name)
+		found.push(name)
+	}
+	for (const row of [view, ...notes, ...around])
+		for (const name of row_people(row)) add(name)
+	const q = String(query ?? "").trim()
+	const lower = q.toLowerCase()
+	const out = found.filter((name) => !lower || name.toLowerCase().includes(lower))
+	if (!lower || "public".includes(lower)) out.push("public")
+	// A name nobody has mentioned is a name: the typed text is offered as
+	// itself when nothing already answers it
+	if (q && out.length === 0 && lower !== "public") out.push(q)
+	return out.slice(0, cap).map((name) => ({
+		name,
+		hint: name === "public" ? PUBLIC_HINT : undefined,
+	}))
 }

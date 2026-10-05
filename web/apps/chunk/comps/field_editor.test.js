@@ -114,6 +114,8 @@ globalThis.__field_editor_sends = []
 /** Are saves held for release? (`hold_saves`/`release_save` below) */
 globalThis.__field_editor_hold = false
 globalThis.__field_editor_pending = []
+/** The viewer's claims (`@stores/user`), stubbed like the store next to it */
+globalThis.__field_editor_claims = {}
 
 /**
  * `FieldEditor`'s two seams: `../store` (a socket, a bridge, an island's
@@ -166,6 +168,11 @@ registerHooks({
 		if (spec === "../store") return next(STORE, ctx)
 		if (/stores\/notifications$/.test(spec))
 			return next("data:text/javascript,export default { add() {}, addError() {} }", ctx)
+		if (/stores\/user$/.test(spec))
+			return next(
+				"data:text/javascript,export const user_claims = (globalThis.__field_editor_claims ??= {})",
+				ctx,
+			)
 		if (/stores\/status$/.test(spec))
 			return next("data:text/javascript,export const setStatus = (v) => v", ctx)
 		if (/stores\/chrome$/.test(spec))
@@ -203,7 +210,7 @@ const view = () => ({
 	value_hash: "8811",
 })
 /** What `actions.chunks.new()` opened the editor on (`store.js`) */
-const seed = () => ({ title: "New Chunk", body: "", parents: [] })
+const seed = () => ({ title: "New Chunk", body: "", parents: [], access: [] })
 
 const render = (props) => FieldEditor.render(props).html
 
@@ -354,6 +361,8 @@ class Fake_node {
 		if (!this.listeners.has(type)) this.listeners.set(type, [])
 		this.listeners.get(type).push(handler)
 	}
+	/** The `use:focus` action asks for it; there is no real focus here */
+	focus() {}
 	removeEventListener(type, handler) {
 		const list = this.listeners.get(type) ?? []
 		const at = list.indexOf(handler)
@@ -377,6 +386,21 @@ class Fake_node {
 		this.value = value
 		for (const handler of this.listeners.get("input") ?? [])
 			handler.call(this, { type: "input", target: this, currentTarget: this })
+	}
+	/**
+	 * **A tap, or a menu pick.** What `type()` is to `input`, this is to any
+	 * other event: the handlers the component registered, in order, with the
+	 * event `preventDefault` the `|preventDefault` modifier asks for.
+	 */
+	fire(type, event = {}) {
+		for (const handler of this.listeners.get(type) ?? [])
+			handler.call(this, {
+				type,
+				target: this,
+				currentTarget: this,
+				preventDefault() {},
+				...event,
+			})
 	}
 }
 
@@ -407,8 +431,21 @@ const mount = (props) => {
 	return {
 		component,
 		control: (tag) => target.nodes().find((node) => node.tag === tag),
+		target,
 	}
 }
+
+/** The text under a node, in document order — a button's label */
+const text_of = (node) =>
+	[
+		String(node.data ?? ""),
+		String(node.textContent ?? ""),
+		...node.childNodes.map(text_of),
+	].join("")
+
+/** The first button whose label contains this text */
+const find_button = (target, text) =>
+	target.nodes().find((node) => node.tag === "button" && text_of(node).includes(text))
 
 /**
  * The autosave is debounced (`AUTOSAVE_MS`, 500 ms — `FieldEditor.svelte`), so
@@ -507,6 +544,7 @@ test("a keystroke is dirty: the save reaches the door", async () => {
 		title: "New Chunk, renamed",
 		body: `${WORDS} And one more thing.`,
 		parents: [],
+		access: [],
 		// The version the fields were read at, so this lands as an edit of the
 		// note the box answered with — not as a second note.
 		base: "8811",
@@ -952,6 +990,7 @@ test("a typeout lands at the body's caret and the autosave sends it", async () =
 		title: "New Chunk",
 		body: expected,
 		parents: [],
+		access: [],
 		base: "8811",
 	})
 
@@ -998,6 +1037,108 @@ test("a typeout before anyone has touched the body lands at its end", () => {
 	assert.equal(body.value, `${WORDS}🙂`)
 	assert.deepEqual([body.selectionStart, body.selectionEnd], [WORDS.length, WORDS.length + 2])
 	component.$destroy()
+})
+
+// ── the share row (the parents' own chips) ──────────────────────────────
+/** The viewer's claims, reset per test — the stub's object is shared */
+const claims = (user) => {
+	for (const key of Object.keys(globalThis.__field_editor_claims))
+		delete globalThis.__field_editor_claims[key]
+	if (user) globalThis.__field_editor_claims.user = user
+}
+
+/** The box's view with a share set on it (an `owner` too, for the fence) */
+const shared_view = (access, owner = "john") => ({
+	...view(),
+	owner,
+	props: { ...view().props, access },
+})
+
+test("the chip row names every reader, in the parents' own row", () => {
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([
+			{ user: "nina", access: "Admin" },
+			{ user: "nina", access: "Write" },
+			{ user: "nina", access: "Read" },
+			{ user: "poca", access: "Read" },
+		]),
+	)
+	claims("john")
+	const html = render({ id: ID, seed: seed() })
+	// **The shares live in the same `.chips` row the parents do** — no new
+	// panel, no new section (`comps/FieldEditor.svelte`)
+	const chips = /<div class="chips[^"]*">([\s\S]*?)<\/div>/.exec(html)?.[1]
+	assert.ok(chips, "the chip row is rendered")
+	assert.match(chips, /\+ parent/)
+	assert.match(chips, /\+ share/)
+	// One row per reader, collapsed from the box's expanded set …
+	assert.match(chips, />nina</)
+	assert.match(chips, />poca</)
+	assert.doesNotMatch(chips, /chip-level[^>]*>w</, "one level per user, the highest")
+	// … each with a real level button, and the same `×` a parent gets
+	assert.match(chips, /class="chip-level/)
+	assert.match(chips, /class="chip-x/)
+})
+
+test("adding a name through + share saves the set it names", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, shared_view([], "john"))
+	claims("john")
+	globalThis.__field_editor_sends = []
+	const { component, target } = mount({ id: ID })
+	// Open the share picker — the same floating picker the parent chip uses
+	find_button(target, "+ share").fire("click")
+	await tick()
+	const input = target.nodes().find((node) => node.tag === "input" && node.value === "")
+	assert.ok(input, "the picker's input is up")
+	// A name nobody has mentioned: free text, offered as itself
+	input.type("poca")
+	await tick()
+	find_button(target, "poca").fire("mousedown")
+	component.flush()
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "the picker's pick made the editor dirty")
+	assert.deepEqual(JSON.parse(sends[0].value).access, [
+		{ user: "poca", access: "Read" },
+	])
+	component.$destroy()
+})
+
+test("a tap on the level changes what the chip grants", async () => {
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Read" }], "john"),
+	)
+	claims("john")
+	globalThis.__field_editor_sends = []
+	const { component, target } = mount({ id: ID })
+	// The level is a real button — a thumb taps it, it is never hover-only
+	const level = target
+		.nodes()
+		.find((node) => (node.attributes.class ?? "").split(/\s+/).includes("chip-level"))
+	assert.ok(level, "the level control is rendered")
+	assert.equal(text_of(level), "r", "the chip opens on the level it holds")
+	level.fire("click")
+	component.flush()
+	const sends = await sends_within(1)
+	assert.deepEqual(JSON.parse(sends[0].value).access, [
+		{ user: "nina", access: "Write" },
+	])
+	component.$destroy()
+})
+
+test("a reader without the right sees the shares as words", () => {
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Read" }], "john"),
+	)
+	claims("nina")
+	const html = render({ id: ID, seed: seed() })
+	// nina has Read, not Admin: no `×`, no level button, no `+ share`
+	assert.doesNotMatch(html, /chip-level/)
+	assert.doesNotMatch(html, /\+ share/)
+	assert.match(html, /nina · r/)
+	assert.match(html, /Only john can change who this is shared with/)
 })
 
 test("body_selection hands the media door the body's selection", () => {

@@ -524,6 +524,23 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 		},
 	};
 
+	// **The original, held to its name on the way out.** When the bytes this
+	// response will stream are the record's own original — a `raw` fetch, or
+	// the fallback/stand-in while a build runs — the stream can be hashed
+	// for free: [`blobs::Checking`] rides the bytes already moving to the
+	// client (zero extra bytes read per request), and a copy that doesn't
+	// answer to the record's blake3 is [`blobs::rot`]'s — logged, counted,
+	// removed, and re-materialized from the pool by the next read. An
+	// artifact is not checked (its name hashes the request, not its
+	// content), and neither is a range: a slice's hash says nothing about
+	// the file. With `MEDIA_XACCEL` set the bytes never pass through this
+	// process at all — nginx takes them instead, and nothing here can look.
+	let checked = ask
+		.as_ref()
+		.filter(|ask| ask.local == path.as_path())
+		.and_then(|ask| ask.b3.copied())
+		.map(|b3| (b3, path.clone()));
+
 	// The size, hoisted: it is the header seeking depends on (below), and it
 	// is also what the record says this read *moved* — which is the whole
 	// point of the bytes column, and the reason the write waits for a
@@ -597,10 +614,16 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 
 		let full_response = |file, headers: &HeaderMap| {
 			log_get(file_size);
-			// // convert the `AsyncRead` into a `Stream`
-			let stream = ReaderStream::with_capacity(file, BUF);
-			// // convert the `Stream` into an `axum::body::HttpBody`
-			let body = Body::from_stream(stream);
+			// // convert the `AsyncRead` into a `Stream`, and the `Stream`
+			// // into an `axum::body::HttpBody` — the checked reader when
+			// // this is the record's original, the plain file otherwise
+			let body = match checked.as_ref() {
+				Some((b3, blob)) => Body::from_stream(ReaderStream::with_capacity(
+					blobs::Checking::new(file, *b3, blob.clone()),
+					BUF,
+				)),
+				None => Body::from_stream(ReaderStream::with_capacity(file, BUF)),
+			};
 
 			Ok((StatusCode::OK, headers.clone(), body).into_response())
 		};
@@ -2193,6 +2216,121 @@ mod tests {
 				.any(|e| { e.unwrap().file_name().to_string_lossy().ends_with(".part") }),
 			"the restore's temp was renamed, not left beside the blob"
 		);
+	}
+
+	/// **D2's other direction, at the door.** The store's copy is *there*
+	/// and wrong — bit-rot under a content-addressed name — and nobody ever
+	/// compared, so it passed: a read served bytes that don't answer to the
+	/// record's blake3 and the record never learned.
+	///
+	/// The read that moves those bytes is held to their name for free
+	/// ([`blobs::Checking`]: the hash rides bytes already on their way out,
+	/// no second pass over the file), and a mismatch is answered exactly as
+	/// a *missing* blob is: named and counted (`media_missing`), the rotted
+	/// file removed — which is what lets the repair run at all, since
+	/// [`blobs::materialize`] returns early on a path that exists — and the
+	/// record's next read re-materializes the sealed manifest, byte for
+	/// byte.
+	#[tokio::test]
+	async fn a_rotted_original_is_caught_by_the_read_that_moves_it() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let since = common::test_env::own_home_since();
+		let dir = crate::test_env::TmpDir::new("kurji", "rot_read");
+		let pool: &'static Pool = Box::leak(Box::new(
+			Pool::open_at(
+				dir.join("pool"),
+				&dir.join("keys/family.k"),
+				&dir.join("keys/node.k"),
+			)
+			.unwrap(),
+		));
+		let data: Vec<u8> = vec![3, 1, 4, 1, 5, 9, 2, 6];
+		let b3 = FileMeta::from(&data).b3().unwrap();
+		let spool = media_folder().join("rot_spool.part");
+		fs::write(&spool, &data).unwrap();
+		let (address, _) = blobs::seal_spool(pool, &spool).unwrap();
+		fs::remove_file(&spool).unwrap();
+
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let mut meta = FileMeta::from(&data);
+		meta._type = "application/octet-stream".into();
+		meta.set_pool(address);
+		let id = db
+			.wlock()
+			.add(
+				Media {
+					id: 91u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.rlock()
+			.id;
+		let blob = blobs::path(&b3);
+		fs::create_dir_all(blob.parent().unwrap()).unwrap();
+		fs::write(&blob, &data).unwrap();
+
+		async fn read(
+			db: &LockedAtomic<DB>,
+			pool: Option<&'static Pool>,
+			id: MediaId,
+		) -> Response {
+			get_with(
+				db,
+				pool,
+				id,
+				"alice",
+				MediaQuery {
+					raw: Some("true".into()),
+					..Default::default()
+				},
+				&format!("/kurji/{id}?raw=true"),
+			)
+			.await
+		}
+		async fn body_of(r: Response) -> Vec<u8> {
+			axum::body::to_bytes(r.into_body(), usize::MAX)
+				.await
+				.unwrap()
+				.to_vec()
+		}
+
+		// A good copy passes: served whole, left alone, counted as nothing
+		let r = read(&db, Some(pool), id).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(body_of(r).await, data, "the bytes the record names");
+		assert!(blob.exists(), "a good blob passes untouched");
+		assert!(
+			common::test_env::node_logged_since("media_missing", since).is_empty(),
+			"and is not counted as missing"
+		);
+
+		// Bit-rot: the same length, one byte different — no stat can see it
+		let mut rotted = data.clone();
+		rotted[2] ^= 0x80;
+		fs::write(&blob, &rotted).unwrap();
+
+		// The read that moves the bytes is the one that catches it. The
+		// answer already on the wire can't be recalled; the store's copy is
+		// condemned by the time the body ends
+		let r = read(&db, Some(pool), id).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(body_of(r).await, rotted, "what was there went out");
+		assert!(!blob.exists(), "…and the copy that lied is gone");
+		let rows = common::test_env::node_logged_since("media_missing", since);
+		assert!(
+			rows.iter().any(|r| r[0] == 1 && r[1] == 1),
+			"one blob looked at, one that wasn't there: {rows:?}"
+		);
+
+		// Answered as missing, and recoverable: no store copy, so the pool
+		// re-materializes the record's sealed manifest — the real bytes
+		let r = read(&db, Some(pool), id).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(body_of(r).await, data, "the pool's bytes, byte for byte");
+		assert_eq!(fs::read(&blob).unwrap(), data, "the store holds them again");
 	}
 
 	/// The absent case stays what it always was: no local bytes, no pool

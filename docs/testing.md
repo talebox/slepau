@@ -313,6 +313,36 @@ nu -c 'source scripts/source.nu; load_env_dev; cargo test -p talebox --lib fed::
 3. Fixed seeds and fixed profiles only in the lanes; the lottery lives in the
    paused-time suite, where a ticket costs milliseconds and prints its number.
 
+### A flake is a bug, and it lands in the code
+
+A cell that passes alone and fails under load is a defect with a witness, not
+weather. Three in one day (2026-10-04), and only one of the three was the
+test's fault:
+
+- `anchor_blind_views::a_whole_home_ingest_mints_zero_conversions_and_leaves_the_gallery_alone`
+  took its baseline while the dropped file's own prewarm was still landing (a
+  drop is its own demand signal, `slepau/kurji/src/ends.rs::media_post`) and
+  blamed the ingest for the artifact. The cell now waits on kurji's `tasks`
+  resource — the box's own "done" — with the negative window unchanged.
+- `talebox::it lanli::the_look_remembers_and_answers_in_your_words` saw a
+  proquint where a filename belongs: lanli's sweep filed a record kurji says
+  is *still arriving* (`slepau/kurji/src/db/mod.rs::Media::still_arriving`,
+  "no view holds it, no count, page or edge includes it"). Production was
+  wrong; the sweep mirrors the predicate, and a nameless *drop* — the one
+  crossing the box does show — is still filed.
+- `samn socket::tests::views_nodes_single` (and its sibling
+  `views_nodes_replies`) answered the "unknown node" value for a node that was
+  there: `views.rs::node_previews`' dropoff measured each record's age to
+  `now`, so a selection of one made that record's own age the whole window and
+  dropped it with 98.98 % probability — the read survived only inside the
+  seed's own wall-clock second. The window is the records' own span now, and
+  the newest is never dropped.
+
+The two rules all three obey: **an assertion on state a background writer owns
+waits on that writer's own signal** (never a longer deadline, never a sleep),
+and **a reader mirrors the writer's membership predicate** rather than
+inventing one. `docs/matrix.md` keeps the load-flaky record.
+
 ### Wire contracts
 
 - The `SocketMessage` JSON shape is pinned by `wire_format_is_pinned` and

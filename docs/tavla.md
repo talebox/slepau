@@ -312,7 +312,11 @@ with Lyra*; **on a phone the same list is drawn the other way up** — oldest
 first, so the newest chat stands nearest the thumb, and the list opens at its
 floor — the owner's ask, 2026-10-05: *I just don't want my finger to hurt every
 time I want to open my most recent chat*; `lib/rooms.js::thumb_rows` turns the
-chats over, the two door rows keeping the floor, and `lib/pin.js` places the
+chats over, her fresh-thread row keeping the floor and `New group chat` leaving
+it for the head under the search (same day: *new group chat needs to move to the
+top now, on touchscreens only, under search* — and only that one: *I said the
+new group chat button NOT the new chat with Lyra button*), and `lib/pin.js`
+places the
 floor and lets go the moment a hand scrolls), people and rooms alike by the
 stamp of their newest message
 (`Summary.last.at`; a person you have never spoken to has none, so their row
@@ -326,7 +330,10 @@ not picked here: her place is asked on the room's own settings screen, the
 `Lyra answers` checkmark, and **a group is born without her** (`assistant:
 false`, carried by the first send: two
 people besides you or more, `lib/rooms.js::group_ready`, and nothing saved
-until the first send carries the room). **The way out of that picker is the
+until the first send carries the room). **A phone lifts that door out of the
+foot** (`Sidebar.svelte`'s `.pinned` rules): it stands under the search there,
+because it opens a *picker* and the foot is where the chats now end — a
+picker is not a thing to hit while reaching for the newest chat. **The way out of that picker is the
 door's own row**, standing at the same floor and reading
 `lib/rooms.js::EXIT_GROUP`: the ✕
 at the picker's top was a reach up the screen, and the row is where the thumb
@@ -343,7 +350,8 @@ and the export's — the box's own title only where a name can be one, and who
 the chat is with anywhere else. Her tab's fresh-thread row says what the tap
 does, not the name once more: `New thread with Lyra` (`lyra_rows`) — and the
 two tabs' floor rows stand in one slot, one per tab, the lists scrolling above
-them. The switcher is the drawer's head, **each destination's mark beside its
+them — on a phone the group door leaves that slot for the head, and hers keeps
+it. The switcher is the drawer's head, **each destination's mark beside its
 word on every device** (`Switcher.svelte`: the pointer decides where the line
 stands, never what it says) — placed by **touch**: a
 **phone** — a coarse pointer, whatever the width — opens on the **list**, and
@@ -620,8 +628,9 @@ Each phase paid alone; every one is **landed** (P9 as its one sentence).
    `Lyra answers` checkmark — with the effort (`Thinking`) beside it, shown
    after it is ticked; delete-for-everyone —
    `Settings` first in the chat header's `⋯` menu; the `+` that used to hang on
-   the header's faces is gone) and the drawer's **`New group chat`** floor row
-   (a group is started by picking people; the picker is headed `Select members`,
+   the header's faces is gone) and the drawer's **`New group chat`** row
+   (the list's foot on a desk, under the search on a phone — §3; a group is
+   started by picking people; the picker is headed `Select members`,
    its confirm wears the door's own name, and its one field is the room's own
    name — read where the box mints the room, `ends::born_title`, so no second
    request renames anything; the group is born **without** the box in it,

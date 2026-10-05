@@ -105,20 +105,25 @@ textarea:focus {
 	overflow: hidden;
 	--serration-gap: 0.4rem;
 
+	// **Room to breathe** (owner, 2026-10-05, on the phone's list: *things need
+	// to breathe a bit more*): the two spaces a row sits between — the gap and
+	// the side padding — grew together, because a row given more air above and
+	// below but not beside it reads as crowded the other way. The list's own
+	// foot is the lead-in to the switch line (`Switcher.svelte`).
 	.sidebar-top {
 		display: flex;
 		align-items: center;
 		gap: 0.3rem;
-		padding: 0.4rem 0.6rem 0.3rem;
+		padding: 0.5rem 0.7rem 0.45rem;
 	}
 
 	.conv-list {
 		flex: 1;
 		overflow-y: auto;
-		padding: 0 0.4rem 0.6rem;
+		padding: 0 0.55rem 0.8rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.1rem;
+		gap: 0.25rem;
 		scrollbar-width: thin;
 		scrollbar-color: var(--border, #526980) transparent;
 	}
@@ -132,10 +137,10 @@ textarea:focus {
 	.conv-item {
 		display: flex;
 		align-items: center;
-		gap: 0.3rem;
-		min-height: 2rem;
+		gap: 0.4rem;
+		min-height: 2.3rem;
 		box-sizing: border-box;
-		padding: 0.3rem 0.3rem 0.3rem 0.5rem;
+		padding: 0.4rem 0.4rem 0.4rem 0.6rem;
 		border-radius: 0.3rem;
 		cursor: pointer;
 		font-size: 0.85rem;
@@ -193,7 +198,7 @@ textarea:focus {
 			min-width: 0;
 			display: flex;
 			flex-direction: column;
-			gap: 0.05rem;
+			gap: 0.12rem;
 
 			.conv-title {
 				flex: 0 0 auto;
@@ -215,12 +220,17 @@ textarea:focus {
 	// (the chat stands down, `main.tavla.list-front`) — so there is no panel
 	// edge to shadow and no width to cap. The search row pays the phone's top
 	// itself; the switcher pays its floor (`Switcher.svelte`).
+	//
+	// **And it pays it with air** (owner, 2026-10-05: *search needs a bit at the
+	// top*): the field is the first thing on the screen and the only thing above
+	// it is the status bar's own inset, so the drawer's margin here *is* the
+	// search's margin — 0.4rem put its edge against the glass.
 	@media (pointer: coarse) {
 		position: absolute;
 		inset: 0;
 		z-index: 100;
 		width: auto;
-		padding-top: calc(0.4rem + env(safe-area-inset-top, 0px));
+		padding-top: calc(0.9rem + env(safe-area-inset-top, 0px));
 	}
 }
 

@@ -89,12 +89,22 @@ test("the phone's list keeps the gear, so its head pays the corner", () => {
 	// (`corner`, `@stores/registry`).
 	assert.match(drawer, /<div class="sidebar-top" class:notch-clear=\{\$phone\}>/)
 	assert.match(drawer, /<aside class="sidebar" class:serration-pad=\{!\$phone\}>/)
-	// One place decides which row that is (`notch_head`: the first of whatever
-	// list is up), and both writers of a row wear it — `ConvRow` and the fresh
-	// rows — so a list that starts with either dodges the same way.
-	assert.match(drawer, /const notch_head = \(i\) => \$phone && i === 0/)
-	assert.match(drawer, /class:notch-clear=\{notch_head\(i\)\}/, "the first hit of a search")
-	assert.match(drawer, /notch_clear=\{notch_head\(i\)\}/, "the first chat's row")
+	// One place decides which row that is — `notch_head`, and it follows the row
+	// that *stands first on the screen*: the first drawn row at `i === 0`, except
+	// on a phone on People, where the group door is lifted to the head
+	// (`.pinned`) and the crescent reaches that instead (owner, 2026-10-05: *the
+	// new group chat button … needs the gear control instead of the first element
+	// in the chat*). Both writers of a row wear it — `ConvRow` and the fresh rows
+	// — and every call site hands it the row.
+	assert.match(
+		drawer,
+		/const notch_head = \(row, i\) => \$phone && \(door_lifted \? !!row\?\.group : i === 0\)/
+	);
+	assert.match(drawer, /\$: door_lifted = pinned && listed\.some/, "the lifted door is the head");
+	assert.match(drawer, /class:notch-clear=\{notch_head\(hit, i\)\}/, "the first hit of a search");
+	assert.match(drawer, /notch_clear=\{notch_head\(r, i\)\}/, "the first chat's row");
+	assert.match(drawer, /class:notch-clear=\{notch_head\(r, i\)\}/, "and the fresh rows");
+	assert.ok(!/notch_head\(i\)/.test(drawer), "no call site decides without the row");
 	assert.match(row, /export let notch_clear = false/)
 	assert.match(row, /class:notch-clear=\{notch_clear\}/)
 })
@@ -159,3 +169,83 @@ test("the chat's settings screen is a screen, not a panel, on a phone", () => {
 	// grammar as the chat's own header.
 	assert.match(settings, /\{\$phone \? "←" : "✕"\}/)
 })
+
+test("the phone's chats stack up from the floor, and the doors keep theirs", () => {
+	// The turn (`lib/rooms.js::thumb_rows`) puts the newest chat last and the
+	// doors keep the floor — but a door carries `margin-top: auto`, which spends
+	// the free space *between* the chats and them: a household of three drew its
+	// three rows at the top of a tall empty list with `New group chat` alone at
+	// the foot, so the chat the thumb reached for was as far from it as before
+	// (owner, 2026-10-05, looking at exactly that screen). The armed list moves
+	// that margin to the row drawn first — chats, then the doors, at the foot,
+	// with the space left over above them — and the doors give theirs up.
+	//
+	// `.pinned` is the same flag `lib/pin.js` opens the list with (`pin.test.js`
+	// drives the action), so the layout and the scroll can never disagree about
+	// which list is the armoured one, and a desk (no `$phone`) is never armed.
+	assert.match(
+		drawer,
+		/\$: pinned = \$phone && !searching && !group_picking/,
+		"only a phone's standing list is armed"
+	);
+	assert.match(
+		drawer,
+		/<nav class="conv-list" class:pinned=\{pinned\} use:pin=/,
+		"the nav says so, beside the pin it names"
+	);
+	// The first-drawn row, whatever drew it — `:first-child` is unscoped on
+	// purpose: after the turn that row is a `ConvRow` (another component's
+	// element, which this component's hash is not on).
+	assert.match(
+		drawer,
+		/\.conv-list\.pinned > :global\(:first-child\) \{\n\t\tmargin-top: auto;/,
+		"the free space sits above the chats"
+	);
+	assert.match(
+		drawer,
+		/\.conv-list\.pinned \.conv-item\.new-thread[\s\S]{0,160}?margin-top: 0;/,
+		"giving up the floor's own auto margin"
+	);
+	// **Only the group door leaves the foot** (owner, 2026-10-05: *I said the new
+	// group chat button NOT the new chat with Lyra button*). Hers is the begin a
+	// hand reaches for on her tab, so it stays the last row the chats run into —
+	// and the one `order` in this sheet names `new-group` and nothing else.
+	const raise =
+		drawer.match(/\.conv-list\.pinned[^{}]*\{\s*order: -1;/)?.[0] ?? "(no raise at all)";
+	assert.match(raise, /\.conv-item\.new-group/, `the group door goes up: ${raise}`);
+	assert.ok(!/new-thread/.test(raise), `and her row does not: ${raise}`);
+	assert.equal(
+		(drawer.match(/order: -1;/g) ?? []).length,
+		1,
+		"one rule raises, and it is the group door's"
+	);
+	// The footer keeps the floor it was given: the switch line, under the list.
+	assert.match(sheet, /@media \(pointer: coarse\) \{\n\t\.sidebar > \.swap \{\n\t\torder: 3;/);
+});
+
+test("only the chats scroll: a door is stuck to the drawer's own edge", () => {
+	// Owner, 2026-10-05: *the new chat with Lyra shouldn't scroll with
+	// everything else … the only thing scrolling should be the conversations*.
+	// The list is the scroller, and a door is the drawer's furniture: it takes a
+	// sticky edge of its own — the foot, or the head for the group door on a
+	// phone — with the drawer's own ground under it, so rows moving past it do
+	// not read through it.
+	const doors =
+		/\.conv-item\.new-thread,[^}]*\}/.exec(drawer)?.[0] ?? "(no door rule)";
+	assert.match(doors, /position: sticky;/, `a door is stuck: ${doors}`);
+	assert.match(doors, /bottom: 0;/, "to the foot it stands at");
+	assert.match(
+		doors,
+		/background: var\(--background-alt/, "over the drawer's own ground"
+	);
+	// …and the one a phone lifts to the head pins to that edge instead.
+	assert.match(
+		drawer,
+		/\.conv-list\.pinned \.conv-item\.new-group \{[^}]*top: 0;[^}]*bottom: auto;/,
+		"lifted, it pins to the head"
+	);
+	// The scrollers are still the list's alone: the search row and the switch
+	// line are the drawer's own children, outside `nav.conv-list`.
+	assert.match(drawer, /<nav class="conv-list"/);
+	assert.equal((drawer.match(/overflow-y: auto/g) ?? []).length, 0, "the sheet scrolls nothing");
+});

@@ -101,10 +101,12 @@
 	$: rows = tab === LYRA ? lyra : people
 	/** **The list the drawer draws on a phone** (the owner's ask, 2026-10-05): the
 	 *  standing rows the other way up — oldest first, so the newest chat stands
-	 *  nearest the thumb (`lib/rooms.js::thumb_rows`, the doors keeping the floor)
-	 *  — and it opens at that floor (`lib/pin.js`). A desk keeps `rows` as they
-	 *  are; the search's answers and the group picker do not come through here at
-	 *  all (`listed` below), because a finding is not a place. */
+	 *  nearest the thumb (`lib/rooms.js::thumb_rows`; her fresh-thread row keeps
+	 *  the floor, and `New group chat` leaves it for the head — the sheet's own
+	 *  `.pinned` rules below) — and it opens at that floor (`lib/pin.js`). A desk
+	 *  keeps `rows` as they are; the search's answers and the group picker do not
+	 *  come through here at all (`listed` below), because a finding is not a
+	 *  place. */
 	$: standing = $phone ? thumb_rows(rows) : rows
 
 	// ── Leaving the chat you are in ─────────────────────────────────────
@@ -313,11 +315,21 @@
 	 *  corner sits over the list's top: the search row pays it sideways
 	 *  (`.notch-clear`, `.sidebar-top`) and the row right under it is the one the
 	 *  crescent reaches — so it takes the same class, and the two read as one edge.
-	 *  It is the **first row of whatever list is up**, which is why this is asked
-	 *  here and worn by both writers (`ConvRow` and the fresh rows). On a desk
+	 *
+	 *  **It is the row that stands first on the screen, never the first the array
+	 *  holds.** On a phone the list is turned over and People's group door is
+	 *  lifted to the head (`class:pinned`), so the row under the crescent is the
+	 *  door — and the first chat, now a row lower, pays nothing (owner,
+	 *  2026-10-05: *the new group chat button, when placed at the top, needs the
+	 *  gear control instead of the first element in the chat*). Her tab, the
+	 *  search's answers and every desk dodge at `i === 0`, where the first drawn
+	 *  row really is the first on screen. Which is why this is asked here and
+	 *  worn by both writers of a row (`ConvRow` and the fresh rows). On a desk
 	 *  nothing dodges: the drawer is the screen's left edge and the gear's corner
 	 *  is tavla's right one (`corner`, `@stores/registry`). */
-	const notch_head = (i) => $phone && i === 0
+	const notch_head = (row, i) => $phone && (door_lifted ? !!row?.group : i === 0)
+	/** Is People's group door standing at the head of the list? (`pinned`, below) */
+	$: door_lifted = pinned && listed.some((row) => row?.group)
 </script>
 
 <!-- **The machine stays parked** — and that is the test the doctrine asks
@@ -328,7 +340,7 @@
      berth, where it takes no taps (`Machine.svelte`) and the ask is the wrong
      one. So the list is **furniture** and pays the notch: on a phone the head
      row and the row right under it, sideways (`.sidebar-top` and the list's
-     first row, `notch_head`). On a desk the drawer is the screen's left
+     head row, `notch_head`). On a desk the drawer is the screen's left
      edge and the gear's corner is tavla's right one (`corner`,
      `@stores/registry`), so nothing here pays anything. -->
 <aside class="sidebar" class:serration-pad={!$phone}>
@@ -361,7 +373,7 @@
 			on:keydown={on_search_key}
 		/>
 	</div>
-	<nav class="conv-list" use:pin={{ on: pinned, key: tab }}>
+	<nav class="conv-list" class:pinned={pinned} use:pin={{ on: pinned, key: tab }}>
 		{#if group_picking}
 			<!-- **The group door's picker** takes the list's place, the way the
 			     search's answers do: one list, one answer. It picks people, and its
@@ -408,7 +420,7 @@
 					class="conv-item"
 					class:active={hit.id === $current_id}
 					class:cursor={i === cursor}
-					class:notch-clear={notch_head(i)}
+					class:notch-clear={notch_head(hit, i)}
 					role="button"
 					tabindex="0"
 					title={hit.title}
@@ -487,7 +499,7 @@
 						faces={faces_of(others(r.conv.members, $me$), $people$.list)}
 						assistant={$assistant_name}
 						active={r.conv.id === $current_id}
-						notch_clear={notch_head(i)}
+						notch_clear={notch_head(r, i)}
 						on_open={() => open(r.conv.id)}
 					/>
 				{:else}
@@ -510,7 +522,7 @@
 					     still say is that it is not one. -->
 					<div
 						class="conv-item fresh"
-						class:notch-clear={notch_head(i)}
+						class:notch-clear={notch_head(r, i)}
 						class:new-thread={r.draft}
 						class:new-group={r.group}
 						class:active={door_lit(r, $room, $current_id, $me$)}
@@ -553,7 +565,9 @@
 	   own new-thread row at the Lyra tab's (`lib/rooms.js::lyra_rows` — the box
 	   is a place to work, many threads, and this row is where another begins) and
 	   `New group chat` at People's (`people_rows`). One rule, both floors, so
-	   the two tabs read alike.
+	   the two tabs read alike — **on a desk, and on a phone for her row alone**:
+	   a phone lifts `New group chat` to the head under the search (`.pinned`,
+	   below), because it begins a picker and the foot belongs to the chats.
 
 	   **A door, not a thread** (the owner's ask, 2026-10-02): both wear a mark
 	   and a name in the shape of a row that is a chat, and neither is one — there
@@ -568,6 +582,64 @@
 		margin-top: auto;
 		outline: 1px dashed var(--border, #526980);
 		outline-offset: -1px;
+		/* **A door is not a chat, so it does not scroll with them** (owner,
+		   2026-10-05: *the new chat with Lyra shouldn't scroll with everything
+		   else*). The list is the scroller (`index.scss`, `.conv-list`) and a
+		   door is the drawer's own furniture standing at its foot — pinned to
+		   the scrollport's own edge, it stays where the hand left it while the
+		   chats run past it, and its static position is still the foot the auto
+		   margin puts it at, so a list shorter than the column looks untouched.
+		   The ground is the drawer's own (`--background-alt`, `.sidebar`'s): a
+		   row that stays put while rows move under it must not let them read
+		   through it. A phone lifts the group door to the head and pins it to
+		   that edge instead (the `.pinned` rules below). */
+		position: sticky;
+		bottom: 0;
+		background: var(--background-alt, #1a242f);
+	}
+
+	/* **The chats stack up from the floor on a touch device** (`.pinned`, the
+	   same flag `lib/pin.js` opens the list with). The list is turned over
+	   (`lib/rooms.js::thumb_rows`) so the newest chat is the last row — but the
+	   doors below carry their own `margin-top: auto`, which puts the free space
+	   *between* the chats and them: a household of three drew its three rows at
+	   the top of a tall empty list, with `New group chat` alone at the foot, and
+	   the chat the thumb reached for as far from it as it was before the turn
+	   (owner, 2026-10-05, looking at exactly that screen). So the auto margin
+	   moves to the row that is drawn first and the doors give theirs up: the
+	   whole block — chats, then the doors at their own floor — sits at the foot,
+	   and the space that is left is above it, where the older chats are.
+
+	   The first-drawn row is where an auto margin is *safe* to put it: with no
+	   free space it resolves to zero and the list scrolls like any other, which
+	   is the one thing `justify-content: flex-end` gets wrong (it leaves the
+	   overflowing rows above the top edge, unreachable).
+
+	   **And the group door itself goes up under the search** (the owner's next
+	   look at the same screen, 2026-10-05: *new group chat needs to move to the
+	   top now, on touchscreens only, under search* — and only that one: *I said
+	   the new group chat button NOT the new chat with Lyra button*). On a phone
+	   the foot is the one place a finger is, and it belongs to the chats — and
+	   `New group chat` begins a *picker*, which is a heavier thing to hit while
+	   reaching for a row. Her fresh-thread row is the opposite case: on her tab
+	   it is the begin a hand actually reaches for, so it keeps the foot it has
+	   always had, as the last row the chats run into. Only the group door gets
+	   `order: -1`; both keep `margin-top: 0` so the free space stays the one
+	   above the chats (`justify-content` is never asked, for the reason above). */
+	:global(main.tavla) .sidebar .conv-list.pinned > :global(:first-child) {
+		margin-top: auto;
+	}
+
+	:global(main.tavla) .sidebar .conv-list.pinned .conv-item.new-thread,
+	:global(main.tavla) .sidebar .conv-list.pinned .conv-item.new-group {
+		margin-top: 0;
+	}
+
+	:global(main.tavla) .sidebar .conv-list.pinned .conv-item.new-group {
+		order: -1;
+		/* …and it pins to the head it was lifted to, not to the foot it left. */
+		top: 0;
+		bottom: auto;
 	}
 
 	/* A list not yet answered is a pulse, not a sentence (`docs/ui/plan.md`
@@ -597,7 +669,7 @@
 		min-width: 0;
 		box-sizing: border-box;
 		margin: 0;
-		padding: 0.35rem 0.55rem;
+		padding: 0.45rem 0.65rem;
 		font: inherit;
 		font-size: 0.85rem;
 		color: inherit;

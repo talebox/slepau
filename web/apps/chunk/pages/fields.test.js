@@ -16,6 +16,7 @@ import {
 	next_level,
 	parents_of,
 	patch_of,
+	PUBLIC_HINT,
 	rejection_of,
 	row_title,
 	same_fields,
@@ -389,8 +390,11 @@ test("the share picker offers the names the rows hold, plus public and free text
 		}).map((o) => o.name),
 		["public"],
 	)
-	// `public` earns its honest line, and nothing else does
-	assert.match(options.find((o) => o.name === "public").hint, /page\/<id>/)
+	// `public` earns its honest line, and nothing else does — a link is all it
+	// answers to, said once (the rail's own "Copy Static Page Link" is where
+	// the link comes from, `Edit.svelte`, and the picker does not repeat it).
+	assert.equal(options.find((o) => o.name === "public").hint, PUBLIC_HINT)
+	assert.equal(PUBLIC_HINT, "Anyone with the link")
 	assert.equal(options.find((o) => o.name === "nina").hint, undefined)
 	// Filtered by what is typed …
 	assert.deepEqual(

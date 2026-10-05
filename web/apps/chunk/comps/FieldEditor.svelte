@@ -749,6 +749,7 @@
 		opacity: 0.7;
 		padding: 0 0.1em;
 		font-size: 1em;
+		margin: 0;
 	}
 	.chip.add {
 		opacity: 0.6;
@@ -763,6 +764,7 @@
 	/* The share chip's level control: a real button, so a thumb can cycle it
 	   (r → w → a). It sits where the `×` sits on a parent chip, one tap each. */
 	.chip-level {
+		margin: 0;
 		background: none;
 		border: none;
 		color: inherit;

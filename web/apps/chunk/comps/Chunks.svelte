@@ -31,6 +31,7 @@
 
 <style>
 	.chunk-container {
+		padding: 12px;
 		padding-bottom: 40vh;
 		padding-bottom: 40lvh;
 	}

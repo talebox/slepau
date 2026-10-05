@@ -129,7 +129,7 @@
 			     shape drawn dashed, the plus where a card's picture would be. The
 			     shape is the invitation; the label is for those who cannot see it
 			     (`docs/ui/plan.md`). -->
-			<div style="gap: 20px;" class="grid-r">
+			<div style="gap: 20px; padding: 12px" class="grid-r">
 				<button
 					class="ghost"
 					on:click={on_add}

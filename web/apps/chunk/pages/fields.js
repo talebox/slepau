@@ -317,7 +317,7 @@ const row_people = (row) => {
  *  public note answers to at `/page/<id>` (the rail's "Copy Static Page
  *  Link"), and nothing else. */
 export const PUBLIC_HINT =
-	"Anyone with the link — the rail's “Copy Static Page Link” (/page/<id>) answers for it"
+	"Anyone with the link"
 
 /**
  * **The names the share picker offers** (`docs/notes.md`, "The touch

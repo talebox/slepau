@@ -180,7 +180,11 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 - **Browser push** — the browser is the guest door; a connected tab already hears
   pings. The *open tab's* half — title count, favicon dot, a Web Notification
   where the browser allows one and the tab is hidden — landed with the chat row
-  (`docs/tavla.md` §6, `web/apps/tavla/lib/{notices,tab}.js`).
+  (`docs/tavla.md` §6, `web/apps/tavla/lib/{notices,tab}.js`), and its ask is
+  now deliberate and once (`web/apps/tavla/lib/alerts.js`, the account page's
+  switch): the tab reads the browser's real permission, a denial is said, and
+  **only a desktop browser is a target** — a phone browser needs TLS and a
+  service worker, so on a phone the voice is the app's.
 
 ## Testing — cost-ordered
 

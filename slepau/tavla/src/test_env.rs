@@ -105,7 +105,14 @@ fn node_public() -> [u8; 32] { common::wire::WireKey::from_bytes(NODE_SEED).publ
 /// An [`AppState`] for the doors that ask for one: no node key (saves stay
 /// file-only), no upstream, nothing running and nothing remembered. A test
 /// that wants a spine, a turn or a client id installs its own over this.
+///
+/// Takes this process's own home first: the doors these states drive save
+/// transcripts (`crate::config::data_dir`, the home plus `tavla/`) and record
+/// a dial (`common::knobs::record`, `<home>/knobs.state.json`), and one
+/// process per test under nextest means a call per fixture is a home per test.
 pub fn state() -> AppState {
+	// FIXME: Audit that the environment access only happens in single-threaded code.
+	common::test_env::log_db();
 	let config = crate::config::AppConfig::default();
 	AppState {
 		client: crate::config::build_http_client(&config),

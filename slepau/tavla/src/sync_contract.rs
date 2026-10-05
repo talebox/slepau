@@ -106,6 +106,10 @@ pub(super) fn pings() -> broadcast::Receiver<ResourceMessage> {
 }
 
 async fn rig(bodies: Bodies, gate: Arc<Semaphore>) -> AppState {
+	// This process's own home, emptied: the tests below save rooms under
+	// `crate::config::data_dir` — `common::home::local("tavla")` plus a name —
+	// and record a dial under `<home>/knobs.state.json`.
+	common::test_env::log_db();
 	let upstream = serve_router(
 		Router::new()
 			.route("/v1/chat/completions", post(next_body))

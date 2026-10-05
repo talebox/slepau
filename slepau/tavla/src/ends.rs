@@ -895,6 +895,10 @@ mod tests {
 	/// the conversation — and somebody else's chat is a 404, never a 403.
 	#[tokio::test]
 	async fn an_export_is_the_transcript_as_a_download() {
+		// The home first: `saved` below writes a transcript under
+		// `crate::config::data_dir`, which is read before `test_env::state`
+		// would take this process's own.
+		common::test_env::log_db();
 		let user = "export_tester";
 		let id = saved(user, "the lake photo please");
 		let state = crate::test_env::state();

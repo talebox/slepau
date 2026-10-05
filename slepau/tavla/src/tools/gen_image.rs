@@ -714,6 +714,10 @@ mod tests {
 
 	#[test]
 	fn a_drawing_binding_that_cannot_draw_says_so() {
+		// This process's own home, emptied, before the first `knobs::record`:
+		// the dial lands in `<home>/knobs.state.json`, and under `cargo test`
+		// that home is the developer's dev lane unless the test takes its own.
+		common::test_env::log_db();
 		let params = GenImageParams {
 			prompt: "a cat".into(),
 			aspect: "square 1:1".into(),
@@ -748,6 +752,7 @@ mod tests {
 	/// PNG frame it scraped must land as the user's media record.
 	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 	async fn comfy_frames_land_as_images() {
+		common::test_env::log_db();
 		let comfy = TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let comfy_addr = comfy.local_addr().unwrap();
 		tokio::spawn(async move {

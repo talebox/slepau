@@ -710,6 +710,9 @@ mod tests {
 
 	#[test]
 	fn test_run_writes_png() {
+		// This process's own home, emptied: the chart below lands under
+		// `crate::config::data_dir`, the home plus a name.
+		common::test_env::log_db();
 		let out = run(
 			json!({"data": {"Mon": 5, "Tue": 7}, "kind": "bar", "title": "T", "ylabel": "Sales", "format": "png"}),
 			&Default::default(),
@@ -727,6 +730,7 @@ mod tests {
 
 	#[test]
 	fn test_run_writes_svg() {
+		common::test_env::log_db();
 		let out = run(
 			json!({"data": {"a": 1, "b": 2}, "kind": "pie", "format": "svg", "theme": "dark"}),
 			&Default::default(),
@@ -783,6 +787,7 @@ mod tests {
 
 	#[test]
 	fn test_default_format_is_adaptive_svg() {
+		common::test_env::log_db();
 		let out = run(
 			json!({"data": {"🌞 Mon": 5, "Tue": 7}, "kind": "bar", "title": "Emoji 📊"}),
 			&Default::default(),

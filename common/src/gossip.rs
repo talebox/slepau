@@ -1067,11 +1067,7 @@ mod tests {
 	fn wants_name_the_missing_and_a_pocket_delivery_fills_them() {
 		let dir = crate::test_env::TmpDir::new("common_gossip", "pool");
 		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("POOL_FOLDER", dir.join("pool")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_FAMILY", dir.join("family.k")) };
-		// FIXME: Audit that the environment access only happens in single-threaded code.
-		unsafe { std::env::set_var("K_NODE", dir.join("node.k")) };
+		unsafe { std::env::set_var("TALEBOX_DATA", dir.path()) };
 		let pool = crate::init::pool().expect("a fresh pool opens");
 
 		let plain = br#"{"note": "the packing list, all of it"}"#;

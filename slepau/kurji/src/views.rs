@@ -2914,6 +2914,9 @@ mod tests {
 	/// is already built is not work.
 	#[tokio::test]
 	async fn facts_mine_prewarms_the_thumb_rung_its_attic_cells_ask() {
+		// This process's own home, emptied: the prewarm writes an artifact
+		// under `<home>/cache/kurji` (`VersionReference::path_out`).
+		crate::test_env::init();
 		use crate::db::Media;
 
 		let db = test_db();

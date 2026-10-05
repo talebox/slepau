@@ -1160,7 +1160,40 @@ impl Heads {
 		Ok(out)
 	}
 
+	/// The dataset's high-water, **in whichever of the two readings it has**.
+	///
+	/// For an owner dataset that is the anti-rollback **floor**: the sequence
+	/// no later snapshot may land at or below ([`Heads::accept_locked`])
+	/// — read from `high.json`, and rebuilt from the believable heads when
+	/// that file is missing, torn, or sits in the reserved band.
+	///
+	/// A **release channel** has no floor to report: anyone can carrier-sign
+	/// a head, so a monotonic mark would be a stranger's to move, and the
+	/// ordering is the root-signed document inside the head
+	/// ([`is_channel_dataset`], `docs/talebox_release.md`). What a channel
+	/// *has* is a **position** — the newest believable head on disk, the
+	/// same number [`Heads::accept_next`] walks past to hand the next
+	/// publish its sequence — so that is the honest answer, and `high.json`
+	/// is not consulted for one: a box that ran an older build left a number
+	/// in it that nothing advances, and reading it is how a caller got a
+	/// stale lie. A channel with no believable head at all is seq 0, the
+	/// silence every caller's `> 0` filter keeps.
 	pub fn high_water(&self, dataset: &str) -> PoolResult<HighWater> {
+		if is_channel_dataset(dataset) {
+			return Ok(
+				self
+					.latest(dataset)?
+					.map(|s| HighWater {
+						seq: s.head.seq,
+						key_epoch: s.head.key_epoch,
+						// A channel keeps no per-author floor either: a carried
+						// head's marks are unchecked by design, so reporting them
+						// as coverage would be the same lie moved to a new field.
+						marks: Marks::default(),
+					})
+					.unwrap_or_default(),
+			);
+		}
 		let path = self.high_path(dataset);
 		// Only "not there yet" reads as a fresh dataset. Anything else — a
 		// permissions error, a dying disk — must error, or the anti-rollback

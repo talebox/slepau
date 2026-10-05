@@ -68,6 +68,10 @@ serves the newest believable document; a `high.json` an older build may
 have left in a `release_*` folder is not the channel's sequence — read
 the document, never that file (`pool/src/release.rs`,
 `pool/src/tests.rs`: a stranger's head at `u64::MAX` wedges nothing).
+`Heads::high_water` reads no file for a channel either: with no floor to
+report it answers the channel's **position** — the newest believable head
+on disk — so a beacon or a status row that asks it gets a true number
+instead of a stale one.
 The head's blob is a `SignedRelease` — a JSON document, root-signed:
 
 ```jsonc

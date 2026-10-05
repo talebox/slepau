@@ -830,15 +830,18 @@ async fn a_reconnect_asks_for_exactly_what_moved() {
 	);
 }
 
-/// **A channel head rides the beacon like any other.** A `release_*`
-/// dataset keeps no high-water — a channel's rollback protection is the
-/// root-signed document inside its head, so `Heads::accept_locked`'s
-/// channel arm returns before the write — and a beacon that read
-/// `high.json` anyway advertised 0 on a fresh pool, dropping the channel
-/// from the map entirely, or a stale number a box that ran an older build
-/// had left on disk. [`Node::heard`] only answers for the datasets a
-/// peer's beacon names, so either way a channel's heads never crossed the
-/// wire. This is the re-sync the bug cost.
+/// **A channel head rides the beacon like any other, off one road.** A
+/// `release_*` dataset keeps no high-water *floor* — a channel's rollback
+/// protection is the root-signed document inside its head, so
+/// `Heads::accept_locked`'s channel arm returns before the write — and
+/// [`Heads::high_water`] answers it with the **position** it does have: the
+/// newest believable head on disk. [`Node::high_waters`] therefore asks the
+/// one question of every dataset. A beacon that read `high.json` instead
+/// advertised 0 on a fresh pool, dropping the channel from the map
+/// entirely, or a stale number a box that ran an older build had left on
+/// disk. [`Node::heard`] only answers for the datasets a peer's beacon
+/// names, so either way a channel's heads never crossed the wire. This is
+/// the re-sync the bug cost.
 #[test]
 fn a_channel_head_rides_the_beacon_like_any_other() {
 	let (mut a, mut b) = (Box_::new("channel_a"), Box_::new("channel_b"));
@@ -865,17 +868,18 @@ fn a_channel_head_rides_the_beacon_like_any_other() {
 	na.heads.accept(&at(3)).unwrap();
 	nb.heads.accept(&at(5)).unwrap();
 
-	// The premise, and the whole bug: a channel never keeps a high-water.
+	// The premise: a channel never keeps a `high.json`, and the pool's
+	// number for it is the newest believable head — the same reading the
+	// beacon takes, because it is the same call.
 	assert_eq!(
 		na.heads.high_water("release_stable").unwrap().seq,
-		0,
-		"a channel's accept never writes high.json"
+		3,
+		"a channel's answer is its newest believable head, not a file"
 	);
 	assert_eq!(
 		na.beacon().heads.get("release_stable").copied(),
 		Some(3),
-		"the beacon advertises the channel's newest head, not a high-water \
-		 that isn't there"
+		"the beacon advertises the channel's newest head, off the one road"
 	);
 
 	// …so a peer ahead on the channel answers with its newer head. Before
@@ -903,6 +907,11 @@ fn a_channel_head_rides_the_beacon_like_any_other() {
 		br#"{"seq":2}"#,
 	)
 	.unwrap();
+	assert_eq!(
+		na.heads.high_water("release_stable").unwrap().seq,
+		3,
+		"a legacy channel high-water is not the channel's number"
+	);
 	assert_eq!(
 		na.beacon().heads.get("release_stable").copied(),
 		Some(3),

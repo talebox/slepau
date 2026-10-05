@@ -407,6 +407,12 @@ where
 							// The whoami probe gated the drain, so by the time the queue
 							// is home the journal knows whose it is and `held()` offers
 							// this device's own writes alongside what it carries.
+							//
+							// `held()`, not `held_for`: the asker here is the box, not
+							// a person (`Journal::held` says which of its two offers
+							// this is), and this inventory is what stops the box handing
+							// the same entries back. The filtered call is the box's own
+							// answer, where the asker *is* a person — `union/pickup`.
 							let offer = Offer {
 								dataset: String::new(),
 								held: self.journal.held(),
@@ -558,6 +564,10 @@ where
 				// Deliver: everything we now hold, post-pickup. The
 				// dataset name is the node's own, learned from the
 				// pickup — or "", which the node ignores.
+				//
+				// `held()` again, and for the same reason as the pickup leg:
+				// the asker is the box, which asks for what it lacks out of
+				// what we just named.
 				let offer = Offer {
 					dataset: self.union_dataset.clone(),
 					held: self.journal.held(),

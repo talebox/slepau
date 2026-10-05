@@ -19,6 +19,12 @@
 //! they disagree and the write they disagree about is the one that got
 //! through. What is different here is only *who carried it*.
 //!
+//! **A carried write is a whole value or a patch**, and a patch is
+//! assembled by [`socket::assemble_patch`] — the one assembly the socket's
+//! own `Chunk::Patch` arm calls — so a field edit a phone made at a
+//! campsite lands here exactly as the same edit sent over a socket would:
+//! same assembly, same base, same conflict copy. One path, two entrances.
+//!
 //! ## What the token used to do, and what does it now
 //!
 //! On a socket, the token is what says who is writing. On this path there
@@ -98,16 +104,42 @@ impl Relay {
 	}
 }
 
-/// `chunks/<id>/value`, or nothing this pen has an answer for.
+/// What a carried write's resource names — the two shapes a note has a door
+/// for, and nothing else this pen has an answer for.
+#[derive(Clone, Copy, Debug)]
+enum Carried {
+	/// `chunks/<id>/value` — the note's text, whole.
+	Value(ChunkId),
+	/// `chunks/<id>/patch` — the fields an editor changed, assembled where
+	/// the note lives ([`crate::socket::assemble_patch`]).
+	Patch(ChunkId),
+}
+
+impl Carried {
+	/// The note either shape names.
+	fn id(self) -> ChunkId {
+		match self {
+			Carried::Value(id) | Carried::Patch(id) => id,
+		}
+	}
+}
+
+/// **A carried entry is a whole value, or a patch, assembled here, where the
+/// note lives** — `chunks/<id>/value` or `chunks/<id>/patch`, and nothing
+/// else this pen has an answer for.
 ///
 /// The same three segments `socket::dispatch` splits a write's resource
 /// into, checked here because a carried entry's resource was written by
-/// somebody else's journal and has crossed a node to get here.
-fn chunk_id(resource: &str) -> Result<ChunkId, String> {
+/// somebody else's journal and has crossed a node to get here. A patch is as
+/// much a write as a value — the web and the app write fields, never text
+/// (`docs/notes.md`, "Writes are field-shaped") — so it is assembled by the
+/// same function the socket's own patch door calls, and not by a second
+/// assembly here.
+fn chunk_id(resource: &str) -> Result<Carried, String> {
 	let refuse = || {
 		format!(
-			"'{resource}' isn't a chunk's value, so there is nothing here to \
-			 write it to. Nothing was changed."
+			"'{resource}' isn't a chunk's value or patch, so there is nothing \
+			 here to write it to. Nothing was changed."
 		)
 	};
 	let mut res = resource.split('/');
@@ -118,10 +150,12 @@ fn chunk_id(resource: &str) -> Result<ChunkId, String> {
 		.next()
 		.and_then(|id| id.parse::<ChunkId>().ok())
 		.ok_or_else(refuse)?;
-	if res.next() != Some("value") || res.next().is_some() {
-		return Err(refuse());
-	}
-	Ok(id)
+	let shape = match (res.next(), res.next()) {
+		(Some("value"), None) => Carried::Value(id),
+		(Some("patch"), None) => Carried::Patch(id),
+		_ => return Err(refuse()),
+	};
+	Ok(shape)
 }
 
 /// **May `user` read `resource`, as this pen answers it** — one function,
@@ -142,10 +176,10 @@ fn chunk_id(resource: &str) -> Result<ChunkId, String> {
 /// somebody's pocket, from a journal this box did not write — the one
 /// place a guess would be cheapest is the one place it costs the most.
 pub(crate) fn readable(db: &LockedAtomic<DB>, user: &str, resource: &str) -> bool {
-	let Ok(id) = chunk_id(resource) else {
+	let Ok(carried) = chunk_id(resource) else {
 		return false;
 	};
-	db::read(db).get_chunk(id, user).is_some()
+	db::read(db).get_chunk(carried.id(), user).is_some()
 }
 
 /// chunk's word for what it did, in the word the carrier's journal acks
@@ -205,7 +239,27 @@ impl Intake for Relay {
 	) -> Result<Took, common::error::Error> {
 		// `Invalid`, not `Refused`: a resource this pen has no shape for is
 		// not a state that could change on the next round.
-		let id = chunk_id(&entry.resource).map_err(common::error::Error::Invalid)?;
+		let carried = chunk_id(&entry.resource).map_err(common::error::Error::Invalid)?;
+		let id = carried.id();
+		// **One assembly path, two entrances.** A value arrives whole and
+		// `applied` stays `None`; a patch is assembled by the same
+		// [`socket::assemble_patch`] the socket's own patch door calls, here
+		// at the pen the pocket carried it to, and rides as the value it
+		// makes — with the base the *patch* names as the one it is judged
+		// against, and the entry's own base kept for the proof. A carried
+		// patch therefore gets a socket patch's treatment exactly: same
+		// assembly, same base, same conflict copy.
+		let (applied, base) = match carried {
+			Carried::Value(_) => (None, entry.base.clone()),
+			Carried::Patch(id) => {
+				let (value, base) =
+					socket::assemble_patch(&self.db, user, id, &entry.value, entry.base.as_deref())
+						// A no from the assembly is the pen's no, in the pen's own
+						// words: the carrier keeps the entry either way.
+						.map_err(common::error::Error::Refused)?;
+				(Some(value), base)
+			},
+		};
 		// A relayed write came off no socket of ours, so there is no echo to
 		// suppress: a fresh context notifies everybody, this box included,
 		// which is what a write nobody here is holding a connection for
@@ -225,14 +279,17 @@ impl Intake for Relay {
 				// would verify against nothing.
 				resource: entry.resource.clone(),
 				value: entry.value.clone(),
-				// A carried entry is a whole value: a patch would have to be
-				// assembled where the note lives, and that is the pen's own
-				// door (`crate::db::dbchunk::Patch`).
-				applied: None,
+				// What the note becomes: nothing for a whole value, and the note
+				// a carried patch assembles to for a patch.
+				applied,
 				op: Some(entry.op.clone()),
-				base: entry.base.clone(),
-				// A carried entry is a whole value, so its base is on the entry
-				// and the two are one.
+				// A whole value's base is the entry's; a patch names its own
+				// inside its fields, and that is what the write is judged
+				// against.
+				base,
+				// What the author signed: the entry's own base, whole value or
+				// patch alike — the proof covers what rode in the pocket, not
+				// what it assembles to here.
 				signed_base: entry.base.clone(),
 				device: entry.device.clone(),
 				sig: entry.sig.clone(),
@@ -575,6 +632,128 @@ mod tests {
 			.unwrap();
 		assert_eq!(took.outcome, client::journal::Outcome::Applied);
 		assert!(value_of(&db, id).contains("tent"));
+	}
+
+	// ── a patch, the second shape a carried entry has ─────────────
+
+	/// **A carried field edit lands as its author's edit.** A patch names
+	/// its base *inside* its own fields, so the entry it rode in carries
+	/// `base: None` and that is what the device signed; the write is judged
+	/// against the base the patch names. One assembly, two entrances — this
+	/// is the cargo's, and it is the same function the socket's patch arm
+	/// calls.
+	#[test]
+	fn a_carried_patch_lands_as_its_authors_edit() {
+		let (db, relay) = owner();
+		let key = device_of("john");
+		let id = seed_id(&db);
+		let base = base_of(&db, id);
+		let mut entry = Entry {
+			op: "babab_dabab".into(),
+			resource: format!("chunks/{id}/patch"),
+			value: serde_json::json!({
+				"body": "tent\n",
+				"base": base,
+			})
+			.to_string(),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		entry.sign(&key);
+		assert_eq!(entry.base, None, "a patch names its base in its fields");
+
+		let took = relay.take("lusab-babad", "john", &entry).unwrap();
+		assert_eq!(took.outcome, client::journal::Outcome::Applied);
+		let value = value_of(&db, id);
+		assert!(value.contains("tent"), "the edit is the note now: {value}");
+		assert!(
+			value.contains("share: nina r"),
+			"and the block nobody edited survived: {value}"
+		);
+		assert_eq!(
+			db.rlock().op_seen("john", "babab_dabab").unwrap().id,
+			id,
+			"the ring remembers it under the author's name, patch or not"
+		);
+	}
+
+	/// **A carried patch never becomes a birth by accident.** The patch
+	/// names a base, so it can only be an edit: the note it edits is not
+	/// here, and the pen says so by name. The carrier keeps the entry — a
+	/// refusal is never a silent drop.
+	#[test]
+	fn a_carried_patch_for_a_note_this_box_does_not_have_is_refused() {
+		let (db, relay) = owner();
+		let key = device_of("john");
+		let unmade: ChunkId = "lusab-babad".parse().unwrap();
+		let mut entry = Entry {
+			op: "babab_dabab".into(),
+			resource: format!("chunks/{unmade}/patch"),
+			value: serde_json::json!({
+				"title": "Notes",
+				"body": "tent\n",
+				"base": fnv1a("a version this box never held").to_string(),
+			})
+			.to_string(),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		entry.sign(&key);
+
+		let err = relay.take("lusab-babad", "john", &entry).unwrap_err();
+		assert_eq!(err.kind(), common::error::Kind::Refused);
+		assert!(
+			err.to_string().contains("NotFound"),
+			"the edit door's own word for a note that isn't there: {err}"
+		);
+		assert!(
+			db.rlock().get_chunk_(unmade).is_none(),
+			"nothing was created — a carried edit is not a birth"
+		);
+		assert!(!relay.seen("john", "babab_dabab"), "and the op is unspent");
+	}
+
+	/// **What a carried entry's resource may name, as the rule now stands.**
+	/// Two shapes and only two: the note's value, whole, and the fields an
+	/// editor changed, assembled at the pen it was carried to. Everything
+	/// else is refused in the one sentence a carrier reads — and keeps
+	/// holding.
+	#[test]
+	fn a_carried_resource_names_a_value_or_a_patch_and_nothing_else() {
+		let (db, relay) = owner();
+		let id = seed_id(&db);
+		for resource in [format!("chunks/{id}/value"), format!("chunks/{id}/patch")] {
+			assert!(
+				chunk_id(&resource).is_ok(),
+				"'{resource}' is a write a note has a door for"
+			);
+			assert!(
+				relay.readable("john", &resource),
+				"the same rule answers for both shapes — {resource}"
+			);
+		}
+		assert!(
+			!relay.readable("anna", &format!("chunks/{id}/patch")),
+			"a patch is no more public than the note it patches"
+		);
+		let refused: Vec<String> = vec![
+			String::new(),
+			"chunks".into(),
+			format!("chunks/{id}"),
+			format!("chunks/{id}/value/diff"),
+			format!("chunks/{id}/history"),
+			format!("chunks/{id}/patch/extra"),
+			"chunks/not-an-id/value".into(),
+			"media/babab-babab/value".into(),
+		];
+		for resource in refused {
+			let why = chunk_id(&resource).unwrap_err();
+			assert!(
+				why.contains("isn't a chunk's value or patch"),
+				"{resource}: {why}"
+			);
+			assert!(why.contains("Nothing was changed."), "{resource}: {why}");
+		}
 	}
 
 	// ── the offering end: what this box will hand a pocket ─────────────

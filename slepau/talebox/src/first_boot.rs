@@ -992,34 +992,42 @@ fn ensure_escrow(pool: &Pool) -> PoolResult<()> {
 /// ceremony, not whoever races to a URL. After this, every account enters
 /// through an invite.
 ///
+/// The account lands in **auth's spine** (`<home>/auth.spine.redb`),
+/// through the same mutation path every auth door uses: on a box with no
+/// world yet the empty one is adopted ([`auth::db::spine::adopt`], the
+/// same one-time import a service boot runs), and
+/// [`auth::db::DBAuth::new_user`] then commits the roster row and its
+/// fact in one durable transaction. Nothing writes a
+/// `<home>/auth.db.json` any more; the next boot's
+/// [`auth::db::spine::boot`] simply loads what this left.
+///
 /// Same TTY rule as the escrow: non-interactive refuses with instructions
-/// rather than minting an account nobody named. Quiet when auth's DB
+/// rather than minting an account nobody named. Quiet when auth's spine
 /// already holds a super — which is every boot after the first — or when
-/// auth's spine finished its import: from then on the spine is the truth
-/// and a db.json written here would be ignored, even if a crash before
-/// the first seal took the set-aside savefile and left no pool head.
+/// the pool holds a sealed head: recovery brings the family back, super
+/// included, so there is nothing to invent here.
 fn ensure_super(pool: &Pool) -> PoolResult<()> {
 	let conf = auth::serve::conf();
-	if common::spine::initialized_at(&auth::db::spine::path(conf)) {
-		return Ok(());
-	}
-	let path = Path::new(conf.db_path.as_str());
-	let mut db: auth::db::DBAuth = if path.is_file() {
-		let text = std::fs::read_to_string(path)
-			.map_err(|err| PoolError::Io(format!("Reading {}: {err}", path.display())))?;
-		serde_json::from_str(&text).map_err(|err| {
-			PoolError::Refused(format!(
-				"Your people file at {} doesn't parse: {err}",
+	let path = auth::db::spine::path(conf);
+
+	// The spine is the truth once it holds a world. `initialized_at` is the
+	// cheap probe a set-up box pays for: no file is created, and redb's
+	// lock is held only for the read.
+	let mut db = if common::spine::initialized_at(&path) {
+		let spine = auth::db::spine::Spine::open(&path).map_err(|err| {
+			PoolError::Io(format!(
+				"Couldn't open auth's spine at {}: {err}",
 				path.display()
 			))
-		})?
+		})?;
+		auth::db::spine::load(spine)
 	} else {
-		// No file, but the pool holds a sealed copy: recovery brings the
-		// family back, super included — nothing to invent here.
+		// No world yet. A sealed pool head means recovery brings the family
+		// back, super included — nothing to invent here.
 		if pool.latest_head(conf.pool_dataset).ok().flatten().is_some() {
 			return Ok(());
 		}
-		Default::default()
+		auth::db::DBAuth::default()
 	};
 	if db.has_super() {
 		return Ok(());
@@ -1034,6 +1042,22 @@ fn ensure_super(pool: &Pool) -> PoolResult<()> {
 				.into(),
 		));
 	}
+
+	// A fresh box has no spine to commit into yet: adopt the empty world on
+	// the first valid account, never before, so a refusal at the prompt
+	// leaves no half-finished truth behind. A world that finished its import
+	// without ever minting a super (`db.spine()` is already `Some`) needs no
+	// second import — the commit below lands in it.
+	let mut pending = if db.spine().is_none() {
+		Some(auth::db::spine::Spine::open(&path).map_err(|err| {
+			PoolError::Io(format!(
+				"Couldn't open auth's spine at {}: {err}",
+				path.display()
+			))
+		})?)
+	} else {
+		None
+	};
 
 	println!();
 	println!("Who's the superuser?");
@@ -1051,12 +1075,14 @@ fn ensure_super(pool: &Pool) -> PoolResult<()> {
 			}
 			println!("Those two don't match, once more.");
 		};
+		if let Some(spine) = pending.take() {
+			auth::db::spine::adopt(&mut db, spine);
+		}
 		match db.new_user(&user, &pass, auth::user::Role::Super) {
 			Ok(()) => break,
 			Err(err) => println!("{}", refusal(&err)),
 		}
 	}
-	save_auth_db(path, &db)?;
 	Ok(())
 }
 
@@ -1103,21 +1129,6 @@ fn ask_hidden(prompt: &str) -> PoolResult<String> {
 /// the ceremony as `Refused("…")`, a debug print at the one prompt in the
 /// repo that must not be skimmed.
 fn refusal(err: &common::utils::DbError) -> String { err.to_string() }
-
-/// The savefile, through the one atomic write
-/// (`common::init::write_atomic_with`) — so there is one implementation of
-/// tmp-then-rename rather than a hand copy beside it. It also *fsyncs*,
-/// which the hand copy never did.
-///
-/// Compact in every build: the debug/release pretty split retired with
-/// docs/ram.md's L3, because a corpus-sized savefile pretty-printed in
-/// debug is the dev lane amplifying the exact problem it wants to debug.
-fn save_auth_db(path: &Path, db: &auth::db::DBAuth) -> PoolResult<()> {
-	common::init::write_atomic_with(path, |out| {
-		serde_json::to_writer(out, db).map_err(std::io::Error::other)
-	})
-	.map_err(|err| PoolError::Io(format!("Writing {}: {err}", path.display())))
-}
 
 /// Is this a fresh box — no PASETO keys and no pool yet? Used to decide
 /// whether to offer the three first-boot paths (new household / join /

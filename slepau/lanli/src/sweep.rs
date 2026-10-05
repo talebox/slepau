@@ -339,6 +339,18 @@ impl FactsRowIn {
 				.as_ref()
 				.is_some_and(|t| t.ts > 0 && t.confidence == "told")
 	}
+
+	/// **Bytes are here, the path isn't yet** — kurji's own reading, spelled
+	/// the same way (`slepau/kurji/src/db/mod.rs::Media::still_arriving`): an
+	/// ingest sends its content first and its paths last, so between the two
+	/// legs a record is bytes with no name and no place. kurji holds such a
+	/// record out of every view, count and page (`docs/kurji.md`, "A record
+	/// the box can't describe is not a member yet"); the shelves are views
+	/// too, so the sweep must hold it out as well — filing it is what put a
+	/// media id under `name`, where a person reads a filename.
+	fn still_arriving(&self) -> bool {
+		self.name.is_empty() && self.arrival.as_ref().is_some_and(|a| a.how == "ingest")
+	}
 }
 
 #[derive(Deserialize, Default)]
@@ -678,6 +690,14 @@ fn derive_row(b3: B3, row: &FactsRowIn, walked: &Walked) -> Option<Facts> {
 	{
 		let spot = walked.spots.get(&b3);
 		if spot.is_none() && walked.hidden.contains(&b3) {
+			return None;
+		}
+		// A record the box can't describe is not a member yet
+		// ([`FactsRowIn::still_arriving`]): an ingest's blobs leg lands the
+		// bytes and its tree leg names them, so in between the row is
+		// crossing — kurji holds it out of every view and count, and a shelf
+		// is a view too.
+		if row.still_arriving() {
 			return None;
 		}
 		let dirs: &[String] = spot.map(|s| walked.dirs_of(s)).unwrap_or(&[]);
@@ -1592,6 +1612,55 @@ mod tests {
 			&hidden,
 		);
 		assert_eq!(derive(&rows, &spots).len(), 1);
+	}
+
+	/// **A record the box can't describe is not a member yet**
+	/// (`docs/kurji.md`; `slepau/kurji/src/db/mod.rs::Media::still_arriving`).
+	/// An ingest sends its content first and its paths last, so between the
+	/// blobs leg and the tree leg a record is bytes with no name and no
+	/// place. kurji holds it out of every view, count and page — and the
+	/// sweep filed it anyway, with the media id under `name`, which is the
+	/// quint the loaded `lanli::the_look_remembers_and_answers_in_your_words`
+	/// read where `one.png` belonged.
+	#[test]
+	fn a_record_still_crossing_is_not_filed() {
+		let crossing = |name: &str| FactsRowIn {
+			arrival: Some(ArrivalIn {
+				how: "ingest".into(),
+				batch: "ingest_1".into(),
+				path: String::new(),
+			}),
+			..facts_row("dd", name, "image/png", None)
+		};
+		// The bytes landed and the path hasn't: nothing the box can say
+		assert!(
+			derive(&[crossing("")], &seen(&[])).is_empty(),
+			"a nameless ingest record is crossing, not a fact"
+		);
+		// kurji's predicate reads the record's own name, not the place — a
+		// leg that filed somebody else's path doesn't make it a member
+		let theirs = seen(&[(b3("dd"), "hosts/laptop/pics/one.png", "e_dd", 1)]);
+		assert!(
+			derive(&[crossing("")], &theirs).is_empty(),
+			"still no name of its own"
+		);
+		// …and the moment its tree leg names it, it is a fact with that name
+		let named = derive(&[crossing("one.png")], &theirs);
+		assert_eq!(named[&b3("dd")].name, "one.png");
+		assert_eq!(named[&b3("dd")].entry, "e_dd");
+		// **A drop is never crossing** (`Media::still_arriving`): it carries
+		// its filename at the door, so a nameless one is still a member
+		// kurji's views show — under its id, the box's own title rule for a
+		// member with no name (`web/common/utils/search.js::hit`)
+		let paste = FactsRowIn {
+			arrival: Some(ArrivalIn {
+				how: "drop".into(),
+				batch: "drop_1".into(),
+				path: String::new(),
+			}),
+			..facts_row("ee", "", "image/png", None)
+		};
+		assert_eq!(derive(&[paste], &seen(&[]))[&b3("ee")].name, "id_ee");
 	}
 
 	/// A facts feed that answers whatever the test tells it to, and

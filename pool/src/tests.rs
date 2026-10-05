@@ -730,9 +730,13 @@ fn an_unreadable_high_water_never_reads_as_seq_zero() {
 }
 
 /// **A channel can't be wedged.** Anyone can carrier-sign a `release_*`
-/// head, so a head at a huge sequence must not move any monotonic mark —
-/// channels keep no high-water. A taken sequence is simply taken: first
-/// writer wins, and an identical replay is a no-op.
+/// head, so a head at a huge sequence must not move anything the channel's
+/// own accept path consults: `Heads::accept_locked`'s channel arm never
+/// reads a high-water, and `Heads::accept_next` hands out
+/// `max_seq_on_disk + 1`. What `high_water` answers for a channel is its
+/// *position* — the newest believable head — so the stranger's head is
+/// what it reports, and no accept anywhere acts on it. A taken sequence is
+/// simply taken: first writer wins, and an identical replay is a no-op.
 #[test]
 fn a_channel_head_at_a_huge_seq_wedges_nothing() {
 	let (pool, _dir) = pool("channel_wedge");
@@ -753,12 +757,18 @@ fn a_channel_head_at_a_huge_seq_wedges_nothing() {
 	pool.heads().accept(&wedge).unwrap();
 	assert_eq!(
 		pool.high_water("release_stable").unwrap().seq,
-		0,
-		"a channel head never touches the high-water"
+		u64::MAX,
+		"a channel's high-water is its newest believable head, and this is it"
 	);
 
-	// A later legitimate head at a small free sequence still lands
+	// A later legitimate head at a small free sequence still lands — the
+	// wedge took one seat, not the channel.
 	pool.heads().accept(&at(1, b"the real release")).unwrap();
+	assert_eq!(
+		pool.high_water("release_stable").unwrap().seq,
+		u64::MAX,
+		"highest head wins, not the last one written"
+	);
 
 	// A taken sequence is taken…
 	assert_eq!(

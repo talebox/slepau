@@ -505,9 +505,11 @@ fn a_rewind_is_refused_and_a_rollback_is_not() {
 	assert_eq!(rolled.seq, 3);
 	assert!(rolled.rollback);
 	assert_eq!(rolled.replaced.as_deref(), Some("0.2.0"));
-	// Channels keep no high-water — anyone can carry a head, so a monotonic
-	// mark would be a stranger's to move. The taken sequence is the record.
-	assert_eq!(pool.high_water(channel.dataset()).unwrap().seq, 0);
+	// Channels keep no high-water *floor* to refuse a rewind — anyone can
+	// carry a head, so a monotonic mark would be a stranger's to move; the
+	// taken sequence is the record. What the pool answers for a channel is
+	// its position: the newest believable head on disk.
+	assert_eq!(pool.high_water(channel.dataset()).unwrap().seq, 3);
 	assert_eq!(
 		pool
 			.latest_head(channel.dataset())
@@ -564,6 +566,54 @@ fn a_rewind_is_refused_and_a_rollback_is_not() {
 	assert_eq!(version_cmp("0.2.0", "0.10.0"), std::cmp::Ordering::Less);
 	assert_eq!(version_cmp("1.2.10", "1.2.9"), std::cmp::Ordering::Greater);
 	assert_eq!(version_cmp("0.4.2", "0.4.2"), std::cmp::Ordering::Equal);
+}
+
+/// **A channel's high-water is its position, never a stale file.** A box
+/// that ran a build from before the channel arm keeps a `high.json` that no
+/// accept ever writes, and reading it dropped the channel out of the beacon
+/// or advertised a number nothing advances. [`Pool::high_water`] answers the
+/// newest believable head instead — the same number the beacon and every
+/// status row gets — while an owner dataset's answer is still the floor a
+/// snapshot may not land below.
+#[test]
+fn a_channel_answers_with_its_newest_head_and_an_owner_with_its_floor() {
+	let (pool, dir) = pool("channel_high_water");
+	let key = root(&dir);
+	let channel = Channel::open(&pool, key.public(), STABLE).unwrap();
+	let bin = program(29, 20_000);
+	publish_one(&channel, &key, &dir, "0.1.0", &bin).unwrap();
+	publish_one(&channel, &key, &dir, "0.2.0", &bin).unwrap();
+	let dataset = channel.dataset();
+	assert_eq!(
+		pool.high_water(dataset).unwrap().seq,
+		2,
+		"a channel with no high.json answers with its newest head"
+	);
+
+	// The stale file a build from yesteryear left: nothing on disk backs it,
+	// and a channel's answer does not come out of a file at all.
+	let high = dir.join("pool/heads").join(dataset).join("high.json");
+	fs::write(&high, br#"{"seq":1}"#).unwrap();
+	assert_eq!(
+		pool.high_water(dataset).unwrap().seq,
+		2,
+		"the heads are the answer, not the file"
+	);
+
+	// …and an owner dataset has not moved: the same file *is* its floor.
+	pool
+		.snapshot("chunk", b"an owner's document", &Budget::unlimited())
+		.unwrap();
+	pool
+		.snapshot("chunk", b"and its successor", &Budget::unlimited())
+		.unwrap();
+	let chunk_high = dir.join("pool/heads/chunk/high.json");
+	fs::write(&chunk_high, br#"{"seq":5}"#).unwrap();
+	assert_eq!(
+		pool.high_water("chunk").unwrap().seq,
+		5,
+		"an owner's high-water is the floor a snapshot may not land below"
+	);
 }
 
 #[test]

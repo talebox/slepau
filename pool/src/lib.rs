@@ -15,8 +15,9 @@
 //! <home>/pool/
 //!   blobs/<aa>/<bb>/<address>        sealed chunks, manifests and artifacts
 //!   heads/<dataset>/<seq>.json       signed heads, zero-padded seq
-//!   heads/<dataset>/high.json        the seq high-water (+ the epoch byte)
-//!   heads/release_<channel>/         a release channel, like any other dataset
+//!   heads/<dataset>/high.json        the seq high-water, owner datasets only
+//!   heads/release_<channel>/         a release channel, like any other dataset:
+//!                                    heads and no high-water ([`head::Heads::high_water`])
 //!   heal.json                        blobs seen short, and since when
 //!   enrolled.json                    every node a record ever enrolled here
 //! <home>/family.k                    32 raw bytes, the symmetric sealing key
@@ -1077,7 +1078,11 @@ impl Pool {
 		self.unseal_for(dataset, &self.store.get(address)?)
 	}
 
-	/// The dataset's high-water — what durable-ack compares against.
+	/// The dataset's high-water, in whichever of the two readings it has:
+	/// the anti-rollback floor for an owner dataset, the newest believable
+	/// head's sequence for a release channel. See [`Heads::high_water`] —
+	/// a caller must not read a channel's answer as a floor. Only an owner
+	/// dataset's is what durable-ack compares against.
 	pub fn high_water(&self, dataset: &str) -> PoolResult<HighWater> {
 		self.heads.high_water(dataset)
 	}

@@ -923,6 +923,51 @@ mod tests {
 		);
 	}
 
+	/// **The boot reporter says a channel's true position.** A channel keeps
+	/// no `high.json`, and a box that ran a build from before the channel arm
+	/// may have a stale one — so [`publish_high_water`], the number this box
+	/// publishes at boot and the one a client and a person read back
+	/// (`Conf::sealed_seq`), must ask the heads instead. It goes through
+	/// [`Pool::high_water`], whose channel arm is the newest believable head:
+	/// pinned here end to end, with the stale file present.
+	#[test]
+	fn a_channel_publishes_its_newest_head_not_a_stale_high_water() {
+		let dir = tmp_dir("channel_row");
+		let pool: &'static Pool = Box::leak(Box::new(
+			Pool::open_at(
+				&dir.join("pool"),
+				&dir.join("keys/family.k"),
+				&dir.join("keys/node.k"),
+			)
+			.expect("a pool"),
+		));
+		let carrier = pool::head::NodeKey::mint();
+		let head = carrier.sign(pool::head::Head {
+			format: pool::head::HEAD_FORMAT,
+			dataset: "release_stable".into(),
+			manifest: Address::of(b"a release"),
+			seq: 3,
+			secs: 0,
+			key_epoch: 0,
+			applied: Applied::default(),
+		});
+		pool.heads().accept(&head).expect("a channel head lands");
+		// A `high.json` nothing advances, left by a build from yesteryear.
+		std::fs::write(
+			dir.join("pool/heads/release_stable/high.json"),
+			br#"{"seq":1}"#,
+		)
+		.unwrap();
+
+		let conf = Conf::resolve_from("chunk", |_| None);
+		publish_high_water(&conf, Some(pool), "release_stable");
+		assert_eq!(
+			conf.sealed_seq(),
+			Some(3),
+			"the box's published position is the channel's newest head, not the file"
+		);
+	}
+
 	/// **The tick is a spine config row** (docs/ram.md, D5): what a restart
 	/// reads back is the row, and a box that never sealed has none.
 	#[test]

@@ -215,7 +215,11 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   owner-only, never committed, rotated by re-enrollment. It rides the spine and
   the pool too: `Op::DeviceEnroll` carries the whole user record, so a registration
   lands in redb and in sealed heads, as the argon2 password hash does — worth a
-  deliberate decision if that discipline is ever meant to reach that far.
+  deliberate decision if that discipline is ever meant to reach that far. A
+  screen may show *that* a device is registered — the keeper's family page reads
+  `GET /auth/fed/wake` for who, role, device name and the two seconds — but
+  never the endpoint: that row has no address field at all, and the capability
+  URL stays in this file.
 - **The Android device pass is owed, and iOS is named with it — not built.**
   Everything above the JNI door is asserted here; the on-device proof needs a
   phone, and the build loop has no NDK. iOS is the store lane's vendor either way.

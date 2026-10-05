@@ -10,6 +10,7 @@
 //! GET    /fed/doc                  PUBLIC: the signed doc — a joiner's first
 //! GET    /fed/joins/{key}           PUBLIC: is my booking still there
 //! GET    /fed/joins                boxes waiting on a human   (super)
+//! GET    /fed/wake                 devices registered to be woken (super)
 //! POST   /fed/joins/{id}/approve   the click *is* the signature (super)
 //! DELETE /fed/joins/{id}           decline                     (super)
 //! POST   /fed/flip                 checkout/return, or a dry run (super)
@@ -49,6 +50,7 @@ use auth::{
 	UserClaims,
 	db::{
 		DBAuth,
+		WakeRow,
 		invite::InviteId,
 		node::{Join, JoinRequest, NodeInviteSecret, NodeInviteSet},
 	},
@@ -85,6 +87,7 @@ pub fn super_routes() -> Router<AppState> {
 		.route("/fed/invites", get(get_node_invites).post(post_node_invite))
 		.route("/fed/invites/{id}", delete(del_node_invite))
 		.route("/fed/joins", get(get_joins))
+		.route("/fed/wake", get(get_wake))
 		.route("/fed/joins/{id}", delete(del_join))
 		.route("/fed/joins/{id}/approve", post(post_join_approve))
 		.route("/fed/flip", post(post_flip))
@@ -302,6 +305,29 @@ pub async fn get_joins(
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Vec<Join>>, Refused> {
 	Ok(Json(db.rlock().get_joins(&user_claims.user)?))
+}
+
+/// **Which phones this box can ring** — the wake registry the family page
+/// shows, answered from auth's DB.
+///
+/// The keeper's, exactly as [`get_joins`] is: the same `assert_super` at the
+/// DB, so the refusal shape is one gate and not two.
+///
+/// **No endpoint ever leaves here.** A row carries who, their role, the
+/// device's short name and its two seconds — [`WakeRow`] has no field for the
+/// capability URL, so the address is dropped at the source rather than
+/// hidden on the way out (`slepau/auth/src/push.rs`,
+/// `docs/notifications.md`).
+///
+/// The truth is the DB, not `push.json`: that file is a projection the
+/// pusher reads, while this reads the devices themselves — so a phone
+/// registered but not yet published, or a registry file somebody deleted, is
+/// still an honest answer here.
+pub async fn get_wake(
+	State(db): State<LockedAtomic<DBAuth>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<Vec<WakeRow>>, Refused> {
+	Ok(Json(db.rlock().wake(&user_claims.user)?))
 }
 
 /// **The click is the doc signature.**

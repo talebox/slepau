@@ -256,6 +256,7 @@ fn ceremonies() -> Vec<(&'static str, &'static str, Value)> {
 		),
 		("DELETE", "/fed/invites/babab-babab", Value::Null),
 		("GET", "/fed/joins", Value::Null),
+		("GET", "/fed/wake", Value::Null),
 		("DELETE", "/fed/joins/babab-babab", Value::Null),
 		("POST", "/fed/joins/babab-babab/approve", Value::Null),
 		(
@@ -352,6 +353,82 @@ async fn only_the_keeper_reaches_a_ceremony() {
 			"the keeper is not turned away at {method} {uri}"
 		);
 	}
+}
+
+/// **Which devices the box can ring — and never where they are.**
+///
+/// A silent phone is the thing this door exists to diagnose, so the keeper
+/// gets a row per registered device; the endpoint that would let anyone ring
+/// it is a capability URL and rides auth's `push.json`, never this answer
+/// (`slepau/auth/src/push.rs`). The cell enrols a phone the way a login does
+/// and asserts the raw body carries no address.
+#[tokio::test]
+async fn the_keeper_sees_who_is_registered_to_be_woken() {
+	let (db, ceremony, _unrevoked) = household("wake");
+	let _devices = crate::test_env::devices_guard();
+	crate::device::publish(Default::default());
+	crate::push::publish(Default::default());
+
+	let phone = client::secret::DeviceKey::mint();
+	// A capability URL nobody may ever read back out of this door.
+	let secret = "https://up.example/PHONE-SECRET-ENDPOINT";
+	db.rlock()
+		.enroll_device("grandma", phone.public(), Some(auth::user::Push {
+			kind: "unifiedpush".into(),
+			endpoint: secret.into(),
+		}))
+		.unwrap();
+
+	let member = login_as(&db, &ceremony, "grandma", "grandma's pass").await;
+	let keeper = login_as(&db, &ceremony, "john12", "john12").await;
+
+	// A member is refused at the DB, the same gate `get_joins` keeps
+	// (docs/auth_super.md, Decision 3).
+	let refused = call(
+		&db,
+		&ceremony,
+		with_body("GET", "/fed/wake", &Value::Null, Some(&member)),
+	)
+	.await;
+	assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+	let res = call(
+		&db,
+		&ceremony,
+		with_body("GET", "/fed/wake", &Value::Null, Some(&keeper)),
+	)
+	.await;
+	assert_eq!(res.status(), StatusCode::OK);
+	// Read the bytes first: the proof is about the whole answer, not a field
+	// a deserializer happened not to name.
+	let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+		.await
+		.unwrap();
+	let text = String::from_utf8(bytes.to_vec()).unwrap();
+	assert!(
+		!text.contains(secret) && !text.contains("up.example"),
+		"no endpoint is in the answer: {text}"
+	);
+
+	let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+	assert_eq!(rows.len(), 1, "one row per registered device: {rows:?}");
+	let row = &rows[0];
+	assert_eq!(row["user"], "grandma");
+	assert_eq!(row["role"], "member");
+	assert_eq!(row["kind"], "unifiedpush");
+	assert_eq!(
+		row["device"],
+		client::secret::device_id(phone.public()).unwrap()
+	);
+	assert!(row["at"].as_u64().unwrap() > 0, "first-enrolled second");
+	assert!(row["seen"].as_u64().unwrap() >= row["at"].as_u64().unwrap());
+	assert!(
+		row.get("endpoint").is_none(),
+		"the row has no endpoint field: {row:?}"
+	);
+
+	crate::device::publish(Default::default());
+	crate::push::publish(Default::default());
 }
 
 /// The family line is every member's: `GET /fed` answers a plain cookie,

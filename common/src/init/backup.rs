@@ -935,7 +935,7 @@ mod tests {
 		let dir = tmp_dir("channel_row");
 		let pool: &'static Pool = Box::leak(Box::new(
 			Pool::open_at(
-				&dir.join("pool"),
+				dir.join("pool"),
 				&dir.join("keys/family.k"),
 				&dir.join("keys/node.k"),
 			)

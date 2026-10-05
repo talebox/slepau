@@ -35,7 +35,7 @@ use std::{
 };
 
 use client::secret::TokenStore;
-use log::debug;
+use log::{debug, info};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -151,6 +151,13 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 		Some(shell) => (shell, false),
 		None => (Arc::new(Shell::open(data)), true),
 	};
+	// A doorbell's own account of itself, at `info` because it is the only
+	// witness a phone-side silence has (see `notify::chat_items`).
+	info!(
+		"Doorbell: a {} look, in front: {}.",
+		if ours { "cold" } else { "warm" },
+		in_front
+	);
 	// Signed out says nothing at all — the budget's first rule, and there
 	// is nothing a signed-out device could be told about anyway.
 	if shell.token().get().is_none() {
@@ -164,7 +171,11 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 		}
 	}
 	if !shell.start_alone(PATIENCE).await {
-		debug!("Nobody answered the door; the next open will catch up.");
+		// `info`, not `debug`: a wake nobody answered is a phone that was
+		// rung and stayed silent, and that is worth being able to read in a
+		// log rather than guess at from a phone (owner, 2026-10-05: *why
+		// does this feel like a maze*).
+		info!("Doorbell: nobody answered the door; the next open will catch up.");
 		return Vec::new();
 	}
 
@@ -204,6 +215,7 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	));
 
 	shell.cache_flush();
+	info!("Doorbell: {} notice(s) to say.", said.len());
 	// …and sleep. Only ours to close: a warm process's wire belongs to the
 	// app, and the app is still using it.
 	if ours {

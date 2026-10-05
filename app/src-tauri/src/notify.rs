@@ -38,7 +38,7 @@ use std::{
 };
 
 use client::{MutexRecover, secret::TokenStore};
-use log::debug;
+use log::{debug, info};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -828,17 +828,32 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 /// answers nothing at all rather than somebody else's view. A cold wake
 /// carries it too (`crate::core::ALONE_STREAMS`, `Shell::start_alone`).
 pub(crate) async fn chat_items(shell: &Arc<Shell>) -> Vec<Item> {
+	// The three ways this stays quiet are logged at `info` on purpose: a
+	// doorbell that composes nothing is *this* feature's own failure, and a
+	// failure nobody can see is the one thing `docs/notifications.md`'s
+	// "failures say nothing" rule must not mean for us. Counts and reasons
+	// only — never a title, which is the member's own.
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
+		info!("Doorbell: no tavla wire carried; there is no sidebar to read.");
 		return Vec::new();
 	};
 	let held = shell.cached_for(crate::core::TAVLA_STREAM, CONVERSATIONS);
+	if held.is_none() {
+		info!(
+			"Doorbell: this device holds no sidebar; a room it never knew is a dot, not a bubble."
+		);
+	}
 	let now = match handle.request(CONVERSATIONS, None).await {
 		Ok(Some(v)) => v,
 		// Failures say nothing, ever.
-		_ => return Vec::new(),
+		_ => {
+			info!("Doorbell: tavla answered nothing for the sidebar.");
+			return Vec::new();
+		},
 	};
 	shell.cache_set_from_node_for(crate::core::TAVLA_STREAM, CONVERSATIONS, &now);
 	let risen = turned_unread(held.as_deref(), &now);
+	info!("Doorbell: {} room(s) turned unread.", risen.len());
 	if !risen.is_empty() {
 		// On disk at once — but only when there is something to remember: the
 		// *device's* memory of which rooms it already knew is what keeps a fresh

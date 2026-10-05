@@ -22,6 +22,11 @@ use super::{
 	source::{AtBase, Directory, File, RecordSource, SourceError, bases_from},
 	store::{self, Store, StoreError},
 };
+// The boot door lives behind the `conn` feature (`client/src/lib.rs`); a
+// `-p client` run without it has no `conn` to ask, so the no-road cells below
+// ride the same gate — the workspace run carries it.
+#[cfg(feature = "conn")]
+use crate::conn::Config;
 use crate::{
 	reach::{
 		ADDR_LEN_MAX, REACH_MAX_BYTES, RELAY_LEN_MAX, ReachCard, ReachError, SignedReach,
@@ -686,14 +691,19 @@ fn the_newest_card_wins_and_an_older_one_is_ignored() {
 
 #[test]
 fn the_seed_is_dialed_before_the_card_and_a_dead_seed_yields_to_it() {
-	let f = one_box_at("roads", &["north.example:4000", "backup.example:4000"]);
+	// Dialable seeds: a seed nobody can parse is spent by definition, so
+	// only a real one can be an untried road ahead of the card.
+	let f = one_box_at("roads", &[
+		"http://north.example:4000",
+		"http://backup.example:4000",
+	]);
 	let north_key = key_of(&f.north);
 	let mut cache = ReachCache::open(f.store.reach_path(&f.root), &f.record);
 	cache
 		.accept(
 			a_card_with(
 				&f.north,
-				&["elsewhere.example:5000"],
+				&["http://elsewhere.example:5000"],
 				"https://relay.example",
 				9,
 			),
@@ -703,23 +713,23 @@ fn the_seed_is_dialed_before_the_card_and_a_dead_seed_yields_to_it() {
 
 	// Both seeds are still ahead of the card.
 	assert_eq!(roads(&f.record, &cache, &north_key, &[]), vec![
-		"north.example:4000",
-		"backup.example:4000"
+		"http://north.example:4000",
+		"http://backup.example:4000"
 	]);
 	// One seed left: still no card.
 	assert_eq!(
 		roads(&f.record, &cache, &north_key, &[
-			"north.example:4000".to_string()
+			"http://north.example:4000".to_string()
 		]),
-		vec!["backup.example:4000"]
+		vec!["http://backup.example:4000"]
 	);
 	// Every seed spent: the card, then its relay.
 	assert_eq!(
 		roads(&f.record, &cache, &north_key, &[
-			"north.example:4000".to_string(),
-			"backup.example:4000".to_string(),
+			"http://north.example:4000".to_string(),
+			"http://backup.example:4000".to_string(),
 		]),
-		vec!["elsewhere.example:5000", "https://relay.example"]
+		vec!["http://elsewhere.example:5000", "https://relay.example"]
 	);
 	// A key the record doesn't name gets nothing, card or no card.
 	assert!(roads(&f.record, &cache, &key_of(&a_pen()), &[]).is_empty());
@@ -866,6 +876,106 @@ fn cards_from_a_directory_are_taken_only_for_the_record_and_only_newer() {
 	let spent = vec!["http://north.example:4000".to_string()];
 	let plan: Vec<String> = cell.plan(&spent).into_iter().map(|t| t.base).collect();
 	assert_eq!(plan, vec!["http://new.example:4000"]);
+}
+
+/// **A seed nobody can parse is spent, so the card is the road.** `plan`
+/// skips an `at` that doesn't parse, never fatally — and nothing can ever
+/// try it either, so it must not hold the box's card back forever. The
+/// NAT'd shape with a typo'd seed, not just the empty one.
+#[test]
+fn an_unparseable_seed_is_spent_and_yields_to_the_card() {
+	let f = one_box_at("unparseable_seed", &["north.example:4000"]);
+	let cell = cell_of(&f);
+	assert!(
+		cell.first_target().is_none(),
+		"a scheme-less seed is no road"
+	);
+	cell
+		.accept_card(a_card(&f.north, &["http://card.example:5000"], 9))
+		.expect("the record names north");
+	let plan: Vec<String> = cell.plan(&[]).into_iter().map(|t| t.base).collect();
+	assert_eq!(plan, vec!["http://card.example:5000"]);
+}
+
+// ── the no-road door: the directory's card is the road ─────────────────
+
+/// **A record that names nowhere to dial, and a directory holding the
+/// box's card.** `conn::Config::over` is the boot door; with no road in the
+/// record it asks the directory, takes what verifies and re-plans, so the
+/// connection stands on the card's address instead of answering `NoRoad` —
+/// the box whose peer published a card is reachable.
+#[cfg(feature = "conn")]
+#[test]
+fn a_record_with_no_road_stands_on_the_card_the_directory_holds() {
+	let f = one_box_at("no_road_card", &[]);
+	let cell = cell_of(&f);
+	let card = a_card(&f.north, &["http://card.example:5000"], 9);
+	let path = format!("/f/{}/at", hex::encode(f.root));
+	let (base, handle) = stub(path, 200, serde_json::to_string(&vec![card]).unwrap());
+	let cfg = Config::over_with(
+		cell.clone(),
+		"/chunk/stream",
+		false,
+		true,
+		&Directory::new(vec![base]),
+	)
+	.expect("the card's road, not NoRoad");
+	assert_eq!(cfg.target.base, "http://card.example:5000");
+	assert_eq!(
+		cell.first_target().unwrap().base,
+		"http://card.example:5000",
+		"the plan itself moved, not just the one target"
+	);
+	handle.join().unwrap();
+}
+
+/// **A stranger's card does not open the no-road door.** The cache refuses a
+/// card for a key the record doesn't name, so the plan stays empty and the
+/// connection is still `NoRoad` — taking a directory's word can never widen
+/// the family.
+#[cfg(feature = "conn")]
+#[test]
+fn a_strangers_card_leaves_the_no_road_door_shut() {
+	let f = one_box_at("no_road_stranger", &[]);
+	let cell = cell_of(&f);
+	let stranger = a_pen();
+	let card = a_card(&stranger, &["http://evil.example:5000"], 9);
+	let path = format!("/f/{}/at", hex::encode(f.root));
+	let (base, handle) = stub(path, 200, serde_json::to_string(&vec![card]).unwrap());
+	let err = Config::over_with(
+		cell,
+		"/chunk/stream",
+		false,
+		true,
+		&Directory::new(vec![base]),
+	)
+	.unwrap_err();
+	assert_eq!(err, super::TargetError::NoRoad);
+	handle.join().unwrap();
+}
+
+/// **No card anywhere, and the sentence says what was tried.** A known
+/// family with no cards answers `[]`; the boot door then refuses, and the
+/// `NoRoad` sentence names the directory as the road it asked, so the app's
+/// screen is not a lie about a record that names no box.
+#[cfg(feature = "conn")]
+#[test]
+fn with_no_card_the_no_road_sentence_names_the_directory() {
+	let f = one_box_at("no_road_empty", &[]);
+	let path = format!("/f/{}/at", hex::encode(f.root));
+	let (base, handle) = stub(path, 200, "[]".into());
+	let sentence = Config::over_with(
+		cell_of(&f),
+		"/chunk/stream",
+		false,
+		true,
+		&Directory::new(vec![base]),
+	)
+	.unwrap_err()
+	.to_string();
+	assert!(sentence.contains("record"), "{sentence}");
+	assert!(sentence.contains("directory"), "{sentence}");
+	handle.join().unwrap();
 }
 
 // ── the store's layout and its write rule ───────────────────────────────

@@ -907,20 +907,21 @@ impl Shell {
 			info!("No family yet; waiting for the first-run screen.");
 			return;
 		};
-		let Some(cfg) = self.config() else {
-			// A key with no record, or a record that names nowhere to dial:
-			// said where the widget can see it, never a URL prompt.
-			let reason = "I have your key but nowhere to ask for it yet. Ask your admin for \
-			              the invite link, or the box's address."
-				.to_owned();
-			self.set_status(Status::Offline(reason.clone()));
-			emit(
-				app,
-				EV_STATUS,
-				serde_json::json!({"state": "offline", "reason": reason}),
-			);
-			emit(app, EV_PENDING, self.pending());
-			return;
+		let cfg = match self.config().await {
+			Ok(cfg) => cfg,
+			// A key with no record, or a record that names nowhere to dial
+			// even after the directory was asked: said where the widget can
+			// see it, never a URL prompt.
+			Err(reason) => {
+				self.set_status(Status::Offline(reason.clone()));
+				emit(
+					app,
+					EV_STATUS,
+					serde_json::json!({"state": "offline", "reason": reason}),
+				);
+				emit(app, EV_PENDING, self.pending());
+				return;
+			},
 		};
 		// The journal opens before the old core is touched: a journal that
 		// can't persist is a promise we can't keep, and failing here leaves
@@ -988,7 +989,7 @@ impl Shell {
 		// core's queue above, tavla's writes are HTTP doors, and every other
 		// message on these wires is a read.
 		for stream in SECONDARY_STREAMS {
-			let Some(sec_cfg) = self.secondary_config(stream) else {
+			let Ok(sec_cfg) = self.secondary_config(stream).await else {
 				continue;
 			};
 			match Journal::open(paths::secondary_journal_path(
@@ -1035,7 +1036,7 @@ impl Shell {
 		let Some(root) = self.active_root() else {
 			return false;
 		};
-		let Some(cfg) = self.config() else {
+		let Ok(cfg) = self.config().await else {
 			return false;
 		};
 		let journal = match Journal::open(paths::journal_path(&self.store, Some(&root))) {

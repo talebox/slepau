@@ -399,7 +399,8 @@ pub enum TargetError {
 	Port { base: String, port: String },
 	/// The address couldn't be read as one at all.
 	Transport { base: String, detail: String },
-	/// No road in the family parses: the record names nowhere to dial.
+	/// No road anywhere: neither the family's record nor the directory's
+	/// reach cards left a box to dial.
 	NoRoad,
 }
 
@@ -420,7 +421,11 @@ impl std::fmt::Display for TargetError {
 				write!(f, "Couldn't read '{base}' as an address: {detail}.")
 			},
 			Self::NoRoad => {
-				write!(f, "This family's record names no box to dial yet.")
+				write!(
+					f,
+					"This family's record names no box to dial, and no directory \
+					 offered a reach card for one."
+				)
 			},
 		}
 	}
@@ -528,9 +533,10 @@ impl FamilyCell {
 	/// [`reach::roads`]; an address-less box is still offered the roads its
 	/// card carries — the relay-only case W7 names — and an `at` that doesn't
 	/// parse is skipped, never fatal; a box's cached reach card is offered
-	/// only once every one of its seeds is in `failed` — the seed-then-card
-	/// rule, applied to targets (`docs/family_client.md`, "Dialing and
-	/// failover").
+	/// only once every one of its seeds is in `failed` — and a seed that
+	/// can't be parsed can never be tried, so it counts as spent too — the
+	/// seed-then-card rule, applied to targets (`docs/family_client.md`,
+	/// "Dialing and failover").
 	pub fn plan(&self, failed: &[String]) -> Vec<Target> {
 		let inner = self.mlock();
 		let mut out = Vec::new();
@@ -546,8 +552,11 @@ impl FamilyCell {
 	}
 
 	/// The first road the plan offers, for a caller that needs one target
-	/// before anything has answered. `None` when the record names no dialable
-	/// box — the app's "nowhere to ask" screen, not a panic.
+	/// before anything has answered. `None` when neither the record nor the
+	/// cards held name a dialable box — the card door
+	/// ([`crate::conn::Config::over`]) asks the directory before that is the
+	/// last word, and the app's "nowhere to ask" screen is the sentence that
+	/// follows only when the directory has no card either.
 	pub fn first_target(&self) -> Option<Target> { self.plan(&[]).into_iter().next() }
 
 	/// **The first-contact repair's one call.** A box answered

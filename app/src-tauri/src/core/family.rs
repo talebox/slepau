@@ -467,39 +467,52 @@ impl Shell {
 	}
 
 	/// The core's own config, over the active family's plan.
-	pub(crate) fn config(&self) -> Option<Config> {
+	pub(crate) async fn config(&self) -> Result<Config, String> {
 		let stream = std::env::var("TALEBOX_STREAM").unwrap_or_else(|_| super::STREAM.into());
 		// chunk speaks brotli-compressed binary replies
 		let brotli = std::env::var("TALEBOX_BROTLI")
 			.map(|v| v != "0")
 			.unwrap_or(true);
-		self.over(stream, brotli, true)
+		self.over(stream, brotli, true).await
 	}
 
 	/// A secondary stream's config, on the same plan: plain text, read-only.
-	pub(crate) fn secondary_config(&self, stream: &str) -> Option<Config> {
-		self.over(stream, false, false)
+	pub(crate) async fn secondary_config(&self, stream: &str) -> Result<Config, String> {
+		self.over(stream.to_string(), false, false).await
 	}
 
 	/// One connection over the active family, standing on its first planned
-	/// road. `None` is no family, or a record that names nowhere to dial —
-	/// the caller shows the sentence instead of a URL prompt.
-	fn over(
+	/// road. `Err` is the sentence the widget shows instead of a URL prompt:
+	/// no family at all, or a record that names nowhere to dial even after
+	/// the directory's reach cards were asked (`client::conn::Config::over`).
+	///
+	/// `async` because that no-road door may ask a directory, and the
+	/// fetchers are `std`-blocking (`boot_off_thread`'s own rule): the call
+	/// runs on the blocking pool so a slow directory never stalls the
+	/// reactor the app's commands share.
+	async fn over(
 		&self,
 		stream: impl Into<String>,
 		brotli: bool,
 		primary: bool,
-	) -> Option<Config> {
-		let cell = self.family()?;
+	) -> Result<Config, String> {
+		let Some(cell) = self.family() else {
+			return Err(BootError::Nowhere { behind: Vec::new() }.to_string());
+		};
 		let root = cell.root();
-		let mut cfg = Config::over(cell, stream, brotli, primary).ok()?;
+		let stream = stream.into();
+		let mut cfg =
+			tokio::task::spawn_blocking(move || Config::over(cell, stream, brotli, primary))
+				.await
+				.map_err(|err| format!("The family's road didn't resolve: {err}"))?
+				.map_err(|err| err.to_string())?;
 		if primary {
 			// The pocket rides beside the journal, per family: registers
 			// and envelopes from one family never hand themselves to
 			// another's door (D5–D7).
 			cfg.pocket = Some(paths::pocket_dir(&self.store, Some(&root)));
 		}
-		Some(cfg)
+		Ok(cfg)
 	}
 
 	/// **First run, or a move to another family.** Walks the boot ladder for

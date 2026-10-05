@@ -20,14 +20,18 @@
 //! order, then — only once every one of them has already failed this cycle —
 //! the cached card's addresses, then its relay. A record entry with no `at`
 //! at all has every seed spent by definition, so a card is its only road —
-//! the NAT'd household W7's relay fills. F3's live loop is what actually
-//! dials.
+//! the NAT'd household W7's relay fills. So does a seed nobody can parse as
+//! a target: nothing will ever try it, so it cannot hold the card back. F3's
+//! live loop is what actually dials.
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use log::debug;
 
-use super::store::{self, StoreError};
+use super::{
+	Target,
+	store::{self, StoreError},
+};
 use crate::{reach::SignedReach, record::Record};
 
 /// The cards this client holds, one per full box key. Cards for keys the
@@ -120,9 +124,11 @@ impl ReachCache {
 /// fallback, never the first word. A record entry with no `at` at all has
 /// every seed spent by definition, so its card is the only road there is:
 /// the NAT'd household's shape, and the one a relay-only card fills
-/// (`docs/family.md`, "Reach cards"). Blind and mobile boxes yield nothing
-/// (the dial plan's own skips). Keys the record doesn't name yield nothing,
-/// card or no card.
+/// (`docs/family.md`, "Reach cards"). A seed that doesn't parse as a
+/// [`Target`] is spent by the same argument — [`crate::family::FamilyCell::plan`]
+/// skips it, never fatally, and nothing can ever dial it — so it yields to
+/// the card too. Blind and mobile boxes yield nothing (the dial plan's own
+/// skips). Keys the record doesn't name yield nothing, card or no card.
 pub fn roads(
 	record: &Record,
 	cache: &ReachCache,
@@ -137,7 +143,15 @@ pub fn roads(
 	}
 	let tried = |road: &String| failed.iter().any(|failed| failed == road);
 	let mut out: Vec<String> = view.at.iter().filter(|at| !tried(at)).cloned().collect();
-	let seeds_spent = view.at.iter().all(tried);
+	// A seed nobody can parse can never be tried, so it is spent by
+	// definition: it must not hold the box's card back forever. The record
+	// is validated on the box side, but an older or hand-edited body can
+	// carry such an `at`, and for that box the card is the only road there
+	// is.
+	let seeds_spent = view
+		.at
+		.iter()
+		.all(|at| tried(at) || Target::parse(at).is_err());
 	if seeds_spent && let Some(card) = cache.get(key) {
 		out.extend(card.card.at.iter().filter(|at| !tried(at)).cloned());
 		if !card.card.relay.is_empty() && !tried(&card.card.relay) {

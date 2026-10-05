@@ -336,6 +336,20 @@ impl<'de> Deserialize<'de> for Message {
 							let url = match image_url {
 								ImageUrl::Object { url } | ImageUrl::Url(url) => url,
 							};
+							// A `data:` URL carries the bytes inline, in a format no one
+							// here chose. A model reads jpeg or png only
+							// (`attachments::for_model`), and this door never transcodes:
+							// the bytes belong in kurji, which stores them and can
+							// convert them. Refused with the format named, never
+							// forwarded.
+							if let Some(rest) = url.strip_prefix("data:") {
+								let mime = rest.split(|c| c == ';' || c == ',').next().unwrap_or("");
+								return Err(D::Error::custom(format!(
+									"an inline `{mime}` picture isn't taken: upload the file to \
+									 /kurji/ and send its id, and the box stores it and \
+									 converts it to the jpeg or png a model reads."
+								)));
+							}
 							// A part names a record, and nothing else: no foreign URL is
 							// fetched, and inline base64 has nowhere to land. The id is
 							// validated below with every other one, so both spellings of
@@ -699,6 +713,22 @@ mod tests {
 			.is_image(),
 			"a name is a hint, and this one says words"
 		);
+	}
+
+	/// A `data:` URL carries the bytes inline, in a format no one here chose.
+	/// A model reads jpeg or png only (`attachments::for_model`), and this door
+	/// never transcodes — the bytes belong in kurji, which stores and converts
+	/// them. Refused at the door, named, never forwarded.
+	#[test]
+	fn an_inline_data_picture_is_refused_with_its_format_named() {
+		let err = serde_json::from_value::<Message>(serde_json::json!({
+			"role": "user",
+			"content": [{ "type": "image_url",
+				"image_url": { "url": "data:image/webp;base64,UklGRg==" } }],
+		}))
+		.unwrap_err();
+		assert!(err.to_string().contains("image/webp"), "{err}");
+		assert!(err.to_string().contains("/kurji/"), "{err}");
 	}
 
 	/// The door takes one spelling of "this record", and it is the one the

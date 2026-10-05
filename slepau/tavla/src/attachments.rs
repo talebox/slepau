@@ -12,13 +12,14 @@
 //! and its answer decides:
 //!
 //! - **A picture, when the thinking row can see** (its `image>text` cap): the
-//!   rung a
-//!   vision model reads is asked for — JPEG, bounded, `strict` so a WebP is
-//!   never handed over as one (llama.cpp hallucinates over WebP; lanli's
-//!   `look` learned that first) — and inlined as a data-URL part, the shape
-//!   every OpenAI-compatible vision endpoint takes. Not the original: a phone
-//!   photo is megabytes, and history re-sends it on every turn of the
-//!   conversation.
+//!   rung a vision model reads is asked for — **jpeg or png, ever**, the only
+//!   types a llama.cpp image loader decodes honestly ([`for_model`] is that
+//!   rule) — bounded, and `strict` so a WebP is never handed over as one
+//!   (llama.cpp hallucinates over WebP; lanli's `look` learned that first).
+//!   It is inlined as a data-URL part, the shape every OpenAI-compatible
+//!   vision endpoint takes, and a box that serves anything else is named with
+//!   its format, never sent. Not the original: a phone photo is megabytes, and
+//!   history re-sends it on every turn of the conversation.
 //! - **Words**: a text file is fetched as it was uploaded and inlined, so a
 //!   model with no eyes can still read a note, a log, or a csv. Bytes that
 //!   aren't UTF-8 are not words, and are named instead.
@@ -93,7 +94,8 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The rung a picture is fetched at: the size the gallery's own ladder already
 /// shares (`1000_2`, an area), the type a llama.cpp image loader decodes
-/// honestly, and `strict` so a WebP original is never served in its place.
+/// honestly ([`for_model`]'s `Err` target), and `strict` so a WebP original is
+/// never served in its place.
 const PICTURE_QUERY: &str = "type=image/jpeg&max=1000_2&strict=1";
 
 /// The original bytes, for a file whose words are wanted as they were written.
@@ -259,22 +261,29 @@ impl Resolver {
 		for file in asked {
 			let done = by_id[file.id.as_str()];
 			match &**done {
-				Resolved::Picture { mime, bytes } => {
-					images.push(image_part(mime, bytes));
+				Resolved::Picture { mime, bytes } => match image_part(mime, bytes) {
+					Some(part) => images.push(part),
+					None => note(&mut text, &unreadable(file, mime)),
 				},
 				// A scan: the model is told which pages these are — and which
 				// ones it isn't getting — before it looks at them
 				Resolved::Pages { mime, pages, total } => {
-					note(
-						&mut text,
-						&format!(
-							"[{} — {}]",
-							file.name,
-							pages_note(pages.len() as u32, *total)
-						),
-					);
-					for page in pages {
-						images.push(image_part(mime, page));
+					if for_model(mime).is_ok() {
+						note(
+							&mut text,
+							&format!(
+								"[{} — {}]",
+								file.name,
+								pages_note(pages.len() as u32, *total)
+							),
+						);
+						for page in pages {
+							if let Some(part) = image_part(mime, page) {
+								images.push(part);
+							}
+						}
+					} else {
+						note(&mut text, &unreadable(file, mime));
 					}
 				},
 				Resolved::Words(bytes) if bytes.len() <= *budget => {
@@ -792,12 +801,47 @@ fn pages_note(kept: u32, total: Option<u32>) -> String {
 	}
 }
 
-/// One picture, as the part every OpenAI-compatible vision endpoint takes.
-fn image_part(mime: &str, bytes: &[u8]) -> Value {
-	json!({
+/// May a picture's bytes ride a model prompt, and if not, what is the one form
+/// to ask the box for in its place? — **an image to a model is jpeg or png,
+/// ever.**
+///
+/// `Ok(())`: a llama.cpp image loader decodes these bytes honestly, and they
+/// may ride a `data:` part as they are. `Err(target)`: it does not — a WebP
+/// above all is hallucinated over, an answer about a picture the model never
+/// decoded — and the box is asked for `target` in its place (what
+/// [`PICTURE_QUERY`] names). Bytes that come back in any other type are
+/// refused with [`unreadable`], never sent.
+///
+/// lanli's `look::readable` is the same rule, learned first; the same loader,
+/// so the same rule.
+fn for_model(mime: &str) -> Result<(), &'static str> {
+	let mime = mime.split(';').next().unwrap_or(mime).trim();
+	if mime == "image/jpeg" || mime == "image/png" {
+		Ok(())
+	} else {
+		Err("image/jpeg")
+	}
+}
+
+/// One picture, as the part every OpenAI-compatible vision endpoint takes —
+/// or `None` for a type the model can't read ([`for_model`]), which the caller
+/// names with [`unreadable`] instead.
+fn image_part(mime: &str, bytes: &[u8]) -> Option<Value> {
+	let url = data_url(mime, bytes)?;
+	Some(json!({
 		"type": "image_url",
-		"image_url": { "url": data_url(mime, bytes) },
-	})
+		"image_url": { "url": url },
+	}))
+}
+
+/// What the model is told about a picture this box won't hand it — the file's
+/// link, the type kurji served, and the rule it broke, named. Never a silent
+/// drop (see [`for_model`]).
+fn unreadable(file: &Attachment, mime: &str) -> String {
+	format!(
+		"{} ({mime} — a model is handed jpeg or png only, so this stayed here)",
+		link(file)
+	)
 }
 
 /// The model-facing name of one file: markdown, so a model that cannot see it
@@ -815,14 +859,18 @@ fn note(text: &mut String, what: &str) {
 	text.push_str(what);
 }
 
-/// A `data:` URL, for a part a vision model reads.
-fn data_url(mime: &str, bytes: &[u8]) -> String {
+/// A `data:` URL, for a part a vision model reads — `None` for a type it can't
+/// ([`for_model`]). The rule sits here, at the one door a picture leaves
+/// through, so a WebP or a gif reaches a prompt only by a caller that stopped
+/// using this function.
+fn data_url(mime: &str, bytes: &[u8]) -> Option<String> {
 	use base64::Engine;
 
-	format!(
+	for_model(mime).ok()?;
+	Some(format!(
 		"data:{mime};base64,{}",
 		base64::engine::general_purpose::STANDARD.encode(bytes)
-	)
+	))
 }
 
 #[cfg(test)]
@@ -856,6 +904,8 @@ mod tests {
 	const BIG_ID: &str = "hobab_dabab_kizuz_bogag";
 	const CHUNKED_ID: &str = "hobab_dabab_kizuz_bogam";
 	const GONE_ID: &str = "hobab_dabab_kizuz_bogaz";
+	const WEBP: &str = "hobab_dabab_kizuz_bogav";
+	const RAW_WEBP: &str = "hobab_dabab_kizuz_bogar";
 
 	/// The pages of the mock's text pdf, a line each: the pages a trimmed read
 	/// names are the pages a test can look for.
@@ -953,6 +1003,18 @@ mod tests {
 			LONG => document(LONG_PAGES, long_extraction(), query),
 			NOTE_ID => {
 				([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], NOTE).into_response()
+			},
+			// A record kurji typed webp: asked strictly for jpeg, the
+			// conversion a real box makes (`raster_format` reads webp and
+			// encodes jpeg).
+			WEBP if query == PICTURE_QUERY => {
+				([(header::CONTENT_TYPE, "image/jpeg")], JPEG).into_response()
+			},
+			WEBP => ([(header::CONTENT_TYPE, "image/webp")], b"RIFF....WEBP").into_response(),
+			// A box that hands back webp even asked strictly for jpeg — the
+			// answer [`for_model`] refuses rather than send.
+			RAW_WEBP => {
+				([(header::CONTENT_TYPE, "image/webp")], b"RIFF....WEBP").into_response()
 			},
 			// Kurji answers a HEAD with the record's real length; the body here
 			// is short because nobody may read it.
@@ -1221,6 +1283,71 @@ mod tests {
 		assert!(content.contains("page 1 begins"), "{content}");
 		assert!(!content.contains("page 3 begins"), "{content}");
 		assert_eq!(asked.with(DOCUMENT_QUERY), 1, "read once, however long");
+	}
+
+	/// The rule in one place: jpeg and png pass, and everything else — a webp
+	/// above all — is asked of the box as jpeg, never sent as itself.
+	#[test]
+	fn only_jpeg_or_png_goes_to_a_model() {
+		for ok in ["image/jpeg", "image/png", "image/jpeg; charset=binary"] {
+			assert!(for_model(ok).is_ok(), "{ok} is a type a model reads");
+		}
+		for no in [
+			"image/webp",
+			"image/gif",
+			"image/avif",
+			"image/heic",
+			"image/tiff",
+		] {
+			assert_eq!(
+				for_model(no),
+				Err("image/jpeg"),
+				"{no} is converted, never sent"
+			);
+		}
+		// And the door itself: no `data:` URL, no part, for a type the model
+		// can't read.
+		assert!(data_url("image/jpeg", b"\xFF\xD8").is_some());
+		assert!(data_url("image/png", b"\x89PNG").is_some());
+		assert!(data_url("image/webp", b"RIFF").is_none());
+		assert!(image_part("image/gif", b"GIF89a").is_none());
+	}
+
+	/// A record kurji typed webp comes out of the picture rung as jpeg: the
+	/// ask is strict, so a box-held webp is converted, not forwarded.
+	#[tokio::test]
+	async fn a_box_held_webp_is_asked_for_as_jpeg() {
+		let (r, asked) = ready(true).await;
+		let body = r
+			.body(&request("what is this?", vec![file("cat.webp", WEBP)]))
+			.await;
+
+		let parts = body["messages"][0]["content"]
+			.as_array()
+			.expect("a parts array");
+		assert_eq!(parts[1]["type"], "image_url");
+		let url = parts[1]["image_url"]["url"].as_str().unwrap();
+		assert!(url.starts_with("data:image/jpeg;base64,"), "{url}");
+		assert_eq!(asked.with(PICTURE_QUERY), 1, "the strict jpeg ask");
+	}
+
+	/// A box that hands back webp even asked for jpeg: the bytes never ride a
+	/// prompt, and the model is told which type it wasn't given.
+	#[tokio::test]
+	async fn a_type_the_model_cannot_read_is_named_not_sent() {
+		let (r, _asked) = ready(true).await;
+		let body = r
+			.body(&request("what is this?", vec![file("cat.webp", RAW_WEBP)]))
+			.await;
+
+		let content = &body["messages"][0]["content"];
+		assert!(
+			!content.to_string().contains("data:image"),
+			"no part carried the webp: {content}"
+		);
+		let said = content.as_str().expect("words, with the link");
+		assert!(said.contains("image/webp"), "{said}");
+		assert!(said.contains(&format!("/kurji/{RAW_WEBP}")), "{said}");
 	}
 
 	/// A scan has no words to read, so it becomes its first pages as pictures —

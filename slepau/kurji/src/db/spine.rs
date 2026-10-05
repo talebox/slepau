@@ -1061,7 +1061,7 @@ pub fn boot(conf: &'static Conf) -> DB {
 	// seeded on the way in.
 	let (mut data, ops, marks) =
 		common::spine::boot::ladder_with_marks::<KurjiSchema>(conf);
-	let db = if ops.is_empty() {
+	if ops.is_empty() {
 		// **Straight in** (docs/ram.md, D1). A pool head's checkpoint or
 		// an empty world is already `DBData`, which is already the
 		// import's shape — so it goes into the spine as it stands and the
@@ -1112,8 +1112,7 @@ pub fn boot(conf: &'static Conf) -> DB {
 		}
 		adopt_with_marks(&mut db, spine, marks);
 		db
-	};
-	db
+	}
 }
 
 /// The pre-fanout heal, at the one moment the shape can enter the spine.

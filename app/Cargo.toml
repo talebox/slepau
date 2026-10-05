@@ -82,6 +82,11 @@ tauri-plugin-deep-link = "~2.4"
 # the pure-Rust zbus path, which the tauri stack already builds; no libdbus,
 # no C toolchain, so the Android cross-compile stays a cross-compile.
 notify-rust = "4"
+# Tests only: the blocking websocket server a cell runs on loopback to give
+# `chat_items` a real secondary wire to read (`core`'s
+# `a_room_that_turned_unread_is_read_off_the_secondary_wire`). No shipped
+# binary links it.
+tungstenite = "0.29"
 
 [profile.release]
 # Thin LTO and no DWARF match the root workspace; the root's 2026-09-25

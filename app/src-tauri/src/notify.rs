@@ -825,8 +825,8 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 ///
 /// The sidebar rides tavla's **secondary** connection, so this asks that
 /// handle and reads that cache — and a box with no `tavla` stream carried
-/// (a cold phone wake, `Shell::start_alone`) answers nothing at all rather
-/// than somebody else's view.
+/// answers nothing at all rather than somebody else's view. A cold wake
+/// carries it too (`crate::core::ALONE_STREAMS`, `Shell::start_alone`).
 pub(crate) async fn chat_items(shell: &Arc<Shell>) -> Vec<Item> {
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
 		return Vec::new();

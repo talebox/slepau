@@ -701,7 +701,9 @@ The sync contract's list (`docs/tavla_sync.md`) still holds, and the room adds:
 - **The owed queue is in memory** (the web's): a page reload drops what was
   waiting, and a box restarted between a save and its retry forgets the
   `client_id` (`once.rs`) — one duplicate either way, visible and deletable.
-- **A phone woken cold hears no rooms.** The doorbell and the desktop carry the
-  tavla wire; `Shell::start_alone` carries only the primary, so a phone that
-  started with nothing warm begins without the chat row
+- **A phone woken cold hears rooms, at the cost of one more dial.** The
+  doorbell and the desktop carry the tavla wire; `Shell::start_alone` now
+  carries it too (`core::ALONE_STREAMS`), waits for it to answer within the
+  wake's own patience, and drops it with the rest — still no socket held. A
+  wire that never answered leaves the chat row for the next open, as before
   (`docs/notifications.md`'s residue).

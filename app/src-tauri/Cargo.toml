@@ -74,3 +74,7 @@ ksni.workspace = true
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 notify-rust.workspace = true
 tauri-plugin-single-instance.workspace = true
+
+# Tests only — a loopback websocket server for `core`'s cold-wire cell.
+[dev-dependencies]
+tungstenite.workspace = true

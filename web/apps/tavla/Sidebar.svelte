@@ -8,7 +8,10 @@
 	 * `lyra_rows`). *People* is the household's roster — one row per person,
 	 * always standing, the channel you have with them where there is one and a
 	 * fresh draft where there is not, the group chats among them, **every chat by
-	 * its newest message** (the owner's ask, 2026-09-28) and
+	 * its newest message** (the owner's ask, 2026-09-28 — **on a phone the same
+	 * list is drawn the other way up**, `lib/rooms.js::thumb_rows`: oldest first,
+	 * so the newest chat stands nearest the thumb, and the list opens at that
+	 * floor, `lib/pin.js`; a desk keeps the order it was given) and
 	 * **`New group chat` at the floor** — and *Lyra* is the box's own threads,
 	 * each reading its own name, with her fresh-thread row at that tab's floor.
 	 * A person's row opens or starts their chat; the two floor rows are the
@@ -60,8 +63,9 @@
 	import { phone } from "./lib/env.js"
 	import {
 		EXIT_GROUP, door_lit, face_of, faces_of, LYRA, lyra_hits, lyra_rows, one_to_one_with, others, PEOPLE,
-		people_matching, people_rows,
+		people_matching, people_rows, thumb_rows,
 	} from "./lib/rooms.js"
+	import { pin } from "./lib/pin.js"
 	import {
 		clean, has_query, is_answered, latest, search_key, split, step,
 	} from "./lib/search.js"
@@ -95,6 +99,13 @@
 	$: people = people_rows($conversations, $people$?.list, $me$, $assistant_name)
 	$: lyra = lyra_rows($conversations, $me$, $assistant_name)
 	$: rows = tab === LYRA ? lyra : people
+	/** **The list the drawer draws on a phone** (the owner's ask, 2026-10-05): the
+	 *  standing rows the other way up — oldest first, so the newest chat stands
+	 *  nearest the thumb (`lib/rooms.js::thumb_rows`, the doors keeping the floor)
+	 *  — and it opens at that floor (`lib/pin.js`). A desk keeps `rows` as they
+	 *  are; the search's answers and the group picker do not come through here at
+	 *  all (`listed` below), because a finding is not a place. */
+	$: standing = $phone ? thumb_rows(rows) : rows
 
 	// ── Leaving the chat you are in ─────────────────────────────────────
 	/** **A draft belongs to the chat it was typed in** (`lib/attach.js`'s tray
@@ -136,7 +147,7 @@
 	 *  (`lyra_hits` — this tab's partition of what the box found). */
 	$: lyra_found = lyra_hits(hits, $conversations, $me$)
 	/** The rows the list draws, whichever the tab and the query. */
-	$: listed = tab === PEOPLE && searching ? people_found : rows
+	$: listed = tab === PEOPLE && searching ? people_found : standing
 
 	function on_search_input() {
 		// Typing takes the list back from the group picker: one place, one
@@ -289,6 +300,13 @@
 		clearTimeout(search_timer)
 	})
 
+	/** **The list is pinned to its floor on a phone** (`lib/pin.js`): a standing
+	 *  list is the only thing that opens at its floor — the search's answers and
+	 *  the group picker are not lists of chats, and read from their top — and a
+	 *  desk is not pinned at all. `tab` names the standing list, so the other tab
+	 *  opens at its own floor. */
+	$: pinned = $phone && !searching && !group_picking
+
 	/** **The list's head row wears the corner's dodge with the search** (the owner's
 	 *  ask, 2026-10-04: *the first conversation should also shift along with the
 	 *  search*). On a phone the drawer is the whole screen, so the parked gear's
@@ -343,7 +361,7 @@
 			on:keydown={on_search_key}
 		/>
 	</div>
-	<nav class="conv-list">
+	<nav class="conv-list" use:pin={{ on: pinned, key: tab }}>
 		{#if group_picking}
 			<!-- **The group door's picker** takes the list's place, the way the
 			     search's answers do: one list, one answer. It picks people, and its

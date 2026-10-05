@@ -1,8 +1,9 @@
 /**
  * The room's own rules, small and pure (`rooms.test.js` holds them without a
  * browser): the mention parse, which door a message goes through, who is in
- * the room on screen, what it is called, whose dot is a dot — and the
- * drawer's two partitions, by who you are talking to.
+ * the room on screen, what it is called, whose dot is a dot — the drawer's
+ * two partitions, by who you are talking to, and the thumb's order a phone
+ * draws them in ([`thumb_rows`]).
  *
  * **The box is the one that decides.** [`mentions`] is a mirror of the box's
  * own parse (`slepau/tavla/src/proxy.rs::mentions`, `docs/tavla.md` §0): the
@@ -285,6 +286,31 @@ export function lyra_rows(rows = [], me = "", assistant = "") {
 	if (box_door(assistant))
 		out.push({ key: "new", draft: true, title: `New chat with ${String(assistant).trim()}` })
 	return out
+}
+
+/**
+ * **The thumb's order — the drawer's list on a touch device** (the owner's ask,
+ * 2026-10-05: *make the most recent chats start at the bottom … I just don't
+ * want my finger to hurt every time I want to open my most recent chat*). The
+ * rows [`people_rows`] and [`lyra_rows`] build are **newest first** — the desk's
+ * list, where the eye starts at the top; a thumb holds the phone at its floor,
+ * so the same list is drawn **the other way up**, oldest first, and the newest
+ * chat stands where the hand already is. The scroller opens at its floor to
+ * match (`lib/pin.js`).
+ *
+ * **The doors keep the floor** ([`NEW_GROUP`], her fresh-thread row): they are
+ * the drawer's own chrome — a *begin*, not a conversation — and a begin-action
+ * belongs where it already stands, under the chats whichever way they are
+ * drawn. A row that is a door wears `group` or `draft` (`people_rows`,
+ * `lyra_rows`); every other row is a place (a person, a room) and is what turns
+ * over. A desk keeps the rows it was given, unchanged.
+ */
+export function thumb_rows(rows = []) {
+	const list = Array.isArray(rows) ? rows : []
+	const chats = []
+	const doors = []
+	for (const row of list) (row?.group || row?.draft ? doors : chats).push(row)
+	return [...chats.reverse(), ...doors]
 }
 
 /**

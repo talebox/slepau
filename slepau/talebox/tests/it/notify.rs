@@ -43,7 +43,7 @@ use crate::node::{self, Node, founded, json, request, until};
 /// How long a wake gets. Generous, and a poll rather than a sleep: the POST
 /// leaves on a task, so "it hasn't arrived yet" and "it is never coming"
 /// are the same thing until the deadline. It must clear the pusher's trailing
-/// quiet ([`common::push::DEBOUNCE_SECS`], 25 s by default): the wake leaves
+/// quiet ([`common::push::DEBOUNCE_SECS`], 5 s by default): the wake leaves
 /// once the burst settles, and the deadline here is the poll's patience, not
 /// the pusher's.
 const WAKE: Duration = Duration::from_secs(40);
@@ -315,10 +315,23 @@ fn a_share_wakes_the_person_it_names() {
 			&format!("# List {n}\n\nstove\n\nshare: {} r\n", node::GRANDMA.0),
 		);
 	}
+	// One wake for the burst, and it leaves once the three writes have
+	// stopped (`common/src/push.rs::owed`). So the claim is a count, not a
+	// silence: waiting for the burst's wake and then a moment longer is what
+	// makes "one" a fact about the burst rather than about the clock — with
+	// a quiet this short, waiting a fixed window instead would fail the
+	// moment the wake left inside it.
 	let again = || up.pokes("grandma").len() > before;
 	assert!(
-		!until(Duration::from_secs(5), again),
-		"three more writes inside the window rang the phone again: {:?}",
+		until(WAKE, again),
+		"three writes and not one wake is a burst that was dropped, not \
+		 collapsed:\n{}",
+		north.output()
+	);
+	assert!(
+		!until(Duration::from_secs(3), || up.pokes("grandma").len()
+			> before + 1),
+		"three writes in one breath rang the phone once per write: {:?}",
 		up.pokes("grandma")
 	);
 }

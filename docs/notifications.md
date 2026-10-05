@@ -91,7 +91,7 @@ binary send identically:
   a wake for your own write is a wake that can say nothing; no `users` broadcasts
   to sockets only, an unaddressed ping being a cache nudge.
 - **A trailing collapse per device** — a ping arms that endpoint's wake for a
-  quiet period (25 s default, `PUSH_DEBOUNCE_SECS`), and every ping behind it
+  quiet period (5 s default, `PUSH_DEBOUNCE_SECS`), and every ping behind it
   re-arms the same wake forward (`common/src/push.rs::owed`), so a burst of a
   turn's saves is one dial that leaves once the endpoint settles. A wake is
   **delayed** by this window, never **dropped** by it: the last event of a burst

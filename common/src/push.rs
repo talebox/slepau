@@ -39,7 +39,7 @@
 //! ## The budget's bottom layer
 //!
 //! **One wake per endpoint per burst, and it leaves after the burst**
-//! ([`DEBOUNCE_SECS`], 25 seconds by default). A ping arms the
+//! ([`DEBOUNCE_SECS`], 5 seconds by default). A ping arms the
 //! endpoint's wake for the quiet period ahead; every ping behind it re-arms
 //! the same wake forward, so the delivery is one dial that goes out once the
 //! pings settle. It never leaves before the burst is over, and the last event
@@ -81,9 +81,12 @@ use crate::{
 ///
 /// A turn's closing save and its pen's release, a fold's two resources, a
 /// share and its ack: pings milliseconds apart, and one wake is what they
-/// earn. Just over a house's ordinary back-and-forth beat, and short enough
-/// that a lone write is not left waiting to be important.
-const QUIET_DEFAULT: u64 = 25;
+/// earn. Five seconds swallows exactly that — a burst — and no more: a chat is
+/// a conversation, so a wake that waited half a minute to say *she finished*
+/// would be a doorbell ringing after the guest has sat down. A second write
+/// twenty seconds later is a second event, and it gets its own dial
+/// (`docs/notifications.md`, "The budget").
+const QUIET_DEFAULT: u64 = 5;
 
 /// How many quiet periods one wake may be held for before it rings anyway.
 /// Re-arming moves a deadline forward; this stops it being moved forever, so
@@ -97,7 +100,7 @@ lazy_static! {
 	/// that goes out *after* the last event. An endpoint is never muted for the
 	/// window: the pending wake is delayed, not dropped (`owed`), and the last
 	/// event of a burst is never swallowed by the one before it.
-	/// `PUSH_DEBOUNCE_SECS` still tunes it; the default is 25.
+	/// `PUSH_DEBOUNCE_SECS` still tunes it; the default is 5.
 	pub static ref DEBOUNCE_SECS: u64 = env::var("PUSH_DEBOUNCE_SECS")
 		.ok()
 		.and_then(|v| v.parse().ok())
@@ -701,19 +704,21 @@ mod tests {
 		assert!(pending.is_empty(), "and the endpoint is owed nothing more");
 	}
 
-	/// **The owner's own case, on a fake clock.** Somebody writes at `t` and
-	/// writes again twenty seconds later; the old leading debounce muted the
-	/// endpoint on the first ping and the second was lost at the sender. The
-	/// wake is now held for the burst and lands *after* the second write, so
-	/// the woken device's fetch has both — the second is delayed, never
-	/// dropped (`docs/notifications.md`, "The budget").
+	/// **A write twenty seconds after another is its own wake.** The owner's case
+	/// (2026-10-05): *if someone writes something to me and then types something
+	/// else 20 s later I'm only gonna get a notification for that first
+	/// message* — the leading mute swallowed the second. A quiet period a fifth
+	/// of that gap leaves the first wake on its own deadline and arms a *second*
+	/// for the later write, so both are told and neither is inside the other's
+	/// window. What the quiet collapses is a burst — pings milliseconds apart —
+	/// and nothing wider.
 	#[test]
-	fn a_write_twenty_seconds_after_another_is_not_swallowed() {
-		assert!(
-			*DEBOUNCE_SECS > 20,
-			"this cell drives a twenty-second burst, so the quiet must cover it"
-		);
+	fn a_write_twenty_seconds_after_another_is_its_own_wake() {
 		let quiet = *DEBOUNCE_SECS;
+		assert!(
+			quiet < 20,
+			"this cell drives a twenty-second gap, so the quiet must fit inside it"
+		);
 		let t = 2_000_000;
 		let mut pending = HashMap::new();
 		let rows = [row("anna", "admin", "https://up.example/twenty")];
@@ -721,17 +726,26 @@ mod tests {
 
 		let first = arm(&mut pending, rows[0].clone(), &audience, t);
 		assert_eq!(first, t + quiet, "armed to leave after the quiet");
+		assert_eq!(
+			ripe(&mut pending, t + quiet).len(),
+			1,
+			"the first write's wake leaves on its own deadline"
+		);
+		assert!(
+			pending.is_empty(),
+			"and it leaves nothing behind to swallow the next write"
+		);
 
 		let second = arm(&mut pending, rows[0].clone(), &audience, t + 20);
-		assert!(second > t + 20, "the wake re-arms past the second write");
-		assert!(
-			ripe(&mut pending, t + 20).is_empty(),
-			"nothing left before the second write settled"
+		assert_eq!(
+			second,
+			t + 20 + quiet,
+			"the later write arms a wake of its own"
 		);
 		assert_eq!(
 			ripe(&mut pending, second).len(),
 			1,
-			"one wake, and it leaves after the second write"
+			"and it leaves too: two writes, two tellings, none swallowed"
 		);
 	}
 

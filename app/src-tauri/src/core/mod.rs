@@ -86,6 +86,16 @@ pub const SECONDARY_STREAMS: [&str; 2] = [KURJI_STREAM, TAVLA_STREAM];
 /// Is `stream` one of the carried read-only connections?
 pub fn is_secondary(stream: &str) -> bool { SECONDARY_STREAMS.contains(&stream) }
 
+/// The carried streams a **cold wake** brings up, and only those.
+///
+/// A doorbell with no window looks at exactly one read-only view — tavla's
+/// sidebar, for a room that turned unread (`crate::notify::chat_items`) — so
+/// that is the one secondary wire `Shell::start_alone` dials. kurji's is not
+/// here: nothing a wake says is read from it, and a wire nobody reads is a
+/// wire not dialed. A subset of [`SECONDARY_STREAMS`], carried the same way
+/// (`Shell::carry`).
+pub const ALONE_STREAMS: [&str; 1] = [TAVLA_STREAM];
+
 /// The shell this process is running, when one is running.
 ///
 /// A doorbell is answered on a thread the app knows nothing about — Android
@@ -383,6 +393,15 @@ impl Shell {
 	/// journal_has_it`).
 	#[cfg(test)]
 	pub(crate) fn attach_core(&self, handle: Handle) { *self.core.mlock() = Some(handle); }
+
+	/// A test's secondary wire: the handle [`Self::handle_for`] and
+	/// [`Self::cached_for`] answer from, without a family to boot — the
+	/// cold look's side of `start_alone` (`core::ALONE_STREAMS`), reachable
+	/// in a cell.
+	#[cfg(test)]
+	pub(crate) fn attach_secondary(&self, stream: &str, handle: Handle) {
+		self.secondary.mlock().insert(stream.to_string(), handle);
+	}
 
 	/// Where everything this shell keeps lives. Device-wide things sit at
 	/// the root of it (the signing key, the wake-up address); a family's
@@ -989,29 +1008,48 @@ impl Shell {
 		// core's queue above, tavla's writes are HTTP doors, and every other
 		// message on these wires is a read.
 		for stream in SECONDARY_STREAMS {
-			let Ok(sec_cfg) = self.secondary_config(stream).await else {
+			let Some(events) = self.carry(&root, stream).await else {
 				continue;
 			};
-			match Journal::open(paths::secondary_journal_path(
-				&self.store,
-				Some(&root),
-				stream,
-			))
-			.map(|j| j.signed_by(self.device.clone()))
-			{
-				Ok(journal) => {
-					let (handle, events) =
-						conn::spawn_with(sec_cfg.clone(), self.token().get(), journal, None);
-					self.secondary.mlock().insert(stream.to_string(), handle);
-					info!("Also carrying {}{}.", sec_cfg.target.base, sec_cfg.stream);
-					let app = app.clone();
-					tokio::spawn(
-						async move { pump(app, events, generation, stream.to_string()).await },
-					);
-				},
-				Err(err) => warn!("Couldn't carry {}: {err}", sec_cfg.stream),
-			}
+			let app = app.clone();
+			tokio::spawn(
+				async move { pump(app, events, generation, stream.to_string()).await },
+			);
 		}
+	}
+
+	/// Opens one read-only stream's journal and dials its wire — the one road
+	/// both [`start_inner`](Self::start_inner) and
+	/// [`start_alone`](Self::start_alone) take, so a warm process and a cold
+	/// wake carry a stream the same way. The handle is kept under its stream
+	/// (`Shell::handle_for`); the caller listens on what comes back.
+	///
+	/// `None` when there is nowhere to dial or no journal to sign — exactly a
+	/// warm start's `continue` leaves the stream uncarried.
+	async fn carry(
+		&self,
+		root: &[u8; 32],
+		stream: &str,
+	) -> Option<UnboundedReceiver<Event>> {
+		let cfg = self.secondary_config(stream).await.ok()?;
+		let journal = match Journal::open(paths::secondary_journal_path(
+			&self.store,
+			Some(root),
+			stream,
+		))
+		.map(|j| j.signed_by(self.device.clone()))
+		{
+			Ok(journal) => journal,
+			Err(err) => {
+				warn!("Couldn't carry {stream}: {err}");
+				return None;
+			},
+		};
+		let (handle, events) =
+			conn::spawn_with(cfg.clone(), self.token().get(), journal, None);
+		self.secondary.mlock().insert(stream.to_string(), handle);
+		info!("Also carrying {}{}.", cfg.target.base, cfg.stream);
+		Some(events)
 	}
 
 	/// Starts the core with nobody to talk to, and waits until it answers.
@@ -1021,6 +1059,10 @@ impl Shell {
 	/// event loop and nothing a [`pump`] could speak to, so this spawns the
 	/// wire, drains its events on the floor, and answers once a box is
 	/// actually reachable.
+	///
+	/// It carries the read-only wires a cold look reads too
+	/// ([`ALONE_STREAMS`]) — without tavla's, the room row has no view to
+	/// diff (`crate::notify::chat_items`) and wakes with no chat in them.
 	///
 	/// `false` means the wake has nothing to look at — no family, no journal,
 	/// or a box that wouldn't answer inside `patience` — and a wake that
@@ -1033,6 +1075,10 @@ impl Shell {
 			return true;
 		}
 		let _held = self.start_lock.lock().await;
+		// One deadline for the whole wake: the door, and the read-only wires
+		// the look is about to read. A wire that never answers inside it is a
+		// row that says nothing, and the rest of the wake still speaks.
+		let deadline = tokio::time::Instant::now() + patience;
 		let Some(root) = self.active_root() else {
 			return false;
 		};
@@ -1049,6 +1095,16 @@ impl Shell {
 				return false;
 			},
 		};
+		// The look that follows reads tavla's sidebar
+		// (`crate::notify::chat_items`), and that view rides a **secondary**
+		// wire a cold process does not have. Carry it the same way a warm
+		// start does, before anything is asked of it.
+		let mut side_wires = Vec::new();
+		for stream in ALONE_STREAMS {
+			if let Some(events) = self.carry(&root, stream).await {
+				side_wires.push(events);
+			}
+		}
 		let (handle, mut events) =
 			conn::spawn_with(cfg.clone(), self.token().get(), journal, None);
 		*self.core.mlock() = Some(handle);
@@ -1074,7 +1130,32 @@ impl Shell {
 				}
 			}
 		});
-		matches!(tokio::time::timeout(patience, woke).await, Ok(Ok(())))
+		// The wires the room row is read over, answered on the floor beside
+		// the door's. Their `Online` is the look's too: a request to a wire
+		// still dialing is answered "Offline" and the room row would say
+		// nothing.
+		let mut side_online = Vec::new();
+		for mut events in side_wires {
+			let (online, woke) = tokio::sync::oneshot::channel();
+			side_online.push(woke);
+			tokio::spawn(async move {
+				let mut online = Some(online);
+				while let Some(event) = events.recv().await {
+					if matches!(event, Event::Status(Status::Online))
+						&& let Some(tx) = online.take()
+					{
+						tx.send(()).ok();
+					}
+				}
+			});
+		}
+		if !matches!(tokio::time::timeout_at(deadline, woke).await, Ok(Ok(()))) {
+			return false;
+		}
+		for woke in side_online {
+			let _ = tokio::time::timeout_at(deadline, woke).await;
+		}
+		true
 	}
 
 	fn set_status(&self, status: Status) {
@@ -1896,6 +1977,97 @@ mod tests {
 		);
 		assert_eq!(service_of("/tavla/stream"), "tavla");
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A cold wake carries the wire its look reads.** The room row diffs
+	/// tavla's sidebar (`crate::notify::chat_items`), so that is the one
+	/// read-only stream `start_alone` brings up — and kurji's is not, because
+	/// no wake reads it. Both roads stay drawn from `SECONDARY_STREAMS`.
+	#[test]
+	fn a_cold_wake_carries_only_the_wire_its_look_reads() {
+		assert_eq!(ALONE_STREAMS, [TAVLA_STREAM]);
+		for stream in ALONE_STREAMS {
+			assert!(is_secondary(stream), "{stream} is a carried stream");
+			assert!(SECONDARY_STREAMS.contains(&stream));
+		}
+		assert!(!ALONE_STREAMS.contains(&KURJI_STREAM));
+	}
+
+	/// A box that answers every read with `view`, blocking, on its own thread:
+	/// the smallest real secondary wire a cold look can read (tavla over
+	/// `ws://`, `crate::notify::chat_items`).
+	fn answering_box(view: &str) -> (u16, std::thread::JoinHandle<()>) {
+		use tungstenite::Message;
+		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let port = listener.local_addr().unwrap().port();
+		let view = view.to_owned();
+		let box_thread = std::thread::spawn(move || {
+			let (stream, _) = listener.accept().unwrap();
+			let mut ws = tungstenite::accept(stream).unwrap();
+			loop {
+				let Ok(message) = ws.read() else { break };
+				let Message::Text(text) = message else {
+					continue;
+				};
+				let Some(ask) = proto::from_text(&text) else {
+					continue;
+				};
+				let answer = SocketMessage {
+					id: ask.id,
+					resource: ask.resource,
+					value: Some(view.clone()),
+					..Default::default()
+				};
+				if ws
+					.send(Message::Text(proto::to_text(&answer).into()))
+					.is_err()
+				{
+					break;
+				}
+			}
+		});
+		(port, box_thread)
+	}
+
+	/// **The cold look's read.** A room row rides tavla's secondary wire
+	/// (`crate::notify::chat_items`), and on a cold wake that is the wire
+	/// `start_alone` brings up (`ALONE_STREAMS`). Here is that wire, real,
+	/// over a loopback socket, answering one `conversations` read: the view is
+	/// diffed against what this device already held, and a room that turned
+	/// unread answers instead of `Vec::new()`.
+	#[tokio::test]
+	async fn a_room_that_turned_unread_is_read_off_the_secondary_wire() {
+		let before =
+			r#"[{"id":"c","title":"the kitchen","unread":false,"members":["me","Anna"]}]"#;
+		let now = r#"[{"id":"c","title":"the kitchen","unread":true,"members":["me","Anna"],
+		    "last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
+		let (port, _box) = answering_box(now);
+		let shell = shell("chat_wire");
+		// What this device already held: the room, not unread.
+		shell.cache_set_from_node_for(TAVLA_STREAM, "conversations", before);
+		let addr = format!("http://127.0.0.1:{port}");
+		let cfg = conn::Config::at(addr, TAVLA_STREAM, false, false).unwrap();
+		let dir = std::env::temp_dir()
+			.join(format!("talebox_app_chat_wire_j_{}", std::process::id()));
+		let journal = Journal::open(dir).unwrap();
+		let (handle, mut events) =
+			conn::spawn_with(cfg, Some("a-token".into()), journal, None);
+		shell.attach_secondary(TAVLA_STREAM, handle);
+		// A read racing the dial is answered "Offline", so the look waits for
+		// the wire the way `start_alone` waits for its own.
+		loop {
+			match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+				Ok(Some(Event::Status(Status::Online))) => break,
+				Ok(Some(_)) => continue,
+				Ok(None) | Err(_) => panic!("the secondary wire never came online"),
+			}
+		}
+		let items = crate::notify::chat_items(&Arc::new(shell)).await;
+		assert_eq!(items.len(), 1, "the read answered, not Vec::new()");
+		assert_eq!(items[0].key, "c");
+		assert_eq!(items[0].what, "the kitchen");
+		assert_eq!(items[0].who.as_deref(), Some("Anna"));
+		assert!(!items[0].by_box, "a person wrote, not the box");
 	}
 
 	#[test]

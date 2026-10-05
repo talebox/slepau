@@ -201,10 +201,14 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   distributor or a dropped POST means the device learns on its next open, today's
   floor; the host sees one POST per debounce window per event burst, and a
   self-hosted distributor keeps even that at home. The payload is empty either way.
-- **A cold phone wake hears no chat rooms.** Tavla's sidebar rides a *carried*
-  connection (`core::TAVLA_STREAM`), and a wake that brings up the primary alone
-  (`Shell::start_alone`) has nowhere to read it from: the doorbell rings for
-  shares, conflicts and releases, and chat rows arrive on the next open, as dots.
+- **A cold phone wake hears chat rooms, at the cost of one more dial.** Tavla's
+  sidebar rides a *carried* connection (`core::TAVLA_STREAM`), so a wake that
+  brought up the primary alone had nowhere to read it from;
+  `Shell::start_alone` now carries tavla's wire too (`core::ALONE_STREAMS`) and
+  waits for its `Online` inside the wake's own patience. That is one extra
+  connection for the length of a wake, dropped with the rest — still no socket
+  held. A wire that never answered leaves the chat row for the next open, as
+  before.
 - **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
   so a peer's ping wakes local registrations — what makes a write at north reach a
   phone at south. But an op-log replay puts the same device record on every box, so

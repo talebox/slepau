@@ -15,8 +15,10 @@
 //! Two shapes of process ring it, and both end here:
 //!
 //! - **Cold** — Android started us only to deliver the push. There is no
-//!   window, no `AppHandle`, no runtime; we open the shell ourselves, look
-//!   once, and let it all drop.
+//!   window, no `AppHandle`, no runtime; we open the shell ourselves, carry
+//!   the one read-only wire the look reads (tavla's sidebar, for a room that
+//!   turned unread — `crate::notify::chat_items`), look once, and let it all
+//!   drop.
 //! - **Warm** — the app is up but the member isn't looking at it. Then the
 //!   core is already connected and already keeping a told-set, so we use
 //!   *those* ([`crate::core::live`], [`crate::notify::speaker`]): a second
@@ -469,6 +471,82 @@ mod tests {
 		assert_eq!(rows[0]["path"], "/app/chunk/edit/babab_dabab");
 		// Nothing to say is an empty list, never a null or a bare string
 		assert_eq!(records(&[]), "[]");
+	}
+
+	/// The cold look's room row, end to end but for the wire: what
+	/// `crate::notify::chat_items` diffs against this device's cache, through
+	/// the one budget a doorbell has (`docs/tavla.md` §6).
+	#[test]
+	fn a_cold_wake_names_the_rooms_that_turned_unread() {
+		// One room: the sentence names the room and the voice.
+		let rooms = crate::notify::turned_unread(
+			Some(
+				r#"[{"id":"c","title":"the kitchen","unread":false,
+				    "members":["me","Anna"]}]"#,
+			),
+			r#"[{"id":"c","title":"the kitchen","unread":true,"members":["me","Anna"],
+			    "last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#,
+		);
+		let said = budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false)
+			.expect("a sentence");
+		assert_eq!(said.title, "Anna wrote in the kitchen.");
+		assert_eq!(said.path, crate::notify::chat_path("c"));
+
+		// …and the box's own last word reads "finished".
+		let rooms = crate::notify::turned_unread(
+			Some(
+				r#"[{"id":"g","title":"Groceries","unread":false,
+				    "members":["me","anna"]}]"#,
+			),
+			r#"[{"id":"g","title":"Groceries","unread":true,"members":["me","anna"],
+			    "last":{"author":"assistant","name":"Lyra","preview":"…","at":1}}]"#,
+		);
+		let said = budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false)
+			.expect("a sentence");
+		assert_eq!(said.title, "Lyra finished in Groceries.");
+
+		// Three rooms: counted, and the click lands on the chat itself.
+		let before = r#"[
+			{"id":"a","title":"Groceries","unread":false,"members":["me","anna"]},
+			{"id":"b","title":"the kitchen","unread":false,"members":["me","anna"]},
+			{"id":"c","title":"Trip","unread":false,"members":["me","anna"]}
+		]"#;
+		let now = r#"[
+			{"id":"a","title":"Groceries","unread":true,"members":["me","anna"],
+			 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
+			{"id":"b","title":"the kitchen","unread":true,"members":["me","anna"],
+			 "last":{"author":"anna","name":"Anna","preview":"…","at":2}},
+			{"id":"c","title":"Trip","unread":true,"members":["me","anna"],
+			 "last":{"author":"anna","name":"Anna","preview":"…","at":1}}
+		]"#;
+		let rooms = crate::notify::turned_unread(Some(before), now);
+		assert_eq!(rooms.len(), 3);
+		let said = budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false)
+			.expect("a sentence");
+		assert_eq!(said.title, "3 chats have new messages.");
+		assert_eq!(said.path, crate::notify::tavla_path());
+	}
+
+	/// **Dots, never a storm, and never a word in front.** A fresh install (or
+	/// a phone a week asleep) has no sidebar in its cache, so every room it
+	/// meets is a dot; and a wake that finds the member looking says nothing —
+	/// the request itself is what advances the watermark.
+	#[test]
+	fn a_cold_wake_a_device_never_met_and_one_in_front_say_nothing() {
+		let now = r#"[{"id":"c","title":"Groceries","unread":true,"members":["me"],
+		    "last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
+		// No cache at all: a first look is a first sync.
+		let rooms = crate::notify::turned_unread(None, now);
+		assert!(rooms.is_empty());
+		assert!(budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false).is_none());
+		// …and an empty cache knew nothing here either.
+		assert!(crate::notify::turned_unread(Some("[]"), now).is_empty());
+
+		// In front: the risen room still goes through the budget, and stays quiet.
+		let before = r#"[{"id":"c","title":"Groceries","unread":false,"members":["me"]}]"#;
+		let risen = crate::notify::turned_unread(Some(before), now);
+		assert_eq!(risen.len(), 1);
+		assert!(budget(&Notify::new(Box::new(Quiet)), Kind::Chats, risen, true).is_none());
 	}
 
 	#[tokio::test]

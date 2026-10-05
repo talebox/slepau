@@ -8,7 +8,7 @@
  *
  * The source cells hold the three facts `docs/notifications.md` promises of
  * this half: the constructor is the whole path (no service worker, no phone),
- * a browser that did not grant — or a device that did not ask (`lib/alerts.js`)
+ * a browser that did not grant — or a device that did not ask (`@stores/alerts`)
  * — says nothing at all, and a click opens the room it named.
  */
 import { test } from "node:test"
@@ -52,7 +52,7 @@ test("a count that is not a finite number reads as 0, and is only said once", ()
 
 test("a permission not granted — or a device that never asked — says nothing", () => {
 	// The whole gate: the browser must allow it, the person must have asked
-	// (`lib/alerts.js::speaks`), and the tab must be hidden. Failures say
+	// (`@stores/alerts::speaks`), and the tab must be hidden. Failures say
 	// nothing, ever — the count and the dot carry the truth without a bubble.
 	assert.match(code, /const Note = win\?\.Notification/)
 	assert.match(code, /if \(!Note \|\| !speaks\(Note\) \|\| !doc\?\.hidden\) return/)

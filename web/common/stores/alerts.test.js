@@ -1,5 +1,5 @@
 /**
- * **The chat-alerts ask** (`lib/alerts.js`), held without a browser: the switch
+ * **The chat-alerts ask** (`alerts.js`, `@stores/alerts`), held without a browser: the switch
  * the person reads, the one time the browser is asked, and the device-local
  * wish that keeps the answer. The `Notification` API and the store are both
  * handed in, so every rule here is a plain function of a fake.
@@ -25,7 +25,7 @@ import {
 	shown,
 	turn_off,
 	turn_on,
-} from "./lib/alerts.js"
+} from "./alerts.js"
 
 /** A device's store, in memory: two methods, the shape `localStorage` shows. */
 function store() {

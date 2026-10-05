@@ -558,7 +558,7 @@ nobody else learns that you looked.
   device-local; the words come off a view the device fetches anyway.
 - **A click opens the room** at the head — the shell's `talebox://open` path.
 - **The web tab's half is built** (`lib/tab.js`) and its ask is deliberate and
-  once (`lib/alerts.js`, the switch on the account page): where the browser
+  once (`@stores/alerts`, the switch on the account page): where the browser
   allows one, the person has asked and the tab is hidden, the tab bubbles the
   same sentence. The browser owns the permission, so the switch reads it and a
   denial is said; the ask waits for the tap and never runs on load. **A phone

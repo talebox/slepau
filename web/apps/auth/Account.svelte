@@ -66,10 +66,10 @@
 	import Claims from "./Claims.svelte";
 	import { is_set, summary } from "./claims.js";
 	import { parseDate } from "chrono-node";
-	import { shown, turn_off, turn_on } from "../../tavla/lib/alerts.js";
+	import { shown, turn_off, turn_on } from "@stores/alerts";
 
 	/**
-	 * **Chat alerts** (`web/apps/tavla/lib/alerts.js`): tavla's tab can bubble a
+	 * **Chat alerts** (`@stores/alerts`): tavla's tab can bubble a
 	 * message while it is hidden, and this is the one deliberate ask for it. It
 	 * is a **device** fact, not an account one — the browser owns the permission
 	 * (one answer per origin, and the shell serves every island from one), so
@@ -465,7 +465,7 @@
 			</section>
 		{/if}
 
-		<!-- **Chat alerts** (`web/apps/tavla/lib/alerts.js`): the switch that lets
+		<!-- **Chat alerts** (`@stores/alerts`): the switch that lets
 		     tavla's tab bubble a hidden chat, asked once and remembered on this
 		     device. The browser owns the permission, so the switch reads it and a
 		     denial is said; only a browser has one — in the app tavla's voice is

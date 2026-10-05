@@ -15,8 +15,8 @@
  * `role="switch"` that reads the browser's answer, a denial is said rather than
  * pretended, and the whole strip stays out of the app — where tavla's voice is
  * `notify.rs` and there is no tab. The rule itself lives in
- * `web/apps/tavla/lib/alerts.js` and is held there
- * (`web/apps/tavla/alerts.test.js`); this file holds that the page uses it.
+ * `@stores/alerts` and is held there
+ * (`web/common/stores/alerts.test.js`); this file holds that the page uses it.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,9 +28,9 @@ const account = source.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ""
 test("the chat-alerts switch asks through the one rule, never the bare API", () => {
 	assert.match(
 		account,
-		/import \{ shown, turn_off, turn_on \} from "\.\.\/\.\.\/tavla\/lib\/alerts\.js"/,
+		/import \{ shown, turn_off, turn_on \} from "@stores\/alerts"/,
 	);
-	assert.ok(!/requestPermission/.test(account), "the ask lives in lib/alerts.js");
+	assert.ok(!/requestPermission/.test(account), "the ask lives in @stores/alerts");
 });
 
 test("the switch reads the browser and says a denial", () => {

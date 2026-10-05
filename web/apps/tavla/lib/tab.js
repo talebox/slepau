@@ -4,7 +4,7 @@
  * has asked, and nobody is looking — a Web Notification. The budget itself —
  * what is worth saying, when, and to whom — is `lib/notices.js`; this is only
  * the voice. Whether the person wants that voice is the one deliberate ask
- * (`lib/alerts.js`), reached from the device's own settings.
+ * (`@stores/alerts`), reached from the device's own settings.
  *
  * Three deliberate refusals, all of them `docs/notifications.md`'s:
  *
@@ -25,7 +25,7 @@
  * It speaks in the *island's* own tab: inside the app there is no tab (and
  * `notify.rs` is the voice), so store.js does not build one at all.
  */
-import { speaks } from "./alerts.js"
+import { speaks } from "../../../common/stores/alerts.js"
 
 /** The size a tab's favicon wants to be. Nothing reads more than 64. */
 const DOT_SIZE = 64
@@ -117,7 +117,7 @@ export function create_tab({
 	})
 
 	function show({ tag, title, chat }) {
-		// Where the browser allows it, the person asked for it (`lib/alerts.js`),
+		// Where the browser allows it, the person asked for it (`@stores/alerts`),
 		// and the tab is hidden — the budget said the person is not looking, and
 		// this is the other half of the same sentence. A browser that never
 		// granted, or a device that never asked, says nothing at all.

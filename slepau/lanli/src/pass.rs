@@ -3289,6 +3289,11 @@ mod tests {
 	const LOOKED: &str = r#"{"caption": "A paddle boat floats on a lake in front of a bridge in a park.", "tags": ["lake","bridge","paddle boat","park","trees","people","water","nature"], "people": 30, "text": null, "when": "1990s", "kind": "photo"}"#;
 
 	fn scratch(name: &str) -> std::path::PathBuf {
+		// This process's own home, emptied, before the first `knobs::record`:
+		// the pass's dials land in `<home>/knobs.state.json`, and under
+		// `cargo test` that home is the developer's dev lane unless the test
+		// takes its own. The scratch folder below stays in the temp dir.
+		common::test_env::log_db();
 		let dir =
 			std::env::temp_dir().join(format!("lanli_pass_{name}_{}", std::process::id()));
 		std::fs::remove_dir_all(&dir).ok();

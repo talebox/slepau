@@ -479,6 +479,9 @@ mod tests {
 	/// to find, whichever spelling of the query is asked.
 	#[test]
 	fn search_finds_the_members_own_words_and_nobody_elses() {
+		// This process's own home, emptied: the conversations below are
+		// `crate::config::data_dir`, the home plus a name.
+		common::test_env::log_db();
 		let (mine, theirs) = ("socket_search_tester", "socket_search_other");
 		let id = crate::conversation::u32_to_proquint(0x5EA4C0DE);
 		// A dead run may have left these behind, and a save refuses a file it
@@ -583,6 +586,13 @@ mod tests {
 	/// The conversation files a cell wrote, gone again — the search cell's own
 	/// cleanup, so a rerun starts from nothing.
 	fn sweep(user: &str) {
+		// This process's own home, emptied, before the first `data_dir` write:
+		// every caller follows with a save (`save_chat`) or a read of the files
+		// it just wrote, and one process per test under nextest means a home
+		// per test. The cells that build a path before this runs take their own
+		// ([`search_finds_the_members_own_words_and_nobody_elses`],
+		// [`a_rewrite_of_the_same_size_and_mtime_is_never_served_from_the_memo`]).
+		common::test_env::log_db();
 		std::fs::remove_dir_all(crate::config::data_dir().join("conversations").join(user))
 			.ok();
 	}
@@ -1154,6 +1164,7 @@ mod tests {
 	/// fold holds the old row.
 	#[test]
 	fn a_sidebar_fetch_folds_the_log_once_until_a_save_moves_it() {
+		common::test_env::log_db();
 		let user = "socket_fold_user";
 		let id = crate::conversation::u32_to_proquint(0x3EED_0001);
 		sweep(user);
@@ -1326,6 +1337,7 @@ mod tests {
 	/// (`manager.rs::PARSED`).
 	#[test]
 	fn a_rewrite_of_the_same_size_and_mtime_is_never_served_from_the_memo() {
+		common::test_env::log_db();
 		let user = "socket_parse_rewrite";
 		let id = crate::conversation::u32_to_proquint(0x3EED_0005);
 		let path = crate::config::data_dir()

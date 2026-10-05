@@ -937,6 +937,10 @@ mod test {
 	/// it queues in the meantime, and starts nothing.
 	#[tokio::test]
 	async fn the_service_waits_for_the_boot_sweeps() {
+		// This process's own home, emptied: the all-clear below drives a real
+		// conversion, whose output folder is `<home>/cache/kurji`
+		// (`db::task::convert::do_convert`).
+		crate::test_env::init();
 		let db = LockedAtomic::new(std::sync::RwLock::new(DB::default()));
 		let (task_tx, task_rx) = mpsc::channel(8);
 		let (shutdown_tx, shutdown_rx) = watch::channel(());

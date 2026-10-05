@@ -9,7 +9,9 @@
 //!
 //! Every socket test builds two whole nodes on disk under `.tmp/`, because
 //! the things being asserted (a head landing, a doc epoch moving, a fence)
-//! are files. Nothing here touches the developer's `keys/` or pool.
+//! are files. Nothing here touches the developer's `keys/` or pool — but
+//! [`Box_::new`] has to take the process's own home first, because
+//! `Node::enroll` opens the box's pool through `common::init::pool()`.
 //!
 //! ## The one plane
 //!
@@ -98,6 +100,14 @@ struct Box_ {
 
 impl Box_ {
 	fn new(what: &str) -> Self {
+		// This process's own home, emptied, before any pool is opened:
+		// `Node::enroll` reaches the *production* process-wide pool through
+		// `common::init::pool()` ([`common::home::home`]), so without this the
+		// fixture would mint `family.k`/`node.k` and write
+		// `pool/enrolled.json` into whatever home the shell exported — the
+		// developer's dev lane under `cargo test`. One process per test under
+		// nextest, so a call per fixture is a home per test.
+		common::test_env::log_db();
 		let tmp = TmpDir::new(what);
 		let dir = tmp.0.to_path_buf();
 		// `open_at` mints family.k and node.k, exactly as first boot does.

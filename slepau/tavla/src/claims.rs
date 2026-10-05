@@ -468,6 +468,11 @@ mod tests {
 	/// not need the box's own drawer (`socket.rs` tests isolate the same way,
 	/// with users of their own).
 	fn scratch(name: &str) -> PathBuf {
+		// This process's own home, emptied: the root below is
+		// `crate::config::data_dir()`, which is `common::home::local("tavla")`
+		// plus a name, and one process per test under nextest means a call per
+		// test is a home per test.
+		common::test_env::log_db();
 		let root = crate::config::data_dir().join("claims_scratch").join(name);
 		let _ = std::fs::remove_dir_all(&root);
 		std::fs::create_dir_all(root.join("ann")).unwrap();

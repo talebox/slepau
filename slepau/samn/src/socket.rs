@@ -326,6 +326,43 @@ mod tests {
 		assert_eq!(value_json(&r), Value::Null);
 	}
 
+	/// The dropoff samples by the window the records themselves span
+	/// ([`crate::views::node_previews`]), so the newest record of a selection
+	/// is never dropped — and one record has no span at all.
+	///
+	/// Written straight through sonnerie with a stamp of this cell's own, an
+	/// hour back: [`test_init`]'s seed carries `now`, and a second, newer
+	/// record would be the selection's newest and hide the one under test.
+	/// Before the window was the records' own, every run answered `null`,
+	/// "unknown node", for this node with 98.98 % probability — the load
+	/// flake `docs/matrix.md`'s tail records for `views_nodes_single`.
+	#[test]
+	fn a_lone_record_an_hour_old_is_still_a_preview() {
+		common::test_env::own_home();
+		let db = test_db();
+		db.wlock().issue_address(16, true);
+
+		let at = chrono::Utc::now().naive_utc() - chrono::TimeDelta::hours(1);
+		let mut t = sonnerie::CreateTx::new(&common::sonnerie::log_dir()).unwrap();
+		t.add_record(
+			&common::samn::limb_key(16, 9),
+			at,
+			sonnerie::record(common::samn::encode_binary_base64(&seed_limb())),
+		)
+		.unwrap();
+		t.commit().unwrap();
+
+		let r = dispatch(msg(&format!("views/nodes/{}", node_quint())), &db)
+			.unwrap()
+			.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["id"], json!(node_quint()));
+		assert_eq!(
+			v["limbs"]["9"]["data"],
+			json!(LimbType::Actuator(Actuator::Light(true)))
+		);
+	}
+
 	#[test]
 	fn views_limb_history() {
 		test_init();

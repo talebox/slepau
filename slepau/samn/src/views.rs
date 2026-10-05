@@ -96,10 +96,30 @@ pub struct NodePreview {
 
 /// Node Previews agregattes all latest known data about X key.
 pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePreview> {
-	let now_seconds = SystemTime::now()
-		.duration_since(SystemTime::UNIX_EPOCH)
-		.unwrap()
-		.as_secs();
+	// The window the dropoff below samples by is the records themselves, not
+	// `now`: `x` says where a record sits between the oldest and the newest
+	// record this selection holds, so the newest is `x = 0` and is never
+	// dropped — the one record a preview cannot do without. Measured to
+	// `now`, a selection of a single record made that record's own age the
+	// whole window, so it read as `x = 1`, "the oldest", and went with 98.98 %
+	// probability: `views/nodes/<id>` answered `null`, "unknown node", for a
+	// node the box holds a record for, and the read survived only while it
+	// landed inside the record's own wall-clock second — the load flake
+	// `docs/matrix.md`'s tail records for `socket::tests::views_nodes_single`.
+	//
+	// Sonnerie reads a key oldest-first and has no time index
+	// (`slepau/vreji/src/fed.rs::node_stream`), so the newest is not the last
+	// record read: one stamp-only pass over the same selection — no keys
+	// parsed, no values decoded — ahead of the fold that reads them.
+	let filter = Wildcard::new(&key);
+	let log = common::sonnerie::db();
+	let newest = log
+		.get_filter(&filter)
+		.into_iter()
+		.map(|r| r.timestamp_nanos() / 1_000_000_000)
+		.max()
+		.unwrap_or(0);
+
 	let mut first = 0u64;
 	let mut skipped = 0;
 	let mut total = 0;
@@ -110,8 +130,8 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 			.map(|(_, last, uptime, _)| (*last, *uptime))
 			.unwrap_or((0, 0))
 	};
-	let result: HashMap<Proquint<NodeId>, NodePreview> = common::sonnerie::db()
-		.get_filter(&Wildcard::new(&key))
+	let result: HashMap<Proquint<NodeId>, NodePreview> = log
+		.get_filter(&filter)
 		.into_iter()
 		.fold(HashMap::new(), |mut acc, r| {
 			total += 1;
@@ -122,9 +142,16 @@ pub fn node_previews(db: &DB, key: String) -> HashMap<Proquint<NodeId>, NodePrev
 			if first == 0 {
 				first = record_seconds
 			}
-			let time_diff = now_seconds - record_seconds;
+			let span = newest.saturating_sub(first);
 			let random: f32 = rand_g.random();
-			let x = (time_diff) as f32 / (now_seconds - first) as f32;
+			// 0 for the newest record in the selection, 1 for the oldest. A
+			// selection with no span — every record in one instant — has no old
+			// end, so what it holds is what the preview is made of.
+			let x = if span == 0 {
+				0.
+			} else {
+				newest.saturating_sub(record_seconds) as f32 / span as f32
+			};
 			// With this function we skip about 88% of entries
 			// The function we currently use is 1/(x+.99)^12 + .01
 			if random > (1. / (x + 0.99).powi(12) + 0.01) {

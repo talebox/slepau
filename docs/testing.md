@@ -195,7 +195,7 @@ Drives `client_headless` (built by `test e2e`, path in `E2E_CORE_BIN`) — the c
 {"cmd": "login", "user": "carla", "pass": "…"}
 // A whole value: line 1, a body, and the block that claims the id. An
 // editor's field save is the same command against `chunks/<id>/patch`,
-// with `{title, body, parents}` for a value (`docs/notes.md`).
+// with `{title, body, parents, access}` for a value (`docs/notes.md`).
 {"cmd": "write", "resource": "chunks/babab_dabab/value", "value": "# Note\n\nid: babab_dabab\n", "base": "…"}
 {"cmd": "pending"}   // → {"event":"pending","count":1,"resources":[…],"state":"offline"}
 ```

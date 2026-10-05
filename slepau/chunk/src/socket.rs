@@ -131,8 +131,8 @@ common::resources! {
 		/// Anything else under a value — refused by name, so a client can't
 		/// take a push for an answer.
 		ValueUnder = "chunks/{id}/value/{under}" (Refused),
-		/// A field edit — title, body, parents — with the note's own block
-		/// kept: the web and the app write fields, never text
+		/// A field edit — title, body, parents, access — with the note's own
+		/// block kept: the web and the app write fields, never text
 		/// (`docs/notes.md`, "Writes are field-shaped").
 		Patch = "chunks/{id}/patch" (Write),
 		/// The steps back this note has.
@@ -779,7 +779,7 @@ pub(crate) fn assemble_patch(
 	let patch: dbchunk::Patch = serde_json::from_str(raw).map_err(|err| {
 		format!(
 			"That isn't a patch ({err}). A patch is {{title, body, parents, \
-			 base}}."
+			 access, base}}."
 		)
 	})?;
 	// The base: the patch's own, or the request's, and two that disagree mean
@@ -2424,6 +2424,151 @@ mod tests {
 		);
 	}
 
+	/// **A patch names who a note is shared with.** The owner moves the share
+	/// set, and the claim, the body and every prop stay byte for byte: access
+	/// is one more block splice, not a rebuild.
+	#[test]
+	fn a_patch_names_who_a_note_is_shared_with() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let before = value_of(&db, id);
+		let r = dispatch(
+			patch(
+				id,
+				json!({
+					"access": [
+						{"user": "nina", "access": "Admin"},
+						{"user": "poca", "access": "Read"},
+					],
+					"base": base_of(&db, id),
+				}),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+		let after = value_of(&db, id);
+		assert!(after.contains("share: nina a, poca r"), "{after}");
+		// The one thing it changed is the share line
+		assert_eq!(
+			before.replace("share: nina r\n", "share: nina a, poca r\n"),
+			after
+		);
+	}
+
+	/// **Access is the owner's and an admin's to move, and the fence stands
+	/// where the write lands.** A `w` holder may edit the words — that is what
+	/// `w` grants — but naming a *different* share set is refused with the
+	/// boundary word clients match on, and the value does not move.
+	#[test]
+	fn a_write_holders_patch_may_not_move_access() {
+		let (db, ctx, _rx) = test_setup();
+		let id = ChunkId::default();
+		db.wlock()
+			.set_chunk(
+				note("Notes").under(id).share("nina w").chunk("john"),
+				"john",
+			)
+			.unwrap();
+
+		// The same holder's patch *without* access lands
+		let r = dispatch(
+			patch(
+				id,
+				json!({"body": "nina's words\n", "base": base_of(&db, id)}),
+			),
+			&ctx,
+			&db,
+			&user("nina"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(value_json(&r)["outcome"], "applied");
+
+		// Naming a new share set is refused, and nothing moves
+		let before = value_of(&db, id);
+		let r = dispatch(
+			patch(
+				id,
+				json!({
+					"access": [{"user": "poca", "access": "Read"}],
+					"base": base_of(&db, id),
+				}),
+			),
+			&ctx,
+			&db,
+			&user("nina"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		assert_eq!(r._type, Some(MessageType::Error));
+		assert!(
+			r.value.as_deref().unwrap_or_default().contains("AuthError"),
+			"the boundary word clients match on is the answer: {:?}",
+			r.value
+		);
+		assert_eq!(value_of(&db, id), before);
+	}
+
+	/// **A moved access set wakes the users it moved.** The patch goes down the
+	/// ordinary journaled path, so `put_chunk`'s `access_diff` finds the users
+	/// who gained access and the resource push is sent — the same door a
+	/// whole-value write uses (`ends.rs`).
+	#[test]
+	fn a_patch_that_moves_access_wakes_the_users_it_moved() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = seed_id(&db);
+		dispatch(
+			patch(
+				id,
+				json!({
+					"access": [
+						{"user": "nina", "access": "Read"},
+						{"user": "poca", "access": "Read"},
+					],
+					"base": base_of(&db, id),
+				}),
+			),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.unwrap()
+		.unwrap();
+		let mut woke_poca = false;
+		while let Ok(m) = rx.try_recv() {
+			if m.message.resource == "chunks" {
+				woke_poca = m.users.as_ref().is_some_and(|u| u.contains("poca"));
+			}
+		}
+		assert!(woke_poca, "the user who gained access was not woken");
+	}
+
+	/// **`deny_unknown_fields` still refuses a made-up field by name.**
+	#[test]
+	fn a_patch_refuses_a_field_this_door_doesnt_have() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let before = value_of(&db, id);
+		let r = dispatch(
+			patch(id, json!({"acl": "nina r", "base": base_of(&db, id)})),
+			&ctx,
+			&db,
+			&user("john"),
+			test_ip(),
+		)
+		.expect_err("an unknown field is refused by name");
+		assert!(r.contains("acl"), "{r}");
+		assert_eq!(value_of(&db, id), before);
+	}
+
 	/// What a patch refuses, and it refuses all of it: a body that isn't a
 	/// patch at all, a field this door doesn't know, a parent that isn't an id,
 	/// an edit that names no version, and a note with no title to be born with.
@@ -2449,8 +2594,8 @@ mod tests {
 		.expect_err("a patch is a JSON object; anything else is refused");
 		assert!(r.contains("patch"), "{r}");
 
-		// A field this door doesn't have: `id` and the shares are the server's
-		// to keep, and a client that thinks otherwise is told so
+		// A field this door doesn't have: `id` is the server's to keep, and a
+		// client that thinks otherwise is told so by name
 		let r = dispatch(
 			patch(id, json!({"id": "babab_dabab", "base": base})),
 			&ctx,

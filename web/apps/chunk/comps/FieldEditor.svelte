@@ -1,11 +1,11 @@
 <script>
 	/**
 	 * **The field editor** (`docs/notes.md`, "The touch editor"): a title
-	 * input, parent chips, and a body that takes emoji and media insertion
-	 * like the raw door always could (`typeout` below types into the body by
-	 * the raw editor's own rule). `Edit.svelte` mounts it in place of the raw
-	 * textarea — the door a phone always gets, and the default everywhere
-	 * else.
+	 * input, a chip row that names the parents and the shares, and a body that
+	 * takes emoji and media insertion like the raw door always could
+	 * (`typeout` below types into the body by the raw editor's own rule).
+	 * `Edit.svelte` mounts it in place of the raw textarea — the door a phone
+	 * always gets, and the default everywhere else.
 	 *
 	 * It never assembles a value. A save sends the fields it holds and the
 	 * base they were read at (`pages/fields.js`), and the server splices them
@@ -17,6 +17,7 @@
 	import { CHUNK } from "@stores/resources/chunk.ts";
 	import { onDestroy } from "svelte";
 	import { actions, db, draft_answered } from "../store";
+	import { user_claims } from "@stores/user";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
@@ -26,9 +27,12 @@
 		candidates,
 		descendants_of,
 		fields_of,
+		level_short,
+		next_level,
 		patch_of,
 		rejection_of,
 		same_fields,
+		share_names,
 		snapshot_of,
 		titles_of,
 	} from "../pages/fields.js";
@@ -59,7 +63,7 @@
 	 * snapshot of these fields is a copy and never the live object
 	 * (`pages/fields.js`'s `snapshot_of`).
 	 */
-	export let fields = seed ?? { title: "", body: "", parents: [] };
+	export let fields = seed ?? { title: "", body: "", parents: [], access: [] };
 
 	/** The view — the fields, and the `value_hash` a save is measured against */
 	$: view$ = id ? db.subscribeTo(CHUNK.note(id)) : undefined;
@@ -150,7 +154,7 @@
 	// ── the picker: what may become a parent ───────────────────────────────
 	/** Titles we already know, by id, from everything that has gone by */
 	$: titles = titles_of([...$notes$, ...around, ...hits]);
-	let picking = false;
+	let picking = null;
 	let query = "";
 	/** The search's answer while typing — the one source that knows the words */
 	let hits = [];
@@ -165,6 +169,36 @@
 		query,
 		self: id,
 		exclude: fields.parents,
+		cap: 8,
+	});
+
+	/**
+	 * **May this viewer move the shares?** The note's owner, or someone an
+	 * `Admin` `share:` line names — the same fence `DBChunk::try_clone_to`
+	 * draws at the write. Anyone else sees the chips as words: the screen
+	 * does not offer a write the box would refuse, and the fence itself stays
+	 * the box's (`refuse()` shows the box's own word if it still says no).
+	 */
+	$: can_edit_access =
+		!view ||
+		(!!user_claims?.user &&
+			(view.owner === user_claims.user ||
+				(view.props?.access ?? []).some(
+					(entry) =>
+						entry.user === user_claims.user && entry.access === "Admin",
+				)));
+
+	/**
+	 * The share picker's options: the names the rows already hold, plus what
+	 * is typed, plus `public`. **No fetch and no member directory** — chunk
+	 * has neither, so this is offline-safe by construction (`share_names`).
+	 */
+	$: share_options = share_names({
+		view,
+		notes: $notes$,
+		around,
+		query,
+		exclude: fields.access.map((entry) => entry.user),
 		cap: 8,
 	});
 
@@ -202,16 +236,55 @@
 	}
 	onDestroy(() => debounce_clear(SEARCH_KEY));
 
+	const open_picker = (what) => {
+		picking = what;
+		query = "";
+		hits = [];
+	};
 	const add_parent = (option) => {
 		if (!option?.id || fields.parents.includes(option.id)) return;
 		fields = { ...fields, parents: [...fields.parents, option.id] };
 		query = "";
 		hits = [];
-		picking = false;
+		picking = null;
 		touched();
 	};
 	const drop_parent = (parent) => {
 		fields = { ...fields, parents: fields.parents.filter((p) => p !== parent) };
+		touched();
+	};
+
+	/** Add a name the picker offered — a person, `public`, or free text */
+	const add_share = (option) => {
+		const name = option?.name;
+		if (!name || fields.access.some((entry) => entry.user === name)) return;
+		fields = {
+			...fields,
+			access: [
+				...fields.access,
+				{ user: name, access: option.access ?? "Read" },
+			].sort((a, b) => (a.user < b.user ? -1 : a.user > b.user ? 1 : 0)),
+		};
+		query = "";
+		hits = [];
+		picking = null;
+		touched();
+	};
+	/** A tap on the level cycles it: `r` → `w` → `a` → `r` */
+	const cycle_share = (user) => {
+		fields = {
+			...fields,
+			access: fields.access.map((entry) =>
+				entry.user === user ? { ...entry, access: next_level(entry.access) } : entry,
+			),
+		};
+		touched();
+	};
+	const drop_share = (user) => {
+		fields = {
+			...fields,
+			access: fields.access.filter((entry) => entry.user !== user),
+		};
 		touched();
 	};
 
@@ -465,6 +538,10 @@
 		on:input={touched}
 	/>
 
+	<!-- **One row, parents and shares together.** A share chip is the parent
+	     chip's shape — same `.chips` wrap, same `chip-x` — because a note's
+	     parent and a note's reader are the same kind of fact: an id or a name
+	     at a level, each a tap to change. -->
 	<div class="chips">
 		{#each fields.parents as parent (parent)}
 			<span class="chip">
@@ -476,38 +553,85 @@
 				>
 			</span>
 		{/each}
+		{#each fields.access as entry (entry.user)}
+			<span class="chip">
+				{#if can_edit_access}
+					<button
+						class="chip-level"
+						title={`Change what ${entry.user} may do`}
+						on:click={() => cycle_share(entry.user)}>{level_short(entry.access)}</button
+					>
+					<span class="chip-name">{entry.user}</span>
+					<button
+						class="chip-x"
+						title="Stop sharing with this person"
+						on:click={() => drop_share(entry.user)}>×</button
+					>
+				{:else}
+					<span class="chip-name">{entry.user} · {level_short(entry.access)}</span>
+				{/if}
+			</span>
+		{/each}
+		{#if !can_edit_access && fields.access.length}
+			<span class="shared-note"
+				>Only {view?.owner ?? "the owner"} can change who this is shared with.</span
+			>
+		{/if}
 		{#if picking}
 			<span class="picker">
 				<input
 					class="find"
 					type="text"
-					placeholder="Find a note…"
+					placeholder={picking === "share" ? "Add a name…" : "Find a note…"}
 					autocomplete="off"
 					spellcheck="false"
 					use:focus
 					bind:value={query}
-					on:input={(e) => ask(e.target.value)}
-					on:blur={() => (picking = false)}
+					on:input={(e) => picking === "parent" && ask(e.target.value)}
+					on:blur={() => (picking = null)}
 				/>
 				<span class="menu">
-					{#each options as option (option.id)}
-						<button
-							class="option"
-							on:mousedown|preventDefault={() => add_parent(option)}
-						>
-							{option.title ?? option.id}
-						</button>
+					{#if picking === "share"}
+						{#each share_options as option (option.name)}
+							<button
+								class="option"
+								on:mousedown|preventDefault={() => add_share(option)}
+							>
+								<span class="option-name">{option.name}</span>
+								{#if option.hint}
+									<span class="hint">{option.hint}</span>
+								{/if}
+							</button>
+						{:else}
+							<span class="none">Type a name…</span>
+						{/each}
 					{:else}
-						<span class="none">No note by that name</span>
-					{/each}
+						{#each options as option (option.id)}
+							<button
+								class="option"
+								on:mousedown|preventDefault={() => add_parent(option)}
+							>
+								{option.title ?? option.id}
+							</button>
+						{:else}
+							<span class="none">No note by that name</span>
+						{/each}
+					{/if}
 				</span>
 			</span>
 		{:else}
 			<button
 				class="chip add"
 				title="Put this note under another"
-				on:click={() => (picking = true)}>+ parent</button
+				on:click={() => open_picker("parent")}>+ parent</button
 			>
+			{#if can_edit_access}
+				<button
+					class="chip add"
+					title="Share this note with someone"
+					on:click={() => open_picker("share")}>+ share</button
+				>
+			{/if}
 		{/if}
 	</div>
 
@@ -606,6 +730,34 @@
 	.chip-x:hover,
 	.chip.add:hover {
 		opacity: 1;
+	}
+	/* The share chip's level control: a real button, so a thumb can cycle it
+	   (r → w → a). It sits where the `×` sits on a parent chip, one tap each. */
+	.chip-level {
+		background: none;
+		border: none;
+		color: inherit;
+		cursor: pointer;
+		opacity: 0.8;
+		padding: 0;
+		font: inherit;
+		font-weight: bold;
+		min-width: 1em;
+	}
+	.chip-level:hover {
+		opacity: 1;
+	}
+	.shared-note {
+		font-size: 0.8em;
+		opacity: 0.7;
+	}
+	.option-name {
+		display: block;
+	}
+	.hint {
+		display: block;
+		font-size: 0.75em;
+		opacity: 0.6;
 	}
 	/* The picker floats over the body: it is a question asked of the chip row,
 	   not a section of the note. */

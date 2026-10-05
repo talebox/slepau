@@ -213,6 +213,11 @@ registerHooks({
 			return next("data:text/javascript,export const setStatus = (v) => v", ctx)
 		if (/stores\/chrome$/.test(spec))
 			return next("data:text/javascript,export const report = (p) => p", ctx)
+		if (/stores\/user$/.test(spec))
+			return next(
+				"data:text/javascript,export const user_claims = (globalThis.__edit_claims ??= {})",
+				ctx,
+			)
 		if (/autosave$/.test(spec))
 			return next("data:text/javascript,export const after_rejection = () => ({})", ctx)
 		if (spec.startsWith("url:")) return next("data:text/javascript,export default ''", ctx)
@@ -826,6 +831,7 @@ test("a switch mid-sentence carries none of A's words into B, and A's land in A"
 		title: "A Title, typed into",
 		body: "A body",
 		parents: [],
+		access: [],
 		base: VIEW_A.value_hash,
 	})
 	component.$destroy()

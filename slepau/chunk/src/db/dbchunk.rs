@@ -329,6 +329,15 @@ pub struct Patch {
 	pub body: Option<String>,
 	/// The parent ids, exactly as they should stand
 	pub parents: Option<Vec<String>>,
+	/// **Who the note is shared with**, exactly as it should stand — the
+	/// same splice as `parents`, and the same fence:
+	/// [`DBChunk::try_clone_to`] lets an owner or an `Admin` holder move it
+	/// and refuses a `Write` holder. `None` leaves the shares untouched;
+	/// `Some(vec![])` drops every share line. A view's access set is
+	/// *expanded* (`w` implying `r`, `extract_access`), so the client
+	/// collapses it to one entry per user before it rides here, and
+	/// [`shares`] writes exactly what it is handed.
+	pub access: Option<Vec<UserAccess>>,
 	/// The `value_hash` these fields were edited from. Absent is a create;
 	/// a patch of a note that exists without one is refused, because an
 	/// edit that names no version is an overwrite.
@@ -353,9 +362,30 @@ impl Patch {
 				));
 			}
 		}
+		let unreadable = || {
+			format!(
+				"{id}'s text isn't a note, so there are no fields to patch. \
+				 Nothing was changed."
+			)
+		};
+		// The access splice is the last one, and the one that touches the
+		// block's `share:`/`access:` lines alone. `None` leaves the shares
+		// exactly where they stand; a value that is no note earns the same
+		// refusal the body and title splices earn, not a new one.
+		let with_access = |value: String| -> Result<String, String> {
+			match &self.access {
+				None => Ok(value),
+				Some(access) => {
+					let users = access.iter().cloned().collect::<HashSet<_>>();
+					shares(&value, &users).ok_or_else(unreadable)
+				},
+			}
+		};
 		let Some(current) = current else {
 			// A birth. The path named the id and the note says so, which is
-			// the whole of what a claim is.
+			// the whole of what a claim is. `note::build` gives a fresh note
+			// its block (the claim), so a birth's access set lands the same
+			// way an edit's does.
 			let Some(title) = &self.title else {
 				return Err(
 					"A new note needs a title, and this patch doesn't name one. \
@@ -363,19 +393,13 @@ impl Patch {
 						.into(),
 				);
 			};
-			return Ok(note::build(&Note {
+			return with_access(note::build(&Note {
 				title: title.clone(),
 				body: self.body.clone().unwrap_or_default(),
 				id: Some(id.to_quint()),
 				parents: self.parents.clone().unwrap_or_default(),
 				..Default::default()
 			}));
-		};
-		let unreadable = || {
-			format!(
-				"{id}'s text isn't a note, so there are no fields to patch. \
-				 Nothing was changed."
-			)
 		};
 		let mut value = match &self.body {
 			Some(body) => note::set_body(current, body).ok_or_else(unreadable)?,
@@ -387,7 +411,7 @@ impl Patch {
 		if let Some(parents) = &self.parents {
 			value = note::set_parents(&value, parents).ok_or_else(unreadable)?;
 		}
-		Ok(value)
+		with_access(value)
 	}
 }
 
@@ -440,10 +464,29 @@ fn shares(value: &str, users: &HashSet<UserAccess>) -> Option<String> {
 	users.sort();
 	let list = users
 		.iter()
-		.map(|ua| format!("{} {:?}", ua.user, ua.access))
+		.map(|ua| format!("{} {}", ua.user, level(&ua.access)))
 		.collect::<Vec<_>>()
 		.join(", ");
 	note::set_prop(&out, "share", &list)
+}
+
+/// The word a `share:` line uses for a level: the short spelling the raw door
+/// writes and [`extract_access`] reads back — `r`/`w`/`a`. The long words
+/// (`Read`, `Write`, `Admin`) are still read, but the short byte is the
+/// canonical one, so a set written here and read back is the same line and a
+/// save that changes nothing returns the very bytes it was handed
+/// (`a_save_that_changes_nothing_leaves_the_value_byte_identical`).
+///
+/// A line has no way to say `Owner`: ownership is the record's, never the
+/// block's ([`DBChunk::access`]), so an owner entry never reaches here. It
+/// maps to `a`, the top a line can grant, rather than a word [`extract_access`]
+/// would refuse.
+fn level(access: &Access) -> &'static str {
+	match access {
+		Access::Read => "r",
+		Access::Write => "w",
+		Access::Admin | Access::Owner => "a",
+	}
 }
 
 /// **The block's access lines, typed.** One entry per line, as written —
@@ -511,8 +554,16 @@ pub fn extract_access(entries: &[String], access: &mut HashSet<UserAccess>) {
 #[cfg(test)]
 mod tests {
 
-	use super::DBChunk;
-	use crate::db::user_access::Access;
+	use std::collections::HashSet;
+
+	use super::{DBChunk, Patch, shares};
+	use crate::{
+		db::{
+			chunk::ChunkId,
+			user_access::{Access, UserAccess},
+		},
+		test_env::note,
+	};
 
 	#[test]
 	fn test() {
@@ -529,5 +580,143 @@ mod tests {
 		assert!(chunk.has_access(&("nina", Access::Write).into()));
 		assert!(chunk.has_access(&("nina", Access::Admin).into()));
 		assert!(chunk.has_access(&("john", Access::Owner).into()));
+	}
+
+	/// **A `share:` line is expanded where it is read.** The text says one
+	/// thing (`nina a`) and a view of it carries three: `a` implies `w`, and
+	/// `w` implies `r` (`extract_access`). The client collapses that back to
+	/// one entry before it saves (point 7 of the change), and this is the
+	/// round trip it collapses from.
+	#[test]
+	fn a_share_line_is_expanded_where_it_is_read() {
+		let value = note("Notes").share("nina a").value();
+		let chunk = DBChunk::from((None, value.as_str(), "john"));
+		let access = chunk.get_prop::<HashSet<UserAccess>>("access").unwrap();
+		assert_eq!(
+			access.len(),
+			3,
+			"nina a names three implied rows: {access:?}"
+		);
+		for level in [Access::Read, Access::Write, Access::Admin] {
+			assert!(
+				chunk.has_access(&("nina", level.clone()).into()),
+				"nina a should grant {level:?}"
+			);
+		}
+	}
+
+	/// **A save that changes nothing leaves the value byte-identical.** The
+	/// field editor names `access` on every save (a queued run coalesces on
+	/// the resource, `pages/fields.js`'s `patch_of`), so an unchanged set must
+	/// splice back to the very bytes it was read from — otherwise every plain
+	/// save is a value change and every replica sees a new version of nothing.
+	#[test]
+	fn a_save_that_changes_nothing_leaves_the_value_byte_identical() {
+		let start = note("Notes").body("the words\n").share("nina r");
+		let id = start.id();
+		let value = start.value();
+		let patch = Patch {
+			access: Some(vec![("nina", Access::Read).into()]),
+			..Default::default()
+		};
+		assert_eq!(patch.apply(id, Some(&value)).unwrap(), value);
+	}
+
+	/// **A patch naming `access` writes the share line and nothing else.** The
+	/// claim, the body and every prop the editor never held survive byte for
+	/// byte, exactly as a title or body splice leaves them.
+	#[test]
+	fn a_patch_naming_access_writes_the_share_line_and_nothing_else() {
+		let start = note("Notes")
+			.body("the words\n")
+			.prop("album", "v1")
+			.share("nina r");
+		let id = start.id();
+		let value = start.value();
+		let patch = Patch {
+			access: Some(vec![("poca", Access::Write).into()]),
+			..Default::default()
+		};
+		let after = patch.apply(id, Some(&value)).unwrap();
+		for kept in [
+			"# Notes\n".to_string(),
+			"the words".to_string(),
+			"album: v1".to_string(),
+			format!("id: {id}"),
+		] {
+			assert!(after.contains(&kept), "'{kept}' was lost:\n{after}");
+		}
+		assert!(!after.contains("nina"), "the old share went:\n{after}");
+		assert!(after.contains("share: poca w"), "{after}");
+	}
+
+	/// **Dropping the last share takes the `share:` line with it.** An empty
+	/// set is a real instruction, not an absence: the block shrinks by the
+	/// line, and the `id:` claim stays.
+	#[test]
+	fn dropping_the_last_share_takes_the_line_with_it() {
+		let start = note("Notes").share("nina w");
+		let id = start.id();
+		let value = start.value();
+		let patch = Patch {
+			access: Some(vec![]),
+			..Default::default()
+		};
+		let after = patch.apply(id, Some(&value)).unwrap();
+		assert!(!after.contains("share:"), "{after}");
+		assert!(after.contains(&format!("id: {id}")), "{after}");
+		// …and a note with no block lost its block too: nothing but line 1
+		assert_eq!(after, note("Notes").under(id).value());
+	}
+
+	/// **A birth names its shares too.** A create (no base, a title, a body and
+	/// an access set) is assembled by `note::build` and then spliced, so the
+	/// note is born with the `share:` line in its block.
+	#[test]
+	fn a_birth_with_an_access_set_comes_out_with_its_share_line() {
+		let id = ChunkId::default();
+		let patch = Patch {
+			title: Some("New".into()),
+			body: Some("from the app\n".into()),
+			access: Some(vec![("nina", Access::Read).into()]),
+			..Default::default()
+		};
+		let value = patch.apply(id, None).unwrap();
+		assert!(value.contains("share: nina r"), "{value}");
+		assert_eq!(
+			value,
+			note("New")
+				.under(id)
+				.body("from the app\n")
+				.share("nina r")
+				.value()
+		);
+	}
+
+	/// **`shares` writes the canonical short spelling.** The raw door writes
+	/// `nina r`, the docs' example writes `nina r`, and an old `del_chunk`
+	/// writes `nina Read` — but a set written here is the short one, so the
+	/// bytes a save hands back are the bytes the raw door writes.
+	#[test]
+	fn shares_spells_a_level_the_way_the_raw_door_does() {
+		let value = note("Notes").value();
+		let users = HashSet::from([("nina", Access::Admin).into()]);
+		let out = shares(&value, &users).unwrap();
+		assert!(out.contains("share: nina a"), "{out}");
+	}
+
+	/// **A value that is no note keeps earning the same refusal**, whichever
+	/// field asked: the access splice is refused in `apply`'s own sentence,
+	/// not a second one minted for it.
+	#[test]
+	fn an_access_patch_on_a_non_note_is_refused_in_the_same_sentence() {
+		let id = ChunkId::default();
+		let patch = Patch {
+			access: Some(vec![("nina", Access::Read).into()]),
+			..Default::default()
+		};
+		let err = patch.apply(id, Some("just words\n")).unwrap_err();
+		assert!(err.contains("isn't a note"), "{err}");
+		assert!(err.contains("Nothing was changed"), "{err}");
 	}
 }

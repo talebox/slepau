@@ -147,6 +147,16 @@ export const queued_patch = (messages, id) => {
 const same_parents = (a, b) =>
 	Array.isArray(a) && a.length === b.length && b.every((v, i) => v === a[i])
 
+/** One access pair, as a key a `Set` can compare: order is not a change */
+const access_key = (entry) => `${entry?.user}\u0000${entry?.access}`
+
+/** Access is a **set of pairs** — a re-order is not a change, a level is */
+const same_access = (a, b) => {
+	const A = new Set((Array.isArray(a) ? a : []).map(access_key))
+	const B = new Set((Array.isArray(b) ? b : []).map(access_key))
+	return A.size === B.size && [...A].every((key) => B.has(key))
+}
+
 /**
  * **A queued patch is what the editor reopens on** (`docs/offline.md`).
  *
@@ -156,7 +166,8 @@ const same_parents = (a, b) =>
  * with the view alone would open the editor on pre-edit words, and a save
  * from there coalesces onto the same resource (`Log::push_at`, newest wins)
  * and silently replaces the queued edit. Folding the patch's fields over the
- * view's — title, body and parents — is what makes the reopen honest.
+ * view's — title, body, parents and access — is what makes the reopen
+ * honest.
  *
  * **The base stays the node's.** `value_hash` names the *version of record* —
  * what the next save is measured against — and the patch has not landed: a
@@ -165,7 +176,7 @@ const same_parents = (a, b) =>
  * copy. Nothing else on the view is touched either: the id, the counts, the
  * ref, the shares and every prop nobody edited are the box's.
  *
- * A patch names all three fields, but they are optional on the wire: a field
+ * A patch names all four fields, but they are optional on the wire: a field
  * it doesn't carry is the view's. And when there is nothing to fold, the
  * view itself comes back — a note with no queued patch is untouched.
  */
@@ -179,6 +190,10 @@ export const view_with_patch = (view, patch) => {
 	}
 	if (Array.isArray(patch.parents) && !same_parents(props.parents, patch.parents)) {
 		props.parents = [...patch.parents]
+		folded = true
+	}
+	if (Array.isArray(patch.access) && !same_access(props.access, patch.access)) {
+		props.access = patch.access.map((entry) => ({ ...entry }))
 		folded = true
 	}
 	const body = typeof patch.body === "string" && view.body !== patch.body
@@ -309,9 +324,9 @@ export const actions = {
 		 * waiting for it first is what made a create against a box the socket
 		 * can't reach do nothing at all (audit C4).
 		 */
-		new: ({ title = "New Chunk", body = "", parents = [] } = {}) => {
+		new: ({ title = "New Chunk", body = "", parents = [], access = [] } = {}) => {
 			const id = mint_id()
-			draft$.set({ id, fields: { title, body, parents } })
+			draft$.set({ id, fields: { title, body, parents, access } })
 			editing_id$.set(id)
 			return setStatus(
 				report(

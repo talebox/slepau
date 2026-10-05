@@ -43,7 +43,7 @@ text, and a household's worth is megabytes. Rules the walk keeps:
 - **A queued patch is what the editor reopens on.** The walk asks the box for
   `chunks/<id>`; a queued edit lives at `chunks/<id>/patch`, which the walk never
   touches, so one note is answered by two reads. A read of `chunks/<id>` lays the
-  queued patch's fields — title, body and parents — over the cached view's, and
+  queued patch's fields — title, body, parents and access — over the cached view's, and
   **the base stays the node's**: `value_hash` names the version of record, and the
   patch has not landed. Folded, the editor opens on what was typed, and a save from
   it is the patch's own fields against the same base — it coalesces onto the
@@ -56,7 +56,8 @@ text, and a household's worth is megabytes. Rules the walk keeps:
 ## Creates — client-minted, journaled
 
 In the app a create is what an edit always was: a **field patch** —
-`{title, body, parents}` — under an id the client mints (32-bit proquint, same as
+`{title, body, parents}`, or `{title, body, parents, access}` on a save that
+moves the shares — under an id the client mints (32-bit proquint, same as
 `client::proto::mint_op`), sent to `chunks/<id>/patch` with no `base`, which is
 exactly how the box knows a birth (`dbchunk::Patch::apply`; `docs/notes.md`,
 "Writes are field-shaped"). The note is assembled where the bytes are, never here,

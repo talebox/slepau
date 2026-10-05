@@ -129,6 +129,7 @@ const queued = JSON.stringify({
 	title: "THINGS TO DO!",
 	body: "- contact paper\n- milk",
 	parents: ["losab_badub", "kajad_dokot"],
+	access: [],
 	base: NODE_HASH,
 })
 const waiting = (id = ID) => [
@@ -150,6 +151,7 @@ test("a read answers the patch's fields, and the base stays the node's", () => {
 		title: "THINGS TO DO!",
 		body: "- contact paper\n- milk",
 		parents: ["losab_badub", "kajad_dokot"],
+		access: [],
 	})
 	// **Never a hash of the patched text**: the version of record is what the
 	// next save is measured against, and the patch has not landed
@@ -174,6 +176,33 @@ test("a note with no queued patch is untouched", () => {
 	]
 	assert.equal(queued_patch(noise, ID), undefined)
 	assert.equal(view_with_patch(box, undefined), box)
+})
+
+test("a queued share change is what the editor reopens on", () => {
+	const box = {
+		...view(),
+		props: {
+			...view().props,
+			access: [
+				{ user: "nina", access: "Admin" },
+				{ user: "nina", access: "Write" },
+				{ user: "nina", access: "Read" },
+			],
+		},
+	}
+	const access = [
+		{ user: "nina", access: "Read" },
+		{ user: "poca", access: "Read" },
+	]
+	const search = JSON.stringify({
+		resource: CHUNK.patch(ID),
+		value: JSON.stringify({ access }),
+		id: 1,
+	})
+	const read = view_with_patch(box, queued_patch([{ id: 1, text: search }], ID))
+	assert.deepEqual(fields_of(read).access, access)
+	// The version of record is still the node's, not a hash of the patched text
+	assert.equal(read.value_hash, NODE_HASH)
 })
 
 test("only a view read folds: a value, a patch and a diff name themselves", () => {
@@ -210,6 +239,7 @@ test("the read path itself: re-opening the editor answers with the queued patch"
 		title: "THINGS TO DO!",
 		body: "- contact paper\n- milk",
 		parents: ["losab_badub", "kajad_dokot"],
+		access: [],
 	})
 	assert.equal(note().value_hash, NODE_HASH)
 	assert.equal(JSON.stringify(patch_of(fields_of(note()), note().value_hash)), queued)
@@ -231,6 +261,7 @@ test("a create opens the editor before the box answers (audit C4)", (t) => {
 		title: "Airplane note",
 		body: "",
 		parents: [],
+		access: [],
 	})
 	// …and the write waits in the socket's queue as a birth (no base) under
 	// the same id the editor is on

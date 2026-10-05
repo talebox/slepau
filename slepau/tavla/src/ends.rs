@@ -439,13 +439,22 @@ pub async fn stop_turn(
 		app.turns.finish(&turn);
 		turn.end();
 		// Every member's devices, not the stopper's alone: the room's
-		// transcript stopped answering (`docs/tavla.md` §2).
-		socket::ping_room(app.writer.as_ref(), &id, &turn.user, "conversations");
+		// transcript stopped answering (`docs/tavla.md` §2). The box is the
+		// author of that ending, so nobody is left out of the wake.
+		let author = view::assistant_name();
+		socket::ping_room(
+			app.writer.as_ref(),
+			&id,
+			&turn.user,
+			"conversations",
+			Some(&author),
+		);
 		socket::ping_room(
 			app.writer.as_ref(),
 			&id,
 			&turn.user,
 			&format!("conversations/{id}"),
+			Some(&author),
 		);
 	}
 	StatusCode::OK.into_response()
@@ -522,8 +531,15 @@ pub async fn post_message(
 	{
 		// The message is already in the log; the retry only wants to hear
 		// that it is. Ping again, so a device that missed the first ping
-		// settles its view and lets the ghost go.
-		socket::ping_room(app.writer.as_ref(), &id, &user.user, "conversations");
+		// settles its view and lets the ghost go. It is this person's own
+		// write, so their devices are not woken for it (`socket::ping_room`).
+		socket::ping_room(
+			app.writer.as_ref(),
+			&id,
+			&user.user,
+			"conversations",
+			Some(&user.user),
+		);
 		return receipt(&id, tree.metrics.seq);
 	}
 	let mut files = body.attachments;
@@ -599,7 +615,11 @@ pub async fn post_seen(
 			},
 		};
 	if moved {
-		socket::ping(&user.user, "conversations");
+		// The watermark is the marker's own write: their own devices hear it
+		// on the socket, but the pusher leaves their endpoint alone
+		// (`common::push::news`), so a read never holds up the wake the
+		// room's next answer needs.
+		socket::ping(&user.user, "conversations", Some(&user.user));
 	}
 	Json(serde_json::json!({ "conversation": id, "seen": body.node })).into_response()
 }

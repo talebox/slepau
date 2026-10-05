@@ -242,7 +242,7 @@ about = "this household's name, which rides every head"
 [[name]]
 name = "PUSH_DEBOUNCE_SECS"
 scope = "box"
-about = "one wake per endpoint per this many seconds"
+about = "an endpoint's wake waits this long for the burst to settle; a burst is one wake"
 
 [[name]]
 name = "K_RELEASE"

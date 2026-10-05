@@ -49,6 +49,19 @@ pub const PEN_MOVED: &str = "fed/owner";
 pub struct ResourceMessage {
 	pub id: usize,
 	pub users: Option<HashSet<String>>,
+	/// **Who wrote the change this ping is about**, when the emitter knows.
+	///
+	/// A name in the client's own composition currency: a person's username,
+	/// or the box's assistant name (`conversation::view::speaker_name` — the
+	/// `name` the notification sentence reads off `last`,
+	/// `app/src-tauri/src/notify.rs::chat_item`). `None` when nobody in
+	/// particular wrote it: a cache nudge, a peer's delivered ping.
+	///
+	/// `common::push::news` wakes everyone the ping names **but this one**, so
+	/// a room's own write never rings the writer's device — and, because
+	/// nothing is resolved, arms no wake at all, which is what keeps the
+	/// answer's own wake from being held behind it.
+	pub author: Option<String>,
 	/// If this is Some, sockets that have contained users will close.
 	pub close_for_users: Option<HashSet<String>>,
 	/// Close every session on this channel, whoever is holding it.
@@ -79,6 +92,7 @@ impl Default for ResourceMessage {
 		Self {
 			id: resource_id_next(),
 			users: Default::default(),
+			author: Default::default(),
 			message: Default::default(),
 			close_for_users: Default::default(),
 			close_all: false,

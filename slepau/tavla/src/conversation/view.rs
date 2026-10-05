@@ -1091,6 +1091,15 @@ fn last_message(tree: &ConversationTree, assistant: &str) -> Option<Last> {
 	})
 }
 
+/// **Who wrote the newest word** — the name a row will wear after it refetches
+/// (`notify::chat_item` reads `last.name`), and so the one a ping carries as
+/// its write's author, for the pusher to leave that person's own devices out
+/// of (`common::push::news`). Same currency as [`speaker_name`]: a person's
+/// username, or the box's own name.
+pub fn last_speaker(tree: &ConversationTree) -> Option<String> {
+	last_message(tree, &assistant_name()).map(|last| last.name)
+}
+
 /// **One row of the sidebar**, from the log's word when this box has one.
 ///
 /// `tree` is the member's own copy of the conversation — the file, which is

@@ -69,7 +69,7 @@ pub fn save(user: &str, settings: &UserSettings) -> std::io::Result<()> {
 		fs::create_dir_all(dir)?;
 	}
 	fs::write(&path, serde_json::to_string_pretty(settings)?)?;
-	crate::socket::ping(user, "user");
+	crate::socket::ping(user, "user", None);
 	Ok(())
 }
 

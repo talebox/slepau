@@ -373,10 +373,14 @@ async fn the_keeper_sees_who_is_registered_to_be_woken() {
 	// A capability URL nobody may ever read back out of this door.
 	let secret = "https://up.example/PHONE-SECRET-ENDPOINT";
 	db.rlock()
-		.enroll_device("grandma", phone.public(), Some(auth::user::Push {
-			kind: "unifiedpush".into(),
-			endpoint: secret.into(),
-		}))
+		.enroll_device(
+			"grandma",
+			phone.public(),
+			Some(auth::user::Push {
+				kind: "unifiedpush".into(),
+				endpoint: secret.into(),
+			}),
+		)
 		.unwrap();
 
 	let member = login_as(&db, &ceremony, "grandma", "grandma's pass").await;

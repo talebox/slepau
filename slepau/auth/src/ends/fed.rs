@@ -49,8 +49,7 @@ use std::sync::Arc;
 use auth::{
 	UserClaims,
 	db::{
-		DBAuth,
-		WakeRow,
+		DBAuth, WakeRow,
 		invite::InviteId,
 		node::{Join, JoinRequest, NodeInviteSecret, NodeInviteSet},
 	},

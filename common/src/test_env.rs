@@ -5,7 +5,7 @@
 //! removed *before* being created, so every run left its own set behind —
 //! and `/tmp` is tmpfs here, i.e. RAM held for the rest of the boot.
 //!
-//! Public because [`log_db`] has to be *one* thing: there were six copies
+//! Public because [`own_home`] has to be *one* thing: there were six copies
 //! of it (auth, chunk, kurji, samn, vreji, and this crate), six folders,
 //! and six chances to get the path or the ordering wrong. Five of them
 //! were also wrong about `../..`, and one wrote outside the repo.
@@ -42,11 +42,11 @@ const TMP_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp");
 pub const HOME_BASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../.tmp/test_log");
 
 /// A test's home: [`HOME_BASE`] plus this binary's own name and this
-/// process's token — because [`log_db`] *empties* the folder once per
+/// process's token — because [`own_home`] *empties* the folder once per
 /// process, and the folder used to be shared by everything wearing the same
 /// name.
 ///
-/// chunk, auth, tavla, vreji and common all call [`log_db`]; cargo runs
+/// chunk, auth, tavla, vreji and common all call [`own_home`]; cargo runs
 /// their binaries back to back but a human (or CI, or a parallel agent)
 /// runs several at once — and under `cargo nextest` *one binary* is many
 /// processes at once. Two processes sharing a home wipe each other's
@@ -71,11 +71,14 @@ fn home_dir() -> &'static Path {
 
 static LOG: Once = Once::new();
 
-/// Points `TALEBOX_DATA` at [`home_dir`], empty, with the `main` file
-/// sonnerie insists on, and makes log writes land *before the call that
-/// made them returns*.
+/// **This process's own home**: points `TALEBOX_DATA` at [`home_dir`],
+/// emptied first, and returns it.
 ///
-/// **One name, one folder.** It used to set `DB_PATH_LOG` alone, in a
+/// The log DB is just one of the files that land under that home — the
+/// `main` sonnerie insists on is created there, and log writes are made to
+/// land *before the call that made them returns*.
+///
+/// **One name, one home.** It used to set `DB_PATH_LOG` alone, in a
 /// process that read a dozen per-path names; now it names the home and
 /// everything the box writes — the log, the spines, the pool, the keys, the
 /// registries — lands under it, which is what a real box does and what a
@@ -96,8 +99,8 @@ static LOG: Once = Once::new();
 ///   makes both cases the same deterministic one.
 ///
 /// Call it from the crate's test bootstrap, *before* anything logs: records
-/// written earlier go wherever the dev home points.
-pub fn log_db() -> &'static Path {
+/// written before `own_home` go wherever the dev home points.
+pub fn own_home() -> &'static Path {
 	LOG.call_once(|| {
 		let dir = home_dir();
 		fs::remove_dir_all(dir).ok();
@@ -111,19 +114,19 @@ pub fn log_db() -> &'static Path {
 	home_dir()
 }
 
-/// [`log_db`], plus the stamp to hand [`logged_since`]: take it *before*
-/// the thing under test acts.
-pub fn log_db_since() -> u64 {
-	log_db();
+/// This process's own home ([`own_home`]), plus the stamp to hand
+/// [`logged_since`]: take it *before* the thing under test acts.
+pub fn own_home_since() -> u64 {
+	own_home();
 	crate::utils::get_secs()
 }
 
 /// The records logged under `key` since `since` (seconds, from
-/// [`log_db_since`]).
+/// [`own_home_since`]).
 ///
 /// The window is what keeps an assertion honest: the folder is shared by
 /// every test in the binary, and if some straggler ever logs before
-/// [`log_db`] runs, the reader is looking at the dev database instead —
+/// [`own_home`] runs, the reader is looking at the dev database instead —
 /// where a record from an earlier run would otherwise answer for this one.
 pub fn logged_since(key: &str, since: u64) -> Vec<RecordValues> {
 	crate::sonnerie::db()

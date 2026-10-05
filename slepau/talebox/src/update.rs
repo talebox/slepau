@@ -372,7 +372,7 @@ pub fn reconcile(updater: &Updater) {
 
 /// [`reconcile`] over a claim somebody else read — the decision itself, so
 /// a cell can ask it its question without racing every other test in the
-/// process for one shared log (`common::test_env::log_db`).
+/// process for one shared log (`common::test_env::own_home`).
 fn reconcile_with(updater: &Updater, claim: Option<Claim>) {
 	let running = version_number(VERSION);
 	// An unreadable boot state is no ground for a *decision*, and
@@ -878,8 +878,8 @@ mod tests {
 	/// written down.
 	#[test]
 	fn a_boot_the_log_does_not_name_is_a_release_mismatch_row() {
-		common::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		common::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		let tmp = TmpDir::new("reconcile");
 		let updater = Updater::at(&*tmp.0, "talebox");
 		updater.mark_healthy("0.0.1").unwrap();
@@ -905,8 +905,8 @@ mod tests {
 	/// row is what says so out loud.
 	#[test]
 	fn a_boot_state_that_names_another_build_is_a_row_too() {
-		common::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		common::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		let tmp = TmpDir::new("reconcile_ledger");
 		let updater = Updater::at(&*tmp.0, "talebox");
 		updater.mark_healthy("0.0.1").unwrap();
@@ -924,8 +924,8 @@ mod tests {
 	/// crying wolf, which is how a real mismatch gets ignored.
 	#[test]
 	fn a_boot_the_log_names_writes_nothing() {
-		common::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		common::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		let tmp = TmpDir::new("reconcile_agree");
 		let updater = Updater::at(&*tmp.0, "talebox");
 		updater.mark_healthy(VERSION).unwrap();

@@ -729,8 +729,8 @@ mod test {
 	#[test]
 	fn verify_names_the_blobs_the_store_has_lost() {
 		test_env::init();
-		crate::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		crate::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		let here_data = b"verify: still in the store";
 		let here = b3_of(here_data);
 		land(&temp("verify_here", here_data), &here).unwrap();

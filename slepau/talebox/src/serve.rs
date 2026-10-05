@@ -486,8 +486,8 @@ mod tests {
 	/// whether tavla had failed twenty times or was never configured.
 	#[test]
 	fn a_lane_that_never_came_up_is_named_by_its_own_row() {
-		common::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		common::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		let rt = tokio::runtime::Builder::new_current_thread()
 			.build()
 			.unwrap();

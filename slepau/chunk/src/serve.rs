@@ -367,7 +367,7 @@ mod tests {
 
 	/// chunk's router, off the same function `build` calls.
 	fn app(fence: Fence) -> Router {
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let (_shutdown, shutdown_rx) = watch::channel(());
 		router(AppState {
 			db: Arc::new(RwLock::new(db::DB::default())),

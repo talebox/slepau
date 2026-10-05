@@ -7,13 +7,13 @@
 //! has neither, so this mints both the way `auth::test_env` does — auth's is
 //! `pub(crate)`, so a neighbouring crate restates it here.
 //!
-//! **One home per test process, and `log_db` is what makes it.** The node
+//! **One home per test process, and `own_home` is what makes it.** The node
 //! key lands at `<home>/node.k`, the root key at `<home>/root.pub`, the
 //! signed record at `<home>/pool/fed/doc.json` — exactly where
 //! [`auth::session::Record::open`] and [`crate::conversation::spine::boot`]
 //! read them, because every one of those readers is `common::home` now. The
 //! home is under the repo's `.tmp/` (gitignored) and keyed by pid
-//! ([`common::test_env::log_db`], docs/testing.md); a fixed path was a race
+//! ([`common::test_env::own_home`], docs/testing.md); a fixed path was a race
 //! — 128 nextest processes all `remove_dir_all`-ing and rebuilding the same
 //! tree, and the loser signed its epoch-1 record over another's `.part`
 //! (the 184-tests-of-key-not-found lesson, auth's `test_env`).
@@ -62,8 +62,8 @@ static ONCE: Once = Once::new();
 pub fn init() {
 	ONCE.call_once(|| {
 		// The home first, emptied: every name below is a file under it, and
-		// `log_db` is the one call that makes it this process's own.
-		common::test_env::log_db();
+		// `own_home` is the one call that makes it this process's own.
+		common::test_env::own_home();
 
 		// The box's own half: the node key every session is signed with and
 		// the record that names it. The `Fed` sign is the production write.
@@ -112,7 +112,7 @@ fn node_public() -> [u8; 32] { common::wire::WireKey::from_bytes(NODE_SEED).publ
 /// process per test under nextest means a call per fixture is a home per test.
 pub fn state() -> AppState {
 	// FIXME: Audit that the environment access only happens in single-threaded code.
-	common::test_env::log_db();
+	common::test_env::own_home();
 	let config = crate::config::AppConfig::default();
 	AppState {
 		client: crate::config::build_http_client(&config),

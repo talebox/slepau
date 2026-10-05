@@ -84,7 +84,7 @@ mod tests {
 	/// add nothing to it.
 	#[test]
 	fn a_note_that_keeps_forking_is_named_once() {
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		for _ in 0..(SAY_AFTER - 1) {
 			forked(4242);
 		}
@@ -121,7 +121,7 @@ mod tests {
 	/// landed is said again rather than swallowed.
 	#[test]
 	fn a_restart_does_not_say_it_twice() {
-		common::test_env::log_db();
+		common::test_env::own_home();
 		for _ in 0..SAY_AFTER {
 			forked(5150);
 		}

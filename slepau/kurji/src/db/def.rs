@@ -3881,7 +3881,7 @@ mod test {
 	// Every test in here can reach [`crate::media_folder`] or
 	// [`crate::cache_folder`], directly or through one of `DB`'s path
 	// helpers. Both are the box's home plus a name, and a test's home is its
-	// own process's (`common::test_env::log_db`), so `test_env::init()` goes
+	// own process's (`common::test_env::own_home`), so `test_env::init()` goes
 	// first in every one of them, reading or writing — a cell that skipped it
 	// would be writing into whatever home the shell exported.
 
@@ -4604,7 +4604,7 @@ mod test {
 	#[test]
 	fn an_orphaned_blob_is_counted_then_swept_past_the_grace_window() {
 		test_env::init();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let dir = test_env::TmpDir::new("orphan_sweep", "grace");
 		let store = dir.join("blobs");
 		let grace = Duration::from_secs(*MEDIA_HISTORY_WINDOW_SECS);
@@ -4703,8 +4703,8 @@ mod test {
 	#[test]
 	fn hashes_resolves_a_b3_less_record_by_its_short_hash() {
 		test_env::init();
-		crate::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		crate::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		let mut db = DB::default();
 		let data = vec![83u8, 84, 85];
 		db.add(legacy_media(1, &data), "alice".into());

@@ -135,7 +135,7 @@ fn markdown_roundtrip() {
 /// box's.
 #[test]
 fn a_person_s_line_without_a_name_is_not_read() {
-	common::test_env::log_db();
+	common::test_env::own_home();
 	let user = "pre_author_tester";
 	// A dead run may have left these behind, and the save refuses a file it
 	// cannot parse (`save_conversation`).
@@ -836,7 +836,7 @@ fn user_file(user: &str, id: &str) -> std::path::PathBuf {
 	// This process's own home, emptied, before the first `data_dir` read: the
 	// path below is `common::home::local("tavla")` plus a name, and one
 	// process per test under nextest means a call per test is a home per test.
-	common::test_env::log_db();
+	common::test_env::own_home();
 	let dir = crate::config::data_dir().join("conversations").join(user);
 	std::fs::remove_dir_all(&dir).ok();
 	std::fs::create_dir_all(&dir).unwrap();
@@ -850,7 +850,7 @@ fn user_file(user: &str, id: &str) -> std::path::PathBuf {
 fn conversation_path(user: &str, id: &str) -> std::path::PathBuf {
 	// The home first, as [`user_file`] does — `crate::config::data_dir` is the
 	// process's home plus a name.
-	common::test_env::log_db();
+	common::test_env::own_home();
 	crate::config::data_dir()
 		.join("conversations")
 		.join(user)
@@ -1099,7 +1099,7 @@ fn a_saved_room_lands_one_file_per_member() {
 /// installs one and reads it.
 #[test]
 fn an_unreadable_conversation_is_said_before_it_is_skipped() {
-	common::test_env::log_db();
+	common::test_env::own_home();
 	static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 	struct Said;
 	impl log::Log for Said {

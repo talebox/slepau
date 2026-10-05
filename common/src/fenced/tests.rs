@@ -286,7 +286,7 @@ fn a_box_that_joins_after_boot_is_not_fenced_out_of_its_own_dataset() {
 /// about whichever other one shares the binary.
 #[test]
 fn a_refused_write_is_written_down() {
-	let since = crate::test_env::log_db_since();
+	let since = crate::test_env::own_home_since();
 	let (mut doc, north, owner) = two_nodes_owned_by(9);
 	let dataset = "chunk";
 	hand_over(&mut doc, dataset, &owner);

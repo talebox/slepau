@@ -612,7 +612,7 @@ mod tests {
 	#[tokio::test]
 	async fn the_byte_lease_is_service_gated_and_capped() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let data = b"the librarian reads, budgeted";
 		let b3 = land(data);
@@ -761,7 +761,7 @@ mod tests {
 	#[tokio::test]
 	async fn the_listen_is_a_short_wav_for_the_librarian_only() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let dir = std::env::temp_dir().join(format!("media_hear_{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let tone_path = dir.join("tone.wav");
@@ -816,7 +816,7 @@ mod tests {
 	#[tokio::test]
 	async fn the_look_is_a_jpeg_for_the_librarian_only() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let photo = kept(&db, &png_bytes());
 		let words = kept(&db, b"a shopping list, not a photo");
@@ -885,7 +885,7 @@ mod tests {
 	#[tokio::test]
 	async fn the_look_at_a_document_is_its_first_page() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		// One 200×100pt page with a line on it — the smallest pdf poppler
 		// renders (it reconstructs the missing xref)
@@ -989,7 +989,7 @@ mod tests {
 	#[tokio::test]
 	async fn an_x_for_request_has_no_hand_behind_it() {
 		crate::test_env::init();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let b3 = kept(&db, b"a photo nobody filed for");
 		// A bearer still carrying the retired cap, in the shape a service
@@ -1017,7 +1017,7 @@ mod tests {
 	#[tokio::test]
 	async fn x_for_borrows_no_hand() {
 		crate::test_env::init();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let dir = crate::test_env::TmpDir::new("x_for_no_hand", "files");
 		let db: LockedAtomic<DB> = {
 			let mut db = DB::default();

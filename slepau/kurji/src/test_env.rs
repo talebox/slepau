@@ -1,6 +1,6 @@
 //! Where kurji's tests are allowed to put bytes.
 //!
-//! One home per *test process*, and [`common::test_env::log_db`] is what
+//! One home per *test process*, and [`common::test_env::own_home`] is what
 //! makes it: it points `TALEBOX_DATA` at a fresh, emptied per-process folder,
 //! and every path the crate reads or writes hangs off that home — kurji's
 //! uploaded originals at `<home>/kurji`, the derived bytes at
@@ -23,7 +23,7 @@ use std::{path::Path, sync::Once};
 
 static ONCE: Once = Once::new();
 
-/// Takes this process's own home ([`common::test_env::log_db`], which empties
+/// Takes this process's own home ([`common::test_env::own_home`], which empties
 /// it) and makes the two folders under it that kurji's media paths write
 /// into.
 ///
@@ -37,7 +37,7 @@ static ONCE: Once = Once::new();
 /// path that does not exist.
 pub fn init() {
 	ONCE.call_once(|| {
-		common::test_env::log_db();
+		common::test_env::own_home();
 		for dir in [common::home::local("kurji"), common::home::cache("kurji")] {
 			std::fs::create_dir_all(dir).unwrap();
 		}
@@ -59,9 +59,9 @@ pub fn mkfifo(path: &Path) {
 }
 
 /// Where kurji's tests log: the workspace's one test log,
-/// [`common::test_env::log_db`] — emptied per run, `main` in place, writes
+/// [`common::test_env::own_home`] — emptied per run, `main` in place, writes
 /// inline so a test can read back what it just did.
-pub fn log_db() { common::test_env::log_db(); }
+pub fn own_home() { common::test_env::own_home(); }
 
 /// The cold-derive profile's corpus ([`crate::db::task::convert`]'s
 /// `profile_a_cold_derive`, [`crate::ends`]'s `profile_a_fresh_drop`):

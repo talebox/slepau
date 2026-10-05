@@ -32,7 +32,7 @@ static REVOKED: RwLock<()> = RwLock::new(());
 static DEVICES: Mutex<()> = Mutex::new(());
 static KNOBS: Mutex<()> = Mutex::new(());
 
-/// Takes this process's own home ([`common::test_env::log_db`]) and fills
+/// Takes this process's own home ([`common::test_env::own_home`]) and fills
 /// it: a freshly generated token keypair at `public.k`/`secret.k`, the node
 /// key at `node.k`, the record at `pool/fed/doc.json`, and the activity log
 /// under `vreji/`.
@@ -57,7 +57,7 @@ static KNOBS: Mutex<()> = Mutex::new(());
 ///
 /// The home has to outlive every test in the process — those readers hold
 /// their paths whenever they are first touched, and there is no scope to
-/// hang a drop guard on — so [`common::test_env::log_db`] owns it: one
+/// hang a drop guard on — so [`common::test_env::own_home`] owns it: one
 /// folder per binary and process under the repo's `.tmp/test_log/`, emptied
 /// once per process and swept
 /// ([`common::test_env::process_dir`]) after the process that owned it is
@@ -77,8 +77,8 @@ pub fn init() {
 		};
 
 		// The home first, emptied: every name below is a file in it, and
-		// `log_db` is the one call that makes it this process's own.
-		common::test_env::log_db();
+		// `own_home` is the one call that makes it this process's own.
+		common::test_env::own_home();
 
 		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
 		std::fs::write(common::home::file("public.k"), kp.public.as_bytes()).unwrap();

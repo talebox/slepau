@@ -71,7 +71,7 @@ fn state(config: AppConfig) -> AppState {
 	// This process's own home, emptied: the doors these tests drive save
 	// transcripts under `crate::config::data_dir` — the home plus `tavla/` —
 	// and record a dial under `<home>/knobs.state.json`.
-	common::test_env::log_db();
+	common::test_env::own_home();
 	AppState {
 		client: build_http_client(&config),
 		config: Arc::new(config),

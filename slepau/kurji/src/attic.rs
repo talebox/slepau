@@ -1092,7 +1092,7 @@ mod tests {
 
 	fn new_db() -> LockedAtomic<DB> {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		Arc::new(RwLock::new(DB::default()))
 	}
 
@@ -2951,7 +2951,7 @@ mod tests {
 	#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 	async fn the_cold_grid_asks_six_ways() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		install_burst_log();
 
 		// The fixture: 300 real gradients, ~2 MP each so the 125 pass

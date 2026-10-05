@@ -1176,14 +1176,14 @@ mod tests {
 	/// in the actor column and the target in `subject`. This drives the
 	/// real handler and reads the record back.
 	///
-	/// `log_db_since` is what makes that honest: the window starts before
+	/// `own_home_since` is what makes that honest: the window starts before
 	/// the handler runs, so only a record *this* run wrote can answer.
 	#[tokio::test]
 	async fn revoke_logs_admin_as_actor_and_target_as_subject() {
 		let _guard = crate::test_env::revoked_guard();
 		// A revocation republishes the device registry too.
 		let _devices = crate::test_env::devices_guard();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let db = household();
 
 		// john12 (the house's super) revokes grandma.
@@ -1230,7 +1230,7 @@ mod tests {
 		let _guard = crate::test_env::revoked_guard();
 		// A revocation republishes the device registry too.
 		let _devices = crate::test_env::devices_guard();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let db = household();
 
 		// john12 (the house's super) deactivates grandma — a demotion in the
@@ -1274,7 +1274,7 @@ mod tests {
 	/// `auth_invite_peek_error`, and nothing else.
 	#[tokio::test]
 	async fn a_bad_invite_peek_logs_its_own_key() {
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let db = household();
 
 		let peeked = invite_peek(

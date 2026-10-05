@@ -798,9 +798,9 @@ mod tests {
 	use super::*;
 
 	/// Where vreji's tests log: the workspace's one test log,
-	/// [`common::test_env::log_db`] — emptied per run, so this test never
+	/// [`common::test_env::own_home`] — emptied per run, so this test never
 	/// reads whatever a previous one left.
-	fn log_db() { common::test_env::log_db(); }
+	fn own_home() { common::test_env::own_home(); }
 
 	/// A fresh sonnerie DB in a scratch dir of its own — the guard is the
 	/// workspace's one (docs/dedup_2026-08-30.md 2.16): kept on panic with
@@ -1577,7 +1577,7 @@ mod tests {
 	/// needs yesterday's number — so it is sampled as well as rendered.
 	#[test]
 	fn the_sampler_writes_the_disk_down() {
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		common::sonnerie::init();
 		sample_disk();
 
@@ -1601,7 +1601,7 @@ mod tests {
 	async fn the_status_account_and_an_admin_are_served() {
 		// The endpoint reads the process-global log DB; point it at a
 		// scratch one so the dev database isn't touched
-		log_db();
+		own_home();
 		common::sonnerie::init();
 
 		let screen = claims(|c| {

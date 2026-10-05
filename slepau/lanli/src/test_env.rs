@@ -54,7 +54,7 @@ pub fn init() {
 	ONCE.call_once(|| {
 		// The home first, emptied: every path below is that home plus a
 		// name, and `test_keys` writes its pair into the same one.
-		common::test_env::log_db();
+		common::test_env::own_home();
 		crate::test_keys();
 
 		// The box's own half: the node key every session is signed with and

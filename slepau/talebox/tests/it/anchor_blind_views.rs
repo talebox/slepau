@@ -1014,6 +1014,21 @@ fn a_whole_home_ingest_mints_zero_conversions_and_leaves_the_gallery_alone() {
 		"the hand-added picture belongs to the gallery view"
 	);
 
+	// The drop is its own demand signal (`docs/kurji.md`, seam 1's
+	// amendment: "a drop is its own demand signal"): `media_post` queues
+	// the record's own policy rungs on the conversion service, in the
+	// background. So the baseline below has to wait for that work first —
+	// otherwise the artifact the drop's own arrival minted lands inside the
+	// window below and the ingest is blamed for it. `tasks` is the box's
+	// own count of queued-but-not-landed conversions — the number the
+	// room's cells watch to know a tile is warm.
+	let rt = tokio::runtime::Runtime::new().unwrap();
+	assert!(
+		until(SOON, || pending(&rt, &box_, &admin) == Some(0)),
+		"the drop's own conversions never landed: {:?}",
+		pending(&rt, &box_, &admin)
+	);
+
 	// What the cache holds *before* the ingest. Anything the drop above
 	// earned by being rendered is legitimate — the gate is about what
 	// arrival alone costs.
@@ -1060,6 +1075,17 @@ fn a_whole_home_ingest_mints_zero_conversions_and_leaves_the_gallery_alone() {
 		"a whole-home ingest changed the gallery view:\n{:?}",
 		view_of(&box_, &admin, &gallery)
 	);
+}
+
+/// How many conversions the box has queued but not yet landed — kurji's
+/// `tasks` socket resource (`kurji/src/socket.rs`'s dispatcher), the same
+/// count the room's own cells watch to know a tile is warm. `None` when
+/// the box doesn't answer at all, so a caller has to say so rather than
+/// read silence as "done".
+fn pending(rt: &tokio::runtime::Runtime, box_: &Node, cookie: &str) -> Option<u64> {
+	crate::lanli::ask(rt, box_.ports.kurji, cookie, "tasks")
+		.ok()
+		.and_then(|v| v.as_u64())
 }
 
 /// Everything under the box's conversion cache, sorted.

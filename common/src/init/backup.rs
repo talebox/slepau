@@ -866,7 +866,7 @@ mod tests {
 	fn a_shortfall_is_said_on_the_turn_and_not_again() {
 		// A log with nothing said about this dataset: the first short claim
 		// is the start, and every claim after it that agrees is silence.
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		assert_eq!(
 			shortfall_turn("rt_turn", true),
 			Some(false),
@@ -906,7 +906,7 @@ mod tests {
 	/// after it *is* a start.
 	#[test]
 	fn a_boot_that_finds_the_log_already_short_says_nothing() {
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		// (seq, wanted, have, copies, households)
 		log_node("pool_shortfall:rt_reseed", [12, 2, 1, 1, 1]);
 		assert_eq!(
@@ -1135,8 +1135,8 @@ mod tests {
 	/// every `report_gc` writes a `pool_gc` row and the window is shared.
 	#[test]
 	fn a_skipped_carrier_head_is_a_record() {
-		use crate::test_env::{log_db_since, node_logged_since};
-		let since = log_db_since();
+		use crate::test_env::{node_logged_since, own_home_since};
+		let since = own_home_since();
 		report_gc(&GcResult {
 			heads_kept: 3,
 			unresolvable: 2,

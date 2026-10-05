@@ -728,7 +728,7 @@ pub async fn records(
 #[cfg(test)]
 mod tests {
 	use common::{
-		test_env::{log_db, log_db_since},
+		test_env::{own_home, own_home_since},
 		vreji::log_node,
 	};
 	use sonnerie::{CreateTx, record};
@@ -784,7 +784,7 @@ mod tests {
 	/// this one's record instead of writing its own.
 	#[tokio::test]
 	async fn a_read_logs_itself() {
-		let since = log_db_since();
+		let since = own_home_since();
 		// The reply is beside the point; the record it leaves is the test
 		let _ = records(
 			RawQuery(Some("a_read_logs_itself".into())),
@@ -887,7 +887,7 @@ mod tests {
 	/// run; the three series tests below anchor the same way.
 	#[tokio::test]
 	async fn query_groups_counts_and_buckets() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip = std::net::IpAddr::from([192, 0, 2, 1]);
 		log_actor("eq_view", ip, "bob");
 		log_actor("eq_view", ip, "bob");
@@ -929,7 +929,7 @@ mod tests {
 	/// pragmatic leak, so no client re-aggregates.
 	#[tokio::test]
 	async fn query_groups_by_service() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip = std::net::IpAddr::from([192, 0, 2, 2]);
 		log_actor("es_get", ip, "bob");
 		log_actor("es_put", ip, "bob");
@@ -956,7 +956,7 @@ mod tests {
 	/// they never reach "other" either.
 	#[tokio::test]
 	async fn query_group_user_counts_people_only() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip = std::net::IpAddr::from([192, 0, 2, 7]);
 		log_actor("eu_view", ip, "bob");
 		for service in ["lanli", "chunk", "tavla"] {
@@ -990,7 +990,7 @@ mod tests {
 	/// `top=N` keeps the N biggest and folds the tail into "other".
 	#[tokio::test]
 	async fn query_top_rolls_the_tail_into_other() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip = std::net::IpAddr::from([192, 0, 2, 3]);
 		for _ in 0..3 {
 			log_actor("et_big", ip, "bob");
@@ -1024,8 +1024,8 @@ mod tests {
 	/// its own key — the retired spelling is a key nobody asks for.
 	#[tokio::test]
 	async fn a_renamed_key_is_not_folded_in() {
-		let since = log_db_since();
-		log_db();
+		let since = own_home_since();
+		own_home();
 		// The old spelling's row, written the way that build wrote it: the
 		// pre-rename key, in the shape of its day.
 		let mut tx = CreateTx::new(&common::sonnerie::log_dir()).unwrap();
@@ -1069,7 +1069,7 @@ mod tests {
 	/// unsampled bucket is `null` — never a zero that reads as a fact.
 	#[tokio::test]
 	async fn series_buckets_aggregate_and_leave_gaps_null() {
-		let since = log_db_since();
+		let since = own_home_since();
 		log_node("ebb_beacon", [7, 0, 0, 0, 5]);
 		log_node("ebb_beacon", [7, 0, 0, 0, 9]);
 		log_node("ebb_beacon", [8, 0, 0, 0, 1]);
@@ -1108,7 +1108,7 @@ mod tests {
 	/// gc, release, boot — from six questions into one.
 	#[tokio::test]
 	async fn series_groups_by_key() {
-		let since = log_db_since();
+		let since = own_home_since();
 		log_node("eky_seal", [1, 0, 0, 0, 0]);
 		log_node("eky_seal", [2, 0, 0, 0, 0]);
 		log_node("eky_gc", [3, 0, 0, 0, 0]);
@@ -1134,7 +1134,7 @@ mod tests {
 	/// `group=col0` names a peer by its quint — the uptime-lane grouping.
 	#[tokio::test]
 	async fn series_groups_col0_by_peer_name() {
-		let since = log_db_since();
+		let since = own_home_since();
 		log_node("ecg_beacon", [7, 0, 0, 0, 0]);
 		log_node("ecg_beacon", [8, 0, 0, 0, 0]);
 		log_node("ecg_beacon", [8, 0, 0, 0, 0]);
@@ -1162,7 +1162,7 @@ mod tests {
 	/// `before` cursor — same-second records must survive a page boundary.
 	#[tokio::test]
 	async fn records_pages_with_an_inclusive_cursor() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip = std::net::IpAddr::from([192, 0, 2, 4]);
 		log_actor("er_view", ip, "bob");
 		log_actor("er_view", ip, "amy");
@@ -1215,7 +1215,7 @@ mod tests {
 	/// The equality filters — a chip is one of these.
 	#[tokio::test]
 	async fn records_filter_by_user_and_ip() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let bobs_ip = std::net::IpAddr::from([192, 0, 2, 5]);
 		log_actor("ef_view", bobs_ip, "bob");
 		log_actor("ef_view", std::net::IpAddr::from([192, 0, 2, 6]), "amy");

@@ -824,7 +824,7 @@ mod tests {
 
 	fn new_db() -> LockedAtomic<DB> {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		Arc::new(RwLock::new(DB::default()))
 	}
 
@@ -947,7 +947,7 @@ mod tests {
 	/// read. The guard keeps the redb file alive for the test's length.
 	fn spined(test: &str) -> (LockedAtomic<DB>, crate::test_env::TmpDir) {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let dir = crate::test_env::TmpDir::new("canon_undo", test);
 		let mut db = DB::default();
 		let spine = crate::db::spine::Spine::open(&dir.join("spine.redb")).unwrap();
@@ -1732,7 +1732,7 @@ mod tests {
 		use pool::{MarkSource, Policy};
 
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let dir = crate::test_env::TmpDir::new("canon_rewind", "pool_mark");
 		let pool: &'static pool::Pool = Box::leak(Box::new(
 			pool::Pool::open_at(

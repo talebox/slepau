@@ -368,7 +368,7 @@ mod tests {
 	/// The owner's box: one chunk owned by john, readable by nina, and a
 	/// relay in front of it.
 	fn owner() -> (LockedAtomic<DB>, Relay) {
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let (tx_resource, _rx) = broadcast::channel::<ResourceMessage>(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
@@ -702,7 +702,7 @@ mod tests {
 		broadcast::Receiver<ResourceMessage>,
 		TmpDir,
 	) {
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let dir = TmpDir::new("chunk_relay_facts", test);
 		let spine = crate::db::spine::Spine::open(&dir.join("chunk.spine.redb")).unwrap();
 		spine.import(&crate::db::def::DBData::default()).unwrap();

@@ -145,13 +145,13 @@ mod tests {
 
 	static INIT: Once = Once::new();
 
-	/// Points the sonnerie time-series DB at the workspace's one test log
-	/// ([`common::test_env::log_db`]), so view tests neither touch the dev
+	/// Takes this process's own home ([`common::test_env::own_home`]), where
+	/// the sonnerie time-series DB lands, so view tests neither touch the dev
 	/// DB nor panic on a missing `main` file, and seeds one limb record for
 	/// node 16 (views only show nodes that have sonnerie records).
 	fn test_init() {
 		INIT.call_once(|| {
-			common::test_env::log_db();
+			common::test_env::own_home();
 			common::samn::log_limbs(16, &[seed_limb()]);
 		});
 	}

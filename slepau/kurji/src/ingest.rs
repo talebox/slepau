@@ -1962,7 +1962,7 @@ mod tests {
 
 	fn new_db() -> LockedAtomic<DB> {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		Arc::new(RwLock::new(DB::default()))
 	}
 

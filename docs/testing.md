@@ -102,9 +102,9 @@ let broadcast = rx.try_recv().unwrap();                           // assert fan-
 ```
 
 - Redirect logging or tests pollute the dev box's log:
-  `common::test_env::log_db()`, before the first `log_*` call, points
-  `TALEBOX_DATA` at a per-process scratch home and empties it (see
-  `chunk/src/socket.rs` tests).
+  `common::test_env::own_home()`, before the first `log_*` call, takes this
+  process's own home and points `TALEBOX_DATA` at it, empty — the log DB is
+  one of the files that lands there (see `chunk/src/socket.rs` tests).
 - `UserClaims { user: "john".into(), ..Default::default() }` and
   `ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST))` (`common::client_ip`) build the
   endpoint context.

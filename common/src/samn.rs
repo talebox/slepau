@@ -104,7 +104,7 @@ mod tests {
 	/// blocks on a transaction nor panics when one fails.
 	#[test]
 	fn a_reading_lands_under_its_samn_key() {
-		let since = crate::test_env::log_db_since();
+		let since = crate::test_env::own_home_since();
 		log_limbs(2048, &[Limb(9, LimbType::Actuator(Actuator::Light(true)))]);
 
 		let records = crate::test_env::keyed_since(&limb_key(2048, 9), since);

@@ -472,7 +472,7 @@ mod tests {
 		// `crate::config::data_dir()`, which is `common::home::local("tavla")`
 		// plus a name, and one process per test under nextest means a call per
 		// test is a home per test.
-		common::test_env::log_db();
+		common::test_env::own_home();
 		let root = crate::config::data_dir().join("claims_scratch").join(name);
 		let _ = std::fs::remove_dir_all(&root);
 		std::fs::create_dir_all(root.join("ann")).unwrap();

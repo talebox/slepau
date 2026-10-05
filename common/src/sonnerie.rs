@@ -256,7 +256,7 @@ mod tests {
 	use sonnerie::{CreateTx, DatabaseReader, record};
 
 	use super::*;
-	use crate::test_env::{TmpDir, log_db_since, node_logged_since};
+	use crate::test_env::{TmpDir, node_logged_since, own_home_since};
 
 	/// A column this reader doesn't know was a `panic!` in a request
 	/// handler — and the fork can write one (`B`, bytes) that nothing here
@@ -356,7 +356,7 @@ mod tests {
 	/// left a placeholder of its own.
 	#[test]
 	fn a_boot_reports_the_placeholders_it_reaps() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let dir = log_dir();
 		std::fs::write(dir.join("tx.00000000000000dd"), "").unwrap();
 		report_abandoned_transactions();

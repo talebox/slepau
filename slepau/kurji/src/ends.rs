@@ -1817,7 +1817,7 @@ mod tests {
 		// home instead of this process's.
 		crate::test_env::init();
 		// Keep test vreji logging out of the dev database
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let data = vec![id as u8, 1, 2, 3];
 		let mut meta = FileMeta::from(&data);
@@ -1895,7 +1895,7 @@ mod tests {
 	/// can really be built for it.
 	fn seeded_png(db: &LockedAtomic<DB>, id: u64) -> MediaId {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let data = tiny_png();
 		let media = db.wlock().add(
 			Media {
@@ -2096,7 +2096,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_delete_of_an_already_evicted_blob_is_still_a_delete() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 53, false);
 		let b3 = db.rlock().get(id).unwrap().rlock().meta.b3().unwrap();
@@ -2130,7 +2130,7 @@ mod tests {
 	#[tokio::test]
 	async fn an_original_the_store_lost_materializes_from_the_pool() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let dir = crate::test_env::TmpDir::new("kurji", "materialize_read");
 		let pool: &'static Pool = Box::leak(Box::new(
 			Pool::open_at(
@@ -2321,7 +2321,7 @@ mod tests {
 	#[tokio::test]
 	async fn upload_logs_id_and_bytes() {
 		crate::test_env::init();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
@@ -2410,7 +2410,7 @@ mod tests {
 	#[tokio::test]
 	async fn download_logs_the_bytes_it_moved() {
 		crate::test_env::init();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let id = seed(&db, 45, false); // 4 bytes on disk
 
@@ -2453,7 +2453,7 @@ mod tests {
 	#[tokio::test]
 	async fn upload_lands_in_the_blob_store() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
@@ -2509,7 +2509,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_drop_keeps_the_plan_its_headers_announced() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
@@ -2602,7 +2602,7 @@ mod tests {
 	#[tokio::test]
 	async fn an_upload_queues_its_own_policy_rungs() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
@@ -2656,7 +2656,7 @@ mod tests {
 	#[tokio::test]
 	async fn an_aborted_upload_leaves_no_part_behind() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
@@ -2714,7 +2714,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_reupload_heals_a_record_whose_blob_went_missing() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		let (tx_resource, _rx) =
 			tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
@@ -3177,7 +3177,7 @@ mod tests {
 	#[tokio::test]
 	async fn public_posts_birth_curated_records() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		db.wlock().allow_public_post = true;
 		let (tx, _rx) = tokio::sync::broadcast::channel::<common::socket::ResourceMessage>(4);
@@ -3208,7 +3208,7 @@ mod tests {
 	#[tokio::test]
 	async fn a_guest_upload_does_not_join_somebody_elses_record() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		db.wlock().allow_public_post = true;
 		let (tx, _rx) = tokio::sync::broadcast::channel(4);
@@ -3575,7 +3575,7 @@ mod tests {
 	#[tokio::test]
 	async fn the_breakdown_is_for_admins_only() {
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
 		seed(&db, 50, false);
 
@@ -3628,7 +3628,7 @@ mod tests {
 		use crate::db::Arrival;
 
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		install_profile_log();
 		let dir = crate::test_env::TmpDir::new_disk("derive_profile", "drop");
 		let photo = crate::test_env::profile_photo(dir.path());

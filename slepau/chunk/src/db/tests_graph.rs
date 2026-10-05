@@ -260,7 +260,7 @@ fn a_loop_is_refused_and_both_notes_survive() {
 /// so in vreji. Never a panic, never a refusal to boot.
 #[test]
 fn a_persisted_loop_boots_with_one_link_cut_and_a_record() {
-	let since = common::test_env::log_db_since();
+	let since = common::test_env::own_home_since();
 	let (a, b, c) = (
 		ChunkId::from(101u32),
 		ChunkId::from(102u32),

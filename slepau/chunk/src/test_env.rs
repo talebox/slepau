@@ -6,7 +6,7 @@ use common::note::{self, Note};
 use crate::db::{chunk::ChunkId, dbchunk::DBChunk};
 
 /// Where chunk's tests log, enrol and spool: this process's own home
-/// ([`common::test_env::log_db`]) — emptied once per process, `main` in
+/// ([`common::test_env::own_home`]) — emptied once per process, `main` in
 /// place, writes inline so a test can read back what it just did.
 ///
 /// **One name, one home.** It used to be three: this log, a `DEVICES_PATH`
@@ -17,7 +17,7 @@ use crate::db::{chunk::ChunkId, dbchunk::DBChunk};
 /// cannot name one this run never minted. Chunk used to keep its own log
 /// folder too, as did four other crates; the copies disagreed about the path
 /// and about when they had to run.
-pub fn log_db() { common::test_env::log_db(); }
+pub fn own_home() { common::test_env::own_home(); }
 
 /// **A note in the format of record** (`docs/notes.md`), built by the very
 /// function the service reads it with — `common::note::build`: line 1 is the

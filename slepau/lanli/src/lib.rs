@@ -81,7 +81,7 @@ pub(crate) fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli")
 /// second, `secret.k` from the first — and `KP` then holds halves of
 /// different keys for the life of the process, so every token it signs
 /// verifies against nothing and every door reads the asker as `public`.
-/// [`common::test_env::log_db`] is what makes the home this process's own,
+/// [`common::test_env::own_home`] is what makes the home this process's own,
 /// and it runs first so both files land inside it.
 #[cfg(test)]
 pub(crate) fn test_keys() {
@@ -91,7 +91,7 @@ pub(crate) fn test_keys() {
 			keys::{AsymmetricKeyPair, Generate},
 			version4::V4,
 		};
-		common::test_env::log_db();
+		common::test_env::own_home();
 		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
 		std::fs::write(common::home::file("public.k"), kp.public.as_bytes()).unwrap();
 		std::fs::write(common::home::file("secret.k"), kp.secret.as_bytes()).unwrap();

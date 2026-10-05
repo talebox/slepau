@@ -1200,7 +1200,7 @@ mod test {
 
 		use crate::db::{Media, taken::Confidence};
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		let bytes = cr2_with_taken("2022:09:13 08:56:24");
 		let mut meta = FileMeta::from(&bytes);
 		let blob = crate::db::blobs::path(&meta.b3().unwrap());
@@ -1610,7 +1610,7 @@ mod test {
 
 		use crate::db::Media;
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let dir = tmp("phash_sweep");
 		let img_path = dir.join("old.png");
@@ -1769,7 +1769,7 @@ mod test {
 		use std::sync::{Arc, RwLock};
 
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
 		meta._type = "audio/mpeg".into();
@@ -1903,7 +1903,7 @@ mod test {
 		use std::sync::{Arc, RwLock};
 
 		crate::test_env::init();
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let bytes = cr2_with_taken("2022:09:13 08:56:24");
 		let mut meta = FileMeta::from(&bytes);

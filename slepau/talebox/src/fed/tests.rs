@@ -107,7 +107,7 @@ impl Box_ {
 		// `pool/enrolled.json` into whatever home the shell exported — the
 		// developer's dev lane under `cargo test`. One process per test under
 		// nextest, so a call per fixture is a home per test.
-		common::test_env::log_db();
+		common::test_env::own_home();
 		let tmp = TmpDir::new(what);
 		let dir = tmp.0.to_path_buf();
 		// `open_at` mints family.k and node.k, exactly as first boot does.

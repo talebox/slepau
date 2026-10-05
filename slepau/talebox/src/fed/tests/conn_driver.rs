@@ -78,13 +78,13 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// `cargo nextest` gives every test its own process: under one path, each
 /// process's `session_fed` emptied the folder while the others were mid-
 /// read, which is 13 red cells the first time this suite met nextest.
-/// This process's home — [`common::test_env::log_db`], which points
+/// This process's home — [`common::test_env::own_home`], which points
 /// `TALEBOX_DATA` at a fresh folder, empties it once and hands it back. Every
 /// path the fixture below writes is that home plus a name, so there is no
 /// second name to keep in step with it.
 fn fixture_dir() -> &'static std::path::Path {
 	static DIR: OnceLock<&'static std::path::Path> = OnceLock::new();
-	DIR.get_or_init(common::test_env::log_db)
+	DIR.get_or_init(common::test_env::own_home)
 }
 
 /// The seed of the box whose sessions this process's doors verify — fixed,
@@ -205,7 +205,7 @@ pub(crate) fn bootstrap() {
 		// `REVOKED_PATH`, `DEVICES_PATH`, `PUSH_PATH`) are the home's now, and
 		// the files above are written into it — one reader, one folder, and no
 		// name to fall out of step with either.
-		common::test_env::log_db();
+		common::test_env::own_home();
 		// The plane, before any door opens: `auth::session` reads its fed first.
 		plane();
 		assert!(

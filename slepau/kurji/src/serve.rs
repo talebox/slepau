@@ -782,7 +782,7 @@ mod test {
 	/// door below answers before it needs either, and a door that stopped
 	/// doing so would say so loudly rather than quietly passing.
 	fn app(fence: Fence) -> Router {
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		router(
 			AppState::for_test(
 				Arc::new(RwLock::new(db::DB::default())),
@@ -841,8 +841,8 @@ mod test {
 	/// keeper can see a sweep that didn't finish.
 	#[test]
 	fn an_aborted_boot_sweep_is_recorded() {
-		crate::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		crate::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		record_sweep_abort("task panicked: a boot pass");
 		let rows = common::test_env::node_logged_since("media_sweeps_aborted", since);
 		assert!(

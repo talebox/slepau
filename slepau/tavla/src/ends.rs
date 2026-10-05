@@ -898,7 +898,7 @@ mod tests {
 		// The home first: `saved` below writes a transcript under
 		// `crate::config::data_dir`, which is read before `test_env::state`
 		// would take this process's own.
-		common::test_env::log_db();
+		common::test_env::own_home();
 		let user = "export_tester";
 		let id = saved(user, "the lake photo please");
 		let state = crate::test_env::state();

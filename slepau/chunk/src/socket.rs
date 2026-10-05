@@ -1262,7 +1262,7 @@ mod tests {
 		// enrolments out of whatever registry the dev box reads — the box's own
 		// home is emptied once per process, so the table is wiped before any
 		// test in this binary can enrol into it.
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let (tx_resource, rx_resource) = broadcast::channel(16);
 		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
@@ -2592,7 +2592,7 @@ mod tests {
 	#[test]
 	fn socket_reads_log_chunk_view() {
 		let (db, ctx, _rx) = test_setup();
-		let since = common::test_env::log_db_since();
+		let since = common::test_env::own_home_since();
 		let id = seed_id(&db);
 		let id_quint = id.to_quint();
 

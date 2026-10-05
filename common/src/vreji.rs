@@ -141,7 +141,7 @@ static INLINE: AtomicBool = AtomicBool::new(false);
 /// Makes every [`log`] write land before the call that made it returns,
 /// for the rest of the process.
 ///
-/// For tests, and set by [`crate::test_env::log_db`]: a record that is
+/// For tests, and set by [`crate::test_env::own_home`]: a record that is
 /// still in a queue is a record a test has to poll for, and polling for it
 /// is how a test ends up passing on some *other* run's record instead.
 /// Nothing a running box does needs this — the queue is what keeps
@@ -694,7 +694,7 @@ mod tests {
 
 	use super::*;
 	use crate::test_env::{
-		TmpDir, keyed_since, log_db, log_db_since, logged_since, node_logged_since,
+		TmpDir, keyed_since, logged_since, node_logged_since, own_home, own_home_since,
 	};
 
 	/// The commit is disk I/O and runs off the runtime: a disk that hangs
@@ -1079,13 +1079,13 @@ mod tests {
 	// `parse` is tested above against hand-built records; these close the
 	// other half of the loop — that each writer produces a record `parse`
 	// reads back as the intended shape. They go through the real write
-	// path into the shared test log (`common::test_env::log_db`), which
+	// path into the shared test log (`common::test_env::own_home`), which
 	// makes writes inline, and read back only what this run wrote: a
 	// record from a previous run can never answer for one of these.
 
 	#[test]
 	fn log_actor_roundtrip() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip: IpAddr = "2001:db8::1".parse().unwrap();
 		log_actor("rt_login", ip, "bob");
 		let v = &logged_since("rt_login", since)[0];
@@ -1098,7 +1098,7 @@ mod tests {
 
 	#[test]
 	fn log_actor_id_roundtrip() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip: IpAddr = "1.2.3.4".parse().unwrap();
 		log_actor_id("rt_view", ip, "alice", 42);
 		let v = &logged_since("rt_view", since)[0];
@@ -1109,7 +1109,7 @@ mod tests {
 
 	#[test]
 	fn log_actor_id_bytes_roundtrip() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip: IpAddr = "1.2.3.4".parse().unwrap();
 		log_actor_id_bytes("rt_media", ip, "alice", 7, 1_048_576);
 		let v = &logged_since("rt_media", since)[0];
@@ -1122,7 +1122,7 @@ mod tests {
 	/// nothing else — the two filler columns read back absent.
 	#[test]
 	fn log_actor_subject_roundtrip() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let ip: IpAddr = "1.2.3.4".parse().unwrap();
 		log_actor_subject("rt_revoke", ip, "admin", "bob");
 		let v = &logged_since("rt_revoke", since)[0];
@@ -1139,7 +1139,7 @@ mod tests {
 	/// before it has none to report.
 	#[test]
 	fn log_boot_marks_the_start() {
-		let since = log_db_since();
+		let since = own_home_since();
 		let previous = log_boot_try("rt_service", 4501);
 		log_boot("rt_service", 4501, previous);
 		let v = node_logged_since("rt_service_boot", since);
@@ -1162,7 +1162,7 @@ mod tests {
 	/// readable: a run of `_boot` rows and not one `_exit` to close them.
 	#[test]
 	fn the_previous_life_of_a_lane_is_read_off_its_own_rows() {
-		let since = log_db_since();
+		let since = own_home_since();
 
 		// Nothing on record: a first attempt has no previous life
 		assert_eq!(log_boot_try("rt_life", 4501), LIFE_ACCOUNTED);
@@ -1215,9 +1215,9 @@ mod tests {
 	/// a port would be a wrong answer in a right answer's clothes.
 	#[test]
 	fn a_foreign_row_is_not_a_lane_row() {
-		// The log is the home's own `vreji/` — `log_db` mints and empties the
+		// The log is the home's own `vreji/` — `own_home` mints and empties the
 		// home, and every name is derived from it.
-		log_db();
+		own_home();
 		let dir = crate::sonnerie::log_dir();
 		let mut t = CreateTx::new(&dir).unwrap();
 		t.add_record("rt_foreign_boot", time(1000), record("1.2.3.4").add("bob"))
@@ -1231,7 +1231,7 @@ mod tests {
 	/// transaction nor panic when one fails.
 	#[test]
 	fn log_samn_is_one_string_column() {
-		let since = log_db_since();
+		let since = own_home_since();
 		log_samn("rt_samn_babab_dabab_01", "AQID".into());
 		assert_eq!(keyed_since("rt_samn_babab_dabab_01", since), vec![
 			"AQID".to_string()
@@ -1245,7 +1245,7 @@ mod tests {
 	/// a sequence number as an IPv4 address skips it instead.
 	#[test]
 	fn log_node_is_not_an_ip_record() {
-		let since = log_db_since();
+		let since = own_home_since();
 		log_node("rt_pool_seal", [1, 2, 3, 4, 5]);
 		assert!(logged_since("rt_pool_seal", since).is_empty());
 		assert_eq!(
@@ -1281,7 +1281,7 @@ mod tests {
 	/// (chunk's `chunk_unhealable`, `slepau/chunk/src/unhealable.rs`).
 	#[test]
 	fn a_said_id_is_told_from_one_never_said() {
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 		log_node("rt_said_thing", [7, 5, 0, 0, 0]);
 
 		assert!(node_said("rt_said_thing", 7), "the id the row carries");

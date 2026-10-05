@@ -581,7 +581,7 @@ mod tests {
 	/// A DB with one chunk shared with `public` and one that isn't.
 	fn test_setup() -> (LockedAtomic<DB>, ChunkId, ChunkId) {
 		// Keep test vreji logging out of the dev database
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let shared = note("Public").body("Hello world\n").share("public r");
 		let id_shared = shared.id();
@@ -822,7 +822,7 @@ mod tests {
 	/// counting the moment it is resolved.
 	#[tokio::test]
 	async fn the_conflict_count_is_the_callers_own_and_live() {
-		crate::test_env::log_db();
+		crate::test_env::own_home();
 
 		let original = note("Notes").body("the words\n");
 		let original_id = original.id();

@@ -256,8 +256,8 @@ mod tests {
 	/// binary once it could reach vreji.
 	#[test]
 	fn a_finished_drill_leaves_exactly_one_row() {
-		common::test_env::log_db();
-		let since = common::test_env::log_db_since();
+		common::test_env::own_home();
+		let since = common::test_env::own_home_since();
 		record_drill(Some([7, 8, 9, 10, 11]));
 		let rows = common::test_env::node_logged_since("node_drill", since);
 		assert_eq!(rows, vec![[7, 8, 9, 10, 11]], "one drill, one row");

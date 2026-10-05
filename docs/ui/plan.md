@@ -741,3 +741,20 @@ sweep took part, the guard rule is owed (`web/apps/kurji/Details.svelte`) ·
 that must match CSS (`web/apps/kurji/Bar.svelte`) · **R10** 64px buttons on a
 phone (`index.css`) · **R11** auth and login have no width query at all
 (`web/apps/auth`, `web/apps/login`).
+
+**the type bench** (`/play/type`, built 2026-10-05, waiting on the owner's
+pick). One line governs the tree — `index.css`'s `html { font-size: min(15px +
+0.25vw, 19px) }` — and ~234 font-size declarations hang off it as small
+fractions of it, so tavla's drawer row reads `0.85 × 16 ≈ 13.6px` on a 390 CSS
+px phone against `0.85 × 19 ≈ 16.2px` on a desk: the phone inherits a desk ramp
+and gets the smaller end of it. `home.scss` is a second ramp for the guest
+doors, so two ideas already stand for one thing. `type.js` holds the pure
+candidates — today, a coarse pointer's floor, the owner's density share, and
+the two composed — with the CSS each would paste; `Type.svelte` applies the
+chosen one to the live root and draws the real `ConvRow.svelte` in tavla's own
+sheet at that size, so the pick is made by eye on the phone it is wrong on. **A
+browser offers no ppi**: dpr and the pointer are proxies, so no candidate is
+provable and the eye judges. R3, R8 and R10 move together when one wins — the
+root rule is one line, but `--button-icon-size`, the machine's
+`--serration-h`/`--gear-notch-w|h` and the one-off px font sizes do not ride
+it.

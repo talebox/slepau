@@ -321,19 +321,23 @@ export const PUBLIC_HINT =
 
 /**
  * **The names the share picker offers** (`docs/notes.md`, "The touch
- * editor"). chunk has **no member directory door**, and this must not fetch
- * one: what there is, offline-safe, is what the rows already hold — every
- * distinct user a note's `props.access` names, and every owner — plus
- * `public`, plus what is typed. A name nobody has mentioned is still
- * offerable: it is free text, and the box decides whether it means anyone.
+ * editor"): the household's roster — `members`, auth's own `GET /auth/fed`
+ * people, handed in as data by `FieldEditor.svelte` when the picker opens —
+ * **first**, so a member the notes have never named is still findable; then
+ * every distinct user a note's `props.access` names and every owner; then
+ * `public`; then what is typed. A name already standing as a chip is ruled
+ * out by `exclude`. **No cap**: a household of twenty is offered whole — the
+ * picker's menu scrolls (`FieldEditor.svelte`'s `.menu`), so nothing is
+ * silently dropped. A name nobody has mentioned is still offerable: it is
+ * free text, and the box decides whether it means anyone.
  */
 export const share_names = ({
 	view,
 	notes = [],
 	around = [],
+	members = [],
 	query = "",
 	exclude = [],
-	cap = 8,
 } = {}) => {
 	const seen = new Set(exclude.filter(Boolean))
 	const found = []
@@ -342,6 +346,9 @@ export const share_names = ({
 		seen.add(name)
 		found.push(name)
 	}
+	// The roster leads. A member may arrive as auth's own row (`{user, photo}`)
+	// or as the name itself.
+	for (const member of members) add(member?.user ?? member)
 	for (const row of [view, ...notes, ...around])
 		for (const name of row_people(row)) add(name)
 	const q = String(query ?? "").trim()
@@ -351,7 +358,7 @@ export const share_names = ({
 	// A name nobody has mentioned is a name: the typed text is offered as
 	// itself when nothing already answers it
 	if (q && out.length === 0 && lower !== "public") out.push(q)
-	return out.slice(0, cap).map((name) => ({
+	return out.map((name) => ({
 		name,
 		hint: name === "public" ? PUBLIC_HINT : undefined,
 	}))

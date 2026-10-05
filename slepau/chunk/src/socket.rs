@@ -506,35 +506,9 @@ fn dispatch(
 					 none."
 				));
 			};
-			let patch: dbchunk::Patch = serde_json::from_str(&raw).map_err(|err| {
-				format!(
-					"That isn't a patch ({err}). A patch is {{title, body, parents, \
-					 base}}."
-				)
-			})?;
-			// The base: the patch's own, or the request's, and two that
-			// disagree mean the client and the entry are two opinions about
-			// one write — said out loud rather than guessed between.
-			let base = match (&patch.base, &m.base) {
-				(Some(a), Some(b)) if a != b => {
-					return Err(format!(
-						"This patch was made against version {a} and the write names \
-						 {b}. One of them is wrong, so nothing was changed."
-					));
-				},
-				(Some(a), _) => Some(a.clone()),
-				(None, b) => b.clone(),
-			};
-			let current = db::read(db)
-				.get_chunk(id, user)
-				.map(|chunk| chunk.chunk().value.clone());
-			if current.is_some() && base.is_none() {
-				return Err(format!(
-					"{id} is already here, so an edit needs the base it was made \
-					 against. Nothing was changed."
-				));
-			}
-			let value = patch.apply(id, current.as_deref())?;
+			// The one assembly, shared with the pen's other entrance for a
+			// patch — a carried entry, [`crate::relay::Relay::take`].
+			let (value, base) = assemble_patch(db, user, id, &raw, m.base.as_deref())?;
 			match write_journaled(
 				Write {
 					id,
@@ -773,6 +747,65 @@ fn broadcast_edit(
 			.send(ResourceMessage::from(("chunks", landed.users_to_notify)))
 			.ok();
 	}
+}
+
+/// **A patch's fields, assembled into the value they make of the note at
+/// `id`** — and the base the write is judged against.
+///
+/// One function, two entrances: the socket's [`Chunk::Patch`] arm, and
+/// [`crate::relay::Relay::take`], where a patch a pocket carried is
+/// assembled at the pen it was carried to. Neither may grow its own copy —
+/// the day two assemblies disagree, the value two replicas store is two
+/// values.
+///
+/// `entry_base` is the `base` the author's *entry* carried, which is the
+/// field the signature covers; [`dbchunk::Patch::base`] is the version
+/// named *inside* the fields. For a journaled patch the two differ (the app
+/// hangs none on the entry — [`Write::signed_base`]) and two that disagree
+/// are two opinions about one write, said out loud rather than guessed
+/// between.
+///
+/// The note standing there is the caller's answer to `get_chunk(id, user)` —
+/// the same lookup a `views/*` request goes through. A note this writer may
+/// not read is nothing to splice: an edit naming a base for it reaches the
+/// write door's own `NotFound`, never a copy assembled here.
+pub(crate) fn assemble_patch(
+	db: &LockedAtomic<DB>,
+	user: &str,
+	id: ChunkId,
+	raw: &str,
+	entry_base: Option<&str>,
+) -> Result<(String, Option<String>), String> {
+	let patch: dbchunk::Patch = serde_json::from_str(raw).map_err(|err| {
+		format!(
+			"That isn't a patch ({err}). A patch is {{title, body, parents, \
+			 base}}."
+		)
+	})?;
+	// The base: the patch's own, or the request's, and two that disagree mean
+	// the client and the entry are two opinions about one write — said out
+	// loud rather than guessed between.
+	let base = match (&patch.base, entry_base) {
+		(Some(a), Some(b)) if a != b => {
+			return Err(format!(
+				"This patch was made against version {a} and the write names \
+				 {b}. One of them is wrong, so nothing was changed."
+			));
+		},
+		(Some(a), _) => Some(a.clone()),
+		(None, b) => b.map(str::to_owned),
+	};
+	let current = db::read(db)
+		.get_chunk(id, user)
+		.map(|chunk| chunk.chunk().value.clone());
+	if current.is_some() && base.is_none() {
+		return Err(format!(
+			"{id} is already here, so an edit needs the base it was made \
+			 against. Nothing was changed."
+		));
+	}
+	let value = patch.apply(id, current.as_deref())?;
+	Ok((value, base))
 }
 
 /// One journaled write, as it arrived
@@ -3352,6 +3385,34 @@ mod tests {
 		}
 	}
 
+	/// One carried write, a **patch** — the shape the app's own journal
+	/// holds for a field edit (`docs/offline.md`: in the app a create is
+	/// what an edit always was, sent to `chunks/<id>/patch`), and the one
+	/// shape a stage never holds
+	/// (`a_stage_holds_a_field_edit_as_an_unsigned_whole_value`).
+	fn carried_patch(
+		user: &str,
+		id: ChunkId,
+		op: &str,
+		fields: Value,
+		key: Option<&DeviceKey>,
+	) -> Carried<client::journal::Entry> {
+		let mut entry = client::journal::Entry {
+			op: op.into(),
+			resource: format!("chunks/{id}/patch"),
+			value: fields.to_string(),
+			queued_at: 1_700_000_000,
+			..Default::default()
+		};
+		if let Some(key) = key {
+			entry.sign(key);
+		}
+		Carried {
+			user: user.into(),
+			entry,
+		}
+	}
+
 	/// What this box answered to one cargo arriving on `name`'s token.
 	fn cargo_as(
 		db: &LockedAtomic<DB>,
@@ -3538,6 +3599,118 @@ mod tests {
 			"the field edit is the note at the pen"
 		);
 		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A field edit queued as a patch, carried home by a pocket, lands.**
+	/// A stage assembles a patch into a whole value before a pocket ever
+	/// sees it (the test above), but the app's *own* journal holds the patch
+	/// — and that is the shape that rides `union/cargo`: an edit, whose base
+	/// rides inside its fields, and a create, which is the same write with
+	/// none (`docs/offline.md`). The pen assembles both through the socket's
+	/// own patch door (`socket::assemble_patch`), so the note moves and
+	/// nothing is refused for being the wrong shape.
+	#[test]
+	fn a_field_edit_queued_as_a_patch_is_carried_home_by_a_pocket_and_lands() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+		let key = device_of("john");
+		let base = base_of(&db, id);
+		// An edit of the note standing there, and a birth of one that isn't.
+		let born: ChunkId = "lusab-babad".parse().unwrap();
+		let entries = vec![
+			carried_patch(
+				"john",
+				id,
+				"lusab_babad",
+				json!({
+					"title": "Notes from the tent",
+					"body": "tent and car\n",
+					"base": base
+				}),
+				Some(&key),
+			),
+			carried_patch(
+				"john",
+				born,
+				"lusab_babab",
+				json!({"title": "Kindling", "body": "dry wood\n"}),
+				Some(&key),
+			),
+		];
+		assert_eq!(
+			entries[0].entry.base, None,
+			"a patch names its base in its fields"
+		);
+		let landings = cargo_as(&db, &ctx, "john", &Cargo {
+			dataset: String::new(),
+			entries,
+		});
+		assert_eq!(
+			landings.landings[0].outcome,
+			Some(client::journal::Outcome::Applied),
+			"refused: {:?}",
+			landings.landings[0].why
+		);
+		let value = value_of(&db, id);
+		assert!(
+			value.starts_with("# Notes from the tent"),
+			"the title moved on the pen: {value}"
+		);
+		assert!(
+			value.contains("tent and car"),
+			"and so did the body: {value}"
+		);
+		assert!(
+			value.contains("share: nina r"),
+			"and the block nobody edited survived: {value}"
+		);
+		assert_eq!(
+			landings.landings[1].outcome,
+			Some(client::journal::Outcome::Created),
+			"a patch with no base is a birth, refused: {:?}",
+			landings.landings[1].why
+		);
+		assert!(
+			value_of(&db, born).starts_with("# Kindling"),
+			"the create a phone made is a note at the pen"
+		);
+	}
+
+	/// **A carried patch for a note this box does not have is refused, and
+	/// the carrier keeps it.** The patch names a base, so it is an edit and
+	/// never a birth: the pen answers the edit door's own `NotFound`, the
+	/// landing carries no outcome — which is the whole of what a carrier
+	/// reads to know it must keep holding — and nothing was created.
+	#[test]
+	fn a_carried_patch_for_a_note_this_box_does_not_have_is_refused() {
+		let (db, ctx, _rx) = test_setup();
+		let id: ChunkId = "lusab-babad".parse().unwrap();
+		assert!(
+			db.rlock().get_chunk_(id).is_none(),
+			"nothing there to patch"
+		);
+		let landings = cargo_as(&db, &ctx, "john", &Cargo {
+			dataset: String::new(),
+			entries: vec![carried_patch(
+				"john",
+				id,
+				"lusab_babad",
+				json!({
+					"title": "Notes",
+					"body": "tent\n",
+					"base": fnv1a("a version this box never held").to_string(),
+				}),
+				None,
+			)],
+		});
+		let landing = &landings.landings[0];
+		assert_eq!(landing.outcome, None, "refused, so the carrier keeps it");
+		let why = landing.why.as_deref().unwrap_or_default();
+		assert!(why.contains("NotFound"), "refused by name: {why}");
+		assert!(
+			db.rlock().get_chunk_(id).is_none(),
+			"a carried patch is never a birth"
+		);
 	}
 
 	#[test]
@@ -3833,13 +4006,18 @@ mod tests {
 		let fence = flipped(&dir);
 		let id = ChunkId::from(46u32);
 
-		// A carried entry is a whole value, and every value names its note
-		// (`docs/notes.md`, "Identity") — even one this box won't take.
-		let value = note("Notes").under(id).value();
+		// A carried entry is a whole value or a patch, and the fence is asked
+		// before either is read: a box that does not hold this pen takes
+		// neither, and nothing is assembled here.
+		let fields = json!({
+			"title": "Notes",
+			"body": "tent\n",
+			"base": fnv1a("elsewhere").to_string(),
+		});
 		let err = super::dispatch(
 			union_msg("union/cargo", &Cargo {
 				dataset: String::new(),
-				entries: vec![carried("john", id, "babab_dabaf", &value, None)],
+				entries: vec![carried_patch("john", id, "babab_dabaf", fields, None)],
 			}),
 			&ctx,
 			&db,

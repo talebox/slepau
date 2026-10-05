@@ -29,6 +29,7 @@
 	import { fields_of, seed_of } from "./fields.js";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import FieldEditor from "../comps/FieldEditor.svelte";
+	import History from "./History.svelte";
 	import Emojis from "@comps/Emojis.svelte";
 	import TableHtml from "../comps/TableHTML.svelte";
 	import { get } from "svelte/store";
@@ -361,21 +362,24 @@
 		);
 	}
 	/**
-	 * The history door: the note's steps back (`/history/:id`, under the
-	 * views' router). The editor closes behind it the way `close` does — a
-	 * route-mounted editor flushes its save first, the overlay's debounced
-	 * save fires on its own timer, keyed by the id it was typed into.
+	 * **The history door opens a panel, not a route.** It used to navigate to
+	 * `/history/:id`, and navigating unmounts this editor: the note you were
+	 * writing left the screen to show you the note you were writing, and the
+	 * field editor's half-second debounce went with it (owner, 2026-10-05: no
+	 * button in this column should ever take you out of editing the note).
+	 *
+	 * `/history/:id` stays a route — the trash links to it for a note whose
+	 * editor is not open (`pages/Trash.svelte`) — and `History`'s `embedded`
+	 * is the whole difference between the two doors: here the back arrow
+	 * closes the panel and there is no "Open the note", because you never
+	 * left it.
+	 *
+	 * The pickers go down with it: the panel covers the column they float
+	 * over, and Escape closes the panel first (`all_off`, then `close`).
 	 */
 	function open_history() {
-		const to = at(`/history/${_id}`);
-		if (id) {
-			update_value_hastly(() => navigate(to));
-		} else {
-			// The overlay route change drops the editor too: same flush as close
-			update_value_hastly();
-			$editing_id$ = undefined;
-			navigate(to);
-		}
+		showing_history = !showing_history;
+		showing_emojis = showing_media = showing_table = false;
 	}
 
 	/**
@@ -741,10 +745,20 @@
 	let showing_table = false;
 	let showing_emojis = false;
 	let showing_media = false;
-	/** Returns true if any popup was active */
+	/**
+	 * Is the note's history panel up? Nothing leaves the editor for it
+	 * (`open_history`), so it is the editor's own state and not a route.
+	 */
+	let showing_history = false;
+	/**
+	 * Close every overlay the editor holds. Returns true if any was up —
+	 * which is what `close` asks before it closes the *note*: Escape drops
+	 * one layer, and the history panel is a layer.
+	 */
 	function all_off() {
-		const any = showing_emojis || showing_media || showing_table;
-		showing_table = showing_emojis = showing_media = false;
+		const any =
+			showing_emojis || showing_media || showing_table || showing_history;
+		showing_table = showing_emojis = showing_media = showing_history = false;
 		return any;
 	}
 
@@ -891,22 +905,43 @@
 						/>
 					</svg>
 				</button>
-				<button
-					class="action icon"
-					title="Toggle Details"
-					on:click={() =>
-						($local_settings$.showing_details =
-							!$local_settings$.showing_details)}
-				>
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M6.646 5.646a.5.5 0 1 1 .708.708L5.707 8l1.647 1.646a.5.5 0 0 1-.708.708l-2-2a.5.5 0 0 1 0-.708l2-2zm2.708 0a.5.5 0 1 0-.708.708L10.293 8 8.646 9.646a.5.5 0 0 0 .708.708l2-2a.5.5 0 0 0 0-.708l-2-2z"
-						/>
-						<path
-							d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1z"
-						/>
-					</svg>
-				</button>
+				<!-- **The block's own furniture is the raw door's.** The details
+				     card says what the block says — the owner, the stamps, the faces
+				     — and `Copy Id` copies the claim; a reader of the note never sees
+				     the block (`docs/notes.md`, "The touch editor"). The card goes
+				     with its toggle, because a pane with no button to turn it off is
+				     a pane nobody can close. -->
+				{#if raw}
+					<button
+						class="action icon"
+						title="Toggle Details"
+						on:click={() =>
+							($local_settings$.showing_details =
+								!$local_settings$.showing_details)}
+					>
+						<svg fill="currentColor" viewBox="0 0 16 16">
+							<path
+								d="M6.646 5.646a.5.5 0 1 1 .708.708L5.707 8l1.647 1.646a.5.5 0 0 1-.708.708l-2-2a.5.5 0 0 1 0-.708l2-2zm2.708 0a.5.5 0 1 0-.708.708L10.293 8 8.646 9.646a.5.5 0 0 0 .708.708l2-2a.5.5 0 0 0 0-.708l-2-2z"
+							/>
+							<path
+								d="M2 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V2zm10-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1z"
+							/>
+						</svg>
+					</button>
+					<button class="action icon" title="Copy Id" on:click={copy_id}>
+						<svg fill="currentColor" viewBox="0 0 16 16">
+							<path
+								d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"
+							/>
+							<path
+								d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"
+							/>
+						</svg>
+					</button>
+				{/if}
+				<!-- **Not the raw door's, and not a route.** The note's steps back,
+				     opened as a panel over this column (`open_history`): a button
+				     here may never take the writer out of the note. -->
 				<button class="action icon" title="History" on:click={open_history}>
 					<svg fill="currentColor" viewBox="0 0 16 16">
 						<path
@@ -915,16 +950,6 @@
 						/>
 						<path
 							d="M8 4.466V.534a.25.25 0 0 0-.41-.192L5.23 2.308a.25.25 0 0 0 0 .384l2.36 1.966A.25.25 0 0 0 8 4.466z"
-						/>
-					</svg>
-				</button>
-				<button class="action icon" title="Copy Id" on:click={copy_id}>
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"
-						/>
-						<path
-							d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"
 						/>
 					</svg>
 				</button>
@@ -955,6 +980,20 @@
 				</button>
 			</div>
 		</div>
+
+		{#if showing_history && _id}
+			<!-- The steps back, over the edit column: the note stays open behind
+			     it, with its editor's words and its editor's timer
+			     (`open_history`). `History` is the same component `/history/:id`
+			     mounts — `embedded` is the difference. -->
+			<div class="history-c">
+				<History
+					id={_id}
+					embedded
+					on:close={() => (showing_history = false)}
+				/>
+			</div>
+		{/if}
 
 		{#if !id}
 			<button class="close icon" title="Close" on:click={close}>
@@ -1084,13 +1123,22 @@
 	}
 
 	.edit,
-	.preview-c {
+	.preview-c,
+	.history-c {
 		background: var(--background-body);
 		position: absolute;
 		top: 0;
 		left: 0;
 		height: 100%;
 		width: 100%;
+	}
+
+	/* The panel covers the column it was opened from — the editor keeps its
+	   state and its words behind it, and a wide screen's preview pane stays
+	   where it was. */
+	.history-c {
+		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 
 	.preview-c {
@@ -1145,6 +1193,7 @@
 		   `explicit_preview` off, a wide screen is one column, not a half
 		   column with the other half blank. */
 		.container.previewing .edit,
+		.history-c,
 		.preview-c {
 			width: 50%;
 		}

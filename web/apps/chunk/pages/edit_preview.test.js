@@ -101,6 +101,13 @@ globalThis.__edit_subs = []
 globalThis.__edit_live = new Map()
 /** Every write the fake box was handed (`db.send_promise`) — the field save's door */
 globalThis.__edit_sends = []
+/**
+ * Every route the page asked for (`routing`'s `navigate`, recorded rather
+ * than stubbed away). The editor's own column may not send the writer
+ * anywhere — the history rail button used to, and navigating unmounts the
+ * editor mid-sentence (owner, 2026-10-05).
+ */
+globalThis.__edit_navigated = []
 globalThis.__edit_settings = writable({
 	raw_editor: true,
 	explicit_preview: true,
@@ -179,6 +186,9 @@ export default class Stub {
 			on_mount: [], on_destroy: [], after_update: [],
 		}
 	}
+	/** A parent may listen to a child (History's close), and $on is what
+	 *  Svelte 4 calls to wire that: without it a stub throws on mount. */
+	$on() { return () => {} }
 	$destroy() {}
 	$set() {}
 }
@@ -193,7 +203,10 @@ registerHooks({
 				ctx,
 			)
 		if (spec === "routing")
-			return next("data:text/javascript,export const navigate = () => {}", ctx)
+			return next(
+				"data:text/javascript,export const navigate = (to) => { (globalThis.__edit_navigated ??= []).push(to) }",
+				ctx,
+			)
 		if (/stores\/notifications$/.test(spec))
 			return next("data:text/javascript,export default { add() {}, addError() {} }", ctx)
 		if (/stores\/status$/.test(spec))
@@ -465,6 +478,7 @@ const reset_world = () => {
 	globalThis.__edit_live.clear()
 	globalThis.__edit_subs.length = 0
 	globalThis.__edit_sends.length = 0
+	globalThis.__edit_navigated.length = 0
 	globalThis.__edit_editing_id.set(undefined)
 	globalThis.__edit_draft.set(undefined)
 }
@@ -851,5 +865,113 @@ test("the preview pane is the device's explicit call — not the width's", () =>
 		assert.equal(pane_up(), true, `and so does a desktop — the same setting: ${pane_class()}`)
 	} finally {
 		globalThis.__edit_phone.set(false)
+	}
+})
+
+// ── the rail: what each door's column offers, and where a button may go ─────
+
+/**
+ * Open the note in the door asked for, on the device's own settings. Both
+ * doors get the same note; the rail is what differs.
+ */
+const open_ID = async (raw, { preview = false, details = false } = {}) => {
+	globalThis.__edit_settings.set({
+		raw_editor: raw,
+		explicit_preview: preview,
+		showing_details: details,
+	})
+	reset_world()
+	globalThis.__edit_views.set(`chunks/${ID}`, VIEW)
+	globalThis.__edit_views.set(`chunks/${ID}/value`, VALUE)
+	globalThis.__edit_editing_id.set(ID)
+	const mounted = mount()
+	await tick()
+	return mounted
+}
+
+/** Every button on the screen, by its title — the rail is what the titles are */
+const rail_titles = (target) =>
+	target
+		.nodes()
+		.filter((n) => n.tag === "button" && n.attributes?.title)
+		.map((n) => n.attributes.title)
+
+/** Press a button by its title, as a tap would */
+const press = (target, title) => {
+	const button = target
+		.nodes()
+		.find((n) => n.tag === "button" && n.attributes?.title === title)
+	assert.ok(
+		button,
+		`a button titled '${title}' is on screen: ${rail_titles(target).join(", ")}`,
+	)
+	for (const handler of button.listeners.get("click") ?? [])
+		handler.call(button, { type: "click", target: button, currentTarget: button })
+	return button
+}
+
+const on_screen = (target, name) => target.nodes().some((n) => has_class(n, name))
+
+/**
+ * **The field door's column keeps none of the block's furniture.** The
+ * details card says what the block says (the owner, the stamps, the faces)
+ * and `Copy Id` copies the claim — neither has anything to say to a reader
+ * of the note, who never sees the block (`docs/notes.md`, "The touch
+ * editor"). The card goes with its toggle: a pane with no button to turn it
+ * off is a pane nobody can close.
+ */
+test("the field door's rail is the writer's, not the block's", async () => {
+	const { component, target } = await open_ID(false)
+	const titles = rail_titles(target)
+	for (const gone of ["Toggle Details", "Copy Id"])
+		assert.ok(!titles.includes(gone), `'${gone}' belongs to the raw door: ${titles}`)
+	for (const kept of ["Insert Emoji", "Insert media", "History"])
+		assert.ok(titles.includes(kept), `the column keeps '${kept}': ${titles}`)
+	assert.ok(!on_screen(target, "details"), "and no details card stands without one")
+	component.$destroy()
+})
+
+/** …and the raw door, which is the mount's editor, keeps all of it */
+test("the raw door's rail still holds the block's own buttons", async () => {
+	const { component, target } = await open_ID(true, { details: true })
+	const titles = rail_titles(target)
+	for (const kept of [
+		"Toggle Details",
+		"Copy Id",
+		"History",
+		"Insert Emoji",
+		"Insert media",
+	])
+		assert.ok(titles.includes(kept), `the raw door keeps '${kept}': ${titles}`)
+	assert.ok(on_screen(target, "details"), "and its card is up when the setting says so")
+	component.$destroy()
+})
+
+/**
+ * **No button in this column takes the writer out of the note.** The history
+ * door used to navigate to `/history/:id`, and navigating unmounts the
+ * editor — the note you were writing left the screen to show you the note
+ * you were writing, and the field editor's half-second debounce went with it
+ * (owner, 2026-10-05). It opens as a panel over the column instead: the
+ * panel mounts, no route is asked for, the editor and its words stay, and
+ * pressing it again puts it away. Both doors, because the route was both
+ * doors' fault.
+ */
+test("history opens over the editor, and asks for no route — in either door", async () => {
+	for (const raw of [false, true]) {
+		const { component, target } = await open_ID(raw)
+		const where = raw ? "the raw door" : "the field door"
+		press(target, "History")
+		await tick()
+		assert.ok(on_screen(target, "history-c"), `${where}: the panel is over the column`)
+		assert.deepEqual(globalThis.__edit_navigated, [], `${where}: no route was asked for`)
+		assert.ok(shot(target).open, `${where}: the editor is still mounted`)
+		if (!raw) assert.equal(shot(target).title, "Trip", `${where}: the note is still open`)
+
+		press(target, "History")
+		await tick()
+		assert.ok(!on_screen(target, "history-c"), `${where}: pressed again, it is away`)
+		assert.deepEqual(globalThis.__edit_navigated, [], `${where}: still no route`)
+		component.$destroy()
 	}
 })

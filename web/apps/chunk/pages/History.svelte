@@ -15,8 +15,17 @@
 	 * step 0 is the delete, and restoring that is how it comes back under
 	 * the same id. The window (`db::history`'s two knobs) is said once, at
 	 * the top.
+	 *
+	 * **Two doors, one listing.** `/history/:id` is a screen of its own — the
+	 * trash links to it for a note whose editor is not open
+	 * (`pages/Trash.svelte`) — and the editor opens this same component *in
+	 * place*, as a panel over its column (`pages/Edit.svelte`'s
+	 * `open_history`). That is `embedded`: the back arrow closes the panel
+	 * instead of walking the browser's history, and "Open the note" is not
+	 * offered, because an embedded panel is already in the note.
 	 */
 	import { slide } from "svelte/transition";
+	import { createEventDispatcher } from "svelte";
 	import { actions, db, editing_id$ } from "../store";
 	import { fetchE } from "@utils/network";
 	import { bytes_to_pretty } from "@utils/utils";
@@ -36,6 +45,13 @@
 	} from "./history.js";
 
 	export let id;
+	/**
+	 * Is this the editor's panel rather than the `/history/:id` screen? The
+	 * only two differences are the back arrow (it closes the panel) and
+	 * "Open the note" (there is nothing to open — you are in it).
+	 */
+	export let embedded = false;
+	const dispatch = createEventDispatcher();
 
 	const user$ = db.subscribeToUser();
 	$: me = $user$?.user;
@@ -156,7 +172,11 @@
      is the one line that would hit the corner (docs/ui/chrome.md). -->
 <div class="history page serration-pad">
 	<div class="head fr fac notch-clear">
-		<button class="back" title="Back" on:click={() => history.back()}>
+		<button
+			class="back"
+			title={embedded ? "Back to the note" : "Back"}
+			on:click={() => (embedded ? dispatch("close") : history.back())}
+		>
 			<svg fill="currentColor" viewBox="0 0 16 16">
 				<path
 					fill-rule="evenodd"
@@ -166,7 +186,7 @@
 		</button>
 		<h2>History <span class="detail">{name ?? id}</span></h2>
 		<div style="flex-grow:1" />
-		{#if !deleted}
+		{#if !deleted && !embedded}
 			<button class="quiet" on:click={() => ($editing_id$ = id)}>Open the note</button>
 		{/if}
 	</div>

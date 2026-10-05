@@ -41,6 +41,21 @@ def dacru_binary [target: string]: nothing -> string {
 	$"(dacru_out_dir (out_target $target))/dacru"
 }
 
+# The node's cargo features, one row per triple.
+#
+# `web-search` (tavla's 50-engine metasearch, `slepau/talebox/Cargo.toml`) is
+# the one feature a cross row cannot carry today: it is what enables
+# `searxng-rs`, and with it the second HTTP/TLS stack, whose `openssl-sys`
+# wants an aarch64 OpenSSL to link against — and Arch's `aarch64-linux-gnu-*`
+# family is binutils, gcc, gdb, glibc and the kernel headers, with no openssl
+# among them (a source build of one is the road when a cross row must have it).
+# The host row keeps the full set, and a publish that drops the feature says so
+# on its own line rather than quietly shipping two different binaries under one
+# version.
+def node_features [target: string]: nothing -> string {
+	if $target == (host_triple) { $NODE_FEATURES } else { "lanli,progra" }
+}
+
 # dacru is FUSE, and FUSE is Linux — it rides beside the node binary for
 # every linux triple and quietly sits out any other target.
 def dacru_targets [targets: list<string>]: nothing -> list<string> {
@@ -191,6 +206,9 @@ export def "release publish" [
 		print $"pool release publish --channel ($channel) --version ($version) \\"
 		for s in $specs { print $"  --artifact ($s) \\" }
 		print $"  --notes \"($notes)\""
+		for t in $targets {
+			print $"  (node_features $t) — ($t)'s node features"
+		}
 		if $seeded {
 			print "  (then: the non-node artifacts are appended to each node binary as its seed.)"
 		}
@@ -211,8 +229,12 @@ export def "release publish" [
 
 	mut artifacts = []
 	for t in $targets {
+		let feats = (node_features $t)
 		print $"\n[release] node binary for ($t)."
-		if $t == (host_triple) { build node } else { build node --target $t }
+		if $feats != $NODE_FEATURES {
+			print $"[release] ($t) carries no `web-search`: no cross OpenSSL to link it against (see `node_features`)."
+		}
+		build node --target (out_target $t) --features $feats
 		let path = (node_binary $t)
 		if not ($path | path exists) {
 			error make {msg: $"`build node` left no ($path) — nothing published."}

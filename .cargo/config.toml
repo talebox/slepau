@@ -1,6 +1,12 @@
 [target.armv7-unknown-linux-gnueabihf]
 linker = "/usr/bin/arm-none-linux-gnueabihf-gcc"
 
+# The Pi lane's counterpart (aarch64: Zero 2 W, Pi 4/5), the Arch package
+# `aarch64-linux-gnu-gcc` — the cross gcc driver is also what the `cc` crate
+# picks for C dependencies (zstd, aws-lc), so one row arms both.
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
+
 [target.x86_64-unknown-linux-gnu]
 linker = "clang"
 rustflags = ["-C", "link-arg=--ld-path=wild"]

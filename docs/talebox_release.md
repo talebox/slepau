@@ -258,6 +258,18 @@ runs, and says out loud that they belong in the escrow ceremony — see
 0.4.2` gives the same refusal `publish` would, before anything is built;
 `scripts/release.nu` runs it first.
 
+**A cross row carries no `web-search`.**
+`scripts/release.nu::node_features` gives the host triple the full
+`NODE_FEATURES` and every other triple `lanli,progra`, and the publish
+prints both the feature set and the opt-out in so many words. The reason
+is a linker one: `web-search` enables tavla's 50-engine metasearch
+(`searxng-rs`), which brings a second HTTP/TLS stack whose `openssl-sys`
+wants an aarch64 OpenSSL to link against, and Arch's `aarch64-linux-gnu-*`
+family ships binutils, gcc, gdb, glibc and the kernel headers and no
+openssl among them. Building OpenSSL from source for the triple, and
+setting `OPENSSL_DIR` for that row, is the road when a cross row must
+carry the metasearch too.
+
 `release deploy <host>` sends a sealed archive of the channel and imports
 it on the far end; the box verifies the head against its own
 `keys/release.pub`, so the archive can come from any machine. A bare host

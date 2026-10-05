@@ -133,7 +133,19 @@ what's tested versus best-effort. Open items: `app/TO_FIX.md`.
 - `dev setup` once on a fresh clone (keys and dirs), then `dev up`.
 
 ## For arm
-- On arch, install aur cross-compile toolchain `https://aur.archlinux.org/arm-none-linux-gnueabihf-toolchain-bin.git`
+- **aarch64** — the Pi Zero 2 W, Pi 4/5, any Arch Linux ARM box:
+  `pacman -S aarch64-linux-gnu-gcc`, `rustup target add aarch64-unknown-linux-gnu`,
+  and the linker row is already in `.cargo/config.toml`
+  (`[target.aarch64-unknown-linux-gnu]`, the same driver the `cc` crate picks
+  for zstd and aws-lc). Then `build node --target aarch64-unknown-linux-gnu
+  --features lanli,progra` → `out/bin_node_aarch64-unknown-linux-gnu/talebox`,
+  or `release publish --targets "x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu"`
+  for both rows in one head. **A cross row carries no `web-search`**
+  (`scripts/release.nu::node_features`): it enables `searxng-rs`, whose
+  second TLS stack wants an aarch64 OpenSSL, and Arch's `aarch64-linux-gnu-*`
+  family is binutils/gcc/gdb/glibc/headers with none among them — a source
+  build of OpenSSL is the road when a cross row must carry it.
+- **armv7 (32-bit)** — on arch, install aur cross-compile toolchain `https://aur.archlinux.org/arm-none-linux-gnueabihf-toolchain-bin.git`
 - The **one binary** takes the triple, one file per arch — which is what
   the release channel ships:
     - `build web` first — `embed-web` reads `web/dist` at compile time

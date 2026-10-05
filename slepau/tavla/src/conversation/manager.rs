@@ -17,6 +17,7 @@ use super::{
 	proquint::u32_to_proquint,
 	spine::{self, Op, Stamped},
 	tree::{ClientMetrics, ConversationTree},
+	view,
 };
 use crate::config::data_dir;
 
@@ -42,10 +43,12 @@ fn user_dir(user: &str) -> PathBuf {
 }
 
 /// Ping every member of the room this tree says it is — or `saver` alone when
-/// it says nothing about one, which is §1's special case.
-fn ping_room(tree: &ConversationTree, saver: &str, resource: &str) {
+/// it says nothing about one, which is §1's special case. `author` is who
+/// wrote the change, in the room's own currency, so the pusher can leave that
+/// person's own devices alone (`crate::socket::ping_users`).
+fn ping_room(tree: &ConversationTree, saver: &str, resource: &str, author: Option<&str>) {
 	let room = tree.metrics.room(saver);
-	crate::socket::ping_users(room.members.iter().map(String::as_str), resource);
+	crate::socket::ping_users(room.members.iter().map(String::as_str), resource, author);
 }
 
 /// Write the tree to its file. Every save is a new version: `seq` is
@@ -136,8 +139,22 @@ pub fn save_conversation(
 	// change is the room's (`docs/tavla.md` §2/§6), so every durable change
 	// pings `conversations` and `conversations/<id>` to all of them, and the
 	// sidebar and this transcript re-request themselves (crate::socket).
-	ping_room(tree, user, "conversations");
-	ping_room(tree, user, &format!("conversations/{}", tree.id));
+	//
+	// **The author is who wrote the newest word, not the saver.** On the
+	// person's own message that is the person — so excluding them wakes
+	// nobody in a one-to-one, and arms no wake ahead of the answer. On the
+	// box's answer it is the box (`view::last_speaker`), which is no member's
+	// name, so the person *is* woken — the notification this feature exists
+	// for (docs/notifications.md). The saver is only ever the file's owner,
+	// and guessing them here would silence exactly that answer.
+	let author = view::last_speaker(tree);
+	ping_room(tree, user, "conversations", author.as_deref());
+	ping_room(
+		tree,
+		user,
+		&format!("conversations/{}", tree.id),
+		author.as_deref(),
+	);
 
 	Ok(())
 }
@@ -349,7 +366,13 @@ pub fn delete_conversation(
 		},
 	}
 	crate::claims::notify_saved();
-	crate::socket::ping_users(members.iter().map(String::as_str), "conversations");
+	// The deleter is the author: their own devices hear it on the socket, and
+	// the pusher leaves their endpoint alone (`crate::socket::ping_users`).
+	crate::socket::ping_users(
+		members.iter().map(String::as_str),
+		"conversations",
+		Some(user),
+	);
 	Ok(())
 }
 

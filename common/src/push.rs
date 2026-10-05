@@ -38,17 +38,25 @@
 //!
 //! ## The budget's bottom layer
 //!
-//! One wake per endpoint per window ([`DEBOUNCE_SECS`], 5 minutes by
-//! default). Collapsing is lossless: the push carries nothing and the woken
-//! device fetches *all* its views, so a second wake inside the window would
-//! tell it precisely what the first one did. There are no event classes and
-//! no priorities here — "must not be muted" is the client's rule about
-//! bubbles, not a latency promise this layer makes.
+//! **One wake per endpoint per burst, and it leaves after the burst**
+//! ([`DEBOUNCE_SECS`], 25 seconds by default). A ping arms the
+//! endpoint's wake for the quiet period ahead; every ping behind it re-arms
+//! the same wake forward, so the delivery is one dial that goes out once the
+//! pings settle. It never leaves before the burst is over, and the last event
+//! of the burst is inside it rather than swallowed by the first. A wake is
+//! **delayed** by this window; it is never **dropped** by it (`owed` puts a
+//! ceiling on the delay, so a chatty endpoint still rings). There are no event
+//! classes and no priorities here — "must not be muted" is the client's rule
+//! about bubbles, not a latency promise this layer makes. A ping that resolves
+//! to nobody (`news`) arms no wake at all, so a writer's own hand never
+//! delays the answer that follows it.
 //!
-//! Honest residue, named rather than fixed: a member's own write comes back
-//! as a ping addressed to them, so their *other* devices are woken by their
-//! own hand. That costs a fetch the debounce already bounds, and the client
-//! half stays quiet about it ("in front means quiet", the told-set).
+//! Honest residue, named rather than fixed: a ping with no author on it — a
+//! peer's delivered ping, a nudge another service scoped to a name — still
+//! comes back to the person it names, so their *other* devices can be woken
+//! by a fact they already hold. That costs a fetch the debounce already
+//! bounds, and the client half stays quiet about it ("in front means quiet",
+//! the told-set).
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -68,12 +76,32 @@ use crate::{
 	vreji::log_node,
 };
 
+/// How long an endpoint's wake waits for its burst to settle, in seconds —
+/// the default `DEBOUNCE_SECS` carries.
+///
+/// A turn's closing save and its pen's release, a fold's two resources, a
+/// share and its ack: pings milliseconds apart, and one wake is what they
+/// earn. Just over a house's ordinary back-and-forth beat, and short enough
+/// that a lone write is not left waiting to be important.
+const QUIET_DEFAULT: u64 = 25;
+
+/// How many quiet periods one wake may be held for before it rings anyway.
+/// Re-arming moves a deadline forward; this stops it being moved forever, so
+/// a chatty endpoint is **delayed, never starved** ([`owed`]).
+const REARMS: u64 = 3;
+
 lazy_static! {
-	/// One wake per endpoint per this many seconds.
+	/// **How long an endpoint's wake waits for the burst to settle** — the
+	/// trailing window. A ping arms its endpoint's wake for `now + this`; every
+	/// further ping re-arms the same wake forward, so a burst becomes one wake
+	/// that goes out *after* the last event. An endpoint is never muted for the
+	/// window: the pending wake is delayed, not dropped (`owed`), and the last
+	/// event of a burst is never swallowed by the one before it.
+	/// `PUSH_DEBOUNCE_SECS` still tunes it; the default is 25.
 	pub static ref DEBOUNCE_SECS: u64 = env::var("PUSH_DEBOUNCE_SECS")
 		.ok()
 		.and_then(|v| v.parse().ok())
-		.unwrap_or(300);
+		.unwrap_or(QUIET_DEFAULT);
 }
 
 /// Where auth publishes the registry — flat in the box's home
@@ -138,8 +166,23 @@ struct Cache {
 
 lazy_static! {
 	static ref CACHE: RwLock<Cache> = RwLock::new(Cache::default());
-	/// endpoint -> the second we last poked it.
-	static ref LAST_WOKE: Mutex<HashMap<String, u64>> = Default::default();
+	/// endpoint -> the wake it is owed. A ping arms one; every ping behind it
+	/// re-arms the same one forward ([`arm`]).
+	static ref PENDING: Mutex<HashMap<String, Pending>> = Default::default();
+}
+
+/// One endpoint's wake, waiting out its burst.
+struct Pending {
+	/// The second this wake is owed at. Every ping re-arms it forward, up to
+	/// the cap; nothing cancels it.
+	due_at: u64,
+	/// When the first ping of the burst armed it — the floor the cap counts
+	/// from, so a chatty endpoint cannot push the wake away forever.
+	arm_at: u64,
+	/// The registration to poke when the deadline arrives.
+	row: Registration,
+	/// The audience that armed it, for the log line ([`deliver`]).
+	audience: Audience,
 }
 
 /// Parse `path` into `cache` when `mtime` has moved since the rows were
@@ -221,23 +264,57 @@ fn pick(rows: &[Registration], audience: &Audience) -> Vec<Registration> {
 		.collect()
 }
 
-/// Which of these are outside their window right now — and marks them.
+/// When a wake first armed at `arm_at` and re-armed at `now` is owed: the
+/// quiet period after the last ping, never past the cap.
 ///
-/// Marking here rather than after the POST is deliberate: a wake that fails
-/// to land must not free the endpoint to be dialed again immediately by the
-/// next ping of the same burst. The device learns on its next open, which
-/// is the floor this whole feature sits on.
-fn due(rows: Vec<Registration>, now: u64) -> Vec<Registration> {
-	let mut last = LAST_WOKE.mlock();
-	rows
+/// **A wake may be delayed; it may never be dropped.** The quiet period is
+/// what makes a burst one wake; the cap is what keeps a chatty endpoint from
+/// re-arming its wake out of existence — it rings at worst every [`REARMS`]
+/// quiet periods, so the device is told in the end.
+fn owed(arm_at: u64, now: u64) -> u64 {
+	let quiet = *DEBOUNCE_SECS;
+	(now + quiet).min(arm_at + quiet * REARMS)
+}
+
+/// Arm — or re-arm — `endpoint`'s wake for `row` at `now`. Answers the
+/// deadline it now holds.
+///
+/// A re-arm only moves the deadline: the pending wake is never cancelled, so
+/// nothing a ping carries is lost, and the task already sleeping for the old
+/// deadline leaves the wake to the newer one ([`wait_then_deliver`]).
+fn arm(
+	pending: &mut HashMap<String, Pending>,
+	row: Registration,
+	audience: &Audience,
+	now: u64,
+) -> u64 {
+	let entry = pending
+		.entry(row.endpoint.clone())
+		.or_insert_with(|| Pending {
+			due_at: now,
+			arm_at: now,
+			row: row.clone(),
+			audience: audience.clone(),
+		});
+	entry.due_at = owed(entry.arm_at, now);
+	entry.row = row;
+	entry.audience = audience.clone();
+	entry.due_at
+}
+
+/// The wakes the clock has reached (`due_at <= now`), taken out of `pending`.
+///
+/// The pure half of the flusher: the sleeping task calls this when its
+/// deadline arrives, so a cell can deliver at a fake `now` with no sleep.
+fn ripe(pending: &mut HashMap<String, Pending>, now: u64) -> Vec<Pending> {
+	let ready: Vec<String> = pending
+		.iter()
+		.filter(|(_, wake)| wake.due_at <= now)
+		.map(|(endpoint, _)| endpoint.clone())
+		.collect();
+	ready
 		.into_iter()
-		.filter(|row| match last.get(&row.endpoint) {
-			Some(then) if now.saturating_sub(*then) < *DEBOUNCE_SECS => false,
-			_ => {
-				last.insert(row.endpoint.clone(), now);
-				true
-			},
-		})
+		.filter_map(|endpoint| pending.remove(&endpoint))
 		.collect()
 }
 
@@ -263,20 +340,62 @@ pub fn wake(audience: Audience) {
 		return;
 	}
 	tokio::spawn(async move {
-		wake_now(audience).await;
+		wake_now(audience);
 	});
 }
 
-/// The same wake, awaited — how many endpoints we actually poked.
+/// Resolve `audience`, arm a wake for each of its endpoints, and start the
+/// task that delivers when the quiet has passed. Answers how many endpoints
+/// were armed.
 ///
-/// [`wake`] is this on a task. A caller that wants to know (a test, mostly)
-/// awaits it directly.
-pub async fn wake_now(audience: Audience) -> usize {
-	let rows = due(resolve(&audience), get_secs());
-	deliver(rows, &audience).await
+/// **Nothing is poked here.** The wake goes out from the task, once the burst
+/// has settled (`owed`); a caller that wants to see the wire shape drives
+/// `deliver` directly (the body cell).
+pub fn wake_now(audience: Audience) -> usize {
+	let rows = resolve(&audience);
+	if rows.is_empty() {
+		return 0;
+	}
+	let now = get_secs();
+	let mut armed = Vec::with_capacity(rows.len());
+	{
+		let mut pending = PENDING.mlock();
+		for row in rows {
+			armed.push(arm(&mut pending, row, &audience, now));
+		}
+	}
+	for due_at in &armed {
+		tokio::spawn(wait_then_deliver(*due_at));
+	}
+	armed.len()
 }
 
-/// The POST half, once the audience is resolved and the window allows it.
+/// Sleep out the quiet, then deliver every wake the clock has reached.
+///
+/// A task per arm is the simple shape, and the deadline it slept for is its
+/// only identity: when it arrives, [`ripe`] takes the wakes whose deadline has
+/// come — its own, unless a later ping re-armed that endpoint past this
+/// moment, in which case the newer task owns it and this one finds nothing.
+/// Waking a moment late and flushing whatever is ripe loses nothing: the push
+/// carries no body, so a device that is told fetches everything.
+async fn wait_then_deliver(due_at: u64) {
+	loop {
+		let now = get_secs();
+		if now >= due_at {
+			break;
+		}
+		tokio::time::sleep(Duration::from_secs(due_at - now)).await;
+	}
+	let wakes = {
+		let mut pending = PENDING.mlock();
+		ripe(&mut pending, get_secs())
+	};
+	for wake in wakes {
+		deliver(vec![wake.row], &wake.audience).await;
+	}
+}
+
+/// The POST half, once the audience is resolved and the quiet has passed.
 ///
 /// Split out so a test can drive the wire shape without the registry file,
 /// and no less private for it: like every other function here, it has no
@@ -316,8 +435,20 @@ async fn deliver(rows: Vec<Registration>, audience: &Audience) -> usize {
 /// nudge for whoever happens to be connected, and lanli's shelf pings are
 /// deliberately that shape: a shelf pass must never be a reason to buzz a
 /// phone in a pocket.
+///
+/// **The author drops out.** A write is news for the room but never for the
+/// hand that wrote it — your own words make nothing unread
+/// (`docs/tavla.md` §5) — so the author of the write is removed before the
+/// audience resolves. A ping naming only its own author resolves to nobody,
+/// and `None` here means `wake` is never called at all: no wake is armed for
+/// that endpoint, so the answer the write was waiting on is not held behind
+/// the write before it.
 fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
-	message.users.clone().map(Audience::Users)
+	let mut users = message.users.clone()?;
+	if let Some(author) = message.author.as_deref() {
+		users.remove(author);
+	}
+	(!users.is_empty()).then_some(Audience::Users(users))
 }
 
 /// The adapter for socketed services: one more subscriber beside the
@@ -537,14 +668,142 @@ mod tests {
 		drop(held);
 	}
 
+	/// **A burst becomes one wake, and it leaves after the burst.** A turn's
+	/// closing save and its pen's release, a fold's two resources — pings
+	/// milliseconds apart — are one dial, and it goes out once the endpoint has
+	/// been quiet for [`DEBOUNCE_SECS`]. The fake clock is the point: pings land
+	/// at t, t+1, t+2 and nothing is owed at their own second.
 	#[test]
-	fn one_wake_per_endpoint_per_window() {
-		let now = 1_000_000;
-		let rows = vec![row("anna", "admin", "https://up.example/debounce-a")];
-		assert_eq!(due(rows.clone(), now).len(), 1);
-		assert_eq!(due(rows.clone(), now + 1).len(), 0);
-		assert_eq!(due(rows.clone(), now + *DEBOUNCE_SECS - 1).len(), 0);
-		assert_eq!(due(rows, now + *DEBOUNCE_SECS).len(), 1);
+	fn a_burst_is_one_wake_after_it_settles() {
+		let quiet = *DEBOUNCE_SECS;
+		let t = 1_000_000;
+		let mut pending = HashMap::new();
+		let rows = [row("anna", "admin", "https://up.example/burst")];
+		let audience = Audience::Admins;
+
+		for at in [t, t + 1, t + 2] {
+			arm(&mut pending, rows[0].clone(), &audience, at);
+			assert!(
+				ripe(&mut pending, at).is_empty(),
+				"nothing is owed while the burst is still going"
+			);
+		}
+		assert_eq!(
+			ripe(&mut pending, t + 2 + quiet - 1).len(),
+			0,
+			"the quiet has not passed yet"
+		);
+		assert_eq!(
+			ripe(&mut pending, t + 2 + quiet).len(),
+			1,
+			"one wake, once the endpoint settles"
+		);
+		assert!(pending.is_empty(), "and the endpoint is owed nothing more");
+	}
+
+	/// **The owner's own case, on a fake clock.** Somebody writes at `t` and
+	/// writes again twenty seconds later; the old leading debounce muted the
+	/// endpoint on the first ping and the second was lost at the sender. The
+	/// wake is now held for the burst and lands *after* the second write, so
+	/// the woken device's fetch has both — the second is delayed, never
+	/// dropped (`docs/notifications.md`, "The budget").
+	#[test]
+	fn a_write_twenty_seconds_after_another_is_not_swallowed() {
+		assert!(
+			*DEBOUNCE_SECS > 20,
+			"this cell drives a twenty-second burst, so the quiet must cover it"
+		);
+		let quiet = *DEBOUNCE_SECS;
+		let t = 2_000_000;
+		let mut pending = HashMap::new();
+		let rows = [row("anna", "admin", "https://up.example/twenty")];
+		let audience = Audience::Admins;
+
+		let first = arm(&mut pending, rows[0].clone(), &audience, t);
+		assert_eq!(first, t + quiet, "armed to leave after the quiet");
+
+		let second = arm(&mut pending, rows[0].clone(), &audience, t + 20);
+		assert!(second > t + 20, "the wake re-arms past the second write");
+		assert!(
+			ripe(&mut pending, t + 20).is_empty(),
+			"nothing left before the second write settled"
+		);
+		assert_eq!(
+			ripe(&mut pending, second).len(),
+			1,
+			"one wake, and it leaves after the second write"
+		);
+	}
+
+	/// **A chatty endpoint is delayed, never starved.** Pings every second keep
+	/// re-arming the wake, but only up to [`REARMS`] quiet periods past the
+	/// first, so the device is told in the end — a wake that can never leave is
+	/// a wake that was dropped.
+	#[test]
+	fn a_chatty_endpoint_still_rings_at_the_cap() {
+		let quiet = *DEBOUNCE_SECS;
+		let cap = quiet * REARMS;
+		let t = 3_000_000;
+		let mut pending = HashMap::new();
+		let rows = [row("anna", "admin", "https://up.example/chatty")];
+		let audience = Audience::Admins;
+
+		let mut owed_at = 0;
+		for now in t..t + cap + 5 {
+			owed_at = arm(&mut pending, rows[0].clone(), &audience, now);
+		}
+		assert_eq!(owed_at, t + cap, "re-arming is capped at the first ping");
+		assert_eq!(
+			ripe(&mut pending, t + cap).len(),
+			1,
+			"the wake rings at the cap even though the pings never stop"
+		);
+	}
+
+	/// **The flusher leaves at the deadline.** The pure collapse answers *what*
+	/// is owed; this drives the task `wake_now` starts to the POST — on a
+	/// deadline already past, so the cell does not wait out the quiet.
+	#[tokio::test]
+	async fn the_flusher_leaves_once_the_deadline_has_come() {
+		let seen = Arc::new(AtomicU64::new(0));
+		let record = seen.clone();
+		let app = Router::new().route(
+			"/wake",
+			post(move || {
+				let record = record.clone();
+				async move {
+					record.fetch_add(1, Ordering::SeqCst);
+					"ok"
+				}
+			}),
+		);
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+		let now = get_secs();
+		let quiet = *DEBOUNCE_SECS;
+		{
+			let mut pending = PENDING.mlock();
+			// Armed long enough ago that its quiet has already passed.
+			arm(
+				&mut pending,
+				row("anna", "admin", &format!("http://{addr}/wake")),
+				&Audience::Admins,
+				now - quiet - 1,
+			);
+		}
+		assert_eq!(seen.load(Ordering::SeqCst), 0, "nothing has left yet");
+		wait_then_deliver(now - 1).await;
+		assert_eq!(
+			seen.load(Ordering::SeqCst),
+			1,
+			"the wake left at its deadline"
+		);
+		assert!(
+			PENDING.mlock().is_empty(),
+			"and the endpoint is owed nothing more"
+		);
 	}
 
 	/// **The privacy promise, pinned.** A recording endpoint stands in for a
@@ -620,6 +879,91 @@ mod tests {
 			Some(Audience::Users(users)) => assert_eq!(users, told),
 			other => panic!("an addressed ping should be news: {other:?}"),
 		}
+	}
+
+	/// **The writer is never woken by their own write** — the room hears it,
+	/// the hand that wrote it does not (`docs/tavla.md` §5: your own words make
+	/// nothing unread). A ping naming only its author resolves to nobody.
+	#[test]
+	fn a_ping_by_its_own_author_wakes_everyone_but_them() {
+		let room: HashSet<String> = ["anna", "john"].map(str::to_string).into();
+		let mut ping = crate::socket::ResourceMessage::from(("conversations", room));
+		ping.author = Some("anna".into());
+		match news(&ping) {
+			Some(Audience::Users(users)) => assert_eq!(
+				users,
+				HashSet::from(["john".to_string()]),
+				"the room minus the writer"
+			),
+			other => panic!("anna's write is news for the room: {other:?}"),
+		}
+
+		// A room of one: the writer's own message rings nobody at all.
+		let alone: HashSet<String> = ["anna"].map(str::to_string).into();
+		let mut ping = crate::socket::ResourceMessage::from(("conversations", alone));
+		ping.author = Some("anna".into());
+		assert!(
+			news(&ping).is_none(),
+			"a room that is only the writer has nobody else to tell"
+		);
+	}
+
+	/// **The box's answer is the wake this feature exists for.** Its author is
+	/// the box's own name, which is no registry row, so removing it leaves the
+	/// person in the audience — the half of the rule that must not be got
+	/// backwards (`docs/notifications.md`, the chat row).
+	#[test]
+	fn the_boxes_write_wakes_the_person() {
+		let asked: HashSet<String> = ["anna"].map(str::to_string).into();
+		let mut ping = crate::socket::ResourceMessage::from(("conversations", asked));
+		ping.author = Some("Lyra".into());
+		match news(&ping) {
+			Some(Audience::Users(users)) => {
+				assert_eq!(users, HashSet::from(["anna".to_string()]));
+			},
+			other => panic!("the answer is news for the person: {other:?}"),
+		}
+	}
+
+	/// **A ping that wakes nobody arms no wake** — the reason the author is
+	/// resolved out before [`wake`], not after. The person's own write resolves
+	/// to no audience, so no endpoint is armed and nothing waits on it; the
+	/// box's answer, a minute later, arms the person's wake and it leaves after
+	/// the answer's own quiet (`docs/notifications.md`, "The budget").
+	///
+	/// This is the bug, and the fake clock is the point: with the author left
+	/// in, the person's own ping would arm a wake for their endpoint and the
+	/// answer sixty seconds later would be swallowed by it.
+	#[test]
+	fn a_ping_that_wakes_nobody_arms_no_wake() {
+		let quiet = *DEBOUNCE_SECS;
+		let t = 4_000_000;
+		let mut pending: HashMap<String, Pending> = HashMap::new();
+		let row = row("anna", "member", "https://up.example/unspent");
+		let to = |author: &str| {
+			let mut ping = crate::socket::ResourceMessage::from((
+				"conversations",
+				HashSet::from(["anna".to_string()]),
+			));
+			ping.author = Some(author.into());
+			ping
+		};
+
+		// The person's own write: news for nobody, so `wake` is never called.
+		if let Some(audience) = news(&to("anna")) {
+			arm(&mut pending, row.clone(), &audience, t);
+		}
+		assert!(pending.is_empty(), "your own write arms nothing");
+
+		// The box's answer a minute later: it arms a wake of its own, with
+		// nothing of the person's own write in front of it.
+		let audience = news(&to("Lyra")).expect("the answer is news for the person");
+		arm(&mut pending, row, &audience, t + 60);
+		assert_eq!(
+			ripe(&mut pending, t + 60 + quiet).len(),
+			1,
+			"the answer's wake is not inside a window the quiet ping left behind"
+		);
 	}
 
 	/// A distributor that's gone is not an error anybody hears about: the

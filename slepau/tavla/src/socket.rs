@@ -76,18 +76,37 @@ pub fn set_sender(tx: ResourceSender) { SENDER.set(tx).ok(); }
 
 /// Tell `user`'s devices that `resource` changed, so the ones watching it
 /// re-request it. Nobody else hears it, and it carries no value.
-pub fn ping(user: &str, resource: &str) { ping_users([user], resource); }
+///
+/// `author` is who wrote the change, when the caller knows — the name the
+/// pusher removes before it wakes anybody (`common::push::news`), so a device
+/// is never rung for its own user's write. `None` for a ping that is nobody's
+/// write in particular: a nudge, a peer's relay.
+pub fn ping(user: &str, resource: &str, author: Option<&str>) {
+	ping_users([user], resource, author);
+}
 
 /// [`ping`] for a set of people in one message — a room's members, or a
 /// member's own devices and nobody else's (`docs/tavla.md` §2). Pings carry
 /// no value; a ping means "refetch" (`docs/tavla_sync.md`).
-pub fn ping_users<'a>(users: impl IntoIterator<Item = &'a str>, resource: &str) {
+///
+/// `author` rides along for the pusher's sake: a write is never news for the
+/// hand that wrote it (`docs/tavla.md` §5), and leaving their endpoint alone
+/// here is what keeps the writer's own ping from holding up the wake the
+/// *next* one — the answer — needs (`common::push::news`). `None` when the
+/// caller means nobody.
+pub fn ping_users<'a>(
+	users: impl IntoIterator<Item = &'a str>,
+	resource: &str,
+	author: Option<&str>,
+) {
 	if let Some(tx) = SENDER.get() {
 		let users: HashSet<String> = users.into_iter().map(str::to_string).collect();
 		if users.is_empty() {
 			return;
 		}
-		tx.send(ResourceMessage::from((resource, users))).ok();
+		let mut message = ResourceMessage::from((resource, users));
+		message.author = author.map(str::to_string);
+		tx.send(message).ok();
 	}
 }
 
@@ -95,20 +114,22 @@ pub fn ping_users<'a>(users: impl IntoIterator<Item = &'a str>, resource: &str) 
 /// change is theirs as well as the caller's (`docs/tavla.md` §2/§6). The room
 /// comes from the log this box writes to; a box without one, or a
 /// conversation it does not hold, falls back to `fallback` alone (the person
-/// whose device is asking).
+/// whose device is asking). `author` is who wrote the change, so the pusher
+/// leaves their own devices alone (`socket::ping_users`).
 pub fn ping_room(
 	writer: Option<&crate::conversation::spine::Writer>,
 	conversation: &str,
 	fallback: &str,
 	resource: &str,
+	author: Option<&str>,
 ) {
 	let Some(writer) = writer else {
-		return ping(fallback, resource);
+		return ping(fallback, resource, author);
 	};
 	let guard = writer.spine.rlock();
 	let members = guard.fold().members_of(conversation, fallback);
 	drop(guard);
-	ping_users(members.iter().map(String::as_str), resource);
+	ping_users(members.iter().map(String::as_str), resource, author);
 }
 
 /// The socket options tavla's `/stream` runs with: plain text, no pool

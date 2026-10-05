@@ -42,8 +42,11 @@ use crate::node::{self, Node, founded, json, request, until};
 
 /// How long a wake gets. Generous, and a poll rather than a sleep: the POST
 /// leaves on a task, so "it hasn't arrived yet" and "it is never coming"
-/// are the same thing until the deadline.
-const WAKE: Duration = Duration::from_secs(20);
+/// are the same thing until the deadline. It must clear the pusher's trailing
+/// quiet ([`common::push::DEBOUNCE_SECS`], 25 s by default): the wake leaves
+/// once the burst settles, and the deadline here is the poll's patience, not
+/// the pusher's.
+const WAKE: Duration = Duration::from_secs(40);
 
 // ── a distributor, as a test can hold one ──────────────────────────────
 

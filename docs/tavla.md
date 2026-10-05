@@ -133,7 +133,8 @@ business.
 
 - **`POST /tavla/conversations/{id}/messages`** — a person's message:
   `{text, attachments, client_id}`. Saves, commits to the spine, pings the
-  members' devices, touches no model. A message may be files and no words; one
+  members' devices **but the sender's own**, touches no model. A message may be
+  files and no words; one
   with neither is refused. The reply is the same receipt a detached send gets —
   `202 {conversation, seq}` — so a device's echo dies on the same rule whichever
   door it used. This is the door a room uses, and the one an offline device
@@ -152,7 +153,9 @@ business.
 - **`POST /tavla/conversations/{id}/seen {node}`** — the watermark. Idempotent
   and monotone: a watermark at or before the held one is a no-op, and so is a
   node this room no longer reads. Answers `{conversation, seen}`. Pings **only
-  the member's own devices** — the one ping that is not for the room.
+  the member's own devices** — the one ping that is not for the room — and
+  carries the marker as its author, so the pusher leaves those devices alone
+  too: a read state can only clear a dot, never make one.
 - **`PATCH /tavla/conversations/{id}`** — `title`, `effort`, `drop`, and the
   room's own `members`/`assistant` (§1's `MembersSet`), as today,
   membership-checked; any member may rename, change the room's effort, its
@@ -546,7 +549,12 @@ nobody else learns that you looked.
 
 | Row | The ping (emitter, audience) | The view | The diff | Clears by |
 |---|---|---|---|---|
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, **every member** of the room | `conversations` (row `unread`, `last`) | a room this device already knew, now unread, not in front | reading it — self-clears with the watermark |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, **every member** of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device already knew, now unread, not in front | reading it — self-clears with the watermark |
+
+- **The write's author is left out of the ping** (`common/src/push.rs::news`):
+  your own words make nothing unread (§5), so a wake for them could only say
+  nothing — and skipping it is what keeps the answer's own wake from being
+  held behind the writer's.
 
 - **Composition is local, from `last`**: `Lyra finished in Groceries.` /
   `Anna wrote in the kitchen.` Coalesced to **one bubble per kind** (`3 chats

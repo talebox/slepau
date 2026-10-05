@@ -25,7 +25,7 @@ device's cache is the seen-state.
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room | `conversations` (row `unread`, `last`) | a room this device already knew, now unread, not in front | **reading it** — self-clears with the watermark |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device already knew, now unread, not in front | **reading it** — self-clears with the watermark |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
@@ -80,17 +80,24 @@ not reach an admin. Both wakes here are `@supers` (`docs/auth_super.md`, Decisio
 One small module, instantiated per service process, so the dev lanes and the one
 binary send identically:
 
-- `push::wake(audience)` — resolves the audience against `push.json`, POSTs an
-  **empty body** to each endpoint on a task, logs failures at debug and gives up:
+- `push::wake(audience)` — resolves the audience against `push.json`, arms each
+  endpoint's wake for the quiet period, and POSTs an **empty body** from the
+  task that leaves once the burst settles, logs failures at debug and gives up:
   a wake is best-effort, and the socket and the next open are the truth.
 - `push::subscribe(resource_tx)` — the socketed services' adapter: one more
   subscriber beside the socket loops, deliberately not in `Slepau::with_resource`
   (a second receiver on the channel would wake every addressed ping twice).
-  `users` becomes `wake(users)`; no `users` broadcasts to sockets only, an
-  unaddressed ping being a cache nudge.
-- **Debounce per device** — one wake per endpoint per window (5 min default,
-  `PUSH_DEBOUNCE_SECS`), lossless: the push carries nothing, and the woken device
-  fetches *all* its views. No event classes, no priorities.
+  `users` becomes `wake(users)`, **minus the ping's author** when it carries one:
+  a wake for your own write is a wake that can say nothing; no `users` broadcasts
+  to sockets only, an unaddressed ping being a cache nudge.
+- **A trailing collapse per device** — a ping arms that endpoint's wake for a
+  quiet period (25 s default, `PUSH_DEBOUNCE_SECS`), and every ping behind it
+  re-arms the same wake forward (`common/src/push.rs::owed`), so a burst of a
+  turn's saves is one dial that leaves once the endpoint settles. A wake is
+  **delayed** by this window, never **dropped** by it: the last event of a burst
+  is inside it, and a chatty endpoint rings at a cap (`REARMS`) rather than
+  waiting forever. The push carries nothing, so doubling up tells no one
+  anything — no event classes, no priorities.
 - Emitters without a socket layer (`redeem_node_invite` after the commit, vreji)
   call `wake` directly. The feature's vreji record is one key, `node_wake`, count
   per audience kind — the *fact that we poked*, which is the log's business.
@@ -127,7 +134,7 @@ A projection still needs a live process on the desktop:
 
 ### The budget
 
-Device-local, and the whole budget besides the pusher's window:
+Device-local, and the whole budget besides the pusher's trailing window:
 
 - a told-set for the two informational rows only, at `nodes/<slug>/notices.json`;
 - coalesce 2 s per kind (`3 notes shared with you.`), one stable notification id
@@ -190,7 +197,7 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 
 | Layer | What | Where |
 |---|---|---|
-| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, debounce window, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix` | each crate |
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix` | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
 | Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
@@ -203,8 +210,9 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   is acceptable.
 - **A wake is best-effort and the timing is the endpoint host's.** A dead
   distributor or a dropped POST means the device learns on its next open, today's
-  floor; the host sees one POST per debounce window per event burst, and a
-  self-hosted distributor keeps even that at home. The payload is empty either way.
+  floor; the host sees one POST per settled burst — the window *delays* it,
+  never drops it — and a self-hosted distributor keeps even that at home. The
+  payload is empty either way.
 - **A cold phone wake hears chat rooms, at the cost of one more dial.** Tavla's
   sidebar rides a *carried* connection (`core::TAVLA_STREAM`), so a wake that
   brought up the primary alone had nowhere to read it from;
@@ -213,8 +221,11 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   connection for the length of a wake, dropped with the rest — still no socket
   held. A wire that never answered leaves the chat row for the next open, as
   before. Every durable tavla save pings `conversations` to the room's members
-  (`conversation::manager::save_conversation` → `common::push::subscribe`), so
-  the sentence a message earns is one the doorbell can now actually say.
+  **but the write's author** (`conversation::manager::save_conversation` →
+  `common::push::subscribe`; `common/src/push.rs::news` drops the author, so a
+  person's own device is never rung by their own hand), so the sentence a
+  message earns is one the doorbell can now actually say — and the answer's
+  wake is not spent on the write before it.
 - **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
   so a peer's ping wakes local registrations — what makes a write at north reach a
   phone at south. But an op-log replay puts the same device record on every box, so

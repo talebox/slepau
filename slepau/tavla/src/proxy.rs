@@ -430,17 +430,24 @@ impl TurnState {
 		// and nothing else would say the answer settled — and it goes to the
 		// same room and the same two resources the save pings.
 		if self.app.turns.finish(&self.turn) {
+			// The answer just settled: the box is its author, so the room —
+			// the person who asked most of all — is woken for it
+			// (`view::assistant_name`; the save above carried the same name,
+			// `view::last_speaker`).
+			let author = view::assistant_name();
 			socket::ping_room(
 				self.app.writer.as_ref(),
 				&self.tree.id,
 				&self.user,
 				"conversations",
+				Some(&author),
 			);
 			socket::ping_room(
 				self.app.writer.as_ref(),
 				&self.tree.id,
 				&self.user,
 				&format!("conversations/{}", self.tree.id),
+				Some(&author),
 			);
 		}
 		self.turn.end();
@@ -908,7 +915,13 @@ pub async fn chat_endpoint(
 				.map(|tree| tree.metrics.seq)
 				.or_else(|| held.map(|(_, seq)| seq))
 				.unwrap_or(0);
-			socket::ping_room(app.writer.as_ref(), id, &user_claims.user, "conversations");
+			socket::ping_room(
+				app.writer.as_ref(),
+				id,
+				&user_claims.user,
+				"conversations",
+				Some(&user_claims.user),
+			);
 			return ends::receipt(id, seq);
 		}
 	}

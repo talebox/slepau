@@ -45,7 +45,10 @@ use tokio::sync::{broadcast, watch};
 use crate::{
 	conversation::{
 		spine::Writer,
-		view::{Part, Pending, ToolView, ViewMessage, ViewRole, has_words, speaker_name},
+		view::{
+			Part, Pending, ToolView, ViewMessage, ViewRole, assistant_name, has_words,
+			speaker_name,
+		},
 	},
 	socket,
 	types::{Role, ToolCall},
@@ -256,7 +259,16 @@ impl Turn {
 	/// pen's release right after it settle everyone, so nothing trails.
 	fn ping(&self) {
 		if self.ping_gate.open(PING_EVERY) {
-			socket::ping(&self.user, &format!("conversations/{}", self.conversation));
+			// The asker is the author: a turn still streaming has saved
+			// nothing, so the newest word in the room is their question
+			// (`conversation::view::last_speaker`) and this refetch is not news
+			// for their own pocket — which is what keeps the settled answer's
+			// wake from being held behind it (`common::push::news`).
+			socket::ping(
+				&self.user,
+				&format!("conversations/{}", self.conversation),
+				Some(&self.user),
+			);
 		}
 	}
 
@@ -538,10 +550,18 @@ impl Turns {
 			turn.cancel();
 			turn.end();
 			let members = room(writer, turn);
-			socket::ping_users(members.iter().map(String::as_str), "conversations");
+			// The box is the author of the ending — the turn stopped answering
+			// — so no member is left out of the wake.
+			let author = assistant_name();
+			socket::ping_users(
+				members.iter().map(String::as_str),
+				"conversations",
+				Some(&author),
+			);
 			socket::ping_users(
 				members.iter().map(String::as_str),
 				&format!("conversations/{}", turn.conversation),
+				Some(&author),
 			);
 		}
 		stale

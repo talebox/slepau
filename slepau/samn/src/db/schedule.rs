@@ -1,7 +1,6 @@
 use std::{collections::HashMap, fs, num::ParseIntError, path::PathBuf, str::FromStr};
 
 use common::{
-	conf::Conf,
 	proquint::Proquint,
 	utils::{REGEX_ALIAS, REGEX_EVENT},
 };

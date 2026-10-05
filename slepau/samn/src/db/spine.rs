@@ -39,9 +39,7 @@ use bimap::BiMap;
 use common::{
 	conf::Conf,
 	proquint::Proquint,
-	spine::{
-		Fact, FactKey, Fold, Schema, boot::open_signed, config_get_txn, config_put_txn, json,
-	},
+	spine::{Fact, Fold, Schema, boot::open_signed, config_get_txn, config_put_txn, json},
 };
 use redb::{ReadTransaction, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use samn_common::node::{NodeAddress, NodeId};
@@ -440,6 +438,7 @@ pub fn boot_at(path: &Path) -> DB {
 
 #[cfg(test)]
 mod tests {
+	use common::spine::FactKey;
 	use samn_common::node::{NodeAddress, NodeId};
 
 	use super::*;

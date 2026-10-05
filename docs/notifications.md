@@ -201,10 +201,15 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   distributor or a dropped POST means the device learns on its next open, today's
   floor; the host sees one POST per debounce window per event burst, and a
   self-hosted distributor keeps even that at home. The payload is empty either way.
-- **A cold phone wake hears no chat rooms.** Tavla's sidebar rides a *carried*
-  connection (`core::TAVLA_STREAM`), and a wake that brings up the primary alone
-  (`Shell::start_alone`) has nowhere to read it from: the doorbell rings for
-  shares, conflicts and releases, and chat rows arrive on the next open, as dots.
+- **A cold phone wake hears no chat rooms — and a chat turn rings anyway.**
+  Every durable tavla save pings `conversations` to the room's members
+  (`conversation::manager::save_conversation` → `common::push::subscribe`), so a
+  message wakes their endpoints; but the wake brings up the primary alone
+  (`Shell::start_alone`), `notify::chat_items` has no `core::TAVLA_STREAM`
+  handle to read the sidebar from, and the phone is woken for nothing: chat rows
+  arrive at the next open, as dots. A bubble for a message with the app killed
+  means carrying tavla's wire in the wake, and that is one socket per push the
+  design does not pay today.
 - **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
   so a peer's ping wakes local registrations — what makes a write at north reach a
   phone at south. But an op-log replay puts the same device record on every box, so

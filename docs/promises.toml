@@ -324,6 +324,7 @@ covers = [
 	"app/src-tauri/src/notify.rs:the_told_set_survives_a_restart_and_stays_bounded",
 	"app/src-tauri/src/notify.rs:the_headless_record_keeps_its_shape",
 	"app/src/bridge.test.js",
+	"app/src/doorbell.test.js",
 	"app/src-tauri/src/wake.rs",
 	"app/src-tauri/src/wake.rs:an_address_is_remembered_and_can_be_taken_back",
 	"app/src-tauri/src/wake.rs:a_wake_up_address_is_the_two_words_auth_stores",
@@ -335,7 +336,7 @@ covers = [
 ]
 pending = [
 	"the 'restore drill due' row landed 2026-09-12: the bin writes `node_drill` after a drill, `pulse` reads its newest row, and the interval is a year. Its clock is tested in-process; what no lane drives is a real box coming up due with a registered phone (`<home>/push.json`) and taking the wake — a box that comes up due waits out the boot settling period, so the notify suite would wait ~15 minutes for it.",
-	"the Android half is code and not yet proof: there is no NDK on the build box, so the Kotlin (`gen/android/.../{Doorbell,Wake,Notices}.kt`), the UnifiedPush connector and the JNI door in `wake::android` compile nowhere in CI. What *is* asserted is everything above that door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, and that a tap on a cold start reaches the note rather than the app. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
+	"the Android half compiles here and is not yet proof: `app android --debug` (2026-10-05) writes an APK against the installed NDK, and the packaged manifest reads back with `aapt2` \u2014 the `Doorbell` service under the connector's `PUSH_EVENT` filter, `POST_NOTIFICATIONS` and `INTERNET` and nothing wider, both channel strings, and the `versionCode` `app android` writes from `app/Cargo.toml`. What *is* asserted is everything above that JNI door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, that a chat turn says anything at all on a cold wake (`docs/notifications.md`, \"Honest residue\"), and that a tap on a cold start reaches the note rather than the app. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
 	"iOS: UnifiedPush has no floor on that platform, so the phone half there is APNs or nothing. Named in the design and not built; nothing on the node changes when it is, because a registration already carries its `kind` uninterpreted.",
 ]
 

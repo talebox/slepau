@@ -3148,6 +3148,61 @@ mod tests {
 		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
 	}
 
+	/// **A `views/notes` row names its note.** A listing that does not name its
+	/// rows is not a listing — and this row already pays for a `body` excerpt,
+	/// so it read the note and then refused the one string that says what it is
+	/// called. The title rides in its own one-key `props`; the row is otherwise
+	/// what it always was: the short excerpt, `modified`, `unread`, and neither
+	/// `value_hash` (a client is not writing this row back) nor `props_dynamic`
+	/// (the folded `modified` a well needs).
+	///
+	/// A value whose line 1 is no heading has no fields at all — no title to
+	/// carry, and the card draws none. That shape predates the title and is
+	/// pinned so it does not drift.
+	#[test]
+	fn views_notes_names_its_rows() {
+		let (db, ctx, _rx) = test_setup();
+		let id = seed_id(&db);
+
+		// A draft: line 1 is no heading, so no fields and no title.
+		let draft = DBChunk::from((ChunkId::default(), "just words, no heading\n", "john"));
+		let draft_id = draft.chunk().id;
+		db.wlock().set_chunk(draft, "john").unwrap();
+
+		let r = dispatch(msg("views/notes"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let rows = value_json(&r);
+		let row = |id: ChunkId| {
+			rows
+				.as_array()
+				.unwrap()
+				.iter()
+				.find(|row| row["id"] == json!(id))
+				.cloned()
+				.unwrap_or_else(|| panic!("no views/notes row for {id:?}"))
+		};
+
+		let note = row(id);
+		assert_eq!(note["props"]["title"], "Notes", "the row names its note");
+		assert_eq!(
+			note["props"].as_object().unwrap().len(),
+			1,
+			"and carries no props a card does not read"
+		);
+		assert_eq!(note["body"], "", "the seeded note's body, as an excerpt");
+		assert!(note["modified"].is_u64(), "modified still rides the row");
+		assert_eq!(note["unread"], true, "and so does unread");
+		assert!(note.get("value_hash").is_none(), "no hash to write back");
+		assert!(note.get("props_dynamic").is_none(), "no folded modified");
+
+		let draft = row(draft_id);
+		assert!(
+			draft["props"]["title"].as_str().unwrap_or("").is_empty(),
+			"a heading-less value has no title to name it with"
+		);
+	}
+
 	/// **The member's own mark and reads, over the socket** — the member's
 	/// alone. A member who has never marked is answered `place: null`, which
 	/// the client reads as "everything is new" (`docs/notes.md`, "What is new

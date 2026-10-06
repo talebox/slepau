@@ -209,16 +209,17 @@ test("the phone's chats stack up from the floor, and the doors keep theirs", () 
 	// **Only the group door leaves the foot** (owner, 2026-10-05: *I said the new
 	// group chat button NOT the new chat with Lyra button*). Hers is the begin a
 	// hand reaches for on her tab, so it stays the last row the chats run into —
-	// and the one `order` in this sheet names `new-group` and nothing else.
-	const raise =
-		drawer.match(/\.conv-list\.pinned[^{}]*\{\s*order: -1;/)?.[0] ?? "(no raise at all)";
-	assert.match(raise, /\.conv-item\.new-group/, `the group door goes up: ${raise}`);
-	assert.ok(!/new-thread/.test(raise), `and her row does not: ${raise}`);
-	assert.equal(
-		(drawer.match(/order: -1;/g) ?? []).length,
-		1,
-		"one rule raises, and it is the group door's"
-	);
+	// and every `order` in this sheet names `new-group` and nothing else: the
+	// door's own lift, and the picker's way out of it, which stands where the door
+	// stands (owner, 2026-10-06: *exit button should always be where the new group
+	// chat button is*; `Sidebar.svelte`'s `.lifted`, and the exit's own cell in
+	// `settings.test.js`).
+	const raises = [...drawer.matchAll(/[^{}\n]*\{[^{}]*order: -1;/g)].map((m) => m[0]);
+	assert.equal(raises.length, 2, "the door and its way out are the rows that raise");
+	for (const raise of raises) {
+		assert.match(raise, /\.conv-item\.new-group/, `the group door goes up: ${raise}`);
+		assert.ok(!/new-thread/.test(raise), `and her row does not: ${raise}`);
+	}
 	// The footer keeps the floor it was given: the switch line, under the list.
 	assert.match(sheet, /@media \(pointer: coarse\) \{\n\t\.sidebar > \.swap \{\n\t\torder: 3;/);
 });

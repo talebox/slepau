@@ -380,18 +380,27 @@
 			     confirm — wearing the door's own name, `New group chat` — begins a room
 			     of its own (`NewGroup.svelte`, `start_group`), named at the birth when
 			     the field above it carried one.
-			     **The way out is the door's own row**, standing at the floor below
-			     (the owner's ruling, 2026-09-28): the ✕ was a reach up the screen on
-			     a phone, and this row is where the thumb already is. -->
+			     **The way out is the door's own row**, standing where the door stands
+			     (the owner's ruling, 2026-09-28; and 2026-10-06: *exit button should
+			     always be where the new group chat button is*): the ✕ at the picker's
+			     top was a reach up the screen, and this row is where the thumb
+			     already is — the floor on a desk, the head on a phone, since that is
+			     where a phone lifted the door (`.lifted`, the rules below). -->
 			<NewGroup
 				people={$people$}
 				me={$me$}
 				assistant={$assistant_name}
 				on_start={start_group}
 			/>
-			<!-- The same row, saying how to leave (`lib/rooms.js::EXIT_GROUP`): the
-			     drawer's own floor, the shape the door wore — the group's mark, the
+			<!-- The same row, saying how to leave (`lib/rooms.js::EXIT_GROUP`): in the
+			     door's own place, in the shape the door wore — the group's mark, the
 			     words in its place. A tap closes the picker, and nothing was saved.
+			     On a phone the door stands at the head (the `.pinned` rules), and
+			     this row takes that lift itself, because the picker opens `pinned`
+			     off — a list of people is read from its top.
+			     **It dodges the corner with the door it stands in for**: at the head
+			     the parked gear's crescent reaches it, exactly as it reached the
+			     lifted door (`notch_head`), so it wears the same class.
 			     **It is lit while it stands**: the picker is the state on screen, and
 			     this is the door that mode is entered and left by — the same edge a
 			     conversation's row wears while it is the chat (`conv-item.active`),
@@ -399,6 +408,8 @@
 			     is on, which is why the class is not a condition. -->
 			<div
 				class="conv-item fresh new-group active"
+				class:lifted={$phone}
+				class:notch-clear={$phone}
 				role="button"
 				tabindex="0"
 				title={EXIT_GROUP}
@@ -567,7 +578,9 @@
 	   `New group chat` at People's (`people_rows`). One rule, both floors, so
 	   the two tabs read alike — **on a desk, and on a phone for her row alone**:
 	   a phone lifts `New group chat` to the head under the search (`.pinned`,
-	   below), because it begins a picker and the foot belongs to the chats.
+	   below), because it begins a picker and the foot belongs to the chats —
+	   and the picker's own way out follows it there (`.lifted`, below), so the
+	   row you entered by is the row you leave by, in the one place.
 
 	   **A door, not a thread** (the owner's ask, 2026-10-02): both wear a mark
 	   and a name in the shape of a row that is a chat, and neither is one — there
@@ -638,6 +651,21 @@
 	:global(main.tavla) .sidebar .conv-list.pinned .conv-item.new-group {
 		order: -1;
 		/* …and it pins to the head it was lifted to, not to the foot it left. */
+		top: 0;
+		bottom: auto;
+	}
+
+	/* **The way out stands where the way in stood** (owner, 2026-10-06: *exit
+	   button should always be where the new group chat button is*). A phone lifts
+	   `New group chat` to the head under the search (above) — and the picker takes
+	   the list's place with `pinned` **off**, because a list of people is read
+	   from its top, so the exit row cannot inherit the lift from the nav: it
+	   carries it itself, and lands in the door's own slot. One rule, both
+	   readings of the row. On a desk neither moves: the door and its exit both
+	   stand at the floor, where the desk's door has always been. */
+	:global(main.tavla) .sidebar .conv-list .conv-item.new-group.lifted {
+		order: -1;
+		margin-top: 0;
 		top: 0;
 		bottom: auto;
 	}

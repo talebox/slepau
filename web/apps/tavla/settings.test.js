@@ -395,8 +395,8 @@ test("the picker behind the door starts a group, and nothing is saved before its
 	//
 	// **The way out is not in the picker** (the owner's ruling, 2026-09-28): the
 	// ✕ at its top was a reach up the screen on a phone, so it is gone and **the
-	// door's own row** says how to leave — `lib/rooms.js::EXIT_GROUP`, at the
-	// list's floor, in the shape the door wore, a tap away from the thumb.
+	// door's own row** says how to leave — `lib/rooms.js::EXIT_GROUP`, in the
+	// door's own place, in the shape the door wore, a tap away from the thumb.
 	assert.equal(read("./lib/rooms.js").match(/EXIT_GROUP = "([^"]+)"/)[1], "Exit new group chat")
 	assert.ok(!/✕|class="close"/.test(markup(group)), "no ✕ stands in the picker")
 	const list = markup(drawer)
@@ -412,6 +412,24 @@ test("the picker behind the door starts a group, and nothing is saved before its
 	assert.match(picking, /on:click=\{close_group\}/, "a tap closes it (nothing was held to let go)")
 	assert.match(picking, /on:keydown=\{\(e\) => e\.key === "Enter" && close_group\(\)\}/)
 	assert.ok(!/on_close/.test(markup(group) + picking), "and the picker keeps no close of its own")
+	// **The exit stands where the door stands** (owner, 2026-10-06: *exit button
+	// should always be where the new group chat button is*): a phone lifts `New
+	// group chat` to the head (`pinned`, above), and the picker opens `pinned`
+	// **off** — a list of people is read from its top — so the lift cannot come
+	// from the nav and the row carries it itself, with the corner dodge the
+	// lifted door wears (the crescent reaches the head row).
+	assert.match(picking, /class:lifted=\{\$phone\}/, "the exit takes the door's own lift")
+	assert.match(picking, /class:notch-clear=\{\$phone\}/, "and the crescent's dodge that comes with it")
+	assert.match(
+		drawer,
+		/\.conv-item\.new-group\.lifted \{\n\t\torder: -1;\n\t\tmargin-top: 0;\n\t\ttop: 0;\n\t\tbottom: auto;/,
+		"one rule lifts the door and the way out of it to the same head"
+	)
+	assert.match(
+		drawer,
+		/\$: pinned = \$phone && !searching && !group_picking/,
+		"and the picker opens unpinned: it is why the lift is the row's own"
+	)
 	// A tab tap or a query typed over it closes the picker the same way, and the
 	// new-draft road is untouched: the confirm is still the drawer's act.
 	assert.match(drawer, /function close_group\(\) \{\n\t\tgroup_picking = false\n\t\}/)

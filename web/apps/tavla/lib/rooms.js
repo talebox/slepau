@@ -41,11 +41,14 @@ export const NEW_GROUP = "New group chat"
  *  search: a screen is titled by its question, and its button by what it does. */
 export const SELECT_MEMBERS = "Select members"
 
-/** **The same row, saying how to leave** (the owner's ruling, 2026-09-28): the
- *  picker takes the drawer's list, so the row that opened it keeps standing at
- *  the list's floor with these words instead — a tap away from the thumb, where
- *  the ✕ at the picker's top was a reach up the screen. One row, two readings:
- *  the door, and the way back out of it. */
+/** **The same row, saying how to leave** (the owner's ruling, 2026-09-28; and
+ *  2026-10-06: *exit button should always be where the new group chat button
+ *  is*): the picker takes the drawer's list, so the row that opened it keeps
+ *  standing where it stood — the floor on a desk, the head under the search on
+ *  a phone, since that is where a phone lifted the door (`Sidebar.svelte`'s
+ *  `.lifted`) — with these words instead: a tap away from the thumb that pressed
+ *  it, where the ✕ at the picker's top was a reach up the screen. One row, two
+ *  readings: the door, and the way back out of it. */
 export const EXIT_GROUP = "Exit new group chat"
 
 /** The drawer's two destinations, by **who you are talking to** (the owner's

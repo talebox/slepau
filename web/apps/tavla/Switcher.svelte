@@ -154,8 +154,17 @@
 		}
 
 		.swap-btn {
-			padding-top: 0.6rem;
-			padding-bottom: 0.6rem;
+			/* **The bar breathes on a phone** (owner, 2026-10-06: *for phone only
+			   lets have this People | Lyra row breathe a bit more (more vertical
+			   space)*). At `0.6rem` the strip read as a line under the list rather
+			   than as the thumb line it is; `0.95rem` puts each segment on the
+			   house's own touch floor — the 0.85rem word and 2 × 0.95rem ≈ 44px,
+			   the same floor the machine's hitbox asks
+			   (`common/comps/Machine.svelte`'s `max(44px, var(--gear-notch-*))`). A
+			   desk keeps `0.5rem`: there the strip is the head of a column of rows,
+			   not the one thing a thumb lands on. */
+			padding-top: 0.95rem;
+			padding-bottom: 0.95rem;
 		}
 
 		.swap-btn.on {

@@ -148,6 +148,18 @@ test("the drawer's head is the two destinations, mark and word", () => {
 		!/max-width/.test(switcher),
 		"and the switcher's own sheet asks the width nothing"
 	)
+	// **The thumb line breathes** (owner, 2026-10-06: *for phone only lets have
+	// this People | Lyra row breathe a bit more (more vertical space)*): the
+	// coarse-pointer branch pays the house's own touch floor — the 0.85rem word
+	// and 2 × 0.95rem ≈ 44px, the floor the machine's hitbox asks for
+	// (`common/comps/Machine.svelte`'s `max(44px, var(--gear-notch-*))`) — where
+	// a desk keeps the 0.5rem its own head wears.
+	assert.match(
+		switcher,
+		/\.swap-btn \{[\s\S]{0,900}?padding-top: 0\.95rem;[\s\S]{0,80}?padding-bottom: 0\.95rem;/,
+		"the phone's bar pays the thumb"
+	)
+	assert.match(switcher, /padding: 0\.5rem 0\.4rem;/, "and a desk keeps the row it has")
 })
 
 test("her mark is drawn in ink, never a plate of its own", () => {

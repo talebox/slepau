@@ -44,7 +44,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { compile } from "svelte/compiler";
 
 const source = (name) =>
@@ -101,31 +100,17 @@ test("a history step arrives assembled; the panel it opens still unfolds", () =>
 	assert.equal(uses(code, "in_transition"), 0, "nothing enters on its own");
 });
 
-/** **The app is not compiled by the compiler this file imports.**
- *  `parcel-transformer-svelte-v4` carries its own Svelte (`^3.44.0`, resolved
- *  to 3.59.2 in `web/yarn.lock`), and *that* is what builds the bundle — the
- *  root `svelte` here is 4.x, whose `|local` semantics are not the ones the
- *  app runs. So the guard below is read out of the build's own compiler, and
- *  the version is asserted rather than assumed: if the nested copy ever goes
- *  away, the app is being compiled by something else and this file's whole
- *  argument has to be re-measured. */
-const build_compiler = () => {
-	const require = createRequire(import.meta.url);
-	const nested = "parcel-transformer-svelte-v4/node_modules/svelte";
-	return {
-		version: require(`${nested}/package.json`).version,
-		svelte: require(`${nested}/compiler.js`),
-	};
-};
+/** The build's own compiler, and why it is that one — `test_compilers.js` */
+import { build_compiler } from "../test_compilers.js";
 
 test("a page that is left goes in the same tick: the outro is the block's", () => {
-	const { version, svelte } = build_compiler();
+	const { version, compiler } = build_compiler();
 	assert.match(
 		version,
 		/^3\./,
 		`the build's compiler is ${version}, not the 3.x this file reasons about`,
 	);
-	const code = svelte.compile(source("Trash.svelte"), {
+	const code = compiler.compile(source("Trash.svelte"), {
 		generate: "dom",
 		filename: "Trash.svelte",
 	}).js.code;

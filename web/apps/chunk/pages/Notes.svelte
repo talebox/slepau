@@ -95,6 +95,7 @@
 </script>
 
 <svelte:window on:resize={onresize} />
+<div class="serration-pad"></div>
 <Chunks chunks={chunks_slice} {selected} let:chunk>
 	<div class="clickable" on:click={() => on_click(chunk)} />
 	<div slot="footer" style="margin-top: 1em;opacity:0.7;text-align:center;">

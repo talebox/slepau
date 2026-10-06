@@ -11,6 +11,8 @@ import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
+import { build_compiler } from "./test_compilers.js"
+
 import { create_marks, in_front, MARK_DELAY } from "./read.js"
 
 /** Let the write promise (and its failure path) settle. */
@@ -231,6 +233,48 @@ test("a card or crumb with news below it is drawn bold, in the house's one word"
 	assert.match(card, /\.chunk\.unread \.title \{\s*font-weight: bold;?\s*\}/);
 })
 
+test("both of the crumb bar's absolute children pay the serration", () => {
+	// Owner, 2026-10-06: *the back arrow on the header breadcrumb is misaligned
+	// with everything else bc it doesn't take into account the serration*. The
+	// bar is fixed under the machine's parked serration and pads it
+	// (`padding-top: var(--serration-h)`), so what is **in flow** centers inside
+	// `height` minus that band — while a child that is absolute and says
+	// `top: 0; height: 100%` centers in the whole bar, half the band too high.
+	// So each absolute child must pay the band itself. `.trash` always has;
+	// `.back` is the arrow that did not, and the owner saw exactly that.
+	const well = readFileSync(new URL("./pages/Well.svelte", import.meta.url), "utf8")
+	assert.match(
+		well,
+		/\.breadcrumb \{[\s\S]*?padding-top: var\(--serration-h, 0px\)/,
+		"the bar pads the band"
+	)
+	for (const child of [".back", ".trash"]) {
+		const rule =
+			new RegExp(`\\${child} \\{[\\s\\S]*?\n\t\\}`).exec(well)?.[0] ?? `(no ${child} rule)`
+		assert.match(rule, /top: var\(--serration-h, 0px\);/, `${child} starts under the band`)
+		assert.match(
+			rule,
+			/height: calc\(100% - var\(--serration-h, 0px\)\);/,
+			`${child} centers where the crumb's own contents do`
+		)
+	}
+})
+
+test("the flat notes listing pays the machine's parked band", () => {
+	// `/notes` is a route of its own (`Views.svelte`) and nothing above it pays
+	// the band: no crumb bar the way the well has one, and chunk's `.main` is
+	// `inset: 0` (`Index.svelte`). So the page's own first line is the only one
+	// that can, and it wears the house's class for it
+	// (`optics/styles/index.css`, `.serration-pad`) the way `Trash`, `History`
+	// and `Conflicts` do.
+	const notes = readFileSync(new URL("./pages/Notes.svelte", import.meta.url), "utf8")
+	assert.match(
+		notes,
+		/<div class="serration-pad"><\/div>/,
+		"the listing starts under the band"
+	)
+})
+
 test("the flat notes page grows its slice from the island's own scroller", () => {
 	// The island scrolls inside `Index.svelte`'s `.main` (`overflow: auto`), not
 	// the window, so a `svelte:window` scroll never fires here: the draw grows
@@ -414,4 +458,41 @@ test("every drawer row names a route the island declares", () => {
 	])
 		assert.ok(targets.includes(target), `the scan saw navigate(at("${target}"))`)
 	assert.ok(heads.size >= 9, `the scan read ${heads.size} route heads`)
+})
+
+test("the well's three doors are buttons, and the compiler has nothing to say", () => {
+	// **A thing you click is a button** — that is where its role, its keyboard
+	// and Enter come from, and the face's two halves plus the full-face door
+	// were `<div>`s with `on:click` (Svelte's own a11y checks: *"a static
+	// element with a click handler is a role-less door"*, and a button inside a
+	// button is not a thing a browser can draw — so the halves are the face
+	// door's **siblings**, later in the document, and the module's comment says
+	// how they get to be the ones a click reaches).
+	//
+	// Asserted through the compiler that ships (the app is built by
+	// `parcel-transformer-svelte-v4`'s nested Svelte 3.59.2, not by the 4.x
+	// `svelte/compiler` resolves to here): no a11y warning on this file at all,
+	// which is exactly the line the owner's editor was showing.
+	const src = readFileSync(new URL("./pages/Well.svelte", import.meta.url), "utf8")
+	for (const door of ['class="clickable"', "class={s.left}", "class={s.right}"])
+		assert.match(
+			src,
+			new RegExp(`<button[^>]*\\s${door.replace(/[{}]/g, "\\$&")}`),
+			`${door} is a button`,
+		)
+	assert.ok(
+		!/<div[^>]*on:click/.test(src),
+		"and no click handler is left on a static element",
+	)
+	const { compiler } = build_compiler()
+	const { warnings } = compiler.compile(src, {
+		filename: "Well.svelte",
+		generate: "dom",
+	})
+	const a11y = warnings.filter((w) => String(w.code).startsWith("a11y"))
+	assert.deepEqual(
+		a11y.map((w) => `${w.code} @${w.start?.line}`),
+		[],
+		"the compiler is silent about this file",
+	)
 })

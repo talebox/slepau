@@ -285,17 +285,15 @@ test("the switch's thumb position and colour carry the setting", () => {
 
 // ── the touched components still compile — and no new warning ───────────
 
-/** Warning codes per file, as this wave found them: `Drawer`'s
- * commented-out `.experimental` selector and `Well`'s clicking halves are
- * pre-existing (the same codes the file emitted before the wave). Any new
- * code, or any new instance of one, fails — which is the point. */
+/** Warning codes per file, as this wave leaves them: `Drawer`'s
+ * commented-out `.experimental` selector is pre-existing (the same code the
+ * file emitted before the wave), and `Well` is empty now that its three
+ * clicking halves are real `<button>`s. Any new code, or any new instance
+ * of one, fails — which is the point. */
 const PREEXISTING = {
 	"./ChunkCard.svelte": {},
 	"./Drawer.svelte": { "css-unused-selector": 1 },
-	"../pages/Well.svelte": {
-		"a11y-click-events-have-key-events": 3,
-		"a11y-no-static-element-interactions": 3,
-	},
+	"../pages/Well.svelte": {},
 }
 
 const codes_of = (warnings) =>

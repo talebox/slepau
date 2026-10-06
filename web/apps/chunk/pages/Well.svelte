@@ -4,7 +4,13 @@
 	import { slide, fade } from "svelte/transition";
 	import { flip } from "svelte/animate";
 	import { navigate } from "routing";
-	import { actions, db, editing_id$, local_settings$ } from "../store";
+	import {
+		actions,
+		db,
+		editing_id$,
+		is_touch$,
+		local_settings$,
+	} from "../store";
 	import { has_news } from "@utils/news";
 	import { scaffold_ink } from "../scaffold";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
@@ -91,7 +97,14 @@
 		local_settings$.update((s) => ({ ...s, [key]: (s[key] ?? 0) + 1 }));
 </script>
 
-<div class="breadcrumb" in:slide>
+<!-- **No entrance on this bar.** It is fixed, 70px tall and it unfolds from
+     height 0 with `in:slide` on every mount of this page — landing in the
+     island, the drawer's walk back, the browser's back from the trash — and a
+     page you are *already on* has no entrance to play (owner, 2026-10-06: *the
+     transition when you hit back (trash closing and Well opening that's really
+     weird)*). Whatever the reader did to come here happened on the page they
+     left, not on this one. -->
+<div class="breadcrumb">
 	{#if id}
 		<button on:click={() => history.back()} class="back">
 			<svg fill="currentColor" viewBox="0 0 16 16">
@@ -105,7 +118,6 @@
 
 	{#each parents.reverse() as parent, i (parent.id)}
 		<div
-			in:slide
 			animate:flip={{ duration: 500 }}
 			class:unread={has_news(parent)}
 			style={`cursor:pointer;padding-right:.5em`}
@@ -138,16 +150,39 @@
 	{#if nodes}
 		{#if nodes.length}
 			<Chunks chunks={nodes.map((v) => v[0])} {selected} let:chunk>
-				<div class="clickable" on:click={() => on_click(chunk)}>
-					{#if !selected}
-						<div
-							class={s.left}
-							style="background-color: oklch(from green l c h / {0.1 * edit_ink});"
-							on:click|stopPropagation={() => {
-								use_zone("scaffold_edit");
-								$editing_id$ = chunk.id;
-							}}
-						>
+				<!-- **One card face, three doors, and all three are buttons.** The
+				     full-face door is a sibling of the two halves rather than their
+				     parent: a button inside a button is not a thing a browser can
+				     draw, and the two halves already stop a click from meaning the
+				     whole card — siblings say that in the markup instead of in a
+				     `stopPropagation` (`svelte`'s own a11y checks: a static element
+				     with a click handler is a role-less door, and these are doors).
+				     The face sits under them (`z-index`), in `Well.module.scss`. -->
+				<button
+					class="clickable"
+					aria-label={selected ? "Pick this note" : "Open this note"}
+					on:click={() => on_click(chunk)}
+				/>
+				<!-- **The zone ink is the touch question, never the width** (owner,
+				     2026-10-06: *I actually meant for this `$is_phone$` in well to
+				     mean (is touch device, nothing related to viewport size)*). A
+				     desk's halves are revealed on hover
+				     (`Well.module.scss`'s `@media (hover: hover) and (pointer:
+				     fine)` is what draws them at all), so their ink is a hint; a
+				     finger has no hover to discover them with, so there the ink
+				     *is* the affordance and stands. Asking the width made a narrow
+				     desktop window behave like a phone while its own stylesheet
+				     still revealed on hover — one screen, two answers. -->
+				{#if !selected}
+					<button
+						class={s.left}
+						aria-label="Open this note in the editor"
+						style="background-color: oklch(from green l c h / {Math.max(0.1 * edit_ink, $is_touch$ ? 0.005 : 0.03)});"
+						on:click={() => {
+							use_zone("scaffold_edit");
+							$editing_id$ = chunk.id;
+						}}
+					>
 							<!-- The pencil: this half opens the note in the editor.
 							     `scaffold_ink` dims it use by use, and at ten it is
 							     gone (`../scaffold`). -->
@@ -161,11 +196,12 @@
 									d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"
 								/>
 							</svg>
-						</div>
-						<div
+						</button>
+						<button
 							class={s.right}
-							style="background-color: oklch(from blue l c h / {0.1 * children_ink});"
-							on:click|stopPropagation={() => {
+							aria-label="Open this note's children"
+							style="background-color: oklch(from blue l c h / {Math.max(0.1 * children_ink, $is_touch$ ? 0.005 : 0.03)});"
+							on:click={() => {
 								use_zone("scaffold_children");
 								navigate(chunk.id);
 							}}
@@ -183,9 +219,8 @@
 								<circle cx="8" cy="10.4" r="1.2" />
 								<circle cx="12.4" cy="10.4" r="1.2" />
 							</svg>
-						</div>
+						</button>
 					{/if}
-				</div>
 			</Chunks>
 		{:else}
 			<!-- An empty well is one ghost card in the cards' own grid: the well's
@@ -215,12 +250,20 @@
 <slot />
 
 <style>
+	/* **The full-face door is a button that draws nothing** (`aria-label`,
+	   keyboard, Enter — the house's own a11y line). No `z-index` on it: the
+	   two halves are its *siblings* now, later in the document and equally
+	   positioned, so they paint over it and keep their own clicks — and a
+	   `z-index: 0` here would have lifted the face back over them. */
 	.clickable {
 		position: absolute;
 		width: 100%;
 		height: 100%;
 		top: 0;
 		left: 0;
+		padding: 0;
+		border: 0;
+		background: none;
 	}
 	.back {
 		position: absolute;
@@ -229,8 +272,16 @@
 		   gear. */
 		left: var(--gear-notch-w, 0px);
 		transition: left 0.1s linear;
-		top: 0;
-		height: 100%;
+		/* **The serration is the bar's, so an absolute child pays it itself**
+		   (owner, 2026-10-06: *the back arrow on the header breadcrumb is
+		   misaligned with everything else bc it doesn't take into account the
+		   serration*). The bar centers what is in flow inside `height` *minus*
+		   its `padding-top`; a `top: 0; height: 100%` child centers in the whole
+		   70px, so the arrow stood half the status band above the words it points
+		   back from. `.trash`, this bar's other absolute child, has always paid
+		   it (below). */
+		top: var(--serration-h, 0px);
+		height: calc(100% - var(--serration-h, 0px));
 		border-radius: 0;
 		background: var(--background-transparent-2);
 	}

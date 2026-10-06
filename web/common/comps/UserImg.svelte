@@ -126,10 +126,16 @@
 	.photo {
 		flex: 0 0 auto;
 		border-radius: 999px;
-		/* So that the image doesn't stretch — and while it loads, the disc
-		   underneath is already your hue. */
+		/* So that the image doesn't stretch. **And no ground behind it**: an
+		   element's own background shows through the antialiased edge of its
+		   rounded clip, and that ground would be your hue (`--mark-h`) — a 1px
+		   ring around the face, plainly a light blue one for the names whose
+		   hue lands there, three device pixels wide on a phone (owner,
+		   2026-10-06: *why is there what looks like a light blue outline on
+		   this image*). The no-photo branch needs none: its disc is a shape it
+		   draws (`circle.disc`), and a photo still loading shows the page's
+		   ground for the beat it takes. */
 		object-fit: cover;
-		background: oklch(var(--paint-l, 0.55) 0.16 var(--mark-h, 150));
 	}
 
 

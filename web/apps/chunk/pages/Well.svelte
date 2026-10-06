@@ -166,6 +166,7 @@
 					{#if !selected}
 						<div
 							class={s.left}
+							style="background-color: oklch(from green l c h / {0.1 * edit_ink});"
 							on:click|stopPropagation={() => {
 								use_zone("scaffold_edit");
 								$editing_id$ = chunk.id;
@@ -187,6 +188,7 @@
 						</div>
 						<div
 							class={s.right}
+							style="background-color: oklch(from blue l c h / {0.1 * children_ink});"
 							on:click|stopPropagation={() => {
 								use_zone("scaffold_children");
 								navigate(chunk.id);
@@ -246,24 +248,42 @@
 	}
 	.back {
 		position: absolute;
-		left: 0;
+		/* Absolute, so the bar's padding cannot place it: it names the same
+		   notch the crumb's contents do, and takes the same beat to follow the
+		   gear. */
+		left: var(--gear-notch-w, 0px);
+		transition: left 0.1s linear;
 		top: 0;
 		height: 100%;
 		border-radius: 0;
 		background: var(--background-transparent-2);
 	}
 	/* The notch discipline (docs/ui/chrome.md): the corner belongs to the gear
-	   by decree — the crumb starts past it and follows it out on a visit — and
-	   the serration is status-bar-class, so the bar pads it like one.
-	   Standalone door: no machine, no vars, no-op. */
+	   by decree — the crumb's *contents* start past it and follow it out on a
+	   visit — and the serration is status-bar-class, so the bar pads it like
+	   one. Standalone door: no machine, no vars, no-op. */
 	.breadcrumb {
 		position: fixed;
-		background: var(--background-transparent);
+		/* **A ground, not a wash.** The bar does not scroll, so a card that
+		   scrolls under it lays its heading behind this background — and at
+		   `--background-transparent`'s 80% that heading read straight through
+		   the crumb as grey ghost text over the note's own title (owner,
+		   2026-10-06: *why does this specific instance look so ugly*). The bar
+		   is the one surface that stays put while a well scrolls, so it holds
+		   ground; a desk keeps its wash (below), where the blur smears what
+		   passes under it instead of spelling it out. */
+		background: var(--background);
 		top: 0;
-		left: var(--gear-notch-w, 0px);
+		/* **The ground spans the whole top row; only the contents follow the
+		   gear.** `left: var(--gear-notch-w)` moved the bar itself, which left
+		   the strip under the gear unpainted — whatever the bar was meant to
+		   cover showed through beside the crumb. The padding is what follows
+		   now, so the crumb still clears the gear. */
+		left: 0;
+		padding-left: var(--gear-notch-w, 0px);
 		height: 70px;
 		padding-top: var(--serration-h, 0px);
-		transition: left 0.1s linear;
+		transition: padding-left 0.1s linear;
 		/* padding-block: 1em; */
 		gap: 0.7em;
 		right: 0;
@@ -279,7 +299,20 @@
 		@supports (backdrop-filter: blur(5px)) {
 			.breadcrumb {
 				backdrop-filter: blur(8px);
-				background: var(--background-transparent-2);
+				/* **A desk's crumb is a wash over the notes, never the plate the
+				   touch branch wears** (`--background-transparent`'s 80%: on a
+				   coarse pointer the bar is the one thing that stays put, so it
+				   holds its ground). The pair the shared sheet mints for this,
+				   `--background-transparent-2`, is 13% — so thin that a bar with
+				   a blur under it read as nothing at all (owner, 2026-10-06:
+				   *make that breadcrumb a tad more prominent when non-touch*).
+				   Same ground, a share the eye can find, and the number is this
+				   file's to tune: 13% was the floor, 80% is the plate. */
+				background: color-mix(
+					in srgb,
+					var(--background-transparent) 45%,
+					transparent
+				);
 			}
 		}
 	}

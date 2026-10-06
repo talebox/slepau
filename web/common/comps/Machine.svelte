@@ -2205,6 +2205,16 @@
 		background: none;
 		pointer-events: auto;
 		cursor: pointer;
+		/* **The hitbox is invisible, and stops being drawn at all.** Chrome paints
+		   its own tap highlight over a tapped button — a rectangle the size of
+		   this box, `max(44px, var(--gear-notch-*))`, which on a dark island
+		   reads as a pale plate standing under the gear with nothing in it
+		   (owner, 2026-10-06: *even the corner gear shows some kind of artifact
+		   in the tap area*). Nothing in this file draws it: the box has no ground
+		   and no border, and no sheet sets this property anywhere. The *visible*
+		   gears keep the browser's highlight on purpose (`Gears.svelte`) — there
+		   the box is the control, and a tap on it should say so. */
+		-webkit-tap-highlight-color: transparent;
 	}
 	/* the island's own corner: the decree follows the registry (see `seat_x`) */
 	.corner.right {

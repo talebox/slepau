@@ -6,7 +6,7 @@
 		local_settings$,
 		editing_id$,
 		draft$,
-		is_phone$,
+		is_touch$,
 		actions,
 		marks,
 	} from "../store";
@@ -870,7 +870,12 @@
 	}
 	$: {
 		let _editor = editor;
-		if (_editor && !get(is_phone$)) {
+		// **The focus is the touch question** (`is_touch$`), not the width: what
+		// a desk loses by focusing is nothing, and what a finger loses is a
+		// keyboard over the note it just opened (owner, 2026-10-06: *I actually
+		// meant for this `$is_phone$` … to mean (is touch device, nothing
+		// related to viewport size)*). A narrow desktop window is still a desk.
+		if (_editor && !get(is_touch$)) {
 			// _editor.selectionStart = 0;
 			// _editor.selectionEnd = 0;
 			_editor.focus();

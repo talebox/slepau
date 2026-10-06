@@ -121,7 +121,7 @@ globalThis.__edit_settings = writable({
 })
 globalThis.__edit_editing_id = writable(undefined)
 globalThis.__edit_draft = writable(undefined)
-globalThis.__edit_phone = writable(false)
+globalThis.__edit_touch = writable(false)
 
 /**
  * `Edit.svelte`'s world, stubbed: a `db` that hands each subscription the
@@ -162,7 +162,7 @@ export const db = {
 export const local_settings$ = globalThis.__edit_settings
 export const editing_id$ = globalThis.__edit_editing_id
 export const draft$ = globalThis.__edit_draft
-export const is_phone$ = globalThis.__edit_phone
+export const is_touch$ = globalThis.__edit_touch
 export const draft_answered = (id) => {
 	let draft
 	const unsubscribe = globalThis.__edit_draft.subscribe((v) => (draft = v))
@@ -187,7 +187,7 @@ export const actions = {
 	},
 }
 export const marks = { mark() {}, flush() {} }
-export default { db, local_settings$, editing_id$, draft$, is_phone$, actions, draft_answered, marks }
+export default { db, local_settings$, editing_id$, draft$, is_touch$, actions, draft_answered, marks }
 `)}`
 
 /**
@@ -708,7 +708,7 @@ test("the page creates the note's view subscription, asking when the store has n
 test("the raw door is not gated by width — a phone opens the setting it asked for", () => {
 	// The owner's ruling (2026-09-25): the drawer's row (`comps/Drawer.svelte`)
 	// is the backdoor from any device, so `raw` is the setting alone. `&&
-	// !$is_phone$` used to force the field editor onto a phone that had asked
+	// !$is_touch$` used to force the field editor onto a phone that had asked
 	// for the textarea — the writer's own preference overruled by a resize —
 	// which is the bug this pins. The doors are told apart by their markup: the
 	// raw door is the only one with the textarea (`FieldEditor` is a stub here).
@@ -716,13 +716,13 @@ test("the raw door is not gated by width — a phone opens the setting it asked 
 	globalThis.__edit_views.set(`chunks/${ID}`, VIEW)
 	globalThis.__edit_views.set(`chunks/${ID}/value`, VALUE)
 	try {
-		globalThis.__edit_phone.set(true)
+		globalThis.__edit_touch.set(true)
 		assert.match(
 			Edit.render({ id: ID }).html,
 			/<textarea class="textarea[ "]/,
 			"a phone that asked for the raw door is in the raw door",
 		)
-		globalThis.__edit_phone.set(false)
+		globalThis.__edit_touch.set(false)
 		assert.match(
 			Edit.render({ id: ID }).html,
 			/<textarea class="textarea[ "]/,
@@ -734,7 +734,7 @@ test("the raw door is not gated by width — a phone opens the setting it asked 
 			"with the setting off, the field door is the one that opens",
 		)
 	} finally {
-		globalThis.__edit_phone.set(false)
+		globalThis.__edit_touch.set(false)
 	}
 })
 
@@ -882,7 +882,7 @@ test("a switch mid-sentence carries none of A's words into B, and A's land in A"
 })
 
 test("the preview pane is the device's explicit call — not the width's", () => {
-	// `explicit_preview` replaced `wants_preview || !$is_phone$`, which forced
+	// `explicit_preview` replaced `wants_preview || !$is_touch$`, which forced
 	// the pane open on a wide screen and shut on a phone without either asking
 	// (owner's ruling, 2026-09-25: the drawer's row is the backdoor from any
 	// device, and the width decides nothing). The pane is `display: none`
@@ -896,9 +896,9 @@ test("the preview pane is the device's explicit call — not the width's", () =>
 	const pane_up = () => /showing_preview/.test(pane_class())
 	try {
 		settings(false, false)
-		globalThis.__edit_phone.set(false)
+		globalThis.__edit_touch.set(false)
 		assert.equal(pane_up(), false, `a desktop that never asked shows no pane: ${pane_class()}`)
-		globalThis.__edit_phone.set(true)
+		globalThis.__edit_touch.set(true)
 		assert.equal(
 			pane_up(),
 			false,
@@ -911,10 +911,10 @@ test("the preview pane is the device's explicit call — not the width's", () =>
 		)
 		settings(false, true)
 		assert.equal(pane_up(), true, `a phone that asked for the pane gets it: ${pane_class()}`)
-		globalThis.__edit_phone.set(false)
+		globalThis.__edit_touch.set(false)
 		assert.equal(pane_up(), true, `and so does a desktop — the same setting: ${pane_class()}`)
 	} finally {
-		globalThis.__edit_phone.set(false)
+		globalThis.__edit_touch.set(false)
 	}
 })
 

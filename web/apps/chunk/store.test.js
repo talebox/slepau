@@ -19,7 +19,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { registerHooks } from "node:module"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { get } from "svelte/store"
 import { fields_of, patch_of, seed_of } from "./pages/fields.js"
 import { debounce_clear } from "../../common/utils/timeout.js"
@@ -47,7 +47,9 @@ class DeadSocket {
 globalThis.WebSocket = DeadSocket
 globalThis.window = {
 	location: { protocol: "http:", host: "test" },
-	matchMedia: () => ({ matches: false }),
+	// `is_touch$` listens for the query to change (a mouse plugged into a
+	// tablet), so the double has to answer the way a `MediaQueryList` does.
+	matchMedia: () => ({ matches: false, addEventListener() {} }),
 	addEventListener() {},
 }
 globalThis.addEventListener = () => {}
@@ -361,4 +363,53 @@ test("a draft retires when the box answers with the note's view (audit CH-5)", (
 	draft$.set(undefined)
 	draft_answered("riguh_habuf")
 	assert.equal(get(draft$), undefined)
+})
+
+// ── the two device questions, kept apart and named for what they ask ─────────
+
+const source = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8")
+
+/**
+ * **A width and a pointer are two questions, and a view that asks one must ask
+ * the right one** (owner, 2026-10-06: *I actually meant for this `$is_phone$`
+ * in well to mean (is touch device, nothing related to viewport size)*).
+ * `is_phone$` is the viewport — `Clock.svelte` asks it because its breakpoint
+ * really is a width — and `is_touch$` is the pointer question, in tavla's own
+ * words (`apps/tavla/lib/env.js::touch`). The bug this pins: the zone ink asked
+ * the width, so a narrow desktop window drew the finger's ink while its own
+ * stylesheet still revealed on hover *and* the editor stole focus on a tablet
+ * (which is a phone to a finger and not to a viewport).
+ */
+test("the width and the pointer are asked separately", () => {
+	const store = source("./store.js")
+	assert.match(
+		store,
+		/is_phone\$[\s\S]*?matchMedia\("\(min-width:768px\)"\)/,
+		"the width keeps its own store",
+	)
+	assert.match(
+		store,
+		/is_touch\$[\s\S]*?matchMedia\("\(hover: none\) and \(pointer: coarse\)"\)/,
+		"the pointer asks tavla's question, in its words",
+	)
+	assert.match(
+		store,
+		/is_touch\$[\s\S]*?q\.addEventListener\("change"/,
+		"a mouse plugged in is what flips it — a resize never would",
+	)
+	// A commented-out line asks nothing: the store's own words stand in this
+	// file's comments (`Well.svelte` quotes the owner's sentence), so the
+	// markup is read with its comments off.
+	const bare = (s) => s.replace(/<!--[\s\S]*?-->/g, "")
+	const well = bare(source("./pages/Well.svelte"))
+	assert.ok(well.includes("$is_touch$"), "the zone ink asks the pointer")
+	assert.ok(!well.includes("$is_phone$"), "…and never the width")
+	const edit = bare(source("./pages/Edit.svelte"))
+	assert.match(edit, /!get\(is_touch\$\)/, "so does the editor's focus")
+	assert.ok(!/get\(is_phone\$\)/.test(edit), "…and the width is gone from it")
+	assert.match(
+		source("./pages/Clock.svelte"),
+		/\$is_phone\$/,
+		"the width question stays where it really is a width",
+	)
 })

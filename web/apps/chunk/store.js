@@ -600,11 +600,31 @@ export const store = {
 			...o,
 		}
 	})(),
+	/** **The width, and nothing else.** This is a viewport question — is the
+	 *  window narrow enough that the app draws its one-column shape — and the
+	 *  name is the older word for it. **A finger is the other store**
+	 *  (`is_touch$`): a narrow desktop window is not a phone, and a tablet in
+	 *  landscape is, and a view that asks one of these must say which
+	 *  (`Clock.svelte` wants this one — its breakpoint is the same query). */
 	is_phone$: (() => {
 		const _is_phone = () => !window.matchMedia("(min-width:768px)").matches
 		const { subscribe, set } = writable(_is_phone())
 		addEventListener("resize", () => set(_is_phone()))
 		return { subscribe }
 	})(),
+	/** **A finger, never a width** — the house's touch question, in tavla's own
+	 *  words (`apps/tavla/lib/env.js::touch`): no hover and a coarse primary
+	 *  pointer, which is a phone or a tablet in the hand and *not* a narrow
+	 *  desktop window. It is what a view asks when the question is whether a
+	 *  finger can reveal something a mouse would hover, or whether putting the
+	 *  caret in a field pops a keyboard (`Well.svelte`'s zone ink,
+	 *  `Edit.svelte`'s focus). `change` is the honest signal: plugging a mouse
+	 *  into a tablet flips this and never fires `resize`. */
+	is_touch$: (() => {
+		const q = window.matchMedia("(hover: none) and (pointer: coarse)")
+		const { subscribe, set } = writable(q.matches)
+		q.addEventListener("change", (e) => set(e.matches))
+		return { subscribe }
+	})(),
 }
-export const { local_settings$, is_phone$ } = store
+export const { local_settings$, is_phone$, is_touch$ } = store

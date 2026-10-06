@@ -127,6 +127,7 @@ Always on (root + everything every screen drags in):
 Shared by several screens:
 - comps/ChunkCard.svelte — links: `BASE/conflicts`
 - comps/Receipts.svelte — socket: `views/trash` · links: `BASE/trash`
+- @utils/formatting.js — links: `/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k`, `/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k`
 
 ### Home.svelte — `home.html`
 
@@ -141,6 +142,7 @@ Routes:
 - store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `{resource}`, `user` · http: `GET /auth/user`
+- @utils/formatting.js — links: `/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k`, `/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k`
 - @utils/utils.js — http: `GET /auth/logout`
 
 ## emojis

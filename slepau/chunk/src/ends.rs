@@ -29,6 +29,7 @@ use crate::{
 	},
 	format::value_to_html,
 	serve::SERVICE,
+	socket::authored,
 };
 
 pub async fn chunks_get_id(
@@ -413,7 +414,10 @@ pub async fn chunks_put(
 	// looked to the caller like the service had died. Every other call site in
 	// the tree (`socket.rs`, `fed.rs`) already ignores it.
 	tx_r
-		.send(ResourceMessage::from(("chunks", users_to_notify)))
+		.send(authored(
+			ResourceMessage::from(("chunks", users_to_notify)),
+			&user_claims.user,
+		))
 		.ok();
 	log_actor_id("chunk_put", ip.0, &user_claims.user, id.inner().into());
 	// Notifies users which already have access, of the note's new content
@@ -430,11 +434,10 @@ pub async fn chunks_put(
 		));
 
 		tx_r
-			.send(ResourceMessage::from((
-				format!("chunks/{}", id).as_str(),
-				users,
-				&chunk,
-			)))
+			.send(authored(
+				ResourceMessage::from((format!("chunks/{}", id).as_str(), users, &chunk)),
+				&user_claims.user,
+			))
 			.ok();
 	}
 
@@ -456,7 +459,10 @@ pub async fn chunks_del(
 	});
 
 	tx_r
-		.send(ResourceMessage::from(("chunks", users_to_notify)))
+		.send(authored(
+			ResourceMessage::from(("chunks", users_to_notify)),
+			&user_claims.user,
+		))
 		.ok();
 
 	Ok(())
@@ -505,14 +511,16 @@ pub async fn history_restore(
 	let users = landed.chunk.access_users();
 	let view = ChunkView::from((&*landed.graph, &landed.chunk, user_claims.user.as_str()));
 	tx_r
-		.send(ResourceMessage::from((
-			format!("chunks/{id}").as_str(),
-			users,
-			&view,
-		)))
+		.send(authored(
+			ResourceMessage::from((format!("chunks/{id}").as_str(), users, &view)),
+			&user_claims.user,
+		))
 		.ok();
 	tx_r
-		.send(ResourceMessage::from(("chunks", landed.users_to_notify)))
+		.send(authored(
+			ResourceMessage::from(("chunks", landed.users_to_notify)),
+			&user_claims.user,
+		))
 		.ok();
 	Ok(())
 }
@@ -891,6 +899,60 @@ mod tests {
 		)
 		.await
 		.map(|_| ())
+	}
+
+	/// **The HTTP door names the writer too.** A note saved through
+	/// `chunks_put` is one person's act, so every ping it pushes carries that
+	/// person as `author` ([`crate::socket::authored`]) — the name
+	/// `common::push::news` drops before it wakes anybody. Without it the
+	/// writer's own phone is armed by their own hand, the bug the socket door
+	/// and this one shared.
+	#[tokio::test]
+	async fn the_http_door_names_the_writer() {
+		let (db, id_shared, _private) = test_setup();
+		let (tx_resource, mut rx) = tokio::sync::broadcast::channel::<ResourceMessage>(8);
+		let value = note("Public")
+			.under(id_shared)
+			.body("Hello again\n")
+			.share("public r");
+		chunks_put(
+			State(db.clone()),
+			Extension(user("john")),
+			State(tx_resource),
+			test_ip(),
+			Json(ChunkIn {
+				id: Some(id_shared),
+				value: value.value(),
+			}),
+		)
+		.await
+		.unwrap();
+
+		let mut view = None;
+		while let Ok(ping) = rx.try_recv() {
+			assert_eq!(
+				ping.author.as_deref(),
+				Some("john"),
+				"every ping a put pushes names the writer"
+			);
+			if ping.message.resource == format!("chunks/{id_shared}") {
+				view = Some(ping);
+			}
+		}
+		let view = view.expect("an edit pushes the note's new view");
+		match common::push::news(&view) {
+			Some(common::push::Audience::Users(users)) => {
+				assert!(
+					!users.contains("john"),
+					"the writer's own hand never wakes them"
+				);
+				assert!(
+					users.contains("public"),
+					"every other reader still hears it"
+				);
+			},
+			other => panic!("a person's write is news for the rest: {other:?}"),
+		}
 	}
 
 	/// **The HTTP door is strict too** (`docs/notes.md`, "Identity"). A write

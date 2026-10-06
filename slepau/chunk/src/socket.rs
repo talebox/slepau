@@ -694,9 +694,28 @@ fn root_id(hit: &Hit<'_, Chunk>) -> Result<Option<ChunkId>, String> {
 	hit.parse_opt("root", |v| format!("'{v}' is not a ChunkId"))
 }
 
+/// A ping that names the hand that caused it.
+///
+/// Every message chunk pushes about a person's *act* goes out through here,
+/// so [`ResourceMessage::author`] is that person and `common::push::news`
+/// leaves their own devices out of the wake — a note you wrote must not ring
+/// your phone. A ping the box makes for itself (a fold, an import, a heal)
+/// names nobody, is built without this, and stays that way: the box's own name
+/// is no registry row, so there is nobody to drop and nothing it owes a
+/// device.
+pub(crate) fn authored(message: ResourceMessage, author: &str) -> ResourceMessage {
+	let mut message = message;
+	message.author = Some(author.to_owned());
+	message
+}
+
 /// Tells everyone with access that a chunk's value moved: the diff for
 /// anyone holding the old value, the full view to refresh the rest, and a
 /// `chunks` ping for anyone whose access changed with it.
+///
+/// `user` is the hand that wrote it, and every ping below carries them as its
+/// `author` ([`authored`]) — the rule `common::push::news` reads, so the
+/// writer's own device is not rung for their own write.
 ///
 /// Runs after the write guard is gone; the view is built from the graph
 /// the write itself handed back (`Landed::graph`), so it is the state
@@ -721,30 +740,37 @@ fn broadcast_edit(
 	let users = landed.chunk.access_users();
 	// The diff's echo gets skipped (we already have the value),
 	// the full view does come back around to refresh everything else
-	ctx.notify(
+	ctx.notify(authored(
 		(
 			format!("chunks/{}/value/diff", id).as_str(),
 			users.clone(),
 			&landed.diff,
 		)
 			.into(),
-	);
+		user,
+	));
 	// Badged like any read: the echo that refreshes everyone else's copy
 	// must not be the one message that says a staged write is settled.
 	ctx
 		.tx_resource
-		.send(ResourceMessage::from((
-			format!("chunks/{}", id).as_str(),
-			users,
-			&ChunkView::from((&*landed.graph, &landed.chunk, user, ViewType::Edit))
-				.badge(badges),
-		)))
+		.send(authored(
+			ResourceMessage::from((
+				format!("chunks/{}", id).as_str(),
+				users,
+				&ChunkView::from((&*landed.graph, &landed.chunk, user, ViewType::Edit))
+					.badge(badges),
+			)),
+			user,
+		))
 		.ok();
 
 	if !landed.users_to_notify.is_empty() {
 		ctx
 			.tx_resource
-			.send(ResourceMessage::from(("chunks", landed.users_to_notify)))
+			.send(authored(
+				ResourceMessage::from(("chunks", landed.users_to_notify)),
+				user,
+			))
 			.ok();
 	}
 }
@@ -1153,7 +1179,10 @@ pub(crate) fn write_journaled(
 			Ok(Some(users_to_notify)) => {
 				ctx
 					.tx_resource
-					.send(ResourceMessage::from(("chunks", users_to_notify)))
+					.send(authored(
+						ResourceMessage::from(("chunks", users_to_notify)),
+						user,
+					))
 					.ok();
 				log_actor_id("chunk_put", ip.0, user, id.inner().into());
 				Ok(Journaled::Landed(record(
@@ -1241,7 +1270,7 @@ pub(crate) fn write_journaled(
 	}
 	ctx
 		.tx_resource
-		.send(ResourceMessage::from(("chunks", users)))
+		.send(authored(ResourceMessage::from(("chunks", users)), user))
 		.ok();
 
 	log_actor_id("chunk_conflict", ip.0, user, id.inner().into());
@@ -2879,6 +2908,43 @@ mod tests {
 
 		// Access didn't change, so no "chunks" list ping
 		assert!(rx.try_recv().is_err());
+	}
+
+	/// **A note carries the hand that wrote it.** `common::push::news` wakes
+	/// everyone a ping names but its `author`, so that rule only holds where
+	/// the emitter puts the writer on the wire. Chunk left `author` unset, so a
+	/// writer's own phone was armed by their own note and only the client hid
+	/// it — this pins the emit boundary the audit found open.
+	#[test]
+	fn a_persons_write_names_its_author() {
+		let (db, ctx, mut rx) = test_setup();
+		let id = seed_id(&db);
+		let m = SocketMessage {
+			resource: format!("chunks/{id}/value"),
+			value: Some(seeded().under(id).body("Hello :)\n").value()),
+			..Default::default()
+		};
+		dispatch(m, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+
+		// Both frames an edit pushes — the diff and the full view — are john's
+		// act, and the emitter has to name john on each.
+		for _ in 0..2 {
+			let ping = rx.try_recv().unwrap();
+			assert_eq!(
+				ping.author.as_deref(),
+				Some("john"),
+				"the writer must be the author on the wire"
+			);
+			match common::push::news(&ping) {
+				Some(common::push::Audience::Users(users)) => {
+					assert!(!users.contains("john"), "your own note never wakes you");
+					assert!(users.contains("nina"), "everyone else still hears it");
+				},
+				other => panic!("a person's write is news for the rest: {other:?}"),
+			}
+		}
 	}
 
 	/// The steps back over the socket: the list, one step's value, and a

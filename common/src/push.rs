@@ -446,7 +446,13 @@ async fn deliver(rows: Vec<Registration>, audience: &Audience) -> usize {
 /// and `None` here means `wake` is never called at all: no wake is armed for
 /// that endpoint, so the answer the write was waiting on is not held behind
 /// the write before it.
-fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
+///
+/// Public so a service's emit boundary can pin it: chunk's
+/// `socket::tests::a_persons_write_names_its_author` drives this over the
+/// very [`crate::socket::ResourceMessage`] its door puts on the wire, so the
+/// author carrying the writer is asserted where the ping is born, not only
+/// here.
+pub fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
 	let mut users = message.users.clone()?;
 	if let Some(author) = message.author.as_deref() {
 		users.remove(author);

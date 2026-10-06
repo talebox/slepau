@@ -67,6 +67,7 @@ use super::{
 	dbchunk::DBChunk,
 	def::DBData,
 	history::HistoryRow,
+	mark::ReadRow,
 	ops::{OpOutcome, RingRow},
 	view::CONFLICT_OF,
 };
@@ -89,8 +90,16 @@ const OP_RING: TableDefinition<&str, &[u8]> = TableDefinition::new("op_ring");
 const HISTORY: TableDefinition<u32, &[u8]> = TableDefinition::new("history");
 /// Each member's place (`super::mark`): a name, and the `modified` second
 /// they have read up to. A plain `u64`, not a JSON row — a mark is one
-/// number and has no shape to grow.
+/// number and has no shape to grow. **Never retyped**: redb stores a
+/// table's types, so changing this in place panics every existing spine.
+/// The per-note reads live beside it, in `reads`.
 const MARKS: TableDefinition<&str, u64> = TableDefinition::new("marks");
+/// Each member's read rows (`super::mark::Reads`): a name, and their own
+/// per-note read seconds as one JSON row — restated whole like
+/// `OP_RING`/`HISTORY`, not one row per note. A table this build added, so
+/// a spine written before it holds none and a *read* transaction cannot
+/// create one ([`table_or_empty`]).
+const READS: TableDefinition<&str, &[u8]> = TableDefinition::new("reads");
 
 /// Where the spine lives: [`common::home::spine`], i.e.
 /// `<home>/chunk.spine.redb` — flat in the box's home, where the box's live
@@ -112,6 +121,9 @@ pub struct Rows {
 	/// A member's whole mark row, restated after a move — never deleted,
 	/// because a mark only advances.
 	pub mark_put: Vec<(String, u64)>,
+	/// A member's whole read row, restated after a read that moved — never
+	/// deleted, because a read only advances.
+	pub read_put: Vec<(String, ReadRow)>,
 }
 
 impl Rows {
@@ -122,6 +134,7 @@ impl Rows {
 			&& self.history_put.is_empty()
 			&& self.history_del.is_empty()
 			&& self.mark_put.is_empty()
+			&& self.read_put.is_empty()
 	}
 
 	/// How many row changes this diff carries — the count `materialize`
@@ -133,6 +146,7 @@ impl Rows {
 			+ self.history_put.len()
 			+ self.ring_put.len()
 			+ self.mark_put.len()
+			+ self.read_put.len()
 	}
 }
 
@@ -192,6 +206,26 @@ pub enum Op {
 		/// A `modified` second of this box's clock (`super::mark`'s
 		/// compromise).
 		place: u64,
+	},
+	/// **A member opened a note** (`docs/notes.md`, "What is new for me"):
+	/// one read per (member, note), the value being the `modified` second
+	/// that member saw of *that note* — not the id alone, because a chunk
+	/// note is edited in place where a tavla node is immutable. Monotone
+	/// per note: the fold takes the highest second, and the door refuses
+	/// one at or before the held second before it lands, so a re-delivery
+	/// and a late arrival fold to the same read.
+	///
+	/// No `op_id` rides in the body: a read's own name is `(note, second)`
+	/// ([`crate::db::fold::op_id`]), and a member cannot open the same note
+	/// at the same second twice, so the pair is already unique.
+	Read {
+		/// The member the read belongs to — the fact's author, and never
+		/// anybody else's name on the door's lips.
+		user: String,
+		/// The note that was opened.
+		chunk: ChunkId,
+		/// The `modified` second of that note the member saw.
+		modified: u64,
 	},
 }
 
@@ -275,6 +309,13 @@ impl DBData {
 			Op::Mark { user, place } => {
 				self.marks.raise(user, *place);
 			},
+			Op::Read {
+				user,
+				chunk,
+				modified,
+			} => {
+				self.reads.raise(user, *chunk, *modified);
+			},
 		}
 	}
 }
@@ -321,6 +362,12 @@ impl Schema for ChunkSchema {
 		for (user, place) in &rows.mark_put {
 			marks.insert(user.as_str(), *place).map_err(|e| err(&e))?;
 		}
+		let mut reads = txn.open_table(READS).map_err(|e| err(&e))?;
+		for (user, row) in &rows.read_put {
+			reads
+				.insert(user.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		Ok(())
 	}
 
@@ -352,6 +399,12 @@ impl Schema for ChunkSchema {
 		for (user, place) in data.marks.rows() {
 			marks.insert(user.as_str(), *place).map_err(|e| err(&e))?;
 		}
+		let mut reads = txn.open_table(READS).map_err(|e| err(&e))?;
+		for (user, row) in data.reads.rows() {
+			reads
+				.insert(user.as_str(), json(row)?.as_slice())
+				.map_err(|e| err(&e))?;
+		}
 		let verify = [
 			(
 				"chunks",
@@ -373,6 +426,11 @@ impl Schema for ChunkSchema {
 				marks.len().map_err(|e| err(&e))?,
 				data.marks.rows().len(),
 			),
+			(
+				"reads",
+				reads.len().map_err(|e| err(&e))?,
+				data.reads.rows().len(),
+			),
 		];
 		for (table, got, expected) in verify {
 			if got != expected as u64 {
@@ -393,10 +451,13 @@ impl Schema for ChunkSchema {
 			txn.open_table(OP_RING).map_err(|e| err(&e))?,
 			txn.open_table(HISTORY).map_err(|e| err(&e))?,
 			table_or_empty(txn, MARKS).map_err(|e| err(&e))?,
+			table_or_empty(txn, READS).map_err(|e| err(&e))?,
 		)
 	}
 
-	fn tables() -> &'static [&'static str] { &["chunks", "op_ring", "history", "marks"] }
+	fn tables() -> &'static [&'static str] {
+		&["chunks", "op_ring", "history", "marks", "reads"]
+	}
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
@@ -406,6 +467,10 @@ impl Schema for ChunkSchema {
 			"history" => txn.open_table(HISTORY).map_err(|e| err(&e))?.len(),
 			"marks" => match table_or_empty(txn, MARKS).map_err(|e| err(&e))? {
 				Some(marks) => marks.len(),
+				None => Ok(0),
+			},
+			"reads" => match table_or_empty(txn, READS).map_err(|e| err(&e))? {
+				Some(reads) => reads.len(),
 				None => Ok(0),
 			},
 			_ => return Err(format!("chunk has no table named '{name}'")),
@@ -456,17 +521,19 @@ impl Schema for ChunkSchema {
 /// one ([`table_or_empty`]): `None` walks nothing, which is a box where
 /// nobody has marked anything yet. The write path always has one, because
 /// a write transaction creates what it opens.
-fn export_tables<C, R, H, M>(
+fn export_tables<C, R, H, M, E>(
 	chunks: C,
 	ring: R,
 	history: H,
 	marks: Option<M>,
+	reads: Option<E>,
 ) -> Result<DBData, String>
 where
 	C: ReadableTable<u32, &'static [u8]>,
 	R: ReadableTable<&'static str, &'static [u8]>,
 	H: ReadableTable<u32, &'static [u8]>,
 	M: ReadableTable<&'static str, u64>,
+	E: ReadableTable<&'static str, &'static [u8]>,
 {
 	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let mut data = DBData::default();
@@ -496,6 +563,15 @@ where
 			data.marks.set_row(k.value().to_owned(), v.value());
 		}
 	}
+	if let Some(reads) = reads {
+		for row in reads.range::<&str>(..).map_err(|e| err(&e))? {
+			let (k, v) = row.map_err(|e| err(&e))?;
+			data.reads.set_row(
+				k.value().to_owned(),
+				serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
+			);
+		}
+	}
 	Ok(data)
 }
 
@@ -508,6 +584,7 @@ fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
 		txn.open_table(OP_RING).map_err(|e| err(&e))?,
 		txn.open_table(HISTORY).map_err(|e| err(&e))?,
 		Some(txn.open_table(MARKS).map_err(|e| err(&e))?),
+		Some(txn.open_table(READS).map_err(|e| err(&e))?),
 	)
 }
 
@@ -542,9 +619,9 @@ pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
 	if facts.is_empty() {
 		return Ok(0);
 	}
-	let (ids, users, marked) = spoken_for(facts.iter().map(|fact| &fact.op));
+	let (ids, users, marked, read) = spoken_for(facts.iter().map(|fact| &fact.op));
 	let current = spine.export()?;
-	let rows = rows_against(&ids, &users, &marked, data, &current);
+	let rows = rows_against(&ids, &users, &marked, &read, data, &current);
 	let touched = rows.touched();
 	spine.try_commit(rows, vec![], ChunkSchema::SERVICE, true)?;
 	Ok(touched)
@@ -556,10 +633,16 @@ pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
 /// repair path from [`Spine::facts`].
 fn spoken_for<'a>(
 	ops: impl Iterator<Item = &'a Op>,
-) -> (BTreeSet<ChunkId>, BTreeSet<String>, BTreeSet<String>) {
+) -> (
+	BTreeSet<ChunkId>,
+	BTreeSet<String>,
+	BTreeSet<String>,
+	BTreeSet<String>,
+) {
 	let mut ids: BTreeSet<ChunkId> = BTreeSet::new();
 	let mut users: BTreeSet<String> = BTreeSet::new();
 	let mut marked: BTreeSet<String> = BTreeSet::new();
+	let mut read: BTreeSet<String> = BTreeSet::new();
 	for op in ops {
 		match op {
 			Op::ChunkSet { chunk, .. } => {
@@ -574,9 +657,12 @@ fn spoken_for<'a>(
 			Op::Mark { user, .. } => {
 				marked.insert(user.clone());
 			},
+			Op::Read { user, .. } => {
+				read.insert(user.clone());
+			},
 		}
 	}
-	(ids, users, marked)
+	(ids, users, marked, read)
 }
 
 /// The row diff that makes the state tables say what `data` says, against
@@ -587,6 +673,7 @@ fn rows_against(
 	ids: &BTreeSet<ChunkId>,
 	users: &BTreeSet<String>,
 	marked: &BTreeSet<String>,
+	read: &BTreeSet<String>,
 	data: &DBData,
 	current: &DBData,
 ) -> Rows {
@@ -644,6 +731,13 @@ fn rows_against(
 			rows.mark_put.push((user.clone(), place));
 		}
 	}
+	// A read only advances too: restate the member's whole row, never
+	// delete it.
+	for user in read {
+		if let Some(row) = data.reads.of(user) {
+			rows.read_put.push((user.clone(), row.clone()));
+		}
+	}
 	rows
 }
 
@@ -659,9 +753,9 @@ fn rows_for(
 	data: &DBData,
 ) -> Result<Rows, String> {
 	let entries = Spine::oplog_since_txn(txn, 0, usize::MAX)?;
-	let (ids, users, marked) = spoken_for(entries.iter().map(|entry| &entry.op));
+	let (ids, users, marked, read) = spoken_for(entries.iter().map(|entry| &entry.op));
 	let current = export_txn(txn)?;
-	Ok(rows_against(&ids, &users, &marked, data, &current))
+	Ok(rows_against(&ids, &users, &marked, &read, data, &current))
 }
 
 /// **The union receiver's one call**: adopt the facts, fold them, and make
@@ -908,6 +1002,10 @@ mod tests {
 			.unwrap();
 		db.op_record("nina", "babab_dabab", outcome());
 		db.op_record("anna", "lusab_babad", outcome());
+		assert!(
+			db.read_note("nina", edited, 123),
+			"a read rides the log like any other fact"
+		);
 		let doomed = ids_of(&db, "nina")
 			.into_iter()
 			.find(|id| *id != edited)
@@ -969,6 +1067,73 @@ mod tests {
 			op_id: op_id.into(),
 			base,
 		})
+	}
+
+	/// **A read that does not move writes no fact.** The monotone check is
+	/// [`Reads::raise`](super::super::mark::Reads::raise)'s, not the door's,
+	/// so the fold holds the same rule a replay walks through; the fact
+	/// follows only on a move, and a re-delivery costs a lookup.
+	#[test]
+	fn a_read_that_does_not_move_writes_no_fact() {
+		let dir = tmp("read_noop");
+		let mut db = DB::default();
+		adopt(&mut db, spine_at(&dir));
+		let fixture = crate::test_env::note("Notes");
+		let id = fixture.id();
+		db.set_chunk(fixture.chunk("anna"), "anna").unwrap();
+		let spine = db.spine().unwrap();
+		let before = spine.oplog_end();
+
+		assert!(db.read_note("anna", id, 100), "the first read lands");
+		assert_eq!(spine.oplog_end(), before + 1, "a move is one fact");
+		assert!(
+			!db.read_note("anna", id, 100),
+			"the second already held is a no-op"
+		);
+		assert_eq!(spine.oplog_end(), before + 1, "a no-op writes no fact");
+		assert!(!db.read_note("anna", id, 50), "a rewind is a no-op");
+		assert_eq!(spine.oplog_end(), before + 1);
+
+		// …and the read it wrote rides the spine back on the next boot.
+		drop(spine);
+		drop(db);
+		let reloaded = load(spine_at(&dir));
+		assert_eq!(
+			reloaded
+				.reads_of("anna")
+				.and_then(|r| r.get(&id.to_quint()).copied()),
+			Some(100),
+			"the read rode the spine"
+		);
+	}
+
+	/// **The new `reads` table is read as empty on a spine that predates it**
+	/// — the [`table_or_empty`] path. A live spine written before this build
+	/// holds no `reads`, and a *read* transaction cannot create one; the box
+	/// must boot and answer "nothing read" rather than panic (the class of
+	/// bug `7d64a046` fixed for `marks`).
+	#[test]
+	fn a_spine_without_its_reads_table_reads_them_as_empty() {
+		let dir = tmp("no_reads");
+		let path = dir.join("chunk.spine.redb");
+		// A spine this build already had, minus `reads`.
+		{
+			let db = redb::Database::create(&path).unwrap();
+			let txn = db.begin_write().unwrap();
+			txn.open_table(CHUNKS).unwrap();
+			txn.open_table(OP_RING).unwrap();
+			txn.open_table(HISTORY).unwrap();
+			txn.open_table(MARKS).unwrap();
+			txn.commit().unwrap();
+		}
+		let spine = Spine::open(&path).unwrap();
+		let data = spine.export().expect("a missing `reads` is zero rows");
+		assert!(data.reads.is_empty(), "an absent table reads as no rows");
+		assert_eq!(
+			spine.ls().unwrap().into_iter().find(|(n, _)| n == "reads"),
+			Some(("reads".to_string(), 0)),
+			"`ls` counts it zero, not a failure"
+		);
 	}
 
 	/// **The `history` table is part of the shape a current box writes.**

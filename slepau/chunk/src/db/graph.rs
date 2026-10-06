@@ -71,6 +71,7 @@ use super::{
 	DBMap, GraphView,
 	chunk::{Chunk, ChunkId},
 	dbchunk::DBChunk,
+	mark::ReadState,
 	user_access::UserAccess,
 };
 
@@ -415,6 +416,45 @@ impl Graph {
 			}
 		}
 		newest
+	}
+
+	/// **Whether `id`, or anything below it, is past what this member has
+	/// read** — the row's own `unread` (`db/view.rs::ChunkView`).
+	///
+	/// The *walk* is [`modified_dynamic`](Self::modified_dynamic)'s: down
+	/// through children `ua` may see, once each. The *judgement* is per
+	/// note, though: each is past what the member read of **that** note
+	/// ([`ReadState::floor`]), not past one number for the whole island.
+	/// That is the fix the owner's ruling asks for — opening a parent
+	/// leaves every child it drew untouched, because a child has its own
+	/// row, and two notes in one second cannot shadow one another.
+	///
+	/// A row answers for itself and its descendants and nobody above it
+	/// (`slepau/tavla/src/conversation/view.rs::unread`'s shape): an
+	/// ancestor's read is not this row's, and a note the member may not
+	/// read is filtered by `visible` and so never counted.
+	pub fn unread(&self, id: ChunkId, ua: &UserAccess, reads: &ReadState) -> bool {
+		let Some(root) = self.visible(id, Some(ua)) else {
+			return false;
+		};
+		if root.chunk().modified > reads.floor(id) {
+			return true;
+		}
+		let mut seen = HashSet::from([id]);
+		let mut stack = vec![id];
+		while let Some(id) = stack.pop() {
+			for child_id in self.children.get(&id).into_iter().flatten() {
+				if let Some(child) = self.visible(*child_id, Some(ua))
+					&& seen.insert(*child_id)
+				{
+					if child.chunk().modified > reads.floor(*child_id) {
+						return true;
+					}
+					stack.push(*child_id);
+				}
+			}
+		}
+		false
 	}
 
 	/// The computed props a view carries beside the extracted ones

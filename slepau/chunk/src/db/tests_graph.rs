@@ -24,7 +24,9 @@ use serde_json::json;
 use super::{DB, def::DBData, graph::Graph};
 use crate::{
 	db::{
-		chunk::ChunkId,
+		chunk::{Chunk, ChunkId},
+		mark::{ReadState, Reads},
+		user_access::UserAccess,
 		view::{ChunkView, ViewType},
 	},
 	test_env::{Fixture, note},
@@ -402,5 +404,214 @@ fn a_cut_loop_lets_body_edits_and_restores_land_and_stays_cut() {
 		(parents(&db, a), parents(&db, b)),
 		(0, 1),
 		"the refusal changed nothing"
+	);
+}
+
+// ── the read is per note (docs/notes.md, "What is new for me") ──────────
+//
+// The rule the owner's ruling pins: listing a note is not reading it, only
+// opening it is, and a note is judged by its own id against the second that
+// member saw of *that* note — never against one island-wide watermark.
+
+/// A note with a hand-set clock and owner — the fixture reads `get_secs()`
+/// once at birth, and these cells need two notes in one second, an edit
+/// after a read, and a note a member may not read.
+fn stamped(
+	id: ChunkId,
+	title: &str,
+	modified: u64,
+	owner: &str,
+	parents: &[ChunkId],
+) -> Chunk {
+	let fixture = note(title).under(id).parents(parents);
+	Chunk {
+		id,
+		value: fixture.value(),
+		owner: owner.into(),
+		created: modified,
+		modified,
+	}
+}
+
+/// A DB holding exactly those notes.
+fn world(chunks: Vec<Chunk>) -> DB {
+	DB::from(DBData {
+		chunks,
+		..Default::default()
+	})
+}
+
+/// One row as the socket builds it, with `reads` riding.
+fn row(db: &DB, id: ChunkId, user: &str, kind: ViewType, reads: &ReadState) -> ChunkView {
+	ChunkView::from((
+		&**db,
+		&db.get_chunk(id, user).unwrap(),
+		user,
+		kind,
+		Some(reads),
+	))
+}
+
+/// **The owner's exact scenario, closed**: two notes shared in one second,
+/// and reading one no longer hides the other. A whole-island `u64` mark
+/// could name only one second, so opening the newer raised the place past
+/// its sibling and the sibling was missed for ever.
+#[test]
+fn two_notes_in_one_second_read_one_leaves_the_other_unread() {
+	let (p, a, b) = (
+		ChunkId::from(201u32),
+		ChunkId::from(202u32),
+		ChunkId::from(203u32),
+	);
+	let db = world(vec![
+		stamped(p, "P", 100, "john", &[]),
+		stamped(a, "A", 100, "john", &[p]),
+		stamped(b, "B", 100, "john", &[p]),
+	]);
+	let ua: UserAccess = "john".into();
+	let mut reads = Reads::default();
+	assert!(
+		reads.raise("john", a, 100),
+		"john opened A, at the second both share"
+	);
+	let state = reads.state("john", None);
+	assert!(!db.unread(a, &ua, &state), "the note john opened is read");
+	assert!(
+		db.unread(b, &ua, &state),
+		"the one he did not is still unread — the own-island second can't hide it"
+	);
+	assert!(
+		db.unread(p, &ua, &state),
+		"the parent still reports an unread descendant"
+	);
+}
+
+/// **Listing a note is not reading it.** Opening the parent leaves every
+/// child it drew unread, and only opening the child clears it — the other
+/// half of the owner's ruling.
+#[test]
+fn opening_the_parent_leaves_the_child_unread_and_opening_the_child_clears_it() {
+	let (p, c) = (ChunkId::from(211u32), ChunkId::from(212u32));
+	let db = world(vec![
+		stamped(p, "P", 50, "john", &[]),
+		stamped(c, "C", 100, "john", &[p]),
+	]);
+	let ua: UserAccess = "john".into();
+	let mut reads = Reads::default();
+	assert!(reads.raise("john", p, 50), "the parent was opened");
+	let state = reads.state("john", None);
+	assert!(
+		db.unread(c, &ua, &state),
+		"the child is still unread after the parent was opened"
+	);
+	assert!(db.unread(p, &ua, &state), "and the parent's row says so");
+	assert!(reads.raise("john", c, 100), "the child was opened");
+	let state = reads.state("john", None);
+	assert!(!db.unread(c, &ua, &state));
+	assert!(!db.unread(p, &ua, &state), "the subtree is clean now");
+}
+
+/// **A note edited after being read is unread again** — the whole reason a
+/// read's value is the second seen and not the id alone: a chunk note is
+/// edited in place, where a tavla node is immutable.
+#[test]
+fn a_note_edited_after_being_read_is_unread_again() {
+	let x = ChunkId::from(221u32);
+	let ua: UserAccess = "john".into();
+	let mut reads = Reads::default();
+	reads.raise("john", x, 100);
+	let state = reads.state("john", None);
+	let before = world(vec![stamped(x, "X", 100, "john", &[])]);
+	assert!(!before.unread(x, &ua, &state), "read at the second seen");
+	let after = world(vec![stamped(x, "X", 200, "john", &[])]);
+	assert!(
+		after.unread(x, &ua, &state),
+		"an edit after the read bolds it again"
+	);
+}
+
+/// **The `well`/`notes` row answers for its whole subtree** — `true` for a
+/// parent with an unread descendant, `false` for a clean one — and absent
+/// when no member's read state rides the view (a shared echo).
+#[test]
+fn a_row_is_unread_for_a_parent_with_an_unread_descendant() {
+	let (p, c) = (ChunkId::from(231u32), ChunkId::from(232u32));
+	let db = world(vec![
+		stamped(p, "P", 50, "john", &[]),
+		stamped(c, "C", 100, "john", &[p]),
+	]);
+	let mut reads = Reads::default();
+	reads.raise("john", p, 50);
+	let state = reads.state("john", None);
+	assert_eq!(
+		row(&db, p, "john", ViewType::Well, &state).unread,
+		Some(true),
+		"the well row has news below it"
+	);
+	assert_eq!(
+		row(&db, p, "john", ViewType::Notes, &state).unread,
+		Some(true),
+		"and so does the notes row home's gear folds"
+	);
+	assert_eq!(
+		row(&db, c, "john", ViewType::Well, &state).unread,
+		Some(true),
+		"the child itself is unread"
+	);
+	assert_eq!(
+		row(&db, c, "john", ViewType::Edit, &state).unread,
+		Some(true),
+		"opening it is what clears it, so the editor row says unread"
+	);
+
+	reads.raise("john", c, 100);
+	let state = reads.state("john", None);
+	assert_eq!(
+		row(&db, p, "john", ViewType::Well, &state).unread,
+		Some(false),
+		"a clean subtree is false"
+	);
+	assert_eq!(
+		row(&db, c, "john", ViewType::Notes, &state).unread,
+		Some(false)
+	);
+	// No read state rides a shared echo: absent, not `false`.
+	assert_eq!(
+		ChunkView::from((
+			&*db,
+			&db.get_chunk(p, "john").unwrap(),
+			"john",
+			ViewType::Well,
+		))
+		.unread,
+		None
+	);
+}
+
+/// **A note the member may not read is never counted** — the walk is
+/// permission-filtered like every other view field, so an unreadable
+/// descendant cannot make its parent look unread, and the note itself
+/// answers `false` asked of a member who cannot open it.
+#[test]
+fn a_note_the_member_may_not_read_is_never_counted() {
+	let (p, c) = (ChunkId::from(241u32), ChunkId::from(242u32));
+	// C is anna's, shared with nobody; p is john's and names C as a child.
+	let db = world(vec![
+		stamped(p, "P", 50, "john", &[]),
+		stamped(c, "C", 9999, "anna", &[p]),
+	]);
+	let ua: UserAccess = "john".into();
+	// john has opened p, so p itself is read; only the filtered child could
+	// make it look unread, and it must not.
+	let mut reads = Reads::default();
+	reads.raise("john", p, 50);
+	let state = reads.state("john", None);
+	assert!(
+		!db.unread(p, &ua, &state),
+		"a descendant john may not read is not counted"
+	);
+	assert!(
+		!db.unread(c, &ua, &state),
+		"nor is the note itself, asked of john"
 	);
 }

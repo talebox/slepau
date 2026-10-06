@@ -8,6 +8,7 @@ use super::{
 	chunk,
 	dbchunk::DBChunk,
 	graph::Graph,
+	mark::ReadState,
 	user_access::{Access, UserAccess},
 };
 
@@ -73,6 +74,18 @@ pub struct ChunkView {
 	/// prop-less Notes view has to be able to badge one in place.
 	#[serde(skip_serializing_if = "not")]
 	pub staged: bool,
+
+	/// **Is there anything here the member has not opened?** `true` iff this
+	/// note, or anything below it, is past what *this member* has read —
+	/// judged per note ([`Graph::unread`], [`ReadState`]), because only
+	/// opening a note (the editor) is a read, not listing it
+	/// (`docs/notes.md`, "What is new for me").
+	///
+	/// `None` where no member's read state rides the view — a public page, a
+	/// shared `chunks/<id>` echo to a room: absent, not `false`, so a client
+	/// is never told "read" about a member whose rows were not consulted.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub unread: Option<bool>,
 }
 
 /// `skip_serializing_if` wants a predicate over a reference; `bool`'s own
@@ -127,12 +140,31 @@ fn excerpt(text: &str) -> String {
 
 /// A view of one note, read against the snapshot its links and counts
 /// come from — no lock held, see `graph`'s module doc.
+///
+/// The bare tuple carries no member's read state, so `unread` is absent:
+/// this is the shape a shared `chunks/<id>` echo and an old call site use.
 impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
+	fn from(t: (&Graph, &Arc<DBChunk>, &str, ViewType)) -> Self {
+		Self::from((t.0, t.1, t.2, t.3, None))
+	}
+}
+
+/// A view with the reader's read state: every row answers for its own
+/// `unread` ([`Graph::unread`]). One `ReadState` is taken per listing and
+/// passed by reference to every row.
+impl From<(&Graph, &Arc<DBChunk>, &str, ViewType, Option<&ReadState>)> for ChunkView {
 	fn from(
-		(graph, db_chunk, user, view_type): (&Graph, &Arc<DBChunk>, &str, ViewType),
+		(graph, db_chunk, user, view_type, reads): (
+			&Graph,
+			&Arc<DBChunk>,
+			&str,
+			ViewType,
+			Option<&ReadState>,
+		),
 	) -> Self {
 		let id = db_chunk.chunk().id;
 		let ua: UserAccess = user.into();
+		let unread = reads.map(|reads| graph.unread(id, &ua, reads));
 		let conflict_of = db_chunk
 			.get_prop::<String>(CONFLICT_OF)
 			.and_then(|v| v.trim().parse().ok());
@@ -169,6 +201,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 						.filter(|a| a != &Access::Owner),
 					value_hash: None,
 					conflict_of,
+					unread,
 					staged: false,
 				},
 				ViewType::Graph => Self {
@@ -183,6 +216,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 					parents: Some(graph.parents(id, Some(&ua)).len()),
 					children: Some(graph.children(id, Some(&ua)).len()),
 					conflict_of,
+					unread,
 					..Default::default()
 				},
 				ViewType::Notes => Self {
@@ -196,6 +230,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 						.highest_access(user)
 						.filter(|a| a != &Access::Owner),
 					conflict_of,
+					unread,
 					..Default::default()
 				},
 				ViewType::Edit => Self {
@@ -215,6 +250,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 					modified: Some(db_chunk.chunk().modified),
 					created: Some(db_chunk.chunk().created),
 					conflict_of,
+					unread,
 					..Default::default()
 				},
 			}
@@ -223,7 +259,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType)> for ChunkView {
 }
 impl From<(&Graph, &Arc<DBChunk>, &str)> for ChunkView {
 	fn from((graph, db_chunk, user): (&Graph, &Arc<DBChunk>, &str)) -> Self {
-		Self::from((graph, db_chunk, user, ViewType::Edit))
+		Self::from((graph, db_chunk, user, ViewType::Edit, None))
 	}
 }
 

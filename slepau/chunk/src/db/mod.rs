@@ -12,7 +12,12 @@ use serde_json::Value;
 
 pub type DBMap<K, V> = BTreeMap<K, V>;
 
-use self::{graph::Graph, history::History, mark::Marks, ops::OpRing};
+use self::{
+	graph::Graph,
+	history::History,
+	mark::{Marks, Reads},
+	ops::OpRing,
+};
 
 /// Graphview allows for a tree structure to be represented
 /// - If there's a GraphView, there's a value
@@ -47,8 +52,14 @@ pub struct DB {
 	history: History,
 	/// Each member's place: how far they have read, one row per member
 	/// ([`mark::Marks`]). The member's own — `since` reads it, and no
-	/// other view does.
+	/// other view does. It is the legacy floor now: a note with no
+	/// [`reads`](Self::reads) row for it is judged against this place.
 	marks: Marks,
+	/// Each member's read rows: one read per (member, note), the `modified`
+	/// second they saw of that note ([`mark::Reads`]). The member's own —
+	/// the `unread` field and `views/mark` read it, and no other member's
+	/// view does.
+	reads: Reads,
 	/// redb write-through (docs/persistence.md, step 3) — `None` is the
 	/// unit tests' DB.
 	spine: Option<Arc<spine::Spine>>,

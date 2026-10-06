@@ -4,8 +4,9 @@
 	import { slide, fade } from "svelte/transition";
 	import { flip } from "svelte/animate";
 	import { navigate } from "routing";
-	import { actions, db, editing_id$, marks } from "../store";
+	import { actions, db, editing_id$, local_settings$, marks } from "../store";
 	import { in_front, read_place } from "../read";
+	import { scaffold_ink } from "../scaffold";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import * as s from "./Well.module.scss";
 	import Chunks from "../comps/Chunks.svelte";
@@ -95,6 +96,21 @@
 
 	setContext("view_type", "well");
 	// ^^^^ This is Common to Views ^^^^
+
+	// ── The cards' two zones, and their own retirement ──────────────────
+	// **The ink each half draws its icon with** (`../scaffold`): how much is
+	// left after this device's uses of it. A device that has never used a
+	// zone draws the fresh ink; the tenth use of one takes its icon away.
+	$: edit_ink = scaffold_ink($local_settings$.scaffold_edit);
+	$: children_ink = scaffold_ink($local_settings$.scaffold_children);
+
+	/** **One use of a zone** — the whole of the counter's wiring; the curve
+	 *  is `scaffold.js`'s. Written through the settings store, so the tally
+	 *  persists on this device and nowhere else. What it does *not* count: a
+	 *  link resolved from inside a note, a keyboard path, a navigation not
+	 *  made by this click (the zones are the only callers). */
+	const use_zone = (key) =>
+		local_settings$.update((s) => ({ ...s, [key]: (s[key] ?? 0) + 1 }));
 </script>
 
 <svelte:window on:focus={sync_front} on:blur={sync_front} />
@@ -151,15 +167,45 @@
 						<div
 							class={s.left}
 							on:click|stopPropagation={() => {
+								use_zone("scaffold_edit");
 								$editing_id$ = chunk.id;
 							}}
-						/>
+						>
+							<!-- The pencil: this half opens the note in the editor.
+							     `scaffold_ink` dims it use by use, and at ten it is
+							     gone (`../scaffold`). -->
+							<svg
+								aria-hidden="true"
+								fill="currentColor"
+								viewBox="0 0 16 16"
+								style:opacity={edit_ink}
+							>
+								<path
+									d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"
+								/>
+							</svg>
+						</div>
 						<div
 							class={s.right}
 							on:click|stopPropagation={() => {
+								use_zone("scaffold_children");
 								navigate(chunk.id);
 							}}
-						/>
+						>
+							<!-- The children glyph: a dash with three dots under it,
+							     as the owner drew it. It retires like the pencil. -->
+							<svg
+								aria-hidden="true"
+								fill="currentColor"
+								viewBox="0 0 16 16"
+								style:opacity={children_ink}
+							>
+								<path d="M2 4.6h12v1.2H2z" />
+								<circle cx="3.6" cy="10.4" r="1.2" />
+								<circle cx="8" cy="10.4" r="1.2" />
+								<circle cx="12.4" cy="10.4" r="1.2" />
+							</svg>
+						</div>
 					{/if}
 				</div>
 			</Chunks>

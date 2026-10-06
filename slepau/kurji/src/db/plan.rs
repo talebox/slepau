@@ -979,9 +979,10 @@ const STANDIN_STAGE_PIXELS: u64 = 1000 * 1000;
 /// answer?" and keeps its quality floor. This asks "what's the best rung that
 /// exists right now?", where anything beats a blank stage — so the floor is
 /// dropped, and even the raster format may differ (the served content-type is
-/// sniffed from the bytes). What may never differ is *content*: the transform
-/// tuple must match exactly, and cross-family (a waveform for a video) is
-/// nonsense.
+/// sniffed from the bytes) — *unless the ask named its type strictly*, in
+/// which case only that exact type qualifies. What may never differ is
+/// *content*: the transform tuple must match exactly, and cross-family (a
+/// waveform for a video) is nonsense.
 pub fn standin(
 	meta: &FileMeta,
 	request: &Version,
@@ -996,7 +997,20 @@ pub fn standin(
 	{
 		return None;
 	}
-	let target = effective._type.as_deref().unwrap_or(meta._type.as_ref());
+	// Strictness belongs to the *ask*, and it must not evaporate on the way
+	// here: `normalize` drops a type equal to the source's own — and `strict`
+	// with it, since nothing is left to qualify — which would otherwise let a
+	// sibling format (a webp rung of the same transform) stand in for a strict
+	// same-type ask. The rung that answers has to be the format that was asked,
+	// not the one normalize collapsed the ask to.
+	let strict_type = if request.strict {
+		request._type.as_deref()
+	} else {
+		None
+	};
+	let target = strict_type
+		.or(effective._type.as_deref())
+		.unwrap_or(meta._type.as_ref());
 	let family = target.split('/').next().unwrap_or_default();
 	let mut best: Option<(u64, &VersionString)> = None;
 	for (key, info) in versions {
@@ -1017,7 +1031,7 @@ pub fn standin(
 		}
 		// A strict ask wants the format, today included: nothing of another
 		// type stands in for it
-		if effective.strict && info.meta._type.as_ref() != target {
+		if strict_type.is_some() && info.meta._type.as_ref() != target {
 			continue;
 		}
 		// Never *bigger* than asked: a stand-in that outweighs the answer on
@@ -1038,10 +1052,13 @@ pub fn standin(
 	// No rung at all. The original itself then, when a browser could render
 	// it as-is: same content (no transform), a raster it decodes natively,
 	// asked at stage size, and light enough that "now" stays true on the wire.
-	// A strict ask has already dropped `type` when the original is that
-	// type, so with it still set the original is the wrong answer.
+	// A strict ask accepts it only when the original *is* the type it named —
+	// a strict jpeg ask is answered by a jpeg original, never a webp one —
+	// while a plain ask keeps the sibling-format fallback the gallery relies
+	// on.
+	let original_is_asked = strict_type.is_none_or(|t| meta._type.as_ref() == t);
 	(!effective.has_transform()
-		&& !effective.strict
+		&& original_is_asked
 		&& family == "image"
 		&& WEB_SAFE_RASTERS.contains(&meta._type.as_ref())
 		&& meta.size <= STANDIN_WIRE_CAP
@@ -1508,6 +1525,68 @@ mod test {
 			)
 			.is_none()
 		);
+	}
+
+	/// The stand-in answers the *ask*, not the key `normalize` collapsed it to:
+	/// a strict jpeg ask on a jpeg source still wants jpeg, so the box's own
+	/// webp rungs — the ones its policy pre-warms (`db::INITIAL_VERSIONS`) — must
+	/// not stand in for it. A plain ask keeps the sibling-format fallback the
+	/// gallery's display URL relies on.
+	#[test]
+	fn a_strict_ask_never_takes_a_sibling_rung() {
+		let jpeg = raster_meta(2000, 1000, "image/jpeg");
+		let ask = request("max=1000_2&type=image/jpeg&strict=1");
+
+		// No rung at all: the original *is* the jpeg the ask named
+		assert!(matches!(
+			standin(&jpeg, &ask, &Default::default()),
+			Some(Standin::Original)
+		));
+
+		let mut webp_only = HashMap::new();
+		webp_only.insert(
+			VersionString::from("type=image/webp&max=1000_2"),
+			raster_artifact("image/webp", 1000, 500),
+		);
+		// A webp rung of the same transform is another format: it doesn't stand
+		// in, and the jpeg original does
+		assert!(matches!(
+			standin(&jpeg, &ask, &webp_only),
+			Some(Standin::Original)
+		));
+
+		// A real jpeg rung does, and beats the original
+		let mut with_jpeg = webp_only.clone();
+		with_jpeg.insert(
+			VersionString::from("max=500_2&type=image/jpeg"),
+			raster_artifact("image/jpeg", 500, 250),
+		);
+		assert!(matches!(
+			standin(&jpeg, &ask, &with_jpeg),
+			Some(Standin::Artifact(k)) if k.0 == "max=500_2&type=image/jpeg"
+		));
+
+		// A webp source is the case the strict flag already covered: the jpeg
+		// rung stands in, the source's own webp format never does
+		let webp = raster_meta(2000, 1000, "image/webp");
+		assert!(matches!(
+			standin(&webp, &ask, &with_jpeg),
+			Some(Standin::Artifact(k)) if k.0 == "max=500_2&type=image/jpeg"
+		));
+
+		// The plain ask still takes the sibling: the gallery asks every media
+		// for webp, and a jpeg source answers it with its own rung
+		assert!(matches!(
+			standin(
+				&jpeg,
+				&request("type=image/webp&max=1000_2"),
+				&HashMap::from([(
+					VersionString::from("max=1000_2&type=image/jpeg"),
+					raster_artifact("image/jpeg", 1000, 500),
+				)])
+			),
+			Some(Standin::Artifact(k)) if k.0 == "max=1000_2&type=image/jpeg"
+		));
 	}
 
 	#[test]

@@ -273,7 +273,12 @@ impl DB {
 		match self.resolve(_ref) {
 			// A build that hasn't happened yet is the one answer the planner
 			// leaves to this door: the ladder's stand-in, or the cue to queue.
-			ReadResolved::NeedsBuild(_ref) => self.build_or_standin(_ref),
+			// The key is the planner's own normalized one; the *ask* rides
+			// beside it, because the stand-in answers the ask — a strict jpeg
+			// request must not be handed a webp rung `normalize` collapsed the
+			// key away from (`normalize` drops a same-format `type`, and
+			// `strict` with it).
+			ReadResolved::NeedsBuild(key) => self.build_or_standin(key, _ref),
 			// Everything else is already this shape — the file with the row's
 			// own metadata, or the sentence that rides along ("No converter for
 			// 'application/pdf' on this server." is a deterministic 400 about
@@ -287,21 +292,30 @@ impl DB {
 	/// already-built rung of the same family stands in *now* (never a
 	/// final answer, so nothing caches it for a year), otherwise the
 	/// caller is told to queue the real thing.
-	fn build_or_standin(&self, _ref: VersionReference) -> ReadResolved {
+	///
+	/// `key` is the planner's normalized reference — what gets queued and
+	/// priced. `ask` is the request as it arrived, and the stand-in is chosen
+	/// against *it*: `normalize` drops a same-format `type` from the key, so
+	/// only the ask still knows a strict request wants its own format.
+	fn build_or_standin(
+		&self,
+		key: VersionReference,
+		ask: &VersionReference,
+	) -> ReadResolved {
 		// The row rides along everywhere but here: a stand-in served from
 		// this door always carries an `x-upgrade-eta`, and nginx drops that
 		// header across an internal redirect — so `ends.rs` never offloads
 		// one, and the type it would have saved an open on is a type it
 		// reads off the bytes it is streaming anyway.
-		match self.standin_path(&_ref) {
+		match self.standin_path(ask) {
 			Some((path, _meta)) => {
-				let eta = self.build_eta(_ref.id, &_ref.version);
+				let eta = self.build_eta(key.id, &key.version);
 				// The reference rides along: serving a rung is only half the
 				// answer, and the caller can't rebuild this key from its own
 				// request — it is the planner's normalized one (amendment 1).
-				ReadResolved::StandIn(path, eta.max(0.).ceil() as u64, _ref)
+				ReadResolved::StandIn(path, eta.max(0.).ceil() as u64, key)
 			},
-			None => ReadResolved::NeedsBuild(_ref),
+			None => ReadResolved::NeedsBuild(key),
 		}
 	}
 
@@ -327,7 +341,9 @@ impl DB {
 			// whose original no element can render (an svg or a camera raw —
 			// the kinds whose default *is* a render), an already-built rung is
 			// an answer and the original is not.
-			ReadResolved::NeedsBuild(_ref) => (self.build_or_standin(_ref), false),
+			ReadResolved::NeedsBuild(_ref) => {
+				(self.build_or_standin(_ref.clone(), &_ref), false)
+			},
 			// `resolve` never stands in for anything; were one to arrive its
 			// rung would be no more final than a queued build.
 			answer @ ReadResolved::StandIn(..) => (answer, false),
@@ -505,15 +521,17 @@ impl DB {
 			version.to_owned()
 		};
 
-		match self.resolve(&(id, wanted).into()) {
+		let ask: VersionReference = (id, wanted).into();
+		match self.resolve(&ask) {
 			ReadResolved::Serve(path, meta) => Ok((path, true, Some(meta))),
 			ReadResolved::Failed(e) => Err(e),
 			// The one branch that matters: not built, and we won't build it.
 			// A rung that already exists still beats the heavyweight original
 			// (`resolve` never stands in for a build — the same answer if it
-			// ever did).
-			ReadResolved::NeedsBuild(_ref) | ReadResolved::StandIn(_, _, _ref) => {
-				Ok(match self.standin_path(&_ref) {
+			// ever did). The stand-in answers the *ask*, so a strict request
+			// still gets its own format even though `resolve` keyed it away.
+			ReadResolved::NeedsBuild(_) | ReadResolved::StandIn(..) => {
+				Ok(match self.standin_path(&ask) {
 					// Whatever the ladder handed back is typed by the row that
 					// answered for it — the record's own when the original stands
 					// in for its own conversion, the artifact's when it is some
@@ -529,6 +547,13 @@ impl DB {
 
 	/// The best already-built stand-in for a queued version, or `None` when
 	/// the item is genuinely cold — see [`plan::standin`] for what qualifies.
+	///
+	/// `_ref` is the **ask**, not the planner's normalized key: the stand-in is
+	/// chosen against the request that arrived, so a strict same-format ask
+	/// still gets its own format even though `normalize` dropped the `type`
+	/// (and `strict`) from the key. Callers that hold a normalized key (the
+	/// build queue) must hand the ask down beside it — see
+	/// [`DB::build_or_standin`].
 	///
 	/// **The path comes with the row that answered for it**, the way
 	/// [`DB::resolve_key`] hands one back: the stand-in's own
@@ -5355,6 +5380,122 @@ mod test {
 		// on disk in this test either)
 		std::fs::remove_file(&path).ok();
 		assert!(db.standin_path(&want).is_none());
+	}
+
+	/// The hole at the door's own seam, end to end: a jpeg record asked for
+	/// jpeg strictly must never be answered with the box's webp rung — that is
+	/// the `image/webp` note a model was handed. The planner keys the ask away
+	/// (a same-format `type` is dropped, and `strict` with it), so
+	/// [`DB::resolve_version_read`] carries the *ask* down beside the key;
+	/// what it serves is the jpeg rung or the jpeg original, never webp.
+	#[test]
+	fn a_strict_ask_never_gets_the_webp_rung_at_the_door() {
+		test_env::init();
+		use crate::db::probe::Probe;
+		let mut db = DB::default();
+		let bytes = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+		let mut meta = FileMeta::from(&bytes);
+		meta._type = "image/jpeg".into();
+		meta.probe = Some(Box::new(Probe {
+			width: Some(2000),
+			height: Some(1000),
+			kind: SourceKind::Raster,
+			..Default::default()
+		}));
+		let id = db
+			.add(
+				Media {
+					id: 9u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.rlock()
+			.id;
+
+		// The webp rung the policy pre-warms (`db::INITIAL_VERSIONS`), typed
+		// webp on its own row, file and all
+		let webp_key = VersionString::from("type=image/webp&max=1000_2");
+		let webp_ref = VersionReference::from((id, webp_key.clone()));
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.wlock();
+			let info = media.versions.entry(webp_key.clone()).or_default();
+			info.meta._type = "image/webp".into();
+			info.meta.probe = Some(Box::new(Probe {
+				width: Some(1000),
+				height: Some(500),
+				kind: SourceKind::Raster,
+				..Default::default()
+			}));
+		}
+		let webp_path = webp_ref.path_out();
+		std::fs::create_dir_all(webp_path.parent().unwrap()).unwrap();
+		std::fs::write(&webp_path, b"webp").unwrap();
+
+		let ask = VersionReference::from((
+			id,
+			VersionString::from("max=1000_2&type=image/jpeg&strict=1"),
+		));
+		// The jpeg original stands in, typed jpeg — the webp rung is no answer
+		let original = {
+			let media = db.get(id).unwrap();
+			let media = media.rlock();
+			let path = media.original_path();
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(&path, &bytes).unwrap();
+			path
+		};
+		let (served, served_meta) = db.standin_path(&ask).expect("the original stands in");
+		assert_eq!(served, original);
+		assert_eq!(served_meta._type.as_ref(), "image/jpeg");
+		assert_ne!(served, webp_path, "never the webp rung");
+		// …and the door carries the ask down to that same stand-in
+		match db.resolve_version_read(&ask) {
+			ReadResolved::StandIn(path, _, _) => {
+				assert_eq!(path, original);
+				assert_ne!(path, webp_path, "never the webp rung");
+			},
+			_ => panic!("the door should stand the jpeg original in"),
+		}
+
+		// …and a jpeg rung of the same transform is preferred, still jpeg
+		let jpeg_key = VersionString::from("type=image/jpeg&max=500_2");
+		let jpeg_ref = VersionReference::from((id, jpeg_key.clone()));
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.wlock();
+			let info = media.versions.entry(jpeg_key.clone()).or_default();
+			info.meta._type = "image/jpeg".into();
+			info.meta.probe = Some(Box::new(Probe {
+				width: Some(500),
+				height: Some(250),
+				kind: SourceKind::Raster,
+				..Default::default()
+			}));
+		}
+		let jpeg_path = jpeg_ref.path_out();
+		std::fs::create_dir_all(jpeg_path.parent().unwrap()).unwrap();
+		std::fs::write(&jpeg_path, b"jpeg").unwrap();
+		let (served, served_meta) = db.standin_path(&ask).expect("the jpeg rung stands in");
+		assert_eq!(served, jpeg_path);
+		assert_eq!(served_meta._type.as_ref(), "image/jpeg");
+		assert_ne!(served, webp_path);
+		// The door answers the jpeg rung too — as a stand-in (it is more than
+		// one ladder step under the bound, so `plan` won't call it the answer),
+		// never the webp rung
+		match db.resolve_version_read(&ask) {
+			ReadResolved::Serve(path, meta) => {
+				assert_eq!(path, jpeg_path);
+				assert_eq!(meta._type.as_ref(), "image/jpeg");
+			},
+			ReadResolved::StandIn(path, _, _) => {
+				assert_eq!(path, jpeg_path);
+				assert_ne!(path, webp_path);
+			},
+			_ => panic!("the door should answer the jpeg rung"),
+		}
 	}
 
 	#[test]

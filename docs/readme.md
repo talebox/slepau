@@ -50,6 +50,7 @@ Kinds used below:
 | `docs/persistence.md` | record | the persistence laws, checkpoints, trim, retention, the `talebox spine` door. |
 | `docs/notifications.md` | record | the ping across the edge: the projection contract, the node and client halves. The phone device passes are the named absence. |
 | `docs/auth_super.md` | record | super has the box, admin runs the people — the standings, the doors, the settings. |
+| `docs/auth_refresh.md` | plan | what a *renewed* session may carry, and the open question about standing surviving a renewal — the research, not a decision. |
 | `docs/auth_roles.md` | record | the founding fold's five decisions and the standings table (auth's code cites Decisions 1–5). |
 | `docs/faces.md` | plan | people in the library: naming, clusters, forget-a-face. Nothing built; naming is pull-only. |
 

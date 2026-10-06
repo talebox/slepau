@@ -105,6 +105,7 @@
 		frame_in,
 	} from "@utils/entrance";
 	import { plate_size, draw_plate, draw_word } from "@utils/plate";
+	import { BOLD } from "@utils/news";
 	import Frame from "./gears/Frame.svelte";
 	import Rack from "./gears/Rack.svelte";
 	import Grain from "./gears/Grain.svelte";
@@ -184,6 +185,16 @@
 	 * carries it; stillness only reinforces.
 	 */
 	export let jams = [];
+	/**
+	 * The islands with something to say, by name — home's news (`@utils/news`,
+	 * the owner's ask: *each island with something to say, with a bolded
+	 * gear*). A name in here is drawn **bold**: the same outline at `BOLD`
+	 * times the ink, because a gear's ink *is* its outline and nothing here
+	 * invents a second mark to sit beside it. Mostly this is tavla's, off the
+	 * box's own per-room `unread` — the shell reads it and hands the names
+	 * down; a gear nobody named is drawn exactly as it always was.
+	 */
+	export let says = [];
 	/**
 	 * The other reading of the same fact, for comparison: in a real mesh one
 	 * jammed gear stops everything. Honest, dramatic, and possibly far too
@@ -1000,7 +1011,7 @@
 		class:entering={!!ent || !!fly}
 		style="--tone:{safety ? `var(--tone-${safety})` : ''};--rim-h:{safety
 			? `var(--tone-${safety}-h)`
-			: ''};--graffiti:{graffiti}"
+			: ''};--graffiti:{graffiti};--bsw:{vb[0] * 0.0025 * BOLD}"
 		bind:this={svg}
 	>
 		{#if pose === "curve"}
@@ -1140,11 +1151,11 @@
 				class:jammed={jammed.has(g.name)}
 				class:plated={plated && !!fposes?.[i]}
 				style="--h:calc(var(--hue) + {g.hue})"
-				title={jammed.has(g.name)
+				title={(jammed.has(g.name)
 					? `${g.label} has work that isn't saved`
 					: up[g.name] === false
 						? `${g.label} isn't answering`
-						: g.label}
+						: g.label) + (says.includes(g.name) ? " — has news" : "")}
 				on:click={dive ? (ev) => on_dive(ev, g, i) : undefined}
 			>
 				<!-- a jammed gear is retracted off its bearing, by the solved hop:
@@ -1190,6 +1201,7 @@
 					<g
 						class="gear"
 						class:down={up[g.name] === false}
+						class:bold={says.includes(g.name)}
 						bind:this={metal[g.name]}
 						style="--turn:{g.turn}deg;--spin:{e ? e.spin : 0}deg;"
 					>
@@ -1405,6 +1417,16 @@
 	   judged honestly. */
 	.gear.down {
 		opacity: 0.4;
+	}
+	/* A gear with something to say (`says`, `@utils/news::BOLD`): the same
+	   outline at twice the ink. Its line is the gear's only ink — the fill is
+	   the page's ground — so bolder *is* the machine's word for "there is
+	   something here", and the label beside it already wears bold type. The
+	   width is a number off the box (`--bsw`, the svg's own stroke-width times
+	   `BOLD`), so the mark keeps its proportion at every size and in every
+	   pose. */
+	.gear.bold {
+		stroke-width: var(--bsw);
 	}
 	/* Safety is the *frame's* channel, everywhere: the ring here, the serration
 	   in the chrome. Never a gear — those carry sync, and one element carrying

@@ -53,9 +53,32 @@
 	import { signed_out$ } from "@stores/user";
 	import { honesty_status } from "@utils/honesty";
 	import { login } from "@utils/utils";
+	import { unread } from "../tavla/store/views.js";
 
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;
+
+	/**
+	 * **The islands with something to say** — home's news, and the whole of
+	 * the bold gear (`@utils/news`, `docs/ui/chrome.md` "Home is the machine
+	 * unfolded": the owner's ask, *each island with something to say, with a
+	 * bolded gear*). Tavla's own view answers it — `store/views.js::unread`,
+	 * read off the same `conversations` list the drawer draws — so the mark is
+	 * the member's and not the device's: the box derives `unread` from their
+	 * `Seen` watermark, and reading a room on the desktop clears the gear on
+	 * the phone.
+	 *
+	 * One name so far: chunk's own mark is its box half's work, and an island
+	 * that has said nothing yet is simply not in the list. Knowing costs a
+	 * connection — this dials `/tavla/stream` for as long as the page lives
+	 * (the shell only; the guest door never loads this file) — and there is no
+	 * cheaper honest road: no door of tavla's answers the question, and a
+	 * second reading of the rooms would be a second notion of unread. It is
+	 * taken at the store's own `store/views.js` seam and not through the app's
+	 * facade: the facade is the island's front (rooms, turns, trays), and this
+	 * is one view.
+	 */
+	$: says = $unread ? ["tavla"] : [];
 
 	/**
 	 * The family this screen belongs to, by its spoken name — the record's
@@ -338,6 +361,7 @@
 	<Gears
 		variant="hero"
 		sizes={SIZES}
+		{says}
 		safety={safety === "ok" ? null : safety}
 		word={family ?? "Talebox"}
 		entrance={arrivals}
@@ -385,6 +409,7 @@
 		{entry}
 		{open}
 		{home}
+		{says}
 		{safety}
 		{family}
 		berth={$berth$}

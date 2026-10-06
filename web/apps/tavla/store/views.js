@@ -48,6 +48,7 @@ import { load_cache, save_cache, empty_cache, belongs_to, forget_cache } from ".
 import { room_href, room_in } from "../lib/link.js"
 import { DOOR_PLAIN } from "../lib/rooms.js"
 import { create_chats } from "../lib/notices.js"
+import { any_unread } from "../../../common/utils/news.js"
 import { create_tab } from "../lib/tab.js"
 import { in_front } from "../lib/read.js"
 
@@ -434,6 +435,17 @@ export const conversations = derived([conversations_view, trusted$], ([$rows, $t
 	chats?.view(rows)
 	return rows.map((c) => ({ ...c, updated: (c.updated || 0) * 1000 }))
 })
+
+/**
+ * **Does the member have anything waiting anywhere?** — this island's one bit
+ * of news, and the whole of the bold gear the shell hangs off it
+ * (`@utils/news`, `docs/ui/chrome.md` "Home is the machine unfolded"). It is
+ * read off `conversations` — the same view the drawer draws and the notice
+ * counts — so home's gear, the drawer's dots and the tab's count are one
+ * answer, and the box's own (`slepau/tavla/src/conversation/view.rs::unread`)
+ * is the member's on every device at once.
+ */
+export const unread = derived(conversations, ($rows) => any_unread($rows))
 
 /** A turn in flight for the current conversation: the view says so, or
  *  our own send hasn't settled yet. */

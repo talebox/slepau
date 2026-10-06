@@ -14,6 +14,8 @@
 //! talebox spine auth compact               reclaim redb's never-shrinking file
 //! talebox spine auth config                every policy row
 //! talebox spine auth config max_age 3600   turn one; --unset for the code default
+//! talebox spine lanli cat <b3>             one fact row, by content hash
+//! talebox spine lanli export               the librarian's facts, judgments, told
 //! talebox spine tavla ls                   the transcripts on disk, read or not
 //! talebox spine tavla cat ginad_mijij      one transcript, the markdown itself
 //! talebox spine tavla export chats.json    every transcript the reader takes
@@ -52,7 +54,7 @@ use serde_json::Value;
 
 #[derive(Args, Clone, Debug)]
 pub struct SpineArgs {
-	/// Whose spine: auth, chunk, kurji, tavla or zarci.
+	/// Whose spine: auth, chunk, kurji, lanli, tavla or zarci.
 	pub service: String,
 	#[command(subcommand)]
 	pub verb: Verb,
@@ -110,6 +112,18 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			&kurji::db::spine::path(Conf::of("kurji")),
 			args.verb,
 		),
+		// The librarian's spine is a redb like the others — its `cat <b3>`, its
+		// `export` and its `oplog` are exactly what a stopped box is asked
+		// about when an image has no caption (`lanli::db::spine`,
+		// `docs/lanli.md` §"The datasets"). The feature is the node's own:
+		// a bare build carries no librarian to ask (`Cargo.toml`).
+		#[cfg(feature = "lanli")]
+		"lanli" => verb::<lanli::db::spine::LanliSchema>(
+			&lanli::db::spine::path(Conf::of("lanli")),
+			args.verb,
+		),
+		#[cfg(not(feature = "lanli"))]
+		"lanli" => Err("This build doesn't carry lanli — rebuild with --features lanli.".into()),
 		"tavla" => tavla_arm(args.verb),
 		#[cfg(feature = "zarci")]
 		"zarci" => verb::<zarci::store::spine::ZarciSchema>(
@@ -121,7 +135,7 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			Err("This build doesn't carry zarci — rebuild with --features zarci.".into())
 		},
 		other => Err(format!(
-			"No spine for '{other}' — auth, chunk, kurji, tavla or zarci."
+			"No spine for '{other}' — auth, chunk, kurji, lanli, tavla or zarci."
 		)),
 	}
 }

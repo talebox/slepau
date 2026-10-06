@@ -114,6 +114,12 @@ globalThis.__field_editor_sends = []
 /** Are saves held for release? (`hold_saves`/`release_save` below) */
 globalThis.__field_editor_hold = false
 globalThis.__field_editor_pending = []
+/**
+ * What the fake box answers with, when a test wants a refusal: a non-empty
+ * reason makes `send_promise` reject with it (the real door's
+ * `([reason]) => …`). `undefined` is the ordinary `Ok`.
+ */
+globalThis.__field_editor_reject = undefined
 /** The viewer's claims (`@stores/user`), stubbed like the store next to it */
 globalThis.__field_editor_claims = {}
 
@@ -150,6 +156,8 @@ export const db = {
 	// reply (hold_saves) and lands it when it says so (release_save).
 	send_promise(args) {
 		globalThis.__field_editor_sends.push(args)
+		const refused = globalThis.__field_editor_reject
+		if (refused) return Promise.reject([refused])
 		if (globalThis.__field_editor_hold)
 			return new Promise((resolve, reject) =>
 				globalThis.__field_editor_pending.push({ resolve, reject })
@@ -199,6 +207,11 @@ registerHooks({
 
 const FieldEditor = (await import("./FieldEditor.svelte")).default
 const FieldEditor_dom = (await import("./FieldEditor.svelte?dom")).default
+// The two rules the component holds out (a `.svelte` cannot be imported here
+// without the compiler, and a rule in a component's markup cannot be pinned at
+// all): where a typeout lands, and the sentence a refusal stands in.
+const { typeout_target } = await import("./typeout.js")
+const { refusal_sentence } = await import("./refusal.js")
 
 /** The note the owner wrote in the raw editor, as the box holds it */
 const ID = "riguh_habuf"
@@ -459,6 +472,9 @@ const sends_within = async (n, ms = 3000) => {
 		await new Promise((resume) => setTimeout(resume, 25))
 	return globalThis.__field_editor_sends
 }
+
+/** One turn of the event loop, so a settled promise's handler has run */
+const settle = () => new Promise((resume) => setTimeout(resume, 0))
 
 /** Hold every save the fake box is handed (`db.send_promise`) until released */
 const hold_saves = () => {
@@ -1023,20 +1039,206 @@ test("a selection in the body is replaced, not appended to", async () => {
 	component.$destroy()
 })
 
-test("a typeout before anyone has touched the body lands at its end", () => {
-	// A textarea nobody has focused reports its caret at 0; inserting an
-	// emoji at the *start* of a note the writer has not touched yet would be
-	// the wrong end of the sentence, so the end is the rule.
+test("a typeout before anyone has touched anything lands at the top of the note", () => {
+	// **The honest default.** With neither field focused, the write has begun
+	// nowhere: it begins at the top — the title. (It used to go to the body's
+	// end, because the body was the only field `typeout` knew.) A field nobody
+	// has been in reports its caret at 0, so the text lands at that field's
+	// *end*, where reading stopped, not at its start.
 	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
 	globalThis.__field_editor_sends = []
 	const { component, control } = mount({ id: ID })
+	const title = control("input")
 	const body = control("textarea")
 
 	component.typeout("🙂")
 
-	assert.equal(body.value, `${WORDS}🙂`)
-	assert.deepEqual([body.selectionStart, body.selectionEnd], [WORDS.length, WORDS.length + 2])
+	assert.equal(title.value, "New Chunk🙂", "the words land in the title")
+	assert.deepEqual([title.selectionStart, title.selectionEnd], [9, 11])
+	assert.equal(body.value, WORDS, "and the body is untouched")
 	component.$destroy()
+})
+
+test("a typeout lands in the title when the writer is in the title", async () => {
+	// The title is an `<input>`: `selectionStart`/`selectionEnd` are the body's
+	// own pair, and the words land at that caret, come back selected, and dirty
+	// the editor exactly as they do in the body.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const title = with_caret(control("input"), 4) // just after "New "
+	const body = control("textarea")
+
+	component.typeout("😀")
+
+	assert.equal(title.value, "New 😀Chunk", "the emoji is in the title, at the caret")
+	assert.deepEqual([title.selectionStart, title.selectionEnd], [4, 6])
+	assert.equal(body.value, WORDS, "and the body is untouched")
+
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "an insert into the title is a keystroke too")
+	assert.deepEqual(JSON.parse(sends[0].value), {
+		title: "New 😀Chunk",
+		body: WORDS,
+		parents: [],
+		access: [],
+		base: "8811",
+	})
+	component.$destroy()
+})
+
+test("a selection in the title is replaced, not appended to", () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const title = control("input")
+	title.selectionStart = 0
+	title.selectionEnd = 3 // "New"
+	focus(title)
+
+	component.typeout("Old")
+
+	assert.equal(title.value, "Old Chunk")
+	assert.deepEqual([title.selectionStart, title.selectionEnd], [0, 3])
+	component.$destroy()
+})
+
+test("the field the writer last focused is where the next emoji lands", () => {
+	// Focus is not a one-way door to the body: the last field the writer was
+	// in is where the words go, so focusing the title and then the body puts
+	// the emoji in the body.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const title = with_caret(control("input"), 4)
+	const body = with_caret(control("textarea"), 5)
+
+	component.typeout("😀")
+
+	assert.equal(title.value, "New Chunk", "the title is untouched")
+	assert.equal(body.value, `${WORDS.slice(0, 5)}😀${WORDS.slice(5)}`)
+	component.$destroy()
+})
+
+// ── the rule that picks the field (pure) ────────────────────────────────
+test("a typeout with no field touched begins at the top of the note", () => {
+	assert.deepEqual(typeout_target({ title: "New Chunk", body: WORDS }), {
+		field: "title",
+		caret: [9, 9],
+	})
+})
+
+test("the field the writer last focused is the one a typeout lands in", () => {
+	assert.deepEqual(
+		typeout_target({
+			title: "New Chunk",
+			body: "words",
+			focused: "title",
+			caret: { title: [4, 4] },
+		}),
+		{ field: "title", caret: [4, 4] },
+	)
+	assert.deepEqual(
+		typeout_target({
+			title: "New Chunk",
+			body: "words",
+			focused: "body",
+			caret: { body: [2, 5] },
+		}),
+		{ field: "body", caret: [2, 5] },
+	)
+})
+
+test("a focused field keeps its caret; an untouched one takes it at the end", () => {
+	// The body's old `body_focused` rule, generalised: a control nobody has
+	// focused reports its caret at 0, and 0 is the wrong end of a sentence the
+	// writer is reading. A focused field's caret is honest, even at 0.
+	assert.deepEqual(
+		typeout_target({
+			title: "New Chunk",
+			body: "words",
+			focused: "body",
+			caret: { body: [0, 0] },
+		}),
+		{ field: "body", caret: [0, 0] },
+		"in the body, at its caret — even the start",
+	)
+	assert.deepEqual(
+		typeout_target({ title: "New Chunk", body: "words" }),
+		{ field: "title", caret: [9, 9] },
+		"nobody touched: the title, at its end",
+	)
+})
+
+// ── the refusal the writer can see (2026-10-06) ────────────────────────
+/** The screen's words, in document order — for reading a banner back */
+const screen_words = (target) => text_of(target)
+
+test("a refused save stands in the editor, and a retry saves again", async () => {
+	// On a phone the editor *is* the screen and the notification stack is a
+	// card behind its plate: the server's own sentence must stand in the
+	// editor, saying the words are still here, with one way on.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	globalThis.__field_editor_reject = "no access to this note"
+	const { component, target, control } = mount({ id: ID })
+	control("input").type("New Chunk, renamed")
+
+	await sends_within(1)
+	await settle()
+	assert.match(
+		screen_words(target),
+		/Not saved — no access to this note\. Your words are still here\./,
+	)
+
+	// The one way on: save again. This time the box says yes, and the refusal
+	// goes with the save that landed.
+	globalThis.__field_editor_reject = undefined
+	find_button(target, "Try again").fire("click")
+	await sends_within(2)
+	await tick()
+	assert.ok(!screen_words(target).includes("still here"), "a landing save clears it")
+	component.$destroy()
+})
+
+test("a give-up the socket made is no refusal: nothing stands", async () => {
+	// `rejection_of`'s `"resend"`: the socket gave up waiting, the words stay,
+	// and the save goes again silently and rightly. The writer is told nothing.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	globalThis.__field_editor_reject = "Request timed out"
+	const { component, target, control } = mount({ id: ID })
+	control("input").type("New Chunk, renamed")
+
+	await sends_within(1)
+	await settle()
+	assert.ok(
+		!screen_words(target).includes("still here"),
+		`a resend says nothing to the writer: ${screen_words(target)}`,
+	)
+	component.$destroy()
+	globalThis.__field_editor_reject = undefined
+})
+
+test("the refusal's sentence says the one thing that must not be in doubt", () => {
+	assert.equal(
+		refusal_sentence("no access to this note"),
+		"Not saved — no access to this note. Your words are still here.",
+	)
+	assert.equal(
+		refusal_sentence(undefined),
+		"Not saved — the box said no. Your words are still here.",
+	)
+})
+
+test("FieldEditor.svelte still compiles, both lanes", () => {
+	const src = readFileSync(new URL("./FieldEditor.svelte", import.meta.url), "utf8")
+	for (const generate of ["ssr", "dom"]) {
+		const { warnings } = compile(src, { generate, filename: "FieldEditor.svelte" })
+		assert.deepEqual(
+			warnings.map((w) => w.message),
+			[],
+			`the ${generate} lane compiles clean`,
+		)
+	}
 })
 
 // ── the share row (the parents' own chips) ──────────────────────────────

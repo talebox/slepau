@@ -102,6 +102,12 @@ globalThis.__edit_live = new Map()
 /** Every write the fake box was handed (`db.send_promise`) — the field save's door */
 globalThis.__edit_sends = []
 /**
+ * What the fake box answers a field save with, when a test wants a refusal: a
+ * non-empty reason makes `send_promise` reject (the real door's
+ * `([reason]) => …`). `undefined` is the ordinary `Ok`.
+ */
+globalThis.__edit_reject = undefined
+/**
  * Every route the page asked for (`routing`'s `navigate`, recorded rather
  * than stubbed away). The editor's own column may not send the writer
  * anywhere — the history rail button used to, and navigating unmounts the
@@ -147,6 +153,8 @@ export const db = {
 	// value.
 	send_promise(args) {
 		globalThis.__edit_sends.push(args)
+		const refused = globalThis.__edit_reject
+		if (refused) return Promise.reject([refused])
 		return Promise.resolve(["ok"])
 	},
 	maybe_request_views() {}, maybe_request_update() {}, status: 0,
@@ -489,6 +497,7 @@ const reset_world = () => {
 	globalThis.__edit_subs.length = 0
 	globalThis.__edit_sends.length = 0
 	globalThis.__edit_navigated.length = 0
+	globalThis.__edit_reject = undefined
 	globalThis.__edit_editing_id.set(undefined)
 	globalThis.__edit_draft.set(undefined)
 }
@@ -985,4 +994,49 @@ test("history opens over the editor, and asks for no route — in either door", 
 		assert.deepEqual(globalThis.__edit_navigated, [], `${where}: still no route`)
 		component.$destroy()
 	}
+})
+
+/**
+ * **The refusal the writer can see, in the field door.** `FieldEditor` stands
+ * the server's sentence in the editor itself, because on a phone the editor
+ * *is* the screen and the island's notification stack (`Notifications.svelte`,
+ * mounted by `Index.svelte`) is a card behind its plate. This pins the whole
+ * page the writer is looking at, not the child alone: the field door, the
+ * sentence in its plate, and the words that are still there.
+ */
+const sends_within = async (n, ms = 3000) => {
+	const until = Date.now() + ms
+	while (globalThis.__edit_sends.length < n && Date.now() < until)
+		await new Promise((resume) => setTimeout(resume, 25))
+	return globalThis.__edit_sends
+}
+
+test("a refused save says so in the field door's editor, not only in the stack", async () => {
+	const { component, target } = await open_ID(false)
+	globalThis.__edit_reject = "no access to this note"
+	const title = target.nodes().find((n) => has_class(n, "title"))
+	const typed = "Trip, renamed"
+	title.type(typed)
+
+	await sends_within(1)
+	// One turn for the rejected save's handler to run.
+	await new Promise((resume) => setTimeout(resume, 0))
+	await tick()
+	assert.ok(
+		text_of(target).includes("Your words are still here."),
+		`the refusal is in the editor: ${text_of(target)}`,
+	)
+	// …and the words it is about are still in the control it is about.
+	assert.equal(shot(target).title, typed, "the refused words are kept, not lost")
+	component.$destroy()
+	globalThis.__edit_reject = undefined
+})
+
+test("Edit.svelte still compiles, and no export goes unused", () => {
+	const src = readFileSync(new URL("./Edit.svelte", import.meta.url), "utf8")
+	const { warnings } = compile(src, { generate: "dom", filename: "Edit.svelte" })
+	assert.ok(
+		!warnings.some((w) => w.code === "unused-export-let"),
+		warnings.map((w) => w.message).join("; "),
+	)
 })

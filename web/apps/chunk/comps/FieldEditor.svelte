@@ -3,7 +3,8 @@
 	 * **The field editor** (`docs/notes.md`, "The touch editor"): a title
 	 * input, a chip row that names the parents and the shares, and a body that
 	 * takes emoji and media insertion like the raw door always could
-	 * (`typeout` below types into the body by the raw editor's own rule).
+	 * (`typeout` below types into whichever field the writer is in, by the raw
+	 * editor's own rule).
 	 * `Edit.svelte` mounts it in place of the raw textarea — the door a phone
 	 * always gets, and the default everywhere else.
 	 *
@@ -24,6 +25,8 @@
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
 	import { splice_selection } from "../pages/editor.js";
+	import { refusal_sentence } from "./refusal.js";
+	import { typeout_target } from "./typeout.js";
 	import {
 		candidates,
 		descendants_of,
@@ -322,12 +325,18 @@
 	const dirty = () => !same_fields(fields, saved);
 	/** A save the box gave up on, or refused, is retried at most once */
 	let retried = false;
+	/**
+	 * The server's reason while its refusal stands, or `undefined`. Set only by
+	 * `refuse()` — a `"resend"` is the socket, not the server, and stays
+	 * silent — and cleared the moment a save lands, which is the only thing
+	 * that answers it. The editor renders it (`refused` in the markup below).
+	 */
+	let refused = undefined;
 
-	const refuse = (reason) =>
-		notifications.addError({
-			id: "fields",
-			value: `Not saved — ${reason ?? "the box said no"}`,
-		});
+	const refuse = (reason) => {
+		refused = reason;
+		notifications.addError({ id: "fields", value: refusal_sentence(reason) });
+	};
 
 	/**
 	 * One save: the fields the editor holds, against the base they were read
@@ -356,6 +365,9 @@
 		).then(
 			() => {
 				retried = false;
+				// The save landed: whatever the box last refused about these words
+				// no longer stands.
+				refused = undefined;
 				// The box confirmed `sent`, so `sent` is what it holds — but that
 				// says nothing about what the writer holds *now*. A keystroke that
 				// landed while the save was in flight is still theirs: retiring
@@ -486,54 +498,77 @@
 
 	// ── the imperative seams ───────────────────────────────────────────────
 	/**
-	 * Has the writer ever focused the body? A textarea nobody has touched
-	 * reports its caret at 0, so a typeout with no writer's caret yet belongs
-	 * at the **end** of the body, where reading stopped, not at its start.
+	 * **Which field the writer is in** — what a typeout asks (`typeout`
+	 * below). Set by the controls' own `on:focus`, never cleared: a blurred
+	 * control still holds the caret it was left at, and the last field the
+	 * writer was in is where an emoji belongs. `undefined` when neither has
+	 * been touched, which `typeout_target` reads as the title.
 	 */
-	let body_focused = false;
-
-	/** Where a typeout lands: the control's selection, once it has one */
-	const body_caret = (text) => {
-		const [s0, s1] = [body_el?.selectionStart ?? 0, body_el?.selectionEnd ?? 0];
-		return body_focused || s1 > s0 ? [s0, s1] : [text.length, text.length];
-	};
+	let focused_field = undefined;
+	/** The title control — what a typeout into the title reads and writes */
+	let title_el;
 
 	/**
-	 * **Type into the note's body** — the field door's `editor_typeout`
-	 * (`Edit.svelte`). The words land at the body's caret, the selection
-	 * replaced by the one shared rule (`pages/editor.js`'s
-	 * `splice_selection`), and the words that just landed come back selected —
-	 * exactly what the raw textarea's typeout leaves behind, so the two doors
-	 * are the same edit with a different caret. The control's value and
-	 * selection are written back — the value only when it really differs, the
-	 * same one rule the action above follows — and the action's next update
-	 * then finds the value equal and writes nothing, so the caret the write
-	 * put there holds; the edit is marked dirty through `touched()`, so the
-	 * ordinary autosave sends it.
+	 * **Type into the field the writer is in** — the field door's
+	 * `editor_typeout` (`Edit.svelte`). *Which* field, and where in it, is
+	 * `./typeout.js`'s one rule: the last control the writer focused, at its
+	 * caret; the end of its text when they have not been in it; the title when
+	 * they have been in neither. The selection there is replaced by the one
+	 * shared rule (`pages/editor.js`'s `splice_selection`), and the words that
+	 * just landed come back selected — exactly what the raw textarea's typeout
+	 * leaves behind, so the two doors are the same edit with a different
+	 * caret. The control's value and selection are written back — the value
+	 * only when it really differs, the same one rule the action above follows
+	 * — and the action's next update then finds the value equal and writes
+	 * nothing, so the caret the write put there holds; the edit is marked
+	 * dirty through `touched()`, so the ordinary autosave sends it.
 	 *
-	 * This is not a proxy for the raw door: **the body is the note's body.**
-	 * `(image/<id>)`, `(video/<id>)` and `/kurji/<id>` are body text, and the
-	 * server splices the editor's fields into the note that is there — so an
-	 * emoji or an embed written here lands exactly where the raw textarea
-	 * would have put it. The syntax does not change.
+	 * The title is a `bind:value` control, but the write here is whole-object
+	 * like the body's (`fields = { ...fields, [field]: next }`): the binding's
+	 * next pass finds the control already holding the words, so its guarded
+	 * write is a no-op.
+	 *
+	 * This is not a proxy for the raw door: **the body is the note's body**,
+	 * and the title is its own field. `(image/<id>)`, `(video/<id>)` and
+	 * `/kurji/<id>` are body text, and the server splices the editor's fields
+	 * into the note that is there — so an emoji or an embed written here lands
+	 * exactly where the raw textarea would have put it. The syntax does not
+	 * change.
 	 */
 	export function typeout(text) {
 		if (typeof text !== "string") return;
-		const body = String(fields.body ?? "");
-		const [next, caret] = splice_selection(body, body_caret(body), text);
-		fields = { ...fields, body: next };
-		if (body_el) {
-			if (body_el.value !== next) body_el.value = next;
-			body_el.selectionStart = caret[0];
-			body_el.selectionEnd = caret[1];
+		const { field, caret } = typeout_target({
+			title: fields.title,
+			body: fields.body,
+			focused: focused_field,
+			caret: {
+				title: [title_el?.selectionStart ?? 0, title_el?.selectionEnd ?? 0],
+				body: [body_el?.selectionStart ?? 0, body_el?.selectionEnd ?? 0],
+			},
+		});
+		const el = field === "title" ? title_el : body_el;
+		const words = String((field === "title" ? fields.title : fields.body) ?? "");
+		const [next, after] = splice_selection(words, caret, text);
+		fields = { ...fields, [field]: next };
+		if (el) {
+			if (el.value !== next) el.value = next;
+			el.selectionStart = after[0];
+			el.selectionEnd = after[1];
 		}
 		touched();
 	}
 
 	/**
-	 * The body control's selection, or `null` when there is no body element.
-	 * `Edit.svelte`'s media door asks: one file over a selection becomes a
-	 * `/kurji/<id>` route, anything else lands as an embed.
+	 * The **body** control's selection, or `null` when there is no body
+	 * element. `Edit.svelte`'s media door asks: one file over a selection
+	 * becomes a `/kurji/<id>` route, anything else lands as an embed.
+	 *
+	 * It stays the body's and does not follow the focus: the rule it serves is
+	 * about *body* text, and a `/kurji/<id>` route or an `(image/<id>)` embed
+	 * is body syntax. Handing it the title's selection instead would mint a
+	 * route out of a few characters of a note's name — so what the media door
+	 * reads is always the body's, whether or not the writer's caret has since
+	 * moved to the title.
 	 */
 	export function body_selection() {
 		if (!body_el) return null;
@@ -563,9 +598,28 @@
 		spellcheck="false"
 		autocapitalize="off"
 		autocorrect="off"
+		bind:this={title_el}
 		bind:value={fields.title}
+		on:focus={() => (focused_field = "title")}
 		on:input={touched}
 	/>
+
+	<!-- **The server's refusal, in the editor.** `rejection_of`
+	     (`pages/fields.js`) sorts a rejection; `"refuse"` is the server's own
+	     sentence standing, and the fields are kept. A toast alone is not
+	     enough on a phone — the editor *is* the screen and the notification
+	     stack is a card behind this plate — so the sentence stands here,
+	     beside the words it is about, saying they are still here, until a
+	     save lands (`refused`, `save`). The one way on is a save again, by
+	     hand. -->
+	{#if refused}
+		<div class="refused">
+			<span class="refused-words">{refusal_sentence(refused)}</span>
+			<button class="refused-retry" title="Save again" on:click={() => save()}
+				>Try again</button
+			>
+		</div>
+	{/if}
 
 	<!-- **One row, parents and shares together.** A share chip is the parent
 	     chip's shape — same `.chips` wrap, same `chip-x` — because a note's
@@ -671,7 +725,7 @@
 		autocapitalize="off"
 		autocorrect="off"
 		bind:this={body_el}
-		on:focus={() => (body_focused = true)}
+		on:focus={() => (focused_field = "body")}
 		use:keep_value={fields.body}
 		on:input={body_input}
 	/>
@@ -706,6 +760,18 @@
 		border: 1px solid var(--border);
 		border-radius: 0.5em;
 		padding: 0.7em;
+		/* **Foot room**, so the caret can be brought up out of the keyboard's
+		   way even with two words written: the raw door's own
+		   `padding-bottom: 30em` (`Edit.svelte`'s `.textarea, .preview` rule),
+		   and it lives *here*, inside the textarea's own scroll, because that
+		   is where the raw textarea's room lives — inside the control's
+		   scrollport. The plate's border and radius are only its edges; the
+		   scroll is still the textarea's, so the padding is the same room in
+		   the same place. On `.fields` it would mean scrolling the column:
+		   the title and the chips would leave the top of the screen, which the
+		   raw door's room never does. A long body still scrolls exactly as it
+		   did — the padding only extends what there is to scroll into. */
+		padding-bottom: 30em;
 		font-family: inherit;
 		font-size: 1em;
 		line-height: 1.5;
@@ -713,10 +779,45 @@
 		box-sizing: border-box;
 	}
 	.title:focus,
-	.body:focus,
+	.body:focus {
+		outline: none;
+		border-color: var(--border);
+		/* water.css rings every focused `input`/`textarea`
+		   (`box-shadow: 0 0 0 2px var(--focus)`, water.css around lines 1003
+		   and 1042); the note's two writing controls clear it, exactly as the
+		   raw door's `.textarea:focus` does. The picker's `.find` keeps its
+		   ring below — it is a search field, not the note, and the ring is the
+		   one sign of where a keystroke will go. */
+		box-shadow: none;
+	}
 	.find:focus {
 		outline: none;
 		border-color: var(--border);
+	}
+	/* The refusal plate: the server's sentence and one way on. It sits in the
+	   column so a phone's writer reads it, not a card behind the editor. */
+	.refused {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		padding: 0.5em 0.7em;
+		border: 1px solid var(--tone-bad);
+		border-radius: 0.5em;
+		background: var(--background-alt);
+		font-size: 0.85em;
+	}
+	.refused-words {
+		flex-grow: 1;
+	}
+	.refused-retry {
+		margin: 0;
+		padding: 0.3em 0.7em;
+		border: 1px solid var(--border);
+		border-radius: 0.5em;
+		background: var(--background);
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
 	}
 	.chips {
 		display: flex;

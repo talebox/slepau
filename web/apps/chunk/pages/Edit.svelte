@@ -555,11 +555,12 @@
 	/**
 	 * **A typeout, whichever door is open.** The emoji picker and the media
 	 * insert both come through here: the raw textarea types at its own caret
-	 * (and its whole-value save follows), the field editor types at its
-	 * body's (`FieldEditor.typeout`, which dirties the patch autosave). Same
-	 * text, same rule — `./editor.js`'s `splice_selection` — the only
-	 * difference is where the caret lives, so an emoji or an embed written
-	 * here lands exactly where the raw door would have put it.
+	 * (and its whole-value save follows), the field editor types at the field
+	 * the writer is in — its body's caret, or its title's (`FieldEditor.typeout`,
+	 * which dirties the patch autosave). Same text, same rule —
+	 * `./editor.js`'s `splice_selection` — the only difference is where the
+	 * caret lives, so an emoji or an embed written here lands exactly where
+	 * the raw door would have put it.
 	 */
 	function editor_typeout(value) {
 		if (typeof value !== "string") return;
@@ -571,6 +572,9 @@
 	}
 	/** The open door's selection — what a media insert may replace */
 	function open_selection() {
+		// The field door's is the *body's* selection, and stays the body's: a
+		// `/kurji/<id>` route is body syntax, and the title's selection must not
+		// mint one (`FieldEditor.body_selection`).
 		if (!raw) return field_editor?.body_selection();
 		const [, selection] = get_editor();
 		return selection;

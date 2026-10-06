@@ -12,7 +12,7 @@ use serde_json::Value;
 
 pub type DBMap<K, V> = BTreeMap<K, V>;
 
-use self::{graph::Graph, history::History, ops::OpRing};
+use self::{graph::Graph, history::History, mark::Marks, ops::OpRing};
 
 /// Graphview allows for a tree structure to be represented
 /// - If there's a GraphView, there's a value
@@ -45,6 +45,10 @@ pub struct DB {
 	ops: OpRing,
 	/// The steps back each note keeps — undo's window, and the trash
 	history: History,
+	/// Each member's place: how far they have read, one row per member
+	/// ([`mark::Marks`]). The member's own — `since` reads it, and no
+	/// other view does.
+	marks: Marks,
 	/// redb write-through (docs/persistence.md, step 3) — `None` is the
 	/// unit tests' DB.
 	spine: Option<Arc<spine::Spine>>,
@@ -135,6 +139,9 @@ pub mod fold;
 pub mod graph;
 /// Note history: the retention window behind undo and the trash.
 pub mod history;
+/// The member's place: how far each has read, and the `since` read over
+/// it (`docs/notes.md`).
+pub mod mark;
 pub mod ops;
 /// The spine (docs/persistence.md, step 3): redb as chunk's truth on
 /// disk, behind the same [`DB`] API — the schema, the boot ladder, the

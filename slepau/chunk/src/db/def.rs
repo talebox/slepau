@@ -18,6 +18,7 @@ use super::{
 	dbchunk::DBChunk,
 	graph::{Cut, Graph},
 	history::{History, Step, StepView},
+	mark::Marks,
 	ops::OpRing,
 	spine::{Op, Rows},
 	user_access::{Access, UserAccess},
@@ -37,6 +38,10 @@ pub struct DBData {
 	/// empty, the same way.
 	#[serde(skip_serializing_if = "History::is_empty")]
 	pub history: History,
+	/// Each member's place (`super::mark`). Omitted while empty, the same
+	/// way — a box where nobody has read yet writes none.
+	#[serde(skip_serializing_if = "Marks::is_empty")]
+	pub marks: Marks,
 }
 
 /// What a write left behind, for whoever has to tell people about it.
@@ -560,6 +565,7 @@ impl From<DBData> for DB {
 			graph: Arc::new(graph),
 			ops: data.ops,
 			history: data.history,
+			marks: data.marks,
 			spine: None,
 		}
 	}
@@ -589,6 +595,7 @@ impl From<&DB> for DBData {
 			chunks: db.values().map(|v| v.chunk().clone()).collect(),
 			ops: db.ops.clone(),
 			history: db.history.clone(),
+			marks: db.marks.clone(),
 		}
 	}
 }

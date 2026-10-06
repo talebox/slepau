@@ -55,6 +55,10 @@ pub fn op_id(op: &Op) -> String {
 		Op::ChunkSet { op_id, .. } => format!("set:{op_id}"),
 		Op::ChunkDel { op_id, .. } => format!("del:{op_id}"),
 		Op::RingRecord { op_id, .. } => format!("ring:{op_id}"),
+		// A mark has no client-minted name; its own place is it. A member
+		// cannot hold two places in one second, so `(author, place)` is
+		// unique — and a re-delivery of the same move dedupes.
+		Op::Mark { place, .. } => format!("mark:{place}"),
 	}
 }
 
@@ -97,6 +101,7 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 
 	let mut data = DBData::default();
 	rings(&unique, &mut data);
+	marks(&unique, &mut data);
 
 	let mut groups: BTreeMap<ChunkId, Vec<Write<'_>>> = BTreeMap::new();
 	for (fact, id) in &unique {
@@ -124,6 +129,7 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 				time: *at,
 			}),
 			Op::RingRecord { .. } => continue,
+			Op::Mark { .. } => continue,
 		};
 		groups.entry(target).or_default().push(write);
 	}
@@ -174,6 +180,17 @@ fn rings(unique: &[(&Fact<Op>, String)], data: &mut DBData) {
 		records.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
 		for (op, _, outcome) in records {
 			data.ops.record(user, op, outcome.clone());
+		}
+	}
+}
+
+/// **Each member's place, from its facts** — the highest `place` per member,
+/// because a mark only moves forward and the set has no order in it: a
+/// re-delivery and a late arrival fold to the same mark.
+fn marks(unique: &[(&Fact<Op>, String)], data: &mut DBData) {
+	for (fact, _) in unique {
+		if let Op::Mark { user, place } = &fact.op {
+			data.marks.raise(user, *place);
 		}
 	}
 }

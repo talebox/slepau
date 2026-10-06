@@ -533,6 +533,60 @@ pub async fn trash_get(
 	Ok(Json(db::read(&db).trash(&user_claims.user)))
 }
 
+/// What moved past this member's mark — `GET /since`, the read half of the
+/// member's place (`docs/notes.md`, "What is new for me").
+///
+/// A filter over the same permission-scoped listing the notes app already
+/// holds ([`DB::since`]): the notes this member may read whose `modified`
+/// is at or after their mark, newest first, and the place to mark next.
+/// Answers `{place, ids}`; a member who has never marked is told
+/// everything. A deletion is not here — no listing exposes one, so a
+/// client's own id-diff stays the only delete detector.
+pub async fn since_get(
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<impl IntoResponse, DbError> {
+	Ok(Json(db::read(&db).since(&user_claims.user)))
+}
+
+/// The place a `POST /mark` carries.
+#[derive(Debug, Deserialize)]
+pub struct MarkIn {
+	/// The place the member has read up to — a whole `modified` second,
+	/// exactly what `GET /since` answered.
+	pub place: u64,
+}
+
+/// What `POST /mark` answers: the member's place now, and whether this call
+/// moved it.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct MarkAck {
+	pub place: u64,
+	pub moved: bool,
+}
+
+/// **Write down how far this member has read** — `POST /mark`, the write
+/// half of the member's place (`docs/notes.md`, "What is new for me").
+///
+/// Monotone and idempotent: a place at or before the one held is a no-op
+/// (`moved: false`) that writes no fact, so a device may send the place it
+/// rendered as often as it likes. The mark is the member's own — it comes
+/// off the caller's own claims — and a rewind never moves it. Answers
+/// `{place, moved}`, the place now held.
+pub async fn mark_post(
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<MarkIn>,
+) -> Result<impl IntoResponse, DbError> {
+	if user_claims.user == "public" {
+		return Err(DbError::AuthError);
+	}
+	let mut db = db::write(&db);
+	let moved = db.mark(&user_claims.user, body.place);
+	let place = db.marked(&user_claims.user).unwrap_or(0);
+	Ok(Json(MarkAck { place, moved }))
+}
+
 #[cfg(test)]
 mod tests {
 	use std::{
@@ -603,6 +657,69 @@ mod tests {
 			db.set_chunk(private.chunk("john"), "john").unwrap();
 		}
 		(db, id_shared, id_private)
+	}
+
+	/// **The member's place at the door** — `POST /mark` writes it and
+	/// `GET /since` reads the notes that moved past it, scoped to the
+	/// caller's own readable set.
+	async fn since_of(db: &LockedAtomic<DB>) -> serde_json::Value {
+		let r = since_get(State(db.clone()), Extension(user("john")))
+			.await
+			.unwrap()
+			.into_response();
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		serde_json::from_slice(&body).unwrap()
+	}
+
+	async fn mark_of(db: &LockedAtomic<DB>, place: u64) -> serde_json::Value {
+		let r = mark_post(
+			State(db.clone()),
+			Extension(user("john")),
+			Json(MarkIn { place }),
+		)
+		.await
+		.unwrap()
+		.into_response();
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		serde_json::from_slice(&body).unwrap()
+	}
+
+	fn ids_of(seen: &serde_json::Value) -> Vec<String> {
+		seen["ids"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|id| id.as_str().unwrap().to_string())
+			.collect()
+	}
+
+	#[tokio::test]
+	async fn the_mark_door_writes_a_place_and_since_reads_past_it() {
+		let (db, id_shared, id_private) = test_setup();
+
+		// Nothing marked: john is told everything he can read.
+		let first = since_of(&db).await;
+		let ids = ids_of(&first);
+		assert!(ids.contains(&id_shared.to_quint()), "{ids:?}");
+		assert!(ids.contains(&id_private.to_quint()), "{ids:?}");
+		let place = first["place"].as_u64().unwrap();
+
+		// Mark past everything, and the next read has nothing new.
+		let ack = mark_of(&db, place + 1000).await;
+		assert_eq!(ack["moved"], true);
+		assert_eq!(ack["place"], place + 1000);
+		let second = since_of(&db).await;
+		assert!(ids_of(&second).is_empty(), "nothing moved past the mark");
+		assert_eq!(second["place"], place + 1000);
+
+		// A rewind is a no-op that does not move the place.
+		let ack = mark_of(&db, 1).await;
+		assert_eq!(ack["moved"], false);
+		assert_eq!(ack["place"], place + 1000);
 	}
 
 	/// Acceptance: "a public page reads logged-out while `get_chunks("public")`

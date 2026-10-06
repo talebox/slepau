@@ -112,6 +112,9 @@ pub fn router(state: AppState) -> Router {
 		// Undo's window (`db::history`): a note's steps back, and the trash
 		.route("/history/{id}", get(ends::history_get))
 		.route("/trash", get(ends::trash_get))
+		// What moved past this member's mark — `docs/notes.md`, "What is new
+		// for me". A read over the same listing `views/notes` answers.
+		.route("/since", get(ends::since_get))
 		// ONLY if NOT public ^
 		.route_layer(from_fn(auth::validate::flow::auth_required))
 		// One step's value, and — a write, so fenced like `/chunks` — its
@@ -120,6 +123,14 @@ pub fn router(state: AppState) -> Router {
 			"/history/{id}/{n}",
 			get(ends::history_step_get)
 				.post(ends::history_restore)
+				.layer(from_fn(auth::validate::flow::auth_required))
+				.layer(from_fn(fence_writes)),
+		)
+		// The member's own place: a write, so fenced like `/chunks` — a box
+		// that lost the pen does not grow its log, marks included.
+		.route(
+			"/mark",
+			post(ends::mark_post)
 				.layer(from_fn(auth::validate::flow::auth_required))
 				.layer(from_fn(fence_writes)),
 		)

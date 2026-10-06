@@ -87,6 +87,10 @@ const OP_RING: TableDefinition<&str, &[u8]> = TableDefinition::new("op_ring");
 /// window (`super::history`). Restated whole on every step, like the
 /// ring; no op of its own, because it folds out of `ChunkSet`/`ChunkDel`.
 const HISTORY: TableDefinition<u32, &[u8]> = TableDefinition::new("history");
+/// Each member's place (`super::mark`): a name, and the `modified` second
+/// they have read up to. A plain `u64`, not a JSON row — a mark is one
+/// number and has no shape to grow.
+const MARKS: TableDefinition<&str, u64> = TableDefinition::new("marks");
 
 /// Where the spine lives: [`common::home::spine`], i.e.
 /// `<home>/chunk.spine.redb` — flat in the box's home, where the box's live
@@ -105,6 +109,9 @@ pub struct Rows {
 	pub history_put: Vec<(ChunkId, HistoryRow)>,
 	/// A note whose history the window emptied.
 	pub history_del: Vec<ChunkId>,
+	/// A member's whole mark row, restated after a move — never deleted,
+	/// because a mark only advances.
+	pub mark_put: Vec<(String, u64)>,
 }
 
 impl Rows {
@@ -114,6 +121,7 @@ impl Rows {
 			&& self.ring_put.is_empty()
 			&& self.history_put.is_empty()
 			&& self.history_del.is_empty()
+			&& self.mark_put.is_empty()
 	}
 
 	/// How many row changes this diff carries — the count `materialize`
@@ -124,6 +132,7 @@ impl Rows {
 			+ self.history_del.len()
 			+ self.history_put.len()
 			+ self.ring_put.len()
+			+ self.mark_put.len()
 	}
 }
 
@@ -167,6 +176,22 @@ pub enum Op {
 		user: String,
 		op_id: String,
 		outcome: OpOutcome,
+	},
+	/// A member's place in the notes, moved forward by the member
+	/// (`docs/notes.md`, "What is new for me"). Monotone: the fold takes the
+	/// highest place, and the door refuses a rewind before it ever lands, so
+	/// a re-delivery and a late arrival fold to the same mark.
+	///
+	/// No `op_id` rides in the body: a mark's own name is its place
+	/// (`super::fold::op_id`), and a member cannot hold two places in one
+	/// second, so the pair is already unique.
+	Mark {
+		/// The member the mark belongs to — the fact's author, and never
+		/// anybody else's name on the door's lips.
+		user: String,
+		/// A `modified` second of this box's clock (`super::mark`'s
+		/// compromise).
+		place: u64,
 	},
 }
 
@@ -247,6 +272,9 @@ impl DBData {
 				op_id,
 				outcome,
 			} => self.ops.record(user, op_id, outcome.clone()),
+			Op::Mark { user, place } => {
+				self.marks.raise(user, *place);
+			},
 		}
 	}
 }
@@ -289,6 +317,10 @@ impl Schema for ChunkSchema {
 				.insert(id.inner(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
+		let mut marks = txn.open_table(MARKS).map_err(|e| err(&e))?;
+		for (user, place) in &rows.mark_put {
+			marks.insert(user.as_str(), *place).map_err(|e| err(&e))?;
+		}
 		Ok(())
 	}
 
@@ -316,6 +348,10 @@ impl Schema for ChunkSchema {
 				.insert(id.inner(), json(row)?.as_slice())
 				.map_err(|e| err(&e))?;
 		}
+		let mut marks = txn.open_table(MARKS).map_err(|e| err(&e))?;
+		for (user, place) in data.marks.rows() {
+			marks.insert(user.as_str(), *place).map_err(|e| err(&e))?;
+		}
 		let verify = [
 			(
 				"chunks",
@@ -331,6 +367,11 @@ impl Schema for ChunkSchema {
 				"history",
 				history.len().map_err(|e| err(&e))?,
 				data.history.rows().len(),
+			),
+			(
+				"marks",
+				marks.len().map_err(|e| err(&e))?,
+				data.marks.rows().len(),
 			),
 		];
 		for (table, got, expected) in verify {
@@ -353,10 +394,11 @@ impl Schema for ChunkSchema {
 			// A read transaction would refuse a spine without it; this one
 			// creates it, which is the same shape a commit writes.
 			txn.open_table(HISTORY).map_err(|e| err(&e))?,
+			txn.open_table(MARKS).map_err(|e| err(&e))?,
 		)
 	}
 
-	fn tables() -> &'static [&'static str] { &["chunks", "op_ring", "history"] }
+	fn tables() -> &'static [&'static str] { &["chunks", "op_ring", "history", "marks"] }
 
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String> {
 		let err = |e: &dyn std::fmt::Display| e.to_string();
@@ -364,6 +406,7 @@ impl Schema for ChunkSchema {
 			"chunks" => txn.open_table(CHUNKS).map_err(|e| err(&e))?.len(),
 			"op_ring" => txn.open_table(OP_RING).map_err(|e| err(&e))?.len(),
 			"history" => txn.open_table(HISTORY).map_err(|e| err(&e))?.len(),
+			"marks" => txn.open_table(MARKS).map_err(|e| err(&e))?.len(),
 			_ => return Err(format!("chunk has no table named '{name}'")),
 		}
 		.map_err(|e| err(&e))
@@ -406,11 +449,17 @@ impl Schema for ChunkSchema {
 /// tables: a read transaction's read-only ones, or a write transaction's —
 /// which redb opens for reading too, and which [`rows_for`] must use to see
 /// the state its own commit is about to replace.
-fn export_tables<C, R, H>(chunks: C, ring: R, history: H) -> Result<DBData, String>
+fn export_tables<C, R, H, M>(
+	chunks: C,
+	ring: R,
+	history: H,
+	marks: M,
+) -> Result<DBData, String>
 where
 	C: ReadableTable<u32, &'static [u8]>,
 	R: ReadableTable<&'static str, &'static [u8]>,
 	H: ReadableTable<u32, &'static [u8]>,
+	M: ReadableTable<&'static str, u64>,
 {
 	let err = |e: &dyn std::fmt::Display| e.to_string();
 	let mut data = DBData::default();
@@ -434,6 +483,10 @@ where
 			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
 		);
 	}
+	for row in marks.range::<&str>(..).map_err(|e| err(&e))? {
+		let (k, v) = row.map_err(|e| err(&e))?;
+		data.marks.set_row(k.value().to_owned(), v.value());
+	}
 	Ok(data)
 }
 
@@ -445,6 +498,7 @@ fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
 		txn.open_table(CHUNKS).map_err(|e| err(&e))?,
 		txn.open_table(OP_RING).map_err(|e| err(&e))?,
 		txn.open_table(HISTORY).map_err(|e| err(&e))?,
+		txn.open_table(MARKS).map_err(|e| err(&e))?,
 	)
 }
 
@@ -479,23 +533,24 @@ pub fn materialize(spine: &Spine, data: &DBData) -> Result<usize, String> {
 	if facts.is_empty() {
 		return Ok(0);
 	}
-	let (ids, users) = spoken_for(facts.iter().map(|fact| &fact.op));
+	let (ids, users, marked) = spoken_for(facts.iter().map(|fact| &fact.op));
 	let current = spine.export()?;
-	let rows = rows_against(&ids, &users, data, &current);
+	let rows = rows_against(&ids, &users, &marked, data, &current);
 	let touched = rows.touched();
 	spine.try_commit(rows, vec![], ChunkSchema::SERVICE, true)?;
 	Ok(touched)
 }
 
-/// The ids and users this log's facts can speak for — the only rows a fold
-/// may touch. Takes ops rather than facts because the union receiver reads
-/// them from a write transaction ([`rows_for`]) and the repair path from
-/// [`Spine::facts`].
+/// The ids, users and members this log's facts can speak for — the only
+/// rows a fold may touch. Takes ops rather than facts because the union
+/// receiver reads them from a write transaction ([`rows_for`]) and the
+/// repair path from [`Spine::facts`].
 fn spoken_for<'a>(
 	ops: impl Iterator<Item = &'a Op>,
-) -> (BTreeSet<ChunkId>, BTreeSet<String>) {
+) -> (BTreeSet<ChunkId>, BTreeSet<String>, BTreeSet<String>) {
 	let mut ids: BTreeSet<ChunkId> = BTreeSet::new();
 	let mut users: BTreeSet<String> = BTreeSet::new();
+	let mut marked: BTreeSet<String> = BTreeSet::new();
 	for op in ops {
 		match op {
 			Op::ChunkSet { chunk, .. } => {
@@ -507,9 +562,12 @@ fn spoken_for<'a>(
 			Op::RingRecord { user, .. } => {
 				users.insert(user.clone());
 			},
+			Op::Mark { user, .. } => {
+				marked.insert(user.clone());
+			},
 		}
 	}
-	(ids, users)
+	(ids, users, marked)
 }
 
 /// The row diff that makes the state tables say what `data` says, against
@@ -519,6 +577,7 @@ fn spoken_for<'a>(
 fn rows_against(
 	ids: &BTreeSet<ChunkId>,
 	users: &BTreeSet<String>,
+	marked: &BTreeSet<String>,
 	data: &DBData,
 	current: &DBData,
 ) -> Rows {
@@ -569,6 +628,13 @@ fn rows_against(
 			rows.ring_put.push((user.clone(), row.clone()));
 		}
 	}
+	// A mark is monotone, so its row is only ever restated — there is no
+	// mark delete to compute here.
+	for user in marked {
+		if let Some(place) = data.marks.get(user) {
+			rows.mark_put.push((user.clone(), place));
+		}
+	}
 	rows
 }
 
@@ -584,9 +650,9 @@ fn rows_for(
 	data: &DBData,
 ) -> Result<Rows, String> {
 	let entries = Spine::oplog_since_txn(txn, 0, usize::MAX)?;
-	let (ids, users) = spoken_for(entries.iter().map(|entry| &entry.op));
+	let (ids, users, marked) = spoken_for(entries.iter().map(|entry| &entry.op));
 	let current = export_txn(txn)?;
-	Ok(rows_against(&ids, &users, data, &current))
+	Ok(rows_against(&ids, &users, &marked, data, &current))
 }
 
 /// **The union receiver's one call**: adopt the facts, fold them, and make

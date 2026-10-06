@@ -136,6 +136,62 @@ The v2 splice has three constraints that are not negotiable:
    `DBData::apply` and `fold_chunks` must derive identical text for a copy's
    value, or one conflict forks into two ids.
 
+## What is new for me — the member's mark
+
+**"Is there anything new?" is a member's question, not a device's.** It used
+to be answered out of each device's own cache: a phone and a laptop on one
+login were told the same thing twice, and a device that lost its cache was
+shown the whole house. The place moves to the box, beside the notes, where
+every device that shares a login reads the same one — no client half here
+(`slepau/chunk/src/db/mark.rs` owns the whole service side).
+
+Two doors, and no more:
+
+- **`POST /chunk/mark {place}`** — "this member has read chunk up to
+  `place`", written by the member, for the member
+  (`slepau/chunk/src/db/mark.rs::DB::mark`). Idempotent and monotone: a place
+  at or before the one held is a no-op (`moved: false`) that writes no fact,
+  and a rewind never moves it. Answers `{place, moved}`.
+- **`GET /chunk/since → {place, ids}`** — the place the box now stands at and
+  the notes that moved past the member's mark, newest first
+  (`slepau/chunk/src/db/mark.rs::DB::since`). A member who has never marked is
+  told everything; a member with nothing new is told `{place, ids: []}`.
+
+**It is a filter over the listing, not a walk of the log.** `views/notes` →
+`db/view.rs` → `db/graph.rs::Graph::get_chunks` already answers the member's
+readable set; `since` filters that, so a note the member may not read is
+never named and never moves `place`. The op-log was the tempting shortcut and
+it is the wrong one: a delete lives there and it is not permission-filtered,
+so a `since` built on it would name notes a member may not read.
+
+**The place is `modified`, and that is a compromise.** The only per-note stamp
+chunk keeps is `modified` (`db/chunk.rs::Chunk`) — `common::utils::get_secs()`,
+a wall clock at second resolution, stamped by the box that applied the write.
+The fact layer's principle is that no wall clock decides, and this one does;
+it is used because nothing cheaper exists (`slepau/chunk/src/db/mark.rs`'s
+comment owns the argument, and no new per-note index was minted for this
+slice). Two consequences are pinned rather than papered over:
+
+- **The boundary is inclusive**: a note stamped in the very second the mark
+  names is named again, because it might have landed after the mark was taken.
+  An old note shown twice, never a new note hidden.
+- **A clock behind a mark is invisible**: a note written on a box whose clock
+  trails the member's place will never look new. This read cannot fix it and
+  does not pretend to.
+
+**A deletion is not here.** `Op::ChunkDel` is a real fact, but no listing
+exposes a deleted note — it is simply absent from `views/notes`, and so from
+`since`. This read cannot report a deletion, and the client's own id-diff
+stays the only delete detector.
+
+**What it costs.** A mark is a fact (`slepau/chunk/src/db/spine.rs::Op::Mark`),
+one log entry per move, durable and carried in a backup like the rest of
+chunk's log; a no-op writes none. The no-op check reads the live `Marks`
+(`db/mark.rs::Marks::raise`) — already in memory — so it costs a lookup, not
+the whole-log fold `tavla`'s `mark_seen` pays on every call. `since` is one
+pass over the caller's own listing. The mark is the member's alone: it comes
+off the caller's own claims, and no other view reads it.
+
 ## The touch editor
 
 The raw textarea is **the mount's editor** — the block is text and the file

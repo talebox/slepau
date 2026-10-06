@@ -205,11 +205,15 @@ not), both of which read `unread` off their rows now
 ping would miss every rooted well, which is why the whole-view ping is the
 one sent. A no-op writes nothing and pings nobody.
 
-**A deletion is not here.** `Op::ChunkDel` is a real fact, but no listing
-exposes a deleted note: it is simply absent from `views/notes`. This read
-cannot report a deletion, and the client's own id-diff stays the only delete
-detector. A clock behind a read is the other remaining hole: a note written on
-a box whose clock trails the member's read for it will never look new.
+**A deletion is not here.** `Op::ChunkDel` is a real fact, and `/trash` is
+where it shows — that listing *is* the deleted notes (`db/def.rs::trash`,
+`views/trash`, and a delete's own receipt is filed from it,
+`web/apps/chunk/store.js::file_receipt`) — but this read cannot report one: a
+deleted note is simply absent from `views/notes`, so nothing in the unread
+machinery notices it, and no id-diff does either (the receipt is the client's
+delete detector). A clock behind a read is the other remaining hole: a note
+written on a box whose clock trails the member's read for it will never look
+new.
 
 ### What it costs
 

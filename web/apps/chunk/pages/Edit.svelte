@@ -894,7 +894,14 @@
 			{:else}
 				<FieldEditor bind:this={field_editor} id={_id} {seed} bind:fields />
 			{/if}
-			{#if $local_settings$?.showing_details}
+			<!-- **Only where it can be turned off again.** `showing_details` is a
+			     device setting (`local_settings$`) and its only door is the raw
+			     editor's own action row (`toggle_details`, below) — so the field
+			     editor would show a panel it cannot put away (owner, 2026-10-06:
+			     *if its the field editor (don't show the details if the raw editor
+			     view turned those on) bc the field editor has no way to turn them
+			     off*). A panel a level can open and not close is not a panel. -->
+			{#if $local_settings$?.showing_details && raw}
 				<div class="details">
 					<ChunkDetails id={_id} />
 				</div>

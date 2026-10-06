@@ -961,6 +961,33 @@ test("the field door's rail is the writer's, not the block's", async () => {
 	component.$destroy()
 })
 
+/**
+ * **A pane the field door cannot put away is not shown there.** `showing_details`
+ * is a *device* setting (`store.js`'s `local_settings$`), and its only door is
+ * the raw editor's own action row (`Edit.svelte`, the `{#if raw}` around
+ * `Toggle Details`) — so a device that turned it on in the raw door would wear
+ * the card in the field door with no button anywhere to close it (owner,
+ * 2026-10-06: *if its the field editor (don't show the details if the raw
+ * editor view turned those on) bc the field editor has no way to turn them
+ * off*). The gate is `enabled && raw`, and this is the cell for the `&& raw`.
+ */
+test("the field door stands no pane it has no door for", async () => {
+	const field = await open_ID(false, { details: true })
+	assert.ok(
+		!on_screen(field.target, "details"),
+		"the field door shows no details card, whatever the device asked for",
+	)
+	field.component.$destroy()
+	// …and the door that carries the toggle still stands it, or the gate would
+	// be a removal dressed as a fix
+	const raw = await open_ID(true, { details: true })
+	assert.ok(
+		on_screen(raw.target, "details"),
+		"the raw door, which carries the toggle, still stands the card",
+	)
+	raw.component.$destroy()
+});
+
 /** …and the raw door, which is the mount's editor, keeps all of it */
 test("the raw door's rail still holds the block's own buttons", async () => {
 	const { component, target } = await open_ID(true, { details: true })

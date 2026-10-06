@@ -80,12 +80,13 @@
 	 * is one view.
 	 *
 	 * **Chunk joined the same way** (`apps/chunk/store.js::unread$`): its notes
-	 * list and the member's own place (`views/mark`) are folded by
-	 * `@utils/news::any_unread` — one function, one notion of "has news", two
-	 * box shapes — so home's gear and chunk's own page cannot disagree, and
-	 * reading the notes anywhere clears the gear everywhere (the box's mark,
-	 * never a local cache). One connection more, for the same reason tavla's
-	 * costs one.
+	 * listing now answers for itself too — every row carries the box's own
+	 * `unread`, folded by `@utils/news::any_unread` — so one function and one
+	 * notion of "has news" serve both islands, and home's gear and chunk's own
+	 * page cannot disagree. Reading a note anywhere clears the gear everywhere
+	 * (the box's own read, never a local cache), because reading is opening a
+	 * note in front (`apps/chunk/pages/Edit.svelte`), not listing it. One
+	 * connection more, for the same reason tavla's costs one.
 	 */
 	$: says = [
 		...($unread ? ["tavla"] : []),

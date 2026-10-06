@@ -30,12 +30,12 @@
 		}
 	}
 
-	// **No mark here.** The graph is a map of titles, not a listing of notes:
-	// `ViewType::Graph` rows carry no `modified` (`db/view.rs`), so there is no
-	// place a drawn node could name — and the design refuses a second read of
-	// the box to invent one (`read.js::read_place`: never a place the member
-	// was not shown). The notes page, the well and the editor are where a place
-	// is raised.
+	// **No mark here.** A read is written where a note is open in front — the
+	// editor, and nowhere else (`pages/Edit.svelte`, `read.js`). The graph is a
+	// map of titles and shapes, not a note opened: looking at the map is not
+	// reading a note. Its rows may still carry the box's own `unread`
+	// (`ViewType::Graph`, `db/view.rs`) for the graph to draw as it likes, but
+	// no read is raised from here.
 	let selected = undefined;
 
 	const on_remove = () =>

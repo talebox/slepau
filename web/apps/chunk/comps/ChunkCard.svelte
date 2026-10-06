@@ -5,6 +5,7 @@
 	import { navigate } from "routing";
 	import { bodyToHtml } from "@utils/formatting";
 	import { passed_since_pretty, stringToColour } from "@utils/utils";
+	import { has_news } from "@utils/news";
 	import { freshness } from "./freshness";
 
 	import UserPhotos from "./UserPhotos.svelte";
@@ -52,6 +53,7 @@
 	class:selectable
 	class:conflict={conflict_of}
 	class:staged
+	class:unread={has_news(chunk)}
 >
 	<!-- The title came in with the excerpt before v2, because line 1 *was*
 	     the value's first line. It is a field now (`props.title`), and a body
@@ -173,6 +175,15 @@
 	}
 	.chunk:hover {
 		background: var(--background);
+	}
+	/* **A card with news at or below it says so in bold** — the same word the
+	   gear uses for new (`@utils/news::BOLD`), the title's own weight and not a
+	   dot beside it. h1 is 600 here (`water.css`), so `bold` is 700: heavier,
+	   not just heavier than nothing. A Notes row's `unread` is that note; a well
+	   card's is that note or anything under it, so the well bolds the parents
+	   the owner asked about. */
+	.chunk.unread .title {
+		font-weight: bold;
 	}
 	.chunk.conflict {
 		outline: 2px dashed #d2b42d;

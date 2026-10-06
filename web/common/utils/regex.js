@@ -17,6 +17,10 @@ export const REGEX_VIDEO = new RegExp(
 	`\\(video\\/(${process.env.REGEX_PROQUINT})\\)`,
 	"g"
 )
+export const REGEX_AUDIO = new RegExp(
+	`\\(audio\\/(${process.env.REGEX_PROQUINT})\\)`,
+	"g"
+)
 export const REGEX_MEDIA = new RegExp(
 	`\\(media\\/(${process.env.REGEX_PROQUINT})\\)`,
 	"g"

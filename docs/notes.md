@@ -265,9 +265,9 @@ ask for the textarea is the field editor: a title input, one chip row, and a
 body that takes emoji and media like the raw door always could.
 
 That is honest because **the body is the note's body**: `(image/<id>)`,
-`(video/<id>)` and `/kurji/<id>` are body text, and the server splices the
-fields into the note that is there — the same words land exactly where the
-raw textarea would have put them.
+`(video/<id>)`, `(audio/<id>)` and `/kurji/<id>` are body text, and the server
+splices the fields into the note that is there — the same words land exactly
+where the raw textarea would have put them.
 
 The chip row is **one row for two kinds of fact** — a parent and a reader —
 because both are a name at a thing, each a tap. A share chip is the parent

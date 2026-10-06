@@ -63,21 +63,27 @@ export const next_level = (access) => LEVELS[(rank(access) + 1) % LEVELS.length]
 /**
  * The fields a view carries, as an editor holds them.
  *
- * **The body's frame newline comes off, exactly one of them.** A view's `body`
- * is the value's body *region*, and `notci/src/note.rs`'s `layout` ends that
- * region at the blank line that sets the block off — the last body line's own
- * terminator included. `config/note_vectors.json`'s `plain_note` is
+ * **The body's frame newline comes off, exactly one of them, and
+ * [`body_to_box`] hands it back.** A view's `body` is the value's body
+ * *region*, and `notci/src/note.rs`'s `layout` ends that region at the blank
+ * line that sets the block off — the last body line's own terminator
+ * included. `config/note_vectors.json`'s `plain_note` is
  * `"# Trip\n\nPack socks\n"` and its body reads back as `"Pack socks\n"`;
  * the writer typed `Pack socks`. That newline is the frame's, not the words':
- * `build` and `set_body` write it back for a body whose last line has none
- * ("a body whose last line has no terminator gets one"), so a save handed the
- * stripped body changes **no byte of the value**. What it does change is the
- * editor: a control holding `"Pack socks\n"` while the writer's text is
- * `Pack socks` is handed a real value change by the echo of every save, and a
- * real change moves a caret to the end — down one line, on the engine the
- * owner writes on (2026-09-25). Exactly one comes off, so a deliberate blank
- * line at the body's end survives (`"Pack socks\n\n"` opens on
- * `"Pack socks\n"`), and a body with no terminator is untouched.
+ * a control holding `"Pack socks\n"` while the writer's text is `Pack socks`
+ * is handed a real value change by the echo of every save, and a real change
+ * moves a caret to the end — down one line, on the engine the owner writes on
+ * (2026-09-25). Taking it off is only safe because the write puts it back
+ * ([`body_to_box`]): the read and the write are inverse, so a save of what
+ * was read changes no byte and its echo lands as the same fields.
+ *
+ * Exactly one comes off, so a deliberate blank line at the body's end
+ * survives: `"Pack socks\n\n"` opens on `"Pack socks\n"`, and the write hands
+ * the box `"Pack socks\n\n"` — the writer's newline plus the frame's — so the
+ * echo reads back `"Pack socks\n"` and never strips the writer's own (the
+ * owner, 2026-10-06: *"inserting 2 consecutive newlines strips one of them
+ * back and moves the cursor up"*). A body with no terminator is untouched,
+ * and the box adds the frame's as it always did.
  *
  * A value with **no block** ends at its body (`body_end = value.len()`), so
  * there is no frame newline for `layout` to include — and no view of one
@@ -92,6 +98,28 @@ export const fields_of = (view) => {
 		parents: parents_of(view),
 		access: access_of(view),
 	}
+}
+
+/**
+ * **The body as the box's door takes it: the frame newline [`fields_of`] read
+ * off, handed back.**
+ *
+ * The box's `set_body`/`build` terminate the body's last line — "a body whose
+ * last line has no terminator gets one" — so the region a view hands back
+ * ends in the frame's newline, and `fields_of` takes exactly that one off. A
+ * save must put one back where the bytes are, and this is how: the box adds
+ * the terminator itself for a non-empty body that has none, so a body with no
+ * final newline is handed over untouched, and a body that already ends in one
+ * — the blank line the writer typed at the end — is handed one more. Without
+ * that extra, the box's own framing would take the writer's newline for the
+ * frame's, the echo would come back one newline short, and the control would
+ * be assigned a shorter body with the caret a line up (the owner, 2026-10-06).
+ * Read and write are then inverse: `fields_of` of the view the box makes of
+ * what this hands it is the body that was handed here.
+ */
+export const body_to_box = (body) => {
+	const text = typeof body === "string" ? body : ""
+	return text.endsWith("\n") ? `${text}\n` : text
 }
 
 /**
@@ -161,11 +189,15 @@ export const same_fields = (a, b) =>
  * and the server writes exactly that. A save that changes nothing splices
  * the same `share:` line back (`dbchunk`'s `shares`), so naming it always
  * costs no bytes.
+ *
+ * The body goes through [`body_to_box`] — the frame newline [`fields_of`]
+ * read off is handed back — so a writer's trailing blank line is not taken
+ * for the frame's own terminator and stripped by the echo of their own save.
  */
 export const patch_of = (fields, base) => {
 	const patch = {
 		title: fields.title,
-		body: fields.body,
+		body: body_to_box(fields.body),
 		parents: [...fields.parents],
 		access: (Array.isArray(fields.access) ? fields.access : []).map((entry) => ({
 			user: entry.user,

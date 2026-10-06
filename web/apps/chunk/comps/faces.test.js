@@ -1,42 +1,43 @@
 /**
- * The card corner's people (`faces.js`): a note is not a room, so the order
- * is stable and the speaker rule (`common/comps/face_order.js`) is not read;
- * you and `public` are never among the faces.
+ * The card corner's one rule (`faces.js`): **whose note this is** — the
+ * owner's face, and none when the owner is you. The list of everyone a note is
+ * shared with is not here; that lives in `ChunkDetails.svelte`'s own panel.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { photo_first, share_users } from "./faces.js"
+import { owner_face } from "./faces.js"
 
-test("the people a note is shared with: you out, public never one of them", () => {
-	const access = [
-		{ user: "public", access: "Read" },
-		{ user: "nina", access: "Write" },
-		{ user: "john", access: "Read" },
-		{ user: "me", access: "Admin" },
-		{ user: "nina", access: "Read" },
-	]
+test("the corner is the owner's face, and nobody else's", () => {
 	assert.deepEqual(
-		share_users(access, "owner", "me"),
-		["john", "nina", "owner"],
-		"by name, public and you out, the owner in and no name twice"
+		owner_face("owner", "me"),
+		[{ user: "owner" }],
+		"the owner's face is the whole corner"
 	)
-	// No owner named: nobody invented.
-	assert.deepEqual(share_users([{ user: "bob", access: "Read" }], "", "me"), ["bob"])
-	// A note with no shares is still the owner's.
-	assert.deepEqual(share_users(undefined, "owner", "me"), ["owner"])
-	assert.deepEqual(share_users(undefined, "", "me"), [])
 })
 
-test("a person with a face stands before one without", () => {
-	const faces = [
-		{ user: "bob", photo: undefined },
-		{ user: "nina", photo: "p1" },
-		{ user: "anna", photo: undefined },
-	]
+test("you are not shown your own note", () => {
+	// With the face = the owner, every card in your own well would be you.
+	assert.deepEqual(owner_face("me", "me"), [], "your own note wears no face")
+})
+
+test("a row with no owner draws none", () => {
+	assert.deepEqual(owner_face(undefined, "me"), [], "no owner named")
+	assert.deepEqual(owner_face("", "me"), [], "an empty name is nobody")
+})
+
+test("a note shared with six people still draws one face", () => {
+	// The corner's rule never sees the shares — it takes the owner and you —
+	// so no number of them can grow into a row of faces. Who else can see the
+	// note is `ChunkDetails`'s list, one tap away.
+	const shared_with = ["a", "b", "c", "d", "e", "f"].map((user) => ({
+		user,
+		access: "Read",
+	}))
+	assert.equal(shared_with.length, 6, "six people on the note")
 	assert.deepEqual(
-		photo_first(faces).map((f) => f.user),
-		["nina", "bob", "anna"],
-		"the discs with a photo lead, the name order stands within each group"
+		owner_face("owner", "me"),
+		[{ user: "owner" }],
+		"the corner still names the owner alone"
 	)
 })

@@ -102,11 +102,11 @@ test("the card's corner is the house's face stack, inside the card", () => {
 	assert.match(src, /import FaceStack from "@comps\/FaceStack\.svelte"/, "the shared stack")
 	assert.match(
 		markup,
-		/\{#if faces\.length \|\| shared_public\}\s*<FaceStack \{faces\} public_access=\{shared_public\} most=\{6\} \/>/,
-		"the corner draws the people and the public mark, six deep"
+		/\{#if faces\.length \|\| shared_public\}\s*<FaceStack \{faces\} public_access=\{shared_public\} \/>/,
+		"the corner draws the owner's face and the public mark"
 	)
-	// The card's people are a steady list, never ordered by a speaker.
-	assert.match(src, /share_users\(chunk\?\.props\?\.access, chunk\?\.owner, user_claims\.user\)/)
+	// The card's one face is the owner's, never a speaker-ordered room.
+	assert.match(src, /owner_face\(chunk\?\.owner, user_claims\.user\)/)
 	assert.ok(!/spoken_last|\.last\b/.test(markup), "a note is not a room: no speaker order")
 	const css = style_of(src)
 	// The 45px box that hung outside the card is gone …
@@ -146,6 +146,30 @@ test("the card's corner is the house's face stack, inside the card", () => {
 	)
 })
 
+test("the corner is one face — no `most`, and the shares are not on the card", () => {
+	const src = src_of("./ChunkCard.svelte")
+	const markup = markup_of(src)
+	// One face, so there is nothing to cap and nothing to count: `most` and its
+	// `+n` are the stack's answer to a row that holds more than `most`
+	// (`FaceStack.svelte`), and this corner holds the owner alone.
+	assert.ok(!/most=/.test(markup), "no `most` — one face cannot overflow")
+	assert.ok(!/\{rest\}/.test(markup), "and no count is drawn here")
+	// The full set of people is not on the card: `faces.js`'s old list is gone,
+	// and `props.access` is read once, for the public mark alone.
+	assert.ok(!/share_users|photo_first/.test(src), "the shared-with list is gone")
+	assert.equal(
+		[...src.matchAll(/chunk\?\.props\?\.access/g)].length,
+		1,
+		"the card reads its shares once — the public mark alone"
+	)
+	// The one face is the owner's, its photo still the box's, so a real face
+	// leads (`user_data.get_photos`).
+	assert.match(src, /owner_face\(chunk\?\.owner, user_claims\.user\)/)
+	assert.match(src, /user_data\.get_photos\(/)
+	// And the public mark is still handed to the stack.
+	assert.match(markup, /public_access=\{shared_public\}/)
+})
+
 test("the corner shows the public mark, never public as a person", () => {
 	// A note shared publicly reads its level off the access list and hands the
 	// stack the mark; a note that is not public hands it `""`, and no mark is
@@ -154,7 +178,11 @@ test("the corner shows the public mark, never public as a person", () => {
 	assert.match(card, /public_level\(chunk\?\.props\?\.access\)/)
 	assert.match(card, /public_access=\{shared_public\}/)
 	const faces = src_of("./faces.js")
-	assert.match(faces, /user !== "public"/, "public is never one of the people")
+	assert.match(
+		faces,
+		/return owner && owner !== me \? \[\{ user: owner \}\] : \[\]/,
+		"the face rule names the owner and no other user — never `public`"
+	)
 	// And the shared stack draws that mark **in the row's own rhythm** (the
 	// owner's ask, 2026-10-06: *don't separate the public icon from the faces,
 	// it should be intertwined with them*) — one place in the overlap, not a

@@ -1,34 +1,23 @@
 /**
- * **The people a note is shared with**, as a card's corner draws them — pure,
- * so the card's list has a cell without a browser.
+ * **Whose note a card's corner names** — the owner's own face, and none when
+ * the owner is you. Pure, so the card's one glance has a cell without a
+ * browser.
  *
- * A note is not a room (`FaceStack.svelte` orders a room by whoever spoke
- * last); a card's people have **no speaker and no `last`**, so the order is
- * stable: by name, and a person the box has a photo of before one who wears
- * only the mark their name draws (`UserPhotos.svelte`'s own order, so a card
- * and the details page agree). The member whose device it is is never among
- * them, and neither is `public` — that is not a person but *everyone*, and it
- * wears the stack's own mark instead (`common/comps/public.js`).
+ * A note card's corner says exactly one thing (the owner's ruling,
+ * 2026-10-06): *whose note is this*. It is the **owner's face** — the person
+ * who wrote the note — and **nothing when that person is you**, because a
+ * face equal to your own on every card in your own well names nobody. It is a
+ * **glance**, not the list: everyone a note is shared with, with their rings
+ * and levels, is `ChunkDetails.svelte`'s own panel (`UserPhotos.svelte`), one
+ * tap away, and that is where a list belongs. `public` is not a person and is
+ * none of this: a note shared with everyone wears the stack's own mark beside
+ * the one face (`common/comps/public.js`).
  */
 
-/** Every name a note is shared with or owned by, `public` and you out — a
- *  stable, name-sorted list. The owner is one of the people a note is with
- *  even when no `share:` line names them (`UserPhotos.svelte` adds them the
- *  same way). */
-export function share_users(access, owner, me) {
-	const seen = new Set()
-	for (const entry of Array.isArray(access) ? access : []) {
-		const user = entry?.user
-		if (typeof user === "string" && user && user !== "public") seen.add(user)
-	}
-	if (owner) seen.add(owner)
-	seen.delete(me)
-	return [...seen].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-}
-
-/** A face the box has a photo for stands before one it does not — the discs
- *  with a real face lead. Stable, so the name order `share_users` set stands
- *  within each group. */
-export function photo_first(faces) {
-	return [...faces].sort((a, b) => Number(!!b.photo) - Number(!!a.photo))
+/** The owner's face alone, in the shape the card hands `FaceStack.svelte`
+ *  (`[{user, photo?}]`), and none when the owner is you or the row names no
+ *  owner — a row without an `owner` names nobody. The `photo` is the box's
+ *  (`user_data.get_photos`, `store.js`), filled in by the card. */
+export function owner_face(owner, me) {
+	return owner && owner !== me ? [{ user: owner }] : []
 }

@@ -21,8 +21,16 @@
  *     fold a three-line message holding a chart).
  *   - [`height_at`] — **how tall a row draws at a given step**: one named rule, and
  *     the arithmetic is the whole of it.
- *   - [`clampable`] — whether a message is a candidate at all: it needs words and a
- *     **persisted node** (the turn in flight is drawn whole, always).
+ *   - [`clampable`] — whether a message is a candidate at all: it needs words, a
+ *     **persisted node** (the turn in flight is drawn whole, always), and it must
+ *     not be **the row this device watched arrive** ([`arrival`] — a row the reader
+ *     saw land is drawn whole while it is the log's newest, so the end of the
+ *     answer being read does not snap under the eye the moment it is saved).
+ *   - [`arrival`] — **the newest node this device watched land**: a row that was
+ *     drawn while it was still being written — a pending answer's placeholder, the
+ *     ghost of a message just sent — and is drawn as itself now. [`clampable`]
+ *     refuses it while nothing newer has landed, and the mark is spent the moment
+ *     something else is at the tail.
  *   - [`steps`]/[`step_of`]/[`step_to`]/[`next_step`] — **how far each row is open**, by
  *     node key: a step count, and **the fold is step 0**. There is one road, and it
  *     is up: a reader **doubles what is on screen** a step at a time, and nothing folds
@@ -85,26 +93,83 @@ const step_at = (step) => (Number.isFinite(step) ? Math.max(0, Math.floor(step))
  */
 export const height_at = (step) => CLAMP_REM * 2 ** step_at(step)
 
+/** **Does this row stand on a node of the box's own?** — the one fact the fold and
+ *  the arrival rule both read: a node key, and **not** the placeholder a turn in
+ *  flight wears. A `pending` row is a message-shaped thing with a node on it
+ *  (`conversation/view.rs`: a `Pending` *is* a `ViewMessage`), but the key it carries
+ *  is the turn's own placeholder — a different string from the node the answer saves
+ *  as, which is why the mark on looking is read off the same two facts
+ *  (`lib/read.js`). A ghost and an owed send carry no key at all. */
+const persisted = (msg) => !!msg?.node && !msg.pending
+
 /**
- * **Is this message a candidate for the fold?** Two facts, and both are owed:
+ * **Is this message a candidate for the fold?** Three facts, and all are owed:
  *
  *   - **words** — `msg.content`, this app's one reading of them for either role
  *     (`lib/work.js::doing_of` asks the same field for her answer). A picture-only
  *     message, or one of spaces, has nothing to fold.
- *   - **a persisted node** — the key the open state is held under
+ *   - **a persisted node** ([`persisted`]) — the key the open state is held under
  *     (`App.svelte::long_steps`), and the fact that the message is the box's own
  *     word. **The turn in flight is not a candidate**: a `pending` row's node is a
  *     placeholder, not a node (`lib/messages.js`), so there would be no key to hang
  *     the fold on — and a clamp that yanked the layout while she was still writing
  *     is the one reading nobody asked for. A ghost and an owed send are no
  *     candidates either: no node, so nowhere to hold an open row.
+ *   - **not the row this device watched arrive** — `arrived` is that row's node key
+ *     ([`arrival`], held by the log), and **a row the reader watched land is drawn
+ *     whole while it is still the log's newest**. The log autoscrolls to its tail,
+ *     so a reader is reading the end of that answer as it is written; capping it at
+ *     the instant it is saved is the cut nobody asked for — the owner's *"if we're
+ *     seeing her answer in front of our eyes she shouldn't snap the moment she
+ *     finishes answering"*. **It is not the fold's state** ([`steps`]): nothing here
+ *     opens or folds a row, and a row watched land folds like any other the moment
+ *     a newer row lands, because [`arrival`] spends the mark at that landing.
  *
  * Total: anything else — nothing at all, a half-built object, a message with no
- * node — is not a candidate, and is drawn whole.
+ * node, a row already at the log's tail when this device first drew it — is not a
+ * candidate, and is drawn whole. A `null` `arrived` (a reload, a chat opened later,
+ * a re-slice from history: nothing here watched landing) leaves the fold as it was.
  */
-export function clampable(msg) {
-	if (!msg || msg.pending || !msg.node) return false
+export function clampable(msg, arrived = null) {
+	if (!persisted(msg)) return false
+	if (msg.node === arrived) return false
 	return !!String(msg.content ?? "").trim()
+}
+
+/**
+ * **The newest node this device watched arrive** — the row drawn while it was still
+ * being written, and drawn as itself now, and no newer node since.
+ *
+ * `seen` is the row the drawn log's tail was a moment ago (`null` before this
+ * component has drawn a log at all), `tail` the row it is drawn as now, and
+ * `arrived` the node that was being watched a moment ago. The answer is the mark
+ * now, and the rule is three lines:
+ *
+ *   - **the tail is not a persisted row** ([`persisted`]) — a pending answer's
+ *     placeholder, a ghost, an owed send: nothing has landed, so the mark stands.
+ *     A ghost is a row the reader is watching arrive, and it has not become itself
+ *     yet.
+ *   - **the tail was not persisted a moment ago and is now** — this device watched
+ *     that row become itself: the answer written in front of the eye, the long
+ *     message just sent coming back saved. That node is the mark, and [`clampable`]
+ *     draws it whole.
+ *   - **a different node is at the tail** — a newer message landed, another chat's
+ *     log was drawn, a window re-sliced the list: the mark is spent and the row it
+ *     named folds like any other. **This is the whole of when a row folds back.**
+ *
+ * A tail that is the same node as a moment ago (`null` included) keeps the mark: a
+ * row the log already held when this device last looked is no row it watched land,
+ * and nothing newer has come to spend a mark that is standing.
+ *
+ * **Never the height, never the words**: this decides only whether [`clampable`]
+ * caps the drawing at all, and a row no candidate wears no cap and draws no
+ * `Show more` (`Clamp.svelte`).
+ */
+export function arrival(seen, tail, arrived = null) {
+	const node = persisted(tail) ? tail.node : null
+	if (!node) return arrived
+	if (seen && !persisted(seen)) return node
+	return seen && seen.node === node ? arrived : null
 }
 
 /**

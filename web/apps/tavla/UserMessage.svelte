@@ -47,6 +47,12 @@
 	/** A tap on this row's fold (`Clamp.svelte`'s `Show more`): the App steps this
 	 *  row's key up one. */
 	export let on_more = () => {}
+	/** **Is this the row this device watched arrive?** — the node key the log's tail
+	 *  became while it was still being written (`Log.svelte::arrived`,
+	 *  `lib/long.js::arrival`). A message just sent is exactly as *in front of your
+	 *  eyes* as her answer is: the ghost came back saved, and the fold waits until
+	 *  something newer lands. */
+	export let arrived = null
 	/** **The jump's own expander**, handed on to the reply bar's target
 	 *  (`MsgSlot.svelte` → `lib/jump.js::to_node`): a landing opens the row it lands
 	 *  on, because a clamped stub is no landing. */
@@ -194,7 +200,7 @@
 					     wraps: **the drawing is clamped, the words are not**
 					     (`Clamp.svelte`, `lib/long.js`). The files above it are not folded:
 					     a picture is not something to hide behind a tap. -->
-					<Clamp msg={msg} step={long_step} on_more={on_more}>
+					<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more}>
 						<div
 							class="bubble"
 							class:sending={msg.ghost && !msg.queued && !msg.failed}

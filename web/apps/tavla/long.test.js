@@ -6,12 +6,15 @@
  * export and the next turn's prompt — are never touched.
  *
  * What the cells pin: the height is one rule (`CLAMP_REM * 2^step`, a step and
- * never a fraction), what makes a message a candidate (words and a persisted node —
- * never the turn in flight), that the fold is decided by one measure of the drawn
- * body and never by a guess at the words, the step map's own rule, and the two
- * seams the fold reaches through: the reply's jump taking **one step** so a landing
- * is a screenful, and the log holding the row the eye is on where it stood (that
- * arithmetic is pinned where the machinery lives, `autoscroll.test.js`).
+ * never a fraction), what makes a message a candidate (words, a persisted node —
+ * never the turn in flight — and **never the row the reader watched arrive**: a row
+ * drawn while it was still being written stays whole while it is the log's newest,
+ * and folds like any other once a newer row lands), that the fold is decided by one
+ * measure of the drawn body and never by a guess at the words, the step map's own
+ * rule, and the two seams the fold reaches through: the reply's jump taking **one
+ * step** so a landing is a screenful, and the log holding the row the eye is on
+ * where it stood (that arithmetic is pinned where the machinery lives,
+ * `autoscroll.test.js`).
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -21,6 +24,7 @@ import { compile } from "svelte/compiler"
 import {
 	CLAMP_REM,
 	FADE_REM,
+	arrival,
 	clampable,
 	height_at,
 	next_step,
@@ -79,7 +83,7 @@ test("the fold's height is one rule: step 0 is the fold's own cap, and each step
 	assert.ok(!/clamp|fold a message/i.test(read("./ChatSettings.svelte")))
 })
 
-test("a message is a candidate for the fold only with words and a persisted node", () => {
+test("a message is a candidate for the fold only with words, a persisted node, and no watched arrival", () => {
 	assert.equal(clampable({ role: "user", node: "n1", content: "morning" }), true)
 	assert.equal(
 		clampable({ role: "assistant", node: "n2", content: "It's 58°F." }),
@@ -101,6 +105,89 @@ test("a message is a candidate for the fold only with words and a persisted node
 	// (`lib/messages.js`) — which is why `pending` is asked at all, and why the fold
 	// is held by node key above the log (`App.svelte::long_steps`).
 	assert.match(read("./lib/messages.js"), /a pending answer's node[\s\S]{0,40}is a placeholder/)
+
+	// **…and never the row this device watched arrive** (`lib/long.js::arrival`): the
+	// scene in front of the reader's own eyes — the log autoscrolled to the end of
+	// that row while it was being written, so a cap landing on it the moment it is
+	// saved is the snap the owner found.
+	const her_answer = { role: "assistant", node: "n3", content: "a page of an answer" }
+	const mine = { role: "user", node: "n4", content: "a long letter" }
+	assert.equal(clampable(her_answer, "n3"), false, "**the row that landed in front draws whole**")
+	assert.equal(clampable(her_answer, "n9"), true, "**the same row folds once a newer message lands**")
+	assert.equal(clampable(her_answer), true, "**a row loaded from history** — never watched arriving — folds as today")
+	assert.equal(clampable(her_answer, null), true, "an explicit `null` is the same fact: nothing was watched")
+	// **The same rule belongs to a person's message** — the wrapper is shared, and a
+	// message just sent is exactly as in front of your eyes as her answer is.
+	assert.equal(clampable(mine, "n4"), false, "my own long message, the moment it came back saved")
+	assert.equal(clampable(mine, "n3"), true, "and it folds when something newer lands over it")
+})
+
+test("the row the reader watched arrive: drawn while it was written, marked the moment it becomes itself", () => {
+	// **The transition the mark is made of** (`lib/long.js::arrival`): the drawn
+	// log's tail a moment ago (`seen`), the tail now (`tail`), and the mark a moment
+	// ago. This is the whole of the rule — a pending answer's placeholder becoming the
+	// saved answer, the ghost of a message just sent becoming the message.
+	const writing = { role: "assistant", node: "zumiv", content: "half an ans", pending: true }
+	const answer = { role: "assistant", node: "n7", content: "half an answer, whole" }
+	const sent = { role: "user", content: "a long letter", ghost: true, client_id: "c1" }
+	const saved = { role: "user", node: "n5", content: "a long letter" }
+
+	// The turn in flight is no persisted row yet: nothing has landed, so the mark
+	// stands where it stood (a placeholder is a row the reader is watching arrive,
+	// and it has not become itself).
+	assert.equal(arrival(null, writing, null), null, "a placeholder is not an arrival")
+	assert.equal(arrival(writing, writing, "n3"), "n3", "a row still being written spends nothing")
+	// …and the moment it is saved, this device watched that row arrive.
+	assert.equal(arrival(writing, answer, null), "n7", "the placeholder became this node, in front of the eye")
+	assert.equal(arrival(sent, saved, null), "n5", "a message just sent is watched arriving too")
+
+	// **Nothing newer has landed**: the same node is at the tail, so the mark stands.
+	assert.equal(arrival(answer, answer, "n7"), "n7", "the row the reader watched land is still standing")
+	// A ghost above it — a send of the reader's own still on its way — is no
+	// persisted row either: the answer is still the newest node in the log.
+	assert.equal(arrival(answer, sent, "n7"), "n7", "a row still on its way does not spend the mark")
+	// **A newer row lands**: the mark is spent, and the row it named folds like any
+	// other — the one way a watched row ever folds.
+	assert.equal(arrival(answer, saved, "n7"), null, "a newer node at the tail spends the mark")
+
+	// **A row the log already held is no arrival**: the first draw of a chat, a
+	// reload, a chat opened later — nothing here watched it land, so the fold is
+	// today's fold.
+	assert.equal(arrival(null, answer, null), null, "a row already at the tail when the log is first drawn")
+	assert.equal(arrival(answer, answer, null), null, "and one held across draws is not made one by drawing it")
+	// A re-slice from history, a window, another chat's log: a different node at the
+	// tail spends it.
+	assert.equal(arrival(answer, { role: "assistant", node: "n2", content: "older" }, "n7"), null)
+
+	// **Never the height, never the words**: the mark decides only whether
+	// `clampable` caps the drawing at all — no cap, no measure, no button.
+	assert.equal(clampable(answer, arrival(writing, answer, null)), false, "the two rules meet")
+})
+
+test("the mark lives in the log — read off the drawing, and every way it clears", () => {
+	// **Where it lives** (`Log.svelte::arrived`): the log's own, read off `$drawn` on
+	// every draw, and deliberately **not** held in the App with `long_steps` and the
+	// open menus — those are key-held so a settle and a re-slice *cannot* drop them,
+	// and this mark must drop on both (`lib/long.js::arrival`).
+	assert.match(log, /import \{ arrival, step_of \} from "\.\/lib\/long\.js"/)
+	assert.match(flat(log), /let arrived = null/)
+	assert.match(flat(log), /let tail_seen = null/)
+	assert.match(flat(log), /\$: watch_tail\(\$drawn\)/)
+	assert.match(
+		flat(log),
+		/function watch_tail\(list\) \{ const tail = list\.length \? list\[list\.length - 1\] : null arrived = arrival\(tail_seen, tail, arrived\) tail_seen = tail \}/
+	)
+	// **The switch clears it by hand**: two chats' tails are two different rows, and
+	// the row the old log was still writing must not mark the new one.
+	assert.match(flat(log), /arrived = null tail_seen = null \}/)
+	// …and the App holds no second copy of it: `arrived` is not a prop of the log.
+	assert.ok(!/arrived/.test(app), "the mark is the log's own, read off the drawing it holds")
+
+	// **It reaches the wrapper through both roles**, which are one rule: `Clamp` is
+	// the one wrapper, and it reads the mark off the message's own node.
+	assert.match(flat(log), /arrived=\{arrived\}/)
+	assert.match(flat(clamp), /export let arrived = null/)
+	assert.match(flat(clamp), /\$: candidate = clampable\(msg, arrived\)/)
 })
 
 test("the fold is decided by one measure of the drawn body — never by a guess at the words", () => {
@@ -309,8 +396,8 @@ test("the body is capped and cut by the drawing: a fade at the cut, a real butto
 })
 
 test("the fold is one wrapper, and both roles draw their own words through it", () => {
-	assert.match(user, /<Clamp msg=\{msg\} step=\{long_step\} on_more=\{on_more\}>/)
-	assert.match(assistant, /<Clamp msg=\{msg\} step=\{long_step\} on_more=\{on_more\}>/)
+	assert.match(user, /<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\}>/)
+	assert.match(assistant, /<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\}>/)
 
 	// And the body is its slot, whole: the wrapper is handed the message for one
 	// question (`clampable`) and never reads its words.

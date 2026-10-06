@@ -3,8 +3,9 @@
 	 * **The field editor** (`docs/notes.md`, "The touch editor"): a title
 	 * input, a chip row that names the parents and the shares, and a body that
 	 * takes emoji and media insertion like the raw door always could
-	 * (`typeout` below types into whichever field the writer is in, by the raw
-	 * editor's own rule).
+	 * (`typeout` below types the emoji into whichever field the writer is in,
+	 * by the raw editor's own rule; the media door's embed is body syntax and
+	 * takes `typeout_body`).
 	 * `Edit.svelte` mounts it in place of the raw textarea — the door a phone
 	 * always gets, and the default everywhere else.
 	 *
@@ -509,31 +510,46 @@
 	let title_el;
 
 	/**
-	 * **Type into the field the writer is in** — the field door's
-	 * `editor_typeout` (`Edit.svelte`). *Which* field, and where in it, is
-	 * `./typeout.js`'s one rule: the last control the writer focused, at its
-	 * caret; the end of its text when they have not been in it; the title when
-	 * they have been in neither. The selection there is replaced by the one
-	 * shared rule (`pages/editor.js`'s `splice_selection`), and the words that
-	 * just landed come back selected — exactly what the raw textarea's typeout
-	 * leaves behind, so the two doors are the same edit with a different
-	 * caret. The control's value and selection are written back — the value
-	 * only when it really differs, the same one rule the action above follows
-	 * — and the action's next update then finds the value equal and writes
-	 * nothing, so the caret the write put there holds; the edit is marked
-	 * dirty through `touched()`, so the ordinary autosave sends it.
+	 * **Put the words where the rule says.** `typeout_target` has chosen the
+	 * field and the caret; this is the one write both doors below share: the
+	 * selection goes by the shared rule (`pages/editor.js`'s
+	 * `splice_selection`), the words that just landed come back selected —
+	 * exactly what the raw textarea's typeout leaves behind, so the two doors
+	 * are the same edit with a different caret — and the edit is marked dirty
+	 * through `touched()`, so the ordinary autosave sends it.
 	 *
-	 * The title is a `bind:value` control, but the write here is whole-object
-	 * like the body's (`fields = { ...fields, [field]: next }`): the binding's
-	 * next pass finds the control already holding the words, so its guarded
-	 * write is a no-op.
+	 * The control's value and selection are written back, the value only when
+	 * it really differs — the same one rule the action above follows — so the
+	 * action's next update finds the value equal and writes nothing, and the
+	 * caret the write put there holds. The title is a `bind:value` control,
+	 * but the write here is whole-object like the body's
+	 * (`fields = { ...fields, [field]: next }`): the binding's next pass finds
+	 * the control already holding the words, so its guarded write is a no-op.
+	 */
+	const land = (field, caret, text) => {
+		const el = field === "title" ? title_el : body_el;
+		const words = String((field === "title" ? fields.title : fields.body) ?? "");
+		const [next, after] = splice_selection(words, caret, text);
+		fields = { ...fields, [field]: next };
+		if (el) {
+			if (el.value !== next) el.value = next;
+			el.selectionStart = after[0];
+			el.selectionEnd = after[1];
+		}
+		touched();
+	};
+
+	/**
+	 * **Type into the field the writer is in** — the emoji's door, the field
+	 * door's `editor_typeout` (`Edit.svelte`). *Which* field, and where in it,
+	 * is `./typeout.js`'s one rule: the last control the writer focused, at
+	 * its caret; the end of its text when they have not been in it; the title
+	 * when they have been in neither.
 	 *
 	 * This is not a proxy for the raw door: **the body is the note's body**,
-	 * and the title is its own field. `(image/<id>)`, `(video/<id>)` and
-	 * `/kurji/<id>` are body text, and the server splices the editor's fields
-	 * into the note that is there — so an emoji or an embed written here lands
-	 * exactly where the raw textarea would have put it. The syntax does not
-	 * change.
+	 * and the title is its own field, so an emoji written here lands exactly
+	 * where the raw textarea would have put it. The syntax does not change.
+	 * The media door's words are body syntax and take `typeout_body` instead.
 	 */
 	export function typeout(text) {
 		if (typeof text !== "string") return;
@@ -546,16 +562,34 @@
 				body: [body_el?.selectionStart ?? 0, body_el?.selectionEnd ?? 0],
 			},
 		});
-		const el = field === "title" ? title_el : body_el;
-		const words = String((field === "title" ? fields.title : fields.body) ?? "");
-		const [next, after] = splice_selection(words, caret, text);
-		fields = { ...fields, [field]: next };
-		if (el) {
-			if (el.value !== next) el.value = next;
-			el.selectionStart = after[0];
-			el.selectionEnd = after[1];
-		}
-		touched();
+		land(field, caret, text);
+	}
+
+	/**
+	 * **Type into the body, whatever has focus** — the media door's entry
+	 * (`Edit.svelte`'s `add_media_from_selected`). An embed is body syntax
+	 * (`(image/<id>)`, `(video/<id>)`, `/kurji/<id>`), and the title is a
+	 * note's *name*, so choosing an image with the title focused must not
+	 * write `!(…)` into the name: **the emoji follows the caret, an embed does
+	 * not** (`./typeout.js`'s `embed`).
+	 *
+	 * The caret is the body's own — `body_selection`'s pair — so the
+	 * one-file-over-a-selection route still replaces the selection it asked
+	 * about, and with none the words land at the body's end, where the
+	 * writer's reading stopped. `typeout`'s behaviour is untouched: this is
+	 * the same edit with the body's target.
+	 */
+	export function typeout_body(text) {
+		if (typeof text !== "string") return;
+		const { field, caret } = typeout_target({
+			title: fields.title,
+			body: fields.body,
+			embed: true,
+			caret: {
+				body: [body_el?.selectionStart ?? 0, body_el?.selectionEnd ?? 0],
+			},
+		});
+		land(field, caret, text);
 	}
 
 	/**

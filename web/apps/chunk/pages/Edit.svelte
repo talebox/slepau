@@ -553,18 +553,25 @@
 		_editor.selectionEnd = selection[1];
 	}
 	/**
-	 * **A typeout, whichever door is open.** The emoji picker and the media
-	 * insert both come through here: the raw textarea types at its own caret
-	 * (and its whole-value save follows), the field editor types at the field
-	 * the writer is in — its body's caret, or its title's (`FieldEditor.typeout`,
-	 * which dirties the patch autosave). Same text, same rule —
-	 * `./editor.js`'s `splice_selection` — the only difference is where the
-	 * caret lives, so an emoji or an embed written here lands exactly where
-	 * the raw door would have put it.
+	 * **A typeout, whichever door is open, and whichever kind of words.** The
+	 * emoji picker and the media insert both come through here. **The emoji
+	 * follows the caret; an embed does not.**
+	 *
+	 * The emoji's words land where the caret is: the raw textarea types at its
+	 * own caret (and its whole-value save follows), the field editor at the
+	 * field the writer is in (`FieldEditor.typeout`, which dirties the patch
+	 * autosave). The media door passes `embed`, so its words take
+	 * `FieldEditor.typeout_body` and land in the **body** whatever has focus —
+	 * `(image/<id>)`, `(video/<id>)` and `/kurji/<id>` are body syntax, and a
+	 * note's *name* must never capture an embed. The raw door has one field,
+	 * the whole value, so its caret is body text already and `embed` changes
+	 * nothing there. Same text, same rule — `./editor.js`'s `splice_selection`
+	 * — the only difference is where the caret lives.
 	 */
-	function editor_typeout(value) {
+	function editor_typeout(value, { embed = false } = {}) {
 		if (typeof value !== "string") return;
-		if (!raw) return field_editor?.typeout(value);
+		if (!raw)
+			return embed ? field_editor?.typeout_body(value) : field_editor?.typeout(value);
 		let [v, selection] = get_editor();
 		const [next, caret] = splice_selection(v, selection, value);
 		set_editor(undefined, [next, caret]);
@@ -587,7 +594,7 @@
 		// content, and it moved with the rename (K5). Notes written before
 		// then hold `/media/<id>` and no longer resolve.
 		if (items.length === 1 && selection && selection[1] > selection[0]) {
-			editor_typeout(`/kurji/${items[0].id}`);
+			editor_typeout(`/kurji/${items[0].id}`, { embed: true });
 		} else {
 			editor_typeout(
 				items
@@ -599,6 +606,7 @@
 							  : item.id,
 					)
 					.join("\n"),
+				{ embed: true },
 			);
 		}
 	}
@@ -904,10 +912,12 @@
 				{/if}
 				<!-- Emoji and media are **not** the raw door's: they type
 				     through `editor_typeout`, which asks whichever door is open
-				     — the textarea's caret, or the field editor's body
-				     (`FieldEditor.typeout`). The raw door left this column for a
-				     device setting in chunk's drawer (owner's ruling,
-				     2026-09-24), so these are the two the column keeps for both. -->
+				     — the textarea's caret, the field the writer is in (the
+				     emoji), or the body whatever has focus (media, which passes
+				     `embed`) — `FieldEditor.typeout`/`typeout_body`. The raw door
+				     left this column for a device setting in chunk's drawer
+				     (owner's ruling, 2026-09-24), so these are the two the
+				     column keeps for both. -->
 				<button
 					class="action icon"
 					title="Insert Emoji"

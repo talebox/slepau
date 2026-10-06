@@ -169,7 +169,17 @@ export const draft_answered = (id) => {
 	unsubscribe()
 	if (draft && draft.id === id) globalThis.__edit_draft.set(undefined)
 }
-export const actions = { chunks: { search: () => Promise.resolve([]), new() {} } }
+export const actions = {
+	chunks: { search: () => Promise.resolve([]), new() {} },
+	// The media door's two writes. One file is the branch this page is about
+	// — a body selection becomes a kurji route, else an image embed — and the
+	// id is fixed so a cell can name it.
+	media: {
+		post: () =>
+			Promise.resolve({ id: "abcd_efgh_ijkl_mnop", meta: { type: "image/png" } }),
+		post_many: () => Promise.resolve([]),
+	},
+}
 export const marks = { mark() {}, flush() {} }
 export default { db, local_settings$, editing_id$, draft$, is_phone$, actions, draft_answered, marks }
 `)}`
@@ -1030,6 +1040,76 @@ test("a refused save says so in the field door's editor, not only in the stack",
 	assert.equal(shot(target).title, typed, "the refused words are kept, not lost")
 	component.$destroy()
 	globalThis.__edit_reject = undefined
+})
+
+/** The title control with the writer's caret in it — the focus the page reads */
+const caret_in_title = (target, at) => {
+	const title = target.nodes().find((n) => has_class(n, "title"))
+	assert.ok(title, "the field editor's title is on screen")
+	title.selectionStart = at
+	title.selectionEnd = at
+	for (const handler of title.listeners.get("focus") ?? [])
+		handler.call(title, { type: "focus", target: title, currentTarget: title })
+	return title
+}
+
+/** Choose one file by dropping it on the editor, as a drag would */
+const drop_one = (target) => {
+	const container = target.nodes().find((n) => has_class(n, "container"))
+	assert.ok(container, "the editor's plate is on screen")
+	const event = { type: "drop", dataTransfer: { files: [{}] }, preventDefault() {} }
+	for (const handler of container.listeners.get("drop") ?? [])
+		handler.call(container, event)
+}
+
+/** Let the media write's promise chain land (post → selected → typeout) */
+const a_turn = () => new Promise((resume) => setTimeout(resume, 0))
+
+/**
+ * **The emoji follows the caret; an embed does not.** The media write used to
+ * follow the caret too, so choosing an image with the title (a note's *name*)
+ * focused wrote `(image/<id>)` into the name — nobody's intent, and the
+ * opposite of what `body_selection` tells the same media door. These cells
+ * pin both halves of the rule through the door a phone actually gets.
+ */
+test("an image chosen with the title focused lands in the body, not the name", async () => {
+	const { component, target } = await open_ID(false)
+	const title = caret_in_title(target, 4) // the writer is renaming the note
+	const body = target.nodes().find((n) => n.tag === "textarea")
+	const before = body.value
+
+	drop_one(target)
+	await a_turn()
+	await tick()
+
+	assert.equal(
+		body.value,
+		`${before}(image/abcd_efgh_ijkl_mnop)`,
+		"the embed is body syntax, at the body's end",
+	)
+	assert.equal(title.value, "Trip", "the note's name is untouched")
+	component.$destroy()
+})
+
+test("one image over a body selection writes the route into the body", async () => {
+	const { component, target } = await open_ID(false)
+	// The title holds the focus, but the *body's* selection is what the
+	// one-file route asks about and replaces (`FieldEditor.body_selection`).
+	const title = caret_in_title(target, 4)
+	const body = target.nodes().find((n) => n.tag === "textarea")
+	const at = body.value.indexOf("socks")
+	body.selectionStart = at
+	body.selectionEnd = at + "socks".length
+	const route = "/kurji/abcd_efgh_ijkl_mnop"
+	const expected = `${body.value.slice(0, at)}${route}${body.value.slice(at + 5)}`
+
+	drop_one(target)
+	await a_turn()
+	await tick()
+
+	assert.equal(body.value, expected, "the route replaces the body's selection")
+	assert.equal(title.value, "Trip", "and the name is untouched")
+	component.$destroy()
 })
 
 test("Edit.svelte still compiles, and no export goes unused", () => {

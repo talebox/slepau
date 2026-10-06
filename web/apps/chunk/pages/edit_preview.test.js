@@ -309,6 +309,13 @@ globalThis.MutationObserver ??= class {
 const Edit_dom = (await import("./Edit.svelte?dom")).default
 
 /**
+ * The viewer the SSR renders are read as: the note's owner. The DOM lane's
+ * `reset_world` sets this too; the SSR cells that never call it still need a
+ * writer, or the editor they render is (rightly) a reader's.
+ */
+globalThis.__edit_claims.user = "john"
+
+/**
  * **A node with just enough Node in it** — the lane `comps/field_editor.test.js`
  * established, kept here because the page is what these pins drive. `set_data`
  * writes a text node's `data`, `set_input_value` a control's `value`, the
@@ -510,6 +517,9 @@ const reset_world = () => {
 	globalThis.__edit_reject = undefined
 	globalThis.__edit_editing_id.set(undefined)
 	globalThis.__edit_draft.set(undefined)
+	// The default viewer is the note's owner, so a test that types is a
+	// writer; the island resolves `/auth/user` before the editor mounts.
+	globalThis.__edit_claims.user = "john"
 }
 
 /** The notes the sequence opens, and the one the create mints */
@@ -522,6 +532,9 @@ const view_of = (id, title, body) => ({
 	props: { title, parents: [] },
 	body: `${body}\n`,
 	value_hash: `${id}-hash`,
+	// The Edit view names the owner; the level rule reads it
+	// (`pages/fields.js`'s `level_of`). These tests write as that owner.
+	owner: "john",
 })
 const value_of = (id, title, body) => `# ${title}\n\n${body}\n\nid: ${id}\n`
 const VIEW_A = view_of(A, "A Title", "A body")
@@ -553,6 +566,7 @@ const VIEW = {
 	props: { title: "Trip", parents: ["nivid_barop"] },
 	body: "Pack socks\n",
 	value_hash: "8811",
+	owner: "john",
 }
 /** What a create opened the editor on (`store.js`'s `actions.chunks.new`) */
 const DRAFT = { id: ID, fields: { title: "Trip", body: "Pack socks", parents: ["nivid_barop"] } }
@@ -1109,6 +1123,53 @@ test("one image over a body selection writes the route into the body", async () 
 
 	assert.equal(body.value, expected, "the route replaces the body's selection")
 	assert.equal(title.value, "Trip", "and the name is untouched")
+	component.$destroy()
+})
+
+test("a reader's raw door is readonly and offers no writing door", async () => {
+	// The raw door is the other mount of the same rule: a reader may read and
+	// copy the whole note — the block included, that is the door's nature — and
+	// no keystroke, paste, drop or typeout is theirs.
+	globalThis.__edit_settings.set({
+		raw_editor: true,
+		explicit_preview: false,
+		showing_details: false,
+	})
+	reset_world()
+	globalThis.__edit_views.set(`chunks/${ID}`, {
+		...VIEW,
+		props: { ...VIEW.props, access: [{ user: "nina", access: "Read" }] },
+	})
+	globalThis.__edit_views.set(`chunks/${ID}/value`, VALUE)
+	globalThis.__edit_editing_id.set(ID)
+	globalThis.__edit_claims.user = "nina"
+	const { component, target } = mount()
+	await tick()
+
+	const textarea = target.nodes().find((n) => n.tag === "textarea")
+	assert.ok(textarea, "the raw textarea is on screen")
+	// Svelte writes `readonly` as the control's property (not a DOM attribute)
+	assert.equal(textarea.readOnly, true, "a reader cannot type")
+	for (const title of ["Insert Emoji", "Insert media"]) {
+		assert.ok(
+			!target.nodes().some((n) => (n.attributes.title ?? "").includes(title)),
+			`a reader gets no ${title} door`,
+		)
+	}
+
+	// Hand-delivered anyway: the gate is the rule, not the browser. A
+	// destroyed editor's autosave is not actually cancelled (`debounce_clear`
+	// clears the generator, not its timeout — `@utils/timeout`), so a previous
+	// cell's 500 ms timer can land here; let it land first, then clear.
+	await new Promise((resume) => setTimeout(resume, 600))
+	globalThis.__edit_sends = []
+	textarea.type("nina was here")
+	await new Promise((resume) => setTimeout(resume, 700))
+	assert.deepEqual(
+		globalThis.__edit_sends,
+		[],
+		"a reader's keystroke never reaches the box",
+	)
 	component.$destroy()
 })
 

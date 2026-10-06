@@ -22,13 +22,14 @@
 	import { user_claims } from "@stores/user";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import { fetchE } from "@utils/network";
-	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
 	import { splice_selection } from "../pages/editor.js";
 	import { refusal_sentence } from "./refusal.js";
 	import { typeout_target } from "./typeout.js";
 	import {
+		can_edit_structure,
+		can_write,
 		candidates,
 		descendants_of,
 		fields_of,
@@ -39,7 +40,9 @@
 		same_fields,
 		share_names,
 		snapshot_of,
+		structure_denied_sentence,
 		titles_of,
+		write_denied_sentence,
 	} from "../pages/fields.js";
 
 	/**
@@ -178,20 +181,19 @@
 	});
 
 	/**
-	 * **May this viewer move the shares?** The note's owner, or someone an
-	 * `Admin` `share:` line names — the same fence `DBChunk::try_clone_to`
-	 * draws at the write. Anyone else sees the chips as words: the screen
-	 * does not offer a write the box would refuse, and the fence itself stays
-	 * the box's (`refuse()` shows the box's own word if it still says no).
+	 * **What this reader may do with the note** — the box's own fence, read
+	 * from the view so the screen never offers a write the box would refuse
+	 * (`pages/fields.js`'s `can_write`/`can_edit_structure`). The island sits
+	 * behind the shell's `Gate`, which resolves `/auth/user` before the editor
+	 * is built, so `user_claims.user` is here by the time a view is.
+	 *
+	 * `!view` is a **create**: `Edit.svelte` opens no editor without a view or
+	 * a create's seed, and a create is this writer's own note, so it is
+	 * writable before the box answers. Once the view lands the level is the
+	 * view's.
 	 */
-	$: can_edit_access =
-		!view ||
-		(!!user_claims?.user &&
-			(view.owner === user_claims.user ||
-				(view.props?.access ?? []).some(
-					(entry) =>
-						entry.user === user_claims.user && entry.access === "Admin",
-				)));
+	$: may_write = !view || can_write(view, user_claims?.user);
+	$: may_structure = !view || can_edit_structure(view, user_claims?.user);
 
 	/**
 	 * The share picker's options: the household's roster (`members` above),
@@ -275,6 +277,7 @@
 		if (what === "share") load_members();
 	};
 	const add_parent = (option) => {
+		if (!may_structure) return;
 		if (!option?.id || fields.parents.includes(option.id)) return;
 		fields = { ...fields, parents: [...fields.parents, option.id] };
 		query = "";
@@ -283,12 +286,14 @@
 		touched();
 	};
 	const drop_parent = (parent) => {
+		if (!may_structure) return;
 		fields = { ...fields, parents: fields.parents.filter((p) => p !== parent) };
 		touched();
 	};
 
 	/** Add a name the picker offered — a person, `public`, or free text */
 	const add_share = (option) => {
+		if (!may_structure) return;
 		const name = option?.name;
 		if (!name || fields.access.some((entry) => entry.user === name)) return;
 		fields = {
@@ -305,6 +310,7 @@
 	};
 	/** A tap on the level cycles it: `r` → `w` → `a` → `r` */
 	const cycle_share = (user) => {
+		if (!may_structure) return;
 		fields = {
 			...fields,
 			access: fields.access.map((entry) =>
@@ -314,6 +320,7 @@
 		touched();
 	};
 	const drop_share = (user) => {
+		if (!may_structure) return;
 		fields = {
 			...fields,
 			access: fields.access.filter((entry) => entry.user !== user),
@@ -330,13 +337,16 @@
 	 * The server's reason while its refusal stands, or `undefined`. Set only by
 	 * `refuse()` — a `"resend"` is the socket, not the server, and stays
 	 * silent — and cleared the moment a save lands, which is the only thing
-	 * that answers it. The editor renders it (`refused` in the markup below).
+	 * that answers it. The editor renders it (`refused` in the markup below),
+	 * once: the in-editor banner is where the writer is looking, so this door
+	 * does **not** also push the stack (the notification card said the same
+	 * sentence again, and the writer saw it twice — 2026-10-06). The raw
+	 * door's refusal has only the stack to speak in; the field editor does not.
 	 */
 	let refused = undefined;
 
 	const refuse = (reason) => {
 		refused = reason;
-		notifications.addError({ id: "fields", value: refusal_sentence(reason) });
 	};
 
 	/**
@@ -351,6 +361,7 @@
 	 * editor wraps its own save (`Edit.svelte`).
 	 */
 	function save(on_success) {
+		if (!may_write) return on_success?.();
 		if (!id || !dirty()) return on_success?.();
 		// A snapshot, for two reasons: a keystroke during the flight must not
 		// rewrite what was sent (the reread below compares the box's answer
@@ -445,6 +456,7 @@
 	 */
 	const AUTOSAVE_MS = 500;
 	function touched() {
+		if (!may_write) return;
 		typed = true;
 		retried = false;
 		debounce(() => save(), AUTOSAVE_MS, `fields:${id}`);
@@ -493,6 +505,7 @@
 	 * the value equal and writes nothing back over it.
 	 */
 	const body_input = (e) => {
+		if (!may_write) return;
 		fields = { ...fields, body: e.target.value };
 		touched();
 	};
@@ -527,6 +540,7 @@
 	 * the control already holding the words, so its guarded write is a no-op.
 	 */
 	const land = (field, caret, text) => {
+		if (!may_write) return;
 		const el = field === "title" ? title_el : body_el;
 		const words = String((field === "title" ? fields.title : fields.body) ?? "");
 		const [next, after] = splice_selection(words, caret, text);
@@ -625,6 +639,14 @@
 	     **body** is written only by `keep_value` above (see its doc): Svelte
 	     gives a textarea no such guard, and a pass that changes nothing must
 	     not touch the control, whatever engine is holding the caret. -->
+	<!-- **A reader is told once, in the house's words, that the note is not
+	     theirs to change** — rather than typing and meeting a refusal. A
+	     `Write` holder may write the title and the body, and is told separately
+	     why the chip row below will not move (`structure_denied_sentence`). -->
+	{#if !may_write}
+		<span class="locked-note">{write_denied_sentence(view)}</span>
+	{/if}
+
 	<input
 		class="title"
 		type="text"
@@ -632,6 +654,7 @@
 		spellcheck="false"
 		autocapitalize="off"
 		autocorrect="off"
+		readonly={!may_write}
 		bind:this={title_el}
 		bind:value={fields.title}
 		on:focus={() => (focused_field = "title")}
@@ -663,16 +686,18 @@
 		{#each fields.parents as parent (parent)}
 			<span class="chip">
 				<span class="chip-name">{titles.get(parent) ?? parent}</span>
-				<button
-					class="chip-x"
-					title="Take this parent off"
-					on:click={() => drop_parent(parent)}>×</button
-				>
+				{#if may_structure}
+					<button
+						class="chip-x"
+						title="Take this parent off"
+						on:click={() => drop_parent(parent)}>×</button
+					>
+				{/if}
 			</span>
 		{/each}
 		{#each fields.access as entry (entry.user)}
 			<span class="chip">
-				{#if can_edit_access}
+				{#if may_structure}
 					<button
 						class="chip-level"
 						title={`Change what ${entry.user} may do`}
@@ -689,10 +714,10 @@
 				{/if}
 			</span>
 		{/each}
-		{#if !can_edit_access && fields.access.length}
-			<span class="shared-note"
-				>Only {view?.owner ?? "the owner"} can change who this is shared with.</span
-			>
+		{#if may_write &&
+			!may_structure &&
+			(fields.parents.length || fields.access.length)}
+			<span class="shared-note">{structure_denied_sentence(view)}</span>
 		{/if}
 		{#if picking}
 			<span class="picker">
@@ -737,12 +762,12 @@
 				</span>
 			</span>
 		{:else}
-			<button
-				class="chip add"
-				title="Put this note under another"
-				on:click={() => open_picker("parent")}>+ parent</button
-			>
-			{#if can_edit_access}
+			{#if may_structure}
+				<button
+					class="chip add"
+					title="Put this note under another"
+					on:click={() => open_picker("parent")}>+ parent</button
+				>
 				<button
 					class="chip add"
 					title="Share this note with someone"
@@ -758,6 +783,7 @@
 		spellcheck="false"
 		autocapitalize="off"
 		autocorrect="off"
+		readonly={!may_write}
 		bind:this={body_el}
 		on:focus={() => (focused_field = "body")}
 		use:keep_value={fields.body}
@@ -912,6 +938,12 @@
 	}
 	.chip-level:hover {
 		opacity: 1;
+	}
+	/* The reader's one sentence: the note is not theirs to change. It sits at
+	   the top of the column, where the words they cannot type are. */
+	.locked-note {
+		font-size: 0.85em;
+		opacity: 0.8;
 	}
 	.shared-note {
 		font-size: 0.8em;

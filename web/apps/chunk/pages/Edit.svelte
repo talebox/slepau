@@ -27,7 +27,8 @@
 	} from "@utils/utils";
 	import { share_origin } from "@utils/origin";
 	import { after_rejection } from "./autosave";
-	import { fields_of, seed_of } from "./fields.js";
+	import { can_write, fields_of, seed_of } from "./fields.js";
+	import { user_claims } from "@stores/user";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import FieldEditor from "../comps/FieldEditor.svelte";
 	import History from "./History.svelte";
@@ -75,6 +76,24 @@
 
 	/** The fields the field editor holds (bound back for the preview) */
 	let fields = undefined;
+
+	/**
+	 * **May this reader write this note?** Both doors need the same answer —
+	 * the raw textarea offers its whole value, the field editor its fields and
+	 * its typeouts — so it is one rule (`pages/fields.js`'s `can_write`, the
+	 * box's own `try_clone_to` fence). The island sits behind the shell's
+	 * `Gate`, which resolves `/auth/user` before the editor is built, so the
+	 * claims are here before a view is.
+	 *
+	 * A **create** (`seed`, the draft this device made) is writable before the
+	 * box has a view to answer with. An existing note with no view yet is
+	 * **not** — the view is the note's own message and the level lives in it,
+	 * and the safe reading of a note whose level is unknown is that it is not
+	 * yours. (The field editor can read `!view` as a create because `Edit.svelte`
+	 * mounts it only when a view or a seed is here; the raw door's `value` can
+	 * arrive ahead of the view, so it asks about the seed by name.)
+	 */
+	$: may_write = !!seed || (!!view && can_write(view, user_claims?.user));
 	/** The field editor itself — a close asks it to flush */
 	let field_editor;
 	/** The preview pane's words, recomputed below — per note, like `fields` */
@@ -440,6 +459,7 @@
 	 * has moved on to another note.
 	 */
 	function update_value(value, on_success, id = _id) {
+		if (!may_write) return on_success?.();
 		unacked[id] = { value, then: on_success };
 		report(db.send_promise({ resource: `chunks/${id}/value`, value })).then(
 			([v, sub]) => {
@@ -522,6 +542,7 @@
 	}
 
 	function update_value_debounce(value) {
+		if (!may_write) return;
 		// Captured now: the timer fires after the box may have moved on, and the
 		// last half-second of typing belongs to the note it was typed into
 		const id = _id;
@@ -569,6 +590,7 @@
 	 * — the only difference is where the caret lives.
 	 */
 	function editor_typeout(value, { embed = false } = {}) {
+		if (!may_write) return;
 		if (typeof value !== "string") return;
 		if (!raw)
 			return embed ? field_editor?.typeout_body(value) : field_editor?.typeout(value);
@@ -664,6 +686,7 @@
 		}
 	}
 	function keydown(e) {
+		if (!may_write) return;
 		if (!["Tab"].includes(e.key)) return; // Trigger on these
 
 		let [v, selection] = get_editor(e);
@@ -685,6 +708,7 @@
 		}
 	}
 	function keypress(e) {
+		if (!may_write) return;
 		let [v, selection] = get_editor(e);
 
 		if (
@@ -755,6 +779,7 @@
 		}
 	}
 	function paste(e) {
+		if (!may_write) return;
 		let clip = e.clipboardData || window.clipboardData; // DataTransfer
 		if (clip?.files?.length) {
 			e.preventDefault();
@@ -768,6 +793,8 @@
 	function drop(ev) {
 		// Prevent default behavior (Prevent file from being opened)
 		ev.preventDefault();
+
+		if (!may_write) return;
 
 		let files = [];
 
@@ -874,6 +901,7 @@
 					spellcheck="false"
 					autocapitalize="off"
 					autocorrect="off"
+					readonly={!may_write}
 					on:keydown={keydown}
 					on:keypress={keypress}
 					on:paste={paste}
@@ -910,47 +938,47 @@
 						</svg>
 					</button>
 				{/if}
-				<!-- Emoji and media are **not** the raw door's: they type
-				     through `editor_typeout`, which asks whichever door is open
-				     — the textarea's caret, the field the writer is in (the
-				     emoji), or the body whatever has focus (media, which passes
-				     `embed`) — `FieldEditor.typeout`/`typeout_body`. The raw door
-				     left this column for a device setting in chunk's drawer
-				     (owner's ruling, 2026-09-24), so these are the two the
-				     column keeps for both. -->
-				<button
-					class="action icon"
-					title="Insert Emoji"
-					on:click={() => {
-						showing_emojis = !showing_emojis;
-					}}
-				>
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"
-						/>
-						<path
-							d="M4.285 9.567a.5.5 0 0 1 .683.183A3.498 3.498 0 0 0 8 11.5a3.498 3.498 0 0 0 3.032-1.75.5.5 0 1 1 .866.5A4.498 4.498 0 0 1 8 12.5a4.498 4.498 0 0 1-3.898-2.25.5.5 0 0 1 .183-.683zM7 6.5C7 7.328 6.552 8 6 8s-1-.672-1-1.5S5.448 5 6 5s1 .672 1 1.5zm4 0c0 .828-.448 1.5-1 1.5s-1-.672-1-1.5S9.448 5 10 5s1 .672 1 1.5z"
-						/>
-					</svg>
-				</button>
-				<button
-					class="action icon"
-					title="Insert media"
-					on:click={() => {
-						media_selected = [];
-						showing_media = !showing_media;
-					}}
-				>
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"
-						/>
-						<path
-							d="M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 4a4 4 0 0 0-4 4 .5.5 0 0 1-1 0 5 5 0 0 1 5-5 .5.5 0 0 1 0 1m4.5 3.5a.5.5 0 0 1 .5.5 5 5 0 0 1-5 5 .5.5 0 0 1 0-1 4 4 0 0 0 4-4 .5.5 0 0 1 .5-.5"
-						/>
-					</svg>
-				</button>
+				<!-- **Emoji and media are the two writing doors this column keeps
+				     for both editors** — `editor_typeout` asks whichever door is
+				     open (the textarea's caret, the field the writer is in for the
+				     emoji, the body for a media `embed`) — and they are **absent for
+				     a reader** (`may_write`): an emoji or an embed is a note edit,
+				     and the screen does not offer a write the box would refuse. -->
+				{#if may_write}
+					<button
+						class="action icon"
+						title="Insert Emoji"
+						on:click={() => {
+							showing_emojis = !showing_emojis;
+						}}
+					>
+						<svg fill="currentColor" viewBox="0 0 16 16">
+							<path
+								d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"
+							/>
+							<path
+								d="M4.285 9.567a.5.5 0 0 1 .683.183A3.498 3.498 0 0 0 8 11.5a3.498 3.498 0 0 0 3.032-1.75.5.5 0 1 1 .866.5A4.498 4.498 0 0 1 8 12.5a4.498 4.498 0 0 1-3.898-2.25.5.5 0 0 1 .183-.683zM7 6.5C7 7.328 6.552 8 6 8s-1-.672-1-1.5S5.448 5 6 5s1 .672 1 1.5zm4 0c0 .828-.448 1.5-1 1.5s-1-.672-1-1.5S9.448 5 10 5s1 .672 1 1.5z"
+							/>
+						</svg>
+					</button>
+					<button
+						class="action icon"
+						title="Insert media"
+						on:click={() => {
+							media_selected = [];
+							showing_media = !showing_media;
+						}}
+					>
+						<svg fill="currentColor" viewBox="0 0 16 16">
+							<path
+								d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16"
+							/>
+							<path
+								d="M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 4a4 4 0 0 0-4 4 .5.5 0 0 1-1 0 5 5 0 0 1 5-5 .5.5 0 0 1 0 1m4.5 3.5a.5.5 0 0 1 .5.5 5 5 0 0 1-5 5 .5.5 0 0 1 0-1 4 4 0 0 0 4-4 .5.5 0 0 1 .5-.5"
+							/>
+						</svg>
+					</button>
+				{/if}
 				<!-- **The block's own furniture is the raw door's.** The details
 				     card says what the block says — the owner, the stamps, the faces
 				     — and `Copy Id` copies the claim; a reader of the note never sees

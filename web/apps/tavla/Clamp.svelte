@@ -30,25 +30,37 @@
 	 * selector that names them (`.msg .bubble`, the pixel lane's own reading of a
 	 * message).
 	 *
-	 * **What it never does.** Touch the words. The message is handed in for one
-	 * question — whether it is a candidate at all (`lib/long.js::clampable`: words
-	 * and a persisted node) — and the body is drawn from the slot, whole. Copy, the
-	 * editor, the export and the turn that answers a message all read the message
-	 * itself, never anything this component holds (`store/turns.js::send`, `reply_to`),
-	 * so **the fold cuts the drawing, never the bytes**.
+	 * **What it never does.** Touch the words. The message is handed in for two
+	 * questions — whether it is a candidate at all (`lib/long.js::clampable`: words, a
+	 * persisted node, and not the row the reader is watching land) and, at a tap, the
+	 * body's own measured height (`lib/long.js::next_step`) — and the body is drawn
+	 * from the slot, whole. Copy, the editor, the export and the turn that answers a
+	 * message all read the message itself, never anything this component holds
+	 * (`store/turns.js::send`, `reply_to`), so **the fold cuts the drawing, never the
+	 * bytes**.
 	 *
 	 * **The clamp is worn by every candidate** (`clamped`, below): the one measure is
 	 * always taken on a capped body — that is what its `clientHeight` means — so a
 	 * row's step is read straight off the drawing, with no second state to keep in
 	 * time. And only a candidate is capped at all: the answer still being written is
-	 * drawn whole (`clampable`).
+	 * drawn whole (`clampable`), and so is **the row the reader watched arrive** —
+	 * the newest row, which was drawn while it was still being written
+	 * (`Log.svelte::arrived`, `lib/long.js::arrival`): the eye is on its end, and
+	 * capping it the moment it is saved is the snap the owner found. It folds like any
+	 * other the moment a newer row lands.
 	 */
 	import { FADE_REM, clampable, height_at, next_step, overflows } from "./lib/long.js"
 	import { re_size } from "./lib/re_size.js"
 
-	/** The message whose body this is: asked one question and never read
+	/** The message whose body this is: asked two questions and never read
 	 *  (`lib/long.js::clampable`). */
 	export let msg
+	/** **Is this the row this device watched arrive?** — the node key the log's tail
+	 *  became while it was still being written (`Log.svelte::arrived`,
+	 *  `lib/long.js::arrival`), `null` for every other row. **It is drawn whole while
+	 *  it is the log's newest** (`clampable`), and folds like any other once something
+	 *  newer is at the tail: the mark is the log's, and it is spent there. */
+	export let arrived = null
 	/** **How far this row is open** — a step count by node key, the fold at 0
 	 *  (`lib/long.js::step_of`). Held above the log (`App.svelte::long_steps`), so a
 	 *  settle, a re-slice or a window cannot fold a row the reader opened. */
@@ -82,15 +94,15 @@
 	 *  guess. */
 	let over = false
 
-	$: candidate = clampable(msg)
+	$: candidate = clampable(msg, arrived)
 
 	/** **The measure, and its re-take.** Taken on the clamped body at this step's own
 	 *  height, so a bigger cap that now fits takes `Show more` away rather than
 	 *  promising a step that shows nothing, and a cap the words have outgrown (a
 	 *  chart inlined, a picture that landed) brings it back. A body that is no
-	 *  candidate at all — the turn in flight — is capped by nothing and overruns
-	 *  nothing. Taken again by the size shell (`lib/re_size.js`), never by a
-	 *  scroll and never by a guess at the words. */
+	 *  candidate at all — the turn in flight, the row the reader watched arrive — is
+	 *  capped by nothing and overruns nothing. Taken again by the size shell
+	 *  (`lib/re_size.js`), never by a scroll and never by a guess at the words. */
 	const judge = (node) => {
 		if (!node) return
 		over = candidate && overflows(node)

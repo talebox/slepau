@@ -50,6 +50,12 @@
 	/** A tap on this answer's fold (`Clamp.svelte`'s `Show more`): the App steps this
 	 *  row's key up one. */
 	export let on_more = () => {}
+	/** **Is this the row this device watched arrive?** — the node key the log's tail
+	 *  became while it was still being written (`Log.svelte::arrived`,
+	 *  `lib/long.js::arrival`): her answer, drawn whole as it streamed, **stays whole
+	 *  once it settles**. The reader is on its end; capping it the moment it lands is
+	 *  the snap the owner found. It folds once a newer row is at the tail. */
+	export let arrived = null
 	/** **The jump's own expander**, handed on to the reply bar's target
 	 *  (`MsgSlot.svelte` → `lib/jump.js::to_node`): a landing opens the row it lands
 	 *  on, because a clamped stub is no landing. */
@@ -217,7 +223,7 @@
 
 			     **The wrapper is not a `.bubble`** either, and it draws no plate: the
 			     parts stay the plate's colour and the parts' own selectors stay true. -->
-			<Clamp msg={msg} step={long_step} on_more={on_more}>
+			<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more}>
 				{#each words as part}
 					<!-- Her words — before a call, after it, or the answer itself — are the
 					     answer's own prose and stand in the flow (`docs/tavla.md` §0): what she

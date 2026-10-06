@@ -1707,8 +1707,9 @@ footer .files,
 }
 
 // The body: capped, and cut. Only a **candidate** is capped at all (`.clamped`,
-// `lib/long.js::clampable`) — the answer still being written is drawn whole, and
-// a body under the cap draws exactly what it drew before. `overflow: hidden` is
+// `lib/long.js::clampable`) — the answer still being written is drawn whole, and so
+// is the row the reader watched arrive (`lib/long.js::arrival`), and a body under
+// the cap draws exactly what it drew before. `overflow: hidden` is
 // also what lets the body be a flex item at all: with it the automatic minimum
 // size of a flex item (which would hold the content's own height) is taken away.
 .clamp.clamped .clamp-body {

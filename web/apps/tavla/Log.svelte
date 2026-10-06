@@ -43,7 +43,7 @@
 	import { onDestroy } from "svelte"
 	import { autoscroll, hold_place, resume_place } from "./lib/autoscroll.js"
 	import { is_run_head, time_marks } from "./lib/runs.js"
-	import { step_of } from "./lib/long.js"
+	import { arrival, step_of } from "./lib/long.js"
 	import { key_of } from "./lib/selection.js"
 	import { jumping } from "./lib/jump.js"
 	import { and_names, mention_hint } from "./lib/rooms.js"
@@ -247,8 +247,39 @@
 	 *  that moves it up — the autoscroll's own drift to the tail is not a hand
 	 *  scrolling back, and must not raise the label over a fresh log. */
 	let last_top = -1
-	/** Which chat the state above belongs to; a switch starts clean. */
+	/** Which chat the state here belongs to; a switch starts clean. */
 	let held_id = null
+
+	/** **The row this device watched arrive** (`lib/long.js::arrival`) — the node key
+	 *  of the log's newest row, while it is the row that was drawn as it landed: the
+	 *  answer that streamed in front of the eye, the long message just sent coming
+	 *  back saved. **A row the reader watched land is never cut under the eye that
+	 *  watched it** (`lib/long.js::clampable`, `Clamp.svelte`); it folds like any
+	 *  other the moment a newer row is at the tail.
+	 *
+	 * It is held here, and not in the App with `long_steps` and the open menus, on
+	 * purpose: those are key-held so a settle and a re-slice **cannot** drop them,
+	 * and this mark must drop on both — it is a fact about the drawing, read off
+	 * `$drawn` on every draw (`watch_tail`). */
+	let arrived = null
+	/** The row the drawn list's tail was a moment ago — the one fact
+	 *  (`lib/long.js::arrival`) needs to see a row that was still being written
+	 *  become itself. `null` for a log this component has not drawn yet. */
+	let tail_seen = null
+	$: watch_tail($drawn)
+
+	/** One draw of the log, and the arrival mark's own rule: the tail now against the
+	 *  tail a moment ago (`lib/long.js::arrival`).
+	 *
+	 *  **A reactive statement, never a lifecycle hook**: Svelte answers every `$:` of
+	 *  a component before it updates that component's markup, so the mark and the rows
+	 *  are one drawing — a row is never let go for a frame and capped the next, nor
+	 *  capped for a frame and let go (the flicker `Clamp.svelte` must not have). */
+	function watch_tail(list) {
+		const tail = list.length ? list[list.length - 1] : null
+		arrived = arrival(tail_seen, tail, arrived)
+		tail_seen = tail
+	}
 
 	$: if ($current_id !== held_id) {
 		held_id = $current_id
@@ -256,6 +287,10 @@
 		sticky_text = null
 		last_top = -1
 		clearTimeout(sticky_timer)
+		// Another chat's log is not the row this one watched land: the mark is the
+		// drawing's, and a switch starts it clean (`lib/long.js::arrival`).
+		arrived = null
+		tail_seen = null
 	}
 
 	/**
@@ -430,6 +465,7 @@
 						on_edit_end={on_edit_end}
 						long_step={step_of(long_steps, key)}
 						on_more={(step) => more_long(key, step)}
+						arrived={arrived}
 						on_expand={on_expand}
 					/>
 				{:else}
@@ -446,6 +482,7 @@
 						on_pick={() => on_pick(key)}
 						long_step={step_of(long_steps, key)}
 						on_more={(step) => more_long(key, step)}
+						arrived={arrived}
 						on_expand={on_expand}
 					/>
 				{/if}

@@ -136,115 +136,119 @@ The v2 splice has three constraints that are not negotiable:
    `DBData::apply` and `fold_chunks` must derive identical text for a copy's
    value, or one conflict forks into two ids.
 
-## What is new for me — the member's mark
+## What is new for me — the member's read
 
-**"Is there anything new?" is a member's question, not a device's.** It used
-to be answered out of each device's own cache: a phone and a laptop on one
-login were told the same thing twice, and a device that lost its cache was
-shown the whole house. The place moves to the box, beside the notes, where
-every device that shares a login reads the same one (`slepau/chunk/src/db/mark.rs`
-owns the whole service side).
+**"Is there anything new?" is a member's question, not a device's, and it
+is now asked of one note at a time.** It used to be a single `u64` second per
+member for the whole island: two notes shared in the same second could not
+both be represented, so opening the newer raised the place past the other and
+the other was missed for ever; and because opening a parent raised the place
+past every child it drew, *listing* a note read it. The owner's ruling closed
+both holes: **listing a note is not reading it; only opening it (the editor)
+is.** A read is now one row per (member, note).
 
-Two HTTP doors, and no more:
+**The value is the `modified` second the member saw of that note** — not the
+id alone, because a chunk note is edited in place where a tavla node is
+immutable: an id-only mark could not bold a note rewritten after the member
+read it. Each row answers for itself, judged past when `note.modified >
+reads[me][note]` — the same strictly-past rule #304 pinned, now per note. The
+second-granularity fight of #304 dissolves: a note is read or not by *its*
+row, so two notes in one second cannot shadow one another, and opening a
+parent leaves every child it drew untouched.
 
-- **`POST /chunk/mark {place}`** — "this member has read chunk up to
-  `place`", written by the member, for the member
-  (`slepau/chunk/src/db/mark.rs::DB::mark`). Idempotent and monotone: a place
-  at or before the one held is a no-op (`moved: false`) that writes no fact,
-  and a rewind never moves it. Answers `{place, moved}`.
-- **`GET /chunk/since → {place, ids}`** — the place the box now stands at and
-  the notes that moved past the member's mark, newest first
-  (`slepau/chunk/src/db/mark.rs::DB::since`). A member who has never marked is
-  told everything; a member with nothing new is told `{place, ids: []}`.
+### The wire
 
-…and one socket read, `views/mark → {place}` — the member's own place, live
-(`slepau/chunk/src/socket.rs`, `Chunk::ViewMark`). It is the same truth
-`since` answers, pushed so a client can fold it against the `modified` stamps
-it already holds instead of fetching the listing a second time. A move pings
-the member's own devices and nobody else's (`ends.rs::mark_post`), exactly as
-tavla's `/seen` does, so the other device clears without a cache.
+- **`POST /chunk/read {chunk, modified}`** — "this member opened this note
+  and saw this second", written by the member, for the member
+  (`slepau/chunk/src/db/mark.rs::DB::read_note`). Idempotent and monotone
+  **per note**: a second at or before the one held for that note is a no-op
+  (`moved: false`) that writes no fact. Answers `{modified, moved}` — the read
+  now held. A read is of a note that is the member's to open: `public` is
+  refused, and so is a note they may not read (no row is written that could
+  clear it the day it is shared).
+- **`views/mark → {place, reads}`** (`slepau/chunk/src/socket.rs`,
+  `Chunk::ViewMark`) — `place` is the legacy watermark (below); `reads` is the
+  member's own rows, keyed by the note's quint. Both are the member's alone.
+- `GET /chunk/since → {place, ids}` and `POST /chunk/mark {place}` are
+  unchanged (#304's meaning); see "the legacy floor" below.
 
-**It is a filter over the listing, not a walk of the log.** `views/notes` →
-`db/view.rs` → `db/graph.rs::Graph::get_chunks` already answers the member's
-readable set; `since` filters that, so a note the member may not read is
-never named and never moves `place`. The op-log was the tempting shortcut and
-it is the wrong one: a delete lives there and it is not permission-filtered,
-so a `since` built on it would name notes a member may not read.
+**`unread` rides every view row** — `ViewType::Notes | Well | Graph | Edit`
+(`db/view.rs::ChunkView`), skipped when absent like the house style: `true`
+iff this note, or anything below it, is past what the calling member has read.
+The walk is `db/graph.rs::Graph::unread`'s, the same descent
+`modified_dynamic` takes (children the member may see, once each), but each
+note is judged against **its own** read — so a parent row is honest for as
+long as a child is new, and a note the member may not read is filtered and
+never counted. A row with no member's read state riding it (a public page, a
+shared `chunks/<id>` echo) carries no `unread` at all: absent, not `false`.
 
-**The place is `modified`, and that is a compromise.** The only per-note stamp
-chunk keeps is `modified` (`db/chunk.rs::Chunk`) — `common::utils::get_secs()`,
-a wall clock at second resolution, stamped by the box that applied the write.
-The fact layer's principle is that no wall clock decides, and this one does;
-it is used because nothing cheaper exists (`slepau/chunk/src/db/mark.rs`'s
-comment owns the argument, and no new per-note index was minted for this
-slice). Two consequences are pinned rather than papered over:
+### The legacy floor, and no rewrite of anyone's past
 
-- **The place is an exclusive upper bound**: a note stamped in the very
-  second the mark names is one the member has been shown, so `since` does not
-  name it — every reader compares strictly past (`modified > place`), the box
-  (`db/mark.rs::DB::since`) and the client alike. The price is the mirror of
-  the inclusive reading: a note stamped in that same second and landing
-  *after* the mark was taken is not named. The inclusive reading is the worse
-  failure — it never converges, bolding the newest note's gear for ever, and a
-  permanently bold gear is no gear at all.
-- **A clock behind a mark is invisible**: a note written on a box whose clock
-  trails the member's place will never look new. This read cannot fix it and
-  does not pretend to.
+`marks` is not retyped and no past read is rewritten: a member with no `reads`
+row for a note keeps their old `marks` place —
+`unread(note) = note.modified > reads[me][id].unwrap_or(place ?? 0)`. So a
+member's existing place still means "everything up to that second is read",
+and a member who never reads again degrades exactly to today's behaviour. The
+legacy `place` keeps #304's own price for those notes: a note stamped in the
+place's own second and landing after it is not named, and a clock behind a
+place cannot look new.
+
+### What pings, and what is not here
+
+A read that moves pings the member's own devices and nobody else's
+(`ends.rs::read_post`, `author = member` so `common::push::news` wakes no
+one): `views/mark` (their place and rows) and a bare `chunks` ping, which
+makes a client re-ask **every** view it holds — `views/notes` (home's gear
+and the cards' bolds) and `views/well/<id>` (the well's crumb bolds, rooted or
+not), both of which read `unread` off their rows now
+(`web/apps/chunk/store.js::on_message`). A bare `views/notes`/`views/well`
+ping would miss every rooted well, which is why the whole-view ping is the
+one sent. A no-op writes nothing and pings nobody.
 
 **A deletion is not here.** `Op::ChunkDel` is a real fact, but no listing
-exposes a deleted note — it is simply absent from `views/notes`, and so from
-`since`. This read cannot report a deletion, and the client's own id-diff
-stays the only delete detector.
+exposes a deleted note: it is simply absent from `views/notes`. This read
+cannot report a deletion, and the client's own id-diff stays the only delete
+detector. A clock behind a read is the other remaining hole: a note written on
+a box whose clock trails the member's read for it will never look new.
 
-**What it costs.** A mark is a fact (`slepau/chunk/src/db/spine.rs::Op::Mark`),
-one log entry per move, durable and carried in a backup like the rest of
-chunk's log; a no-op writes none. The no-op check reads the live `Marks`
-(`db/mark.rs::Marks::raise`) — already in memory — so it costs a lookup, not
-the whole-log fold `tavla`'s `mark_seen` pays on every call. `since` is one
-pass over the caller's own listing. The mark is the member's alone: it comes
-off the caller's own claims, and no other view reads it.
+### What it costs
+
+A read is a fact (`slepau/chunk/src/db/spine.rs::Op::Read`), one log entry per
+move, durable and carried in a backup like the rest of chunk's log; a no-op
+writes none. The rows live in a table of their own, `reads` (`user → JSON`,
+one row per member restated whole like `op_ring`/`history`), read through
+`common::spine::table_or_empty` so a spine written before it holds none —
+never a retype of `marks`, whose `&str → u64` redb has stored and would refuse
+to change. The no-op check reads the live `Reads`
+(`db/mark.rs::Reads::raise`) — already in memory. `views/mark` and the
+`unread` field are per member: they come off the caller's own claims, and no
+other member's view reads them.
 
 ### The client half
 
-**A mark is what the member saw.** The web writes it (`web/apps/chunk/read.js`)
-only while a page that draws notes is mounted — the flat listing, the well,
-and the editor with a note open (`web/apps/chunk/pages/Notes.svelte`,
-`pages/Well.svelte`, `pages/Edit.svelte`) — **and the window is visible and
-focused** (`in_front`, the browser half of the app's `notify::in_front`),
-debounced about a second, and flushed on the way out — the same stance tavla's
-`apps/tavla/lib/read.js` takes, word for word: *a read you did not do is worse
-than a dot you did not clear*. The place named is `read_place`: the newest
-`modified` among the notes **actually drawn** (the listing's slice, the well's
-one level of children, the note open in front), never the box's newest and
-never a second invented to round past it — writing ahead of what was shown
-would hide a note by claiming to have read it.
+**A read is the note open in front.** The web writes it
+(`web/apps/chunk/read.js`) only while the editor has a note open and the
+window is visible and focused (`in_front`, the browser half of the app's
+`notify::in_front`), debounced about a second and flushed on the way out — *a
+read you did not do is worse than a dot you did not clear*. It marks one note
+(`{chunk, modified}`), never a place rounded past what was shown.
 
-**One reading, two surfaces.** Home's gear and chunk's own page both take
-chunk's news from `apps/chunk/store.js::unread$`: `views/mark` folded against
-`views/notes` by `@utils/news::any_unread`, the one seam the shell hands to
-home's hero and the machine's corner gear alike (`Shell.svelte`'s `says`). So
-the two cannot disagree, and reading the notes anywhere clears the gear
-everywhere — cross-device, out of the box's own mark, never a local cache. A
-never-answered mark is nothing to say; `{place: null}` is a member who has
-never marked, and every note is new to them.
+**One answer, two surfaces.** Home's gear and chunk's own page both take the
+news from the rows themselves: `apps/chunk/store.js::unread$` is
+`any_unread(views/notes)`, and the well's crumb and each card are drawn bold
+when their row is unread (`@utils/news::has_news`, the one word the gear
+uses). No device holds a watermark: the box folds the member's read into each
+row, and reading a note anywhere clears the bold everywhere in the same
+breath.
 
-The client compares **past** the place, not at-or-after it: a note stamped in
-the mark's own second is one the member was already shown, and tavla's own
-`unread` keeps the same rule (strictly after the watermark's node). The box's
-own `GET /chunk/since` keeps it too (`slepau/chunk/src/db/mark.rs::DB::since`
-compares strictly past): one number, one meaning, so the box and the gear give
-the same answer for the same note at the same second. The price is the mirror
-of the pinned hole — a note stamped in the mark's own second, landing *after*
-the mark was taken, does not bold the gear — and it is read the same way a
-clock behind the mark is: pinned, not papered over.
-
-**The write road, and the app.** The mark is a `POST /chunk/mark {place}`,
-`quiet` so a read never ticks the gear. A browser reaches it directly; the app
-reaches it the way it already reaches `/tavla/seen` — the web UI's own
+**The write road, and the app.** A read is a `POST /chunk/read {chunk,
+modified}`, sent quietly (no save indicator). A browser reaches it directly;
+the app reaches it the way it already reaches `/tavla/seen` — the web UI's own
 `fetchJson` (`web/common/utils/network.ts`) falls through to the bridge's
 `fetch` (`app/src/bridge.js`), which carries the request over Tauri IPC to the
 core (`app/src-tauri/src/http.rs::forward`), cookie and all. No app-side code
-is needed for chunk's mark: it is the one road the app's `/seen` already takes.
+is needed for chunk's read: it is the one road the app's `/seen` already
+takes.
 
 ## The touch editor
 

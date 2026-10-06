@@ -180,7 +180,11 @@ async fn search_(
 	term: String,
 ) -> Result<impl IntoResponse, DbError> {
 	// One snapshot, so the whole search reads one moment and holds no lock
-	let db = db::read(&db).snapshot();
+	// — and the caller's own read rows beside it, for each row's `unread`.
+	let (db, reads) = {
+		let guard = db::read(&db);
+		(guard.snapshot(), guard.read_state(&user_claims.user))
+	};
 
 	if term.is_empty() {
 		return Err(DbError::Custom(
@@ -215,6 +219,7 @@ async fn search_(
 						&chunk,
 						user_claims.user.as_str(),
 						ViewType::Well,
+						Some(&reads),
 					)))
 				} else {
 					None
@@ -607,6 +612,96 @@ pub async fn mark_post(
 	Ok(Json(MarkAck { place, moved }))
 }
 
+/// The note a `POST /read` opened, and the `modified` second seen.
+#[derive(Debug, Deserialize)]
+pub struct ReadIn {
+	/// The note that was opened.
+	pub chunk: ChunkId,
+	/// The `modified` second of it the member saw — what `chunks/{id}`
+	/// carried, never a second invented to round past it.
+	pub modified: u64,
+}
+
+/// What `POST /read` answers: the member's own read for that note now, and
+/// whether this call moved it.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct ReadAck {
+	pub modified: u64,
+	pub moved: bool,
+}
+
+/// **Write down that this member opened a note** — `POST /chunk/read`,
+/// whose client reaches it as `/chunk/read` (`docs/notes.md`, "What is new
+/// for me").
+///
+/// One read per (member, note) ([`DB::read_note`]): the value is the
+/// `modified` second the member saw of *that* note, not a whole-island
+/// watermark — opening a parent leaves every child it drew untouched, and
+/// two notes shared in one second no longer shadow one another. Monotone
+/// and idempotent per note: a second at or before the one held is a no-op
+/// (`moved: false`) that writes no fact, so a device may re-send what it
+/// rendered as often as it likes.
+///
+/// The read is the member's own — it comes off the caller's claims — and
+/// the note must be one they may read: a row for a note they cannot open is
+/// never cleared and never counted, and must not sit waiting to clear it
+/// the day it is shared (`db/graph.rs::Graph::unread` filters the walk the
+/// same way). Answers `{modified, moved}`, the read now held.
+///
+/// **A move pings the member's own devices and nobody else's**, covering
+/// every view that now carries `unread` (`docs/notes.md`, "What is new for
+/// me"):
+///
+/// - `views/mark` — the member's own place and read rows, the quiet read
+///   ping `mark_post` already sends.
+/// - a bare `chunks` ping — the client re-asks **every view it holds**
+///   (`web/apps/chunk/store.js::on_message`), which is what refreshes
+///   `views/notes` (home's gear and the cards' bolds) and `views/well/<id>`
+///   (the well's crumb bolds, rooted or not), plus the note's own view.
+///
+/// A bare `views/notes` or `views/well` ping would miss the other and a
+/// rooted `views/well/<id>` entirely, so the whole-view `chunks` ping is
+/// the one that reaches them. Both are `author`ed by the member, so
+/// `common::push::news` wakes nobody else — a read is not news for anyone.
+/// (Whether the gear *ticks* is the app's `quiet_resources` call; this box
+/// only says the member's own views are stale.) A no-op writes nothing and
+/// pings nobody.
+pub async fn read_post(
+	State(db): State<LockedAtomic<DB>>,
+	State(resource_tx): State<ResourceSender>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<ReadIn>,
+) -> Result<impl IntoResponse, DbError> {
+	if user_claims.user == "public" {
+		return Err(DbError::AuthError);
+	}
+	let mut db = db::write(&db);
+	// A read is of a note that is the member's to open; `get_chunk` is the
+	// authority every other read goes through. A row for a note they may
+	// not read would clear it the day it was shared, so none is written.
+	if db.get_chunk(body.chunk, &user_claims.user).is_none() {
+		return Err(DbError::NotFound);
+	}
+	let moved = db.read_note(&user_claims.user, body.chunk, body.modified);
+	let modified = db
+		.reads_of(&user_claims.user)
+		.and_then(|row| row.get(&body.chunk.to_quint()).copied())
+		.unwrap_or(body.modified);
+	drop(db);
+	if moved {
+		let users: HashSet<String> = [user_claims.user.clone()].into_iter().collect();
+		for resource in ["views/mark", "chunks"] {
+			resource_tx
+				.send(authored(
+					ResourceMessage::from((resource, users.clone())),
+					&user_claims.user,
+				))
+				.ok();
+		}
+	}
+	Ok(Json(ReadAck { modified, moved }))
+}
+
 #[cfg(test)]
 mod tests {
 	use std::{
@@ -746,6 +841,117 @@ mod tests {
 		// The same place again is a no-op: no fact, no ping.
 		mark_of_with(&db, 100, tx.clone()).await;
 		assert!(rx.try_recv().is_err(), "a no-op pings nobody");
+	}
+
+	/// One `POST /read` call, answered as JSON.
+	async fn read_of(
+		db: &LockedAtomic<DB>,
+		chunk: ChunkId,
+		modified: u64,
+		tx: common::socket::ResourceSender,
+		who: &str,
+	) -> Result<serde_json::Value, DbError> {
+		let r = read_post(
+			State(db.clone()),
+			State(tx),
+			Extension(user(who)),
+			Json(ReadIn { chunk, modified }),
+		)
+		.await?;
+		let body = axum::body::to_bytes(r.into_response().into_body(), usize::MAX)
+			.await
+			.unwrap();
+		Ok(serde_json::from_slice(&body).unwrap())
+	}
+
+	/// **A read that moves writes the member's own row and pings their own
+	/// devices** — `views/mark` (their place and reads) and a bare `chunks`
+	/// ping, which makes the client re-ask **every** view it holds
+	/// (`web/apps/chunk/store.js::on_message`) — and nobody else's. The
+	/// `chunks` ping is what refreshes `views/notes` (home's gear and the
+	/// cards) and `views/well/<id>` (the well's crumb bolds, rooted or not):
+	/// a bare `views/notes`/`views/well` ping would miss the other and every
+	/// rooted well. Both are `author`ed by the member, so `common::push::news`
+	/// wakes nobody else, and a no-op writes nothing and pings nobody.
+	#[tokio::test]
+	async fn a_read_that_moves_pings_the_members_own_devices() {
+		let (db, id_shared, _private) = test_setup();
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+
+		let ack = read_of(&db, id_shared, 100, tx.clone(), "john")
+			.await
+			.expect("a read of one's own note lands");
+		assert_eq!(ack["moved"], true);
+		assert_eq!(ack["modified"], 100, "the second the member saw");
+
+		let mut pings = Vec::new();
+		while let Ok(m) = rx.try_recv() {
+			pings.push(m);
+		}
+		let resources: HashSet<String> =
+			pings.iter().map(|p| p.message.resource.clone()).collect();
+		assert_eq!(
+			resources,
+			HashSet::from(["views/mark".to_string(), "chunks".to_string()]),
+			"the member's own mark/reads, and a bare `chunks` ping that re-asks \
+			 every held view (notes, well, graph, the open note)"
+		);
+		for p in &pings {
+			assert_eq!(
+				p.users,
+				Some(["john".to_string()].into_iter().collect()),
+				"the member's own devices, never the room"
+			);
+			assert_eq!(
+				p.author.as_deref(),
+				Some("john"),
+				"a read is not their wake"
+			);
+		}
+
+		// The same second again is a no-op: no fact, no ping.
+		let again = read_of(&db, id_shared, 100, tx.clone(), "john")
+			.await
+			.unwrap();
+		assert_eq!(again["moved"], false);
+		assert_eq!(again["modified"], 100, "the member's own read stands");
+		assert!(rx.try_recv().is_err(), "a no-op pings nobody");
+	}
+
+	/// **A read is the member's own, of a note that is theirs to open.**
+	/// `public` is refused as [`mark_post`] does, and a note the member may
+	/// not read is refused too — no row is written for a note they cannot
+	/// open, so none can clear it the day it is shared.
+	#[tokio::test]
+	async fn a_read_refuses_public_and_a_note_the_member_may_not_read() {
+		let (db, id_shared, _private) = test_setup();
+		// Anna's note, shared with nobody: john may not read it.
+		let anna = note("Anna's").body("hers\n");
+		let id_anna = anna.id();
+		db::write(&db)
+			.set_chunk(anna.chunk("anna"), "anna")
+			.unwrap();
+
+		let (tx, _rx) = tokio::sync::broadcast::channel(8);
+		for who in ["public", "john"] {
+			let chunk = if who == "public" { id_shared } else { id_anna };
+			let r = read_post(
+				State(db.clone()),
+				State(tx.clone()),
+				Extension(user(who)),
+				Json(ReadIn {
+					chunk,
+					modified: 100,
+				}),
+			)
+			.await;
+			assert!(r.is_err(), "{who} holds no read of that note");
+		}
+		assert_eq!(
+			db::read(&db).reads_of("john"),
+			None,
+			"and no row sits waiting to clear anna's note the day it is shared"
+		);
 	}
 
 	fn ids_of(seen: &serde_json::Value) -> Vec<String> {

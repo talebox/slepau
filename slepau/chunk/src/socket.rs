@@ -333,6 +333,11 @@ fn dispatch(
 	// Reads at a stage include its pending writes — campers must see each
 	// other's notes — and every one of them says so.
 	let badges = staged_ids(staging, user);
+	// The member's own read rows, read once and handed to every view built
+	// below — each row's `unread` asks `ReadState::floor`, and the rows of
+	// one listing share one member. Cloned, not borrowed, so the DB guard
+	// is let go before a single view is built.
+	let reads = db::read(db).read_state(user);
 	// Every listing below is built from one snapshot with no lock held: the
 	// guard lives for the length of `snapshot()`, and a save landing on
 	// another task while the views are built neither waits on this one nor
@@ -345,7 +350,8 @@ fn dispatch(
 			.0
 			.iter()
 			.map(|v| {
-				ChunkView::from((&*snap, v, user.as_str(), ViewType::Notes)).badge(&badges)
+				ChunkView::from((&*snap, v, user.as_str(), ViewType::Notes, Some(&reads)))
+					.badge(&badges)
 			})
 			.collect::<Vec<_>>();
 		json!(chunks)
@@ -363,7 +369,12 @@ fn dispatch(
 				vec.sort(&snap, SortType::ModifiedDynamic(user.as_str().into()));
 				vec.0
 			},
-			&|v| json!(ChunkView::from((&*snap, v, user.as_str(), view_type)).badge(&badges)),
+			&|v| {
+				json!(
+					ChunkView::from((&*snap, v, user.as_str(), view_type, Some(&reads)))
+						.badge(&badges)
+				)
+			},
 			1,
 		);
 		json!(subtree)
@@ -384,9 +395,10 @@ fn dispatch(
 			chunks
 				.0
 				.iter()
-				.map(
-					|v| ChunkView::from((&*snap, v, user.as_str(), ViewType::Well)).badge(&badges)
-				)
+				.map(|v| {
+					ChunkView::from((&*snap, v, user.as_str(), ViewType::Well, Some(&reads)))
+						.badge(&badges)
+				})
 				.collect::<Vec<_>>()
 		)
 	};
@@ -408,7 +420,8 @@ fn dispatch(
 			};
 			log_actor_id("chunk_view", ip.0, user, id.inner().into());
 			Ok(Some(
-				(&ChunkView::from((&*snap, &v, user.as_str(), ViewType::Edit)).badge(&badges))
+				(&ChunkView::from((&*snap, &v, user.as_str(), ViewType::Edit, Some(&reads)))
+					.badge(&badges))
 					.into(),
 			))
 		},
@@ -611,13 +624,19 @@ fn dispatch(
 		Chunk::ViewTrash => Ok(Some((&json!(db::read(db).trash(user))).into())),
 		Chunk::ViewWell => Ok(Some((&get_subtree(root_id(&hit)?, ViewType::Well)).into())),
 		Chunk::ViewGraph => Ok(Some((&get_subtree(root_id(&hit)?, ViewType::Graph)).into())),
-		// **The member's own mark** — how far they have read, and nothing else.
-		// `null` when they have never marked, which every reader takes as
-		// "everything is new", exactly as `GET /chunk/since` does
-		// (`db/mark.rs::DB::since`). A whole second of this box's clock
-		// (`db/mark.rs`'s compromise), handed over so a client can fold it
-		// against its own notes rather than ask for the listing a second time.
-		Chunk::ViewMark => Ok(Some((&json!({"place": db::read(db).marked(user)})).into())),
+		// **The member's own mark and reads** — the legacy place and their
+		// per-note rows, and nothing else. `place` is `null` when they have
+		// never marked, which every reader takes as "everything is new",
+		// exactly as `GET /chunk/since` does (`db/mark.rs::DB::since`);
+		// `reads` is keyed by the note's quint (`db/mark.rs::Reads`). A
+		// client bolds off each view row's own `unread` now, not off this;
+		// `views/mark` answers the member's own read state, live.
+		Chunk::ViewMark => {
+			let db = db::read(db);
+			let place = db.marked(user);
+			let reads = db.reads_of(user).cloned().unwrap_or_default();
+			Ok(Some((&json!({"place": place, "reads": reads})).into()))
+		},
 		Chunk::Views => Err("View needs a name".into()),
 
 		Chunk::User => {
@@ -3113,7 +3132,12 @@ mod tests {
 		let r = dispatch(msg("views/notes"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
-		assert_eq!(value_json(&r).as_array().unwrap().len(), 1);
+		let rows = value_json(&r);
+		assert_eq!(rows.as_array().unwrap().len(), 1);
+		assert_eq!(
+			rows[0]["unread"], true,
+			"john has read nothing, so his one note is unread"
+		);
 
 		let r = dispatch(msg("views/notes"), &ctx, &db, &user("poca"), test_ip())
 			.unwrap()
@@ -3121,33 +3145,42 @@ mod tests {
 		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
 	}
 
-	/// **The member's own mark, over the socket** — one number, and only
-	/// theirs. A member who has never marked is answered `null`, which the
-	/// client reads as "everything is new" (`docs/notes.md`, "What is new
-	/// for me").
+	/// **The member's own mark and reads, over the socket** — the member's
+	/// alone. A member who has never marked is answered `place: null`, which
+	/// the client reads as "everything is new" (`docs/notes.md`, "What is new
+	/// for me"); `reads` is their per-note rows, keyed by quint.
 	#[test]
 	fn views_mark_is_the_members_own() {
 		let (db, ctx, _rx) = test_setup();
 		let r = dispatch(msg("views/mark"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
-		assert_eq!(value_json(&r)["place"], Value::Null, "nothing marked yet");
+		let v = value_json(&r);
+		assert_eq!(v["place"], Value::Null, "nothing marked yet");
+		assert_eq!(v["reads"], json!({}), "and nothing read yet");
 
+		// A place and a read ride their own rows.
+		let id = seed_id(&db);
 		db.wlock().mark("john", 100);
+		db.wlock().read_note("john", id, 100);
 		let r = dispatch(msg("views/mark"), &ctx, &db, &user("john"), test_ip())
 			.unwrap()
 			.unwrap();
-		assert_eq!(value_json(&r)["place"], 100, "the place john wrote");
+		let v = value_json(&r);
+		assert_eq!(v["place"], 100, "the place john wrote");
+		assert_eq!(
+			v["reads"][id.to_quint()],
+			100,
+			"and john's read for the note he opened"
+		);
 
 		// Anna's page reads her own, never john's.
 		let r = dispatch(msg("views/mark"), &ctx, &db, &user("poca"), test_ip())
 			.unwrap()
 			.unwrap();
-		assert_eq!(
-			value_json(&r)["place"],
-			Value::Null,
-			"a mark is only its own"
-		);
+		let v = value_json(&r);
+		assert_eq!(v["place"], Value::Null, "a mark is only its own");
+		assert_eq!(v["reads"], json!({}), "and so are its reads");
 	}
 
 	#[test]

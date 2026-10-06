@@ -59,6 +59,12 @@ pub fn op_id(op: &Op) -> String {
 		// cannot hold two places in one second, so `(author, place)` is
 		// unique — and a re-delivery of the same move dedupes.
 		Op::Mark { place, .. } => format!("mark:{place}"),
+		// A read has no client-minted name either: `(note, second)` is it,
+		// and a member cannot open the same note at the same second twice.
+		// Two notes in one second are two facts, which is the whole point.
+		Op::Read {
+			chunk, modified, ..
+		} => format!("read:{}:{modified}", chunk.to_quint()),
 	}
 }
 
@@ -102,6 +108,7 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 	let mut data = DBData::default();
 	rings(&unique, &mut data);
 	marks(&unique, &mut data);
+	reads(&unique, &mut data);
 
 	let mut groups: BTreeMap<ChunkId, Vec<Write<'_>>> = BTreeMap::new();
 	for (fact, id) in &unique {
@@ -130,6 +137,7 @@ pub fn fold_chunks(facts: &[Fact<Op>]) -> DBData {
 			}),
 			Op::RingRecord { .. } => continue,
 			Op::Mark { .. } => continue,
+			Op::Read { .. } => continue,
 		};
 		groups.entry(target).or_default().push(write);
 	}
@@ -191,6 +199,24 @@ fn marks(unique: &[(&Fact<Op>, String)], data: &mut DBData) {
 	for (fact, _) in unique {
 		if let Op::Mark { user, place } = &fact.op {
 			data.marks.raise(user, *place);
+		}
+	}
+}
+
+/// **Each member's reads, from their facts** — the highest second per
+/// (member, note), because a read only moves forward and the set has no
+/// order in it: a re-delivery and a late arrival fold to the same read.
+/// Two notes in one second are two rows, which is what one `u64`
+/// watermark could never hold.
+fn reads(unique: &[(&Fact<Op>, String)], data: &mut DBData) {
+	for (fact, _) in unique {
+		if let Op::Read {
+			user,
+			chunk,
+			modified,
+		} = &fact.op
+		{
+			data.reads.raise(user, *chunk, *modified);
 		}
 	}
 }

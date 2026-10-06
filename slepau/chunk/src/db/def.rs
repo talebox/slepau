@@ -18,7 +18,7 @@ use super::{
 	dbchunk::DBChunk,
 	graph::{Cut, Graph},
 	history::{History, Step, StepView},
-	mark::Marks,
+	mark::{Marks, Reads},
 	ops::OpRing,
 	spine::{Op, Rows},
 	user_access::{Access, UserAccess},
@@ -42,6 +42,10 @@ pub struct DBData {
 	/// way — a box where nobody has read yet writes none.
 	#[serde(skip_serializing_if = "Marks::is_empty")]
 	pub marks: Marks,
+	/// Each member's read rows, one per note (`super::mark`). Omitted while
+	/// empty, the same way.
+	#[serde(skip_serializing_if = "Reads::is_empty")]
+	pub reads: Reads,
 }
 
 /// What a write left behind, for whoever has to tell people about it.
@@ -566,6 +570,7 @@ impl From<DBData> for DB {
 			ops: data.ops,
 			history: data.history,
 			marks: data.marks,
+			reads: data.reads,
 			spine: None,
 		}
 	}
@@ -596,6 +601,7 @@ impl From<&DB> for DBData {
 			ops: db.ops.clone(),
 			history: db.history.clone(),
 			marks: db.marks.clone(),
+			reads: db.reads.clone(),
 		}
 	}
 }

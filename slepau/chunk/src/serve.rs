@@ -134,6 +134,14 @@ pub fn router(state: AppState) -> Router {
 				.layer(from_fn(auth::validate::flow::auth_required))
 				.layer(from_fn(fence_writes)),
 		)
+		// One read per (member, note): a write, so fenced like `/chunks` —
+		// a box that lost the pen does not grow its log, reads included.
+		.route(
+			"/read",
+			post(ends::read_post)
+				.layer(from_fn(auth::validate::flow::auth_required))
+				.layer(from_fn(fence_writes)),
+		)
 		// `/chunks` carries its own copy of that gate rather than joining the
 		// `route_layer` above, because the fence has to sit *outside* it, and
 		// the fence cannot go on the router: `/search` is a read that arrives

@@ -397,6 +397,10 @@ impl Intake for Relay {
 		drop(guard);
 		// One ping for the whole cargo: the views that re-request off it see
 		// everything the transaction landed, and a replay returned above.
+		//
+		// The box's own act, not a person's: it names no `users` and no
+		// `author`, so `common::push::news` makes it news for nobody and arms
+		// no wake. A fold owes no device anything.
 		let _ = self.tx_resource.send(ResourceMessage::from("chunks"));
 		Ok(landed)
 	}
@@ -975,6 +979,32 @@ mod tests {
 		assert!(
 			matches!(rx_b.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
 			"a replay is not news"
+		);
+	}
+
+	/// **A cargo the box adopts is the box's own act, and its ping says so.**
+	/// The fold lane wakes the views with a ping naming no `users` and no
+	/// `author`: nobody is owed a device ring for a fold, and `news` resolves it
+	/// to nobody. The author rule rides the wire exactly where a person caused
+	/// the change — never invented for a box that acted alone.
+	#[test]
+	fn a_fold_ping_names_nobody() {
+		let (db_a, relay_a, _rx_a, _dir_a) = spined("fold_ping_a");
+		let (_db_b, relay_b, mut rx_b, _dir_b) = spined("fold_ping_b");
+		db_a
+			.wlock()
+			.set_chunk(note("Notes").share("nina r").chunk("john"), "john")
+			.unwrap();
+		let cargo = relay_a.facts_cargo(&relay_a.facts_held().unwrap()).unwrap();
+		assert_eq!(relay_b.adopt_facts(&cargo).unwrap(), 1);
+
+		let ping = rx_b.try_recv().unwrap();
+		assert_eq!(ping.message.resource, "chunks");
+		assert_eq!(ping.users, None, "a fold addresses nobody");
+		assert_eq!(ping.author, None, "and names nobody's hand");
+		assert!(
+			common::push::news(&ping).is_none(),
+			"so the box's own act arms no wake"
 		);
 	}
 

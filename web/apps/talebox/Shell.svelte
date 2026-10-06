@@ -54,7 +54,7 @@
 	import { honesty_status } from "@utils/honesty";
 	import { login } from "@utils/utils";
 	import { unread } from "../tavla/store/views.js";
-import { unread as chunk_unread } from "../chunk/store.js";
+	import { unread$ as chunk_unread } from "../chunk/store.js";
 
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;

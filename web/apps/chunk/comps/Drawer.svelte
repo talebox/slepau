@@ -6,11 +6,31 @@
    * same in every island, so they moved to the one identity card
    * (`@comps/Identity.svelte`), and behind a standalone door the chrome's
    * drawer mounts that card itself. What's left is what only chunk can offer.
+   *
+   * **A move closes the drawer.** The panel is mounted across every route
+   * (`pages/Views.svelte:40`), so a row tapped from inside it used to land
+   * the next page *behind* the open panel and its backdrop. Closing on a move
+   * is the shell's own rule for its launcher (`apps/talebox/shell.js::move`
+   * announces `shell:moved` for it, `apps/talebox/Shell.svelte` closes on
+   * that) — and it is repeated here rather than heard, because that same file's
+   * `cross` returns early for an island's *internal* move: `shell:moved` never
+   * fires for a chunk route change, so the announcement chunk would need is one
+   * it never gets.
+   *
+   * Any move, where the scroller resets only on a new path (`../route.js`):
+   * the row for the page you are on is a door too, and a panel left standing
+   * after one is tapped is the same bug.
    */
+  import { onDestroy } from "svelte"
   import { at } from "../base"
-  import { navigate } from "routing"
+  import { globalHistory, navigate } from "routing"
   import { conflicts$, local_settings$ } from "../store"
   import Drawer from "@comps/Drawer.svelte"
+
+  /** The common drawer's own state (`@comps/Drawer.svelte`), bound so a move
+      can close it. */
+  let open = false
+  onDestroy(globalHistory.listen(() => (open = false)))
 
   $: conflict_count = Array.isArray($conflicts$) ? $conflicts$.length : 0
 
@@ -23,7 +43,7 @@
   }
 </script>
 
-<Drawer>
+<Drawer bind:open>
   <div style="flex-grow: 1;" />
   <button class="menu" on:click={() => navigate(at("/notes/"))}>
     <svg fill="currentColor" viewBox="0 0 16 16" class="icon">

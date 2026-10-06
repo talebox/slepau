@@ -78,3 +78,88 @@ test("a history step arrives assembled; the panel it opens still unfolds", () =>
 	);
 	assert.equal(uses(code, "in_transition"), 0, "nothing enters on its own");
 });
+
+/**
+ * **Two more listings whose block lands after the page is on screen**, and the
+ * same fix, modifier and all: the conflicts inbox's cards arrive with
+ * `views/conflicts` over the socket and the graph's nodes with `views/graph`,
+ * so a bidirectional `transition:` unfolded each of them on every visit
+ * (measured on the graph: 16 of 48 frames with the tallest node under its full
+ * height; 0 of 48 after).
+ *
+ * The shape is the trash's (`Trash.svelte`) — and `|local` is what keeps the
+ * other half of the bug from coming back: a bare `out:` holds this page's DOM
+ * until the slide ends, over the page arriving beside it. So `out:slide|local`
+ * on the row (no intro on arrival, no outro for the *page*) and
+ * `transition:slide|local` on a panel the reader opens by click (the click
+ * still slides it; an open panel does not hold the page).
+ */
+test("a conflicts card arrives assembled; its panels still unfold", () => {
+	const src = source("Conflicts.svelte");
+	assert.match(
+		src,
+		/<div class="entry" out:slide\|local>/,
+		"the card is a local `out:`",
+	);
+	assert.equal(
+		(src.match(/transition:slide/g) ?? []).length,
+		2,
+		"two, both below: the copies block and the diff panel",
+	);
+	assert.match(
+		src,
+		/<div class="copies" transition:slide\|local>/,
+		"a group's click keeps its slide — and its teardown does not",
+	);
+	assert.match(
+		src,
+		/<div class="panel" transition:slide\|local>/,
+		"a copy's click likewise",
+	);
+	assert.ok(!/in:slide/.test(src), "nothing in the page enters sliding");
+	// Every `out:` and every `transition:` here carries the modifier: a bare one
+	// holds this page's DOM until its outro ends, over the page arriving beside
+	// it (the owner's *every row of trash leaving as well as well's coming in*).
+	assert.equal(
+		(src.match(/out:slide(?!\|)/g) ?? []).length,
+		0,
+		"no bare `out:` in the file",
+	);
+	assert.equal(
+		(src.match(/transition:slide(?!\|)/g) ?? []).length,
+		0,
+		"…and no bare `transition:`",
+	);
+	const code = compiled("Conflicts.svelte");
+	assert.equal(uses(code, "out_transition"), 1, "one outro: a resolved pile");
+	assert.equal(
+		uses(code, "bidirectional_transition"),
+		4,
+		"the two panels the reader opens, each reached in both directions",
+	);
+	assert.equal(uses(code, "in_transition"), 0, "nothing enters on its own");
+});
+
+test("a graph node arrives assembled; a dealt node slides away", () => {
+	const src = source("Graph.svelte");
+	assert.match(src, /out:slide\|local/, "the node is a local `out:`");
+	assert.equal(
+		(src.match(/transition:slide/g) ?? []).length,
+		0,
+		"no bidirectional on the nodes",
+	);
+	assert.match(src, /animate:flip/, "a node moving between turns animates");
+	assert.equal(
+		(src.match(/out:slide(?!\|)/g) ?? []).length,
+		0,
+		"no bare `out:` in the file either",
+	);
+	const code = compiled("Graph.svelte");
+	assert.equal(uses(code, "out_transition"), 1, "one outro: a node leaving");
+	assert.equal(
+		uses(code, "bidirectional_transition"),
+		0,
+		"no intro to unfold the map",
+	);
+	assert.equal(uses(code, "in_transition"), 0, "nothing enters on its own");
+});

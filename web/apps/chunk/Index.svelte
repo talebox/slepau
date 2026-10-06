@@ -25,11 +25,16 @@
 	 * the data model, and the Preview route below is a comment waiting on it —
 	 * so this is deferred, not denied. When that story lands the gate softens;
 	 * until then it says so out loud.
+	 *
+	 * **The box that scrolls.** `.main` is the island's one scroller, and it
+	 * outlives the page under it — so it is also where a route change is
+	 * answered: a page opens at its top (`./route.js`, `watch_scroller`).
 	 */
-	import { onDestroy } from "svelte";
-	import { Router, Route } from "routing";
+	import { onDestroy, onMount } from "svelte";
+	import { Router, Route, globalHistory } from "routing";
 
 	import { BASE } from "./base";
+	import { watch_scroller } from "./route";
 	import { db, watch_conflicts } from "./store";
 	import { identity$ } from "@stores/chrome";
 	import Gate from "@comps/Gate.svelte";
@@ -39,6 +44,9 @@
 	import Notifications from "@comps/Notifications.svelte";
 
 	onDestroy(watch_conflicts());
+
+	let main;
+	onMount(() => watch_scroller(globalHistory, () => main));
 
 	const user$ = db.subscribeToUser();
 	$: identity$.set({
@@ -53,7 +61,7 @@
 
 <Notifications />
 <Gate assert={user_assert_logged_in} what="This is your well.">
-	<div class="main">
+	<div class="main" bind:this={main}>
 		<Router basepath={BASE}>
 			<Route component={Views} />
 

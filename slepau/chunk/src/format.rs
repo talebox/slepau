@@ -6,7 +6,10 @@ use regex::Regex;
 /// GitHub-flavoured: CommonMark plus tables and strikethrough, raw html
 /// passed through. The mirror of `web/common/utils/formatting.js` (marked,
 /// gfm) — both render the same markdown, so they have to agree, and the
-/// tests below pin the shapes they agree on.
+/// tests below pin the shapes they agree on. The media substitutions agree
+/// byte for byte; the *text* they render does not, because `marked` escapes
+/// `'` (`doesn&#39;t`) and pulldown-cmark escapes only `&<>` (`doesn't`) —
+/// same display, not the same bytes.
 fn md_to_html(value: &str) -> String {
 	let mut options = Options::empty();
 	options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -77,7 +80,9 @@ pub fn tidy(text: &str) -> String {
 				// The poster is the pre-warmed one (`ss=1`: frame 0 of real video is
 				// routinely black), and the single source is the pre-warmed default
 				// version. A webm alternative used to come first, which meant a vp9
-				// encode of every video for browsers that all play h264 anyway.
+				// encode of every video for browsers that all play h264 anyway. The
+				// `\`-continuations strip the source indentation, so these bytes are
+				// exactly `formatting.js`'s video template's, tab for tab.
 				"\
 	<video controls poster=\"/kurji/kurji/$1?type=image/webp&max=1000_2&ss=1\"> \
 	<source src=\"/kurji/kurji/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\" type=\"video/mp4\" /> \
@@ -228,6 +233,53 @@ mod test {
 		// A shape that is no embed stays prose: five-letter groups are an id,
 		// and a short one is nobody's media
 		assert_eq!(tidy("(audio/bob)"), "(audio/bob)");
+
+		// **The video player, pinned byte for byte too.** `formatting.test.js`'s
+		// "a video embed becomes a player" asserts this exact string; the `\`
+		// -continuations here strip the source indentation and the JS template's
+		// continuations start at column 0, so the two are the same bytes on the
+		// wire.
+		let url =
+			format!("/kurji/kurji/{id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k");
+		assert_eq!(
+			tidy(&format!("(video/{id})")),
+			format!(
+				"<video controls poster=\"/kurji/kurji/{id}?type=image/webp&max=1000_2&ss=1\"> \
+				<source src=\"{url}\" type=\"video/mp4\" /> \
+				Your browser doesn't support HTML video. Click to download \
+				<a href=\"{url}\">{id}</a> instead. </video>"
+			),
+			"the video embed is a player, not a download link"
+		);
+		// …a mention too, and a shape that is no embed stays prose
+		let video_prose = value_to_html(&format!("watch (video/{id}) now"));
+		assert!(
+			video_prose.contains("watch <video controls poster="),
+			"{video_prose}"
+		);
+		assert!(video_prose.contains("</video> now"), "{video_prose}");
+		assert_eq!(tidy("(video/bob)"), "(video/bob)");
+
+		// **The image embed's indentation is bytes.** The raw string above keeps
+		// the tabs it is written with and `formatting.js`'s template carries the
+		// same one, so this pins the block the browser gets — the same one-tab
+		// drift the video branch had, on the side with no `\`-continuation.
+		assert_eq!(
+			tidy(&format!("(image/{id})")),
+			format!(
+				r#"<img
+	style="display: block"
+	src="/kurji/kurji/{id}?max=1000x"
+	srcset="
+		/kurji/kurji/{id}?max=500x   500w,
+		/kurji/kurji/{id}?max=1000x 1000w,
+		/kurji/kurji/{id}?max=2000x 2000w
+	"
+	sizes="(min-width:800px) 800px, 100vw"
+/>"#
+			),
+			"the image embed's tab is part of the markup"
+		);
 	}
 
 	/// The shapes `formatting.js` (marked, gfm) renders too — a table is a

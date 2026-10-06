@@ -65,6 +65,57 @@ test("an audio embed becomes a player", () => {
 	assert.equal(bodyTransform("(audio/bob)"), "(audio/bob)")
 })
 
+/**
+ * **The video embed, pinned the same way.** It is the other half of the
+ * sentence `format.rs`'s `embedded_media_uses_canonical_keys` asserts: the url
+ * is kurji's stored default version, spelled as a codec *family*, and the
+ * poster is the pre-warmed frame 0. `formatting.js`'s template continuations
+ * start at column 0 so these bytes are the Rust twin's, tab for tab — a
+ * comment above the template carries why.
+ */
+test("a video embed becomes a player", () => {
+	const id = "babab_babab_babab_babab"
+	const url = `/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k`
+	assert.equal(
+		bodyTransform(`(video/${id})`),
+		`<video controls poster="/kurji/kurji/${id}?type=image/webp&max=1000_2&ss=1"> ` +
+			`<source src="${url}" type="video/mp4" /> ` +
+			`Your browser doesn't support HTML video. Click to download ` +
+			`<a href="${url}">${id}</a> instead. </video>`
+	)
+	// A mention, not a whole-line rule: the element lands in the middle of
+	// somebody's sentence, like the audio embed beside it
+	const prose = bodyToHtml(`watch (video/${id}) now`)
+	assert.ok(prose.includes("watch <video controls poster="), prose)
+	assert.ok(prose.includes("</video> now"), prose)
+	// A shape that is no embed stays prose: five-letter groups are an id
+	assert.equal(bodyTransform("(video/bob)"), "(video/bob)")
+})
+
+/**
+ * **And the image embed's indentation is bytes too.** Its line breaks are the
+ * markup — `<img` with one attribute per line — and the JS template's tabs are
+ * the Rust raw string's: one per line, two inside `srcset`. It is the same
+ * drift the video branch had, one tab over: the surrounding code's indentation
+ * leaked into the output and the twins disagreed.
+ */
+test("an image embed is the same bytes on both sides", () => {
+	const id = "babab_babab_babab_babab"
+	assert.equal(
+		bodyTransform(`(image/${id})`),
+		`<img
+	style="display: block"
+	src="/kurji/kurji/${id}?max=1000x"
+	srcset="
+		/kurji/kurji/${id}?max=500x   500w,
+		/kurji/kurji/${id}?max=1000x 1000w,
+		/kurji/kurji/${id}?max=2000x 2000w
+	"
+	sizes="(min-width:800px) 800px, 100vw"
+/>`
+	)
+})
+
 test("raw html passes through, as it always has", () => {
 	// The media embeds in `bodyTransform` are html; the renderer must keep
 	// carrying it. Not a loosening — the CommonMark renderer before did too.

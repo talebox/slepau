@@ -44,27 +44,72 @@ test("the stack wears the public mark first, and it is a drawing not a person", 
 	assert.match(stack, /\{#if order\.length \|\| public_access\}/, "drawn even with no people")
 	assert.match(
 		stack,
-		/<span class="public" title=\{public_sentence\(public_access\)\}>\s*<PublicMark size=\{size\} \/>/,
+		/class="mark"[\s\S]*?title=\{public_sentence\(public_access\)\}[\s\S]*?<PublicMark size=\{size\} \/>/,
 		"the mark's own sentence for this note, drawn as one mark"
 	)
 	// It is drawn **only** for a public note, and it stands first.
 	assert.match(
 		stack,
-		/\{#if public_access\}[\s\S]*?<span class="public" title=\{public_sentence\(public_access\)\}>/,
+		/\{#if public_access\}[\s\S]*?class="mark"/,
 		"no mark where the note is not public"
 	)
 	assert.ok(
-		stack.indexOf('<span class="public"') < stack.indexOf("{#each shown"),
-		"the mark leads the faces"
+		stack.indexOf('class="mark"') < stack.indexOf("{#each shown"),
+		"the mark takes the row's first place"
 	)
-	// The house's stroke vocabulary, a glyph — never a filled disc.
+	// … and it stands **in the row's own rhythm** (the owner's ask,
+	// 2026-10-06: *don't separate the public icon from the faces, it should be
+	// intertwined with them*): the same overlap step as a disc, not a glyph
+	// parked behind a gap. It still never costs a face — it stands outside the
+	// `{#each shown}`, so `most` counts people alone.
+	assert.match(
+		stack,
+		/\.face,\s*\.mark \{[\s\S]*?margin-left: -0\.5rem/,
+		"the mark pulls under its neighbour exactly as a disc does"
+	)
+	assert.ok(
+		!/margin-right: 0\.35rem/.test(stack),
+		"nothing parks the mark beside the discs with a gap"
+	)
+	// The house's stroke vocabulary, a glyph — never a filled disc. And a
+	// link, not the globe it replaces: a *round* mark in a row of round discs
+	// reads as one more face, which is the confusion the owner named.
 	assert.match(mark, /viewBox="0 0 24 24"/)
 	assert.match(mark, /stroke="currentColor"/)
 	assert.match(mark, /stroke-width="1\.7"/)
 	assert.match(mark, /stroke-linecap="round"/)
 	assert.match(mark, /aria-hidden="true"/)
+	assert.match(mark, /export let size = 22/, "the size the row's discs wear")
+	assert.ok(!/<circle/.test(mark), "no round glyph among the discs")
+	assert.match(mark, /<path d="M10 13a5 5 0 0 0 7\.54\.54/, "the link's own drawing")
 	assert.ok(!/class="disc"|fill="oklch/.test(mark), "no generated person-disc")
 	assert.ok(!/on:click|<button/.test(stack), "a mark, never a door")
+})
+
+test("the stack ranks its own discs, and cannot outrank a screen", () => {
+	// The discs carry a per-disc `z-index` so the lead face paints whole over
+	// the ones behind it (`FaceStack.svelte`), and a flex item's z-index counts
+	// wherever the stack sits. A note card passes `most={6}`, so a card face can
+	// rank 3–6 — over chunk's editor, whose container is `z-index: 2`
+	// (`apps/chunk/pages/Edit.svelte`), and over the field editor the owner was
+	// typing in at `z-index: 5` (`apps/chunk/comps/FieldEditor.svelte`) — which
+	// is the face he saw inside the editor (owner, 2026-10-06: *I literally saw
+	// the face from the Well BEHIND the editor show up inside the editor*; it
+	// moved when the access list changed, because that changes `shown.length`).
+	// The row must open a stacking context of its own, so no number a card sets
+	// can outrank a screen — this one or any screen added after it.
+	const stack = read("./FaceStack.svelte")
+	assert.match(
+		stack,
+		/\.faces \{[\s\S]*?isolation: isolate/,
+		"the row opens a stacking context, scoping its discs' numbers"
+	)
+	// And the within-stack order is untouched: the lead face still paints whole.
+	assert.match(
+		stack,
+		/style=\{`z-index:\$\{shown\.length - i\}`\}/,
+		"the discs still rank within the row"
+	)
 })
 
 test("the shared stack imports no app — a common component stays common", () => {

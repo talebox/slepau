@@ -220,10 +220,15 @@
 		border-bottom-left-radius: 0.7em;
 		background: var(--background);
 	}
+	/* **The corner stands a step in from the card's edge** (the owner's ask,
+	   2026-10-06: *they have no margin or spacing to the corner, give it at
+	   least 8px bottom/right*): flush in the corner the faces ran into the
+	   card's own rounded edge. 8px of the card's ground on both sides — and
+	   with no plate of its own (the ruling above) there is no inner corner
+	   left for a `border-top-left-radius` to round. */
 	.bottom-tags {
-		right: 0;
-		bottom: 0;
-		border-top-left-radius: 0.7em;
+		right: 8px;
+		bottom: 8px;
 	}
 
 	/* The age, said rather than shown: the edge already carries it, the

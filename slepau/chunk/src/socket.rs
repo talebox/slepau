@@ -3151,8 +3151,9 @@ mod tests {
 	/// **A `views/notes` row names its note.** A listing that does not name its
 	/// rows is not a listing — and this row already pays for a `body` excerpt,
 	/// so it read the note and then refused the one string that says what it is
-	/// called. The title rides in its own one-key `props`; the row is otherwise
-	/// what it always was: the short excerpt, `modified`, `unread`, and neither
+	/// called. The title rides in `props`, beside the people a card's corner
+	/// draws (`views_notes_carries_its_people` below); the row is otherwise what
+	/// it always was: the short excerpt, `modified`, `unread`, and neither
 	/// `value_hash` (a client is not writing this row back) nor `props_dynamic`
 	/// (the folded `modified` a well needs).
 	///
@@ -3185,11 +3186,6 @@ mod tests {
 
 		let note = row(id);
 		assert_eq!(note["props"]["title"], "Notes", "the row names its note");
-		assert_eq!(
-			note["props"].as_object().unwrap().len(),
-			1,
-			"and carries no props a card does not read"
-		);
 		assert_eq!(note["body"], "", "the seeded note's body, as an excerpt");
 		assert!(note["modified"].is_u64(), "modified still rides the row");
 		assert_eq!(note["unread"], true, "and so does unread");
@@ -3200,6 +3196,85 @@ mod tests {
 		assert!(
 			draft["props"]["title"].as_str().unwrap_or("").is_empty(),
 			"a heading-less value has no title to name it with"
+		);
+	}
+
+	/// **A `views/notes` row carries the people its corner draws.** The card's
+	/// corner is a face stack read off `props.access` (`ChunkCard.svelte` via
+	/// `comps/faces.js`), and this arm used to carry the title alone — so a note
+	/// shared with anyone but its owner drew an empty corner (the owner,
+	/// 2026-10-06: *how come no faces show up in Notes view?*). The shares ride
+	/// in the very shape a well's row carries them (`dbchunk.rs::extract`, the
+	/// *expanded* list: `w` implies `r`), so the web reads them unchanged
+	/// (`common/comps/public.js`, `faces.js`). A `public` share rides with them
+	/// — that is how the corner knows to draw its mark, and why the mark is not
+	/// mangled into a face — and a note with no `share:` line carries no
+	/// `access` at all, leaving the corner the owner alone.
+	#[test]
+	fn views_notes_carries_its_people() {
+		let (db, ctx, _rx) = test_setup();
+		let seeded_id = seed_id(&db);
+
+		let public = note("Announced").share("public r");
+		let public_id = public.id();
+		db.wlock().set_chunk(public.chunk("john"), "john").unwrap();
+
+		let private = note("Private");
+		let private_id = private.id();
+		db.wlock().set_chunk(private.chunk("john"), "john").unwrap();
+
+		let r = dispatch(msg("views/notes"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let rows = value_json(&r);
+		let row = |id: ChunkId| {
+			rows
+				.as_array()
+				.unwrap()
+				.iter()
+				.find(|row| row["id"] == json!(id))
+				.cloned()
+				.unwrap_or_else(|| panic!("no views/notes row for {id:?}"))
+		};
+		// The access list as sorted `(user, level)` pairs: the JSON array is a
+		// `HashSet`'s, so its order is not the assertion.
+		let shares = |row: &Value| -> Vec<(String, String)> {
+			let mut pairs: Vec<(String, String)> = row["props"]["access"]
+				.as_array()
+				.expect("the row carries its shares")
+				.iter()
+				.map(|e| {
+					(
+						e["user"].as_str().unwrap().to_string(),
+						e["access"].as_str().unwrap().to_string(),
+					)
+				})
+				.collect();
+			pairs.sort();
+			pairs
+		};
+
+		// The seeded note is john's, shared with nina read (`seeded()`).
+		assert_eq!(
+			shares(&row(seeded_id)),
+			vec![("nina".to_string(), "Read".to_string())],
+			"nina's share rides the row, expanded"
+		);
+		// A public share rides with the people — the corner's mark reads it.
+		assert_eq!(
+			shares(&row(public_id)),
+			vec![("public".to_string(), "Read".to_string())],
+			"the public share rides too"
+		);
+		// And a note nobody else can see carries no access at all.
+		let private = row(private_id);
+		assert_eq!(
+			private["props"]["title"], "Private",
+			"its title still rides"
+		);
+		assert!(
+			private["props"].get("access").is_none(),
+			"no shares, no access key — the corner holds the owner alone"
 		);
 	}
 

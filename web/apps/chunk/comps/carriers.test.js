@@ -113,11 +113,31 @@ test("the card's corner is the house's face stack, inside the card", () => {
 	assert.ok(!/--size: 45px/.test(css), "no 45px plate")
 	assert.ok(!/top: calc\(/.test(css), "nothing hangs above the card")
 	assert.ok(!/\.photos\b/.test(css), "and no wrapping disc box")
-	// … the stack stands in the card's own bottom corner …
-	assert.match(
-		css,
-		/\.bottom-tags \{\s*right: 0;\s*bottom: 0;\s*border-top-left-radius: 0\.7em;\s*\}/,
-		"position and shape only"
+	// … the stack stands a step in from the card's own bottom corner, with room
+	// to breathe (the owner's ask, 2026-10-06: *they have no margin or spacing
+	// to the corner, give it at least 8px bottom/right*). The shared block is
+	// the one with `right:`; the top plate's own shared rule has neither side.
+	const corner = [...css.matchAll(/\.bottom-tags \{([^}]*)\}/g)]
+		.map((m) => m[1])
+		.find((block) => block.includes("right:"))
+	assert.ok(corner, "the corner has a rule of its own")
+	const inset = (side) => {
+		const m = corner.match(new RegExp(`${side}:\\s*([\\d.]+)(px|rem|em)?\\b`))
+		assert.ok(m, `the corner keeps a ${side} inset`)
+		return Number(m[1]) * (m[2] === "rem" || m[2] === "em" ? 16 : 1)
+	}
+	assert.ok(
+		inset("right") >= 8,
+		`at least 8px of the card on the right (got ${inset("right")}px)`
+	)
+	assert.ok(
+		inset("bottom") >= 8,
+		`and below (got ${inset("bottom")}px)`
+	)
+	// No plate of its own (the ruling above), so no inner corner left to round.
+	assert.ok(
+		!/border-top-left-radius/.test(corner),
+		"a groundless corner has no radius to round"
 	)
 	// … on the card's own ground, not a plate of its own (the alarms keep theirs).
 	assert.match(
@@ -135,6 +155,21 @@ test("the corner shows the public mark, never public as a person", () => {
 	assert.match(card, /public_access=\{shared_public\}/)
 	const faces = src_of("./faces.js")
 	assert.match(faces, /user !== "public"/, "public is never one of the people")
+	// And the shared stack draws that mark **in the row's own rhythm** (the
+	// owner's ask, 2026-10-06: *don't separate the public icon from the faces,
+	// it should be intertwined with them*) — one place in the overlap, not a
+	// glyph parked behind a gap. `FaceStack` draws it for every placement.
+	const stack = src_of("../../../common/comps/FaceStack.svelte")
+	assert.match(stack, /class="mark"/, "the stack's own mark")
+	assert.match(
+		stack,
+		/\.face,\s*\.mark \{[\s\S]*?margin-left: -0\.5rem/,
+		"the mark is in the row's overlap, not outside it"
+	)
+	assert.ok(
+		!/margin-right: 0\.35rem/.test(stack),
+		"no gap parks it beside the faces"
+	)
 })
 
 // ── row 5: an empty well is one ghost card ──────────────────────────────

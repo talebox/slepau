@@ -28,9 +28,13 @@
 	 * (`ConvRow.svelte`, the row's own 22px discs), and a note card's corner
 	 * (`apps/chunk/comps/ChunkCard.svelte`, `most={6}`) — so a group reads the
 	 * same at the top of the pane, on the left, and on the note itself. A note
-	 * shared with `public` wears **one mark of its own, first**
-	 * (`PublicMark.svelte`): `public` is not a person among the discs but
-	 * everyone, and the mark stands outside `most` so it never costs a face.
+	 * shared with `public` wears **one mark of its own** (`PublicMark.svelte`)
+	 * that stands **in the row's own rhythm** (the owner's ask, 2026-10-06:
+	 * *don't separate the public icon from the faces, it should be intertwined
+	 * with them*): the same size family, the same overlap step, first — one
+	 * place in the stack rather than a glyph parked beside it. It is still not
+	 * a person: `public` is everyone, not one of the discs, so it stays
+	 * outside `most` and never costs a face.
 	 *
 	 * **A mark, never a door**: no tap, no button — the row it stands in is the
 	 * door, and a room's people are edited on its own settings screen
@@ -77,11 +81,19 @@
 {#if order.length || public_access}
 	<span class="faces" title={order.map((f) => f.user).join(", ")}>
 		{#if public_access}
-			<!-- **One mark for `public`, first** (the owner's ruling, 2026-10-06):
-			     the note is shared with everyone, so the mark stands before the
-			     people and its own sentence says what that means for this note.
-			     The discs beside it never wear a face named `public`. -->
-			<span class="public" title={public_sentence(public_access)}>
+			<!-- **One mark for `public`, in the row** (the owner's ask,
+			     2026-10-06): the note is shared with everyone, so the mark takes
+			     the row's first place and its own sentence says what that means
+			     for this note. It pulls under its right neighbour exactly as a
+			     disc does, and its `z-index` puts it over the disc beside it the
+			     way the lead face paints over the rest — one stack, not a glyph
+			     with a gap. The discs beside it never wear a face named
+			     `public`. -->
+			<span
+				class="mark"
+				title={public_sentence(public_access)}
+				style={`z-index:${shown.length + 1}`}
+			>
 				<PublicMark size={size} />
 			</span>
 		{/if}
@@ -93,7 +105,6 @@
 			     whole. -->
 			<span
 				class="face"
-				class:lead={i === 0}
 				animate:flip={{ duration: 220 }}
 				style={`z-index:${shown.length - i}`}
 			>
@@ -121,28 +132,33 @@
 		   count pays its own gap below. */
 		align-items: center;
 		min-width: min-content;
+		/* **The discs' ranking is the stack's own business** (the owner,
+		   2026-10-06: *I literally saw the face from the Well BEHIND the editor
+		   show up inside the editor*). Each disc's `z-index` is a flex item's, so
+		   it counts wherever the stack sits — and a note card passes `most={6}`,
+		   so a card face can rank 3–6 and paint over a screen (`Edit.svelte`'s
+		   container is `z-index: 2`, `FieldEditor.svelte` is `5`). A stacking
+		   context here scopes those numbers to the row: the discs still paint
+		   over each other in their order, and no card can outrank a screen added
+		   after them. `isolation` over `position: relative; z-index: 0` because
+		   it says *why* — the numbers are local, not a rank in the page. */
+		isolation: isolate;
 	}
 
-	.face {
+	/* A disc and the `public` mark are the row's own places: each pulls 0.5rem
+	   under its left neighbour, so a stack three deep still shows a face each
+	   and the mark reads as one of them, not a glyph outside the rhythm. */
+	.face,
+	.mark {
 		display: flex;
 		flex: 0 0 auto;
-		/* The overlap: a disc pulls 0.5rem under its left neighbour, so a stack
-		   three deep still shows a face each. */
 		margin-left: -0.5rem;
 	}
 
-	/* The first face stands clear of the public mark when one leads; with no
-	   mark, it is the row's own start, as before. */
-	.face.lead {
+	/* The row's first place — the mark where the note is public, the lead face
+	   otherwise — is the row's own start. */
+	.faces > :first-child {
 		margin-left: 0;
-	}
-
-	/* The public mark is a glyph, not a disc: a small gap before the faces, and
-	   no overlap pull of its own. */
-	.public {
-		display: flex;
-		flex: 0 0 auto;
-		margin-right: 0.35rem;
 	}
 
 	/* The ring a disc wears over the one behind it (the drawer's own ground

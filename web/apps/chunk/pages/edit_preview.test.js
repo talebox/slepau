@@ -175,8 +175,14 @@ export const actions = {
 	// — a body selection becomes a kurji route, else an image embed — and the
 	// id is fixed so a cell can name it.
 	media: {
-		post: () =>
-			Promise.resolve({ id: "abcd_efgh_ijkl_mnop", meta: { type: "image/png" } }),
+		// The upload's answer: the id is fixed so a cell can name it, and the
+		// type is the file's own so a cell can drive a kind the page must map
+		// (comps/insert.js); a bare {} is the default picture.
+		post: (file) =>
+			Promise.resolve({
+				id: "abcd_efgh_ijkl_mnop",
+				meta: { type: file?.type || "image/png" },
+			}),
 		post_many: () => Promise.resolve([]),
 	},
 }
@@ -1194,6 +1200,36 @@ test("a pasted file reaches the field door's body", async () => {
 		body.value,
 		`${before}(image/abcd_efgh_ijkl_mnop)`,
 		"the pasted file's embed lands in the field door's body",
+	)
+	component.$destroy()
+})
+
+/**
+ * **The whole road, not just the door**: a pasted csv is a table in the
+ * field door's body, not the bare id the old ternary would have written. The
+ * rule's own kinds are held kind-by-kind in `comps/insert.test.js`; this is
+ * the page proving it is wired, file facts and all.
+ */
+test("a pasted csv is a table in the field door's body", async () => {
+	const { component, target } = await open_ID(false)
+	const body = target.nodes().find((n) => n.tag === "textarea")
+	const before = body.value
+	const csv = "name,age\nAnn,3\n"
+	const file = {
+		name: "report.csv",
+		size: csv.length,
+		type: "text/csv",
+		text: async () => csv,
+	}
+
+	paste_one(target, [file])
+	await a_turn()
+	await tick()
+
+	assert.equal(
+		body.value,
+		`${before}| name | age |\n| --- | --- |\n| Ann | 3 |`,
+		"the pasted csv's table lands, not its id",
 	)
 	component.$destroy()
 })

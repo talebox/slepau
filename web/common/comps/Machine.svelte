@@ -118,6 +118,7 @@
 	import Gears from "./Gears.svelte";
 	import Atoms from "./Atoms.svelte";
 	import { DIALECTS } from "@utils/atoms";
+	import { BOLD } from "@utils/news";
 
 	/** the island this screen is — the registry's entry */
 	export let entry = null;
@@ -139,6 +140,15 @@
 	/** the shell is standing in home — the machine is dormant, its only job here
 	 * is to catch a gear clicked in the hero and dive it to another island. */
 	export let home = false;
+	/**
+	 * The islands with something to say, by name (`@utils/news`): a gear named
+	 * here is drawn **bold** — the parked corner crescent, and the launcher's
+	 * own gears when the rack is out. The shell reads it from whichever island
+	 * already holds the fact (tavla's `unread`, the box's own) and hands the
+	 * names down. Not `news()` further down, which is the *chrome's* news —
+	 * the tick counts this gear pays visits for (`Chrome.svelte`'s verbatim).
+	 */
+	export let says = [];
 	/**
 	 * Where a takeover says the machine may stand while it owns the screen —
 	 * `{ edge, align }`, or `null` for "stay home" (`berth$`, `@stores/chrome`).
@@ -1628,15 +1638,19 @@
 		if (mode !== "cover")
 			lead_metal?.style.setProperty("transform", `rotate(${R}deg)`);
 		// stroke thins as px-per-unit grows, so the drawn line holds its width
+		// — and a gear with something to say wears that line `BOLD` times
+		// heavier (`@utils/news`): the same outline, more of it, never a mark
+		// beside it.
+		const thin = off
+			? (0.25 * pxmu) / k
+			: lerp(
+					0.25,
+					crv ? crv.w * 0.0025 : 0.25,
+					clamp01((k - pxmu) / ((s_map || 1) - pxmu + 1e-9)),
+				);
 		lead_el?.style.setProperty(
 			"stroke-width",
-			off
-				? (0.25 * pxmu) / k
-				: lerp(
-						0.25,
-						crv ? crv.w * 0.0025 : 0.25,
-						clamp01((k - pxmu) / ((s_map || 1) - pxmu + 1e-9)),
-					),
+			thin * (says.includes(traveler.name) ? BOLD : 1),
 		);
 	}
 
@@ -1749,7 +1763,11 @@
 		     follows `side`): the same solve, the same parts, as the old overlay
 		     drew — minus its head, which is the traveler below. -->
 		{#if crv && staged}
-			<g transform="translate({tx} 0) scale({s_map})" stroke-width={crv.w * 0.0025}>
+			<g
+				transform="translate({tx} 0) scale({s_map})"
+				stroke-width={crv.w * 0.0025}
+				style="--bsw:{crv.w * 0.0025 * BOLD}"
+			>
 				<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
 				<g style="opacity:var(--rack-op, 0)" on:click={on_frame}>
 					<Frame href={frame_href}>
@@ -1783,6 +1801,7 @@
 								>
 									<g
 										class="gear"
+										class:bold={says.includes(g.name)}
 										style="--turn:{g.turn}deg;--spin:{e ? e.spin : 0}deg;"
 									>
 										<path d={g.path} />
@@ -1809,7 +1828,8 @@
 				class:plated
 				href={traveler.href}
 				style="--h:calc(var(--hue) + {traveler.hue});opacity:var(--lead-op, 1)"
-				title={family ? `${traveler.label} — ${family}` : traveler.label}
+				title={(family ? `${traveler.label} — ${family}` : traveler.label) +
+					(says.includes(traveler.name) ? " — has news" : "")}
 				bind:this={lead_el}
 				on:click={on_lead}
 			>
@@ -1922,6 +1942,7 @@
 			<Gears
 				variant="hero"
 				{sizes}
+				{says}
 				{frame_href}
 				layout={mirror ? "curve-inv" : "curve"}
 				lead={entry?.name}
@@ -2048,6 +2069,13 @@
 	.app .gear path {
 		fill: #fff;
 		fill: var(--background);
+	}
+	/* A gear in the rack with something to say (`says`, `@utils/news::BOLD`):
+	   the same outline at twice the ink, exactly as home's hero draws it. The
+	   width is the box's own stroke-width times `BOLD` (`--bsw`), set on the
+	   group that maps the whole overlay, so the mark keeps its proportion. */
+	.gear.bold {
+		stroke-width: var(--bsw);
 	}
 	.app:hover .gear path {
 		fill: #f2f2f2;

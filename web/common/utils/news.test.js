@@ -58,15 +58,23 @@ test("a member who has never marked is told everything", () => {
 	assert.ok(any_unread([{ id: "a", modified: "nope" }], null), "…while a never-marked member still has it");
 });
 
-test("the boundary is the client's, and it is the safe way round", () => {
+test("the boundary is one rule, box and client alike", () => {
 	// The place names the newest second the member was shown; a note stamped
-	// in that very second is one they saw again, not news — tavla's `unread`
-	// keeps the same rule, strictly after the watermark
-	// (`slepau/tavla/src/conversation/view.rs::unread`). The box's own
-	// `GET /chunk/since` is looser on purpose (`docs/notes.md`); the inclusive
-	// reading is the one that bolds a catch-up member's gear forever.
-	assert.ok(!any_unread([note("a", 100)], 100), "at the place is seen");
-	assert.ok(any_unread([note("a", 100)], 99), "past the place is news");
+	// in that very second is one they saw, not news — tavla's `unread` keeps
+	// the same rule, strictly after the watermark
+	// (`slepau/tavla/src/conversation/view.rs::unread`), and so does the
+	// box's own `GET /chunk/since` (`slepau/chunk/src/db/mark.rs::DB::since`
+	// compares strictly past; its Rust cell `a_note_at_the_mark_is_not_past_it`
+	// runs this same fixture through `DB::since`). One fixture, two readers,
+	// one rule: a change to either cannot pass unnoticed in the other. The
+	// price — a note in the mark's own second landing after the mark is taken
+	// does not bold the gear — is the mirror of the inclusive reading, which
+	// never converges.
+	assert.ok(!any_unread([note("at", 100)], 100), "a note at the place is seen");
+	assert.ok(
+		any_unread([note("at", 100), note("past", 101)], 100),
+		"a note past it is news"
+	);
 });
 
 test("both surfaces draw the bold at the one number, from one reading", () => {

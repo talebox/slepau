@@ -179,9 +179,14 @@ it is used because nothing cheaper exists (`slepau/chunk/src/db/mark.rs`'s
 comment owns the argument, and no new per-note index was minted for this
 slice). Two consequences are pinned rather than papered over:
 
-- **The boundary is inclusive**: a note stamped in the very second the mark
-  names is named again, because it might have landed after the mark was taken.
-  An old note shown twice, never a new note hidden.
+- **The place is an exclusive upper bound**: a note stamped in the very
+  second the mark names is one the member has been shown, so `since` does not
+  name it — every reader compares strictly past (`modified > place`), the box
+  (`db/mark.rs::DB::since`) and the client alike. The price is the mirror of
+  the inclusive reading: a note stamped in that same second and landing
+  *after* the mark was taken is not named. The inclusive reading is the worse
+  failure — it never converges, bolding the newest note's gear for ever, and a
+  permanently bold gear is no gear at all.
 - **A clock behind a mark is invisible**: a note written on a box whose clock
   trails the member's place will never look new. This read cannot fix it and
   does not pretend to.
@@ -225,14 +230,13 @@ never marked, and every note is new to them.
 
 The client compares **past** the place, not at-or-after it: a note stamped in
 the mark's own second is one the member was already shown, and tavla's own
-`unread` keeps the same rule (strictly after the watermark's node). This is
-where the client is deliberately *tighter* than `GET /chunk/since`: the door
-names the boundary again because a whole-second place cannot tell two writes in
-one second apart, and a gear built on that inclusive reading would stay bold
-for the newest note forever. The price is the mirror of the pinned hole — a
-note stamped in the mark's own second, landing *after* the mark was taken, does
-not bold the gear — and it is read the same way a clock behind the mark is:
-pinned, not papered over.
+`unread` keeps the same rule (strictly after the watermark's node). The box's
+own `GET /chunk/since` keeps it too (`slepau/chunk/src/db/mark.rs::DB::since`
+compares strictly past): one number, one meaning, so the box and the gear give
+the same answer for the same note at the same second. The price is the mirror
+of the pinned hole — a note stamped in the mark's own second, landing *after*
+the mark was taken, does not bold the gear — and it is read the same way a
+clock behind the mark is: pinned, not papered over.
 
 **The write road, and the app.** The mark is a `POST /chunk/mark {place}`,
 `quiet` so a read never ticks the gear. A browser reaches it directly; the app

@@ -123,7 +123,9 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			args.verb,
 		),
 		#[cfg(not(feature = "lanli"))]
-		"lanli" => Err("This build doesn't carry lanli — rebuild with --features lanli.".into()),
+		"lanli" => {
+			Err("This build doesn't carry lanli — rebuild with --features lanli.".into())
+		},
 		"tavla" => tavla_arm(args.verb),
 		#[cfg(feature = "zarci")]
 		"zarci" => verb::<zarci::store::spine::ZarciSchema>(

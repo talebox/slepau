@@ -9,7 +9,6 @@
 	import { freshness } from "./freshness";
 
 	import FaceStack from "@comps/FaceStack.svelte";
-	import { public_level } from "@comps/public.js";
 	import { user_data } from "../store";
 	import { user_claims } from "@stores/user";
 	import { owner_face } from "./faces";
@@ -55,7 +54,6 @@
 	$: faces = user_data.get_photos(
 		owner_face(chunk?.owner, user_claims.user).map((f) => f.user)
 	);
-	$: shared_public = public_level(chunk?.props?.access);
 </script>
 
 <div
@@ -117,16 +115,15 @@
 		<slot name="bottom-tags" />
 		<!-- **Whose note this is**, in the house's own stack (`FaceStack.svelte`),
 		     inside the card's own corner: the owner's one face, and none when it
-		     is your own note (`faces.js`::owner_face). A note shared with
-		     `public` wears the stack's own mark, first; the full list of who can
+		     is your own note (`faces.js`::owner_face). The full list of who can
 		     see it is `ChunkDetails`'s panel, one tap away. **No permission is
 		     shown at all** — the eye, the pencil and the key are gone (the
 		     owner's ruling, 2026-10-06). **What comes next here** is the owner's
 		     later ask — *other ways to show more information visually without
 		     clutter*: a mark for whose device this is, or how fresh the write,
 		     would stand in this corner. -->
-		{#if faces.length || shared_public}
-			<FaceStack {faces} public_access={shared_public} />
+		{#if faces.length}
+			<FaceStack {faces} />
 		{/if}
 		<!-- The age used to sit here as an unlabeled code (`4 d`, `2.4 M`).
 		     The card's edge carries it now (`--fresh`), and the sentence stays

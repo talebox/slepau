@@ -3201,18 +3201,18 @@ mod tests {
 		);
 	}
 
-	/// **A `views/notes` row carries the people its corner draws.** The card's
-	/// corner says *whose note this is* — the owner's one face, read off
-	/// `owner` (`ChunkCard.svelte` via `comps/faces.js`) — and the shares only
-	/// feed its `public` mark, but this arm once carried the title alone, so a
-	/// note shared with anyone but its owner drew an empty corner (the owner,
+	/// **A `views/notes` row carries the owner its corner draws — and the
+	/// shares the share picker names.** The card's corner says *whose note this
+	/// is* — the owner's one face, read off `owner` (`ChunkCard.svelte` via
+	/// `comps/faces.js`); this arm once carried the title alone, so a note
+	/// shared with anyone but its owner drew an empty corner (the owner,
 	/// 2026-10-06: *how come no faces show up in Notes view?*). The shares ride
-	/// in the very shape a well's row carries them (`dbchunk.rs::extract`, the
-	/// *expanded* list: `w` implies `r`), so the web reads them unchanged
-	/// (`common/comps/public.js`). A `public` share rides with them — that is
-	/// how the corner knows to draw its mark, and why the mark is not mangled
-	/// into a face — and a note with no `share:` line carries no `access` at
-	/// all.
+	/// so the editor's share picker can offer every name the rows it is handed
+	/// mention (`apps/chunk/pages/fields.js::row_people` via
+	/// `FieldEditor.svelte`'s `share_names`), in the very shape a well's row
+	/// carries them (`dbchunk.rs::extract`, the *expanded* list: `w` implies
+	/// `r`). A `public` share rides with them; a note with no `share:` line
+	/// carries no `access` at all.
 	#[test]
 	fn views_notes_carries_its_people() {
 		let (db, ctx, _rx) = test_setup();

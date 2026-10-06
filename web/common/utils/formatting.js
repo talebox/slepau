@@ -1,5 +1,5 @@
 import { Marked } from "marked"
-import { REGEX_CHUNK, REGEX_IMAGE, REGEX_MEDIA, REGEX_VIDEO } from "./regex.js";
+import { REGEX_AUDIO, REGEX_CHUNK, REGEX_IMAGE, REGEX_MEDIA, REGEX_VIDEO } from "./regex.js";
 
 const escape_html = (s) =>
 	s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
@@ -71,8 +71,21 @@ export function bodyTransform(value) {
 	<a href=\"/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\">${id}</a> instead. \
 </video>`
 	)
-
-
+	// The audio twin: kurji's own audio default (`db::DEFAULT_VERSION`'s
+	// `"audio": "c_a=aac&b_a=256k"`), spelled the way `plan::build` fills it in
+	// — `audio/mp4`, an aac stream. Naming the key is what makes the door hold
+	// the connection for the build; the bare URL answers with the source
+	// standing in, and a note's `<audio>` has no upgrade latch to swap it. (An
+	// mp3's own default is the original, so this asks for one build of it.)
+	// Mirrored in `chunk/src/format.rs`.
+	value = value.replace(REGEX_AUDIO, (m, id) =>
+		`\
+<audio controls> \
+<source src="/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k" type="audio/mp4" /> \
+Your browser doesn't support HTML audio. Click to download \
+<a href="/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k">${id}</a> instead. \
+</audio>`
+	)
 
 	value = value.replace(REGEX_MEDIA, (m, id) => `(/kurji/kurji/${id})`);
 	return value;

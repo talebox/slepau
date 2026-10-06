@@ -37,6 +37,34 @@ test("a mermaid fence is left for the client to draw, escaped", () => {
 	assert.ok(mdToHtml("```\nplain\n```\n").includes("<pre><code>plain\n</code></pre>"))
 })
 
+/**
+ * **An audio embed is a player, not a download link.** The url is kurji's own
+ * audio default (`db::DEFAULT_VERSION`), spelled the way `plan::build` fills
+ * it in. Buried in `formatting.js` is why the bare `/kurji/kurji/<id>` won't
+ * do here, and this exact string is the one `format.rs`'s
+ * `embedded_media_uses_canonical_keys` asserts — the twins pinned by one
+ * sentence on both sides of the wire.
+ */
+test("an audio embed becomes a player", () => {
+	const id = "babab_babab_babab_babab"
+	const url = `/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k`
+	assert.equal(
+		bodyTransform(`(audio/${id})`),
+		`<audio controls> <source src="${url}" type="audio/mp4" /> ` +
+			`Your browser doesn't support HTML audio. Click to download ` +
+			`<a href="${url}">${id}</a> instead. </audio>`
+	)
+	// A mention, not a whole-line rule: the element lands in the middle of
+	// somebody's sentence, like the image and video embeds before it
+	const prose = bodyToHtml(`hear (audio/${id}) now`)
+	assert.ok(prose.includes("hear <audio controls>"), prose)
+	assert.ok(prose.includes("</audio> now"), prose)
+	// A shape that is no embed stays prose: five-letter groups are an id, and
+	// a short one is nobody's media — `!(…)` around one is punctuation
+	assert.equal(bodyTransform("!(audio/bob)"), "!(audio/bob)")
+	assert.equal(bodyTransform("(audio/bob)"), "(audio/bob)")
+})
+
 test("raw html passes through, as it always has", () => {
 	// The media embeds in `bodyTransform` are html; the renderer must keep
 	// carrying it. Not a loosening — the CommonMark renderer before did too.

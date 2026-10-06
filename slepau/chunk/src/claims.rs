@@ -61,7 +61,7 @@ lazy_static! {
 	/// Every shape a note references media by — one grammar, two readers
 	/// (`format.rs` renders the embeds; the raw door types the route):
 	///
-	/// - `(media|image|video)/<id>` — the embeds, the same shapes
+	/// - `(media|image|video|audio)/<id>` — the embeds, the same shapes
 	///   [`crate::format`] renders;
 	/// - `/kurji/<id>` — the route the field editor's media button types
 	///   into the body when there is a text selection
@@ -69,7 +69,7 @@ lazy_static! {
 	///   the retired `/media/<id>` spelling is not one — not a route this
 	///   build writes, and a note holding it states nothing.
 	static ref REGEX_REFS: Regex = Regex::new(&format!(
-		r"(?:/kurji/|\((?:media|image|video)/)({REGEX_PROQUINT})"
+		r"(?:/kurji/|\((?:media|image|video|audio)/)({REGEX_PROQUINT})"
 	))
 	.unwrap();
 }
@@ -551,6 +551,7 @@ mod tests {
 		let value = "\
 			# Trip\n\
 			(image/hobab_dabab_kizuz_bogab)\n\
+			(audio/hobab_dabab_kizuz_bobab) is a song,\n\
 			(video/hobab_dabab_kizuz_bodab) and again (media/hobab_dabab_kizuz_bogab)\n\
 			a chunk link (chunk/babab_dabab) stays out,\n\
 			(media/babab) is too short to be a media id";
@@ -558,8 +559,9 @@ mod tests {
 		assert_eq!(
 			refs,
 			[
-				"hobab_dabab_kizuz_bogab".to_string(),
-				"hobab_dabab_kizuz_bodab".to_string()
+				"hobab_dabab_kizuz_bobab".to_string(),
+				"hobab_dabab_kizuz_bodab".to_string(),
+				"hobab_dabab_kizuz_bogab".to_string()
 			]
 			.into()
 		);

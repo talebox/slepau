@@ -45,7 +45,7 @@ fn md_to_html(value: &str) -> String {
 /// to tidy away — and a `share:`-shaped line in somebody's prose is prose.
 pub fn tidy(text: &str) -> String {
 	lazy_static! {
-		static ref REPLACEMENTS: [(Regex, &'static str); 7] = [
+		static ref REPLACEMENTS: [(Regex, &'static str); 8] = [
 			(Regex::new(r"\[ \]").unwrap(), "&#x2610;"),
 			(Regex::new(r"\[[xX]\]").unwrap(), "&#x2612;"),
 			(Regex::new(r"\[check\]").unwrap(), "&#x2713;"),
@@ -84,6 +84,19 @@ pub fn tidy(text: &str) -> String {
 	Your browser doesn't support HTML video. Click to download \
 	<a href=\"/kurji/kurji/$1?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\">$1</a> instead. \
 	</video>"
+			),
+			(
+				Regex::new(&format!(r"\(audio/({REGEX_PROQUINT})\)")).unwrap(),
+				// The audio player, the video branch's twin: kurji's own audio default
+				// (`db::DEFAULT_VERSION`'s `"audio": "c_a=aac&b_a=256k"`), spelled
+				// the way `plan::build` fills it in (`audio/mp4`, an aac stream).
+				// `formatting.js` carries why the bare URL won't do for a player.
+				"\
+	<audio controls> \
+	<source src=\"/kurji/kurji/$1?type=audio/mp4&c_a=aac&b_a=256k\" type=\"audio/mp4\" /> \
+	Your browser doesn't support HTML audio. Click to download \
+	<a href=\"/kurji/kurji/$1?type=audio/mp4&c_a=aac&b_a=256k\">$1</a> instead. \
+	</audio>"
 			),
 			(
 				Regex::new(&format!(r"\(chunks?/({REGEX_PROQUINT})\)")).unwrap(),
@@ -155,11 +168,13 @@ mod test {
 		assert!(!html.contains("deadline"), "that one is metadata: {html}");
 	}
 
-	/// Embedded media must ask for keys the media service *pre-warms*, or every
-	/// note with a picture in it queues conversions nobody asked for. Pinned here
-	/// because the same substitution exists twice — `web/common/utils/formatting.js`
-	/// renders the editor preview — and the two silently drifting is invisible
-	/// until a server is busy transcoding.
+	/// Embedded media must ask for keys the media service *pre-warms* — or,
+	/// for an audio player, the key its own default resolves to
+	/// (`db::DEFAULT_VERSION`) — or every note with a picture in it queues
+	/// conversions nobody asked for. Pinned here because the same substitution
+	/// exists twice — `web/common/utils/formatting.js` renders the editor
+	/// preview — and the two silently drifting is invisible until a server is
+	/// busy transcoding.
 	#[test]
 	fn embedded_media_uses_canonical_keys() {
 		let html = tidy("(image/babab_babab_babab_babab)");
@@ -187,6 +202,32 @@ mod test {
 			tidy("(media/babab_babab_babab_babab)"),
 			"(/kurji/kurji/babab_babab_babab_babab)"
 		);
+
+		// **The audio player, pinned byte for byte.** `formatting.test.js`
+		// asserts this exact string, so the twins are one sentence on both
+		// sides of the wire. The key is kurji's audio default, through
+		// `plan::build`: `b_a=256k` and not `128k` is `DEFAULT_VERSION`'s own
+		// choice, and naming a key is what makes the door build it rather than
+		// answer with the source standing in.
+		let id = "babab_babab_babab_babab";
+		let url = format!("/kurji/kurji/{id}?type=audio/mp4&c_a=aac&b_a=256k");
+		assert_eq!(
+			tidy(&format!("(audio/{id})")),
+			format!(
+				"<audio controls> <source src=\"{url}\" type=\"audio/mp4\" /> \
+				Your browser doesn't support HTML audio. Click to download \
+				<a href=\"{url}\">{id}</a> instead. </audio>"
+			),
+			"the audio embed is a player, not a download link"
+		);
+		// …and it is a mention, not a whole-line rule: the element lands in
+		// the middle of somebody's sentence
+		let prose = value_to_html(&format!("hear (audio/{id}) now"));
+		assert!(prose.contains("hear <audio controls>"), "{prose}");
+		assert!(prose.contains("</audio> now"), "{prose}");
+		// A shape that is no embed stays prose: five-letter groups are an id,
+		// and a short one is nobody's media
+		assert_eq!(tidy("(audio/bob)"), "(audio/bob)");
 	}
 
 	/// The shapes `formatting.js` (marked, gfm) renders too — a table is a

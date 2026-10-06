@@ -31,6 +31,7 @@
 	import { user_claims } from "@stores/user";
 	import ChunkDetails from "../comps/ChunkDetails.svelte";
 	import FieldEditor from "../comps/FieldEditor.svelte";
+	import { insert_body, INSERT_BUDGET } from "../comps/insert.js";
 	import History from "./History.svelte";
 	import Emojis from "@comps/Emojis.svelte";
 	import TableHtml from "../comps/TableHTML.svelte";
@@ -608,7 +609,7 @@
 		const [, selection] = get_editor();
 		return selection;
 	}
-	function add_media_from_selected(items) {
+	function add_media_from_selected(items, facts = []) {
 		const selection = open_selection();
 		// If only 1 file selected, and there is a textarea selection, then replace with path, instead of markdown images :)
 		// This one types a *url* into the note, not the `(media/<id>)` embed
@@ -618,30 +619,57 @@
 		if (items.length === 1 && selection && selection[1] > selection[0]) {
 			editor_typeout(`/kurji/${items[0].id}`, { embed: true });
 		} else {
+			// What each file *becomes* is one rule, not a ternary here:
+			// `comps/insert.js`'s `insert_body`, which the file's own name,
+			// byte length and (when readable) words complete. A pdf, an svg
+			// or an mp3 no longer lands as the bare id it cannot be read from.
 			editor_typeout(
-				items
-					.map((item) =>
-						item.meta.type.startsWith("image")
-							? `(image/${item.id})`
-							: item.meta.type.startsWith("video")
-							  ? `(video/${item.id})`
-							  : item.id,
-					)
-					.join("\n"),
+				items.map((item, i) => insert_body(item, facts[i])).join("\n"),
 				{ embed: true },
 			);
 		}
+	}
+	/**
+	 * One file's facts for `comps/insert.js`: the name and byte length the
+	 * record carries, and — only for a file small enough to fit the budget,
+	 * since a larger one can only ever be the named link — its decoded words.
+	 * An unreadable file says nothing; the rule's link stands.
+	 */
+	async function file_facts(file) {
+		const bytes = Number(file?.size);
+		const facts = {
+			name: String(file?.name ?? ""),
+			bytes: Number.isFinite(bytes) ? bytes : 0,
+		};
+		if (facts.bytes <= INSERT_BUDGET.bytes && typeof file?.text === "function")
+			try {
+				facts.text = await file.text();
+			} catch {
+				/* unreadable: the named link stands */
+			}
+		return facts;
 	}
 	function add_media_from_files(files) {
 		if (!files?.length) {
 			notifications.add("No files selected");
 			return;
 		}
-		return (
+		const landed =
 			files.length == 1
 				? actions.media.post(files[0]).then((x) => [x])
-				: actions.media.post_many(files)
-		).then(add_media_from_selected);
+				: actions.media.post_many(files);
+		return Promise.all([landed, Promise.all(files.map(file_facts))]).then(
+			([items, facts]) => {
+				// A batch lands its records in completion order and drops a
+				// failure, so a position is not always the file's: pair by the
+				// name the box kept, and fall back to the order it answered in.
+				const by_name = new Map(facts.map((f) => [f.name, f]));
+				add_media_from_selected(
+					items,
+					items.map((item, i) => by_name.get(item.name) ?? facts[i]),
+				);
+			},
+		);
 	}
 	function add_media() {
 		if (!this.files.length) {
@@ -783,6 +811,10 @@
 		let clip = e.clipboardData || window.clipboardData; // DataTransfer
 		if (clip?.files?.length) {
 			e.preventDefault();
+			// The container catches a paste that bubbles out of either door's
+			// control (`on:paste` below); the raw textarea's own binding sees
+			// it first and stops it, so one paste is one insert, never two.
+			e.stopPropagation?.();
 			add_media_from_files([...clip.files]);
 		}
 	}
@@ -887,6 +919,7 @@
 		style:display={!_id ? "none" : "initial"}
 		on:dragover={dragover}
 		on:drop={drop}
+		on:paste={paste}
 		on:keydown={(v) => {
 			if (v.key == "Escape") {
 				close();

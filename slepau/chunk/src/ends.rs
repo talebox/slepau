@@ -538,7 +538,7 @@ pub async fn trash_get(
 ///
 /// A filter over the same permission-scoped listing the notes app already
 /// holds ([`DB::since`]): the notes this member may read whose `modified`
-/// is at or after their mark, newest first, and the place to mark next.
+/// is strictly past their mark, newest first, and the place to mark next.
 /// Answers `{place, ids}`; a member who has never marked is told
 /// everything. A deletion is not here — no listing exposes one, so a
 /// client's own id-diff stays the only delete detector.

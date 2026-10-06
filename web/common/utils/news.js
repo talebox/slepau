@@ -51,15 +51,17 @@ export const BOLD = 2;
  * throw: a gear is not bold because a fetch failed.
  *
  * **Past, not at-or-after.** The place names the newest second the member has
- * been shown, so a note stamped in that very second is one they have already
- * seen — the same rule tavla's `unread` keeps, strictly after the watermark's
- * node on the head path. Chunk's own `GET /chunk/since` is looser on purpose:
- * a whole-second place cannot tell two writes in one second apart, so it
- * names the boundary again (`docs/notes.md`, "What is new for me"). The price
- * of the tighter rule is the mirror of the box's pinned hole — a note stamped
- * in the mark's own second, landing *after* the mark was taken, does not bold
- * the gear — and the inclusive door is the one that over-reports a catch-up
- * member's gear forever, which is no gear at all.
+ * been shown — an exclusive upper bound, "everything stamped at or before it
+ * is shown" — so a note stamped in that very second is one they have already
+ * seen. The box reads the same number the same way
+ * (`slepau/chunk/src/db/mark.rs::DB::since` compares strictly past, as does
+ * tavla's own `unread`, strictly after the watermark's node on the head
+ * path): one number, one meaning, so the box and the gear give the same
+ * answer for the same note at the same second. The price, pinned rather than
+ * papered over (`docs/notes.md`, "What is new for me"): a note stamped in the
+ * mark's own second, landing *after* the mark was taken, does not bold the
+ * gear — the mirror of the inclusive reading, which over-reports a catch-up
+ * member's gear for ever, and a permanently bold gear is no gear at all.
  *
  * **Not the drawer's dot's rule** (`apps/tavla/lib/rooms.js::row_unread`),
  * deliberately: that one also drops the room being read *in front*, because a

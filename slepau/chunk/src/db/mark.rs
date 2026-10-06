@@ -110,20 +110,28 @@ impl DB {
 	/// it would still not report a deletion, since no listing exposes one
 	/// (`docs/notes.md`).
 	///
-	/// A note counts as past the mark when its `modified` is **at or after**
-	/// it. The boundary is inclusive because the place is a whole second: a
-	/// note stamped in the very second the mark names might have landed
-	/// after the mark was taken, and the safe direction is to name it — an
-	/// old note shown twice, never a new note hidden. A note stamped *before*
-	/// the mark is the documented hole: a write on a box whose clock is
-	/// behind a member's mark will never look new.
+	/// A note counts as past the mark when its `modified` is **strictly
+	/// after** it: the place is an exclusive upper bound — "everything
+	/// stamped at or before P has been shown" — the meaning the writer keeps
+	/// and the meaning the client already reads
+	/// (`web/common/utils/news.js::any_unread`). One number, one meaning: the
+	/// box and the gear give the same answer for the same note at the same
+	/// second, where an at-or-after `since` would bold the newest note's gear
+	/// for ever.
+	///
+	/// The price, pinned here and not only in prose: a note stamped in the
+	/// mark's own second and landing *after* the mark was taken is **not**
+	/// named. That is the mirror of the inclusive rule's failure, which never
+	/// converges — a permanently bold gear is no gear at all. A note stamped
+	/// *before* the mark is the other documented hole: a write on a box whose
+	/// clock is behind a member's mark will never look new.
 	pub fn since(&self, member: &str) -> Since {
 		let held = self.marks.get(member);
 		let mut place = held.unwrap_or(0);
 		let mut seen: Vec<(u64, ChunkId)> = Vec::new();
 		for chunk in self.get_chunks(member) {
 			let modified = chunk.chunk().modified;
-			if held.is_none_or(|held| modified >= held) {
+			if held.is_none_or(|held| modified > held) {
 				seen.push((modified, chunk.chunk().id));
 			}
 			place = place.max(modified);
@@ -177,16 +185,20 @@ mod tests {
 		assert_eq!(db.marked("anna"), Some(200));
 	}
 
-	/// **An old write never hides a new note** — the safe direction, because
-	/// the place is a whole second and cannot tell two writes in one second
-	/// apart.
+	/// **The place is an exclusive upper bound** — everything stamped at or
+	/// before it has been shown — so a note at the mark's own second is behind
+	/// it and only a note strictly past is named. One fixture set
+	/// (`before`/`boundary`/`after`/`behind`), one rule; the client's own
+	/// reader keeps the same rule (`web/common/utils/news.js::any_unread`, the
+	/// JS cell "the boundary is one rule, box and client alike"), so a change
+	/// to either cannot pass unnoticed in the other.
 	///
-	/// The boundary is inclusive: a note stamped in the very second the mark
-	/// names is named again rather than risked hidden. A note stamped *before*
-	/// the mark is the hole this place cannot avoid and the doc comment pins —
-	/// a write whose clock is behind the mark never looks new.
+	/// The price is pinned here rather than papered over: a note stamped in
+	/// the mark's own second and landing *after* the mark was taken does not
+	/// look new. The inclusive reading is its mirror and the worse failure —
+	/// it never converges, bolding the newest note for ever.
 	#[test]
-	fn an_old_write_never_hides_a_new_note() {
+	fn a_note_at_the_mark_is_not_past_it() {
 		let mut db = DB::default();
 		let before = note("Before");
 		let boundary = note("At the mark");
@@ -202,10 +214,10 @@ mod tests {
 		let seen = db.since("anna");
 
 		assert!(
-			seen.ids.contains(&boundary_id),
-			"a note stamped at the mark's second is named, never hidden"
+			!seen.ids.contains(&boundary_id),
+			"a note stamped at the mark's second is behind it, not past it"
 		);
-		assert!(seen.ids.contains(&after_id), "and anything after it");
+		assert!(seen.ids.contains(&after_id), "and only a note after it");
 		assert_eq!(seen.place, 101, "the box's place is the newest it can see");
 		assert!(
 			!seen.ids.contains(&before_id),

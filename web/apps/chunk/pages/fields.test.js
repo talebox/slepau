@@ -8,6 +8,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
 	access_of,
+	body_to_box,
 	candidates,
 	chip_label,
 	descendants_of,
@@ -32,6 +33,12 @@ const view = (title, body, parents = [], hash = "h1", access = []) => ({
 	body,
 	value_hash: hash,
 })
+
+/** **The box's framing**, as `notci/src/note.rs`'s `write_body` does it: the
+ *  stored body region terminates the last line — "a body whose last line has
+ *  no terminator gets one" — and leaves a body that already ends in a newline
+ *  byte for byte. This is what a view hands back. */
+const stored = (body) => (body && !body.endsWith("\n") ? `${body}\n` : body)
 
 test("a view's fields are what an editor opens on", () => {
 	assert.deepEqual(fields_of(view("Trip", "pack socks\n", ["babab_dabab"])), {
@@ -79,9 +86,45 @@ test("the fields a save sends come back the same from the box's view", () => {
 	const opened = fields_of(view("Trip", "Pack socks\n"))
 	const sent = patch_of(opened, "h1")
 	assert.equal(sent.body, "Pack socks")
-	const echoed = fields_of(view("Trip", `${sent.body}\n`, [], "h2"))
+	const echoed = fields_of(view("Trip", stored(sent.body), [], "h2"))
 	assert.deepEqual(echoed, opened)
 	assert.ok(same_fields(echoed, opened), "a save's own echo leaves the editor clean")
+})
+
+test("two newlines at the end are not one (the owner, 2026-10-06)", () => {
+	// The writer pressed Enter twice and a blank line landed at the body's
+	// end. The save hands the box the writer's own newline plus the frame's,
+	// and the echo — the view of what it wrote — must read back as the very
+	// same fields. Before `patch_of` handed the frame back, the region ended
+	// in the writer's two newlines, `fields_of` took one for the frame's, and
+	// the control was assigned a shorter body with the caret a line up.
+	const fields = { title: "Trip", body: "Pack socks\n\n", parents: [], access: [] }
+	const sent = patch_of(fields, "h1")
+	const echo = fields_of(view("Trip", stored(sent.body), [], "h2"))
+	assert.deepEqual(echo, fields)
+	assert.ok(same_fields(echo, fields), "an echo of the writer's own words is no change")
+})
+
+test("the read and the write are inverse across the frame newline", () => {
+	// A body with no final newline: the box's own frame is the terminator, so
+	// the write hands it over untouched and the save is byte-neutral.
+	assert.equal(body_to_box("Pack socks"), "Pack socks")
+	const plain = fields_of(view("Trip", "Pack socks\n"))
+	assert.equal(plain.body, "Pack socks")
+	assert.equal(patch_of(plain, "h1").body, "Pack socks")
+	assert.equal(stored(patch_of(plain, "h1").body), "Pack socks\n")
+
+	// A body the writer ended with a blank line: the region is the writer's
+	// newline plus the frame's, the write hands the writer's own plus one
+	// more, and the round trip lands the bytes it read — the writer's blank
+	// line survives, and an unchanged save changes no byte.
+	assert.equal(body_to_box("Pack socks\n"), "Pack socks\n\n")
+	const blank = fields_of(view("Trip", "Pack socks\n\n"))
+	assert.equal(blank.body, "Pack socks\n")
+	const sent = patch_of(blank, "h1")
+	assert.equal(sent.body, "Pack socks\n\n", "the write re-frames the writer's blank line")
+	assert.equal(stored(sent.body), "Pack socks\n\n", "an unchanged save changes no byte")
+	assert.deepEqual(fields_of(view("Trip", stored(sent.body))), blank)
 })
 
 test("the same fields are the same fields, order included", () => {
@@ -127,9 +170,12 @@ test("a snapshot is a value: a keystroke must not move it", () => {
 
 test("a patch carries every field, and the base only when there is one", () => {
 	const fields = { title: "Trip", body: "pack socks\n", parents: ["babab_dabab"] }
+	// The body goes out through `body_to_box`: a writer's body ending in a
+	// newline is handed the frame's as one more, so the box stores the
+	// writer's blank line rather than reading it as the frame's terminator.
 	assert.deepEqual(patch_of(fields, "abc"), {
 		title: "Trip",
-		body: "pack socks\n",
+		body: "pack socks\n\n",
 		parents: ["babab_dabab"],
 		access: [],
 		base: "abc",
@@ -138,7 +184,7 @@ test("a patch carries every field, and the base only when there is one", () => {
 	// for yet is (`slepau/chunk`'s `Patch`)
 	assert.deepEqual(patch_of(fields), {
 		title: "Trip",
-		body: "pack socks\n",
+		body: "pack socks\n\n",
 		parents: ["babab_dabab"],
 		access: [],
 	})

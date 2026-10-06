@@ -147,7 +147,10 @@ An ordered pipeline; order matters and is part of the contract:
    check, so probe-less legacy media get canonical keys too, and `page=0`
    drops out here as well — it's what a plain render does anyway, which is
    what keeps the pre-warmed pdf poster public.
-2. **Type equality** — `type` equal to the source's mime → dropped.
+2. **Type equality** — `type` equal to the source's mime → dropped (and with
+   it `strict`: nothing is left to qualify it). The stand-in reads the
+   *ask's* own `strict`/`type` (`plan::standin`), so a strict same-type
+   request still can't be answered by a sibling-format rung.
 3. **Kind gate** — strip fields meaningless for the source kind (table below),
    so junk constraints can't fork the key space.
 4. **Transforms**, clamped to reality: `crop` intersected with the source rect
@@ -484,7 +487,7 @@ Grammar (all optional `Version` fields; serde `deny_unknown_fields` keeps the gr
 | `c_a=none` | silence | format equality | literal string, no new field |
 | `page` | `page=2` (zero-based) | transform | `u32`; `page=0` normalizes away, `page ≥ pages` is `Invalid` |
 | `sprite` | `sprite=160` (tile width) | transform | `u32`; 10×10 scrub-preview grid, interval derived from duration |
-| `strict` | `strict=1` | flag on `type` | `bool`; exactly the `type` asked for, so the original never answers in another format — the librarian's jpeg ask |
+| `strict` | `strict=1` | flag on `type` | `bool`; exactly the `type` asked for: a strict ask takes a stand-in only of that type, and the original only when it *is* that type — the librarian's jpeg ask |
 
 One value is *not* a constraint: **`type=auto`** is resolved from the request's `Accept` in `media_get` and never reaches a `Version`, because a key that means "whatever that client wanted" isn't a key.
 

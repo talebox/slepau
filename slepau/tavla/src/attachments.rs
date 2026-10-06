@@ -94,8 +94,9 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The rung a picture is fetched at: the size the gallery's own ladder already
 /// shares (`1000_2`, an area), the type a llama.cpp image loader decodes
-/// honestly ([`for_model`]'s `Err` target), and `strict` so a WebP original is
-/// never served in its place.
+/// honestly ([`for_model`]'s `Err` target), and `strict` so a WebP — the
+/// original or a sibling rung of the same transform — is never served in its
+/// place.
 const PICTURE_QUERY: &str = "type=image/jpeg&max=1000_2&strict=1";
 
 /// The original bytes, for a file whose words are wanted as they were written.

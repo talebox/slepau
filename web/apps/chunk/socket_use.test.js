@@ -183,6 +183,7 @@ test("every subscribeTo option key is one the store reads (audit C1)", () => {
 	for (const file of [
 		"apps/chunk/comps/FieldEditor.svelte",
 		"apps/chunk/pages/Notes.svelte",
+		"apps/chunk/pages/Edit.svelte",
 		"apps/chunk/pages/Well.svelte",
 		"apps/chunk/pages/Graph.svelte",
 		"apps/samn/Node.svelte",

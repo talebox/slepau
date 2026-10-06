@@ -29,6 +29,13 @@
 			nodes = children;
 		}
 	}
+
+	// **No mark here.** The graph is a map of titles, not a listing of notes:
+	// `ViewType::Graph` rows carry no `modified` (`db/view.rs`), so there is no
+	// place a drawn node could name — and the design refuses a second read of
+	// the box to invent one (`read.js::read_place`: never a place the member
+	// was not shown). The notes page, the well and the editor are where a place
+	// is raised.
 	let selected = undefined;
 
 	const on_remove = () =>

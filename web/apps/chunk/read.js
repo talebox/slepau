@@ -5,11 +5,11 @@
  *
  * The stance is tavla's, word for word (`apps/tavla/lib/read.js`): **a read you
  * did not do is worse than a dot you did not clear.** The watermark only moves
- * while the notes page is mounted and the window is visible and focused,
- * debounced about a second, on open and on every new row drawn while in front,
- * and on the way out. Hidden, backgrounded or another island in front: nothing
- * is marked. The place itself is the box's (`views/mark`); this side only ever
- * *raises* it, by saying which note it drew.
+ * while a page that draws notes is mounted and the window is visible and
+ * focused, debounced about a second, on open and on every new row drawn while
+ * in front, and on the way out. Hidden, backgrounded or another island in
+ * front: nothing is marked. The place itself is the box's (`views/mark`); this
+ * side only ever *raises* it, by saying which note it drew.
  *
  * Chunk's place is one number, not one per room, so the scene is simpler than
  * tavla's: the highest place drawn wins, and the one way out is a single
@@ -36,9 +36,11 @@ export function in_front(doc = globalThis.document) {
  * **The place a drawn list marks**: the newest `modified` among the notes the
  * member was shown, or `null` for nothing drawn.
  *
- * The notes page draws a growing slice of the newest-first list
- * (`pages/Notes.svelte`'s `chunks_slice`), so the newest row drawn is the
- * newest second the member has seen — the high-water place the box's own
+ * The pages that draw notes hand this the rows they drew: the flat listing its
+ * drawn slice (`pages/Notes.svelte`'s `chunks_slice`), the well its one level
+ * of `views/well/{id}` children (`pages/Well.svelte`'s `drawn`), the editor the
+ * note open in front (`pages/Edit.svelte`'s `view`), so the newest row drawn is
+ * the newest second the member has seen — the high-water place the box's own
  * `since` calls `place`. Nothing drawn (an empty well, a boot with no view) is
  * nothing to name. A row with no readable `modified` is skipped: a place
  * nobody can read is not a place this device may write.

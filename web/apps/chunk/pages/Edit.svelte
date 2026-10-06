@@ -8,6 +8,7 @@
 		draft$,
 		is_phone$,
 		actions,
+		marks,
 	} from "../store";
 	import notifications from "/common/stores/notifications";
 	import { bodyToHtml, bodyTransform, mdToHtml } from "@utils/formatting";
@@ -36,7 +37,8 @@
 	import { setStatus } from "@stores/status";
 	import { report } from "@stores/chrome";
 	import Takeover from "@comps/Takeover.svelte";
-	import { onMount } from "svelte";
+	import { onDestroy, onMount } from "svelte";
+	import { in_front, read_place } from "../read";
 	import { scale, fade, slide } from "svelte/transition";
 	import UserPhotos from "../comps/UserPhotos.svelte";
 	import AllBasic from "../../../common/comps/AllSelectable.svelte";
@@ -188,6 +190,31 @@
 	 * is not an open editor.
 	 */
 	$: open = raw ? !!(value || seed) : !!(view || seed);
+
+	// ── Marking the note open in front (`docs/notes.md`, "What is new for
+	// me") ── Opening a note *is* reading it: the editor is the note drawn, so
+	// the place it names is this note's own `modified` — the `chunks/{id}`
+	// view carries it (`ViewType::Edit`, `db/view.rs`). `read.js` says which
+	// place a drawn list names; this only decides *when* to say it. **A read
+	// you did not do is worse than a gear you did not clear** — a hidden
+	// window, an unfocused one, or the editor behind another island marks
+	// nothing. Nothing open (`view` undefined) is nothing to name.
+	let front = in_front();
+	$: if (front) marks.mark(read_place(view ? [view] : []));
+
+	// In front is "the window is visible and focused", read at the moment it
+	// is asked: the page hears about it on the two events below, and a blur or
+	// a hidden tab that finds a mark still owed says it now, while it is
+	// honestly a place this device drew.
+	function sync_front() {
+		const was = front;
+		front = in_front();
+		if (was && !front) marks.flush();
+	}
+
+	onMount(sync_front);
+	// Closing or leaving the note spends the mark now rather than losing it.
+	onDestroy(() => marks.flush());
 
 	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of
 	// our value won't match the server's. Only trust this when the editor
@@ -790,6 +817,8 @@
 </script>
 
 <svelte:window
+	on:focus={sync_front}
+	on:blur={sync_front}
 	on:keydown={(v) => {
 		if (v.key == "Escape") {
 			close();
@@ -797,6 +826,7 @@
 		}
 	}}
 />
+<svelte:document on:visibilitychange={sync_front} />
 
 {#if open}
 	<!-- The editor is the screen while it is open, so the machine takes a berth

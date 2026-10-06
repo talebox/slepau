@@ -60,6 +60,10 @@
 
 	<Route path="well/:?id" component={Well} />
 	<Route path="graph/:?id" component={Graph} />
+	<!-- The flat, all-visible-notes listing (the drawer's Notes row). Not the
+	     island's landing — that is the well — but the one screen that shows
+	     every note at once, so it is the one that must page its draw. -->
+	<Route path="notes" component={Notes} />
 </Router>
 <!-- No Ctrl-F of chunk's own: the chrome's overlay answers it on every
      island, scoped to this one (`@comps/Search.svelte`; chunk's source is

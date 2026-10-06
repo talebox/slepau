@@ -547,6 +547,14 @@ export const store = {
 			// textarea gets it (`Edit.svelte`'s `raw` is this setting alone;
 			// owner's ruling, 2026-09-25).
 			raw_editor: false,
+			// **The two card zones' retirement** (`scaffold.js::scaffold_ink`).
+			// Each use of a card's left half (the pencil: open the note in the
+			// editor) or right half (the children glyph: walk in) dims that icon
+			// a little more, until it is gone. A tally, and a device's own: it
+			// is kept here with the other settings and never sent — no view
+			// reads it and no other device inherits it.
+			scaffold_edit: 0,
+			scaffold_children: 0,
 		}
 		function get_settings() {
 			try {

@@ -213,6 +213,14 @@ const FieldEditor_dom = (await import("./FieldEditor.svelte?dom")).default
 const { typeout_target } = await import("./typeout.js")
 const { refusal_sentence } = await import("./refusal.js")
 
+/**
+ * The viewer these tests write as by default: the note's owner. The island is
+ * behind the shell's `Gate`, which resolves `/auth/user` before the editor
+ * mounts, so `user_claims.user` is always set in the real app; the share
+ * tests below move it with `claims()`.
+ */
+globalThis.__field_editor_claims.user = "john"
+
 /** The note the owner wrote in the raw editor, as the box holds it */
 const ID = "riguh_habuf"
 const WORDS = "With **no draft and no id** (a fresh editor before the route settles)…"
@@ -221,6 +229,9 @@ const view = () => ({
 	props: { title: "New Chunk", parents: [] },
 	body: WORDS,
 	value_hash: "8811",
+	// The box's Edit view names the owner: the level rule reads it
+	// (`pages/fields.js`'s `level_of`), and a writer is the note's owner.
+	owner: "john",
 })
 /** What `actions.chunks.new()` opened the editor on (`store.js`) */
 const seed = () => ({ title: "New Chunk", body: "", parents: [], access: [] })
@@ -1391,7 +1402,11 @@ test("a reader without the right sees the shares as words", () => {
 	assert.doesNotMatch(html, /chip-level/)
 	assert.doesNotMatch(html, /\+ share/)
 	assert.match(html, /nina · r/)
-	assert.match(html, /Only john can change who this is shared with/)
+	// …and she is told once that the note is not hers to change, rather than
+	// discovering it by being refused (the whole editor is locked: no `+ parent`
+	// either, and both writing controls carry `readonly`)
+	assert.doesNotMatch(html, /\+ parent/)
+	assert.match(html, /Only john can change this note\./)
 })
 
 test("body_selection hands the media door the body's selection", () => {
@@ -1405,4 +1420,144 @@ test("body_selection hands the media door the body's selection", () => {
 	body.selectionEnd = 7
 	assert.deepEqual(component.body_selection(), [2, 7])
 	component.$destroy()
+})
+
+// ── the reader's readonly editor (2026-10-06) ─────────────────────────────
+// A member with only Read on a note could type into every control and met
+// `Not saved — AuthError` for it — two banners of it. The box's fence
+// (`dbchunk.rs::try_clone_to`) is right; the screen was offering a write it
+// would refuse. Read is now readonly, Write keeps the title and the body and
+// loses the chip row, and Admin/the owner keep everything.
+
+test("a reader's editor is readonly, with one sentence saying why", () => {
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Read" }], "john"),
+	)
+	claims("nina")
+	const html = render({ id: ID, seed: seed() })
+	const title = /<input[^>]*class="title[^"]*"[^>]*>/.exec(html)?.[0]
+	const body = /<textarea[^>]*class="body[^"]*"[^>]*>/.exec(html)?.[0]
+	assert.match(title, /\breadonly\b/, "the title takes no keystroke")
+	assert.match(body, /\breadonly\b/, "the body takes no keystroke")
+	// The row is words too: no ×, no level, no picker
+	assert.doesNotMatch(html, /chip-x/)
+	assert.doesNotMatch(html, /chip-level/)
+	assert.doesNotMatch(html, /\+ parent/)
+	assert.doesNotMatch(html, /\+ share/)
+	// Told once, in the house's voice, naming the owner
+	assert.match(html, /Only john can change this note\./)
+	assert.equal(
+		html.split("Your words are still here.").length - 1,
+		0,
+		"no refusal is in the editor before one is owed",
+	)
+})
+
+test("a reader's keystroke never reaches the door", async () => {
+	// The fake DOM has no `readonly` to stop the hand-delivered keystroke, so
+	// the gate has to be the rule, not the browser: no patch is assembled and
+	// none is sent, by the autosave or by a flush.
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Read" }], "john"),
+	)
+	claims("nina")
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	// A destroyed editor's autosave is not actually cancelled
+	// (`debounce_clear` clears the generator, not its timeout —
+	// `@utils/timeout`), so a previous cell's 500 ms timer can land in this
+	// one's window. Let it land first: the send log is shared, and this cell
+	// asks about its own keystroke.
+	await new Promise((resume) => setTimeout(resume, 600))
+	globalThis.__field_editor_sends = []
+	control("input").type("Nina was here")
+	control("textarea").type("and here too")
+	await new Promise((resume) => setTimeout(resume, 700))
+	component.flush()
+	await settle()
+	assert.deepEqual(
+		globalThis.__field_editor_sends,
+		[],
+		"a reader's editor sends no patch",
+	)
+	component.$destroy()
+})
+
+test("a writer keeps the title and the body, and loses the chip row", async () => {
+	// `w` is the note's *writing* — title and body — and not its parents or
+	// shares, which `try_clone_to` refuses by name ("parents dont match",
+	// "access doesn't match"). So the chip row is read-only for a Write holder
+	// and carries the sentence that says so.
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Write" }], "john"),
+	)
+	claims("nina")
+	const html = render({ id: ID, seed: seed() })
+	assert.doesNotMatch(html, /\breadonly\b/, "the title and body are the writer's")
+	assert.doesNotMatch(html, /\+ parent/, "no parent picker")
+	assert.doesNotMatch(html, /chip-x/, "no chip removes anything")
+	assert.match(
+		html,
+		/Only john can change who this is shared with or where it lives\./,
+	)
+
+	// …and a keystroke really does reach the box, as a patch
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	control("input").type("Nina's own title")
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "the writer's keystroke is saved")
+	assert.equal(sends[0].resource, `chunks/${ID}/patch`)
+	component.$destroy()
+})
+
+test("an Admin may move the chip row, as the owner may", () => {
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Admin" }], "john"),
+	)
+	claims("nina")
+	const admin = render({ id: ID, seed: seed() })
+	assert.doesNotMatch(admin, /Only john can change/, "an Admin chips in")
+	assert.match(admin, /\+ parent/)
+	assert.match(admin, /\+ share/)
+	assert.match(admin, /chip-level/)
+
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([], "john"),
+	)
+	claims("john")
+	const owner = render({ id: ID, seed: seed() })
+	assert.match(owner, /\+ parent/)
+	assert.match(owner, /\+ share/)
+})
+
+test("one refusal is said once: the editor's banner, never the stack too", async () => {
+	// The owner's screenshot showed the same sentence twice — the in-editor
+	// banner and the notification card behind it. The field editor's one voice
+	// is the banner (`refuse`); the raw door's refusal still has the stack.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	globalThis.__field_editor_reject = "AuthError"
+	const { component, target, control } = mount({ id: ID })
+	control("input").type("renamed")
+	await sends_within(1)
+	await settle()
+	assert.equal(
+		screen_words(target).split("Your words are still here.").length - 1,
+		1,
+		"the sentence stands in the editor exactly once",
+	)
+	// …and there is no second voice: the editor never pushes the sentence to
+	// the notification stack (which the phone draws as a card behind this
+	// plate, so the writer saw two).
+	const src = readFileSync(new URL("./FieldEditor.svelte", import.meta.url), "utf8")
+	assert.doesNotMatch(src, /notifications\.addError/, "the stack says nothing here")
+	assert.match(src, /refused = reason;/, "the banner is set, once")
+	component.$destroy()
+	globalThis.__field_editor_reject = undefined
 })

@@ -10,9 +10,11 @@
  * stands in the editor itself, beside the words it is about, with the one
  * thing that must never be in doubt: they are still here.
  *
- * The toast says the same words (the field editor's `refuse()`), because the
- * raw door's refusal has only the stack to speak in; the banner is what a
- * phone's writer can read.
+ * The field editor says this **once**, in the editor itself (`refuse()`), and
+ * does not also push the stack: the same sentence in two places read as two
+ * refusals (the owner's screenshot, 2026-10-06). The raw door's refusal has
+ * only the stack to speak in (`Edit.svelte`'s `update_value`), and that is its
+ * own door.
  *
  * Pure, so `field_editor.test.js` pins it without a DOM.
  *

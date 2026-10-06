@@ -9,10 +9,13 @@ import assert from "node:assert/strict"
 import {
 	access_of,
 	body_to_box,
+	can_edit_structure,
+	can_write,
 	candidates,
 	chip_label,
 	descendants_of,
 	fields_of,
+	level_of,
 	level_short,
 	next_level,
 	parents_of,
@@ -24,7 +27,9 @@ import {
 	seed_of,
 	share_names,
 	snapshot_of,
+	structure_denied_sentence,
 	titles_of,
+	write_denied_sentence,
 } from "./fields.js"
 
 /** A view, in the shape `ChunkView` sends: fields, and the version hash */
@@ -487,4 +492,101 @@ test("a level's short spelling, and the tap that cycles it", () => {
 	assert.equal(next_level("Read"), "Write")
 	assert.equal(next_level("Write"), "Admin")
 	assert.equal(next_level("Admin"), "Read")
+})
+
+// ── the box's fence, read from the view (2026-10-06) ─────────────────────
+// `slepau/chunk/src/db/dbchunk.rs::try_clone_to`: the owner may change
+// anything; an `Admin` may too (but must stay one); a `Write` may change the
+// note's writing — title and body — and not its access or parents, which the
+// box refuses by name; anyone else may change nothing. The editor reads the
+// same rule off the view so it never offers what would be refused.
+
+const with_owner = (owner, access = []) => ({
+	...view("T", "b", [], "h1", access),
+	owner,
+})
+
+test("the level a view names: owner, share line, or nothing at all", () => {
+	// The owner is the `owner` field, never a share line
+	assert.equal(level_of(with_owner("john"), "john"), "Owner")
+	// `w`, `a`, `r` come from `props.access`, highest per user
+	assert.equal(
+		level_of(with_owner("john", [{ user: "nina", access: "Write" }]), "nina"),
+		"Write",
+	)
+	assert.equal(
+		level_of(with_owner("john", [{ user: "nina", access: "Admin" }]), "nina"),
+		"Admin",
+	)
+	assert.equal(
+		level_of(with_owner("john", [{ user: "nina", access: "Read" }]), "nina"),
+		"Read",
+	)
+	// The box expands `a` to `a`/`w`/`r`; the highest wins
+	assert.equal(
+		level_of(
+			with_owner("john", [
+				{ user: "nina", access: "Read" },
+				{ user: "nina", access: "Admin" },
+			]),
+			"nina",
+		),
+		"Admin",
+	)
+	// **A view with no `access` at all means nothing about the reader**: the
+	// editor's own view (`ViewType::Edit`) carries no `ChunkView.access` badge,
+	// only the fields' `owner` and `props.access`. Absence is never ownership, so
+	// a name the note does not carry holds nothing.
+	assert.equal(level_of({ ...view("T", "b"), owner: "john" }, "poca"), undefined)
+	assert.equal(level_of(view("T", "b"), "poca"), undefined)
+	// A member who can open a `public` note their name is not on holds Read in
+	// the box's mind (the `public` line grants it) — and `level_of` says so by
+	// holding nothing, which is the same refusal to write.
+	assert.equal(
+		level_of(with_owner("john", [{ user: "public", access: "Read" }]), "poca"),
+		undefined,
+	)
+	// No viewer at all is no level
+	assert.equal(level_of(with_owner("john"), undefined), undefined)
+})
+
+test("who may write what: `w` writes the note, `a` and the owner move it too", () => {
+	const owner = with_owner("john")
+	assert.ok(can_write(owner, "john"))
+	assert.ok(can_edit_structure(owner, "john"))
+
+	const w = with_owner("john", [{ user: "nina", access: "Write" }])
+	assert.ok(can_write(w, "nina"), "`w` writes the title and the body")
+	assert.ok(!can_edit_structure(w, "nina"), "`w` may not move parents or shares")
+
+	const a = with_owner("john", [{ user: "nina", access: "Admin" }])
+	assert.ok(can_write(a, "nina"))
+	assert.ok(can_edit_structure(a, "nina"), "`a` moves the row too")
+
+	const r = with_owner("john", [{ user: "nina", access: "Read" }])
+	assert.ok(!can_write(r, "nina"))
+	assert.ok(!can_edit_structure(r, "nina"))
+
+	// A reader of a public note: the level is absent, and both are false
+	const pub = with_owner("john", [{ user: "public", access: "Read" }])
+	assert.ok(!can_write(pub, "poca"))
+	assert.ok(!can_edit_structure(pub, "poca"))
+	// A stranger, and no viewer: false
+	assert.ok(!can_write(w, "poca"))
+	assert.ok(!can_write(w, undefined))
+})
+
+test("the sentences a locked note is owed, in the house's voice", () => {
+	assert.equal(
+		write_denied_sentence({ owner: "rubend" }),
+		"Only rubend can change this note.",
+	)
+	assert.equal(
+		write_denied_sentence(undefined),
+		"Only the owner can change this note.",
+	)
+	assert.equal(
+		structure_denied_sentence({ owner: "rubend" }),
+		"Only rubend can change who this is shared with or where it lives.",
+	)
 })

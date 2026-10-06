@@ -61,6 +61,63 @@ export const level_short = (access) =>
 export const next_level = (access) => LEVELS[(rank(access) + 1) % LEVELS.length] ?? "Read"
 
 /**
+ * **The level `me` holds on a note, read from the view — the box's own
+ * fence, on this side of the wire.**
+ *
+ * `slepau/chunk/src/db/dbchunk.rs::try_clone_to` is the guard every write
+ * passes: the owner may change anything; an `Admin` holder may change
+ * anything too (but must stay one); a `Write` holder may change the note's
+ * **writing** — its title and its body — and **not** the access or the
+ * parents, which the box refuses by name (`"access doesn't match"`,
+ * `"parents dont match"`); anyone else — a `Read` holder, `public`, or a
+ * member the note never named — may change nothing.
+ *
+ * The level is read from the view's own facts, in one order: the `owner`
+ * first, then the note's expanded `props.access` collapsed one per user
+ * ([`access_of`]). **A view with no `access` key at all means nothing about
+ * the reader**: the editor's view (`ViewType::Edit`) carries no `ChunkView`
+ * `access` badge — that field is stamped on a Well/Notes row and left out of
+ * the editor's — so the level comes from `owner` and the fields' own
+ * `props.access`. A member who can open a note their name is not on (a
+ * `public` note grants everyone `Read`) holds `undefined` here, and that is
+ * exactly right: the box's `has_access(Write)` is false for them. Absence is
+ * never read as ownership.
+ */
+export const level_of = (view, me) => {
+	if (!me) return undefined
+	if (view?.owner === me) return "Owner"
+	const held = access_of(view).find((entry) => entry.user === me)
+	return held?.access
+}
+
+/** May `me` change the note's writing — its title and body? */
+export const can_write = (view, me) => rank(level_of(view, me)) >= rank("Write")
+
+/**
+ * **May `me` change where the note lives and who sees it — its parents and
+ * its shares?** The box's fence names both together (`try_clone_to`), so the
+ * editor gates both with this one rule: only an `Admin` holder or the owner.
+ */
+export const can_edit_structure = (view, me) =>
+	rank(level_of(view, me)) >= rank("Admin")
+
+/**
+ * **Who may change this note, in the house's voice** — the one sentence a
+ * reader who cannot write is owed, instead of discovering it by being
+ * refused. Same shape as the share row's own line, naming the owner.
+ */
+export const write_denied_sentence = (view) =>
+	`Only ${view?.owner ?? "the owner"} can change this note.`
+
+/**
+ * **Who may change what this note is attached to and shared with** — the
+ * sentence beside the chip row a `Write` holder may read but not move.
+ */
+export const structure_denied_sentence = (view) =>
+	`Only ${view?.owner ?? "the owner"} can change who this is ` +
+	`shared with or where it lives.`
+
+/**
  * The fields a view carries, as an editor holds them.
  *
  * **The body's frame newline comes off, exactly one of them, and

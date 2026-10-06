@@ -1020,7 +1020,8 @@ test("a selection in the body is replaced, not appended to", async () => {
 	const body = control("textarea")
 	// Where the writer dragged over "draft" — the one-file media rule turns
 	// a selection plus one file into `/kurji/<id>`, and either way the words
-	// go *in its place*.
+	// go *in its place*. This is the emoji's own `typeout`; the media door's
+	// `typeout_body` lands the same words by the same splice, on the body.
 	const at = WORDS.indexOf("draft")
 	body.selectionStart = at
 	body.selectionEnd = at + "draft".length
@@ -1118,6 +1119,27 @@ test("the field the writer last focused is where the next emoji lands", () => {
 	component.$destroy()
 })
 
+test("the media door's typeout writes the body, whatever field has focus", () => {
+	// `Edit.svelte`'s media door calls `typeout_body` — an embed is body
+	// syntax. With the writer's caret in the *title*, the embed still lands in
+	// the body: `typeout` (the emoji's own) would have put it in the name.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const title = with_caret(control("input"), 4) // just after "New "
+	const body = control("textarea")
+	const EMBED = "(image/abcd_efgh_ijkl_mnop)"
+
+	component.typeout_body(EMBED)
+
+	assert.equal(title.value, "New Chunk", "the note's name is untouched")
+	assert.equal(
+		body.value,
+		`${WORDS}${EMBED}`,
+		"the embed is body text, at the body's end",
+	)
+	component.$destroy()
+})
+
 // ── the rule that picks the field (pure) ────────────────────────────────
 test("a typeout with no field touched begins at the top of the note", () => {
 	assert.deepEqual(typeout_target({ title: "New Chunk", body: WORDS }), {
@@ -1165,6 +1187,35 @@ test("a focused field keeps its caret; an untouched one takes it at the end", ()
 		typeout_target({ title: "New Chunk", body: "words" }),
 		{ field: "title", caret: [9, 9] },
 		"nobody touched: the title, at its end",
+	)
+})
+
+test("an embed takes the body whatever has focus — a title never captures one", () => {
+	// The emoji follows the caret; an embed does not. `(image/<id>)`,
+	// `(video/<id>)` and `/kurji/<id>` are body syntax, so with the title
+	// focused at its own caret the target is still the body: at the body's
+	// caret when the writer was there, at its end otherwise.
+	assert.deepEqual(
+		typeout_target({
+			title: "New Chunk",
+			body: "words",
+			focused: "title",
+			caret: { title: [4, 4] },
+			embed: true,
+		}),
+		{ field: "body", caret: [5, 5] },
+		"the title is ignored: the body, at its end",
+	)
+	assert.deepEqual(
+		typeout_target({
+			title: "New Chunk",
+			body: "words",
+			focused: "body",
+			caret: { body: [2, 5] },
+			embed: true,
+		}),
+		{ field: "body", caret: [2, 5] },
+		"the body's own caret, and its selection, when the writer is in it",
 	)
 })
 

@@ -41,11 +41,12 @@ import { writable, derived, get } from "svelte/store"
 import { SocketDB } from "../../../common/stores/socket"
 import { make_socket, in_app } from "../../../common/stores/bridge"
 import { user_promise } from "@stores/user"
+import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
 import { create_sync, as_message, set_in } from "../lib/sync.js"
 import { PAGE, absorb as absorb_answer, around, create_copy, drawn_of, held_of, holds } from "../lib/messages.js"
 import { load_cache, save_cache, empty_cache, belongs_to, forget_cache } from "../lib/storage.js"
-import { room_href, room_in } from "../lib/link.js"
+import { room_in, room_path } from "../lib/link.js"
 import { DOOR_PLAIN } from "../lib/rooms.js"
 import { create_chats } from "../lib/notices.js"
 import { any_unread } from "../../../common/utils/news.js"
@@ -295,19 +296,32 @@ trusted$.subscribe(($trusted) => {
 })
 
 /**
+ * Where this island lives — `/app/tavla` in the shell, the same answer the
+ * shell routes by and the rooms read (`web/common/utils/base.js`). The bar may
+ * only be written when it shows *this* page (`keep_room`).
+ */
+const BASE = app_base("tavla")
+
+/**
  * The address bar names the room on screen, and follows every switch: a
  * notice's link is this app's one deep link (`docs/tavla.md` §6), so what is
  * in the bar is what is in front of you — and "copy link address" links to
  * the room, not to whatever was open when it was copied.
  *
+ * **Only while the bar is tavla's own page.** This subscription is the
+ * module's, and the island is not: the shell destroys the Svelte root on a
+ * crossing, never the module graph (`apps/talebox/shell.js`), so this runs
+ * for as long as the page lives — with chunk on screen and its URL in the bar.
+ * `lib/link.js::room_path` is the rule: off tavla's page it answers nothing,
+ * and no `?c=` is stamped onto somebody else's address bar.
+ *
  * `replaceState`, never `push`: the back button is the page's, and the drawer
- * is not the browser's history. The island is mounted whenever this runs (a
- * switch is a click in it), so the shell's seam no-ops on `cross`.
+ * is not the browser's history.
  */
 function keep_room(id) {
 	try {
-		const want = room_href(location.pathname, id)
-		if (want === location.pathname + location.search) return
+		const want = room_path(location.pathname, id, BASE)
+		if (!want || want === location.pathname + location.search) return
 		history.replaceState(history.state, "", want)
 	} catch {}
 }

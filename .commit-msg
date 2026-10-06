@@ -1,0 +1,62 @@
+tavla: a room is written on tavla's page and nowhere else
+
+The owner's report: chunk's own page, `/app/chunk/well/?c=hotom_zodan` —
+tavla's room query riding chunk's address bar. There is exactly one writer of
+a `?c=` URL in the tree (`store/views.js::keep_room`, the only caller of
+`lib/link.js::room_href`), and it read `location.pathname` live: it stamped
+tavla's room onto whatever page the bar happened to show.
+
+That writer is reached from the module-scope `current_id` subscription, and
+the shell destroys the island, never the module graph: `apps/talebox/shell.js`
+does `current?.destroy()` and then awaits a dynamic `import()` of the next
+island (`mount_island`), with the URL moved to the new path *before* both
+(`cross`: `move(to)` then `await show()`). In a plain browser tavla's module
+graph is live even on a chunk page load — the shell's own chrome reads
+`store/views.js::unread` (`apps/talebox/Shell.svelte`) for the bold gear, and
+that one derived keeps `/tavla/stream` dialled for as long as the page lives.
+
+Which of `current_id`'s writers can land in that window, read off the code:
+
+  - `store/turns.js::send` cannot: its `current_id.set` (the minted id of a
+    new chat) is synchronous with the click in tavla's own composer
+    (`Composer.svelte::submit`) and runs before any await.
+  - `store/room.js::switch_chat` cannot come from the history listener (its
+    `globalHistory.listen` is guarded on `at.pathname !== BASE`) nor from the
+    island's own UI (destroyed with the root). **But the tab's voice can**:
+    `lib/tab.js::create_tab`'s `Notification.onclick` calls `open(chat)`, and
+    `views.js::notices` wires that to `switch_chat` at module scope, with no
+    island in the path — the voice exists exactly where `in_app` is false
+    (`common/stores/bridge.ts`), which is the lane the report is from.
+  - **A socket answer can.** The `conversations` view feeds `create_chats`
+    (`views.js`), so a room that rises raises a bubble while the tab is
+    hidden, and the click is the room move above. A socket answer by itself
+    writes nothing.
+  - The late `/auth/user` can move the room while the bar is foreign
+    (`views.js::verify` → `trusted$`, and the same fetch via `recheck`), but
+    neither path *adds* a `?c=`: the boot's own `current_id.set(boot_id)` runs
+    while `booted` is still false, which is the one emission `keep_room` is
+    skipped for, and `recheck` sets `null` — that one writes the path alone,
+    so on a foreign bar carrying a query it strips it and can never add one.
+
+So the write is what is fixed, and not one caller of it:
+
+  - `lib/link.js::room_path(pathname, id, base)` is the rule, pure and in one
+    place: the path wearing the room when `ours(pathname, base)`, and `null`
+    anywhere else. `base` is `app_base("tavla")` (`web/common/utils/base.js`)
+    — the same answer the shell routes by and `store/room.js` already reads,
+    not a second notion of where tavla lives.
+  - `store/views.js::keep_room` writes what the rule answers, so the rule and
+    not the bar decides. Off tavla's page there is no `replaceState` at all
+    and the bar is left exactly as it was found.
+
+Cells (`link.test.js`, pure, no DOM): a foreign path is left alone — chunk's
+own URL, verbatim — tavla's own page gains the room, and no room means no
+query.
+
+What this does not do: a room that moves while the bar *is* tavla's page and
+no island is mounted still writes tavla's path, which is the right path and
+not this bug; nothing here tears the module graph down (the socket, the
+notices and the history listener an island borrowed outlive it); the read at
+module load (`current_id = writable(room_in(location.search) ?? null)`) is
+still unguarded by path, which is the same family and a different symptom; and
+chunk's bar, the shell and `web/common` are untouched.

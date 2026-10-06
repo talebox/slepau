@@ -36,3 +36,30 @@ export function room_in(search = "") {
 export function room_href(path = "", id = null) {
 	return id ? `${path}?${ROOM_KEY}=${id}` : path
 }
+
+/**
+ * Is `pathname` this app's own page? `base` is `app_base("tavla")`
+ * (`web/common/utils/base.js`) — the one answer to where tavla lives, asked
+ * here rather than re-derived. The same shape the shell routes by: the page
+ * itself, or something below it.
+ */
+export function ours(pathname = "", base = "") {
+	return !!base && (pathname === base || pathname.startsWith(`${base}/`))
+}
+
+/**
+ * **Where a room may be written**, and the only place that says so: `pathname`
+ * wearing `id` when the bar is tavla's own page, `null` anywhere else. The
+ * *rule*, not the bar, decides where `?c=` may land
+ * (`store/views.js::keep_room`).
+ *
+ * The island does not own this question, because the island is not what
+ * outlives the room: the shell destroys the Svelte root when it swaps islands
+ * (`apps/talebox/shell.js`) and never the module graph, so a room that moved
+ * while another island was on screen stamped tavla's `?c=` onto that island's
+ * page — `/app/chunk/well/?c=hotom_zodan`. Off tavla's page there is no
+ * write at all, and the bar is left exactly as it was found.
+ */
+export function room_path(pathname = "", id = null, base = "") {
+	return ours(pathname, base) ? room_href(pathname, id) : null
+}

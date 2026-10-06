@@ -250,7 +250,7 @@ export function insert_body(item, { name, bytes, text } = {}) {
 	const id = item?.id;
 	if (!id) return "";
 	const file_name = String(name ?? item?.name ?? "");
-	const size = Number(bytes ?? item?.meta?.size ?? 0) || 0;
+	const size = Number(bytes || item?.meta?.size || 0);
 	const mime = String(item?.meta?.type ?? "").toLowerCase();
 	const ext = extension_of(file_name);
 	const kind = kind_of(item);

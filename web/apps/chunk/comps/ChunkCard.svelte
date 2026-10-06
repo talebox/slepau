@@ -152,7 +152,7 @@
 		border: 1px solid
 			color-mix(
 				in srgb,
-				var(--selection) calc(var(--fresh, 0) * 70%),
+				var(--selection) calc(var(--fresh, 0) * 40%),
 				transparent
 			);
 

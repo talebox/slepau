@@ -62,9 +62,13 @@ test("the age stays reachable: a title, and a sentence a screen reader gets", ()
 
 test("the edge's hairline fades with the same value the well sorts by", () => {
 	const css = style_of(src_of("./ChunkCard.svelte"))
+	// **The number is the sheet's own** (owner, 2026-10-06: *I modified it to
+	// 40%, that seems better*): the fraction only says how loudly a fresh card
+	// speaks, never whether freshness is the edge's value — that is
+	// `freshness.js`'s, and the well sorts by it.
 	assert.match(
 		css,
-		/\.chunk \{[\s\S]*?border: 1px solid[\s\S]*?color-mix\([\s\S]*?in srgb,[\s\S]*?var\(--selection\) calc\(var\(--fresh, 0\) \* 70%\),[\s\S]*?transparent[\s\S]*?\);/,
+		/\.chunk \{[\s\S]*?border: 1px solid[\s\S]*?color-mix\([\s\S]*?in srgb,[\s\S]*?var\(--selection\) calc\(var\(--fresh, 0\) \* 40%\),[\s\S]*?transparent[\s\S]*?\);/,
 		"a 1px accent hairline, alpha = freshness"
 	)
 	// …and it does not fight the two existing state outlines

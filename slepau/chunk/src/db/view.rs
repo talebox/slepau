@@ -58,8 +58,9 @@ pub struct ChunkView {
 	pub value_hash: Option<String>,
 
 	/// Set on a conflict copy: the original this was forked from. Lifted
-	/// out of `props` so even the prop-less Notes view can mark a copy in
-	/// place, instead of a conflict rotting unseen.
+	/// out of `props` so a listing that carries only a title (the Notes
+	/// row) can still mark a copy in place, instead of a conflict rotting
+	/// unseen.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub conflict_of: Option<chunk::ChunkId>,
 
@@ -70,8 +71,8 @@ pub struct ChunkView {
 	/// the node that owns the dataset, and an edit a human believes is safe
 	/// when it isn't is the only kind of staleness that hurts.
 	///
-	/// Lifted out of `props` for the same reason `conflict_of` is: even the
-	/// prop-less Notes view has to be able to badge one in place.
+	/// Lifted out of `props` for the same reason `conflict_of` is: even a
+	/// title-only Notes row has to be able to badge one in place.
 	#[serde(skip_serializing_if = "not")]
 	pub staged: bool,
 
@@ -225,6 +226,26 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType, Option<&ReadState>)> for Chunk
 
 					value: Some(value_short(db_chunk)),
 					body: Some(value_short(db_chunk)),
+
+					// **The title, and only the title.** A listing that does
+					// not name its rows is not a listing: this row already
+					// pays for a `body` excerpt, so it read the note and then
+					// refused the one string that says what it is called. The
+					// web card reads `props.title` (`ChunkCard.svelte`), so
+					// the whole props map is dead weight in a list that can
+					// hold hundreds of rows — the parents, the access set and
+					// the block's own props are a well's or an editor's, not a
+					// card's. A value whose line 1 is no heading has no fields
+					// at all and so no title, and the card draws none. What
+					// this row still leaves out, on purpose: `props_dynamic`
+					// (the folded `modified` a well needs) and `value_hash`
+					// (a client is not about to write this row back).
+					props: db_chunk.get_prop::<String>("title").map(|title| {
+						Value::Object(Map::from_iter([(
+							"title".to_string(),
+							Value::String(title),
+						)]))
+					}),
 
 					access: db_chunk
 						.highest_access(user)

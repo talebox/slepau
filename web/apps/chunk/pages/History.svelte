@@ -205,7 +205,11 @@
 		</div>
 	{:else}
 		{#each steps as s (s.n)}
-			<div class="step" transition:slide>
+			<!-- `out:` on the step for the same reason as the trash's rows: the
+			     listing lands after the page does, and a step unfolding on arrival
+			     is the page animating itself open. The panel below keeps its
+			     `transition:` — opening a step is the reader's own click. -->
+			<div class="step" out:slide>
 				<div class="row fr fac">
 					<button class="lead" aria-expanded={!!open[s.n]} on:click={() => toggle(s)}>
 						<span class="chevron">{open[s.n] ? "▾" : "▸"}</span>

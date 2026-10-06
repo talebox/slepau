@@ -10,7 +10,10 @@ const escape_html = (s) =>
 // untouched — the same policy the CommonMark renderer before it had, and what
 // the media embeds in `bodyTransform` rely on. Mirrored by
 // `chunk/src/format.rs` (pulldown-cmark, tables on); both render the same
-// markdown, so they have to agree.
+// markdown, so they have to agree. The media substitutions (`bodyTransform`
+// against `tidy`) do, byte for byte; the *text* they render does not, because
+// `marked` escapes `'` (`doesn&#39;t`) where pulldown-cmark escapes only `&<>`
+// (`doesn't`) — the same display, not the same bytes.
 const md = new Marked({
 	gfm: true,
 	renderer: {
@@ -48,27 +51,37 @@ export function bodyTransform(value) {
 	// render the same markdown, so they have to agree, down to the `/kurji/kurji/`
 	// prefix these emit: the embed syntax `(media/<id>)` is note content and never
 	// moves, but the url it expands to is a route, and it moved with the rename.
+	// A template literal's own indentation is the output, so these lines carry
+	// exactly the bytes `chunk/src/format.rs`'s raw string does — one tab, not
+	// the two the surrounding code indents with. A raw string keeps what it is
+	// written with (no `\`-continuation to strip), so the Rust tab is the
+	// markup and this side has to match it.
 	value = value.replace(REGEX_IMAGE, (m, id) =>
 		`<img
-		style="display: block"
-		src="/kurji/kurji/${id}?max=1000x"
-		srcset="
-			/kurji/kurji/${id}?max=500x   500w,
-			/kurji/kurji/${id}?max=1000x 1000w,
-			/kurji/kurji/${id}?max=2000x 2000w
-		"
-		sizes="(min-width:800px) 800px, 100vw"
-	/>`
+	style="display: block"
+	src="/kurji/kurji/${id}?max=1000x"
+	srcset="
+		/kurji/kurji/${id}?max=500x   500w,
+		/kurji/kurji/${id}?max=1000x 1000w,
+		/kurji/kurji/${id}?max=2000x 2000w
+	"
+	sizes="(min-width:800px) 800px, 100vw"
+/>`
 	)
 	// Poster and source are the pre-warmed keys (`ss=1`: frame 0 of real video is
 	// routinely black). A webm alternative used to come first, which meant a vp9
-	// encode of every video for browsers that all play h264 anyway.
+	// encode of every video for browsers that all play h264 anyway. The
+	// continuations start at column 0, exactly as the audio branch's do, so the
+	// lines carry no tab of their own: `chunk/src/format.rs`'s `\`-continuation
+	// strips the *Rust* source indentation, and byte-identical markup on the
+	// wire is what "the twins agree" means. Pinned by this file's "a video embed
+	// becomes a player" against format.rs's `embedded_media_uses_canonical_keys`.
 	value = value.replace(REGEX_VIDEO, (m, id) =>
 		`\
 <video controls poster="/kurji/kurji/${id}?type=image/webp&max=1000_2&ss=1"> \
-<source src=\"/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\" type=\"video/mp4\" /> \
-	Your browser doesn't support HTML video. Click to download \
-	<a href=\"/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k\">${id}</a> instead. \
+<source src="/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k" type="video/mp4" /> \
+Your browser doesn't support HTML video. Click to download \
+<a href="/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k">${id}</a> instead. \
 </video>`
 	)
 	// The audio twin: kurji's own audio default (`db::DEFAULT_VERSION`'s

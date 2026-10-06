@@ -6,13 +6,29 @@
  * exactly this and nothing else. New styles go here as css, or in a
  * component — never a new preprocessor layer.
  */
-:root {
+/* **The two surfaces that sit *over* the island are built from `--h` too**, so
+   they are redeclared on `.hue-scope` — the element the tilt is written on
+   (`@stores/islands`) and the selector the palette's own block carries
+   (`water.css`) — and never on `:root` alone.
+
+   A custom property is substituted where it is *declared*, and inherits as the
+   colour it became. Declared here on `:root` alone, these two freeze at
+   `<html>`'s `--h` — and `<html>`'s `--hue-offset` is a *door's*
+   (`:root { --hue-offset: N }`, each app's own sheet), which in the shell is
+   whichever island's bundle injected one last. Chunk's drawer and breadcrumb
+   wore tavla's 45 that way: invisible at `-2`'s 13% alpha on a desk, plain at
+   `-1`'s 80% on a phone (owner, 2026-10-06: *the touch makes everything here
+   in chunk blueish*). Read with the paragraph above `--hue-offset` in
+   `water.css`: the same lesson, one element up. */
+:root,
+.hue-scope {
   --background-transparent: oklch(0.955 0.024 var(--h) / 0.8);
   --background-transparent-2: oklch(0.955 0.024 var(--h) / 0.13);
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root,
+  .hue-scope {
     --background-transparent: oklch(0.23 0.024 var(--h) / 0.8);
     --background-transparent-2: oklch(0.23 0.024 var(--h) / 0.13);
   }

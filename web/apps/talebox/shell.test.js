@@ -32,6 +32,7 @@ const drawer = code("../../common/comps/Drawer.svelte");
 const machine = code("../../common/comps/Machine.svelte");
 const chrome = code("../../common/comps/Chrome.svelte");
 const optics = raw("../../common/optics/styles/index.css");
+const water = raw("../../common/optics/styles/water.css");
 const shell = code("./Shell.svelte");
 const shelljs = code("./shell.js");
 const home = code("./Home.svelte");
@@ -216,6 +217,44 @@ test("the hand reads the ramp's floor, never its narrow end (SHELL-14)", () => {
 		"…and a coarse pointer floors at 17px"
 	);
 	assert.ok(!/min-resolution|dppx/.test(optics), "no density ladder is left behind");
+});
+
+test("a surface built from the hue is not declared at the document root alone", () => {
+	// A custom property is substituted where it is *declared*, and inherits as the
+	// colour it became — so a token built from `var(--h)` under `:root` alone
+	// freezes at `<html>`'s hue. `<html>`'s `--hue-offset` is a *door's*
+	// (`:root { --hue-offset: N }`, each app's own sheet), and in the shell it is
+	// whichever island's bundle injected one last: chunk's drawer and breadcrumb
+	// wore tavla's 45 that way, invisible at `-2`'s 13% alpha on a desk and plain
+	// at `-1`'s 80% on a phone (owner, 2026-10-06: *the touch makes everything
+	// here in chunk blueish*). The tilt is written on `.hue-scope`
+	// (`@stores/islands`, `water.css`'s own block), so a root block says both.
+	// `.darkroom` is exempt by this rule's shape and rightly: it is a *body*
+	// class, so it is already the element the tilt is written on.
+	let read = 0;
+	for (const [name, sheet] of [
+		["index.css", optics],
+		["water.css", water],
+	]) {
+		const lines = sheet.split("\n");
+		lines.forEach((line, i) => {
+			if (!/^\s*--[\w-]+:.*var\(--h\)/.test(line)) return;
+			let at = i;
+			while (at > 0 && !/\{\s*$/.test(lines[at])) at--;
+			// The selector may be continued from the line above (`:root,` / `.hue-scope {`) —
+			// and only then: anything else up there is a comment or a neighbour.
+			const above = (lines[at - 1] ?? "").trimEnd();
+			const selector = `${/,\s*$/.test(above) ? above + " " : ""}${lines[at].trim()}`;
+			if (!/:root|\bhtml\b/.test(selector)) return; // a nested surface, not the root
+			read++;
+			assert.match(
+				selector,
+				/\.hue-scope/,
+				`${name}: ${selector} must be redeclared where the tilt is written`,
+			);
+		});
+	}
+	assert.ok(read >= 2, `the scan read ${read} root blocks built from --h — both themes`);
 });
 
 test("the sheet covers the machine while it moves, too (SHELL-13)", () => {

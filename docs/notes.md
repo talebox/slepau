@@ -142,10 +142,10 @@ The v2 splice has three constraints that are not negotiable:
 to be answered out of each device's own cache: a phone and a laptop on one
 login were told the same thing twice, and a device that lost its cache was
 shown the whole house. The place moves to the box, beside the notes, where
-every device that shares a login reads the same one — no client half here
-(`slepau/chunk/src/db/mark.rs` owns the whole service side).
+every device that shares a login reads the same one (`slepau/chunk/src/db/mark.rs`
+owns the whole service side).
 
-Two doors, and no more:
+Two HTTP doors, and no more:
 
 - **`POST /chunk/mark {place}`** — "this member has read chunk up to
   `place`", written by the member, for the member
@@ -156,6 +156,13 @@ Two doors, and no more:
   the notes that moved past the member's mark, newest first
   (`slepau/chunk/src/db/mark.rs::DB::since`). A member who has never marked is
   told everything; a member with nothing new is told `{place, ids: []}`.
+
+…and one socket read, `views/mark → {place}` — the member's own place, live
+(`slepau/chunk/src/socket.rs`, `Chunk::ViewMark`). It is the same truth
+`since` answers, pushed so a client can fold it against the `modified` stamps
+it already holds instead of fetching the listing a second time. A move pings
+the member's own devices and nobody else's (`ends.rs::mark_post`), exactly as
+tavla's `/seen` does, so the other device clears without a cache.
 
 **It is a filter over the listing, not a walk of the log.** `views/notes` →
 `db/view.rs` → `db/graph.rs::Graph::get_chunks` already answers the member's
@@ -191,6 +198,46 @@ chunk's log; a no-op writes none. The no-op check reads the live `Marks`
 the whole-log fold `tavla`'s `mark_seen` pays on every call. `since` is one
 pass over the caller's own listing. The mark is the member's alone: it comes
 off the caller's own claims, and no other view reads it.
+
+### The client half
+
+**A mark is what the member saw.** The web writes it (`web/apps/chunk/read.js`)
+only while the notes page is mounted **and the window is visible and focused**
+(`in_front`, the browser half of the app's `notify::in_front`), debounced about
+a second, and flushed on the way out — the same stance tavla's
+`apps/tavla/lib/read.js` takes, word for word: *a read you did not do is worse
+than a dot you did not clear*. The place named is `read_place`: the newest
+`modified` among the notes **actually drawn** (the page's growing slice), never
+the box's newest and never a second invented to round past it — writing ahead
+of what was shown would hide a note by claiming to have read it.
+
+**One reading, two surfaces.** Home's gear and chunk's own page both take
+chunk's news from `apps/chunk/store.js::unread$`: `views/mark` folded against
+`views/notes` by `@utils/news::any_unread`, the one seam the shell hands to
+home's hero and the machine's corner gear alike (`Shell.svelte`'s `says`). So
+the two cannot disagree, and reading the notes anywhere clears the gear
+everywhere — cross-device, out of the box's own mark, never a local cache. A
+never-answered mark is nothing to say; `{place: null}` is a member who has
+never marked, and every note is new to them.
+
+The client compares **past** the place, not at-or-after it: a note stamped in
+the mark's own second is one the member was already shown, and tavla's own
+`unread` keeps the same rule (strictly after the watermark's node). This is
+where the client is deliberately *tighter* than `GET /chunk/since`: the door
+names the boundary again because a whole-second place cannot tell two writes in
+one second apart, and a gear built on that inclusive reading would stay bold
+for the newest note forever. The price is the mirror of the pinned hole — a
+note stamped in the mark's own second, landing *after* the mark was taken, does
+not bold the gear — and it is read the same way a clock behind the mark is:
+pinned, not papered over.
+
+**The write road, and the app.** The mark is a `POST /chunk/mark {place}`,
+`quiet` so a read never ticks the gear. A browser reaches it directly; the app
+reaches it the way it already reaches `/tavla/seen` — the web UI's own
+`fetchJson` (`web/common/utils/network.ts`) falls through to the bridge's
+`fetch` (`app/src/bridge.js`), which carries the request over Tauri IPC to the
+core (`app/src-tauri/src/http.rs::forward`), cookie and all. No app-side code
+is needed for chunk's mark: it is the one road the app's `/seen` already takes.
 
 ## The touch editor
 

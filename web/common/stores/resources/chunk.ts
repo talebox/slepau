@@ -35,6 +35,8 @@ export const CHUNK = {
 	view_well: (root?: string | number) => root == null ? `views/well` : `views/well/${root}`,
 	/** The graph, same two shapes. */
 	view_graph: (root?: string | number) => root == null ? `views/graph` : `views/graph/${root}`,
+	/** **This member's own mark** — how far they have read (`docs/notes.md`, "What is new for me"). One number, the member's alone: it comes off the caller's own claims and no other view reads it. A client folds it against the `modified` stamps in `views/notes`, so home's gear clears without a second read of the listing; the door is `GET /chunk/since`'s own truth, answered live. */
+	view_mark: "views/mark",
 	/** This member's claims, with their note counts folded in. */
 	user: "user",
 	/** How far this node's pool has caught up with its DB. */

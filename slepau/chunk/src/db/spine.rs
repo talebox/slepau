@@ -49,7 +49,7 @@ use common::{
 	spine::{
 		Fact, Schema,
 		boot::{open_signed, sign_facts},
-		json,
+		json, table_or_empty,
 	},
 };
 use log::info;
@@ -391,10 +391,8 @@ impl Schema for ChunkSchema {
 		export_tables(
 			txn.open_table(CHUNKS).map_err(|e| err(&e))?,
 			txn.open_table(OP_RING).map_err(|e| err(&e))?,
-			// A read transaction would refuse a spine without it; this one
-			// creates it, which is the same shape a commit writes.
 			txn.open_table(HISTORY).map_err(|e| err(&e))?,
-			txn.open_table(MARKS).map_err(|e| err(&e))?,
+			table_or_empty(txn, MARKS).map_err(|e| err(&e))?,
 		)
 	}
 
@@ -406,7 +404,10 @@ impl Schema for ChunkSchema {
 			"chunks" => txn.open_table(CHUNKS).map_err(|e| err(&e))?.len(),
 			"op_ring" => txn.open_table(OP_RING).map_err(|e| err(&e))?.len(),
 			"history" => txn.open_table(HISTORY).map_err(|e| err(&e))?.len(),
-			"marks" => txn.open_table(MARKS).map_err(|e| err(&e))?.len(),
+			"marks" => match table_or_empty(txn, MARKS).map_err(|e| err(&e))? {
+				Some(marks) => marks.len(),
+				None => Ok(0),
+			},
 			_ => return Err(format!("chunk has no table named '{name}'")),
 		}
 		.map_err(|e| err(&e))
@@ -449,11 +450,17 @@ impl Schema for ChunkSchema {
 /// tables: a read transaction's read-only ones, or a write transaction's —
 /// which redb opens for reading too, and which [`rows_for`] must use to see
 /// the state its own commit is about to replace.
+///
+/// **`marks` is a table this build added** (#295's member place), so a
+/// spine written before it holds none and a *read* transaction can't make
+/// one ([`table_or_empty`]): `None` walks nothing, which is a box where
+/// nobody has marked anything yet. The write path always has one, because
+/// a write transaction creates what it opens.
 fn export_tables<C, R, H, M>(
 	chunks: C,
 	ring: R,
 	history: H,
-	marks: M,
+	marks: Option<M>,
 ) -> Result<DBData, String>
 where
 	C: ReadableTable<u32, &'static [u8]>,
@@ -483,9 +490,11 @@ where
 			serde_json::from_slice(v.value()).map_err(|e| err(&e))?,
 		);
 	}
-	for row in marks.range::<&str>(..).map_err(|e| err(&e))? {
-		let (k, v) = row.map_err(|e| err(&e))?;
-		data.marks.set_row(k.value().to_owned(), v.value());
+	if let Some(marks) = marks {
+		for row in marks.range::<&str>(..).map_err(|e| err(&e))? {
+			let (k, v) = row.map_err(|e| err(&e))?;
+			data.marks.set_row(k.value().to_owned(), v.value());
+		}
 	}
 	Ok(data)
 }
@@ -498,7 +507,7 @@ fn export_txn(txn: &WriteTransaction) -> Result<DBData, String> {
 		txn.open_table(CHUNKS).map_err(|e| err(&e))?,
 		txn.open_table(OP_RING).map_err(|e| err(&e))?,
 		txn.open_table(HISTORY).map_err(|e| err(&e))?,
-		txn.open_table(MARKS).map_err(|e| err(&e))?,
+		Some(txn.open_table(MARKS).map_err(|e| err(&e))?),
 	)
 }
 

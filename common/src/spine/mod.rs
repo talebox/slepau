@@ -179,7 +179,9 @@ pub trait Schema: Sized + Send + Sync + 'static {
 		serde_json::to_writer(&mut out, &data).map_err(|e| e.to_string())?;
 		std::io::Write::flush(&mut out).map_err(|e| e.to_string())
 	}
-	/// The state tables' names — what the CLI's `ls` walks.
+	/// The state tables' names — what the CLI's `ls` walks. A table this
+	/// build knows and the file doesn't hold reads as empty
+	/// ([`table_or_empty`]).
 	fn tables() -> &'static [&'static str];
 	/// One table's row count, for `ls`/`verify`.
 	fn table_len(txn: &ReadTransaction, name: &str) -> Result<u64, String>;
@@ -1274,15 +1276,46 @@ pub fn config_put_raw_txn(
 	Ok(())
 }
 
+/// **A table this build knows and the spine doesn't hold is empty.**
+///
+/// Every read of a state table opens a table *this* build writes, and a
+/// spine written by an older release holds only the tables that existed
+/// then. One missing table used to fail the whole read — `Table 'marks'
+/// does not exist` — and, through `slepau/chunk/src/db/spine.rs::load`,
+/// the box's own boot: `marks` (#295's member place) panicked on an
+/// upgraded spine while a fresh file (every `it` lane, every new box)
+/// imported one and worked, so no lane saw it. A read that finds no table
+/// has zero rows to read: the rows are absent, not hidden.
+///
+/// **The write side is redb's own rule**: `open_table` in a write
+/// transaction creates what isn't there ([`Schema::import`] and
+/// [`Schema::apply_rows`] both rely on it), so a box that upgrades in
+/// place grows the table on its first commit and this stays a read-side
+/// rule. `None` is no table, so the caller that wants rows says what an
+/// absent table means for it — `0` rows, or an empty fold.
+pub fn table_or_empty<K, V>(
+	txn: &ReadTransaction,
+	def: TableDefinition<K, V>,
+) -> Result<Option<redb::ReadOnlyTable<K, V>>, String>
+where
+	K: redb::Key + 'static,
+	V: redb::Value + 'static,
+{
+	match txn.open_table(def) {
+		Ok(table) => Ok(Some(table)),
+		Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+		Err(e) => Err(e.to_string()),
+	}
+}
+
 /// A core table's row count, `0` when it was never created.
 fn core_len<K: redb::Key + 'static, V: redb::Value + 'static>(
 	txn: &ReadTransaction,
 	def: TableDefinition<K, V>,
 ) -> Result<u64, String> {
-	match txn.open_table(def) {
-		Ok(table) => table.len().map_err(|e| e.to_string()),
-		Err(redb::TableError::TableDoesNotExist(_)) => Ok(0),
-		Err(e) => Err(e.to_string()),
+	match table_or_empty(txn, def)? {
+		Some(table) => table.len().map_err(|e| e.to_string()),
+		None => Ok(0),
 	}
 }
 

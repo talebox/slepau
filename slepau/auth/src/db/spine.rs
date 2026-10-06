@@ -44,7 +44,7 @@ use common::{
 	spine::{
 		Schema,
 		facts::{Fact, FactKey, Fold},
-		json,
+		json, table_or_empty,
 	},
 	utils::LockRecover,
 };
@@ -1151,37 +1151,6 @@ impl DBAuth {
 					.insert(user.user.clone(), Arc::new(RwLock::new(user.clone())));
 			},
 		}
-	}
-}
-
-/// **A table this build knows and the spine doesn't hold yet is empty.**
-///
-/// Every read below opens the tables *this* build writes. A spine written by
-/// an older release holds only the tables that existed then — `knobs`
-/// arrived with the settings fold — and one missing table used to fail the
-/// whole read (`Table 'knobs' does not exist`), taking `spine auth ls`,
-/// `... export` and, through [`load`], the box's own boot with it. A read
-/// that finds no table has zero rows to read, which is what the older
-/// release's write path left: the rows are absent, not hidden, and the
-/// knob's default is what a box nobody configured runs on anyway.
-///
-/// This is the same thing redb means on the write side: `open_table` in a
-/// write transaction *creates* what isn't there ([`AuthSchema::apply_rows`]
-/// and [`AuthSchema::import`] both rely on it), so a box that upgrades in
-/// place grows the table on its first commit and this stays a read-side
-/// rule.
-fn table_or_empty<K, V>(
-	txn: &ReadTransaction,
-	def: TableDefinition<K, V>,
-) -> Result<Option<redb::ReadOnlyTable<K, V>>, String>
-where
-	K: redb::Key + 'static,
-	V: redb::Value + 'static,
-{
-	match txn.open_table(def) {
-		Ok(table) => Ok(Some(table)),
-		Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
-		Err(e) => Err(e.to_string()),
 	}
 }
 

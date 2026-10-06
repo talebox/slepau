@@ -11,7 +11,8 @@
 	width: 50%;
 	height: 100%;
 	display: grid;
-	place-items: center;
+	place-items: end center;
+	padding-bottom: 1em;
 	color: var(--text-muted);
 }
 
@@ -21,8 +22,12 @@
 
 .left svg,
 .right svg {
-	width: 2em;
-	height: 2em;
+	width: 1.8em;
+	height: 1.8em;
+}
+.left svg {
+	width: 1.5em;
+	height: 1.5em;
 }
 
 /* A desk reveals the halves on hover (`opacity: 0` → hover); a phone shows

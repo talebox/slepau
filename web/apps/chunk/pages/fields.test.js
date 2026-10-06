@@ -257,7 +257,8 @@ test("a note's own draft is the seed; another note's is not", () => {
 
 test("a row is called by its title field, never by a parsed line", () => {
 	assert.equal(row_title({ id: "x", props: { title: "Trip" }, body: "b" }), "Trip")
-	// A Notes row carries no props: the opening of the excerpt it does carry
+	// No title to carry — a value whose line 1 is no heading: the opening of
+	// the excerpt it does carry
 	assert.equal(row_title({ id: "x", body: "pack socks\nand a map" }), "pack socks")
 	assert.equal(row_title({ id: "x", value: "an excerpt" }), "an excerpt")
 	assert.equal(row_title({ id: "babab_dabab" }), "babab_dabab")

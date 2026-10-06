@@ -72,8 +72,10 @@
 >
 	<!-- The title came in with the excerpt before v2, because line 1 *was*
 	     the value's first line. It is a field now (`props.title`), and a body
-	     excerpt starts below it, so a card says it out loud. A Notes row
-	     carries no props, and a body with no title above it is honest. -->
+	     excerpt starts below it, so a card says it out loud. Every listing that
+	     draws a note carries that title (`view.rs` — the Notes arm carries only
+	     it), so a body with no title above it is a value whose line 1 is no
+	     heading: a heading-less draft, honestly blank. -->
 	{#if chunk?.props?.title}
 		<h1 class="title">{chunk.props.title}</h1>
 	{/if}

@@ -263,9 +263,10 @@ export const chip_label = (id, titles) => ({ id, title: titles?.get(id) ?? undef
 
 /**
  * What a row is called. The title is a **field** (`props.title`) and is never
- * derived here — a Notes row carries no props, so what stands in is the
- * opening of the body excerpt it does carry, one line of it, or the id; a
- * proquint is a name a person can read back.
+ * derived here — a row that carries none (a value whose line 1 is no heading,
+ * a row synthesized on this device) is called by the opening of the body
+ * excerpt it does carry, one line of it, or the id; a proquint is a name a
+ * person can read back.
  */
 export const row_title = (row) => {
 	const title = String(row?.props?.title ?? "").trim()

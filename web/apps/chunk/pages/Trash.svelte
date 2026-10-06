@@ -52,7 +52,13 @@
 		<p class="detail">{TRASH_LINE}</p>
 
 		{#each rows as row (row.id)}
-			<div class="entry fr fac" transition:slide>
+			<!-- `out:`, not `transition:` — the listing lands *after* this page is
+			     on screen (`views/trash` is asked for on mount), so a bidirectional
+			     slide unfolded the whole page on every visit: the header sat over
+			     400ms of rows growing out of nothing. A page that is already here
+			     has no entrance to play; a row leaving is the reader's own Restore,
+			     and only that slides. -->
+			<div class="entry fr fac" out:slide>
 				<div class="about">
 					<div class="name">{name_of(row)}</div>
 					<div class="detail">

@@ -205,11 +205,16 @@
 		</div>
 	{:else}
 		{#each steps as s (s.n)}
-			<!-- `out:` on the step for the same reason as the trash's rows: the
-			     listing lands after the page does, and a step unfolding on arrival
-			     is the page animating itself open. The panel below keeps its
-			     `transition:` — opening a step is the reader's own click. -->
-			<div class="step" out:slide>
+			<!-- `out:slide|local` for the same two reasons as the trash's rows
+			     (`Trash.svelte`): the listing lands after the page does, so a
+			     bidirectional slide unfolded the page on arrival — and a plain
+			     `out:` would slide every step out while the *next* page is already
+			     being mounted beside it, because Svelte holds this page's DOM until
+			     its outros finish. The modifier keeps the slide for the block that
+			     is really leaving (a step the listing dropped) and none for the
+			     page's teardown. The panel below keeps its `transition:` — opening
+			     a step is the reader's own click. -->
+			<div class="step" out:slide|local>
 				<div class="row fr fac">
 					<button class="lead" aria-expanded={!!open[s.n]} on:click={() => toggle(s)}>
 						<span class="chevron">{open[s.n] ? "▾" : "▸"}</span>
@@ -227,7 +232,14 @@
 				{#if open[s.n]}
 					{@const before = values[s.n]}
 					{@const after = newer_of(s.n, values, live, deleted)}
-					<div class="panel" transition:slide>
+					<!-- **`|local` on a panel too**, and the modifier is the same
+					     sentence as the rows': the panel is *this block's*, so the
+					     reader's own click still slides it open and shut — and if a
+					     step is open when the page is left, the page goes in the same
+					     tick instead of holding its DOM until the panel finishes. Under
+					     the build's Svelte (3.59.2) the *intro* is unaffected
+					     (`i(local)` runs either way), which is what a click wants. -->
+					<div class="panel" transition:slide|local>
 						{#if before === undefined || after === undefined}
 							<p class="detail">Reading…</p>
 						{:else if after === null}

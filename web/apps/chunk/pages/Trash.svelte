@@ -52,13 +52,20 @@
 		<p class="detail">{TRASH_LINE}</p>
 
 		{#each rows as row (row.id)}
-			<!-- `out:`, not `transition:` — the listing lands *after* this page is
-			     on screen (`views/trash` is asked for on mount), so a bidirectional
-			     slide unfolded the whole page on every visit: the header sat over
-			     400ms of rows growing out of nothing. A page that is already here
-			     has no entrance to play; a row leaving is the reader's own Restore,
-			     and only that slides. -->
-			<div class="entry fr fac" out:slide>
+			<!-- `out:slide|local`, and the modifier is the whole of it. `out:` alone
+			     leaves the outro playing when the page *itself* is torn down, and
+			     Svelte then keeps this page's DOM until the slide finishes — so the
+			     row you are leaving is on screen at the same time as the page you
+			     are arriving at, sliding over it, and the new page's own content
+			     sits below until the old one goes (owner, 2026-10-06: *every row of
+			     trash leaving as well as well's coming in yuk then the chunk cards
+			     just snap up bc trash left at the end*). `|local` is Svelte's
+			     answer: the slide belongs to the **block** — the row this listing
+			     dropped, the reader's own Restore — never to the page's teardown. A
+			     bidirectional `transition:` was the other half of the same bug
+			     (the listing lands after this page is on screen, so it unfolded on
+			     arrival). -->
+			<div class="entry fr fac" out:slide|local>
 				<div class="about">
 					<div class="name">{name_of(row)}</div>
 					<div class="detail">

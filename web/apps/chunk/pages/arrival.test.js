@@ -23,6 +23,19 @@
  * the bug this pins. The same holds for a row *leaving* (Restore): `out:` is
  * still an outro, and that one is the reader's act.
  *
+ * **…and the other direction is the same bug seen from the far side.** A
+ * component with an outro keeps its DOM until the transition finishes, so
+ * `out:` alone means the page you *left* is still on screen beside the page
+ * you arrived at: every trash row sliding out over the well, whose own cards
+ * then snap up when the old page finally goes (owner, 2026-10-06: *every row
+ * of trash leaving as well as well's coming in yuk then the chunk cards just
+ * snap up bc trash left at the end*). `out:slide|local` is Svelte's own
+ * answer: the outro belongs to the **block** — a row this listing dropped,
+ * the reader's Restore — and never to the page's teardown. The app's compiler
+ * says so in its output, and the last cell here reads that output rather than
+ * trusting either of us: the row is built only `if (local)`, and the page's
+ * fragment outros its rows without forwarding `local` onto them.
+ *
  * Measured, in headless chromium against the real components and the real
  * chunk store (2026-10-06): with `transition:slide` the first `.entry` spent
  * 16 of 43 frames between 0 and 53px; with `out:slide`, 0 of 44. The panel
@@ -31,6 +44,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { compile } from "svelte/compiler";
 
 const source = (name) =>
@@ -48,7 +62,11 @@ const uses = (code, factory) =>
 
 test("the trash's rows arrive assembled, and only a Restore slides", () => {
 	const src = source("Trash.svelte");
-	assert.match(src, /<div class="entry fr fac" out:slide>/, "the row is `out:`");
+	assert.match(
+		src,
+		/<div class="entry fr fac" out:slide\|local>/,
+		"the row is `out:`, and `|local`",
+	);
 	assert.equal((src.match(/transition:slide/g) ?? []).length, 0, "no bidirectionals");
 	assert.ok(!/in:slide/.test(src), "nothing in the page enters sliding");
 	const code = compiled("Trash.svelte");
@@ -59,7 +77,11 @@ test("the trash's rows arrive assembled, and only a Restore slides", () => {
 
 test("a history step arrives assembled; the panel it opens still unfolds", () => {
 	const src = source("History.svelte");
-	assert.match(src, /<div class="step" out:slide>/, "the step is `out:`");
+	assert.match(
+		src,
+		/<div class="step" out:slide\|local>/,
+		"the step is `out:`, and `|local`",
+	);
 	assert.equal(
 		(src.match(/transition:slide/g) ?? []).length,
 		1,
@@ -67,8 +89,8 @@ test("a history step arrives assembled; the panel it opens still unfolds", () =>
 	);
 	assert.match(
 		src,
-		/<div class="panel" transition:slide>/,
-		"the reader's own click keeps its slide",
+		/<div class="panel" transition:slide\|local>/,
+		"the reader's own click keeps its slide, the page's teardown does not",
 	);
 	const code = compiled("History.svelte");
 	assert.equal(uses(code, "out_transition"), 1, "one outro: the step leaving");
@@ -77,4 +99,44 @@ test("a history step arrives assembled; the panel it opens still unfolds", () =>
 		"the panel the reader opened still slides",
 	);
 	assert.equal(uses(code, "in_transition"), 0, "nothing enters on its own");
+});
+
+/** **The app is not compiled by the compiler this file imports.**
+ *  `parcel-transformer-svelte-v4` carries its own Svelte (`^3.44.0`, resolved
+ *  to 3.59.2 in `web/yarn.lock`), and *that* is what builds the bundle — the
+ *  root `svelte` here is 4.x, whose `|local` semantics are not the ones the
+ *  app runs. So the guard below is read out of the build's own compiler, and
+ *  the version is asserted rather than assumed: if the nested copy ever goes
+ *  away, the app is being compiled by something else and this file's whole
+ *  argument has to be re-measured. */
+const build_compiler = () => {
+	const require = createRequire(import.meta.url);
+	const nested = "parcel-transformer-svelte-v4/node_modules/svelte";
+	return {
+		version: require(`${nested}/package.json`).version,
+		svelte: require(`${nested}/compiler.js`),
+	};
+};
+
+test("a page that is left goes in the same tick: the outro is the block's", () => {
+	const { version, svelte } = build_compiler();
+	assert.match(
+		version,
+		/^3\./,
+		`the build's compiler is ${version}, not the 3.x this file reasons about`,
+	);
+	const code = svelte.compile(source("Trash.svelte"), {
+		generate: "dom",
+		filename: "Trash.svelte",
+	}).js.code;
+	assert.match(
+		code,
+		/if \(local\) \{\s*div\d+_outro = create_out_transition\(div\d+, slide, \{\}\);/,
+		"a row's outro is built only when the block itself is going",
+	);
+	assert.match(
+		code,
+		/transition_out\(each_blocks\[i\]\);/,
+		"…and the page outros its rows without forwarding `local` onto them",
+	);
 });

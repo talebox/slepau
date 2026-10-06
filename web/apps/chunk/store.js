@@ -25,14 +25,15 @@ class ChunkDB extends SocketDB {
 		// and SocketDB uses the real WebSocket exactly as before.
 		super("/chunk/stream", make_socket)
 		/**
-		 * A mark moving is a *read*, and a read does not tick the chrome's gear
-		 * (`@stores/socket`'s `quiet_resources`; the owner's ask, 2026-09-28:
-		 * *don't tick the gear for seen req/responses — the user didn't actually
-		 * do anything other than open the chat*). The box pings `views/mark` at
-		 * the member's own devices when their mark moves
-		 * (`slepau/chunk/src/ends.rs::mark_post`), which is how the other device's
-		 * gear clears — nothing happened there, so nothing turns. The refetch is
-		 * untouched: a quiet ping still re-asks the view (`on_message`).
+		 * **A read is not news** (the owner's ask, 2026-09-28: *don't tick the
+		 * gear for seen req/responses — the user didn't actually do anything other
+		 * than open the chat*): `views/mark` — the member's own place and read
+		 * rows — is the quiet resource, and the only ping a read sends
+		 * (`slepau/chunk/src/ends.rs::read_post`, `mark_post`), so a note opened on
+		 * one device clears the gear on the other without ringing either. The
+		 * refetch is untouched and does the reaching: `on_message` re-asks **every
+		 * held view** for this ping, which is how the rows that carry `unread`
+		 * land.
 		 */
 		this.quiet_resources = ["views/mark"]
 	}
@@ -113,12 +114,19 @@ class ChunkDB extends SocketDB {
 		if (m.resource && !m.value) {
 			if (m.resource === CHUNK.chunks) {
 				this.maybe_request_views()
+			} else if (m.resource === CHUNK.view_mark) {
+				// **The member's own read state moved** — their place, or a note
+				// they opened, here or on another device
+				// (`slepau/chunk/src/ends.rs::read_post`, `mark_post`). Every
+				// `unread` this device draws is stale, so every held view is
+				// re-asked: the same reach the `chunks` ping above has, and the
+				// reason a read sends *this* ping alone — it is quiet
+				// (`quiet_resources`), where `chunks` would ring the gear on the
+				// very device whose hand did the reading.
+				this.maybe_request_views()
 			} else {
-				// Any other bare ping is the box saying one held view moved —
-				// today `views/mark`, when the member's own mark is written
-				// elsewhere (`ends.rs::mark_post`) — so re-ask exactly that one.
-				// A `chunks` ping above is different: the lists are
-				// server-computed and re-sorted, so every held view is re-asked.
+				// Any other bare ping is the box saying one held view moved, so
+				// re-ask exactly that one.
 				this.maybe_request_update(m.resource)
 			}
 		}

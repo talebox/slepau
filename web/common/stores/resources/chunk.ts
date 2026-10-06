@@ -35,7 +35,7 @@ export const CHUNK = {
 	view_well: (root?: string | number) => root == null ? `views/well` : `views/well/${root}`,
 	/** The graph, same two shapes. */
 	view_graph: (root?: string | number) => root == null ? `views/graph` : `views/graph/${root}`,
-	/** **This member's own mark** — how far they have read (`docs/notes.md`, "What is new for me"). One number, the member's alone: it comes off the caller's own claims and no other view reads it. A client folds it against the `modified` stamps in `views/notes`, so home's gear clears without a second read of the listing; the door is `GET /chunk/since`'s own truth, answered live. */
+	/** **This member's own mark** — what they have read (`docs/notes.md`, "What is new for me"): their place, and one row per note they have opened, keyed by note. The member's alone: it comes off the caller's own claims and no other view reads it. **A row answers for itself**, so nothing folds this — `views/notes`, `views/well` and the rest carry their own `unread`, and home's gear clears off those. This is where a device that wrote a read elsewhere sees it land: the box pings it at the member's own devices, and the door is `GET /chunk/since`'s own truth (the place), answered live. */
 	view_mark: "views/mark",
 	/** This member's claims, with their note counts folded in. */
 	user: "user",

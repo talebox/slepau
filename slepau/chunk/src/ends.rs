@@ -29,7 +29,7 @@ use crate::{
 	},
 	format::value_to_html,
 	serve::SERVICE,
-	socket::authored,
+	socket::{Chunk, authored},
 };
 
 pub async fn chunks_get_id(
@@ -648,24 +648,25 @@ pub struct ReadAck {
 /// the day it is shared (`db/graph.rs::Graph::unread` filters the walk the
 /// same way). Answers `{modified, moved}`, the read now held.
 ///
-/// **A move pings the member's own devices and nobody else's**, covering
-/// every view that now carries `unread` (`docs/notes.md`, "What is new for
-/// me"):
+/// **A move pings the member's own devices and nobody else's** — under
+/// [`Chunk::ViewMark`](crate::socket::Chunk::ViewMark), the member's own place
+/// and read rows, the one resource the app holds **quiet**
+/// (`web/apps/chunk/store.js::quiet_resources`: a read is not a save) and the
+/// one ping a read may send:
 ///
-/// - `views/mark` — the member's own place and read rows, the quiet read
-///   ping `mark_post` already sends.
-/// - a bare `chunks` ping — the client re-asks **every view it holds**
-///   (`web/apps/chunk/store.js::on_message`), which is what refreshes
-///   `views/notes` (home's gear and the cards' bolds) and `views/well/<id>`
-///   (the well's crumb bolds, rooted or not), plus the note's own view.
+/// - `views/mark` alone, because the client's own rule for this ping is what
+///   re-asks **every view it holds** (`store.js::on_message`) — `views/notes`
+///   (home's gear and the cards' bolds) and `views/well/<id>` (the well's
+///   crumb bolds, rooted or not) — so one quiet ping covers every view that
+///   now carries `unread` (`docs/notes.md`, "What is new for me").
 ///
-/// A bare `views/notes` or `views/well` ping would miss the other and a
-/// rooted `views/well/<id>` entirely, so the whole-view `chunks` ping is
-/// the one that reaches them. Both are `author`ed by the member, so
-/// `common::push::news` wakes nobody else — a read is not news for anyone.
-/// (Whether the gear *ticks* is the app's `quiet_resources` call; this box
-/// only says the member's own views are stale.) A no-op writes nothing and
-/// pings nobody.
+/// A bare `chunks` ping would reach the same views — that is the client's
+/// other whole-view road — but it is *news*, so it rings the gear on the very
+/// device whose hand did the reading, and an island that says "something
+/// happened elsewhere" about a note you just opened says a lie. A bare
+/// `views/notes`/`views/well` ping would miss a rooted `views/well/<id>`.
+/// `author` names the member, so `common::push::news` wakes nobody else: a
+/// read is not news for anyone. A no-op writes nothing and pings nobody.
 pub async fn read_post(
 	State(db): State<LockedAtomic<DB>>,
 	State(resource_tx): State<ResourceSender>,
@@ -690,14 +691,14 @@ pub async fn read_post(
 	drop(db);
 	if moved {
 		let users: HashSet<String> = [user_claims.user.clone()].into_iter().collect();
-		for resource in ["views/mark", "chunks"] {
-			resource_tx
-				.send(authored(
-					ResourceMessage::from((resource, users.clone())),
-					&user_claims.user,
-				))
-				.ok();
-		}
+	for resource in [Chunk::ViewMark.path()] {
+		resource_tx
+			.send(authored(
+				ResourceMessage::from((resource, users.clone())),
+				&user_claims.user,
+			))
+			.ok();
+	}
 	}
 	Ok(Json(ReadAck { modified, moved }))
 }
@@ -815,8 +816,8 @@ mod tests {
 
 	/// **A mark that moves pings the member's own devices, and nobody else's**
 	/// — the road cross-device clearing takes (`docs/notes.md`, "What is new
-	/// for me"): the other device re-requests `views/mark`, folds the new
-	/// place against its notes, and the gear goes quiet. `author` names the
+	/// for me"): the other device re-asks every view it holds, whose rows now
+	/// answer for themselves, and its gear goes quiet. `author` names the
 	/// member so the pusher leaves their own endpoint alone; a no-op pings
 	/// nobody.
 	#[tokio::test]
@@ -865,14 +866,15 @@ mod tests {
 	}
 
 	/// **A read that moves writes the member's own row and pings their own
-	/// devices** — `views/mark` (their place and reads) and a bare `chunks`
-	/// ping, which makes the client re-ask **every** view it holds
-	/// (`web/apps/chunk/store.js::on_message`) — and nobody else's. The
-	/// `chunks` ping is what refreshes `views/notes` (home's gear and the
-	/// cards) and `views/well/<id>` (the well's crumb bolds, rooted or not):
-	/// a bare `views/notes`/`views/well` ping would miss the other and every
-	/// rooted well. Both are `author`ed by the member, so `common::push::news`
-	/// wakes nobody else, and a no-op writes nothing and pings nobody.
+	/// devices** — `views/mark`, once — and nobody else's. One ping reaches
+	/// every view: the client's own rule for it re-asks **every** view it holds
+	/// (`web/apps/chunk/store.js::on_message`), which is what refreshes
+	/// `views/notes` (home's gear and the cards) and `views/well/<id>` (the
+	/// well's crumb bolds, rooted or not). A bare `chunks` ping would reach the
+	/// same views and *tick the gear* on the device that did the reading, which
+	/// is why a read sends only the quiet one. `author` names the member, so
+	/// `common::push::news` wakes nobody else, and a no-op writes nothing and
+	/// pings nobody.
 	#[tokio::test]
 	async fn a_read_that_moves_pings_the_members_own_devices() {
 		let (db, id_shared, _private) = test_setup();
@@ -892,9 +894,10 @@ mod tests {
 			pings.iter().map(|p| p.message.resource.clone()).collect();
 		assert_eq!(
 			resources,
-			HashSet::from(["views/mark".to_string(), "chunks".to_string()]),
-			"the member's own mark/reads, and a bare `chunks` ping that re-asks \
-			 every held view (notes, well, graph, the open note)"
+			HashSet::from(["views/mark".to_string()]),
+			"one quiet ping: the client re-asks every held view for it \
+			 (notes, well, graph, the open note), where a `chunks` ping would \
+			 ring the gear on the device that read"
 		);
 		for p in &pings {
 			assert_eq!(

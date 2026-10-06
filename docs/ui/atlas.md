@@ -85,7 +85,7 @@ Routes:
 
 Always on (root + everything every screen drags in):
 - Index.svelte — gate: logged_in
-- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/mark`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `{resource}`, `user` · http: `GET /auth/user`
@@ -138,7 +138,7 @@ Routes:
 
 **Preview** — `BASE/preview/:id`
 - pages/Preview.svelte — links: `BASE/edit/{id}`
-- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/mark`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `{resource}`, `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`
@@ -167,7 +167,7 @@ Routes:
 - `BASE` → Room
 
 Always on (root + everything every screen drags in):
-- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/mark`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
 - Index.svelte — gate: logged_in · http: `GET /lanli/stats`
 - Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/correct`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
@@ -227,7 +227,7 @@ Always on (root + everything every screen drags in):
 - Hue.svelte — links: `#top`
 
 **Pieces** — `BASE/pieces`
-- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/mark`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
 - store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
@@ -304,7 +304,7 @@ Always on (root + everything every screen drags in):
 ### Shell.svelte — `shell.html`
 
 Always on (root + everything every screen drags in):
-- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/mark`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
+- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - Home.svelte — links: `/app/chunk/conflicts`, `/app/auth`, `/`
 - Safety.svelte — links: `/app/vreji`
 - store/views.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `GET /auth/user`, `POST /tavla/conversations/{body.conversation}/messages`, `POST /tavla/v1/chat/completions`, `GET /tavla/conversations/{id}/export`

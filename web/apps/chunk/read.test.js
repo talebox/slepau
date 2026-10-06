@@ -265,13 +265,21 @@ test("the flat notes page grows its slice from the island's own scroller", () =>
 	)
 })
 
-test("a ping for the member's own mark re-asks it, and never ticks the gear", () => {
-	// The box pings `views/mark` at the member's own devices when their mark
-	// moves elsewhere (`slepau/chunk/src/ends.rs::mark_post`). The page re-asks
-	// the held view — the same road tavla's `on_message` takes for any ping —
-	// and the ping is declared quiet, because a read is not a save.
+test("a ping for the member's own mark re-asks every held view, and never ticks the gear", () => {
+	// The box pings `views/mark` at the member's own devices when their read
+	// state moves — a note opened here or on the laptop
+	// (`slepau/chunk/src/ends.rs::read_post`, `mark_post`). **One ping is all a
+	// read sends**, and the client's own rule for it is what makes that enough:
+	// every held view is re-asked, so `views/notes` (home's gear, the cards'
+	// bolds) and a rooted `views/well/<id>` (the crumb's) land — where a bare
+	// `chunks` ping would reach the same views and tick the gear on the device
+	// whose hand did the reading. The ping itself is declared quiet, because a
+	// read is not a save.
 	const store = readFileSync(new URL("./store.js", import.meta.url), "utf8")
-	assert.match(store, /this\.maybe_request_update\(m\.resource\)/)
+	const branch =
+		store.match(/else if \(m\.resource === CHUNK\.view_mark\) \{[\s\S]*?\n\t\t\t\}/)?.[0] ??
+		"(no branch of its own)"
+	assert.match(branch, /this\.maybe_request_views\(\)/, `every held view: ${branch}`)
 	assert.match(store, /this\.quiet_resources = \["views\/mark"\]/)
 })
 

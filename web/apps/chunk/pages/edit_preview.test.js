@@ -162,7 +162,8 @@ export const draft_answered = (id) => {
 	if (draft && draft.id === id) globalThis.__edit_draft.set(undefined)
 }
 export const actions = { chunks: { search: () => Promise.resolve([]), new() {} } }
-export default { db, local_settings$, editing_id$, draft$, is_phone$, actions, draft_answered }
+export const marks = { mark() {}, flush() {} }
+export default { db, local_settings$, editing_id$, draft$, is_phone$, actions, draft_answered, marks }
 `)}`
 
 /**
@@ -410,6 +411,10 @@ class Fake_node {
 const fake_document = () => {
 	const document = {
 		head: undefined,
+		// The page listens for the tab going away (`svelte:document`); a fake
+		// document has to be listenable, the way `globalThis` is above.
+		addEventListener: () => {},
+		removeEventListener: () => {},
 		createElement: (tag) => new Fake_node(document, tag),
 		createElementNS: (ns, tag) => new Fake_node(document, tag),
 		createTextNode: (data) => {

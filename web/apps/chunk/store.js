@@ -260,8 +260,9 @@ export const watch_conflicts = () => conflicts$.subscribe((v) => {
 /**
  * **The notes an island already holds, and how far the member has read.**
  *
- * `notes$` is the notes page's own list — the box's, newest first, each row
- * carrying its `modified` second. `mark$` is the member's **own place**
+ * `notes$` is the box's notes listing — newest first, each row carrying its
+ * `modified` second — and the list home's gear folds below. `mark$` is the
+ * member's **own place**
  * (`views/mark`), one number the box keeps beside the notes so a phone and a
  * laptop that share a login share one reading (`slepau/chunk/src/db/mark.rs`).
  * Neither opens a connection on its own: a store starts asking when something
@@ -292,9 +293,10 @@ export const unread$ = derived([notes$, mark$], ([$notes, $mark]) =>
  * (`docs/notes.md`, "What is new for me"). A `POST /chunk/mark {place}` over
  * the same door every write uses, `quiet` so a read never ticks the gear
  * (`@utils/network`: *the user didn't actually do anything other than open the
- * chat*). The scene that decides *when* lives in `read.js`; this is the one way
- * out, and it is the path tavla's `/seen` already takes inside the app (the
- * bridge's `fetch`, `app/src/bridge.js`).
+ * chat*). The scene that decides *when* rides the pages that draw notes —
+ * `pages/Notes.svelte`, `pages/Well.svelte` and `pages/Edit.svelte`, through
+ * `read.js`; this is the one way out, and it is the path tavla's `/seen`
+ * already takes inside the app (the bridge's `fetch`, `app/src/bridge.js`).
  */
 export const marks = create_marks({
 	post: (place) =>

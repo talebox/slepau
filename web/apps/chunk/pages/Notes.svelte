@@ -41,20 +41,31 @@
 	calc_viewport();
 
 	let scroll_triggered = false;
-	function onscroll() {
+	// ── Growing the draw (`Scroll for more…`) ────────────────
+	// The island's scroller is **not the window**: chunk lives in `#island`, and
+	// what scrolls is `Index.svelte`'s `.main` (`position: absolute; inset: 0;
+	// overflow: auto`). A scroll on an element does not reach a `svelte:window`
+	// listener, so the old window handler never fired and the slice never grew
+	// past the first screen. A **capture-phase** listener on `document` hears a
+	// scroll from any descendant — the element that moved is `event.target` — and
+	// the document is the same handler's fallback for a full-page door. The
+	// slice stays a *drawing cap*: the box is asked for the whole listing
+	// (`views/notes`), and this only draws more of it — the owner has declined
+	// server-side windowing for the well.
+	function onscroll(e) {
 		if (scroll_triggered) return;
-
-		if (
-			window.innerHeight + Math.ceil(window.pageYOffset) >=
-			document.body.offsetHeight - 30
-		) {
-			// console.log("reached end");
-			if (chunks_shown < $chunks?.length) chunks_shown += chunks_in_viewport;
-
-			scroll_triggered = true;
-			setTimeout(() => (scroll_triggered = false), 100);
-		}
+		const el = e.target;
+		const box =
+			el === document || el === window ? document.documentElement : el;
+		if (box.scrollTop + box.clientHeight < box.scrollHeight - 30) return;
+		if (chunks_shown < ($chunks?.length ?? 0)) chunks_shown += chunks_in_viewport;
+		scroll_triggered = true;
+		setTimeout(() => (scroll_triggered = false), 100);
 	}
+	onMount(() => {
+		document.addEventListener("scroll", onscroll, true);
+		return () => document.removeEventListener("scroll", onscroll, true);
+	});
 
 	let selected = undefined;
 
@@ -105,7 +116,7 @@
 	};
 </script>
 
-<svelte:window on:scroll={onscroll} on:resize={onresize} on:focus={sync_front} on:blur={sync_front} />
+<svelte:window on:resize={onresize} on:focus={sync_front} on:blur={sync_front} />
 <svelte:document on:visibilitychange={sync_front} />
 <Chunks chunks={chunks_slice} {selected} let:chunk>
 	<div class="clickable" on:click={() => on_click(chunk)} />

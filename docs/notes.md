@@ -202,14 +202,17 @@ off the caller's own claims, and no other view reads it.
 ### The client half
 
 **A mark is what the member saw.** The web writes it (`web/apps/chunk/read.js`)
-only while the notes page is mounted **and the window is visible and focused**
-(`in_front`, the browser half of the app's `notify::in_front`), debounced about
-a second, and flushed on the way out — the same stance tavla's
+only while a page that draws notes is mounted — the flat listing, the well,
+and the editor with a note open (`web/apps/chunk/pages/Notes.svelte`,
+`pages/Well.svelte`, `pages/Edit.svelte`) — **and the window is visible and
+focused** (`in_front`, the browser half of the app's `notify::in_front`),
+debounced about a second, and flushed on the way out — the same stance tavla's
 `apps/tavla/lib/read.js` takes, word for word: *a read you did not do is worse
 than a dot you did not clear*. The place named is `read_place`: the newest
-`modified` among the notes **actually drawn** (the page's growing slice), never
-the box's newest and never a second invented to round past it — writing ahead
-of what was shown would hide a note by claiming to have read it.
+`modified` among the notes **actually drawn** (the listing's slice, the well's
+one level of children, the note open in front), never the box's newest and
+never a second invented to round past it — writing ahead of what was shown
+would hide a note by claiming to have read it.
 
 **One reading, two surfaces.** Home's gear and chunk's own page both take
 chunk's news from `apps/chunk/store.js::unread$`: `views/mark` folded against

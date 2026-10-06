@@ -28,14 +28,7 @@
 	 * (`ConvRow.svelte`, the row's own 22px discs), and a note card's corner
 	 * (`apps/chunk/comps/ChunkCard.svelte`, the owner's one face) — so a group
 	 * reads the same at the top of the pane, on the left, and on the note
-	 * itself. A note shared with `public` wears **one mark of its own**
-	 * (`PublicMark.svelte`)
-	 * that stands **in the row's own rhythm** (the owner's ask, 2026-10-06:
-	 * *don't separate the public icon from the faces, it should be intertwined
-	 * with them*): the same size family, the same overlap step, first — one
-	 * place in the stack rather than a glyph parked beside it. It is still not
-	 * a person: `public` is everyone, not one of the discs, so it stays
-	 * outside `most` and never costs a face.
+	 * itself.
 	 *
 	 * **A mark, never a door**: no tap, no button — the row it stands in is the
 	 * door, and a room's people are edited on its own settings screen
@@ -46,10 +39,8 @@
 	import { flip } from "svelte/animate"
 
 	import UserImg from "./UserImg.svelte"
-	import PublicMark from "./PublicMark.svelte"
 
 	import { spoken_last } from "./face_order.js"
-	import { public_sentence } from "./public.js"
 
 	/** `[{user, photo?}]` — the room's people besides you, in the box's own
 	 *  order (`lib/rooms.js::faces_of`, `others`), or a note's own steady list
@@ -67,12 +58,6 @@
 	 *  is the owner's one face, which passes no `most`
 	 *  (`apps/chunk/comps/ChunkCard.svelte`). */
 	export let most = 3
-	/** **`public` is not a person** (`public.js`): where a note is shared with
-	 *  the special user `public`, this is the level it holds and the stack wears
-	 *  one mark of its own, first — a mark, never a generated disc for the name.
-	 *  `""` draws none, which is every room. */
-	export let public_access = ""
-
 	/** The people, newest speaker first (`spoken_last`), and the count taken off
 	 *  that order — never off the box's, so the freshest voice is always drawn. */
 	$: order = spoken_last(faces, last)
@@ -80,25 +65,8 @@
 	$: rest = order.length - shown.length
 </script>
 
-{#if order.length || public_access}
+{#if order.length}
 	<span class="faces" title={order.map((f) => f.user).join(", ")}>
-		{#if public_access}
-			<!-- **One mark for `public`, in the row** (the owner's ask,
-			     2026-10-06): the note is shared with everyone, so the mark takes
-			     the row's first place and its own sentence says what that means
-			     for this note. It pulls under its right neighbour exactly as a
-			     disc does, and its `z-index` puts it over the disc beside it the
-			     way the lead face paints over the rest — one stack, not a glyph
-			     with a gap. The discs beside it never wear a face named
-			     `public`. -->
-			<span
-				class="mark"
-				title={public_sentence(public_access)}
-				style={`z-index:${shown.length + 1}`}
-			>
-				<PublicMark size={size} />
-			</span>
-		{/if}
 		{#each shown as face, i (face.user)}
 			<!-- One wrapper a disc: the overlap is a margin on it, and **the
 			     el's own place** is what `animate:flip` slides when the order
@@ -148,18 +116,15 @@
 		isolation: isolate;
 	}
 
-	/* A disc and the `public` mark are the row's own places: each pulls 0.5rem
-	   under its left neighbour, so a stack three deep still shows a face each
-	   and the mark reads as one of them, not a glyph outside the rhythm. */
-	.face,
-	.mark {
+	/* A disc pulls 0.5rem under its left neighbour, so a stack three deep still
+	   shows a face each. */
+	.face {
 		display: flex;
 		flex: 0 0 auto;
 		margin-left: -0.5rem;
 	}
 
-	/* The row's first place — the mark where the note is public, the lead face
-	   otherwise — is the row's own start. */
+	/* The row's first place — the lead face — is the row's own start. */
 	.faces > :first-child {
 		margin-left: 0;
 	}

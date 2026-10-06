@@ -227,7 +227,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType, Option<&ReadState>)> for Chunk
 					value: Some(value_short(db_chunk)),
 					body: Some(value_short(db_chunk)),
 
-					// **The title, the owner, and the public mark.** A listing that
+					// **The title, the owner, and the shares.** A listing that
 					// does not name its rows is not a listing: this row already pays
 					// for a `body` excerpt, so it read the note and must hand the card
 					// the one string that says what it is called (`props.title`) —
@@ -237,16 +237,19 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType, Option<&ReadState>)> for Chunk
 					// from different people sit together, so the owner is not
 					// optional here the way it is on a well's own cards; it is read
 					// off `chunk().owner` exactly as [`ViewType::Well`] reads it.
-					// The corners' `public` mark still needs the shares, so
 					// `props.access` rides too — the same **expanded** list a well's
 					// row carries (`dbchunk.rs::extract` inserts it only when the
-					// block names a share), read unchanged by the web
-					// (`common/comps/public.js`). The arm stays cheap: the parents
-					// and every other block prop, the folded `props_dynamic` a well
-					// needs and the `value_hash` a client would write back are all
-					// left out of a list that can hold hundreds of rows. A value
-					// whose line 1 is no heading has no fields at all — no title and
-					// no shares — and the card draws none.
+					// block names a share) — because the editor's **share picker**
+					// offers every name the rows it is handed mention, and this
+					// cached listing is one of them
+					// (`apps/chunk/pages/fields.js::row_people` via
+					// `FieldEditor.svelte`'s `share_names`). The arm stays cheap:
+					// the parents and every other block prop, the folded
+					// `props_dynamic` a well needs and the `value_hash` a client
+					// would write back are all left out of a list that can hold
+					// hundreds of rows. A value whose line 1 is no heading has no
+					// fields at all — no title and no shares — and the card draws
+					// none.
 					owner: Some(db_chunk.chunk().owner.clone()),
 					props: {
 						let props: Map<String, Value> = db_chunk

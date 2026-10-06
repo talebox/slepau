@@ -12,19 +12,25 @@
 	 *
 	 * **Whoever spoke last leads it** (the owner's ask, 2026-09-28: *order
 	 * top/bottom by whoever messaged last*): the stack is ordered
-	 * `lib/rooms.js::spoken_last` — newest first, the rest as the box has them —
-	 * **before** the count, so the face of whoever just said something is always
-	 * one of the ones drawn, and the front disc is the freshest voice. The order
-	 * **moves**: `animate:flip` slides a face to its new place when a message
-	 * changes the order, and a stack with one person in it has nowhere to move.
-	 * The z-order runs with it (the leading disc paints over the ones behind it),
-	 * so the newest speaker is the whole face and the rest are seen beside it.
+	 * `common/comps/face_order.js::spoken_last` — newest first, the rest as the
+	 * box has them — **before** the count, so the face of whoever just said
+	 * something is always one of the ones drawn, and the front disc is the
+	 * freshest voice. Tavla reads the rule back through `lib/rooms.js`, which
+	 * re-exports it; a caller with no speaker (a note, `ChunkCard.svelte`) passes
+	 * no `last` and the stack draws the list as given. The order **moves**:
+	 * `animate:flip` slides a face to its new place when a message changes the
+	 * order, and a stack with one person in it has nowhere to move. The z-order
+	 * runs with it (the leading disc paints over the ones behind it), so the
+	 * newest speaker is the whole face and the rest are seen beside it.
 	 *
-	 * **One component, two placements**: the chat header's own line
-	 * (`Header.svelte`, `size={18}`) and a drawer row's leading slot
-	 * (`ConvRow.svelte`, the row's own 22px discs) — so a group reads the same at
-	 * the top of the pane and on the left, and a room of one draws one disc,
-	 * which is what a channel with a person is.
+	 * **One component, three placements**: the chat header's own line
+	 * (`Header.svelte`, `size={18}`), a drawer row's leading slot
+	 * (`ConvRow.svelte`, the row's own 22px discs), and a note card's corner
+	 * (`apps/chunk/comps/ChunkCard.svelte`, `most={6}`) — so a group reads the
+	 * same at the top of the pane, on the left, and on the note itself. A note
+	 * shared with `public` wears **one mark of its own, first**
+	 * (`PublicMark.svelte`): `public` is not a person among the discs but
+	 * everyone, and the mark stands outside `most` so it never costs a face.
 	 *
 	 * **A mark, never a door**: no tap, no button — the row it stands in is the
 	 * door, and a room's people are edited on its own settings screen
@@ -34,23 +40,32 @@
 	 */
 	import { flip } from "svelte/animate"
 
-	import UserImg from "@comps/UserImg.svelte"
+	import UserImg from "./UserImg.svelte"
+	import PublicMark from "./PublicMark.svelte"
 
-	import { spoken_last } from "./lib/rooms.js"
+	import { spoken_last } from "./face_order.js"
+	import { public_sentence } from "./public.js"
 
 	/** `[{user, photo?}]` — the room's people besides you, in the box's own
-	 *  order (`lib/rooms.js::faces_of`, `others`). */
+	 *  order (`lib/rooms.js::faces_of`, `others`), or a note's own steady list
+	 *  (`apps/chunk/comps/faces.js`). */
 	export let faces = []
 	/** The newest message's own author (`Summary.last.author`, §3), or `""` where
 	 *  there is no such word: whoever it names leads the stack
-	 *  (`lib/rooms.js::spoken_last`). */
+	 *  (`common/comps/face_order.js::spoken_last`). */
 	export let last = ""
 	/** The discs' own size: a header line's are 18, a drawer row's 22 — the size
 	 *  a person's own row wears. */
 	export let size = 22
 	/** How many discs before the rest is a count: a drawer row's leading slot
-	 *  holds three, the header's longer line one more. */
+	 *  holds three, the header's longer line one more, and a note card's corner
+	 *  six (`apps/chunk/comps/ChunkCard.svelte`). */
 	export let most = 3
+	/** **`public` is not a person** (`public.js`): where a note is shared with
+	 *  the special user `public`, this is the level it holds and the stack wears
+	 *  one mark of its own, first — a mark, never a generated disc for the name.
+	 *  `""` draws none, which is every room. */
+	export let public_access = ""
 
 	/** The people, newest speaker first (`spoken_last`), and the count taken off
 	 *  that order — never off the box's, so the freshest voice is always drawn. */
@@ -59,8 +74,17 @@
 	$: rest = order.length - shown.length
 </script>
 
-{#if order.length}
+{#if order.length || public_access}
 	<span class="faces" title={order.map((f) => f.user).join(", ")}>
+		{#if public_access}
+			<!-- **One mark for `public`, first** (the owner's ruling, 2026-10-06):
+			     the note is shared with everyone, so the mark stands before the
+			     people and its own sentence says what that means for this note.
+			     The discs beside it never wear a face named `public`. -->
+			<span class="public" title={public_sentence(public_access)}>
+				<PublicMark size={size} />
+			</span>
+		{/if}
 		{#each shown as face, i (face.user)}
 			<!-- One wrapper a disc: the overlap is a margin on it, and **the
 			     el's own place** is what `animate:flip` slides when the order
@@ -69,6 +93,7 @@
 			     whole. -->
 			<span
 				class="face"
+				class:lead={i === 0}
 				animate:flip={{ duration: 220 }}
 				style={`z-index:${shown.length - i}`}
 			>
@@ -106,8 +131,18 @@
 		margin-left: -0.5rem;
 	}
 
-	.face:first-child {
+	/* The first face stands clear of the public mark when one leads; with no
+	   mark, it is the row's own start, as before. */
+	.face.lead {
 		margin-left: 0;
+	}
+
+	/* The public mark is a glyph, not a disc: a small gap before the faces, and
+	   no overlap pull of its own. */
+	.public {
+		display: flex;
+		flex: 0 0 auto;
+		margin-right: 0.35rem;
 	}
 
 	/* The ring a disc wears over the one behind it (the drawer's own ground

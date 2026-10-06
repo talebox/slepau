@@ -691,14 +691,13 @@ pub async fn read_post(
 	drop(db);
 	if moved {
 		let users: HashSet<String> = [user_claims.user.clone()].into_iter().collect();
-	for resource in [Chunk::ViewMark.path()] {
+		let resource = Chunk::ViewMark.path();
 		resource_tx
 			.send(authored(
-				ResourceMessage::from((resource, users.clone())),
+				ResourceMessage::from((resource, users)),
 				&user_claims.user,
 			))
 			.ok();
-	}
 	}
 	Ok(Json(ReadAck { modified, moved }))
 }

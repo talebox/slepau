@@ -227,25 +227,33 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType, Option<&ReadState>)> for Chunk
 					value: Some(value_short(db_chunk)),
 					body: Some(value_short(db_chunk)),
 
-					// **The title, and only the title.** A listing that does
-					// not name its rows is not a listing: this row already
-					// pays for a `body` excerpt, so it read the note and then
-					// refused the one string that says what it is called. The
-					// web card reads `props.title` (`ChunkCard.svelte`), so
-					// the whole props map is dead weight in a list that can
-					// hold hundreds of rows — the parents, the access set and
-					// the block's own props are a well's or an editor's, not a
-					// card's. A value whose line 1 is no heading has no fields
-					// at all and so no title, and the card draws none. What
-					// this row still leaves out, on purpose: `props_dynamic`
-					// (the folded `modified` a well needs) and `value_hash`
-					// (a client is not about to write this row back).
-					props: db_chunk.get_prop::<String>("title").map(|title| {
-						Value::Object(Map::from_iter([(
-							"title".to_string(),
-							Value::String(title),
-						)]))
-					}),
+					// **The title and the people.** A listing that does not
+					// name its rows is not a listing, and a card's corner is
+					// its people: this row already pays for a `body` excerpt,
+					// so it read the note and must hand the card the one
+					// string that says what it is called (`props.title`) and
+					// the shares its corner draws as faces (`props.access`,
+					// `web/apps/chunk/comps/ChunkCard.svelte` via
+					// `comps/faces.js`). Both come straight out of
+					// `db_chunk.props()`, so the `access` value is the same
+					// **expanded** list a well's row carries
+					// (`dbchunk.rs::extract` inserts it only when the block
+					// names a share), and the web reads it unchanged
+					// (`common/comps/public.js`, `faces.js`). The arm stays
+					// cheap: the parents and every other block prop, the
+					// folded `props_dynamic` a well needs and the `value_hash`
+					// a client would write back are all left out of a list
+					// that can hold hundreds of rows. A value whose line 1 is
+					// no heading has no fields at all — no title and no
+					// shares — and the card draws none.
+					props: {
+						let props: Map<String, Value> = db_chunk
+							.props()
+							.into_iter()
+							.filter(|(k, _)| k == "title" || k == "access")
+							.collect();
+						(!props.is_empty()).then_some(Value::Object(props))
+					},
 
 					access: db_chunk
 						.highest_access(user)

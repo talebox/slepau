@@ -1,23 +1,24 @@
 /**
- * **Marking the notes read** (`docs/notes.md`, "What is new for me"): the two
- * things a client half needs — whether the notes are actually in front of the
- * member, and a debounced write of **the newest note drawn** ([`read_place`]).
+ * **Marking a note read** (`docs/notes.md`, "What is new for me"): the two
+ * things a client half needs — whether the note is actually in front of the
+ * member, and a debounced write of **the note open in front** ([`create_marks`]).
  *
  * The stance is tavla's, word for word (`apps/tavla/lib/read.js`): **a read you
- * did not do is worse than a dot you did not clear.** The watermark only moves
- * while a page that draws notes is mounted and the window is visible and
- * focused, debounced about a second, on open and on every new row drawn while
- * in front, and on the way out. Hidden, backgrounded or another island in
- * front: nothing is marked. The place itself is the box's (`views/mark`); this
- * side only ever *raises* it, by saying which note it drew.
+ * did not do is worse than a gear you did not clear.** The mark only moves
+ * while the note is open in front (`pages/Edit.svelte`), the window visible and
+ * focused, debounced about a second, and on the way out. Hidden, backgrounded
+ * or another island in front: nothing is marked. The mark itself is the box's
+ * (`views/mark`); this side only ever *says which note it opened*.
  *
- * Chunk's place is one number, not one per room, so the scene is simpler than
- * tavla's: the highest place drawn wins, and the one way out is a single
- * `POST /chunk/mark` (`store.js::marks`).
+ * Chunk's mark is per note, where tavla's is per room: the editor is the note
+ * open in front, and the write names it — `{chunk, modified}` to
+ * `POST /chunk/read` (`store.js::marks`). **Listing is not reading**: a parent
+ * that draws its children marks none of them, so opening it no longer raises
+ * the mark past every child.
  */
 
-/** How long a mark waits: the same beat tavla names (~1 s), so a scroll that
- *  draws a pageful of notes costs one write, and leaving costs one more. */
+/** How long a mark waits: the same beat tavla names (~1 s), so a fast switch
+ *  between notes costs one write each, and leaving costs one more. */
 export const MARK_DELAY = 1000
 
 /**
@@ -33,46 +34,20 @@ export function in_front(doc = globalThis.document) {
 }
 
 /**
- * **The place a drawn list marks**: the newest `modified` among the notes the
- * member was shown, or `null` for nothing drawn.
+ * The debounced mark (`docs/notes.md`). `post({chunk, modified})` is the one
+ * way out — `store.js` sends it to `/chunk/read`, a test passes a fake box.
+ * `set`/`clear` are `setTimeout`/`clearTimeout`, so a test can wind the clock
+ * by hand.
  *
- * The pages that draw notes hand this the rows they drew: the flat listing its
- * drawn slice (`pages/Notes.svelte`'s `chunks_slice`), the well its one level
- * of `views/well/{id}` children (`pages/Well.svelte`'s `drawn`), the editor the
- * note open in front (`pages/Edit.svelte`'s `view`), so the newest row drawn is
- * the newest second the member has seen — the high-water place the box's own
- * `since` calls `place`. Nothing drawn (an empty well, a boot with no view) is
- * nothing to name. A row with no readable `modified` is skipped: a place
- * nobody can read is not a place this device may write.
+ * **The note open in front wins**: the newest `modified` this device opened
+ * for a note is what is written (an editor re-renders between two writes, and
+ * only the note on screen matters), a read already taken is not written again,
+ * and a failed write keeps its mark: the next open, or the way-out flush, tries
+ * again. A mark that stays is the honest direction of that failure.
  *
- * **Never a place the member was not shown.** This is the newest note *drawn*,
- * never the box's newest or a second invented to round past it — writing a
- * place ahead of what was shown would hide a note by claiming to have read it,
- * the one failure `docs/notes.md` rules worse than a note shown twice.
- */
-export function read_place(rows) {
-	let newest = null
-	for (const row of Array.isArray(rows) ? rows : []) {
-		const m = Number(row?.modified)
-		if (Number.isFinite(m) && (newest === null || m > newest)) newest = m
-	}
-	return newest
-}
-
-/**
- * The debounced watermark (`docs/notes.md`). `post(place)` is the one way out —
- * `store.js` sends it to `/chunk/mark`, a test passes a fake box. `set`/`clear`
- * are `setTimeout`/`clearTimeout`, so a test can wind the clock by hand.
- *
- * The **highest** place wins (a whole page of notes renders between two writes,
- * and only the newest second in it matters), a place already written is not
- * written again, and a failed write keeps its mark: the next row, or the
- * way-out flush, tries again. A gear that stays bold is the honest direction of
- * that failure.
- *
- * Monotone, like the box's own `Marks::raise`: a place at or before the one
- * held is a no-op here as there, so a list that shrinks (a note deleted
- * underneath the member) can never pull the mark backwards.
+ * Monotone per note, like the box's own read: a `modified` at or before the one
+ * held or taken for that note is a no-op, so a view that lags can never pull
+ * the mark backwards.
  */
 export function create_marks({
 	post,
@@ -80,50 +55,54 @@ export function create_marks({
 	set = (fn, ms) => setTimeout(fn, ms),
 	clear = (t) => clearTimeout(t),
 } = {}) {
-	/** The highest place drawn but not yet written. */
-	let held = null
-	/** The highest place the box has taken, so a draw that moved nothing costs
-	 *  nothing. A failed write is not one. */
-	let taken = null
+	/** note id → the newest `modified` opened but not yet written. */
+	let held = new Map()
+	/** note id → the newest `modified` the box has taken, so a re-render that
+	 *  moved nothing costs nothing. A failed write is not one. */
+	const taken = new Map()
 	let timer = null
 
 	function write() {
 		timer = null
-		const place = held
-		held = null
-		if (place === null) return
-		Promise.resolve()
-			.then(() => post(place))
-			.then(() => {
-				if (held === null || held <= place) taken = place
-			})
-			.catch(() => {
-				// Nothing newer was marked in the meantime: keep it, so a later
-				// draw (or the way out) tries again.
-				if (held === null || held < place) held = place
-			})
+		const batch = [...held]
+		held = new Map()
+		for (const [chunk, modified] of batch) {
+			Promise.resolve()
+				.then(() => post({ chunk, modified }))
+				.then(() => {
+					if (!held.has(chunk)) taken.set(chunk, modified)
+				})
+				.catch(() => {
+					// Nothing newer was marked in the meantime: keep it, so a
+					// later open (or the way out) tries again.
+					if (!held.has(chunk)) held.set(chunk, modified)
+				})
+		}
 	}
 
-	/** This device drew notes up to `place`. */
-	function mark(place) {
-		if (!Number.isFinite(place)) return
-		if (held !== null && place <= held) return
-		if (taken !== null && place <= taken) return
-		held = place
+	/** This device opened `chunk` at `modified`, in front. */
+	function mark({ chunk, modified } = {}) {
+		const at = Number(modified)
+		if (!chunk || !Number.isFinite(at)) return
+		const owed = held.get(chunk)
+		if (owed !== undefined && owed >= at) return
+		const took = taken.get(chunk)
+		if (took !== undefined && took >= at) return
+		held.set(chunk, at)
 		if (timer) clear(timer)
 		timer = set(write, delay)
 	}
 
-	/** The way out: write now, if anything is owed. Nothing owed writes
+	/** The way out: write now, everything still owed. Nothing owed writes
 	 *  nothing at all. */
 	function flush() {
-		if (held === null) return
+		if (!held.size) return
 		if (timer) clear(timer)
 		write()
 	}
 
 	/** What is waiting, for a caller that wants to know (tests, mostly). */
-	const pending = () => held
+	const pending = () => new Map(held)
 
 	return { mark, flush, pending }
 }

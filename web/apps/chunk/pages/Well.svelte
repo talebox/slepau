@@ -4,14 +4,14 @@
 	import { slide, fade } from "svelte/transition";
 	import { flip } from "svelte/animate";
 	import { navigate } from "routing";
-	import { actions, db, editing_id$, local_settings$, marks } from "../store";
-	import { in_front, read_place } from "../read";
+	import { actions, db, editing_id$, local_settings$ } from "../store";
+	import { has_news } from "@utils/news";
 	import { scaffold_ink } from "../scaffold";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import * as s from "./Well.module.scss";
 	import Chunks from "../comps/Chunks.svelte";
 	import Receipts from "../comps/Receipts.svelte";
-	import { onDestroy, onMount, setContext } from "svelte";
+	import { setContext } from "svelte";
 	import { passed_since_pretty } from "@utils/utils";
 	import { Link } from "routing";
 
@@ -38,39 +38,17 @@
 		}
 	}
 
-	// ── Marking the notes read (`docs/notes.md`, "What is new for me") ──
-	// The well is the listing the member reads — the island's landing route —
-	// so it is the scene: what this level drew (`drawn`), while it is in front,
-	// ~1 s debounced, and on the way out. `read.js` says which place a drawn
-	// list names; this only decides *when* to say it. **A read you did not do
-	// is worse than a gear you did not clear** — a hidden window, an unfocused
-	// one, or the well behind another island marks nothing.
+	// ── Reading is opening, not listing (`docs/notes.md`, "What is new for
+	// me") ── The well is a listing: it draws one level of
+	// `views/well/{id}` children (`nodes`, each a `[view, children]` pair),
+	// and **listing it does not count as reading it**. Opening the parent once
+	// raised the mark past every child, and one second per member could not
+	// hold two notes anyway. The only writer is `pages/Edit.svelte`, where a
+	// note is actually open in front; this page marks nothing.
 	//
-	// One level, honestly: the well draws one level of `views/well/{id}`
-	// children (`nodes`, each a `[view, children]` pair), so the place this
-	// page can raise is the newest `modified` among *them* — a note only a
-	// deeper level draws is a note nobody here was shown. `ViewType::Well`
-	// rows carry `modified` (`db/view.rs`). Never the box's own `place` and
-	// never a number past what was drawn: a place the member was not shown is
-	// a read nobody did.
-	$: drawn = (nodes ?? []).map((row) => row[0]);
-	let front = in_front();
-	$: if (front) marks.mark(read_place(drawn));
-
-	// In front is "the window is visible and focused", read at the moment it
-	// is asked: the page hears about it on the two events below, and a blur or
-	// a hidden tab that finds a mark still owed says it now, while it is
-	// honestly a place this device drew.
-	function sync_front() {
-		const was = front;
-		front = in_front();
-		if (was && !front) marks.flush();
-	}
-
-	onMount(sync_front);
-	// Leaving the well — the tab, the island, a page load — spends the mark
-	// now rather than losing the rows just drawn.
-	onDestroy(() => marks.flush());
+	// What the well *does* say is which of its cards, and which crumb above it,
+	// has something unseen at or below it — the box's own `unread` on the row
+	// (`ViewType::Well`, `db/view.rs`), never a second read of the box.
 
 	let selected = undefined;
 
@@ -113,9 +91,6 @@
 		local_settings$.update((s) => ({ ...s, [key]: (s[key] ?? 0) + 1 }));
 </script>
 
-<svelte:window on:focus={sync_front} on:blur={sync_front} />
-<svelte:document on:visibilitychange={sync_front} />
-
 <div class="breadcrumb" in:slide>
 	{#if id}
 		<button on:click={() => history.back()} class="back">
@@ -132,6 +107,7 @@
 		<div
 			in:slide
 			animate:flip={{ duration: 500 }}
+			class:unread={has_news(parent)}
 			style={`cursor:pointer;padding-right:.5em`}
 			style:font-size={i === parents.length - 1 ? "1.6em" : "1em"}
 			style:border-right={i === parents.length - 1
@@ -318,6 +294,13 @@
 	}
 	.breadcrumb > * {
 		margin: 0;
+	}
+	/* **A crumb with news below it is bold** — the same word the gear uses for
+	   new (`@utils/news::BOLD`), a heavier title, never a dot beside it. The
+	   father row carries the box's own `unread`: this note, or anything under
+	   it, is past what the member read. */
+	.breadcrumb .unread {
+		font-weight: bold;
 	}
 	.trash {
 		position: absolute;

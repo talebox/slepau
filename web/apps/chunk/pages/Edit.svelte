@@ -38,7 +38,7 @@
 	import { report } from "@stores/chrome";
 	import Takeover from "@comps/Takeover.svelte";
 	import { onDestroy, onMount } from "svelte";
-	import { in_front, read_place } from "../read";
+	import { in_front } from "../read";
 	import { scale, fade, slide } from "svelte/transition";
 	import UserPhotos from "../comps/UserPhotos.svelte";
 	import AllBasic from "../../../common/comps/AllSelectable.svelte";
@@ -192,20 +192,22 @@
 	$: open = raw ? !!(value || seed) : !!(view || seed);
 
 	// ── Marking the note open in front (`docs/notes.md`, "What is new for
-	// me") ── Opening a note *is* reading it: the editor is the note drawn, so
-	// the place it names is this note's own `modified` — the `chunks/{id}`
-	// view carries it (`ViewType::Edit`, `db/view.rs`). `read.js` says which
-	// place a drawn list names; this only decides *when* to say it. **A read
-	// you did not do is worse than a gear you did not clear** — a hidden
-	// window, an unfocused one, or the editor behind another island marks
-	// nothing. Nothing open (`view` undefined) is nothing to name.
+	// me") ── **Opening a note *is* reading it**, and the editor is the only
+	// page where a note is open in front: the read names this note, at the
+	// `modified` its `chunks/{id}` view carries (`ViewType::Edit`,
+	// `db/view.rs`). Listing is not reading — the well and the flat notes page
+	// draw rows and mark none of them (`read.js`), so opening a parent no
+	// longer raises the mark past every child. **A read you did not do is worse
+	// than a gear you did not clear** — a hidden window, an unfocused one, or
+	// the editor behind another island marks nothing. Nothing open (`view`
+	// undefined) is nothing to name.
 	let front = in_front();
-	$: if (front) marks.mark(read_place(view ? [view] : []));
+	$: if (front && view) marks.mark({ chunk: view.id, modified: view.modified });
 
 	// In front is "the window is visible and focused", read at the moment it
 	// is asked: the page hears about it on the two events below, and a blur or
-	// a hidden tab that finds a mark still owed says it now, while it is
-	// honestly a place this device drew.
+	// a hidden tab that finds a read still owed says it now, while it is
+	// honestly a note this device had open in front.
 	function sync_front() {
 		const was = front;
 		front = in_front();
@@ -213,7 +215,7 @@
 	}
 
 	onMount(sync_front);
-	// Closing or leaving the note spends the mark now rather than losing it.
+	// Closing or leaving the note spends the read now rather than losing it.
 	onDestroy(() => marks.flush());
 
 	// Heal editor desync: if a diff got lost (lag, reconnect), the hash of

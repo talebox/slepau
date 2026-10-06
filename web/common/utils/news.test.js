@@ -1,13 +1,14 @@
 /**
  * The bold gear's rule, held without a browser (`utils/news.js`): an island
  * with anything unread wears it, and the weight is one number both surfaces
- * draw at.
+ * draw at. Every row answers for itself — the box's own `unread`, the one
+ * shape both islands' listings now share.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { BOLD, any_unread } from "./news.js";
+import { BOLD, any_unread, has_news } from "./news.js";
 
 const row = (id, unread) => ({ id, unread, title: id });
 
@@ -29,51 +30,27 @@ test("nothing unread, nothing said", () => {
 	assert.ok(!any_unread(undefined));
 	assert.ok(!any_unread("nope"));
 	assert.ok(!any_unread([{ id: "a" }, null]), "a row with no flag says nothing");
+	// Junk in the flag slot is not a new row either.
+	assert.ok(!any_unread([{ id: "a", unread: "nope" }]));
 });
 
-/** One note as chunk's `views/notes` draws it: `modified`, seconds. */
-const note = (id, modified) => ({ id, modified, title: id });
-
-test("chunk's rows answer against the member's own place", () => {
-	const rows = [note("c", 300), note("b", 200), note("a", 100)];
-	// A note past the place is news; a note at it is one the member was
-	// already shown (the place names the newest second they saw).
-	assert.ok(any_unread(rows, 100), "anything after the place is news");
-	assert.ok(any_unread(rows, 299), "…even one second of it");
-	assert.ok(!any_unread(rows, 300), "caught up is quiet — the gear clears");
-	assert.ok(!any_unread(rows, 999), "a place past them all is still quiet");
-	assert.ok(!any_unread([], 100), "no notes is no news");
-	assert.ok(!any_unread(null, 100));
-});
-
-test("a member who has never marked is told everything", () => {
-	// The box answers `{place: null}` for a mark never written
-	// (`slepau/chunk/src/db/mark.rs::DB::since` reads the same: everything is
-	// new). No note at all is still nothing to say.
-	assert.ok(any_unread([note("a", 1)], null), "a fresh install: every note is new");
-	assert.ok(!any_unread([], null), "…but an empty well says nothing");
-	assert.ok(!any_unread(null, null), "and no view is no news either");
-	// Junk in the `modified` slot is not a new note, and not a throw.
-	assert.ok(!any_unread([{ id: "a", modified: "nope" }], 5));
-	assert.ok(any_unread([{ id: "a", modified: "nope" }], null), "…while a never-marked member still has it");
-});
-
-test("the boundary is one rule, box and client alike", () => {
-	// The place names the newest second the member was shown; a note stamped
-	// in that very second is one they saw, not news — tavla's `unread` keeps
-	// the same rule, strictly after the watermark
-	// (`slepau/tavla/src/conversation/view.rs::unread`), and so does the
-	// box's own `GET /chunk/since` (`slepau/chunk/src/db/mark.rs::DB::since`
-	// compares strictly past; its Rust cell `a_note_at_the_mark_is_not_past_it`
-	// runs this same fixture through `DB::since`). One fixture, two readers,
-	// one rule: a change to either cannot pass unnoticed in the other. The
-	// price — a note in the mark's own second landing after the mark is taken
-	// does not bold the gear — is the mirror of the inclusive reading, which
-	// never converges.
-	assert.ok(!any_unread([note("at", 100)], 100), "a note at the place is seen");
+test("a row answers for itself, whoever folded the watermark in", () => {
+	// The boundary is the row's own id, not a second the client compares by:
+	// chunk's note rows (`views/notes`) and tavla's conversation rows
+	// (`conversations`) both arrive with the box's own flag
+	// (`slepau/tavla/src/conversation/view.rs::unread`,
+	// `slepau/chunk/src/db/mark.rs`), and the client reads that and nothing
+	// else. No `place` beside the list, no second argument.
+	assert.equal(has_news(row("a", true)), true);
+	assert.equal(has_news(row("a", false)), false);
+	assert.equal(has_news(row("a")), false, "an absent flag is quiet, not new");
+	assert.equal(has_news(null), false);
+	assert.equal(has_news(undefined), false);
+	// A parent row's flag means "this or anything below it", so a bold parent
+	// is news even when the parent's own words are old.
 	assert.ok(
-		any_unread([note("at", 100), note("past", 101)], 100),
-		"a note past it is news"
+		any_unread([{ id: "parent", unread: true }, { id: "others", unread: false }]),
+		"a parent with news below it is news"
 	);
 });
 
@@ -98,7 +75,7 @@ test("both surfaces draw the bold at the one number, from one reading", () => {
 	);
 	assert.equal((shell.match(/\{says\}/g) ?? []).length, 2, "hero and machine both take `says`");
 	// One expression, both islands, from the one seam — tavla's list and
-	// chunk's own mark alike.
+	// chunk's own listing alike.
 	assert.match(shell, /\$: says = \[/, "one list of names");
 	assert.match(shell, /\.\.\.\(\$unread \? \["tavla"\] : \[\]\)/, "tavla's news");
 	assert.match(shell, /\.\.\.\(\$chunk_unread \? \["chunk"\] : \[\]\)/, "chunk's news");
@@ -112,5 +89,8 @@ test("both surfaces draw the bold at the one number, from one reading", () => {
 		/import \{ any_unread \} from "@utils\/news"/,
 		"chunk folds with the one seam"
 	);
+	// …and the listing is the only thing it folds: no mark, no second number,
+	// no client-side watermark beside it.
+	assert.match(chunk_store, /export const unread\$ = derived\(notes\$, /);
 	assert.ok(BOLD > 1, "…and bold is heavier ink than the outline it repeats");
 });

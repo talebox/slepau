@@ -1,17 +1,17 @@
 /**
- * Marking the notes read, held without a browser (`read.js`): the in-front
+ * Marking a note read, held without a browser (`read.js`): the in-front
  * question (`docs/notes.md`, "What is new for me" — the app's own
- * visible-and-focused notion), **what a drawn list marks** (`read_place`: the
- * newest note drawn, never the box's newest), and the debounced single place
- * the scene writes. The clock is hand-wound, so a test says exactly what
- * happened when.
+ * visible-and-focused notion) and the debounced per-note mark the editor
+ * writes. **Opening a note writes one read; drawing a listing writes none** —
+ * opening a parent no longer raises the mark past every child. The clock is
+ * hand-wound, so a test says exactly what happened when.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
-import { create_marks, in_front, MARK_DELAY, read_place } from "./read.js"
+import { create_marks, in_front, MARK_DELAY } from "./read.js"
 
 /** Let the write promise (and its failure path) settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -36,21 +36,21 @@ function clock() {
 	}
 }
 
-/** A fake `/chunk/mark`: what was written, and whether it lands. */
+/** A fake `/chunk/read`: what was written, and whether it lands. */
 function box({ fails = false } = {}) {
 	const written = []
 	return {
 		written,
-		post: (place) => {
+		post: (read) => {
 			if (fails) return Promise.reject("offline")
-			written.push(place)
+			written.push(read)
 			return Promise.resolve()
 		},
 	}
 }
 
-/** One note as `views/notes` draws it. */
-const note = (id, modified) => ({ id, modified })
+/** The note the editor has open in front, as `pages/Edit.svelte` names it. */
+const read = (chunk, modified) => ({ chunk, modified })
 
 // ── In front is visible and focused ────────────────────────────────────
 test("in front is the app's own notion: the window is visible and focused", () => {
@@ -67,163 +67,168 @@ test("in front is the app's own notion: the window is visible and focused", () =
 	assert.ok(!in_front(null))
 })
 
-// ── What a read is a read of ───────────────────────────────────────────
-test("the mark is the newest note drawn, and nothing when nothing was drawn", () => {
-	// The list is newest-first, so the newest row drawn is the newest second
-	// the member has seen — the high-water `place` the box's `since` names.
-	assert.equal(read_place([note("c", 300), note("b", 200)]), 300)
-	assert.equal(read_place([note("b", 200)]), 200, "a shorter slice is a shorter place")
-	assert.equal(read_place([]), null, "nothing drawn, nothing marked")
-	assert.equal(read_place(null), null)
-	assert.equal(read_place("nope"), null)
-	// A place nobody can read is not a place this device writes.
-	assert.equal(read_place([{ id: "a" }, note("b", 5)]), 5)
-	assert.equal(read_place([{ id: "a", modified: "nope" }]), null)
-	// The newest wins wherever it stands (the list is the box's order, not
-	// this function's trust).
-	assert.equal(read_place([note("a", 1), note("c", 900), note("b", 2)]), 900)
-})
-
-// ── The place: debounced, highest wins, flushed on the way out ─────────
-test("a place waits, and writes once — a scroll that draws a page costs one write", async () => {
+// ── The read: one note, debounced, flushed on the way out ──────────────
+test("a read waits for the beat, and the note open in front writes once", async () => {
 	const c = clock()
 	const b = box()
 	const marks = create_marks({ post: b.post, set: c.set, clear: c.clear })
-	marks.mark(100)
-	marks.mark(200)
-	marks.mark(300)
-	assert.equal(c.waiting(), 1, "one timer, however many draws")
-	assert.deepEqual(b.written, [], "nothing yet")
+	marks.mark(read("babab_dabab", 300))
+	marks.mark(read("babab_dabab", 300)) // a re-render of the same note
+	assert.equal(c.waiting(), 1, "one timer, however many renders")
+	assert.deepEqual(b.written, [], "nothing yet — a read waits ~1 s")
 	c.wind()
 	await settle()
-	assert.deepEqual(b.written, [300], "the newest place, once")
-	assert.equal(marks.pending(), null, "and nothing left held")
+	assert.deepEqual(b.written, [read("babab_dabab", 300)], "the read, once")
+	assert.equal(marks.pending().size, 0, "and nothing left held")
+})
+
+test("each note keeps its own read, and the newest modified for it wins", async () => {
+	const c = clock()
+	const b = box()
+	const marks = create_marks({ post: b.post, set: c.set, clear: c.clear })
+	marks.mark(read("a", 100))
+	marks.mark(read("b", 250))
+	// An edit while the note is still open moves its `modified`: the newest is
+	// what the member has actually seen.
+	marks.mark(read("a", 500))
+	c.wind()
+	await settle()
+	assert.deepEqual(b.written, [read("a", 500), read("b", 250)], "one read per note")
 })
 
 test("the way out writes what is owed, and a flush with nothing owed writes nothing", async () => {
 	const c = clock()
 	const b = box()
 	const marks = create_marks({ post: b.post, set: c.set, clear: c.clear })
-	// A list drawn and left before the debounce fired: its place goes now.
-	marks.mark(100)
+	// A note opened and left before the debounce fired: its read goes now.
+	marks.mark(read("a", 100))
 	marks.flush()
 	await settle()
-	assert.deepEqual(b.written, [100])
+	assert.deepEqual(b.written, [read("a", 100)])
 	assert.equal(c.waiting(), 0, "the timer went with the write")
 	// Nothing owed: no write, and not an empty POST either.
 	marks.flush()
 	await settle()
-	assert.deepEqual(b.written, [100])
+	assert.deepEqual(b.written, [read("a", 100)])
 })
 
-test("a write that failed keeps its place, and the next one tries again", async () => {
+test("a write that failed keeps its read, and the next open tries again", async () => {
 	const c = clock()
 	let ok = false
 	const written = []
 	const marks = create_marks({
-		post: (place) => {
+		post: (r) => {
 			if (!ok) return Promise.reject("offline")
-			written.push(place)
+			written.push(r)
 			return Promise.resolve()
 		},
 		set: c.set,
 		clear: c.clear,
 	})
-	marks.mark(100)
+	marks.mark(read("a", 100))
 	c.wind()
 	await settle()
 	assert.deepEqual(written, [], "it did not land")
-	assert.equal(marks.pending(), 100, "a gear that stays bold is honest")
-	// The next draw (or the way out) writes the highest place owed.
+	assert.equal(marks.pending().get("a"), 100, "a mark that stays is honest")
+	// The next open (or the way out) writes what is owed.
 	ok = true
-	marks.mark(200)
+	marks.mark(read("a", 200))
 	c.wind()
 	await settle()
-	assert.deepEqual(written, [200])
-	assert.equal(marks.pending(), null)
+	assert.deepEqual(written, [read("a", 200)])
+	assert.equal(marks.pending().size, 0)
 })
 
-test("the place only ever rises, and one already taken is not written twice", async () => {
+test("a read already taken is not written twice, and a lower one cannot pull it back", async () => {
 	const c = clock()
 	const b = box()
 	const marks = create_marks({ post: b.post, set: c.set, clear: c.clear })
-	marks.mark(300)
+	marks.mark(read("a", 300))
 	c.wind()
 	await settle()
-	assert.deepEqual(b.written, [300])
-	// The same place again — a re-render, a resize, a resume — is nothing to
+	assert.deepEqual(b.written, [read("a", 300)])
+	// The same read again — a re-render, a resize, a resume — is nothing to
 	// say, and not even a timer.
-	marks.mark(300)
+	marks.mark(read("a", 300))
 	assert.equal(c.waiting(), 0)
-	// A lower place is a no-op: a note deleted under the member must not pull
-	// the mark backwards (the box refuses a rewind; this side never sends one).
-	marks.mark(100)
+	// A note whose view lags must not pull the read backwards.
+	marks.mark(read("a", 100))
 	assert.equal(c.waiting(), 0)
 	marks.flush()
 	await settle()
-	assert.deepEqual(b.written, [300])
-	// A higher place is a new mark.
-	marks.mark(400)
+	assert.deepEqual(b.written, [read("a", 300)])
+	// A higher `modified` for the same note is a new read.
+	marks.mark(read("a", 400))
 	c.wind()
 	await settle()
-	assert.deepEqual(b.written, [300, 400])
+	assert.deepEqual(b.written, [read("a", 300), read("a", 400)])
 })
 
 test("nothing to mark is no timer, and the delay is the second the doc names", () => {
 	const c = clock()
 	const b = box()
 	const marks = create_marks({ post: b.post, set: c.set, clear: c.clear })
-	marks.mark(null)
+	// A boot with no view, a note with no id, a `modified` nobody can read: no
+	// read this device may claim.
 	marks.mark(undefined)
+	marks.mark({})
+	marks.mark({ chunk: "", modified: 5 })
+	marks.mark({ chunk: null, modified: 5 })
+	marks.mark({ chunk: "a", modified: "nope" })
 	assert.equal(c.waiting(), 0)
 	assert.equal(MARK_DELAY, 1000)
 })
 
-// ── The wiring: where the mark is written, and why there ───────────────
-test("the pages that draw notes mark the newest row drawn, and only while in front", () => {
-	// The scene rides the pages that actually draw the notes the member reads:
-	// the well (its one level of children) and the editor (the note open in
-	// front). `Notes.svelte`, where it used to live, was imported but rendered
-	// by no route — the bug this shape guard now stands beside.
-	const scene = (page, where) => {
-		assert.match(page, /let front = in_front\(\)/, `${where}: front is read, never assumed`)
-		assert.match(
-			page,
-			/on:focus=\{sync_front\}\s+on:blur=\{sync_front\}/,
-			`${where}: focus and blur`
-		)
-		assert.match(
-			page,
-			/<svelte:document on:visibilitychange=\{sync_front\} \/>/,
-			`${where}: the tab going away`
-		)
-		assert.match(
-			page,
-			/onDestroy\(\(\) => marks\.flush\(\)\)/,
-			`${where}: spends the mark on the way out`
-		)
-	}
-	const well = readFileSync(new URL("./pages/Well.svelte", import.meta.url), "utf8")
-	scene(well, "Well.svelte")
-	assert.match(
-		well,
-		/\$: if \(front\) marks\.mark\(read_place\(drawn\)\)/,
-		"Well.svelte: the drawn children, gated by front"
-	)
+// ── The wiring: where the read is written, and why ─────────────────────
+test("the note open in front is the only read written: the editor, not a listing", () => {
+	// The editor is where a note is actually open in front, so it is the
+	// writer: this note, at the `modified` its view carries, gated by `front`.
 	const edit = readFileSync(new URL("./pages/Edit.svelte", import.meta.url), "utf8")
-	scene(edit, "Edit.svelte")
+	assert.match(edit, /let front = in_front\(\)/, "front is read, never assumed")
+	assert.match(edit, /on:focus=\{sync_front\}\s+on:blur=\{sync_front\}/, "focus and blur")
 	assert.match(
 		edit,
-		/\$: if \(front\) marks\.mark\(read_place\(view \? \[view\] : \[\]\)\)/,
-		"Edit.svelte: the note open in front"
+		/<svelte:document on:visibilitychange=\{sync_front\} \/>/,
+		"the tab going away"
 	)
-	const notes = readFileSync(new URL("./pages/Notes.svelte", import.meta.url), "utf8")
-	scene(notes, "Notes.svelte")
+	assert.match(edit, /onDestroy\(\(\) => marks\.flush\(\)\)/, "spends the read on the way out")
 	assert.match(
-		notes,
-		/\$: if \(front\) marks\.mark\(read_place\(chunks_slice\)\)/,
-		"Notes.svelte: the drawn slice, gated by front"
+		edit,
+		/\$: if \(front && view\) marks\.mark\(\{ chunk: view\.id, modified: view\.modified \}\)/,
+		"Edit.svelte: the note open in front, gated by front"
 	)
+
+	// **Listing is not reading.** The bug the owner ruled on: the well fed the
+	// mark the children it drew, so visiting a parent raised the mark past
+	// every child. Neither listing writes a read, nor even asks whether it is
+	// in front — the question only the editor's mark needs.
+	for (const page of ["Well.svelte", "Notes.svelte"]) {
+		const src = readFileSync(new URL(`./pages/${page}`, import.meta.url), "utf8")
+		assert.ok(!src.includes("marks.mark("), `${page} writes no read`)
+		assert.ok(!/read_place|in_front/.test(src), `${page} does not consult in front`)
+		assert.ok(
+			!/import \{[^}]*\bmarks\b[^}]*\} from "\.\.\/store"/.test(src),
+			`${page} does not import the mark`
+		)
+	}
+})
+
+// ── The signal: a bold item for news at or below it ────────────────────
+test("a card or crumb with news below it is drawn bold, in the house's one word", () => {
+	// The owner asked it plainly: *will the parents shown in the well be bolded
+	// … if there's any unseen children?* — yes, now that opening the parent no
+	// longer clears it. **Bold is the same word the gear uses for new**
+	// (`@utils/news`): the item's own title, a heavier line, never a dot or a
+	// badge beside it. `BOLD` itself is the gear's stroke number; in text the
+	// word is `font-weight`, and an item without news is not raised at all.
+	const well = readFileSync(new URL("./pages/Well.svelte", import.meta.url), "utf8")
+	assert.match(well, /import \{ has_news \} from "@utils\/news"/, "the one reading")
+	assert.match(well, /class:unread=\{has_news\(parent\)\}/, "the crumb item")
+	assert.match(well, /\.breadcrumb \.unread \{\s*font-weight: bold;?\s*\}/);
+	const card = readFileSync(new URL("./comps/ChunkCard.svelte", import.meta.url), "utf8")
+	assert.match(card, /import \{ has_news \} from "@utils\/news"/, "the one reading")
+	assert.match(card, /class:unread=\{has_news\(chunk\)\}/, "the card")
+	assert.match(card, /\.chunk\.unread \.title \{\s*font-weight: bold;?\s*\}/);
 })
 
 test("the flat notes page grows its slice from the island's own scroller", () => {
@@ -261,7 +266,7 @@ test("the flat notes page grows its slice from the island's own scroller", () =>
 })
 
 test("a ping for the member's own mark re-asks it, and never ticks the gear", () => {
-	// The box pings `views/mark` at the member's own devices when their place
+	// The box pings `views/mark` at the member's own devices when their mark
 	// moves elsewhere (`slepau/chunk/src/ends.rs::mark_post`). The page re-asks
 	// the held view — the same road tavla's `on_message` takes for any ping —
 	// and the ping is declared quiet, because a read is not a save.
@@ -274,16 +279,17 @@ test("the one way out is the door tavla's own read already takes", () => {
 	const store = readFileSync(new URL("./store.js", import.meta.url), "utf8")
 	assert.match(
 		store,
-		/fetchJson\("\/chunk\/mark", \{ body: \{ place \}, quiet: true \}\)/,
+		/fetchJson\("\/chunk\/read", \{ body: \{ chunk, modified \}, quiet: true \}\)/,
 		"a read rides `quiet`, so it never ticks the gear"
 	)
 	// **One reading**: home's gear and the island's surface take chunk's news
-	// from `unread$`, folded by the one seam, so they cannot disagree.
-	assert.match(store, /export const unread\$ = derived\(\[notes\$, mark\$\]/)
-	assert.match(store, /any_unread\(\$notes, \$mark\?\.place \?\? null\)/)
+	// from `unread$`, folded from the listing's own per-row `unread` — no mark,
+	// no second number, no client-side watermark beside it.
+	assert.match(store, /export const unread\$ = derived\(notes\$, \(\$notes\) =>/)
+	assert.match(store, /any_unread\(\$notes\)/)
 })
 
-// ── The pages the mark may ride on ────────────────────────────────
+// ── The pages the read may ride on ────────────────────────────────
 /** `Name → specifier` for the relative `.svelte` imports in `src`. Aliased
  *  specifiers (`@comps/…`) are left to the bundler, which the chain does not
  *  need: a mounted wrapper is a page's own neighbour. */
@@ -315,17 +321,17 @@ const walk = (dir) => {
 }
 
 /**
- * **A mark call is only a read if the island mounts the call site.** The bug
- * this pins: the scene sat in `pages/Notes.svelte`, which `Views.svelte`
- * imported but rendered by no route — so `marks.mark(...)` never ran and the
- * member's place was never written (`views/mark` answered `{place: null}` for
- * ever, and `@utils/news::any_unread` read that as "everything is new"). The
- * pages the island mounts are what `Views.svelte` renders — a
- * `<Route component={X}>` or a `<X />` in its own template — resolved through
- * its `import`s, the chain followed onward one import at a time for a route
- * that mounts a wrapper rather than a page.
+ * **A read call is only a read if the island mounts the call site.** The bug
+ * this pins, one shape over: the scene once sat in `pages/Notes.svelte`, which
+ * `Views.svelte` imported but rendered by no route — so `marks.mark(...)` never
+ * ran and no read was ever written. The rule is now sharper still: the only
+ * page that writes a read is the editor, and the island mounts it. The pages
+ * the island mounts are what `Views.svelte` renders — a `<Route component={X}>`
+ * or a `<X />` in its own template — resolved through its `import`s, the chain
+ * followed onward one import at a time for a route that mounts a wrapper rather
+ * than a page.
  */
-test("every page that marks is a page the island mounts", () => {
+test("the one page that writes a read is a page the island mounts", () => {
 	const app = fileURLToPath(new URL("./", import.meta.url)) // web/apps/chunk/
 	// web/, trailing slash and all
 	const web = fileURLToPath(new URL("../../", import.meta.url))
@@ -348,22 +354,17 @@ test("every page that marks is a page the island mounts", () => {
 	const marking = walk(`${app}pages`).filter((file) =>
 		readFileSync(file, "utf8").includes("marks.mark(")
 	)
-	// **The cell that would have caught the bug**: no mark call lives in a page
-	// the island never mounts.
+	// The editor, and only the editor.
 	assert.deepEqual(
-		marking.map(rel).filter((file) => !mounted.has(`${web}${file}`)),
-		[],
-		"a page that calls marks.mark( but no route mounts — its mark can never run"
+		marking.map(rel),
+		["apps/chunk/pages/Edit.svelte"],
+		"the note open in front is the only writer"
 	)
-	// …and the scan must see the call sites it exists for, or a renamed method
-	// would let it pass by seeing nothing.
-	for (const file of [
-		"apps/chunk/pages/Notes.svelte",
-		"apps/chunk/pages/Well.svelte",
-		"apps/chunk/pages/Edit.svelte",
-	])
-		assert.ok(marking.map(rel).includes(file), `${file} calls marks.mark(`)
-	assert.ok(marking.length >= 3, `the scan found ${marking.length} marks.mark call sites`)
+	// …and the island mounts it, or its read can never run.
+	assert.ok(
+		mounted.has(`${web}apps/chunk/pages/Edit.svelte`),
+		"a page that calls marks.mark( but no route mounts — its read can never run"
+	)
 })
 
 /** The route paths `Views.svelte` declares, relative to the island's BASE */
@@ -374,7 +375,7 @@ const views_routes = () => {
 
 /**
  * **A drawer row that navigates at a path no route declares is a button that
- * goes nowhere** — the same class as the mark call on an unmounted page. The
+ * goes nowhere** — the same class as the read call on an unmounted page. The
  * drawer is chunk's own nav, so every `navigate(at("…"))` in it must land on a
  * route `Views.svelte` declares. The trailing slashes differ on purpose
  * (`/well/` against `/conflicts`), so the compare is by the path's first

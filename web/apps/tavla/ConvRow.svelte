@@ -21,7 +21,7 @@
 	 */
 	import { when } from "./lib/time.js"
 	import { chat_face } from "./lib/face.js"
-	import FaceStack from "./FaceStack.svelte"
+	import FaceStack from "@comps/FaceStack.svelte"
 	import LyraMark from "./LyraMark.svelte"
 
 	export let conv

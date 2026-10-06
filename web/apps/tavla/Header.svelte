@@ -32,7 +32,7 @@
 	import Effort from "./Effort.svelte"
 	import LyraMark from "./LyraMark.svelte"
 	import RefusalMark from "./RefusalMark.svelte"
-	import FaceStack from "./FaceStack.svelte"
+	import FaceStack from "@comps/FaceStack.svelte"
 
 	/** Is selection mode on, and how many messages it holds? (`App.svelte`.) */
 	export let selecting = false

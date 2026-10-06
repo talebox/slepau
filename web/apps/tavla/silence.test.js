@@ -188,7 +188,7 @@ test("a room's row wears all of its people, a person's their own face", () => {
 	// hands it `size={18}`). A pair is not a row of its own
 	// (`lib/rooms.js::people_rows`: it stands as the person's row), so a stack in
 	// the drawer is a group by construction.
-	assert.match(row, /import FaceStack from "\.\/FaceStack\.svelte"/, "the stack is one component")
+	assert.match(row, /import FaceStack from "@comps\/FaceStack\.svelte"/, "the stack is one component")
 	assert.match(
 		conv_row,
 		/\{:else if faces\.length\}\n\t\t<FaceStack \{faces\} last=\{conv\.last\?\.author\} \/>/,
@@ -200,7 +200,7 @@ test("a room's row wears all of its people, a person's their own face", () => {
 		/faces=\{faces_of\(others\(r\.conv\.members, \$me\$\), \$people\$\.list\)\}/,
 		"and they are the room's members, in the box's order"
 	)
-	const stack = readFileSync(new URL("./FaceStack.svelte", import.meta.url), "utf8")
+	const stack = readFileSync(new URL("../../common/comps/FaceStack.svelte", import.meta.url), "utf8")
 	assert.match(stack, /export let size = 22/, "a row's discs are a row's own size")
 	assert.match(stack, /export let most = 3/, "a drawer row's leading slot holds three")
 	// **Whoever spoke last leads** (the owner's ask, 2026-09-28: *order top/bottom

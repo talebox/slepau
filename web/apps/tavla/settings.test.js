@@ -123,7 +123,7 @@ test("the header says who in faces, never in words", () => {
 	// discs say at a glance); the words go, prop and all — and the row of faces
 	// itself is **one component** (`FaceStack.svelte`), worn by the header's line
 	// and by a drawer row's leading slot, so a group reads the same everywhere.
-	const stack = read("./FaceStack.svelte")
+	const stack = read("../../common/comps/FaceStack.svelte")
 	assert.match(stack, /export let faces = \[\]/, "the row is handed faces")
 	assert.ok(!/export let names/.test(stack), "and no list of names")
 	assert.ok(!/class="who"|\{names\}/.test(stack), "no line of them drawn, in markup or button")

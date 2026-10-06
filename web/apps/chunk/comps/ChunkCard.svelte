@@ -8,7 +8,11 @@
 	import { has_news } from "@utils/news";
 	import { freshness } from "./freshness";
 
-	import UserPhotos from "./UserPhotos.svelte";
+	import FaceStack from "@comps/FaceStack.svelte";
+	import { public_level } from "@comps/public.js";
+	import { user_data } from "../store";
+	import { user_claims } from "@stores/user";
+	import { photo_first, share_users } from "./faces";
 	import PendingCheck from "./PendingCheck.svelte";
 	export let chunk;
 	export let selected = false,
@@ -41,6 +45,17 @@
 	}
 	$: update(modified);
 	onDestroy(() => clearTimeout(clear));
+
+	// The people this note is with, besides you (`faces.js`): a steady, name-sorted
+	// order — a note is not a room, so there is no speaker and no `last`. `public`
+	// is not among them; it is the mark the stack wears first
+	// (`common/comps/public.js`).
+	$: faces = photo_first(
+		user_data.get_photos(
+			share_users(chunk?.props?.access, chunk?.owner, user_claims.user)
+		)
+	);
+	$: shared_public = public_level(chunk?.props?.access);
 </script>
 
 <div
@@ -98,37 +113,15 @@
 	</div>
 	<div class="bottom-tags">
 		<slot name="bottom-tags" />
-		{#if chunk?.props?.access?.length}
-			<div class="photos">
-				<UserPhotos {chunk} />
-			</div>
-		{/if}
-		{#if chunk?.access}
-			<div class="tag icon">
-				{#if chunk.access === "Read"}
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8M1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"
-						/>
-						<path
-							d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5M4.5 8a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0"
-						/>
-					</svg>
-				{:else if chunk.access === "Write"}
-					<svg fill="currentColor" viewBox="0 0 16 16" style="padding:2px">
-						<path
-							d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168l10-10zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325z"
-						/>
-					</svg>
-				{:else if chunk.access === "Admin"}
-					<svg fill="currentColor" viewBox="0 0 16 16">
-						<path
-							d="M0 8a4 4 0 0 1 7.465-2H14a.5.5 0 0 1 .354.146l1.5 1.5a.5.5 0 0 1 0 .708l-1.5 1.5a.5.5 0 0 1-.708 0L13 9.207l-.646.647a.5.5 0 0 1-.708 0L11 9.207l-.646.647a.5.5 0 0 1-.708 0L9 9.207l-.646.647A.5.5 0 0 1 8 10h-.535A4 4 0 0 1 0 8m4-3a3 3 0 1 0 2.712 4.285A.5.5 0 0 1 7.163 9h.63l.853-.854a.5.5 0 0 1 .708 0l.646.647.646-.647a.5.5 0 0 1 .708 0l.646.647.646-.647a.5.5 0 0 1 .708 0l.646.647.793-.793-1-1h-6.63a.5.5 0 0 1-.451-.285A3 3 0 0 0 4 5"
-						/>
-						<path d="M4 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0" />
-					</svg>
-				{/if}
-			</div>
+		<!-- **The people, in the house's own stack** (`FaceStack.svelte`), inside
+		     the card's own corner. A note shared with `public` wears the stack's
+		     own mark, first; **no permission is shown at all** — the eye, the
+		     pencil and the key are gone (the owner's ruling, 2026-10-06).
+		     **What comes next here** is the owner's later ask — *other ways to
+		     show more information visually without clutter*: a mark for whose
+		     device this is, or how fresh the write, would stand in this corner. -->
+		{#if faces.length || shared_public}
+			<FaceStack {faces} public_access={shared_public} most={6} />
 		{/if}
 		<!-- The age used to sit here as an unlabeled code (`4 d`, `2.4 M`).
 		     The card's edge carries it now (`--fresh`), and the sentence stays
@@ -202,7 +195,6 @@
 		flex-direction: column;
 		position: absolute;
 		/* overflow-x: hidden; */
-		background: var(--background);
 	}
 
 	/* @media (hover: hover) and (pointer: fine) {
@@ -214,49 +206,24 @@
 			}
 		}
 	} */
+	/* **The alarms keep their plate; the corner does not** (the owner's ruling,
+	   2026-10-06): the conflict and staged marks are states you must see, but the
+	   bottom corner stands on the card's own ground now — its old
+	   `--background` plate was a hole under a `--background-alt` card, part of
+	   why the corner read as ugly. The faces are always read, not dimmed until
+	   a hover. */
 	.top-tags {
 		right: 0;
 		top: 0;
 		border-bottom-left-radius: 0.7em;
+		background: var(--background);
 	}
 	.bottom-tags {
 		right: 0;
 		bottom: 0;
 		border-top-left-radius: 0.7em;
-		opacity: 0.5;
-		transition: opacity 200ms;
-	}
-	.chunk:hover .bottom-tags {
-		opacity: 1;
-	}
-	@media (hover: hover) and (pointer: fine) {
-		.bottom-tags {
-			opacity: 0.2;
-		}
-		.chunk:hover .bottom-tags {
-			opacity: 1;
-		}
 	}
 
-	.photos,
-	.tag {
-		display: flex;
-		justify-content: center;
-		align-items: center;
-		--size: 45px;
-		width: var(--size);
-		height: var(--size);
-	}
-	.photos {
-		flex-wrap: wrap;
-		position: absolute;
-		gap: 2px;
-		right: 2px;
-		top: calc(var(--size) * -1 - 2px);
-	}
-	.tag.icon {
-		padding: 8px;
-	}
 	/* The age, said rather than shown: the edge already carries it, the
 	   `title` repeats it at the pointer, and this is what a screen reader
 	   gets. The standard clip recipe — a node a person never sees. */

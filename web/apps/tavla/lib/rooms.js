@@ -524,24 +524,13 @@ export const faces_of = (members = [], roster = []) =>
 	members.map((user) => face_of(user, roster))
 
 /**
- * **The room's faces, the one who spoke last first** (the owner's ask,
- * 2026-09-28: *order top/bottom by whoever messaged last, animating their
- * position when a new message is sent and the order changes*). The stack reads
- * newest-first: the face of whoever just said something leads it, and the rest
- * stand as the box has them.
- *
- * `last_author` is the newest message's own author (`Summary.last.author`, §3)
- * — a **name**, so the box's own answers leave the order alone: an assistant
- * node is the box's (`ConversationNode::author`), and hers is not a face in the
- * room. The same goes for an empty room, a name the roster does not know, and a
- * name nobody in this room wears — nobody spoke, so nobody leads.
+ * **The room's faces, the one who spoke last first** — now a pure rule the
+ * shared stack needs wherever it stands, so it lives in
+ * `common/comps/face_order.js` and is read back here by name (the same move
+ * this module already makes for `@utils/identity`). Tavla's own cells
+ * (`rooms.test.js`) pin the order through this re-export.
  */
-export function spoken_last(faces = [], last_author = "") {
-	const who = String(last_author ?? "").trim()
-	const at = (Array.isArray(faces) ? faces : []).findIndex((face) => face?.user === who)
-	if (!who || at <= 0) return faces
-	return [faces[at], ...faces.slice(0, at), ...faces.slice(at + 1)]
-}
+export { spoken_last } from "../../../common/comps/face_order.js"
 
 /**
  * **The people a screen can tick**: the household's roster, you out — and

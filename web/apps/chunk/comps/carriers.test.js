@@ -76,6 +76,67 @@ test("the edge's hairline fades with the same value the well sorts by", () => {
 	assert.match(css, /\.chunk\.staged \{[\s\S]*?outline: 2px dotted/)
 })
 
+// ── the corner: the people, no permission, inside the card ──────────────
+
+test("the card draws no permission glyph and reads no level", () => {
+	// The owner's ruling (2026-10-06): *lets remove the permission ugly eye
+	// icon, no permission on the card.* The eye, the pencil and the key are
+	// gone, the plate they sat in is gone, and the card no longer reads a level
+	// at all — `chunk.access` has no reader left in this file.
+	const src = src_of("./ChunkCard.svelte")
+	const markup = markup_of(src)
+	assert.ok(!/class="tag icon"/.test(src), "the permission plate is gone")
+	assert.ok(!/chunk\??\.access/.test(src), "the card reads no level")
+	assert.ok(!/viewBox="0 0 16 16"/.test(markup), "no hand-rolled permission svg")
+	for (const [glyph, path] of [
+		["eye", "M16 8s-3-5.5-8-5.5S0 8 0 8"],
+		["pencil", "M12.146.146a.5.5 0 0 1 .708 0l3 3"],
+		["key", "M0 8a4 4 0 0 1 7.465-2H14"],
+	])
+		assert.ok(!src.includes(path), `the ${glyph}'s path is gone`)
+})
+
+test("the card's corner is the house's face stack, inside the card", () => {
+	const src = src_of("./ChunkCard.svelte")
+	const markup = markup_of(src)
+	assert.match(src, /import FaceStack from "@comps\/FaceStack\.svelte"/, "the shared stack")
+	assert.match(
+		markup,
+		/\{#if faces\.length \|\| shared_public\}\s*<FaceStack \{faces\} public_access=\{shared_public\} most=\{6\} \/>/,
+		"the corner draws the people and the public mark, six deep"
+	)
+	// The card's people are a steady list, never ordered by a speaker.
+	assert.match(src, /share_users\(chunk\?\.props\?\.access, chunk\?\.owner, user_claims\.user\)/)
+	assert.ok(!/spoken_last|\.last\b/.test(markup), "a note is not a room: no speaker order")
+	const css = style_of(src)
+	// The 45px box that hung outside the card is gone …
+	assert.ok(!/--size: 45px/.test(css), "no 45px plate")
+	assert.ok(!/top: calc\(/.test(css), "nothing hangs above the card")
+	assert.ok(!/\.photos\b/.test(css), "and no wrapping disc box")
+	// … the stack stands in the card's own bottom corner …
+	assert.match(
+		css,
+		/\.bottom-tags \{\s*right: 0;\s*bottom: 0;\s*border-top-left-radius: 0\.7em;\s*\}/,
+		"position and shape only"
+	)
+	// … on the card's own ground, not a plate of its own (the alarms keep theirs).
+	assert.match(
+		css,
+		/\.top-tags \{\s*right: 0;\s*top: 0;\s*border-bottom-left-radius: 0\.7em;\s*background: var\(--background\);\s*\}/
+	)
+})
+
+test("the corner shows the public mark, never public as a person", () => {
+	// A note shared publicly reads its level off the access list and hands the
+	// stack the mark; a note that is not public hands it `""`, and no mark is
+	// drawn. `public` never reaches the faces (below).
+	const card = src_of("./ChunkCard.svelte")
+	assert.match(card, /public_level\(chunk\?\.props\?\.access\)/)
+	assert.match(card, /public_access=\{shared_public\}/)
+	const faces = src_of("./faces.js")
+	assert.match(faces, /user !== "public"/, "public is never one of the people")
+})
+
 // ── row 5: an empty well is one ghost card ──────────────────────────────
 
 test("the empty well says nothing in words — the ghost card is the door", () => {

@@ -299,7 +299,7 @@ covers = [
 	"common/src/push.rs:a_wake_carries_no_body_at_all",
 	"common/src/push.rs:admins_resolve_to_the_admins_and_nobody_else",
 	"common/src/push.rs:a_named_audience_resolves_to_that_persons_devices_and_stops_there",
-	"common/src/push.rs:a_chatty_endpoint_still_rings_at_the_cap",
+	"common/src/push.rs:a_burst_is_one_wake_after_it_settles",
 	"common/src/push.rs:a_dead_distributor_costs_nothing_but_the_wake",
 	"common/src/push.rs:an_unaddressed_ping_is_a_nudge_and_wakes_nobody",
 	"slepau/auth/src/push.rs",

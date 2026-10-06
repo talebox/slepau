@@ -54,6 +54,7 @@
 	import { honesty_status } from "@utils/honesty";
 	import { login } from "@utils/utils";
 	import { unread } from "../tavla/store/views.js";
+import { unread as chunk_unread } from "../chunk/store.js";
 
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;
@@ -77,8 +78,19 @@
 	 * taken at the store's own `store/views.js` seam and not through the app's
 	 * facade: the facade is the island's front (rooms, turns, trays), and this
 	 * is one view.
+	 *
+	 * **Chunk joined the same way** (`apps/chunk/store.js::unread$`): its notes
+	 * list and the member's own place (`views/mark`) are folded by
+	 * `@utils/news::any_unread` — one function, one notion of "has news", two
+	 * box shapes — so home's gear and chunk's own page cannot disagree, and
+	 * reading the notes anywhere clears the gear everywhere (the box's mark,
+	 * never a local cache). One connection more, for the same reason tavla's
+	 * costs one.
 	 */
-	$: says = $unread ? ["tavla"] : [];
+	$: says = [
+		...($unread ? ["tavla"] : []),
+		...($chunk_unread ? ["chunk"] : []),
+	];
 
 	/**
 	 * The family this screen belongs to, by its spoken name — the record's

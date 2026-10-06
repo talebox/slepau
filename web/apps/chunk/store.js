@@ -1,8 +1,9 @@
 /**
  * App specific store
  */
-import { writable, get } from "svelte/store"
+import { writable, derived, get } from "svelte/store"
 import { fetchJson, fetchE } from "@utils/network"
+import { any_unread } from "@utils/news"
 import { applyDiff } from "@utils/utils"
 import { setStatus } from "@stores/status"
 import { report } from "@stores/chrome"
@@ -14,6 +15,7 @@ import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
 import { receipt_of, receipts_add, restore_path } from "./pages/history.js"
 import { is_transient } from "./pages/autosave.js"
+import { create_marks } from "./read.js"
 
 class ChunkDB extends SocketDB {
 	constructor() {
@@ -22,6 +24,17 @@ class ChunkDB extends SocketDB {
 		// cache. In a browser there is no bridge, `make_socket` is undefined,
 		// and SocketDB uses the real WebSocket exactly as before.
 		super("/chunk/stream", make_socket)
+		/**
+		 * A mark moving is a *read*, and a read does not tick the chrome's gear
+		 * (`@stores/socket`'s `quiet_resources`; the owner's ask, 2026-09-28:
+		 * *don't tick the gear for seen req/responses — the user didn't actually
+		 * do anything other than open the chat*). The box pings `views/mark` at
+		 * the member's own devices when their place moves
+		 * (`slepau/chunk/src/ends.rs::mark_post`), which is how the other device's
+		 * gear clears — nothing happened there, so nothing turns. The refetch is
+		 * untouched: a quiet ping still re-asks the view (`on_message`).
+		 */
+		this.quiet_resources = ["views/mark"]
 	}
 
 	/**
@@ -100,6 +113,13 @@ class ChunkDB extends SocketDB {
 		if (m.resource && !m.value) {
 			if (m.resource === CHUNK.chunks) {
 				this.maybe_request_views()
+			} else {
+				// Any other bare ping is the box saying one held view moved —
+				// today `views/mark`, when the member's own place is written
+				// elsewhere (`ends.rs::mark_post`) — so re-ask exactly that one.
+				// A `chunks` ping above is different: the lists are
+				// server-computed and re-sorted, so every held view is re-asked.
+				this.maybe_request_update(m.resource)
 			}
 		}
 
@@ -234,6 +254,51 @@ export const watch_conflicts = () => conflicts$.subscribe((v) => {
 			})
 	}
 	conflict_ids = ids
+})
+
+// ── The news, and the member's own place (`docs/notes.md`) ──────────
+/**
+ * **The notes an island already holds, and how far the member has read.**
+ *
+ * `notes$` is the notes page's own list — the box's, newest first, each row
+ * carrying its `modified` second. `mark$` is the member's **own place**
+ * (`views/mark`), one number the box keeps beside the notes so a phone and a
+ * laptop that share a login share one reading (`slepau/chunk/src/db/mark.rs`).
+ * Neither opens a connection on its own: a store starts asking when something
+ * listens (`@stores/socket`), and the shell is the listener that matters —
+ * home's gear imports `unread$` below and the whole of "chunk has news"
+ * comes from these two views, never a second request and never a local cache.
+ */
+export const notes$ = db.subscribeTo("views/notes", { init_with: [] })
+/** `undefined` until the box answers, so a gear waits rather than guessing; a
+ *  box that answers `{place: null}` is a member who has never marked, and every
+ *  note is new to them. */
+export const mark$ = db.subscribeTo(CHUNK.view_mark, { init_with: undefined })
+/**
+ * **Has the member something new in chunk?** — the one reading home's gear and
+ * the island's own surface take (`@utils/news::any_unread`). A never-answered
+ * mark is nothing to say (a gear that bolds because a fetch failed is a gear
+ * that lies); a `null` place makes every note new. Cross-device clearing falls
+ * out of this and not a cache: reading the notes on the desktop writes the
+ * box's mark, the box pings the member's own devices (`ends.rs::mark_post`),
+ * and the phone re-asks `views/mark` and goes quiet in the same breath.
+ */
+export const unread$ = derived([notes$, mark$], ([$notes, $mark]) =>
+	$mark === undefined ? false : any_unread($notes, $mark?.place ?? null)
+)
+
+/**
+ * **Writing down that the member has looked** — the client half of the place
+ * (`docs/notes.md`, "What is new for me"). A `POST /chunk/mark {place}` over
+ * the same door every write uses, `quiet` so a read never ticks the gear
+ * (`@utils/network`: *the user didn't actually do anything other than open the
+ * chat*). The scene that decides *when* lives in `read.js`; this is the one way
+ * out, and it is the path tavla's `/seen` already takes inside the app (the
+ * bridge's `fetch`, `app/src/bridge.js`).
+ */
+export const marks = create_marks({
+	post: (place) =>
+		fetchJson("/chunk/mark", { body: { place }, quiet: true }),
 })
 
 /**

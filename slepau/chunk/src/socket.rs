@@ -153,6 +153,13 @@ common::resources! {
 		ViewWell = "views/well/{root?}" (Read),
 		/// The graph, same two shapes.
 		ViewGraph = "views/graph/{root?}" (Read),
+		/// **This member's own mark** — how far they have read
+		/// (`docs/notes.md`, "What is new for me"). One number, the member's
+		/// alone: it comes off the caller's own claims and no other view reads
+		/// it. A client folds it against the `modified` stamps in `views/notes`,
+		/// so home's gear clears without a second read of the listing; the door
+		/// is `GET /chunk/since`'s own truth, answered live.
+		ViewMark = "views/mark" (Read),
 		/// A view with no name, or a name there is no view for.
 		Views = "views/{name?}" (Refused),
 		/// This member's claims, with their note counts folded in.
@@ -206,6 +213,7 @@ mod table {
 			("views/well/babab_dabab", Chunk::ViewWell),
 			("views/graph", Chunk::ViewGraph),
 			("views/graph/babab_dabab", Chunk::ViewGraph),
+			("views/mark", Chunk::ViewMark),
 			("user", Chunk::User),
 			("sealed", Chunk::Sealed),
 			("union/pickup", Chunk::UnionPickup),
@@ -603,6 +611,13 @@ fn dispatch(
 		Chunk::ViewTrash => Ok(Some((&json!(db::read(db).trash(user))).into())),
 		Chunk::ViewWell => Ok(Some((&get_subtree(root_id(&hit)?, ViewType::Well)).into())),
 		Chunk::ViewGraph => Ok(Some((&get_subtree(root_id(&hit)?, ViewType::Graph)).into())),
+		// **The member's own mark** — how far they have read, and nothing else.
+		// `null` when they have never marked, which every reader takes as
+		// "everything is new", exactly as `GET /chunk/since` does
+		// (`db/mark.rs::DB::since`). A whole second of this box's clock
+		// (`db/mark.rs`'s compromise), handed over so a client can fold it
+		// against its own notes rather than ask for the listing a second time.
+		Chunk::ViewMark => Ok(Some((&json!({"place": db::read(db).marked(user)})).into())),
 		Chunk::Views => Err("View needs a name".into()),
 
 		Chunk::User => {
@@ -3104,6 +3119,35 @@ mod tests {
 			.unwrap()
 			.unwrap();
 		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
+	}
+
+	/// **The member's own mark, over the socket** — one number, and only
+	/// theirs. A member who has never marked is answered `null`, which the
+	/// client reads as "everything is new" (`docs/notes.md`, "What is new
+	/// for me").
+	#[test]
+	fn views_mark_is_the_members_own() {
+		let (db, ctx, _rx) = test_setup();
+		let r = dispatch(msg("views/mark"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r)["place"], Value::Null, "nothing marked yet");
+
+		db.wlock().mark("john", 100);
+		let r = dispatch(msg("views/mark"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r)["place"], 100, "the place john wrote");
+
+		// Anna's page reads her own, never john's.
+		let r = dispatch(msg("views/mark"), &ctx, &db, &user("poca"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			value_json(&r)["place"],
+			Value::Null,
+			"a mark is only its own"
+		);
 	}
 
 	#[test]

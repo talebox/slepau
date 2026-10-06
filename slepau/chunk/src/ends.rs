@@ -573,8 +573,18 @@ pub struct MarkAck {
 /// rendered as often as it likes. The mark is the member's own — it comes
 /// off the caller's own claims — and a rewind never moves it. Answers
 /// `{place, moved}`, the place now held.
+///
+/// **A move pings the member's own devices and nobody else's**, exactly as
+/// tavla's `/seen` does (`slepau/tavla/src/ends.rs::post_seen`): a read state
+/// is nobody else's business, so [`Chunk::ViewMark`](crate::socket::Chunk::ViewMark)
+/// is re-requested on the phone the moment the laptop finishes reading —
+/// cross-device clearing out of the box's own derivation, never a local
+/// cache. `author` names the member, so the pusher leaves their own endpoint
+/// alone (`common::push::news`): a read is not news a device needs woken for.
+/// A no-op writes nothing and pings nobody.
 pub async fn mark_post(
 	State(db): State<LockedAtomic<DB>>,
+	State(resource_tx): State<ResourceSender>,
 	Extension(user_claims): Extension<UserClaims>,
 	Json(body): Json<MarkIn>,
 ) -> Result<impl IntoResponse, DbError> {
@@ -584,6 +594,16 @@ pub async fn mark_post(
 	let mut db = db::write(&db);
 	let moved = db.mark(&user_claims.user, body.place);
 	let place = db.marked(&user_claims.user).unwrap_or(0);
+	drop(db);
+	if moved {
+		let users: HashSet<String> = [user_claims.user.clone()].into_iter().collect();
+		resource_tx
+			.send(authored(
+				ResourceMessage::from(("views/mark", users)),
+				&user_claims.user,
+			))
+			.ok();
+	}
 	Ok(Json(MarkAck { place, moved }))
 }
 
@@ -674,8 +694,18 @@ mod tests {
 	}
 
 	async fn mark_of(db: &LockedAtomic<DB>, place: u64) -> serde_json::Value {
+		let (tx, _rx) = tokio::sync::broadcast::channel(8);
+		mark_of_with(db, place, tx).await
+	}
+
+	async fn mark_of_with(
+		db: &LockedAtomic<DB>,
+		place: u64,
+		tx: common::socket::ResourceSender,
+	) -> serde_json::Value {
 		let r = mark_post(
 			State(db.clone()),
+			State(tx),
 			Extension(user("john")),
 			Json(MarkIn { place }),
 		)
@@ -686,6 +716,36 @@ mod tests {
 			.await
 			.unwrap();
 		serde_json::from_slice(&body).unwrap()
+	}
+
+	/// **A mark that moves pings the member's own devices, and nobody else's**
+	/// — the road cross-device clearing takes (`docs/notes.md`, "What is new
+	/// for me"): the other device re-requests `views/mark`, folds the new
+	/// place against its notes, and the gear goes quiet. `author` names the
+	/// member so the pusher leaves their own endpoint alone; a no-op pings
+	/// nobody.
+	#[tokio::test]
+	async fn a_mark_that_moves_pings_the_members_own_devices() {
+		let (db, _shared, _private) = test_setup();
+		let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+
+		mark_of_with(&db, 100, tx.clone()).await;
+		let ping = rx.try_recv().expect("a move pings");
+		assert_eq!(ping.message.resource, "views/mark");
+		assert_eq!(
+			ping.users,
+			Some(["john".to_string()].into_iter().collect()),
+			"the member's own devices, never the room"
+		);
+		assert_eq!(
+			ping.author.as_deref(),
+			Some("john"),
+			"a read is not their wake"
+		);
+
+		// The same place again is a no-op: no fact, no ping.
+		mark_of_with(&db, 100, tx.clone()).await;
+		assert!(rx.try_recv().is_err(), "a no-op pings nobody");
 	}
 
 	fn ids_of(seen: &serde_json::Value) -> Vec<String> {

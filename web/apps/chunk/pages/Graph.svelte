@@ -107,11 +107,18 @@
 	<!-- The graph's corner is the gear's: a receipt drops below it -->
 	<Receipts drop />
 	{#each nodes_flat as node (node.id)}
+		<!-- `out:slide|local`, the trash's rule (`Trash.svelte`): the nodes land
+		     *after* the page is on screen (`views/graph` is asked for on mount), so a
+		     bidirectional slide unfolded every one of them on arrival (measured: 16
+		     of 48 frames with the tallest node under its full height) — and a plain
+		     `out:` would hold this page's DOM while the next one mounts over the
+		     nodes sliding away. A node whose data went is the block's own removal,
+		     so that one still slides. -->
 		<div
 			class="node"
 			class:selected={selected?.includes(node.id)}
 			class:selectable={!!selected && node.id}
-			transition:slide
+			out:slide|local
 			animate:flip={{ duration: 500 }}
 			style={`left: calc(50% ${offset_to_em(
 				node.o[0]

@@ -206,9 +206,18 @@
 			</span>
 		</div>
 	{:else}
+		<!-- `out:slide|local`, for the trash's two reasons (`Trash.svelte`): the
+		     cards land *after* the page is on screen (`views/conflicts` arrives over
+		     the socket), so a bidirectional slide unfolded the whole inbox on every
+		     visit — and a plain `out:` would slide the pile out over the page already
+		     mounting beside it, because Svelte holds this page's DOM until its outros
+		     finish. A pile the reader resolves is the block's own leaving, so that
+		     one still slides. The two panels a card opens below are the reader's own
+		     clicks: they keep their `transition:`, with `|local` so an open panel
+		     does not hold this page either. -->
 		{#each groups as group (group.key)}
 			{@const busy = working === group.key}
-			<div class="entry" transition:slide>
+			<div class="entry" out:slide|local>
 				<button class="head fr fac" on:click={() => toggle_group(group)}>
 					<span class="name">{card_name(group)}</span>
 					<span class="detail">{copies_line(group.copies.length)}</span>
@@ -240,7 +249,7 @@
 				</div>
 
 				{#if open_group === group.key}
-					<div class="copies" transition:slide>
+					<div class="copies" transition:slide|local>
 						<p class="detail">{group_line(group.copies.length)}</p>
 						{#each group.copies as c (c.id)}
 							<div class="copy">
@@ -250,7 +259,7 @@
 								</button>
 
 								{#if open_copy === c.id}
-									<div class="panel" transition:slide>
+									<div class="panel" transition:slide|local>
 										{#if values[c.id] === undefined || (group.original && values[group.original] === undefined)}
 											<p class="detail">Reading…</p>
 										{:else}

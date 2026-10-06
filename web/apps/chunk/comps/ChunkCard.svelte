@@ -12,7 +12,7 @@
 	import { public_level } from "@comps/public.js";
 	import { user_data } from "../store";
 	import { user_claims } from "@stores/user";
-	import { photo_first, share_users } from "./faces";
+	import { owner_face } from "./faces";
 	import PendingCheck from "./PendingCheck.svelte";
 	export let chunk;
 	export let selected = false,
@@ -46,14 +46,14 @@
 	$: update(modified);
 	onDestroy(() => clearTimeout(clear));
 
-	// The people this note is with, besides you (`faces.js`): a steady, name-sorted
-	// order — a note is not a room, so there is no speaker and no `last`. `public`
-	// is not among them; it is the mark the stack wears first
-	// (`common/comps/public.js`).
-	$: faces = photo_first(
-		user_data.get_photos(
-			share_users(chunk?.props?.access, chunk?.owner, user_claims.user)
-		)
+	// The corner's one glance (the owner's ruling, 2026-10-06): **whose note
+	// this is** — the owner's face, and none when the owner is you
+	// (`faces.js`::owner_face). The photo is the box's
+	// (`user_data.get_photos`), so a real face still leads. Who *else* can see
+	// the note, with their rings and levels, is `ChunkDetails`'s list, one tap
+	// away — not a corner's.
+	$: faces = user_data.get_photos(
+		owner_face(chunk?.owner, user_claims.user).map((f) => f.user)
 	);
 	$: shared_public = public_level(chunk?.props?.access);
 </script>
@@ -115,15 +115,18 @@
 	</div>
 	<div class="bottom-tags">
 		<slot name="bottom-tags" />
-		<!-- **The people, in the house's own stack** (`FaceStack.svelte`), inside
-		     the card's own corner. A note shared with `public` wears the stack's
-		     own mark, first; **no permission is shown at all** — the eye, the
-		     pencil and the key are gone (the owner's ruling, 2026-10-06).
-		     **What comes next here** is the owner's later ask — *other ways to
-		     show more information visually without clutter*: a mark for whose
-		     device this is, or how fresh the write, would stand in this corner. -->
+		<!-- **Whose note this is**, in the house's own stack (`FaceStack.svelte`),
+		     inside the card's own corner: the owner's one face, and none when it
+		     is your own note (`faces.js`::owner_face). A note shared with
+		     `public` wears the stack's own mark, first; the full list of who can
+		     see it is `ChunkDetails`'s panel, one tap away. **No permission is
+		     shown at all** — the eye, the pencil and the key are gone (the
+		     owner's ruling, 2026-10-06). **What comes next here** is the owner's
+		     later ask — *other ways to show more information visually without
+		     clutter*: a mark for whose device this is, or how fresh the write,
+		     would stand in this corner. -->
 		{#if faces.length || shared_public}
-			<FaceStack {faces} public_access={shared_public} most={6} />
+			<FaceStack {faces} public_access={shared_public} />
 		{/if}
 		<!-- The age used to sit here as an unlabeled code (`4 d`, `2.4 M`).
 		     The card's edge carries it now (`--fresh`), and the sentence stays

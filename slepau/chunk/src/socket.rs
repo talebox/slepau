@@ -3148,14 +3148,15 @@ mod tests {
 		assert_eq!(value_json(&r).as_array().unwrap().len(), 0);
 	}
 
-	/// **A `views/notes` row names its note.** A listing that does not name its
-	/// rows is not a listing — and this row already pays for a `body` excerpt,
-	/// so it read the note and then refused the one string that says what it is
-	/// called. The title rides in `props`, beside the people a card's corner
-	/// draws (`views_notes_carries_its_people` below); the row is otherwise what
-	/// it always was: the short excerpt, `modified`, `unread`, and neither
-	/// `value_hash` (a client is not writing this row back) nor `props_dynamic`
-	/// (the folded `modified` a well needs).
+	/// **A `views/notes` row names its note and its owner.** A listing that does
+	/// not name its rows is not a listing — and this row already pays for a
+	/// `body` excerpt, so it read the note and then refused the one string that
+	/// says what it is called. The title rides in `props`, beside the people a
+	/// card's corner draws (`views_notes_carries_its_people` below); the row is
+	/// otherwise what it always was: the short excerpt, `modified`, `unread`,
+	/// its `owner` (the card's corner says *whose note this is*,
+	/// `comps/faces.js`), and neither `value_hash` (a client is not writing this
+	/// row back) nor `props_dynamic` (the folded `modified` a well needs).
 	///
 	/// A value whose line 1 is no heading has no fields at all — no title to
 	/// carry, and the card draws none. That shape predates the title and is
@@ -3185,6 +3186,7 @@ mod tests {
 		};
 
 		let note = row(id);
+		assert_eq!(note["owner"], "john", "the row names the note's owner");
 		assert_eq!(note["props"]["title"], "Notes", "the row names its note");
 		assert_eq!(note["body"], "", "the seeded note's body, as an excerpt");
 		assert!(note["modified"].is_u64(), "modified still rides the row");
@@ -3200,16 +3202,17 @@ mod tests {
 	}
 
 	/// **A `views/notes` row carries the people its corner draws.** The card's
-	/// corner is a face stack read off `props.access` (`ChunkCard.svelte` via
-	/// `comps/faces.js`), and this arm used to carry the title alone — so a note
-	/// shared with anyone but its owner drew an empty corner (the owner,
+	/// corner says *whose note this is* — the owner's one face, read off
+	/// `owner` (`ChunkCard.svelte` via `comps/faces.js`) — and the shares only
+	/// feed its `public` mark, but this arm once carried the title alone, so a
+	/// note shared with anyone but its owner drew an empty corner (the owner,
 	/// 2026-10-06: *how come no faces show up in Notes view?*). The shares ride
 	/// in the very shape a well's row carries them (`dbchunk.rs::extract`, the
 	/// *expanded* list: `w` implies `r`), so the web reads them unchanged
-	/// (`common/comps/public.js`, `faces.js`). A `public` share rides with them
-	/// — that is how the corner knows to draw its mark, and why the mark is not
-	/// mangled into a face — and a note with no `share:` line carries no
-	/// `access` at all, leaving the corner the owner alone.
+	/// (`common/comps/public.js`). A `public` share rides with them — that is
+	/// how the corner knows to draw its mark, and why the mark is not mangled
+	/// into a face — and a note with no `share:` line carries no `access` at
+	/// all.
 	#[test]
 	fn views_notes_carries_its_people() {
 		let (db, ctx, _rx) = test_setup();
@@ -3274,7 +3277,7 @@ mod tests {
 		);
 		assert!(
 			private["props"].get("access").is_none(),
-			"no shares, no access key — the corner holds the owner alone"
+			"no shares, no access key — the corner names the owner alone"
 		);
 	}
 

@@ -89,15 +89,17 @@ test("the stack wears the public mark first, and it is a drawing not a person", 
 test("the stack ranks its own discs, and cannot outrank a screen", () => {
 	// The discs carry a per-disc `z-index` so the lead face paints whole over
 	// the ones behind it (`FaceStack.svelte`), and a flex item's z-index counts
-	// wherever the stack sits. A note card passes `most={6}`, so a card face can
-	// rank 3–6 — over chunk's editor, whose container is `z-index: 2`
-	// (`apps/chunk/pages/Edit.svelte`), and over the field editor the owner was
-	// typing in at `z-index: 5` (`apps/chunk/comps/FieldEditor.svelte`) — which
-	// is the face he saw inside the editor (owner, 2026-10-06: *I literally saw
-	// the face from the Well BEHIND the editor show up inside the editor*; it
-	// moved when the access list changed, because that changes `shown.length`).
-	// The row must open a stacking context of its own, so no number a card sets
-	// can outrank a screen — this one or any screen added after it.
+	// wherever the stack sits. A room's faces can rank as high as its own
+	// `most` (the header's four), and a stack in a grid can paint over a screen
+	// added after it — the face the owner saw inside the editor (owner,
+	// 2026-10-06: *I literally saw the face from the Well BEHIND the editor
+	// show up inside the editor*; it moved when the access list changed,
+	// because that changes `shown.length`) over chunk's editor
+	// (`apps/chunk/pages/Edit.svelte`, whose container is `z-index: 2`) and the
+	// field editor he was typing in (`apps/chunk/comps/FieldEditor.svelte`,
+	// `z-index: 5`). The row must open a stacking context of its own, so no
+	// number a stack sets can outrank a screen — this one or any screen added
+	// after it.
 	const stack = read("./FaceStack.svelte")
 	assert.match(
 		stack,

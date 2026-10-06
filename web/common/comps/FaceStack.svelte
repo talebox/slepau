@@ -26,9 +26,10 @@
 	 * **One component, three placements**: the chat header's own line
 	 * (`Header.svelte`, `size={18}`), a drawer row's leading slot
 	 * (`ConvRow.svelte`, the row's own 22px discs), and a note card's corner
-	 * (`apps/chunk/comps/ChunkCard.svelte`, `most={6}`) — so a group reads the
-	 * same at the top of the pane, on the left, and on the note itself. A note
-	 * shared with `public` wears **one mark of its own** (`PublicMark.svelte`)
+	 * (`apps/chunk/comps/ChunkCard.svelte`, the owner's one face) — so a group
+	 * reads the same at the top of the pane, on the left, and on the note
+	 * itself. A note shared with `public` wears **one mark of its own**
+	 * (`PublicMark.svelte`)
 	 * that stands **in the row's own rhythm** (the owner's ask, 2026-10-06:
 	 * *don't separate the public icon from the faces, it should be intertwined
 	 * with them*): the same size family, the same overlap step, first — one
@@ -63,7 +64,8 @@
 	export let size = 22
 	/** How many discs before the rest is a count: a drawer row's leading slot
 	 *  holds three, the header's longer line one more, and a note card's corner
-	 *  six (`apps/chunk/comps/ChunkCard.svelte`). */
+	 *  is the owner's one face, which passes no `most`
+	 *  (`apps/chunk/comps/ChunkCard.svelte`). */
 	export let most = 3
 	/** **`public` is not a person** (`public.js`): where a note is shared with
 	 *  the special user `public`, this is the level it holds and the stack wears
@@ -135,9 +137,10 @@
 		/* **The discs' ranking is the stack's own business** (the owner,
 		   2026-10-06: *I literally saw the face from the Well BEHIND the editor
 		   show up inside the editor*). Each disc's `z-index` is a flex item's, so
-		   it counts wherever the stack sits — and a note card passes `most={6}`,
-		   so a card face can rank 3–6 and paint over a screen (`Edit.svelte`'s
-		   container is `z-index: 2`, `FieldEditor.svelte` is `5`). A stacking
+		   it counts wherever the stack sits — and a room's own `most` can rank
+		   its faces up to four (the header), so a face can paint over a screen
+		   (`Edit.svelte`'s container is `z-index: 2`, `FieldEditor.svelte` is
+		   `5`). A stacking
 		   context here scopes those numbers to the row: the discs still paint
 		   over each other in their order, and no card can outrank a screen added
 		   after them. `isolation` over `position: relative; z-index: 0` because

@@ -264,6 +264,15 @@ the setting alone, no width turns it off. What every screen opens unless you
 ask for the textarea is the field editor: a title input, one chip row, and a
 body that takes emoji and media like the raw door always could.
 
+The editor is an **overlay, not a route**: it opens over whichever screen you
+are on, and its address is a query on that same page — `?edit=<id>`, the
+note's id. Opening and closing are history moves of their own, so Back closes
+the editor and lands where you were and Forward reopens it, and a reload of
+that URL comes back with the page **and** the editor open on the note
+(`web/apps/chunk/pages/edit_url.js`). The query, not a path, because the
+editor also opens from the well's root (`/well/`), where the path names no
+note while `/well/<id>` means the note's own page.
+
 That is honest because **the body is the note's body**: `(image/<id>)`,
 `(video/<id>)`, `(audio/<id>)` and `/kurji/<id>` are body text, and the server
 splices the fields into the note that is there — the same words land exactly

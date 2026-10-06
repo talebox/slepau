@@ -1,13 +1,15 @@
 <script>
+	import { onMount } from "svelte";
 	import { at } from "../base";
-	import { Router, Route, navigate } from "routing";
+	import { Router, Route, navigate, globalHistory } from "routing";
 	import Notes from "./Notes.svelte";
 	import Edit from "./Edit.svelte";
 	import Well from "./Well.svelte";
 	import Drawer from "../comps/Drawer.svelte";
 	import Status from "@comps/Status.svelte";
 	import Graph from "./Graph.svelte";
-	import { db } from "../store";
+	import { db, editing_id$ } from "../store";
+	import { watch_edit_url } from "./edit_url.js";
 	import { get } from "svelte/store";
 	import Calendar from "./Calendar.svelte";
 	import Alarms from "./Alarms.svelte";
@@ -28,6 +30,12 @@
 	// $: if (user?.user === "public") {
 	// 	navigate("/login", { replace: true });
 	// }
+	// The editor's address (`./edit_url.js`): the overlay's open state and the
+	// `?edit=<id>` query follow one another for the island's life, so a reload
+	// comes back on the note. Mounted here, with the island's other furniture,
+	// because this component lives across every screen the overlay does.
+	onMount(() => watch_edit_url(globalHistory, editing_id$));
+
 	export let location;
 	$: {
 		// The app's root has no view of its own — land on the well.

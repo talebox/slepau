@@ -1107,6 +1107,25 @@ const drop_one = (target) => {
 const a_turn = () => new Promise((resume) => setTimeout(resume, 0))
 
 /**
+ * Paste one file into the editor, as a screenshot from the clipboard
+ * arrives. The `paste` event bubbles from whichever control has the writer's
+ * caret, so the door is the container's own listener — the field editor's
+ * body carries none.
+ */
+const paste_one = (target, files = [{}]) => {
+	const container = target.nodes().find((n) => has_class(n, "container"))
+	assert.ok(container, "the editor's plate is on screen")
+	const event = {
+		type: "paste",
+		clipboardData: { files },
+		preventDefault() {},
+		stopPropagation() {},
+	}
+	for (const handler of container.listeners.get("paste") ?? [])
+		handler.call(container, event)
+}
+
+/**
  * **The emoji follows the caret; an embed does not.** The media write used to
  * follow the caret too, so choosing an image with the title (a note's *name*)
  * focused wrote `(image/<id>)` into the name — nobody's intent, and the
@@ -1150,6 +1169,32 @@ test("one image over a body selection writes the route into the body", async () 
 
 	assert.equal(body.value, expected, "the route replaces the body's selection")
 	assert.equal(title.value, "Trip", "and the name is untouched")
+	component.$destroy()
+})
+
+/**
+ * **A pasted screenshot reaches the field door.** The raw textarea has its
+ * own `paste` binding and always could; the field editor's body had none, so
+ * the owner's *"I can't paste charts or files in the notes? it just pastes
+ * the id?"* (2026-10-06) was the field door silently letting the browser try
+ * to paste bytes into a text control. The same road a drop takes —
+ * `add_media_from_files` → the rule — now answers a paste wherever the caret
+ * is.
+ */
+test("a pasted file reaches the field door's body", async () => {
+	const { component, target } = await open_ID(false)
+	const body = target.nodes().find((n) => n.tag === "textarea")
+	const before = body.value
+
+	paste_one(target)
+	await a_turn()
+	await tick()
+
+	assert.equal(
+		body.value,
+		`${before}(image/abcd_efgh_ijkl_mnop)`,
+		"the pasted file's embed lands in the field door's body",
+	)
 	component.$destroy()
 })
 

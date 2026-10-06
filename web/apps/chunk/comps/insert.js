@@ -36,10 +36,11 @@
  *
  * The **kind** comes from the box (`meta.probe.kind`, the probed
  * `SourceKind` — `slepau/kurji/src/db/probe.rs`), read through
- * `common/utils/media.js`'s `kind_of`, which also falls back to the mime when
- * no probe rides the record. The mime alone is never the word: kurji's own
- * docs warn that it can be *lying* (an svg uploaded as `text/plain`,
- * `SourceKind::mime_family`), so the file's **extension is the tie-break** —
+ * `common/utils/media.js`'s `kind_of`, which falls back to the mime the way
+ * the box's own `SourceKind::from_mime` does when no probe rides the record.
+ * A mime is no word on its own — kurji's own docs warn it can be *lying* (an
+ * svg uploaded as `text/plain`, `SourceKind::mime_family`) — so the file's
+ * **extension is the tie-break** wherever the kind is silent or wrong:
  * `.svg` is a picture, `.csv`/`.tsv` a table, `.mmd`/`.mermaid` a diagram,
  * whatever the mime says. CSV/TSV and mermaid are kinds no `SourceKind`
  * carries at all, so their name is the only honest signal.
@@ -172,10 +173,10 @@ const fence_of = (text, lang = "") => {
 	return `${ticks}${lang}\n${body}\n${ticks}`;
 };
 
-/** One CSV/TSV record's cells, a `"` grouping one field (a `""` inside is a
- *  literal quote). `null` for a record whose quote never closes — a quoted
- *  newline, which a GFM cell cannot hold — so the caller keeps the file its
- *  own link rather than guess a table. */
+/** One CSV/TSV record's cells, a `"` at a field's start grouping it (a
+ *  `""` inside is a literal quote). `null` for a record whose quote never
+ *  closes — a quoted newline, which a GFM cell cannot hold — so the caller
+ *  keeps the file its own link rather than guess a table. */
 const cells_of = (line, delim) => {
 	const out = [];
 	let cur = "";
@@ -235,6 +236,9 @@ const fence_for_text = (text, bytes, lang) => {
 	return fence_of(text, lang);
 };
 
+/** Could these bytes be words a fence can hold? `text/*`, an
+ *  `application/*` words format, or one of [`TEXT_EXT`]'s names — the mime
+ *  the box stored, the file's own name second. */
 const textish = (name, mime) =>
 	TEXT_MIME.test(mime) ||
 	APP_TEXT_MIME.has(mime) ||

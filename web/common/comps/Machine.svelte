@@ -199,8 +199,15 @@
 	/** how fast the corner flight travels, px of path per second — clamped so
 	 * a phone's short trip still reads and a desktop's long one doesn't drag.
 	 * The inspection era's 600 is over: the launcher is a door, and the rack —
-	 * home's way back — should be under the thumb quickly. */
-	const SPEED = 1200;
+	 * home's way back — should be under the thumb quickly.
+	 *
+	 * 1200 → 2400, and the clamp with it: the owner asked for *the corner gear
+	 * hiding so the inset gear shows up* to be faster, and the cross-fade alone
+	 * (`FADE`) was not what he watched — the flight is where the gear leaves the
+	 * corner and appears on the rack, so **the trip is what he named**. Halved
+	 * end to end; the floor keeps a short hop from being a cut and the ceiling
+	 * keeps a long one from dragging. */
+	const SPEED = 2400;
 	/** how long a mount that never announces may hold the screen, s */
 	const LOST = 4;
 	const frac = (x) => ((x % 1) + 1) % 1;
@@ -605,7 +612,7 @@
 		// frozen `ent` keeps them there while the group's opacity goes
 	}
 
-	const dur_of = (len) => Math.max(0.4, Math.min(1.2, len / SPEED));
+	const dur_of = (len) => Math.max(0.2, Math.min(0.7, len / SPEED));
 
 	/** the trip's clock: three phases — roll to the corner, standstill
 	 *  transform, roll from the corner — each leg eased in-out (zero velocity
@@ -617,7 +624,13 @@
 	 *  `tr_done` is reset here so every fresh trip — and every mid-flight
 	 *  reversal, which re-enters `tempo` — re-runs the transform's handoff
 	 *  (`dphi` on open, `plan_fix` on close) exactly once. */
-	const FADE = 0.2;
+	/** Owner, 2026-10-06: *speed up the animation of the corner gear hiding so
+	 *  the inset gear shows up (both those animations)*. This is that beat and
+	 *  no other: the corner's gear cross-fading out while the rack's fades in,
+	 *  a 0.2s handoff that read as the corner gear standing there waiting for
+	 *  the rack's to arrive. `SPEED` — how fast the flight itself travels — is
+	 *  his to move too, and is not part of this. */
+	const FADE = 0.12;
 	function tempo(f) {
 		f.tr_done = false;
 		if (reduce.matches) {

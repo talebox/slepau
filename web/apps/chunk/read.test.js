@@ -445,19 +445,18 @@ test("every drawer row names a route the island declares", () => {
 		[],
 		"a drawer row navigates at a path no route declares — a button that goes nowhere"
 	)
-	// …and the scan must see the rows it exists for, or a renamed call would let
-	// it pass by seeing nothing.
-	for (const target of [
-		"/notes/",
-		"/clock/",
-		"/table/",
-		"/well/",
-		"/conflicts",
-		"/graph/",
-		"/trash",
-	])
-		assert.ok(targets.includes(target), `the scan saw navigate(at("${target}"))`)
-	assert.ok(heads.size >= 9, `the scan read ${heads.size} route heads`)
+	// **Which rows the drawer carries, and how many, is the owner's UI call**
+	// (`/clock/` and `/table/` are his to keep or drop, and no cell here names
+	// one), so the only thing asserted about the scan is that it can *see*: the
+	// island declares routes at all, and every `navigate(at(…)` the drawer
+	// writes was read — a row whose target is not a literal path fails loudly
+	// instead of passing by being invisible.
+	assert.ok(heads.size > 0, "the scan read the island's own routes")
+	assert.equal(
+		targets.length,
+		[...drawer.matchAll(/navigate\(at\(/g)].length,
+		"every `navigate(at(…` in the drawer was read"
+	)
 })
 
 test("the well's three doors are buttons, and the compiler has nothing to say", () => {

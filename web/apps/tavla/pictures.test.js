@@ -50,6 +50,10 @@ test("a picture's src, and the record behind it", () => {
 		["/kurji/abc?raw=true", "abc"],
 		// The browser hands `img.src` back absolutized: the host is not the id's.
 		["http://127.0.0.1:8000/kurji/abc?type=image/webp&max=1000_2", "abc"],
+		// A referenced library video's still — what `find_photos` hands a clip's
+		// row (`slepau/tavla/src/tools/find_photos.rs::VIDEO_STILL`) — names the
+		// record too, so the tap opens its player like the band's own tile.
+		["/kurji/abc?type=image/webp&max=1000_2&ss=1", "abc"],
 		// Not records: a chart the box rendered, a foreign picture, a blob still
 		// on its way up (`store/tray.js`).
 		["/tavla/charts/tapil_javad.svg", null],

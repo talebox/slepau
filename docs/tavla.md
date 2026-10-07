@@ -261,7 +261,12 @@ store and one host (`lib/gallery.js`, `Gallery.svelte`, mounted once by
 `App.svelte`) is the one stage, however many places draw a picture: a tile of
 what was sent (`MediaBand.svelte`), a picture she wrote into her own words —
 `![creepy duck](/kurji/kohuf_…)`, which is what `gen_image` tells her to do, and
-what she does — or a picture a call made, in the ledger (`Work.svelte`). A card
+what she does — or a picture a call made, in the ledger (`Work.svelte`). **A
+referenced library video draws its first frame the same way**: `find_photos`
+hands a video row the still kurji pre-warms (`?ss=1`, the embed's own poster
+route — a bare `/kurji/<id>` is the mp4 an `<img>` cannot draw), so her
+`![…](url)` draws a frame instead of the filename it drew before (the owner's
+report, 2026-10-07), and the tap opens the same player. A card
 stays a plain link to the record: a pdf's reader is the browser.
 
 **And no mark stands over a picture** (the owner's ruling, 2026-10-04: *each media

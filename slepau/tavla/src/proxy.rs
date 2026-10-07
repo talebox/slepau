@@ -161,7 +161,7 @@ fn system_prompt_from(
 - Short answers by default; expand only when detail is requested or required.
 
 # Tools
-- The household's photos: `find_photos` finds the user's own from a description; `tell_librarian` remembers what they say about them (or sets a date) — only when they ask you to."#
+- The household's photos and videos: `find_photos` finds the user's own from a description (embed a hit's `url` to show it — a video's is its first frame); `tell_librarian` remembers what they say about them (or sets a date) — only when they ask you to."#
 	);
 
 	let rules = rules.trim();

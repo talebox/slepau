@@ -8,7 +8,8 @@
 	What we replaced is the *chrome* — a bar that differs per browser, per
 	platform and per theme, and that we cannot style at all. Ours is one row,
 	drawn in the house's own ink: play/pause, the strip (`Scrub.svelte`, the
-	only timeline now), the clock (`time_readout`), mute, volume, full screen.
+	only timeline now), the clock (`time_readout`), mute, volume, full screen —
+	and on a narrow screen it is two, the strip on a line of its own.
 
 	Three manners matter, and none of them is decoration:
 
@@ -23,10 +24,14 @@
 	  full screen at all, both get a sentence over the picture — a button that
 	  does nothing is the bug, and the raw reason stays a `title` away.
 
-	A phone is its own case again: the row is a finger tall (44px), the volume
-	slider steps aside (the hardware has it), and full screen is the one road
-	Safari gives an element — the video's, where Apple's own player takes over
-	and ours stands down (`fullscreen_of`).
+	A small screen is its own case again: the row is a finger tall (44px), the
+	volume slider steps aside (a phone has the hardware's, and on a narrow
+	window it is the widest thing in the line), and **the strip takes a line of
+	its own** — under 40em the marks sat shoulder to shoulder with the timeline
+	and left a 100px strip on a phone's width, a timeline nobody can aim at
+	(the owner's report, 2026-10-07). Full screen is the one road Safari gives
+	an element — the video's, where Apple's own player takes over and ours
+	stands down (`fullscreen_of`).
 -->
 <script>
 	import { duration_pretty, fullscreen_of, time_readout } from "@utils/media";
@@ -397,7 +402,7 @@
 		border-radius: 999px;
 	}
 
-	/* The row: everything the native bar had, drawn in one line. */
+	/* The row: everything the native bar had, drawn in one line on a desk. */
 	.row {
 		display: flex;
 		align-items: center;
@@ -409,7 +414,8 @@
 	/* The strip takes what is left — the widest thing in the row on purpose:
 	   a timeline is what a hand reaches for most. `align-self` is explicit
 	   because the marks are centred, and a centred line would leave the strip
-	   at its own (empty) height. */
+	   at its own (empty) height. On a small screen it takes the whole of a
+	   line — below. */
 	.row :global(.bar) {
 		flex: 1;
 		min-width: 0;
@@ -484,7 +490,36 @@
 		border-radius: 50%;
 		background: currentColor;
 	}
-	/* A phone has the hardware's volume, and a thumb's room is the marks'. */
+	/* **A small screen gives the strip a line of its own** (the owner's report,
+	   2026-10-07: the marks left the finger no room to seek). Below this line
+	   the one-line row leaves the strip less than half the width — 100px of a
+	   9:19 timeline on a 412 phone — so the strip takes the whole line (`order`
+	   first, `flex-basis: 100%`) and the marks drop under it, a finger tall,
+	   play at one end and the sound and full-screen marks at the other. The
+	   desk the row was drawn for is wider than 40em and keeps its one line. */
+	@media (max-width: 40em) {
+		.row {
+			flex-wrap: wrap;
+		}
+		.row :global(.bar) {
+			order: -1;
+			flex-basis: 100%;
+		}
+		/* The clock takes the room between the corner marks, so it sits on the
+		   line's own centre. */
+		.clock {
+			flex: 1;
+			text-align: center;
+		}
+	}
+	/* The volume slider steps aside where there is no room for it: a phone has
+	   the hardware's, and on a narrow window it would take the strip's line. */
+	@media (pointer: coarse), (max-width: 40em) {
+		.vol {
+			display: none;
+		}
+	}
+	/* A phone's marks are a finger tall, and its clock a touch smaller. */
 	@media (pointer: coarse) {
 		.mark {
 			width: 44px;
@@ -492,9 +527,6 @@
 		}
 		.clock {
 			font-size: 0.8em;
-		}
-		.vol {
-			display: none;
 		}
 	}
 </style>

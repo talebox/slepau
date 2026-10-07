@@ -9,9 +9,9 @@
  * The bar is the room's own language (`apps/kurji/Ingest.svelte`,
  * `docs/ingest_status.md` §4b): files on top, bytes below, each lane filling
  * left→right against its own total — the count against the batch's announced
- * whole (`batch_upload`'s `total`, stamped on every event, because the
- * in-flight file is in neither `done` nor `left`), the bytes against the
- * batch's sum. The run card draws a box's counts and this one draws the
+ * whole (`batch_upload`'s `total`, stamped when the queue opens and never
+ * recomputed from the counters), the bytes against the batch's sum. The run
+ * card draws a box's counts and this one draws the
  * browser's own upload — both through the same two-lane shape
  * (`{frac, label}` per lane, `bar_of`'s in `apps/kurji/ingest.js`),
  * because a drop and an ingest are one wait with two voices. It also holds
@@ -70,15 +70,18 @@ const lane = (n, plan, word) =>
  * fields the run row wears, so the two cards draw through one bar.
  *
  * `done` is what **landed**, against `total` — the batch's announced whole,
- * stamped on every event so the denominator never shrinks while a file is in
- * flight (the queue splices the in-flight file out before awaiting it, so
- * `done + left` is short by one exactly then). A failed file never lands,
- * so its lane honestly stops short of its end. An absent or zero `total` is
- * no denominator: the lane says the count alone, never a sum dressed up as a
- * whole. Bytes are `landed` (the completed files' own sizes, accumulated by
- * the caller as each upload resolves) plus the file in flight's `loaded`; an
- * event that only reports a file finished (no `progress`) still moves the
- * lane. `plan` is the batch's own byte total up front: `{bytes, landed}`.
+ * stamped when the queue opens so the denominator never shrinks under the
+ * crossing files. That whole, not `done + left + failed`: the sum is derived
+ * from the counters, and a second drop joining the running batch
+ * (`utils.js`'s `UPLOADS[key]`) runs it past the plan the queue opened with.
+ * A failed file never lands, so its lane honestly stops short of its end. An
+ * absent or zero `total` is no denominator: the lane says the count alone,
+ * never a sum dressed up as a whole. Bytes are `landed` (the completed
+ * files' own sizes, accumulated by the caller as each upload resolves) plus
+ * `progress.loaded` — what the pool has on the wire, every crossing file's
+ * bytes so far; an event that only reports a file finished (no `progress`)
+ * still moves the lane. `plan` is the batch's own byte total up front:
+ * `{bytes, landed}`.
  */
 export const upload_row = (event, plan = {}) => {
 	const { done = 0, total, progress } = event ?? {}

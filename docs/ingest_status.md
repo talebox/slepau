@@ -141,7 +141,11 @@ axis height, so the room keeps one bar language
   reads `landed / announced`: `batch_upload` stamps the batch's whole (the
   same number `X-Batch-Files` carries) on every status event, so the
   denominator never shrinks — a failed file leaves it whole, and the files
-  lane honestly stops short at `2 / 3`.
+  lane honestly stops short at `2 / 3`. *(2026-10-07: `batch_upload` now
+  keeps `UPLOAD_POOL` files in flight and counts the crossing ones in
+  `left`, so that old sum is exact for a plain batch — the announced whole
+  still stands, because a second drop joining the same queue runs the sum
+  past the plan it opened with.)*
 - **Everything else is optional** — a click-through to the receipt, a
   "crossing" shade, a stalled line — only where it falls out of data already
   in hand. This is a minimal status in the UI: "the bar is the whole ask", and

@@ -6,7 +6,7 @@
 	 * upload's **own** progress, client-side — no box round trip, no
 	 * endpoint. The row is `common/utils/uploads.js`'s `upload_row`: files
 	 * landed over the batch's whole count, bytes landed (the files that
-	 * crossed plus the one in flight's loaded) over the batch's own total.
+	 * crossed plus what the pool has on the wire) over the batch's own total.
 	 *
 	 * It owns no state, exactly like the ingest card: the notification stack
 	 * holds it by the batch's own id and updates it in place, and the card

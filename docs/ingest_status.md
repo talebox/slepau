@@ -263,11 +263,13 @@ unchanged — `stopped`/`done` are what a row *says* while listed.
   cache. A pre-upgrade id-only entry still reads, as unowned (`""`) and
   unclaimable: no authenticated caller is that owner.
 - **The browser's own drop announces it too**: `web/common/stores/media.ts`'s
-  `plan_headers` stamps the two numbers on every file of a `post_many` drop,
-  and the drop door (`slepau/kurji/src/ends.rs`'s `media_post`) keeps them
+  `plan_headers` stamps the two numbers on every file of a `post_many` drop —
+  a drop of one file included, because the web has no single-file upload door
+  (2026-10-06) — and the drop door
+  (`slepau/kurji/src/ends.rs`'s `media_post`) keeps them
   with the run the same first-sight way the ingest doors do — one helper
-  (`crate::ingest::note_run`), both doors. A single-file `post` sends no
-  `X-Batch` and carries no plan; zero and malformed numbers read as "the
+  (`crate::ingest::note_run`), both doors. A post that carries no `X-Batch`
+  sends no plan; zero and malformed numbers read as "the
   caller could not say". Content-hash dedup can land fewer records than
   announced: the row then shows fewer files landed against the announced whole
   — the same asymmetry the daemon lane has. Every call carrying its `X-Batch`

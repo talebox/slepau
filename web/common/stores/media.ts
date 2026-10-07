@@ -1,4 +1,4 @@
-import { fetchE, post_progress, disposition_for } from "../utils/network"
+import { fetchE, post_progress } from "../utils/network"
 import { batch_upload } from "../utils/utils"
 import notifications from "./notifications"
 import { setStatus } from "./status"
@@ -40,18 +40,16 @@ const plan_headers = (drops: any) => ({
 })
 
 const media = {
-	post: (v) =>
-		setStatus(
-			fetchE("/kurji/kurji", {
-				method: "POST",
-				body: v,
-				headers: disposition_for(v),
-			}).then((v) => v.json()),
-			{
-				timeout: 40000,
-				on_resolve: "Upload success!",
-			}
-		),
+	// **There is one upload door, and every upload is a batch** — a drop of
+	// one file as much as a drop of fifty. The single-file `post` this replaced
+	// was the same request with none of the telling: no card, no progress lane,
+	// no `X-Batch`, and a status whose only display (`@stores/status`) is
+	// retired behind the shell — so a 53 MB video crossed and was converted
+	// with the screen saying nothing at all (owner, 2026-10-06: *why can't we
+	// make the upload path be the same regardless of # of files? lets get rid
+	// of that single upload path completely so no-one can use it in the future
+	// or get confused by it*). A batch of one is one card, one lane, one id.
+	//
 	// One drop is one batch: its id rides every file of it (`X-Batch`), so
 	// the librarian knows what came in together without guessing off the
 	// clock. A folder drop's files carry where they sat too (`X-Path`).

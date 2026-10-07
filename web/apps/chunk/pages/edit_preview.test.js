@@ -171,19 +171,21 @@ export const draft_answered = (id) => {
 }
 export const actions = {
 	chunks: { search: () => Promise.resolve([]), new() {} },
-	// The media door's two writes. One file is the branch this page is about
-	// — a body selection becomes a kurji route, else an image embed — and the
-	// id is fixed so a cell can name it.
+	// **The media door's one write, a batch** — one file or many, the same
+	// road (the single-file post is gone from the store). The id is fixed so a
+	// cell can name it, the type is the file's own so a cell can drive a kind
+	// the page must map (comps/insert.js), a bare {} is the default picture,
+	// and the name rides the record because the door pairs a batch's answers
+	// back to its files by name.
 	media: {
-		// The upload's answer: the id is fixed so a cell can name it, and the
-		// type is the file's own so a cell can drive a kind the page must map
-		// (comps/insert.js); a bare {} is the default picture.
-		post: (file) =>
-			Promise.resolve({
-				id: "abcd_efgh_ijkl_mnop",
-				meta: { type: file?.type || "image/png" },
-			}),
-		post_many: () => Promise.resolve([]),
+		post_many: (files) =>
+			Promise.resolve(
+				(Array.isArray(files) ? files : [files]).map((file) => ({
+					id: "abcd_efgh_ijkl_mnop",
+					name: file?.name,
+					meta: { type: file?.type || "image/png" },
+				})),
+			),
 	},
 }
 export const marks = { mark() {}, flush() {} }

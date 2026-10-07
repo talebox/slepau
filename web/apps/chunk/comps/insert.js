@@ -52,7 +52,8 @@
  *
  * @param {{id?: string, name?: string,
  *   meta?: {type?: string, size?: number, probe?: {kind?: string}}}} item
- *   the upload as `actions.media.post` answers it (`common/stores/media.ts`).
+ *   the upload as `actions.media.post_many` answers it
+ *   (`common/stores/media.ts`) — one file is a batch of one, the same road.
  * @param {{name?: string, bytes?: number, text?: string}} [file]
  *   the file's own name and byte length, and — for a text-ish file — its
  *   decoded text; each defaults to what the record carries.

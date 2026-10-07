@@ -634,8 +634,7 @@
 	 * record carries, and — only for a file small enough to fit the budget,
 	 * since a larger one can only ever be the named link — its decoded words.
 	 * An unreadable file says nothing; the rule's link stands.
-	 */
-	async function file_facts(file) {
+	 */	async function file_facts(file) {
 		const bytes = Number(file?.size);
 		const facts = {
 			name: String(file?.name ?? ""),
@@ -649,15 +648,20 @@
 			}
 		return facts;
 	}
+
 	function add_media_from_files(files) {
 		if (!files?.length) {
 			notifications.add("No files selected");
 			return;
 		}
-		const landed =
-			files.length == 1
-				? actions.media.post(files[0]).then((x) => [x])
-				: actions.media.post_many(files);
+		// **One file takes the batch road too** — there is no single-file upload
+		// (owner, 2026-10-06: *lets get rid of that single upload path
+		// completely so no-one can use it in the future or get confused by
+		// it*). A batch of one is still a run: the card with its two lanes, the
+		// progress the drop already had, and the box's own `X-Batch` — where the
+		// single `post` this replaced showed nothing at all while a video
+		// crossed and was converted.
+		const landed = actions.media.post_many(files);
 		return Promise.all([landed, Promise.all(files.map(file_facts))]).then(
 			([items, facts]) => {
 				// A batch lands its records in completion order and drops a

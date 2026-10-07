@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { insert_body, INSERT_BUDGET } from "./insert.js";
 
-/** An uploaded record as `actions.media.post` answers it (`common/stores/media.ts`) */
+/** An uploaded record as `actions.media.post_many` answers it (`common/stores/media.ts`) */
 const item = (id, type, kind) => ({
 	id,
 	meta: { type, ...(kind ? { probe: { kind } } : {}) },

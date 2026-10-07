@@ -15,6 +15,7 @@ import {
 	chip_label,
 	descendants_of,
 	fields_of,
+	fit_run,
 	level_of,
 	level_short,
 	next_level,
@@ -590,16 +591,78 @@ test("the sentence a locked note is owed, in the house's voice", () => {
 	)
 })
 
-test("the row keeps the people in order and puts every one last", () => {
-	// **`public` is not a person** and reads last, wherever the box put it
-	// (owner, 2026-10-06: *public if shared with is always the rightmost*). The
-	// rest keep the order the view listed them in — the box's own order is the
-	// only order a set of shares has.
-	const milo = { user: "milo", access: "Read" }
-	const sara = { user: "sara", access: "Write" }
-	const every = { user: "public", access: "Read" }
-	assert.deepEqual(shares_in_order([every, sara, milo]), [sara, milo, every])
-	assert.deepEqual(shares_in_order([milo, sara]), [milo, sara], "no public, no move")
-	assert.deepEqual(shares_in_order([]), [])
+// ── the row when it overflows (owner, 2026-10-06: option 3 collapse) ───────
+test("`shares_in_order` puts `public` last, whatever the sort did", () => {
+	// The owner's own rule: *public if shared with is always the rightmost*
+	// (2026-10-06). `access_of` sorts by user, so left alone `public` can sit
+	// in the middle of a row; the collapse's cut has to fall before it.
+	const ordered = shares_in_order([
+		{ user: "zed", access: "Read" },
+		{ user: "public", access: "Read" },
+		{ user: "anna", access: "Read" },
+	])
+	assert.deepEqual(
+		ordered.map((entry) => entry.user),
+		["zed", "anna", "public"],
+		"the others keep their order; public moves to the end",
+	)
+	assert.deepEqual(shares_in_order([{ user: "anna", access: "Read" }]), [
+		{ user: "anna", access: "Read" },
+	])
 	assert.deepEqual(shares_in_order(undefined), [])
+})
+
+test("the row's fit: the leading chips that stand before the +N cut", () => {
+	// Fake widths, a fake budget — no layout. The rule is `fit_run`.
+	// All three fit, with their gaps: no cut, no stand-in
+	assert.deepEqual(
+		fit_run({ widths: [100, 100, 100], budget: 320, gap: 10 }),
+		{ visible: 3, hidden: 0 },
+	)
+	// Exactly the budget is no overflow at all
+	assert.deepEqual(
+		fit_run({ widths: [100, 100], budget: 210, gap: 10, stand_in: 40 }),
+		{ visible: 2, hidden: 0 },
+	)
+	// One over: the stand-in and its own gap come off before a name does, so
+	// the last chip hides and the cut falls after the second
+	assert.deepEqual(
+		fit_run({ widths: [100, 100, 100], budget: 250, gap: 10, stand_in: 40 }),
+		{ visible: 1, hidden: 2 },
+	)
+	// A `pinned` chip (public) is spent first: its width and gap are gone from
+	// the budget before the fit, so the room for names is what is left
+	assert.deepEqual(
+		fit_run({ widths: [100, 100], budget: 200, gap: 10, stand_in: 40 }),
+		{ visible: 1, hidden: 1 },
+	)
+	assert.deepEqual(
+		fit_run({
+			widths: [100, 100],
+			budget: 200,
+			gap: 10,
+			stand_in: 40,
+			pinned: 110,
+		}),
+		{ visible: 0, hidden: 2 },
+		"pinned room is not the names' room",
+	)
+	// **One name is never hidden behind a bare stand-in**: the first chip fits
+	// the budget, so it shows even though it does not also fit beside the
+	// stand-in — the row overflows instead
+	assert.deepEqual(
+		fit_run({ widths: [100, 100], budget: 120, gap: 10, stand_in: 100 }),
+		{ visible: 1, hidden: 1 },
+	)
+	// …but when not even the first chip fits the budget, the stand-in stands
+	// alone
+	assert.deepEqual(
+		fit_run({ widths: [100, 100], budget: 80, gap: 10, stand_in: 40 }),
+		{ visible: 0, hidden: 2 },
+	)
+	assert.deepEqual(
+		fit_run({ widths: [], budget: 500, gap: 10 }),
+		{ visible: 0, hidden: 0 },
+		"nothing to hide",
+	)
 })

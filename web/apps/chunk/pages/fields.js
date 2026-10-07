@@ -53,6 +53,69 @@ export const access_of = (view) => {
 		.sort((a, b) => (a.user < b.user ? -1 : a.user > b.user ? 1 : 0))
 }
 
+/**
+ * **The shares in the row's own order** — `public` last, whatever the box's
+ * alphabetical `access_of` does with it (owner, 2026-10-06: *public if shared
+ * with is always the rightmost*). It is the one share the row may not hide
+ * ([`fit_run`]'s `pinned`), so it stands at the far end and the `+N` chip's
+ * cut falls before it. Everything else keeps `access_of`'s order, which is by
+ * user, so a chip does not move under a finger.
+ */
+export const shares_in_order = (access) => {
+	const list = Array.isArray(access) ? access : []
+	return [
+		...list.filter((entry) => entry?.user !== "public"),
+		...list.filter((entry) => entry?.user === "public"),
+	]
+}
+
+/**
+ * **How many of a collapsible run of chips fit on the row's one line** — the
+ * fitting arithmetic behind the row's collapse (`FieldEditor.svelte`; owner,
+ * 2026-10-06: *I think for the question we do option 3 collapse*). The row no
+ * longer wraps to answer a narrow screen: what does not fit hides behind one
+ * `+N` chip at the cut, and this is the pure rule that says where the cut
+ * falls. No layout, no DOM — a cell pins it with fake widths.
+ *
+ *   widths    the collapsible chips' widths, in the row's order, outer last
+ *   budget    the room the run may take, in the same units (px)
+ *   gap       the row's gap between two chips
+ *   stand_in  the `+N` chip's own width
+ *   pinned    room already taken by chips that never hide — the `public`
+ *             chip and the gap that sets it off
+ *
+ * Returns `{ visible, hidden }`: the leading chips that show and the tail that
+ * hides. `hidden === 0` exactly when the whole run fits, and then no stand-in
+ * is drawn. `pinned` is spent first, so a pinned chip is never hidden.
+ *
+ * **One name is never hidden behind a bare stand-in.** If the first chip
+ * alone fits the `budget`, it is shown even when it does not fit *beside* the
+ * stand-in: the row overflows by the stand-in rather than hiding every name.
+ * Only when the first chip does not fit the budget at all does the stand-in
+ * stand alone (`visible === 0`).
+ */
+export const fit_run = ({ widths, budget, gap, stand_in = 0, pinned = 0 }) => {
+	const list = Array.isArray(widths) ? widths : []
+	const n = list.length
+	if (n === 0) return { visible: 0, hidden: 0 }
+	const room = budget - pinned
+	const total = list.reduce((sum, w) => sum + w, 0) + gap * (n - 1)
+	if (total <= room) return { visible: n, hidden: 0 }
+	// The run must be cut: the stand-in stands where the cut falls, so its own
+	// room and the gap that sets it off come off the budget before a name does.
+	const fit = room - stand_in - gap
+	let visible = 0
+	let used = 0
+	for (const w of list) {
+		const next = used + (visible ? gap : 0) + w
+		if (next > fit) break
+		used = next
+		visible += 1
+	}
+	if (visible === 0 && list[0] <= room) visible = 1
+	return { visible, hidden: n - visible }
+}
+
 /** A level as the `share:` line writes it, and the share chip shows it */
 export const level_short = (access) =>
 	access === "Write" ? "w" : access === "Admin" || access === "Owner" ? "a" : "r"
@@ -113,25 +176,6 @@ export const can_edit_structure = (view, me) =>
  */
 export const write_denied_sentence = (view) =>
 	`Only ${view?.owner ?? "the owner"} can change this note.`
-
-/**
- * **The shares in the order the row shows them**: everyone the box sent, in
- * the order it sent them, and `public` last — the one share that is not a
- * person (owner, 2026-10-06: *public if shared with is always the rightmost*).
- *
- * Stable on purpose: a note's real readers keep the order their own view
- * listed them in, and the special user moves, once, from wherever the box put
- * it. `public` is a share like any other in every other way — it holds a level
- * and is dropped the same way — so this is the row's reading order and nothing
- * about the share itself.
- */
-export const shares_in_order = (access) => {
-	const entries = Array.isArray(access) ? access : []
-	return [
-		...entries.filter((entry) => entry?.user !== "public"),
-		...entries.filter((entry) => entry?.user === "public"),
-	]
-}
 
 /**
  * The fields a view carries, as an editor holds them.

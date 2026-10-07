@@ -444,7 +444,11 @@
 						/>
 					</details>
 
-					<div style="margin:auto;width:max-content">
+					<!-- **The record's acts, one row that wraps** (`.acts`,
+					     `AdminPanel.svelte`): a phone is narrower than these four
+					     buttons side by side, and a row that overflows the card
+					     takes the last one out of reach. -->
+					<div class="acts">
 						<button
 							class="good"
 							title="One-use link, they pick the password"

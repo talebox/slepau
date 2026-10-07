@@ -139,4 +139,16 @@
 	.panel :global(.good) {
 		outline: 1px solid color-mix(in oklch, var(--tone-ok) 55%, transparent);
 	}
+
+	/* **A record's own row of acts** — centred, and it wraps. It used to be the
+	   page's own `margin:auto;width:max-content`, which is a row that cannot fit a
+	   phone: at 412px the two right-hand buttons ran off the card's edge with
+	   nothing to scroll (`Users.svelte`), so the last one was unreachable. Same row
+	   on a desk, whole on a phone. */
+	.panel :global(.acts) {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
+		align-items: center;
+	}
 </style>

@@ -430,30 +430,24 @@ test("the body is capped and cut by the drawing: a fade at the cut, a real butto
 	// came back).
 	assert.ok(!/overflow: auto/.test(fold_section()), "no inner scroll on a message's body")
 
-	// The mark: drawn (never hover-only — a finger has no hover to find it with),
-	// **inside the message's own box** — absolute against the fold's own edge, so it
-	// stands over the cut it lifts rather than under the body (the owner's ruling,
-	// 2026-10-07: *"some messages have the show more on the outside and some on the
-	// inside — lets have them all be on the inside"*) — on the plate's own side, quiet
-	// until a hand is on it.
+	// The mark: **the message's own last line** — drawn in flow under the cut, never
+	// over a word, and held by the box that holds the message (a voice's plate, a
+	// person's bubble, the document column where her words are the message). Quiet at
+	// rest and full ink under the hand, and **drawn, never hover-only**: a finger has
+	// no hover to find it with, and a fold nobody can find is a clamp nobody can lift.
 	const more = rule(scss, ".clamp-more")
 	assert.match(more, /cursor: pointer/)
-	assert.match(
-		more,
-		/background: var\(--background-alt/,
-		"a ground: over the last line of the cut, a bare mark is two texts printed on each other"
-	)
-	assert.ok(
-		!/opacity/.test(more),
-		"and nothing of the mark is see-through — that is the same clash, quieter"
-	)
-	assert.match(more, /position: absolute/, "drawn inside the box, over the cut")
-	assert.match(rule(scss, ".clamp"), /position: relative/, "…against the fold's own edge")
-	const my_side = rule(scss, ".msg.user .clamp-more")
-	assert.match(my_side, /right: 0\.45rem/, "my own plate wears it on its right")
-	assert.match(my_side, /left: auto/, "…and never on both sides")
-	assert.ok(!/align-self/.test(more + my_side), "nothing hangs under the body any more")
-	assert.match(flat(scss), /\.clamp-more:hover, \.clamp-more:focus-visible \{/)
+	assert.ok(!/position: absolute/.test(more), "in flow under the cut: it never prints over a word")
+	assert.match(more, /background: none/, "no ground at rest — the chip was the thing the owner refused")
+	assert.match(more, /opacity: 0\.7/, "quiet until a hand is on it")
+	// …and under the hand it is the mark it always was: full ink, and the ground it
+	// takes there rather than at rest.
+	const lit = rule(scss, ".clamp-more:hover,\n.clamp-more:focus-visible")
+	assert.match(lit, /opacity: 1/, "full ink under the hand")
+	assert.match(lit, /background: var\(--background-alt/, "the ground the mark takes under the hand")
+	// On the message's own side, like the plate it folds: hers left, mine right.
+	assert.match(more, /align-self: flex-start/)
+	assert.match(rule(scss, ".msg.user .clamp-more"), /align-self: flex-end/, "my own bubble wears it on its right")
 })
 
 test("the fold is one wrapper, and both roles draw their own words through it", () => {

@@ -216,6 +216,24 @@ the name, and the facts the record answered with (size, a pdf's pages). The
 composer's tray keeps the chip shape (`FileChips.svelte`); a *chat* was never
 a tray.
 
+**A picture's box is reserved from the last time its bytes landed.** A chat is
+a column, and a picture that arrives into a 0 px tile drags everything under it
+down as it loads — and again each time a view rebuilds those rows. Nothing the
+box sends can say a picture's shape: the view (`slepau/tavla/src/types.rs`'s
+`AttachmentView`) carries `{id, name, url}`, and no dimension is in it. So the
+device keeps its own rough size per record — `naturalWidth`/`naturalHeight` off
+the picture's `load`, under its own `localStorage` key beside the transcript
+cache (`web/apps/tavla/lib/sizes.js`, `tavla:sizes`) — and writes it onto the
+picture before the bytes are here: the tile of the one picture that is a message
+(`web/apps/tavla/MediaBand.svelte`) and the pictures she wrote into her own
+words (`web/apps/tavla/lib/inline_sizes.js`, the same walk as the charts) wear
+the learned width and `aspect-ratio` until the real image lands, then the guess
+is dropped. **The first open of a conversation still jumps**: the box has never
+seen that record's bytes and can say nothing, so the cache only cures the opens
+after the first — a dimension on the view is the first-open cure, and it is not
+built here. The cache is never the truth: a wrong or missing entry costs a
+jump, never a lie about the file.
+
 **The kind is the record's, not the name's.** The tree keeps no mime
 (`Attachment`'s own doc) and `AttachmentView` no longer guesses one: the web
 asks the box that holds the file — one `HEAD /kurji/<id>?raw=true` per id,

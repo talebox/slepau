@@ -9,7 +9,7 @@ import { setStatus } from "@stores/status"
 import { report } from "@stores/chrome"
 import { SocketDB } from "@stores/socket"
 import { CHUNK } from "@stores/resources/chunk.ts"
-import { make_socket } from "@stores/bridge"
+import { make_socket, in_app, on_resume } from "@stores/bridge"
 import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
@@ -22,8 +22,11 @@ class ChunkDB extends SocketDB {
 		// Inside the Talebox shell the socket is the core's, over Tauri IPC:
 		// writes land in the journal first and reads can be answered from the
 		// cache. In a browser there is no bridge, `make_socket` is undefined,
-		// and SocketDB uses the real WebSocket exactly as before.
-		super("/chunk/stream", make_socket)
+		// and SocketDB uses the real WebSocket exactly as before. `carried`
+		// says which of the two this is: the core never closes a socket it
+		// carries, so a resume has no `on_open` to re-ask its reads, and
+		// `on_resume` below is what does.
+		super("/chunk/stream", make_socket, { carried: in_app })
 		/**
 		 * **A read is not news** (the owner's ask, 2026-09-28: *don't tick the
 		 * gear for seen req/responses — the user didn't actually do anything other
@@ -136,6 +139,15 @@ class ChunkDB extends SocketDB {
 }
 
 export const db = new ChunkDB()
+
+/**
+ * The page came back after the shell froze it, and the shell's socket never
+ * saw its wire die: ask every open read again (`SocketDB.refresh`, reached
+ * through `wake`). The browser's own edge — `visibilitychange` and `focus` —
+ * is the same call, inside the store; and where no shell hosts us this
+ * subscribes to nothing (`on_resume`, stores/bridge.ts).
+ */
+on_resume(() => db.wake())
 
 /**
  * The note id a **view** read names: `chunks/<id>`, the editor's read — and

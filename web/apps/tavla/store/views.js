@@ -39,7 +39,7 @@
 import { writable, derived, get } from "svelte/store"
 
 import { SocketDB } from "../../../common/stores/socket"
-import { make_socket, in_app } from "../../../common/stores/bridge"
+import { make_socket, in_app, on_resume } from "../../../common/stores/bridge"
 import { user_promise } from "@stores/user"
 import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
@@ -83,7 +83,20 @@ class TavlaDB extends SocketDB {
 		return m
 	}
 }
-export const socket = new TavlaDB(`${API}/stream`, make_socket)
+export const socket = new TavlaDB(`${API}/stream`, make_socket, {
+	// In the shell the socket is the bridge's over Tauri IPC, and the core
+	// never closes one it carries: a resume has no `on_open` to re-ask the
+	// open reads, so `on_resume` below does it (`SocketDB.carried`).
+	carried: in_app,
+})
+
+/**
+ * Back from the shell's freeze — her answer's ping was dropped while the page
+ * was away, and a carried socket can never hear its wire lapse, so the
+ * transcript asks again (`SocketDB.wake` → `refresh`). The browser's own
+ * edge (`visibilitychange`/`focus`) is the same call, inside the store.
+ */
+on_resume(() => socket.wake())
 
 /**
  * **The corner gear's tick contract, tavla's own half**

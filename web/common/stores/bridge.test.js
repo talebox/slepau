@@ -5,6 +5,8 @@ import {
 	in_app,
 	is_pending,
 	make_pending_store,
+	make_resume_listener,
+	on_resume,
 	normalize_pending,
 	pending$,
 	pending_default,
@@ -82,6 +84,33 @@ test("a bridge that throws or answers garbage leaves the default", async () => {
 	await sleep(0)
 	assert.deepEqual(latest, pending_default())
 	unsub()
+})
+
+test("without a bridge, coming back is heard by nobody", () => {
+	// A plain browser has no shell to freeze and resume it; the caller still
+	// gets something to release, so a wiring site never has to branch
+	let heard = 0
+	const off = on_resume(() => heard++)
+	assert.equal(typeof off, "function")
+	off()
+	assert.equal(heard, 0)
+})
+
+test("a bridge's resume edge reaches whoever asked, and releasing releases the bridge's own", () => {
+	let fire
+	let released = false
+	const listener = make_resume_listener({
+		on_resume: (f) => {
+			fire = f
+			return () => (released = true)
+		},
+	})
+	let heard = 0
+	const off = listener(() => heard++)
+	fire()
+	assert.equal(heard, 1)
+	off()
+	assert.equal(released, true)
 })
 
 test("normalize_pending keeps only what it recognizes", () => {

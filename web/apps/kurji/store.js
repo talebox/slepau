@@ -1,5 +1,5 @@
 import { SocketDB } from "../../common/stores/socket"
-import { make_socket } from "../../common/stores/bridge"
+import { make_socket, in_app, on_resume } from "../../common/stores/bridge"
 import { fetchE } from "@utils/network"
 import { writable, get, derived } from "svelte/store"
 import notifications from "../../common/stores/notifications"
@@ -269,8 +269,10 @@ class MediaDB extends SocketDB {
 		// `AllSelectable.svelte`, so inside the Talebox shell it must go through
 		// the bridge like every other socket. A real `WebSocket` there dials
 		// Tauri's own origin and dies; the bridge answers a stream the core
-		// doesn't carry with an honest refusal instead.
-		super("/kurji/stream", make_socket)
+		// doesn't carry with an honest refusal instead. `carried` names which
+		// of the two this is — the core never closes a socket it carries, so a
+		// resume has no `on_open` to re-ask its reads (`on_resume` below).
+		super("/kurji/stream", make_socket, { carried: in_app })
 		// `media/<id>` is only ever the box working on its own: the derive
 		// task finishing a webp (`db/task/mod.rs`) and the probe reading a
 		// file's metadata (`db/probe.rs`). Both still refresh whatever is on
@@ -350,6 +352,15 @@ class MediaDB extends SocketDB {
 }
 
 export const db = new MediaDB()
+
+/**
+ * The page came back after the shell froze it, and the shell's socket never
+ * saw its wire die: ask every open read again (`SocketDB.refresh`, through
+ * `wake`). The browser's own edge — `visibilitychange` and `focus` — is the
+ * same call, inside the store; where no shell hosts us this subscribes to
+ * nothing (`on_resume`, stores/bridge.ts).
+ */
+on_resume(() => db.wake())
 
 /**
  * The asker's views, as the socket's own list door answers them (`views`,

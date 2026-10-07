@@ -131,6 +131,12 @@ fn service_of(stream: &str) -> &str {
 pub const EV_SOCKET: &str = "talebox://socket";
 /// Connection state, for anything that wants it before the widget does
 pub const EV_STATUS: &str = "talebox://status";
+/// The page is back. The shell froze the webview and has resumed it
+/// (Android's onResume, `lib.rs`); a socket the core *carries* never sees its
+/// own wire die, so this edge is how the page hears that a ping may have been
+/// dropped while it was frozen and its open reads should be asked again
+/// (`SocketDB.wake`, `web/common/stores/socket.ts`).
+pub const EV_RESUMED: &str = "talebox://resumed";
 /// The queue: count, resources, state, synced_at
 pub const EV_PENDING: &str = "talebox://pending";
 /// A queued write landed (applied, created, conflict or duplicate)

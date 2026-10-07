@@ -102,7 +102,11 @@ never the message. No device is special: asking and watching run the same path.*
 2. Drop a view whose `seq` is lower than what you hold; accept equal
    (`pending` grows without a save).
 3. On reconnect, refetch every subscription (the socket store already
-   does this).
+   does this). In the app there is no reconnect to have: the socket the
+   core carries never closes, so the shell's resume edge stands in —
+   `talebox://resumed` → `SocketDB.wake` → `refresh` asks every open read
+   again, which is what retrieves an answer whose ping died while the
+   page was frozen.
 4. The ghost: on send, echo the text locally; it dies the moment a
    view with `seq >= reply.seq` arrives — unconditionally, no text or
    node matching. A failed POST returns the text to the input box.
@@ -159,7 +163,7 @@ Two rules make that safe:
 | upstream hangs — never answers, or goes quiet mid-answer | the turn ends at the idle deadline (5 min of silence, not of length) with a sentence; what was said is kept; the conversation is free |
 | the turn's loop dies — a panic, a restart, a plain client hanging up | the turn leaves the registry: its own guard on the way out, Stop, or the reaper (15 min of silence); the next send is a new turn |
 | duplicate / reordered delivery | replaced wholesale or dropped by `seq`; a no-op |
-| device slept through everything | its first refetch is the whole truth |
+| device slept through everything | its first refetch is the whole truth — a reload, a reconnect, or the app's resume edge asking every open read again (rule 3) |
 
 The worst case of every row is cosmetic: the two hang rows cost the tail of one
 answer, never the conversation. The record of a running turn is the pen, only the

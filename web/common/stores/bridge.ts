@@ -59,6 +59,12 @@ export interface TaleboxBridge {
 	/** Subscribe to pending state; returns an unsubscribe fn */
 	on_pending(cb: (v: PendingState) => void): () => void
 	/**
+	 * The shell resumed the page after freezing it (Android's onResume,
+	 * `app/src-tauri/src/lib.rs` → `talebox://resumed`). An edge, not a value:
+	 * there is no one-shot reading of it the way `pending()` reads the queue.
+	 */
+	on_resume(cb: () => void): () => void
+	/**
 	 * What build this shell is, and for which machine (a Rust triple).
 	 * Optional: a host that doesn't carry it leaves the update strip quiet.
 	 */
@@ -130,6 +136,25 @@ export const make_pending_store = (
 	})
 
 export const pending$ = make_pending_store(bridge)
+
+/**
+ * The shell's "the page came back" edge, as `on_resume` sees it. A host that
+ * never carries it — a plain browser — subscribes to nothing, the same way it
+ * has nothing pending.
+ *
+ * A carried socket never sees its own wire die (`SocketDB.carried`), so this
+ * is how an app store tells it the page is back and it should ask its open
+ * reads again (`SocketDB.refresh`) — the reconnect a real socket would have
+ * had and a carried one never gets. Exported so tests (and the shell) can
+ * hand in their own, mirroring `make_pending_store`.
+ */
+export const make_resume_listener =
+	(b?: TaleboxBridge) =>
+	(cb: () => void): (() => void) =>
+		b?.on_resume ? b.on_resume(cb) : () => {}
+
+/** The shell's resume edge, or a no-op where no shell is hosting us */
+export const on_resume = make_resume_listener(bridge)
 
 /**
  * Does `resource` (or anything under it) have a queued write?

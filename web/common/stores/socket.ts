@@ -59,10 +59,14 @@ function refresh_page_status() {
 	page_status.set(worst)
 }
 
-// Coming back to the page cuts every pending reconnect short (`wake`).
-// Both events on purpose: Android's WebView is known to drop the
-// visibilitychange "visible" edge on resume, but delivers focus — and a
-// wake on a healthy socket is a no-op, so hearing it twice costs nothing.
+// Coming back to the page is one path for both kinds of socket (`wake`): a
+// dropped connection redials now instead of in a minute, and a socket the
+// shell carries — which can never see its own wire die — asks every open
+// read again. Both events on purpose: Android's WebView is known to drop the
+// visibilitychange "visible" edge on resume, but delivers focus, and the
+// shell's own resume edge reaches the same call (`on_resume`, bridge.ts,
+// wired by each app store). Hearing it twice costs one re-read, which is the
+// point.
 const on_back = () => {
 	if (globalThis.document?.hidden) return
 	sockets.forEach((s) => s.wake())
@@ -226,6 +230,22 @@ export class SocketDB {
 	 */
 	injected = false
 	/**
+	 * Does the shell carry this socket's wire? In the app `make_socket` is the
+	 * bridge's (`bridge.ts`), an IPC listener to the core that reports open
+	 * from birth and is never closed by the core (`app/src/bridge.js`,
+	 * `CoreSocket`). A carried socket therefore never sees its wire lapse:
+	 * `on_open` — the one place a subscription is re-requested on a reconnect —
+	 * runs once per page load, and a ping that went out while the page was
+	 * frozen is never asked for again. Coming back to the page asks instead
+	 * (`wake` → `refresh`).
+	 *
+	 * Why it is said rather than derived: `socket.ts` cannot tell a carried
+	 * socket from a test's fake, and a real WebSocket must *not* re-ask on
+	 * every tab switch — its own close → dial → `on_open` already re-requests.
+	 * The constructing store knows which one it built, so it passes it in.
+	 */
+	carried = false
+	/**
 	 * Messages waiting for a connection, in order. Each remembers the id of
 	 * its callback, if it has one, so a write's two fates can't come apart:
 	 * a queued write is *waiting*, not timing out — its reply clock starts
@@ -301,7 +321,11 @@ export class SocketDB {
 		)
 	}
 
-	constructor(url = "/stream", make_socket?: (url: string) => WebSocket) {
+	constructor(
+		url = "/stream",
+		make_socket?: (url: string) => WebSocket,
+		{ carried = false }: { carried?: boolean } = {}
+	) {
 		// Absolute urls skip window so this also constructs outside a browser
 		this.url = url.startsWith("ws")
 			? url
@@ -309,6 +333,7 @@ export class SocketDB {
 				}${url}`;
 		this.make_socket = make_socket ?? ((u) => new WebSocket(u))
 		this.injected = !!make_socket
+		this.carried = carried
 
 		// We bind these because when these events are fired by the socket.
 		// The functions need to know what object `this` is referring to.
@@ -345,19 +370,44 @@ export class SocketDB {
 	 * The page just came back (tab foregrounded, app resumed). Coming back is
 	 * the moment a lost connection is most visible — a retry sitting out a
 	 * backoff that grew toward 60s while the page slept runs now instead.
-	 * A connection that's open or already dialing is left alone — which is
-	 * also what makes this safe for the app's bridge socket: IPC to the core
-	 * reports open from birth, so a wake never touches it.
+	 * A connection that's open or already dialing is left alone, *except* a
+	 * carried one: the shell's socket reports open from birth and never
+	 * closes, so coming back is the only moment it can hear that something
+	 * was missed, and it asks every open read again (`refresh`).
 	 *
 	 * It is also the way back in from signed out without a click: signed in
 	 * again in another tab, the page wakes, the dial opens, `on_open` clears it.
 	 */
 	wake() {
 		if (this.detached) return
-		if (this.socket && this.socket.readyState <= 1 /**Connecting|Open*/) return
+		if (this.socket && this.socket.readyState <= 1 /**Connecting|Open*/) {
+			if (this.carried) this.refresh()
+			return
+		}
 		clearTimeout(this.timeout)
 		this.timeout_ms = 10000
 		this.attach()
+	}
+
+	/**
+	 * Ask every listening read again, now — the `request_sub` path, and nothing
+	 * else: no dial, no clearing of held values, no callback touched. With
+	 * nothing listening it asks nothing, so it neither sends nor dials.
+	 *
+	 * This is the page standing in for a reconnect it can never see
+	 * (`carried`): `on_open` is the only other place a subscription is
+	 * re-requested, and on a carried socket it runs once per page load. A real
+	 * WebSocket does not need it — a close → dial → `on_open` re-requests
+	 * everything already, and asking here too would be a second read per tab
+	 * switch.
+	 */
+	refresh() {
+		// Nothing attached: no wire to have missed anything on, and the next
+		// dial's `on_open` re-requests every listening read anyway
+		if (this.detached) return
+		Object.values(this.subs).forEach((v) => {
+			if (v.listening) this.request_sub(v)
+		})
 	}
 
 	/** Socket fires this event when the connection closes */

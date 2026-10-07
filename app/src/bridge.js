@@ -12,7 +12,9 @@
  *     `SocketDB`'s existing `make_socket` parameter;
  *   - `fetch(input, init)` -> the core's HTTP transport (cookie included);
  *   - `pending()` / `on_pending(cb)` -> the journal's state, for the
- *     offline-honesty widget and the grey checks.
+ *     offline-honesty widget and the grey checks;
+ *   - `on_resume(cb)` -> the page came back after the shell froze it, which a
+ *     socket the core carries can hear from nowhere else (see below).
  *
  * …and the family seam — `family()`, `families()`, `switch_family(root)` —
  * where `origin.js` and the identity card's switcher read and move between
@@ -612,6 +614,30 @@
 		}
 	})
 
+	// ── the page is back ───────────────────────────────────────────────────
+	/**
+	 * The shell resumed the webview after freezing it (`src-tauri/src/lib.rs`'s
+	 * mobile `WindowEvent::Resumed` arm, `talebox://resumed`). On Android the
+	 * WebView delivers `focus` but drops `visibilitychange`'s "visible" edge,
+	 * so this is the reliable one.
+	 *
+	 * It has to exist because a socket the core carries never closes
+	 * (`CoreSocket` above): the page can be told a wire lapsed in no other way,
+	 * and a ping that went out while it was frozen was dropped. This says "ask
+	 * again" — `SocketDB.refresh` does the asking, and the browser's own edge
+	 * (`visibilitychange`/`focus`, `stores/socket.ts`) is the same call.
+	 */
+	const resume_listeners = new Set()
+	listen("talebox://resumed", () => {
+		for (const cb of [...resume_listeners]) {
+			try {
+				cb()
+			} catch (err) {
+				console.error("[talebox] resume listener threw:", err)
+			}
+		}
+	})
+
 	globalThis.__talebox__ = {
 		version: 1,
 		make_socket: (url) => {
@@ -646,6 +672,11 @@
 			// Whatever we already know, so a late subscriber isn't blank
 			if (last_pending) Promise.resolve().then(() => cb(last_pending))
 			return () => pending_listeners.delete(cb)
+		},
+		/** The shell came back; no payload, and nothing to hand a late subscriber */
+		on_resume(cb) {
+			resume_listeners.add(cb)
+			return () => resume_listeners.delete(cb)
 		},
 		// Not part of the contract, and not needed by it: the shell's own
 		// screen (app/src/shell.js) is the only caller.

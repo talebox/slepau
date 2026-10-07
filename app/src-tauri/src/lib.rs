@@ -353,6 +353,12 @@ The webview renders; the core owns the network.\n\n"
 			for handle in shell.handles() {
 				handle.poke();
 			}
+			// The wire redialing is the core's business; the *transcript* is the
+			// webview's read. A socket the core carries (chunk's, kurji's,
+			// tavla's) is never closed by it, so the page is never told its wire
+			// lapsed — its only re-ask is the reconnect it never gets. This is
+			// that moment: ask every open read again (`EV_RESUMED`).
+			core::emit(app, core::EV_RESUMED, ());
 		},
 		_ => {},
 	})

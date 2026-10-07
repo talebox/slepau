@@ -104,7 +104,7 @@ const sent = () => calls.filter(([cmd]) => cmd === "socket_send")
 
 test("the bridge is what stores/bridge.ts expects", () => {
 	assert.equal(bridge?.version, 1)
-	for (const seam of ["make_socket", "fetch", "pending", "on_pending"])
+	for (const seam of ["make_socket", "fetch", "pending", "on_pending", "on_resume"])
 		assert.equal(typeof bridge[seam], "function", seam)
 	for (const seam of ["family", "families", "switch_family"])
 		assert.equal(typeof bridge[seam], "function", seam)
@@ -535,6 +535,22 @@ test("the member's place is remembered — but only a place in the shell", async
 	// The wrapper's own debug lines forward to the core; drain them so they
 	// don't land inside the next test's window
 	await tick()
+})
+
+test("the shell saying it resumed reaches whoever is asking to be told", async () => {
+	// `lib.rs`'s mobile `WindowEvent::Resumed` arm emits this; on Android the
+	// WebView delivers `focus` but drops `visibilitychange`'s "visible" edge,
+	// and a socket the core carries never hears its wire die — so this is the
+	// edge that tells an app store to ask its open reads again.
+	const resumed = listeners.get("talebox://resumed")
+	assert.equal(typeof resumed, "function", "the bridge listens for it")
+	let came_back = 0
+	const off = bridge.on_resume(() => came_back++)
+	resumed({ payload: null })
+	assert.equal(came_back, 1)
+	off()
+	resumed({ payload: null })
+	assert.equal(came_back, 1, "released means released")
 })
 
 test("a clicked notice becomes an <a> click, not a pushState", async () => {

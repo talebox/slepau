@@ -287,6 +287,103 @@ test("waking the page cuts a pending reconnect backoff short", async (t) => {
 	assert.equal(FakeWebSocket.instances.length, 2, "an open socket is not redialed")
 })
 
+// ── back from the shell's freeze (the app, 2026-10-05) ──
+//
+// A socket the shell carries never sees its own wire die (`app/src/bridge.js`,
+// `CoreSocket`: open from birth, and the core never closes it), so `on_open` —
+// the one place a reconnect re-requests a subscription — runs once per page
+// load. Coming back is the only moment such a socket can hear that a ping went
+// missing while the page was frozen, and it must ask its open reads again. A
+// real WebSocket must not: its own close → dial → `on_open` already
+// re-requests, and asking here too would be a second read per tab switch.
+
+/** A socket the shell carries: open from birth, and never closed by the core */
+const makeCarried = (t) => {
+	FakeWebSocket.instances = []
+	const db = new SocketDB("ws://test/stream", (url) => new FakeWebSocket(url), {
+		carried: true,
+	})
+	db.connect()
+	const socket = FakeWebSocket.instances[0]
+	socket.open()
+	t.after(() => {
+		clearTimeout(db.timeout)
+		for (const id in db.callbacks) clearTimeout(db.callbacks[id][2])
+		for (const k in db.subs) clearTimeout(db.subs[k].retry_timer)
+		debounce_clear("status")
+	})
+	return [db, socket]
+}
+
+test("back from the freeze, a carried socket asks every open read again — the read's own value and all", (t) => {
+	const [db, socket] = makeCarried(t)
+	const a = db
+		.subscribeTo("conversations/1", {
+			value: JSON.stringify({ limit: 20 }),
+			init_with: null,
+		})
+		.subscribe(() => {})
+	const b = db.subscribeTo("user", { init_with: null }).subscribe(() => {})
+	t.after(() => {
+		a()
+		b()
+	})
+	const dials = FakeWebSocket.instances.length
+	socket.sent.length = 0 // the first requests, not the ones a resume sends
+
+	db.wake()
+
+	assert.deepEqual(
+		socket.sent.map((s) => JSON.parse(s)),
+		[{ resource: "conversations/1", value: '{"limit":20}' }, { resource: "user" }],
+		"a lost ping is asked for again, as the same read"
+	)
+	assert.equal(FakeWebSocket.instances.length, dials, "asked, not redialed")
+})
+
+test("a read nobody is listening to is not re-asked on the way back", (t) => {
+	const [db, socket] = makeCarried(t)
+	db.subscribeTo("chunks") // created, but never subscribed to
+	const stop = db.subscribeTo("user").subscribe(() => {})
+	t.after(stop)
+	socket.sent.length = 0
+
+	db.wake()
+
+	assert.deepEqual(
+		socket.sent.map((s) => JSON.parse(s).resource),
+		["user"],
+		"only what somebody is holding open"
+	)
+})
+
+test("refresh on a socket that let go asks nothing and dials nothing", (t) => {
+	const [db, socket] = makeCarried(t)
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	db.detach() // detached is not released-but-listening; there is no wire
+	socket.sent.length = 0
+	const dials = FakeWebSocket.instances.length
+
+	db.refresh()
+
+	assert.deepEqual(socket.sent, [], "nothing to ask a wire that isn't there")
+	assert.equal(FakeWebSocket.instances.length, dials, "and no reason to dial one")
+})
+
+test("a real socket is not re-asked on the way back: its own reconnect already did it", (t) => {
+	const [db, socket] = makeDb(t) // carried defaults to false — a network socket
+	socket.open()
+	const stop = db.subscribeTo("chunks").subscribe(() => {})
+	t.after(stop)
+	socket.sent.length = 0
+
+	db.wake()
+
+	assert.deepEqual(socket.sent, [], "an open socket is left alone")
+	assert.equal(FakeWebSocket.instances.length, 1)
+})
+
 test("brotli-encoded binary messages are decompressed and handled", async (t) => {
 	const [db, socket] = makeDb(t)
 	socket.open()

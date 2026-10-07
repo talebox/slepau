@@ -132,8 +132,8 @@ impl DB {
 		told
 	}
 
-	/// `GET /search?q=` — `[ { media, b3, name, caption, score } ]`, best
-	/// first. Every token must land somewhere for a row to answer at all.
+	/// `GET /search?q=` — `[ { media, b3, name, caption, kind, score } ]`,
+	/// best first. Every token must land somewhere for a row to answer at all.
 	pub fn search(&self, user: &str, q: &str, limit: usize) -> Vec<Value> {
 		let tokens = tokens(q);
 		if tokens.is_empty() {
@@ -231,6 +231,11 @@ impl DB {
 					"b3": b3,
 					"name": f.name,
 					"caption": f.caption,
+					// **The record's own kind** — what the file *is*, never a guess
+					// off its name (`docs/tavla.md`). tavla's `find_photos` reads it
+					// to hand a video the still its url draws, since a bare
+					// `/kurji/<id>` is an mp4 an `<img>` cannot show.
+					"kind": f.kind,
 					"score": score,
 				})
 			})
@@ -305,6 +310,23 @@ mod tests {
 		assert!(db.search("anna", " , ", LIMIT).is_empty());
 		assert_eq!(db.search("anna", "lake", 1).len(), 1, "the limit holds");
 		assert_eq!(db.search("nadie", "lake", LIMIT).len(), 0);
+	}
+
+	/// **The row carries the record's own kind.** tavla's `find_photos` reads
+	/// it to hand a video the still its `url` draws (a bare `/kurji/<id>` is an
+	/// mp4 an `<img>` cannot show); a row that stopped saying it would put that
+	/// bug back quietly, so it is pinned here.
+	#[test]
+	fn the_row_carries_the_records_kind() {
+		let mut db = DB::default();
+		let mut new = BTreeMap::new();
+		let mut clip = fact("clip.mp4", "anna", "Two men in a crowd.", &[]);
+		clip.kind = "video".into();
+		new.insert(b3("aa"), clip);
+		new.insert(b3("bb"), fact("lake.jpg", "anna", "A lake.", &[]));
+		db.replace_facts(new);
+		assert_eq!(db.search("anna", "two", LIMIT)[0]["kind"], "video");
+		assert_eq!(db.search("anna", "lake", LIMIT)[0]["kind"], "image");
 	}
 
 	/// What [`hits`] was before it stopped allocating: lower the whole

@@ -53,6 +53,11 @@
 	 *  eyes* as her answer is: the ghost came back saved, and the fold waits until
 	 *  something newer lands. */
 	export let arrived = null
+	/** **Is this conversation hers alone?** — you and the box, nobody else, and the
+	 *  same of a draft with nobody named yet (`lib/rooms.js::her_chat`): the log is the
+	 *  conversation being read, not a room skimmed, so **the fold stands down and the
+	 *  words are drawn whole** (`lib/long.js::clampable`'s `hers`, `Clamp.svelte`). */
+	export let hers = false
 	/** **The jump's own expander**, handed on to the reply bar's target
 	 *  (`MsgSlot.svelte` → `lib/jump.js::to_node`): a landing opens the row it lands
 	 *  on, because a clamped stub is no landing. */
@@ -209,7 +214,7 @@
 						class:waiting={msg.queued}
 						class:failed={msg.failed}
 					>
-						<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more}>
+						<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more} {hers}>
 							<span class="words">{msg.content}</span>
 						</Clamp>
 					</div>

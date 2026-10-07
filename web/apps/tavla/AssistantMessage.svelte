@@ -57,6 +57,11 @@
 	 *  once it settles**. The reader is on its end; capping it the moment it lands is
 	 *  the snap the owner found. It folds once a newer row is at the tail. */
 	export let arrived = null
+	/** **Is this conversation hers alone?** — you and the box, nobody else, and the
+	 *  same of a draft with nobody named yet (`lib/rooms.js::her_chat`): the log is the
+	 *  conversation being read, not a room skimmed, so **the fold stands down and her
+	 *  answer is drawn whole** (`lib/long.js::clampable`'s `hers`, `Clamp.svelte`). */
+	export let hers = false
 	/** **The jump's own expander**, handed on to the reply bar's target
 	 *  (`MsgSlot.svelte` → `lib/jump.js::to_node`): a landing opens the row it lands
 	 *  on, because a clamped stub is no landing. */
@@ -224,7 +229,7 @@
 
 			     **The wrapper is not a `.bubble`** either, and it draws no plate: the
 			     parts stay the plate's colour and the parts' own selectors stay true. -->
-			<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more}>
+			<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more} {hers}>
 				{#each words as part}
 					<!-- Her words — before a call, after it, or the answer itself — are the
 					     answer's own prose and stand in the flow (`docs/tavla.md` §0): what she

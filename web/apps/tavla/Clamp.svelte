@@ -61,7 +61,11 @@
 	 * which was drawn while it was still being written (`Log.svelte::arrived`,
 	 * `lib/long.js::arrival`): the eye is on its end, and capping it the moment it is
 	 * saved is the snap the owner found. It folds like any other the moment a newer row
-	 * lands.
+	 * lands. **And so is every row of the conversation that is hers alone** (`hers`,
+	 * `lib/long.js::clampable`): in her 1:1 the log is the conversation being read, not
+	 * a room skimmed, so nothing is capped there and no cap is even handed to the sheet
+	 * (`--clamp-h` is drawn only for a candidate) — her answer and your own long words
+	 * are drawn whole.
 	 */
 	import { FADE_REM, clampable, cut_at, folds, height_at, line_of, next_step } from "./lib/long.js"
 	import { re_size } from "./lib/re_size.js"
@@ -75,6 +79,12 @@
 	 *  it is the log's newest** (`clampable`), and folds like any other once something
 	 *  newer is at the tail: the mark is the log's, and it is spent there. */
 	export let arrived = null
+	/** **Is this conversation hers alone?** — you and the box, nobody else, and the
+	 *  same of a draft with nobody named yet (`lib/rooms.js::her_chat`, which the App
+	 *  hands down). **Nothing in such a conversation is capped and no mark is drawn**
+	 *  (`lib/long.js::clampable`'s `hers`): the log is the conversation being read, not
+	 *  a many-voiced room being skimmed. */
+	export let hers = false
 	/** **How far this row is open** — a step count by node key, the fold at 0
 	 *  (`lib/long.js::step_of`). Held above the log (`App.svelte::long_steps`), so a
 	 *  settle, a re-slice or a window cannot fold a row the reader opened. */
@@ -114,7 +124,19 @@
 	 *  that lands in it can bring the fold back. */
 	let fit = false
 
-	$: candidate = clampable(msg, arrived)
+	$: candidate = clampable(msg, arrived, hers)
+
+	/** **A row no candidate draws no cap and no mark** — the step's own height and the
+	 *  short fade are handed to the sheet **only for a candidate** (`--clamp-h` is the
+	 *  cap the sheet reads under `.clamped`), and the two measure states go with it: a
+	 *  step kept for this row (`App.svelte::long_steps`, by node key) is left where it
+	 *  is and touches nothing — no stale cap, and **no button left behind** when a
+	 *  conversation becomes hers under the reader's hand. A row that later becomes a
+	 *  candidate draws its cap again and is re-measured by the size shell. */
+	$: if (!candidate) {
+		over = false
+		fit = false
+	}
 
 	/** The root's own font size, in px — what the `rem` in this step's cap is worth,
 	 *  read where the sheet's `max-height` reads it. */
@@ -127,8 +149,9 @@
 	 *  height, so a bigger cap that now fits takes `Show more` away rather than
 	 *  promising a step that shows nothing, and a cap the words have outgrown (a
 	 *  chart inlined, a picture that landed) brings it back. A body that is no
-	 *  candidate at all — the turn in flight, the row the reader watched arrive — is
-	 *  capped by nothing and cuts nothing. Taken again by the size shell
+	 *  candidate at all — the turn in flight, the row the reader watched arrive, a row
+	 *  of the conversation that is hers alone — is capped by nothing and cuts nothing.
+	 *  Taken again by the size shell
 	 *  (`lib/re_size.js`), never by a scroll and never by a guess at the words. */
 	const judge = (node) => {
 		if (!node) return
@@ -138,17 +161,18 @@
 	}
 </script>
 
-<!-- **The clamp, and the mark that steps it.** `--clamp-h` — this step's height,
-     out of the module's own rule (`lib/long.js::height_at`) — and `--clamp-fade`
-     are handed to the sheet, so the drawing holds no second copy of either:
-     `index.scss` owns what the cap and the fade *look* like, and the module owns
-     how tall and how far. -->
+<!-- **The clamp, and the mark that steps it.** For a candidate, `--clamp-h` —
+     this step's height, out of the module's own rule (`lib/long.js::height_at`) —
+     and `--clamp-fade` are handed to the sheet, so the drawing holds no second
+     copy of either: `index.scss` owns what the cap and the fade *look* like, and
+     the module owns how tall and how far. A row no candidate hands the sheet
+     neither, and wears no cap to read. -->
 <div
 	class="clamp"
 	class:clamped={candidate}
 	class:fit
 	class:over
-	style="--clamp-h:{height_at(step)}rem;--clamp-fade:{FADE_REM}rem"
+	style={candidate ? `--clamp-h:${height_at(step)}rem;--clamp-fade:${FADE_REM}rem` : null}
 >
 	<!-- The body, and the words whole: the slot is the caller's own drawing
 	     (`UserMessage.svelte`, `AssistantMessage.svelte`). `use:re_size` is the

@@ -236,7 +236,7 @@ test("a speaker's own hue rides their message, off the one hash", () => {
 	}
 	// …and the pane is the room's own (`lib/rooms.js::pane_hue`), which is this
 	// same module's two spellings chosen between — hers or the wide wheel's.
-	assert.match(app, /import \{ pane_hue \} from "\.\/lib\/rooms\.js"/, "the pane asks the room")
+	assert.match(app, /import \{ [^}]*\bpane_hue\b[^}]*\} from "\.\/lib\/rooms\.js"/, "the pane asks the room")
 })
 
 // ── her plate, and the store fact it hangs on ──────────────────────────

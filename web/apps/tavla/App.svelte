@@ -19,7 +19,7 @@
 	 *  `toggle` is already the selection's (`lib/selection.js`), and one name for two
 	 *  rules would be one too few. */
 	import { step_of, step_to, steps } from "./lib/long.js"
-	import { pane_hue } from "./lib/rooms.js"
+	import { her_chat, pane_hue } from "./lib/rooms.js"
 	import ChatSettings from "./ChatSettings.svelte"
 	import Composer from "./Composer.svelte"
 	import Gallery from "./Gallery.svelte"
@@ -203,6 +203,17 @@
 	}
 
 	// ── **The fold on a long message** (`Clamp.svelte`, `lib/long.js`) ───
+	/** **Is the chat on screen hers alone?** — you and the box, nobody else, and the
+	 *  same of a draft with nobody named yet (`lib/rooms.js::her_chat`, the pane's own
+	 *  predicate, which the greeting screen already lands on). **In that conversation
+	 *  nothing is folded and no mark is drawn** (`lib/long.js::clampable`'s `hers`):
+	 *  the log is the conversation being read, not a room being skimmed, so her answers
+	 *  and my own long words are drawn whole. A room of people and a 1:1 with a person
+	 *  are not it, and fold exactly as they always did. It reaches the rows by the road
+	 *  every fold fact takes (`Log.svelte` on to both roles, and `Clamp.svelte`), never
+	 *  by a message re-deriving who is in the conversation. */
+	$: hers_alone = her_chat($room, $me$)
+
 	/** **How far each row's body is opened**, by node key — a **step count**, the fold
 	 *  at 0 (`lib/long.js::step_of`) — and which conversation those keys were asked
 	 *  in. Held here for exactly the reason the menu and the ledger are (above): the
@@ -532,6 +543,7 @@
 			on_work={toggle_work}
 			long_steps={long_steps}
 			on_more={more_long}
+			hers={hers_alone}
 			on_expand={expand_node}
 			{selecting}
 			{editing_key}

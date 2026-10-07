@@ -9,7 +9,9 @@
  * never a fraction), what makes a message a candidate (words, a persisted node —
  * never the turn in flight — and **never the row the reader watched arrive**: a row
  * drawn while it was still being written stays whole while it is the log's newest,
- * and folds like any other once a newer row lands), that the fold is decided by one
+ * and folds like any other once a newer row lands — and **never a row of the
+ * conversation that is hers alone**: in her 1:1 the log *is* the conversation being
+ * read, so nothing is capped there), that the fold is decided by one
  * measure of the drawn body and never by a guess at the words, the step map's own
  * rule, and the two seams the fold reaches through: the reply's jump taking **one
  * step** so a landing is a screenful, and the log holding the row the eye is on
@@ -76,7 +78,7 @@ test("the fold's height is one rule: step 0 is the fold's own cap, and each step
 
 	// **The sheet holds no second copy of the height**: the wrapper hands it the
 	// rule's own number, out of the module.
-	assert.match(clamp, /style="--clamp-h:\{height_at\(step\)\}rem;--clamp-fade:\{FADE_REM\}rem"/)
+	assert.match(clamp, /style=\{candidate \? `--clamp-h:\$\{height_at\(step\)\}rem;--clamp-fade:\$\{FADE_REM\}rem` : null\}/)
 	assert.match(rule(scss, ".clamp.clamped .clamp-body"), /max-height: var\(--clamp-h\)/)
 	const fold = scss.slice(scss.indexOf(".clamp.clamped .clamp-body"), scss.indexOf(".clamp-more {"))
 	assert.ok(!/max-height:\s*[\d.]/.test(fold), "no second copy of the height in the sheet")
@@ -122,6 +124,70 @@ test("a message is a candidate for the fold only with words, a persisted node, a
 	// message just sent is exactly as in front of your eyes as her answer is.
 	assert.equal(clampable(mine, "n4"), false, "my own long message, the moment it came back saved")
 	assert.equal(clampable(mine, "n3"), true, "and it folds when something newer lands over it")
+})
+
+test("the fold stands down in the conversation that is hers alone", () => {
+	// **The rule** (`lib/long.js::clampable`'s `hers`): where the room is the box and
+	// me, nobody else, the log *is* the conversation being read — not the many-voiced
+	// room the fold keeps scannable — so nothing is a candidate and nothing is capped,
+	// whatever the row's own facts. The owner's ask, 2026-10-07: *"can we take off that
+	// show more on 1:1's with Lyra"*.
+	const page = { role: "assistant", node: "n1", content: "a page of an answer" }
+	const mine = { role: "user", node: "n2", content: "a long letter" }
+	assert.equal(clampable(page, null, true), false, "her answer in her 1:1")
+	assert.equal(clampable(mine, null, true), false, "and my own long words there")
+	// The other facts do not matter in it: an arrival that would mark the row changes
+	// nothing, because `hers` is asked before any of them.
+	assert.equal(clampable(page, "n9", true), false, "no arrival needed")
+	// **A step kept for such a row is harmless** (`App.svelte::long_steps`, by node
+	// key): a step is not even a candidate's question, and `Clamp.svelte` draws no cap,
+	// no measure and no button where no candidate stands.
+	const kept = step_to(steps(), "n1", 3)
+	assert.equal(step_of(kept, "n1"), 3, "a step stands for the row")
+	assert.equal(clampable(page, null, true), false, "and the row is no candidate still")
+	// Any other conversation is the fold it always was, and the default with it.
+	assert.equal(clampable(page, null, false), true, "**a room of people, or a 1:1 with a person**")
+	assert.equal(clampable(page, null), true, "and no `hers` handed in is today's fold")
+
+	// **A draft with nobody named is hers too** — the greeting screen, before the row
+	// exists — so a first answer is never folded either. It is the house's own pane
+	// predicate, not a second rule written here.
+	assert.match(
+		flat(read("./lib/rooms.js")),
+		/export const her_chat = \(room, me = ""\) => !!room\?\.assistant && others\(room\?\.members, me\)\.length === 0/
+	)
+})
+
+test("the one new fact reaches every row: the App hands it to the log, the log to both roles, Clamp reads it", () => {
+	// **The fact** is the house's own predicate for the pane (`lib/rooms.js::her_chat`),
+	// computed once in the App where the chat on screen is known, and threaded down the
+	// road every fold fact takes — never re-derived inside a message.
+	assert.match(app, /import \{ her_chat, pane_hue \} from "\.\/lib\/rooms\.js"/)
+	assert.match(flat(app), /\$: hers_alone = her_chat\(\$room, \$me\$\)/)
+	assert.match(flat(app), /hers=\{hers_alone\}/)
+	// The log carries it and hands it to both roles…
+	assert.match(flat(log), /export let hers = false/)
+	assert.match(flat(log), /\{hers\}/)
+	// …each role passes it to the one wrapper…
+	assert.match(
+		flat(user),
+		/<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\} \{hers\}>/
+	)
+	assert.match(
+		flat(assistant),
+		/<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\} \{hers\}>/
+	)
+	// …and the wrapper asks it of the module's own rule, with the other two facts.
+	assert.match(flat(clamp), /export let hers = false/)
+	assert.match(flat(clamp), /\$: candidate = clampable\(msg, arrived, hers\)/)
+
+	// **No cap, no measure, no button, whatever step is stored** (`Clamp.svelte`): a
+	// non-candidate hands the sheet no `--clamp-h`, and the measure's two states
+	// (`over`, `fit`) go with it — so a step kept for the row
+	// (`App.svelte::long_steps`, by node key) cannot leave a stale cap or a mark
+	// behind, and the row is drawn whole.
+	assert.match(flat(clamp), /\$: if \(!candidate\) \{ over = false fit = false \}/)
+	assert.match(clamp, /class:clamped=\{candidate\}/)
 })
 
 test("the row the reader watched arrive: drawn while it was written, marked the moment it becomes itself", () => {
@@ -189,7 +255,7 @@ test("the mark lives in the log — read off the drawing, and every way it clear
 	// the one wrapper, and it reads the mark off the message's own node.
 	assert.match(flat(log), /arrived=\{arrived\}/)
 	assert.match(flat(clamp), /export let arrived = null/)
-	assert.match(flat(clamp), /\$: candidate = clampable\(msg, arrived\)/)
+	assert.match(flat(clamp), /\$: candidate = clampable\(msg, arrived, hers\)/)
 })
 
 test("the fold is decided by one measure of the drawn body — never by a guess at the words", () => {
@@ -451,8 +517,8 @@ test("the body is capped and cut by the drawing: a fade at the cut, a real butto
 })
 
 test("the fold is one wrapper, and both roles draw their own words through it", () => {
-	assert.match(user, /<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\}>/)
-	assert.match(assistant, /<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\}>/)
+	assert.match(user, /<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\} \{hers\}>/)
+	assert.match(assistant, /<Clamp msg=\{msg\} arrived=\{arrived\} step=\{long_step\} on_more=\{on_more\} \{hers\}>/)
 
 	// And the body is its slot, whole: the wrapper is handed the message for one
 	// question (`clampable`) and never reads its words.

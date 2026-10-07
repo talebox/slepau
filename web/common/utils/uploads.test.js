@@ -26,7 +26,7 @@ const utils_src = readFileSync(new URL("./utils.js", import.meta.url), "utf8")
 	.replace(/^import .*$/gm, "")
 	.replace(/^export \* from .*$/gm, "")
 	.replace(/^export \{[^}]*\} from .*$/gm, "")
-const { bytes_to_pretty, batch_upload } = await import(
+const { bytes_to_pretty, batch_upload, UPLOAD_POOL } = await import(
 	"data:text/javascript;base64," + Buffer.from(utils_src).toString("base64")
 )
 
@@ -87,7 +87,8 @@ test("a lane never fills past its plan, and an event without a whole makes none 
 	assert.equal(bar.bytes.frac, 1, "an over-run is not a width past the bar")
 	assert.equal(bar.bytes.label, "9.0 MB / 8.0 MB")
 	// No `total` is no denominator: the lane says the count alone, never the
-	// `done + left + failed` sum (short by one while a file is in flight).
+	// `done + left + failed` sum (a second drop joining the queue runs that
+	// sum past the plan).
 	const bare = upload_bar(upload_row({ done: 1, left: 2, failed: 1 }), bytes_to_pretty)
 	assert.deepEqual([bare.files.plan, bare.files.label], [false, "1"], "no whole, no made-up total")
 	assert.deepEqual([bare.bytes.plan, bare.bytes.label], [false, "0 B"], "no known bytes, no made-up total")
@@ -96,17 +97,19 @@ test("a lane never fills past its plan, and an event without a whole makes none 
 
 // ── the batch's own whole ─────────────────────────────────────────────────
 
-// `batch_upload` is fully sequential and splices the in-flight file out of
-// the queue **before** awaiting it (`utils.js`), so `done + left` is short by
-// one for exactly the time a file crosses — the owner's `0 / 2` for three
-// files. Every event carries the batch's announced whole instead, and this
+// `batch_upload` keeps `UPLOAD_POOL` files in flight and counts the
+// crossing ones in `left`, so `done + left + failed` is exact for a plain
+// batch — but the lane draws against the batch's announced whole (`total`)
+// all the same, because a second drop joining the same queue runs that sum
+// past the plan it opened with. Every event carries the whole, and this
 // drives the real queue to pin the whole lane's trace, not one event.
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-/** One real three-file batch, one file at a time. Each file waits on a gate;
- * the test fires it after a tick, the file reports `on_progress`, then lands
- * or fails (`decide(index)`). Returns the file lane's label at every status
+/** One real three-file batch, the whole pool at once. Each file waits on a
+ * gate; the test fires them in order after a tick, the file reports
+ * `on_progress`, then lands or fails (`decide(index)`, the file's own
+ * position in the batch). Returns the file lane's label at every status
  * event, in order. */
 const run_batch = async (decide) => {
 	const gates = []
@@ -116,9 +119,10 @@ const run_batch = async (decide) => {
 		files,
 		(file, on_progress) =>
 			new Promise((resolve, reject) => {
+				const at = gates.length
 				gates.push(() => {
 					on_progress(1, 1)
-					if (decide(gates.length - 1)) resolve({ id: file.name })
+					if (decide(at)) resolve({ id: file.name })
 					else reject(new Error("gate refused"))
 				})
 			}),
@@ -136,12 +140,12 @@ const run_batch = async (decide) => {
 test("the file lane's whole never shrinks while a file is in flight", async () => {
 	assert.deepEqual(await run_batch(() => true), [
 		"0 / 3", // the queue opens: the batch's own whole
-		"0 / 3", // file 1 is in flight — spliced out, but still part of the whole
-		"1 / 3", // file 1 landed
-		"1 / 3", // file 2 is in flight
-		"2 / 3", // file 2 landed
-		"2 / 3", // file 3 is in flight
-		"3 / 3", // file 3 landed
+		"0 / 3", // a reports progress — all three are on the wire
+		"1 / 3", // a landed
+		"1 / 3", // b reports progress — b and c still crossing
+		"2 / 3", // b landed
+		"2 / 3", // c reports progress
+		"3 / 3", // c landed
 	])
 })
 
@@ -151,8 +155,8 @@ test("a failed file never shrinks the whole either", async () => {
 		"0 / 3",
 		"1 / 3",
 		"1 / 3",
-		"1 / 3", // file 2 failed — it still counts in the batch's whole
-		"1 / 3",
+		"1 / 3", // b failed — it still counts in the batch's whole
+		"1 / 3", // c reports progress
 		"2 / 3",
 	])
 })
@@ -297,4 +301,313 @@ test("the upload card replaces by the batch's id, and the sentence clears it", (
 	assert.equal(get(notifications)[batch].card, undefined, "a finished batch is the plain toast again")
 	t.mock.timers.tick(10000)
 	assert.deepEqual(live(), [], "10 s of silence and it leaves, as the sentence always did")
+})
+
+// ── the pool ──────────────────────────────────────────────────────────────
+
+// `batch_upload` keeps `UPLOAD_POOL` files in flight at once (`utils.js`) —
+// a drop of sixty photos pays three round trips at a time, not sixty — and
+// the pool is rolling: a file that lands frees its worker for the next off
+// the queue. These cells drive the real pump through gates a test fires by
+// hand, which is the only way to see *when* a file starts.
+
+/** A fake door: each started file's promise is settled by hand, so the cell
+ * sees how many files the pump truly put on the wire (`started`) and in what
+ * order they finish. `gate(name).report(loaded, total)` is that file's own
+ * `on_progress`. */
+const door = () => {
+	const started = []
+	const gates = new Map()
+	const upload = (file, on_progress) =>
+		new Promise((resolve, reject) => {
+			started.push(file.name)
+			gates.set(file.name, {
+				resolve: (r = { id: file.name }) => resolve(r),
+				reject,
+				report: (loaded, total) => on_progress(loaded, total),
+			})
+		})
+	return { started, gate: (name) => gates.get(name), upload }
+}
+
+const named = (...names) => names.map((name) => ({ name }))
+
+// Each cell takes its own `UPLOADS` key: a batch that fails its cell never
+// reaches the pump's `delete`, so a shared key would leave the store behind
+// for the next cell to find (`utils.js`'s first-call-wins contract) — and one
+// red cell would redden the rest.
+
+test("at most UPLOAD_POOL files are in flight at once", async () => {
+	// Three: the neighbourhood a browser's six connections per host and a box
+	// that seals each upload on its own leave (`utils.js`'s constant).
+	assert.equal(UPLOAD_POOL, 3)
+	const { started, gate, upload } = door()
+	const events = []
+	const batch = batch_upload(
+		named("a", "b", "c", "d", "e"),
+		upload,
+		(e) => events.push(e),
+		undefined,
+		"pool_flight",
+	)
+	assert.deepEqual(
+		started,
+		["a", "b", "c"],
+		"three left the gate, and only three",
+	)
+	assert.equal(events.length, 1, "no event per start: landings and progress")
+	assert.deepEqual(
+		{ done: events[0].done, left: events[0].left, total: events[0].total },
+		{ done: 0, left: 5, total: 5 },
+		"the whole is 5, and all five are still left",
+	)
+	gate("b").resolve()
+	await tick()
+	// b's landing: the *crossing* files count in `left`, so nothing looks
+	// finished early — d waits its turn, a and c are still on the wire.
+	assert.deepEqual(
+		{
+			done: events.at(-1).done,
+			left: events.at(-1).left,
+			failed: events.at(-1).failed,
+		},
+		{ done: 1, left: 4, failed: 0 },
+	)
+	assert.deepEqual(
+		started,
+		["a", "b", "c", "d"],
+		"the freed worker took the next off the queue",
+	)
+	gate("a").resolve()
+	await tick()
+	assert.deepEqual(
+		started,
+		["a", "b", "c", "d", "e"],
+		"e's turn came only as a worker freed",
+	)
+	gate("c").resolve()
+	await tick()
+	gate("d").resolve()
+	await tick()
+	gate("e").resolve()
+	assert.deepEqual(
+		(await batch).map((r) => r.id),
+		["b", "a", "c", "d", "e"],
+		"completion order: a result is appended as it lands",
+	)
+})
+
+test("a slow file does not hold the batch behind it", async () => {
+	const { started, gate, upload } = door()
+	const events = []
+	const batch = batch_upload(
+		named("a", "b", "c"),
+		upload,
+		(e) => events.push(e),
+		undefined,
+		"pool_slow",
+	)
+	assert.deepEqual(
+		started,
+		["a", "b", "c"],
+		"all three are on the wire, not a queue of one",
+	)
+	gate("b").resolve()
+	await tick()
+	gate("c").resolve()
+	await tick()
+	assert.deepEqual(
+		{
+			done: events.at(-1).done,
+			left: events.at(-1).left,
+			total: events.at(-1).total,
+		},
+		{ done: 2, left: 1, total: 3 },
+		"b and c landed while a is still crossing",
+	)
+	gate("a").resolve()
+	assert.deepEqual(
+		(await batch).map((r) => r.id),
+		["b", "c", "a"],
+		"a slow file delays nothing but itself",
+	)
+})
+
+test("one file's failure stops nothing and is counted", async () => {
+	const { started, gate, upload } = door()
+	const events = []
+	let closed
+	const batch = batch_upload(
+		named("a", "b", "c", "d"),
+		upload,
+		(e) => events.push(e),
+		(results, failed) => {
+			closed = { results, failed }
+		},
+		"pool_fail",
+	)
+	gate("b").reject(new Error("413 body too large"))
+	await tick()
+	gate("d").reject(new Error("Network error"))
+	await tick()
+	assert.deepEqual(started, ["a", "b", "c", "d"], "d started after b refused")
+	gate("a").resolve()
+	await tick()
+	gate("c").resolve()
+	const results = await batch
+	assert.deepEqual(results.map((r) => r.id), ["a", "c"], "only what landed")
+	assert.deepEqual(closed.failed, [
+		"Error: 413 body too large",
+		"Error: Network error",
+	])
+	assert.deepEqual(
+		{
+			done: events.at(-1).done,
+			left: events.at(-1).left,
+			failed: events.at(-1).failed,
+			total: events.at(-1).total,
+		},
+		{ done: 2, left: 0, failed: 2, total: 4 },
+	)
+	assert.equal(
+		uploaded_line(results, closed.failed),
+		"Uploaded 2 item(s), 2 failed.",
+	)
+})
+
+test("a second drop joins the running pump, in the same batch", async () => {
+	const { started, gate, upload } = door()
+	const events = []
+	const batch = batch_upload(
+		named("a", "b"),
+		upload,
+		(e) => events.push(e),
+		undefined,
+		"pool_join",
+	)
+	assert.deepEqual(started, ["a", "b"], "the pool holds two of its three slots")
+	const second = await batch_upload(
+		named("c", "d"),
+		upload,
+		(e) => events.push(e),
+		undefined,
+		"pool_join",
+	)
+	assert.equal(second, undefined, "the second call only piles its files on")
+	assert.deepEqual(
+		started,
+		["a", "b"],
+		"no new worker: the running pool takes them",
+	)
+	gate("b").resolve()
+	await tick()
+	assert.deepEqual(
+		started,
+		["a", "b", "c"],
+		"the first worker to land picked one up",
+	)
+	gate("a").resolve()
+	await tick()
+	gate("c").resolve()
+	await tick()
+	gate("d").resolve()
+	assert.deepEqual(
+		(await batch).map((r) => r.id),
+		["b", "a", "c", "d"],
+		"one batch, all four",
+	)
+	assert.equal(events.at(-1).done, 4, "every file of both drops landed")
+	assert.equal(events.at(-1).failed, 0)
+	assert.equal(
+		events.at(-1).total,
+		2,
+		"the plan the queue opened with: a late arrival joins it",
+	)
+})
+
+test("three in flight: the count waits, the bytes are the pool's", async () => {
+	const MB = 2 ** 20
+	const files = named("a", "b", "c", "d").map((f) => ({
+		...f,
+		file: { size: 1 * MB },
+	}))
+	const plan = batch_bytes(files)
+	// `media.ts`'s own accumulator, mirrored: a size as the file crosses.
+	let landed = 0
+	const gates = new Map()
+	const upload = (file, on_progress) =>
+		new Promise((resolve) => {
+			gates.set(file.name, {
+				report: (loaded, total) => on_progress(loaded, total),
+				resolve: () => {
+					landed += file_bytes(file)
+					resolve({ id: file.name })
+				},
+			})
+		})
+	const events = []
+	const rows = []
+	const batch = batch_upload(
+		files,
+		upload,
+		(e) => {
+			events.push(e)
+			rows.push(upload_row(e, { bytes: plan, landed }))
+		},
+		undefined,
+		"pool_lanes",
+	)
+	assert.deepEqual(rows.at(-1), {
+		files: 0,
+		plan_files: 4,
+		bytes: 0,
+		plan_bytes: 4 * MB,
+	})
+	assert.equal(upload_bar(rows.at(-1), bytes_to_pretty).files.label, "0 / 4")
+	// Each crossing file reports its own bytes; the lane hears the *pool's*
+	// sum, never the one file whose event it is.
+	gates.get("a").report(0.5 * MB, 1 * MB)
+	gates.get("b").report(0.25 * MB, 1 * MB)
+	gates.get("c").report(0.25 * MB, 1 * MB)
+	assert.equal(
+		rows.at(-1).bytes,
+		1 * MB,
+		"0.5 + 0.25 + 0.25 MiB on the wire, not c's 0.25 alone",
+	)
+	assert.equal(
+		upload_bar(rows.at(-1), bytes_to_pretty).bytes.label,
+		"1.0 MB / 4.0 MB",
+	)
+	assert.equal(rows.at(-1).files, 0, "three on the wire is none landed")
+	// A whole file lands and its share leaves the wire — the lane must not
+	// jump backwards while its neighbours keep crossing.
+	gates.get("a").resolve()
+	await tick()
+	assert.equal(
+		rows.at(-1).bytes,
+		1 * MB + 0.5 * MB,
+		"a landed, plus b's and c's half-crossed bytes",
+	)
+	assert.equal(upload_bar(rows.at(-1), bytes_to_pretty).files.label, "1 / 4")
+	gates.get("b").report(0.5 * MB, 1 * MB)
+	gates.get("b").resolve()
+	await tick()
+	gates.get("c").resolve()
+	await tick()
+	gates.get("d").report(0.5 * MB, 1 * MB)
+	gates.get("d").resolve()
+	assert.deepEqual((await batch).map((r) => r.id), ["a", "b", "c", "d"])
+	const bytes = rows.map((r) => r.bytes)
+	assert.deepEqual(
+		bytes,
+		[...bytes].sort((x, y) => x - y),
+		"the byte lane only grows as files land",
+	)
+	assert.equal(bytes.at(-1), plan, "and it ends on the batch's own bytes")
+	for (const e of events)
+		assert.equal(
+			e.done + e.left + e.failed,
+			e.total,
+			"the batch's count, whole at every event",
+		)
 })

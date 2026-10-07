@@ -485,9 +485,9 @@ export const actions = {
 					notification_id = notifications.add({
 						id: notification_id,
 						// The batch's own whole, never a sum recomputed from
-						// the callback's counters (`remove_line.js`): the
-						// in-flight file is in neither of them, so that sum
-						// shrinks under the request.
+						// the callback's counters (`remove_line.js`): a
+						// second drop joining the running pump runs that sum
+						// past the plan this queue opened with.
 						value: removed_line(done, v_array.length, failed),
 						timeout: 0,
 					})

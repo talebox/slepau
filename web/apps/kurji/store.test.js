@@ -15,9 +15,9 @@ import { removed_line } from "./remove_line.js"
 const STORE = readFileSync(new URL("./store.js", import.meta.url), "utf8")
 
 test("the delete toast's total is the batch's own count, never a shrinking sum", () => {
-	// The first progress event of a three-file batch: the file in flight
-	// is in neither `done` nor `left`, so `done + left + failed` reads 2
-	// while the batch is still 3.
+	// The denominator is what the delete set out to remove — the batch's
+	// own count — never a sum of the callback's counters, which a second
+	// drop joining the queue would run past the plan.
 	assert.equal(removed_line(0, 3), "Removed 0 of 3.")
 	assert.equal(removed_line(1, 3), "Removed 1 of 3.")
 	assert.equal(removed_line(3, 3), "Removed 3 of 3.")

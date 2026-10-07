@@ -235,20 +235,54 @@ export function login() {
 	location.href = login_href()
 }
 
+/** How many files of one batch cross at once (`batch_upload`'s pool). A
+ * browser holds about six connections per host over HTTP/1.1 and the box
+ * seals — and may convert — each upload on its own, so a small pool is the
+ * whole gain: the next file leaves while the last one's request is still
+ * open. Three is the neighbourhood. A drop of sixty photos stops paying
+ * sixty round trips one after another, and three of the six connections are
+ * still free for the page's own traffic (the room's socket, the fence's
+ * call) — sixty sockets at once would be a firehose, and no more of the
+ * box's sealing happens in parallel for it. */
+export const UPLOAD_POOL = 3
+
 const UPLOADS = {}
 /**
- * Upload a batch of files, one at a time.
+ * Upload a batch of files, a few at a time.
  *
  * The batch's whole is known when its queue opens: `total` is stamped on
  * **every** `status_callback` payload — the initial one, each per-file
  * progress report, the success and the failure — so a lane drawing
  * `{done, left, failed}` can put the count against the batch's own whole
- * instead of a sum that shrinks while a file is in flight.
+ * instead of a sum recomputed from the counters (which a second drop
+ * joining the same queue runs past that plan).
+ *
+ * `UPLOAD_POOL` files are on the wire at once and the rest wait their turn.
+ * The pool is rolling: a file that lands or fails frees its worker to take
+ * the next off the queue, so the pool stays full until the queue is empty.
+ * The first call creates the store and drives it; a second drop arriving
+ * mid-batch pushes onto the same pile and returns, and the running pool
+ * picks its files up — one batch, the plan its queue opened with.
+ *
+ * `left` counts the waiting files **and** the crossing ones: an in-flight
+ * file is neither landed nor gone, so nothing looks finished early. With N
+ * on the wire `progress` is the pool's, not one file's: `loaded` is every
+ * crossing file's own bytes so far, `total` the bytes those files
+ * announced. A lane drawing `landed + progress.loaded` against the batch's
+ * byte plan (`uploads.js`'s `upload_row`) then only grows as files land —
+ * one file's `progress` would make it jump backwards whenever a big file in
+ * flight was swapped for a small one.
+ *
+ * `done` is in **completion** order, not submission order: a result is
+ * appended as it lands. Checked before the pool: no caller zips the answers
+ * against its input (`media.ts`'s `post_many` hands them to `uploaded_ids`,
+ * whose fence call takes a list; `chunk/pages/Edit.svelte` pairs them by
+ * the name the box kept), and a failed file leaves no result at all.
  *
  * @param {*} files The file glob array
  * @param {*} upload_callback Callback (file) => Promise
- * @param {*} status_callback Gets {result (from Promise), done, left, total}
- * @param {*} done_callback Gets array of results [data,data]
+ * @param {*} status_callback Gets {result, done, left, failed, total, progress}
+ * @param {*} done_callback Gets (results, failed)
  * @param {*} key
  */
 export async function batch_upload(
@@ -271,46 +305,61 @@ export async function batch_upload(
 
 	// The batch's whole, known when its queue opens. Every event below carries
 	// it, so a lane's denominator never shrinks while a file is in flight
-	// (`uploads.js`'s `upload_row`).
+	// (`uploads.js`'s `upload_row`) — a late arrival joins the batch, it does
+	// not re-stamp the plan.
 	const total = store.queue.length
 
-	status_callback({
-		result: undefined,
-		done: store.done.length,
-		left: store.queue.length,
-		total,
-	})
-	while (store.queue.length) {
-		const file = store.queue.splice(0, 1)[0]
+	// What is on the wire right now: one record per crossing file, its own
+	// bytes so far and the bytes it announced — the pool's half of the byte
+	// lane. The records are their own objects, never the files, so one file
+	// dropped twice is still two crossings.
+	const crossing = new Set()
+	const sum_of = (get) => [...crossing].reduce((n, r) => n + get(r), 0)
+
+	// One shape for every event — the one `uploads.js`/`Upload.svelte` read.
+	const report = (result) =>
+		status_callback({
+			result,
+			done: store.done.length,
+			left: store.queue.length + crossing.size,
+			failed: store.failed.length,
+			total,
+			progress: { loaded: sum_of((r) => r.loaded), total: sum_of((r) => r.total) },
+		})
+
+	/** One file, on the wire until it lands or fails: a failure is counted
+	 * and the pool carries on, never stopping the files behind it. */
+	const one = async (file) => {
+		const on_wire = { loaded: 0, total: 0 }
+		crossing.add(on_wire)
 		try {
 			// upload_callback may report per-file progress via the second argument
-			let result = await upload_callback(file, (loaded, file_total) =>
-				status_callback({
-					result: undefined,
-					done: store.done.length,
-					left: store.queue.length,
-					total,
-					progress: { loaded, total: file_total },
-				})
-			)
+			let result = await upload_callback(file, (loaded, file_total) => {
+				on_wire.loaded = loaded
+				on_wire.total = file_total
+				report()
+			})
+			// Off the wire before the event, so the lane never counts it twice
+			// — landed plus its own in-flight bytes.
+			crossing.delete(on_wire)
 			store.done.push(result)
-			status_callback({
-				result,
-				done: store.done.length,
-				left: store.queue.length,
-				total,
-			})
+			report(result)
 		} catch (err) {
+			crossing.delete(on_wire)
 			store.failed.push(err?.toString?.() ?? "Unknown error")
-			status_callback({
-				result: undefined,
-				done: store.done.length,
-				left: store.queue.length,
-				total,
-				failed: store.failed.length,
-			})
+			report()
 		}
 	}
+
+	/** One worker of the pool: take the next file off the queue, cross it,
+	 * take the next. A second drop's files are simply more queue, so the
+	 * worker that frees up first picks them up. */
+	const worker = async () => {
+		while (store.queue.length) await one(store.queue.splice(0, 1)[0])
+	}
+
+	report()
+	await Promise.all(Array.from({ length: UPLOAD_POOL }, worker))
 	done_callback(store.done, store.failed)
 	delete UPLOADS[key]
 	return store.done

@@ -5,11 +5,10 @@
  * upload card's own goodbye.
  *
  * **The total is the batch's own count**, never `done + left + failed`:
- * `batch_upload` splices the in-flight file out of its queue before
- * awaiting it, so that sum is short by one exactly while a file is
- * crossing (a three-file delete would read `0 of 2` at the first progress
- * event), and a failure ends up counted in the sum as well as in its own
- * clause. The denominator stands still for the whole batch
+ * that sum is derived from the counters, and a second drop joining the
+ * running batch (`utils.js`'s `UPLOADS[key]`) runs it past the plan the
+ * queue opened with — while a failure is counted in the sum as well as in
+ * its own clause. The denominator stands still for the whole batch
  * (`docs/ingest_status.md` §4b's rule, one toast over), and a failed file
  * never lands — so the line honestly stops short rather than rounding up.
  */

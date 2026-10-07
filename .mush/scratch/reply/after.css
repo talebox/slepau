@@ -1,0 +1,1392 @@
+@charset "UTF-8";
+:root {
+  --hue-offset: 45;
+}
+
+main.tavla {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: row;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  --focus-edge: var(--focus, #d0a34c);
+}
+main.tavla time {
+  background: none;
+  color: inherit;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+main.tavla input:focus,
+main.tavla select:focus,
+main.tavla textarea:focus {
+  box-shadow: none;
+}
+main.tavla .sidebar {
+  width: 15rem;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border, #526980);
+  background: var(--background-alt, #1a242f);
+  overflow: hidden;
+  --serration-gap: 0.4rem;
+}
+main.tavla .sidebar .sidebar-top {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.5rem 0.7rem 0.45rem;
+}
+main.tavla .sidebar .conv-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 0.55rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border, #526980) transparent;
+}
+main.tavla .sidebar .conv-empty {
+  margin: 0.6rem 0.5rem;
+  font-size: 0.85rem;
+  opacity: 0.5;
+}
+main.tavla .sidebar .conv-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.3rem;
+  box-sizing: border-box;
+  padding: 0.4rem 0.4rem 0.4rem 0.6rem;
+  border-radius: 0.3rem;
+  cursor: pointer;
+  font-size: 0.85rem;
+  opacity: 0.75;
+  transition: opacity 0.1s ease, background 0.1s ease;
+}
+main.tavla .sidebar .conv-item:hover, main.tavla .sidebar .conv-item:focus-visible {
+  opacity: 1;
+  background: var(--background-body, #202b38);
+}
+main.tavla .sidebar .conv-item {
+  /* **The row you are in is a plate, not a bar** (the owner's ask, 2026-10-02:
+     *change this left border color upon selection to be instead a more
+     distinguishable background color*): the island's own hue mixed into the
+     tone a hovered row wears, so the row you are in is told apart from the
+     drawer's ground **and** from whatever the pointer is over — and no word
+     changes weight as the drawer moves. */
+}
+main.tavla .sidebar .conv-item.active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--selection, #d0a34c) 22%, var(--background-body, #202b38));
+}
+main.tavla .sidebar .conv-item .conv-spinner {
+  flex-shrink: 0;
+  width: 0.6rem;
+  height: 0.6rem;
+  border: 2px solid #b8860b;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+main.tavla .sidebar .conv-item .conv-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+main.tavla .sidebar .conv-item .conv-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+main.tavla .sidebar .conv-item .conv-text .conv-title {
+  flex: 0 0 auto;
+}
+main.tavla .sidebar .conv-item .conv-at {
+  flex-shrink: 0;
+  align-self: flex-start;
+  font-size: 0.7rem;
+  opacity: 0.5;
+}
+@media (pointer: coarse) {
+  main.tavla .sidebar {
+    position: absolute;
+    inset: 0;
+    z-index: 100;
+    width: auto;
+    padding-top: calc(0.9rem + env(safe-area-inset-top, 0px));
+  }
+}
+main.tavla .sidebar > .swap {
+  order: -1;
+}
+@media (pointer: coarse) {
+  main.tavla .sidebar > .swap {
+    order: 3;
+  }
+}
+main.tavla .chat-area {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+main.tavla.list-front .chat-area {
+  visibility: hidden;
+  pointer-events: none;
+}
+main.tavla.settings-front .chat-area > :not(.settings) {
+  visibility: hidden;
+  pointer-events: none;
+}
+main.tavla .chat-area {
+  position: relative;
+  isolation: isolate;
+  background: var(--background-body);
+  --neutral-h: var(--ground-h, var(--h, 150));
+  --background-body: oklch(0.99 var(--c-bg) var(--neutral-h));
+  --background-alt: oklch(0.975 var(--c-bg) var(--neutral-h));
+  --speech: oklch(0.9 0.02 var(--neutral-h));
+  --background: oklch(0.955 var(--c-bg) var(--neutral-h));
+  --code: oklch(0.45 var(--c-acc) var(--neutral-h));
+  --room-veil: oklch(0.99 calc(var(--c-bg) * 2) var(--neutral-h) / 0.72);
+}
+@media (prefers-color-scheme: dark) {
+  main.tavla .chat-area {
+    --background-body: oklch(0.27 var(--c-bg) var(--neutral-h));
+    --background-alt: oklch(0.25 var(--c-bg) var(--neutral-h));
+    --speech: oklch(0.4 0.02 var(--neutral-h));
+    --background: oklch(0.23 var(--c-bg) var(--neutral-h));
+    --code: oklch(0.8 var(--c-acc) var(--neutral-h));
+    --room-veil: oklch(0.2 calc(var(--c-bg) * 2) var(--neutral-h) / 0.76);
+  }
+}
+main.tavla .chat-area::before, main.tavla .chat-area::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: oklch(var(--paint-l, 0.55) 0.16 var(--ground-h, var(--h, 150)));
+}
+main.tavla .chat-area::before {
+  opacity: 0.06;
+}
+main.tavla .chat-area::after {
+  opacity: 0.07;
+  -webkit-mask-image: url("./wallpaper.svg");
+  -webkit-mask-repeat: repeat;
+  -webkit-mask-size: 44rem 44rem;
+  mask-image: url("./wallpaper.svg");
+  mask-repeat: repeat;
+  mask-size: 44rem 44rem;
+}
+main.tavla .chat-area.fresh > .log {
+  order: 2;
+  flex: 0 0 auto;
+}
+main.tavla .chat-area.fresh > footer {
+  order: 1;
+  margin-top: auto;
+  margin-bottom: auto;
+  border-top: none;
+  background: none;
+  border-radius: 0;
+}
+main.tavla .effort-mark {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 0.1rem;
+  height: 0.8rem;
+}
+main.tavla .effort-mark i {
+  width: 0.18rem;
+  background: currentColor;
+  border-radius: 1px;
+  opacity: 0.3;
+}
+main.tavla .effort-mark i.on {
+  opacity: 1;
+}
+main.tavla .effort-mark i:nth-child(1) {
+  height: 0.36rem;
+}
+main.tavla .effort-mark i:nth-child(2) {
+  height: 0.58rem;
+}
+main.tavla .effort-mark i:nth-child(3) {
+  height: 0.8rem;
+}
+main.tavla .effort-word {
+  font-size: 0.78rem;
+  line-height: 1;
+  text-transform: lowercase;
+  opacity: 0.75;
+}
+main.tavla .chat-area > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 48rem;
+  width: 100%;
+  margin: 0 auto;
+  padding-inline: 1rem;
+  padding-bottom: 0.6rem;
+  box-sizing: border-box;
+  background: var(--room-veil, var(--veil, transparent));
+  border-radius: 0 0 0.5rem 0.5rem;
+  --serration-gap: calc(0.6rem + env(safe-area-inset-top, 0px));
+  --notch-inset: calc(max(0px, (100vw - 48rem) / 2) + 1rem);
+}
+main.tavla .chat-area > header h1 {
+  margin: 0;
+  font-size: 1.15rem;
+  letter-spacing: 0.04em;
+  opacity: 0.9;
+}
+main.tavla .chat-area > header button.ghost {
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.8rem;
+  margin: 0;
+  border-radius: 0.4rem;
+  opacity: 0.8;
+}
+main.tavla .chat-area > header button.ghost:hover:not(:disabled) {
+  opacity: 1;
+}
+main.tavla .chat-area > header button.ghost.icon {
+  padding: 0.3rem 0.5rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+main.tavla .chat-area > header .header-left {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+main.tavla .chat-area > header .header-right {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+@media (max-width: 40rem) {
+  main.tavla .chat-area > header .effort-word {
+    display: none;
+  }
+}
+main.tavla .sidebar + .chat-area header {
+  --notch-inset: calc(max(0px, (100vw - 15rem - 48rem) / 2) + 1rem);
+}
+@media (pointer: coarse) {
+  main.tavla .sidebar + .chat-area header {
+    --notch-inset: 1rem;
+  }
+}
+main.tavla .thinking-notice {
+  flex: 0 0 auto;
+  width: calc(100% - 2rem);
+  max-width: 48rem;
+  box-sizing: border-box;
+  margin: 0.4rem auto 0;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid #d0a34c;
+  border-radius: 0.4rem;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  opacity: 0.85;
+}
+main.tavla .thinking-notice b {
+  font-weight: 600;
+}
+main.tavla .log {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0 1rem 1.5rem;
+}
+@media (max-width: 40rem) {
+  main.tavla .log {
+    padding: 0 0.75rem 1.25rem;
+  }
+}
+main.tavla .log {
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border, #526980) transparent;
+}
+main.tavla .log > * {
+  max-width: 48rem;
+  width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+}
+main.tavla .log .empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  opacity: 0.55;
+  margin: 0 auto;
+  max-width: 30rem;
+  line-height: 1.6;
+  gap: 0.4rem;
+}
+main.tavla .log .empty h2 {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+  opacity: 0.8;
+}
+main.tavla .log .empty p {
+  margin: 0;
+  font-size: 0.95rem;
+}
+main.tavla .log .empty .answer-shapes {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.6rem;
+  opacity: 0.55;
+}
+main.tavla .log .empty .answer-shapes svg {
+  width: 1.75rem;
+  height: 1.75rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+main.tavla .log .day-label {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  justify-content: center;
+  margin-block: 1.1rem 0.6rem;
+  pointer-events: none;
+  font-size: 0.72rem;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  opacity: 0.7;
+}
+main.tavla .log .day-label::before, main.tavla .log .day-label::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border, #526980);
+}
+main.tavla .log .day-sticky {
+  position: sticky;
+  top: 0;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+main.tavla .log .day-sticky span {
+  font-size: 0.72rem;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  padding: 0.3rem 0.7rem 0.35rem;
+  background: var(--background-body, #202b38);
+  border-radius: 0 0 0.45rem 0.45rem;
+}
+main.tavla .log .day-sticky.on {
+  opacity: 0.8;
+}
+main.tavla .log .earlier {
+  align-self: center;
+  width: auto;
+  margin: 0.75rem 0 0;
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--border, #526980);
+  border-radius: 1rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  opacity: 0.7;
+  cursor: pointer;
+}
+main.tavla .log .earlier:hover, main.tavla .log .earlier:focus-visible {
+  opacity: 1;
+  background: var(--background-alt, #1a242f);
+}
+main.tavla .log .edge {
+  position: sticky;
+  bottom: 0.75rem;
+  align-self: center;
+  width: auto;
+  margin: 0.75rem 0 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  z-index: 2;
+}
+main.tavla .log .edge button {
+  padding: 0.35rem 0.8rem;
+  border: 1px solid var(--border, #526980);
+  border-radius: 1rem;
+  background: var(--background-body, #202b38);
+  color: inherit;
+  font: inherit;
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+  opacity: 0.85;
+  cursor: pointer;
+}
+main.tavla .log .edge button:hover,
+main.tavla .log .edge button:focus-visible {
+  opacity: 1;
+  background: var(--background-alt, #1a242f);
+}
+main.tavla .log .edge .stop {
+  border-style: dashed;
+  opacity: 0.7;
+}
+main.tavla .msg {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.15rem;
+}
+main.tavla .msg.run-head {
+  margin-top: 0.6rem;
+}
+main.tavla .msg:first-child {
+  margin-top: 0;
+}
+main.tavla .msg.user.other, main.tavla .msg.assistant.participant {
+  --voice: color-mix(
+  	in srgb,
+  	oklch(var(--paint-l, 0.55) 0.16 var(--mark-h, 150)) 16%,
+  	var(--speech)
+  );
+}
+main.tavla .msg.user {
+  align-items: flex-end;
+}
+main.tavla .msg.user.other {
+  align-items: flex-start;
+}
+main.tavla .msg.user.other .bubble {
+  background: var(--voice);
+}
+main.tavla .msg.user .bubble {
+  background: var(--speech);
+  white-space: pre-wrap;
+  max-width: 75%;
+  position: relative;
+  display: flow-root;
+  padding: 0.45rem 0.8rem;
+  border-radius: 0.5rem;
+  overflow-wrap: break-word;
+}
+@media (max-width: 40rem) {
+  main.tavla .msg.user .bubble {
+    max-width: 90%;
+  }
+}
+main.tavla .msg.user .bubble.sending {
+  animation: sending-pulse 1.6s ease-in-out infinite;
+}
+main.tavla .msg.user .bubble.waiting {
+  opacity: 0.8;
+}
+main.tavla .msg.user .bubble.failed {
+  opacity: 0.8;
+  outline: 1px dashed var(--border, #526980);
+  outline-offset: 2px;
+}
+main.tavla .msg.assistant .bubble {
+  background: none;
+  padding: 0;
+  max-width: 100%;
+}
+main.tavla .msg.assistant .plate {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  position: relative;
+}
+main.tavla .msg.assistant.participant .plate {
+  background: var(--voice);
+  align-self: flex-start;
+  max-width: 75%;
+  position: relative;
+  display: flow-root;
+  box-sizing: border-box;
+  padding: 0.45rem 0.8rem;
+  border-radius: 0.5rem;
+  overflow-wrap: break-word;
+}
+@media (max-width: 40rem) {
+  main.tavla .msg.assistant.participant .plate {
+    max-width: 90%;
+  }
+}
+main.tavla .msg.assistant .head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+main.tavla .msg.assistant .head .ledger {
+  flex: 1 0 100%;
+}
+main.tavla .msg.assistant .bubble.md + .bubble.md {
+  margin-top: 0.5rem;
+}
+main.tavla .msg .bubble {
+  box-sizing: border-box;
+  line-height: 1.6;
+}
+main.tavla .msg .bubble.error {
+  background: #5b1f1f;
+  color: #f6d7d5;
+  padding: 0.65rem 1rem;
+  border-radius: 0.4rem;
+}
+main.tavla .msg .bubble.md img {
+  max-width: 100%;
+  border-radius: 0.4rem;
+}
+main.tavla .msg .bubble.md img[src*="/kurji/"] {
+  cursor: pointer;
+}
+main.tavla .msg .bubble.md svg.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0.5rem 0;
+  padding: 0.6rem;
+  box-sizing: border-box;
+  color: var(--text-main);
+  background: var(--background);
+  border-radius: 0.4rem;
+}
+main.tavla .msg .bubble.md svg.chart[data-record] {
+  cursor: pointer;
+}
+main.tavla .msg .bubble.md pre {
+  overflow-x: auto;
+  border-radius: 0.4rem;
+}
+main.tavla .msg .bubble.md .code-wrap {
+  position: relative;
+}
+main.tavla .msg .bubble.md .code-wrap .code-copy {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1;
+  border: none;
+  border-radius: 0.3rem;
+  background: var(--background-alt, #1a242f);
+  color: inherit;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+  z-index: 10;
+}
+main.tavla .msg .bubble.md .code-wrap .code-copy:hover {
+  opacity: 1;
+}
+main.tavla .msg .bubble.md .code-wrap:hover .code-copy {
+  opacity: 1;
+}
+@media (hover: none) {
+  main.tavla .msg .bubble.md .code-wrap .code-copy {
+    opacity: 1;
+  }
+}
+main.tavla .msg .bubble.md > :first-child {
+  margin-top: 0;
+}
+main.tavla .msg .bubble.md > :last-child {
+  margin-bottom: 0;
+}
+main.tavla .work {
+  display: contents;
+}
+main.tavla .work .mark {
+  flex-shrink: 0;
+}
+main.tavla .work .mark.tick {
+  animation: tick 0.4s ease-out;
+}
+main.tavla .work .spinner {
+  flex-shrink: 0;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 2px solid #b8860b;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+main.tavla .work .state {
+  flex-shrink: 0;
+  font-size: 0.8rem;
+  line-height: 1;
+}
+main.tavla .work .state.done {
+  color: #2e8b57;
+  font-weight: 700;
+}
+main.tavla .work .state.stopped {
+  color: #a05050;
+  font-weight: 700;
+}
+main.tavla .work-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+  padding: 0.1rem 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.5;
+  transition: opacity 0.15s ease;
+}
+main.tavla .work-strip:hover, main.tavla .work-strip:focus-visible {
+  opacity: 1;
+}
+main.tavla .work-strip .doing {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+main.tavla .work-strip .spinner {
+  border-color: currentColor;
+  border-top-color: transparent;
+  opacity: 0.8;
+}
+main.tavla .work-strip .facts {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+main.tavla .work.open .work-strip {
+  opacity: 1;
+}
+main.tavla .ledger {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 0.4rem;
+  background: var(--background-alt, #1a242f);
+  font-size: 0.85rem;
+}
+main.tavla .ledger .thought {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+main.tavla .ledger .call {
+  display: block;
+  margin: 0;
+}
+main.tavla .ledger .call summary {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  list-style: none;
+}
+main.tavla .ledger .call summary:hover, main.tavla .ledger .call summary:focus {
+  text-decoration: none;
+}
+main.tavla .ledger .call summary::-webkit-details-marker {
+  display: none;
+}
+main.tavla .ledger .call summary::before {
+  content: "▸";
+  flex-shrink: 0;
+  opacity: 0.4;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+main.tavla .ledger .call[open] > summary::before {
+  transform: rotate(90deg);
+}
+main.tavla .ledger .call.stopped {
+  opacity: 0.6;
+}
+main.tavla .ledger .call .label {
+  flex-shrink: 0;
+}
+main.tavla .ledger .call .detail {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.5;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.9em;
+}
+main.tavla .ledger .call .raw {
+  max-height: 16rem;
+  overflow: auto;
+  margin: 0.4rem 0 0;
+  padding: 0.35rem 0.5rem;
+  border-radius: 0.3rem;
+  background: var(--background, #161f27);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
+main.tavla .ledger .call .raw.result {
+  opacity: 0.75;
+}
+main.tavla .ledger .pictures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+}
+main.tavla .ledger .pictures button {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 0.3rem;
+  border: 1px solid var(--border, #526980);
+  background: none;
+  cursor: pointer;
+}
+main.tavla .ledger .pictures img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+main.tavla .stopped-note {
+  font-size: 0.8rem;
+  opacity: 0.5;
+  margin-top: 0.1rem;
+}
+main.tavla .detached-note {
+  font-size: 0.8rem;
+  opacity: 0.7;
+  margin-top: 0.15rem;
+  color: #d9a441;
+}
+main.tavla .files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  justify-content: flex-start;
+}
+main.tavla .files .file {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+  padding: 0.15rem 0.4rem 0.15rem 0.25rem;
+  border: 1px solid var(--border, #526980);
+  border-radius: 0.4rem;
+  background: var(--background-alt, #1a242f);
+  font-size: 0.85rem;
+  line-height: 1.3;
+  overflow: hidden;
+}
+main.tavla .files .file.plain {
+  padding-left: 0.4rem;
+  opacity: 0.8;
+}
+main.tavla .files .file.error {
+  border-color: #a05050;
+}
+main.tavla .files .file a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+main.tavla .files .file a:hover .file-name {
+  text-decoration: underline;
+}
+main.tavla .files .file img {
+  display: block;
+  width: 1.9rem;
+  height: 1.9rem;
+  object-fit: cover;
+  border-radius: 0.25rem;
+}
+main.tavla .files .file .file-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+main.tavla .files .file .spinner {
+  flex-shrink: 0;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 2px solid #b8860b;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+main.tavla .files .file .failed {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--tone-bad, #c0392b);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+}
+main.tavla .files .file button {
+  margin: 0;
+  padding: 0 0.15rem;
+  background: transparent;
+  border: none;
+  color: inherit;
+  opacity: 0.5;
+  font-size: 0.9rem;
+  line-height: 1;
+  cursor: pointer;
+}
+main.tavla .files .file button:hover {
+  opacity: 1;
+}
+main.tavla footer .files,
+main.tavla .msg .edit-box .files {
+  justify-content: flex-end;
+}
+main.tavla .band {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-width: 75%;
+  min-width: 0;
+  position: relative;
+}
+@media (max-width: 40rem) {
+  main.tavla .band {
+    max-width: 90%;
+  }
+}
+main.tavla .msg.user .band .bubble {
+  max-width: 100%;
+}
+main.tavla .clamp {
+  display: flex;
+  flex-direction: column;
+}
+main.tavla .clamp.clamped .clamp-body {
+  max-height: var(--clamp-h);
+  overflow: hidden;
+}
+main.tavla .clamp.fit .clamp-body {
+  max-height: none;
+  overflow: visible;
+}
+main.tavla .clamp.clamped.over .clamp-body {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--clamp-fade)), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--clamp-fade)), transparent);
+}
+main.tavla .msg.assistant:not(.participant) .plate .clamp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+main.tavla .clamp-more {
+  align-self: flex-start;
+  margin: 0.15rem 0 0;
+  padding: 0.15rem 0.45rem;
+  border: none;
+  border-radius: 0.3rem;
+  background: none;
+  color: inherit;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  opacity: 0.7;
+  cursor: pointer;
+}
+main.tavla .clamp-more:hover,
+main.tavla .clamp-more:focus-visible {
+  opacity: 1;
+  background: var(--background-alt, #1a242f);
+}
+main.tavla .msg.user .clamp-more {
+  align-self: flex-end;
+}
+main.tavla .msg .time-slot {
+  display: flex;
+}
+main.tavla .msg .at {
+  opacity: 0.7;
+}
+main.tavla .msg .reply-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0.12rem 0.55rem;
+  border: none;
+  border-left: 2px solid color-mix(in oklab, currentColor 35%, transparent);
+  border-radius: 0.3rem;
+  background: none;
+  color: inherit;
+  font-size: 0.78rem;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+}
+main.tavla .msg .reply-bar:hover,
+main.tavla .msg .reply-bar:focus-visible {
+  background: var(--background-alt, #1a242f);
+}
+main.tavla .msg .reply-bar .reply-author {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+main.tavla .msg .reply-bar .preview {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.7;
+}
+main.tavla .msg.user .reply-bar {
+  max-width: 75%;
+}
+@media (max-width: 40rem) {
+  main.tavla .msg.user .reply-bar {
+    max-width: 90%;
+  }
+}
+main.tavla .msg .reply-bar.gone {
+  cursor: default;
+  opacity: 0.45;
+}
+main.tavla .msg .reply-bar.gone:hover {
+  background: none;
+}
+main.tavla .msg .reply-bar.gone .gone-mark {
+  display: block;
+  line-height: 0;
+}
+main.tavla .msg .reply-bar.gone .gone-mark::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1.15rem;
+  height: 1px;
+  background: currentColor;
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+main.tavla .msg .gutter-act {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0.35rem;
+  background: none;
+  color: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+}
+main.tavla .msg.user.other > .band > .gutter-act,
+main.tavla .msg.assistant.participant > .plate > .gutter-act {
+  top: -0.35rem;
+  left: calc(100% + 0.6rem);
+}
+main.tavla .msg.user.mine > .band > .gutter-act,
+main.tavla .msg.user.mine > .edit-box > .gutter-act {
+  top: -0.35rem;
+  right: calc(100% + 0.6rem);
+}
+@media (max-width: 40rem) {
+  main.tavla .msg.user.mine > .edit-box > .gutter-act {
+    right: auto;
+    left: 0.6rem;
+  }
+}
+main.tavla .msg > .gutter-act,
+main.tavla .msg.assistant:not(.participant) > .plate > .gutter-act {
+  top: -0.875rem;
+  right: -2.25rem;
+}
+main.tavla .msg .gutter-act:hover,
+main.tavla .msg .gutter-act:focus-visible,
+main.tavla .msg .gutter-act[aria-expanded=true] {
+  opacity: 0.85;
+  background: var(--background-alt, #1a242f);
+}
+main.tavla .msg:hover .gutter-act,
+main.tavla .msg:focus-within .gutter-act {
+  opacity: 0.6;
+}
+main.tavla .msg.picking {
+  cursor: pointer;
+}
+main.tavla .msg.picking .gutter-act {
+  display: none;
+}
+main.tavla .msg.picked > .band,
+main.tavla .msg.picked > .plate {
+  border-radius: 0.5rem;
+  outline: 1px solid color-mix(in oklab, var(--links, #41adff) 40%, transparent);
+  outline-offset: 2px;
+}
+main.tavla .msg.user.picked .bubble,
+main.tavla .msg.assistant.picked > .plate {
+  background-image: linear-gradient(color-mix(in oklab, var(--links, #41adff) 20%, transparent), color-mix(in oklab, var(--links, #41adff) 20%, transparent));
+}
+main.tavla .msg.jumped {
+  border-radius: 0.5rem;
+  outline: 1px solid color-mix(in oklab, var(--links, #41adff) 55%, transparent);
+  outline-offset: 4px;
+  background: color-mix(in oklab, var(--links, #41adff) 8%, transparent);
+}
+@media (any-hover: none) {
+  main.tavla .msg .gutter-act {
+    display: none;
+  }
+}
+@media (max-width: 68rem) {
+  main.tavla .msg.user.mine > .gutter-act {
+    right: auto;
+    left: 0.6rem;
+  }
+  main.tavla .msg.assistant > .gutter-act,
+  main.tavla .msg.assistant:not(.participant) > .plate > .gutter-act {
+    right: 0.6rem;
+    left: auto;
+  }
+}
+main.tavla .edit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  width: 100%;
+  max-width: 75%;
+  position: relative;
+}
+@media (max-width: 40rem) {
+  main.tavla .edit-box {
+    max-width: 100%;
+  }
+}
+main.tavla .edit-box textarea {
+  resize: none;
+  margin: 0;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.65rem 1rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--links, #41adff);
+  line-height: 1.45;
+  max-height: 12rem;
+}
+main.tavla .edit-box textarea:focus {
+  outline: none;
+}
+main.tavla .edit-box .row {
+  display: flex;
+  gap: 0.4rem;
+  justify-content: flex-end;
+}
+main.tavla .edit-box .row button {
+  margin: 0;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.9rem;
+  border-radius: 0.4rem;
+}
+main.tavla .edit-box .row button.ghost {
+  background: transparent;
+  border: 1px solid var(--border, #526980);
+  color: inherit;
+}
+main.tavla footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  align-items: stretch;
+  max-width: 48rem;
+  width: 100%;
+  margin: 0 auto;
+  background: var(--room-veil, var(--veil, transparent));
+  border-radius: 0.5rem 0.5rem 0 0;
+  padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+  border-top: none;
+}
+@media (max-width: 40rem) {
+  main.tavla footer {
+    padding: 0.4rem 0.6rem calc(0.6rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+main.tavla footer .hello {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.7rem;
+  margin-bottom: 0.3rem;
+  font-size: 1.15rem;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  opacity: 0.9;
+  text-align: center;
+}
+main.tavla footer .tray-note {
+  margin: 0;
+  font-size: 0.72rem;
+  opacity: 0.8;
+  color: #e0605c;
+}
+main.tavla footer .reply-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.4rem;
+  background: var(--background-body, #202b38);
+  box-shadow: inset 2px 0 0 color-mix(in oklab, var(--links, #41adff) 55%, transparent);
+  font-size: 0.8rem;
+  line-height: 1.2;
+  opacity: 0.9;
+}
+main.tavla footer .reply-chip .reply-author {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+main.tavla footer .reply-chip .preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  opacity: 0.75;
+}
+main.tavla footer .reply-chip .drop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0.3rem;
+  background: none;
+  color: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0.7;
+  cursor: pointer;
+}
+main.tavla footer .reply-chip .drop:hover,
+main.tavla footer .reply-chip .drop:focus-visible {
+  background: var(--background-alt, #1a242f);
+  opacity: 1;
+}
+main.tavla footer .composer-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+}
+main.tavla footer textarea {
+  flex: 1;
+  display: block;
+  resize: none;
+  margin: 0;
+  box-sizing: border-box;
+  padding: 0.7rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--background-body, #202b38);
+  border: 1px solid var(--border, #526980);
+  max-height: 12rem;
+  font-size: 1rem;
+  line-height: 1.45;
+  transition: border-color 0.15s ease;
+}
+main.tavla footer textarea:focus {
+  outline: none;
+  border-color: var(--focus-edge);
+}
+main.tavla footer .composer-row button {
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  padding: 0.7rem 1.3rem;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+main.tavla footer .composer-row button.send-btn {
+  padding: 0.75rem 0.95rem;
+}
+main.tavla footer .composer-row button .send-mark {
+  display: block;
+  width: 1.35rem;
+  height: 1.35rem;
+  fill: currentColor;
+}
+main.tavla footer .composer-row button .stop-mark {
+  display: block;
+  width: 0.9rem;
+  height: 0.9rem;
+  background: currentColor;
+  border-radius: 2px;
+}
+main.tavla footer .composer-row button.stop-btn {
+  padding: 0.975rem;
+  opacity: 0.7;
+}
+main.tavla footer .composer-row button.stop-btn:hover {
+  opacity: 1;
+}
+main.tavla footer .composer-row button:not(.attach):not(.stop-btn) {
+  background: transparent;
+  color: inherit;
+  opacity: 0.9;
+  cursor: pointer;
+}
+main.tavla footer .composer-row button:not(.attach):not(.stop-btn):hover:not(:disabled) {
+  background: var(--background-body, #202b38);
+}
+main.tavla footer .composer-row button:not(.attach):not(.stop-btn):disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+main.tavla footer .composer-row button.attach {
+  padding: 0.7rem 0.9rem;
+  background: transparent;
+  opacity: 0.7;
+}
+main.tavla footer .composer-row button.attach:hover {
+  opacity: 1;
+}
+main.tavla footer .composer-row button .attach-mark {
+  display: block;
+  width: 1.45rem;
+  height: 1.45rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+main.tavla .drop-veil {
+  position: absolute;
+  inset: 0.5rem;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--links, #41adff);
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(2px);
+  font-size: 1rem;
+  pointer-events: none;
+}
+
+@keyframes sending-pulse {
+  0%, 100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes tick {
+  from {
+    transform: scale(0.55);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+@keyframes conv-pulse {
+  0%, 100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}

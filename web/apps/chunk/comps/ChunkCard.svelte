@@ -66,6 +66,7 @@
 	class:selectable
 	class:conflict={conflict_of}
 	class:staged
+	class:with-children={chunk?.children}
 	class:unread={has_news(chunk)}
 >
 	<!-- The title came in with the excerpt before v2, because line 1 *was*
@@ -229,6 +230,19 @@
 	.bottom-tags {
 		right: 8px;
 		bottom: 8px;
+	}
+	/* **A card with children wears the bigger radius, and its corner pays for
+	   it** (owner, 2026-10-06: *make bottom tags separate a bit more from the
+	   corner when the chunk card has children (bc of the higher border radius
+	   makes it tuch the corner too hard)*). The arc of a `2em` radius comes in
+	   toward the corner on its diagonal by about 0.3 × radius
+	   (`30px × (1 - 1/√2) ≈ 8.8px`), which is exactly the 8px that clears a
+	   `.7em` card — so on a card with children the faces ran into the edge (the
+	   inline `border-radius` on `.chunk` is the other half of this fact). 14px
+	   is that arc plus the breathing room the small card keeps. */
+	.chunk.with-children .bottom-tags {
+		right: 14px;
+		bottom: 14px;
 	}
 
 	/* The age, said rather than shown: the edge already carries it, the

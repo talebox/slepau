@@ -173,20 +173,56 @@ export function arrival(seen, tail, arrived = null) {
 }
 
 /**
- * **Does a drawn body overrun the cap it is drawn at?** — the one measure a row's
- * fold is decided by (`Clamp.svelte`, in the hook that runs after the browser has
- * drawn it): the body's `scrollHeight` past its `clientHeight`, read on the
- * **clamped** box, so what is compared is exactly what a reader sees. At step 0
- * that answer is whether there is a fold at all; at a step above it, whether there
- * is *still* more to show — which is why **`Show more` is drawn only while this
- * says so**.
+ * **How much of a drawn body sits below `cap`** — the body's own drawn height
+ * (`scrollHeight`) past the cap the row stands at, in px, and never less than
+ * nothing. This is the one measure a row's fold is decided by (`Clamp.svelte`, in
+ * the shell that runs after the browser has drawn it); [`folds`] reads the number.
  *
- * **Never a guess at the words**: the same characters are a different height in
- * every font, at every zoom, and a picture that lands late or a chart inlined into
- * her prose is height no count can know. Total — an element that is not drawn
- * overruns nothing.
+ * **`cap` is the row's own height, not the body's `clientHeight`.** The two agree
+ * while the row wears the cap (`--clamp-h` is this module's number, handed to the
+ * sheet) and part company exactly where it matters: a row **drawn whole** because
+ * its cut was a sliver has no `clientHeight` cap to read, and a picture that lands
+ * in it afterwards still has to be measured against the cap it would wear.
+ *
+ * Total: nothing drawn hides nothing.
  */
-export const overflows = (box) => !!box && box.scrollHeight > box.clientHeight
+export const cut_at = (box, cap) =>
+	box ? Math.max(0, box.scrollHeight - cap) : 0
+
+/**
+ * **Is that cut worth a fold?** — the cut against `line`, one line of the body's own
+ * leading ([`line_of`]).
+ *
+ * **A cut under a line hides no words.** The last line is drawn, its descenders
+ * clipped at most, and the fade over it is the only thing the reader loses — a
+ * `Show more` there is a button that shows nothing (the owner, 2026-10-07: *"show
+ * more on things that only expand literally a few pixels … just show it no need for
+ * show more"*). So a sliver is not a fold: the row is drawn whole, at the cap it
+ * would wear (`Clamp.svelte`'s own state).
+ *
+ * `line` 0 — a body whose sheet names a leading this module cannot read — is the
+ * answer to the pixel it always was: any cut at all is a fold.
+ */
+export const folds = (cut, line = 0) => cut > line
+
+/**
+ * **One line of a drawn body's own leading**, in px — the slack a cut has to beat
+ * ([`folds`]).
+ *
+ * The browser's own computed `line-height`: a sheet that names a *number* (the
+ * bubble's 1.6) computes to px, and one that leaves it `normal` says "normal" — no
+ * height this module can read, and then nothing is slack. `style` is injected so the
+ * answer can be read without a browser (`long.test.js`); a body nobody can ask, and
+ * a leading that is not a positive number, are both 0.
+ */
+export const line_of = (
+	el,
+	style = typeof getComputedStyle === "function" ? getComputedStyle : null
+) => {
+	if (!el || typeof style !== "function") return 0
+	const line = parseFloat(style(el)?.lineHeight)
+	return Number.isFinite(line) && line > 0 ? line : 0
+}
 
 /** **How far each row is open, empty** — a step count by node key, and **the fold
  *  is step 0** ([`step_of`]), so an empty map is every row folded. Held above the

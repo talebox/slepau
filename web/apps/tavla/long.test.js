@@ -26,9 +26,11 @@ import {
 	FADE_REM,
 	arrival,
 	clampable,
+	cut_at,
+	folds,
 	height_at,
+	line_of,
 	next_step,
-	overflows,
 	step_of,
 	step_to,
 	step_up,
@@ -191,15 +193,40 @@ test("the mark lives in the log — read off the drawing, and every way it clear
 })
 
 test("the fold is decided by one measure of the drawn body — never by a guess at the words", () => {
-	assert.equal(overflows({ scrollHeight: 500, clientHeight: 384 }), true, "more words than the cap draws")
-	assert.equal(overflows({ scrollHeight: 384, clientHeight: 384 }), false, "a body that fits: no button")
-	assert.equal(overflows({ scrollHeight: 100, clientHeight: 384 }), false)
-	assert.equal(overflows(null), false, "an element that is not drawn overruns nothing")
+	// **The cut**: the body's own drawn height past the cap the row stands at.
+	assert.equal(cut_at({ scrollHeight: 500 }, 384), 116, "more words than the cap draws")
+	assert.equal(cut_at({ scrollHeight: 384 }, 384), 0, "a body that fits: no cut")
+	assert.equal(cut_at({ scrollHeight: 100 }, 384), 0, "never less than nothing")
+	assert.equal(cut_at(null, 384), 0, "an element that is not drawn hides nothing")
 
-	// **The measure is always taken on a capped body, at the step's own height**: a
-	// candidate wears `clamped` at every step (`class:clamped={candidate}`), so the
-	// browser's two numbers mean exactly what they say; a body that is no candidate
-	// (the turn in flight) is capped by nothing and overruns nothing.
+	// **And the cut has to be worth a tap**: under a line of the body's own leading
+	// no words are left out — the last line is drawn, its descenders clipped at most —
+	// so it is no fold, and the row is drawn whole instead (the owner, 2026-10-07:
+	// *"show more on things that only expand literally a few pixels … just show it no
+	// need for show more"*).
+	assert.equal(folds(116, 25.6), true, "four lines hidden: a real fold")
+	assert.equal(folds(26, 25.6), true, "a line and a bit: words left out")
+	assert.equal(folds(25.6, 25.6), false, "exactly a line: nothing but the descenders")
+	assert.equal(folds(6, 25.6), false, "a few pixels: just show it")
+	assert.equal(folds(6, 0), true, "a leading nothing can read is the old answer: any cut folds")
+
+	// **The line is the body's own drawn leading** — the browser's computed
+	// `line-height`, which is what the words are really drawn at. A sheet that names a
+	// number computes to px; `normal` is no height to read, and then nothing is slack.
+	const style = (lineHeight) => () => ({ lineHeight })
+	assert.equal(line_of({}, style("25.6px")), 25.6)
+	assert.equal(line_of({}, style("normal")), 0, "the sheet says nothing this module can read")
+	assert.equal(line_of({}, style("-2px")), 0, "and no negative leading")
+	assert.equal(line_of(null, style("25.6px")), 0, "nothing to ask")
+	assert.equal(line_of({}, null), 0, "no style to ask with: nothing is slack")
+
+	// **The measure is taken against the cap this step draws**, out of the module's own
+	// rule (`height_at`, in the same rem the sheet caps with) rather than off
+	// `clientHeight`: a row **drawn whole** because its cut was a sliver has no
+	// `clientHeight` cap to read, and a picture that lands in it still has to be
+	// measured against the cap it would wear. A candidate is capped *before* it is
+	// measured (`class:clamped={candidate}`), so a long row never flashes open for a
+	// frame.
 	// **The measure is re-taken by the body's own *drawn* size**
 	// (`lib/re_size.js`: a `ResizeObserver`, never a markup observer, never a
 	// one-shot timed to a lifecycle hook): the cap lands with the sheet, so a row
@@ -217,10 +244,28 @@ test("the fold is decided by one measure of the drawn body — never by a guess 
 	assert.ok(!/afterUpdate/.test(clamp), "no one-shot measure on a lifecycle hook")
 	assert.match(
 		flat(clamp),
-		/const judge = \(node\) => { if \(!node\) return over = candidate && overflows\(node\) }/
+		/const judge = \(node\) => { if \(!node\) return const cut = cut_at\(node, height_at\(step\) \* root_px\(\)\) over = candidate && folds\(cut, line_of\(node\)\)/
 	)
 	assert.match(clamp, /class:clamped=\{candidate\}/)
 	assert.ok(!/\.length/.test(clamp), "never a character count")
+})
+
+test("a cut under a line is no fold: the row is drawn whole, and no mark is drawn", () => {
+	// **The one state read back off the measure** (`Clamp.svelte`'s `fit`): a sliver of
+	// a cut takes the cap away instead of buying a button for a couple of pixels — the
+	// owner's *"just show it no need for show more"*. Its own state, and never the same
+	// as a body that fits: a row drawn whole is still measured against the cap.
+	assert.match(flat(clamp), /fit = candidate && cut > 0 && !over/)
+	assert.match(flat(clamp), /class:clamped=\{candidate\} class:fit class:over/)
+
+	// The sheet's own half: the cap comes off and the body is drawn whole. Written
+	// **after** the cap's own rule on purpose — the two selectors have the same
+	// specificity, so the order here is the rule.
+	assert.match(rule(scss, ".clamp.fit .clamp-body"), /max-height: none/)
+	assert.ok(
+		scss.indexOf(".clamp.fit .clamp-body") > scss.indexOf(".clamp.clamped .clamp-body"),
+		"the cap comes off after it was put on"
+	)
 })
 
 test("the measure's re-take rides the body's own size — and a node nobody can watch still gets its pass", () => {
@@ -385,13 +430,22 @@ test("the body is capped and cut by the drawing: a fade at the cut, a real butto
 	// came back).
 	assert.ok(!/overflow: auto/.test(fold_section()), "no inner scroll on a message's body")
 
-	// The mark: drawn (never hover-only — a finger has no hover to find it with), on
-	// the plate's own side, quiet until a hand is on it.
+	// The mark: drawn (never hover-only — a finger has no hover to find it with),
+	// **inside the message's own box** — absolute against the fold's own edge, so it
+	// stands over the cut it lifts rather than under the body (the owner's ruling,
+	// 2026-10-07: *"some messages have the show more on the outside and some on the
+	// inside — lets have them all be on the inside"*) — on the plate's own side, quiet
+	// until a hand is on it.
 	const more = rule(scss, ".clamp-more")
 	assert.match(more, /cursor: pointer/)
 	assert.match(more, /opacity: 0\.7/)
 	assert.ok(!/opacity: 0;/.test(more), "a mark only a hover can find is a fold nobody can lift")
-	assert.match(rule(scss, ".msg.user .clamp-more"), /align-self: flex-end/)
+	assert.match(more, /position: absolute/, "drawn inside the box, over the cut")
+	assert.match(rule(scss, ".clamp"), /position: relative/, "…against the fold's own edge")
+	const my_side = rule(scss, ".msg.user .clamp-more")
+	assert.match(my_side, /right: 0\.45rem/, "my own plate wears it on its right")
+	assert.match(my_side, /left: auto/, "…and never on both sides")
+	assert.ok(!/align-self/.test(more + my_side), "nothing hangs under the body any more")
 	assert.match(flat(scss), /\.clamp-more:hover, \.clamp-more:focus-visible \{/)
 })
 

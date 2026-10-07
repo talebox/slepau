@@ -809,7 +809,7 @@ is a missing file, and bit-rot at rest is the gap it leaves.
 | I1 | the `facts/places` hang → fixed (wave 0); the incident above |
 | D1 | a bare hash granted ownership, and read access followed it (attic handed the hashes out) → possession required; "The household stance" |
 | D2 | a record with no blob, no detector (and the web door destroyed the bytes that would heal it) → `blobs::verify` at boot "knows"; a re-upload or the pool heals |
-| D3 | renames never fsynced the parent dir, while the record commit was fsynced → the rename fsyncs its directory (no name without its bytes) |
+| D3 | renames never fsynced the parent dir, while the record commit was fsynced → the rename fsyncs its directory (no name without its bytes); the pool's seal lane keeps the property with one barrier per seal, before the manifest (P18) |
 | D4 | `settle` no-oped on a fresh land (only reachable given a pre-existing D2 anomaly) → the store is asked every time; it also named `POOL_DATASET` (seam 5) |
 | D5 | "GC grace ≥ history window" overstated → pinned by a test; the comments name the real guard (the undo door's stat-and-refuse) |
 | D6 | cache artifacts keyed `(record, version)`, so tenant twins and delete+re-upload churn re-paid conversions → parked; "Content-keyed cache artifacts" above |
@@ -841,6 +841,7 @@ is a missing file, and bit-rot at rest is the gap it leaves.
 | P15 | the X-Accel path opened and sniffed the file → trusts the record's own type |
 | P16 | `folder_members` rebuilt the owner's whole id set per path → read, not rebuilt (`DB::owner_ids`); the views list mints starters under the write lock only when missing |
 | P17 | the measured baselines (post-load `get` ≈ 300 ns; ~1.19 ms per non-durable commit) → kept as the two `#[ignore]`d tests |
+| P18 | a seal paid two `fsync`s per 64 KiB chunk — ~3200 for a 100 MB upload, 21.4 s of barrier before the record could commit → the chunks are staged with no barrier of their own and one `syncfs` settles the seal before the manifest is written (D3 kept) |
 | S1 | one `tree`/unknown layout bricked the mount's views tier → the client mirrors `Shape` |
 | S2 | `fence_commit` re-validated the view, not the plan → the edit generation, and tolds are unsaid |
 | S3 | layout parity was loose both ways → "Layout parity, spelled out" |
@@ -850,6 +851,25 @@ is a missing file, and bit-rot at rest is the gap it leaves.
 | S7 | old `/media/<id>` note-body URLs 404 → seam 5's casualty list |
 | S8 | `/edge` failure carried no reason → `Edge.reason` |
 | S9 | the `/_media/` handshake and a mis-wired chunk's claims → written down and pinned; "The `/_media/` handshake" above |
+
+**One barrier per seal (2026-10-07) — P18.** A 100 MB upload was 1328
+64 KiB chunks through `Store::put`, so two `fsync`s each: 21.4 s before the
+record could commit, which is the ~20 s the owner felt on a 65 MB video.
+Now the chunks are staged with no barrier of their own, one `syncfs`
+(`store::Store::barrier`) settles the seal, and the manifest is written
+and fsynced after that — D3's "no name without its bytes" kept, pinned by
+`a_seals_manifest_is_durable_after_every_chunk_it_names`. Same corpus:
+**21.4 s → 0.55 s**; a re-seal (every chunk a dedup hit) 0.10 s before
+and after. The other arm was built and measured too — write every chunk,
+then sync them in one pass, 10.5 s: a file's first `fsync` costs the same
+batched or not (the per-directory one *does* amortise to nothing), and
+the count still grows with the chunk count, which is what
+`a_seal_pays_one_barrier_however_many_chunks_it_has` catches. `syncfs`
+also covers the chunks a seal only deduped onto, which fsyncing what
+*this* seal wrote would not. The trade is worth saying out loud: it
+flushes the whole filesystem, so an upload on a box transcoding a video
+waits for the transcoder's dirty data and pushes it out early. Not Linux
+(no `syncfs`) is unchanged: a chunk pays `put`'s two there.
 
 **Amendment (2026-09-21, from the cold grid — `docs/matrix.md`, "The cold
 grid's held connections").** The *wait* half of P3 has one spelling now:

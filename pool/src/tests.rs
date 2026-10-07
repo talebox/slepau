@@ -1,4 +1,5 @@
 use std::{
+	collections::BTreeSet,
 	fs,
 	io::Read,
 	path::{Path, PathBuf},
@@ -1653,6 +1654,89 @@ fn seal_file_streams_a_file_and_a_reseal_writes_no_new_chunks() {
 		encrypted,
 		"…and encrypts nothing anew"
 	);
+}
+
+/// The barrier count a blob became durable at, from the store's test-only
+/// seam (`store::barriers`).
+fn durable_at(pool: &Pool, address: &Address) -> u64 {
+	crate::store::barriers::durable_at(&pool.store().path_of(address))
+		.unwrap_or_else(|| panic!("{address} was never made durable"))
+}
+
+/// **One barrier per seal, not two per chunk.** A seal of a couple of
+/// chunks and a seal of dozens pay the same handful of barriers: the
+/// chunks share one (`syncfs`), and only the manifest after them pays its
+/// own two. Before this, a seal paid a `fsync` per chunk *and* a directory
+/// `fsync` — 1328 chunks and 21 s of barrier for a 100 MB upload
+/// (docs/kurji.md, P18).
+///
+/// Linux only: elsewhere there is no `syncfs`, and a chunk pays
+/// [`crate::store::Store::put`]'s two barriers on its way down.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_seal_pays_one_barrier_however_many_chunks_it_has() {
+	use crate::store::barriers;
+	let (pool, _dir) = pool("seal_barriers");
+
+	let before = barriers::count();
+	let (_manifest, one) = pool
+		.seal_file("kurji", dbish(2_000, 97).as_slice(), &Budget::unlimited())
+		.unwrap();
+	let small = barriers::count() - before;
+
+	let at = barriers::count();
+	let (manifest, many) = pool
+		.seal_file("kurji", dbish(60_000, 98).as_slice(), &Budget::unlimited())
+		.unwrap();
+	let big = barriers::count() - at;
+
+	assert!(many.chunks >= 20, "the fixture has to cut many times");
+	assert!(one.chunks * 4 < many.chunks);
+	assert_eq!(
+		big, small,
+		"{} chunks paid {big} barriers where {} paid {small}",
+		many.chunks, one.chunks
+	);
+	assert!(big <= 3, "one barrier for the chunks, two for the manifest");
+
+	// The same answer from the other end: every chunk of that seal became
+	// durable at one count — the seal's own barrier, the one before the
+	// manifest was written.
+	let chunks = pool.manifest_at("kurji", &manifest).unwrap().chunks;
+	let epochs: BTreeSet<u64> = chunks.iter().map(|c| durable_at(&pool, c)).collect();
+	assert_eq!(
+		epochs.len(),
+		1,
+		"{} chunks became durable at {} barriers",
+		chunks.len(),
+		epochs.len()
+	);
+	assert_eq!(epochs.iter().next(), Some(&(at + 1)));
+}
+
+/// **The manifest is written after the chunks it names are durable.**
+/// D3's hazard: a crash between the chunk writes and the manifest — or the
+/// signed head [`Pool::snapshot_chunks`] hangs over one — must not leave a
+/// manifest naming a chunk whose bytes or name never reached the disk. The
+/// seam stamps each blob with the barrier count it was durable at, so
+/// "strictly after" is a comparison this test can make.
+#[test]
+fn a_seals_manifest_is_durable_after_every_chunk_it_names() {
+	let (pool, _dir) = pool("seal_order");
+	let (manifest, _stats) = pool
+		.seal_file("kurji", dbish(60_000, 99).as_slice(), &Budget::unlimited())
+		.unwrap();
+	let chunks = pool.manifest_at("kurji", &manifest).unwrap().chunks;
+	assert!(chunks.len() > 1, "the fixture has to cut more than once");
+
+	let named_at = durable_at(&pool, &manifest);
+	for chunk in &chunks {
+		let chunk_at = durable_at(&pool, chunk);
+		assert!(
+			chunk_at < named_at,
+			"chunk {chunk} is durable at {chunk_at}, its manifest at {named_at}"
+		);
+	}
 }
 
 /// **A dedup hit is a touch.** `Store::put` on content already held

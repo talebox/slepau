@@ -205,4 +205,6 @@ All five steps landed, in order: 1 auth (`common::spine`), 2 zarci,
   rename → fsync the dir; a failed write takes its tmp — is what the seal
   lane's checkpoint spool, tavla's transcripts, `reset_pass` and first
   boot write through. The `db.json` save loop it used to serve is deleted
-  (2026-10-04).
+  (2026-10-04). The pool's *chunks* are the exception: one seal stages its
+  thousands of them and pays a single `syncfs` before the manifest that
+  names them (docs/kurji.md P18); a lone blob keeps the two fsyncs above.

@@ -48,8 +48,8 @@
 //!
 //! ## First seal on Pi-class hardware
 //!
-//! Sealing a multi-GB media folder must never look like a hang. Two things
-//! make that the caller's choice rather than the pool's problem:
+//! Sealing a multi-GB media folder must never look like a hang. A few
+//! things make that the caller's choice rather than the pool's problem:
 //!
 //! - **Resumable by construction.** [`Store::put`] skips content the pool
 //!   already holds, so a snapshot interrupted anywhere costs only what is
@@ -61,6 +61,13 @@
 //!   before is at an address it can name without compressing anything
 //!   ([`SealCache`]), so a re-seal of a barely-changed dataset costs a CDC
 //!   scan and one keyed hash per chunk instead of zstd+AEAD over all of it.
+//! - **One barrier per seal, not per chunk.** The chunks are written and
+//!   renamed with no `fsync` of their own, and one `syncfs`
+//!   ([`Store::barrier`]) makes the lot durable before the manifest is
+//!   written — a 100 MB upload's ~1300 chunks cost one barrier rather than
+//!   two each (docs/kurji.md, P18). The price lands on the box's *other*
+//!   writers: the barrier waits for whatever a transcode beside the upload
+//!   has dirty.
 //!
 //! ## The way out
 //!
@@ -1208,6 +1215,13 @@ impl Pool {
 	/// more than one of the latter in memory at a time. Answers the sealed
 	/// manifest's address; [`Pool::snapshot_chunks`] wraps a head around it
 	/// and [`Pool::seal_file`] hands it straight out.
+	///
+	/// **The chunks are staged and one barrier settles them.** They are
+	/// written and renamed with no `fsync` of their own
+	/// ([`Store::stage`]), then [`Store::barrier`] makes the lot durable at
+	/// once, and only then is the manifest — a lone write, with its own two
+	/// — put. docs/kurji.md D3 is that order: a crash can drop any chunk,
+	/// because nothing durable names one yet.
 	fn seal_chunks<C: AsRef<[u8]>>(
 		&self,
 		dataset: &str,
@@ -1241,10 +1255,11 @@ impl Pool {
 					self.chunks_encrypted.fetch_add(1, Ordering::Relaxed);
 					let address = Address::of(&sealed);
 					let fresh = !self.store.has(&address);
-					// Every chunk goes through `put`: a miss writes it, a dedup
-					// hit touches its clock, so gc's "young blob" gate keeps a
-					// blob this snapshot just re-referenced.
-					self.store.put(&sealed)?;
+					// Every chunk goes through the store: a miss stages it, a
+					// dedup hit touches its clock, so gc's "young blob" gate
+					// keeps a blob this snapshot just re-referenced. The
+					// seal's one barrier is what makes them durable.
+					self.store.stage(&sealed)?;
 					if fresh {
 						stats.new_chunks += 1;
 						stats.sealed_bytes += sealed.len() as u64;
@@ -1264,6 +1279,11 @@ impl Pool {
 			}
 		}
 
+		// **One barrier for the whole seal**, before the manifest that names
+		// its chunks — and so before the head [`Pool::snapshot_chunks`]
+		// hangs over it. A crash can drop any chunk it likes; it cannot
+		// leave a manifest naming one (docs/kurji.md, D3/P18).
+		self.store.barrier()?;
 		let manifest = Manifest {
 			format: MANIFEST_FORMAT,
 			chunker: chunker::CHUNKER_VERSION,

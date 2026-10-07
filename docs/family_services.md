@@ -343,12 +343,14 @@ re-ingest rebuilds records, owners, claims and the tree.
 **The bytes half.** "Records are facts, bytes are blobs" comes true when
 kurji's originals enter the pool; the blob plane already places, heals,
 scrubs, claims and 307s (`slepau/talebox/src/blob.rs`). Every original is
-sealed as a chunked, manifest-addressed blob on the fsynced spool before
-its record commits (`Pool::seal_file`, the address on `FileMeta.pool` and
-in `MediaPatch.pool`); the ingesting box claims the manifest through the
-pool's placer on a blocking hop before the ack (amber on shortfall, never
-a failed upload); a registered `MarkSource` (`kurji::serve`'s
-`Originals`) keeps the addresses — manifests and their chunks — through
+sealed as a chunked, manifest-addressed blob before its record commits —
+one barrier makes its chunks durable and the manifest is written after
+them (`Pool::seal_file`; docs/kurji.md P18) — the address landing on
+`FileMeta.pool` and in `MediaPatch.pool`; the ingesting box claims the
+manifest through the pool's placer on a blocking hop before the ack
+(amber on shortfall, never a failed upload); a registered `MarkSource`
+(`kurji::serve`'s `Originals`) keeps the addresses — manifests and their
+chunks — through
 `Pool::gc` and export. The read path asks one question — `db::blobs::fare`
 — the store first, then this box's own pool (`Pool::restore_file_reader`
 reassembled into the store through `blobs::materialize`, the record's b3

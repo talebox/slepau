@@ -140,15 +140,23 @@
 		outline: 1px solid color-mix(in oklch, var(--tone-ok) 55%, transparent);
 	}
 
-	/* **A record's own row of acts** — centred, and it wraps. It used to be the
-	   page's own `margin:auto;width:max-content`, which is a row that cannot fit a
-	   phone: at 412px the two right-hand buttons ran off the card's edge with
-	   nothing to scroll (`Users.svelte`), so the last one was unreachable. Same row
-	   on a desk, whole on a phone. */
+	/* **A record's own row of acts** — a grid that fills the card, so the buttons
+	   share the width instead of each being its own size in a centred, ragged
+	   wrap. The columns are `auto-fit` over a floor one label fits in, so the
+	   card decides: two acts per line on a phone, all four on a desk, four equal
+	   buttons either way. (It used to be the page's own
+	   `margin:auto;width:max-content`, which cannot fit a phone at all — the row
+	   ran off the card with nothing to scroll and the last button was
+	   unreachable.) **The buttons' own `margin`** (water.css: `6px` right and
+	   bottom) **is spent as this grid's `gap`**, or the two would add up on every
+	   line and the row would read as four loose pills. */
 	.panel :global(.acts) {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: center;
-		align-items: center;
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+		gap: 0.35rem;
+	}
+
+	.panel :global(.acts > button) {
+		margin: 0;
 	}
 </style>

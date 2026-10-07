@@ -444,10 +444,10 @@
 						/>
 					</details>
 
-					<!-- **The record's acts, one row that wraps** (`.acts`,
-					     `AdminPanel.svelte`): a phone is narrower than these four
-					     buttons side by side, and a row that overflows the card
-					     takes the last one out of reach. -->
+					<!-- **The record's acts, one grid** (`.acts`,
+					     `AdminPanel.svelte`): a phone is narrower than these
+					     four buttons side by side, and a row that overflows
+					     the card takes the last one out of reach. -->
 					<div class="acts">
 						<button
 							class="good"

@@ -26,13 +26,14 @@
 //! is there by the time it lands.
 //!
 //! **Once, and never nagged**: the question is gated on *her first reply*, not
-//! on the title being empty — the answer being saved is the first assistant
-//! message on the visible path, and this turn is the one that wrote it. A
+//! on the title being empty — the answer is this turn's own head, and the path
+//! to it holds one person's turn and no more, so this turn is the one that
+//! opened the chat and every later one is refused ([`first_exchange`]). A
 //! refusal, an absent quick model, or an answer that does not parse leaves the
 //! derived title ([`crate::conversation::view::title`]) and is recorded where
 //! the dial happened (`knobs::record(models::QUICK, …)`, the way
 //! `tools::gen_image::rewrite_prompt` records a rewrite); nothing asks twice,
-//! because a second turn's answer is no longer the first.
+//! because a second turn is a second person's node, never this one.
 
 use crate::{
 	conversation::{ConversationTree, view},
@@ -115,9 +116,10 @@ pub fn title_from_answer(answer: &str) -> Option<String> {
 /// without the flag a tree still holding an earlier turn's answer would read
 /// as a first reply all over again — the retry the owner ruled out. With it,
 /// the answer is the head ([`ConversationTree::head_idx`], which the finishing
-/// save moved) and the path to it holds **one** answer and no more, so a
-/// second turn — and a second device's view of the same turn — can never ask
-/// twice.
+/// save moved) and the path to it holds **one person's turn** and no more —
+/// one [`a_turn`], however many steps the turn itself wrote — so a second
+/// turn, which adds a second person's node, and a second device's view of the
+/// same turn can never ask twice.
 pub fn first_exchange(
 	tree: &ConversationTree,
 	owner: &str,
@@ -140,9 +142,16 @@ pub fn first_exchange(
 	}
 	let path = tree.path_to(tree.head_idx()?);
 	let reply = answered(&tree.nodes[*path.last()?].message)?;
+	// **The path holds one person's turn and no more.** A turn that used a
+	// tool writes several assistant nodes — a step that says what it is about
+	// to do, the tool's own node, the answer — so counting answered nodes would
+	// call the first reply a third and refuse it. What a second turn adds is a
+	// second **person's** node (_"and the news?"_), and a turn's own steps add
+	// none; the count is of [`a_turn`], the very thing a conversation's
+	// `turn_count` counts (`conversation::spine`).
 	if path
 		.iter()
-		.filter(|&&idx| answered(&tree.nodes[idx].message).is_some())
+		.filter(|&&idx| a_turn(&tree.nodes[idx].message))
 		.count()
 		!= 1
 	{
@@ -180,10 +189,20 @@ fn asked(message: &Message) -> Option<&str> {
 		.filter(|said| !said.trim().is_empty())
 }
 
+/// **A turn a person took** — any node they wrote, words or a file alone. What
+/// a second turn adds to the path and a turn's own steps never do: the count a
+/// conversation's own `turn_count` keeps (`conversation::spine`, every
+/// `role == Role::User` node), and [`first_exchange`] holds exactly one of
+/// them.
+fn a_turn(message: &Message) -> bool { message.role == Role::User }
+
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::conversation::ClientMetrics;
+	use crate::{
+		conversation::ClientMetrics,
+		types::{FunctionCall, ToolCall},
+	};
 
 	/// The chat as a turn leaves it: `first` said, `reply` answered, and the
 	/// answer the head — what `proxy::TurnState::finish` writes.
@@ -191,6 +210,32 @@ mod tests {
 		let mut tree = ConversationTree::new("naming_test".into(), ClientMetrics::default());
 		let said = tree.add_node(None, Message::user(first));
 		let answered = tree.add_node(Some(said), Message::assistant(Some(reply.to_string())));
+		tree.set_head(Some(answered));
+		tree
+	}
+
+	/// The chat a **tool-using** first turn leaves: the person's line, the box
+	/// saying what it is about to do — a step that calls a tool (`proxy`'s
+	/// loop writes it), the node the call gets, and the answer the head. Three
+	/// assistant nodes on the path, one person's turn: exactly the shape `.tmp`
+	/// holds for the real Michael Jackson search.
+	fn tool_chat(first: &str, step: &str, reply: &str) -> ConversationTree {
+		let mut tree = ConversationTree::new("naming_test".into(), ClientMetrics::default());
+		let said = tree.add_node(None, Message::user(first));
+		let search = tree.add_node(
+			Some(said),
+			Message::assistant_tool_calls(Some(step.to_string()), vec![ToolCall {
+				id: "nalad".into(),
+				tool_type: "function".into(),
+				function: FunctionCall {
+					name: "find_photos".into(),
+					arguments: "{}".into(),
+				},
+			}]),
+		);
+		let result = tree.add_node(Some(search), Message::tool("nalad", "[]".into()));
+		let answered =
+			tree.add_node(Some(result), Message::assistant(Some(reply.to_string())));
 		tree.set_head(Some(answered));
 		tree
 	}
@@ -286,7 +331,7 @@ mod tests {
 		// nothing — even though the head is still her first answer.
 		assert_eq!(first_exchange(&tree, "anna", false), None);
 
-		// **The second turn does not ask again**: two answers on the path.
+		// **The second turn does not ask again**: two person nodes on the path.
 		let mut twice = tree.clone();
 		let said = twice.add_node(twice.head_idx(), Message::user("and the news?"));
 		let answered = twice.add_node(
@@ -309,5 +354,81 @@ mod tests {
 		let mut people = tree.clone();
 		people.metrics.assistant = Some(false);
 		assert_eq!(first_exchange(&people, "anna", true), None);
+	}
+
+	#[test]
+	fn a_tool_using_first_turn_still_opens_the_chat() {
+		// The Michael Jackson search a real box wrote
+		// (`.tmp/dev/tavla/conversations/rubend/pifav_dodoh.md`): one person
+		// line, a step that says *I'll search…* and calls a tool, the tool's
+		// own node, and the answer the head. The turn wrote **three**
+		// assistant nodes — but it is the first turn, the path holds one
+		// person's turn, so it is the chat's first reply and must be named.
+		let tree = tool_chat(
+			"Can you find me a video of michael jackson in my library",
+			"I'll search your library for Michael Jackson videos.",
+			"Found one: the Martin Bashir interview.",
+		);
+		assert_eq!(
+			first_exchange(&tree, "anna", true),
+			Some((
+				"Can you find me a video of michael jackson in my library".to_string(),
+				"Found one: the Martin Bashir interview.".to_string(),
+			))
+		);
+
+		// **A second turn after it does not ask again**, whatever steps either
+		// turn wrote: the second person's node is what refuses it.
+		let mut twice = tree.clone();
+		let said = twice.add_node(twice.head_idx(), Message::user("can you link it again"));
+		let answered =
+			twice.add_node(Some(said), Message::assistant(Some("Here you go.".into())));
+		twice.set_head(Some(answered));
+		assert_eq!(first_exchange(&twice, "anna", true), None);
+
+		// A name that already stands still wins over a tool-using turn.
+		let mut named = tree.clone();
+		named.metrics.title = Some("The lake".into());
+		assert_eq!(first_exchange(&named, "anna", true), None);
+
+		// **A head that is a step with no words is no answer**: the path ends
+		// on a node nobody said anything in, so there is nothing to name the
+		// chat after — even with `spoke` set.
+		let mut silent = tree.clone();
+		let step = silent.add_node(
+			silent.head_idx(),
+			Message::assistant(None).with_reasoning(Some("thinking only".into())),
+		);
+		silent.set_head(Some(step));
+		assert_eq!(first_exchange(&silent, "anna", true), None);
+	}
+
+	#[test]
+	fn a_file_only_opening_is_still_the_person_s_turn() {
+		// A first message that was only a file is a turn like any other — a
+		// conversation's own `turn_count` counts it (`conversation::spine`).
+		// The box's ask has no words to quote, so it is not asked; what matters
+		// here is that the **second** turn must not borrow the naming the first
+		// never took — the retry the owner ruled out.
+		let mut tree = ConversationTree::new("naming_test".into(), ClientMetrics::default());
+		let said = tree.add_node(None, Message::new(Role::User, None));
+		let answered =
+			tree.add_node(Some(said), Message::assistant(Some("Nice photo.".into())));
+		tree.set_head(Some(answered));
+		assert_eq!(
+			first_exchange(&tree, "anna", true),
+			None,
+			"nothing to quote"
+		);
+
+		let said = tree.add_node(Some(answered), Message::user("and the news?"));
+		let answered =
+			tree.add_node(Some(said), Message::assistant(Some("Nothing new.".into())));
+		tree.set_head(Some(answered));
+		assert_eq!(
+			first_exchange(&tree, "anna", true),
+			None,
+			"the second turn is no first reply"
+		);
 	}
 }

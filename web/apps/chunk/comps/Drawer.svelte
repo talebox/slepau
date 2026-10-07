@@ -33,14 +33,6 @@
   onDestroy(globalHistory.listen(() => (open = false)))
 
   $: conflict_count = Array.isArray($conflicts$) ? $conflicts$.length : 0
-
-  function toggle_fullscreen() {
-    if (!document.fullscreenElement) {
-      document.body.requestFullscreen()
-    } else {
-      document.exitFullscreen()
-    }
-  }
 </script>
 
 <Drawer bind:open>
@@ -68,12 +60,12 @@
   <!-- <button class="menu experimental" on:click={() => navigate(at("/alarms/"))}>
     Alarms</button
   > -->
-  <button class="menu" on:click={() => navigate(at("/clock/"))}>
+  <!-- <button class="menu" on:click={() => navigate(at("/clock/"))}>
     Clock</button
   >
   <button class="menu" on:click={() => navigate(at("/table/"))}>
     Table</button
-  >
+  > -->
 
   <button class="menu" on:click={() => navigate(at("/well/"))}>
     <!-- <span class="icon">🕳️</span>  -->
@@ -111,7 +103,7 @@
     Graph</button
   >
 
-  <button class="menu" on:click={() => navigate(at("/trash"))}>
+  <button class="menu" style="margin-top:0.3em" on:click={() => navigate(at("/trash"))}>
     <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
       <path
         d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"
@@ -145,16 +137,7 @@
     Raw editor
     <span class="switch" aria-hidden="true"><span class="thumb" aria-hidden="true"></span></span>
   </button>
-  <slot slot="drawer_actions">
-    <button class="fullscreen" on:click={toggle_fullscreen}>
-      <svg fill="currentColor" viewBox="0 0 16 16" class="icon">
-        <path
-          fill-rule="evenodd"
-          d="M5.828 10.172a.5.5 0 0 0-.707 0l-4.096 4.096V11.5a.5.5 0 0 0-1 0v3.975a.5.5 0 0 0 .5.5H4.5a.5.5 0 0 0 0-1H1.732l4.096-4.096a.5.5 0 0 0 0-.707zm4.344 0a.5.5 0 0 1 .707 0l4.096 4.096V11.5a.5.5 0 1 1 1 0v3.975a.5.5 0 0 1-.5.5H11.5a.5.5 0 0 1 0-1h2.768l-4.096-4.096a.5.5 0 0 1 0-.707zm0-4.344a.5.5 0 0 0 .707 0l4.096-4.096V4.5a.5.5 0 1 0 1 0V.525a.5.5 0 0 0-.5-.5H11.5a.5.5 0 0 0 0 1h2.768l-4.096 4.096a.5.5 0 0 0 0 .707zm-4.344 0a.5.5 0 0 1-.707 0L1.025 1.732V4.5a.5.5 0 0 1-1 0V.525a.5.5 0 0 1 .5-.5H4.5a.5.5 0 0 1 0 1H1.732l4.096 4.096a.5.5 0 0 1 0 .707z"
-        />
-      </svg>
-    </button>
-  </slot>
+  <slot slot="drawer_actions" />
 </Drawer>
 
 <style>

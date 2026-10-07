@@ -67,13 +67,13 @@
 		width: var(--fill, 0%);
 	}
 	.lane.bytes {
-		background: color-mix(in srgb, var(--sc, var(--links)) 30%, transparent);
+		background: color-mix(in srgb, var(--sc, var(--links)) 20%, transparent);
 	}
 	.lane.files {
 		background: repeating-linear-gradient(
 			90deg,
-			color-mix(in srgb, var(--sc, var(--links)) 70%, transparent) 0 4px,
-			transparent 4px 12px
+			color-mix(in srgb, var(--sc, var(--links)) 8%, transparent) 0 2px,
+			transparent 2px 4px
 		);
 	}
 

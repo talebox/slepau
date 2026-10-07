@@ -44,6 +44,24 @@
 		}
 	}
 
+	// ── Up the stack, not back through the reader's history ── **`history.back()`
+	// was the wrong verb**: history is not the tree, and the editor pushes an
+	// entry of its own (`pages/edit_url.js`), so backing out of a note landed in
+	// the editor that had been opened over it (owner, 2026-10-06: *clicking on
+	// back < button is bringing me into an editor… some other handling is needed
+	// here for this < button so it actually goes up the stack instead of doing
+	// history.back*).
+	//
+	// **Where a note hangs is its own `parents:` block, and that is the only place
+	// it is written.** The well's own view is `[this note, its children]`
+	// (`socket.rs`'s `get_subtree` builds the root's view and then its children —
+	// which is why the bar's big crumb is *this* note, and why `parents` below is
+	// this note and the root crumb and never its father), and the arm's own
+	// `parents` is a *count* (`db/view.rs`). So the block's first id is the note
+	// this one hangs from, and a note that hangs from nothing goes up to the
+	// well's root — which is where the `root` crumb beside it points too.
+	$: up = ($view$?.[0]?.props?.parents ?? [])[0] ?? "";
+
 	// ── Reading is opening, not listing (`docs/notes.md`, "What is new for
 	// me") ── The well is a listing: it draws one level of
 	// `views/well/{id}` children (`nodes`, each a `[view, children]` pair),
@@ -106,7 +124,7 @@
      left, not on this one. -->
 <div class="breadcrumb">
 	{#if id}
-		<button on:click={() => history.back()} class="back">
+		<button on:click={() => navigate(at(`/well/${up}`))} class="back">
 			<svg fill="currentColor" viewBox="0 0 16 16">
 				<path
 					fill-rule="evenodd"
@@ -116,7 +134,7 @@
 		</button>
 	{/if}
 
-	{#each parents.reverse() as parent, i (parent.id)}
+	{#each [...parents].reverse() as parent, i (parent.id)}
 		<div
 			animate:flip={{ duration: 500 }}
 			class:unread={has_news(parent)}

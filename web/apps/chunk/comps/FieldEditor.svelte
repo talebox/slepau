@@ -39,6 +39,7 @@
 		rejection_of,
 		same_fields,
 		share_names,
+		shares_in_order,
 		snapshot_of,
 		titles_of,
 		write_denied_sentence,
@@ -680,7 +681,7 @@
 	     at a level, each a tap to change. -->
 	<div class={`chips${may_structure ? "" : " locked"}`}>
 		{#each fields.parents as parent (parent)}
-			<span class="chip">
+			<span class="chip parent">
 				<span class="chip-name">{titles.get(parent) ?? parent}</span>
 				{#if may_structure}
 					<button
@@ -691,8 +692,36 @@
 				{/if}
 			</span>
 		{/each}
-		{#each fields.access as entry (entry.user)}
-			<span class="chip">
+		<!-- **The seed of each family stands at the middle** (owner, 2026-10-06:
+		     *the +parent has to be on the left side … make the +parent and +share
+		     always go towards the middle as if clicking on them grew the stack of
+		     chips from each side*): `+ parent` closes the parents and `+ share`
+		     opens the shares, both against the elastic room in between, so the stack
+		     a tap grows comes out of the middle. `order`, in the stylesheet, says
+		     where each stands — a single picker element stands in for whichever
+		     adder was tapped. -->
+		{#if may_structure && !picking}
+			<button
+				class="chip add parent"
+				title="Put this note under another"
+				on:click={() => open_picker("parent")}>+ parent</button
+			>
+		{/if}
+		<!-- **One family holds each side of the row** (owner: *make all the parents
+		     go on the left side and shares on the right*): this elastic gap takes
+		     whatever room is left between them, so the parents hug the left edge and
+		     the shares sit at the right of the line they are on. When the row is
+		     full it collapses to nothing and the chips simply run on in order. -->
+		<span class="gap" />
+		{#if may_structure && !picking}
+			<button
+				class="chip add share"
+				title="Share this note with someone"
+				on:click={() => open_picker("share")}>+ share</button
+			>
+		{/if}
+		{#each shares_in_order(fields.access) as entry (entry.user)}
+			<span class="chip share">
 				{#if may_structure}
 					<button
 						class="chip-level"
@@ -722,7 +751,7 @@
 			<span class="denied-note">{write_denied_sentence(view)}</span>
 		{/if}
 		{#if picking}
-			<span class="picker">
+			<span class={`picker${picking === "share" ? " for-share" : ""}`}>
 				<input
 					class="find"
 					type="text"
@@ -763,19 +792,6 @@
 					{/if}
 				</span>
 			</span>
-		{:else}
-			{#if may_structure}
-				<button
-					class="chip add"
-					title="Put this note under another"
-					on:click={() => open_picker("parent")}>+ parent</button
-				>
-				<button
-					class="chip add"
-					title="Share this note with someone"
-					on:click={() => open_picker("share")}>+ share</button
-				>
-			{/if}
 		{/if}
 	</div>
 
@@ -892,18 +908,51 @@
 		font: inherit;
 		cursor: pointer;
 	}
+	/* **One row, read from its two ends inward.** The parents hold the left and
+	   the shares the right; each family's own adder is the one nearest the middle
+	   (`+ parent` closes the parents, `+ share` opens the shares), and the elastic
+	   gap takes whatever room is left between them, so the stack a tap grows comes
+	   out of the middle (owner, 2026-10-06: *make the +parent and +share always go
+	   towards the middle as if clicking on them grew the stack of chips from each
+	   side*).
+
+	   `order` and not the markup order, because **one picker element** stands in
+	   for whichever adder was tapped: it cannot be in two places in the document,
+	   and it must appear where its own adder stood. Nothing in this row is left at
+	   the default order, or the picker would sort past it. */
 	.chips {
 		display: flex;
 		flex-flow: row wrap;
 		gap: 0.4em;
 		align-items: center;
 	}
-	/* **The row is dimmed whenever it is not the reader's to move** — the same
-	   sign the two writing controls wear, and the whole of what a `Write` holder
-	   is told about it (owner, 2026-10-06: *make this row also be muted when a
-	   user can't edit it* … *no row lines for write access, just the dimmed*). */
+	.chip.parent {
+		order: 1;
+	}
+	.chip.add.parent,
+	.picker {
+		order: 2;
+	}
+	/* The elastic room between the two families — the whole of how the row is
+	   divided. */
+	.gap {
+		flex: 1;
+		order: 3;
+	}
+	.chip.add.share,
+	.picker.for-share {
+		order: 4;
+	}
+	.chip.share {
+		order: 5;
+	}
+	/* **The row is dimmed whenever it is not the structure holder's to move** — the
+	   same sign the two writing controls wear, and the whole of what a `Write`
+	   holder is told about it (owner, 2026-10-06: *make this row also be muted
+	   when a user can't edit it* … *no row lines for write access, just the
+	   dimmed*). The edge needs no muting of its own: it is `--border-muted`
+	   already, and the controls a reader may not touch are not drawn at all. */
 	.chips.locked .chip {
-		border-color: var(--border-muted);
 		color: var(--text-muted);
 	}
 	/* **The chip's ends are its controls.** A share chip is a capsule whose left
@@ -926,13 +975,23 @@
 		   aren't the same size as the +parent +share … we need to coalesce this*).
 		   `height`, not a padding, so a chip with two discs, with one, or with
 		   none is the same size as an adder. */
-		--chip-h: 2.2em;
+		--chip-h: 2.5em;
+		/* The edge is one number too: the border draws it and the discs subtract
+		   it (a disc is the chip's *inner* height, below). */
+		--chip-border: 1px;
 		height: var(--chip-h);
 		/* Half the height, so the ends are true semicircles — the same arc the
-		   disc draws, which is why nothing needs clipping out of them. */
+		   disc draws. */
 		border-radius: calc(var(--chip-h) / 2);
 		padding: 0;
-		background: var(--background-alt);
+		/* **A ground of its own, and an edge with very little of it** (owner,
+		   2026-10-06: *make the background of the whole chip a bit more prominent
+		   … and bring back the border (but with very little alpha)*). The ground is
+		   half-way to the shade the discs wear, so the row reads as chips holding
+		   two controls rather than as discs floating on the page; the edge is the
+		   theme's own faint one, `--border-muted`. */
+		background: oklch(from var(--button-base) l c h / 0.45);
+		border: var(--chip-border) solid var(--border-muted);
 		font-size: 0.85em;
 		max-width: 14em;
 	}
@@ -960,8 +1019,12 @@
 		justify-content: center;
 		position: relative;
 		flex: none;
-		width: var(--chip-h);
-		height: var(--chip-h);
+		/* **The chip's inner height, not its height**: `index.css`'s `* { box-sizing:
+		   border-box }` makes `--chip-h` count the 1px edge, so a disc that size
+		   would run a pixel past each end (and nothing here clips it). Two pixels
+		   under the chip's height, the circle *is* the capsule's arc. */
+		width: calc(var(--chip-h) - 2 * var(--chip-border));
+		height: calc(var(--chip-h) - 2 * var(--chip-border));
 		margin: 0;
 		padding: 0;
 		border: 0;
@@ -1018,6 +1081,7 @@
 	/* **The reader's one sentence**: the note is not theirs to change. It stands
 	   in the parents-and-shares row, where a note's reach is read. */
 	.denied-note {
+		order: 6;
 		font-size: 0.85em;
 		opacity: 0.8;
 	}

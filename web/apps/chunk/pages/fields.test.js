@@ -26,6 +26,7 @@ import {
 	same_fields,
 	seed_of,
 	share_names,
+	shares_in_order,
 	snapshot_of,
 	titles_of,
 	write_denied_sentence,
@@ -587,4 +588,18 @@ test("the sentence a locked note is owed, in the house's voice", () => {
 		write_denied_sentence(undefined),
 		"Only the owner can change this note.",
 	)
+})
+
+test("the row keeps the people in order and puts every one last", () => {
+	// **`public` is not a person** and reads last, wherever the box put it
+	// (owner, 2026-10-06: *public if shared with is always the rightmost*). The
+	// rest keep the order the view listed them in — the box's own order is the
+	// only order a set of shares has.
+	const milo = { user: "milo", access: "Read" }
+	const sara = { user: "sara", access: "Write" }
+	const every = { user: "public", access: "Read" }
+	assert.deepEqual(shares_in_order([every, sara, milo]), [sara, milo, every])
+	assert.deepEqual(shares_in_order([milo, sara]), [milo, sara], "no public, no move")
+	assert.deepEqual(shares_in_order([]), [])
+	assert.deepEqual(shares_in_order(undefined), [])
 })

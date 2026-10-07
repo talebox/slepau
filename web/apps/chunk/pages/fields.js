@@ -115,6 +115,25 @@ export const write_denied_sentence = (view) =>
 	`Only ${view?.owner ?? "the owner"} can change this note.`
 
 /**
+ * **The shares in the order the row shows them**: everyone the box sent, in
+ * the order it sent them, and `public` last — the one share that is not a
+ * person (owner, 2026-10-06: *public if shared with is always the rightmost*).
+ *
+ * Stable on purpose: a note's real readers keep the order their own view
+ * listed them in, and the special user moves, once, from wherever the box put
+ * it. `public` is a share like any other in every other way — it holds a level
+ * and is dropped the same way — so this is the row's reading order and nothing
+ * about the share itself.
+ */
+export const shares_in_order = (access) => {
+	const entries = Array.isArray(access) ? access : []
+	return [
+		...entries.filter((entry) => entry?.user !== "public"),
+		...entries.filter((entry) => entry?.user === "public"),
+	]
+}
+
+/**
  * The fields a view carries, as an editor holds them.
  *
  * **The body's frame newline comes off, exactly one of them, and

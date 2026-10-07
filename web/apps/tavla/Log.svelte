@@ -73,6 +73,13 @@
 	 *  reads it is the module's own (`lib/long.js::step_of`): a row asks about its
 	 *  own key, and 0 is the fold. */
 	export let long_steps = new Map()
+	/** **Is the conversation on screen hers alone?** — you and the box, nobody else,
+	 *  and the same of a draft with nobody named yet (`lib/rooms.js::her_chat`, the
+	 *  App's own fact). Handed straight down to every row: **in such a conversation the
+	 *  fold stands down** (`lib/long.js::clampable`'s `hers`, `Clamp.svelte`), because
+	 *  the log is the conversation being read and not a many-voiced room skimmed. A
+	 *  room of people and a 1:1 with a person are not it, and fold as they always did. */
+	export let hers = false
 	/** A tap on a row's fold (`Clamp.svelte`'s `Show more`): the App steps that row's
 	 *  key up one, and the log lands the act (below). Named by the node key. */
 	export let on_more = () => {}
@@ -466,6 +473,7 @@
 						long_step={step_of(long_steps, key)}
 						on_more={(step) => more_long(key, step)}
 						arrived={arrived}
+						{hers}
 						on_expand={on_expand}
 					/>
 				{:else}
@@ -483,6 +491,7 @@
 						long_step={step_of(long_steps, key)}
 						on_more={(step) => more_long(key, step)}
 						arrived={arrived}
+						{hers}
 						on_expand={on_expand}
 					/>
 				{/if}

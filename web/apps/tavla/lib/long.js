@@ -22,10 +22,14 @@
  *   - [`height_at`] — **how tall a row draws at a given step**: one named rule, and
  *     the arithmetic is the whole of it.
  *   - [`clampable`] — whether a message is a candidate at all: it needs words, a
- *     **persisted node** (the turn in flight is drawn whole, always), and it must
- *     not be **the row this device watched arrive** ([`arrival`] — a row the reader
- *     saw land is drawn whole while it is the log's newest, so the end of the
- *     answer being read does not snap under the eye the moment it is saved).
+ *     **persisted node** (the turn in flight is drawn whole, always), it must not
+ *     be **the row this device watched arrive** ([`arrival`] — a row the reader saw
+ *     land is drawn whole while it is the log's newest, so the end of the answer
+ *     being read does not snap under the eye the moment it is saved), and it must
+ *     not be in **the conversation that is hers alone** (`hers`): where you and the
+ *     box are the whole room, the log *is* the conversation being read, not a
+ *     many-voiced room being skimmed — the fold's own reason — so nothing is capped
+ *     and no mark is drawn there at all.
  *   - [`arrival`] — **the newest node this device watched land**: a row that was
  *     drawn while it was still being written — a pending answer's placeholder, the
  *     ghost of a message just sent — and is drawn as itself now. [`clampable`]
@@ -124,13 +128,24 @@ const persisted = (msg) => !!msg?.node && !msg.pending
  *     finishes answering"*. **It is not the fold's state** ([`steps`]): nothing here
  *     opens or folds a row, and a row watched land folds like any other the moment
  *     a newer row lands, because [`arrival`] spends the mark at that landing.
+ *   - **not in the conversation that is hers alone** — `hers`, the one fact the
+ *     caller knows and a message cannot: you and the box, nobody else, and the same
+ *     of a draft before its row exists (`lib/rooms.js::her_chat`, the pane's own
+ *     predicate). **The fold keeps a many-voiced log scannable**, and that reason
+ *     does not hold where the log *is* the conversation being read: there her answer
+ *     and your own long words are the thing itself, so nothing is capped and no mark
+ *     is drawn — the owner's *"can we take off that show more on 1:1's with Lyra"*.
+ *     The tail rule above only ever saved the newest row; this saves every one of
+ *     them, which is what reading a 1:1 rather than skimming a room asks for.
  *
  * Total: anything else — nothing at all, a half-built object, a message with no
- * node, a row already at the log's tail when this device first drew it — is not a
- * candidate, and is drawn whole. A `null` `arrived` (a reload, a chat opened later,
- * a re-slice from history: nothing here watched landing) leaves the fold as it was.
+ * node, a row already at the log's tail when this device first drew it, a message in
+ * a room of people or in a 1:1 with a person — is not a candidate, and is drawn
+ * whole. A `null` `arrived` (a reload, a chat opened later, a re-slice from history:
+ * nothing here watched landing) leaves the fold as it was.
  */
-export function clampable(msg, arrived = null) {
+export function clampable(msg, arrived = null, hers = false) {
+	if (hers) return false
 	if (!persisted(msg)) return false
 	if (msg.node === arrived) return false
 	return !!String(msg.content ?? "").trim()

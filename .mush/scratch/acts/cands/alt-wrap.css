@@ -1,0 +1,3 @@
+/* B — the natural-width wrap: each button its own size, no grid. */
+.panel.svelte-1ormw9i .acts { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.panel.svelte-1ormw9i .acts > button { margin: 0; padding-inline: 1rem; }

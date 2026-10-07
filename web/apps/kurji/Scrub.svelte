@@ -336,7 +336,8 @@
 		display: none;
 	}
 	/* **The strip fills the room its player gives it** (`Player.svelte`) — the
-	   rest of the row's line on a desk, the whole line on a small screen — and
+	   rest of the row's line on a wide pane, the whole line where the pane is
+	   narrow (the player's own width is the judge, its `@container`) — and
 	   that room is tall enough to hit without aiming; what you *see* is the
 	   rail, and it keeps a berth on each side for the head (`--rail-inset`). The
 	   sideways drag is ours while a vertical one stays the room's own scroll

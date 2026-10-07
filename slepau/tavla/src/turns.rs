@@ -93,12 +93,23 @@ struct PendingState {
 impl PendingState {
 	/// Fold text in the way `view::project` does: grow the last text part
 	/// or start one, and keep `content` the concatenation of all of them.
+	///
+	/// **A blank chunk opens no part** (`view::has_words`, the rule the saved
+	/// fold applies): `"\n\n"` before a call would otherwise leave a bubble
+	/// with padding and no line in it (the owner's report, 2026-10-04). It is
+	/// still a byte she said, though — landing on an open text part it grows it
+	/// like any other delta. The save keeps every byte of a step (`proxy.rs`'s
+	/// `content_accum` → `Message::assistant`, folded whole by
+	/// `view::fold_span`), so refusing to *append* here dropped her paragraph
+	/// breaks and fences from the live answer until it landed (the owner's
+	/// report, 2026-10-07: *some tokens are getting eaten while streaming*).
+	///
+	/// A blank landing where **no** text part is open — a leading blank of a
+	/// step, after a thought or a call — is still dropped. It is invisible where
+	/// it would land: it can only be blank lines at the head of the part to
+	/// come, and `marked` discards those.
 	fn push_text(&mut self, text: &str) {
-		// **Whitespace is not words** (`view::has_words`, the rule the fold below
-		// mirrors): a blank chunk is no step of its own, and it may not open a
-		// part either — `"\n\n"` before a call would otherwise leave a bubble
-		// with padding and no line in it (the owner's report, 2026-10-04).
-		if !has_words(text) {
+		if !has_words(text) && !matches!(self.msg.parts.last(), Some(Part::Text { .. })) {
 			return;
 		}
 		self.msg.content.push_str(text);
@@ -666,20 +677,27 @@ mod tests {
 
 		turn.delta(&json!({}), Some("Let me look. "), Some("hmm"));
 
-		// **A blank chunk opens no part** (the owner's report, 2026-10-04: an empty
-		// plate under her name while she works). `"\n\n"` is what a model writes
-		// between a thought and a call, and it says nothing — the same rule the
-		// view folds by (`view::has_words`, which this fold mirrors).
+		// **A blank chunk opens no part — it grows the one already open** (the
+		// owner's reports of 2026-10-04 and 2026-10-07, one rule). `"\n\n"` is
+		// what a box writes between a thought and a call: with a text part open it
+		// is a byte she said and lands in that part and in `content`, byte for byte
+		// — the save never trims it (`proxy.rs`'s `content_accum` →
+		// `Message::assistant`), so dropping it here is what collapsed her
+		// paragraph breaks mid-stream. (`view::has_words` still keeps a blank from
+		// *opening* a part; the cell below pins that half.)
 		turn.delta(&json!({}), Some("\n\n"), None);
 		let p = turn.pending();
 		assert_eq!(p.parts.len(), 2, "…and opened none: {:?}", p.parts);
-		assert_eq!(p.content, "Let me look. ", "and said nothing");
+		assert_eq!(
+			p.content, "Let me look. \n\n",
+			"the blank grew the open text part and `content`"
+		);
 
 		turn.tool_start(&[call("jarob", "find_photos")]);
 		turn.tool_progress("jarob", &json!({ "status": "searching" }));
 
 		let p = turn.pending();
-		assert_eq!(p.content, "Let me look. ");
+		assert_eq!(p.content, "Let me look. \n\n");
 		assert_eq!(p.parts.len(), 3, "thinking, text, then the chips");
 		assert!(matches!(&p.parts[0], Part::Reasoning { text } if text == "hmm"));
 		match &p.parts[2] {
@@ -696,7 +714,7 @@ mod tests {
 		turn.tool_result("jarob", "[1]");
 		turn.delta(&json!({}), Some("Found it"), None);
 		let p = turn.pending();
-		assert_eq!(p.content, "Let me look. Found it");
+		assert_eq!(p.content, "Let me look. \n\nFound it");
 		assert_eq!(p.parts.len(), 4, "text after tools starts a new part");
 		match &p.parts[2] {
 			Part::Tools { tools } => {
@@ -723,9 +741,56 @@ mod tests {
 		// strip once the turn lands.
 		assert_eq!(
 			v["parts"][1],
-			json!({"kind": "text", "text": "Let me look. "}),
+			json!({"kind": "text", "text": "Let me look. \n\n"}),
 			"a text part on the wire is exactly its words: {v}"
 		);
+	}
+
+	/// **A blank delta grows an open text part, and opens none itself** — the two
+	/// halves of one rule (`turns.rs::push_text`, `view::has_words`).
+	///
+	/// *Grows*: the save keeps every byte of a step's content (`proxy.rs`'s
+	/// `content_accum` → `Message::assistant`, folded whole by `view::fold_span`),
+	/// and the live fold dropping a blank delta is what collapsed her paragraph
+	/// breaks and fences until the answer landed (the owner's report, 2026-10-07).
+	///
+	/// *Opens none*: a blank landing where no text part is open — before the first
+	/// word, or after a thought or a call — is no step of its own, so the empty
+	/// plate under her name (the owner's report, 2026-10-04) cannot come back.
+	#[tokio::test]
+	async fn a_blank_delta_grows_an_open_text_part_and_opens_none() {
+		let turns = Turns::new();
+		let turn = turns
+			.start("anna", "babab", None, "bafab".into(), "box")
+			.unwrap();
+
+		// Nothing open yet: a blank says nothing and opens nothing.
+		turn.delta(&json!({}), Some("\n\n"), None);
+		let p = turn.pending();
+		assert_eq!(p.content, "", "no text part to grow: {p:?}");
+		assert!(p.parts.is_empty(), "and none opened: {:?}", p.parts);
+
+		// An open text part: the blank is a byte she said, in `content` and in
+		// the part — exactly the bytes the save would carry.
+		turn.delta(&json!({}), Some("one"), None);
+		turn.delta(&json!({}), Some("\n\n"), None);
+		turn.delta(&json!({}), Some("two"), None);
+		let p = turn.pending();
+		assert_eq!(p.content, "one\n\ntwo");
+		assert_eq!(p.parts.len(), 1, "one text part, grown: {:?}", p.parts);
+		assert!(
+			matches!(&p.parts[0], Part::Text { text } if text == "one\n\ntwo"),
+			"the blank is in the part, byte for byte: {:?}",
+			p.parts
+		);
+
+		// After a call: the blank opens nothing and grows nothing — the empty
+		// plate stays fixed (the 2026-10-04 rule, kept).
+		turn.tool_start(&[call("jarob", "weather")]);
+		turn.delta(&json!({}), Some("\n\n"), None);
+		let p = turn.pending();
+		assert_eq!(p.content, "one\n\ntwo", "a blank after chips says nothing");
+		assert_eq!(p.parts.len(), 2, "…and opened no third part: {:?}", p.parts);
 	}
 
 	#[tokio::test]

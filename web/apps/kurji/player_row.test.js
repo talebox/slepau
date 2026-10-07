@@ -3,8 +3,9 @@
  * `<style>`). The owner's report, 2026-10-07: *the timestamps X/Y volume and
  * expand buttons don't leave much space for the finger to scroll/seek on the
  * video*. The one-line row (`flex`, `gap: 4px`) gave the strip what the marks
- * and the clock left — 100px of a 9:19 timeline on a 412 phone — so the fix is
- * a width line under which the strip is handed a line of its own.
+ * and the clock left — 100px of a 9:19 timeline at 412 on a fine pointer, and
+ * 164px with a thumb's 44px marks — so the fix is a width line under which the
+ * strip is handed a line of its own.
  *
  * This cell pins the layout rule and the number, and nothing of which controls
  * the row draws: a desk keeps the one-line rule, a small screen wraps the row

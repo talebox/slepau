@@ -28,10 +28,10 @@
 	volume slider steps aside (a phone has the hardware's, and on a narrow
 	window it is the widest thing in the line), and **the strip takes a line of
 	its own** — under 40em the marks sat shoulder to shoulder with the timeline
-	and left a 100px strip on a phone's width, a timeline nobody can aim at
-	(the owner's report, 2026-10-07). Full screen is the one road Safari gives
-	an element — the video's, where Apple's own player takes over and ours
-	stands down (`fullscreen_of`).
+	and left a 100px strip at 412 (164px with a thumb's bigger marks), a
+	timeline nobody can aim at (the owner's report, 2026-10-07). Full screen is
+	the one road Safari gives an element — the video's, where Apple's own player
+	takes over and ours stands down (`fullscreen_of`).
 -->
 <script>
 	import { duration_pretty, fullscreen_of, time_readout } from "@utils/media";
@@ -491,12 +491,13 @@
 		background: currentColor;
 	}
 	/* **A small screen gives the strip a line of its own** (the owner's report,
-	   2026-10-07: the marks left the finger no room to seek). Below this line
-	   the one-line row leaves the strip less than half the width — 100px of a
-	   9:19 timeline on a 412 phone — so the strip takes the whole line (`order`
-	   first, `flex-basis: 100%`) and the marks drop under it, a finger tall,
-	   play at one end and the sound and full-screen marks at the other. The
-	   desk the row was drawn for is wider than 40em and keeps its one line. */
+	   2026-10-07: the marks left the finger no room to seek). Under 40em the
+	   marks, the clock and the volume slider leave the strip a sliver — 100px of
+	   a 9:19 timeline at 412 (164px with a thumb's bigger marks) — so the strip
+	   takes the whole line (`order` first, `flex-basis: 100%`) and the marks drop
+	   under it, a finger tall, play at one end and the sound and full-screen
+	   marks at the other. The desk the row was drawn for is wider than 40em and
+	   keeps its one line. */
 	@media (max-width: 40em) {
 		.row {
 			flex-wrap: wrap;

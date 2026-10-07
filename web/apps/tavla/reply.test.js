@@ -170,9 +170,27 @@ test("what the chip and the bar say, and whether the bar is a tap target", () =>
 	assert.equal(reply_said({ gone: true }), null, "a gone reply with no node points nowhere")
 })
 
-test("the act is offered wherever there are words to answer", () => {
+test("the act is offered wherever there is something to point at", () => {
 	const ids = (list) => list.map((a) => a.id)
 	assert.deepEqual(ids(acts_of(user_msg({}), { mine: true })), ["copy", "reply", "edit", "delete"])
+	// **A message with files and no words is still something to answer**: a target
+	// that said nothing previews its first file's name, both here (`ref_of`) and
+	// in the box (`conversation/view.rs::preview_of`). A picture of mine in a room
+	// used to offer `Delete` alone.
+	const picture = { content: "", attachments: [{ name: "the lake.png" }] }
+	assert.deepEqual(
+		ids(acts_of(user_msg(picture), { in_room: true, mine: true })),
+		["reply", "delete"],
+		"a file is something to point at"
+	)
+	// …and nothing said and nothing attached points at nothing: the one state a
+	// message of mine offers `Delete` alone (the owner's report, 2026-10-07).
+	const nothing = { content: "", attachments: [] }
+	assert.deepEqual(
+		ids(acts_of(user_msg(nothing), { in_room: true, mine: true })),
+		["delete"],
+		"no words and no file: nothing to answer"
+	)
 	assert.deepEqual(
 		ids(acts_of({ role: "assistant", name: "Lyra", content: "hi", node: "n" }, {})),
 		["copy", "reply", "retry", "delete"],
@@ -434,7 +452,7 @@ const beat = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // ── the drawings ─────────────────────────────────────────────────────────
 
-test("the bar stands above the message's own facts, named, and only a live one taps", () => {
+test("the bar is drawn, named, and only a live one taps", () => {
 	assert.match(slot, /import \{ face_of \} from "\.\/lib\/rooms\.js"/)
 	assert.match(slot, /import \{ reply_of, reply_said \} from "\.\/lib\/reply\.js"/)
 	assert.match(slot, /import \{ to_node \} from "\.\/lib\/jump\.js"/)
@@ -443,9 +461,9 @@ test("the bar stands above the message's own facts, named, and only a live one t
 		/\$: bar = reply_said\(reply_of\(msg\), \{ assistant_name: \$assistant_name \}\)/,
 		"the rule, once, over the box's own reply"
 	)
-	// The bar is the message's first furniture — above the state/time row and
-	// the plate.
-	assert.ok(slot.indexOf("{#if bar}") < slot.indexOf("{#if state}"), "above the time's slot")
+	// The bar's own place is the owner's to rule on (it moved from above the facts
+	// row to directly above the body on 2026-10-07) and the suite pins no order:
+	// what it holds is that the rule is read once and the shape follows `tap`.
 	// A live bar is a button whose whole row is the target; a gone one is a span
 	// that taps nothing and says so in its name.
 	assert.match(

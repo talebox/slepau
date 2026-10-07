@@ -1880,13 +1880,15 @@ footer .files,
 	opacity: 0.7;
 }
 
-// **The reply bar** (`MsgSlot.svelte`, words from `lib/reply.js`) — above the
-// message's own facts and its plate: a *reference, never a copy* (the owner's
-// ruling: *the whole point IS the tap to jump*). It carries the target's mark,
-// its name and one line of it, and **clamps with CSS** — the bar ellipsizes,
-// the message it names is never trimmed. A live bar is the tap target
-// (`lib/jump.js::to_node`); the whole row is the button, so the hand can land
-// anywhere on it.
+// **The reply bar** (`MsgSlot.svelte`, words from `lib/reply.js`) — the first
+// line of the message it answers: it stands *after* the message's own facts
+// (the clock's row) and directly above the body, so the reference reads as part
+// of what it precedes (the owner's ruling, 2026-10-07: *as if it was a part of
+// it, yes above but AFTER the clock if any clock is shown*). It carries the
+// target's mark, its name and one line of it, and **clamps with CSS** — the bar
+// ellipsizes, the message it names is never trimmed. A live bar is the tap
+// target (`lib/jump.js::to_node`); the whole row is the button, so the hand can
+// land anywhere on it.
 .msg .reply-bar {
 	position: relative;
 	display: flex;
@@ -1930,6 +1932,23 @@ footer .files,
 	opacity: 0.7;
 }
 
+// **Never wider than the words it precedes**: a person's bubble is capped
+// (`.msg.user .bubble`, 75% — 90% under 40rem), and the bar keeps the same cap
+// and the same edge, so the reference and the words read as one block. Short of
+// the cap it is its own content's width, hung on the row's own side
+// (`.msg.user`'s `align-items`). The bar stands on a person's message alone: a
+// run carries no reply (`conversation/view.rs` folds `reply: None` for it), so
+// there is no document look to cap differently.
+.msg.user .reply-bar {
+	max-width: 75%;
+}
+
+@media (max-width: 40rem) {
+	.msg.user .reply-bar {
+		max-width: 90%;
+	}
+}
+
 // **A gone target**: not a tap target (`lib/reply.js::reply_said`), so the row
 // is a plain span — a mark, never a sentence in the flow. Its words are its
 // `title`/`aria-label`; the drawn mark is the reply glyph, struck through.
@@ -1956,13 +1975,6 @@ footer .files,
 	height: 1px;
 	background: currentColor;
 	transform: translate(-50%, -50%) rotate(-45deg);
-}
-
-// In the box's own chat the bar stands above her facts and her work, in the
-// answer's own head row (`AssistantMessage.svelte`) — a full-width line of its
-// own, the way the opened ledger takes one (`.ledger`, above).
-.msg.assistant .head > .reply-bar {
-	flex: 1 0 100%;
 }
 
 // **The mark in the message's own corner** (`GutterAct.svelte`) — the acts
@@ -2005,13 +2017,14 @@ footer .files,
 // block's own edge, so the mark moves with the block however wide the words are.
 //
 // **`top: -0.35rem` is the message's own `gap`** (`.msg`, above): the mark's box
-// stops at the message's facts line, which stands directly above the block — the
-// clock at the right over my own bubble (`.msg.user`'s `align-items: flex-end`),
-// the name and the clock at the left over a room's other voice — so the dots
-// never cover it. **Straddling the block's top edge instead is the collision the
-// owner ruled against**: measured at 960px over a two-word bubble, the plate sat
-// on the `3` of `3:50 PM`. The dots stand at the block's corner either way —
-// ~8px below its top edge, never on its words.
+// stops at the line directly above the block — the facts row (the clock at the
+// right over my own bubble, `.msg.user`'s `align-items: flex-end`; the name
+// and the clock at the left over a room's other voice), or, where the message
+// answers one, the **reply bar** that stands there — so the dots never cover it.
+// **Straddling the block's top edge instead is the collision the owner ruled
+// against**: measured at 960px over a two-word bubble, the plate sat on the `3`
+// of `3:50 PM`. The dots stand at the block's corner either way — ~8px below
+// its top edge, never on its words.
 .msg.user.other > .band > .gutter-act,
 .msg.assistant.participant > .plate > .gutter-act {
 	top: -0.35rem;
@@ -2020,7 +2033,8 @@ footer .files,
 
 // …and **a block that hugs the row's right** — my own words, and the editor
 // while it is open (`.edit-box` is the message's block then) — wears it on its
-// left, the same 10px out and the same stop under the facts line.
+// left, the same 10px out and the same stop under whatever stands directly
+// above the block (the facts row, or the reply bar).
 .msg.user.mine > .band > .gutter-act,
 .msg.user.mine > .edit-box > .gutter-act {
 	top: -0.35rem;

@@ -93,7 +93,7 @@ Always on (root + everything every screen drags in):
 - @utils/utils.js — http: `GET /auth/logout`
 
 **Views** — `BASE`
-- comps/Drawer.svelte — links: `BASE/notes/`, `BASE/clock/`, `BASE/table/`, `BASE/well/`, `BASE/conflicts`, `BASE/graph/`, `BASE/trash`
+- comps/Drawer.svelte — links: `BASE/notes/`, `BASE/well/`, `BASE/conflicts`, `BASE/graph/`, `BASE/trash`
 - pages/Views.svelte — links: `BASE/`, `BASE/well/`
 - @comps/Identity.svelte — links: `/app/auth/account`
 

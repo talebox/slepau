@@ -335,11 +335,12 @@
 	.sheet {
 		display: none;
 	}
-	/* **The strip fills the row its player gives it** (`Player.svelte`), and the
-	   row is tall enough to hit without aiming; what you *see* is the rail, and
-	   it keeps a berth on each side for the head (`--rail-inset`). The sideways
-	   drag is ours while a vertical one stays the room's own scroll under a
-	   finger (`touch-action`). */
+	/* **The strip fills the room its player gives it** (`Player.svelte`) — the
+	   rest of the row's line on a desk, the whole line on a small screen — and
+	   that room is tall enough to hit without aiming; what you *see* is the
+	   rail, and it keeps a berth on each side for the head (`--rail-inset`). The
+	   sideways drag is ours while a vertical one stays the room's own scroll
+	   under a finger (`touch-action`). */
 	.bar {
 		--rail-h: 12px;
 		--rail-inset: 8px;

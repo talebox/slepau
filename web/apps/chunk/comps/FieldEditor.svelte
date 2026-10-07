@@ -359,30 +359,64 @@
 	let widths = {};
 	/** The collapsed row expanded open? The `+N` chip flips it */
 	let expanded = false;
+	/** **How many names the row's own layout has sent behind the cut**, over and
+	 *  above what the arithmetic asked for. `fit_run` fits chips by their
+	 *  measured widths; this is what the *laid-out row* answered instead — two
+	 *  chips at two heights is a second line, and a second line is the one thing
+	 *  the collapse exists to prevent (owner, 2026-10-06: *wasn't the point of
+	 *  the wrap and + to NOT make another row?*). Each pass that still finds two
+	 *  lines hides one more name, so the row converges on one line whatever the
+	 *  arithmetic believed; it is cleared when the row's own width changes, or
+	 *  when another set of families is on it. */
+	let spill = 0;
+	/** The families the row is showing, as one token: another set of them is
+	 *  another row, and the layout's verdict about it starts over (`spill`). */
+	let families = "";
 
 	/**
 	 * Read the row and its chips once: one pass over the row's own children,
 	 * keyed by `data-key`, so a chip that is not on the row yet is simply not
 	 * measured and the ones that were keep their width.
+	 *
+	 * **And read the row itself**: where the chips actually landed. Two chips on
+	 * two `offsetTop`s is a row that took a second line — the fit's arithmetic
+	 * was wrong about this row, so one more name goes behind the cut. Where
+	 * there is no layout at all (`offsetTop` is undefined in the test world's
+	 * stub DOM) nothing is read and nothing is hidden.
 	 */
 	const measure = () => {
 		if (!row_el) return;
 		const width = row_el.clientWidth || row_el.offsetWidth || 0;
-		if (width !== row_width) row_width = width;
+		if (width !== row_width) {
+			row_width = width;
+			spill = 0;
+		}
 		if (typeof getComputedStyle === "function") {
 			const style = getComputedStyle(row_el);
 			const gap = parseFloat(style.columnGap || style.gap);
 			if (Number.isFinite(gap) && gap > 0 && gap !== gap_px) gap_px = gap;
 		}
 		const next = {};
+		const tops = new Set();
 		for (const kid of row_el.children ?? row_el.childNodes ?? []) {
 			if (!kid || kid.tag === "#text") continue;
 			const key = kid.getAttribute?.("data-key");
 			const px = kid.offsetWidth;
 			if (key && typeof px === "number" && px > 0 && widths[key] !== px)
 				next[key] = px;
+			if (!(kid.getAttribute?.("class") ?? "").split(/\s+/).includes("chip"))
+				continue;
+			if (Number.isFinite(kid.offsetTop)) tops.add(kid.offsetTop);
 		}
 		if (Object.keys(next).length) widths = { ...widths, ...next };
+		if (
+			ready &&
+			!picking &&
+			!expanded &&
+			tops.size > 1 &&
+			spill < collapsible.length
+		)
+			spill += 1;
 	};
 	/**
 	 * Watch the row. An action, not `onMount`: an action's mount runs with the
@@ -434,6 +468,10 @@
 		(sum, entry) => sum + (widths[`share:${entry.user}`] ?? 0) + gap_px,
 		0,
 	);
+	$: if (families !== `${fields.parents.length}|${shares.length}`) {
+		families = `${fields.parents.length}|${shares.length}`;
+		spill = 0;
+	}
 	$: cut = ready
 		? fit_run({
 				widths: collapsible.map((entry) => widths[`share:${entry.user}`]),
@@ -443,20 +481,28 @@
 				pinned: pinned_width,
 			})
 		: { visible: collapsible.length, hidden: 0 };
-	/** The chips the row draws, in order: the visible people, the `+N` chip at
-	 *  the cut, then `public` — which is rightmost, always. Expanded, the
-	 *  people are whole and the `+N` chip stays to put them back. */
+	/** **What the row draws, and what stands behind the cut**: the fit's answer
+	 *  less the names the row's own layout found no room for (`spill`). */
+	$: shown = expanded || !ready ? collapsible.length : Math.max(0, cut.visible - spill);
+	/** The count the `+N` chip names — the names the cut holds while the row is
+	 *  collapsed — and the reason the chip stays on the row once they are open
+	 *  (as `−N`): a tap shows them and a tap again puts them back. */
+	$: behind = ready ? collapsible.length - Math.max(0, cut.visible - spill) : 0;
+	/** The chips the row draws, in order: the people that fit, the `+N` chip at
+	 *  the cut, then `public` — which is rightmost, always. Expanded, the people
+	 *  are whole and the `+N` chip stays to put them back. */
 	$: row_items = [
-		...(expanded || !ready ? collapsible : collapsible.slice(0, cut.visible)),
-		...(cut.hidden > 0 ? [{ more: cut.hidden }] : []),
+		...(expanded || !ready ? collapsible : collapsible.slice(0, shown)),
+		...(behind > 0 ? [{ more: behind }] : []),
 		...pinned,
 	];
 	/** A change of families — or of the cut — is a reason to measure again,
 	 *  once the DOM patch has landed (`tick`), so a chip that just mounted is
 	 *  on the row. The cut is in the token so the `+N` chip's own width is
-	 *  measured the moment it first appears. */
+	 *  measured the moment it first appears, and so a row the layout has found
+	 *  wrapped is read again after it hides one more name. */
 	$: measure_again =
-		`${fields.parents.length}|${shares.length}|${picking}|${expanded}|${cut.hidden}`;
+		`${fields.parents.length}|${shares.length}|${picking}|${expanded}|${behind}`;
 	$: if (row_el && measure_again) tick().then(measure);
 
 	// ── the save ───────────────────────────────────────────────────────────
@@ -718,17 +764,26 @@
 	 * write `!(…)` into the name: **the emoji follows the caret, an embed does
 	 * not** (`./typeout.js`'s `embed`).
 	 *
-	 * The caret is the body's own — `body_selection`'s pair — so the
-	 * one-file-over-a-selection route still replaces the selection it asked
-	 * about, and with none the words land at the body's end, where the
-	 * writer's reading stopped. `typeout`'s behaviour is untouched: this is
-	 * the same edit with the body's target.
+	 * The caret is the body's own — `body_selection`'s pair — read by the same
+	 * rule `typeout` reads a field's (`./typeout.js`): its caret when the writer
+	 * has been in the body, or left a selection there, and the end of its text
+	 * otherwise. **The focus is named** (`focused: focused_field`): the body
+	 * being the target says nothing about the caret, and reading the body as
+	 * untouched is what sent every embed to the end of the note however the
+	 * writer's cursor stood (owner, 2026-10-06: *selecting a media to enter in
+	 * always appends at the end of the body instead of where the cursor is*).
+	 * Whether the writer is in the title instead changes nothing here: an embed
+	 * is body text, and the body's own pair is what the media door asked about
+	 * — the same `[0, 0]` an unfocused control reports then reads as its end.
+	 * `typeout`'s behaviour is untouched: this is the same edit with the body's
+	 * target.
 	 */
 	export function typeout_body(text) {
 		if (typeof text !== "string") return;
 		const { field, caret } = typeout_target({
 			title: fields.title,
 			body: fields.body,
+			focused: focused_field,
 			embed: true,
 			caret: {
 				body: [body_el?.selectionStart ?? 0, body_el?.selectionEnd ?? 0],

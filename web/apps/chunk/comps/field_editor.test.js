@@ -1151,6 +1151,33 @@ test("the media door's typeout writes the body, whatever field has focus", () =>
 	component.$destroy()
 })
 
+test("the media door's embed lands at the body's caret, where the writer is", () => {
+	// **A caret is not a missing caret.** The writer is in the body, so the
+	// embed goes where they were reading — not to the end of the note (owner,
+	// 2026-10-06: *selecting a media to enter in always appends at the end of
+	// the body instead of where the cursor is*). The bug was the focus never
+	// being named: `typeout_target` read the body as untouched and took its
+	// "end of the text" default, whatever the caret said.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const body = with_caret(control("textarea"), 5) // just after "With "
+	const EMBED = "(video/abcd_efgh_ijkl_mnop)"
+
+	component.typeout_body(EMBED)
+
+	assert.equal(
+		body.value,
+		`${WORDS.slice(0, 5)}${EMBED}${WORDS.slice(5)}`,
+		"the embed is in the body, at the caret",
+	)
+	assert.deepEqual(
+		[body.selectionStart, body.selectionEnd],
+		[5, 5 + EMBED.length],
+		"and the words that landed come back selected, as the raw door leaves them",
+	)
+	component.$destroy()
+})
+
 // ── the rule that picks the field (pure) ────────────────────────────────
 test("a typeout with no field touched begins at the top of the note", () => {
 	assert.deepEqual(typeout_target({ title: "New Chunk", body: WORDS }), {
@@ -1419,6 +1446,76 @@ test("the row collapses its shares' tail behind a +N chip, and taps it open", as
 	find_button(target, "−3").fire("click")
 	await tick()
 	assert.equal(by_key("share:anna"), undefined, "a tap again collapses the row")
+	component.$destroy()
+	assert.ok(ro.gone, "the observer is torn down with the row")
+	delete globalThis.ResizeObserver
+})
+
+test("a row the layout wrapped hides one more name, until it is one line", async () => {
+	// **The row's own layout has the last word.** `fit_run` fits chips by their
+	// measured widths; where the arithmetic is wrong for this row — a width it
+	// read too early, a font, a margin — the row takes a second line, and a
+	// second line is the one thing the collapse exists to prevent (owner,
+	// 2026-10-06: *wasn't the point of the wrap and + to NOT make another
+	// row?*). Two chips at two heights is the row saying so; one more name goes
+	// behind the cut, and the pass is repeated until one line holds.
+	class Fake_ro {
+		constructor(cb) {
+			this.cb = cb
+			globalThis.__field_editor_ro = this
+		}
+		observe(node) {
+			this.node = node
+		}
+		disconnect() {
+			this.gone = true
+		}
+	}
+	globalThis.ResizeObserver = Fake_ro
+	globalThis.__field_editor_ro = undefined
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view(
+			[
+				{ user: "anna", access: "Read" },
+				{ user: "bob", access: "Read" },
+				{ user: "public", access: "Read" },
+			],
+			"john",
+		),
+	)
+	claims("john")
+	const { component, target } = mount({ id: ID, seed: seed() })
+	const by_key = (key) =>
+		target.nodes().find((node) => node.getAttribute("data-key") === key)
+	const row = target
+		.nodes()
+		.find((node) => (node.getAttribute("class") ?? "").split(/\s+/).includes("chips"))
+	const ro = globalThis.__field_editor_ro
+	row.clientWidth = 500
+	by_key("share:anna").offsetWidth = 100
+	by_key("share:bob").offsetWidth = 100
+	by_key("share:public").offsetWidth = 60
+	by_key("seed:parent").offsetWidth = 80
+	by_key("seed:share").offsetWidth = 80
+	ro.cb()
+	await tick()
+	// The arithmetic fits both names on a 500px row: no cut, no stand-in
+	assert.ok(by_key("share:anna") && by_key("share:bob"), "both names fit")
+	assert.equal(find_button(target, "+1"), undefined, "nothing stands behind a cut")
+	// The laid-out row disagrees: two chips at two heights
+	by_key("share:anna").offsetTop = 0
+	by_key("share:bob").offsetTop = 40
+	ro.cb()
+	await tick()
+	assert.equal(by_key("share:bob"), undefined, "the second name goes behind the cut")
+	assert.ok(find_button(target, "+1"), "and the +N chip says how many")
+	assert.ok(by_key("share:public"), "public never hides")
+	// The verdict belongs to that width, and another width is read again
+	row.clientWidth = 900
+	ro.cb()
+	await tick()
+	assert.ok(by_key("share:bob"), "a wider row shows the name again")
 	component.$destroy()
 	assert.ok(ro.gone, "the observer is torn down with the row")
 	delete globalThis.ResizeObserver

@@ -88,11 +88,17 @@ export const shares_in_order = (access) => {
  * hides. `hidden === 0` exactly when the whole run fits, and then no stand-in
  * is drawn. `pinned` is spent first, so a pinned chip is never hidden.
  *
- * **One name is never hidden behind a bare stand-in.** If the first chip
- * alone fits the `budget`, it is shown even when it does not fit *beside* the
- * stand-in: the row overflows by the stand-in rather than hiding every name.
- * Only when the first chip does not fit the budget at all does the stand-in
- * stand alone (`visible === 0`).
+ * **Nothing is drawn that the row cannot afford.** A chip the row cannot fit
+ * is not a chip that overflows: the row is `flex-wrap`, so the chip it cannot
+ * afford is the chip that starts a **second line** — the one thing this
+ * collapse exists to prevent (owner, 2026-10-06: *wasn't the point of the wrap
+ * and + to NOT make another row?*). So when the first chip does not fit beside
+ * the stand-in that stands in its place, the stand-in stands **alone**
+ * (`visible === 0`) and a tap brings the names back. The rule this replaces
+ * showed that first name anyway, on the old reasoning that the row "overflows
+ * by the stand-in" — but with `wrap` that overflow is another row, and when a
+ * `pinned` chip waits at the far end it is *that* chip which is pushed off the
+ * line, rightmost where the owner asked it to be.
  */
 export const fit_run = ({ widths, budget, gap, stand_in = 0, pinned = 0 }) => {
 	const list = Array.isArray(widths) ? widths : []
@@ -112,7 +118,6 @@ export const fit_run = ({ widths, budget, gap, stand_in = 0, pinned = 0 }) => {
 		used = next
 		visible += 1
 	}
-	if (visible === 0 && list[0] <= room) visible = 1
 	return { visible, hidden: n - visible }
 }
 

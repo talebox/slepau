@@ -647,15 +647,32 @@ test("the row's fit: the leading chips that stand before the +N cut", () => {
 		{ visible: 0, hidden: 2 },
 		"pinned room is not the names' room",
 	)
-	// **One name is never hidden behind a bare stand-in**: the first chip fits
-	// the budget, so it shows even though it does not also fit beside the
-	// stand-in — the row overflows instead
+	// **Nothing is drawn that the row cannot afford.** The stand-in takes 100 of
+	// the 120, so the first name does not fit beside it and hides behind it —
+	// one tap away, on the row's one line (owner, 2026-10-06: *wasn't the point
+	// of the wrap and + to NOT make another row?*). The rule this replaces
+	// showed that name anyway; with `flex-wrap` an unaffordable chip is another
+	// line, and `public` — pinned rightmost — is what got pushed onto it.
 	assert.deepEqual(
 		fit_run({ widths: [100, 100], budget: 120, gap: 10, stand_in: 100 }),
-		{ visible: 1, hidden: 1 },
+		{ visible: 0, hidden: 2 },
+		"a name that does not fit beside the +N chip is behind it",
 	)
-	// …but when not even the first chip fits the budget, the stand-in stands
-	// alone
+	// …and with a `pinned` chip waiting at the far end, its room is spent first,
+	// so the cut never falls so late that `public` leaves the line
+	assert.deepEqual(
+		fit_run({
+			widths: [110, 110, 110],
+			budget: 300,
+			gap: 6,
+			stand_in: 55,
+			pinned: 126,
+		}),
+		{ visible: 1, hidden: 2 },
+		"one name fits beside the +N chip and public, and no more",
+	)
+	// …and when not even the first chip fits the room it has, the stand-in
+	// stands alone
 	assert.deepEqual(
 		fit_run({ widths: [100, 100], budget: 80, gap: 10, stand_in: 40 }),
 		{ visible: 0, hidden: 2 },

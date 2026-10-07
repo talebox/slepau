@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="real-login/login.726483b4.css">
+<link rel="stylesheet" href="real-login/login.8c27c1df.css">
+<link rel="stylesheet" href="real-island.css">
+<style>/* B — the natural-width wrap: each button its own size, no grid. */
+.panel.svelte-1ormw9i .acts { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.panel.svelte-1ormw9i .acts > button { margin: 0; padding-inline: 1rem; }
+</style>
+</head>
+<body>
+<!-- The real chain: the shell gives the island a full-bleed fixed frame, and
+     index.css's .doc is the centered 760px column and the scroller. -->
+<div id="island" style="position:fixed;inset:0;overflow:hidden">
+<div class="doc">
+<div class="panel svelte-1ormw9i">
+	<div class="container svelte-1r7phtg">
+		<h1>People</h1>
+		<div class="slices">
+			<details class="slice" open>
+				<summary>
+					<code>ruben</code>
+					<span class="badge role">super</span>
+					<div style="flex-grow:1"></div>
+					<span class="said svelte-1r7phtg">runs the box, keeps the keys</span>
+					<span class="badge ok">active</span>
+					<button class="icon delete svelte-1r7phtg" title="Delete user">&#10005;</button>
+				</summary>
+				<details open>
+					<summary>Active: <b style="color:var(--tone-ok)">yes</b></summary>
+					<p>This user <b>can</b> sign in.</p>
+					<p>Disabling stops <b>new</b> sign-ins. Tokens already handed out keep working until they expire, unless you revoke them below.</p>
+					<button style="color:var(--tone-bad)">Disable</button>
+					<p class="hint">Takes effect when you Save below.</p>
+				</details>
+				<details>
+					<summary>Role: <code><b>super</b></code></summary>
+					<p>A <b>member</b> uses the apps. An <b>admin</b> runs the people.</p>
+				</details>
+				<div class="acts">
+					<button class="good" title="One-use link, they pick the password">Reset link 🔗</button>
+					<button class="bad" title="You type it, so you know it">Set password 🔑</button>
+					<button class="bad">Reset changes</button>
+					<button class="good">Save</button>
+				</div>
+			</details>
+			<details class="slice">
+				<summary><code>ada</code><span class="badge ok">active</span></summary>
+				<div class="acts">
+					<button class="good">Reset link 🔗</button>
+					<button class="bad">Set password 🔑</button>
+					<button class="bad">Reset changes</button>
+					<button class="good">Save</button>
+				</div>
+			</details>
+			<details class="slice">
+				<summary><code>lin</code><span class="badge ok">active</span></summary>
+				<div class="acts">
+					<button class="good">Reset link 🔗</button>
+					<button class="bad">Set password 🔑</button>
+					<button class="bad">Reset changes</button>
+					<button class="good">Save</button>
+				</div>
+			</details>
+		</div>
+	</div>
+</div>
+</div>
+</div>
+</body>
+</html>

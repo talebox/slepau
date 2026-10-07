@@ -24,14 +24,18 @@
 	  full screen at all, both get a sentence over the picture — a button that
 	  does nothing is the bug, and the raw reason stays a `title` away.
 
-	A small screen is its own case again: the row is a finger tall (44px), the
-	volume slider steps aside (a phone has the hardware's, and on a narrow
-	window it is the widest thing in the line), and **the strip takes a line of
-	its own** — under 40em the marks sat shoulder to shoulder with the timeline
-	and left a 100px strip at 412 (164px with a thumb's bigger marks), a
-	timeline nobody can aim at (the owner's report, 2026-10-07). Full screen is
-	the one road Safari gives an element — the video's, where Apple's own player
-	takes over and ours stands down (`fullscreen_of`).
+	A narrow *pane* is its own case again — and the pane is this box's own
+	width, not the window's: a desk whose right-hand panel leaves the stage
+	narrow is the same case as a phone (the owner's report, 2026-10-07: the
+	marks left the finger no room to seek, and the day's follow-up — *the
+	desktop one, with the right side stealing space, looks crammed in
+	comparison*). The row is a finger tall (44px), the volume slider steps
+	aside on a phone (it has the hardware's volume), and **the strip takes a
+	line of its own** — under 40em of this box's width the marks sat shoulder
+	to shoulder with the timeline and left a 100px strip at 412 (164px with a
+	thumb's bigger marks), a timeline nobody can aim at. Full screen is the one
+	road Safari gives an element — the video's, where Apple's own player takes
+	over and ours stands down (`fullscreen_of`).
 -->
 <script>
 	import { duration_pretty, fullscreen_of, time_readout } from "@utils/media";
@@ -303,7 +307,17 @@
 <style>
 	/* The player is a column: the picture takes what is left, the row is as tall
 	   as a hand needs. `min-height: 0` is load-bearing — a grid child that is a
-	   scroller's parent must be allowed to shrink, or the row is pushed off. */
+	   scroller's parent must be allowed to shrink, or the row is pushed off.
+
+	   It is also **the container the row below is judged by**: a container
+	   query reads this box's own width, where the window's says nothing about
+	   the stage a desk's right-hand panel left (`@container player`, below).
+	   That costs `inline-size` containment — the element takes no inline size
+	   from its contents (it is `width: 100%`, so it never did) and becomes a
+	   containing block for absolutely-positioned descendants. The picture's
+	   marks (`.big`, `.ring`, `.say`) anchor to `.screen`, their own
+	   `position: relative` box one level in, so the containment moves none of
+	   them. */
 	.player {
 		position: relative;
 		display: grid;
@@ -311,6 +325,8 @@
 		width: 100%;
 		height: 100%;
 		min-height: 0;
+		container-type: inline-size;
+		container-name: player;
 		color: #fff;
 	}
 	.screen {
@@ -490,15 +506,16 @@
 		border-radius: 50%;
 		background: currentColor;
 	}
-	/* **A small screen gives the strip a line of its own** (the owner's report,
-	   2026-10-07: the marks left the finger no room to seek). Under 40em the
-	   marks, the clock and the volume slider leave the strip a sliver — 100px of
-	   a 9:19 timeline at 412 (164px with a thumb's bigger marks) — so the strip
-	   takes the whole line (`order` first, `flex-basis: 100%`) and the marks drop
-	   under it, a finger tall, play at one end and the sound and full-screen
-	   marks at the other. The desk the row was drawn for is wider than 40em and
-	   keeps its one line. */
-	@media (max-width: 40em) {
+	/* **A narrow pane gives the strip a line of its own.** The line is the
+	   *player's* own width, not the window's: the reported cram was a 900px
+	   window whose right-hand panel left the stage 560px and the strip 248px of
+	   a 9:19 timeline, which no viewport query can see — and the same 40em that
+	   left the strip a 100px sliver at 412 (164px with a thumb's bigger marks)
+	   cures both. Under it the strip takes the whole line (`order` first,
+	   `flex-basis: 100%`) and the marks drop under it, a finger tall, play at
+	   one end and the sound and full-screen marks at the other. A pane wider
+	   than 40em keeps its one line. */
+	@container player (max-width: 40em) {
 		.row {
 			flex-wrap: wrap;
 		}
@@ -513,9 +530,12 @@
 			text-align: center;
 		}
 	}
-	/* The volume slider steps aside where there is no room for it: a phone has
-	   the hardware's, and on a narrow window it would take the strip's line. */
-	@media (pointer: coarse), (max-width: 40em) {
+	/* The volume slider steps aside on a phone, and **only there**: a hand
+	   holds the hardware's volume. It is not a width's business — once the
+	   strip has a line of its own (above) the slider no longer takes it, and a
+	   desk's narrow pane has no hardware volume to fall back on, so hiding it
+	   by width would take away the only level control. */
+	@media (pointer: coarse) {
 		.vol {
 			display: none;
 		}

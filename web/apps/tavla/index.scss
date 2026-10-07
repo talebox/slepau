@@ -1762,28 +1762,33 @@ footer .files,
 // outside and some on the inside — lets have them all be on the inside"*). On the
 // plate's own side (mine right, hers left, like the plate it folds), drawn and never
 // hover-only — a finger has no hover to find it with, and a fold nobody can find is a
-// clamp nobody can lift. Quiet, the way a message's own facts are quiet; full ink
-// under the hand.
+// clamp nobody can lift.
+//
+// **It wears a ground**, which is not decoration: the mark stands over the last line
+// of the cut, so with none it read as two texts printed on each other — `Show more`
+// interleaved with the line beneath it (the owner's screenshot, 2026-10-07). The
+// ground is the app's own raised shade, the one this mark has always taken under the
+// hand, and nothing of the mark is see-through any more: a translucent mark over a
+// line is the same clash, quieter. What it costs is named where it is owed — the
+// line the fade has already dissolved, under the mark's own width of the box.
 .clamp-more {
 	position: absolute;
-	bottom: 0.25rem;
+	bottom: 0.2rem;
 	left: 0.45rem;
 	margin: 0;
 	padding: 0.1rem 0.45rem;
 	border: none;
 	border-radius: 0.3rem;
-	background: none;
+	background: var(--background-alt, #1a242f);
 	color: inherit;
 	font-size: 0.78rem;
 	line-height: 1.5;
-	opacity: 0.7;
 	cursor: pointer;
 }
 
 .clamp-more:hover,
 .clamp-more:focus-visible {
-	opacity: 1;
-	background: var(--background-alt, #1a242f);
+	background: var(--button-hover, #25313f);
 }
 
 .msg.user .clamp-more {

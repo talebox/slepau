@@ -438,8 +438,15 @@ test("the body is capped and cut by the drawing: a fade at the cut, a real butto
 	// until a hand is on it.
 	const more = rule(scss, ".clamp-more")
 	assert.match(more, /cursor: pointer/)
-	assert.match(more, /opacity: 0\.7/)
-	assert.ok(!/opacity: 0;/.test(more), "a mark only a hover can find is a fold nobody can lift")
+	assert.match(
+		more,
+		/background: var\(--background-alt/,
+		"a ground: over the last line of the cut, a bare mark is two texts printed on each other"
+	)
+	assert.ok(
+		!/opacity/.test(more),
+		"and nothing of the mark is see-through — that is the same clash, quieter"
+	)
 	assert.match(more, /position: absolute/, "drawn inside the box, over the cut")
 	assert.match(rule(scss, ".clamp"), /position: relative/, "…against the fold's own edge")
 	const my_side = rule(scss, ".msg.user .clamp-more")

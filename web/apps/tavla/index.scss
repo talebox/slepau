@@ -1196,9 +1196,10 @@ textarea:focus {
 			// screen*): the `(video/<id>)` embed draws a bare `<video controls
 			// poster=…>` (`common/utils/formatting.js::REGEX_VIDEO`, whose bytes are
 			// `chunk/src/format.rs`'s twin), and water.css gives it only `max-width:
-			// 100%` — so on a phone a *portrait* clip, laid at the column's width,
-			// stands taller than the pane it is read in and the words under it fall
-			// off the screen. The cap is a share of the viewport's own height
+			// 100%; height: auto` — so on a phone a *portrait* clip, laid at the
+			// column's width, stands taller than the pane it is read in and the words
+			// under it fall off the screen. The cap is a share of the viewport's own
+			// height
 			// (`$player-cap`, `dvh` with a `vh` line first for an engine without
 			// it), because it is the pane the thumb must reach, not the message.
 			// `width: 100%` sets the box; `contain` keeps the picture whole inside

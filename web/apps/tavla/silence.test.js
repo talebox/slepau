@@ -150,16 +150,38 @@ test("the drawer's head is the two destinations, mark and word", () => {
 	)
 	// **The thumb line breathes** (owner, 2026-10-06: *for phone only lets have
 	// this People | Lyra row breathe a bit more (more vertical space)*): the
-	// coarse-pointer branch pays the house's own touch floor — the 0.85rem word
-	// and 2 × 0.95rem ≈ 44px, the floor the machine's hitbox asks for
-	// (`common/comps/Machine.svelte`'s `max(44px, var(--gear-notch-*))`) — where
-	// a desk keeps the 0.5rem its own head wears.
+	// coarse-pointer branch pays the house's own touch floor — the 1rem word
+	// (below) and 2 × 0.95rem ≈ 46px, above the floor the machine's hitbox asks
+	// for (`common/comps/Machine.svelte`'s `max(44px, var(--gear-notch-*))`)
+	// — where a desk keeps the 0.5rem its own head wears.
 	assert.match(
 		switcher,
 		/\.swap-btn \{[\s\S]{0,900}?padding-top: 0\.95rem;[\s\S]{0,80}?padding-bottom: 0\.95rem;/,
 		"the phone's bar pays the thumb"
 	)
 	assert.match(switcher, /padding: 0\.5rem 0\.4rem;/, "and a desk keeps the row it has")
+	// **The thumb's word is the bigger one** (owner, 2026-10-07: *make People |
+	// Lyra on the bottom, when phone/touch, have a bigger font*), and the
+	// destination in force wears a ground at both placements (*a slightly more
+	// pronounced background when selected*) — the tint itself is the sheet's to
+	// choose, the ground is the ruling.
+	assert.match(
+		switcher,
+		/@media \(pointer: coarse\) \{[\s\S]*?font-size: 1rem;/,
+		"a thumb reads the bigger word"
+	)
+	const lit = switcher.slice(switcher.indexOf(".swap-btn.on {"))
+	assert.match(lit.slice(0, 400), /background: (?!none)/, "the lit half wears a ground")
+	// **And on a desk that ground climbs into the serration** (owner, 2026-10-07:
+	// *when on top/no phone can we have the background go UP into the serration*):
+	// the climb is paid exactly where the aside pays the intrusion — the strip is
+	// pulled up by the same arithmetic the `.serration-pad` pads it with — so a
+	// phone (an aside wearing no `.serration-pad`) is untouched.
+	assert.match(
+		switcher,
+		/:global\(\.serration-pad\) \.swap \{[^}]*?margin-top: calc\(-1 \* var\(--swap-up\)\)/,
+		"the drawer's head climbs into the serration on a desk"
+	)
 })
 
 test("her mark is drawn in ink, never a plate of its own", () => {

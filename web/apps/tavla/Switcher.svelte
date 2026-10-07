@@ -96,6 +96,28 @@
 		border-bottom: 1px solid var(--border, #526980);
 	}
 
+	/* **On a desk the lit half reaches up into the serration** (owner, 2026-10-07:
+	   *when on top/no phone can we have the background go UP into the serration*):
+	   where the drawer's top pays the chrome's intrusion — `.serration-pad` on the
+	   aside (`Sidebar.svelte`, `common/optics/styles/index.css`) — the strip is
+	   pulled back up over exactly that much, so the ground of the destination in
+	   force starts at the screen's own edge. The teeth are drawn above the island
+	   (`common/comps/Chrome.svelte`, a fixed overlay), so the tint passes behind
+	   them, and the word and its mark keep the row they had: the climb is paid
+	   back as padding, so the strip's own foot — and the rule across it — does not
+	   move. A thumb's bar is the list's floor, in an aside that wears no
+	   `.serration-pad`, so nothing there changes. */
+	:global(.serration-pad) .swap {
+		/* the intrusion, as one number: the aside's own arithmetic, read from the
+		   same two variables (`--serration-gap` is the drawer's `0.4rem`) */
+		--swap-up: calc(var(--serration-h, 0px) + var(--serration-gap, 4px));
+		margin-top: calc(-1 * var(--swap-up));
+	}
+
+	:global(.serration-pad) .swap-btn {
+		padding-top: calc(0.5rem + var(--swap-up));
+	}
+
 	.swap-btn {
 		display: flex;
 		flex: 1 1 0;
@@ -120,12 +142,16 @@
 		color: var(--text-bright, #e6edf3);
 	}
 
-	/* **The destination in force is marked**: bright and bold, and its half of
-	   the head's own rule lit (`--selection` is the theme's, so the mark is
-	   the island's hue like every other lit thing). */
+	/* **The destination in force is marked**: bright and bold, its half of the
+	   head's own rule lit (`--selection` is the theme's, so the mark is the
+	   island's hue like every other lit thing), and a ground under it (owner,
+	   2026-10-07: *a slightly more pronounced background when selected*) —
+	   `--selection` at 16%, quiet enough to stay a tint of the drawer rather
+	   than a plate, and the same on a desk and on a phone. */
 	.swap-btn.on {
 		color: var(--text-bright, #e6edf3);
 		font-weight: 600;
+		background: color-mix(in srgb, var(--selection, #d0a34c) 16%, transparent);
 		box-shadow: inset 0 -2px 0 var(--selection, #d0a34c);
 	}
 
@@ -165,6 +191,11 @@
 			   not the one thing a thumb lands on. */
 			padding-top: 0.95rem;
 			padding-bottom: 0.95rem;
+			/* **And the word is bigger than a desk's** (owner, 2026-10-07: *make
+			   People | Lyra on the bottom, when phone/touch, have a bigger font*):
+			   the bar is the one thing a thumb lands on, where the same words on a
+			   desk are the head of a column of rows and keep their `0.85rem`. */
+			font-size: 1rem;
 		}
 
 		.swap-btn.on {

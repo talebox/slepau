@@ -15,6 +15,16 @@
 
 $column: 48rem;
 
+// **How much of a phone's screen a video player may take** (the owner's ask,
+// 2026-10-07: *can we make the video player steal less of the screen on a small
+// width screen*). The number is a percentage of the viewport's own height, so
+// the rule that reads it caps a player at that share of the screen — a bit under
+// half, the browser's own bars counted by `dvh` — under the sheet's own phone
+// line (`@media (max-width: 40rem)`): the other half is still the conversation,
+// and a landscape clip at the same width is shorter than the cap and is not
+// touched by it.
+$player-cap: 45;
+
 main.tavla {
 	position: absolute;
 	inset: 0;
@@ -1178,6 +1188,33 @@ textarea:focus {
 				// cursor: a pointer that promises a stage is a lie.
 				&[src*="/kurji/"] {
 					cursor: pointer;
+				}
+			}
+
+			// **A player is a pane, not a poster** (the owner's ask, 2026-10-07:
+			// *can we make the video player steal less of the screen on a small width
+			// screen*): the `(video/<id>)` embed draws a bare `<video controls
+			// poster=…>` (`common/utils/formatting.js::REGEX_VIDEO`, whose bytes are
+			// `chunk/src/format.rs`'s twin), and water.css gives it only `max-width:
+			// 100%; height: auto` — so on a phone a *portrait* clip, laid at the
+			// column's width, stands taller than the pane it is read in and the words
+			// under it fall off the screen. The cap is a share of the viewport's own
+			// height
+			// (`$player-cap`, `dvh` with a `vh` line first for an engine without
+			// it), because it is the pane the thumb must reach, not the message.
+			// `width: 100%` sets the box; `contain` keeps the picture whole inside
+			// it — never a crop, never a stretch, and a `poster` that already
+			// landed keeps its shape — and the player's own black ground is what
+			// makes the letterbox read as the video's box rather than as a hole in
+			// the page. Only a phone pays: on a desk the column is narrow enough
+			// already, and the ask is the small screen.
+			video {
+				@media (max-width: 40rem) {
+					width: 100%;
+					max-height: $player-cap * 1vh;
+					max-height: $player-cap * 1dvh;
+					object-fit: contain;
+					background: #000;
 				}
 			}
 

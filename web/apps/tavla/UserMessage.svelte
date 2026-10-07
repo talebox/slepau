@@ -196,20 +196,23 @@
 				{/if}
 				{#if msg.content}
 					<!-- The bubble is the words (`MsgSlot` has already drawn the
-					     message's own facts, above it) — and the bubble is what the fold
-					     wraps: **the drawing is clamped, the words are not**
-					     (`Clamp.svelte`, `lib/long.js`). The files above it are not folded:
-					     a picture is not something to hide behind a tap. -->
-					<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more}>
-						<div
-							class="bubble"
-							class:sending={msg.ghost && !msg.queued && !msg.failed}
-							class:waiting={msg.queued}
-							class:failed={msg.failed}
-						>
+					     message's own facts, above it) — and **the fold is inside the
+					     bubble**: the bubble is the message's own box, so the mark it
+					     draws is held inside it like the words (the owner's ruling,
+					     2026-10-07: *"lets have them all be on the inside"*). The drawing
+					     is clamped, the words are not (`Clamp.svelte`, `lib/long.js`).
+					     The files above it are not folded: a picture is not something to
+					     hide behind a tap. -->
+					<div
+						class="bubble"
+						class:sending={msg.ghost && !msg.queued && !msg.failed}
+						class:waiting={msg.queued}
+						class:failed={msg.failed}
+					>
+						<Clamp msg={msg} arrived={arrived} step={long_step} on_more={on_more}>
 							<span class="words">{msg.content}</span>
-						</div>
-					</Clamp>
+						</Clamp>
+					</div>
 				{/if}
 				<!-- **The mark hugs this block** — the message's own words and files:
 				     it stands just outside the band's top corner on the side that faces

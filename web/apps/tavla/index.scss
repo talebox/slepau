@@ -1701,10 +1701,10 @@ footer .files,
 // like and the module owns how tall and how far — one copy of each number, and the
 // reason for it in the module's doc.
 .clamp {
-	// **The mark below is drawn inside this box, not under it** (`.clamp-more`,
-	// absolute): the fold's own edge is what it stands against, so a message's last
-	// drawn box — a code block, a card, a band — holds the mark the way its words do.
-	position: relative;
+	// **The mark is drawn *in* this box, not under it** (`.clamp-more`, in flow
+	// below the body): the fold's own edge is the message's own edge, so a body
+	// whose last drawn thing is a box of its own — a code block, a card, a band —
+	// holds the mark the way its words do.
 	display: flex;
 	flex-direction: column;
 }
@@ -1754,46 +1754,41 @@ footer .files,
 	gap: 0.35rem;
 }
 
-// The fold's mark: **a real button, drawn inside the message's own box** — absolute
-// against the fold's own edge, so it stands **over the cut it lifts** rather than
-// under the body. A body whose last drawn thing is a box of its own (a code block, a
-// card, a band) used to put the mark *below* that box, where it read as outside the
-// message (the owner's ruling, 2026-10-07: *"some messages have the show more on the
-// outside and some on the inside — lets have them all be on the inside"*). On the
-// plate's own side (mine right, hers left, like the plate it folds), drawn and never
-// hover-only — a finger has no hover to find it with, and a fold nobody can find is a
-// clamp nobody can lift.
-//
-// **It wears a ground**, which is not decoration: the mark stands over the last line
-// of the cut, so with none it read as two texts printed on each other — `Show more`
-// interleaved with the line beneath it (the owner's screenshot, 2026-10-07). The
-// ground is the app's own raised shade, the one this mark has always taken under the
-// hand, and nothing of the mark is see-through any more: a translucent mark over a
-// line is the same clash, quieter. What it costs is named where it is owed — the
-// line the fade has already dissolved, under the mark's own width of the box.
+// The fold's mark: **a real button, and the message's own last line** — drawn in
+// flow under the cut, so it never prints over a word, and held by the box that
+// holds the message: a voice's plate, a person's bubble (`UserMessage.svelte`,
+// where the bubble wraps the fold), the document column where her words are the
+// message. A body whose last drawn thing is a box of its own — a code block, a
+// card, a band — used to put the mark *below* that box and the message's own
+// edge, where it read as outside (the owner's ruling, 2026-10-07: *"some
+// messages have the show more on the outside and some on the inside — lets have
+// them all be on the inside"*); now the message's box wraps the fold, so the
+// mark is inside it at every kind. On the message's own side (mine right, hers
+// left, like the plate it folds), quiet until a hand is on it, full ink under the
+// hand, and drawn — never hover-only: a finger has no hover to find it with, and
+// a fold nobody can find is a clamp nobody can lift.
 .clamp-more {
-	position: absolute;
-	bottom: 0.2rem;
-	left: 0.45rem;
-	margin: 0;
-	padding: 0.1rem 0.45rem;
+	align-self: flex-start;
+	margin: 0.15rem 0 0;
+	padding: 0.15rem 0.45rem;
 	border: none;
 	border-radius: 0.3rem;
-	background: var(--background-alt, #1a242f);
+	background: none;
 	color: inherit;
 	font-size: 0.78rem;
 	line-height: 1.5;
+	opacity: 0.7;
 	cursor: pointer;
 }
 
 .clamp-more:hover,
 .clamp-more:focus-visible {
-	background: var(--button-hover, #25313f);
+	opacity: 1;
+	background: var(--background-alt, #1a242f);
 }
 
 .msg.user .clamp-more {
-	left: auto;
-	right: 0.45rem;
+	align-self: flex-end;
 }
 
 // ── **The facts in the message** ──────────────────────────────────────

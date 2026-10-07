@@ -26,11 +26,16 @@
 	 * **What it draws.** The body (its slot) inside the clamp at `height_at(step)`, and —
 	 * only while the cut is real — one real `<button>` with `aria-expanded`,
 	 * **`Show more`**, which takes **one step** so the height doubles and a screenful
-	 * more is drawn. The mark is drawn **inside the message's own box**, over the cut it
-	 * lifts (`index.scss`'s `.clamp-more`, absolute against the fold's own edge): a body
-	 * whose last drawn thing is a box of its own — a code block, a card, a band — used to
-	 * put the mark below that box, where it read as outside the message (the owner's
-	 * ruling, 2026-10-07: *"lets have them all be on the inside"*). There is no `Show
+	 * more is drawn. The mark is drawn **in flow under the cut, the message's own
+	 * last line**, so it never prints over a word, and it is held by the box that
+	 * holds the message — a voice's plate, a person's bubble (`UserMessage.svelte`,
+	 * where the bubble wraps the fold), the document column where her words are the
+	 * message (`index.scss`'s `.clamp-more`). A body whose last drawn thing is a box
+	 * of its own — a code block, a card, a band — used to put the mark below that box
+	 * and the message's own edge, where it read as outside (the owner's ruling,
+	 * 2026-10-07: *"some messages have the show more on the outside and some on the
+	 * inside — lets have them all be on the inside"*); now the message's box wraps the
+	 * fold, so the mark is inside it at every kind. There is no `Show
 	 * less`: the fold is lifted a step at a time and never put back by a tap. A real
 	 * button, drawn and never hover-only: a finger has no hover to find it with, and a
 	 * fold nobody can find is a clamp nobody can lift. It is not a `.bubble`: the words
@@ -158,8 +163,8 @@
 	</div>
 	<!-- **The tap, and only while there is still more to show**: the cut is worth a
 	     tap at this step, so the next one is a screenful more — and where it would leave
-	     only a sliver, the tap takes that too (`lib/long.js::next_step`). Drawn inside
-	     the message's own box, over the cut it lifts (`.clamp-more`). -->
+	     only a sliver, the tap takes that too (`lib/long.js::next_step`). Drawn in flow
+	     under the cut, inside the message's own box (`.clamp-more`). -->
 	{#if over}
 		<button class="clamp-more" aria-expanded={step > 0} on:click={more}>
 			Show more

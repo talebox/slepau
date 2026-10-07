@@ -107,7 +107,7 @@ Always on (root + everything every screen drags in):
 - pages/History.svelte — socket: `chunks/{id}/history`, `chunks/{id}/value`, `views/trash`, `chunks/{id}` · http: `GET /chunk/history/{id_}`, `GET /chunk/history/{id}/{n}`
 
 **Well** — `BASE/well/:?id`
-- pages/Well.svelte — links: `BASE/well/{parent.id || ""}`, `BASE/trash`
+- pages/Well.svelte — links: `BASE/well/{up}`, `BASE/well/{parent.id || ""}`, `BASE/trash`
 
 **Notes** — `BASE/notes`
 - pages/Notes.svelte — socket: `views/notes`

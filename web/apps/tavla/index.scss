@@ -1932,8 +1932,9 @@ footer .files,
 	opacity: 0.7;
 }
 
-// **Never wider than the words it precedes**: a person's bubble is capped
-// (`.msg.user .bubble`, 75% — 90% under 40rem), and the bar keeps the same cap
+// **Never wider than the words it precedes**: a person's message is capped
+// (`.msg.user .bubble` and the `.band` around it, 75% — 90% under 40rem), and the
+// bar keeps the same cap
 // and the same edge, so the reference and the words read as one block. Short of
 // the cap it is its own content's width, hung on the row's own side
 // (`.msg.user`'s `align-items`). The bar stands on a person's message alone: a

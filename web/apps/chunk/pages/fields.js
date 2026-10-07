@@ -104,18 +104,15 @@ export const can_edit_structure = (view, me) =>
 /**
  * **Who may change this note, in the house's voice** — the one sentence a
  * reader who cannot write is owed, instead of discovering it by being
- * refused. Same shape as the share row's own line, naming the owner.
+ * refused.
+ *
+ * **There is no second sentence for the chip row.** A `Write` holder may read
+ * that row and not move it, and the row's own dimming is the whole of what
+ * they are told (owner, 2026-10-06: *no row lines for write access, just the
+ * dimmed*); a sentence beside it said nothing the shade did not.
  */
 export const write_denied_sentence = (view) =>
 	`Only ${view?.owner ?? "the owner"} can change this note.`
-
-/**
- * **Who may change what this note is attached to and shared with** — the
- * sentence beside the chip row a `Write` holder may read but not move.
- */
-export const structure_denied_sentence = (view) =>
-	`Only ${view?.owner ?? "the owner"} can change who this is ` +
-	`shared with or where it lives.`
 
 /**
  * The fields a view carries, as an editor holds them.

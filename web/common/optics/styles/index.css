@@ -132,6 +132,17 @@ img {
   --button-icon-size: 64px;
 }
 
+/* **A control a reader cannot type in says so before the first keystroke**:
+   the same field, its edge and its words muted (owner, 2026-10-06: *more muted
+   border and text color would work nicely as a visual feedback*). Derived from
+   `--border`, so every theme gets its own version of it and no sheet has to
+   know a colour; `--text-muted` is water.css's own and is the words' half.
+   Read by the note's two editors — `FieldEditor.svelte`'s title and body,
+   `Edit.svelte`'s raw textarea. */
+:root {
+  --border-muted: oklch(from var(--border) l c h / 0.4);
+}
+
 html {
   font-size: min(15px + 0.25vw, 19px);
 }

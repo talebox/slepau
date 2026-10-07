@@ -27,7 +27,6 @@ import {
 	seed_of,
 	share_names,
 	snapshot_of,
-	structure_denied_sentence,
 	titles_of,
 	write_denied_sentence,
 } from "./fields.js"
@@ -576,7 +575,10 @@ test("who may write what: `w` writes the note, `a` and the owner move it too", (
 	assert.ok(!can_write(w, undefined))
 })
 
-test("the sentences a locked note is owed, in the house's voice", () => {
+test("the sentence a locked note is owed, in the house's voice", () => {
+	// One sentence, not two: the chip row a `Write` holder may read and not move
+	// says it by its dimming alone (owner, 2026-10-06: *no row lines for write
+	// access, just the dimmed*).
 	assert.equal(
 		write_denied_sentence({ owner: "rubend" }),
 		"Only rubend can change this note.",
@@ -584,9 +586,5 @@ test("the sentences a locked note is owed, in the house's voice", () => {
 	assert.equal(
 		write_denied_sentence(undefined),
 		"Only the owner can change this note.",
-	)
-	assert.equal(
-		structure_denied_sentence({ owner: "rubend" }),
-		"Only rubend can change who this is shared with or where it lives.",
 	)
 })

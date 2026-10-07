@@ -935,7 +935,7 @@
 		<div class="edit">
 			{#if raw}
 				<textarea
-					class="textarea"
+					class={`textarea${may_write ? "" : " locked"}`}
 					spellcheck="false"
 					autocapitalize="off"
 					autocorrect="off"
@@ -1287,6 +1287,18 @@
 	}
 	.textarea:focus {
 		box-shadow: none;
+	}
+	/* **A reader's raw door says so too** (owner, 2026-10-06: *not just the field
+	   editor but the raw editor as well*): muted words, and an edge — water.css
+	   gives a `textarea` no border at all, so the hairline appears only while
+	   the control is locked, and `border-box` keeps it inside the column so
+	   nothing moves by the two pixels it is drawn in. The colour is the theme's
+	   (`optics/styles/index.css`'s `--border-muted`), the same sign the field
+	   door's title and body wear. */
+	.textarea.locked {
+		box-sizing: border-box;
+		border: 1px solid var(--border-muted);
+		color: var(--text-muted);
 	}
 
 	.close,

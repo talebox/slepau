@@ -1488,8 +1488,10 @@ test("a reader's keystroke never reaches the door", async () => {
 test("a writer keeps the title and the body, and loses the chip row", async () => {
 	// `w` is the note's *writing* — title and body — and not its parents or
 	// shares, which `try_clone_to` refuses by name ("parents dont match",
-	// "access doesn't match"). So the chip row is read-only for a Write holder
-	// and carries the sentence that says so.
+	// "access doesn't match"). So the chip row is read-only for a Write holder:
+	// no picker, no `×`, and no line either — the row's dimming is the whole of
+	// what the shade says (owner, 2026-10-06: *no row lines for write access,
+	// just the dimmed*), so this cell names no sentence.
 	globalThis.__field_editor_views.set(
 		`chunks/${ID}`,
 		shared_view([{ user: "nina", access: "Write" }], "john"),
@@ -1499,10 +1501,6 @@ test("a writer keeps the title and the body, and loses the chip row", async () =
 	assert.doesNotMatch(html, /\breadonly\b/, "the title and body are the writer's")
 	assert.doesNotMatch(html, /\+ parent/, "no parent picker")
 	assert.doesNotMatch(html, /chip-x/, "no chip removes anything")
-	assert.match(
-		html,
-		/Only john can change who this is shared with or where it lives\./,
-	)
 
 	// …and a keystroke really does reach the box, as a patch
 	globalThis.__field_editor_sends = []

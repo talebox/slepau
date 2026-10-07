@@ -40,7 +40,6 @@
 		same_fields,
 		share_names,
 		snapshot_of,
-		structure_denied_sentence,
 		titles_of,
 		write_denied_sentence,
 	} from "../pages/fields.js";
@@ -638,17 +637,14 @@
 	     gives a text input a guarded write, so the title cannot jump. The
 	     **body** is written only by `keep_value` above (see its doc): Svelte
 	     gives a textarea no such guard, and a pass that changes nothing must
-	     not touch the control, whatever engine is holding the caret. -->
-	<!-- **A reader is told once, in the house's words, that the note is not
-	     theirs to change** — rather than typing and meeting a refusal. A
-	     `Write` holder may write the title and the body, and is told separately
-	     why the chip row below will not move (`structure_denied_sentence`). -->
-	{#if !may_write}
-		<span class="locked-note">{write_denied_sentence(view)}</span>
-	{/if}
-
+	     not touch the control, whatever engine is holding the caret. Both
+	     writing controls also carry `locked` **in the class attribute**, not
+	     through `class:locked`: that directive is `classList.toggle` on the
+	     element, and the test world's stub DOM has no `classList` to toggle
+	     (`comps/field_editor.test.js`) — while `locked` is part of the markup
+	     a cell and the eye both read. -->
 	<input
-		class="title"
+		class={`title${may_write ? "" : " locked"}`}
 		type="text"
 		placeholder="Title"
 		spellcheck="false"
@@ -682,7 +678,7 @@
 	     chip's shape — same `.chips` wrap, same `chip-x` — because a note's
 	     parent and a note's reader are the same kind of fact: an id or a name
 	     at a level, each a tap to change. -->
-	<div class="chips">
+	<div class={`chips${may_structure ? "" : " locked"}`}>
 		{#each fields.parents as parent (parent)}
 			<span class="chip">
 				<span class="chip-name">{titles.get(parent) ?? parent}</span>
@@ -714,10 +710,16 @@
 				{/if}
 			</span>
 		{/each}
-		{#if may_write &&
-			!may_structure &&
-			(fields.parents.length || fields.access.length)}
-			<span class="shared-note">{structure_denied_sentence(view)}</span>
+		<!-- **A reader is told once, in the house's words, that the note is not
+		     theirs to change** — rather than typing and meeting a refusal — and
+		     the sentence stands in the parents-and-shares row, which is where a
+		     note's reach is read at all (owner, 2026-10-06: *move that line that
+		     only X can edit this into the parent/share row*). **A `Write` holder
+		     gets no line there**: the row is theirs to read and not to move, and
+		     the dimming alone says so (owner: *no row lines for write access,
+		     just the dimmed*). -->
+		{#if !may_write}
+			<span class="denied-note">{write_denied_sentence(view)}</span>
 		{/if}
 		{#if picking}
 			<span class="picker">
@@ -778,7 +780,7 @@
 	</div>
 
 	<textarea
-		class="body"
+		class={`body${may_write ? "" : " locked"}`}
 		placeholder="Write it down…"
 		spellcheck="false"
 		autocapitalize="off"
@@ -854,6 +856,17 @@
 		outline: none;
 		border-color: var(--border);
 	}
+	/* **A control a reader cannot type in says so before the first keystroke**:
+	   the same field with muted edge and words — the theme's colour
+	   (`optics/styles/index.css`'s `--border-muted`; `--text-muted` is
+	   water.css's), never this component's own guess. The rule stands *after*
+	   the focus rule on purpose: a locked field keeps its muted edge while the
+	   caret is in it (tab reaches a read-only control). */
+	.title.locked,
+	.body.locked {
+		border-color: var(--border-muted);
+		color: var(--text-muted);
+	}
 	/* The refusal plate: the server's sentence and one way on. It sits in the
 	   column so a phone's writer reads it, not a card behind the editor. */
 	.refused {
@@ -885,69 +898,128 @@
 		gap: 0.4em;
 		align-items: center;
 	}
+	/* **The row is dimmed whenever it is not the reader's to move** — the same
+	   sign the two writing controls wear, and the whole of what a `Write` holder
+	   is told about it (owner, 2026-10-06: *make this row also be muted when a
+	   user can't edit it* … *no row lines for write access, just the dimmed*). */
+	.chips.locked .chip {
+		border-color: var(--border-muted);
+		color: var(--text-muted);
+	}
+	/* **The chip's ends are its controls.** A share chip is a capsule whose left
+	   end is the level disc and whose right end is the `×`; a parent chip has
+	   only the `×`, since it has no level (owner, 2026-10-06). Both discs are the
+	   chip's own height and touch their ends — the capsule's rounded ends *are*
+	   the discs' arcs — and **the chip has no padding of its own**: the ends are
+	   the discs and the middle is the name's room, which carries its own
+	   (`--chip-h` is the row's one height, below).
+
+	   **No edge of its own** (owner, 2026-10-06: *remove the border from those*):
+	   the ground and the discs are the shape, and the affordance is the discs'
+	   colour — a hairline around a capsule whose ends are already two buttons said
+	   nothing the buttons do not. */
 	.chip {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.35em;
-		padding: 0.25em 0.5em;
-		border-radius: 1em;
+		/* **One height for every chip in the row** — the capsule, the discs at its
+		   ends and the two dashed adders alike (owner, 2026-10-06: *the chips
+		   aren't the same size as the +parent +share … we need to coalesce this*).
+		   `height`, not a padding, so a chip with two discs, with one, or with
+		   none is the same size as an adder. */
+		--chip-h: 2.2em;
+		height: var(--chip-h);
+		/* Half the height, so the ends are true semicircles — the same arc the
+		   disc draws, which is why nothing needs clipping out of them. */
+		border-radius: calc(var(--chip-h) / 2);
+		padding: 0;
 		background: var(--background-alt);
-		border: 1px solid var(--border);
 		font-size: 0.85em;
 		max-width: 14em;
 	}
 	.chip-name {
+		padding: 0.25em 0.3em;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.chip-x,
+	/* **The two discs, the same size**: the level is a button a thumb cycles
+	   (r → w → a) and the `×` is a button that ends the share. **Their colour is
+	   what says they are buttons** (owner, 2026-10-06: *make the disks a bit more
+	   prominent color wise so the user knows they can be clicked/tapped*): the
+	   theme's own button shade, `--button-base`, lighter in the dark themes and
+	   darker in the light one than the chip they sit in — a control under a thumb
+	   has no hover to announce itself. The glyph stays muted so the *name* is the
+	   bright thing between them. **A reader gets neither**: no discs and nothing
+	   to tap — the controls are for whoever may actually change the shares (owner:
+	   *the disks and the handling is JUST for whoever can actually change it*),
+	   and the words (`rubend · w`) are all that stands there. */
+	.chip-level,
+	.chip-x {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		position: relative;
+		flex: none;
+		width: var(--chip-h);
+		height: var(--chip-h);
+		margin: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: var(--button-base);
+		color: var(--text-muted);
+		cursor: pointer;
+		font: inherit;
+	}
+	.chip-level {
+		font-weight: bold;
+	}
+	/* **A thumb gets a little more than the eye**: an invisible ring just outside
+	   each disc. It is a pseudo-element on purpose — out of the flow, so the disc,
+	   the chip and the row sit exactly where they do, and it leaves the chip
+	   whole (there is no `overflow` to cut it: the discs fit their capsule now
+	   that neither has an edge of its own). */
+	.chip-level::after,
+	.chip-x::after {
+		content: "";
+		position: absolute;
+		inset: -0.15em;
+	}
+	.chip-level:hover,
+	.chip-x:hover {
+		background: var(--button-hover);
+		color: var(--text-main);
+	}
+	/* **The two adders are chips with nothing inside them but their own words**, so
+	   they carry the room a disc's chip gives away — the dashed edge is the one
+	   chip's edge left in the row (a chip that names something has none), and its
+	   own `--chip-h` is what makes it the chips' height.
+
+	   **No `font` here.** `--chip-h` is in `em`, and an `em` inside a custom
+	   property is resolved where the property is *used* — against the using
+	   element's own font-size. `font: inherit` on a chip inherits the *row's* 1em,
+	   not the chip's 0.85em, so the adder's `height: var(--chip-h)` came out 1.9 ×
+	   16px against every other chip's 1.9 × 13.6px: an adder 18% taller than the
+	   chips beside it (owner, 2026-10-06: *no they're still not the same size*).
+	   The button keeps water.css's `font-family: inherit` and this chip keeps the
+	   chip's own `font-size` from the rule above. */
 	.chip.add {
 		background: none;
-		border: none;
+		border: 1px dashed var(--border);
 		color: inherit;
 		cursor: pointer;
-		opacity: 0.7;
-		padding: 0 0.1em;
-		font-size: 1em;
 		margin: 0;
-	}
-	.chip.add {
 		opacity: 0.6;
-		padding: 0.25em 0.6em;
-		border: 1px dashed var(--border);
-		border-radius: 1em;
+		padding: 0 0.8em;
 	}
-	.chip-x:hover,
 	.chip.add:hover {
 		opacity: 1;
 	}
-	/* The share chip's level control: a real button, so a thumb can cycle it
-	   (r → w → a). It sits where the `×` sits on a parent chip, one tap each. */
-	.chip-level {
-		margin: 0;
-		background: none;
-		border: none;
-		color: inherit;
-		cursor: pointer;
-		opacity: 0.8;
-		padding: 0;
-		font: inherit;
-		font-weight: bold;
-		min-width: 1em;
-	}
-	.chip-level:hover {
-		opacity: 1;
-	}
-	/* The reader's one sentence: the note is not theirs to change. It sits at
-	   the top of the column, where the words they cannot type are. */
-	.locked-note {
+	/* **The reader's one sentence**: the note is not theirs to change. It stands
+	   in the parents-and-shares row, where a note's reach is read. */
+	.denied-note {
 		font-size: 0.85em;
 		opacity: 0.8;
-	}
-	.shared-note {
-		font-size: 0.8em;
-		opacity: 0.7;
 	}
 	.option-name {
 		display: block;

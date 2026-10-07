@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
+import { compile } from "svelte/compiler"
 
 import { create_tray, left_behind, sendable } from "./lib/attach.js"
 
@@ -141,6 +142,22 @@ test("blanking the tray takes a file mid-flight with it, whoever it was landing 
 	land({ id: ID, name: "cat.png" })
 	await going
 	assert.deepEqual(get(tray.files$), [], "the late landing has nobody to tell")
+})
+
+test("a chip whose thumbnail fails drops the picture", async () => {
+	// The chip's own promise (its header): a picture the box can't serve is
+	// dropped and the name stays. `{#if file.image && !broken.includes(…)}` is
+	// what draws it, and Svelte re-evaluates a block only when the identifiers
+	// *it can see* change — behind a helper the set changed and nothing
+	// redrew, leaving the browser's torn-image glyph on screen. The compiled
+	// block is the pin: its dirty mask must name `broken`.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	const { js } = compile(src, { generate: "dom", filename: "FileChips.svelte" })
+	assert.match(
+		js.code,
+		/dirty & \/\*[^*]*\bbroken\b[^*]*\*\//,
+		"the picture goes when `broken` changes"
+	)
 })
 
 // ── the send guard (`sendable`, read by the Send mark and by `submit`) ──

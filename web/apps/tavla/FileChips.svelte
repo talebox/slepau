@@ -29,8 +29,13 @@
 
 	/** Keyed by whatever a chip is keyed by: ids repeat across messages, keys don't. */
 	const of = (file) => (file.key != null ? `k${file.key}` : file.id)
+	/** The chips whose thumbnail the box could not serve. **Read in the template,
+	 *  never behind a function**: Svelte works a `{#if}`'s dependencies out from
+	 *  the identifiers it can see, and it cannot see inside a call — spelled
+	 *  `is_broken(file)` the block never re-ran when a picture failed, so the
+	 *  browser's torn-image glyph stood where the promise above is a name
+	 *  (`attach.test.js` holds that read to the compiled block). */
 	let broken = []
-	const is_broken = (file) => broken.includes(of(file))
 	const no_picture = (e) => (broken = [...broken, of(e.currentTarget.dataset.file)])
 </script>
 
@@ -45,7 +50,7 @@
 			>
 				{#if file.url}
 					<a href={file.url} target="_blank" rel="noreferrer">
-						{#if file.image && !is_broken(file)}
+						{#if file.image && !broken.includes(of(file))}
 							<img
 								src={thumb_url(file.url)}
 								alt=""

@@ -91,8 +91,11 @@ export function preview_of(content) {
 
 /** The reference a tap builds from the message it tapped: the address, the
  *  author the box signs the message with, and one line of its words — the same
- *  shape the box hands back, so the chip and the bar read one rule. `null` for
- *  a message with no `node` (a live ghost has none to point at). */
+ *  shape the box hands back, so the chip and the bar read one rule. **A message
+ *  that said no words previews its first file's name** (the box's own fallback,
+ *  `conversation/view.rs::preview_of`), which is why the act is offered on one
+ *  (`lib/acts.js`). `null` for a message with no `node` (a live ghost has none
+ *  to point at). */
 export function ref_of(msg, { assistant_name = "" } = {}) {
 	if (!msg?.node) return null
 	const author =

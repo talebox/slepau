@@ -9,6 +9,11 @@
 	 * left). Nothing stands *beside* a plate any more: no plate pays a lane or a
 	 * row for a numeral (`index.scss`, `.msg .time-slot`).
 	 *
+	 * It draws **the reply bar** too (`lib/reply.js`), and **last**: the facts
+	 * come first and the reference then stands *after* them, directly above the
+	 * body — part of the message it answers, never a row of its own above it (the
+	 * owner's ruling, 2026-10-07).
+	 *
 	 * The time is a numeral (`lib/time.js::time_of`): the clock time in the
 	 * device's own hour cycle (`09:59` / `9:59 AM`) — never a day word, because
 	 * **the day is said once**, above the day's first message (`Log.svelte`,
@@ -85,40 +90,6 @@
 	$: said = msg?.at ? time_of(msg.at) : null
 </script>
 
-<!-- **The reply bar** — above the message's own facts, and above the plate: a
-     *reference, never a copy* (the owner's ruling: *the whole point IS the tap
-     to jump*). The author's mark, the author's name and one line of the target,
-     clamped by CSS (`.msg .reply-bar`, `index.scss`) — a long message is never
-     trimmed to fit, the bar ellipsizes. A live bar is the tap target
-     (`lib/jump.js::to_node`: a node key is a first-class address, and a key that
-     is not drawn has its page asked for — the one caller that opens a window). A
-     `gone` one says so in its own name (title/aria-label) and goes nowhere — **a
-     failure is never silent**, and its mark is never a sentence in the flow. -->
-{#if bar}
-	{#if bar.tap}
-		<button
-			class="reply-bar"
-			title={bar.said}
-			aria-label={bar.said}
-			on:click={() => to_node(bar.node, { open: open_window, expand })}
-		>
-			<span class="reply-author">
-				{#if bar.box}
-					<LyraMark size={13} />
-				{:else if bar_face?.user}
-					<UserImg size={13} user={bar_face.user} photo={bar_face.photo} />
-				{/if}
-				<span>{bar.author}</span>
-			</span>
-			<span class="preview">{bar.preview}</span>
-		</button>
-	{:else}
-		<span class="reply-bar gone" title={bar.said} aria-label={bar.said} role="img">
-			<span class="gone-mark" aria-hidden="true"><ActIcon id="reply" size={13} /></span>
-		</span>
-	{/if}
-{/if}
-
 {#if state}
 	<!-- The **state** keeps its place in the flow: a clock or a `!` is a fact a
 	     message carries, drawn where a thumb can reach it, and the bubble's
@@ -162,6 +133,48 @@
 			<time class="at" datetime={at.datetime} title={at.title}>{said}</time>
 		{/if}
 	</span>
+{/if}
+
+<!-- **The reply bar** — **the first line of the message it answers**, never a
+     row of its own above it: it stands *after* the message's own facts (the
+     burst's clock, and the speaker's name where one is owed) and directly above
+     the body, so a reply reads as part of what it precedes (the owner's ruling,
+     2026-10-07: *as if it was a part of it, yes above but AFTER the clock if
+     any clock is shown*). A message whose head owes nothing — a run's later
+     message — draws no facts row, and the bar stands directly above the body.
+     The words are `lib/reply.js`'s (`reply_of`/`reply_said`): a *reference,
+     never a copy* (the owner's ruling: *the whole point IS the tap to jump*).
+     The author's mark, the author's name and one line of the target, clamped by
+     CSS (`.msg .reply-bar`, `index.scss`) — a long message is never trimmed to
+     fit, the bar ellipsizes. A live bar is the tap target
+     (`lib/jump.js::to_node`: a node key is a first-class address, and a key
+     that is not drawn has its page asked for — the one caller that opens a
+     window). A `gone` one says so in its own name (title/aria-label) and goes
+     nowhere — **a failure is never silent**, and its mark is never a sentence
+     in the flow. -->
+{#if bar}
+	{#if bar.tap}
+		<button
+			class="reply-bar"
+			title={bar.said}
+			aria-label={bar.said}
+			on:click={() => to_node(bar.node, { open: open_window, expand })}
+		>
+			<span class="reply-author">
+				{#if bar.box}
+					<LyraMark size={13} />
+				{:else if bar_face?.user}
+					<UserImg size={13} user={bar_face.user} photo={bar_face.photo} />
+				{/if}
+				<span>{bar.author}</span>
+			</span>
+			<span class="preview">{bar.preview}</span>
+		</button>
+	{:else}
+		<span class="reply-bar gone" title={bar.said} aria-label={bar.said} role="img">
+			<span class="gone-mark" aria-hidden="true"><ActIcon id="reply" size={13} /></span>
+		</span>
+	{/if}
 {/if}
 
 <style>

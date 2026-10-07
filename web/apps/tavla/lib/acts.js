@@ -120,11 +120,15 @@ export function acts_of(msg, { in_room = false, mine = false, busy = false } = {
 	const acts = []
 	if (msg?.content)
 		acts.push({ id: "copy", word: "Copy", said: "Copy raw markdown", off: false, why: "" })
-	// **Reply is offered wherever there are words to answer** — on the box's own
-	// answers, in a room and out of one, whoever said it (`lib/reply.js` owns the
-	// reference). A live ghost has no `node`, so there is nothing to point at:
-	// replying is not an act a message this device still owes can carry.
-	if (msg?.content && msg?.node)
+	// **Reply is offered wherever there is something to point at** — on the
+	// box's own answers, in a room and out of one, whoever said it, and **on a
+	// message whose only content is a file**: a target with no words previews its
+	// first file's name (`lib/reply.js::ref_of`, the box's own rule,
+	// `conversation/view.rs::preview_of`). A message of mine is no exception —
+	// being mine is not a reason for its menu to offer Delete alone. A live ghost
+	// has no `node`, so there is nothing to point at: replying is not an act a
+	// message this device still owes can carry.
+	if (msg?.node && (msg?.content || msg?.attachments?.length))
 		acts.push({ id: "reply", word: REPLY_WORD, said: REPLY_SAID, off: false, why: "" })
 	if (!in_room && !msg?.ghost && msg?.node) {
 		const off = busy ? STILL : ""

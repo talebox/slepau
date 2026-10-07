@@ -17,7 +17,7 @@
 	 * too, and it is assembled on drain.
 	 */
 	import { CHUNK } from "@stores/resources/chunk.ts";
-	import { onDestroy } from "svelte";
+	import { onDestroy, tick } from "svelte";
 	import { actions, db, draft_answered } from "../store";
 	import { user_claims } from "@stores/user";
 	import { debounce, debounce_clear } from "@utils/timeout";
@@ -33,12 +33,14 @@
 		candidates,
 		descendants_of,
 		fields_of,
+		fit_run,
 		level_short,
 		next_level,
 		patch_of,
 		rejection_of,
 		same_fields,
 		share_names,
+		shares_in_order,
 		snapshot_of,
 		titles_of,
 		write_denied_sentence,
@@ -326,6 +328,134 @@
 		};
 		touched();
 	};
+
+	// ── the chip row, and what it does when it overflows ───────────────────
+	/**
+	 * **The row holds one line and collapses the shares' outer tail** (owner,
+	 * 2026-10-06: *I think for the question we do option 3 collapse*). The
+	 * parents family is left whole — a parent is where the note hangs and a
+	 * share is a reader, and hiding where it hangs reads worse than hiding a
+	 * reader (`pages/fields.js`'s `fit_run`) — and the two adders and the
+	 * `public` chip never hide. What does not fit among the other shares hides
+	 * behind one `+N` chip at the cut; tapping it shows them, and taps again to
+	 * put them back.
+	 *
+	 * The fitting decision is `pages/fields.js`'s `fit_run`, pure and celled.
+	 * Everything here is the measurement glue around it, and it is written to
+	 * do nothing when there is no layout: `offsetWidth` is undefined in the
+	 * test world's stub DOM and in server rendering, so no width is ever
+	 * recorded, `ready` stays false, and the row shows every chip and pushes
+	 * nothing (`field_editor.test.js`).
+	 */
+	let row_el;
+	/** The row's own width in px, 0 until layout has answered */
+	let row_width = 0;
+	/** The gap between two chips, in px — `getComputedStyle` where there is
+	 *  one, the design's 0.4em at 16px root elsewhere */
+	let gap_px = 6.4;
+	/** The chips' widths by a stable key (`share:<user>`, `parent:<id>`,
+	 *  `sentence`, `seed:parent`, `seed:share`, `more`). The cache only grows,
+	 *  so a chip that is hidden now is remembered for a wider screen. */
+	let widths = {};
+	/** The collapsed row expanded open? The `+N` chip flips it */
+	let expanded = false;
+
+	/**
+	 * Read the row and its chips once: one pass over the row's own children,
+	 * keyed by `data-key`, so a chip that is not on the row yet is simply not
+	 * measured and the ones that were keep their width.
+	 */
+	const measure = () => {
+		if (!row_el) return;
+		const width = row_el.clientWidth || row_el.offsetWidth || 0;
+		if (width !== row_width) row_width = width;
+		if (typeof getComputedStyle === "function") {
+			const style = getComputedStyle(row_el);
+			const gap = parseFloat(style.columnGap || style.gap);
+			if (Number.isFinite(gap) && gap > 0 && gap !== gap_px) gap_px = gap;
+		}
+		const next = {};
+		for (const kid of row_el.children ?? row_el.childNodes ?? []) {
+			if (!kid || kid.tag === "#text") continue;
+			const key = kid.getAttribute?.("data-key");
+			const px = kid.offsetWidth;
+			if (key && typeof px === "number" && px > 0 && widths[key] !== px)
+				next[key] = px;
+		}
+		if (Object.keys(next).length) widths = { ...widths, ...next };
+	};
+	/**
+	 * Watch the row. An action, not `onMount`: an action's mount runs with the
+	 * element (and is skipped in server rendering), it may measure the row it
+	 * is on, and its `destroy` is the row's own teardown. The observer is
+	 * created only where there is one to create — `ResizeObserver` is absent
+	 * in the test world's stub DOM.
+	 */
+	const watch_row = (node) => {
+		row_el = node;
+		measure();
+		let observer;
+		if (typeof ResizeObserver !== "undefined") {
+			observer = new ResizeObserver(measure);
+			observer.observe(node);
+		}
+		return { destroy: () => observer?.disconnect() };
+	};
+
+	// ── the fitting decision ───────────────────────────────────────────────
+	/** The shares, `public` last (`pages/fields.js`'s `shares_in_order`) */
+	$: shares = shares_in_order(fields.access);
+	/** What may hide — every share but the pinned `public` */
+	$: collapsible = shares.filter((entry) => entry.user !== "public");
+	$: pinned = shares.filter((entry) => entry.user === "public");
+	/** The chips that never hide, and so are spent from the budget first */
+	$: fixed_keys = [
+		...fields.parents.map((parent) => `parent:${parent}`),
+		...(may_write ? [] : ["sentence"]),
+		...(may_structure && !picking ? ["seed:parent", "seed:share"] : []),
+	];
+	$: fixed_width = fixed_keys.reduce((sum, key) => sum + (widths[key] ?? 0), 0);
+	// ── the fit ────────────────────────────────────────────────────────────
+	/** Is every width the decision needs known? (No layout ⇒ no.) */
+	$: ready =
+		!picking &&
+		row_width > 0 &&
+		fixed_keys.every((key) => Number.isFinite(widths[key])) &&
+		shares.every((entry) => Number.isFinite(widths[`share:${entry.user}`]));
+	/** One gap sets the fixed block off from the shares on each side it has
+	 *  neighbours, and those gaps come off the budget before the fit. */
+	$: edges =
+		(fields.parents.length ? 1 : 0) +
+		(fixed_keys.length > fields.parents.length ? 1 : 0);
+	$: budget = row_width - fixed_width - gap_px * edges;
+	$: pinned_width = pinned.reduce(
+		(sum, entry) => sum + (widths[`share:${entry.user}`] ?? 0) + gap_px,
+		0,
+	);
+	$: cut = ready
+		? fit_run({
+				widths: collapsible.map((entry) => widths[`share:${entry.user}`]),
+				budget,
+				gap: gap_px,
+				stand_in: widths.more ?? 0,
+				pinned: pinned_width,
+			})
+		: { visible: collapsible.length, hidden: 0 };
+	/** The chips the row draws, in order: the visible people, the `+N` chip at
+	 *  the cut, then `public` — which is rightmost, always. Expanded, the
+	 *  people are whole and the `+N` chip stays to put them back. */
+	$: row_items = [
+		...(expanded || !ready ? collapsible : collapsible.slice(0, cut.visible)),
+		...(cut.hidden > 0 ? [{ more: cut.hidden }] : []),
+		...pinned,
+	];
+	/** A change of families — or of the cut — is a reason to measure again,
+	 *  once the DOM patch has landed (`tick`), so a chip that just mounted is
+	 *  on the row. The cut is in the token so the `+N` chip's own width is
+	 *  measured the moment it first appears. */
+	$: measure_again =
+		`${fields.parents.length}|${shares.length}|${picking}|${expanded}|${cut.hidden}`;
+	$: if (row_el && measure_again) tick().then(measure);
 
 	// ── the save ───────────────────────────────────────────────────────────
 	/** Is there anything the server hasn't been told? */
@@ -674,13 +804,20 @@
 		</div>
 	{/if}
 
-	<!-- **One row, parents and shares together.** A share chip is the parent
-	     chip's shape — same `.chips` wrap, same `chip-x` — because a note's
-	     parent and a note's reader are the same kind of fact: an id or a name
-	     at a level, each a tap to change. -->
-	<div class={`chips${may_structure ? "" : " locked"}`}>
+	<!-- **One row, parents and shares together, on one line.** A share chip is
+	     the parent chip's shape — same `.chips` flex, same `chip-x` — because a
+	     note's parent and a note's reader are the same kind of fact: an id or a
+	     name at a level, each a tap to change. **When the row cannot hold every
+	     share it collapses instead of wrapping** (owner, 2026-10-06: *I think
+	     for the question we do option 3 collapse*): the shares' outer tail
+	     hides behind one `+N` chip that stands where the cut falls, before
+	     `public` — which is rightmost, always. The parents family is left
+	     whole, and neither the adders nor `public` ever hide. Tapping `+N`
+	     shows the real chips, wrapped, and taps again to put them back;
+	     nothing measured ⇒ nothing hidden (`fit_run`, `measure` above). -->
+	<div class={`chips${may_structure ? "" : " locked"}`} use:watch_row>
 		{#each fields.parents as parent (parent)}
-			<span class="chip">
+			<span class="chip" data-key={`parent:${parent}`}>
 				<span class="chip-name">{titles.get(parent) ?? parent}</span>
 				{#if may_structure}
 					<button
@@ -691,24 +828,40 @@
 				{/if}
 			</span>
 		{/each}
-		{#each fields.access as entry (entry.user)}
-			<span class="chip">
-				{#if may_structure}
-					<button
-						class="chip-level"
-						title={`Change what ${entry.user} may do`}
-						on:click={() => cycle_share(entry.user)}>{level_short(entry.access)}</button
-					>
-					<span class="chip-name">{entry.user}</span>
-					<button
-						class="chip-x"
-						title="Stop sharing with this person"
-						on:click={() => drop_share(entry.user)}>×</button
-					>
-				{:else}
-					<span class="chip-name">{entry.user} · {level_short(entry.access)}</span>
-				{/if}
-			</span>
+		{#each row_items as item (item.more ? "\u0000more" : item.user)}
+			{#if item.more}
+				<!-- **Where the cut falls.** One real `.chip add` that says how
+				     many shares stand behind it; a tap shows them all, wrapped,
+				     and a tap again puts them back. It holds no reduced control:
+				     the revealed chips are the row's own, with their own level
+				     disc and `×`. -->
+				<button
+					class="chip add"
+					data-key="more"
+					title={expanded ? "Show fewer shares" : "Show every share"}
+					on:click={() => (expanded = !expanded)}
+					>{expanded ? `−${item.more}` : `+${item.more}`}</button
+				>
+			{:else}
+				<span class="chip" data-key={`share:${item.user}`}>
+					{#if may_structure}
+						<button
+							class="chip-level"
+							title={`Change what ${item.user} may do`}
+							on:click={() => cycle_share(item.user)}
+							>{level_short(item.access)}</button
+						>
+						<span class="chip-name">{item.user}</span>
+						<button
+							class="chip-x"
+							title="Stop sharing with this person"
+							on:click={() => drop_share(item.user)}>×</button
+						>
+					{:else}
+						<span class="chip-name">{item.user} · {level_short(item.access)}</span>
+					{/if}
+				</span>
+			{/if}
 		{/each}
 		<!-- **A reader is told once, in the house's words, that the note is not
 		     theirs to change** — rather than typing and meeting a refusal — and
@@ -719,7 +872,9 @@
 		     the dimming alone says so (owner: *no row lines for write access,
 		     just the dimmed*). -->
 		{#if !may_write}
-			<span class="denied-note">{write_denied_sentence(view)}</span>
+			<span class="denied-note" data-key="sentence"
+				>{write_denied_sentence(view)}</span
+			>
 		{/if}
 		{#if picking}
 			<span class="picker">
@@ -767,11 +922,13 @@
 			{#if may_structure}
 				<button
 					class="chip add"
+					data-key="seed:parent"
 					title="Put this note under another"
 					on:click={() => open_picker("parent")}>+ parent</button
 				>
 				<button
 					class="chip add"
+					data-key="seed:share"
 					title="Share this note with someone"
 					on:click={() => open_picker("share")}>+ share</button
 				>

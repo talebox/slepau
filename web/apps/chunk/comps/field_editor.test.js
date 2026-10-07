@@ -1345,6 +1345,85 @@ test("the chip row names every reader, in the parents' own row", () => {
 	assert.match(chips, /class="chip-x/)
 })
 
+/**
+ * **The row's collapse, in the stub world.** `offsetWidth` is the one thing a
+ * browser has that these nodes do not, so the test lays one on them (a plain
+ * property) and a `ResizeObserver` whose callback it can fire by hand. That is
+ * enough to watch the component measure, cut the shares' tail behind a `+N`
+ * chip, and put it back — and, without the change, there is no observer at all
+ * to fire, which is the red pin.
+ */
+test("the row collapses its shares' tail behind a +N chip, and taps it open", async () => {
+	class Fake_ro {
+		constructor(cb) {
+			this.cb = cb
+			globalThis.__field_editor_ro = this
+		}
+		observe(node) {
+			this.node = node
+		}
+		disconnect() {
+			this.gone = true
+		}
+	}
+	globalThis.ResizeObserver = Fake_ro
+	globalThis.__field_editor_ro = undefined
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view(
+			[
+				{ user: "anna", access: "Read" },
+				{ user: "bob", access: "Read" },
+				{ user: "cat", access: "Read" },
+				{ user: "public", access: "Read" },
+			],
+			"john",
+		),
+	)
+	claims("john")
+	const { component, target } = mount({ id: ID, seed: seed() })
+	const by_key = (key) =>
+		target.nodes().find((node) => node.getAttribute("data-key") === key)
+	const row = target
+		.nodes()
+		.find((node) => (node.getAttribute("class") ?? "").split(/\s+/).includes("chips"))
+	const ro = globalThis.__field_editor_ro
+	assert.ok(ro, "the row watches its own width (`ResizeObserver`)")
+	// A hand-laid row: three names, public last and never hidden, the adders
+	row.clientWidth = 300
+	by_key("share:anna").offsetWidth = 100
+	by_key("share:bob").offsetWidth = 100
+	by_key("share:cat").offsetWidth = 100
+	by_key("share:public").offsetWidth = 60
+	by_key("seed:parent").offsetWidth = 80
+	by_key("seed:share").offsetWidth = 80
+	ro.cb()
+	await tick()
+	// No name fits beside `public` and a stand-in, so every collapsible name
+	// hides and the count stands where the cut falls
+	assert.equal(by_key("share:anna"), undefined, "the first name is behind the cut")
+	assert.ok(by_key("share:public"), "public never hides")
+	const more = find_button(target, "+3")
+	assert.ok(more, "the +N chip stands where the cut falls")
+	// The stand-in stands before `public`, which is rightmost (the markup's
+	// order is all the stub has — no CSS)
+	assert.ok(
+		row.childNodes.indexOf(more) < row.childNodes.indexOf(by_key("share:public")),
+		"the cut falls before public",
+	)
+	// A tap shows the real chips, wrapped; a tap again puts them back
+	more.fire("click")
+	await tick()
+	assert.ok(by_key("share:anna"), "every name is on the row when it is open")
+	assert.ok(find_button(target, "−3"), "the chip stays to put them back")
+	find_button(target, "−3").fire("click")
+	await tick()
+	assert.equal(by_key("share:anna"), undefined, "a tap again collapses the row")
+	component.$destroy()
+	assert.ok(ro.gone, "the observer is torn down with the row")
+	delete globalThis.ResizeObserver
+})
+
 test("adding a name through + share saves the set it names", async () => {
 	globalThis.__field_editor_views.set(`chunks/${ID}`, shared_view([], "john"))
 	claims("john")

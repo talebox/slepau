@@ -33,6 +33,7 @@
 	import { onDestroy, onMount } from "svelte";
 	import { db, home_id$, views$ } from "../../kurji/store";
 	import { pin_home } from "../../kurji/views.js";
+	import { FAMILIES, OUTLINE, family_of } from "../../kurji/file_icons.js";
 	import Media from "../../kurji/Media.svelte";
 	import Loading from "@comps/Loading.svelte";
 	import { poster_q_box } from "@utils/media";
@@ -186,6 +187,15 @@
 		selected = toggle(selected, item);
 	}
 
+	/** The record's own family mark, and its hue — `file_icons.js`'s one map,
+	 *  the same reading `Media.svelte` paints a binary's card with
+	 *  (`family_of`/`FAMILIES`, its own `family_tint`). */
+	const family_of_item = (item) => FAMILIES[family_of(item?.meta?.type, item?.name)];
+	const tint_of = (item) => {
+		const hue = family_of_item(item).hue;
+		return hue == null ? "" : `color: oklch(0.68 0.14 ${hue})`;
+	};
+
 	/** The file door: the shared upload road, which the editor owns (one
 	 *  batch, one card, the landed records typed into the note). */
 	function upload(e) {
@@ -302,7 +312,28 @@
 					}
 				}}
 			>
-				<Media media={item} query={poster_q_box(item, cell, cell)} sizes="{cell}px" grid />
+				<!-- **The record's own mark, always underneath.** `Media`'s picture
+				     lands over it, and a record the box cannot picture at all — a
+				     legacy row, a codec nobody opened, a picture still being built
+				     — keeps the family's mark instead of a hole. The room field's
+				     cells layer exactly this way (`Field.svelte`'s `.own`). -->
+				<svg
+					class="mark"
+					style={tint_of(item)}
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					{#each OUTLINE as d}<path {d} />{/each}
+					{#each family_of_item(item).glyph as d}<path {d} />{/each}
+				</svg>
+				<div class="face">
+					<Media media={item} query={poster_q_box(item, cell, cell)} sizes="{cell}px" grid />
+				</div>
 			</div>
 		{/each}
 		{#if !items.length && !asking && asked}
@@ -463,6 +494,23 @@
 	.tile:focus-visible {
 		outline: 2px solid var(--focus);
 		outline-offset: -2px;
+	}
+	/* The mark and the picture are two layers of the one box: both positioned,
+	   so their own order is the picture over the mark, and neither can fall
+	   behind the tile's ground. */
+	.mark {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		margin: auto;
+		width: 40%;
+		height: 40%;
+		color: var(--text-muted);
+	}
+	.face {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
 	}
 
 	.empty {

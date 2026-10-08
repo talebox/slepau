@@ -1,0 +1,58 @@
+the clipboard, read everywhere it should be: files, paths and long text
+
+Two clipboard readers existed in web/ and both read `files` alone —
+`apps/chunk/pages/Edit.svelte::paste` and `apps/tavla/Composer.svelte::on_paste`
+— so a screenshot worked and a file-manager copy (`text/uri-list`, plain
+paths) did nothing at all, silently; kurji had no reader. They all ask one
+rule now: `web/common/clipboard.js`, pure, DOM-free, dependency-free. It reads
+the three things a clipboard can hold (files, paths, text) and answers one of
+four things: `attach | insert | words | say`.
+
+The numbers live there once — `GUARD` is the owner's own (40 lines / 6 columns
+/ 5000 bytes) and every island's budget is a refinement of it, defining only
+what it needs turned. chunk's note *is* the base (`insert.js::INSERT_BUDGET =
+refine()`); tavla's chat is `refine({ lines: 12, bytes: 1000 })`, because a
+chat is not a note with a page-sized textarea (its 2 MiB POST cap is what the
+box accepts, not what a message should be).
+
+- **attach** — files, or a path list a shell will read;
+- **insert** — words over the guard become a record first (`pasted.txt`): a
+  3000-line paste into a note lands as the named link `insert_body` already
+  answers for an over-budget file, and in a chat the chip is the message;
+- **words** — they fit: the browser's own paste is the paste, never prevented;
+- **say** — a path this screen cannot read is said once (`NOTICE`), never the
+  silent nothing it used to be.
+
+chunk: `Edit.svelte::paste` and `::drop` ask the rule (a drop's default is
+prevented before the reader's fence, so a note they may not write is no longer
+a navigation to the dropped file), and `comps/insert.js` is now the renderer
+of the decision for a note's body — it takes the base's numbers, `fits` and
+`line_count` from the shared module, and its picture/fence/table/link map is
+untouched (its 27 cells still green).
+
+tavla: a pasted file is the tray's, a pasted path list is the shell's to read,
+and a text over the chat's guard is **attached as a record whose chip is the
+message** — the words are not also typed into the bubble — with `give_back`
+returning them to the box if the door refuses the record (the tray's own
+left-behind rule, one step further). `add` now resolves with the batch's own
+chips, which is what makes that precise.
+
+kurji: `Room.svelte` has a paste handler at last, and `./paste.js` is its own
+refinement of the rule — files land as the ingest a drop takes (`land_drops`,
+the `+` scratch included), words have no home in a library and are said rather
+than swallowed, and a field's own paste is never touched.
+
+The shell's read-a-path door (`yes build that door for the shell now`):
+`app/src-tauri/src/commands.rs::read_path` reads exactly the one path it was
+handed — a `file://` URL (percent-decoded) or an absolute path — and refuses
+by sentence: a relative path, another host's share, a `content://` URI, a
+folder, a missing or unreadable file, a NUL, and anything over 32 MiB (the
+bytes cross Tauri IPC as base64, so that is where it stops). `app/src/bridge.js`
+carries it, and `web/common/stores/bridge.ts`'s `read_path` is `undefined`
+where no shell is hosting the page — a browser has no such power — with
+`file_of`/`make_path_reader` as the injectable seam the cells drive.
+
+Cells: `common/clipboard.test.js` (21), `apps/chunk/paste.test.js` (9),
+`apps/tavla/attach.test.js` (+9), `apps/kurji/paste.test.js` (5),
+`common/stores/bridge.test.js` (+4) and four in `commands.rs`. Every leg was
+watched red before it was green.

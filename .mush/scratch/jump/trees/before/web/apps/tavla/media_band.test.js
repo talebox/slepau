@@ -1,0 +1,123 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+
+import {
+	ANIMATED,
+	animates,
+	band_of,
+	card_line,
+	card_of,
+	collage_of,
+	shape_of,
+	shape_of_name,
+	shape_of_type,
+} from "./lib/media_band.js"
+import { FAMILIES } from "../kurji/file_icons.js"
+
+const file = (id, name) => ({ id, name, url: `/kurji/${id}` })
+const PIC = file("hobab_dabab_kizuz_bogab", "cat.png")
+const GIF = file("hobab_dabab_kizuz_bogag", "party gif.gif")
+const MOV = file("hobab_dabab_kizuz_bogaz", "clip.mov")
+const PDF = file("hobab_dabab_kizuz_bodab", "lease.pdf")
+const ZIP = file("hobab_dabab_kizuz_bodap", "notes.zip")
+const SONG = file("hobab_dabab_kizuz_bodat", "song.m4a")
+
+test("the record's own type names the element", () => {
+	assert.equal(shape_of_type("image/png"), "picture")
+	assert.equal(shape_of_type("image/gif"), "picture")
+	// A vector is a picture to a chat: kurji's own default for one is a render.
+	assert.equal(shape_of_type("image/svg+xml"), "picture")
+	assert.equal(shape_of_type("video/mp4"), "video")
+	assert.equal(shape_of_type("audio/mpeg"), "audio")
+	assert.equal(shape_of_type("application/pdf"), "card")
+	assert.equal(shape_of_type("application/zip"), "card")
+	assert.equal(shape_of_type(""), "card")
+})
+
+test("a name is the old reading, and only that", () => {
+	assert.equal(shape_of_name("cat.PNG"), "picture")
+	assert.equal(shape_of_name("party gif.gif"), "picture")
+	assert.equal(shape_of_name("clip.mov"), "card", "a video cannot be told from a name — nor from a chip")
+	assert.equal(shape_of_name("lease.pdf"), "card")
+	assert.equal(shape_of_name("notes"), "card")
+	assert.equal(shape_of_name(undefined), "card")
+})
+
+test("what the box says beats what the name says", () => {
+	// The drift the kind door exists to end: both of these used to render wrong.
+	assert.equal(shape_of(MOV, { type: "video/mp4" }), "video", "a .mov is a video")
+	assert.equal(shape_of(PIC, { type: "video/mp4" }), "video", "and a .png that is really a video")
+	assert.equal(shape_of(MOV, { type: "image/gif" }), "picture")
+})
+
+test("no answer — asking, or refused — falls back to the name", () => {
+	assert.equal(shape_of(PIC, undefined), "picture", "the moment before the box answers")
+	assert.equal(shape_of(PIC, { failed: true }), "picture")
+	assert.equal(shape_of(PDF, undefined), "card")
+	assert.equal(shape_of(PDF, { failed: true }), "card")
+})
+
+test("only a gif asks for its own bytes: every other picture takes a rung", () => {
+	assert.equal(animates({ type: ANIMATED }), true)
+	assert.equal(animates({ type: "image/png" }), false)
+	assert.equal(animates({ type: ANIMATED, failed: true }), false, "a refusal is not an animation")
+	assert.equal(animates(undefined), false)
+})
+
+test("the album splits the way the band draws it", () => {
+	const one = band_of([PIC])
+	assert.deepEqual(one.tiles, [PIC])
+	assert.deepEqual(one.others, [])
+
+	// Pictures and videos are one collage, in the message's own order; an
+	// audio or a card keeps its own row. (The kinds are the box's answer here:
+	// the names alone could not put the .mov among the pictures.)
+	const mixed = band_of([PIC, PDF, GIF, MOV, SONG], {
+		[GIF.id]: { type: "image/gif" },
+		[MOV.id]: { type: "video/mp4" },
+		[PDF.id]: { type: "application/pdf" },
+		[SONG.id]: { type: "audio/mp4" },
+	})
+	assert.deepEqual(mixed.tiles, [PIC, GIF, MOV])
+	assert.deepEqual(mixed.others, [PDF, SONG])
+})
+
+test("four tiles are a collage; the fifth is a +N", () => {
+	const tiles = [1, 2, 3, 4, 5, 6, 7].map((i) => file(`hobab_dabab_kizuz_bogab${i}`, `${i}.png`))
+	const plan = collage_of(tiles)
+	assert.equal(plan.top, tiles[0])
+	assert.deepEqual(plan.rest, tiles.slice(1, 4))
+	assert.equal(plan.more, 3, "three over the four shown")
+
+	assert.equal(collage_of([]).top, undefined)
+	assert.equal(collage_of([tiles[0]]).rest.length, 0)
+	assert.equal(collage_of([tiles[0]]).more, 0)
+	assert.equal(collage_of(tiles.slice(0, 4)).more, 0)
+	assert.equal(collage_of(tiles.slice(0, 5)).more, 1)
+})
+
+test("a card wears its family's icon and the facts the record answered", () => {
+	const bytes = (n) => `${n} B`
+	const pdf = card_of(PDF, { type: "application/pdf", size: 15_000_000, pages: 12 }, bytes)
+	assert.equal(pdf.label, "pdf")
+	assert.equal(pdf.size, "15000000 B")
+	assert.equal(pdf.pages, 12)
+	assert.equal(card_line(pdf), "pdf · 15000000 B · 12 pages")
+
+	const zip = card_of(ZIP, { type: "application/zip", size: 2048 }, bytes)
+	assert.equal(zip.label, "zip")
+	assert.equal(zip.icon, FAMILIES.archive, "a zip's family is archive — named, never guessed")
+	assert.equal(card_line(zip), "zip · 2048 B")
+
+	const one_page = card_of(PDF, { type: "application/pdf", pages: 1 }, bytes)
+	assert.equal(card_line(one_page), "pdf · 1 page")
+
+	// A record nobody answered for says what the name says and nothing more:
+	// a size nobody knows is silence, never a "0 B".
+	const silent = card_of(PDF, { failed: true }, bytes)
+	assert.equal(silent.label, "pdf")
+	assert.equal(silent.size, undefined)
+	assert.equal(silent.pages, undefined)
+	assert.equal(card_line(silent), "pdf")
+	assert.equal(card_line(card_of(file("hobab_dabab_kizuz_bogab", "mystery"), undefined, bytes)), "file")
+})

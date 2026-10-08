@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<title>Talebox</title>
+	<link rel="icon" type="image/svg+xml" href="npm:@optics/icons/talebox.svg">
+	<link rel="icon" type="image/png" href="npm:@optics/gen/talebox.png?width=64&height=64">
+	<link rel="manifest" href="npm:@optics/gen/shell.webmanifest">
+	<meta charset="UTF-8">
+	<meta name="viewport"
+		content="width=device-width, height=device-height,  initial-scale=1.0;" />
+
+	<meta name="description"
+		content="Talebox — your boxes, your data, your story.">
+
+	<!-- Style -->
+	<link rel="stylesheet" href="npm:@styles/water.css">
+	<link rel="stylesheet" href="npm:@styles/index.css">
+	<link rel="stylesheet" href="shell.scss">
+</head>
+
+<body class="hue-scope">
+	<!-- The island mounts here, as its own Svelte root. It is the whole page:
+	     the machine below is a layer, not a masthead, so nothing above it
+	     takes height away (docs/ui/chrome.md, "one machine, four poses"). -->
+	<main id="island">
+		<!-- A cold deep link's first paint: the island's module is still arriving,
+		     so #island shows one quiet sentence instead of a void. The mount
+		     replaces it (stranded.js). -->
+		<p class="cold">Loading…</p>
+	</main>
+	<!-- The machine: the serration and its visiting gear over an island, the
+	     whole unfolded machine on home. A *sibling* of #island and never a
+	     descendant — #island is `contain: layout paint`, which would trap a
+	     fixed layer inside it. Last, so it stacks above without a z-index
+	     fight. `.hue-scope` is on <body> so the machine tilts with the island
+	     too — the offset is set there by `mount_island`, and the palette
+	     fades between islands. -->
+	<div id="chrome"></div>
+
+	<script type="module" src="npm:@utils/hosts.js"></script>
+	<script>
+		// The door shape, read off the path — same line everywhere, see
+		// @utils/base.js. The shell lives at the front door root, so this is
+		// "": /app/chunk starts with no slepau's name, which is the point.
+		globalThis.PREFIX = location.pathname.match(/^\/(?:auth|chunk|kurji|vreji|samn|lasna|zarci)(?=\/|$)/)?.[0] ?? "";
+		// An island's routes sit one segment deeper here than they do behind the
+		// app's own door (/app/chunk/… vs /app/…), and an island has to know
+		// before its router is built. Classic script, beside PREFIX and for the
+		// same reason: modules are deferred, and the router needs this first.
+		globalThis.SHELL = true;
+	</script>
+	<script type="module" src="shell.js"></script>
+</body>
+
+</html>

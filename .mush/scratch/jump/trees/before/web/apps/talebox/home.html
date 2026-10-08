@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<title>Talebox</title>
+	<link rel="icon" type="image/svg+xml" href="npm:@optics/icons/talebox.svg">
+	<link rel="icon" type="image/png" href="npm:@optics/gen/talebox.png?width=64&height=64">
+	<link rel="manifest" href="npm:@optics/gen/talebox.webmanifest">
+	<meta charset="UTF-8">
+	<meta name="viewport"
+		content="width=device-width, height=device-height,  initial-scale=1.0;" />
+
+	<meta name="description" content="Explains Talebox, a project that aims to create a cheap offline cloud/server that offers basic applications without enshittification.">
+
+	<!-- Style -->
+	<link rel="stylesheet" href="npm:@styles/water.css">
+	<link rel="stylesheet" href="npm:@styles/index.css">
+	<link rel="stylesheet" href="npm:@styles/home.scss">
+	<link rel="stylesheet" href="home.scss">
+</head>
+
+<body>
+	<div id="app-sync"></div>
+	<!-- Every section is a flat sibling. Dividers are per-section (home.scss),
+	     so any of them can come or go without leaving a double rule behind.
+	     data-when="hosted|local" picks the door it belongs to (home.js removes
+	     the rest); no attribute means both. -->
+	<div class="sections">
+
+		<div id="app"></div>
+
+		<!-- The pitch for someone whose data still lives elsewhere. On a box of
+		     your own it's already true, so it doesn't show. -->
+		<section class="when-visible fade" data-when="hosted">
+			<h2>Truly yours</h2>
+			<p>Bringing your data back:</p>
+			<p>
+				from the <b>cloud 🌧</b><br />into <b>your hand 🫴</b>
+			</p>
+		</section>
+
+		<section class="when-visible fade" data-when="hosted">
+			<h2>Local 🏡</h2>
+			<p>Everything stays in your local network,
+			</p>
+			<p>
+				when <a href="run.html"><b>running your own 🗜️</b></a>;<br />
+				seriously, <a href="run.html"><b>do it</b></a>!
+			</p>
+			<p>
+				Or try <u>this</u> hosted instance<br /> by clicking on the gears 👆.
+			</p>
+			<!-- For someone who's already been here: the gears open rooms that ask
+			     who you are, and this saves them the detour. -->
+			<p class="sign-in"><a href="/login">Sign in</a></p>
+		</section>
+
+		<!-- On your own box the celebration takes the pitch's place: home.js
+		     mounts HomeLocal here. Empty (hidden) on the hosted door. -->
+		<section data-when="local" id="app-local"></section>
+
+		<section class="when-visible fade">
+			<h2>Take it with you 📦</h2>
+			<p>
+				in your <b>pocket 📱</b><br />or on your <b>desk 💻</b>.
+			</p>
+			<p><a href="run.html"><b>Get the app</b></a></p>
+		</section>
+
+		<section class="when-visible fade">
+			<h2>Flexible 📐</h2>
+			<p>Designed to be simple<br />
+				to <b>use</b>, <b>understand</b>, and <b>extend</b>.
+			</p>
+			<p>Take a look at <a href="https://github.com/talebox/slepau">our code</a>.</p>
+		</section>
+
+		<section class="when-visible fade">
+			<h2>Crazy Fast ⚡</h2>
+			<p>Compiled straight to cpu instructions, <br />thanks to the <a href="https://rust-lang.org"><b>Rust</b></a>
+				ecosystem,<br />
+				and a reactive webapp <br /> thanks to <a href="https://svelte.dev/"><b>Svelte</b></a> + <a
+					href="https://parceljs.org/"><b>ParcelJS</b></a>.</p>
+		</section>
+
+		<section class="when-visible fade">
+			<h2>Our Philosophy 🧠</h2>
+			<p>Make your data work for you,<br />instead of you working for it.</p>
+			Take a deeper <a href="what.html">look</a>.
+		</section>
+	</div>
+
+
+
+	<script type="module" src="npm:@utils/hosts.js"></script>
+	<script type="module" src="npm:@utils/appear_on_scroll.js"></script>
+	<script type="module" src="home.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,31 @@
+tavla: a chart's box is held before its bytes, from the box's own answer
+
+Opening a chat with a chart in it jumped the log on every open, on every
+device: a chart's `![…](/tavla/charts/x.svg)` is an `<img>` that is 0 px
+until its bytes land, and `lib/inline_charts.js` then swaps it for an
+`<svg class="chart">` whose plate (`margin` + `padding`) is a *different*
+box again — and nothing ever measured one, so `lib/sizes.js` never learned
+one either.
+
+- kurji now answers a record's own drawn shape — `x-media-width` and
+  `x-media-height`, off the record's probe (`db::probe::Probe::dims`) — on
+  every response that serves it, beside `x-doc-pages`. The chat's one
+  `HEAD` per id reads it and caches it by id (`lib/kinds.js`), so a raster
+  record is reserved before its bytes on a fresh device.
+- `img.chart` wears the exact box `svg.chart` does (`index.scss`), so the
+  swap itself moves nothing; `lib/inline_charts.js` reserves the `<img>`
+  from the box's answer (a record chart) or from the drawing's own
+  `viewBox`/`width`/`height` read off the bytes it already fetches
+  (`lib/chart_shape.js`), remembered by url in `lib/sizes.js` so the next
+  open reserves it before any fetch.
+- `lib/sizes.js` is now the fallback, not the only witness:
+  `lib/inline_sizes.js` and `MediaBand.svelte` reserve from the box's own
+  answer first, and the ledger's tiles (`Work.svelte`) take the ratio alone
+  (`ratio_style`), because their grid cell owns the width. A chart whose
+  bytes say no shape reserves nothing — never a guessed ratio.
+
+Cells: `chart_shape.test.js` (the svg's own shape, never a guess),
+`kinds.test.js` (the HEAD reads the shape headers; `dims_of` refuses a
+refusal), and new `sizes.test.js` cells for `ratio_style` and the
+box-answer-first rule; four cells updated where the selector or source they
+pin moved.

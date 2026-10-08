@@ -1,0 +1,1332 @@
+#!/usr/bin/env node
+/**
+ * Pixels — the first piece of lane 3 (docs/app_testing.md §Lane 3).
+ *
+ * Run it by hand, from the repo root:
+ *
+ *   node web/e2e/pixels/shoot.mjs
+ *   node web/e2e/pixels/shoot.mjs --out /home/rubend/p/talebox/.tmp/pixels
+ *   node web/e2e/pixels/shoot.mjs --base http://chunk.localhost:8123   # a stack already up
+ *
+ * It builds the worktree's bundle into `web/dist` (the dist the stack lane
+ * renders, not the dev lane's `dist_watch`), raises its own `stack up` on the
+ * stack lane's ports, logs in, drives the shell with a real headless chromium
+ * over CDP (web/e2e/pixels/cdp.mjs), and writes, per checkpoint per size:
+ *
+ *   <out>/<flow>/<checkpoint>-<w>x<h>.png
+ *
+ * **Where `<out>` is, and why it is not this checkout.** This lane is run by
+ * subagents, and a subagent works in its own worktree (`.mush/wt/N`) which is
+ * deleted when it finishes — so a default of `<ROOT>/.tmp/pixels` wrote two
+ * real runs' PNGs into a doomed directory and only the numbers in a report
+ * survived. The evidence is the one thing that must outlive the run, so the
+ * default out dir resolves to the **main checkout's** `.tmp/pixels`
+ * (`git rev-parse --git-common-dir`, `main_root()` below). `--out` still
+ * overrides it, and the PNG paths' shape is unchanged. The stack's own
+ * scratch (`<ROOT>/.tmp/pixels/stack` — the lane's per-service db, keys,
+ * logs and pool) and chromium's profile go to the same `.tmp/pixels` for the
+ * same reason: a stack left by a reaped worktree has to be findable, and
+ * `stack down` from the main checkout has to be able to reach it. Neither is
+ * evidence: the stack dir is wiped by the next `stack up`, the profile is
+ * chromium's own per-run lock.
+ *
+ * **The stack carries the librarian.** The kurji island dials `/lanli/marks`,
+ * `/lanli/members` and `/lanli/stats`, so a stack without lanli answers 502
+ * and the room is honest but empty (the words strip reads `…`, the bar `0 of
+ * 0`). `--services auth,chunk,kurji,lanli` asks `stack up` for it; see
+ * `scripts/stack.nu`'s `--services` for why the default stack stays the
+ * always-shipped trio. The lane's own records land through kurji's real
+ * upload door, not a database edit — `seed.mjs`, `docs/app_testing.md` §Lane 3.
+ *
+ * beside a `measurements.json` holding the numbers the shots are about — the
+ * document's `scrollWidth` vs `clientWidth`, the bounding rect of every
+ * control the checkpoint names, the correlation bar's own shape (its twenty
+ * cell densities, every tick with its lift/kept state, the cut's fraction),
+ * and the chat's (`tavla`, `media`): a row per message — its bubble, its own
+ * line, its words — a row per band — every tile's box, what each `<img>`
+ * really landed from (`currentSrc`, the natural size, the response's
+ * content-type) — and the lightbox a walk is standing in. The stack it raised
+ * is taken down again, even when the run fails; a stack that outlives this
+ * script is a bug.
+ *
+ * ── What this is not — plainly ─────────────────────────────────────────
+ *
+ * - **Assertions, one checkpoint so far.** The lane grew its first asserting
+ *   walk on 2026-09-27: `tavla-chat`'s `drop-middle` (the human's live bug —
+ *   a drop left the message in place and appended the tail after it under
+ *   fresh node keys) fails the run on what the box did, and writes its
+ *   pictures, its node keys, its DOM stamps and its request log *before* it
+ *   throws. Everything else still arrives as a picture and a number, and a
+ *   person reads it; the wider layout-fact assertions (`clear.right <=
+ *   rail.right`, no unexpected clip) are lane 3's next step, not this one.
+ * - **No baseline comparison.** No golden PNGs and no pixel diff: font and AA
+ *   drift across machines makes that gate cry wolf before it catches anything.
+ *   `docs/app_testing.md` §Lane 3 keeps that as the later, known path.
+ * - **Not wired into a `test pixels` lane.** `scripts/test.nu` does not know
+ *   this exists; a person types the command above. The lane entry lands when
+ *   the facts above are assertions rather than a page of numbers.
+ *
+ * The sizes default to 1600x1000 and 390x844 (`--sizes` overrides); the flow
+ * defaults to `kurji-room`. **The room is not empty**: `seed.mjs` lands the
+ * lane's corpus through kurji's own upload door before the browser opens, and
+ * this file refuses to run without it — the words strip and the bar are read
+ * off records, and their empty states prove nothing. The seed also refuses a
+ * stack whose librarian never swept it, so a run that reaches the browser has
+ * a corpus and a bar to draw.
+ *
+ * `--flow kurji-refused` is the other flow: the same stack, the same login,
+ * and then **the kurji service is killed mid-run** (`<stack>/logs/kurji.pid`)
+ * so every door of it answers through nginx as a proxy 502. That is the one
+ * way this lane can show a *failure* state — a refused read, a refused pull —
+ * and the shape the failure vocabulary is about (`docs/ui/plan.md` §Owed).
+ * Its checkpoints, per size:
+ *
+ *   view-gone      (first size only, the door still alive) a bogus view id:
+ *                  the door's own 404, which must keep saying "gone"
+ *   view-refused   the same id with the door dead: it may still be there
+ *   pull-refused   the library itself: the sentence and the retry
+ *   shelf-refused  the shelf: the same, over dash counts instead of `…`
+ *
+ * ── The chat's own flows (`--flow tavla-…`) ─────────────────────────────
+ *
+ * The five tavla flows are this lane turned on the household chat
+ * (`web/apps/tavla`), and they bring their own box: `model.mjs` is a stub,
+ * OpenAI-shaped upstream (started here, no dependencies) whose answer is
+ * chosen by the last word of what was typed — `long` a long markdown answer,
+ * `slow` a turn that holds long enough for a camera to catch the pending
+ * states, `tool` a tool round, `boom` a refusal, `silent` an empty answer.
+ * The stack goes up `--one-binary`, and the stub becomes the box's own
+ * **thinking row** — a `models.catalogue` entry and the `models.thinking`
+ * binding, written through auth's settings door once the box is up
+ * (`common::models::ask`): the process env points it at nothing any more.
+ *
+ *   tavla-chat     the assistant's own chat: empty, typed, pending (and a
+ *                  drop refused under the running turn), her work's ledger
+ *                  (opened by a click, held open across the settle), a long
+ *                  answer's two ends, a tool round, **a message's own line**
+ *                  (closed and open onto its words — the model that replaced
+ *                  the hover strip), a file, the ⋯ / effort menus, and
+ *                  **`drop-middle`** — a saved middle message dropped through
+ *                  the UI, asserting the tail kept its node keys, its DOM and
+ *                  its place (the lane's one asserting checkpoint)
+ *   tavla-room     a seeded room: the drawer's rows (wearing no acts any more —
+ *                  a chat is renamed and deleted on its settings screen), the
+ *                  header with no `+`, the chat's own settings screen (`⋯` →
+ *                  `Settings`): no name field on a pair, the delete's confirm
+ *                  opened and kept, the box out and back in through the
+ *                  screen's ticks and `Save`, a mention, somebody else's own
+ *                  line on the left opened under their bubble
+ *   tavla-narrow   390px: the ☰ drawer and its search, the composer's growth,
+ *                  Enter-as-newline on a touch screen, a file left in the tray
+ *   tavla-drawer   the drawer's own question — every row named by who the chat
+ *                  is with (the box's thread, a one-to-one, a room), a
+ *                  household member with no thread as a dim door whose tap
+ *                  starts the draft, `New group chat` at the People tab's foot
+ *                  into the picker's ticks and `Start`, the fresh group sent
+ *                  into a chat and then named and deleted on its own settings
+ *                  screen, and the rows' second line
+ *   tavla-trouble  **it kills the stack's talebox mid-run** (`<stack>/logs/
+ *                  talebox.pid`), so the last checkpoints are the island with
+ *                  no box behind it — the same one-way move as kurji-refused,
+ *                  and why it runs last: on a one-binary stack the same
+ *                  process serves `web/dist`, so the *second* size continues
+ *                  on the page already loaded instead of navigating into
+ *                  nginx's own 502 page.
+ *   tavla-media    the band (`MediaBand.svelte`): real files — a gif that
+ *                  moves, a video with a poster, three pngs, a hand-written
+ *                  pdf, a wav with a length — landed through kurji's upload
+ *                  door into a room of their own (`tavla.mjs`'s `media_seed`),
+ *                  then one shot per shape: one picture, a caption under it,
+ *                  an album as **one** collage, the gif on its own animated
+ *                  bytes, a video's poster and play mark (and no `<video>` in
+ *                  the log), a pdf's card, an audio strip with a length — and
+ *                  last kurji's lightbox over the chat, opened by a tap and
+ *                  walked with `→` through *the message's* album.
+ *
+ *   tavla-acts     the message's own facts and the acts behind the hand
+ *                  (`docs/ui/plan.md` §The chat's own silence, the human's
+ *                  "lets do ii"): the time inside a bubble and in an answer's
+ *                  head row, the words still the platform's (a double-click's
+ *                  own selection), the gutter `⋯` under a hover, the menu a
+ *                  right-click and a finger's long-press open (and the prose
+ *                  where neither does), the selection surface — nothing, one
+ *                  and three picked, Escape — and a failed send's `!` with
+ *                  the acts that fix it (a door paused mid-send, then the
+ *                  drain's own refusal).
+ *
+ * The corpus is `tavla_seed` (bob joins by invitation, the room's first lines
+ * go through the plain message door, fresh proquint ids every run), and the
+ * browser is launched `hover: true`: headless chromium with no pointer reports
+ * `hover: none` and would draw the chat's touch branch in a 1600px window.
+ * A `size.touch` size turns touch emulation on, which is what the phone
+ * pictures are about (`cdp.mjs`'s `set_viewport`).
+ */
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { launch, open_page, png_size } from "./cdp.mjs"
+import { WORD, login, seed } from "./seed.mjs"
+import { start_model } from "./model.mjs"
+import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+const ROOT = resolve(fileURLToPath(new URL("../../../", import.meta.url)))
+
+/**
+ * The **main checkout**: the one whose `.tmp` outlives this worktree.
+ *
+ * `git rev-parse --git-common-dir` is the one question that answers from a
+ * worktree and from the main checkout alike: a worktree is told
+ * `<main>/.git` (absolute), the main checkout is told `.git` (relative,
+ * against its own toplevel — which is what `ROOT` is). No git at all (a
+ * tarball, a detached copy) answers nothing and `ROOT` stands.
+ */
+function main_root() {
+	try {
+		const r = spawnSync("git", ["rev-parse", "--git-common-dir"], {
+			cwd: ROOT,
+			encoding: "utf8",
+		})
+		const common = (r.stdout ?? "").trim()
+		if (r.status !== 0 || !common) return ROOT
+		return dirname(resolve(ROOT, common))
+	} catch {
+		return ROOT
+	}
+}
+
+/** The main checkout's root — where `.tmp/pixels` lands, evidence and all. */
+const MAIN = main_root()
+
+/** The shell's own route for the kurji island (`island_prefix`, @utils/base). */
+const ROOM = "/app/kurji"
+
+/**
+ * The sizes this harness shoots. 1600x1000 is a desktop window and 390x844 a
+ * phone; the room's own phone shape starts at 56em (896px) and the bar stacks
+ * at 40em (640px), so 390 exercises both. `--sizes 360x800,1280x800` shoots
+ * any other pair — the doc's older matrix, a bug's own window.
+ *
+ * **A desk size goes first.** A phone size turns touch emulation on for the
+ * page's life (`cdp.mjs`'s `set_viewport` never claws it back — the same page
+ * is one device per size), so every size after it goes on reading that
+ * device: `(hover: none)` and `(pointer: coarse)` stay matched (measured —
+ * while a dispatched press is still a mouse press with its `contextmenu`),
+ * and `lib/env.js` reads exactly those — Enter becomes a newline instead of a
+ * send. The desk walk's waits then fail far from their cause (measured:
+ * `--sizes 390x844,1280x800` left `tavla-chat` waiting 30s for "the answer's
+ * acts" and `tavla-acts` for "the first answer").
+ */
+const DEFAULT_SIZES = "1600x1000,390x844"
+
+/**
+ * The elements a checkpoint's numbers are about, by the selectors the app
+ * itself uses. Everything present is measured; absent ones are skipped, so
+ * one list serves all three checkpoints.
+ *
+ * `.modes` / `.shape` / `.clear` are `Rail.svelte`'s modes row — the fix that
+ * gave `.shape` `flex: 1 1 auto; min-width: 0; max-width: 12em` and left
+ * `clear` fixed. `.nav-row` and its children are `Tabs.svelte`'s one bar
+ * grammar. `.split` / `.drawer` / `.field-bar` are `Room.svelte`'s phone
+ * shape: two full-screen poses of the builder at ≤56em.
+ */
+const NAMED = [
+	".rail",
+	".drawer",
+	".modes",
+	".modes .seg.tiny",
+	".modes .shape",
+	".modes .clear",
+	// the Words strip's row: the two modes, the bar, its cut and its line
+	".rail .corr",
+	".rail .corr .modes",
+	".rail .corr .m.on",
+	".rail .corr .axis",
+	".rail .corr .cut",
+	".rail .corr .tick",
+	".rail .corr .line",
+	// the ask row: the kept words and the input, and the vocabulary rows
+	// whose fixed boxes are the ones that must not move (`docs/room.md` §4)
+	".rail .ask",
+	".rail .ask .tok",
+	".rail .ask .qin",
+	".rail .row.vocab",
+	".rail .row.people",
+	".rail .row.scroll",
+	".nav-row",
+	".tabs",
+	".tools",
+	".tabs .lens.active",
+	".tabs .lens.active .edit",
+	".tabs .lens.active .edit svg",
+	".tools .tool",
+	".tools .places",
+	".split",
+	".gridwrap",
+	".field-bar",
+	".field-bar .fb-line",
+	".rail .head",
+	".rail .head .name",
+	".rail .line.sentence",
+	// the room's own head lines, and the corner they have to clear: `.corner`
+	// is the gear's invisible hitbox (`Machine.svelte`, `Chrome.svelte`'s
+	// twin), i.e. the number a `.notch-clear` line's own `left` has to beat.
+	// `.head-lines` is the wrapper the three quiet lines share, `.field .head`
+	// is the build pose's own left-corner slot, and `.toolbar` says where the
+	// band starts.
+	".main .head-lines",
+	".main .quiet-line",
+	".field .head",
+	".field .head .note",
+	".corner",
+	".toolbar",
+	// …and the chat island's own (`tavla.mjs`). The kurji selectors are
+	// skipped where they are not on the page and vice versa: one list.
+	...TAVLA_NAMED,
+]
+
+const measure_js = `(() => {
+	const px = (n) => Math.round(n * 10) / 10
+	const box = (el) => {
+		const r = el.getBoundingClientRect()
+		return { x: px(r.x), y: px(r.y), w: px(r.width), h: px(r.height), right: px(r.right), bottom: px(r.bottom) }
+	}
+	const th = (el) => (el.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 80)
+	const doc = document.documentElement
+	const named = {}
+	for (const sel of ${JSON.stringify(NAMED)}) {
+		const el = document.querySelector(sel)
+		if (!el) continue
+		const cs = getComputedStyle(el)
+		named[sel] = {
+			...box(el),
+			scrollW: el.scrollWidth,
+			clientW: el.clientWidth,
+			// a fixed-height row that scrolls inside itself is honest; a box
+			// whose content is taller than it and does not scroll is a cut
+			scrollH: el.scrollHeight,
+			clientH: el.clientHeight,
+			overflowX: cs.overflowX,
+			// does this thing take the hand? A control that says none is a
+			// control nobody can press (a class collision did exactly that to
+			// the ask row's bar-side words)
+			pointerEvents: cs.pointerEvents,
+			textOverflow: cs.textOverflow,
+			// the bar's one grammar is a claim about type, not just boxes
+			fontSize: cs.fontSize,
+			lineHeight: cs.lineHeight,
+			fontWeight: cs.fontWeight,
+			// the pencil is *drawn* (an <svg> path), not the ✎ dingbat — so an
+			// svg child plus empty text is the evidence, in numbers
+			svgChildren: el.querySelectorAll("svg").length,
+			text: th(el),
+			// an <input> has no textContent — the name field's *value* is the
+			// owner's own complaint ("the name is empty"), so it is a number
+			// here like everything else
+			...(el.value !== undefined ? { value: el.value } : {}),
+		}
+	}
+	// Any element whose own content is wider than its box — minus the three
+	// honest reasons: it scrolls, it ellipsises, or it is a form control whose
+	// text scrolls under the caret. What is left is a clip, and a clip is the
+	// defect this lane exists to catch.
+	const clips = []
+	const svg_ns = "http://www.w3.org/2000/svg"
+	for (const el of document.querySelectorAll("body *")) {
+		if (el.namespaceURI === svg_ns) continue
+		if (["INPUT", "TEXTAREA", "SELECT", "IMG", "CANVAS", "VIDEO"].includes(el.tagName)) continue
+		if (el.clientWidth <= 0 || el.scrollWidth <= el.clientWidth + 1) continue
+		// **The message's own gutter mark is *meant* to hang past it** (the
+		// human's ruling, docs/ui/plan.md, The chat's own silence: a mark at the
+		// message's own corner, where the lane beside the block is what holds it).
+		// The block it hugs carries it — an absolutely placed child overflowing
+		// right is its parent's overflow, whatever the mark is for — so a .msg,
+		// .band or .plate whose only child past its own right edge is that mark
+		// is not a clip. msg_row measures the same distance as gutter.past_msg; a
+		// band too wide for the box still clips, and its own children are still
+		// counted.
+		if (
+			el.classList?.contains("msg") ||
+			el.classList?.contains("band") ||
+			el.classList?.contains("plate")
+		) {
+			const right = el.getBoundingClientRect().right
+			const only_gutter = [...el.children].every(
+				(c) =>
+					c.classList.contains("gutter-act") ||
+					c.getBoundingClientRect().right <= right + 1
+			)
+			if (only_gutter) continue
+		}
+		const cs = getComputedStyle(el)
+		const cls = [...el.classList].slice(0, 3).join(".")
+		clips.push({
+			el: el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (cls ? "." + cls : ""),
+			scrollW: el.scrollWidth,
+			clientW: el.clientWidth,
+			overflowX: cs.overflowX,
+			textOverflow: cs.textOverflow,
+			text: th(el).slice(0, 40),
+		})
+	}
+	// Every chip label's own width, clipping or not — the number FEEL-5's
+	// evidence is made of (span.lbl 105 > 98 at the rail's floor, where the
+	// label box shrinks and a bare label like added by hand had no shelf
+	// left to give). childOverflow is where the ellipsis actually lives.
+	const labels = [...document.querySelectorAll(".rail .chip .lbl")].map((el) => ({
+		text: th(el).slice(0, 30),
+		scrollW: el.scrollWidth,
+		clientW: el.clientWidth,
+		textOverflow: getComputedStyle(el).textOverflow,
+		childOverflow: [...el.children].map((c) => getComputedStyle(c).textOverflow),
+	}))
+	// The correlation bar's own shape, as numbers: the twenty cells' densities
+	// (0…1, the busiest cell at 1), every tick the bar drew (its position,
+	// whether it reads as a name-literal lift, whether the cut keeps it), and
+	// the cut's own fraction. The PNG shows the distribution; this is what it
+	// is made of, so "the two families" is countable, not a squint.
+	const corr = document.querySelector(".rail .corr")
+	const tab_row = [...document.querySelectorAll(".tabs .lens")].map((el) => ({
+		text: th(el),
+		active: el.classList.contains("active"),
+		href: el.getAttribute("href") ?? el.closest("a")?.getAttribute("href") ?? undefined,
+	}))
+	// The shelf's cards: the title each wears and the controls each one
+	// offers. The room's own view's card carries Rename and no Delete — the
+	// door refuses that delete with a sentence (HOME_VIEW_STAYS), so the
+	// control would only ever fail.
+	const cards = [...document.querySelectorAll(".cards .card")].map((card) => ({
+		title: th(card.querySelector(".title") ?? card),
+		controls: [...card.querySelectorAll("button")].map((b) => th(b)),
+	}))
+	const bar = corr
+		? {
+				cells: [...corr.querySelectorAll(".cells .cell")].map((c) =>
+					+((c.style.getPropertyValue("--d") || "0").trim() || 0)
+				),
+				ticks: [...corr.querySelectorAll(".ticks .tick")].map((t) => ({
+					left: t.style.left,
+					lifted: t.classList.contains("lifted"),
+					kept: t.classList.contains("kept"),
+				})),
+				cut: corr.querySelector(".cut")?.style.left ?? null,
+			}
+		: null
+	// The chat's own facts (tavla.mjs): one row per message — where its bubble
+	// stands, **the clock a burst states above it** (the burst's head; a state
+	// mark stands in its place while a ghost's clock is owed), **the speaker's
+	// face and name in that same row** where a name is owed (a room's run head —
+	// speaker below), and the gutter mark the acts stand behind. The menu and the
+	// selection bar are the log's own, not a message's (below).
+	const msg_row = (m) => {
+		const bubble = m.querySelector(".bubble")
+		const slot = m.querySelector(".msg-slot")
+		const mark = m.querySelector(".state-mark")
+		const gutter = m.querySelector(".gutter-act")
+		const b = bubble ? box(bubble) : null
+		const sl = slot ? box(slot) : null
+		const g = gutter ? box(gutter) : null
+		const mbox = box(m)
+		return {
+			role: [...m.classList].filter((c) => c !== "msg").join("."),
+			speaker: th(m.querySelector(".who") ?? { textContent: "" }).trim() || null,
+			text: th(m),
+			bubble: b && { ...b, w: Math.round(b.w) },
+			// The slot: the numeral or the mark, and whether it stands *inside*
+			// the bubble's own box — the old ruling's claim, kept as a number
+			// (a clock stands **above** its message now, so 0 is the honest
+			// reading), and its words either way.
+			slot: sl && {
+				...sl,
+				w: Math.round(sl.w),
+				h: Math.round(sl.h),
+				text: th(slot),
+				said: slot.getAttribute("title"),
+				in_bubble: b
+					? sl.right <= b.right + 0.5 && sl.bottom <= b.bottom + 0.5 && sl.x >= b.x - 0.5
+						? 1
+						: 0
+					: null,
+			},
+			mark: mark && {
+				mark: th(mark),
+				said: mark.getAttribute("aria-label"),
+				bad: mark.classList.contains("bad"),
+			},
+			// The mark: how far past the message's own box its right edge stands —
+			// **negative** while it hugs a block that leaves a lane (a left-hugging
+			// block carries it on the lane inside the row), positive where the block
+			// is the row's whole width and the mark keeps the outer gutter
+			// (GutterAct.svelte, index.scss) — and its quiet-until-hover opacity.
+			gutter: g && {
+				w: Math.round(g.w),
+				h: Math.round(g.h),
+				past_msg: px(g.right - mbox.right),
+				opacity: getComputedStyle(gutter).opacity,
+				open: gutter.getAttribute("aria-expanded"),
+			},
+			picked: m.classList.contains("picked"),
+			reasoning_open: m.querySelector(".reasoning")?.open ?? null,
+			reasoning_chars: (m.querySelector(".reasoning pre")?.textContent ?? "").length,
+			tools: [...m.querySelectorAll(".tool")].map((t) => th(t).slice(0, 60)),
+			pending: !!m.querySelector(".bubble.pending"),
+		}
+	}
+	// The transcript's band (MediaBand.svelte), message by message: what each
+	// one is, the boxes it stands in, and the pictures' own proof of arrival. A
+	// tile that is complete with a naturalWidth is a picture; a tile as wide
+	// as its band standing under the one before it is a *stack* of pictures,
+	// which is the shape an album is not.
+	const band_of = (m) => {
+		const media = m.querySelector(".media")
+		if (!media) return null
+		const mb = box(media)
+		let prev_bottom = null
+		const tiles = [...media.querySelectorAll(".tile")].map((t) => {
+			const b = box(t)
+			const im = t.querySelector("img")
+			const tile = {
+				cls: [...t.classList].join("."),
+				box: b,
+				w: Math.round(b.w),
+				full_w: b.w >= mb.w - 1,
+				below_prev: prev_bottom !== null && Math.abs(b.y - prev_bottom) < 2,
+				img: im && {
+					src: im.getAttribute("src"),
+					currentSrc: im.currentSrc,
+					naturalW: im.naturalWidth,
+					naturalH: im.naturalHeight,
+					complete: im.complete,
+				},
+				play: !!t.querySelector(".play"),
+				more: th(t.querySelector(".more") ?? { textContent: "" }).trim() || null,
+			}
+			prev_bottom = b.bottom
+			return tile
+		})
+		const collage = media.querySelector(".collage")
+		const card = media.querySelector(".card")
+		const audio = media.querySelector(".audio")
+		const strip = audio ? th(audio.querySelector(".strip-time") ?? { textContent: "" }).trim() : ""
+		return {
+			msg: [...m.classList].join("."),
+			box: mb,
+			w: Math.round(mb.w),
+			// What the band itself says: a picture's band says nothing at all —
+			// no name under the picture — and a card's or a strip's says its facts.
+			text: th(media),
+			tiles,
+			stacked: tiles.filter((t) => t.full_w && t.below_prev).length,
+			collage: collage ? box(collage) : null,
+			card: card && {
+				...box(card),
+				name: th(card.querySelector(".card-name") ?? { textContent: "" }).trim(),
+				facts: th(card.querySelector(".card-facts") ?? { textContent: "" }).trim(),
+				href: card.getAttribute("href"),
+			},
+			audio: audio && {
+				...box(audio),
+				name: th(audio.querySelector(".strip-name") ?? { textContent: "" }).trim(),
+				time: strip || null,
+				src: audio.querySelector("audio")?.getAttribute("src") ?? null,
+			},
+			play: !!media.querySelector(".play"),
+			more: th(media.querySelector(".more") ?? { textContent: "" }).trim() || null,
+			videos: m.querySelectorAll("video").length,
+		}
+	}
+	const bands = [...document.querySelectorAll(".msg")].map(band_of).filter(Boolean)
+	// kurji's lightbox over the chat (Details.svelte): the record's own name on
+	// the bar, the walk's two ends, and the stage's picture — shown is
+	// Media.svelte's own landing latch.
+	const lightbox = document.querySelector(".lightbox")
+	const viewer = lightbox
+		? {
+				box: box(lightbox),
+				name: lightbox.querySelector(".bar .name")?.value ?? null,
+				prev_disabled: lightbox.querySelector(".walk.prev")?.disabled ?? null,
+				next_disabled: lightbox.querySelector(".walk.next")?.disabled ?? null,
+				stage: lightbox.querySelector(".stage") ? box(lightbox.querySelector(".stage")) : null,
+				// The glass bar itself: the lightbox's own direct child, not the
+				// inspector's action row — which is what the plain .lightbox .bar
+				// selector finds first in DOM order.
+				bar: lightbox.querySelector(":scope > .bar") ? box(lightbox.querySelector(":scope > .bar")) : null,
+				pictures: [...lightbox.querySelectorAll(".stage img")].map((im) => ({
+					src: im.getAttribute("src"),
+					currentSrc: im.currentSrc,
+					naturalW: im.naturalWidth,
+					complete: im.complete,
+					shown: im.classList.contains("shown"),
+				})),
+				videos: lightbox.querySelectorAll("video").length,
+			}
+		: null
+	const chat = document.querySelector("footer textarea")
+	const tavla = {
+		// media (hover: none) and pointer: coarse are what the touch branches
+		// read; a 390px window with a desk mouse is another screen.
+		hover_none: matchMedia("(hover: none)").matches,
+		pointer_coarse: matchMedia("(pointer: coarse)").matches,
+		sidebar: !!document.querySelector(".sidebar"),
+		// The phone's list screen (the owner's ruling): the chat is in the
+		// DOM and standing down behind it (visibility, not display — its scroll
+		// stays), the list is the whole island, the header's one left mark is the
+		// back arrow a phone goes back with where a desk has the burger mark, and
+		// the backdrop is gone with the panel it was there for. Absent facts read
+		// false/null.
+		list_front: !!document.querySelector("main.tavla.list-front"),
+		chat_hidden: (() => {
+			const el = document.querySelector(".chat-area")
+			return el ? getComputedStyle(el).visibility : null
+		})(),
+		back_mark:
+			(document.querySelector(".chat-area header .ghost.icon")?.textContent || "").trim() || null,
+		// **The faces of the room on screen** (the owner's rulings, 2026-09-28:
+		// *faces YES, usernames no on that header*, and *actually show all the
+		// participants icons* in the drawer): the discs — and the count of the ones
+		// a row's leading slot has no room for — wherever the stack stands, in the
+		// header's line or at a drawer row's edge (FaceStack.svelte).
+		faces: [...document.querySelectorAll(".faces .photo, .faces .rest")].map((el) =>
+			th(el).slice(0, 24)
+		),
+		menu: [...document.querySelectorAll(".menu .menu-item, .menu .menu-note")].map(th),
+		// The message's acts, deliberately opened: the items it names (icon and
+		// label), which are drawn off, and the refusal said where the act was.
+		msg_menu: (() => {
+			const el = document.querySelector(".msg-menu")
+			if (!el) return null
+			return {
+				box: box(el),
+				items: [...el.querySelectorAll(".menu-item")].map(th),
+				disabled: [...el.querySelectorAll(".menu-item")].map((b) => b.disabled),
+				// The refusal is a mark whose sentence is its name (a hover or a tap
+				// brings the words themselves: the .refusal-words text).
+				said: el.querySelector(".refusal-mark")?.getAttribute("aria-label") ?? null,
+				words: th(el.querySelector(".refusal-words") ?? { textContent: "" }).trim() || null,
+			}
+		})(),
+		// The selection surface: the count, the marks the picked set carries
+		// (by their names), the ✕ out, and how many messages wear the tint.
+		selection: (() => {
+			const bar = document.querySelector(".sel-bar")
+			if (!bar) return null
+			return {
+				count: th(bar.querySelector(".sel-count") ?? { textContent: "" }).trim(),
+				acts: [...bar.querySelectorAll(".sel-act")].map((b) => b.getAttribute("aria-label")),
+				left: bar.querySelectorAll(".sel-leave").length,
+				said: bar.querySelector(".refusal-mark")?.getAttribute("aria-label") ?? null,
+				picked: document.querySelectorAll(".msg.picked").length,
+			}
+		})(),
+		// Is prose still the platform's? The selection the browser holds, as
+		// text — the one fact a user-select rule would take away.
+		selection_text: String(window.getSelection?.() ?? "").slice(0, 80),
+		// …and the computed rule itself: prose and code answer auto (or the
+		// platform's own default), never none.
+		selectable: (() => {
+			const prose = document.querySelector(".msg .bubble.md p, .msg .bubble.words, .msg .words")
+			const code = document.querySelector(".msg .bubble.md pre, .msg .bubble.md code")
+			return {
+				prose: prose ? getComputedStyle(prose).userSelect : null,
+				code: code ? getComputedStyle(code).userSelect : null,
+			}
+		})(),
+		composer: chat
+			? {
+					...box(chat),
+					value: chat.value.slice(0, 80),
+					scrollH: chat.scrollHeight,
+					clientH: chat.clientHeight,
+				}
+			: null,
+		send_disabled:
+			document.querySelector("footer .composer-row button:not(.attach):not(.stop-btn)")?.disabled ??
+			null,
+		msgs: [...document.querySelectorAll(".msg")].map(msg_row),
+		// **The day is said once** (Log.svelte, the owner's ruling 2026-09-28):
+		// every day label's own words and place, the sticky's (and whether it
+		// stands), and the clock time each message's own line draws — the facts
+		// the tavla-days walk asserts against the seed.
+		days: {
+			labels: [...document.querySelectorAll(".log .day-label")].map((el) => ({
+				text: th(el),
+				...box(el),
+			})),
+			sticky: (() => {
+				const el = document.querySelector(".log .day-sticky")
+				if (!el) return null
+				return {
+					text: th(el),
+					on: el.classList.contains("on"),
+					opacity: Number(getComputedStyle(el).opacity),
+					...box(el),
+				}
+			})(),
+			times: [...document.querySelectorAll(".msg .at")].map((el) => ({
+				text: th(el),
+				datetime: el.getAttribute("datetime"),
+				at: Number(el.closest(".msg")?.dataset.at || 0) || null,
+			})),
+		},
+	}
+	return {
+		viewport: { innerW: innerWidth, innerH: innerHeight, dpr: devicePixelRatio },
+		doc: {
+			clientW: doc.clientWidth,
+			scrollW: doc.scrollWidth,
+			overflowX: doc.scrollWidth - doc.clientWidth,
+			clientH: doc.clientHeight,
+			scrollH: doc.scrollHeight,
+			overflowY: doc.scrollHeight - doc.clientHeight,
+		},
+		named,
+		labels,
+		bar,
+		tabs: tab_row,
+		cards,
+		clips,
+		tavla,
+		media: { bands, viewer },
+	}
+})()`
+
+// ── the flow ────────────────────────────────────────────────────────────
+
+/**
+ * kurji's room, driven once per size. Each size reloads the page, so every
+ * size starts from the same state (browse, rail closed) and a pose only one
+ * size has is only shot there.
+ *
+ *   browse  the Library as it lands: the bar's one grammar over the flow
+ *   rail    the pencil opened the builder: the rail with its modes row
+ *   typed   a word typed into the ask: the Words row in `words` mode,
+ *           the bar greyed and inert (`docs/room.md` §4)
+ *   bar     the same word on the bar side: the cut, the density, the line
+ *   kept    Enter keeps the word: the ask row holds a chip of its own, and
+ *           every row under it must keep the slot it had (`docs/room.md`
+ *           §4's stillness — the row that grew under the hand)
+ *   kept2   two kept words: still one line, the input keeping its floor
+ *   kept3   three kept words: the state the row used to wrap in and grow
+ *           (the audit's own `ask3` pose), so the strips below it moved;
+ *           one line, always, and nothing under the row changes its y
+ *   field   (≤56em) the rail's ▤ switched poses: the field with its one-line bar
+ *
+ * A size where the rail is at its narrowest (`--sizes 1100x800`: the grid
+ * column's `clamp(18.5em, 23vw, 21em)` floor, ~351px) is the one the modes-row
+ * defect lived at — 23vw only reaches the floor below ~1528px, so 1600 alone
+ * never tests it.
+ */
+async function drive(page, size, shoot) {
+	await page.set_viewport(size)
+	await page.goto(BASE + ROOM)
+	await page.waitFor(
+		`!!document.querySelector(".main .toolbar") && !!document.querySelector(".main .flow")`,
+		"the room's library — records, not the empty state"
+	)
+	await page.settle()
+	await shoot("browse", size)
+
+	await page.click(".tabs .lens.active .edit") // the pencil: browse -> build
+	await page.waitFor(`!!document.querySelector(".rail .modes")`, "the rail to open")
+	await page.settle()
+	await shoot("rail", size)
+
+	// A word typed: the tail is a condition the moment it exists, and the
+	// words strip's row appears with the bar greyed under `words`. The word
+	// is `seed.mjs`'s own — the corpus is built around it, and the two must
+	// not drift.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = ${JSON.stringify(WORD)}
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	// The count line, not `…` — and the row is live, because an idle row
+	// shows its hint and never a number, so this one wait is the row's own
+	// gate: the words side is priced off the landed snapshot (the literal
+	// family), and an asking row is a checkpoint that would prove nothing.
+	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "")`, "the words row's count line")
+	await page.settle()
+	await shoot("typed", size)
+
+	// The bar side: same word, the correlation asked once and cut locally.
+	await page.click(".rail .corr .m + .m")
+	await page.waitFor(`!!document.querySelector(".rail .corr .axis:not(.off)")`, "the bar side")
+	// The distribution and the cut, not a settling `…`: the line's two
+	// numbers are the bar's own count (`kept of hits`), and they land with
+	// the `/lanli/members` answer.
+	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
+	await page.settle(600) // let the ~300 ms settling ask land
+	await shoot("bar", size)
+
+	// Enter keeps the word: the ask row now holds a chip of its own beside
+	// the input. The strips under it must not move — that is the whole
+	// measurement this checkpoint exists for.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`!!document.querySelector(".rail .ask .tok")`, "the kept word's chip")
+	await page.settle()
+	await shoot("kept", size)
+
+	// A second kept word: two chips and the input is where the row used to
+	// wrap and grow (a strip under it then moves too). The same rule holds:
+	// one line, nothing below the row changes its y. Two evals on purpose:
+	// the typed word has to reach the question before Enter can keep it.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = "rehearsal"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await sleep(200) // the typed word has to reach the question before Enter keeps it
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 2`, "the second kept word")
+	await page.settle()
+	await shoot("kept2", size)
+
+	// A third: the audit's own `ask3` pose (two kept, a third landing), the
+	// state the old row wrapped in and grew by a line — the strips below it
+	// moved with it. The rule is the same one line.
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.value = "sunday"
+		el.dispatchEvent(new Event("input", { bubbles: true }))
+		return true
+	})()`)
+	await sleep(200)
+	await page.eval(`(() => {
+		const el = document.querySelector(".rail .ask .qin")
+		el.focus()
+		el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+		return true
+	})()`)
+	await page.waitFor(`document.querySelectorAll(".rail .ask .tok").length === 3`, "the third kept word")
+	await page.settle()
+	await shoot("kept3", size)
+
+	if (size.phone) {
+		await page.click(".rail .head .pose") // the rail's ▤: pane -> field
+		await page.waitFor(
+			`document.querySelector(".split")?.classList.contains("phone-field") && !!document.querySelector(".field-bar")`,
+			"the field pose"
+		)
+		await page.settle()
+		await shoot("field", size)
+	}
+
+	// The shelf: the room's own view pinned first, wearing Rename and no
+	// Delete (`Views.svelte`, `docs/room.md` §1).
+	await page.goto(`${BASE}${ROOM}/views`)
+	await page.waitFor(`!!document.querySelector(".cards .card")`, "the shelf's cards")
+	await page.settle()
+	await shoot("shelf", size)
+}
+
+let door_dead = false
+
+/** Take one service of a raised stack out from under the app: its pid file
+ * is `<stack dir>/logs/<name>.pid` (`scripts/stack.nu`'s `spawn_service`).
+ * A *leased* stack puts its home one level deeper (`<dir>/<shift>`, what
+ * `lane_lease` hands back when another lane already holds the number), and
+ * an earlier stack's pid file can still sit at the old path — so the run's
+ * own pid file is tried first, and only when it is missing or dead does the
+ * subdirectory scan below look for one (see the note inside for why the
+ * newest-live rule alone is dangerous in a base shared with other lanes).
+ * SIGKILL on purpose — this is a throwaway lane, and the point is a door
+ * that is *gone*, not one shutting down politely. */
+function kill_service(dir, name) {
+	const alive = (pid) => {
+		try {
+			process.kill(pid, 0)
+			return true
+		} catch {
+			return false
+		}
+	}
+	const read = (f) => ({ f, pid: Number(readFileSync(f, "utf8").trim()), at: statSync(f).mtimeMs })
+	// **The run's own pid file first.** `dir` is the home `stack up` answered,
+	// so `logs/<name>.pid` is the box this lane raised. The subdirectory scan
+	// is a fallback for a hand-passed base — but a *foreign* lane's shifted
+	// home beside ours (`base/1600`) writes a newer pid file there, and an
+	// mtime sort takes their box down instead of ours (a `tavla-trouble` kill
+	// did exactly that once: the island's box answered after the "kill", and
+	// a sibling's stack came back in the same base).
+	const own = join(dir, "logs", `${name}.pid`)
+	let live = []
+	if (existsSync(own)) {
+		const c = read(own)
+		if (Number.isFinite(c.pid) && alive(c.pid)) live = [c]
+	}
+	if (!live.length) {
+		const candidates = [own]
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (entry.isDirectory()) candidates.push(join(dir, entry.name, "logs", `${name}.pid`))
+		}
+		live = candidates
+			.filter((f) => existsSync(f))
+			.map(read)
+			.filter((c) => Number.isFinite(c.pid) && alive(c.pid))
+			.sort((a, b) => b.at - a.at)
+	}
+	if (!live.length) throw new Error(`no live ${name} pid under ${dir}`)
+	process.kill(live[0].pid, "SIGKILL")
+}
+
+/**
+ * The refused flow: what the read side says when the box isn't answering.
+ * `view-gone` is shot first, with the door still up and a view id that never
+ * existed — the contrast is the whole point (a 404 is a deletion; a 502 is
+ * weather). Then the door dies and the same walk is taken again.
+ */
+async function drive_refused(page, size, shoot) {
+	await page.set_viewport(size)
+	// Four quints — a well-formed id (`common/src/proquint.rs`) that belongs
+	// to nobody. An id that doesn't *parse* is a 400, not a 404, and those
+	// are two different screens.
+	const missing = `${BASE}${ROOM}/v/babad_babad_babad_babad`
+
+	if (!door_dead) {
+		// A live door, a view that isn't there: gone, and nothing else.
+		await page.goto(missing)
+		await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("gone")`, "a live door's own 404 (the gone tip)")
+		await page.settle()
+		await shoot("view-gone", size)
+
+		console.log("[pixels] killing the stack's kurji service — every read of it is a proxy 502 now")
+		kill_service(stack.dir, "kurji")
+		door_dead = true
+		await sleep(500)
+	}
+
+	// The same view id, the same room: the read failed, so the screen must
+	// say the view is still there rather than claim it was deleted.
+	await page.goto(missing)
+	await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("Couldn't load this view")`, "the refused view tip")
+	await page.settle()
+	await shoot("view-refused", size)
+
+	// The library's own pull, with nothing on screen to fall back on.
+	await page.goto(BASE + ROOM)
+	await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`, "the refused pull tip")
+	await page.settle()
+	await shoot("pull-refused", size)
+
+	// The shelf: the same sentence over dash counts, never `…` forever.
+	await page.goto(`${BASE}${ROOM}/views`)
+	await wait_for(page, `document.querySelector(".main .tip")?.textContent?.includes("Couldn't load the library")`, "the shelf's refused pull tip")
+	await page.settle()
+	await shoot("shelf-refused", size)
+}
+
+/** A checkpoint's wait, with the page's own words on a timeout — a flow that
+ * didn't reach its state is otherwise a bare "false" and a stack of frames. */
+async function wait_for(page, expression, what) {
+	try {
+		await page.waitFor(expression, what)
+	} catch (e) {
+		const seen = await page.eval(`document.body.innerText.slice(0, 600)`).catch(() => "(no body)")
+		throw new Error(`${e.message}\n--- what the page said:\n${seen}`)
+	}
+}
+
+// ── the stack, and the login ────────────────────────────────────────────
+
+/**
+ * What `stack up` is asked to raise, beyond nginx: the always-shipped trio
+ * every lane boots, plus the librarian the kurji island dials (`--services`
+ * in `scripts/stack.nu`).
+ */
+const SERVICES = ["auth", "chunk", "kurji", "lanli"]
+
+/** The stack's door, for the walks that need it dark (`tavla-acts`'s queued
+ *  send: a door that does not answer at all is the one failure a queue can
+ *  help with). Null on a hand-passed base: the service is not ours to stop. */
+function door_nu(dir, act) {
+	if (!dir) return null
+	nu(`source scripts/source.nu\nstack ${act}-door --dir ${nu_str(dir)}`, `stack ${act}-door`)
+}
+
+/** A single-quoted nushell string; paths we build never hold a quote. */
+const nu_str = (s) => {
+	if (s.includes("'")) throw new Error(`cannot hand a quote to nu: ${s}`)
+	return `'${s}'`
+}
+
+function nu(script, what) {
+	const r = spawnSync("nu", ["-c", script], {
+		cwd: ROOT,
+		encoding: "utf8",
+		maxBuffer: 256 * 1024 * 1024,
+	})
+	if (r.status !== 0)
+		throw new Error(`${what} failed (${r.status}):\n${r.stdout ?? ""}\n${r.stderr ?? ""}`)
+	return r.stdout
+}
+
+function build_web() {
+	const out = nu(
+		"source scripts/source.nu\nbuild web",
+		"build web (the bundle the stack lane serves)"
+	)
+	const tail = out.trim().split("\n").slice(-3).join("\n")
+	console.log(`[pixels] ${tail}`)
+}
+
+function stack_up(dir, label, seed_user, { one_binary = false } = {}) {
+	const script = [
+		"source scripts/source.nu",
+		// **Not the process env.** A model is a catalogue row and a binding
+		// (`common::models::ask`, `config/knobs.toml`), so the stub is written
+		// into the box's own settings after it is up —
+		// [`set_thinking_model`] — and the old `TAVLA_UPSTREAM_URL` spelling
+		// this line used to set is read by nothing.
+		`stack up --dir ${nu_str(dir)} --label ${nu_str(label)} --seed ${nu_str(seed_user)}` +
+			(one_binary ? " --one-binary" : ` --services ${nu_str(SERVICES.join(","))}`),
+		"| to json -r",
+	].join("\n")
+	const out = nu(script, "stack up")
+	const last = out.trim().split("\n").filter((l) => l.trim()).pop()
+	return JSON.parse(last)
+}
+
+function stack_down(dir) {
+	nu(`source scripts/source.nu\nstack down --dir ${nu_str(dir)}`, "stack down")
+}
+
+/**
+ * **The box's models, through the door that owns them.** The stub becomes a
+ * catalogue row and `models.thinking` names it, which is what the settings
+ * page itself would write; the chat turn then dials the stub
+ * (`common::models::ask`). An empty binding means the thinking row, so the
+ * two boxes this lane runs (`--services` and `--one-binary`) read the same
+ * list.
+ *
+ * Only ever called on a stack this lane raised: on a `--base` run the box is
+ * somebody else's, and its models with it.
+ */
+async function set_thinking_model(base, token, url) {
+	const r = await fetch(`${base}/auth/settings`, {
+		method: "PUT",
+		headers: { cookie: `auth=${token}`, "content-type": "application/json" },
+		body: JSON.stringify({
+			group: "models",
+			values: {
+				"models.catalogue": [{ name: "stub", url, caps: ["text>text"] }],
+				"models.thinking": "stub",
+			},
+		}),
+	})
+	const body = await r.text()
+	if (!r.ok) throw new Error(`the Models list: ${r.status} ${body.slice(0, 300)}`)
+}
+
+// ── arguments ───────────────────────────────────────────────────────────
+
+function args(argv) {
+	const out = { flow: "kurji-room", sizes: DEFAULT_SIZES, user: "alice", pass: "alice-pass-1" }
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i]
+		const take = () => argv[++i]
+		if (a === "--flow") out.flow = take()
+		else if (a === "--sizes") out.sizes = take()
+		else if (a === "--out") out.out = resolve(take())
+		else if (a === "--base") out.base = take()
+		else if (a === "--user") out.user = take()
+		else if (a === "--pass") out.pass = take()
+		else if (a === "--keep-stack") out.keep = true
+		else if (a === "--no-touch") out.touch = false
+		else if (a === "--help") {
+			console.log(
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
+					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
+					"       [--keep-stack] [--no-touch]"
+			)
+			process.exit(0)
+		} else throw new Error(`unknown argument: ${a}`)
+	}
+	if (!out.out) out.out = join(MAIN, ".tmp/pixels")
+	if (out.touch === undefined) out.touch = true
+	out.tavla = TAVLA_FLOWS.includes(out.flow)
+	out.sizes_parsed = out.sizes.split(",").map((s) => {
+		const m = /^(\d+)x(\d+)$/.exec(s.trim())
+		if (!m) throw new Error(`--sizes wants WxH pairs, got '${s}'`)
+		const width = +m[1]
+		const phone = width <= 56 * 16
+		return { name: `${m[1]}x${m[2]}`, width, height: +m[2], phone, touch: phone && out.touch }
+	})
+	return out
+}
+
+const opts = args(process.argv.slice(2))
+const LOGIN_USER = opts.user
+const LOGIN_PASS = opts.pass
+
+// ── the run ─────────────────────────────────────────────────────────────
+
+let BASE = opts.base
+let stack = null
+let browser = null
+let model = null
+const measurements = { flow: opts.flow, base: null, started: new Date().toISOString(), shots: {}, evidence: {} }
+let wrote_numbers = false
+let shot_dir = null
+
+/** Write the run's numbers — once, wherever the run ends. `measurements` is
+ *  built as the walk goes, so the file is written on the way out of a
+ *  successful run *and* of a failed one (a checkpoint's assertion is part of
+ *  the incident, not a reason to lose the evidence around it). */
+function write_numbers() {
+	if (wrote_numbers || !shot_dir) return
+	wrote_numbers = true
+	writeFileSync(join(shot_dir, "measurements.json"), JSON.stringify(measurements, null, "\t") + "\n")
+}
+
+try {
+	if (!BASE) {
+		// The chat needs a box to talk to: the stub upstream (`model.mjs`)
+		// answers in scripted sentences, so every run's pictures are
+		// comparable and every checkpoint is reachable by typing its word.
+		if (opts.tavla) {
+			model = await start_model({ log: (m) => console.log(`[pixels] ${m}`) })
+			console.log(`[pixels] stub model at ${model.url}`)
+		}
+		build_web()
+		const dir = join(MAIN, ".tmp/pixels/stack")
+		console.log(`[pixels] stack up (${dir})…`)
+		stack = stack_up(dir, "pixels", `${opts.user}:${opts.pass}`, {
+			one_binary: opts.tavla,
+		})
+		BASE = stack.node
+		console.log(`[pixels] stack up at ${BASE} (shift dir ${stack.dir})`)
+	}
+	measurements.base = BASE
+
+	const token = await login(BASE, LOGIN_USER, LOGIN_PASS)
+	console.log(`[pixels] logged in as ${LOGIN_USER} (the lane's own user)`)
+
+	// The stub the chat walks talked to: the box's own thinking row, written
+	// after it is up (`model.mjs` is already listening). A `--base` run writes
+	// nothing — that box's models are its owner's business.
+	if (model) {
+		await set_thinking_model(BASE, token, model.url)
+		console.log(`[pixels] the thinking row is the stub at ${model.url}`)
+	}
+
+	if (opts.tavla) {
+		// The chat's ground is people and history, landed through the real
+		// doors (`tavla.mjs`): bob joins by invitation, the room's first lines
+		// go through the plain message door, and alice's dot is the box's own
+		// derivation rather than a flag. `tavla-media` asks for the band's own
+		// corpus on top of that — real files through kurji's upload door, into a
+		// room of its own, written beside the run's other scratch (`.uploads`).
+		measurements.corpus = await tavla_seed({
+			base: BASE,
+			token,
+			media: opts.flow === "tavla-media",
+			media_dir: join(opts.out, ".uploads"),
+			// The day labels and the sticky need a conversation with more than
+			// one day in it: the `tavla-days` walk's own corpus, staged in the
+			// box's data folder (which only a stack this lane raised has —
+			// `days_seed` says so on a `--base` run).
+			days: opts.flow === "tavla-days",
+			data_dir: stack ? join(stack.dir, "tavla") : null,
+			owner: LOGIN_USER,
+			// The drawer's dim door needs a household member alice has no thread
+			// with: a real one, invited through auth's own door (`tavla.mjs`'s
+			// `MILO`), only where the walk shows it. The box's own door always
+			// stands (`lib/rooms.js::box_door`), so no seed knob is owed for it.
+			roster_extra: opts.flow === "tavla-drawer",
+		})
+	} else {
+		// The room's records, before the browser opens: the words strip and the
+		// bar are about the corpus, and an empty box draws both as an honest zero.
+		measurements.corpus = await seed({ base: BASE, token })
+	}
+
+	const profile = join(ROOT, ".tmp/pixels/.chrome-profile")
+	// The chat's own pictures are asked to judge a *hover-revealed* meta line:
+	// headless chromium with no pointer reports `hover: none` and draws the
+	// touch branch in a 1600px window, so the tavla flows ask for a desk
+	// browser (`cdp.mjs`'s `launch`, the blink settings). Kurji's walks keep
+	// the lane's old default.
+	browser = await launch({ profile, hover: opts.tavla })
+	const page = await open_page(browser)
+	await page.cmd("Network.setCookie", {
+		name: "auth",
+		value: token,
+		url: BASE + "/",
+		path: "/",
+		secure: false,
+	})
+
+	shot_dir = join(opts.out, opts.flow)
+	mkdirSync(shot_dir, { recursive: true })
+	const files = opts.tavla ? write_uploads(join(opts.out, ".uploads")) : null
+	console.log(`[pixels] flow ${opts.flow}: ${opts.sizes_parsed.map((s) => s.name).join(", ")}`)
+	console.log(
+		`[pixels] evidence: ${shot_dir}/<checkpoint>-<w>x<h>.png` +
+			(MAIN === ROOT ? " (this checkout)" : ` (the main checkout, ${MAIN})`)
+	)
+
+	async function shoot(checkpoint, size) {
+		const m = await page.eval(measure_js)
+		const png = await page.screenshot()
+		const got = png_size(png)
+		if (got.width !== size.width || got.height !== size.height)
+			console.warn(
+				`[pixels]   ! ${checkpoint}-${size.name}: PNG is ${got.width}x${got.height}`
+			)
+		writeFileSync(join(shot_dir, `${checkpoint}-${size.name}.png`), png)
+		const at = (k) => m.named[k]
+		measurements.shots[`${checkpoint}-${size.name}`] = { png: got, ...m }
+		const clips = m.clips.filter(
+			(c) => c.textOverflow !== "ellipsis" && !["auto", "scroll"].includes(c.overflowX)
+		)
+		const t = m.tavla
+		console.log(
+			`[pixels]   ${checkpoint}-${size.name}: ` +
+				`doc ${m.doc.scrollW}/${m.doc.clientW} (overflow ${m.doc.overflowX}); ` +
+				`modes ${at(".modes")?.scrollW ?? "–"}/${at(".modes")?.clientW ?? "–"}; ` +
+				`clear.right ${at(".modes .clear")?.right ?? "–"} vs rail.right ${at(".rail")?.right ?? "–"}; ` +
+				`corr ${at(".rail .corr .m.on")?.text ?? "–"} cut.x ${at(".rail .corr .cut")?.x ?? "–"} ` +
+				`line “${at(".rail .corr .line")?.text ?? "–"}”; ` +
+				`tabs [${m.tabs.map((t) => `${t.active ? "*" : ""}${t.text}`).join(" | ")}]` +
+				(m.cards.length
+					? `; cards [${m.cards.map((c) => `${c.title}: ${c.controls.join("/")}`).join(" | ")}]`
+					: "") +
+				`; unexpected clips ${clips.length}` +
+				// The chat's own facts: who spoke, where the bubbles stand, the time's
+				// slot *inside* each message (or the state mark in its place), the
+				// gutter `⋯` and the menu it opens, and the selection surface.
+				(m.named[".log"]
+					? `\n[pixels]     chat: sidebar ${t.sidebar} list-front ${t.list_front} chat ${t.chat_hidden} ` +
+						`mark “${t.back_mark ?? "–"}” hover-none ${t.hover_none} ` +
+						// The day, said once (`Log.svelte`): the label rows' words in order,
+						// the sticky's own state and words, and every message's clock time.
+						`labels [${t.days.labels.map((l) => JSON.stringify(l.text)).join(" | ")}] ` +
+						`sticky ${
+							t.days.sticky
+								? `${t.days.sticky.on ? "on" : "off"} “${t.days.sticky.text}” (${t.days.sticky.opacity})`
+								: "–"
+						} ` +
+						`times [${t.days.times.map((x) => x.text).join(" | ")}] ` +
+						`msgs ${t.msgs.length} ` +
+						`[${t.msgs
+							.map(
+								(x) =>
+									`${x.role}${x.pending ? "*pending" : ""}${x.speaker ? `<${x.speaker}>` : ""} ` +
+									`w${x.bubble?.w ?? "–"}` +
+									(x.slot
+										? ` slot “${x.slot.text || x.slot.said}” in${x.slot.in_bubble}`
+										: " no slot") +
+									(x.mark ? ` MARK ${x.mark.mark}${x.mark.bad ? ".bad" : ""} “${x.mark.said}”` : "") +
+									(x.gutter
+										? ` gutter ${x.gutter.w}x${x.gutter.h} past+${x.gutter.past_msg} op${x.gutter.opacity}`
+										: " no gutter") +
+									(x.picked ? " PICKED" : "")
+							)
+							.join(" | ")}] ` +
+						`msg-menu ${
+							t.msg_menu
+								? `[${t.msg_menu.items.join(" | ")}]` +
+									` off[${t.msg_menu.disabled.map((d, i) => (d ? i : "")).filter((v) => v !== "").join("/")}]` +
+									(t.msg_menu.said ? ` said “${t.msg_menu.said}”` : "") +
+									(t.msg_menu.words ? ` words “${t.msg_menu.words}”` : "")
+								: "–"
+						} ` +
+						`sel ${
+							t.selection
+								? `${t.selection.count} [${t.selection.acts.join("/")}] picked ${t.selection.picked}` +
+									(t.selection.said ? ` said “${t.selection.said}”` : "")
+								: "–"
+						} ` +
+						`selectable “${t.selection_text}” user-select ${t.selectable.prose}/${t.selectable.code} ` +
+						`composer ${t.composer ? `${Math.round(t.composer.w)}x${Math.round(t.composer.h)}` : "–"} ` +
+						`send-disabled ${t.send_disabled} ` +
+						// A row you are not in wears no acts at all any more: the ✎/✕
+						// moved to the chat's own settings screen, so the number here is
+						// `–` where the old rule asked for `none`.
+						`hidden-acts ${at(".sidebar .conv-item:not(.active) .conv-acts")?.pointerEvents ?? "–"} ` +
+						`menu [${t.menu.join(" | ")}]`
+					: "")
+		)
+	}
+
+	for (const size of opts.sizes_parsed) {
+		if (opts.tavla)
+			await drive_tavla(opts.flow, page, size, shoot, {
+				base: BASE,
+				files,
+				// What the seed landed: a walk may read the room it opens and the names
+				// its waits expect off it, and may write what it found back (the gif's
+				// response, the walk's two ends) where `measurements.json` keeps it.
+				corpus: measurements.corpus,
+				kill: (name) => kill_service(stack?.dir ?? join(MAIN, ".tmp/pixels/stack"), name),
+				// The door itself, paused and resumed (`tavla-acts`'s queue): null
+				// when this run was pointed at a stack it did not raise.
+				pause_door: stack ? () => door_nu(stack.dir, "pause") : null,
+				resume_door: stack ? () => door_nu(stack.dir, "resume") : null,
+				// **Where a checkpoint leaves the facts a picture cannot carry.** An
+				// asserting walk (`tavla-chat`'s `drop-middle`) hands its node keys,
+				// its request log and its PATCH here, and `measurements.json` —
+				// written even when the run fails — is then a report of what the box
+				// did, not only of what it looked like.
+				evidence: (name, value) => {
+					measurements.evidence[name] = value
+				},
+			})
+		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
+		else await drive(page, size, shoot)
+	}
+
+	if (model) {
+		measurements.model = {
+			url: model.url,
+			requests: model.requests.map((r) => r.script),
+		}
+	}
+	measurements.finished = new Date().toISOString()
+	write_numbers()
+	console.log(`[pixels] numbers: ${join(shot_dir, "measurements.json")}`)
+	console.log(
+		"[pixels] done — the pictures and the numbers are the deliverable; the flows " +
+			"that assert were asserted (tavla-chat's drop-middle)."
+	)
+} catch (e) {
+	// **A red run is still a report.** The lanes' first assertions land in an
+	// incident: an assertion that fires must not take the pictures and the
+	// numbers down with it, so the failure is written into the same file and
+	// the error is re-thrown for the exit code.
+	measurements.failed = e?.stack ?? String(e)
+	write_numbers()
+	throw e
+} finally {
+	if (model) await model.close()
+	if (browser) await browser.close()
+	if (stack && !opts.keep) {
+		console.log("[pixels] stack down")
+		try {
+			stack_down(stack.dir)
+		} catch (e) {
+			console.error(`[pixels] stack down failed — a lane may still be up:\n${e.message}`)
+			process.exitCode = 1
+		}
+	} else if (stack && opts.keep) {
+		console.log(`[pixels] --keep-stack: ${stack.node} is still up; take it down with ` +
+			`nu -c 'source scripts/source.nu; stack down --dir ${stack.dir}'`)
+	}
+}

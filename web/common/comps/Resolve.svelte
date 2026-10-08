@@ -70,6 +70,9 @@
 	export let app = undefined;
 	/** Draw the `<a>` too. Off when mounted inside one (`resolve_links`). */
 	export let wrap = true;
+	/** Draw no words of your own: the anchor's own content is the words, and
+	 *  it stands until this view is ready (a search row, `resolve_links`). */
+	export let bare = false;
 
 	const dispatch = createEventDispatcher();
 	const the_id = id ?? parse_x(href, globalThis.location?.origin);
@@ -139,7 +142,7 @@
 	class:ready={phase === "ready"}
 	data-kind={kind}
 >
-	{#if phase !== "ready"}{words}{/if}
+	{#if !bare && phase !== "ready"}{words}{/if}
 	{#if View && phase !== "link"}
 		<svelte:component
 			this={View}

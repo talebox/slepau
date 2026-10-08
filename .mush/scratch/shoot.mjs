@@ -67,7 +67,10 @@ const PAGE = `<!doctype html>
 	.hits { max-width: 40rem; }
 	.hit { display: block; padding: .5em .75em; border-radius: 8px; color: var(--text-bright);
 		text-decoration: none; border: 1px solid transparent; }
-	.where { display: block; margin: .35em 0 0; font-size: .8em; color: var(--text-muted);
+	.title { display: block; }
+	.where { display: block; font-size: .8em; color: var(--text-muted);
+		white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.went { margin: .35em 0 0; font-size: .8em; color: var(--text-muted);
 		font-family: ui-monospace, monospace; }
 </style>
 <script>/* the shell's own page: the shape app_href reads (SHELL-4 is a shell claim) */
@@ -92,14 +95,20 @@ window.process = { env: { REGEX_PROQUINT: ${JSON.stringify(proquint)} } }</scrip
 		<h2>a note's body</h2>
 		<p>A link to a chat — <a href="/x/${CONV}">the kitchen thread</a> — and one
 		to a photo, <a href="/x/${PHOTO}">the picnic</a>.</p>
-		<p class="where" data-for="note"></p>
+		<p class="went" data-for="note"></p>
 	</section>
 	<section class="hits" id="hits">
 		<h2>the overlay's rows, as they are drawn</h2>
-		<a class="hit" href="/x/${CONV}" data-app="tavla">the kitchen thread</a>
-		<a class="hit" href="/x/${PHOTO}" data-app="kurji">the picnic</a>
+		<a class="hit" href="/x/${CONV}" data-app="tavla"
+			><span class="title">the kitchen thread</span
+			><span class="where">matched “kitchen”</span></a
+		>
+		<a class="hit" href="/x/${PHOTO}" data-app="kurji"
+			><span class="title">the picnic</span
+			><span class="where">matched “picnic”</span></a
+		>
 	</section>
-	<p class="where" data-for="hits"></p>
+	<p class="went" data-for="hits"></p>
 <script type="module">
 	import { INLINE, kinds_of, parse_x, provide_inline, resolve_links } from "@utils/resolve"
 	import { REGISTRY } from "@stores/registry"
@@ -129,7 +138,7 @@ window.process = { env: { REGEX_PROQUINT: ${JSON.stringify(proquint)} } }</scrip
 	// Where each link went, once the resolution has had its say — the part of
 	// SHELL-4 a picture of a card cannot carry on its own.
 	setTimeout(() => {
-		for (const where of document.querySelectorAll(".where")) {
+		for (const where of document.querySelectorAll(".went")) {
 			const id = where.dataset.for
 			const links = [...document.getElementById(id).querySelectorAll("a")]
 			where.textContent = links
@@ -189,6 +198,7 @@ try {
 			stage: window.__stage,
 			probe: window.__probe,
 			dressed: document.querySelectorAll("a[data-resolve]").length,
+			hits: document.getElementById("hits").innerHTML,
 			hrefs: [...document.querySelectorAll("a")].map((a) => a.getAttribute("href")),
 			kinds: [...document.querySelectorAll("[data-kind]")].map((e) => e.dataset.kind),
 	})`)))
@@ -199,8 +209,8 @@ try {
 	await page.waitFor("window.__ready === true", "the resolution to settle")
 	await page.settle(300)
 	console.log("page errors:", await page.eval("window.__errors"))
-	console.log("note hrefs:", await page.eval(`document.querySelector(".where[data-for=note]").textContent`))
-	console.log("hits hrefs:", await page.eval(`document.querySelector(".where[data-for=hits]").textContent`))
+	console.log("note hrefs:", await page.eval(`document.querySelector(".went[data-for=note]").textContent`))
+	console.log("hits hrefs:", await page.eval(`document.querySelector(".went[data-for=hits]").textContent`))
 	for (const [width, height] of [
 		[412, 915],
 		[1280, 900],

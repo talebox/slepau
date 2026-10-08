@@ -204,9 +204,16 @@ export const outcome = (r) => (r?.value === "ready" ? "ready" : "link")
  * Does this anchor resolve? Its href must be a universal link and its
  * content words — an anchor wrapping a picture (`[![alt](…)](/x/…)`) is
  * the author's own view and is left as written.
+ *
+ * **A row is the exception** (`row`: the anchor carries the app its hit came
+ * from, `@utils/search`'s `hit().app`, put there by the overlay for exactly
+ * this ask). A row draws a title and the source's own line of its own, and
+ * the view stands for the whole row — so the app on the anchor is the
+ * resolver's own marker, and it is the one anchor dressed without the
+ * words-only question.
  */
-export const resolvable = (href, childElementCount, origin) =>
-	childElementCount ? undefined : parse_x(href, origin)
+export const resolvable = (href, childElementCount, origin, row = false) =>
+	childElementCount && !row ? undefined : parse_x(href, origin)
 
 /**
  * Svelte action: dress every `/x/{id}` link under `node` with `Component`
@@ -215,14 +222,15 @@ export const resolvable = (href, childElementCount, origin) =>
  * preview re-injects the note on every change.
  *
  * **The overlay's rows come through here too** (docs/ui/plan.md §Owed,
- * SHELL-4): a search hit is an `<a href="/x/{id}">`, and dressing it is the
- * *same* mechanism as dressing a note's links — one rule, not a second
- * resolver. What that buys is the row staying in the shell: the mounted
- * `Resolve` reports where the id lands (`$on("resolved")`) and the anchor is
- * repointed there, so the shell's own delegator swaps the island instead of
- * the browser loading `/x/{id}` as a document. A row whose resolution fell
- * back, or a kind with no page, keeps the universal href — exactly the link
- * it was.
+ * SHELL-4): a search hit is an `<a href="/x/{id}">` carrying the app it came
+ * from (`data-app`), and dressing it is the *same* mechanism as dressing a
+ * note's links — one rule, not a second resolver. What that buys is the row
+ * staying in the shell: the mounted `Resolve` reports where the id lands
+ * (`$on("resolved")`) and the anchor is repointed there, so the shell's own
+ * delegator swaps the island instead of the browser loading `/x/{id}` as a
+ * document. A row whose resolution fell back, or a kind with no page, keeps
+ * the universal href *and* the title and `where` it was drawn with — exactly
+ * the row it was.
  *
  * The anchor stays — it is the click, the middle-click and the words — and
  * the view is mounted *inside* it, in place of its text: under `{@html}`
@@ -232,6 +240,9 @@ export const resolvable = (href, childElementCount, origin) =>
  * shows them until it has more, and again when it hasn't — so no state of
  * this is ever a hole. An anchor the re-render took with it takes its view
  * along on the next sweep.
+ *
+ * A row's words do not move: they stand (`bare`) until the view is ready,
+ * and only then give way to it.
  */
 export function resolve_links(node, Component, origin = globalThis.location?.origin) {
 	const roots = new Map()
@@ -242,19 +253,31 @@ export function resolve_links(node, Component, origin = globalThis.location?.ori
 				roots.delete(a)
 			}
 		for (const a of node.querySelectorAll("a[href]:not([data-resolve])")) {
-			const id = resolvable(a.getAttribute("href"), a.childElementCount, origin)
+			const row = a.dataset.app !== undefined
+			const id = resolvable(a.getAttribute("href"), a.childElementCount, origin, row)
 			if (!id) continue
 			a.dataset.resolve = ""
-			const text = a.textContent
-			a.replaceChildren()
+			// A row draws its own words — a title and the source's own line
+			// under it (`Search.svelte`) — and keeps them until a view stands
+			// for them: a row nothing settles is drawn exactly as it was drawn,
+			// where a note's plain-text link has nothing to keep. So the words
+			// the view is given are the row's title (its caption), and the
+			// view is `bare` — it draws no words of its own over the row's.
+			const words = row ? [...a.children] : []
+			const text = row ? (a.children[0]?.textContent ?? a.textContent) : a.textContent
+			if (!row) a.replaceChildren()
 			const view = new Component({
 				target: a,
-				props: { id, text, wrap: false, app: a.dataset.app },
+				props: { id, text, wrap: false, app: a.dataset.app, bare: row },
 			})
 			// `resolved` is the resolution's other half (SHELL-4): where the id
-			// lands, once a kind won. Repointing the anchor is what keeps a
-			// resolved row — and a resolved link in a note — inside the shell.
-			view.$on?.("resolved", (e) => a.setAttribute("href", e.detail.href))
+			// lands, once a kind won — and the edge the row's own words give way
+			// on. Repointing the anchor is what keeps a row — and a link in a
+			// note — inside the shell.
+			view.$on?.("resolved", (e) => {
+				for (const el of words) el.remove()
+				a.setAttribute("href", e.detail.href)
+			})
 			roots.set(a, view)
 		}
 	}

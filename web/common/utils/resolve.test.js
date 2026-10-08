@@ -202,6 +202,11 @@ test("only 'ready' in time is the view; a timeout, an error or a fallback is the
 test("an anchor resolves when its href is a universal link and its content is words", () => {
 	assert.equal(resolvable(`/x/${NOTE}`, 0), NOTE)
 	assert.equal(resolvable(`/x/${PHOTO}`, 1), undefined, "a picture inside is the author's own")
+	assert.equal(
+		resolvable(`/x/${PHOTO}`, 1, undefined, true),
+		PHOTO,
+		"…unless it is a row, whose children are its own title and where",
+	)
 	assert.equal(resolvable(`/chunk/page/${NOTE}`, 0), undefined)
 	assert.equal(resolvable(`https://south.example/x/${NOTE}`, 0, "https://north.example"), undefined)
 	assert.equal(resolvable(`https://north.example/x/${NOTE}`, 0, "https://north.example"), NOTE)
@@ -226,6 +231,27 @@ const anchor = (href, text, children = 0) => {
 			this.textContent = ""
 		},
 	}
+}
+/**
+ * One of the overlay's rows, as `Search.svelte` draws it: a title span, the
+ * source's own `where` line under it, and the app the hit came from on the
+ * anchor — the resolver's marker (`@utils/search::hit`).
+ */
+const row = (href, app, title, where = "") => {
+	const el = anchor(href, title + where)
+	el.dataset.app = app
+	// The two spans `Search.svelte` draws, each able to leave when the view
+	// stands for the row.
+	const span = (text) => ({
+		textContent: text,
+		removed: false,
+		remove() {
+			this.removed = true
+		},
+	})
+	el.children = [span(title), ...(where ? [span(where)] : [])]
+	el.childElementCount = el.children.length
+	return el
 }
 /** `querySelectorAll("a[href]:not([data-resolve])")`, by hand */
 const page = (...anchors) => ({
@@ -277,6 +303,7 @@ test("the sweep dresses each universal link once, keeps its words, and lets it g
 		text: "the plan",
 		wrap: false,
 		app: undefined,
+		bare: false,
 	})
 	assert.equal(a.textContent, "", "the anchor's own text made way; the view shows the same words")
 	assert.ok("resolve" in a.dataset, "marked, so the next sweep skips it")
@@ -317,13 +344,30 @@ test("the sweep dresses each universal link once, keeps its words, and lets it g
 	assert.deepEqual(FakeView.destroyed, [a, d])
 })
 
-test("a row's app rides into the mount, so a colliding shape is settled", () => {
+test("a row resolves in place: its app sizes the ask, its own words stand", () => {
 	FakeView.mounted.length = FakeView.destroyed.length = observers.length = 0
-	const a = anchor(`/x/${NOTE}`, "the plan")
-	// What the overlay puts on a hit's anchor (`@utils/search`'s `hit().app`)
-	a.dataset.app = "tavla"
-	const action = resolve_links(page(a), FakeView, "https://north.example")
-	assert.equal(FakeView.mounted[0].props.app, "tavla")
+	const a = row(`/x/${NOTE}`, "tavla", "the kitchen thread", "matched “kitchen”")
+	// …and an anchor merely *holding* elements is still the author's own view
+	const plain = anchor(`/x/${PHOTO}`, "", 1)
+	const action = resolve_links(page(a, plain), FakeView, "https://north.example")
+	assert.equal(FakeView.mounted.length, 1, "the row, and nothing else")
+	assert.deepEqual(FakeView.mounted[0].props, {
+		id: NOTE,
+		text: "the kitchen thread",
+		wrap: false,
+		app: "tavla",
+		bare: true,
+	})
+	assert.equal(a.children.length, 2, "the row's title and where are not eaten on the ask")
+	assert.ok(!("resolve" in plain.dataset), "no app, no row: an anchor with children stays")
+	// The edge the row's words give way on, and the link that keeps it in the
+	// shell: both are the same `resolved`.
+	FakeView.mounted[0].view.emit("resolved", { href: `/app/tavla?c=${NOTE}` })
+	assert.equal(a.getAttribute("href"), `/app/tavla?c=${NOTE}`)
+	assert.ok(
+		a.children.every((c) => c.removed),
+		"…and only then do the words stand down for the view",
+	)
 	action.destroy()
 })
 

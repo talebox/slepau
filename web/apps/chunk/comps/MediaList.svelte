@@ -474,10 +474,15 @@
 	.acts {
 		display: flex;
 		align-items: center;
+		justify-content: flex-end;
 		gap: 0.5rem;
 	}
+	/* The action row's own left half is bare on purpose: a surface that owns the
+	   screen names one corner for the machine's berth, and this is it
+	   (`MediaPicker.svelte`'s `Takeover`). The count and the door's own
+	   sentence sit *by the buttons*, where a hand is. */
 	.hint {
-		flex: 1;
+		min-width: 0;
 		font-size: 0.85em;
 		color: var(--text-muted);
 	}

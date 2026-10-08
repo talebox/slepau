@@ -267,7 +267,10 @@
 		padding-inline: 1em;
 		padding-bottom: 40vh;
 		--serration-gap: 1em;
-		--notch-inset: 1em;
+		/* The same arithmetic as the trash's page: a centred column is not at
+		   the viewport's edge, so the notch owes only the remainder
+		   (`pages/Trash.svelte` says it in full). */
+		--notch-inset: calc(max(0px, (100vw - 800px) / 2) + 1em);
 		max-width: 48rem;
 	}
 	.head {

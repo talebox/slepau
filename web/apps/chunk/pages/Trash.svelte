@@ -106,11 +106,22 @@
 <slot />
 
 <style>
+	/* **Where this column actually stands** (owner, 2026-10-08: *the trash row
+	   doesn't need this whole padding on the left bc of the gear IF its not
+	   touching it*). The page is a centred 800px column (`.page`, `index.css`),
+	   so on a desk the gear's corner is nowhere near the heading — but `1em`
+	   claimed the content stood 16px from the viewport's edge, and
+	   `.notch-clear` therefore indented the heading by the gear's whole width
+	   for nothing (measured: 84px of air at 1280, where the heading stood 352px
+	   in and its own rows 268px). This is `.doc`'s arithmetic, spelled here
+	   because an island's page is not inside `.doc` (`index.css`): how far the
+	   centred column stands, plus this page's own padding. A phone is
+	   unchanged — there the column really does stand at the edge. */
 	.trash {
 		padding-inline: 1em;
 		padding-bottom: 40vh;
 		--serration-gap: 1em;
-		--notch-inset: 1em;
+		--notch-inset: calc(max(0px, (100vw - 800px) / 2) + 1em);
 		max-width: 48rem;
 	}
 	/* **The heading is a row now** (`pages/History.svelte`'s own head, same

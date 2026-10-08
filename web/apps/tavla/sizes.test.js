@@ -23,6 +23,7 @@ import {
 	save_sizes,
 	size_of,
 	trim,
+	width_style,
 } from "./lib/sizes.js"
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
@@ -52,6 +53,18 @@ test("the ratio alone is what a box with a width already reserves from", () => {
 	assert.equal(ratio_style({ w: 800.4, h: 600.6 }), "aspect-ratio: auto 800 / 601")
 	assert.equal(ratio_style(null), "")
 	assert.equal(ratio_style({ w: 0, h: 480 }), "")
+})
+
+test("an album tile asks for a width and nothing else", () => {
+	// The crop is the cell's own `aspect-ratio` (`MediaBand.svelte`), so the
+	// tile asks the layout for one thing: how wide the album wants to be. A
+	// height or a ratio here would fight the crop, and a band that is
+	// shrink-to-fit has nothing else to size its `1fr` tracks from.
+	assert.equal(width_style({ w: 6000, h: 4000 }), "width: 6000px")
+	assert.equal(width_style({ w: 480.4, h: 480 }), "width: 480px")
+	assert.equal(width_style(null), "")
+	assert.equal(width_style({ w: 0, h: 480 }), "")
+	assert.equal(width_style({ w: NaN, h: 480 }), "")
 })
 
 test("a size is learned from the bytes, and nothing else is", () => {
@@ -179,7 +192,7 @@ test("a store is written its own key, and a repeated measure is not rewritten", 
 test("the one picture wears the reserved shape until its bytes land", () => {
 	assert.match(
 		band,
-		/reserve_style\(dims_of\(known\(file\)\) \?\? size_of\(file\.id\)\)/,
+		/const size = dims_of\(known\(file\)\) \?\? size_of\(file\.id\)/,
 		"the band asks the box for the record's own shape, the cache for the rest"
 	)
 	assert.match(band, /style=\{collage\.top\.reserve\}/)
@@ -189,6 +202,18 @@ test("the one picture wears the reserved shape until its bytes land", () => {
 		"the bytes that landed are what teaches it"
 	)
 	assert.match(band, /on:load=\{landed\(collage\.top\.file\)\}/)
+})
+
+// ── the album's tiles, which are not the same box ───────────────────────
+test("every tile of an album asks for a width, not only the one picture", () => {
+	// An album is a `width: 100%` grid inside a *shrink-to-fit* band: its `1fr`
+	// tracks are sized from what their pictures ask for, so a tile that asks
+	// for nothing leaves the whole album 0 wide until the bytes arrive — and
+	// every tile's `aspect-ratio` height with it.
+	assert.match(band, /width: here \? "" : width_style\(size\)/, "built once, worn by each tile")
+	assert.match(band, /style=\{collage\.top\.width\}/, "the wide tile on top")
+	assert.match(band, /style=\{tile\.width\}/, "and every tile under it")
+	assert.match(band, /max-width: 100%/, "the cell keeps the width the answer asked for")
 })
 
 // ── the pictures in her words ──────────────────────────────────────────

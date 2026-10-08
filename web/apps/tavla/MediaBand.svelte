@@ -26,7 +26,7 @@
 	import { band_url, media_url, raw_url, thumb_url } from "./lib/media.js"
 	import { kinds, dims_of } from "./lib/kinds.js"
 	import { animates, band_of, card_line, card_of, collage_of, shape_of } from "./lib/media_band.js"
-	import { remember, reserve_style, size_of } from "./lib/sizes.js"
+	import { remember, reserve_style, size_of, width_style } from "./lib/sizes.js"
 
 	/** A message's files — the box's view shape (`{id, name, url}`), or the
 	 *  composer's tray shape while a ghost is still on its way. */
@@ -65,17 +65,35 @@
 		reserved = [...reserved, file.id]
 	}
 
-	/** One prepared tile per picture/video, in the message's own order. */
+	/** One prepared tile per picture/video, in the message's own order.
+	 *
+	 * **A collage tile wears a reserved box too** — and there it is not only the
+	 * tile's own height that waits: the collage is `width: 100%` of a
+	 * *shrink-to-fit* band (`.msg`'s `align-items`, `index.scss`), so before the
+	 * pictures' bytes the grid's `1fr` tracks are 0 wide and the whole album —
+	 * its width first, then every tile's `aspect-ratio` height — is still to
+	 * come. The record's own answer (`dims_of`) or this device's memory of it
+	 * (`size_of`) is what each tile asks the layout for, so the tracks are sized
+	 * from the answer and the bytes fill a box that is already there.
+	 *
+	 * The two boxes are not the same: the one picture that *is* the message
+	 * wears its own width *and* ratio ([`reserve_style`]), because nothing else
+	 * owns them; an album tile wears the **width alone** ([`width_style`]),
+	 * because its crop is its cell's `aspect-ratio` and the cell keeps the
+	 * width (`max-width: 100%`). */
 	$: tiles = band.tiles
 		.filter((file) => !broken.includes(file.id))
-		.map((file) => ({
-			file,
-			key: key_of(file),
-			shape: shape_of(file, known(file)),
-			reserve: reserved.includes(file.id)
-				? ""
-				: reserve_style(dims_of(known(file)) ?? size_of(file.id)),
-		}))
+		.map((file) => {
+			const size = dims_of(known(file)) ?? size_of(file.id)
+			const here = reserved.includes(file.id)
+			return {
+				file,
+				key: key_of(file),
+				shape: shape_of(file, known(file)),
+				reserve: here ? "" : reserve_style(size),
+				width: here ? "" : width_style(size),
+			}
+		})
 	/** WhatsApp's collapse: a wide tile on top, the rest under it, `+N` on the last. */
 	$: collage = collage_of(tiles)
 
@@ -143,12 +161,28 @@
 			{:else}
 				<div class="collage cols{collage.rest.length}">
 					<button class="tile top" aria-label={collage.top.file.name}>
-						<img src={src_of(collage.top.file, true)} alt="" data-file={collage.top.file.id} loading="lazy" on:error={no_picture} />
+						<img
+							src={src_of(collage.top.file, true)}
+							alt=""
+							data-file={collage.top.file.id}
+							style={collage.top.width}
+							loading="lazy"
+							on:load={landed(collage.top.file)}
+							on:error={no_picture}
+						/>
 						{#if collage.top.shape === "video"}<span class="play" />{/if}
 					</button>
 					{#each collage.rest as tile, i (tile.key)}
 						<button class="tile" aria-label={tile.file.name}>
-							<img src={src_of(tile.file, false)} alt="" data-file={tile.file.id} loading="lazy" on:error={no_picture} />
+							<img
+								src={src_of(tile.file, false)}
+								alt=""
+								data-file={tile.file.id}
+								style={tile.width}
+								loading="lazy"
+								on:load={landed(tile.file)}
+								on:error={no_picture}
+							/>
 							{#if tile.shape === "video"}<span class="play" />{/if}
 							{#if i === collage.rest.length - 1 && collage.more > 0}
 								<!-- What didn't fit is not a row: it is a number on the last
@@ -282,6 +316,15 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+		/* **The cell owns the width; the reserved box only asks for one.** A tile
+		   before its bytes wears the record's own answer as an inline
+		   `width: <w>px` (`MediaBand.svelte`), which is what makes the album's
+		   shrink-to-fit band reach the column and the tracks size from the
+		   answer rather than from nothing — and it is also a width the cell must
+		   never give up: the tile's own `aspect-ratio` is the crop, and a picture
+		   wider than its cell would be drawn at its own scale instead
+		   (`object-fit` reads *this* box). */
+		max-width: 100%;
 	}
 
 	/* A video's only affordance is the mark: its still is a frame grab, and the

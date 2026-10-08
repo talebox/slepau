@@ -1,0 +1,390 @@
+{
+  "pass": "before",
+  "size": "desk",
+  "viewport": {
+    "w": 1280,
+    "h": 900
+  },
+  "touch": false,
+  "surface": "history",
+  "world": {
+    "id": "riguh_habuf",
+    "view": {
+      "id": "riguh_habuf",
+      "props": {
+        "title": "Trip",
+        "parents": [
+          "nivid_barop"
+        ]
+      },
+      "body": "Pack socks\n",
+      "value_hash": "8811",
+      "owner": "john"
+    },
+    "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+    "steps": [
+      {
+        "n": 0,
+        "at": 1791442422,
+        "by": "nina",
+        "title": "Trip",
+        "bytes": 44,
+        "modified": 1
+      },
+      {
+        "n": 1,
+        "at": 1791441612,
+        "by": "john",
+        "title": "Trip",
+        "bytes": 31,
+        "modified": 2
+      },
+      {
+        "n": 2,
+        "at": 1791435312,
+        "by": "john",
+        "title": "Trip notes",
+        "bytes": 18,
+        "modified": 3
+      }
+    ],
+    "step_text": {
+      "0": "# Trip\n\nPack socks\n",
+      "1": "# Trip\n",
+      "2": "# Trip notes\n"
+    }
+  },
+  "page_errors_on_mount": [],
+  "probe": {
+    "which": "history",
+    "viewport": {
+      "w": 1280,
+      "h": 900,
+      "dpr": 1
+    },
+    "pose": {
+      "coarse": false,
+      "fine": true,
+      "hover": true,
+      "touch_mq": false
+    },
+    "x": {
+      "x": 1214,
+      "y": -2,
+      "w": 64,
+      "h": 64,
+      "top": -2,
+      "right": 1278,
+      "bottom": 62,
+      "left": 1214,
+      "cx": 1246,
+      "cy": 30
+    },
+    "panel": {
+      "x": 9.09,
+      "y": 9.09,
+      "w": 630.91,
+      "h": 881.81,
+      "top": 9.09,
+      "right": 640,
+      "bottom": 890.91,
+      "left": 9.09,
+      "cx": 324.55,
+      "cy": 450
+    },
+    "panel_style": {
+      "padding": "36.4px",
+      "paddingTop": "36.4px",
+      "paddingRight": "36.4px",
+      "paddingBottom": "36.4px",
+      "paddingLeft": "36.4px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "fixed"
+    },
+    "head": {
+      "x": 63.67,
+      "y": 63.67,
+      "w": 521.75,
+      "h": 38.2,
+      "top": 63.67,
+      "right": 585.42,
+      "bottom": 101.88,
+      "left": 63.67,
+      "cx": 324.55,
+      "cy": 82.77
+    },
+    "head_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "flex",
+      "zIndex": "auto",
+      "position": "static"
+    },
+    "head_kids": [
+      {
+        "name": "button.back.svelte-e8wg5b[title=\"Back to the note\"]",
+        "x": 63.67,
+        "y": 64.58,
+        "w": 36.39,
+        "h": 36.39,
+        "top": 64.58,
+        "right": 100.06,
+        "bottom": 100.97,
+        "left": 63.67,
+        "cx": 81.87,
+        "cy": 82.77,
+        "hidden": false
+      },
+      {
+        "name": "h2.svelte-e8wg5b",
+        "x": 109.16,
+        "y": 63.67,
+        "w": 144.66,
+        "h": 38.2,
+        "top": 63.67,
+        "right": 253.81,
+        "bottom": 101.88,
+        "left": 109.16,
+        "cx": 181.48,
+        "cy": 82.77,
+        "hidden": false
+      }
+    ],
+    "x_centre_hit": "path",
+    "x_centre_in_panel": false,
+    "insert": null,
+    "acts": null,
+    "hint": null,
+    "insert_label": null,
+    "insert_disabled": null,
+    "counts": {
+      "cells": 0,
+      "tiles": 0,
+      "views": 0,
+      "steps": 3,
+      "emoji_tabs": 0,
+      "close_buttons": 1
+    },
+    "history_window_line": "Trip",
+    "cancel": false,
+    "emoji_close": null,
+    "media_close": null,
+    "history_back": {
+      "x": 63.67,
+      "y": 64.58,
+      "w": 36.39,
+      "h": 36.39,
+      "top": 64.58,
+      "right": 100.06,
+      "bottom": 100.97,
+      "left": 63.67,
+      "cx": 81.87,
+      "cy": 82.77
+    },
+    "bar": null,
+    "bar_style": null,
+    "bar_kids": [],
+    "guest": {
+      "x": 45.48,
+      "y": 45.48,
+      "w": 558.13,
+      "h": 809.03,
+      "top": 45.48,
+      "right": 603.61,
+      "bottom": 854.52,
+      "left": 45.48,
+      "cx": 324.55,
+      "cy": 450
+    },
+    "guest_style": {
+      "padding": "18.2px",
+      "paddingTop": "18.2px",
+      "paddingRight": "18.2px",
+      "paddingBottom": "18.2px",
+      "paddingLeft": "18.2px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "static"
+    }
+  },
+  "padding": {
+    "panel": {
+      "x": 9.09,
+      "y": 9.09,
+      "w": 630.91,
+      "h": 881.81,
+      "top": 9.09,
+      "right": 640,
+      "bottom": 890.91,
+      "left": 9.09,
+      "cx": 324.55,
+      "cy": 450
+    },
+    "panel_style": {
+      "padding": "36.4px",
+      "paddingTop": "36.4px",
+      "paddingRight": "36.4px",
+      "paddingBottom": "36.4px",
+      "paddingLeft": "36.4px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "fixed"
+    },
+    "guest": {
+      "x": 45.48,
+      "y": 45.48,
+      "w": 558.13,
+      "h": 809.03,
+      "top": 45.48,
+      "right": 603.61,
+      "bottom": 854.52,
+      "left": 45.48,
+      "cx": 324.55,
+      "cy": 450
+    },
+    "guest_style": {
+      "padding": "18.2px",
+      "paddingTop": "18.2px",
+      "paddingRight": "18.2px",
+      "paddingBottom": "18.2px",
+      "paddingLeft": "18.2px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "static"
+    },
+    "guest_rect_inside_panel": {
+      "top": 36.39,
+      "right": 36.39,
+      "bottom": 36.39,
+      "left": 36.39
+    },
+    "head": {
+      "x": 63.67,
+      "y": 63.67,
+      "w": 521.75,
+      "h": 38.2,
+      "top": 63.67,
+      "right": 585.42,
+      "bottom": 101.88,
+      "left": 63.67,
+      "cx": 324.55,
+      "cy": 82.77
+    },
+    "head_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "flex",
+      "zIndex": "auto",
+      "position": "static"
+    }
+  },
+  "shot": "before-history-1280x900.png",
+  "tap": {
+    "surface": "history",
+    "hit_at_x_centre": "path",
+    "tap1": {
+      "state": {
+        "editor": true,
+        "editor_display": "block",
+        "text": true,
+        "media": false,
+        "emoji": false,
+        "history": false,
+        "modal": false
+      },
+      "at": "path",
+      "navigated": []
+    },
+    "tap2": {
+      "state": {
+        "editor": false,
+        "editor_display": null,
+        "text": false,
+        "media": false,
+        "emoji": false,
+        "history": false,
+        "modal": false
+      },
+      "at": "html",
+      "navigated": []
+    },
+    "x": {
+      "x": 1214,
+      "y": -2,
+      "w": 64,
+      "h": 64,
+      "top": -2,
+      "right": 1278,
+      "bottom": 62,
+      "left": 1214,
+      "cx": 1246,
+      "cy": 30
+    },
+    "hit_chain": [
+      "path",
+      "svg",
+      "button.close.icon.svelte-16benzg[title=\"Close\"]",
+      "div.container.svelte-16benzg",
+      "div"
+    ],
+    "under_x": [
+      "div.modal-background.svelte-1mzwsay",
+      "div.container.svelte-16benzg",
+      "div"
+    ],
+    "state_before": {
+      "editor": true,
+      "editor_display": "block",
+      "text": true,
+      "media": false,
+      "emoji": false,
+      "history": true,
+      "modal": true
+    }
+  },
+  "requests": [
+    {
+      "at": 1791442512607,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+      "served": null
+    },
+    {
+      "at": 1791442512676,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+      "served": null
+    },
+    {
+      "at": 1791442512690,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+      "served": null
+    },
+    {
+      "at": 1791442512787,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442513250,
+      "method": "GET",
+      "url": "/chunk/history/riguh_habuf",
+      "served": 200
+    },
+    {
+      "at": 1791442513356,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+      "served": null
+    }
+  ]
+}

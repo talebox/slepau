@@ -1,0 +1,469 @@
+{
+  "pass": "after",
+  "size": "desk",
+  "viewport": {
+    "w": 1280,
+    "h": 900
+  },
+  "touch": false,
+  "surface": "emoji",
+  "world": {
+    "id": "riguh_habuf",
+    "view": {
+      "id": "riguh_habuf",
+      "props": {
+        "title": "Trip",
+        "parents": [
+          "nivid_barop"
+        ]
+      },
+      "body": "Pack socks\n",
+      "value_hash": "8811",
+      "owner": "john"
+    },
+    "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+    "steps": [
+      {
+        "n": 0,
+        "at": 1791442496,
+        "by": "nina",
+        "title": "Trip",
+        "bytes": 44,
+        "modified": 1
+      },
+      {
+        "n": 1,
+        "at": 1791441686,
+        "by": "john",
+        "title": "Trip",
+        "bytes": 31,
+        "modified": 2
+      },
+      {
+        "n": 2,
+        "at": 1791435386,
+        "by": "john",
+        "title": "Trip notes",
+        "bytes": 18,
+        "modified": 3
+      }
+    ],
+    "step_text": {
+      "0": "# Trip\n\nPack socks\n",
+      "1": "# Trip\n",
+      "2": "# Trip notes\n"
+    }
+  },
+  "page_errors_on_mount": [],
+  "probe": {
+    "which": "emoji",
+    "viewport": {
+      "w": 1280,
+      "h": 900,
+      "dpr": 1
+    },
+    "pose": {
+      "coarse": false,
+      "fine": true,
+      "hover": true,
+      "touch_mq": false
+    },
+    "x": {
+      "x": 1214,
+      "y": -2,
+      "w": 64,
+      "h": 64,
+      "top": -2,
+      "right": 1278,
+      "bottom": 62,
+      "left": 1214,
+      "cx": 1246,
+      "cy": 30
+    },
+    "panel": {
+      "x": 348.8,
+      "y": 36.41,
+      "w": 582.39,
+      "h": 827.19,
+      "top": 36.41,
+      "right": 931.2,
+      "bottom": 863.59,
+      "left": 348.8,
+      "cx": 640,
+      "cy": 450
+    },
+    "panel_style": {
+      "padding": "36.4px",
+      "paddingTop": "36.4px",
+      "paddingRight": "36.4px",
+      "paddingBottom": "36.4px",
+      "paddingLeft": "36.4px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "fixed"
+    },
+    "head": {
+      "x": 385.2,
+      "y": 72.8,
+      "w": 509.61,
+      "h": 44,
+      "top": 72.8,
+      "right": 894.8,
+      "bottom": 116.8,
+      "left": 385.2,
+      "cx": 640,
+      "cy": 94.8
+    },
+    "head_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "flex",
+      "zIndex": "auto",
+      "position": "static"
+    },
+    "head_kids": [
+      {
+        "name": "input.svelte-bbrxt6",
+        "x": 385.2,
+        "y": 72.8,
+        "w": 464.22,
+        "h": 44,
+        "top": 72.8,
+        "right": 849.41,
+        "bottom": 116.8,
+        "left": 385.2,
+        "cx": 617.3,
+        "cy": 94.8,
+        "hidden": false
+      },
+      {
+        "name": "button.close.svelte-bbrxt6",
+        "x": 858.51,
+        "y": 79.25,
+        "w": 36.3,
+        "h": 31.09,
+        "top": 79.25,
+        "right": 894.8,
+        "bottom": 110.34,
+        "left": 858.51,
+        "cx": 876.66,
+        "cy": 94.8,
+        "hidden": false
+      }
+    ],
+    "x_centre_hit": "div.modal-background.svelte-1mzwsay",
+    "x_centre_in_panel": false,
+    "insert": null,
+    "acts": null,
+    "hint": null,
+    "insert_label": null,
+    "insert_disabled": null,
+    "counts": {
+      "cells": 166,
+      "tiles": 0,
+      "views": 0,
+      "steps": 0,
+      "emoji_tabs": 9,
+      "close_buttons": 2
+    },
+    "history_window_line": null,
+    "cancel": false,
+    "emoji_close": {
+      "x": 858.51,
+      "y": 79.25,
+      "w": 36.3,
+      "h": 31.09,
+      "top": 79.25,
+      "right": 894.8,
+      "bottom": 110.34,
+      "left": 858.51,
+      "cx": 876.66,
+      "cy": 94.8
+    },
+    "media_close": null,
+    "history_back": null,
+    "bar": {
+      "x": 385.2,
+      "y": 72.8,
+      "w": 509.61,
+      "h": 44,
+      "top": 72.8,
+      "right": 894.8,
+      "bottom": 116.8,
+      "left": 385.2,
+      "cx": 640,
+      "cy": 94.8
+    },
+    "bar_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "flex",
+      "zIndex": "auto",
+      "position": "static"
+    },
+    "bar_kids": [
+      {
+        "name": "input.svelte-bbrxt6",
+        "x": 385.2,
+        "y": 72.8,
+        "w": 464.22,
+        "h": 44,
+        "top": 72.8,
+        "right": 849.41,
+        "bottom": 116.8,
+        "left": 385.2,
+        "cx": 617.3,
+        "cy": 94.8,
+        "hidden": false
+      },
+      {
+        "name": "button.close.svelte-bbrxt6",
+        "x": 858.51,
+        "y": 79.25,
+        "w": 36.3,
+        "h": 31.09,
+        "top": 79.25,
+        "right": 894.8,
+        "bottom": 110.34,
+        "left": 858.51,
+        "cx": 876.66,
+        "cy": 94.8,
+        "hidden": false
+      }
+    ]
+  },
+  "padding": {
+    "panel": {
+      "x": 348.8,
+      "y": 36.41,
+      "w": 582.39,
+      "h": 827.19,
+      "top": 36.41,
+      "right": 931.2,
+      "bottom": 863.59,
+      "left": 348.8,
+      "cx": 640,
+      "cy": 450
+    },
+    "panel_style": {
+      "padding": "36.4px",
+      "paddingTop": "36.4px",
+      "paddingRight": "36.4px",
+      "paddingBottom": "36.4px",
+      "paddingLeft": "36.4px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "fixed"
+    },
+    "guest": {
+      "x": 385.2,
+      "y": 183.33,
+      "w": 509.61,
+      "h": 1079.08,
+      "top": 183.33,
+      "right": 894.8,
+      "bottom": 1262.41,
+      "left": 385.2,
+      "cx": 640,
+      "cy": 722.87
+    },
+    "guest_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "grid",
+      "zIndex": "auto",
+      "position": "static"
+    },
+    "guest_rect_inside_panel": {
+      "top": 146.92,
+      "right": 36.39,
+      "bottom": -398.81,
+      "left": 36.39
+    },
+    "head": {
+      "x": 385.2,
+      "y": 72.8,
+      "w": 509.61,
+      "h": 44,
+      "top": 72.8,
+      "right": 894.8,
+      "bottom": 116.8,
+      "left": 385.2,
+      "cx": 640,
+      "cy": 94.8
+    },
+    "head_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "flex",
+      "zIndex": "auto",
+      "position": "static"
+    }
+  },
+  "shot": "after-emoji-1280x900.png",
+  "tap": {
+    "surface": "emoji",
+    "hit_at_x_centre": "div.modal-background.svelte-1mzwsay",
+    "tap1": {
+      "state": {
+        "editor": true,
+        "editor_display": "block",
+        "text": true,
+        "media": false,
+        "emoji": false,
+        "history": false,
+        "modal": false
+      },
+      "at": "path",
+      "navigated": []
+    },
+    "tap2": {
+      "state": {
+        "editor": false,
+        "editor_display": null,
+        "text": false,
+        "media": false,
+        "emoji": false,
+        "history": false,
+        "modal": false
+      },
+      "at": "html",
+      "navigated": []
+    },
+    "x": {
+      "x": 1214,
+      "y": -2,
+      "w": 64,
+      "h": 64,
+      "top": -2,
+      "right": 1278,
+      "bottom": 62,
+      "left": 1214,
+      "cx": 1246,
+      "cy": 30
+    },
+    "hit_chain": [
+      "div.modal-background.svelte-1mzwsay",
+      "div.container.svelte-tabjp0",
+      "div"
+    ],
+    "under_x": [
+      "div.modal-background.svelte-1mzwsay",
+      "div.container.svelte-tabjp0",
+      "div"
+    ],
+    "state_before": {
+      "editor": true,
+      "editor_display": "block",
+      "text": true,
+      "media": false,
+      "emoji": true,
+      "history": false,
+      "modal": true
+    }
+  },
+  "requests": [
+    {
+      "at": 1791442586010,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/entry.html",
+      "served": null
+    },
+    {
+      "at": 1791442586034,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/entry.327dc532.css",
+      "served": null
+    },
+    {
+      "at": 1791442586035,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/entry.2f6df211.js",
+      "served": null
+    },
+    {
+      "at": 1791442586058,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586357,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/emoji_index2.ba6c2796.db",
+      "served": null
+    },
+    {
+      "at": 1791442586361,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586365,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/emojis.6930fd60.js",
+      "served": null
+    },
+    {
+      "at": 1791442586498,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.9.cdbff0a0.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586517,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.2.63e22453.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586565,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.8.831af87d.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586598,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.7.75f7a511.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586617,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.6.1d695a62.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586632,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.5.0958b3c0.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586632,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.3.5e182b04.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442586658,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/after/web/apps/chunk/__harness__/dist/NotoColorEmoji.4.0424961f.woff2",
+      "served": null
+    }
+  ]
+}

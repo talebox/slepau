@@ -1,0 +1,753 @@
+{
+  "pass": "before",
+  "size": "phone",
+  "viewport": {
+    "w": 412,
+    "h": 915
+  },
+  "touch": true,
+  "surface": "media",
+  "world": {
+    "id": "riguh_habuf",
+    "view": {
+      "id": "riguh_habuf",
+      "props": {
+        "title": "Trip",
+        "parents": [
+          "nivid_barop"
+        ]
+      },
+      "body": "Pack socks\n",
+      "value_hash": "8811",
+      "owner": "john"
+    },
+    "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+    "steps": [
+      {
+        "n": 0,
+        "at": 1791442392,
+        "by": "nina",
+        "title": "Trip",
+        "bytes": 44,
+        "modified": 1
+      },
+      {
+        "n": 1,
+        "at": 1791441582,
+        "by": "john",
+        "title": "Trip",
+        "bytes": 31,
+        "modified": 2
+      },
+      {
+        "n": 2,
+        "at": 1791435282,
+        "by": "john",
+        "title": "Trip notes",
+        "bytes": 18,
+        "modified": 3
+      }
+    ],
+    "step_text": {
+      "0": "# Trip\n\nPack socks\n",
+      "1": "# Trip\n",
+      "2": "# Trip notes\n"
+    }
+  },
+  "page_errors_on_mount": [],
+  "probe": {
+    "which": "media",
+    "viewport": {
+      "w": 412,
+      "h": 915,
+      "dpr": 1
+    },
+    "pose": {
+      "coarse": true,
+      "fine": false,
+      "hover": false,
+      "touch_mq": true
+    },
+    "x": {
+      "x": 346,
+      "y": -2,
+      "w": 64,
+      "h": 64,
+      "top": -2,
+      "right": 410,
+      "bottom": 62,
+      "left": 346,
+      "cx": 378,
+      "cy": 30
+    },
+    "panel": {
+      "x": 0,
+      "y": 0,
+      "w": 412,
+      "h": 915,
+      "top": 0,
+      "right": 412,
+      "bottom": 915,
+      "left": 0,
+      "cx": 206,
+      "cy": 457.5
+    },
+    "panel_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "fixed"
+    },
+    "head": {
+      "x": 8.5,
+      "y": 8.5,
+      "w": 395,
+      "h": 37.39,
+      "top": 8.5,
+      "right": 403.5,
+      "bottom": 45.89,
+      "left": 8.5,
+      "cx": 206,
+      "cy": 27.2
+    },
+    "head_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "flex",
+      "zIndex": "auto",
+      "position": "relative"
+    },
+    "head_kids": [
+      {
+        "name": "button.icon.svelte-nqsvnp[title=\"Close\"]",
+        "x": 8.5,
+        "y": 8.5,
+        "w": 37.39,
+        "h": 37.39,
+        "top": 8.5,
+        "right": 45.89,
+        "bottom": 45.89,
+        "left": 8.5,
+        "cx": 27.2,
+        "cy": 27.2,
+        "hidden": false
+      },
+      {
+        "name": "h2.svelte-nqsvnp",
+        "x": 54.39,
+        "y": 14.7,
+        "w": 303.22,
+        "h": 24.97,
+        "top": 14.7,
+        "right": 357.61,
+        "bottom": 39.67,
+        "left": 54.39,
+        "cx": 206,
+        "cy": 27.19,
+        "hidden": false
+      },
+      {
+        "name": "button.icon.svelte-nqsvnp[title=\"Upload\"]",
+        "x": 366.11,
+        "y": 8.5,
+        "w": 37.39,
+        "h": 37.39,
+        "top": 8.5,
+        "right": 403.5,
+        "bottom": 45.89,
+        "left": 366.11,
+        "cx": 384.8,
+        "cy": 27.2,
+        "hidden": false
+      },
+      {
+        "name": "input.file.svelte-nqsvnp",
+        "x": 8.5,
+        "y": 14.19,
+        "w": 20,
+        "h": 20,
+        "top": 14.19,
+        "right": 28.5,
+        "bottom": 34.19,
+        "left": 8.5,
+        "cx": 18.5,
+        "cy": 24.19,
+        "hidden": false
+      }
+    ],
+    "x_centre_hit": "svg",
+    "x_centre_in_panel": true,
+    "insert": {
+      "x": 321.66,
+      "y": 866.22,
+      "w": 81.84,
+      "h": 40.28,
+      "top": 866.22,
+      "right": 403.5,
+      "bottom": 906.5,
+      "left": 321.66,
+      "cx": 362.58,
+      "cy": 886.36
+    },
+    "acts": {
+      "x": 8.5,
+      "y": 855.22,
+      "w": 395,
+      "h": 51.28,
+      "top": 855.22,
+      "right": 403.5,
+      "bottom": 906.5,
+      "left": 8.5,
+      "cx": 206,
+      "cy": 880.86
+    },
+    "hint": {
+      "x": 151.36,
+      "y": 876.23,
+      "w": 64.73,
+      "h": 20.23,
+      "top": 876.23,
+      "right": 216.09,
+      "bottom": 896.47,
+      "left": 151.36,
+      "cx": 183.73,
+      "cy": 886.35
+    },
+    "insert_label": "Insert",
+    "insert_disabled": true,
+    "counts": {
+      "cells": 0,
+      "tiles": 30,
+      "views": 3,
+      "steps": 0,
+      "emoji_tabs": 0,
+      "close_buttons": 1
+    },
+    "history_window_line": null,
+    "cancel": true,
+    "emoji_close": null,
+    "media_close": {
+      "x": 8.5,
+      "y": 8.5,
+      "w": 37.39,
+      "h": 37.39,
+      "top": 8.5,
+      "right": 45.89,
+      "bottom": 45.89,
+      "left": 8.5,
+      "cx": 27.2,
+      "cy": 27.2
+    },
+    "history_back": null,
+    "bar": null,
+    "bar_style": null,
+    "bar_kids": []
+  },
+  "padding": {
+    "panel": {
+      "x": 0,
+      "y": 0,
+      "w": 412,
+      "h": 915,
+      "top": 0,
+      "right": 412,
+      "bottom": 915,
+      "left": 0,
+      "cx": 206,
+      "cy": 457.5
+    },
+    "panel_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "block",
+      "zIndex": "auto",
+      "position": "fixed"
+    },
+    "guest": {
+      "x": 8.5,
+      "y": 142.55,
+      "w": 395,
+      "h": 704.17,
+      "top": 142.55,
+      "right": 403.5,
+      "bottom": 846.72,
+      "left": 8.5,
+      "cx": 206,
+      "cy": 494.63
+    },
+    "guest_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "grid",
+      "zIndex": "auto",
+      "position": "relative"
+    },
+    "guest_rect_inside_panel": {
+      "top": 142.55,
+      "right": 8.5,
+      "bottom": 68.28,
+      "left": 8.5
+    },
+    "head": {
+      "x": 8.5,
+      "y": 8.5,
+      "w": 395,
+      "h": 37.39,
+      "top": 8.5,
+      "right": 403.5,
+      "bottom": 45.89,
+      "left": 8.5,
+      "cx": 206,
+      "cy": 27.2
+    },
+    "head_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "flex",
+      "zIndex": "auto",
+      "position": "relative"
+    }
+  },
+  "shot": "before-media-412x915.png",
+  "insert_before": {
+    "disabled": true,
+    "label": "Insert"
+  },
+  "insert_after_tap": {
+    "disabled": false,
+    "label": "Insert 1",
+    "selected": 1
+  },
+  "tile_tapped": {
+    "x": 8.5,
+    "y": 142.55,
+    "w": 129,
+    "h": 129,
+    "top": 142.55,
+    "right": 137.5,
+    "bottom": 271.55,
+    "left": 8.5,
+    "cx": 73,
+    "cy": 207.05
+  },
+  "selected_after_untap": 0,
+  "berth": {
+    "derivation": "Chrome.svelte .corner: max(44px, var(--gear-notch-w|h, 0px)); Takeover default = bottom edge, centred",
+    "notch": {
+      "w_var": null,
+      "h_var": null
+    },
+    "rect": {
+      "left": 184,
+      "right": 228,
+      "top": 871,
+      "bottom": 915,
+      "w": 44,
+      "h": 44
+    }
+  },
+  "grid_end": {
+    "tiles": {
+      "x": 8.5,
+      "y": 142.55,
+      "w": 395,
+      "h": 704.17,
+      "top": 142.55,
+      "right": 403.5,
+      "bottom": 846.72,
+      "left": 8.5,
+      "cx": 206,
+      "cy": 494.63
+    },
+    "tiles_style": {
+      "padding": "0px",
+      "paddingTop": "0px",
+      "paddingRight": "0px",
+      "paddingBottom": "0px",
+      "paddingLeft": "0px",
+      "display": "grid",
+      "zIndex": "auto",
+      "position": "relative"
+    },
+    "scrollTop": 622,
+    "scrollHeight": 1326,
+    "clientHeight": 704,
+    "count": 30,
+    "last": {
+      "x": 274.5,
+      "y": 717.55,
+      "w": 129,
+      "h": 129,
+      "top": 717.55,
+      "right": 403.5,
+      "bottom": 846.55,
+      "left": 274.5,
+      "cx": 339,
+      "cy": 782.05
+    },
+    "last_name": "field_recording.flac",
+    "rows": 10
+  },
+  "grid_end_shot": "before-media-gridend-412x915.png",
+  "tap": {
+    "surface": "media",
+    "hit_at_x_centre": "svg",
+    "tap1": {
+      "state": {
+        "editor": true,
+        "editor_display": "block",
+        "text": true,
+        "media": true,
+        "emoji": false,
+        "history": false,
+        "modal": true
+      },
+      "at": "svg",
+      "navigated": []
+    },
+    "tap2": {
+      "state": {
+        "editor": true,
+        "editor_display": "block",
+        "text": true,
+        "media": true,
+        "emoji": false,
+        "history": false,
+        "modal": true
+      },
+      "at": "svg",
+      "navigated": []
+    },
+    "x": {
+      "x": 346,
+      "y": -2,
+      "w": 64,
+      "h": 64,
+      "top": -2,
+      "right": 410,
+      "bottom": 62,
+      "left": 346,
+      "cx": 378,
+      "cy": 30
+    },
+    "hit_chain": [
+      "svg",
+      "button.icon.svelte-nqsvnp[title=\"Upload\"]",
+      "header.head.svelte-nqsvnp",
+      "div.picker.svelte-nqsvnp",
+      "div.modal.svelte-1mzwsay.full",
+      "div.container.svelte-16benzg"
+    ],
+    "under_x": [
+      "svg",
+      "button.icon.svelte-nqsvnp[title=\"Upload\"]",
+      "header.head.svelte-nqsvnp",
+      "div.picker.svelte-nqsvnp",
+      "div.modal.svelte-1mzwsay.full",
+      "div.container.svelte-16benzg"
+    ],
+    "state_before": {
+      "editor": true,
+      "editor_display": "block",
+      "text": true,
+      "media": true,
+      "emoji": false,
+      "history": false,
+      "modal": true
+    }
+  },
+  "requests": [
+    {
+      "at": 1791442482544,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+      "served": null
+    },
+    {
+      "at": 1791442482578,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+      "served": null
+    },
+    {
+      "at": 1791442482579,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+      "served": null
+    },
+    {
+      "at": 1791442482637,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442482939,
+      "method": "GET",
+      "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+      "served": null
+    },
+    {
+      "at": 1791442483030,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_zalat_ranat_ranat?type=image%2Fwebp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483031,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_hofos_ranat_ranat?type=image%2Fwebp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483032,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_rukos_ranat_ranat?type=image%2Fwebp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483032,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_vodit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+      "served": 200
+    },
+    {
+      "at": 1791442483033,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_dukag_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+      "served": 200
+    },
+    {
+      "at": 1791442483033,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_kohuf_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+      "served": 200
+    },
+    {
+      "at": 1791442483033,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_zipan_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+      "served": 200
+    },
+    {
+      "at": 1791442483034,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_fohit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+      "served": 200
+    },
+    {
+      "at": 1791442483034,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_kilop_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483035,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_kinar_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483036,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_falut_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483036,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_dogim_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483037,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_sohup_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483037,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_jagof_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483037,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_voham_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483038,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_gitug_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483038,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_kotif_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483039,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_dilol_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483040,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_bujod_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483040,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_nulog_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483041,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_bapir_ranat_ranat?type=image%2Fwebp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483044,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_dusul_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483044,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_noduj_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483044,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_gavam_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483045,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_nonin_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483045,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_kudan_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483045,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_nisum_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442483046,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_dozir_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+      "served": 200
+    },
+    {
+      "at": 1791442483046,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_ranat_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442484975,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_zutuz_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442484986,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_dupip_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442484993,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_gonit_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442484998,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_numad_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442484999,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_vuliv_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442485007,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_takig_ranat_ranat?type=image/webp&max=125_2",
+      "served": 200
+    },
+    {
+      "at": 1791442485009,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_norup_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442485015,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_fidak_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442485020,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_lumud_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442485029,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_vojot_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442485030,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_tutij_ranat_ranat?type=image/webp&max=500_2",
+      "served": 200
+    },
+    {
+      "at": 1791442485048,
+      "method": "GET",
+      "url": "/kurji/kurji/ranat_jafot_ranat_ranat?type=image%2Fwebp&max=500_2",
+      "served": 200
+    }
+  ]
+}

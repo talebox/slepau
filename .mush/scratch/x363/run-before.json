@@ -1,0 +1,3242 @@
+{
+  "pass": "before",
+  "sizes": {
+    "phone": [
+      {
+        "pass": "before",
+        "size": "phone",
+        "viewport": {
+          "w": 412,
+          "h": 915
+        },
+        "touch": true,
+        "surface": "media",
+        "errors": [],
+        "world": {
+          "id": "riguh_habuf",
+          "view": {
+            "id": "riguh_habuf",
+            "props": {
+              "title": "Trip",
+              "parents": [
+                "nivid_barop"
+              ]
+            },
+            "body": "Pack socks\n",
+            "value_hash": "8811",
+            "owner": "john"
+          },
+          "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+          "steps": [
+            {
+              "n": 0,
+              "at": 1791442392,
+              "by": "nina",
+              "title": "Trip",
+              "bytes": 44,
+              "modified": 1
+            },
+            {
+              "n": 1,
+              "at": 1791441582,
+              "by": "john",
+              "title": "Trip",
+              "bytes": 31,
+              "modified": 2
+            },
+            {
+              "n": 2,
+              "at": 1791435282,
+              "by": "john",
+              "title": "Trip notes",
+              "bytes": 18,
+              "modified": 3
+            }
+          ],
+          "step_text": {
+            "0": "# Trip\n\nPack socks\n",
+            "1": "# Trip\n",
+            "2": "# Trip notes\n"
+          }
+        },
+        "page_errors_on_mount": [],
+        "probe": {
+          "which": "media",
+          "viewport": {
+            "w": 412,
+            "h": 915,
+            "dpr": 1
+          },
+          "pose": {
+            "coarse": true,
+            "fine": false,
+            "hover": false,
+            "touch_mq": true
+          },
+          "x": {
+            "x": 346,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 410,
+            "bottom": 62,
+            "left": 346,
+            "cx": 378,
+            "cy": 30
+          },
+          "panel": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "panel_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "head": {
+            "x": 8.5,
+            "y": 8.5,
+            "w": 395,
+            "h": 37.39,
+            "top": 8.5,
+            "right": 403.5,
+            "bottom": 45.89,
+            "left": 8.5,
+            "cx": 206,
+            "cy": 27.2
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "relative"
+          },
+          "head_kids": [
+            {
+              "name": "button.icon.svelte-nqsvnp[title=\"Close\"]",
+              "x": 8.5,
+              "y": 8.5,
+              "w": 37.39,
+              "h": 37.39,
+              "top": 8.5,
+              "right": 45.89,
+              "bottom": 45.89,
+              "left": 8.5,
+              "cx": 27.2,
+              "cy": 27.2,
+              "hidden": false
+            },
+            {
+              "name": "h2.svelte-nqsvnp",
+              "x": 54.39,
+              "y": 14.7,
+              "w": 303.22,
+              "h": 24.97,
+              "top": 14.7,
+              "right": 357.61,
+              "bottom": 39.67,
+              "left": 54.39,
+              "cx": 206,
+              "cy": 27.19,
+              "hidden": false
+            },
+            {
+              "name": "button.icon.svelte-nqsvnp[title=\"Upload\"]",
+              "x": 366.11,
+              "y": 8.5,
+              "w": 37.39,
+              "h": 37.39,
+              "top": 8.5,
+              "right": 403.5,
+              "bottom": 45.89,
+              "left": 366.11,
+              "cx": 384.8,
+              "cy": 27.2,
+              "hidden": false
+            },
+            {
+              "name": "input.file.svelte-nqsvnp",
+              "x": 8.5,
+              "y": 14.19,
+              "w": 20,
+              "h": 20,
+              "top": 14.19,
+              "right": 28.5,
+              "bottom": 34.19,
+              "left": 8.5,
+              "cx": 18.5,
+              "cy": 24.19,
+              "hidden": false
+            }
+          ],
+          "x_centre_hit": "svg",
+          "x_centre_in_panel": true,
+          "insert": {
+            "x": 321.66,
+            "y": 866.22,
+            "w": 81.84,
+            "h": 40.28,
+            "top": 866.22,
+            "right": 403.5,
+            "bottom": 906.5,
+            "left": 321.66,
+            "cx": 362.58,
+            "cy": 886.36
+          },
+          "acts": {
+            "x": 8.5,
+            "y": 855.22,
+            "w": 395,
+            "h": 51.28,
+            "top": 855.22,
+            "right": 403.5,
+            "bottom": 906.5,
+            "left": 8.5,
+            "cx": 206,
+            "cy": 880.86
+          },
+          "hint": {
+            "x": 151.36,
+            "y": 876.23,
+            "w": 64.73,
+            "h": 20.23,
+            "top": 876.23,
+            "right": 216.09,
+            "bottom": 896.47,
+            "left": 151.36,
+            "cx": 183.73,
+            "cy": 886.35
+          },
+          "insert_label": "Insert",
+          "insert_disabled": true,
+          "counts": {
+            "cells": 0,
+            "tiles": 30,
+            "views": 3,
+            "steps": 0,
+            "emoji_tabs": 0,
+            "close_buttons": 1
+          },
+          "history_window_line": null,
+          "cancel": true,
+          "emoji_close": null,
+          "media_close": {
+            "x": 8.5,
+            "y": 8.5,
+            "w": 37.39,
+            "h": 37.39,
+            "top": 8.5,
+            "right": 45.89,
+            "bottom": 45.89,
+            "left": 8.5,
+            "cx": 27.2,
+            "cy": 27.2
+          },
+          "history_back": null,
+          "bar": null,
+          "bar_style": null,
+          "bar_kids": []
+        },
+        "padding": {
+          "panel": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "panel_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "guest": {
+            "x": 8.5,
+            "y": 142.55,
+            "w": 395,
+            "h": 704.17,
+            "top": 142.55,
+            "right": 403.5,
+            "bottom": 846.72,
+            "left": 8.5,
+            "cx": 206,
+            "cy": 494.63
+          },
+          "guest_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "grid",
+            "zIndex": "auto",
+            "position": "relative"
+          },
+          "guest_rect_inside_panel": {
+            "top": 142.55,
+            "right": 8.5,
+            "bottom": 68.28,
+            "left": 8.5
+          },
+          "head": {
+            "x": 8.5,
+            "y": 8.5,
+            "w": 395,
+            "h": 37.39,
+            "top": 8.5,
+            "right": 403.5,
+            "bottom": 45.89,
+            "left": 8.5,
+            "cx": 206,
+            "cy": 27.2
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "relative"
+          }
+        },
+        "shot": "before-media-412x915.png",
+        "insert_before": {
+          "disabled": true,
+          "label": "Insert"
+        },
+        "insert_after_tap": {
+          "disabled": false,
+          "label": "Insert 1",
+          "selected": 1
+        },
+        "tile_tapped": {
+          "x": 8.5,
+          "y": 142.55,
+          "w": 129,
+          "h": 129,
+          "top": 142.55,
+          "right": 137.5,
+          "bottom": 271.55,
+          "left": 8.5,
+          "cx": 73,
+          "cy": 207.05
+        },
+        "selected_after_untap": 0,
+        "berth": {
+          "derivation": "Chrome.svelte .corner: max(44px, var(--gear-notch-w|h, 0px)); Takeover default = bottom edge, centred",
+          "notch": {
+            "w_var": null,
+            "h_var": null
+          },
+          "rect": {
+            "left": 184,
+            "right": 228,
+            "top": 871,
+            "bottom": 915,
+            "w": 44,
+            "h": 44
+          }
+        },
+        "grid_end": {
+          "tiles": {
+            "x": 8.5,
+            "y": 142.55,
+            "w": 395,
+            "h": 704.17,
+            "top": 142.55,
+            "right": 403.5,
+            "bottom": 846.72,
+            "left": 8.5,
+            "cx": 206,
+            "cy": 494.63
+          },
+          "tiles_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "grid",
+            "zIndex": "auto",
+            "position": "relative"
+          },
+          "scrollTop": 622,
+          "scrollHeight": 1326,
+          "clientHeight": 704,
+          "count": 30,
+          "last": {
+            "x": 274.5,
+            "y": 717.55,
+            "w": 129,
+            "h": 129,
+            "top": 717.55,
+            "right": 403.5,
+            "bottom": 846.55,
+            "left": 274.5,
+            "cx": 339,
+            "cy": 782.05
+          },
+          "last_name": "field_recording.flac",
+          "rows": 10
+        },
+        "grid_end_shot": "before-media-gridend-412x915.png",
+        "tap": {
+          "surface": "media",
+          "hit_at_x_centre": "svg",
+          "tap1": {
+            "state": {
+              "editor": true,
+              "editor_display": "block",
+              "text": true,
+              "media": true,
+              "emoji": false,
+              "history": false,
+              "modal": true
+            },
+            "at": "svg",
+            "navigated": []
+          },
+          "tap2": {
+            "state": {
+              "editor": true,
+              "editor_display": "block",
+              "text": true,
+              "media": true,
+              "emoji": false,
+              "history": false,
+              "modal": true
+            },
+            "at": "svg",
+            "navigated": []
+          },
+          "x": {
+            "x": 346,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 410,
+            "bottom": 62,
+            "left": 346,
+            "cx": 378,
+            "cy": 30
+          },
+          "hit_chain": [
+            "svg",
+            "button.icon.svelte-nqsvnp[title=\"Upload\"]",
+            "header.head.svelte-nqsvnp",
+            "div.picker.svelte-nqsvnp",
+            "div.modal.svelte-1mzwsay.full",
+            "div.container.svelte-16benzg"
+          ],
+          "under_x": [
+            "svg",
+            "button.icon.svelte-nqsvnp[title=\"Upload\"]",
+            "header.head.svelte-nqsvnp",
+            "div.picker.svelte-nqsvnp",
+            "div.modal.svelte-1mzwsay.full",
+            "div.container.svelte-16benzg"
+          ],
+          "state_before": {
+            "editor": true,
+            "editor_display": "block",
+            "text": true,
+            "media": true,
+            "emoji": false,
+            "history": false,
+            "modal": true
+          }
+        },
+        "requests": [
+          {
+            "at": 1791442482544,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+            "served": null
+          },
+          {
+            "at": 1791442482578,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+            "served": null
+          },
+          {
+            "at": 1791442482579,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+            "served": null
+          },
+          {
+            "at": 1791442482637,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442482939,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442483030,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_zalat_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483031,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_hofos_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483032,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_rukos_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483032,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_vodit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442483033,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dukag_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442483033,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kohuf_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442483033,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_zipan_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442483034,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_fohit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442483034,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kilop_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483035,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kinar_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483036,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_falut_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483036,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dogim_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483037,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_sohup_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483037,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_jagof_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483037,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_voham_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483038,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_gitug_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483038,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kotif_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483039,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dilol_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483040,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_bujod_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483040,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_nulog_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483041,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_bapir_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483044,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dusul_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483044,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_noduj_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483044,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_gavam_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483045,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_nonin_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483045,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kudan_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483045,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_nisum_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442483046,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dozir_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442483046,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_ranat_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442484975,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_zutuz_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442484986,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dupip_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442484993,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_gonit_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442484998,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_numad_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442484999,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_vuliv_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442485007,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_takig_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442485009,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_norup_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442485015,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_fidak_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442485020,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_lumud_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442485029,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_vojot_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442485030,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_tutij_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442485048,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_jafot_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          }
+        ]
+      },
+      {
+        "pass": "before",
+        "size": "phone",
+        "viewport": {
+          "w": 412,
+          "h": 915
+        },
+        "touch": true,
+        "surface": "emoji",
+        "errors": [],
+        "world": {
+          "id": "riguh_habuf",
+          "view": {
+            "id": "riguh_habuf",
+            "props": {
+              "title": "Trip",
+              "parents": [
+                "nivid_barop"
+              ]
+            },
+            "body": "Pack socks\n",
+            "value_hash": "8811",
+            "owner": "john"
+          },
+          "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+          "steps": [
+            {
+              "n": 0,
+              "at": 1791442396,
+              "by": "nina",
+              "title": "Trip",
+              "bytes": 44,
+              "modified": 1
+            },
+            {
+              "n": 1,
+              "at": 1791441586,
+              "by": "john",
+              "title": "Trip",
+              "bytes": 31,
+              "modified": 2
+            },
+            {
+              "n": 2,
+              "at": 1791435286,
+              "by": "john",
+              "title": "Trip notes",
+              "bytes": 18,
+              "modified": 3
+            }
+          ],
+          "step_text": {
+            "0": "# Trip\n\nPack socks\n",
+            "1": "# Trip\n",
+            "2": "# Trip notes\n"
+          }
+        },
+        "page_errors_on_mount": [],
+        "probe": {
+          "which": "emoji",
+          "viewport": {
+            "w": 412,
+            "h": 915,
+            "dpr": 1
+          },
+          "pose": {
+            "coarse": true,
+            "fine": false,
+            "hover": false,
+            "touch_mq": true
+          },
+          "x": {
+            "x": 346,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 410,
+            "bottom": 62,
+            "left": 346,
+            "cx": 378,
+            "cy": 30
+          },
+          "panel": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "panel_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "head": {
+            "x": 11.05,
+            "y": 10.19,
+            "w": 389.91,
+            "h": 43,
+            "top": 10.19,
+            "right": 400.95,
+            "bottom": 53.19,
+            "left": 11.05,
+            "cx": 206,
+            "cy": 31.69
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "head_kids": [
+            {
+              "name": "input.svelte-d33e19",
+              "x": 11.05,
+              "y": 10.19,
+              "w": 347.36,
+              "h": 43,
+              "top": 10.19,
+              "right": 358.41,
+              "bottom": 53.19,
+              "left": 11.05,
+              "cx": 184.73,
+              "cy": 31.69,
+              "hidden": false
+            },
+            {
+              "name": "button.close.svelte-d33e19",
+              "x": 366.91,
+              "y": 17.09,
+              "w": 34.05,
+              "h": 29.19,
+              "top": 17.09,
+              "right": 400.95,
+              "bottom": 46.28,
+              "left": 366.91,
+              "cx": 383.93,
+              "cy": 31.69,
+              "hidden": false
+            }
+          ],
+          "x_centre_hit": "button.close.svelte-d33e19",
+          "x_centre_in_panel": true,
+          "insert": null,
+          "acts": null,
+          "hint": null,
+          "insert_label": null,
+          "insert_disabled": null,
+          "counts": {
+            "cells": 166,
+            "tiles": 0,
+            "views": 0,
+            "steps": 0,
+            "emoji_tabs": 9,
+            "close_buttons": 2
+          },
+          "history_window_line": null,
+          "cancel": false,
+          "emoji_close": {
+            "x": 366.91,
+            "y": 17.09,
+            "w": 34.05,
+            "h": 29.19,
+            "top": 17.09,
+            "right": 400.95,
+            "bottom": 46.28,
+            "left": 366.91,
+            "cx": 383.93,
+            "cy": 31.69
+          },
+          "media_close": null,
+          "history_back": null,
+          "bar": {
+            "x": 11.05,
+            "y": 10.19,
+            "w": 389.91,
+            "h": 43,
+            "top": 10.19,
+            "right": 400.95,
+            "bottom": 53.19,
+            "left": 11.05,
+            "cx": 206,
+            "cy": 31.69
+          },
+          "bar_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "bar_kids": [
+            {
+              "name": "input.svelte-d33e19",
+              "x": 11.05,
+              "y": 10.19,
+              "w": 347.36,
+              "h": 43,
+              "top": 10.19,
+              "right": 358.41,
+              "bottom": 53.19,
+              "left": 11.05,
+              "cx": 184.73,
+              "cy": 31.69,
+              "hidden": false
+            },
+            {
+              "name": "button.close.svelte-d33e19",
+              "x": 366.91,
+              "y": 17.09,
+              "w": 34.05,
+              "h": 29.19,
+              "top": 17.09,
+              "right": 400.95,
+              "bottom": 46.28,
+              "left": 366.91,
+              "cx": 383.93,
+              "cy": 31.69,
+              "hidden": false
+            }
+          ]
+        },
+        "padding": {
+          "panel": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "panel_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "guest": {
+            "x": 11.05,
+            "y": 116.44,
+            "w": 389.91,
+            "h": 788.38,
+            "top": 116.44,
+            "right": 400.95,
+            "bottom": 904.81,
+            "left": 11.05,
+            "cx": 206,
+            "cy": 510.63
+          },
+          "guest_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "grid",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "guest_rect_inside_panel": {
+            "top": 116.44,
+            "right": 11.05,
+            "bottom": 10.19,
+            "left": 11.05
+          },
+          "head": {
+            "x": 11.05,
+            "y": 10.19,
+            "w": 389.91,
+            "h": 43,
+            "top": 10.19,
+            "right": 400.95,
+            "bottom": 53.19,
+            "left": 11.05,
+            "cx": 206,
+            "cy": 31.69
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          }
+        },
+        "shot": "before-emoji-412x915.png",
+        "tap": {
+          "surface": "emoji",
+          "hit_at_x_centre": "button.close.svelte-d33e19",
+          "tap1": {
+            "state": {
+              "editor": true,
+              "editor_display": "block",
+              "text": true,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "path",
+            "navigated": []
+          },
+          "tap2": {
+            "state": {
+              "editor": false,
+              "editor_display": null,
+              "text": false,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "html",
+            "navigated": []
+          },
+          "x": {
+            "x": 346,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 410,
+            "bottom": 62,
+            "left": 346,
+            "cx": 378,
+            "cy": 30
+          },
+          "hit_chain": [
+            "button.close.svelte-d33e19",
+            "div.bar.svelte-d33e19",
+            "div.picker.svelte-d33e19",
+            "div.modal.svelte-1mzwsay.full",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "under_x": [
+            "button.close.svelte-d33e19",
+            "div.bar.svelte-d33e19",
+            "div.picker.svelte-d33e19",
+            "div.modal.svelte-1mzwsay.full",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "state_before": {
+            "editor": true,
+            "editor_display": "block",
+            "text": true,
+            "media": false,
+            "emoji": true,
+            "history": false,
+            "modal": true
+          }
+        },
+        "requests": [
+          {
+            "at": 1791442486379,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+            "served": null
+          },
+          {
+            "at": 1791442486489,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+            "served": null
+          },
+          {
+            "at": 1791442486490,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+            "served": null
+          },
+          {
+            "at": 1791442486578,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442486849,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/emoji_index2.ba6c2796.db",
+            "served": null
+          },
+          {
+            "at": 1791442486858,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/emojis.6930fd60.js",
+            "served": null
+          },
+          {
+            "at": 1791442486859,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487030,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.9.cdbff0a0.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487039,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.2.63e22453.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487071,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.8.831af87d.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487117,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.7.75f7a511.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487147,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.6.1d695a62.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487169,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.5.0958b3c0.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487169,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.3.5e182b04.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442487207,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.4.0424961f.woff2",
+            "served": null
+          }
+        ]
+      },
+      {
+        "pass": "before",
+        "size": "phone",
+        "viewport": {
+          "w": 412,
+          "h": 915
+        },
+        "touch": true,
+        "surface": "history",
+        "errors": [],
+        "world": {
+          "id": "riguh_habuf",
+          "view": {
+            "id": "riguh_habuf",
+            "props": {
+              "title": "Trip",
+              "parents": [
+                "nivid_barop"
+              ]
+            },
+            "body": "Pack socks\n",
+            "value_hash": "8811",
+            "owner": "john"
+          },
+          "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+          "steps": [
+            {
+              "n": 0,
+              "at": 1791442398,
+              "by": "nina",
+              "title": "Trip",
+              "bytes": 44,
+              "modified": 1
+            },
+            {
+              "n": 1,
+              "at": 1791441588,
+              "by": "john",
+              "title": "Trip",
+              "bytes": 31,
+              "modified": 2
+            },
+            {
+              "n": 2,
+              "at": 1791435288,
+              "by": "john",
+              "title": "Trip notes",
+              "bytes": 18,
+              "modified": 3
+            }
+          ],
+          "step_text": {
+            "0": "# Trip\n\nPack socks\n",
+            "1": "# Trip\n",
+            "2": "# Trip notes\n"
+          }
+        },
+        "page_errors_on_mount": [],
+        "probe": {
+          "which": "history",
+          "viewport": {
+            "w": 412,
+            "h": 915,
+            "dpr": 1
+          },
+          "pose": {
+            "coarse": true,
+            "fine": false,
+            "hover": false,
+            "touch_mq": true
+          },
+          "x": {
+            "x": 346,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 410,
+            "bottom": 62,
+            "left": 346,
+            "cx": 378,
+            "cy": 30
+          },
+          "panel": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "panel_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "head": {
+            "x": 17,
+            "y": 8.5,
+            "w": 378,
+            "h": 35.69,
+            "top": 8.5,
+            "right": 395,
+            "bottom": 44.19,
+            "left": 17,
+            "cx": 206,
+            "cy": 26.34
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "head_kids": [
+            {
+              "name": "button.back.svelte-e8wg5b[title=\"Back to the note\"]",
+              "x": 17,
+              "y": 9.34,
+              "w": 34,
+              "h": 34,
+              "top": 9.34,
+              "right": 51,
+              "bottom": 43.34,
+              "left": 17,
+              "cx": 34,
+              "cy": 26.34,
+              "hidden": false
+            },
+            {
+              "name": "h2.svelte-e8wg5b",
+              "x": 59.5,
+              "y": 8.5,
+              "w": 135.13,
+              "h": 35.69,
+              "top": 8.5,
+              "right": 194.63,
+              "bottom": 44.19,
+              "left": 59.5,
+              "cx": 127.06,
+              "cy": 26.34,
+              "hidden": false
+            }
+          ],
+          "x_centre_hit": "path",
+          "x_centre_in_panel": true,
+          "insert": null,
+          "acts": null,
+          "hint": null,
+          "insert_label": null,
+          "insert_disabled": null,
+          "counts": {
+            "cells": 0,
+            "tiles": 0,
+            "views": 0,
+            "steps": 3,
+            "emoji_tabs": 0,
+            "close_buttons": 1
+          },
+          "history_window_line": "Trip",
+          "cancel": false,
+          "emoji_close": null,
+          "media_close": null,
+          "history_back": {
+            "x": 17,
+            "y": 9.34,
+            "w": 34,
+            "h": 34,
+            "top": 9.34,
+            "right": 51,
+            "bottom": 43.34,
+            "left": 17,
+            "cx": 34,
+            "cy": 26.34
+          },
+          "bar": null,
+          "bar_style": null,
+          "bar_kids": [],
+          "guest": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "guest_style": {
+            "padding": "8.5px 17px 17px",
+            "paddingTop": "8.5px",
+            "paddingRight": "17px",
+            "paddingBottom": "17px",
+            "paddingLeft": "17px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "static"
+          }
+        },
+        "padding": {
+          "panel": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "panel_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "guest": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915,
+            "top": 0,
+            "right": 412,
+            "bottom": 915,
+            "left": 0,
+            "cx": 206,
+            "cy": 457.5
+          },
+          "guest_style": {
+            "padding": "8.5px 17px 17px",
+            "paddingTop": "8.5px",
+            "paddingRight": "17px",
+            "paddingBottom": "17px",
+            "paddingLeft": "17px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "guest_rect_inside_panel": {
+            "top": 0,
+            "right": 0,
+            "bottom": 0,
+            "left": 0
+          },
+          "head": {
+            "x": 17,
+            "y": 8.5,
+            "w": 378,
+            "h": 35.69,
+            "top": 8.5,
+            "right": 395,
+            "bottom": 44.19,
+            "left": 17,
+            "cx": 206,
+            "cy": 26.34
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          }
+        },
+        "shot": "before-history-412x915.png",
+        "tap": {
+          "surface": "history",
+          "hit_at_x_centre": "path",
+          "tap1": {
+            "state": {
+              "editor": true,
+              "editor_display": "block",
+              "text": true,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "path",
+            "navigated": []
+          },
+          "tap2": {
+            "state": {
+              "editor": false,
+              "editor_display": null,
+              "text": false,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "html",
+            "navigated": []
+          },
+          "x": {
+            "x": 346,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 410,
+            "bottom": 62,
+            "left": 346,
+            "cx": 378,
+            "cy": 30
+          },
+          "hit_chain": [
+            "path",
+            "svg",
+            "button.close.icon.svelte-16benzg[title=\"Close\"]",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "under_x": [
+            "div.head.fr.fac.notch-clear.svelte-e8wg5b",
+            "div.history.page.serration-pad.svelte-e8wg5b.embedded",
+            "div.modal.svelte-1mzwsay.full",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "state_before": {
+            "editor": true,
+            "editor_display": "block",
+            "text": true,
+            "media": false,
+            "emoji": false,
+            "history": true,
+            "modal": true
+          }
+        },
+        "requests": [
+          {
+            "at": 1791442488913,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+            "served": null
+          },
+          {
+            "at": 1791442488936,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+            "served": null
+          },
+          {
+            "at": 1791442488936,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+            "served": null
+          },
+          {
+            "at": 1791442488960,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442489252,
+            "method": "GET",
+            "url": "/chunk/history/riguh_habuf",
+            "served": 200
+          },
+          {
+            "at": 1791442489254,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+            "served": null
+          }
+        ]
+      }
+    ],
+    "desk": [
+      {
+        "pass": "before",
+        "size": "desk",
+        "viewport": {
+          "w": 1280,
+          "h": 900
+        },
+        "touch": false,
+        "surface": "media",
+        "errors": [],
+        "world": {
+          "id": "riguh_habuf",
+          "view": {
+            "id": "riguh_habuf",
+            "props": {
+              "title": "Trip",
+              "parents": [
+                "nivid_barop"
+              ]
+            },
+            "body": "Pack socks\n",
+            "value_hash": "8811",
+            "owner": "john"
+          },
+          "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+          "steps": [
+            {
+              "n": 0,
+              "at": 1791442406,
+              "by": "nina",
+              "title": "Trip",
+              "bytes": 44,
+              "modified": 1
+            },
+            {
+              "n": 1,
+              "at": 1791441596,
+              "by": "john",
+              "title": "Trip",
+              "bytes": 31,
+              "modified": 2
+            },
+            {
+              "n": 2,
+              "at": 1791435296,
+              "by": "john",
+              "title": "Trip notes",
+              "bytes": 18,
+              "modified": 3
+            }
+          ],
+          "step_text": {
+            "0": "# Trip\n\nPack socks\n",
+            "1": "# Trip\n",
+            "2": "# Trip notes\n"
+          }
+        },
+        "page_errors_on_mount": [],
+        "probe": {
+          "which": "media",
+          "viewport": {
+            "w": 1280,
+            "h": 900,
+            "dpr": 1
+          },
+          "pose": {
+            "coarse": false,
+            "fine": true,
+            "hover": true,
+            "touch_mq": false
+          },
+          "x": {
+            "x": 1214,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 1278,
+            "bottom": 62,
+            "left": 1214,
+            "cx": 1246,
+            "cy": 30
+          },
+          "panel": {
+            "x": 348.8,
+            "y": 55.42,
+            "w": 582.39,
+            "h": 789.16,
+            "top": 55.42,
+            "right": 931.2,
+            "bottom": 844.58,
+            "left": 348.8,
+            "cx": 640,
+            "cy": 450
+          },
+          "panel_style": {
+            "padding": "36.4px",
+            "paddingTop": "36.4px",
+            "paddingRight": "36.4px",
+            "paddingBottom": "36.4px",
+            "paddingLeft": "36.4px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "head": {
+            "x": 385.2,
+            "y": 91.81,
+            "w": 509.61,
+            "h": 40.03,
+            "top": 91.81,
+            "right": 894.8,
+            "bottom": 131.84,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 111.83
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "relative"
+          },
+          "head_kids": [
+            {
+              "name": "button.icon.svelte-nqsvnp[title=\"Close\"]",
+              "x": 385.2,
+              "y": 91.81,
+              "w": 40.03,
+              "h": 40.03,
+              "top": 91.81,
+              "right": 425.23,
+              "bottom": 131.84,
+              "left": 385.2,
+              "cx": 405.21,
+              "cy": 111.83,
+              "hidden": false
+            },
+            {
+              "name": "h2.svelte-nqsvnp",
+              "x": 434.32,
+              "y": 98.45,
+              "w": 411.36,
+              "h": 26.75,
+              "top": 98.45,
+              "right": 845.68,
+              "bottom": 125.2,
+              "left": 434.32,
+              "cx": 640,
+              "cy": 111.83,
+              "hidden": false
+            },
+            {
+              "name": "button.icon.svelte-nqsvnp[title=\"Upload\"]",
+              "x": 854.77,
+              "y": 91.81,
+              "w": 40.03,
+              "h": 40.03,
+              "top": 91.81,
+              "right": 894.8,
+              "bottom": 131.84,
+              "left": 854.77,
+              "cx": 874.79,
+              "cy": 111.83,
+              "hidden": false
+            },
+            {
+              "name": "input.file.svelte-nqsvnp",
+              "x": 385.2,
+              "y": 98.83,
+              "w": 20,
+              "h": 20,
+              "top": 98.83,
+              "right": 405.2,
+              "bottom": 118.83,
+              "left": 385.2,
+              "cx": 395.2,
+              "cy": 108.83,
+              "hidden": false
+            }
+          ],
+          "x_centre_hit": "div.modal-background.svelte-1mzwsay",
+          "x_centre_in_panel": false,
+          "insert": {
+            "x": 807.4,
+            "y": 765.81,
+            "w": 87.41,
+            "h": 42.38,
+            "top": 765.81,
+            "right": 894.8,
+            "bottom": 808.19,
+            "left": 807.4,
+            "cx": 851.1,
+            "cy": 787
+          },
+          "acts": {
+            "x": 385.2,
+            "y": 754.81,
+            "w": 509.61,
+            "h": 53.38,
+            "top": 754.81,
+            "right": 894.8,
+            "bottom": 808.19,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 781.5
+          },
+          "hint": {
+            "x": 625.24,
+            "y": 776.17,
+            "w": 69.36,
+            "h": 21.66,
+            "top": 776.17,
+            "right": 694.6,
+            "bottom": 797.83,
+            "left": 625.24,
+            "cx": 659.92,
+            "cy": 787
+          },
+          "insert_label": "Insert",
+          "insert_disabled": true,
+          "counts": {
+            "cells": 0,
+            "tiles": 30,
+            "views": 3,
+            "steps": 0,
+            "emoji_tabs": 0,
+            "close_buttons": 1
+          },
+          "history_window_line": null,
+          "cancel": true,
+          "emoji_close": null,
+          "media_close": {
+            "x": 385.2,
+            "y": 91.81,
+            "w": 40.03,
+            "h": 40.03,
+            "top": 91.81,
+            "right": 425.23,
+            "bottom": 131.84,
+            "left": 385.2,
+            "cx": 405.21,
+            "cy": 111.83
+          },
+          "history_back": null,
+          "bar": null,
+          "bar_style": null,
+          "bar_kids": []
+        },
+        "padding": {
+          "panel": {
+            "x": 348.8,
+            "y": 55.42,
+            "w": 582.39,
+            "h": 789.16,
+            "top": 55.42,
+            "right": 931.2,
+            "bottom": 844.58,
+            "left": 348.8,
+            "cx": 640,
+            "cy": 450
+          },
+          "panel_style": {
+            "padding": "36.4px",
+            "paddingTop": "36.4px",
+            "paddingRight": "36.4px",
+            "paddingBottom": "36.4px",
+            "paddingLeft": "36.4px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "guest": {
+            "x": 385.2,
+            "y": 236.13,
+            "w": 509.61,
+            "h": 509.59,
+            "top": 236.13,
+            "right": 894.8,
+            "bottom": 745.72,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 490.92
+          },
+          "guest_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "grid",
+            "zIndex": "auto",
+            "position": "relative"
+          },
+          "guest_rect_inside_panel": {
+            "top": 180.7,
+            "right": 36.39,
+            "bottom": 98.86,
+            "left": 36.39
+          },
+          "head": {
+            "x": 385.2,
+            "y": 91.81,
+            "w": 509.61,
+            "h": 40.03,
+            "top": 91.81,
+            "right": 894.8,
+            "bottom": 131.84,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 111.83
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "relative"
+          }
+        },
+        "shot": "before-media-1280x900.png",
+        "insert_before": {
+          "disabled": true,
+          "label": "Insert"
+        },
+        "insert_after_tap": {
+          "disabled": false,
+          "label": "Insert 1",
+          "selected": 1
+        },
+        "tile_tapped": {
+          "x": 385.2,
+          "y": 236.13,
+          "w": 124.39,
+          "h": 124.5,
+          "top": 236.13,
+          "right": 509.59,
+          "bottom": 360.63,
+          "left": 385.2,
+          "cx": 447.39,
+          "cy": 298.38
+        },
+        "selected_after_untap": 0,
+        "berth": {
+          "derivation": "Chrome.svelte .corner: max(44px, var(--gear-notch-w|h, 0px)); Takeover default = bottom edge, centred",
+          "notch": {
+            "w_var": null,
+            "h_var": null
+          },
+          "rect": {
+            "left": 618,
+            "right": 662,
+            "top": 856,
+            "bottom": 900,
+            "w": 44,
+            "h": 44
+          }
+        },
+        "grid_end": {
+          "tiles": {
+            "x": 385.2,
+            "y": 236.13,
+            "w": 509.61,
+            "h": 509.59,
+            "top": 236.13,
+            "right": 894.8,
+            "bottom": 745.72,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 490.92
+          },
+          "tiles_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "grid",
+            "zIndex": "auto",
+            "position": "relative"
+          },
+          "scrollTop": 514,
+          "scrollHeight": 1024,
+          "clientHeight": 510,
+          "count": 30,
+          "last": {
+            "x": 513.59,
+            "y": 621.63,
+            "w": 124.41,
+            "h": 124.5,
+            "top": 621.63,
+            "right": 637.99,
+            "bottom": 746.13,
+            "left": 513.59,
+            "cx": 575.79,
+            "cy": 683.88
+          },
+          "last_name": "field_recording.flac",
+          "rows": 8
+        },
+        "grid_end_shot": "before-media-gridend-1280x900.png",
+        "tap": {
+          "surface": "media",
+          "hit_at_x_centre": "div.modal-background.svelte-1mzwsay",
+          "tap1": {
+            "state": {
+              "editor": true,
+              "editor_display": "block",
+              "text": true,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "path",
+            "navigated": []
+          },
+          "tap2": {
+            "state": {
+              "editor": false,
+              "editor_display": null,
+              "text": false,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "html",
+            "navigated": []
+          },
+          "x": {
+            "x": 1214,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 1278,
+            "bottom": 62,
+            "left": 1214,
+            "cx": 1246,
+            "cy": 30
+          },
+          "hit_chain": [
+            "div.modal-background.svelte-1mzwsay",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "under_x": [
+            "div.modal-background.svelte-1mzwsay",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "state_before": {
+            "editor": true,
+            "editor_display": "block",
+            "text": true,
+            "media": true,
+            "emoji": false,
+            "history": false,
+            "modal": true
+          }
+        },
+        "requests": [
+          {
+            "at": 1791442495708,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+            "served": null
+          },
+          {
+            "at": 1791442495969,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+            "served": null
+          },
+          {
+            "at": 1791442496039,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+            "served": null
+          },
+          {
+            "at": 1791442496762,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442497776,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442498918,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_zalat_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442498968,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_hofos_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499014,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_rukos_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499061,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_vodit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442499092,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dukag_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442499130,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kohuf_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442499148,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_zipan_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442499169,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_fohit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442499196,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kilop_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499224,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kinar_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499251,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_falut_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499275,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dogim_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499294,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_sohup_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499322,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_jagof_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499346,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_voham_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499381,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_gitug_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499403,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kotif_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499431,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dilol_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499453,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_bujod_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499487,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_nulog_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499509,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_bapir_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499528,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dusul_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499562,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_noduj_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499627,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_gavam_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499677,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_nonin_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499679,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_kudan_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499680,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_nisum_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442499681,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dozir_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+            "served": 200
+          },
+          {
+            "at": 1791442499691,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_ranat_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442504995,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_zutuz_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442504997,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_dupip_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505000,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_gonit_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505018,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_numad_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505030,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_vuliv_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505036,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_takig_ranat_ranat?type=image/webp&max=125_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505043,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_norup_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505048,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_fidak_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505053,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_lumud_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505056,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_vojot_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505058,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_tutij_ranat_ranat?type=image/webp&max=500_2",
+            "served": 200
+          },
+          {
+            "at": 1791442505062,
+            "method": "GET",
+            "url": "/kurji/kurji/ranat_jafot_ranat_ranat?type=image%2Fwebp&max=500_2",
+            "served": 200
+          }
+        ]
+      },
+      {
+        "pass": "before",
+        "size": "desk",
+        "viewport": {
+          "w": 1280,
+          "h": 900
+        },
+        "touch": false,
+        "surface": "emoji",
+        "errors": [],
+        "world": {
+          "id": "riguh_habuf",
+          "view": {
+            "id": "riguh_habuf",
+            "props": {
+              "title": "Trip",
+              "parents": [
+                "nivid_barop"
+              ]
+            },
+            "body": "Pack socks\n",
+            "value_hash": "8811",
+            "owner": "john"
+          },
+          "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+          "steps": [
+            {
+              "n": 0,
+              "at": 1791442417,
+              "by": "nina",
+              "title": "Trip",
+              "bytes": 44,
+              "modified": 1
+            },
+            {
+              "n": 1,
+              "at": 1791441607,
+              "by": "john",
+              "title": "Trip",
+              "bytes": 31,
+              "modified": 2
+            },
+            {
+              "n": 2,
+              "at": 1791435307,
+              "by": "john",
+              "title": "Trip notes",
+              "bytes": 18,
+              "modified": 3
+            }
+          ],
+          "step_text": {
+            "0": "# Trip\n\nPack socks\n",
+            "1": "# Trip\n",
+            "2": "# Trip notes\n"
+          }
+        },
+        "page_errors_on_mount": [],
+        "probe": {
+          "which": "emoji",
+          "viewport": {
+            "w": 1280,
+            "h": 900,
+            "dpr": 1
+          },
+          "pose": {
+            "coarse": false,
+            "fine": true,
+            "hover": true,
+            "touch_mq": false
+          },
+          "x": {
+            "x": 1214,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 1278,
+            "bottom": 62,
+            "left": 1214,
+            "cx": 1246,
+            "cy": 30
+          },
+          "panel": {
+            "x": 348.8,
+            "y": 36.41,
+            "w": 582.39,
+            "h": 827.19,
+            "top": 36.41,
+            "right": 931.2,
+            "bottom": 863.59,
+            "left": 348.8,
+            "cx": 640,
+            "cy": 450
+          },
+          "panel_style": {
+            "padding": "36.4px",
+            "paddingTop": "36.4px",
+            "paddingRight": "36.4px",
+            "paddingBottom": "36.4px",
+            "paddingLeft": "36.4px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "head": {
+            "x": 385.2,
+            "y": 72.8,
+            "w": 509.61,
+            "h": 44,
+            "top": 72.8,
+            "right": 894.8,
+            "bottom": 116.8,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 94.8
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "head_kids": [
+            {
+              "name": "input.svelte-d33e19",
+              "x": 385.2,
+              "y": 72.8,
+              "w": 464.22,
+              "h": 44,
+              "top": 72.8,
+              "right": 849.41,
+              "bottom": 116.8,
+              "left": 385.2,
+              "cx": 617.3,
+              "cy": 94.8,
+              "hidden": false
+            },
+            {
+              "name": "button.close.svelte-d33e19",
+              "x": 858.51,
+              "y": 79.25,
+              "w": 36.3,
+              "h": 31.09,
+              "top": 79.25,
+              "right": 894.8,
+              "bottom": 110.34,
+              "left": 858.51,
+              "cx": 876.66,
+              "cy": 94.8,
+              "hidden": false
+            }
+          ],
+          "x_centre_hit": "div.modal-background.svelte-1mzwsay",
+          "x_centre_in_panel": false,
+          "insert": null,
+          "acts": null,
+          "hint": null,
+          "insert_label": null,
+          "insert_disabled": null,
+          "counts": {
+            "cells": 166,
+            "tiles": 0,
+            "views": 0,
+            "steps": 0,
+            "emoji_tabs": 9,
+            "close_buttons": 2
+          },
+          "history_window_line": null,
+          "cancel": false,
+          "emoji_close": {
+            "x": 858.51,
+            "y": 79.25,
+            "w": 36.3,
+            "h": 31.09,
+            "top": 79.25,
+            "right": 894.8,
+            "bottom": 110.34,
+            "left": 858.51,
+            "cx": 876.66,
+            "cy": 94.8
+          },
+          "media_close": null,
+          "history_back": null,
+          "bar": {
+            "x": 385.2,
+            "y": 72.8,
+            "w": 509.61,
+            "h": 44,
+            "top": 72.8,
+            "right": 894.8,
+            "bottom": 116.8,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 94.8
+          },
+          "bar_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "bar_kids": [
+            {
+              "name": "input.svelte-d33e19",
+              "x": 385.2,
+              "y": 72.8,
+              "w": 464.22,
+              "h": 44,
+              "top": 72.8,
+              "right": 849.41,
+              "bottom": 116.8,
+              "left": 385.2,
+              "cx": 617.3,
+              "cy": 94.8,
+              "hidden": false
+            },
+            {
+              "name": "button.close.svelte-d33e19",
+              "x": 858.51,
+              "y": 79.25,
+              "w": 36.3,
+              "h": 31.09,
+              "top": 79.25,
+              "right": 894.8,
+              "bottom": 110.34,
+              "left": 858.51,
+              "cx": 876.66,
+              "cy": 94.8,
+              "hidden": false
+            }
+          ]
+        },
+        "padding": {
+          "panel": {
+            "x": 348.8,
+            "y": 36.41,
+            "w": 582.39,
+            "h": 827.19,
+            "top": 36.41,
+            "right": 931.2,
+            "bottom": 863.59,
+            "left": 348.8,
+            "cx": 640,
+            "cy": 450
+          },
+          "panel_style": {
+            "padding": "36.4px",
+            "paddingTop": "36.4px",
+            "paddingRight": "36.4px",
+            "paddingBottom": "36.4px",
+            "paddingLeft": "36.4px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "guest": {
+            "x": 385.2,
+            "y": 183.33,
+            "w": 509.61,
+            "h": 1079.08,
+            "top": 183.33,
+            "right": 894.8,
+            "bottom": 1262.41,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 722.87
+          },
+          "guest_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "grid",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "guest_rect_inside_panel": {
+            "top": 146.92,
+            "right": 36.39,
+            "bottom": -398.81,
+            "left": 36.39
+          },
+          "head": {
+            "x": 385.2,
+            "y": 72.8,
+            "w": 509.61,
+            "h": 44,
+            "top": 72.8,
+            "right": 894.8,
+            "bottom": 116.8,
+            "left": 385.2,
+            "cx": 640,
+            "cy": 94.8
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          }
+        },
+        "shot": "before-emoji-1280x900.png",
+        "tap": {
+          "surface": "emoji",
+          "hit_at_x_centre": "div.modal-background.svelte-1mzwsay",
+          "tap1": {
+            "state": {
+              "editor": true,
+              "editor_display": "block",
+              "text": true,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "path",
+            "navigated": []
+          },
+          "tap2": {
+            "state": {
+              "editor": false,
+              "editor_display": null,
+              "text": false,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "html",
+            "navigated": []
+          },
+          "x": {
+            "x": 1214,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 1278,
+            "bottom": 62,
+            "left": 1214,
+            "cx": 1246,
+            "cy": 30
+          },
+          "hit_chain": [
+            "div.modal-background.svelte-1mzwsay",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "under_x": [
+            "div.modal-background.svelte-1mzwsay",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "state_before": {
+            "editor": true,
+            "editor_display": "block",
+            "text": true,
+            "media": false,
+            "emoji": true,
+            "history": false,
+            "modal": true
+          }
+        },
+        "requests": [
+          {
+            "at": 1791442507103,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+            "served": null
+          },
+          {
+            "at": 1791442507363,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+            "served": null
+          },
+          {
+            "at": 1791442507372,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+            "served": null
+          },
+          {
+            "at": 1791442507488,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442508123,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/emoji_index2.ba6c2796.db",
+            "served": null
+          },
+          {
+            "at": 1791442508138,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442508153,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/emojis.6930fd60.js",
+            "served": null
+          },
+          {
+            "at": 1791442508626,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.9.cdbff0a0.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442508657,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.2.63e22453.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442508784,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.8.831af87d.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442508960,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.7.75f7a511.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442509042,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.6.1d695a62.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442509094,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.5.0958b3c0.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442509097,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.3.5e182b04.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442509152,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/NotoColorEmoji.4.0424961f.woff2",
+            "served": null
+          }
+        ]
+      },
+      {
+        "pass": "before",
+        "size": "desk",
+        "viewport": {
+          "w": 1280,
+          "h": 900
+        },
+        "touch": false,
+        "surface": "history",
+        "errors": [],
+        "world": {
+          "id": "riguh_habuf",
+          "view": {
+            "id": "riguh_habuf",
+            "props": {
+              "title": "Trip",
+              "parents": [
+                "nivid_barop"
+              ]
+            },
+            "body": "Pack socks\n",
+            "value_hash": "8811",
+            "owner": "john"
+          },
+          "value": "# Trip\n\nPack socks\n\nid: tikat_furim\nparents: nivid_barop\nshare: public read\n",
+          "steps": [
+            {
+              "n": 0,
+              "at": 1791442422,
+              "by": "nina",
+              "title": "Trip",
+              "bytes": 44,
+              "modified": 1
+            },
+            {
+              "n": 1,
+              "at": 1791441612,
+              "by": "john",
+              "title": "Trip",
+              "bytes": 31,
+              "modified": 2
+            },
+            {
+              "n": 2,
+              "at": 1791435312,
+              "by": "john",
+              "title": "Trip notes",
+              "bytes": 18,
+              "modified": 3
+            }
+          ],
+          "step_text": {
+            "0": "# Trip\n\nPack socks\n",
+            "1": "# Trip\n",
+            "2": "# Trip notes\n"
+          }
+        },
+        "page_errors_on_mount": [],
+        "probe": {
+          "which": "history",
+          "viewport": {
+            "w": 1280,
+            "h": 900,
+            "dpr": 1
+          },
+          "pose": {
+            "coarse": false,
+            "fine": true,
+            "hover": true,
+            "touch_mq": false
+          },
+          "x": {
+            "x": 1214,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 1278,
+            "bottom": 62,
+            "left": 1214,
+            "cx": 1246,
+            "cy": 30
+          },
+          "panel": {
+            "x": 9.09,
+            "y": 9.09,
+            "w": 630.91,
+            "h": 881.81,
+            "top": 9.09,
+            "right": 640,
+            "bottom": 890.91,
+            "left": 9.09,
+            "cx": 324.55,
+            "cy": 450
+          },
+          "panel_style": {
+            "padding": "36.4px",
+            "paddingTop": "36.4px",
+            "paddingRight": "36.4px",
+            "paddingBottom": "36.4px",
+            "paddingLeft": "36.4px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "head": {
+            "x": 63.67,
+            "y": 63.67,
+            "w": 521.75,
+            "h": 38.2,
+            "top": 63.67,
+            "right": 585.42,
+            "bottom": 101.88,
+            "left": 63.67,
+            "cx": 324.55,
+            "cy": 82.77
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "head_kids": [
+            {
+              "name": "button.back.svelte-e8wg5b[title=\"Back to the note\"]",
+              "x": 63.67,
+              "y": 64.58,
+              "w": 36.39,
+              "h": 36.39,
+              "top": 64.58,
+              "right": 100.06,
+              "bottom": 100.97,
+              "left": 63.67,
+              "cx": 81.87,
+              "cy": 82.77,
+              "hidden": false
+            },
+            {
+              "name": "h2.svelte-e8wg5b",
+              "x": 109.16,
+              "y": 63.67,
+              "w": 144.66,
+              "h": 38.2,
+              "top": 63.67,
+              "right": 253.81,
+              "bottom": 101.88,
+              "left": 109.16,
+              "cx": 181.48,
+              "cy": 82.77,
+              "hidden": false
+            }
+          ],
+          "x_centre_hit": "path",
+          "x_centre_in_panel": false,
+          "insert": null,
+          "acts": null,
+          "hint": null,
+          "insert_label": null,
+          "insert_disabled": null,
+          "counts": {
+            "cells": 0,
+            "tiles": 0,
+            "views": 0,
+            "steps": 3,
+            "emoji_tabs": 0,
+            "close_buttons": 1
+          },
+          "history_window_line": "Trip",
+          "cancel": false,
+          "emoji_close": null,
+          "media_close": null,
+          "history_back": {
+            "x": 63.67,
+            "y": 64.58,
+            "w": 36.39,
+            "h": 36.39,
+            "top": 64.58,
+            "right": 100.06,
+            "bottom": 100.97,
+            "left": 63.67,
+            "cx": 81.87,
+            "cy": 82.77
+          },
+          "bar": null,
+          "bar_style": null,
+          "bar_kids": [],
+          "guest": {
+            "x": 45.48,
+            "y": 45.48,
+            "w": 558.13,
+            "h": 809.03,
+            "top": 45.48,
+            "right": 603.61,
+            "bottom": 854.52,
+            "left": 45.48,
+            "cx": 324.55,
+            "cy": 450
+          },
+          "guest_style": {
+            "padding": "18.2px",
+            "paddingTop": "18.2px",
+            "paddingRight": "18.2px",
+            "paddingBottom": "18.2px",
+            "paddingLeft": "18.2px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "static"
+          }
+        },
+        "padding": {
+          "panel": {
+            "x": 9.09,
+            "y": 9.09,
+            "w": 630.91,
+            "h": 881.81,
+            "top": 9.09,
+            "right": 640,
+            "bottom": 890.91,
+            "left": 9.09,
+            "cx": 324.55,
+            "cy": 450
+          },
+          "panel_style": {
+            "padding": "36.4px",
+            "paddingTop": "36.4px",
+            "paddingRight": "36.4px",
+            "paddingBottom": "36.4px",
+            "paddingLeft": "36.4px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "fixed"
+          },
+          "guest": {
+            "x": 45.48,
+            "y": 45.48,
+            "w": 558.13,
+            "h": 809.03,
+            "top": 45.48,
+            "right": 603.61,
+            "bottom": 854.52,
+            "left": 45.48,
+            "cx": 324.55,
+            "cy": 450
+          },
+          "guest_style": {
+            "padding": "18.2px",
+            "paddingTop": "18.2px",
+            "paddingRight": "18.2px",
+            "paddingBottom": "18.2px",
+            "paddingLeft": "18.2px",
+            "display": "block",
+            "zIndex": "auto",
+            "position": "static"
+          },
+          "guest_rect_inside_panel": {
+            "top": 36.39,
+            "right": 36.39,
+            "bottom": 36.39,
+            "left": 36.39
+          },
+          "head": {
+            "x": 63.67,
+            "y": 63.67,
+            "w": 521.75,
+            "h": 38.2,
+            "top": 63.67,
+            "right": 585.42,
+            "bottom": 101.88,
+            "left": 63.67,
+            "cx": 324.55,
+            "cy": 82.77
+          },
+          "head_style": {
+            "padding": "0px",
+            "paddingTop": "0px",
+            "paddingRight": "0px",
+            "paddingBottom": "0px",
+            "paddingLeft": "0px",
+            "display": "flex",
+            "zIndex": "auto",
+            "position": "static"
+          }
+        },
+        "shot": "before-history-1280x900.png",
+        "tap": {
+          "surface": "history",
+          "hit_at_x_centre": "path",
+          "tap1": {
+            "state": {
+              "editor": true,
+              "editor_display": "block",
+              "text": true,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "path",
+            "navigated": []
+          },
+          "tap2": {
+            "state": {
+              "editor": false,
+              "editor_display": null,
+              "text": false,
+              "media": false,
+              "emoji": false,
+              "history": false,
+              "modal": false
+            },
+            "at": "html",
+            "navigated": []
+          },
+          "x": {
+            "x": 1214,
+            "y": -2,
+            "w": 64,
+            "h": 64,
+            "top": -2,
+            "right": 1278,
+            "bottom": 62,
+            "left": 1214,
+            "cx": 1246,
+            "cy": 30
+          },
+          "hit_chain": [
+            "path",
+            "svg",
+            "button.close.icon.svelte-16benzg[title=\"Close\"]",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "under_x": [
+            "div.modal-background.svelte-1mzwsay",
+            "div.container.svelte-16benzg",
+            "div"
+          ],
+          "state_before": {
+            "editor": true,
+            "editor_display": "block",
+            "text": true,
+            "media": false,
+            "emoji": false,
+            "history": true,
+            "modal": true
+          }
+        },
+        "requests": [
+          {
+            "at": 1791442512607,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.html",
+            "served": null
+          },
+          {
+            "at": 1791442512676,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.07dac2b4.css",
+            "served": null
+          },
+          {
+            "at": 1791442512690,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/entry.45a659b4.js",
+            "served": null
+          },
+          {
+            "at": 1791442512787,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/MonaspaceKrypton.d455b9ec.woff2",
+            "served": null
+          },
+          {
+            "at": 1791442513250,
+            "method": "GET",
+            "url": "/chunk/history/riguh_habuf",
+            "served": 200
+          },
+          {
+            "at": 1791442513356,
+            "method": "GET",
+            "url": "/home/rubend/p/talebox/.mush/wt/363/.tmp/x363/before/web/apps/chunk/__harness__/dist/OpenSans.331ca562.woff2",
+            "served": null
+          }
+        ]
+      }
+    ]
+  },
+  "errors": []
+}

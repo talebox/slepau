@@ -201,13 +201,10 @@
 	 * The inspection era's 600 is over: the launcher is a door, and the rack —
 	 * home's way back — should be under the thumb quickly.
 	 *
-	 * 1200 → 2400, and the clamp with it: the owner asked for *the corner gear
-	 * hiding so the inset gear shows up* to be faster, and the cross-fade alone
-	 * (`FADE`) was not what he watched — the flight is where the gear leaves the
-	 * corner and appears on the rack, so **the trip is what he named**. Halved
-	 * end to end; the floor keeps a short hop from being a cut and the ceiling
-	 * keeps a long one from dragging. */
-	const SPEED = 2400;
+	 * **2400 was tried and taken back** (the owner, 2026-10-08): the trip is
+	 * 1200 again, while `dur_of`'s clamp and `FADE` keep exactly what the halving
+	 * (`03ceae7d`) gave them — only this number moved. */
+	const SPEED = 1200;
 	/** how long a mount that never announces may hold the screen, s */
 	const LOST = 4;
 	const frac = (x) => ((x % 1) + 1) % 1;

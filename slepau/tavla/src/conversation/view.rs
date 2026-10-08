@@ -24,7 +24,11 @@
 use common::{knobs, models};
 use serde::Serialize;
 
-use super::{list_conversations, spine::Owned, tree::ConversationTree};
+use super::{
+	list_conversations,
+	spine::Owned,
+	tree::{ConversationNode, ConversationTree},
+};
 use crate::types::{Message, Role, truncate_preview};
 
 /// How many characters of the first message make the sidebar title.
@@ -1160,66 +1164,100 @@ const SNIPPET_AFTER: usize = 110;
 /// The member's own conversations that hold `q`, newest first, at most
 /// [`SEARCH_LIMIT`] rows.
 ///
-/// Plain substring, case-folded both sides — the house's taste
-/// (`slepau/kurji/src/socket.rs` folds the same way) — over the title and
-/// over the words on the visible path. Thinking is not searched and neither
-/// are tool results: copy and search see the words the model *said*
-/// (`docs/tavla_sync.md`, Thinking). Indexed retrieval — lanli's embedding
-/// space, `docs/anchor.md`'s "tavla retrieval" — is the seam this leaves
-/// open.
+/// **The house's one matching rule** — `common::search`, mirrored in the
+/// browser by `web/common/utils/match.js`: `q` is lowercased and cut on
+/// every char that is not a letter or a digit, and a field holds it when
+/// **every** word of `q` starts a word of the field, case-folded. So `lake`
+/// finds "the lakes", `ake` finds nothing, `stale wrong` needs both words,
+/// nothing but punctuation is nothing to look for, and `café` does not find
+/// `cafe` (accents are not folded — folding them would merge two rooms into
+/// one answer). Never a substring, and never a pattern the caller typed.
+///
+/// A chat whose **name** holds the words ranks above one that only says
+/// them, stable over the drawer's own newest-first order. A chat is one
+/// text — its name and the words it says together — so two words need not
+/// share a field. Thinking is not searched and neither are tool results:
+/// copy and search see the words the model *said* (`docs/tavla_sync.md`,
+/// Thinking). Indexed retrieval — lanli's embedding space,
+/// `docs/anchor.md`'s "tavla retrieval" — is the seam this leaves open.
 ///
 /// Every path in here is the caller's own directory: a member searching
 /// reaches `conversations/<member>/` and nothing beside it.
 pub fn search(user: &str, q: &str) -> Vec<Hit> {
-	let q = q.trim();
-	if q.is_empty() {
+	let words = common::search::words(q);
+	if words.is_empty() {
 		return Vec::new();
 	}
-	list_conversations(user)
+	let mut rows: Vec<(bool, Hit)> = list_conversations(user)
 		.iter()
-		.filter_map(|tree| hit(tree, q))
+		.filter_map(|tree| hit(tree, &words))
+		.collect();
+	// A title hit first, then the drawer's own order within each half.
+	rows.sort_by_key(|(in_title, _)| !*in_title);
+	rows
+		.into_iter()
 		.take(SEARCH_LIMIT)
+		.map(|(_, row)| row)
 		.collect()
 }
 
-/// One conversation's row, or `None` when `q` is nowhere in it.
-fn hit(tree: &ConversationTree, q: &str) -> Option<Hit> {
+/// One conversation's row, and whether its *name* held the words (the half
+/// [`search`] ranks by) — `None` when `words` is nowhere in it. **A chat is
+/// one text** — its name and the words on its visible path together — so
+/// every word lands somewhere in the chat, not necessarily in the same
+/// message; the row's excerpt points at the first message that says one of
+/// the words. A name a person gave the room is a match on its own: the
+/// sidebar names things so they can be found again.
+fn hit(tree: &ConversationTree, words: &[String]) -> Option<(bool, Hit)> {
 	let title = title(tree);
-	let matched = visible_path(tree, None)
+	let in_title = common::search::holds(&title, words);
+	// The words the person and the model said on the visible path, each
+	// message whole so the row's excerpt can point at one.
+	let spoken: Vec<&ConversationNode> = visible_path(tree, None)
 		.into_iter()
 		.map(|i| &tree.nodes[i])
-		.find(|node| {
+		.filter(|node| {
 			matches!(node.message.role, Role::User | Role::Assistant)
-				&& node
-					.message
-					.content
-					.as_deref()
-					.is_some_and(|c| find_fold(c, q).is_some())
-		});
-	let snippet = matched
-		.and_then(|node| node.message.content.as_deref())
-		.map(|c| excerpt(c, q))
-		.unwrap_or_default();
-	// A name a person gave the room is a match on its own — the sidebar
-	// names things so they can be found again.
-	if snippet.is_empty() && find_fold(&title, q).is_none() {
+				&& node.message.content.is_some()
+		})
+		.collect();
+	// One word against one field is `holds`' own unit; a word lands if the
+	// name or some message starts it.
+	let said =
+		|field: &str, word: &String| common::search::holds(field, std::slice::from_ref(word));
+	let message_says = |node: &ConversationNode, word: &String| {
+		said(node.message.content.as_deref().unwrap_or_default(), word)
+	};
+	if !words.iter().all(|word| {
+		said(&title, word) || spoken.iter().copied().any(|n| message_says(n, word))
+	}) {
 		return None;
 	}
-	Some(Hit {
+	// The message the excerpt points at: the first that says a word of the
+	// query. A chat whose words are only in its name keeps no excerpt — the
+	// name is the where then.
+	let matched = spoken
+		.iter()
+		.copied()
+		.find(|node| words.iter().any(|word| message_says(node, word)));
+	Some((in_title, Hit {
 		id: tree.id.clone(),
 		title,
-		snippet,
-		// When the matched message was said; a title-only match is dated by
-		// the conversation's own last word.
+		snippet: matched
+			.and_then(|node| node.message.content.as_deref())
+			.map(|content| excerpt(content, words))
+			.unwrap_or_default(),
+		// When that message was said; a title-only match is dated by the
+		// conversation's own last word.
 		at: matched.map_or(tree.metrics.last_seen, |node| node.timestamp),
-	})
+	}))
 }
 
 /// A search excerpt: one line, [`SNIPPET_BEFORE`] characters of run-up and
-/// [`SNIPPET_AFTER`] after the first match, `…` where it was cut.
-fn excerpt(content: &str, q: &str) -> String {
+/// [`SNIPPET_AFTER`] after the first matched word, `…` where it was cut.
+fn excerpt(content: &str, words: &[String]) -> String {
 	let flat = content.replace('\n', " ");
-	let Some((start, end)) = find_fold(&flat, q) else {
+	let Some((start, end)) = first_match(&flat, words) else {
 		return truncate_preview(&flat, SNIPPET_AFTER);
 	};
 	let head = floor_boundary(&flat, start.saturating_sub(SNIPPET_BEFORE));
@@ -1232,38 +1270,64 @@ fn excerpt(content: &str, q: &str) -> String {
 	)
 }
 
-/// A string as search compares it: per-char lowercase, so every byte of the
-/// fold belongs to exactly one char of the original and a match can be cut
-/// back out of the text a person reads.
-fn fold(s: &str) -> String { s.chars().flat_map(char::to_lowercase).collect() }
+/// The span, in `text`'s own bytes, of the first word that starts with one
+/// of `words` — the match [`common::search::holds`] made, in the text a row
+/// will show. `None` when no word of the text starts with any of them.
+fn first_match(text: &str, words: &[String]) -> Option<(usize, usize)> {
+	let folded = fold(text);
+	let (from, to) = matched_word(&folded, words)?;
+	span_of_fold(text, from, to)
+}
 
-/// Where `q` sits in `text`, case-folded; `None` when it isn't there. The
-/// span comes back in `text`'s own bytes, so it can frame a snippet.
-fn find_fold(text: &str, q: &str) -> Option<(usize, usize)> {
-	let needle = fold(q);
-	if needle.is_empty() {
-		return None;
+/// The first word of an already-folded field that starts with one of
+/// `words`, as a span of the fold's own bytes.
+fn matched_word(folded: &str, words: &[String]) -> Option<(usize, usize)> {
+	let mut open: Option<usize> = None;
+	// A separator past the end, so the field's last word closes like any
+	// other.
+	for (i, c) in folded
+		.char_indices()
+		.chain(std::iter::once((folded.len(), ' ')))
+	{
+		if c.is_alphanumeric() {
+			open.get_or_insert(i);
+			continue;
+		}
+		let Some(from) = open.take() else { continue };
+		if let Some(w) = words
+			.iter()
+			.find(|w| folded[from..i].starts_with(w.as_str()))
+		{
+			return Some((from, from + w.len()));
+		}
 	}
-	let hay = fold(text);
-	let at = hay.find(&needle)?;
-	let ends = at + needle.len();
+	None
+}
+
+/// Where the fold's byte span `[from, to)` sits in `text`'s own bytes.
+fn span_of_fold(text: &str, from: usize, to: usize) -> Option<(usize, usize)> {
 	// Walk the original and its fold together — one step per char — so the
 	// folded span lands back on the text the row will show.
 	let mut folded = 0usize;
 	let mut start = None;
 	let mut end = text.len();
 	for (i, c) in text.char_indices() {
-		if folded >= ends {
+		if folded >= to {
 			end = i;
 			break;
 		}
-		if start.is_none() && folded >= at {
+		if start.is_none() && folded >= from {
 			start = Some(i);
 		}
 		folded += c.to_lowercase().map(char::len_utf8).sum::<usize>();
 	}
 	Some((start?, end))
 }
+
+/// A string as search compares it: per-char lowercase, so every byte of the
+/// fold belongs to exactly one char of the original and a match can be cut
+/// back out of the text a person reads.
+fn fold(s: &str) -> String { s.chars().flat_map(char::to_lowercase).collect() }
 
 /// The largest char boundary at or before `at`.
 fn floor_boundary(s: &str, at: usize) -> usize {
@@ -2013,10 +2077,16 @@ mod tests {
 
 	// ── Search: the words a person said, folded (docs/tavla.md §3) ────────
 
+	/// The row a conversation answers `q` with, or `None` — what [`search`]
+	/// asks of every tree it walks.
+	fn one(t: &ConversationTree, q: &str) -> Option<Hit> {
+		hit(t, &common::search::words(q)).map(|(_, row)| row)
+	}
+
 	#[test]
 	fn a_search_finds_the_words_said_whatever_the_case() {
 		let t = tree();
-		let row = hit(&t, "LAKE").expect("the first question says lake");
+		let row = one(&t, "LAKE").expect("the first question says lake");
 		assert_eq!(row.id, "view_test");
 		assert_eq!(row.title, "find the lake photo please");
 		assert!(row.snippet.contains("lake photo"), "{}", row.snippet);
@@ -2024,11 +2094,11 @@ mod tests {
 
 		// The answer's own words are searched the same way, and the excerpt
 		// comes from the node the match is in.
-		let row = hit(&t, "found").expect("the answer says Found");
+		let row = one(&t, "found").expect("the answer says Found");
 		assert!(row.snippet.contains("Found it"), "{}", row.snippet);
 		assert_eq!(row.at, t.nodes[3].timestamp);
 
-		assert!(hit(&t, "zeppelin").is_none(), "nothing said that");
+		assert!(one(&t, "zeppelin").is_none(), "nothing said that");
 	}
 
 	#[test]
@@ -2042,7 +2112,7 @@ mod tests {
 		// The head is the thread the chat shows; the branch stays in the tree.
 		t.set_head(Some(5));
 		assert!(
-			hit(&t, "zeppelin").is_none(),
+			one(&t, "zeppelin").is_none(),
 			"a branch off the head is not what the conversation says"
 		);
 
@@ -2054,11 +2124,11 @@ mod tests {
 			Message::assistant(Some("yes".into()))
 				.with_reasoning(Some("consider the zeppelin".into())),
 		);
-		assert!(hit(&t, "zeppelin").is_none(), "search sees what was said");
+		assert!(one(&t, "zeppelin").is_none(), "search sees what was said");
 
 		// A tool result is a machine's words, not the model's.
 		assert!(
-			hit(&tree(), "[1]").is_none(),
+			one(&tree(), "[1]").is_none(),
 			"tool results are not searched"
 		);
 	}
@@ -2068,10 +2138,79 @@ mod tests {
 		let mut t = tree();
 		t.metrics.title = Some("Groceries".into());
 		t.metrics.last_seen = 42;
-		let row = hit(&t, "grocer").expect("the title is the room's name");
+		let row = one(&t, "grocer").expect("the title is the room's name");
 		assert_eq!(row.title, "Groceries");
 		assert_eq!(row.snippet, "", "the title is the excerpt then");
 		assert_eq!(row.at, 42, "a title-only match is dated by the last word");
+	}
+
+	/// **A chat is one text** — its name and the words it says together — so
+	/// two words need not share a field: `lake` in the name and `photo` in a
+	/// message still hold the chat, and the excerpt points at the message.
+	#[test]
+	fn a_chat_reads_as_one_text() {
+		let mut t = ConversationTree::new("view_one_text".into(), ClientMetrics::default());
+		t.metrics.title = Some("Lake house".into());
+		t.metrics.last_seen = 7;
+		let n = t.add_node(None, Message::user("a photo of the porch"));
+		t.nodes[n].author = "me".into();
+
+		let row = one(&t, "lake photo").expect("the name says lake, the message says photo");
+		assert_eq!(row.title, "Lake house");
+		assert!(row.snippet.contains("photo"), "{}", row.snippet);
+
+		// Both in the name: no excerpt needed — the name is the where.
+		assert_eq!(
+			one(&t, "lake house").expect("the name holds both").snippet,
+			""
+		);
+
+		// A word said nowhere still holds nothing.
+		assert!(one(&t, "lake zeppelin").is_none());
+	}
+
+	/// **A room named for the words ranks above one that only says them**, and
+	/// a fragment mid-word is not a word — the two halves of the rule a chat
+	/// row is picked by.
+	#[test]
+	fn a_search_ranks_the_name_and_never_a_fragment() {
+		common::test_env::own_home();
+		let me = "view_search_ranker";
+		let dir = crate::config::data_dir().join("conversations").join(me);
+		let _ = std::fs::remove_dir_all(&dir);
+		// The chat that is *named* for it, and the one that only says it —
+		// the second is the newer, so the drawer lists the body hit first
+		// and the rank has to move it down.
+		let named = crate::conversation::u32_to_proquint(0x5EA4_C0DE);
+		let said = crate::conversation::u32_to_proquint(0x5EA4_C0DF);
+
+		let mut tree = ConversationTree::new(named.clone(), ClientMetrics::default());
+		tree.metrics.title = Some("Lake house".into());
+		tree.metrics.last_seen = 10;
+		let n = tree.add_node(None, Message::user("what did we decide"));
+		tree.nodes[n].author = me.into();
+		crate::conversation::save_conversation(None, me, &mut tree).unwrap();
+
+		let mut tree = ConversationTree::new(said.clone(), ClientMetrics::default());
+		// A name of its own that holds neither word: only the message says
+		// them, so this chat is the body half of the rule.
+		tree.metrics.title = Some("Groceries".into());
+		tree.metrics.last_seen = 20;
+		let n = tree.add_node(None, Message::user("bring the lake map"));
+		tree.nodes[n].author = me.into();
+		crate::conversation::save_conversation(None, me, &mut tree).unwrap();
+
+		let rows = search(me, "lake");
+		assert_eq!(rows.len(), 2, "{rows:?}");
+		assert_eq!(rows[0].id, named, "the name it was given ranks first");
+		assert_eq!(rows[0].snippet, "", "the title is the excerpt then");
+		assert_eq!(rows[1].id, said);
+		assert!(rows[1].snippet.contains("lake"), "{}", rows[1].snippet);
+
+		// `ake` starts in the middle of `lake`, so it is no word at all.
+		assert!(search(me, "ake").is_empty());
+
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]
@@ -2081,31 +2220,36 @@ mod tests {
 			"x".repeat(80),
 			"y".repeat(120)
 		);
-		let out = excerpt(&content, "LAKE");
+		let out = excerpt(&content, &common::search::words("LAKE"));
 		assert!(!out.contains('\n'), "a row is one line: {out}");
 		assert!(out.contains("the lake photo"), "{out}");
 		assert!(out.starts_with('…') && out.ends_with('…'), "{out}");
 
 		// A match near the start keeps its head; one near the end keeps its tail.
-		let out = excerpt("the lake photo\nand more", "lake");
+		let out = excerpt("the lake photo\nand more", &common::search::words("lake"));
 		assert_eq!(out, "the lake photo and more");
-		let out = excerpt(&format!("lake {}", "y".repeat(200)), "lake");
+		let out = excerpt(
+			&format!("lake {}", "y".repeat(200)),
+			&common::search::words("lake"),
+		);
 		assert!(out.starts_with("lake ") && out.ends_with('…'), "{out}");
 	}
 
 	/// The fold is per char, so a match can be cut back out of the original —
 	/// including a char whose lowercase is a different length ('İ' folds to
-	/// two chars, one of them combining).
+	/// two chars, one of them combining, and the span is the one char).
 	#[test]
 	fn a_match_is_found_on_a_char_boundary_whatever_the_script() {
-		let (start, end) = find_fold("İstanbul", "stan").expect("stan is in İstanbul");
-		assert_eq!(&"İstanbul"[start..end], "stan");
+		let (start, end) = first_match("İstanbul'da", &common::search::words("İstanbul"))
+			.expect("its own words");
+		assert_eq!(&"İstanbul'da"[start..end], "İ", "the char, whole");
 
-		let (start, end) = find_fold("un café très fort", "CAFÉ").expect("folded");
+		let (start, end) =
+			first_match("un café très fort", &common::search::words("CAFÉ")).expect("folded");
 		assert_eq!(&"un café très fort"[start..end], "café");
 
-		assert!(find_fold("un café", "").is_none(), "nothing to look for");
-		assert!(find_fold("", "café").is_none());
+		assert!(first_match("un café", &[]).is_none(), "nothing to look for");
+		assert!(first_match("", &common::search::words("café")).is_none());
 	}
 
 	// ── The window: one page around a key (recon §5, §6) ──────────────────

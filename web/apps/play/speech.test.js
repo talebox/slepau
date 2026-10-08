@@ -4,47 +4,63 @@
  * The module's own promise is that the page's arithmetic is the stage's
  * arithmetic and that no refused shape leaves the page by accident, so these
  * cells pin the numbers the endpoint advertises (24 kHz, 1920 samples and
- * 3840 bytes per 80 ms frame, 750 frames to the 60 s cap), the body that is
- * built from the fields, the WAV container raw PCM needs, the SSE frames the
- * stream hands back, and the clone clip's header read.
+ * 3840 bytes per 80 ms frame, 750 frames to the 60 s cap, the 6000-sample
+ * chunk splice), the bodies built from the fields (speech and create), the
+ * roster's rows as a picker with the alias table, the refusal notes, the WAV
+ * container raw PCM needs, the SSE frames the stream hands back, and the one
+ * reference-clip header both a clone and a roster create carry.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import {
+	ALIASES,
+	ALIAS_NAMES,
 	body_of,
+	create_body,
+	DEFAULT_BASE,
+	DEFAULT_VOICE,
 	FALLBACK_VOICES,
+	FORMATS,
 	FRAME_BYTES,
 	FRAME_SAMPLES,
 	frames_of,
 	from_base64,
 	in_band_error,
+	is_deletable,
 	MAX_FRAMES,
 	MAX_SECONDS,
-	models_url,
 	pcm_floats,
 	ref_check,
+	refusal_note,
 	refusal_of,
+	roster_of,
+	roster_url,
 	seconds_of,
+	SPLICE_BYTES,
+	SPLICE_FRAMES,
+	SPLICE_SAMPLES,
+	SPLICE_SECONDS,
+	speaker_of,
 	speech_url,
+	splice_bytes,
+	splice_from_wire,
+	splice_samples,
 	sse_frame,
 	sse_parse,
 	streams_for,
 	to_base64,
-	voices_of,
+	voice_options,
+	voice_url,
 	wrap_wav,
 } from "./speech.js"
 
-/** The stage's own card, as `GET /v1/models` answers it (`tarak:4040`). */
-const CARD = {
+/** A roster page, as `GET /v1/audio/voices` answers it (`tarak:4040`). */
+const ROSTER = {
 	object: "list",
 	data: [
-		{ id: "tiny-glm", object: "model", meta: { n_ctx: 32768 } },
-		{
-			id: "BreezeBlue/Breeze-TTS-2",
-			object: "model",
-			meta: { sample_rate: 24000, channels: 1, frame_ms: 80, frame_samples: 1920, speakers: FALLBACK_VOICES, max_frames: 750, max_seconds: 60 },
-		},
+		{ id: "afonso", object: "voice", name: "Afonso", kind: "builtin", source: "external-reference", frames: 106, duration_s: 8.48, peak_dbfs: -0.85, rms_dbfs: -18.49, created_at: 1791499978, deleted_at: null },
+		{ id: "jade-3f2a", object: "voice", name: "Jade", kind: "user", source: "upload", frames: 60, duration_s: 4.8, peak_dbfs: -1.2, rms_dbfs: -19.0, created_at: 1791500000, deleted_at: null },
 	],
 }
 
@@ -58,16 +74,80 @@ test("the frame arithmetic is the stage's own", () => {
 	assert.equal(seconds_of(MAX_FRAMES * FRAME_BYTES), MAX_SECONDS)
 })
 
-test("the voice list is the stage's card, with the published ten as fallback", () => {
-	const from_stage = voices_of(CARD)
-	assert.deepEqual(from_stage.voices, FALLBACK_VOICES)
-	assert.equal(from_stage.from, "endpoint")
-	assert.equal(from_stage.model, "BreezeBlue/Breeze-TTS-2")
+test("the roster is the endpoint's rows, with the published ten as fallback", () => {
+	const got = roster_of(ROSTER)
+	assert.equal(got.from, "endpoint")
+	assert.deepEqual(got.rows.map((r) => r.id), ["afonso", "jade-3f2a"])
+	// An empty roster is an empty list, not a failure.
+	assert.deepEqual(roster_of({ object: "list", data: [] }), { rows: [], from: "endpoint" })
+	const none = roster_of(null)
+	assert.equal(none.from, "fallback", "the room must be able to say which it got")
+	assert.deepEqual(none.rows, [])
+	// A row with no id is not a voice to offer.
+	assert.deepEqual(roster_of({ data: [{ name: "x" }] }).rows, [])
+})
 
-	const no_stage = voices_of(null)
-	assert.deepEqual(no_stage.voices, ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"])
-	assert.equal(no_stage.from, "fallback", "the room must be able to say which it got")
-	assert.deepEqual(voices_of({ data: [{ id: "x" }] }).voices, FALLBACK_VOICES)
+test("the picker is the roster, the ten speakers, and the eleven aliases", () => {
+	const from_stage = voice_options(ROSTER)
+	assert.equal(from_stage.from, "endpoint")
+	const [roster, speakers, aliases] = from_stage.groups
+	assert.equal(roster.label, "roster")
+	assert.deepEqual(
+		roster.options.map((o) => [o.value, o.name, o.kind]),
+		[
+			["afonso", "Afonso", "builtin"],
+			["jade-3f2a", "Jade", "user"],
+		],
+		"a built-in vs. yours is what the kind is for",
+	)
+	assert.deepEqual(speakers.options.map((o) => o.value), FALLBACK_VOICES)
+	assert.equal(aliases.options.length, 11)
+	assert.deepEqual(
+		aliases.options.map((o) => [o.value, o.maps_to]),
+		ALIAS_NAMES.map((a) => [a, ALIASES[a]]),
+	)
+	// No option shadows another: a roster id is checked after the speakers and
+	// the aliases, and the alias values are all distinct from the speaker ids.
+	const values = from_stage.groups.flatMap((g) => g.options.map((o) => o.value))
+	assert.equal(new Set(values).size, values.length)
+
+	// When the roster call fails, the ten speakers are what is offered.
+	const no_stage = voice_options(null)
+	assert.equal(no_stage.from, "fallback")
+	assert.deepEqual(no_stage.groups.map((g) => g.label), ["speakers"])
+	assert.deepEqual(no_stage.groups[0].options.map((o) => o.value), FALLBACK_VOICES)
+
+	// An empty roster still gets the speakers and the aliases.
+	assert.deepEqual(voice_options({ data: [] }).groups.map((g) => g.label), [
+		"roster",
+		"speakers",
+		"aliases",
+	])
+})
+
+test("the alias table is the server's own mapping onto the ten speakers", () => {
+	assert.equal(ALIAS_NAMES.length, 11)
+	assert.equal(DEFAULT_VOICE, "S0")
+	assert.equal(ALIASES.alloy, DEFAULT_VOICE, "alloy is who speaks when nothing is named")
+	assert.equal(ALIASES.nova, "S4")
+	assert.equal(ALIASES.sage, "S9")
+	assert.equal(ALIASES.verse, "S9", "eleven names, ten speakers — sage and verse share S9")
+	for (const [name, speaker] of Object.entries(ALIASES))
+		assert.ok(FALLBACK_VOICES.includes(speaker), `${name} maps onto a released speaker`)
+	// Case-insensitive, and a roster id is not a speaker.
+	assert.equal(speaker_of("s9"), "S9")
+	assert.equal(speaker_of("NOVA"), "S4")
+	assert.equal(speaker_of("Verse"), "S9")
+	assert.equal(speaker_of("S10"), null)
+	assert.equal(speaker_of("afonso"), null)
+	assert.equal(speaker_of("jade-3f2a"), null)
+	assert.equal(speaker_of(""), null)
+})
+
+test("a built-in is the floor and cannot be deleted; a user voice can", () => {
+	assert.equal(is_deletable({ kind: "builtin" }), false)
+	assert.equal(is_deletable({ kind: "user" }), true)
+	assert.equal(is_deletable(null), false)
 })
 
 test("the body carries the fields, and leaves empty ones out", () => {
@@ -100,19 +180,127 @@ test("the body carries the fields, and leaves empty ones out", () => {
 	assert.deepEqual(body_of({ input: "Hi.", seed: "nope" }), { input: "Hi." })
 })
 
-test("the body never carries speed, and never wav + sse", () => {
-	// The stage refuses `speed` whenever it is present — there is no resampler
-	// — so the page does not send one even if a field handed one over.
+test("chunk, the two stream spellings, and speed travel only as the wire wants", () => {
+	// `chunk` is a boolean either way, and absent when the page has none.
+	assert.deepEqual(body_of({ input: "Hi.", chunk: false }), { input: "Hi.", chunk: false })
+	assert.deepEqual(body_of({ input: "Hi.", chunk: true }), { input: "Hi.", chunk: true })
+	assert.deepEqual(body_of({ input: "Hi." }), { input: "Hi." })
+
+	// `stream` is the chat-shaped spelling of `stream_format`; either alone.
+	assert.deepEqual(body_of({ input: "Hi.", stream: true }), { input: "Hi.", stream: true })
+	assert.deepEqual(body_of({ input: "Hi.", stream: false }), { input: "Hi.", stream: false })
+	assert.deepEqual(body_of({ input: "Hi.", stream_format: "sse" }), {
+		input: "Hi.",
+		stream_format: "sse",
+	})
+	// Both together agree, and both stay.
+	assert.deepEqual(body_of({ input: "Hi.", stream: true, stream_format: "sse" }), {
+		input: "Hi.",
+		stream: true,
+		stream_format: "sse",
+	})
+	// A contradictory pair never leaves: `stream_format` wins, `stream` goes.
+	assert.deepEqual(body_of({ input: "Hi.", stream: true, stream_format: "audio" }), {
+		input: "Hi.",
+		stream_format: "audio",
+	})
+	assert.deepEqual(body_of({ input: "Hi.", stream: false, stream_format: "sse" }), {
+		input: "Hi.",
+		stream_format: "sse",
+	})
+
+	// `speed` goes only when it is exactly 1.0 — the absent field, byte for
+	// byte. Anything else is dropped here, not sent to be refused.
+	assert.deepEqual(body_of({ input: "Hi.", speed: 1 }), { input: "Hi.", speed: 1 })
+	assert.deepEqual(body_of({ input: "Hi.", speed: "1.0" }), { input: "Hi.", speed: 1 })
 	assert.deepEqual(body_of({ input: "Hi.", speed: 2 }), { input: "Hi." })
+	assert.deepEqual(body_of({ input: "Hi.", speed: 0.5 }), { input: "Hi." })
 	assert.deepEqual(body_of({ input: "Hi.", speed: "fast" }), { input: "Hi." })
-	// `unsupported_combination`, refused by name; the picker closes it off and
-	// the body cannot spell it either.
+	assert.deepEqual(body_of({ input: "Hi.", speed: "" }), { input: "Hi." })
+})
+
+test("the body never carries a container with a delta stream", () => {
+	// `unsupported_combination`, refused by name: wav or flac + sse, from
+	// either spelling of the stream.
 	assert.deepEqual(
 		body_of({ input: "Hi.", response_format: "wav", stream_format: "sse" }),
 		{ input: "Hi.", response_format: "wav" },
 	)
+	assert.deepEqual(body_of({ input: "Hi.", response_format: "flac", stream_format: "sse" }), {
+		input: "Hi.",
+		response_format: "flac",
+	})
+	assert.deepEqual(body_of({ input: "Hi.", response_format: "flac", stream: true }), {
+		input: "Hi.",
+		response_format: "flac",
+	})
+	// `pcm` is raw samples and streams fine.
+	assert.deepEqual(body_of({ input: "Hi.", response_format: "pcm", stream: true }), {
+		input: "Hi.",
+		response_format: "pcm",
+		stream: true,
+	})
 	assert.deepEqual(streams_for("wav"), ["audio"])
+	assert.deepEqual(streams_for("flac"), ["audio"], "a FLAC header carries a sample count")
 	assert.deepEqual(streams_for("pcm"), ["audio", "sse"])
+	assert.deepEqual(FORMATS, ["wav", "flac", "pcm"])
+})
+
+test("the splice is 0.25 s of raw samples, deliberately not frame-aligned", () => {
+	assert.equal(SPLICE_SAMPLES, 6000)
+	assert.equal(SPLICE_BYTES, 12000)
+	assert.equal(SPLICE_SECONDS, 0.25)
+	assert.equal(SPLICE_FRAMES, 3.125)
+	assert.equal(SPLICE_FRAMES * FRAME_SAMPLES, SPLICE_SAMPLES)
+	assert.notEqual(SPLICE_FRAMES, Math.round(SPLICE_FRAMES))
+	// One splice before the second chunk, none before the first or after the
+	// last: n chunks carry n-1 splices.
+	assert.equal(splice_samples(0), 0)
+	assert.equal(splice_samples(1), 0)
+	assert.equal(splice_samples(3), 12000)
+	assert.equal(splice_bytes(3), 24000)
+	// The wire's own numbers expose it: samples counts every sample written,
+	// frames only the model's.
+	assert.equal(splice_from_wire(100, 100 * FRAME_SAMPLES + 2 * SPLICE_SAMPLES), 2 * SPLICE_SAMPLES)
+	assert.equal(splice_from_wire(100, 100 * FRAME_SAMPLES), 0)
+})
+
+test("a refusal code is a result to read, not always a bug", () => {
+	assert.match(refusal_note("voice_deleted"), /still exists|reserved/)
+	assert.match(refusal_note("voice_is_builtin"), /floor|not removable/)
+	assert.match(refusal_note("device_memory"), /chunk/)
+	assert.match(refusal_note("unknown_voice"), /roster/)
+	assert.equal(refusal_note("something_new"), "", "the endpoint's own codes get no invented note")
+})
+
+test("create_body names the clip and its transcript, and takes tone both ways", () => {
+	assert.deepEqual(create_body({}), {})
+	assert.deepEqual(
+		create_body({
+			name: "Jade",
+			ref_audio: "AAE=",
+			ref_text: " the words ",
+			language_code: "en",
+			gender: "",
+			age: "young",
+			accent: "",
+			tones: "",
+			tone: ["warm", "", "dry"],
+			description: "a voice",
+		}),
+		{
+			name: "Jade",
+			ref_audio: "AAE=",
+			ref_text: " the words ",
+			language_code: "en",
+			age: "young",
+			tone: ["warm", "dry"],
+			description: "a voice",
+		},
+	)
+	assert.deepEqual(create_body({ name: "j", ref_audio: "x", ref_text: "y", tone: "warm" }).tone, "warm")
+	// A blank name/clip/transcript is left for the endpoint to refuse by name.
+	assert.deepEqual(create_body({ name: "  ", ref_text: "" }), {})
 })
 
 test("the clone pair travels together", () => {
@@ -199,9 +387,16 @@ test("sse_frame names the stage's events and decodes the delta", () => {
 
 	const done = sse_frame({
 		event: "",
-		data: JSON.stringify({ type: "speech.audio.done", frames: 17, samples: 32640, stop: "eos" }),
+		data: JSON.stringify({ type: "speech.audio.done", frames: 17, samples: 32640, chunks: 2, chunk_frames: [8, 9], stop: "eos" }),
 	})
-	assert.deepEqual(done, { type: "speech.audio.done", frames: 17, samples: 32640, stop: "eos" })
+	assert.deepEqual(done, {
+		type: "speech.audio.done",
+		frames: 17,
+		samples: 32640,
+		chunks: 2,
+		chunk_frames: [8, 9],
+		stop: "eos",
+	})
 	// The endpoint's own frame count is the module's arithmetic: 17 frames.
 	assert.equal(frames_of(17 * FRAME_BYTES), 17)
 
@@ -247,5 +442,12 @@ test("a refusal keeps the endpoint's status, code and words", () => {
 test("the URLs come off the base, a trailing slash forgiven", () => {
 	assert.equal(speech_url(), "http://tarak:4040/v1/audio/speech")
 	assert.equal(speech_url("http://elsewhere:9/"), "http://elsewhere:9/v1/audio/speech")
-	assert.equal(models_url(" tarak:4040 "), "tarak:4040/v1/models")
+	assert.equal(roster_url(), "http://tarak:4040/v1/audio/voices")
+	assert.equal(roster_url(" tarak:4040 "), "tarak:4040/v1/audio/voices")
+	assert.equal(voice_url(DEFAULT_BASE, "jade-3f2a"), "http://tarak:4040/v1/audio/voices/jade-3f2a")
+	assert.equal(
+		voice_url("http://elsewhere:9/", "a b"),
+		"http://elsewhere:9/v1/audio/voices/a%20b",
+		"an id with a space stays one path segment",
+	)
 })

@@ -1,0 +1,216 @@
+{
+  "arm": "after",
+  "poses": {
+    "desk": {
+      "coarse": false,
+      "hover": true,
+      "view": {
+        "w": 1280,
+        "h": 900
+      },
+      "panel": {
+        "x": 9.1,
+        "y": 9.1,
+        "w": 630.9,
+        "h": 881.8
+      },
+      "panel_class": [
+        "modal",
+        "svelte-1mzwsay",
+        "left"
+      ],
+      "panel_style": {
+        "border-radius": "36.4px",
+        "outline-width": "2px",
+        "outline-style": "solid",
+        "background-color": "oklch(0.99 0.024 135)",
+        "padding": "36.4px"
+      },
+      "wash": {
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 1280,
+          "h": 900
+        },
+        "background": "rgba(0, 0, 0, 0.3)"
+      },
+      "preview": {
+        "x": 638,
+        "y": -2,
+        "w": 640,
+        "h": 904
+      },
+      "first_row": {
+        "rect": {
+          "x": 64.7,
+          "y": 155.5,
+          "w": 519.8,
+          "h": 54.9
+        },
+        "background": "oklch(0.975 0.024 135)"
+      },
+      "history": {
+        "rect": {
+          "x": 45.5,
+          "y": 45.5,
+          "w": 558.1,
+          "h": 809
+        },
+        "padding": {
+          "padding-top": "18.2px",
+          "padding-bottom": "18.2px",
+          "padding-left": "18.2px"
+        },
+        "scroll_h": 1520,
+        "client_h": 809,
+        "overflow_y": "auto"
+      },
+      "rows": 20,
+      "escape": {
+        "panel": false,
+        "closed": 1,
+        "editor": true
+      }
+    },
+    "phone": {
+      "coarse": true,
+      "hover": false,
+      "view": {
+        "w": 412,
+        "h": 915
+      },
+      "panel": {
+        "x": 0,
+        "y": 0,
+        "w": 412,
+        "h": 915
+      },
+      "panel_class": [
+        "modal",
+        "svelte-1mzwsay",
+        "full"
+      ],
+      "panel_style": {
+        "border-radius": "0px",
+        "outline-width": "3px",
+        "outline-style": "none",
+        "background-color": "oklch(0.975 0.024 135)",
+        "padding": "0px"
+      },
+      "wash": {
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 412,
+          "h": 915
+        },
+        "background": "rgba(0, 0, 0, 0.3)"
+      },
+      "preview": {
+        "x": -2,
+        "y": -2,
+        "w": 412,
+        "h": 919
+      },
+      "first_row": {
+        "rect": {
+          "x": 18,
+          "y": 94.3,
+          "w": 376,
+          "h": 67.5
+        },
+        "background": "oklch(0.975 0.024 135)"
+      },
+      "history": {
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "w": 412,
+          "h": 915
+        },
+        "padding": {
+          "padding-top": "8.5px",
+          "padding-bottom": "17px",
+          "padding-left": "17px"
+        },
+        "scroll_h": 1737,
+        "client_h": 915,
+        "overflow_y": "auto"
+      },
+      "rows": 20,
+      "flipped": {
+        "coarse": false,
+        "hover": false,
+        "view": {
+          "w": 412,
+          "h": 915
+        },
+        "panel": {
+          "x": 8,
+          "y": 8,
+          "w": 396,
+          "h": 899
+        },
+        "panel_class": [
+          "modal",
+          "svelte-1mzwsay",
+          "left"
+        ],
+        "panel_style": {
+          "border-radius": "32.06px",
+          "outline-width": "2px",
+          "outline-style": "solid",
+          "background-color": "oklch(0.99 0.024 135)",
+          "padding": "32.06px"
+        },
+        "wash": {
+          "rect": {
+            "x": 0,
+            "y": 0,
+            "w": 412,
+            "h": 915
+          },
+          "background": "rgba(0, 0, 0, 0.3)"
+        },
+        "preview": {
+          "x": -2,
+          "y": -2,
+          "w": 412,
+          "h": 919
+        },
+        "first_row": {
+          "rect": {
+            "x": 57.1,
+            "y": 137,
+            "w": 297.9,
+            "h": 117
+          },
+          "background": "oklch(0.975 0.024 135)"
+        },
+        "history": {
+          "rect": {
+            "x": 40,
+            "y": 40,
+            "w": 331.9,
+            "h": 834.9
+          },
+          "padding": {
+            "padding-top": "16.03px",
+            "padding-bottom": "16.03px",
+            "padding-left": "16.03px"
+          },
+          "scroll_h": 2716,
+          "client_h": 835,
+          "overflow_y": "auto"
+        },
+        "rows": 20
+      },
+      "escape": {
+        "panel": false,
+        "closed": 1,
+        "editor": true
+      }
+    }
+  }
+}

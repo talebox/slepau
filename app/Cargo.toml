@@ -6,7 +6,7 @@ resolver = "2"
 # otherwise every service's `cargo check` would grow GTK/webkit system deps
 # and mobile targets. We consume `client` by path; the seam is pure Rust.
 [workspace.package]
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 license = "MIT"
 

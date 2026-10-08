@@ -31,7 +31,8 @@
 	 * here there is nothing to guess — see `docs`' own `jump` report).
 	 */
 	import { onDestroy, onMount } from "svelte";
-	import { db, home_id$ } from "../../kurji/store";
+	import { db, home_id$, views$ } from "../../kurji/store";
+	import { pin_home } from "../../kurji/views.js";
 	import Media from "../../kurji/Media.svelte";
 	import Loading from "@comps/Loading.svelte";
 	import { poster_q_box } from "@utils/media";
@@ -66,7 +67,8 @@
 	 *  same number, in one place (`Field.svelte`'s own idiom). */
 	const GAP = 4;
 
-	/** The view this listing is the answer of — the home view's id */
+	/** The view this listing is the answer of — the home view's, or whichever
+	 *  of the person's own views the row is on */
 	let asked;
 	/** One list, whatever the question: what the box last answered */
 	let items = [];
@@ -81,16 +83,33 @@
 	let selected = [];
 
 	let unsub;
-	$: if ($home_id$ && $home_id$ !== asked) open($home_id$);
+	/** The person's own saved questions, the home view first (`pin_home`, the
+	 *  tabs' own rule): a view *is* this house's album — a saved membership
+	 *  over the library — so the picker browses them instead of inventing a
+	 *  second kind of shelf. */
+	let views = [];
+	$: views = (({ home, rest }) => [home, ...rest].filter(Boolean))(pin_home($views$));
+	// The home view's id, and only a *change* of it opens the listing again —
+	// the id is what a rename leaves alone, and the person's own pick (a chip)
+	// must not be yanked back to the floor by every ping.
+	let home;
+	$: if ($home_id$ && $home_id$ !== home) {
+		home = $home_id$;
+		open(home);
+	}
 
 	/**
-	 * Take the home view's page: the view's own id names the resource, and the
+	 * Take a view's own page: the view's id names the resource, and the
 	 * subscription's own ask is the question the picker opens on — no words,
 	 * one page. A ping re-asks it (`@stores/socket`'s `request_for`), so a
 	 * library that moved under the picker is a fresh listing, which is why
 	 * that ask carries the page size and not a cursor.
+	 *
+	 * `keep` holds the selection across a change of view — the chosen records
+	 * are the library's, and a person who picked two out of one view and one
+	 * out of the next has picked three.
 	 */
-	function open(id) {
+	function open(id, keep = false) {
 		unsub?.();
 		debounce_clear(KEY);
 		asked = id;
@@ -99,7 +118,7 @@
 		asking = false;
 		said = "";
 		query = "";
-		selected = [];
+		if (!keep) selected = [];
 		unsub = db
 			.subscribeTo(`views/${asked}/paged`, {
 				request_on: "subscription",
@@ -241,6 +260,28 @@
 		{/if}
 	</div>
 
+	<!-- **The ways into the library are the person's own.** Kurji already
+	     keeps them: a *view* is a saved question over the whole library
+	     (`docs/room.md`), so the picker browses the views the person made
+	     instead of minting a shelf of its own — one row, and only when there
+	     is a choice to make. The mark is `asked`: whichever view the grid is
+	     really showing, never a second idea of it. -->
+	{#if views.length > 1}
+		<div class="views" role="group" aria-label="Which view">
+			{#each views as view (view.id)}
+				<button
+					class="lens"
+					class:active={asked === view.id}
+					aria-pressed={asked === view.id}
+					title={view.name}
+					on:click={() => open(view.id, true)}
+				>
+					{view.name}
+				</button>
+			{/each}
+		</div>
+	{/if}
+
 	<div class="tiles" style="--cols: {cols}; --gap: {GAP}px" on:scroll={more} bind:clientWidth={gw}>
 		{#each items as item (item.id)}
 			<!-- The tile is the control: one box to aim at, and the record's own
@@ -354,6 +395,36 @@
 		font-size: 1em;
 		border-radius: 8px;
 		background: var(--background);
+	}
+
+	/* The views row: the room's own tab grammar, one notch quieter — a
+	   segment of the row's floor, no box (`Tabs.svelte`'s `.lens`). */
+	.views {
+		display: flex;
+		align-items: stretch;
+		gap: 0.25rem;
+		overflow-x: auto;
+	}
+	.lens {
+		flex: none;
+		margin: 0;
+		padding: 0.3em 0.7em;
+		font-size: 0.9em;
+		border: none;
+		border-radius: 0;
+		border-bottom: 2px solid transparent;
+		background: none;
+		color: var(--text-muted);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.lens:hover {
+		color: var(--text-bright);
+	}
+	.lens.active {
+		color: var(--text-bright);
+		font-weight: bold;
+		border-bottom-color: var(--selection);
 	}
 
 	.tiles {

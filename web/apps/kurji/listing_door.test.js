@@ -3,7 +3,8 @@
  * (`slepau/kurji/src/socket.rs`'s `views/{id}/paged`): the room's grid
  * renders the home view locally (`engine.js`), the picker
  * (`apps/chunk/comps/MediaList.svelte`, whose rules are
- * `apps/chunk/comps/picker.js`) reads the home view's own page, and
+ * `apps/chunk/comps/picker.js`) reads a view's own page — the home view's,
+ * or whichever of the person's own views its row is on — and
  * the chrome's media search (`store.js`) reads the room's loaded view, else
  * the home. The counter-only resource the socket used to answer is gone,
  * and no surface may ask it again.
@@ -47,8 +48,9 @@ test("no surface dials the killed counter-only listing", () => {
 
 test("the picker and the overlay read a view's own page", () => {
 	const picker = readFileSync(new URL("apps/chunk/comps/MediaList.svelte", web), "utf8")
-	// The home view's page, named by the views list's `root` row
-	assert.match(picker, /import \{ db, home_id\$ \}/)
+	// The home view's page, named by the views list's `root` row — and the
+	// listing of views itself, which is what the picker browses
+	assert.match(picker, /import \{ db, home_id\$, views\$ \}/)
 	assert.match(picker, /views\/\$\{asked\}\/paged/)
 	assert.match(picker, /request_on: "subscription"/)
 	// A page that carries a search is *this* picker's only when it is the ask

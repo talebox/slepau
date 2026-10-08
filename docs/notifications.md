@@ -17,7 +17,8 @@ notice-mailbox in a second sonnerie dir (could do both, and lied).
 onto one member's attention, gated by what their device already knows. Nothing
 is stored, so nothing can go stale or leak a title past a revocation, and the
 log gains zero keys. The **ping** is the event, the **view** is the content, the
-device's cache is the seen-state.
+device's own memory of what it has seen is the seen-state — its cache, or the
+row's own set where a live cache cannot serve (the chat row, "The budget").
 
 ## The projection contract — every row, one shape
 
@@ -25,19 +26,20 @@ device's cache is the seen-state.
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device already knew, now unread, not in front | **reading it** — self-clears with the watermark |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device has **not announced**, now unread, not in front | **saying it** — the row remembers what it said; **reading it** re-arms (the watermark takes the room back out) |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
 
 Words come off the view — the sharer is the row's `owner`, the title its `title`
 prop — and composition is local. Answerable rows *empty the view* when answered,
-on every device at once; only informational rows keep a told-set.
+on every device at once; the informational rows keep a told-set, and the chat
+row keeps its own memory of the rooms it has announced (below).
 
 **The chat row is the same shape, one row deeper** (`docs/tavla.md` §6): words off
 `last` — the box's own word, or a person's — coalesced to one bubble per kind under
-one stable id, with `members` telling box from person. A row this device never held
-is a dot, never a bubble (`docs/tavla.md` §5).
+one stable id, with `members` telling box from person. A room this device has never
+looked at is a dot, never a bubble (`docs/tavla.md` §5).
 
 One row is **withdrawn**, not quiet: *a question from the librarian* — the
 settled design (`docs/kurji.md`, `docs/lanli.md`) refuses questions outright, and
@@ -125,7 +127,9 @@ A projection still needs a live process on the desktop:
   pumps (`core.rs::pump`), re-requests the row's view, diffs against the cache and
   speaks. The mirror walk (`resync_walk`) gains a `chunks`-ping trigger (debounced
   2 s) and returns its diff — new foreign ids — keeping offline reads fresh while
-  the window is hidden.
+  the window is hidden. The chat row is the exception, and only in *what it diffs
+  against*: its own memory, because its rise is the one the mirror has already
+  swallowed (see The budget).
 - **Delivery**: a `Deliver` trait — `Native` (`notify-rust`, Rust-only, ACL
   `core:default`), `Recorded` (`app_headless` prints `{"event":"notice",…}`, how
   `test app` asserts the budget), `Quiet` (mobile foreground, no D-Bus). A click
@@ -136,7 +140,17 @@ A projection still needs a live process on the desktop:
 
 Device-local, and the whole budget besides the pusher's trailing window:
 
-- a told-set for the two informational rows only, at `nodes/<slug>/notices.json`;
+- a told-set at `nodes/<slug>/notices.json`: the two informational rows, and the
+  chat row's **own memory** of the rooms it has announced (`notify::Told`,
+  `Kind::Chats`). Not the mirror, and that is the fix this row needed: a live
+  app's own socket walks the mirror milliseconds after a message, so the rise a
+  wake was rung for is the cache's own present by the time the wake reads it. The
+  mirror is what the *process* knows; this set is what the *member* has been told
+  — a room joins it when the bubble is said or hushed, leaves it when the room is
+  read (reading is the reset button; ignoring is not — and a read always reaches
+  the look, since `/seen` pings the sidebar to the member's own devices,
+  `slepau/tavla/src/ends.rs::post_seen`), and a device that has never
+  looked seeds it instead of speaking (fifty dots, no storm);
 - coalesce 2 s per kind (`3 notes shared with you.`), one stable notification id
   per kind, so a second replaces the first;
 - **in front means quiet** — visible + focused marks told and says nothing;
@@ -207,7 +221,9 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 - **First sync suppresses** — everything is "new" then; the baseline walk marks
   told without speaking, and a told-set is device-local by design, so an
   informational row may be said once per device. For "few and chosen" events that
-  is acceptable.
+  is acceptable. The chat row's memory is device-local in the same way: a room
+  *this device* has announced is not bubbled again, whichever member is signed in
+  on it — one device, one attention.
 - **A wake is best-effort and the timing is the endpoint host's.** A dead
   distributor or a dropped POST means the device learns on its next open, today's
   floor; the host sees one POST per settled burst — the window *delays* it,

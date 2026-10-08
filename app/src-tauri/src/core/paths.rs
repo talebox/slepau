@@ -73,8 +73,9 @@ pub(crate) fn blobs_dir(store: &Store, root: Option<&[u8; 32]>) -> PathBuf {
 	}
 }
 
-/// What this device has already said about this family's notes — the two
-/// informational rows' told-set ([`crate::notify::Told`]).
+/// What this device has already said about this family's notes — the told-set
+/// ([`crate::notify::Told`]): the informational rows, and the chat row's own
+/// memory of the rooms it has announced.
 pub(crate) fn notices_path(store: &Store, root: Option<&[u8; 32]>) -> PathBuf {
 	match root {
 		Some(root) => store.notices_path(root),

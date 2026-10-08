@@ -10,12 +10,15 @@
 //!
 //! Which is also why the rows behave differently. A conflict copy is
 //! *answerable*: resolving it empties `views/conflicts` on every device at
-//! once, so the row needs no seen-state at all. A room that turned unread is
-//! the same shape — the member's own watermark is the seen-state, and reading
-//! it clears the bubble — so [`Kind::Chats`] keeps no told-set either. "Shared
-//! with you" and "update available" are informational — nothing a person does
-//! makes them go away — so those two keep a told-set, device-local, beside the
-//! journal.
+//! once, so the row needs no seen-state at all. "Shared with you" and
+//! "update available" are informational — nothing a person does makes them go
+//! away — so those two keep a told-set, device-local, beside the journal. A
+//! room that turned unread is answerable *and* remembering: the member's own
+//! watermark clears its dot, and the row still keeps a memory of the rooms it
+//! has announced ([`Notify::chat_look`]) — because the mirror cache is the
+//! *process's* knowledge, and a live process walks it in milliseconds, so a
+//! row that read its rise off the cache would never say the one thing it
+//! exists to say.
 //!
 //! The budget is the rest of the file: coalesce two seconds per kind, one
 //! stable id per kind so a second bubble replaces the first, in front means
@@ -25,7 +28,8 @@
 //! **Chats arrive on a carried wire** (docs/tavla.md §6): tavla's views ride
 //! the secondary connection (`core::TAVLA_STREAM`), so the projection reads
 //! them where they are cached instead of the primary's cache — and a device
-//! that never held the sidebar bubbles nothing at all (§5's fifty-chat case).
+//! that has never looked at a sidebar bubbles nothing at all (§5's fifty-chat
+//! case).
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -133,8 +137,9 @@ pub enum Kind {
 	Conflict,
 	Update,
 	/// **A room turned unread** (`docs/tavla.md` §6): tavla, every member of
-	/// the room. Answerable like a conflict — the watermark clears it — so it
-	/// keeps no told-set.
+	/// the room. Answerable like a conflict — the watermark clears it — and it
+	/// still keeps a memory of its own ([`Notify::chat_look`]): "the process
+	/// knows" and "the member has been told" are two different things.
 	Chats,
 }
 
@@ -164,10 +169,13 @@ impl Kind {
 		}
 	}
 
-	/// Does this row need a told-set? Only the informational ones. An
-	/// answerable row clears itself the moment it is dealt with, on every
-	/// device at once, because the view is domain truth.
-	pub fn informational(self) -> bool { !matches!(self, Kind::Conflict | Kind::Chats) }
+	/// Does this row filter through the told-set? Every row but a conflict
+	/// copy: that one clears by being resolved, on every device at once, so
+	/// its view is its own seen-state and a told-set could only swallow the
+	/// second copy of a note. The chat row is the other shape — it answers to
+	/// the watermark *and* remembers, because the rise it announces is one the
+	/// mirror cannot be trusted to have missed ([`Notify::chat_look`]).
+	pub fn keeps_told(self) -> bool { !matches!(self, Kind::Conflict) }
 
 	/// Where a click lands when the sentence is about several things: a
 	/// list has one place to look.
@@ -433,7 +441,13 @@ impl Deliver for Quiet {
 
 // ── the told-set ───────────────────────────────────────────────────────
 
-/// What this device has already said, per informational row. Device-local
+/// The chat row's memory holds one entry that is not a room: **that this
+/// device has looked at all**. A room id is never empty, so the empty one is
+/// free — and it is the seed `docs/tavla.md` §5's fifty-chat case turns on: a
+/// device that has never looked says nothing, and remembers every room it met.
+const LOOKED: &str = "";
+
+/// What this device has already said, per row that keeps one. Device-local
 /// by design: for events that are few and chosen that is acceptable, and
 /// arguably correct (docs/notifications.md, "Honest residue").
 #[derive(Default)]
@@ -473,6 +487,30 @@ impl Told {
 			}
 		}
 		true
+	}
+
+	/// Forgets `key`. `true` when it was there to forget — the other half of a
+	/// row that remembers for itself: the chat row drops a room the member has
+	/// read, so the next message there is news again.
+	pub fn forget(&mut self, key: &str) -> bool {
+		if !self.seen.remove(key) {
+			return false;
+		}
+		self.said.retain(|held| held != key);
+		true
+	}
+
+	/// The `item`s this device holds under `kind` — a row that keeps its own
+	/// memory has to read it back, not just test one key at a time. The empty
+	/// item is the row's own "I have looked" entry ([`LOOKED`]), never a room.
+	pub fn keys(&self, kind: Kind) -> HashSet<String> {
+		let prefix = format!("{}:", kind.name());
+		self.said
+			.iter()
+			.filter_map(|key| key.strip_prefix(&prefix))
+			.filter(|item| !item.is_empty())
+			.map(str::to_owned)
+			.collect()
 	}
 
 	/// Best-effort, like everything else here.
@@ -517,6 +555,59 @@ impl Notify {
 	/// don't share a journal.
 	pub fn point_at(&self, path: Option<PathBuf>) { *self.told.mlock() = Told::open(path); }
 
+	/// **The chat row's look**: the sidebar the box just answered, through this
+	/// device's own memory of the rooms it has already announced.
+	///
+	/// The memory is the row's alone — the told-set's `chats` keys — and never
+	/// the mirror cache. A live app's own socket walks the mirror milliseconds
+	/// after a message, so the mirror's present *is* the rise a wake was rung
+	/// for: a row that read its knowledge off that cache could never say the one
+	/// thing it exists to say (docs/notifications.md, "The budget").
+	///
+	/// Three things move here, and only here:
+	///
+	/// - a room `now` no longer says unread — read, or gone from the sidebar —
+	///   is forgotten: reading is the reset button, and the next message there
+	///   is news again. A read always reaches here: `/seen` pings the sidebar to
+	///   the member's own devices (`slepau/tavla/src/ends.rs::post_seen`), so the
+	///   device that reads is the device that looks;
+	/// - a device that has never looked holds nothing, so its first look seeds
+	///   the memory with every room it met and says nothing about any of them
+	///   (dots, no storm — docs/tavla.md §5);
+	/// - the rest is [`turned_unread`]'s question, and its answer is the news.
+	///
+	/// A room joins the memory when the bubble is taken up: `offer` and `hush`
+	/// both mark a row that keeps a told-set, so a look that says nothing (a
+	/// phone's own ping, [`SPEAKS_FOR_ITSELF`]) marks nothing either — and the
+	/// wake behind it still has its news.
+	pub fn chat_look(&self, now: &str) -> Vec<Item> {
+		let mut told = self.told.mlock();
+		let first = told.mark(&key(Kind::Chats, LOOKED));
+		let rooms = told.keys(Kind::Chats);
+		let unread = unread_rooms(now);
+		// The look itself moved the memory when it was the first (the marker
+		// above), so the file has to hear about that too.
+		let mut moved = first;
+		for room in &rooms {
+			if !unread.contains(room) {
+				moved |= told.forget(&key(Kind::Chats, room));
+			}
+		}
+		if first {
+			for room in &unread {
+				told.mark(&key(Kind::Chats, room));
+			}
+		}
+		if moved {
+			told.save();
+		}
+		if first {
+			info!("Doorbell: this device has never looked at a sidebar; dots, no storm.");
+			return Vec::new();
+		}
+		turned_unread(&rooms, now)
+	}
+
 	/// Everything the projection just found, minus what we've already said.
 	/// `true` when this opened a window somebody has to close — i.e. when
 	/// the caller owes a [`Notify::flush`] two seconds from now.
@@ -544,10 +635,16 @@ impl Notify {
 		Some(notice)
 	}
 
-	/// Filters an informational row through the told-set (and marks it),
-	/// leaves an answerable one alone — its view is its own seen-state.
+	/// Filters a row that keeps a told-set through it (and marks what passes);
+	/// leaves a conflict copy alone — its view is its own seen-state.
+	///
+	/// The marking happens here, when the sentence is taken up, not when it
+	/// lands two seconds later: everything in the next look's view that is
+	/// already in the told-set is not a second thought about it. A doorbell
+	/// says its sentence in the same breath ([`crate::wake`], `budget`), so
+	/// there it is the same thing.
 	fn untold(&self, kind: Kind, items: Vec<Item>) -> Vec<Item> {
-		if !kind.informational() {
+		if !kind.keeps_told() {
 			return items;
 		}
 		let mut told = self.told.mlock();
@@ -808,26 +905,35 @@ fn other_side(
 
 /// The chat's rooms that turned unread, spoken (`docs/tavla.md` §6).
 ///
-/// Nothing is held here: reading the room advances the member's watermark,
-/// the box's next `conversations` view says `unread: false`, and the bubble
-/// clears with the dot — which is why this row keeps no told-set.
+/// The diff is against the row's own memory of what this device has told the
+/// member, never against the mirror cache: a live app's socket keeps that
+/// cache to the millisecond, so the rise a wake came to announce would already
+/// be the cache's own present ([`Notify::chat_look`]).
 pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 	let Some(shell) = app.try_state::<Arc<Shell>>() else {
 		return;
 	};
-	let items = chat_items(&shell.inner().clone()).await;
+	// No budget, no memory to read a rise against — and nobody to say one to
+	// either: `say` looks for the same thing.
+	let Some(notify) = state(app) else {
+		return;
+	};
+	let items = chat_items(&shell.inner().clone(), &notify).await;
 	say(app, Kind::Chats, items);
 }
 
 /// [`chats`] with nobody to speak through: the re-read, the diff, and the
 /// rooms it found. A wake has no `AppHandle` (`crate::wake`), and this is the
-/// half that never needed one.
+/// half that never needed one — but the memory is the budget's, so the budget
+/// comes along: a phone's own ping walks this path and says nothing at all
+/// ([`SPEAKS_FOR_ITSELF`]), and the look it makes must mark nothing either, or
+/// the wake behind it would find the rise already told.
 ///
 /// The sidebar rides tavla's **secondary** connection, so this asks that
 /// handle and reads that cache — and a box with no `tavla` stream carried
 /// answers nothing at all rather than somebody else's view. A cold wake
 /// carries it too (`crate::core::ALONE_STREAMS`, `Shell::start_alone`).
-pub(crate) async fn chat_items(shell: &Arc<Shell>) -> Vec<Item> {
+pub(crate) async fn chat_items(shell: &Arc<Shell>, notify: &Notify) -> Vec<Item> {
 	// The three ways this stays quiet are logged at `info` on purpose: a
 	// doorbell that composes nothing is *this* feature's own failure, and a
 	// failure nobody can see is the one thing `docs/notifications.md`'s
@@ -837,12 +943,6 @@ pub(crate) async fn chat_items(shell: &Arc<Shell>) -> Vec<Item> {
 		info!("Doorbell: no tavla wire carried; there is no sidebar to read.");
 		return Vec::new();
 	};
-	let held = shell.cached_for(crate::core::TAVLA_STREAM, CONVERSATIONS);
-	if held.is_none() {
-		info!(
-			"Doorbell: this device holds no sidebar; a room it never knew is a dot, not a bubble."
-		);
-	}
 	let now = match handle.request(CONVERSATIONS, None).await {
 		Ok(Some(v)) => v,
 		// Failures say nothing, ever.
@@ -852,51 +952,45 @@ pub(crate) async fn chat_items(shell: &Arc<Shell>) -> Vec<Item> {
 		},
 	};
 	shell.cache_set_from_node_for(crate::core::TAVLA_STREAM, CONVERSATIONS, &now);
-	let risen = turned_unread(held.as_deref(), &now);
+	let risen = notify.chat_look(&now);
 	info!("Doorbell: {} room(s) turned unread.", risen.len());
-	if !risen.is_empty() {
-		// On disk at once — but only when there is something to remember: the
-		// *device's* memory of which rooms it already knew is what keeps a fresh
-		// install from bubbling fifty chats, and a crash before the next flush
-		// would forget what it just learned.
-		shell.cache_flush();
-	}
 	risen
 }
 
-/// **A room this device already knew, now unread** — the diff the chat row is
-/// written for (`docs/tavla.md` §5/§6), and nothing else.
-///
-/// `held` is what this device's cache said a moment ago: a room absent from it
-/// was never known here, so it is a dot and never a bubble — a fresh install
-/// shows fifty dots and no storm, and so does a device that wakes to a
-/// week-old household. A room that was *already* unread is not news either:
-/// the dot has been saying it all along.
-pub fn turned_unread(held: Option<&str>, now: &str) -> Vec<Item> {
-	let rows = |v: &str| serde_json::from_str::<Vec<Value>>(v).unwrap_or_default();
-	// Never held the sidebar at all: this device has no idea what it knew, and
-	// a first look is a first sync — dots, never bubbles.
-	let Some(held) = held.map(rows) else {
-		return Vec::new();
-	};
-	let before: HashMap<&str, bool> = held
+/// The sidebar's rows, as the box answers them.
+fn rows(now: &str) -> Vec<Value> { serde_json::from_str(now).unwrap_or_default() }
+
+/// The rooms `now` says are unread, by id — what a look leaves in the chat
+/// row's memory, and what it seeds a first one with.
+fn unread_rooms(now: &str) -> HashSet<String> {
+	rows(now)
 		.iter()
-		.filter_map(|row| {
-			let id = row.get("id").and_then(Value::as_str)?;
-			let unread = row.get("unread").and_then(Value::as_bool)?;
-			Some((id, unread))
-		})
-		.collect();
-	let rows_now = rows(now);
-	rows_now
+		.filter(|row| row.get("unread").and_then(Value::as_bool) == Some(true))
+		.filter_map(|row| row.get("id").and_then(Value::as_str))
+		.map(str::to_owned)
+		.collect()
+}
+
+/// **A room the member has not been told about, now unread** — the diff the
+/// chat row is written for (`docs/tavla.md` §5/§6), and nothing else.
+///
+/// `announced` is the row's own memory: the rooms this device has already said
+/// something about ([`Notify::chat_look`]). A room in it has had its bubble,
+/// and only reading takes it back out. **Not the mirror cache**, and that is
+/// the whole point: the mirror is what the *process* knows, this is what the
+/// member has been told, and on a live app the two are milliseconds apart.
+/// A room that is read, or gone from the sidebar, is not unread and so is not
+/// news here either (`docs/tavla.md` §5).
+pub fn turned_unread(announced: &HashSet<String>, now: &str) -> Vec<Item> {
+	rows(now)
 		.iter()
 		.filter_map(|row| {
 			let id = row.get("id").and_then(Value::as_str)?;
 			if row.get("unread").and_then(Value::as_bool) != Some(true) {
 				return None;
 			}
-			// Not a room this device knew, or one it already saw unread.
-			if *before.get(id)? {
+			// Told already: the dot has been saying it all along.
+			if announced.contains(id) {
 				return None;
 			}
 			Some(chat_item(row, id))
@@ -1347,6 +1441,33 @@ mod tests {
 		chat_item(&chat_row(id, title, who, people), id)
 	}
 
+	/// A sidebar as the box answers it: these rooms, and only the ones named
+	/// unread, in the list's own order.
+	fn sidebar(rooms: &[(&str, bool)]) -> String {
+		let rows: Vec<Value> = rooms
+			.iter()
+			.map(|(id, unread)| {
+				serde_json::json!({
+					"id": id,
+					"title": "Groceries",
+					"unread": unread,
+					"members": ["me", "anna"],
+					"last": {"author": "anna", "name": "anna", "preview": "…", "at": 1},
+				})
+			})
+			.collect();
+		serde_json::to_string(&rows).expect("a sidebar is json")
+	}
+
+	/// A budget that has already looked once. Every question about the row's
+	/// memory starts past its first look, which seeds and says nothing
+	/// (`docs/tavla.md` §5).
+	fn looked() -> (Notify, Arc<Heard>) {
+		let (notify, heard) = notifier();
+		assert!(notify.chat_look(&sidebar(&[("babab_dabab", false)])).is_empty());
+		(notify, heard)
+	}
+
 	#[test]
 	fn the_chat_paths_are_the_shells_own() {
 		assert_eq!(tavla_path(), "/app/tavla");
@@ -1419,73 +1540,147 @@ mod tests {
 		);
 	}
 
+	/// **Fifty chats, no storm** (`docs/tavla.md` §5): a device that has never
+	/// looked says nothing about anything it meets, remembers every room it met,
+	/// and is an ordinary device from its second look on.
 	#[test]
-	fn a_room_this_device_never_held_is_a_dot_never_a_bubble() {
-		// §5's fifty-chat case: a fresh install has no idea which rooms it
-		// knew, and every row it meets is a dot. Two of them, so the count
-		// would be two.
-		let rows = r#"[
-			{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"]},
-			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me"]}
-		]"#;
+	fn a_device_that_never_looked_says_nothing_and_remembers() {
+		let (notify, heard) = notifier();
+		let fifty = sidebar(&[("babab_dabab", true), ("dabab_babab", true)]);
 		assert!(
-			turned_unread(None, rows).is_empty(),
+			notify.chat_look(&fifty).is_empty(),
 			"a first look is a first sync"
 		);
-		assert!(
-			turned_unread(Some("[]"), rows).is_empty(),
-			"an empty cache knew nothing either"
-		);
+		assert!(heard.0.mlock().is_empty());
+		// The rooms it met are dots, and now it knows them.
+		assert!(notify.chat_look(&fifty).is_empty());
+		// A room that turns unread after that is news.
+		let risen = notify.chat_look(&sidebar(&[
+			("babab_dabab", true),
+			("dabab_babab", true),
+			("kabab_dabad", true),
+		]));
+		assert_eq!(risen.len(), 1);
+		assert_eq!(risen[0].key, "kabab_dabad");
 	}
 
+	/// **The rule.** A room is news when `now` says it is unread and this device
+	/// has not already told the member about it — the *member's* memory, never
+	/// the mirror's ([`Notify::chat_look`]).
 	#[test]
-	fn only_a_room_that_was_known_and_turned_unread_is_news() {
-		let before = r#"[
-			{"id":"babab_dabab","title":"Groceries","unread":false,"members":["me"]},
-			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me","anna"]}
-		]"#;
+	fn a_room_the_member_was_not_told_about_is_the_only_news() {
 		let now = r#"[
 			{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"],
 			 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
 			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me","anna"],
 			 "last":{"author":"anna","name":"anna","preview":"…","at":2}},
-			{"id":"kabab_dabad","title":"Trip","unread":true,"members":["me","anna"],
-			 "last":{"author":"anna","name":"anna","preview":"…","at":4}}
+			{"id":"kabab_dabad","title":"Trip","unread":false,"members":["me","anna"]}
 		]"#;
-		let risen = turned_unread(Some(before), now);
-		assert_eq!(risen.len(), 1, "one room rose, and only one");
+		// The kitchen has had its bubble already.
+		let told = HashSet::from(["dabab_babab".to_owned()]);
+		let risen = turned_unread(&told, now);
+		assert_eq!(risen.len(), 1, "one room is news, and only one");
 		assert_eq!(risen[0].key, "babab_dabab");
 		assert_eq!(risen[0].what, "Groceries");
 		assert_eq!(risen[0].who.as_deref(), Some("Lyra"));
 		assert!(risen[0].by_box);
 		assert_eq!(risen[0].path, "/app/tavla?c=babab_dabab");
-		// The room already unread has had a dot all along; the one never held
-		// is a dot too. Neither is a bubble.
-		assert!(!risen.iter().any(|i| i.key == "dabab_babab"));
-		assert!(!risen.iter().any(|i| i.key == "kabab_dabad"));
+		// Nothing told: both unread rooms are news, and the read one is a dot.
+		assert_eq!(turned_unread(&HashSet::new(), now).len(), 2);
+		// Both told: nothing at all.
+		let both = HashSet::from(["babab_dabab".to_owned(), "dabab_babab".to_owned()]);
+		assert!(turned_unread(&both, now).is_empty());
 	}
 
-	/// A row the device's cache holds without the dot is a room this device
-	/// never really knew (`docs/tavla.md` §5): a dot, never a bubble.
+	/// **The bug this row's memory was rewritten for.** A phone's app process is
+	/// alive: its own socket walks the mirror milliseconds after a message, so
+	/// the cache holds the very rise the wake was rung for. The ping's look says
+	/// nothing (`SPEAKS_FOR_ITSELF`) — and must mark nothing, because the memory
+	/// is the member's, not the process's — so the wake behind it still has news.
 	#[test]
-	fn a_row_with_no_dot_is_not_a_room_the_device_knew() {
-		let before = r#"[{"id":"babab_dabab","title":"Groceries","members":["me"]}]"#;
-		let now =
-			r#"[{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"]}]"#;
-		assert!(turned_unread(Some(before), now).is_empty());
+	fn a_ping_that_says_nothing_leaves_the_wake_something_to_say() {
+		let (notify, heard) = looked();
+		// A message lands in a room this device had read, and the app's own
+		// socket sees it at once.
+		let unread = sidebar(&[("dabab_babab", true)]);
+		assert_eq!(notify.chat_look(&unread).len(), 1, "the mirror's look saw it");
+		assert!(heard.0.mlock().is_empty(), "and said nothing");
+		// The wake looks a moment later, at the same sidebar: still news.
+		let wake = notify.chat_look(&unread);
+		assert_eq!(wake.len(), 1, "the ping did not eat the wake's news");
+		assert_eq!(wake[0].key, "dabab_babab");
 	}
 
+	/// **In front says nothing and remembers** (`docs/tavla.md` §6): the room
+	/// arrived on the screen the member is looking at, so the bubble is hushed —
+	/// and the same unread spell is never said to them later.
 	#[test]
-	fn a_chat_keeps_no_seen_state_either() {
-		// The watermark is the seen-state (`docs/tavla.md` §5): a room read and
-		// then unread again is news again, and the told-set must not swallow it.
-		let (notify, heard) = notifier();
-		let room = chat("babab_dabab", "Groceries", "anna", &["me", "anna"]);
-		assert!(notify.offer(Kind::Chats, vec![room.clone()]));
+	fn in_front_hushes_a_room_and_it_does_not_bubble_after() {
+		let (notify, heard) = looked();
+		let unread = sidebar(&[("dabab_babab", true)]);
+		let risen = notify.chat_look(&unread);
+		assert_eq!(risen.len(), 1);
+		notify.hush(Kind::Chats, &risen);
+		assert!(heard.0.mlock().is_empty(), "in front says nothing");
+		assert!(notify.chat_look(&unread).is_empty(), "…and remembers");
+	}
+
+	/// **Reading is the reset button, and ignoring is not** (`docs/tavla.md`
+	/// §5): the watermark clears the dot and takes the room out of the row's
+	/// memory, so the next message there is news again.
+	#[test]
+	fn reading_a_room_arms_it_again() {
+		let (notify, heard) = looked();
+		let unread = sidebar(&[("dabab_babab", true)]);
+		assert!(notify.offer(Kind::Chats, notify.chat_look(&unread)));
 		notify.flush(Kind::Chats);
-		assert!(notify.offer(Kind::Chats, vec![room]));
+		assert_eq!(heard.0.mlock().len(), 1);
+		assert!(notify.chat_look(&unread).is_empty(), "told once, not twice");
+		// Read: the room leaves the memory …
+		assert!(notify.chat_look(&sidebar(&[("dabab_babab", false)])).is_empty());
+		// … and the next message there bubbles again.
+		let again = notify.chat_look(&unread);
+		assert_eq!(again.len(), 1);
+		assert_eq!(again[0].key, "dabab_babab");
+	}
+
+	/// A room that leaves the sidebar leaves the memory with it: nothing that is
+	/// not there can be news, and a set that kept it would grow forever.
+	#[test]
+	fn a_room_that_left_the_sidebar_leaves_the_memory() {
+		let (notify, _) = looked();
+		let unread = sidebar(&[("dabab_babab", true)]);
+		assert!(notify.offer(Kind::Chats, notify.chat_look(&unread)));
 		notify.flush(Kind::Chats);
-		assert_eq!(heard.0.mlock().len(), 2);
+		assert!(notify.chat_look(&sidebar(&[])).is_empty());
+		// The id coming back unread is news, exactly as it would be new.
+		assert_eq!(notify.chat_look(&unread).len(), 1);
+	}
+
+	/// The row's memory is the told-set's own keys, and it is the one row that
+	/// takes one back out: `forget` is what makes reading the reset button, and
+	/// `keys` is how the look reads its own memory back (`docs/notifications.md`,
+	/// "The budget"; docs/tavla.md §5).
+	#[test]
+	fn a_row_that_remembers_for_itself_reads_back_and_forgets() {
+		let mut told = Told::open(None);
+		assert!(!told.forget("chats:babab_dabab"), "nothing to forget");
+		assert!(told.mark(&key(Kind::Chats, LOOKED)));
+		assert!(!told.mark(&key(Kind::Chats, LOOKED)), "looked is said once");
+		assert!(told.mark("chats:babab_dabab"));
+		assert!(told.mark("chats:dabab_babab"));
+		assert!(told.mark("shared:a-note"));
+		// `LOOKED` is not a room, and neither is another row's key.
+		assert_eq!(
+			told.keys(Kind::Chats),
+			HashSet::from(["babab_dabab".to_owned(), "dabab_babab".to_owned()])
+		);
+		assert!(told.forget("chats:babab_dabab"));
+		assert!(!told.forget("chats:babab_dabab"));
+		assert_eq!(
+			told.keys(Kind::Chats),
+			HashSet::from(["dabab_babab".to_owned()])
+		);
 	}
 
 	#[test]

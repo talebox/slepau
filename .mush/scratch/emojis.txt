@@ -1,0 +1,40 @@
+emojis: one picker, two poses — a phone gets the screen, and the index speaks
+the household's words
+
+`Emojis.svelte` was 65 lines of inline styles: a `flex-grow:3` field, a
+flex-wrap row of 28px glyphs, a literal `...` for "more", and a `<slot />`
+every mount filled with its own Close button. It is rebuilt on the house's
+machinery and the house's shapes.
+
+**Two poses, and the pointer picks.** `Modal.svelte` gains an opt-in `full`:
+a desk keeps the centred plate every `Confirm` already draws, and under
+`(pointer: coarse)` the surface *is* the screen — `inset: 0`, no plate edge,
+its own insets — because touch decides the shape and width decides nothing
+(`@apps/tavla/lib/env.js`). `Modal` keeps owning Escape, the focus trap and
+the element focus returns to; `Takeover` inside it keeps owning the gear's
+berth. The picker owns the sheet: a field, a category strip (the catalog's
+nine groups, Recent in front of them) and real cells — a
+`minmax(2.75rem, 1fr)` grid of aspect-ratio-1 buttons, tabs of the sheet and
+never a style attribute. The `...` is gone: `max` caps one screen of hits and
+nothing pretends there is a page beyond it.
+
+**Recents are the device's** (`emoji_recent.js`, held by
+`emoji_recent.test.js`): most-recent-first, once, capped, over a store passed
+in — so a frame that refuses `localStorage` reads as no recents, not as a
+throw. The component only paints the rule.
+
+**One search rule.** `emoji_db/index.js` loses its private `\s+` split, its
+union and its count-sort; the trie moves to `emoji_db/parse.js`, its query is
+`@utils/match::words` (lowercased, split on non-alphanumerics, deduped, the
+same cut every other grep makes) and **every word must land**, exactly as a
+note's query must. What stays emoji-specific is named, not hidden: the trie is
+a *substring* tag index, so `oct` reaches `october` where
+`@utils/match::holds` would not, and `parse.test.js` holds that difference.
+`emoji_search.js` keeps only the three-character floor and the cap, and its
+stale `docs/ui/plan.md §Owed, E1/E2` citations — that section carries no E1 —
+are dropped with the code they pointed at.
+
+Both mounts render the same component: chunk's editor passes `on_close` (its
+own Close button, and the `.emojis` wrapper the shared rule styled, are gone)
+and the emojis page does not, because that page *is* the picker. The shared
+`.emojis, .media` CSS rule in `Edit.svelte` is untouched.

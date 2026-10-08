@@ -1,0 +1,24 @@
+tavla: upload through the shared batch door, and tell it once
+
+Tavla was the last island on the bare single-file upload —
+`post_progress("/kurji/kurji", file)`, one ad-hoc XHR per file, no headers,
+no batch. One tray add (a pick, a paste, a drop) is now **one batch** through
+`@stores/media`'s `post_many`: one `drop_id()`, one card, one plan, every file
+stamped `X-Batch`.
+
+`lib/attach.js::create_tray` takes the batch door as `(drops, on_file)`: the
+whole add crosses in one call, and each chip is landed by the drop the door
+hands back — never by a completion position, because `batch_upload` answers in
+completion order and a failed file leaves no result at all.
+
+The seam is **additive in `common/`**: `batch_upload` takes an optional
+`on_file(file, result, error?)` naming the very element it dequeued, and
+`media.ts::post_many` forwards it. Results, `uploaded_ids`, `upload_row`,
+`uploaded_bar`, `uploaded_line`, the card's shape and `media.ts`'s words are
+unchanged, so kurji's and chunk's uploads behave exactly as before.
+
+`apps/tavla/Index.svelte` mounts `<Notifications />` outside the gate, the way
+kurji's root does, so the batch card has a home. The chip drops its upload
+spinner — the card now carries the count and the byte lanes — and keeps only
+what the card cannot know: the ✕, the failed mark with its reason in `title`,
+and the plain, unlinked name a file with no record yet has.

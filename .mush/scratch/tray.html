@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>tavla tray — a batch crossing</title>
+<!-- The palette, exactly as the island loads it. -->
+<link rel="stylesheet" href="../../web/common/optics/styles/water.css">
+<link rel="stylesheet" href="./tray.css">
+</head>
+<body>
+<main class="tavla">
+	<aside class="sidebar"><h2>Chats</h2></aside>
+	<section class="chat-area">
+		<header class="chat-head">The lake house</header>
+		<div class="log">
+			<div class="msg">Did the survey ever come through?</div>
+			<div class="msg mine">Dropping the scans and the video now.</div>
+		</div>
+		<!-- The composer, with a batch crossing: one landed (a link), one
+		     failed (the mark, its reason in `title`), one still going up (a
+		     plain, dimmed name — no spinner: the card carries the upload).
+		     Markup mirrors `FileChips.svelte` + `Composer.svelte`. -->
+		<footer>
+			<div class="files">
+				<span class="file">
+					<a href="#"><span class="file-name">survey-2019.pdf</span></a>
+				</span>
+				<span class="file error plain" title="413 the file is bigger than this box takes">
+					<span class="file-name">huge.mov</span>
+					<span class="failed" role="img" aria-label="413 the file is bigger than this box takes" title="413 the file is bigger than this box takes">!</span>
+					<button title="Remove">✕</button>
+				</span>
+				<span class="file plain">
+					<span class="file-name">slow.png</span>
+					<button title="Remove">✕</button>
+				</span>
+			</div>
+			<div class="composer-row">
+				<button class="attach" title="Attach files" aria-label="Attach files">
+					<svg class="attach-mark" viewBox="0 0 24 24" aria-hidden="true">
+						<g transform="translate(12 12) rotate(45) scale(1.09) translate(-12 -11.25)">
+							<path d="M8.4 4V14.9a3.6 3.6 0 0 0 7.2 0V7.6a1.8 1.8 0 0 0-3.6 0v4.9" />
+						</g>
+					</svg>
+				</button>
+				<textarea rows="1" placeholder="Message…"></textarea>
+				<button class="send-btn" title="Send" aria-label="Send" disabled>
+					<svg class="send-mark" viewBox="0 0 24 24" aria-hidden="true">
+						<path d="M2 21l21-9L2 3v7l15 2-15 2v7z" />
+					</svg>
+				</button>
+			</div>
+		</footer>
+	</section>
+</main>
+</body>
+</html>

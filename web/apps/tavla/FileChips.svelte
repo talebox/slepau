@@ -13,11 +13,16 @@
 	 *
 	 * A file still going up has no record yet: it is a name and a spinner.
 	 *
-	 * The thumbnail is kurji's gallery key, pre-warmed for every kind it
-	 * builds a poster for (`lib/media.js`) — and when the box can't build
-	 * one, the picture is dropped and the name stays. A chip is never a
+	 * The thumbnail is kurji's gallery key (`lib/media.js`). A *cold* one is
+	 * answered `202` while the box builds it, and an `<img>` sees that as a
+	 * plain failure — the same `error` as "there is no such thumbnail". So the
+	 * chip asks the door *why* (`@utils/derives`): while it builds, the chip is
+	 * a name and a spinner (as one still going up is); a real `204` drops the
+	 * picture; and only the bytes landing put one back. A chip is never a
 	 * broken image.
 	 */
+	import { ask_derive } from "@utils/derives"
+
 	import { thumb_url } from "./lib/media.js"
 
 	/** `{key?, id, name, url?, image?, state?, error?}` — tray or view shape. */
@@ -36,7 +41,35 @@
 	 *  browser's torn-image glyph stood where the promise above is a name
 	 *  (`attach.test.js` holds that read to the compiled block). */
 	let broken = []
-	const no_picture = (e) => (broken = [...broken, of(e.currentTarget.dataset.file)])
+	/** The chips being asked *why* their picture didn't come: the element is
+	 *  taken out for that moment, so the browser's torn-image mark never shows. */
+	let asking = []
+	/** The chips the box said it is *building*: the wait, drawn as the tray's
+	 *  own spinner, until the ask lands or gives up. */
+	let waiting = []
+	/** What a finished ask brought, keyed like `broken` — a blob url, so the
+	 *  element paints the bytes the ask already fetched instead of asking twice. */
+	let shown = {}
+
+	const no_picture = (e) => {
+		const href = e.currentTarget.src
+		const key = e.currentTarget.dataset.file
+		if (broken.includes(key) || shown[key] || asking.includes(key)) return
+		asking = [...asking, key]
+		ask_derive(href, {
+			on_state: () => {
+				if (!waiting.includes(key)) waiting = [...waiting, key]
+			},
+			// The chip left the tray: nobody to paint for, and a fresh mount
+			// asks again (`ask_derive`'s `stop`).
+			stop: () => !files.some((f) => of(f) === key),
+		}).then(({ said, blob }) => {
+			asking = asking.filter((k) => k !== key)
+			waiting = waiting.filter((k) => k !== key)
+			if (said === "ready" && blob) shown = { ...shown, [key]: URL.createObjectURL(blob) }
+			else if (said !== "stopped") broken = [...broken, key]
+		})
+	}
 </script>
 
 {#if files?.length}
@@ -50,9 +83,9 @@
 			>
 				{#if file.url}
 					<a href={file.url} target="_blank" rel="noreferrer">
-						{#if file.image && !broken.includes(of(file))}
+						{#if file.image && !asking.includes(of(file)) && !broken.includes(of(file))}
 							<img
-								src={thumb_url(file.url)}
+								src={shown[of(file)] ?? thumb_url(file.url)}
 								alt=""
 								data-file={of(file)}
 								on:error={no_picture}
@@ -63,7 +96,7 @@
 				{:else}
 					<span class="file-name">{file.name}</span>
 				{/if}
-				{#if file.state === "sending"}
+				{#if file.state === "sending" || waiting.includes(of(file))}
 					<span class="spinner" />
 				{/if}
 				{#if file.state === "error"}

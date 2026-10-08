@@ -19,6 +19,10 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
+    // A download the WebView starts is the app's to finish, not the void's:
+    // wry ships no Android download behaviour and this listener is the only
+    // place the WebView asks (`Downloads.kt`).
+    Downloads.attach(webView)
     // The webview's default ground is white, which flashes before first paint.
     // Fine in the light scheme; in the dark one match the launcher's ground
     // (ic_launcher_background) so launch is one color end to end.

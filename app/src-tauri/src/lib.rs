@@ -185,9 +185,13 @@ The webview renders; the core owns the network.\n\n"
 				}
 				false
 			});
-			// wry ships no download behaviour at all: without this, Home's
-			// "Download my data" and kurji's `?raw=true` links are silent
-			// no-ops. Android's WebView needs its own listener — a known gap.
+			// wry ships no download behaviour of its own: this is the
+			// desktop's hook into what the webview starts — a navigation a node
+			// answers with `Content-Disposition: attachment` above all. A click
+			// on an `a[download]` node path never gets this far: the bridge has
+			// already handed it to the core, on every platform. Android has no
+			// such hook to hang this on at all, so its WebView gets a listener
+			// instead (`Downloads.kt`) that ends in that same core door.
 			#[cfg(desktop)]
 			let window = window.on_download(|webview, event| {
 				if let tauri::webview::DownloadEvent::Requested { url, destination } = event {

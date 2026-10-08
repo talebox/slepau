@@ -49,8 +49,9 @@ globalThis.history = {
  * Just enough document for the two places the bridge touches one: the
  * download delegator it registers, and the anchor a clicked notice becomes.
  */
+const on_document = new Map()
 globalThis.document = {
-	addEventListener: () => {},
+	addEventListener: (event, cb) => on_document.set(event, cb),
 	body: { appendChild: () => {} },
 	createElement: () => ({
 		href: "",
@@ -574,4 +575,69 @@ test("the console is copied to the core, level and all", async () => {
 	await tick()
 	const logs = calls.filter(([cmd]) => cmd === "log")
 	assert.deepEqual(logs, [["log", { level: "warn", message: '[test] {"a":1}' }]])
+})
+
+test("a download with no click behind it lands in the core", async () => {
+	// The Android WebView's listener (`Downloads.kt`) hands back a download no
+	// `<a download>` explains — a navigation a node answered with
+	// `Content-Disposition: attachment`. The core fetches it with its own
+	// cookie and the member's sheet saves it (`commands::download`), and what
+	// travels is the node path, never the webview's own origin.
+	calls.length = 0
+	assert.equal(
+		bridge.download("http://tauri.localhost/kurji/babab_dabab?raw=true", "x.zip"),
+		true
+	)
+	await tick()
+	assert.deepEqual(calls, [
+		["download", { url: "/kurji/babab_dabab?raw=true", name: "x.zip" }],
+	])
+})
+
+test("an <a download> tap is carried, and stops navigating", async () => {
+	// The road Home's "Download my data" and kurji's `?raw=true` links take,
+	// on every platform: the bridge catches the tap before the webview can
+	// act, so nothing tries to save a page it cannot — the core does the
+	// fetch and the sheet the save.
+	const catch_click = on_document.get("click")
+	assert.equal(typeof catch_click, "function", "the bridge catches the tap")
+	const anchor = (href, download) => ({
+		target: { closest: (sel) => (sel === "a[download]" ? { href, download } : null) },
+	})
+	let stopped = false
+	calls.length = 0
+	catch_click({
+		...anchor("http://tauri.localhost/kurji/kurji/babab_dabab?raw=true", "x.bin"),
+		preventDefault: () => {
+			stopped = true
+		},
+	})
+	await tick()
+	assert.deepEqual(calls, [
+		["download", { url: "/kurji/kurji/babab_dabab?raw=true", name: "x.bin" }],
+	])
+	assert.equal(stopped, true, "the tap never navigates")
+	// A page the bundle owns is not the core's, so it is left to the webview
+	calls.length = 0
+	stopped = false
+	catch_click({
+		...anchor("http://tauri.localhost/web/talebox/run.html", "run.html"),
+		preventDefault: () => {
+			stopped = true
+		},
+	})
+	await tick()
+	assert.deepEqual(calls, [])
+	assert.equal(stopped, false)
+})
+
+test("a download off our origin, or one the bundle owns, is left alone", async () => {
+	// A public URL is the system browser's business (Kotlin never asks for
+	// one), and a bundle asset is nobody's to save. Neither becomes a
+	// fabricated fetch: the door answers no, so the caller knows.
+	calls.length = 0
+	assert.equal(bridge.download("https://example.com/kurji/x", "x"), false)
+	assert.equal(bridge.download("/web/talebox/run.html", ""), false)
+	await tick()
+	assert.deepEqual(calls, [])
 })

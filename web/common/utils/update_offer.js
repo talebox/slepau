@@ -6,15 +6,21 @@
  * save sheet (`a[download]`) fetches it — `app/src-tauri/src/lib.rs`'s
  * `on_download` is the desktop's, under its own `#[cfg(desktop)]`.
  *
- * A phone cannot take the APK itself: that listener is compiled out on
- * Android, so a relative `/release/apk` — the *webview's* own origin —
- * saves a 0-byte file (`lib.rs`, "Android's WebView needs its own listener
- * — a known gap"). So a phone is handed the release **page** instead:
- * absolute at the node's own origin (`@utils/origin::share_origin`, never
- * `location`: in-app that is the webview's), and with no `name` — so no
- * `download` attribute. An absolute URL whose host is not
+ * A phone's road is the release **page**, and that is a choice now, not a
+ * limit. `/release/apk` is a node path: the bridge's save sheet
+ * (`bridge.js`, `commands::download`) is its door, on a phone as much as on
+ * a desktop, and the Android WebView's own listener (`Downloads.kt`) closes
+ * every other download road besides. The page stays the offer because an
+ * APK already on a phone can reach it without this build's strip, and it
+ * is where the member fetches and installs the APK in one familiar place.
+ * Sending a phone back to `/release/apk` is a one-line change here, and the
+ * owner's to make.
+ *
+ * The page is absolute at the node's own origin (`@utils/origin::share_origin`,
+ * never `location`: in-app that is the webview's), and carries no `name` —
+ * so no `download` attribute. An absolute URL whose host is not
  * `tauri.localhost` leaves the webview for the system browser
- * (`lib.rs::external`), and the browser is where a download belongs.
+ * (`lib.rs::external`), and the browser is where the page belongs.
  *
  * `/web/talebox/run.html` is that page wherever the node is behind: the
  * built-in front door answers `/web/<rest>` off the dist

@@ -39,8 +39,9 @@ test("a phone is handed the release page, not the APK", () => {
 	assert.equal(offer.href, `${ORIGIN}/web/talebox/run.html`);
 	assert.equal(offer.how, "browser");
 	// No `name` is what leaves `download` off the anchor — and a `download`
-	// attribute would make the webview try to save the page instead of
-	// navigating, which is the 0-byte save this replaces.
+	// attribute would ask the app to *save* the page instead of navigating
+	// to it: `run.html` is not a node path, so the bridge and the WebView's
+	// own listener both decline it, and the tap would save nothing.
 	assert.equal(offer.name, undefined, "no artifact name, so no download");
 	assert.match(offer.label, /page/i, "the words offer the page");
 	assert.doesNotMatch(offer.label, /download/i);

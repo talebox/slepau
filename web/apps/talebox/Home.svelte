@@ -224,10 +224,11 @@
 
 			<!-- The app updating itself, half two: *acting*. A desktop's bundle
 			     rides the bridge's save sheet (`a[download]` on a node path); a
-			     phone cannot save it, so its offer is the release page —
-			     absolute at the node's origin and with no `download`, so the
-			     system browser opens it (`update_offer`). Installing what lands
-			     is the one step still the member's. -->
+			     phone's offer is the release page instead — absolute at the
+			     node's origin and with no `download`, so the system browser opens
+			     it (`update_offer`; a node path is the bridge's sheet and
+			     `Downloads.kt` to save, so the page is the deliberate choice).
+			     Installing what lands is the one step still the member's. -->
 			{#if update}
 				{#if update.href}
 					<a class="strip line" href={update.href} download={update.name}>

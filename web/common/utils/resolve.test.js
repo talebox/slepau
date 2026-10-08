@@ -38,7 +38,7 @@ const REGISTRY = [
 	{ name: "talebox" },
 	{ name: "chunk", prefix: "/app/chunk", inline: ["note"] },
 	{ name: "kurji", prefix: "/app/kurji", inline: ["media"] },
-	{ name: "tavla", prefix: "/app/tavla", inline: ["conversation"] },
+	{ name: "tavla", prefix: "/app/tavla", inline: ["conversation", "message"] },
 	{ name: "vreji", prefix: "/app/vreji" },
 ]
 
@@ -88,17 +88,20 @@ test("the shape narrows the kind — it no longer names one", () => {
 	// settle which, so both are candidates, in the order they are asked.
 	assert.deepEqual(kinds_of(NOTE, undefined, REGISTRY), ["note", "conversation"])
 	assert.deepEqual(kinds_of(`north-${NOTE}`, undefined, REGISTRY), ["note", "conversation"])
-	// Four are a media's and a message node's — and no entry renders a
-	// message, so the only candidate left standing is the media.
-	assert.deepEqual(kinds_of(PHOTO, undefined, REGISTRY), ["media"])
-	assert.deepEqual(kinds_of(`north-${PHOTO}`, undefined, REGISTRY), ["media"])
+	// Four are a media's and a message node's: both sides of that collision
+	// are listed now (`@stores/registry`: kurji media, tavla messages), so a
+	// four-quint id is a candidate of both kinds.
+	assert.deepEqual(kinds_of(PHOTO, undefined, REGISTRY), ["media", "message"])
+	assert.deepEqual(kinds_of(`north-${PHOTO}`, undefined, REGISTRY), ["media", "message"])
 	// The app a row came from settles it, whichever side of the collision.
 	assert.deepEqual(kinds_of(NOTE, "chunk", REGISTRY), ["note"])
 	assert.deepEqual(kinds_of(NOTE, "tavla", REGISTRY), ["conversation"])
 	assert.deepEqual(kinds_of(PHOTO, "kurji", REGISTRY), ["media"])
+	assert.deepEqual(kinds_of(PHOTO, "tavla", REGISTRY), ["message"])
 	// …and an app that renders neither candidate settles to *none* rather
-	// than to a wrong kind: a message id on a tavla row is nobody's card.
-	assert.deepEqual(kinds_of(PHOTO, "tavla", REGISTRY), [])
+	// than to a wrong kind: a media-or-message id on a chunk row is nobody's
+	// card.
+	assert.deepEqual(kinds_of(PHOTO, "chunk", REGISTRY), [])
 	assert.deepEqual(kinds_of(NOTE, "kurji", REGISTRY), [])
 	assert.deepEqual(
 		kinds_of(NOTE, "vreji", REGISTRY),
@@ -130,8 +133,12 @@ test("a kind lands on its island's own page; a kind with no page keeps the link"
 	assert.equal(landing_of("note", NOTE, "/app/chunk"), `/app/chunk/well/${NOTE}`)
 	assert.equal(landing_of("conversation", NOTE, "/app/tavla"), `/app/tavla?c=${NOTE}`)
 	// No page for one media id — the bytes are the page (SHELL-4's second
-	// half, reported not built) — and no base, no landing.
+	// half, reported not built) — and no base, no landing. A **message**
+	// keeps the universal href too: the door is what knows the chat that
+	// draws the key (`resolve.rs`, tavla's message face), so the link is the
+	// address and the door is the resolve.
 	assert.equal(landing_of("media", PHOTO, "/app/kurji"), undefined)
+	assert.equal(landing_of("message", PHOTO, "/app/tavla"), undefined)
 	assert.equal(landing_of("conversation", NOTE, undefined), undefined)
 })
 
@@ -139,9 +146,10 @@ test("the registry says who renders a kind; nobody means a plain link", () => {
 	assert.equal(island_of("note", REGISTRY)?.name, "chunk")
 	assert.equal(island_of("media", REGISTRY)?.name, "kurji")
 	assert.equal(island_of("conversation", REGISTRY)?.name, "tavla")
-	// A message node is nobody's: the kind exists (`kinds_of`'s shape) and no
-	// entry lists it, which is what keeps a message id a plain link.
-	assert.equal(island_of("message", REGISTRY), undefined)
+	// A message node is tavla's too — the reply bar's own shape, in place
+	// (`Inline.svelte`). A kind no entry lists is what keeps a link plain.
+	assert.equal(island_of("message", REGISTRY)?.name, "tavla")
+	assert.equal(island_of("undefined-kind", REGISTRY), undefined)
 	assert.equal(island_of(undefined, REGISTRY), undefined)
 	assert.equal(island_of("note", []), undefined)
 })

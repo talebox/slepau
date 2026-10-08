@@ -568,7 +568,7 @@ fn escape_clause(s: &str) -> String {
 /// (`tests::every_key_the_crate_mints_is_a_node_key`) while a word a person
 /// typed inside brackets, a `-`-spelled id, and the `pending_` placeholder a
 /// not-yet-saved answer carries (`proxy::pending_node`) do not.
-fn is_node_key(raw: &str) -> bool {
+pub fn is_node_key(raw: &str) -> bool {
 	let groups: Vec<&str> = raw.split('_').collect();
 	matches!(groups.len(), 1 | 4)
 		&& groups

@@ -5,7 +5,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { ours, room_href, room_in, room_path } from "./lib/link.js"
+import { ours, node_in, room_href, room_in, room_path } from "./lib/link.js"
 
 test("a query string names a room, and nothing else does", () => {
 	assert.equal(room_in("?c=babab_dabab"), "babab_dabab")
@@ -22,6 +22,37 @@ test("a query string names a room, and nothing else does", () => {
 	assert.equal(room_in(undefined), null)
 	// Other keys ride along untouched; the room is still read.
 	assert.equal(room_in("?x=1&c=babab_dabab"), "babab_dabab")
+})
+
+/** A four-quint node key — the shape a message's link carries (`lib/ids.js`). */
+const NODE = "babab_babab_babab_babab"
+
+test("a query string names a message's node, and nothing else does", () => {
+	assert.equal(node_in(`?n=${NODE}`), NODE)
+	// The key is the box's own four-quint shape: a room id, a one-word key, a
+	// five-word one, or anything with the wrong alphabet is nobody's message.
+	assert.equal(node_in("?n=babab_dabab"), null, "two quints is a room, not a key")
+	assert.equal(node_in("?n=babab"), null)
+	assert.equal(node_in("?n=babab_babab_babab_babab_babab"), null)
+	assert.equal(node_in("?n=BABAB_BABAB_BABAB_BABAB"), null)
+	assert.equal(node_in("?n=babab-babab-babab-babab"), null, "the separator is an underscore")
+	assert.equal(node_in("?n="), null)
+	assert.equal(node_in("?c=babab_dabab"), null, "the room's own key names no message")
+	assert.equal(node_in(""), null)
+	assert.equal(node_in("?"), null)
+	assert.equal(node_in(undefined), null)
+	// Both legs ride one link, and each is read on its own.
+	assert.equal(node_in(`?c=babab_dabab&n=${NODE}`), NODE)
+	assert.equal(room_in(`?c=babab_dabab&n=${NODE}`), "babab_dabab")
+})
+
+test("the href a room writes carries no message — a node never rides to another chat", () => {
+	// **Another island's `n=` is never stamped onto tavla**: the write side
+	// builds the query from its own arguments, never from the bar it is in, so
+	// a stray foreign key cannot survive a room write.
+	assert.equal(room_href("/app/tavla", "babab_dabab"), "/app/tavla?c=babab_dabab")
+	const [, search] = room_href("/app/tavla", "babab_dabab").split("?")
+	assert.equal(node_in(`?${search}`), null, "what a room write leaves is no node")
 })
 
 test("the href a room is: the path, and the room when there is one", () => {

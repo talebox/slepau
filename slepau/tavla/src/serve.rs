@@ -246,6 +246,13 @@ fn member_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/conversations/{{id}}"),
 			get(ends::get_conversation).layer::<_, std::convert::Infallible>(required()),
 		)
+		// A node key as an address: the shell opened on the chat that draws
+		// it, at that message — where the door's 307 sends a four-quint
+		// `/x/{id}` that is a message (`talebox/src/web/resolve.rs`).
+		.route(
+			&format!("{prefix}/messages/{{key}}"),
+			get(ends::get_message).layer::<_, std::convert::Infallible>(required()),
+		)
 		// The two doors a person's own words go through: the plain message
 		// (`docs/tavla.md` §2 — saves, pings, touches no model) and the
 		// watermark (`/seen` — idempotent, monotone, and nobody else's

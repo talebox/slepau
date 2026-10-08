@@ -335,6 +335,56 @@ fn reply_view(
 	}
 }
 
+/// **Which of the member's own conversations draws `key`** — the chat a
+/// message link opens, or `None`.
+///
+/// Membership is the **path the view folds** ([`path_under_turn`]), the same
+/// question the window read asks before it opens around a key: a node a drop
+/// or a fork left behind is not drawn, and a key nothing draws is nobody's
+/// address. Only the caller's own directory is read
+/// ([`list_conversations`]), so a key in another member's chat is not found
+/// here at all — the wall the drawer, search and every other read keep.
+///
+/// **What the lookup costs**: one walk of the member's conversations — each
+/// file's parse is cached (`manager::load_conversation`), so it is one in-memory
+/// path read per chat until the key is found, and nothing is written.
+/// The overlay's own search pays the same walk for the same reason.
+pub fn conversation_holding(user: &str, key: &str) -> Option<String> {
+	list_conversations(user)
+		.into_iter()
+		.find(|tree| {
+			let path = path_under_turn(tree, None);
+			path.iter().any(|&i| tree.nodes[i].key == key)
+		})
+		.map(|tree| tree.id)
+}
+
+/// **The message a node key names**, in the shape a reply bar wears
+/// ([`ReplyView`]) — a key standing on its own: a `/x/` link inside another
+/// record, or the socket's `messages/<key>`. `gone` when no conversation of
+/// the member's own draws it, exactly as a deleted target reads, so a device
+/// reads one shape either way and a key nobody holds is never a card.
+///
+/// The same walk and the same wall as [`conversation_holding`]: the caller's
+/// own logs only, so somebody else's message is found here by nobody.
+pub fn node_view(user: &str, key: &str) -> ReplyView {
+	let assistant = assistant_name();
+	for tree in list_conversations(user) {
+		let path = path_under_turn(&tree, None);
+		if path.iter().any(|&i| tree.nodes[i].key == key) {
+			let drawn: std::collections::HashSet<&str> =
+				path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
+			return reply_view(&tree, key, &drawn, &assistant);
+		}
+	}
+	ReplyView {
+		node: key.to_string(),
+		gone: true,
+		author: None,
+		preview: None,
+	}
+}
+
 /// The turn in flight, message-shaped: the very schema a [`ViewMessage`]
 /// has — partial parts (thinking so far, text so far, tool chips possibly
 /// unfinished). A device renders it exactly like a message.

@@ -6,7 +6,7 @@
 	 * in turn (`@utils/resolve`, `kinds_of`), loads each island's inline view
 	 * through the island's own `island.js` seam, and shows the first that
 	 * says ready where the link was: media inside a note, a note inside
-	 * another note, a chat inside either. The id's shape *narrows* the
+	 * another note, a chat or a message inside either. The id's shape *narrows* the
 	 * candidates and the `app` a row came from settles them (`kinds_of`);
 	 * nothing the shape can settle alone is asked of it any more, because
 	 * tavla's conversations share a note's two quints. Phase 1 is local:

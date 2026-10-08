@@ -117,27 +117,36 @@ reads it — SHELL-6, fixed 2026-09-21).
 `web/common/comps/Resolve.svelte`: give it any `/x/{id}` and it asks the
 registry who renders that kind, lazy-loads that island's inline view through
 the `island.js` seam, and renders it in place — media inside a note, a note
-inside another note, a chat inside either. **The id's shape narrows the
-kind; it no longer names one** (`@utils/resolve`, tested without a DOM):
-tavla's conversations are a chunk note's own two quints
+inside another note, a chat or a **message** inside either. **The id's shape
+narrows the kind; it no longer names one** (`@utils/resolve`, tested without a
+DOM): tavla's conversations are a chunk note's own two quints
 (`conversation::u32_to_proquint`) and its message nodes a media's four, so
 `kinds_of` returns the candidates in order — the `app` a search row came
 from first when there is one, then the shape's — and the component asks them
-in turn, keeping the first that says ready. That is the client's half of the
-door's ask-in-turn (`slepau/talebox/src/web/resolve.rs`), which survives the
-collision because it asks *every* kind and takes a hit over a refusal. A
+in turn, keeping the first that says ready. Both sides of each collision are
+listed now (`@stores/registry`: kurji for media, tavla for messages and
+chats), so a four-quint id is a card when kurji refuses it. That is the
+client's half of
+the door's ask-in-turn (`slepau/talebox/src/web/resolve.rs`), which survives
+the collision because it asks *every* kind and takes a hit over a refusal —
+kurji first, then tavla's room and its message face. A
 kind no entry lists, a bundle that failed, a refused resource or the bound
 running out degrades to the plain `<a href>`; a link nothing settles is left
-to the door, whose 404 in the owner's words beats a wrong page.
+to the door, whose 404 in the owner's words beats a wrong page. A **message**
+keeps the universal href too (its kind has no page of its own): the door asks
+tavla where the key lives (`slepau/tavla/src/conversation/view.rs::conversation_holding`) and answers the 307
+that opens the shell on that chat **at that message**
+(`/app/tavla?c={id}&n={key}`), which the client reads back as a jump
+(`web/apps/tavla/lib/link.js::node_in`, `web/apps/tavla/lib/landing.js`).
 
 It mounts through the `resolve_links` action on chunk's pages, and a link
 that resolved is repointed to where its kind *lands* (`landing_of`: chunk's
 well, tavla's room) — which is what keeps a hit in the shell (SHELL-4).
-**The overlay's rows are the same mechanism, and still owe the mount**: a
-row is an `<a href="/x/{id}">` with the app it came from (`@utils/search`'s
-`hit().app`) on it, and the hits list takes the same `resolve_links` —
-until it does, a row is the plain link and a click leaves the shell as
-before. The 307 phase is moot.
+**The overlay's rows are the same mechanism, and built** (SHELL-4):
+a row is an `<a href="/x/{id}">` with the app it came from (`@utils/search`'s
+`hit().app`) on it, and the hits list takes the same `resolve_links` — a row
+whose kind won is repointed to its island's own page, so the shell's delegator
+swaps it in place instead of the browser loading a document.
 
 ## The front door — the island where the machine shows whole
 
@@ -699,7 +708,7 @@ deleted, one line each: id, what, where. A finding whose fix landed is marked
 - **SHELL-1** no visible door: an invisible corner hitbox, a resting chrome with no readable name — `web/common/comps/Machine.svelte`
 - **SHELL-2** identity and the way out are unreachable from an island — `web/common/comps/Identity.svelte`
 - **SHELL-3** every crossing costs ≥1.06 s; revisits should be instant — `web/apps/talebox/shell.js`
-- **SHELL-4** a shell search hit leaves the shell — **the mechanism is in, the row still owes the mount**: a `/x/{id}` that resolves is repointed to its island's own page (`@utils/resolve`'s `landing_of`, through `resolve_links`), so the shell swaps in place instead of the browser loading a document, and the fallback is the plain link exactly as before — but the overlay has to dress its rows with that same `resolve_links` (with `hit().app` riding the anchor) before a *row* benefits (`docs/ui/plan.md` §Resolve). **A media hit lands on raw bytes** stands: one media id has no kurji page to land on (the bytes *are* the page, and a per-record page is kurji's own reach) — reported, not built — `web/common/utils/search.js`
+- **SHELL-4** a shell search hit leaves the shell — **built**: a `/x/{id}` that resolves is repointed to its island's own page (`@utils/resolve`'s `landing_of`, through `resolve_links`), so the shell swaps in place instead of the browser loading a document, the overlay dresses its rows with that same `resolve_links` (with `hit().app` riding the anchor), and the fallback is the plain link exactly as before (`docs/ui/plan.md` §Resolve). **A media hit lands on raw bytes** stands: one media id has no kurji page to land on (the bytes *are* the page, and a per-record page is kurji's own reach) — reported, not built — `web/common/utils/search.js`
 - **SHELL-5** an `/app` URL the shell cannot honour shows a different room — `web/common/stores/registry.js`
 - **SHELL-6 fixed 2026-09-21**: Back closes search — `web/common/comps/Search.svelte`
 - **SHELL-7** the launcher is announced as an empty dialog and Tab walks out of it — `web/apps/talebox/Shell.svelte`

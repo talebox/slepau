@@ -23,8 +23,9 @@
  * A federated id carries its node's one quint before a dash
  * (`north-babab_dabab`, `talebox/src/web/plane.rs`). Phase 1 is local: the
  * fetch is this box's, and another box's absolute link stays a link —
- * prefix routing and page 307s retired with C4, so the only 307 a door
- * sends is a blob's, to one of its holders.
+ * prefix routing and page 307s retired with C4, so the 307s a door still
+ * sends are kurji's blob (to one of its holders) and tavla's two faces (a
+ * room, and now a message's key, both to the shell on `/app/tavla`).
  *
  * Dependency-free on purpose, like `regex.js`: the proquint alphabet comes
  * from the env the way Parcel bakes it in (`config/regex.toml`), so
@@ -49,9 +50,10 @@ const PROQUINT = new RegExp(`^${process.env.REGEX_PROQUINT}$`)
  * The kinds an id's *shape* allows, in the order they are tried. Two quints
  * are a note's id and a conversation's; four a media's and a message node's.
  * The shape narrows — only the record's owner (the ask) or the island a row
- * came from (the `app`) settles which. A message node has no renderer yet
- * (`@stores/registry` lists none), which is why a candidate is only a
- * candidate: `kinds_of` drops the kinds nobody lists.
+ * came from (the `app`) settles which. **Both sides of each collision are
+ * listed** now that an entry renders each kind (`@stores/registry`: kurji for
+ * media, tavla for messages and chats), so a four-quint id is a card when
+ * kurji's face refuses it, and a plain link only where no entry lists it.
  */
 const CANDIDATES = { 2: ["note", "conversation"], 4: ["media", "message"] }
 
@@ -101,11 +103,11 @@ export function parse_x(href, origin) {
 /**
  * The kinds to try for `full`, in order. With an `app` — the island a search
  * row came from — only the kinds that island renders *and* the shape allows,
- * and an island that renders neither candidate settles to none (a tavla row
- * on a four-quint id is a message tavla does not render, so the link
- * stands). Without one, every candidate some entry lists, in shape order. An
- * id whose shape names nothing, or a kind nobody lists, is no kind at all —
- * a plain link.
+ * and an island that renders neither candidate settles to none (a chunk row
+ * on a four-quint id is a media and a message, neither of which chunk draws,
+ * so the link stands). Without one, every candidate some entry lists, in
+ * shape order. An id whose shape names nothing, or a kind nobody lists, is
+ * no kind at all — a plain link.
  */
 export function kinds_of(full, app, registry) {
 	const parts = split_id(full)
@@ -123,8 +125,11 @@ export function kinds_of(full, app, registry) {
  * `island_prefix`), handed in rather than imported so this file stays
  * module-free — `node --test` reads it (resolve.test.js) and cannot resolve
  * the bundler's aliases. Nothing for a kind no island has a page for:
- * media's bytes are the page (SHELL-4's second half, reported not built), so
- * a media link keeps the universal href. This is what keeps a resolved row
+ * media's bytes are the page (SHELL-4's second half, reported not built), and
+ * a **message** has no page either — the door is what knows the chat that
+ * draws the key (`slepau/talebox/src/web/resolve.rs`), so both keep the
+ * universal href and the door resolves the click. This is what keeps a
+ * resolved row
  * *in the shell* (SHELL-4's first half): `/app/chunk/well/{id}` and
  * `/app/tavla?c={id}` are paths the shell's delegator swaps in place instead
  * of loading a document. The *shell's* only, and its caller says so: on a

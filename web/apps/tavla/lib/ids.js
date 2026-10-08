@@ -33,5 +33,18 @@ export function mint_id() {
  */
 const PROQUINT = /^[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]_[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]$/
 
+/**
+ * A message node key's shape — **four** proquints,
+ * `babab_dabab_babab_babab`. The durable key a save derives
+ * (`slepau/tavla/src/conversation/spine.rs::node_key`) is always four, and
+ * only such a key is an address the log carries as `data-node`; a single-word
+ * key a node wears before its first save is nobody's link. The shape the
+ * box's own reader accepts (`conversation/markdown/mod.rs::is_node_key`).
+ */
+const NODE = /^[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz](?:_[bdfghjklmnprstvz][aiou][bdfghjklmnprstvz][aiou][bdfghjklmnprstvz]){3}$/
+
 /** Is `value` an id of that shape? `null` and `undefined` are not. */
 export const is_id = (value) => PROQUINT.test(value)
+
+/** Is `value` a message node key (`?n=`) — four proquints? */
+export const is_node = (value) => NODE.test(value)

@@ -2,7 +2,7 @@
 //! answers names an id and no slepau: `/x/{id}` is the whole scheme, and
 //! which service minted the id is written nowhere the door can read. So
 //! the door asks — each kind's public face in turn, with the caller's own
-//! headers — and the first face that answers is the answer.
+//! headers — and the first face that *has* the id is the answer.
 //!
 //! The face and the page are the same request on purpose. A separate
 //! existence probe would cost every hit a second round trip and a second

@@ -166,6 +166,27 @@ export function ratio_style(size) {
 	return `aspect-ratio: auto ${w} / ${h}`
 }
 
+/**
+ * **The width alone**, for a box whose shape the sheet already owns: an album
+ * tile's crop is its *cell's* `aspect-ratio` (`MediaBand.svelte`), so the
+ * picture in it asks the layout for one thing only — **how wide the album
+ * wants to be**.
+ *
+ * That width is what a reserved album tile is *for*. A band is shrink-to-fit
+ * (`.msg`'s `align-items`, `index.scss`) and a collage's tracks are `1fr`, so
+ * the album is as wide as its pictures ask — and a picture that asks for
+ * nothing is an album that is not drawn at all until its bytes arrive, every
+ * tile's `aspect-ratio` height still to come. The record's own answer (or
+ * this device's memory of it) is that ask. A width, and no height and no
+ * ratio: the cell keeps the width (`max-width: 100%`), so the bytes land in
+ * the box the answer named and move nothing. No size is the empty string,
+ * exactly as [`reserve_style`].
+ */
+export function width_style(size) {
+	if (!size || !Number.isFinite(size.w) || size.w <= 0) return ""
+	return `width: ${Math.round(size.w)}px`
+}
+
 /** The device's storage, or `null` where the browser will not give one. */
 const storage = () => {
 	try {

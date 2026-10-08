@@ -1,0 +1,28 @@
+search: one matching rule for notes, media and chats — and chats join
+
+Tavla was unfindable from the chrome's overlay. Its box already answered a
+member-scoped conversation search over the socket
+(`conversation::view::search`), so the overlay now asks that same door — no
+second door and no second fence: a `search` export in `apps/tavla/island.js`,
+a "Chats" label in the registry, and a thin source (`apps/tavla/search.js`,
+pure mapping in `lib/rows.js`) turning `{id,title,snippet,at}` into the
+overlay's rows. A conversation the caller is not in is not in the answer.
+
+The matching rule is one for every source (`common/src/search.rs`, mirrored by
+`web/common/utils/match.js`): the query is lowercased words cut on
+non-alphanumerics, deduped in order; every word must land as the start of a
+word of the field, case folded, accents exact; nothing but punctuation is
+nothing to look for. Chunk's `(?im)` regex is gone — a `(` or `[` choked it
+and `stale wrong` was read as one phrase. A note (title+body) and a chat
+(name+messages) each read as one text, every word landing somewhere, the title
+ranking first. Kurji's answer/title rule now shares the same module.
+
+Rows say more: a hit may carry the one-line excerpt the server framed around
+the match (`ChunkView::snippet` for chunk, `Hit::snippet` for tavla), shown
+under the title — never a value the web parsed (`docs/notes.md`).
+
+Cells: `common::search` (six); chunk `ends.rs`
+(`search_is_words_not_a_regex`, `search_ranks_the_title_first`); tavla
+`view.rs` (`a_chat_reads_as_one_text`, `a_search_ranks_the_name_and_never_a_fragment`)
+and the strengthened socket cell; web `match.test.js`, `rows.test.js`,
+`search.test.js` and the drawer-highlight cell.

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>a message link, as the card it lands as</title>
+<!-- A hand-built fixture in the house's own shape (see `.mush/scratch/card.html`
+     from the upload card): the card's markup and CSS copied verbatim from
+     `web/apps/tavla/InlineMessage.svelte`, inside a chunk-note body, with the
+     real shared stylesheet under it. It is a look, not a mount. -->
+<link rel="stylesheet" href="../../web/common/optics/styles/water.css">
+<style>
+	/* ── the card's own `<style>` (InlineMessage.svelte), verbatim ── */
+	.inline-message {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		max-width: 100%;
+		min-width: 0;
+		padding: 0.3em 0.7em;
+		border-left: 2px solid color-mix(in oklab, currentColor 35%, transparent);
+		border-radius: 0.3rem;
+		background: var(--background-alt);
+		color: var(--text-main);
+		font-size: 0.85em;
+		line-height: 1.2;
+		text-align: left;
+		vertical-align: middle;
+	}
+	.inline-message .author {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		white-space: nowrap;
+		opacity: 0.85;
+	}
+	.inline-message .author > span {
+		color: var(--text-bright);
+	}
+	.inline-message .preview {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		opacity: 0.7;
+	}
+	/* a person's disc, at the card's own 13 (`UserImg`, a stand-in here) */
+	.disc {
+		width: 13px;
+		height: 13px;
+		border-radius: 50%;
+		background: var(--links, #41adff);
+		flex: none;
+	}
+
+	/* ── a chunk-note body around it, roughly ── */
+	main {
+		max-width: 46rem;
+		margin: 0 auto;
+		padding: 2rem 1.25rem;
+	}
+	.note {
+		padding: 1.25rem 1.4rem;
+		border: 1px solid var(--border);
+		border-radius: 0.75rem;
+		background: var(--background);
+		line-height: 1.7;
+	}
+	h1 {
+		margin: 0 0 0.6rem;
+		font-size: 1.3rem;
+	}
+	p {
+		margin: 0 0 0.9rem;
+	}
+	a.link {
+		color: var(--links, #41adff);
+	}
+</style>
+</head>
+<body>
+<main>
+	<article class="note">
+		<h1>the lake house</h1>
+		<p>
+			the survey came through late — here is the one where sara says the
+			shoreline moved:
+		</p>
+		<p>
+			<a class="link" href="/x/babab_babab_babab_babab"><span class="inline-message"><span class="author"><span class="disc"></span><span>sara</span></span><span class="preview">the shoreline moved about four metres since the last survey</span></span></a>
+		</p>
+		<p>
+			and the box's own answer beside it, wearing her lyre rather than a face:
+		</p>
+		<p>
+			<a class="link" href="/x/zuzuz_zuzuz_zuzuz_zuzuz"><span class="inline-message"><span class="author"><svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8.6 17.4C6.4 15.8 5.2 13.4 5.2 10.8 5.2 8.6 6 6.6 7.4 5.2"/><path d="M15.4 17.4c2.2-1.6 3.4-4 3.4-6.6 0-2.2-.8-4.2-2.2-5.6"/><path d="M6.6 6.6h10.8"/><path d="M9.2 6.6l.9 10.6"/><path d="M14.8 6.6l-.9 10.6"/><path d="M8.6 17.4c.7 1.6 2 2.6 3.4 2.6s2.7-1 3.4-2.6"/></svg><span>Lyra</span></span><span class="preview">a picture — a picture</span></span></a>
+		</p>
+		<p>
+			nothing else about the trip. the <a class="link" href="/x/babab_dabab">chat itself</a>
+			opens on the room, and the message opens on the row.
+		</p>
+	</article>
+</main>
+</body>
+</html>

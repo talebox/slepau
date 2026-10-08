@@ -1,0 +1,43 @@
+a message link lands on its message: the door's face, the `n=` leg, and the card
+
+A node key has been a first-class address in the client since the replies
+feature, and the box has always carried the key -> conversation mapping in
+its own logs. This is the link that reaches it.
+
+The box:
+
+- `view::conversation_holding(user, key)` answers which of the caller's own
+  conversations draws a node key — the visible path the view folds, the same
+  question `transcript_window` asks. `view::node_view` answers the message
+  itself in `ReplyView`'s own shape. Both walk `list_conversations`, whose
+  parses are memoized, so the cost is one path read per chat (the same walk
+  the search overlay already makes) and nothing is written.
+- `GET /tavla/messages/{key}` (tavla's `ends::get_message`) is the message's
+  face: the member's own logs only, the log's membership check like the
+  conversation face, and a 307 to `/app/tavla?c={id}&n={key}` — the shell on
+  that chat, at that message. A key nobody draws is the same 404, and a path
+  that is no node key is a 400 before any file is read.
+- the socket's `messages/<key>` answers the same shape for the card.
+- the door's `KINDS` grows tavla's message face, last, so a four-quint id is
+  either kurji's media or tavla's message: kurji first, the room's own face
+  next, and the message face wins wherever the others refused.
+
+The client:
+
+- `link.js` reads the link's second leg (`?n=<key>`) exactly as it reads
+  `?c=`, and writes no message: the room's href names a room, so another
+  island's `n=` is never stamped onto tavla's bar.
+- `lib/landing.js` turns the address bar into the one jump a boot owes —
+  through `jump.js::to_node`, the reply bar's own seam — once the chat is
+  drawn. A key with no room is no landing here.
+- tavla's `Inline` seam grows a message card (`InlineMessage.svelte`) that
+  wears the reply bar's own words and shape (`ReplyView`, `reply_said`), so a
+  `/x/{key}` inside another record reads as the reference it is; a key nobody
+  owns says nothing and the plain link stands. The registry lists the kind,
+  and `Inline.svelte` picks the record the id's shape names.
+
+The collision is named and celled on both sides: a bare four-quint id is a
+media or a message, `kinds_of` tries both in door order and a search row's
+`app` settles it earlier. The sentences that outlived the facts (resolve.js's
+`CANDIDATES`, `jump.js`'s one caller, plan.md's Resolve section and the
+SHELL-4 finding) are true again.

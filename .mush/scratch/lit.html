@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>a message link, as the chat it lands on — the row lit</title>
+<!-- A hand-built fixture in the house's own shape: a small chat with the
+     landed-on row wearing the jump's light, and a reply bar under it. The two
+     rules that matter are copied verbatim from `web/apps/tavla/index.scss`
+     (`.msg.jumped`, `.msg .reply-bar` and its parts); the rest is a stand-in
+     layout. It is a look, not a mount. -->
+<link rel="stylesheet" href="../../web/common/optics/styles/water.css">
+<style>
+	body { margin: 0; }
+	.log {
+		max-width: 46rem;
+		margin: 0 auto;
+		display: flex;
+		flex-direction: column;
+		gap: 0;
+		padding: 1.5rem 1rem;
+	}
+	.msg {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		margin-top: 0.6rem;
+		align-items: flex-start;
+	}
+	.msg.mine { align-items: flex-end; }
+	.time-slot {
+		display: inline-flex;
+		gap: 0.35rem;
+		font-size: 0.72rem;
+		opacity: 0.7;
+	}
+	.band { max-width: 75%; }
+	.bubble {
+		padding: 0.5rem 0.75rem;
+		border-radius: 0.6rem;
+		background: var(--background-alt);
+		color: var(--text-main);
+		line-height: 1.5;
+	}
+	/* ── index.scss, verbatim ── */
+	.msg .reply-bar {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		max-width: 100%;
+		min-width: 0;
+		margin: 0;
+		padding: 0.12rem 0.55rem;
+		border: none;
+		border-left: 2px solid color-mix(in oklab, currentColor 35%, transparent);
+		border-radius: 0.3rem;
+		background: none;
+		color: inherit;
+		font-size: 0.78rem;
+		line-height: 1.2;
+		text-align: left;
+		cursor: pointer;
+	}
+	.msg .reply-bar .reply-author {
+		display: flex;
+		align-items: center;
+		gap: 0.25rem;
+		white-space: nowrap;
+		opacity: 0.85;
+	}
+	.msg .reply-bar .preview {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		opacity: 0.7;
+	}
+	.msg.jumped {
+		border-radius: 0.5rem;
+		outline: 1px solid color-mix(in oklab, var(--links, #41adff) 55%, transparent);
+		outline-offset: 4px;
+		background: color-mix(in oklab, var(--links, #41adff) 8%, transparent);
+	}
+</style>
+</head>
+<body>
+<div class="log">
+	<article class="msg">
+		<span class="time-slot">sara&nbsp;&nbsp;14:32</span>
+		<div class="band">
+			<div class="bubble">did the survey ever come through? the shoreline moved a lot</div>
+		</div>
+	</article>
+
+	<!-- the row the link landed on: the jump's own light (`lib/jump.js::LIT`) -->
+	<article class="msg jumped">
+		<span class="time-slot">sara&nbsp;&nbsp;14:41</span>
+		<div class="band">
+			<div class="bubble">the shoreline moved about four metres since the last survey</div>
+		</div>
+	</article>
+
+	<article class="msg mine">
+		<span class="time-slot">me&nbsp;&nbsp;14:43</span>
+		<button class="reply-bar" title="Go to the message this replies to.">
+			<span class="reply-author"><span>sara</span></span>
+			<span class="preview">the shoreline moved about four metres since the last survey</span>
+		</button>
+		<div class="band">
+			<div class="bubble">then the map is wrong by a few metres — good to know</div>
+		</div>
+	</article>
+</div>
+</body>
+</html>

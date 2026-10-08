@@ -42,26 +42,39 @@ object Notices {
   }
 
   /**
-   * Says everything one pass composed. Anything that isn't a list of
-   * notices is nothing at all — a wake that came back confused is our
-   * plumbing, not news.
+   * What one pass was worth saying: how many notices the core composed,
+   * and how many bubbles actually went up.
+   *
+   * Two numbers, because the two silences are not the same: a wake that
+   * found nothing has `0 to say`, while a member who turned Talebox off
+   * in Settings has `3 to say, 0 posted`. A reader who could not tell
+   * them apart would go looking in the wrong place.
    */
-  fun sayAll(context: Context, said: String) {
+  data class Said(val notices: Int, val posted: Int)
+
+  /**
+   * Says everything one pass composed, and answers how it went. Anything
+   * that isn't a list of notices is nothing at all — a wake that came back
+   * confused is our plumbing, not news.
+   */
+  fun sayAll(context: Context, said: String): Said {
     val rows = try {
       JSONArray(said)
     } catch (err: Throwable) {
-      return
+      return Said(0, 0)
     }
-    if (rows.length() == 0) return
+    if (rows.length() == 0) return Said(0, 0)
     channel(context)
+    var posted = 0
     for (i in 0 until rows.length()) {
-      say(context, rows.optJSONObject(i) ?: continue)
+      if (say(context, rows.optJSONObject(i) ?: continue)) posted += 1
     }
+    return Said(rows.length(), posted)
   }
 
-  private fun say(context: Context, row: JSONObject) {
+  private fun say(context: Context, row: JSONObject): Boolean {
     val title = row.optString("title")
-    if (title.isEmpty()) return
+    if (title.isEmpty()) return false
     val body = if (row.isNull("body")) null else row.optString("body")
     // One stable id per kind, so a second bubble **replaces** the first
     // instead of stacking behind it — the same rule `notify::Kind::id`
@@ -74,11 +87,14 @@ object Notices {
       .setCategory(NotificationCompat.CATEGORY_SOCIAL)
       .setContentIntent(tap(context, row.optString("path"), id))
     if (!body.isNullOrEmpty()) bubble.setContentText(body)
-    try {
+    return try {
       NotificationManagerCompat.from(context).notify(id, bubble.build())
+      true
     } catch (err: SecurityException) {
-      // Notifications turned off, or never allowed. That is an answer, not
-      // an error, and nothing is said about it.
+      // Notifications turned off, or never allowed. That is an answer for
+      // the member, not an error — and the count still reports it, so the
+      // doorbell can tell this silence from a wake that found nothing.
+      false
     }
   }
 

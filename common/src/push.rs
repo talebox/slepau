@@ -66,7 +66,7 @@ use std::{
 };
 
 use lazy_static::lazy_static;
-use log::{debug, error};
+use log::{debug, error, info};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -422,9 +422,19 @@ async fn deliver(rows: Vec<Registration>, audience: &Audience) -> usize {
 		// No body. Not "an empty body we remembered to send" — there is no
 		// parameter anywhere in this module that could carry one.
 		match client().post(&row.endpoint).send().await {
-			Ok(res) if res.status().is_success() => poked += 1,
-			Ok(res) => debug!("{} said {} to a wake.", row.endpoint, res.status()),
-			Err(err) => debug!("Couldn't reach {}: {err}", row.endpoint),
+			// At `info`, not `debug`: the box keeps `info` and nothing sets
+			// `RUST_LOG` on the unit, so a `debug!` here was a witness nobody
+			// could read — a wake that reached a phone and one that never left
+			// were the same silence in the journal, and a phone that stayed
+			// quiet had no `why` anywhere to look at (owner, 2026-10-05). Both
+			// outcomes say so now; *what* the wake was about stays unsaid, as
+			// it always did.
+			Ok(res) if res.status().is_success() => {
+				poked += 1;
+				info!("{} took a wake.", row.endpoint);
+			},
+			Ok(res) => info!("{} said {} to a wake.", row.endpoint, res.status()),
+			Err(err) => info!("Couldn't reach {}: {err}", row.endpoint),
 		}
 	}
 	poked
@@ -505,7 +515,11 @@ mod tests {
 		},
 	};
 
-	use axum::{Router, http::HeaderMap, routing::post};
+	use axum::{
+		Router,
+		http::{HeaderMap, StatusCode},
+		routing::post,
+	};
 
 	use super::*;
 	use crate::test_env::TmpDir;
@@ -874,6 +888,78 @@ mod tests {
 		);
 		assert_eq!(seen.load(Ordering::SeqCst), 0, "content-length: 0");
 		assert_eq!(body_len.load(Ordering::SeqCst), 0, "not one byte of body");
+	}
+
+	/// **A dial says where it landed, where the box can read it.** The
+	/// owner's node runs at `info` with no `RUST_LOG` on the unit, so the
+	/// `debug!` lines here were no witness at all: a wake that reached a
+	/// phone and one that never left were the same empty journal, and a
+	/// phone that stayed silent had no `why` anywhere to look at. Both
+	/// outcomes now say so at `info`. `cargo test` installs no logger, so
+	/// the cell installs one and reads it.
+	#[tokio::test]
+	async fn a_dial_says_where_it_landed() {
+		static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+		struct Dial;
+		impl log::Log for Dial {
+			fn enabled(&self, metadata: &log::Metadata) -> bool {
+				metadata.level() <= log::Level::Info
+			}
+			fn log(&self, record: &log::Record) {
+				SAID.mlock().push(record.args().to_string());
+			}
+			fn flush(&self) {}
+		}
+		// One logger per process: a cell that installed first would win, and
+		// that is the `.ok()`. Nothing else in this crate installs one.
+		let _ = log::set_boxed_logger(Box::new(Dial));
+		log::set_max_level(log::LevelFilter::Info);
+
+		// The endpoint that takes the wake, one that refuses it, and one that
+		// is not there at all: the three outcomes the loop can reach.
+		let app = Router::new().route("/ok", post(|| async { "ok" })).route(
+			"/no",
+			post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "no") }),
+		);
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+		let ok = format!("http://{addr}/ok");
+		let no = format!("http://{addr}/no");
+		// Port 0 is the one address no listener can hold, so the dial fails
+		// without the cell poking a port somebody might own.
+		let gone = "http://127.0.0.1:0/wake".to_string();
+		let poked = deliver(
+			vec![
+				row("anna", "admin", &ok),
+				row("john", "member", &no),
+				row("nina", "super", &gone),
+			],
+			&Audience::Admins,
+		)
+		.await;
+		assert_eq!(poked, 1, "exactly the endpoint that took it");
+
+		let said = SAID.mlock().clone();
+		assert!(
+			said
+				.iter()
+				.any(|line| line == &format!("{ok} took a wake.")),
+			"a wake that landed says so: {said:?}"
+		);
+		assert!(
+			said
+				.iter()
+				.any(|line| line.starts_with(&format!("{no} said 500"))),
+			"and one the endpoint refused says so too: {said:?}"
+		);
+		assert!(
+			said
+				.iter()
+				.any(|line| line.starts_with(&format!("Couldn't reach {gone}"))),
+			"and one that never left does not go unnamed: {said:?}"
+		);
 	}
 
 	/// **lanli's shelf pings stay at the socket's edge.** An unaddressed

@@ -35,12 +35,109 @@ pub mod wake;
 /// nginx serves, byte for byte, and we don't get to edit them.
 const BRIDGE: &str = include_str!("../../src/bridge.js");
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+/// Where the core's own log goes.
+///
+/// Desktop and headless keep `env_logger` on stderr, byte for byte what
+/// they have always written (`app_headless` still sets its own up in
+/// `bin/headless.rs`). Android is the one place with nowhere to read
+/// stderr: an app's is discarded, so the lines written expressly as the
+/// witness of a phone-side silence (`wake.rs`'s `Doorbell: …`) went
+/// nowhere at all. There the `log` facade points at logcat instead, under
+/// the very tag the Kotlin half logs with (`Doorbell.kt`), so
+/// `adb logcat -s Talebox` reads both sides of the JNI door as one stream.
+///
+/// Idempotent, and called from both ends: `run()` on an ordinary launch,
+/// and `wake::once`/`wake::remember` on the path a UnifiedPush distributor
+/// takes — which starts this process with no activity, and so runs neither
+/// `run()` nor anything else that would install a logger.
+pub fn init_logging() {
+	static ONCE: std::sync::Once = std::sync::Once::new();
+	ONCE.call_once(setup_logging);
+}
+
+#[cfg(not(target_os = "android"))]
+fn setup_logging() {
 	let env = env_logger::Env::default()
 		.filter_or("LOG_LEVEL", "info")
 		.write_style_or("LOG_STYLE", "auto");
 	env_logger::init_from_env(env);
+}
+
+/// Android's own log, reached without the crate the platform is usually
+/// spoken to through.
+///
+/// `liblog`'s `__android_log_write` is one symbol in the NDK's own sysroot
+/// and the `log` facade above it is already in the tree via `env_logger`, so
+/// a phone gets a logger for the cost of a `-llog`. A level filter still
+/// answers for `info`, the floor the desktop lane starts at; no environment
+/// on a device sets `LOG_LEVEL`, and a build poked at from a shell may.
+#[cfg(target_os = "android")]
+fn setup_logging() {
+	log::set_logger(&LOGCAT).ok();
+	let level = std::env::var("LOG_LEVEL")
+		.ok()
+		.and_then(|level| level.parse().ok())
+		.unwrap_or(log::LevelFilter::Info);
+	log::set_max_level(level);
+}
+
+/// The same tag the Kotlin half uses (`Doorbell.kt`), so one filter reads
+/// both halves.
+#[cfg(target_os = "android")]
+const ANDROID_TAG: &std::ffi::CStr = c"Talebox";
+
+#[cfg(target_os = "android")]
+struct Logcat;
+
+/// The one instance [`log::set_logger`] is handed; a unit struct so it costs
+/// nothing to keep for the life of the process.
+#[cfg(target_os = "android")]
+static LOGCAT: Logcat = Logcat;
+
+#[cfg(target_os = "android")]
+impl log::Log for Logcat {
+	fn enabled(&self, metadata: &log::Metadata) -> bool {
+		metadata.level() <= log::max_level()
+	}
+
+	fn log(&self, record: &log::Record) {
+		// Priorities from `android/log.h`: verbose … fatal. Mapped rather
+		// than guessed, because logcat's own filter is the only reader.
+		let prio = match record.level() {
+			log::Level::Error => 6,
+			log::Level::Warn => 5,
+			log::Level::Info => 4,
+			log::Level::Debug => 3,
+			log::Level::Trace => 2,
+		};
+		// `__android_log_write` wants a C string; a message carrying a NUL
+		// would be truncated there, and one never should.
+		let Ok(text) = std::ffi::CString::new(record.args().to_string()) else {
+			return;
+		};
+		// SAFETY: both pointers are valid NUL-terminated C strings that
+		// outlive the call, and `__android_log_write` only reads them.
+		unsafe {
+			__android_log_write(prio, ANDROID_TAG.as_ptr(), text.as_ptr());
+		}
+	}
+
+	fn flush(&self) {}
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "log")]
+unsafe extern "C" {
+	fn __android_log_write(
+		prio: std::ffi::c_int,
+		tag: *const std::ffi::c_char,
+		text: *const std::ffi::c_char,
+	) -> std::ffi::c_int;
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+	init_logging();
 
 	// One crypto provider for the whole app: ring, the same one `client`'s
 	// tokio-rustls picks, so the shell and the core never disagree about TLS.

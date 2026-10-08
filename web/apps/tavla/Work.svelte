@@ -41,6 +41,7 @@
 	 * are quiet, the send is a write, and the finishing save pings the list.
 	 */
 	import LyraMark from "./LyraMark.svelte"
+	import { inline_sizes } from "./lib/inline_sizes.js"
 	import { landed } from "./store.js"
 	import { TICK_MS, detail_of, doing_of, has_work, label_of, ledger_of, line_of, spent_text } from "./lib/work.js"
 
@@ -210,7 +211,11 @@
 								     nothing a reader could use — it used to wear the record id, a
 								     proquint nobody reads aloud — and her words beside it say what the
 								     picture is. Decorative, and said so (`alt=""`). -->
-								<div class="pictures">
+								<!-- `width: false`: a tile's cell already sets the box's width
+								     (`.pictures img` is `width: 100%`), so only the
+								     record's own ratio is reserved here — one `HEAD` a
+								     record, cached (`lib/inline_sizes.js`). -->
+								<div class="pictures" use:inline_sizes={{ width: false }}>
 									{#each images_of(item.tool) as img}
 										<button type="button">
 											<img src={img.url} alt="" />

@@ -27,7 +27,8 @@ import { writable } from "svelte/store"
 
 import { media_url, raw_url } from "./media.js"
 
-/** `HEAD` on the record's own bytes: its type, its length, a pdf's pages. */
+/** `HEAD` on the record's own bytes: its type, its length, its drawn shape, a
+ *  pdf's pages. */
 export async function probe(id) {
 	const res = await fetch(raw_url(media_url(id)), { method: "HEAD" })
 	if (!res.ok) throw new Error(`${res.status}`)
@@ -36,7 +37,26 @@ export async function probe(id) {
 		type,
 		size: Number(res.headers.get("content-length")) || undefined,
 		pages: Number(res.headers.get("x-doc-pages")) || undefined,
+		w: Number(res.headers.get("x-media-width")) || undefined,
+		h: Number(res.headers.get("x-media-height")) || undefined,
 	}
+}
+
+/**
+ * **The shape the box's own answer carries** — `x-media-width`/`-height`,
+ * measured off the record's probe (`db::probe`) — or `null` where the box
+ * measured nothing (a legacy row, a codec nobody opened, a refusal).
+ *
+ * This is what a picture's box is reserved from *before its bytes*, on any
+ * device: the box owns the record's shape, so a fresh browser need learn
+ * nothing to hold the column still. `lib/sizes.js` is only the fallback for a
+ * shape nothing knows (a chart that is not a record, a box that is down).
+ */
+export function dims_of(known) {
+	if (!known || known.failed) return null
+	const w = known.w
+	const h = known.h
+	return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? { w, h } : null
 }
 
 /**

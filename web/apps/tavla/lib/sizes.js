@@ -3,18 +3,23 @@
  * be reserved before its bytes arrive.
  *
  * A chat is a column: a picture that lands where a 0 px tile stood pushes
- * everything under it down. The box knows nothing about a picture's shape —
- * `slepau/tavla/src/types.rs`'s `AttachmentView` carries `{id, name, url}`
- * and no dimensions — so the only witness is the device's own memory of the
- * last time those bytes landed: `naturalWidth`/`naturalHeight` on the
- * picture's `load`. This is that memory, under its own key beside the
- * transcript cache (`lib/storage.js` owns `tavla:cache`). It is **never the
- * truth**: a wrong or missing entry costs a jump, and the bytes themselves
- * still decide the box they fill.
+ * everything under it down. **The box owns a record's shape** — `HEAD` answers
+ * `x-media-width`/`-height` off the record's probe, and `lib/kinds.js` carries
+ * it (`dims_of`), so a record is reserved before its bytes on any device. This
+ * file is the **fallback**: the shape this device last saw those bytes in
+ * (`naturalWidth`/`naturalHeight` on the picture's `load`), kept under its own
+ * key beside the transcript cache (`lib/storage.js` owns `tavla:cache`). It
+ * speaks for a picture the box did not answer for — a chart on tavla's own
+ * route, a box that is down — and by the url such a picture is drawn under. It
+ * is **never the truth**: a wrong or missing entry costs a jump, and the bytes
+ * themselves still decide the box they fill.
  *
  * One JSON blob under `tavla:sizes`, stamped with the shape that wrote it:
  *
- *   { v: SHAPE, sizes: { <record id>: { w, h, at } } }
+ *   { v: SHAPE, sizes: { <key>: { w, h, at } } }
+ *
+ * `<key>` is a record's proquint id, or — for a picture with no record — the
+ * url it is drawn under (`lib/inline_charts.js`).
  *
  * `w`/`h` are what the element measured, `at` the moment it measured them —
  * the eviction order, oldest first ([`trim`]), because a picture seen long
@@ -122,8 +127,8 @@ export function learn(sizes, id, w, h, at = 0) {
 	return { ...sizes, [id]: { w, h, at } }
 }
 
-/** The rough size this device knows for a record, or `null` where it knows
- *  none — the one answer a reservation is built from. */
+/** The rough size this device knows for a key, or `null` where it knows
+ *  none — the fallback a reservation falls back to. */
 export function recall(sizes, id) {
 	const s = id ? sizes[id] : null
 	return s && s.w > 0 && s.h > 0 ? { w: s.w, h: s.h } : null
@@ -143,6 +148,22 @@ export function reserve_style(size) {
 	const w = Math.round(size.w)
 	const h = Math.round(size.h)
 	return `width: ${w}px; aspect-ratio: auto ${w} / ${h}`
+}
+
+/**
+ * **The ratio alone**, for a box the sheet already gives a width to: a chart's
+ * plate (`index.scss`, `svg.chart` is `width: 100%`), a ledger tile
+ * (`.pictures img` is `width: 100%` in its grid cell). Pinning the record's
+ * own px width there would overflow the cell it stands in — this holds only
+ * the height a picture is about to take. No size is the empty string, exactly
+ * as [`reserve_style`].
+ */
+export function ratio_style(size) {
+	if (!size || !Number.isFinite(size.w) || !Number.isFinite(size.h) || size.w <= 0 || size.h <= 0)
+		return ""
+	const w = Math.round(size.w)
+	const h = Math.round(size.h)
+	return `aspect-ratio: auto ${w} / ${h}`
 }
 
 /** The device's storage, or `null` where the browser will not give one. */

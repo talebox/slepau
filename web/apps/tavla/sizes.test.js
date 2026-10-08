@@ -16,6 +16,7 @@ import {
 	forget_sizes,
 	learn,
 	load_sizes,
+	ratio_style,
 	recall,
 	remember,
 	reserve_style,
@@ -42,6 +43,15 @@ test("a learned size is a width and a ratio, and no size is no box", () => {
 	assert.equal(reserve_style({ w: 0, h: 600 }), "")
 	assert.equal(reserve_style({ w: 800, h: NaN }), "")
 	assert.equal(reserve_style({ w: 800, h: Infinity }), "")
+})
+
+test("the ratio alone is what a box with a width already reserves from", () => {
+	// A chart's plate and a ledger tile are `width: 100%` in the sheet; pinning
+	// the record's own px width there would overflow the cell it stands in.
+	assert.equal(ratio_style({ w: 800, h: 480 }), "aspect-ratio: auto 800 / 480")
+	assert.equal(ratio_style({ w: 800.4, h: 600.6 }), "aspect-ratio: auto 800 / 601")
+	assert.equal(ratio_style(null), "")
+	assert.equal(ratio_style({ w: 0, h: 480 }), "")
 })
 
 test("a size is learned from the bytes, and nothing else is", () => {
@@ -169,8 +179,8 @@ test("a store is written its own key, and a repeated measure is not rewritten", 
 test("the one picture wears the reserved shape until its bytes land", () => {
 	assert.match(
 		band,
-		/reserve: reserved\.includes\(file\.id\) \? "" : reserve_style\(size_of\(file\.id\)\)/,
-		"the band asks the cache for a box, and drops it once the picture is here"
+		/reserve_style\(dims_of\(known\(file\)\) \?\? size_of\(file\.id\)\)/,
+		"the band asks the box for the record's own shape, the cache for the rest"
 	)
 	assert.match(band, /style=\{collage\.top\.reserve\}/)
 	assert.match(
@@ -185,7 +195,11 @@ test("the one picture wears the reserved shape until its bytes land", () => {
 test("the pictures in her words are walked like the charts", () => {
 	assert.match(assistant, /use:inline_sizes/, "the same block the charts are inlined in")
 	assert.match(inline, /record_id\(img\.getAttribute\("src"\) \?\? ""\)/, "only a record's shape")
-	assert.match(inline, /reserve_style\(size_of\(id\)\)/, "reserved from the same cache")
+	assert.match(
+		inline,
+		/dims_of\(get\(kinds\.kinds\$\)\[id\]\) \?\? size_of\(id\)/,
+		"the box's own answer first, the device's memory behind it"
+	)
 	assert.match(
 		inline,
 		/remember\(id, img\.naturalWidth, img\.naturalHeight\)/,

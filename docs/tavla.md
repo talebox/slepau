@@ -560,7 +560,11 @@ week of phone activity shows exactly what nobody has read: usually nothing,
 occasionally the real thing. Were the watermark local, that laptop would show
 fifty phantom unreads, and every fix for it would be a lie that hides real
 messages. The one device-local thing left is the **bubble budget** (§6): a device
-only bubbles a room **it already knew** — no cache entry, no bubble.
+only bubbles a room the member **has not been told about** — and the memory of
+what it has told them is the row's own, never the cache. A live app's socket
+keeps its cache to the millisecond, so a row that measured the rise against it
+would find its news already there and say nothing; the process's knowledge and
+the member's are two different things.
 
 **Private by construction.** The watermark is written only by its member, read
 only by their views, pinged only to their sockets. It is not a read receipt:
@@ -572,7 +576,7 @@ nobody else learns that you looked.
 
 | Row | The ping (emitter, audience) | The view | The diff | Clears by |
 |---|---|---|---|---|
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, **every member** of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device already knew, now unread, not in front | reading it — self-clears with the watermark |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, **every member** of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device has **not announced**, now unread, not in front | saying it — the row keeps its own memory of what it has said; reading it re-arms |
 
 - **The write's author is left out of the ping** (`common/src/push.rs::news`):
   your own words make nothing unread (§5), so a wake for them could only say
@@ -584,9 +588,15 @@ nobody else learns that you looked.
   have new messages.`), one stable notification id so a second replaces the
   first — the budget `docs/notifications.md` already specifies.
 - **In front is quiet *and* read**: the same rule advances the watermark, so a
-  bubble and a dot can never disagree.
-- **Nothing new is stored.** The wake is still an empty POST; the told-set stays
-  device-local; the words come off a view the device fetches anyway.
+  bubble and a dot can never disagree — and the hush remembers, so a room that
+  arrived on screen is never bubbled later for that same unread spell.
+- **Nothing new is stored on the node.** The wake is still an empty POST; the
+  row's memory of the rooms it has announced stays device-local (the same
+  `notices.json` the other rows keep their told-set in); the words come off a
+  view the device fetches anyway. **That memory is the row's own and not the
+  mirror's** — the mirror is the process's, and a live process walks it in
+  milliseconds — and reading a room takes it back out, so the next message there
+  is news again (§5's reset button).
 - **A click opens the room** at the head — the shell's `talebox://open` path.
 - **The web tab's half is built** (`lib/tab.js`) and its ask is deliberate and
   once (`@stores/alerts`, the switch on the account page): where the browser

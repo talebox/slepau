@@ -2035,22 +2035,28 @@ mod tests {
 		(port, box_thread)
 	}
 
-	/// **The cold look's read.** A room row rides tavla's secondary wire
-	/// (`crate::notify::chat_items`), and on a cold wake that is the wire
-	/// `start_alone` brings up (`ALONE_STREAMS`). Here is that wire, real,
-	/// over a loopback socket, answering one `conversations` read: the view is
-	/// diffed against what this device already held, and a room that turned
-	/// unread answers instead of `Vec::new()`.
+	/// **The cold look's read, and the bug's own shape.** A room row rides
+	/// tavla's secondary wire (`crate::notify::chat_items`), and on a cold wake
+	/// that is the wire `start_alone` brings up (`ALONE_STREAMS`). Here is that
+	/// wire, real, over a loopback socket, answering one `conversations` read —
+	/// with this device's mirror holding **exactly what the look reads**, which
+	/// is what a live process's own socket leaves there in milliseconds. The
+	/// member has been told nothing, so the room still bubbles: the mirror is
+	/// the process's knowledge, not the row's memory
+	/// (`crate::notify::Notify::chat_look`).
 	#[tokio::test]
 	async fn a_room_that_turned_unread_is_read_off_the_secondary_wire() {
-		let before =
+		let read =
 			r#"[{"id":"c","title":"the kitchen","unread":false,"members":["me","Anna"]}]"#;
 		let now = r#"[{"id":"c","title":"the kitchen","unread":true,"members":["me","Anna"],
 		    "last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
 		let (port, _box) = answering_box(now);
 		let shell = shell("chat_wire");
-		// What this device already held: the room, not unread.
-		shell.cache_set_from_node_for(TAVLA_STREAM, "conversations", before);
+		let notify = crate::notify::Notify::new(Box::new(crate::notify::Quiet));
+		// This device has looked before, and the room was a dot then.
+		assert!(notify.chat_look(read).is_empty());
+		// A ping's own walk got there first: the cache already holds the rise.
+		shell.cache_set_from_node_for(TAVLA_STREAM, "conversations", now);
 		let addr = format!("http://127.0.0.1:{port}");
 		let cfg = conn::Config::at(addr, TAVLA_STREAM, false, false).unwrap();
 		let dir = std::env::temp_dir()
@@ -2068,7 +2074,7 @@ mod tests {
 				Ok(None) | Err(_) => panic!("the secondary wire never came online"),
 			}
 		}
-		let items = crate::notify::chat_items(&Arc::new(shell)).await;
+		let items = crate::notify::chat_items(&Arc::new(shell), &notify).await;
 		assert_eq!(items.len(), 1, "the read answered, not Vec::new()");
 		assert_eq!(items[0].key, "c");
 		assert_eq!(items[0].what, "the kitchen");

@@ -205,10 +205,12 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	// The inbox, rise-only.
 	let copies = crate::notify::conflict_items(&shell).await;
 	said.extend(budget(&notify, Kind::Conflict, copies, in_front));
-	// A room that turned unread (`docs/tavla.md` §6). The diff itself knows a
-	// first look when it sees one — a device that never held the sidebar
-	// bubbles nothing — so only the window in front says quiet here.
-	let rooms = crate::notify::chat_items(&shell).await;
+	// A room that turned unread (`docs/tavla.md` §6). The look itself knows a
+	// first look when it sees one — a device that has never looked at a sidebar
+	// bubbles nothing — and it reads the row's own memory, so this process's own
+	// ping, which said nothing, leaves the wake its news
+	// (`crate::notify::Notify::chat_look`).
+	let rooms = crate::notify::chat_items(&shell, &notify).await;
 	said.extend(budget(&notify, Kind::Chats, rooms, in_front));
 	// No wake is ever spent on a release, but a phone that is awake anyway
 	// may as well ask (docs/notifications.md).
@@ -418,6 +420,45 @@ mod tests {
 		}
 	}
 
+	/// One room, a dot.
+	const READ: &str =
+		r#"[{"id":"c","title":"the kitchen","unread":false,"members":["me","Anna"]}]"#;
+
+	/// The same room with a person's last word in it, unread.
+	const WROTE: &str = r#"[{"id":"c","title":"the kitchen","unread":true,
+		"members":["me","Anna"],
+		"last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
+
+	/// Groceries, a dot — and the box's own last word in it, unread.
+	const GROCERIES: &str =
+		r#"[{"id":"g","title":"Groceries","unread":false,"members":["me","anna"]}]"#;
+	const LYRA: &str = r#"[{"id":"g","title":"Groceries","unread":true,
+		"members":["me","anna"],
+		"last":{"author":"assistant","name":"Lyra","preview":"…","at":1}}]"#;
+
+	/// Three rooms, dots — and the same three with something new in each.
+	const THREE_READ: &str = r#"[
+		{"id":"a","title":"Groceries","unread":false,"members":["me","anna"]},
+		{"id":"b","title":"the kitchen","unread":false,"members":["me","anna"]},
+		{"id":"c","title":"Trip","unread":false,"members":["me","anna"]}
+	]"#;
+	const THREE_UNREAD: &str = r#"[
+		{"id":"a","title":"Groceries","unread":true,"members":["me","anna"],
+		 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
+		{"id":"b","title":"the kitchen","unread":true,"members":["me","anna"],
+		 "last":{"author":"anna","name":"Anna","preview":"…","at":2}},
+		{"id":"c","title":"Trip","unread":true,"members":["me","anna"],
+		 "last":{"author":"anna","name":"Anna","preview":"…","at":1}}
+	]"#;
+
+	/// A budget that has looked once already: a first look is a first sync
+	/// (`crate::notify::Notify::chat_look`), so what follows it is a rise.
+	fn looked_at(first: &str) -> Notify {
+		let notify = Notify::new(Box::new(Quiet));
+		assert!(notify.chat_look(first).is_empty(), "a first look says nothing");
+		notify
+	}
+
 	#[test]
 	fn a_doorbell_says_it_once_and_not_at_all_when_youre_looking() {
 		let notify = Notify::new(Box::new(Quiet));
@@ -492,79 +533,51 @@ mod tests {
 	}
 
 	/// The cold look's room row, end to end but for the wire: what
-	/// `crate::notify::chat_items` diffs against this device's cache, through
-	/// the one budget a doorbell has (`docs/tavla.md` §6).
+	/// `crate::notify::chat_items` hands the wake off this device's own memory,
+	/// through the one budget a doorbell has (`docs/tavla.md` §6).
 	#[test]
 	fn a_cold_wake_names_the_rooms_that_turned_unread() {
 		// One room: the sentence names the room and the voice.
-		let rooms = crate::notify::turned_unread(
-			Some(
-				r#"[{"id":"c","title":"the kitchen","unread":false,
-				    "members":["me","Anna"]}]"#,
-			),
-			r#"[{"id":"c","title":"the kitchen","unread":true,"members":["me","Anna"],
-			    "last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#,
-		);
-		let said = budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false)
-			.expect("a sentence");
+		let notify = looked_at(READ);
+		let rooms = notify.chat_look(WROTE);
+		let said = budget(&notify, Kind::Chats, rooms, false).expect("a sentence");
 		assert_eq!(said.title, "Anna wrote in the kitchen.");
 		assert_eq!(said.path, crate::notify::chat_path("c"));
 
 		// …and the box's own last word reads "finished".
-		let rooms = crate::notify::turned_unread(
-			Some(
-				r#"[{"id":"g","title":"Groceries","unread":false,
-				    "members":["me","anna"]}]"#,
-			),
-			r#"[{"id":"g","title":"Groceries","unread":true,"members":["me","anna"],
-			    "last":{"author":"assistant","name":"Lyra","preview":"…","at":1}}]"#,
-		);
-		let said = budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false)
-			.expect("a sentence");
+		let notify = looked_at(GROCERIES);
+		let rooms = notify.chat_look(LYRA);
+		let said = budget(&notify, Kind::Chats, rooms, false).expect("a sentence");
 		assert_eq!(said.title, "Lyra finished in Groceries.");
 
 		// Three rooms: counted, and the click lands on the chat itself.
-		let before = r#"[
-			{"id":"a","title":"Groceries","unread":false,"members":["me","anna"]},
-			{"id":"b","title":"the kitchen","unread":false,"members":["me","anna"]},
-			{"id":"c","title":"Trip","unread":false,"members":["me","anna"]}
-		]"#;
-		let now = r#"[
-			{"id":"a","title":"Groceries","unread":true,"members":["me","anna"],
-			 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
-			{"id":"b","title":"the kitchen","unread":true,"members":["me","anna"],
-			 "last":{"author":"anna","name":"Anna","preview":"…","at":2}},
-			{"id":"c","title":"Trip","unread":true,"members":["me","anna"],
-			 "last":{"author":"anna","name":"Anna","preview":"…","at":1}}
-		]"#;
-		let rooms = crate::notify::turned_unread(Some(before), now);
+		let notify = looked_at(THREE_READ);
+		let rooms = notify.chat_look(THREE_UNREAD);
 		assert_eq!(rooms.len(), 3);
-		let said = budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false)
-			.expect("a sentence");
+		let said = budget(&notify, Kind::Chats, rooms, false).expect("a sentence");
 		assert_eq!(said.title, "3 chats have new messages.");
 		assert_eq!(said.path, crate::notify::tavla_path());
 	}
 
-	/// **Dots, never a storm, and never a word in front.** A fresh install (or
-	/// a phone a week asleep) has no sidebar in its cache, so every room it
-	/// meets is a dot; and a wake that finds the member looking says nothing —
-	/// the request itself is what advances the watermark.
+	/// **Never a storm, and never a word in front.** A device that has never
+	/// looked at a sidebar meets every room as a dot; and a wake that finds the
+	/// member looking says nothing — the request itself is what advances the
+	/// watermark — while remembering, so the same unread spell is never said to
+	/// them the moment they look away.
 	#[test]
 	fn a_cold_wake_a_device_never_met_and_one_in_front_say_nothing() {
-		let now = r#"[{"id":"c","title":"Groceries","unread":true,"members":["me"],
-		    "last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
-		// No cache at all: a first look is a first sync.
-		let rooms = crate::notify::turned_unread(None, now);
-		assert!(rooms.is_empty());
-		assert!(budget(&Notify::new(Box::new(Quiet)), Kind::Chats, rooms, false).is_none());
-		// …and an empty cache knew nothing here either.
-		assert!(crate::notify::turned_unread(Some("[]"), now).is_empty());
+		// A device that has never looked: a first look is a first sync.
+		let fresh = Notify::new(Box::new(Quiet));
+		assert!(fresh.chat_look(WROTE).is_empty());
+		assert!(budget(&fresh, Kind::Chats, Vec::new(), false).is_none());
 
 		// In front: the risen room still goes through the budget, and stays quiet.
-		let before = r#"[{"id":"c","title":"Groceries","unread":false,"members":["me"]}]"#;
-		let risen = crate::notify::turned_unread(Some(before), now);
+		let notify = looked_at(READ);
+		let risen = notify.chat_look(WROTE);
 		assert_eq!(risen.len(), 1);
-		assert!(budget(&Notify::new(Box::new(Quiet)), Kind::Chats, risen, true).is_none());
+		assert!(budget(&notify, Kind::Chats, risen, true).is_none());
+		// …and the memory moved with it.
+		assert!(notify.chat_look(WROTE).is_empty());
 	}
 
 	#[tokio::test]

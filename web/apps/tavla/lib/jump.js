@@ -21,9 +21,10 @@
  * now, and this is where that promise is kept: a key that is not drawn is
  * *asked for* (`open` below, the store's `open_around`), waited for across a
  * frame or a few, and then scrolled to and lit exactly as a drawn one. Every
- * jumper comes through here (today the reply bar, `MsgSlot.svelte`), so the
- * window is a change in *this* function and never in the bar — and the bar keeps
- * its own words whatever happens.
+ * jumper comes through here (the reply bar, `MsgSlot.svelte`, and a message
+ * link's landing, `App.svelte`'s `lib/landing.js`), so the window is a change
+ * in *this* function and never in the bar — and the bar keeps its own words
+ * whatever happens.
  *
  * **It scrolls the element itself into view**, and touches no other scroll: the
  * autoscroll's state (parked at a node, at the tail) is not this seam's to read

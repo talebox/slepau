@@ -7,5 +7,7 @@ export { default } from "./Index.svelte";
 // the caller's own conversations, asked over the island's socket
 // (`./search.js`, `slepau/tavla/src/conversation/view.rs::search`).
 export { search } from "./search.js";
-// …and a chat as a card inside another record's link (`@comps/Resolve.svelte`).
-export { default as Inline } from "./InlineChat.svelte";
+// …and a chat or a message as a card inside another record's link
+// (`@comps/Resolve.svelte`): one `Inline` that reads the id's shape and draws
+// the record it names — a two-quint conversation, a four-quint node key.
+export { default as Inline } from "./Inline.svelte";

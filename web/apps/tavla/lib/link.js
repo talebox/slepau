@@ -8,15 +8,29 @@
  * the query. So the room a notice names is a *link*, and middle-click,
  * "copy link address" and a reload all work the way a link should.
  *
+ * **The same link carries a message, as a second leg**
+ * (`/app/tavla?c=babab_dabab&n=<four-quint key>`): a message's universal link
+ * resolves through the door to the chat that draws it *at that message*
+ * (`slepau/talebox/src/web/resolve.rs`), and the shell opens on the room the
+ * `c=` names with the key in `n=` to land on — one navigation, both facts.
+ * `node_in` reads that leg exactly as `room_in` reads the room's: a shape the
+ * box mints or nothing at all. The app never *writes* one — `room_href` names
+ * a room and no message, so another island's `n=` is never stamped onto
+ * tavla's bar the way a misplaced `?c=` once was.
+ *
  * The address bar then stays honest: every switch writes the room on screen
  * back into it (store.js), so what is in the URL is what is in front of you.
  *
  * Pure and DOM-free (`link.test.js`): the caller hands in the strings.
  */
-import { is_id } from "./ids.js"
+import { is_id, is_node } from "./ids.js"
 
 /** The query key a room rides under. */
 export const ROOM_KEY = "c"
+
+/** The query key a message's node key rides under — the leg the door's 307
+ *  adds to a message's own link. */
+export const NODE_KEY = "n"
 
 /** The room a query string names, or null — `"?c=babab_dabab"`, `"?"`, `""`. */
 export function room_in(search = "") {
@@ -27,6 +41,23 @@ export function room_in(search = "") {
 		return null
 	}
 	return value && is_id(value) ? value : null
+}
+
+/**
+ * The message a query string names, or null — the `n=` leg of a message's
+ * own link. The same rule `room_in` reads a room by: a key the box mints
+ * (four proquints, `lib/ids.js::is_node`) or nothing. A malformed one is
+ * nobody's message, and a device that believed it would ask the box to land
+ * on a key nothing holds.
+ */
+export function node_in(search = "") {
+	let value
+	try {
+		value = new URLSearchParams(search).get(NODE_KEY)
+	} catch {
+		return null
+	}
+	return value && is_node(value) ? value : null
 }
 
 /**

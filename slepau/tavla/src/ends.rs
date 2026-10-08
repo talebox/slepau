@@ -672,6 +672,43 @@ pub async fn get_conversation(
 		.into_response()
 }
 
+/// `GET /messages/{key}` — **a node key as an address**.
+///
+/// The door's `/x/{id}` asks here for a four-quint id that may be a message
+/// (`talebox/src/web/resolve.rs`): the member's own logs are walked for the
+/// conversation that draws the key (`view::conversation_holding`), and the
+/// answer is a 307 that opens the shell on that chat **at that message**
+/// (`?c={id}&n={key}`) — the same redirect the conversation face makes, with
+/// the message's own leg added.
+///
+/// A key no conversation of theirs draws — another member's chat, a key
+/// nothing minted — is the same 404 the export door makes, never a 403 and
+/// never a word about whose it is. A key that is no node key's shape is a
+/// 400 before any file is opened.
+pub async fn get_message(
+	State(app): State<AppState>,
+	Extension(user): Extension<UserClaims>,
+	Path(key): Path<String>,
+) -> Response {
+	if !conversation::markdown::is_node_key(&key) {
+		return bad_id();
+	}
+	let Some(id) = view::conversation_holding(&user.user, &key) else {
+		return not_found();
+	};
+	// The same membership the conversation face checks: the log's last word
+	// takes a room away from a member it let go, so a stale copy a crash left
+	// behind is not a chat this key opens.
+	if conversation::open_conversation(app.writer.as_ref(), &user.user, &id).is_none() {
+		return not_found();
+	}
+	(StatusCode::TEMPORARY_REDIRECT, [(
+		header::LOCATION,
+		format!("/app/tavla?c={id}&n={key}"),
+	)])
+		.into_response()
+}
+
 /// How long an export's file name may be before the `.md`.
 const EXPORT_NAME_MAX: usize = 60;
 
@@ -1100,6 +1137,116 @@ mod tests {
 			.unwrap();
 		assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 		forget(user);
+	}
+
+	/// **A message key as an address**: the door's `/x/` knocks on
+	/// `/tavla/messages/{key}` for a four-quint id that may be a message
+	/// (`talebox/src/web/resolve.rs`), and the answer is the 307 that opens
+	/// the shell on the chat that draws the key **at that message**. A key in a
+	/// chat the caller is not in — or a key nothing draws — is the same 404,
+	/// and a path that is no node key is refused before any file is looked at.
+	#[tokio::test]
+	async fn a_message_key_redirects_to_the_shell_on_its_chat_at_that_message() {
+		use axum::{
+			body::Body,
+			http::{Request, StatusCode},
+		};
+		use tower::ServiceExt;
+
+		crate::test_env::init();
+		let (state, _dir) = boxed("message_face");
+		let (anna, bob) = ("mf_anna", "mf_bob");
+		forget(anna);
+		forget(bob);
+		let id = crate::conversation::u32_to_proquint(0x4D50_00FF);
+		let tree = room(&state, &id, anna, &[anna, bob], "the lake photo please");
+		// A saved node wears the four-quint key a link carries (`spine::node_key`).
+		let key = tree.nodes[0].key.clone();
+		assert!(crate::conversation::markdown::is_node_key(&key));
+
+		let app = crate::serve::router(state.clone());
+		let ask = |cookie: Option<String>, ip: &'static str, uri: String| {
+			let mut request = Request::builder()
+				.method("GET")
+				.uri(uri)
+				.header("x-real-ip", ip);
+			if let Some(cookie) = cookie {
+				request = request.header("cookie", cookie);
+			}
+			request.body(Body::empty()).unwrap()
+		};
+		let cookie = |user: &str| Some(format!("auth={}", crate::test_env::token(user)));
+
+		// The caller's own chat, by a key one of its messages wears: the shell
+		// on that room, the key riding `n=`.
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie(anna),
+				"10.4.4.1",
+				format!("/tavla/messages/{key}"),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+		let location = response
+			.headers()
+			.get(header::LOCATION)
+			.and_then(|v| v.to_str().ok())
+			.unwrap_or_default()
+			.to_string();
+		assert_eq!(location, format!("/app/tavla?c={id}&n={key}"));
+
+		// A member of the room is in it too: the key is theirs to open.
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie(bob),
+				"10.4.4.2",
+				format!("/tavla/messages/{key}"),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+
+		// Somebody the room never held: not their chat, so not found — and no
+		// word about whether it exists (the same 404, never a 403).
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie("mf_wren"),
+				"10.4.4.3",
+				format!("/tavla/messages/{key}"),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+		// A well-formed key no message of theirs wears is nobody's address.
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie(anna),
+				"10.4.4.4",
+				"/tavla/messages/babab_babab_babab_babab".to_string(),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+		// A path that is no node key's shape is refused before any file is read.
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie(anna),
+				"10.4.4.5",
+				"/tavla/messages/nope".to_string(),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+		forget(anna);
+		forget(bob);
 	}
 
 	/// The door as a *device* reaches it: mounted where the other member

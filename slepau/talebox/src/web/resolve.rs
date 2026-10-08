@@ -75,6 +75,18 @@ pub(super) static KINDS: &[Kind] = &[
 		service: "tavla",
 		face: |id| format!("/tavla/conversations/{id}"),
 	},
+	// A **message node key** — tavla's four-quint ids, the very shape kurji's
+	// media share. Its face is the shell opened on the chat that draws the
+	// key *at that message*: a 307 like the conversation face, and a key no
+	// conversation of the caller's draws answers the same 404. **Last**, so a
+	// two-quint conversation id still settles at the room above and a
+	// four-quint media id at kurji: this face is reached only once the kinds
+	// before it had nothing (kurji's 4xx on a media-shaped id, tavla's own on
+	// a conversation).
+	Kind {
+		service: "tavla",
+		face: |id| format!("/tavla/messages/{id}"),
+	},
 ];
 
 /// What a face's status says about the id.

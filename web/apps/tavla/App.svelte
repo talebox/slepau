@@ -5,7 +5,7 @@
 		conversations, attach, in_room, me$, load_people, room,
 		assistant_name, marks,
 		retry, delete_message, drop_owed, send_again, settings_open,
-		edges, held,
+		edges, held, open_window,
 	} from "./store.js"
 	import { dropzone } from "./lib/drop.js"
 	import { phone } from "./lib/env.js"
@@ -20,6 +20,8 @@
 	 *  rules would be one too few. */
 	import { step_of, step_to, steps } from "./lib/long.js"
 	import { her_chat, pane_hue } from "./lib/rooms.js"
+	import { land_link } from "./lib/landing.js"
+	import { to_node } from "./lib/jump.js"
 	import ChatSettings from "./ChatSettings.svelte"
 	import Composer from "./Composer.svelte"
 	import Gallery from "./Gallery.svelte"
@@ -113,6 +115,25 @@
 		if (marked_id) marks.flush(marked_id)
 		marked_id = $current_id
 	}
+
+	// ── A link's landing (`lib/landing.js`) ───────────────────────────
+	/** The address this boot was opened on, read once: a message's link names
+	 *  its room (`c=`) and the message (`n=`), and both are read by the one
+	 *  landing (`lib/link.js`). `landed` is the guard `land_link` keeps: a
+	 *  boot owes **one** jump, and the log re-draws many times. It waits for
+	 *  the chat to be open (a first drawn row): the jump may ask the box for
+	 *  the window around the key, and that needs a room. The jump is the reply
+	 *  bar's own seam (`lib/jump.js::to_node`), never a second one. */
+	const opening = location.search
+	let landed = false
+	$: landed = land_link({
+		search: opening,
+		drawn: $drawn.length,
+		jumped: landed,
+		jump: to_node,
+		open: open_window,
+		expand: expand_node,
+	})
 
 	// In front is "the window is visible and focused" — the app's one notion
 	// (`notify::in_front`), read at the moment it is asked: a hidden tab, or a

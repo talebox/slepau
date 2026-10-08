@@ -92,8 +92,10 @@ export const REGISTRY = [
 		search: "Chats",
 		// A chat, rendered in place: tavla's conversation ids are a chunk
 		// note's own two quints (`slepau/tavla/src/conversation.rs`), so a
-		// row from tavla is the one thing that can say which of the two it is.
-		inline: ["conversation"],
+		// row from tavla is the one thing that can say which of the two it is
+		// — and a **message**, a four-quint node key, in the reply bar's own
+		// shape (`Inline.svelte` picks the record the id's shape names).
+		inline: ["conversation", "message"],
 	},
 	// vreji gates itself (`@comps/Gate.svelte`). It has no entry in `HOSTS`,
 	// so no gear points at it — but a link that does reach it stays in the

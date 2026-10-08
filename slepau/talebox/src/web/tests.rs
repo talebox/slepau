@@ -515,6 +515,82 @@ async fn a_universal_link_to_a_conversation_id_lands_on_tavlas_face() {
 	assert_eq!(body(answer).await, "tavla");
 }
 
+/// A door whose slepau answer by **path** — `(service, path it ends with,
+/// status)` — so the two faces tavla stands behind (a room, a message) can
+/// answer differently, the way they do on the real box. `400` for anyone
+/// unscripted, the shape refusal a wrong-kinded id gets.
+async fn resolved_at(
+	id: &str,
+	script: &[(&str, &str, StatusCode)],
+) -> (Response, Vec<(&'static str, String)>) {
+	let knocks = std::sync::Mutex::new(Vec::new());
+	let answer = resolve(id, |service, path| {
+		let knocks = &knocks;
+		Box::pin(async move {
+			knocks.mlock().push((service, path.clone()));
+			let status = script
+				.iter()
+				.find(|(who, ends, _)| *who == service && path.ends_with(ends))
+				.map_or(StatusCode::BAD_REQUEST, |(_, _, status)| *status);
+			(status, service.to_owned()).into_response()
+		})
+	})
+	.await;
+	(answer, knocks.into_inner().unwrap())
+}
+
+/// **The four-quint collision**, told in turn. A media id and a message key
+/// share a shape, so the door asks both: kurji first — its bytes are the page
+/// a media id has always landed on — and tavla's message face after the
+/// room's own, which wins the moment kurji and the room have both refused.
+/// A 307 from either is a **hit**: the asking stops where the record is.
+#[tokio::test]
+async fn a_four_quint_id_asks_kurji_then_tavlas_message_face() {
+	let id = "todis_binap_samip_kiput";
+	// kurji's bytes are the page: the media wins wherever it answers.
+	let (answer, knocks) =
+		resolved_at(id, &[("kurji", "/todis_binap_samip_kiput", StatusCode::OK)]).await;
+	assert_eq!(body(answer).await, "kurji");
+	assert_eq!(
+		knocks,
+		vec![
+			("chunk", format!("/page/{id}")),
+			("kurji", format!("/{id}")),
+		],
+		"a hit stops the asking"
+	);
+
+	// Where kurji says 404 and the room says it holds no such conversation,
+	// the message face is the answer — and its 307 is a hit, not an
+	// unknown id, so the browser follows it to the shell.
+	let (answer, knocks) = resolved_at(id, &[
+		("kurji", "/todis_binap_samip_kiput", StatusCode::NOT_FOUND),
+		(
+			"tavla",
+			"/conversations/todis_binap_samip_kiput",
+			StatusCode::NOT_FOUND,
+		),
+		(
+			"tavla",
+			"/messages/todis_binap_samip_kiput",
+			StatusCode::TEMPORARY_REDIRECT,
+		),
+	])
+	.await;
+	assert_eq!(answer.status(), StatusCode::TEMPORARY_REDIRECT);
+	assert_eq!(body(answer).await, "tavla");
+	assert_eq!(
+		knocks,
+		vec![
+			("chunk", format!("/page/{id}")),
+			("kurji", format!("/{id}")),
+			("tavla", format!("/conversations/{id}")),
+			("tavla", format!("/messages/{id}")),
+		],
+		"kurji first, then tavla's message face"
+	);
+}
+
 /// **A hit beats a refusal however late it comes.** The old rule stopped at
 /// the first refusal, so tavla was never asked and chunk's 404 stood.
 #[tokio::test]
@@ -561,6 +637,7 @@ async fn a_refusal_comes_in_the_words_of_the_kind_that_knows_the_id() {
 		("chunk", "/page/babab_dabab".to_owned()),
 		("kurji", "/babab_dabab".to_owned()),
 		("tavla", "/conversations/babab_dabab".to_owned()),
+		("tavla", "/messages/babab_dabab".to_owned()),
 	]);
 	let (answer, _) = resolved("todis_binap_samip_kiput", &[(
 		"kurji",

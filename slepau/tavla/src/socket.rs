@@ -34,6 +34,9 @@
 //! - `search` → the member's own chats holding a query: an **ask**
 //!   (`docs/tavla.md` §3) — `{"q": "…"}` in, `[{id, title, snippet, at}]`
 //!   back, at most [`view::SEARCH_LIMIT`] rows.
+//! - `messages/<key>` → the message a node key names, in the reply bar's own
+//!   shape (`view::ReplyView`), for a `/x/` link inside another record — the
+//!   caller's own chats only, so a key nobody draws answers `gone`.
 //!
 //! Everything on the wire to devices is a view or a bare ping, sent
 //! through [`ping`] and scoped to the one user it concerns: every save
@@ -61,7 +64,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	conversation::{
-		ConversationTree, is_u32_proquint, list_conversations, load_conversation, spine, view,
+		ConversationTree, is_u32_proquint, list_conversations, load_conversation, markdown,
+		spine, view,
 	},
 	serve::AppState,
 	settings,
@@ -290,6 +294,18 @@ pub fn dispatch(
 			_ => view::transcript(&tree, held),
 		};
 		return Ok(Some((&transcript).into()));
+	}
+	if let Some(key) = resource.strip_prefix("messages/") {
+		// **A node key standing on its own** (`view::node_view`): the shape a
+		// reply bar wears, asked for a `/x/` link inside another record
+		// (`@apps/tavla/InlineMessage.svelte`). The read is the caller's own
+		// logs only, so a key in somebody else's chat answers `gone` — never a
+		// word about whether it exists. A key that is no node key's shape is
+		// refused, the way `conversations/<id>` refuses a bad id.
+		if !markdown::is_node_key(key) {
+			return Err("That isn't a message key".to_string());
+		}
+		return Ok(Some((&view::node_view(user, key)).into()));
 	}
 	if resource == "user" {
 		return Ok(Some((&user_view(user)).into()));
@@ -585,6 +601,65 @@ mod tests {
 		// A value that isn't an ask at all reads as the empty query.
 		let r = ask_none(msg("search"), &turns, mine).unwrap().unwrap();
 		assert_eq!(value_json(&r), serde_json::json!([]));
+
+		for user in [mine, theirs] {
+			std::fs::remove_dir_all(crate::config::data_dir().join("conversations").join(user))
+				.ok();
+		}
+	}
+
+	// ── A message key standing on its own (`view::ReplyView`) ────────
+
+	/// **A message key is an address in the caller's own logs** — the shape a
+	/// reply bar wears (`view::node_view`), asked by the card a `/x/{key}` link
+	/// renders inside another record. Another member's chat is not here to
+	/// find, and a key nothing draws is `gone` — the same shape a deleted
+	/// target wears — never an error about whether it exists.
+	#[test]
+	fn a_message_key_is_found_only_in_the_callers_own_chats() {
+		common::test_env::own_home();
+		let (mine, theirs) = ("socket_message_mine", "socket_message_theirs");
+		let id = crate::conversation::u32_to_proquint(0x5EA4C0E0);
+		// A four-quint key, the shape a link carries and `is_node_key` reads.
+		let key = "babab_babab_babab_babab";
+		for user in [mine, theirs] {
+			let _ = std::fs::remove_dir_all(
+				crate::config::data_dir().join("conversations").join(user),
+			);
+		}
+		let mut tree = ConversationTree::new(id.clone(), Default::default());
+		let node = tree.add_node(None, crate::types::Message::user("the lake photo please"));
+		tree.nodes[node].key = key.to_string();
+		tree.nodes[node].author = mine.to_string();
+		tree.set_head(Some(node));
+		crate::conversation::save_conversation(None, mine, &mut tree).unwrap();
+
+		let turns = Turns::new();
+		let r = ask_none(msg(&format!("messages/{key}")), &turns, mine)
+			.unwrap()
+			.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["node"], serde_json::json!(key));
+		assert_eq!(v["gone"], serde_json::json!(false));
+		assert_eq!(v["author"], serde_json::json!(mine));
+		assert!(v["preview"].as_str().unwrap().contains("lake"));
+
+		// Theirs is theirs: the key is not in their folder, so it is nobody's
+		// message here — `gone`, and no word about whose it is.
+		let r = ask_none(msg(&format!("messages/{key}")), &turns, theirs)
+			.unwrap()
+			.unwrap();
+		let v = value_json(&r);
+		assert_eq!(v["gone"], serde_json::json!(true));
+		assert!(v["author"].is_null());
+
+		// A well-formed key nothing mints is gone too, not an error.
+		let r = ask_none(msg("messages/babab_babab_babab_babaz"), &turns, mine)
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&r)["gone"], serde_json::json!(true));
+		// …and a resource that is no node key's shape is refused.
+		assert!(ask_none(msg("messages/nope"), &turns, mine).is_err());
 
 		for user in [mine, theirs] {
 			std::fs::remove_dir_all(crate::config::data_dir().join("conversations").join(user))

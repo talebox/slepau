@@ -809,6 +809,33 @@ export async function search_chats(query) {
 	}
 }
 
+// ── A message standing on its own (`view::ReplyView`) ─────────────────
+/**
+ * **The message a node key names**, in the shape a reply bar wears —
+ * `{node, gone, author, preview}`, the box's own `view::ReplyView`. It is
+ * the ask behind the card a `/x/{key}` link renders inside another record
+ * (`InlineMessage.svelte`, through `store/views.js`'s socket).
+ *
+ * An **ask**, never a subscription, for the same reason [`search_chats`] is:
+ * an answer belongs to the key that asked for it. The box walks only the
+ * caller's own conversations (`view::node_view`), so a key in somebody
+ * else's chat answers `gone` — the same shape a deleted target wears, and
+ * never a word about whether it exists.
+ *
+ * A socket that refused or never answered resolves `null`: the card says
+ * nothing and the resolution falls back to the plain link, rather than a
+ * sentence this file would have to invent.
+ */
+export async function node_view(key) {
+	if (!key) return null
+	try {
+		const [view] = await socket.send_promise({ resource: `messages/${key}` })
+		return view ?? null
+	} catch {
+		return null
+	}
+}
+
 // ── Export (the transcript, as markdown) ───────────────────────────────
 /** The markdown the box renders for this conversation — the same bytes the
  *  file holds (`GET /conversations/<id>/export`, `docs/tavla.md` §2). */

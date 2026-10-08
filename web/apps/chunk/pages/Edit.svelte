@@ -1202,20 +1202,16 @@
 				</svg>
 			{/if}
 		</button>
-		<!-- The pickers are viewport-fixed (the `.emojis`/`.media` rules below),
-		     so they open over whichever column is in front — the field editor a
-		     phone sees gets them without an anchor of its own. -->
+		<!-- The pickers open over whichever column is in front — the field editor
+		     a phone sees gets them without an anchor of its own. -->
 		{#if showing_emojis}
-			<div class="emojis">
-				<Emojis
-					on_emoji_selected={(emoji) => {
-						editor_typeout(emoji);
-						showing_emojis = false;
-					}}
-				>
-					<button on:click={() => (showing_emojis = false)}>Close</button>
-				</Emojis>
-			</div>
+			<Emojis
+				on_emoji_selected={(emoji) => {
+					editor_typeout(emoji);
+					showing_emojis = false;
+				}}
+				on_close={() => (showing_emojis = false)}
+			/>
 		{/if}
 		{#if showing_table}
 			<div>

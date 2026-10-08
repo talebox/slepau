@@ -258,6 +258,9 @@ fn the_page_draws_the_models_in_force_and_never_a_key() {
 	// The vocabulary the chips are drawn from, and the cap each job is held
 	// to — one table, both sides.
 	assert!(page.caps.iter().any(|c| c.name == "text>image"));
+	// `text>audio` is a cap no binding reads yet, and the page still draws
+	// the whole vocabulary from the schema.
+	assert!(page.caps.iter().any(|c| c.name == "text>audio"));
 	let draw = page.knobs.iter().find(|k| k.name == "models.draw").unwrap();
 	assert_eq!(draw.kind, Kind::Binding);
 	assert_eq!(draw.cap, "text>image");

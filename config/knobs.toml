@@ -83,6 +83,10 @@ sentence = "turn words into numbers"
 name = "audio>text"
 sentence = "hear a recording"
 
+[[cap]]
+name = "text>audio"
+sentence = "speak words aloud"
+
 # ── the groups, in the order the page draws them ────────────────────────────
 
 [[group]]

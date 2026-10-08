@@ -16,6 +16,9 @@
  *   - `read_path(path)` -> the bytes of one file the person pasted, as
  *     `{name, type, size, bytes}` — a power only the shell has, running as
  *     them (`src-tauri/src/commands.rs`'s `read_path`);
+ *   - `download(href, name)` -> save a download the WebView started and no
+ *     click explains, through the core's own fetch and the member's sheet
+ *     (the Android listener is the only caller; `Downloads.kt`);
  *   - `on_resume(cb)` -> the page came back after the shell froze it, which a
  *     socket the core carries can hear from nowhere else (see below).
  *
@@ -545,27 +548,41 @@
 
 	// ── downloads ────────────────────────────────────────────────
 	/**
+	 * The one way a download is saved: the core fetches the bytes with its
+	 * own cookie and the member's own sheet (`commands::download`) writes
+	 * them where they choose. Everything else is a lie about the network —
+	 * wry ships no download behaviour at all, and Chrome has none of the
+	 * family's keys.
+	 *
 	 * An `<a download>` is not a `fetch` — it never reaches the patch above —
-	 * and wry has no Android download support at all, so the tap would be a
-	 * silent no-op (Home's "Download my data", kurji's `?raw=true` links).
-	 * So the tap goes to the core instead, which does what a browser would
-	 * have: fetch the bytes with its own cookie, ask the member where, write
-	 * them there. Capture phase, so a bundle's own click handling can't
-	 * navigate first.
+	 * so the click is carried here instead (capture phase, so a bundle's own
+	 * handling can't navigate first): Home's "Download my data", kurji's
+	 * `?raw=true` links, the strip's bundles. On a phone the WebView's own
+	 * listener talks to this same function for the downloads *no click
+	 * explains* — a navigation a node answers with `Content-Disposition:
+	 * attachment` above all (`Downloads.kt`, the Android half wry never had).
+	 *
+	 * Ours only, and a node path only: a URL off our origin, or a path the
+	 * bundle owns, is not the core's to carry and is left to the webview's
+	 * own road (`lib.rs::external` calls the same split for a navigation).
+	 * Answers whether it took the download.
 	 */
+	const download = (href, name) => {
+		const url = new URL(String(href), globalThis.location?.href)
+		if (!ours(url.href) || !is_node_path(path_of(url.href))) return false
+		invoke("download", {
+			url: url.pathname + url.search,
+			name: name || null,
+		}).catch((err) =>
+			console.error(`[talebox] couldn't save ${href}:`, err)
+		)
+		return true
+	}
 	globalThis.document?.addEventListener(
 		"click",
 		(e) => {
 			const a = e.target?.closest?.("a[download]")
-			if (!a?.href || !ours(a.href) || !is_node_path(path_of(a.href))) return
-			e.preventDefault()
-			const url = new URL(a.href, globalThis.location?.href)
-			invoke("download", {
-				url: url.pathname + url.search,
-				name: a.download || null,
-			}).catch((err) =>
-				console.error(`[talebox] couldn't save ${a.href}:`, err)
-			)
+			if (a?.href && download(a.href, a.download)) e.preventDefault()
 		},
 		true
 	)
@@ -643,6 +660,11 @@
 
 	globalThis.__talebox__ = {
 		version: 1,
+		// A download the WebView started and no click explains, handed back
+		// by the Android listener (`Downloads.kt`). Not part of the page
+		// contract store-side; the file's own click delegator is the other
+		// caller, and both end in `commands::download`.
+		download,
 		make_socket: (url) => {
 			const stream = stream_of(url)
 			console.info(

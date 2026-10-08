@@ -12,11 +12,12 @@
  *   { current: false, version, running, target, href?, name?, how?, label? }
  *
  * `href`/`how`/`label` are what the offer hands the member and what it does
- * (`update_offer`): a desktop's own bundle to download, or — on a phone,
- * whose webview cannot save the APK — the node's release page to open in
- * the browser. A release that doesn't carry our platform still answers — it
- * just has nothing to hand over. **No self-install**: downloading is the
- * member's step.
+ * (`update_offer`): a desktop's own bundle to download, or — on a phone —
+ * the node's release page to open in the browser (a deliberate road, not a
+ * limit: the app can save a node-path download; `update_offer.js`). A
+ * release that doesn't carry our platform still answers — it just has
+ * nothing to hand over. **No self-install**: downloading is the member's
+ * step.
  */
 import { app_info } from "@stores/bridge"
 import { fetchE } from "./network"

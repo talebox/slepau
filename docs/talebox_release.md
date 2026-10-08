@@ -398,8 +398,10 @@ stack under it.
 carries; the installed app reads the same `/release/latest` and shows a
 quiet line when its own version is behind, linking the exact-triple
 bundle on a desktop and, on a phone, the node's own `run.html` in the
-system browser — the APK over a `download` the app's webview cannot save
-(`web/common/utils/update_offer.js`). Installing what lands stays
+system browser — a deliberate road (`web/common/utils/update_offer.js`),
+not a limit: a node-path download is exactly what the app's own save sheet
+and the Android WebView's download listener (`Downloads.kt`) are for.
+Installing what lands stays
 the member's step — nothing self-installs except the node, whose
 supervisor owns that contract above. Every lane's nginx proxies
 `/release/` to the node's own door (`[front].release` in

@@ -207,11 +207,14 @@ pub async fn http_fetch<R: Runtime>(
 
 /// Saves a file from the node where the member chooses.
 ///
-/// The bridge intercepts the `a[download]` tap (wry drops it on the floor
-/// on Android — no download listener exists at all at these versions) and
-/// this does what the browser would have: fetch the bytes with the core's
-/// cookie — the token never enters the webview — offer the save sheet
-/// (SAF's `content://` on Android, a plain path on desktop), write them.
+/// The one door the app's own downloads end in. The bridge intercepts an
+/// `a[download]` tap (`bridge.js`), and Android's WebView hands back the
+/// downloads no click explains (`Downloads.kt`) — wry itself does nothing
+/// with either on a phone. So this does what the browser would have: fetch
+/// the bytes with the core's cookie — the token never enters the webview —
+/// offer the save sheet (SAF's `content://` on Android, a plain path on
+/// desktop), write them. On Android the sheet can name **Downloads** among
+/// its folders, which is where a person looks for a file the app saved.
 /// A cancelled sheet is a quiet Ok: the member changed their mind, and
 /// nothing went wrong.
 #[tauri::command]

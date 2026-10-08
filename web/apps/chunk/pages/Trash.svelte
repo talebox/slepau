@@ -7,6 +7,15 @@
 	 * `POST /chunk/history/{id}/0`: the note comes back under its old id, so
 	 * every link to it works again. Your own notes only: a deleted note has
 	 * no share line left, so its owner is who gets to say (`db::trash`).
+	 *
+	 * **And a way out.** The trash is a page you *arrive* at — the drawer's own
+	 * Trash row stands on every page (`comps/Drawer.svelte`), and the notes list
+	 * has a link of its own (`pages/Well.svelte`) — so the back mark goes where
+	 * the reader came from, which is what `history.back()` is for and the road
+	 * `pages/History.svelte`'s own mark already takes. It is not the *tree* case
+	 * that made the well's back mark the wrong verb (there `history.back()`
+	 * landed in the editor a note had been opened over): nothing on this page
+	 * pushes an entry of its own.
 	 */
 	import { slide } from "svelte/transition";
 	import { navigate } from "routing";
@@ -39,7 +48,17 @@
 <!-- The page pads the serration and says how far in it stands; the heading is
      the one line that would hit the corner (docs/ui/chrome.md). -->
 <div class="trash page serration-pad">
-	<h2 class="notch-clear">Trash</h2>
+	<div class="head fr fac notch-clear">
+		<button class="back" title="Back" on:click={() => history.back()}>
+			<svg fill="currentColor" viewBox="0 0 16 16">
+				<path
+					fill-rule="evenodd"
+					d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0z"
+				/>
+			</svg>
+		</button>
+		<h2>Trash</h2>
+	</div>
 
 	{#if !rows}
 		<p class="detail">Asking the server…</p>
@@ -93,6 +112,22 @@
 		--serration-gap: 1em;
 		--notch-inset: 1em;
 		max-width: 48rem;
+	}
+	/* **The heading is a row now** (`pages/History.svelte`'s own head, same
+	   shape): the back mark and the word ride one line, and the notch dodge is
+	   the row's rather than the `h2`'s. */
+	.head {
+		gap: 0.5em;
+	}
+	.head h2 {
+		margin: 0;
+	}
+	.back {
+		margin: 0;
+		padding: 0.3em;
+		width: 2em;
+		height: 2em;
+		background: none;
 	}
 	.detail {
 		opacity: 0.7;

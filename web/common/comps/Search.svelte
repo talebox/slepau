@@ -24,6 +24,16 @@
 	 * — when the source framed one — the server's own one-line `where` under
 	 * it (`@utils/search::hit`), never a value the web parsed.
 	 *
+	 * **And a row resolves in place, so a hit no longer leaves the shell**
+	 * (docs/ui/plan.md §Owed, SHELL-4): the hits list is dressed by
+	 * `resolve_links`, the *same* action a note's links get, and each row
+	 * carries the app its hit came from (`data-app`, `hit().app`) for the
+	 * resolver's ask. A row the resolution settles is repointed to its
+	 * island's own page — the shell's delegator swaps it in — and the view
+	 * it was dressed with replaces the row's words; a row nothing settles,
+	 * or a kind with no page (media), keeps the universal link and its own
+	 * title and `where` exactly as drawn.
+	 *
 	 * **Back closes it.** Opening pushes one history entry and `popstate`
 	 * reads it — the launcher's contract (`Shell.svelte`), copied here
 	 * (docs/ui/plan.md §Owed, SHELL-6): on a phone the back gesture *is*
@@ -33,6 +43,8 @@
 	import { onDestroy } from "svelte";
 	import Takeover from "./Takeover.svelte";
 	import Loading from "./Loading.svelte";
+	import Resolve from "@comps/Resolve.svelte";
+	import { resolve_links } from "@utils/resolve";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import {
 		HERE,
@@ -251,7 +263,13 @@
 				>
 			</div>
 
-			<div class="hits" id="chrome-search-hits" role="listbox" bind:this={list}>
+			<div
+				class="hits"
+				id="chrome-search-hits"
+				role="listbox"
+				bind:this={list}
+				use:resolve_links={Resolve}
+			>
 				{#each groups as g (g.name)}
 					<section>
 						<h3>{g.label}</h3>
@@ -260,6 +278,7 @@
 							<a
 								id="chrome-search-hit-{i}"
 								data-i={i}
+								data-app={h.app}
 								role="option"
 								aria-selected={i === cursor}
 								class="hit"

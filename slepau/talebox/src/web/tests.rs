@@ -491,6 +491,43 @@ async fn a_universal_link_to_a_media_id_lands_on_kurjis_face() {
 	]);
 }
 
+/// **The other colliding shape.** tavla mints conversations as two-quint
+/// proquints — the same shape as a chunk note — so chunk's `/page/` answers
+/// a 404 about an id it never minted. The door must not stop there: kurji
+/// says 400 (not its shape), tavla answers the 307 that opens the shell on
+/// the room, and a redirect is an answer, not an unknown id.
+#[tokio::test]
+async fn a_universal_link_to_a_conversation_id_lands_on_tavlas_face() {
+	let id = "babab_dabab";
+	let (answer, knocks) = resolved(id, &[
+		("chunk", StatusCode::NOT_FOUND),
+		("tavla", StatusCode::TEMPORARY_REDIRECT),
+	])
+	.await;
+	assert_eq!(answer.status(), StatusCode::TEMPORARY_REDIRECT);
+	// Every kind was asked, in order: chunk's 404 about a two-quint id
+	// proves nothing about tavla, so the asking went on.
+	assert_eq!(knocks, vec![
+		("chunk", format!("/page/{id}")),
+		("kurji", format!("/{id}")),
+		("tavla", format!("/conversations/{id}")),
+	]);
+	assert_eq!(body(answer).await, "tavla");
+}
+
+/// **A hit beats a refusal however late it comes.** The old rule stopped at
+/// the first refusal, so tavla was never asked and chunk's 404 stood.
+#[tokio::test]
+async fn a_hit_beats_a_refusal_however_late_it_comes() {
+	let (answer, _) = resolved("babab_dabab", &[
+		("chunk", StatusCode::NOT_FOUND),
+		("tavla", StatusCode::OK),
+	])
+	.await;
+	assert_eq!(answer.status(), StatusCode::OK);
+	assert_eq!(body(answer).await, "tavla");
+}
+
 #[tokio::test]
 async fn a_universal_link_to_a_chunk_id_still_lands_on_chunks_face() {
 	let id = "babab_dabab";
@@ -514,9 +551,17 @@ async fn an_id_no_kind_recognises_is_an_honest_404() {
 /// no kind recognises at all.
 #[tokio::test]
 async fn a_refusal_comes_in_the_words_of_the_kind_that_knows_the_id() {
-	let (answer, _) = resolved("babab_dabab", &[("chunk", StatusCode::NOT_FOUND)]).await;
+	let (answer, knocks) =
+		resolved("babab_dabab", &[("chunk", StatusCode::NOT_FOUND)]).await;
 	assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 	assert_eq!(body(answer).await, "chunk");
+	// A lone chunk 404 is believed only once every kind has had its turn —
+	// but it is still chunk's words that come back, not the door's.
+	assert_eq!(knocks, vec![
+		("chunk", "/page/babab_dabab".to_owned()),
+		("kurji", "/babab_dabab".to_owned()),
+		("tavla", "/conversations/babab_dabab".to_owned()),
+	]);
 	let (answer, _) = resolved("todis_binap_samip_kiput", &[(
 		"kurji",
 		StatusCode::NOT_FOUND,

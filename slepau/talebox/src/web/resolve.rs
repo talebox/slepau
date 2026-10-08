@@ -2,7 +2,7 @@
 //! answers names an id and no slepau: `/x/{id}` is the whole scheme, and
 //! which service minted the id is written nowhere the door can read. So
 //! the door asks — each kind's public face in turn, with the caller's own
-//! headers — and the first face that answers is the answer.
+//! headers — and the first face that *has* the id is the answer.
 //!
 //! The face and the page are the same request on purpose. A separate
 //! existence probe would cost every hit a second round trip and a second
@@ -11,6 +11,13 @@
 //! access rule to stay honest. Asking for the page *is* the probe: the
 //! cookie rides along, so what the caller may see is decided by the
 //! service that owns the answer, and a miss is one cheap 4xx on loopback.
+//!
+//! The shapes collide, and that is why the asking has to run to the end:
+//! a two-quint id is chunk's note *and* tavla's conversation, a four-quint
+//! one is kurji's media *and* a node key in a tavla transcript. chunk's 404
+//! about an id tavla minted proves nothing about tavla, so a refusal is
+//! remembered, not believed, until every kind has had its turn — and a hit,
+//! or a redirect, wins wherever it is found.
 
 use std::{future::Future, pin::Pin};
 
@@ -39,6 +46,11 @@ pub(super) struct Kind {
 /// The kinds, in the order they are asked. chunk first: it is where every
 /// local `/x/` went before there was a second kind, and its ids are the
 /// ones humans paste.
+///
+/// The order decides only *among non-hits*: a hit wins wherever it is, and
+/// a refusal is remembered but not believed until every kind has answered,
+/// because the shapes overlap (two quints: chunk's note and tavla's
+/// conversation; four: kurji's media and tavla's node keys).
 pub(super) static KINDS: &[Kind] = &[
 	// The guest face — `[front].x_local`, the one public resolver a replica
 	// can answer from while the owner is down.
@@ -55,11 +67,23 @@ pub(super) static KINDS: &[Kind] = &[
 		service: "kurji",
 		face: |id| format!("/kurji/{id}"),
 	},
+	// tavla has no standalone page, so the shell opened on a room *is* the
+	// page: its face is the 307 that puts the browser there. The id is a
+	// member's own — the door's cookie rides the knock like any other — and
+	// a chat that isn't theirs answers the same 404 the export door makes.
+	Kind {
+		service: "tavla",
+		face: |id| format!("/tavla/conversations/{id}"),
+	},
 ];
 
 /// What a face's status says about the id.
 enum Word {
-	/// 2xx: it is here, and this is it.
+	/// 2xx, or a 3xx redirect: it is here, and this is it — or this is
+	/// where it is. A face that redirects has answered (tavla's 307 to the
+	/// shell on the room), and the browser follows it; reading that as
+	/// [`Word::Unsure`] would send a live conversation away as an id nobody
+	/// recognises.
 	Hit,
 	/// 400: not even this kind's shape of id — `Path<ChunkId>` on four
 	/// quints, `Path<MediaId>` on two — so the next kind's turn.
@@ -77,7 +101,7 @@ enum Word {
 
 fn word(status: StatusCode) -> Word {
 	match status {
-		s if s.is_success() => Word::Hit,
+		s if s.is_success() || s.is_redirection() => Word::Hit,
 		StatusCode::BAD_REQUEST => Word::NotMine,
 		StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
 			Word::Refused
@@ -113,8 +137,13 @@ pub(super) async fn resolve<'a>(
 		};
 		let answer = ask(service, path).await;
 		match word(answer.status()) {
+			// A hit ends the asking, whoever it is and however late: the
+			// common case still costs one knock.
 			Word::Hit => return answer,
 			Word::NotMine => {},
+			// Remembered, not believed: the shapes overlap, so a refusal
+			// about *this* id has to wait for every other kind that may
+			// own the same shape (tavla after chunk on two quints).
 			Word::Refused => {
 				refused.get_or_insert(answer);
 			},
@@ -123,9 +152,9 @@ pub(super) async fn resolve<'a>(
 			},
 		}
 	}
-	// A kind that knew the id and said no beats one that couldn't say: the
-	// shapes don't overlap, so the refusal is about *this* id and the
-	// silence was about some other kind's.
+	// A kind that knew the id and said no beats one that couldn't say, and
+	// only the first of each is kept: among non-hits the earliest kind in
+	// `KINDS` order — the one whose ids people paste — speaks.
 	refused.or(unsure).unwrap_or_else(|| nobody(id))
 }
 

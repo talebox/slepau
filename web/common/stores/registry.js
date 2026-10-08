@@ -42,9 +42,12 @@ export const REGISTRY = [
 	// `import()` here would land in the guest door's bundle.
 	//
 	// `inline` names the kinds of resource an island renders *inside another*
-	// — what `@comps/Resolve.svelte` asks when a note holds a `/x/{id}` link.
-	// A kind is an id's shape (`@utils/resolve`): two quints are a note, four
-	// a media. The view itself is the seam's `Inline` export, loaded the same
+	// — what `@comps/Resolve.svelte` asks when a record holds a `/x/{id}`
+	// link. A kind is **no longer the id's shape alone** (`@utils/resolve`):
+	// two quints are a chunk note's id *and* a tavla conversation's, four a
+	// kurji media's *and* a tavla message node's, so this list is what
+	// disambiguates — the entry an id's `app` names, or the candidates tried
+	// in turn. The view itself is the seam's `Inline` export, loaded the same
 	// lazy way; a kind no entry lists stays a plain link.
 	{
 		name: "chunk",
@@ -87,6 +90,10 @@ export const REGISTRY = [
 		// already holds: the caller's conversations, never anyone else's
 		// (`slepau/tavla/src/conversation/view.rs::search`).
 		search: "Chats",
+		// A chat, rendered in place: tavla's conversation ids are a chunk
+		// note's own two quints (`slepau/tavla/src/conversation.rs`), so a
+		// row from tavla is the one thing that can say which of the two it is.
+		inline: ["conversation"],
 	},
 	// vreji gates itself (`@comps/Gate.svelte`). It has no entry in `HOSTS`,
 	// so no gear points at it — but a link that does reach it stays in the

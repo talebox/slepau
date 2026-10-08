@@ -1,0 +1,25 @@
+tavla: one default read for any record, and a tool to ask for more
+
+The resolver inlined whatever a message carried — a note, a log, a pdf's
+words — up to 64 KiB per file and 256 KiB per message, wanted or not, and the
+model had no way to ask a record what it said: nothing in `TOOLS` read bytes.
+
+One rule now lives in `read.rs` and both callers use it. A text-bearing
+record's *default read* is the first 80 lines or 8 KiB, whichever cap is hit
+first, cut back to a line end, and — when there is more — an outline: one line
+naming how many lines the head shows, how many bytes of how many, and the line
+to continue from. A record that fits rides whole. A record that is not words
+(a picture, a video, a song) has no default read of its bytes at all.
+
+`read_record` is the model's own door to it: an id, a `/kurji/<id>` url, or
+the b3 `find_photos` hands; with no other argument exactly the default read,
+and with `all`, a `from_line`/`lines` or `from_byte`/`bytes` slice, a `page`,
+or one `field`, more. Every ask goes through the doors that already answer it
+— kurji's record route and lanli's `/about` — with the asking user's own
+token, never a second path.
+
+The resolver's injected words are now exactly that default read, so the prompt
+carries what the tool would answer for no arguments. `MAX_TEXT_BYTES` and
+`MAX_TEXT_TOTAL` are deleted in the rule's favour, and `ATTACHMENT_TOKENS` in
+`proxy.rs` becomes the rule's bound in tokens — a real ceiling now, where it
+used to be a count the inlined bytes could walk past.

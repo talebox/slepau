@@ -341,7 +341,6 @@
 			<div
 				class="tile"
 				class:selected={chosen.has(item.id)}
-				class:selectable={!chosen.has(item.id)}
 				role="button"
 				tabindex="0"
 				aria-pressed={chosen.has(item.id)}
@@ -551,17 +550,34 @@
 	}
 
 	/* A square the grid owns — the row is the measured cell (`grid-auto-rows`
-	   above) and the column is `1fr`, both from the same number. The selection
-	   ring is the house's own (`.selectable`/`.selected`, `@styles/index.css`)
-	   plus **a ring over the picture**: the class's outline sits *inside* the
-	   box (`outline-offset: -3px`), so a full-bleed poster paints over it and a
-	   chosen tile that had loaded looked exactly like an unchosen one. */
+	   above) and the column is `1fr`, both from the same number. **The three
+	   rings are this sheet's own, and all three stand over the picture**: the
+	   global `.selectable`/`.selected` outlines sit *inside* the box
+	   (`outline-offset: -3px`, `@styles/index.css`) and a grid tile's poster is
+	   full-bleed (`Media`'s `grid` mode draws it `cover`), so a class ring is
+	   visible only on a tile whose bytes have not landed — a ring that comes
+	   and goes with the network is not a state. The overlay is where a ring
+	   belongs here; the ground under it is a photograph. */
 	.tile {
 		position: relative;
 		min-width: 0;
 		overflow: hidden;
 		border-radius: 6px;
 		background: var(--background-alt);
+		cursor: pointer;
+	}
+	/* The pointer's ring, over the picture (the class's own `:hover` outline is
+	   not worn here — it would hide under the poster, `@styles/index.css`). */
+	.tile::before {
+		content: "";
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		pointer-events: none;
+	}
+	.tile:hover::before {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
 	}
 	.tile.selected::after {
 		content: "";

@@ -188,7 +188,7 @@
 		display: flex;
 		gap: 0.25rem;
 		overflow-x: auto;
-		padding-bottom: 0.1rem;
+		padding-bottom: 0.3rem;
 		scrollbar-width: thin;
 	}
 	.tabs button {

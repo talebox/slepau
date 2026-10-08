@@ -20,7 +20,6 @@
 	import { actions, conflicts$, db, editing_id$ } from "../store";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import Confirm from "@comps/Confirm.svelte";
-	import Receipts from "../comps/Receipts.svelte";
 	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
@@ -192,8 +191,6 @@
 	<h2 class="notch-clear">
 		Conflicts {groups.length ? `(${$conflicts$?.length ?? 0})` : ""}
 	</h2>
-	<!-- A deleted copy's receipt: Undo brings the copy back, like any note -->
-	<Receipts bare />
 
 	{#if !$conflicts$}
 		<p class="detail">Asking the server…</p>

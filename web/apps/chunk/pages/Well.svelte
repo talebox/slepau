@@ -16,7 +16,6 @@
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import * as s from "./Well.module.scss";
 	import Chunks from "../comps/Chunks.svelte";
-	import Receipts from "../comps/Receipts.svelte";
 	import { setContext } from "svelte";
 	import { passed_since_pretty } from "@utils/utils";
 	import { Link } from "routing";
@@ -164,7 +163,6 @@
 </div>
 
 <div class="container">
-	<Receipts />
 	{#if nodes}
 		{#if nodes.length}
 			<Chunks chunks={nodes.map((v) => v[0])} {selected} let:chunk>

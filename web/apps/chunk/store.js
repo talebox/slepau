@@ -13,7 +13,7 @@ import { make_socket, in_app, on_resume } from "@stores/bridge"
 import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
-import { receipt_of, receipts_add, restore_path } from "./pages/history.js"
+import { restore_path } from "./pages/history.js"
 import { is_transient } from "./pages/autosave.js"
 import { create_marks } from "./read.js"
 
@@ -329,27 +329,6 @@ export const marks = create_marks({
 		fetchJson("/chunk/read", { body: { chunk, modified }, quiet: true }),
 })
 
-/**
- * The receipts deletes leave — `Deleted "Grocery list"`, Undo, Got it —
- * newest first, a few at most (`pages/history.js`). Page state, not the
- * server's: the trash view is the durable list, this is the moment right
- * after, and it goes with the island.
- */
-export const receipts$ = writable([])
-
-/**
- * File a delete's receipt from what the trash says landed (`views/trash`,
- * one ask over the socket): that names the rows — title, and the step 0 an
- * Undo restores by — exactly as the server has them. Never fails the
- * delete: a receipt that couldn't be read is still a delete that happened,
- * and the trash view has it.
- */
-const file_receipt = (ids) =>
-	db.send_promise({ resource: CHUNK.view_trash }).then(
-		([rows]) => receipts$.update((list) => receipts_add(list, receipt_of(ids, rows))),
-		() => receipts$.update((list) => receipts_add(list, receipt_of(ids, []))),
-	)
-
 let notification_id;
 
 /**
@@ -374,15 +353,11 @@ const mint_id = () => {
 export const actions = {
 
 	chunks: {
-		del: (v) => {
-			const ids = Array.isArray(v) ? [...v] : [v]
-			return setStatus(
-				fetchJson("/chunk/chunks", { body: v, method: "DELETE" })
-			).then((r) => {
-				file_receipt(ids)
-				return r
-			})
-		},
+		// **Nothing is said about a delete** (the owner, 2026-10-08: *if a user
+		// wants to restore what he deleted he can do so from the trash, we don't
+		// need this thrown in their face every time*): the row leaves the page
+		// and `/trash` is the durable road back, with Restore on every row.
+		del: (v) => setStatus(fetchJson("/chunk/chunks", { body: v, method: "DELETE" })),
 		// Step `n` back on a note becomes its newest version — a deleted
 		// note's step 0 is the delete, and restoring it brings the note back
 		// under its old id (`pages/history.js`). The lists re-ask on the

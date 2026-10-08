@@ -1,7 +1,7 @@
 /**
- * Chunk's undo window, the logic — the trash, a note's steps back, and the
- * receipt a delete leaves behind — kept out of the components so
- * `node --test` can hold it without a DOM (like `autosave.js`).
+ * Chunk's undo window, the logic — the trash and a note's steps back — kept
+ * out of the components so `node --test` can hold it without a DOM (like
+ * `autosave.js`).
  *
  * The backend is `slepau/chunk/src/db/history.rs`: every write replaces a
  * record, and the note keeps the last KEEP it replaced, none older than
@@ -219,82 +219,4 @@ export const change_line = (diff) => {
 	if (came) parts.push(`+${came}`)
 	if (gone) parts.push(`−${gone}`)
 	return `${parts.join(" ")} ${came + gone === 1 ? "line" : "lines"}`
-}
-
-// ── the receipt a delete leaves ────────────────────────────────────────
-
-/** How many receipts stay on the page — older ones are in the trash anyway */
-export const RECEIPTS_MAX = 3
-
-/**
- * The receipt for a delete of `ids`, named by what the trash says landed:
- * a row per id, carrying the step it restores by. An id the trash doesn't
- * list (the note wasn't the caller's to bring back, or the read failed)
- * stays on the receipt as `gone` — it's counted, not offered an Undo.
- */
-export const receipt_of = (ids, trash, at = Date.now()) => {
-	const by_id = new Map((Array.isArray(trash) ? trash : []).map((r) => [r?.id, r]))
-	const rows = [...new Set((ids ?? []).filter(Boolean))].map((id) => {
-		const r = by_id.get(id)
-		return r ? { id, n: step_of(r), title: r.title } : { id, gone: true }
-	})
-	return { key: `${at}:${rows.map((r) => r.id).join(",")}`, at, rows }
-}
-
-/** The rows an Undo brings back */
-export const undo_rows = (receipt) => (receipt?.rows ?? []).filter((r) => !r.gone)
-
-/** The receipt's one sentence: `Deleted "Grocery list"`, `Deleted 3 notes` */
-export const deleted_line = (receipt) => {
-	const rows = receipt?.rows ?? []
-	if (rows.length === 1) return `Deleted ${quoted(rows[0])}`
-	return `Deleted ${rows.length} notes`
-}
-
-/** What Undo says when it's done */
-export const back_line = (rows) => {
-	if (!rows?.length) return "Nothing came back."
-	if (rows.length === 1) return `${quoted(rows[0])} is back.`
-	return `${rows.length} notes are back.`
-}
-
-/** Newest first, and never more than RECEIPTS_MAX on the page */
-export const receipts_add = (list, receipt, max = RECEIPTS_MAX) =>
-	[receipt, ...(list ?? [])].slice(0, max)
-
-/** Got it — the receipt goes away */
-export const receipts_drop = (list, key) => (list ?? []).filter((r) => r.key !== key)
-
-/**
- * The trash is the truth about what is still gone. A note restored from
- * there, or by another page, has left it — and its row leaves the receipt
- * too: its step 0 is no longer the delete but the version before whatever
- * was written since, and an Undo aimed at that would walk a live note
- * back and call it "back". A receipt with nothing left to bring back
- * leaves the page; one the trash never listed (its rows `gone`) is not
- * the trash's to judge. `undefined` for a trash not read yet: nothing is
- * known, nothing moves — and an untouched list is the very same object.
- */
-export const receipts_prune = (list, trash) => {
-	if (!Array.isArray(trash)) return list ?? []
-	const still = new Set(trash.map((r) => r?.id))
-	let changed = false
-	const out = (list ?? []).flatMap((r) => {
-		const rows = r.rows.filter((row) => row.gone || still.has(row.id))
-		if (rows.length === r.rows.length) return [r]
-		changed = true
-		return undo_rows({ rows }).length ? [{ ...r, rows }] : []
-	})
-	return changed ? out : (list ?? [])
-}
-
-/**
- * After an Undo: the rows that came back leave the receipt; a receipt with
- * nothing left to bring back leaves the page.
- */
-export const receipts_settle = (list, key, back_ids) => {
-	const back = new Set(back_ids ?? [])
-	return (list ?? [])
-		.map((r) => (r.key === key ? { ...r, rows: r.rows.filter((row) => !back.has(row.id)) } : r))
-		.filter((r) => r.key !== key || undo_rows(r).length)
 }

@@ -1,7 +1,7 @@
 /**
  * The undo window's logic (docs/timeline.md Phase 3, "chunk trash +
- * history"): which step a row restores by, how a step reads, what changed
- * between two texts, and the receipt a delete leaves — Undo, Got it.
+ * history"): which step a row restores by, how a step reads, and what changed
+ * between two texts.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -22,15 +22,6 @@ import {
 	fold_diff,
 	diff_counts,
 	change_line,
-	RECEIPTS_MAX,
-	receipt_of,
-	undo_rows,
-	deleted_line,
-	back_line,
-	receipts_add,
-	receipts_drop,
-	receipts_settle,
-	receipts_prune,
 	same_step,
 	rekeyed,
 } from "./history.js"
@@ -151,65 +142,6 @@ test("a folded diff shows the changes with a little context and counts the rest"
 	assert.deepEqual(fold_diff(line_diff(a, a)), [], "nothing changed, nothing to show")
 })
 
-test("a delete's receipt names what the trash says landed, and only that is undoable", () => {
-	const r = receipt_of(["konud_gabov", "lusab_babad", "dabab_babab", "konud_gabov"], trash, 7)
-	assert.equal(r.key, "7:konud_gabov,lusab_babad,dabab_babab")
-	assert.equal(r.rows.length, 3, "an id counted once")
-	assert.deepEqual(r.rows[0], { id: "konud_gabov", n: 0, title: "Trip" })
-	assert.deepEqual(r.rows[2], { id: "dabab_babab", gone: true })
-	assert.deepEqual(
-		undo_rows(r).map((x) => x.id),
-		["konud_gabov", "lusab_babad"],
-	)
-	// The trash couldn't be read: the receipt still counts the delete
-	const blind = receipt_of(["konud_gabov"], undefined, 8)
-	assert.equal(undo_rows(blind).length, 0)
-	assert.equal(deleted_line(blind), "Deleted konud_gabov")
-})
-
-test("the receipt's sentence: the title in quotes, or the count", () => {
-	assert.equal(deleted_line(receipt_of(["konud_gabov"], trash)), 'Deleted "Trip"')
-	assert.equal(deleted_line(receipt_of(["lusab_babad"], trash)), "Deleted lusab_babad")
-	assert.equal(deleted_line(receipt_of(["konud_gabov", "lusab_babad"], trash)), "Deleted 2 notes")
-	assert.equal(back_line([trash[0]]), '"Trip" is back.')
-	assert.equal(back_line([trash[0], trash[1]]), "2 notes are back.")
-	assert.equal(back_line([]), "Nothing came back.")
-})
-
-test("receipts stack newest first and never more than a few; Got it drops one", () => {
-	let list = []
-	for (let i = 0; i < RECEIPTS_MAX + 2; i++)
-		list = receipts_add(list, receipt_of([`id${i}`], [], i))
-	assert.equal(list.length, RECEIPTS_MAX)
-	assert.equal(list[0].at, RECEIPTS_MAX + 1, "newest first")
-	const key = list[1].key
-	const after = receipts_drop(list, key)
-	assert.equal(after.length, RECEIPTS_MAX - 1)
-	assert.ok(!after.some((r) => r.key === key))
-})
-
-test("an undo settles the receipt: what came back leaves it, an emptied one leaves the page", () => {
-	const two = receipt_of(["konud_gabov", "lusab_babad"], trash, 1)
-	const other = receipt_of(["konud_gabov"], trash, 2)
-	let list = receipts_add(receipts_add([], two), other)
-	// One of two came back (the second failed): the receipt stays for it
-	list = receipts_settle(list, two.key, ["konud_gabov"])
-	assert.equal(list.length, 2)
-	assert.deepEqual(
-		list.find((r) => r.key === two.key).rows.map((x) => x.id),
-		["lusab_babad"],
-	)
-	// Both back: gone from the page, the other receipt untouched
-	list = receipts_settle(list, two.key, ["lusab_babad"])
-	assert.deepEqual(
-		list.map((r) => r.key),
-		[other.key],
-	)
-	// A receipt whose only rows couldn't be restored leaves too
-	const blind = receipt_of(["dabab_babab"], [], 3)
-	assert.deepEqual(receipts_settle([blind], blind.key, []), [])
-})
-
 // ── the listing moves under the page ────────────────────────────────────
 //
 // Steps are numbered from the newest, so a write that lands while the
@@ -239,28 +171,4 @@ test("a write that lands while a step is open renumbers the steps, and what was 
 	// The oldest fell out of the window: the numbers in front still hold
 	assert.deepEqual(rekeyed(values, listing, listing.slice(0, 2)), { 1: "v1" })
 	assert.deepEqual(rekeyed({ 0: true }, undefined, listing), {}, "nothing to compare against, nothing kept")
-})
-
-test("a note restored elsewhere leaves its receipt — its step 0 is no longer the delete", () => {
-	const two = receipt_of(["konud_gabov", "lusab_babad"], trash, 1)
-	const blind = receipt_of(["dabab_babab"], [], 2)
-	const list = receipts_add(receipts_add([], two), blind)
-	// The trash hasn't been read yet: nothing is known, nothing moves
-	assert.equal(receipts_prune(list, undefined), list)
-	// Both still in the trash: the very same list
-	assert.equal(receipts_prune(list, trash), list)
-	// "Trip" came back from the trash page: its row leaves, the other stays
-	let after = receipts_prune(list, [trash[1]])
-	assert.deepEqual(
-		after.find((r) => r.key === two.key).rows.map((x) => x.id),
-		["lusab_babad"],
-	)
-	// The blind receipt was never in the trash to begin with: untouched
-	assert.equal(after.find((r) => r.key === blind.key), blind)
-	// Nothing left to bring back: the receipt leaves the page
-	after = receipts_prune(after, [])
-	assert.deepEqual(
-		after.map((r) => r.key),
-		[blind.key],
-	)
 })

@@ -148,7 +148,44 @@ textarea:focus {
 		display: flex;
 		align-items: center;
 		gap: 0.4rem;
-		min-height: 2.3rem;
+		// **One height for every row, whatever the chat has said** (the owner,
+		// 2026-10-08: *make sure there's a specific height for each chat row in
+		// Tavla's sidebar … not this dynamic mess that would confuse a user if
+		// for example Lyra is still mid answer on a chat*): the row is a box of
+		// its own stated size, not whatever its lines happen to add up to. The
+		// number is this row's padding plus the two lines `.conv-text` reserves
+		// below (2.4rem + 0.8rem), so the second line a chat gains the moment its
+		// answer is *saved* — the chat that was answering a breath ago — can
+		// neither resize the row nor move the name in it.
+		height: 3.2rem;
+		// **…but the list may still squeeze it when there are too many rows
+		// to show at once** (the same owner's second ask, 2026-10-08: *make the
+		// dynamic css height that crams in rows when there's too many … have a
+		// slightly higher min height*). `.conv-list` is a column flex box of a
+		// definite height, so when its rows don't fit, its items *shrink* before
+		// it scrolls — and a stated `min-height` is the floor they may shrink to,
+		// where the automatic one (the content's own size) would refuse to shrink
+		// at all. 2.8rem is the old 2.3rem floor a step higher: the name's line
+		// and its air still stand whole, and the preview is what the squeeze
+		// gives up.
+		min-height: 2.8rem;
+		// **A door is not a chat** (the owner's own carve-out, 2026-10-08: *ok lol
+		// everything EXCEPT the New chat with Lyra and new/exit group buttons*):
+		// the rows that *begin* something — the box's new-thread row at her tab's
+		// foot and `New group chat` at the people tab's (`Sidebar.svelte`'s
+		// `new-thread`/`new-group`) — wear a name and a mark and no second line
+		// ever, so they keep the short box they had rather than the chat's tall
+		// one. A person's own fresh row is not one of these: a chat is to be had
+		// with them, and its row is that chat's.
+		&.new-thread,
+		&.new-group {
+			height: auto;
+			min-height: 2.3rem;
+
+			.conv-text {
+				min-height: 0;
+			}
+		}
 		box-sizing: border-box;
 		padding: 0.4rem 0.4rem 0.4rem 0.6rem;
 		border-radius: 0.3rem;
@@ -209,6 +246,14 @@ textarea:focus {
 			display: flex;
 			flex-direction: column;
 			gap: 0.12rem;
+			// **Both lines are always there, and the name sits at the top of
+			// them.** A chat that has said nothing yet — `conv.last` absent, which
+			// is exactly a chat Lyra is still answering — keeps the preview's line
+			// empty rather than absent, so no row's name moves when a preview
+			// lands (`ConvRow.svelte`'s preview, `Sidebar.svelte`'s snippet: the
+			// same slot, either way). The parts: the name's line (0.85rem at the
+			// sheet's 1.4), the gap above, and the preview's (0.75rem).
+			min-height: 2.4rem;
 
 			.conv-title {
 				flex: 0 0 auto;

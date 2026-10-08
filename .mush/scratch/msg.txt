@@ -1,0 +1,38 @@
+play: the audio room speaks through the Breeze stage, dialled from the page
+
+The owner, in exactly these words: *"just a play page for now, with all the
+features the endpoint allows, voice cloning etc."* and *"the play page just
+dials directly"*. So `/play/audio` posts to `tarak:4040/v1/audio/speech` from
+the browser — no door, no knobs, no proxy (the route needs no key and sends
+`Access-Control-Allow-Origin: *`), and every field the route's own table
+renders is on the page.
+
+`web/apps/play/speech.js` holds the pure rules, celled in
+`web/apps/play/speech.test.js` (13 cells): the request body (empty fields
+left out rather than sent as null, `speed` never carried, `wav` + `sse`
+dropped because the endpoint refuses the combination), the base64 both ways,
+the WAV container raw PCM needs, s16le → floats for Web Audio, the SSE
+`data:` frames and their delta/done/error shapes, the voice list off
+`GET /v1/models` with the published S0–S9 as fallback (`voices_of` says which
+it got), the clone clip's own header ("not a RIFF/WAVE", "not 24 kHz", "not
+mono"), and the stage's arithmetic — 1920 samples and 3840 bytes per 80 ms
+frame, 750 frames to the 60 s cap.
+
+`web/apps/play/Audio.svelte` is the room: a `pcm` body is wrapped into the
+RIFF container it lacks before it plays and downloads, an `sse` body is
+decoded onto a 24 kHz `AudioContext` frame by frame while the rest is still
+in flight, and a refusal is shown as what it is — status, code, the
+endpoint's own words — never a crash. `Index.svelte` registers the room in
+`rooms` + `<Route>`, and its header no longer claims there are three.
+
+`cd web && yarn test`: 2075 passed, 0 failed (2062 + the 13 cells).
+
+Proof off the browser, `.mush/scratch/utter.mjs` importing `speech.js`
+itself, a real utterance: `wav` — 230444 bytes = 44 + 230400, 60 frames,
+4.800 s, header `{ok, 24000, mono}`; `sse` — 60 deltas (last 3840 bytes),
+230400 bytes, done frame `{frames:60, samples:115200, stop:"eos"}`, the
+assembled wav 230444 bytes and its header accepted. A looks pass at
+1280x900 and 390x844 (chromium over `cdp.mjs`) showed the form, a played
+wav with its readout and download, `400 cfg_requires_instructions`, a live
+stream, a 44.1 kHz clip refused in the page's own words, and a clone that
+came back a playable 176684-byte wav.

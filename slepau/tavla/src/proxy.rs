@@ -1614,16 +1614,22 @@ const DENSE_BYTES_PER_TOKEN: u64 = 3;
 /// header, the separators, the turn's markers.
 const MESSAGE_TOKENS: u64 = 8;
 
-/// What one attached file is charged, before kurji is asked what it is: about
-/// what a picture costs a vision model at the rung `crate::attachments` asks
-/// for, and the only thing a count taken at the door can say about a file.
+/// What one attached file is charged — **a bound on what it can put in the
+/// prompt, not a guess about it**: the words a record contributes are its
+/// default read ([`crate::read::default_read`]), which is at most
+/// `read::HEAD_BYTES` plus one outline line whatever the record, and this is
+/// that bound at [`PROSE_BYTES_PER_TOKEN`]. A picture's part is charged the
+/// same — about what a vision model pays for the rung `crate::attachments`
+/// asks for, which is the larger of the two.
 ///
-/// The half it cannot see is named here rather than left to be discovered: the
-/// *bytes* a text file inlines (capped per file and per prompt in
-/// `crate::attachments`) are not in this count, because nothing at the door
-/// may fetch them. A conversation built out of big text attachments is what
-/// this wall can miss; those caps are what bound it.
-const ATTACHMENT_TOKENS: u64 = 2048;
+/// **The token truth.** Nothing here is a tokenizer; the wall counts bytes at
+/// a fixed ratio and errs high on purpose. This used to be an *under*count for
+/// a text file, whose whole body rode the prompt outside this count, because
+/// nothing at the door may fetch it. Now the prompt carries only the default
+/// read, so this is the whole of what a file's words can cost.
+const ATTACHMENT_TOKENS: u64 =
+	(crate::read::HEAD_BYTES as u64 + 2 + crate::read::OUTLINE_BYTES as u64)
+		.div_ceil(PROSE_BYTES_PER_TOKEN);
 
 /// `s`'s length in tokens, at `per_token` bytes a token — rounded **up**,
 /// because the model reads a part of a token as a token, and the wall would
@@ -1658,8 +1664,9 @@ fn dense_tokens(s: &str) -> u64 { tokens_at(s, DENSE_BYTES_PER_TOKEN) }
 /// **Why it errs high.** An overcount costs a chat a sentence a little early;
 /// an undercount hands the model more than it can read and ends the turn in an
 /// upstream refusal nobody can act on. So non-Latin text is charged a token a
-/// character, every message and every file pays its overhead, and a file is
-/// charged a picture's worth before anybody knows what it is.
+/// character, every message pays its overhead, and a file is charged its
+/// default read's own bound ([`ATTACHMENT_TOKENS`]) before anyone knows what
+/// it is.
 fn estimated_tokens(request: &ChatRequest) -> u64 {
 	let mut tokens = MESSAGE_TOKENS * request.messages.len() as u64;
 	for message in &request.messages {

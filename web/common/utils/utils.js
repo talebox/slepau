@@ -279,18 +279,28 @@ const UPLOADS = {}
  * whose fence call takes a list; `chunk/pages/Edit.svelte` pairs them by
  * the name the box kept), and a failed file leaves no result at all.
  *
+ * `on_file`, when given, is the optional **per-file report** —
+ * `on_file(file, result)` as one lands, `on_file(file, null, error)` as one
+ * fails — and `file` is the very element this queue dequeued, not an index or
+ * a name. That is what lets a caller holding a row per file (tavla's tray)
+ * pair a result with its own row by identity: `done` is in completion order
+ * and a failure shifts every answer after it, so nothing else is honest. A
+ * caller that passes none is exactly as it was.
+ *
  * @param {*} files The file glob array
  * @param {*} upload_callback Callback (file) => Promise
  * @param {*} status_callback Gets {result, done, left, failed, total, progress}
  * @param {*} done_callback Gets (results, failed)
  * @param {*} key
+ * @param {*} on_file Optional per-file report (file, result, error?)
  */
 export async function batch_upload(
 	files,
 	upload_callback,
 	status_callback,
 	done_callback = () => { },
-	key = "default"
+	key = "default",
+	on_file
 ) {
 	if (!Array.isArray(files)) return
 	let store = UPLOADS[key]
@@ -343,10 +353,12 @@ export async function batch_upload(
 			// — landed plus its own in-flight bytes.
 			crossing.delete(on_wire)
 			store.done.push(result)
+			on_file?.(file, result)
 			report(result)
 		} catch (err) {
 			crossing.delete(on_wire)
 			store.failed.push(err?.toString?.() ?? "Unknown error")
+			on_file?.(file, null, err)
 			report()
 		}
 	}

@@ -11,7 +11,12 @@
 	 * off it), and the edit box, where the files stay with the message being
 	 * edited.
 	 *
-	 * A file still going up has no record yet: it is a name and a spinner.
+	 * A file still going up has no record yet: it is a plain, unlinked name,
+	 * dimmed like any chip with no record to link to. The spinner is **not** the
+	 * upload — the batch's own card carries that, count and byte lanes
+	 * (`common/comps/Upload.svelte`), and a spinner here would say the upload
+	 * twice. It is only the box *building a thumbnail* after a landing
+	 * (`waiting`, below).
 	 *
 	 * The thumbnail is kurji's gallery key (`lib/media.js`). A *cold* one is
 	 * answered `202` while the box builds it, and an `<img>` sees that as a
@@ -96,7 +101,7 @@
 				{:else}
 					<span class="file-name">{file.name}</span>
 				{/if}
-				{#if file.state === "sending" || waiting.includes(of(file))}
+				{#if waiting.includes(of(file))}
 					<span class="spinner" />
 				{/if}
 				{#if file.state === "error"}

@@ -64,7 +64,11 @@ const media = {
 	// `total`), never the `done + left + failed` sum. A finished batch
 	// answers with the plain sentence the toast always said (`uploaded_line`),
 	// 10 s.
-	post_many: (v_array: Drop[], batch = drop_id()) => {
+	post_many: (
+		v_array: Drop[],
+		batch = drop_id(),
+		on_file?: (file: any, result: any, error?: any) => void,
+	) => {
 		const drops = Array.isArray(v_array) ? v_array.map(drop_of) : v_array
 		// What has really crossed: each file's own size, added as its
 		// upload resolves — a failed file never lands and never moves the
@@ -109,6 +113,10 @@ const media = {
 				})
 			},
 			batch,
+			// The caller's own per-file report, straight through (`batch_upload`'s
+			// `on_file`): a caller holding a row per file — tavla's tray — patches
+			// that row by the file it queued, never by a completion position.
+			on_file,
 		))
 	},
 }

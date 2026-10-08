@@ -1,0 +1,6 @@
+chunk: the picker's action row keeps its left half bare
+
+The surface names one corner for the machine's berth (`Takeover`
+`edge="bottom" align="start"`), so the action row is right-aligned and the
+count / the door's refusal sit beside the buttons, where a hand is. Same row,
+nothing hidden — just not stretched over the corner the gear parks in.

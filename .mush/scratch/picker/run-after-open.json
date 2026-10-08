@@ -1,0 +1,151 @@
+{
+ "pass": "after",
+ "commit": "aa0f35bcf11107841e39b7f6250f4b7a9d81bc80",
+ "at": "2026-10-08T06:22:31.870Z",
+ "runs": [
+  {
+   "pass": "after",
+   "view": "1280x900",
+   "touch": false,
+   "pose": {
+    "coarse": false,
+    "hover": false
+   },
+   "shots": [
+    "/home/rubend/p/talebox/.mush/wt/359/.mush/scratch/picker/shots/after-open-1280x900.png"
+   ],
+   "errors": [],
+   "reserve": null,
+   "responses": [
+    {
+     "url": "ranat_hofos_ranat_ranat?type=image%2Fwebp&max=500_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_zalat_ranat_ranat?type=image%2Fwebp&max=500_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_rukos_ranat_ranat?type=image%2Fwebp&max=500_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_kohuf_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+     "status": 200
+    },
+    {
+     "url": "ranat_vodit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+     "status": 200
+    },
+    {
+     "url": "ranat_zipan_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+     "status": 200
+    },
+    {
+     "url": "ranat_dukag_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+     "status": 200
+    },
+    {
+     "url": "ranat_falut_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_kilop_ranat_ranat?type=image/webp&max=500_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_dogim_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_kinar_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_fohit_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+     "status": 200
+    },
+    {
+     "url": "ranat_gitug_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_kotif_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_voham_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_bujod_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_nulog_ranat_ranat?type=image/webp&max=500_2",
+     "status": 404
+    },
+    {
+     "url": "ranat_bapir_ranat_ranat?type=image%2Fwebp&max=500_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_dilol_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_gavam_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_noduj_ranat_ranat?type=image/webp&max=125_2",
+     "status": 202
+    },
+    {
+     "url": "ranat_nonin_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_dusul_ranat_ranat?type=image/webp&max=500_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_kudan_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_nisum_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_dozir_ranat_ranat?type=image%2Fwebp&max=500_2&ss=1",
+     "status": 200
+    },
+    {
+     "url": "ranat_nulog_ranat_ranat?type=image/webp&max=500_2",
+     "status": 404
+    },
+    {
+     "url": "ranat_noduj_ranat_ranat?type=image/webp&max=125_2",
+     "status": 202
+    },
+    {
+     "url": "ranat_ranat_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_jagof_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_sohup_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    },
+    {
+     "url": "ranat_noduj_ranat_ranat?type=image/webp&max=125_2",
+     "status": 200
+    }
+   ]
+  }
+ ]
+}

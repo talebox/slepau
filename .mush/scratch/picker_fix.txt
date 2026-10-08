@@ -1,0 +1,9 @@
+chunk: the picker's own hand — the upload input is declared, and a refusal has a line
+
+Two fixes from reading the compiled component rather than trusting the
+source: `file` (the hidden upload input's own node) was never declared, so
+the sheet did not compile at all; and the door's refusal sentence lived only
+in the empty grid, where a refusal at the bottom of a full listing would
+never be read — it is the action row's own line now, and the grid says
+nothing until the views list has answered (a spinner, not "Nothing here
+yet").

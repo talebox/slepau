@@ -1,0 +1,10 @@
+chunk: no tile is a hole — the record's own family mark sits under every picture
+
+`Media` draws a family card for a record whose kind nothing can picture, but
+the kinds it *can* name always ask the poster door for a picture — and a
+record the box cannot serve (a legacy row, a codec nobody opened, a poster
+still being built) left a transparent, wordless cell. The tile now carries
+the record's own family mark underneath the picture, from kurji's one map
+(`file_icons.js`'s `OUTLINE`/`FAMILIES`/`family_of`, the same reading
+`Media.svelte` paints its card with), so what is on screen is always either
+the picture or the file's own face.

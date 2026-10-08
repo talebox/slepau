@@ -1,0 +1,37 @@
+chunk: the media picker is a surface of its own — full screen on a phone, searchable, every kind
+
+The owner asked for a complete redo of the media popup: full screen on small
+screens, search, any file type, one coalesced surface brought up to the house
+standard. This is the media half (the emoji popup is a sibling's).
+
+What was there: two fixed 640px-square divs inline in `Edit.svelte`, one bare
+grid (`AllSelectable.svelte` — a common component importing kurji's *store* and
+its 975-line `Media.svelte` to run a splice inline in a reactive block), a
+`Select` and a `Close` word, inline styles, and no search at all.
+
+What it is now:
+
+- `comps/MediaPicker.svelte` is the surface the editor mounts, in the house's
+  two poses: a coarse pointer gets the screen (full bleed, no backdrop, a
+  `Takeover` berth) — `lib/env.js::phone`'s rule — and a desk gets `Modal`
+  (Escape, focus trap, previously-focused restored).
+- `comps/MediaList.svelte` is the listing: a title, the search field, one grid
+  of square cells (so every tile's box is reserved before its bytes), the
+  house's own selection rings (`.selectable`/`.selected`), an upload door and
+  one honest action row — `Insert` / `Cancel`.
+- `comps/picker.js` holds the rules, pure, with `picker.test.js`'s cells: the
+  page ask, the cursor step, the one answer a listing must refuse, the
+  selection's identity and the empty-state sentence.
+- Search rides the box's own listing door (`views/{id}/paged` with a `search`
+  — the same door the chrome's media search uses), so it covers the whole
+  library rather than the loaded page.
+- A tile is the library's own drawer (`Media.svelte` in `grid` mode, the room
+  Field's own idiom), asked at the cell's own size.
+- `AllSelectable.svelte` is retired; the two cells that pinned it
+  (`listing_door.test.js`, `socket_use.test.js`) now pin the picker, and
+  `socket_use.test.js`'s option scan learns `value` (a read with an argument,
+  which `@stores/socket::subscribeTo` has always read).
+
+The editor is unchanged where it matters: a tap inserts the chosen records at
+the caret through `add_media_from_selected`, and an upload still lands through
+the one batch door (`@stores/media::post_many`).

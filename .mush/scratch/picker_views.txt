@@ -1,0 +1,14 @@
+chunk: the picker browses the person's own views
+
+The one surface the owner asked to coalesce should not hold a single listing
+where the house already keeps many: kurji's *views* are saved questions over
+the library (a view is this house's album — `docs/room.md`), so the picker
+shows them as a row of chips under the search field, the home view first
+(`views.js::pin_home`, the tabs' own rule) and hidden when there is only one
+to choose. Tapping one opens its own page (`views/{id}/paged`, the same door)
+and the search then greps that view's membership — the door's own search, so
+nothing is filtered here. The active chip reads `asked`, which is whichever
+view the grid is really showing.
+
+Switching views keeps the selection: the chosen records are the library's,
+and two out of one view plus one out of the next is three.

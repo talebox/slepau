@@ -1,0 +1,7 @@
+# One navigation, the open state, 412x915, coarse pointer (run-after-open.json).
+# 30 tiles; the .srt has no probe so its tile asks the picture door nothing at all.
+ids asked: 29
+ids asked at more than one rung: 0   <- no first-paint ask at an unmeasured 1px cell
+asks per id: min 1, max 2;  dist: {1 ask: 27 ids, 2 asks: 2 ids}
+rungs: 125_2 x14, 500_2 x15   <- the browser's own srcset pick at dpr 1, per picture
+statuses: 200 x27, 202 x2 (the retry seed), 404 x2 (the gone seed)

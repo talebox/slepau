@@ -1,0 +1,29 @@
+chunk: the picker's grid keeps its pitch, its chrome its height, and its ring on top
+
+Four bugs the pixel harness caught, at 412×915 and 1280×900 (all of them
+before a byte of mine had been looked at):
+
+- **The phone's grid collapsed.** `.tiles` sized its rows `auto` inside a
+  definite-height column, and Chrome handed the container's height round to
+  the rows: 129px cells on a **72.23px pitch**, 30 tiles in a 779px scroller —
+  a listing you could not scroll to the end of. A row is now *the measured
+  cell* (`grid-auto-rows: var(--cell)` once measured, `max-content` before),
+  the same one number the column width comes from, so the box is square by
+  measurement and the pitch is `cell + gap`.
+- **The sheet's chrome was squashed** by the same full column: `.head`,
+  `.find`, `.views` and `.acts` are `flex: none` now, and only the grid
+  flexes. The view chips' labels were losing their line.
+- **A chosen tile that had loaded wore no ring**: the house `.selected`
+  outline is painted *inside* the box (`outline-offset: -3px`), so a
+  full-bleed poster covered it — the chosen looked exactly like the unchosen.
+  The ring is now drawn over the picture (`.tile.selected::after`, the same
+  3px `--tone-ok`, same inset).
+- **A refused search left the field and the grid disagreeing**: a *reset* ask
+  the door refuses now clears the list, so the refusal stands alone rather
+  than under the rows that answered the previous question.
+
+And two less visible ones: no tile is mounted before the grid is measured (a
+cell used to ask the poster door at 1px and then at 129px, buying a rung
+nobody looked at — twice the asks, on every open), and "nothing here yet" is
+only said once a page has actually landed (it used to be the first frame of
+every open, before the box had said a word).

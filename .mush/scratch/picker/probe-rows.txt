@@ -1,0 +1,22 @@
+# Geometry of the frozen revision (aa0f35bc: pitch, chrome height, ring on top).
+# 'pitch' is the top of tile[3] minus tile[0]'s: same row => 0.
+
+## 412x915, coarse pointer (a phone)
+[shoot:after]   >> tiles 395x704.17 cols=129px 129px 129px rows=129px tile 129x129 pitch=133
+[shoot:after]   >> views row h=31.16 scrollH=31  (fits)
+
+## 412x1600, coarse pointer (the same phone, a screen tall enough for its content)
+[shoot:after]   >> tiles 395x1389.17 cols=129px 129px 129px rows=129px tile 129x129 pitch=133
+[shoot:after]   >> views row h=31.16 scrollH=31  (fits)
+
+## 1280x900, fine pointer (the desk)
+[shoot:after]   >> tiles 509.61x509.59 cols=124.391px 124.406px 124.406px 124.406px rows=124.5px tile 124.39x124.5 pitch=0
+[shoot:after]   >> views row h=34.81 scrollH=35  (clipped)
+
+## 412x915, one property at a time (the old experiments, kept for the record)
+[shoot:after]   >> tiles 395x704.17 cols=129px 129px 129px rows=129px tile 129x129 pitch=133
+[shoot:after]   >> views row h=31.16 scrollH=31  (fits)
+[shoot:after]   experiment tiles height:auto: pitch=133
+[shoot:after]   experiment + grid-auto-rows:max-content: pitch=133
+[shoot:after]   experiment + align-content:normal: pitch=133
+[shoot:after]   experiment tile min-height:0: pitch=133

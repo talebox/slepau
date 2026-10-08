@@ -1,0 +1,17 @@
+chunk: the picker takes the shared screen pose, and is one file
+
+The emoji picker (sibling #360) landed the house's answer to "a phone gets the
+screen" in the one place both pickers can wear it: `Modal.svelte`'s opt-in
+`full`, a `@media (pointer: coarse)` plate that is the screen. The media
+picker wore a pose of its own for the same shape — a `Takeover` plus a fixed
+inset-0 child — because `Modal`'s plate is `transform: translate(-50%,-50%)`,
+which is a containing block for fixed descendants. That is solved upstream
+now, so this takes the same door: `Modal.svelte` here is byte-identical to the
+one landed in the main tree (copied verbatim, so the merge is a no-op), and
+the surface's own code is gone.
+
+With the pose no longer a branch of markup, the surface and the sheet are one
+file — `MediaPicker.svelte`, the shape `Emojis.svelte` has — and
+`MediaList.svelte` is gone. Nothing else moved: the rules are still
+`picker.js` and its cells, the listing is still the door's own page, and the
+phone's insets are the sheet's own `@media (pointer: coarse)` block.

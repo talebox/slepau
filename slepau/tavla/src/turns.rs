@@ -54,8 +54,10 @@ use crate::{
 	types::{Role, ToolCall},
 };
 
-/// Mid-turn pings ride `conversations/<id>` at most this often — the
-/// device-facing token rate is a refetch rate, so it is bounded here.
+/// A stream of tokens rides `conversations/<id>` at most this often — the
+/// device-facing token rate is a refetch rate, so the tokens are bounded
+/// here. A **boundary** (a step's end) is not a token and does not ride
+/// this gate: it pings at once ([`Turn::ping_boundary`]).
 const PING_EVERY: Duration = Duration::from_millis(250);
 
 /// A turn that has said nothing for this long is dead, whatever drove it:
@@ -70,7 +72,9 @@ pub const TURN_TTL: Duration = Duration::from_secs(15 * 60);
 const REAP_EVERY: Duration = Duration::from_secs(60);
 
 /// A rate gate: opens at once the first time, then at most once per
-/// interval. No trailing edge — the caller's own final ping covers it.
+/// interval. It keeps no trailing edge of its own — a stream of tokens
+/// covers its last with the next token, and a boundary pings outside the
+/// gate and re-arms it ([`Turn::ping_boundary`]) — so nothing trails.
 #[derive(Default)]
 struct Throttle(Mutex<Option<Instant>>);
 
@@ -83,6 +87,12 @@ impl Throttle {
 		}
 		false
 	}
+
+	/// Start the interval again from now, whatever [`Throttle::open`] would
+	/// have answered: the next `open` waits a full `every`. A boundary sends
+	/// its ping ungated and lands here, so the next throttled ping is a
+	/// proper interval behind it ([`Turn::ping_boundary`]).
+	fn rearm(&self) { *self.0.mlock() = Some(Instant::now()); }
 }
 
 /// What the turn has said so far, in the shape the view hands out.
@@ -266,21 +276,44 @@ impl Turn {
 	}
 
 	/// Tell the user's devices `pending` changed — at most once per
-	/// [`PING_EVERY`], first change at once. The turn-end save's ping and the
-	/// pen's release right after it settle everyone, so nothing trails.
+	/// [`PING_EVERY`] while words stream, first change at once. A step's end
+	/// is not a token and does not ride this gate: it is a boundary
+	/// ([`Turn::ping_boundary`]). The turn-end save's ping and the pen's
+	/// release right after it settle everyone, so nothing trails.
 	fn ping(&self) {
 		if self.ping_gate.open(PING_EVERY) {
-			// The asker is the author: a turn still streaming has saved
-			// nothing, so the newest word in the room is their question
-			// (`conversation::view::last_speaker`) and this refetch is not news
-			// for their own pocket — which is what keeps the settled answer's
-			// wake from being held behind it (`common::push::news`).
-			socket::ping(
-				&self.user,
-				&format!("conversations/{}", self.conversation),
-				Some(&self.user),
-			);
+			self.ping_send();
 		}
+	}
+
+	/// The `socket::ping` itself, ungated: what [`Turn::ping`] sends when the
+	/// rate allows, and what [`Turn::ping_boundary`] sends whether it does or
+	/// not.
+	fn ping_send(&self) {
+		// The asker is the author: a turn still streaming has saved nothing,
+		// so the newest word in the room is their question
+		// (`conversation::view::last_speaker`) and this refetch is not news
+		// for their own pocket — which is what keeps the settled answer's
+		// wake from being held behind it (`common::push::news`).
+		socket::ping(
+			&self.user,
+			&format!("conversations/{}", self.conversation),
+			Some(&self.user),
+		);
+	}
+
+	/// A boundary's ping: sent whatever the gate says, and it starts the
+	/// gate's clock from there, so the next throttled ping is a full
+	/// [`PING_EVERY`] later. A token stream needs no such thing — its next
+	/// token is its trailing edge — but a step's end is not a token. The
+	/// upstream's call frames are suppressed and the `finish_reason` frame
+	/// carries no words (`proxy::process_sse_line`), so without this the last
+	/// words before a call, and the chips themselves, sat untold on every
+	/// device for the whole tool run (the owner's report, 2026-10-07: her
+	/// thinking cut mid-sentence while four `web_search` calls ran).
+	fn ping_boundary(&self) {
+		self.ping_send();
+		self.ping_gate.rearm();
 	}
 
 	/// An upstream delta chunk: the raw frame to any plain client, the
@@ -326,6 +359,12 @@ impl Turn {
 	/// still unfinished. Nothing rides the plain stream, and nothing of the
 	/// box's own rides the thinking (`proxy::process_upstream_stream`): the
 	/// chips are the reading, and the model's own words the rest.
+	///
+	/// This is a **boundary** ping ([`Turn::ping_boundary`]), not a throttled
+	/// one: the upstream's call frames are suppressed and the `finish_reason`
+	/// frame carries no words, so the tokens just before the call pinged last
+	/// — without this the chips and those words sit untold for the whole run
+	/// (the owner's report, 2026-10-07).
 	pub fn tool_start(&self, calls: &[ToolCall]) {
 		self.touch();
 		{
@@ -342,7 +381,7 @@ impl Turn {
 				.collect();
 			p.msg.parts.push(Part::Tools { tools });
 		}
-		self.ping();
+		self.ping_boundary();
 	}
 
 	/// What a running call says mid-way: rides the chip's `result` until
@@ -895,5 +934,16 @@ mod tests {
 		std::thread::sleep(every);
 		assert!(gate.open(every), "one more after the interval");
 		assert!(!gate.open(every));
+
+		// A boundary re-arms the gate ([`Throttle::rearm`]): the clock moves
+		// to now, so the next `open` is a full interval behind the boundary,
+		// not behind the token that pinged last.
+		let was = *gate.0.mlock();
+		std::thread::sleep(Duration::from_millis(1));
+		gate.rearm();
+		assert!(*gate.0.mlock() > was, "rearm moves the gate's clock to now");
+		assert!(!gate.open(every), "and the interval runs from there");
+		std::thread::sleep(every);
+		assert!(gate.open(every));
 	}
 }

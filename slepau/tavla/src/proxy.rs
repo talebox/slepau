@@ -3,7 +3,7 @@
 //! This module handles:
 //! - Running a turn against the upstream LLM, folding what it says into
 //!   the turn's pending message as it arrives (`crate::turns`) — devices
-//!   read it whole off the transcript view, on throttled pings.
+//!   read it whole off the transcript view, on pings.
 //! - SSE passthrough on the POST body for plain OpenAI clients (no
 //!   `detach`), and a `202 {conversation, seq}` receipt for detached ones.
 //! - Detecting and executing tool calls mid-stream.
@@ -2377,7 +2377,8 @@ async fn process_non_stream_response(
 ///
 /// The pending message follows along as it happens: a tools part when the
 /// batch starts, each chip's progress mid-call, each chip settled as its
-/// result lands — every step a throttled ping (`crate::turns`).
+/// result lands — the batch's start a boundary ping, the rest throttled
+/// (`turns::Turn::ping_boundary`).
 async fn execute_tool_batch(
 	calls: &[ToolCall],
 	content: Option<String>,

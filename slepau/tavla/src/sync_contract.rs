@@ -559,6 +559,75 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 	drop(tx3);
 }
 
+/// **The words right before a tool call are told to a device.** A step's end
+/// is a boundary, and a boundary is not the rate gate's to refuse
+/// (`turns::Turn::ping_boundary`). The upstream's tool-call frames are
+/// suppressed (`proxy::process_sse_line`) and the `finish_reason` frame
+/// carries no words, so the last tokens of a step pinged nothing; the batch's
+/// `tool_start` then took a refusal from a gate a few ms old, and nothing
+/// pinged until the tools came back. The state was whole throughout — the
+/// words were never dropped, only untold (the owner's report, 2026-10-07: her
+/// thinking cut mid-sentence while four `web_search` calls ran). This cell
+/// pins both halves: the state whole, and the step's end pinged anyway.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_words_before_a_tool_call_are_told_at_the_boundary() {
+	let mut ping_rx = pings();
+	let id = conversation::u32_to_proquint(0x5EED_0005);
+	conversation::delete_conversation(None, USER, &id).ok();
+
+	// One scripted body: the step's words, then the call and DONE. The batch
+	// it starts parks on the librarian gate, so "mid-tool" is a place the
+	// test can stand still in.
+	let (tx1, rx1) = mpsc::unbounded_channel::<Bytes>();
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx1])));
+	let gate = Arc::new(Semaphore::new(0));
+	let app = rig(bodies, gate.clone()).await;
+	let mut seq = 0u64;
+
+	let (status, _receipt) = send(&app, &id, "ask the librarian").await;
+	assert_eq!(status, StatusCode::ACCEPTED);
+	view_when(&app.turns, &id, &mut seq, "the turn in flight", |v| {
+		!v["pending"].is_null()
+	})
+	.await;
+	drain(&mut ping_rx);
+
+	// THE WORDS — pushed with no sleeps between them, as tokens arrive right
+	// up to the call. The state takes them; the first change's ping is the
+	// last the gate allows before the call.
+	const WORDS: &str = "... note uncertainty where things are moving fast. \
+		I'll do 3-4 searches in parallel.";
+	tx1.send(think_delta(WORDS)).unwrap();
+	view_when(&app.turns, &id, &mut seq, "the step's words", |v| {
+		reasoning_of(&v["pending"]) == Some(WORDS)
+	})
+	.await;
+	drain(&mut ping_rx);
+
+	// THE CALL — the tool-call frame is suppressed upstream-side (no delta,
+	// no ping), and the batch that starts parks on the still-closed gate.
+	tx1.send(librarian_call()).unwrap();
+	tx1.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx1);
+	let v = view_when(&app.turns, &id, &mut seq, "the chip and its words", |v| {
+		tools_part(&v["pending"]).is_some_and(|p| p["tools"][0]["done"] == false)
+	})
+	.await;
+
+	// THE STATE IS WHOLE — the words were never dropped, only (before the
+	// cure) untold.
+	assert_eq!(
+		reasoning_of(&v["pending"]),
+		Some(WORDS),
+		"the whole step's thinking is in the state\n{v}"
+	);
+
+	// THE BOUNDARY PING — the chip entering the pending ends the step, and
+	// the gate may not eat it. Red before the cure: nothing pings until the
+	// held batch returns.
+	ping_for(&mut ping_rx, &format!("conversations/{id}")).await;
+}
+
 /// **A drop offered under a finishing turn is refused, never undone**
 /// (`TurnState::finish`): the turn keeps its place on the registry until its
 /// last save is durable, so the window the old order left open is gone. In

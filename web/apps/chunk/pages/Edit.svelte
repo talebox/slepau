@@ -50,11 +50,11 @@
 	import { in_front } from "../read";
 	import { scale, fade, slide } from "svelte/transition";
 	import UserPhotos from "../comps/UserPhotos.svelte";
-	import AllBasic from "../../../common/comps/AllSelectable.svelte";
+	import MediaPicker from "../comps/MediaPicker.svelte";
 	import { navigate } from "routing";
 	import { indent_selection, splice_selection } from "./editor";
 	export let id = undefined;
-	let editor, fileInput;
+	let editor;
 
 	$: _id = id || $editing_id$;
 
@@ -682,14 +682,6 @@
 			},
 		);
 	}
-	function add_media() {
-		if (!this.files.length) {
-			console.log("no files selected");
-			return;
-		}
-		const files = Array.from(this.files);
-		return add_media_from_files(files).then(() => (showing_media = false));
-	}
 	let caretPos = 0;
 	let showTableButton = false;
 
@@ -928,17 +920,6 @@
 			_editor.focus();
 		}
 	}
-	let media_selected = [];
-
-	let media_trigger;
-	function media_scroll(e) {
-		e = e.target;
-		const height = e.scrollTop + e.clientHeight + 10;
-		const total = e.scrollHeight;
-		if (height >= total) {
-			media_trigger?.();
-		}
-	}
 </script>
 
 <svelte:window
@@ -1057,7 +1038,6 @@
 						class="action icon"
 						title="Insert media"
 						on:click={() => {
-							media_selected = [];
 							showing_media = !showing_media;
 						}}
 					>
@@ -1202,9 +1182,10 @@
 				</svg>
 			{/if}
 		</button>
-		<!-- The pickers are viewport-fixed (the `.emojis`/`.media` rules below),
-		     so they open over whichever column is in front — the field editor a
-		     phone sees gets them without an anchor of its own. -->
+		<!-- The pickers are viewport-fixed (the `.emojis` rule below and
+		     `comps/MediaPicker.svelte`), so they open over whichever column is in
+		     front — the field editor a phone sees gets them without an anchor of
+		     its own. -->
 		{#if showing_emojis}
 			<div class="emojis">
 				<Emojis
@@ -1223,51 +1204,21 @@
 			</div>
 		{/if}
 		{#if showing_media}
-			<div
-				class="media"
-				style="display: flex;flex-flow:column"
-				on:scroll={media_scroll}
-			>
-				<input
-					bind:this={fileInput}
-					on:change={add_media}
-					type="file"
-					style="display:none;"
-					multiple
-				/>
-				<div style="display: flex;justify-content:center">
-					<div style="flex-grow: 1;" />
-					<button
-						style="display: block;"
-						title="Upload"
-						on:click={() => fileInput?.click()}
-					>
-						<svg fill="currentColor" viewBox="0 0 16 16">
-							<path
-								d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5z"
-							/>
-							<path
-								d="M7.646 1.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1-.708.708L8.5 2.707V11.5a.5.5 0 0 1-1 0V2.707L5.354 4.854a.5.5 0 1 1-.708-.708l3-3z"
-							/>
-						</svg>
-					</button>
-					<button
-						on:click={() => {
-							add_media_from_selected(media_selected);
-							showing_media = false;
-						}}
-					>
-						Select
-					</button>
-					<div style="flex-grow: 1;" />
-					<button on:click={() => (showing_media = false)}>Close</button>
-				</div>
-
-				<AllBasic
-					bind:trigger_new_items={media_trigger}
-					bind:selected={media_selected}
-				/>
-			</div>
+			<!-- **The media picker is a component of its own now**
+			     (`comps/MediaPicker.svelte`): it owns its listing, its search, its
+			     selection and its pose, and the editor keeps the two roads into a
+			     note — the chosen records through `add_media_from_selected`, and an
+			     upload through the one batch door. -->
+			<MediaPicker
+				on_insert={(items) => {
+					add_media_from_selected(items);
+					showing_media = false;
+				}}
+				on_upload={(files) => {
+					add_media_from_files(files).then(() => (showing_media = false));
+				}}
+				on_close={() => (showing_media = false)}
+			/>
 		{/if}
 	</div>
 	{/key}
@@ -1380,12 +1331,12 @@
 		}
 	}
 
-	/* The emoji picker and the media list are fixed to the viewport, centered:
-	   they were written over the raw textarea, and they read the same from the
-	   field column — the door a phone gets — because they never belonged to
-	   either editor's box. */
-	.emojis,
-	.media {
+	/* The emoji picker is fixed to the viewport, centered: it was written over
+	   the raw textarea, and it reads the same from the field column — the door
+	   a phone gets — because it never belonged to either editor's box. (The
+	   media picker is a component of its own now — `comps/MediaPicker.svelte`
+	   — and wears no rule of this sheet.) */
+	.emojis {
 		left: calc(50vw - (min(400px, 100vw) / 2));
 		top: calc(50vh - 200px);
 		position: fixed;
@@ -1396,13 +1347,6 @@
 		border-radius: 8px;
 		border: 1px solid currentColor;
 		overflow-y: auto;
-	}
-	.media {
-		left: 50vw;
-		top: 50vh;
-		width: calc(min(640px, 100vw));
-		height: calc(min(640px, 100vw));
-		transform: translate(-50%, -50%);
 	}
 
 	.details {

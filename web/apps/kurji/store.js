@@ -266,7 +266,8 @@ const runs_ask = coalesce(SNAP_COALESCE_MS, () => {
 class MediaDB extends SocketDB {
 	constructor() {
 		// This store isn't only media's: chunk's editor pulls it in through
-		// `AllSelectable.svelte`, so inside the Talebox shell it must go through
+		// the media picker (`apps/chunk/comps/MediaList.svelte`), so inside the
+		// Talebox shell it must go through
 		// the bridge like every other socket. A real `WebSocket` there dials
 		// Tauri's own origin and dies; the bridge answers a stream the core
 		// doesn't carry with an honest refusal instead. `carried` names which
@@ -592,8 +593,9 @@ const paged_search = (query, ids) =>
  * asks once, by id: the view the room has loaded, else the home view — a
  * view's own answer either way, no second listing and no tail the server
  * happens to ignore. The ask is a one-off request, and the view's page is
- * only ever subscribed by the picker (`AllSelectable.svelte`), which
- * ignores a page that carries a search (it is not its ask).
+ * only ever subscribed by the picker (`apps/chunk/comps/MediaList.svelte`),
+ * which takes a page only when its `search` is the question its own field is
+ * asking (`apps/chunk/comps/picker.js::accepts`).
  *
  * A one-off ask dials the socket if nothing on the page holds it — from
  * chunk, say. Nothing watches it afterwards, so it is let go the way a view's

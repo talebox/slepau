@@ -643,6 +643,35 @@ pub async fn patch_user(
 	Json(current.view()).into_response()
 }
 
+/// `GET /conversations/{id}` — **the id as an address**.
+///
+/// tavla has no standalone page, so the shell opened on the room *is* the
+/// page: this 307 is how a pasted `/x/{id}` reaches it
+/// (`talebox/src/web/resolve.rs` knocks here), and the browser follows the
+/// redirect to `/app/tavla?c={id}` with the room already open.
+///
+/// Membership is [`conversation::open_conversation`], the same check the
+/// export door makes, so somebody else's chat — or a room this member is
+/// not in — is the same 404, never a 403.
+pub async fn get_conversation(
+	State(app): State<AppState>,
+	Extension(user): Extension<UserClaims>,
+	Path(id): Path<String>,
+) -> Response {
+	if !socket::valid_id(&id) {
+		return bad_id();
+	}
+	let Some(_tree) = conversation::open_conversation(app.writer.as_ref(), &user.user, &id)
+	else {
+		return not_found();
+	};
+	(StatusCode::TEMPORARY_REDIRECT, [(
+		header::LOCATION,
+		format!("/app/tavla?c={id}"),
+	)])
+		.into_response()
+}
+
 /// How long an export's file name may be before the `.md`.
 const EXPORT_NAME_MAX: usize = 60;
 
@@ -967,6 +996,108 @@ mod tests {
 			Path("../export_tester_secret".into()),
 		)
 		.await;
+		assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+		forget(user);
+	}
+
+	/// **The id as an address**: a member's own conversation answers the 307
+	/// that opens the shell on it — through the real router, so a route
+	/// registered under the wrong path or without its gate fails here rather
+	/// than in a browser. An id nobody has is the same 404 a stranger gets,
+	/// and a path that isn't an id is refused before any file is looked at.
+	#[tokio::test]
+	async fn a_conversation_id_redirects_to_the_shell_on_its_room() {
+		use std::sync::Arc;
+
+		use axum::{
+			body::Body,
+			http::{Request, StatusCode},
+		};
+		use tower::ServiceExt;
+
+		crate::test_env::init();
+		// A fixture name of its own: `saved` derives the id from the text, so
+		// reusing `cara` here would race the export door's own cell over one
+		// file (both `forget` it at the end).
+		let user = "tinker";
+		let id = saved(user, "the lake photo please");
+		let config = crate::config::AppConfig::default();
+		let app = crate::serve::router(crate::serve::AppState {
+			client: crate::config::build_http_client(&config),
+			config: Arc::new(config),
+			turns: crate::turns::Turns::new(),
+			resource_tx: tokio::sync::broadcast::channel(8).0,
+			shutdown_rx: tokio::sync::watch::channel(()).1,
+			writer: None,
+			recent: crate::once::Once::new(),
+		});
+
+		let ask = |cookie: Option<String>, ip: &'static str, uri: String| {
+			let mut request = Request::builder()
+				.method("GET")
+				.uri(uri)
+				// What nginx sets: the limiter's key, without which the key
+				// extractor answers 500 rather than any refusal here.
+				.header("x-real-ip", ip);
+			if let Some(cookie) = cookie {
+				request = request.header("cookie", cookie);
+			}
+			request.body(Body::empty()).unwrap()
+		};
+		let cookie = |user: &str| Some(format!("auth={}", crate::test_env::token(user)));
+
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie(user),
+				"10.3.3.3",
+				format!("/tavla/conversations/{id}"),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+		let location = response
+			.headers()
+			.get(header::LOCATION)
+			.and_then(|v| v.to_str().ok())
+			.unwrap_or_default()
+			.to_string();
+		assert_eq!(location, format!("/app/tavla?c={id}"));
+
+		// Another member: the chat is not theirs, and whether it exists is
+		// nobody's business — the same 404, never a 403.
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie("wren"),
+				"10.3.3.4",
+				format!("/tavla/conversations/{id}"),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+		// An id-shaped token nobody has is simply nobody's — `valid_id` only
+		// bars path separators, so the 400 below needs one.
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie(user),
+				"10.3.3.5",
+				"/tavla/conversations/nope".to_string(),
+			))
+			.await
+			.unwrap();
+		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+		// A path that isn't an id is refused before any file is looked at.
+		let response = app
+			.clone()
+			.oneshot(ask(
+				cookie(user),
+				"10.3.3.6",
+				"/tavla/conversations/..".to_string(),
+			))
+			.await
+			.unwrap();
 		assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 		forget(user);
 	}

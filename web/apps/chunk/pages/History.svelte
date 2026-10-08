@@ -18,11 +18,12 @@
 	 *
 	 * **Two doors, one listing.** `/history/:id` is a screen of its own — the
 	 * trash links to it for a note whose editor is not open
-	 * (`pages/Trash.svelte`) — and the editor opens this same component *in
-	 * place*, as a panel over its column (`pages/Edit.svelte`'s
-	 * `open_history`). That is `embedded`: the back arrow closes the panel
-	 * instead of walking the browser's history, and "Open the note" is not
-	 * offered, because an embedded panel is already in the note.
+	 * (`pages/Trash.svelte`) — and the editor opens this same component in the
+	 * house dialog (`pages/Edit.svelte`'s `open_history`: a left plate on a
+	 * desk, the screen on a finger). That is `embedded`: the back arrow closes
+	 * the dialog instead of walking the browser's history, "Open the note" is
+	 * not offered (you never left it), and the page's own bottom air and notch
+	 * arithmetic give way to the plate's (the `.history.embedded` rules below).
 	 */
 	import { slide } from "svelte/transition";
 	import { createEventDispatcher } from "svelte";
@@ -46,9 +47,12 @@
 
 	export let id;
 	/**
-	 * Is this the editor's panel rather than the `/history/:id` screen? The
-	 * only two differences are the back arrow (it closes the panel) and
-	 * "Open the note" (there is nothing to open — you are in it).
+	 * Is this the editor's panel rather than the `/history/:id` screen? Two
+	 * differences are in the markup: the back arrow (it closes the panel) and
+	 * "Open the note" (there is nothing to open — you are in it). A third is in
+	 * the styles below: the plate is not the page, so it wears the
+	 * `.history.embedded` variant instead of the page's bottom air and notch
+	 * arithmetic.
 	 */
 	export let embedded = false;
 	const dispatch = createEventDispatcher();
@@ -170,7 +174,7 @@
 
 <!-- The page pads the serration and says how far in it stands; the head row
      is the one line that would hit the corner (docs/ui/chrome.md). -->
-<div class="history page serration-pad">
+<div class="history page serration-pad" class:embedded>
 	<div class="head fr fac notch-clear">
 		<button
 			class="back"
@@ -272,6 +276,39 @@
 		   (`pages/Trash.svelte` says it in full). */
 		--notch-inset: calc(max(0px, (100vw - 800px) / 2) + 1em);
 		max-width: 48rem;
+	}
+	/* **The editor's panel is not the page.** `padding-bottom: 40vh` is room
+	   for the *island's* chrome as a page scrolls past; a floating plate
+	   never scrolls past anything, so it is 40vh of dead space at its foot.
+	   And the plate stands off the screen's own edges, so the notch's
+	   `100vw` arithmetic — how far a centred column already leans in from the
+	   edge the gear owns — measures an edge this is not at: the plate cancels
+	   the indent instead. The surface the plate's guest scrolls *is* this
+	   element (`Modal`'s `full` is `overflow: hidden`), so the listing owns
+	   its own scroller here. */
+	.history.embedded {
+		max-width: none;
+		padding-bottom: 1em;
+		--notch-inset: 100vw;
+		height: 100%;
+		box-sizing: border-box;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		/* The ground the rows stand on: the listing declares it, so a pose
+		   that hands it the whole screen (`Modal`'s `full`) cannot leave the
+		   alt rows on the alt ground the dialog defaults to. */
+		background: var(--background-body);
+	}
+	/* …but on a finger the panel **is** the screen (`Modal`'s `full`): edge to
+	   edge, so the page's own notch arithmetic is right again and the notch
+	   itself is real — the sheet owes the safe areas its own padding
+	   (`Emojis.svelte`'s `.picker` is the same sentence). */
+	@media (pointer: coarse) {
+		.history.embedded {
+			--notch-inset: calc(max(0px, (100vw - 800px) / 2) + 1em);
+			padding-top: calc(env(safe-area-inset-top, 0px) + 0.5em);
+			padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1em);
+		}
 	}
 	.head {
 		gap: 0.5em;

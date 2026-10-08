@@ -251,9 +251,18 @@ registerHooks({
 		if (spec.endsWith(".svelte")) {
 			// The DOM lane mounts the real field editor next to the real page:
 			// its contents are the half of the editor the flash showed, and the
-			// half a per-note state leak lived in. Every other child is a stub.
+			// half a per-note state leak lived in. The panel's shell, `Modal`, is
+			// under test too — its two poses are what the history panel wears.
 			if (spec.endsWith("FieldEditor.svelte") && ctx.parentURL?.includes("Edit.svelte?dom"))
 				return next(new URL("../comps/FieldEditor.svelte?dom", ctx.parentURL).href, ctx)
+			if (spec.endsWith("Modal.svelte"))
+				return next(
+					new URL(
+						"common/comps/Modal.svelte" + (ctx.parentURL?.includes("?dom") ? "?dom" : ""),
+						root,
+					).href,
+					ctx,
+				)
 			// The one component under test; every other `.svelte` is a stub.
 			if (!spec.endsWith("Edit.svelte")) return next(STUB_COMPONENT, ctx)
 		}
@@ -1031,10 +1040,10 @@ test("the raw door's rail still holds the block's own buttons", async () => {
  * door used to navigate to `/history/:id`, and navigating unmounts the
  * editor — the note you were writing left the screen to show you the note
  * you were writing, and the field editor's half-second debounce went with it
- * (owner, 2026-10-05). It opens as a panel over the column instead: the
- * panel mounts, no route is asked for, the editor and its words stay, and
- * pressing it again puts it away. Both doors, because the route was both
- * doors' fault.
+ * (owner, 2026-10-05). It opens the house dialog over the editor instead
+ * (`Modal`: the screen on a finger, a left plate on a desk): the panel mounts,
+ * no route is asked for, the editor and its words stay, and pressing it again
+ * puts it away. Both doors, because the route was both doors' fault.
  */
 test("history opens over the editor, and asks for no route — in either door", async () => {
 	for (const raw of [false, true]) {
@@ -1042,17 +1051,78 @@ test("history opens over the editor, and asks for no route — in either door", 
 		const where = raw ? "the raw door" : "the field door"
 		press(target, "History")
 		await tick()
-		assert.ok(on_screen(target, "history-c"), `${where}: the panel is over the column`)
+		assert.ok(on_screen(target, "modal"), `${where}: the panel is the house dialog`)
 		assert.deepEqual(globalThis.__edit_navigated, [], `${where}: no route was asked for`)
 		assert.ok(shot(target).open, `${where}: the editor is still mounted`)
 		if (!raw) assert.equal(shot(target).title, "Trip", `${where}: the note is still open`)
 
 		press(target, "History")
 		await tick()
-		assert.ok(!on_screen(target, "history-c"), `${where}: pressed again, it is away`)
+		assert.ok(!on_screen(target, "modal"), `${where}: pressed again, it is away`)
 		assert.deepEqual(globalThis.__edit_navigated, [], `${where}: still no route`)
 		component.$destroy()
 	}
+})
+
+/**
+ * **The pointer peels the panel's pose, and it does so live.** A finger gets
+ * the screen (`Modal`'s `full`), a desk a plate hung off the left edge
+ * (`Modal`'s `left`) — the width decides neither, because a narrow desktop
+ * window is still a desk (owner, 2026-10-06: *is touch device, nothing
+ * related to viewport size*). The flip is `is_touch$`'s own `change` (a mouse
+ * plugged into a tablet), so the panel must re-pose **without a remount**:
+ * the same dialog, a different class. The editor stays behind it either way.
+ */
+test("the history panel wears the pointer's pose, and re-poses on a flip", async () => {
+	const dialog = (target) => target.nodes().find((n) => has_class(n, "modal"))
+	try {
+		globalThis.__edit_touch.set(false)
+		const { component, target } = await open_ID(false)
+		for (const [touch, on, off] of [
+			[false, "left", "full"],
+			[true, "full", "left"],
+		]) {
+			globalThis.__edit_touch.set(touch)
+			if (!dialog(target)) press(target, "History")
+			await tick()
+			const pose = dialog(target)
+			assert.ok(pose, "the panel is the house dialog")
+			assert.ok(pose.classList.contains(on), `${touch ? "a finger" : "a desk"} gets '${on}'`)
+			assert.ok(!pose.classList.contains(off), `…and not '${off}'`)
+			assert.ok(shot(target).open, "the editor is still mounted behind it")
+		}
+		component.$destroy()
+	} finally {
+		globalThis.__edit_touch.set(false)
+	}
+})
+
+/**
+ * **A panel is not a page.** `History` is one listing behind two doors, and
+ * the page on `/history/:id` scrolls under the island's chrome: `padding-bottom:
+ * 40vh` is room for that chrome to scroll past, and the `100vw` notch
+ * arithmetic measures the centred column's lean from the viewport's edge.
+ * Neither is true of the editor's panel — a plate that stands off the edge and
+ * never scrolls past anything — so `embedded` drops both; a finger's panel *is*
+ * the screen, so there the page's own arithmetic is right again (and the notch
+ * and gesture bar are real). The route door keeps every bit of it.
+ */
+test("the embedded listing drops the page's own arithmetic, keeping it on a finger", () => {
+	const src = readFileSync(new URL("./History.svelte", import.meta.url), "utf8")
+	const block = (at) => src.slice(at, src.indexOf("}", at) + 1)
+	const embedded = block(src.indexOf(".history.embedded {"))
+	assert.ok(embedded.length > 1, "there is an embedded variant")
+	assert.ok(!/40vh/.test(embedded), "the plate carries no page-bottom air")
+	assert.match(embedded, /padding-bottom:/, "it still says its own bottom")
+	assert.match(embedded, /--notch-inset:/, "and its own notch arithmetic")
+	assert.match(embedded, /overflow-y:\s*auto/, "the listing owns its scroller")
+	const coarse = src.slice(src.indexOf("@media (pointer: coarse)"))
+	assert.match(
+		coarse,
+		/\.history\.embedded[\s\S]*?env\(safe-area-inset/,
+		"a finger's screen owes the phone's own insets",
+	)
+	assert.match(src, /\.history \{[\s\S]*?padding-bottom: 40vh/, "the page door keeps it")
 })
 
 /**

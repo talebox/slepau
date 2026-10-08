@@ -80,7 +80,8 @@
 	/** Chunk's `{copies, last_at}` — the caller's own live conflict count. */
 	let inbox = undefined;
 	/** A build newer (or deliberately older) than this shell, if the node
-	 * published one: `{version, running, href?, name?}`. In-app only. */
+	 * published one: `{version, running, href?, name?, how?, label?}`. In-app
+	 * only. */
 	let update = undefined;
 	/**
 	 * The record, plus the people and waiting counts it carries.
@@ -221,9 +222,12 @@
 				<div class="strip"><Safety {safety} /></div>
 			{/if}
 
-			<!-- The app updating itself, half two: *acting*. The download
-			     rides the bridge's save sheet (`a[download]` on a node path);
-			     installing what lands is the one step still the member's. -->
+			<!-- The app updating itself, half two: *acting*. A desktop's bundle
+			     rides the bridge's save sheet (`a[download]` on a node path); a
+			     phone cannot save it, so its offer is the release page —
+			     absolute at the node's origin and with no `download`, so the
+			     system browser opens it (`update_offer`). Installing what lands
+			     is the one step still the member's. -->
 			{#if update}
 				{#if update.href}
 					<a class="strip line" href={update.href} download={update.name}>
@@ -231,7 +235,7 @@
 							Talebox {update.version} is out — you have {update.running}
 						</span>
 						<div class="grow" />
-						<span class="go">Get it →</span>
+						<span class="go">{update.label}</span>
 					</a>
 				{:else}
 					<div class="strip">

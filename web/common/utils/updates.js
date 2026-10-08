@@ -9,15 +9,19 @@
  *               we are, nothing ever published, or nobody home. Callers stay
  *               quiet or say so; this never throws.
  *   { current: true,  version, running, target }
- *   { current: false, version, running, target, href?, name? }
+ *   { current: false, version, running, target, href?, name?, how?, label? }
  *
- * `href`/`name` are the artifact that is ours to take: the family's APK on
- * a phone, the bundle built for this exact triple on a desktop. A release
- * that doesn't carry our platform still answers — it just has nothing to
- * hand over. **No self-install**: downloading is the member's step.
+ * `href`/`how`/`label` are what the offer hands the member and what it does
+ * (`update_offer`): a desktop's own bundle to download, or — on a phone,
+ * whose webview cannot save the APK — the node's release page to open in
+ * the browser. A release that doesn't carry our platform still answers — it
+ * just has nothing to hand over. **No self-install**: downloading is the
+ * member's step.
  */
 import { app_info } from "@stores/bridge"
 import { fetchE } from "./network"
+import { share_origin } from "./origin"
+import { update_offer } from "./update_offer"
 
 export const check_update = async () => {
 	const me = await app_info()
@@ -28,17 +32,13 @@ export const check_update = async () => {
 	if (!rel) return undefined
 	const base = { version: rel.version, running: me.version, target: me.target }
 	if (rel.version === me.version) return { ...base, current: true }
-	const mine = me.target.includes("android")
-		? (rel.artifacts ?? []).find((a) => a.kind === "apk")
-			? { href: "/release/apk", name: "talebox.apk" }
-			: undefined
-		: (rel.artifacts ?? [])
-				.filter((a) => a.kind === "desktop" && a.target === me.target)
-				.map((a) => ({
-					href: `/release/artifact/desktop/${a.target}`,
-					name: a.name,
-				}))[0]
-	return { current: false, ...base, ...mine }
+	// `share_origin` is the node's door, never `location` — in-app that is the
+	// webview's, and a page link built from it would open inside the app.
+	return {
+		current: false,
+		...base,
+		...update_offer(me.target, rel.artifacts, share_origin()),
+	}
 }
 
 /** A Linux desktop triple — the machines the box's Arch repo can keep current. */

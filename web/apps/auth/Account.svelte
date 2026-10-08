@@ -534,7 +534,7 @@
 							<span>
 								Talebox {checked.version} is out — you have {checked.running}
 							</span>
-							<span class="go">Get it →</span>
+							<span class="go">{checked.label}</span>
 						</a>
 					{:else}
 						<p class="hint">

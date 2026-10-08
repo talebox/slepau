@@ -1,0 +1,50 @@
+== the module's own numbers ==
+sample_rate 24000 frame 1920 samples / 3840 bytes
+splice 6000 samples = 12000 bytes = 0.25 s = 3.125 frames
+aliases: alloy->S0 echo->S1 fable->S2 onyx->S3 nova->S4 shimmer->S5 ash->S6 ballad->S7 coral->S8 sage->S9 verse->S9
+
+== 1. the roster ==
+(node:2913727) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///home/rubend/p/talebox/.mush/wt/371/web/apps/play/speech.js is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to /home/rubend/p/talebox/.mush/wt/371/web/package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+from endpoint count 100 kinds {"builtin":100}
+a built-in row: {"id":"afonso","name":"Afonso","kind":"builtin","source":"external-reference","frames":106,"duration_s":8.48,"peak_dbfs":-0.85,"rms_dbfs":-18.49,"created_at":1791499978,"deletable":false}
+
+== 2. speak with a built-in roster id: afonso ==
+status 200 audio/wav bytes 65324 -> 1.36 s, 17 frames
+
+== 3. speak with the alias nova ==
+speaker_of('nova') = S4
+status 200 audio/pcm bytes 72960 -> 1.52 s
+
+== 4. a flac body ==
+status 200 audio/flac bytes 36029 magic "fLaC" (fLaC)
+
+== 5a. stream a long text, chunk: true ==
+chars 1908 status 200 deltas 2445 pcm bytes 9413280
+done: {"type":"speech.audio.done","frames":2442,"samples":4706640,"chunks":4,"chunk_frames":[691,691,691,369]}
+splice from the wire: samples - frames*1920 = 18000 samples = 0.75 s ; module says 18000 for 4 chunks
+splice offsets: 1326720..1332720 samples (55.280..55.530 s)  |  2659440..2665440 samples (110.810..111.060 s)  |  3992160..3998160 samples (166.340..166.590 s)
+
+== 5b. the same wall with chunk: false ==
+chars 20988 status 400 code "device_memory"
+message: the text encoder needs a row padding for 4227 prompt tokens and the largest this build allocates is 2048 rows (252.0 MiB on device 0 for that padding); one request's arenas cannot hold a prompt that long — split the text instead, which is what the chunker does from a sentence boundary
+refusal_note: The request's own arenas would not fit the card; the message carries what it needs and what is free. A long input is chunked, so this is a prompt past one turn — chunk: false on a long text.
+
+== 6. fetch a voice by id ==
+status 200 {"id":"afonso","name":"Afonso","kind":"builtin","source":"external-reference","frames":106,"duration_s":8.48,"peak_dbfs":-0.85,"rms_dbfs":-18.49,"seed":42,"deleted_at":null,"language_code":"pt","tone":["friendly","bright","articulate"]}
+
+== 7. an unknown id ==
+status 404 code "voice_not_found"
+message starts: no voice `no-such-voice-xyz` in this server's roster. The roster holds: afonso, alex, aline, amada, annabelle, birthe, b
+refusal_note: No root has that id; the message lists the roster.
+
+== 8. delete a built-in: not a bug ==
+status 403 code "voice_is_builtin"
+message: `afonso` is a built-in voice: its record is under the default roster root /mnt/turbo/breeze/bank/roster and the default roster is the product's floor — it is not removable. Only a voice created through POST /v1/audio/voices (a record under the writable root, /mnt/turbo/.tiny_cache0/voices) can be deleted. A built-in is `kind: "builtin"` because of where it was found, not because of a flag.
+refusal_note: A built-in is the product's default roster and is not removable; only a voice created through POST /v1/audio/voices can be deleted.
+
+== 9. create one voice: play-test ==
+reference: 76844 bytes, { ok: true, reason: null, sample_rate: 24000, channels: 1 }
+a play-test id already exists; reusing it, not creating another: play-test deleted_at 1791502661

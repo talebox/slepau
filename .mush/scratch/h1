@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: audio/wav
+Content-Length: 65324
+Connection: close
+Access-Control-Allow-Origin: *
+

@@ -1,0 +1,14 @@
+{
+  "name": "audio-room-harness",
+  "browserslist": "> 0.5%, last 2 versions, not dead",
+  "alias": {
+    "@styles/*": "../../../web/common/optics/styles/$1"
+  },
+  "targets": {
+    "room": {
+      "source": "room.html",
+      "distDir": "dist",
+      "publicUrl": "."
+    }
+  }
+}

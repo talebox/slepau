@@ -1,0 +1,27 @@
+play: the audio room meets the roster, flac, chunk and the aliases
+
+`speech.js` and `/play/audio` were written for eight routes; the Breeze
+stage on tarak:4040 now advertises twelve. The room catches up:
+
+- the voice picker is the roster's (`GET /v1/audio/voices`): its ids with
+  kind/name, the ten speakers, and the eleven client-compatibility aliases
+  with the server's own mapping onto them shown; the ten speakers are the
+  fallback, and the page says which answer it got;
+- a voice library: create a voice from the clip and transcript already on
+  the page (plus the character fields), list the roster with each row's
+  measured facts, fetch one by id (a deleted one answered with `deleted_at`
+  rather than a 404), and delete a user voice — a tombstone, with a
+  built-in's `403 voice_is_builtin` shown as itself;
+- `flac` in the format picker; `stream` as the chat-shaped spelling of the
+  stream choice, never beside a contradictory `stream_format`; `chunk` as a
+  toggle whose 0.25 s splice the byte readout reads back off the wire; and
+  the `speed` note corrected — accepted absent or exactly 1.0, and the page
+  sends none;
+- `speech.js` gains the alias table, the roster's rows as a picker, the
+  create body, and a refusal-note map, because `voice_deleted` and
+  `device_memory` are results to read and `voice_is_builtin` is not a bug.
+  The body drops a container's `sse` and a contradictory stream pair, and
+  carries `speed` only at exactly 1.0.
+
+Cells: 7 new in `speech.test.js` (20 there now); `cd web && yarn test`
+green at 2082. Proved against the live stage from `.mush/scratch/live.mjs`.

@@ -496,8 +496,10 @@ mod tests {
 		assert!(!crate::proxy::mentions("@anything", ""));
 	}
 
-	/// Search is the member's own files: another member's chats are not there
-	/// to find, whichever spelling of the query is asked.
+	/// **Search is words, and the member's own files.** A word is a run of
+	/// letters and digits, every word of the query must land, and another
+	/// member's chats are not there to find whichever spelling is asked — nor
+	/// is a query of nothing but punctuation an error.
 	#[test]
 	fn search_finds_the_members_own_words_and_nobody_elses() {
 		// This process's own home, emptied: the conversations below are
@@ -505,20 +507,31 @@ mod tests {
 		common::test_env::own_home();
 		let (mine, theirs) = ("socket_search_tester", "socket_search_other");
 		let id = crate::conversation::u32_to_proquint(0x5EA4C0DE);
+		let id2 = crate::conversation::u32_to_proquint(0x5EA4C0DF);
 		// A dead run may have left these behind, and a save refuses a file it
 		// cannot parse (`save_conversation`).
 		for user in [mine, theirs] {
-			let _ = std::fs::remove_file(
-				crate::config::data_dir()
-					.join("conversations")
-					.join(user)
-					.join(format!("{id}.md")),
-			);
+			for file in [&id, &id2] {
+				let _ = std::fs::remove_file(
+					crate::config::data_dir()
+						.join("conversations")
+						.join(user)
+						.join(format!("{file}.md")),
+				);
+			}
 		}
 		let mut tree = ConversationTree::new(id.clone(), Default::default());
 		let node = tree.add_node(None, crate::types::Message::user("the lake photo please"));
 		tree.nodes[node].author = mine.to_string();
 		crate::conversation::save_conversation(None, mine, &mut tree).unwrap();
+		// **A second chat of mine that holds only one of those words** — so an
+		// AND is told from an OR: `lake photo` is the first chat's, and
+		// `lake zebra` is nobody's.
+		let mut second = ConversationTree::new(id2.clone(), Default::default());
+		let node =
+			second.add_node(None, crate::types::Message::user("a photo of the garden"));
+		second.nodes[node].author = mine.to_string();
+		crate::conversation::save_conversation(None, mine, &mut second).unwrap();
 		let mut other = ConversationTree::new(id.clone(), Default::default());
 		let node = other.add_node(None, crate::types::Message::user("the lake photo please"));
 		other.nodes[node].author = theirs.to_string();
@@ -543,6 +556,26 @@ mod tests {
 			.unwrap()
 			.unwrap();
 		assert_eq!(value_json(&r), serde_json::json!([]));
+
+		// **Every word has to land, and the words are cut on punctuation.**
+		// The second chat has *photo* and not *lake*, so the AND is the first
+		// chat alone; no chat has *zebra*.
+		let r = ask_none(ask("lake photo"), &turns, mine).unwrap().unwrap();
+		let rows = value_json(&r);
+		assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
+		assert_eq!(rows[0]["id"], serde_json::json!(id));
+		let r = ask_none(ask("lake zebra"), &turns, mine).unwrap().unwrap();
+		assert_eq!(value_json(&r), serde_json::json!([]));
+
+		// Garbage is neither a pattern nor a fault: a query of pure
+		// punctuation asks for nothing and gets it, and a paren is only one
+		// more separator — `(lake` finds the word `lake` like any other.
+		let r = ask_none(ask("((("), &turns, mine).unwrap().unwrap();
+		assert_eq!(value_json(&r), serde_json::json!([]), "nothing asked");
+		let r = ask_none(ask("(lake"), &turns, mine).unwrap().unwrap();
+		let rows = value_json(&r);
+		assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
+		assert_eq!(rows[0]["id"], serde_json::json!(id));
 
 		// Nothing to look for is nothing found — and never an error.
 		for q in ["", "   "] {

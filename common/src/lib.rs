@@ -22,6 +22,7 @@ pub mod push;
 pub mod reach;
 pub mod resource;
 pub mod samn;
+pub mod search;
 pub mod serve;
 pub mod socket;
 pub mod sonnerie;

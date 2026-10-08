@@ -83,6 +83,19 @@ test("a row's text splits into before, match and after", () => {
 	})
 })
 
+// ── The highlight follows the one matching rule ────────────────────────
+test("a multi-word query highlights the first word the box matched, not the phrase", () => {
+	// The words-apart case: there is no literal "stale bread" to underline,
+	// so the drawer marks the first word the box's own rule found.
+	assert.deepEqual(split("the stale loaf, and the bread", "stale bread"), {
+		before: "the ",
+		hit: "stale",
+		after: " loaf, and the bread",
+	})
+	// And a word the text does not hold is no match at all.
+	assert.equal(find("the stale loaf", "zebra"), null)
+})
+
 // ── The name an export lands under ─────────────────────────────────────
 test("an export is named for the chat, never for a path", () => {
 	assert.equal(file_name("the lake photo"), "the lake photo.md")

@@ -86,6 +86,10 @@ export const REGISTRY = [
 		teeth: 22,
 		corner: "right",
 		prefix: island_prefix("tavla"),
+		// Tavla's source is its own box, asked over the socket the island
+		// already holds: the caller's conversations, never anyone else's
+		// (`slepau/tavla/src/conversation/view.rs::search`).
+		search: "Chats",
 		// A chat, rendered in place: tavla's conversation ids are a chunk
 		// note's own two quints (`slepau/tavla/src/conversation.rs`), so a
 		// row from tavla is the one thing that can say which of the two it is.

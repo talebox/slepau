@@ -39,7 +39,21 @@ const broken = { name: "vreji", label: "Logs", search: async () => { throw new E
 test("a hit is a universal link, never an island's private route", () => {
 	assert.equal(x_href("babab_dabab"), "/x/babab_dabab")
 	const h = hit("chunk", { id: "babab_dabab", title: "Plumbing" })
-	assert.deepEqual(h, { app: "chunk", id: "babab_dabab", title: "Plumbing", href: "/x/babab_dabab" })
+	assert.deepEqual(h, {
+		app: "chunk",
+		id: "babab_dabab",
+		title: "Plumbing",
+		href: "/x/babab_dabab",
+		where: "",
+	})
+})
+
+test("a hit keeps the source's own where, and the app it belongs to", () => {
+	const h = hit("tavla", { id: "babab_dabab", title: "the lake photo", where: "…the lake photo please…" })
+	assert.equal(h.where, "…the lake photo please…")
+	assert.equal(h.app, "tavla")
+	// A source that framed nothing leaves the row with its title alone.
+	assert.equal(hit("tavla", { id: "babab_dabab", title: "the lake photo" }).where, "")
 })
 
 test("a hit with nothing to call it shows its id", () => {
@@ -170,7 +184,7 @@ const seams = readdirSync(apps).filter((app) => {
 })
 
 test("the manifest declares the day-one sources (or this test is watching nothing)", () => {
-	assert.deepEqual(Object.keys(declared).sort(), ["chunk", "kurji"])
+	assert.deepEqual(Object.keys(declared).sort(), ["chunk", "kurji", "tavla"])
 })
 
 test("every island that declares a search source exports one from its seam, and no seam is orphaned", () => {

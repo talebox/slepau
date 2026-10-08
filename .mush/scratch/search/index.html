@@ -1,0 +1,160 @@
+<!doctype html>
+<!--
+	The overlay's results, offline: a scratch fixture (never in web/) that
+	renders the exact DOM `web/common/comps/Search.svelte` paints for a group
+	of hits — the group heading, the row's `.title` and its server-framed
+	`.where` — with the house's own tokens (`water.css`) and the overlay's
+	scoped rules copied from the component. Rows are what the three sources
+	answer for `stale bread`: chunk's notes, tavla's chats, kurji's media.
+	Shot with web/e2e/pixels/cdp.mjs at 412x915 and 1280x900.
+-->
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>search — results</title>
+		<link rel="stylesheet" href="../../../web/common/optics/styles/water.css" />
+		<style>
+			/* ── the overlay's own rules, copied from Search.svelte ── */
+			.search {
+				position: fixed;
+				inset: 0;
+				z-index: 10;
+				pointer-events: auto;
+				overflow-y: auto;
+				background: var(--background-body);
+			}
+			.sheet {
+				max-width: 40rem;
+				margin: 0 auto;
+				padding: 1.25em;
+				padding-bottom: 40vh;
+			}
+			.bar {
+				display: flex;
+				align-items: center;
+				gap: 0.5em;
+				flex-wrap: wrap;
+			}
+			input {
+				flex: 1;
+				min-width: 12em;
+				margin: 0;
+				padding: 0.55em 0.8em;
+				font-size: 1.1em;
+				border-radius: 8px;
+				background: var(--background);
+			}
+			.scope {
+				display: flex;
+				gap: 2px;
+			}
+			.scope button,
+			.close {
+				margin: 0;
+				padding: 0.4em 0.8em;
+				font-size: 0.85em;
+				border: 1px solid transparent;
+				border-radius: 999px;
+				background: none;
+				color: var(--text-muted);
+				cursor: pointer;
+			}
+			.scope button.active {
+				color: var(--text-bright);
+				background: var(--selection);
+				border-color: var(--selection);
+			}
+			.close {
+				font-size: 1.2em;
+				line-height: 1;
+				padding: 0.2em 0.5em;
+			}
+			.hits {
+				margin-top: 0.5em;
+			}
+			h3 {
+				margin: 1.2em 0 0.3em;
+				font-size: 0.78em;
+				font-weight: bold;
+				letter-spacing: 0.05em;
+				text-transform: uppercase;
+				color: var(--text-muted);
+			}
+			.hit {
+				display: block;
+				padding: 0.5em 0.75em;
+				border-radius: 8px;
+				color: var(--text-bright);
+				text-decoration: none;
+				overflow: hidden;
+			}
+			.title,
+			.where {
+				display: block;
+				white-space: nowrap;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			.where {
+				margin-top: 0.1em;
+				font-size: 0.85em;
+				color: var(--text-muted);
+			}
+			.hit.active {
+				background: var(--selection);
+			}
+			.more {
+				margin: 0.4em 0.75em;
+				color: var(--text-muted);
+				font-size: 0.9em;
+			}
+		</style>
+	</head>
+	<body>
+		<div class="search" role="dialog" aria-modal="true" aria-label="Search">
+			<div class="sheet">
+				<div class="bar">
+					<input value="stale bread" readonly />
+					<div class="scope" role="group" aria-label="Where to look">
+						<button type="button">Here</button>
+						<button type="button" class="active">Everything</button>
+					</div>
+					<button type="button" class="close" aria-label="Close">×</button>
+				</div>
+
+				<div class="hits" role="listbox">
+					<section>
+						<h3>Notes</h3>
+						<a class="hit" href="/x/babab_dabab">
+							<span class="title">Stale bread, three ways</span>
+						</a>
+						<a class="hit" href="/x/dabab_babab">
+							<span class="title">Sourdough starter</span>
+							<span class="where">…the loaf went stale by the second day, so bread went in the soup…</span>
+						</a>
+					</section>
+
+					<section>
+						<h3>Chats</h3>
+						<a class="hit" href="/x/fufuf_gugug">
+							<span class="title">stale bread plan</span>
+						</a>
+						<a class="hit" href="/x/hihih_jijij">
+							<span class="title">the lake photo</span>
+							<span class="where">…brought stale bread for the ducks, and the bread sank…</span>
+						</a>
+					</section>
+
+					<section>
+						<h3>Media</h3>
+						<a class="hit" href="/x/jijij_hihih">
+							<span class="title">stale-bread.png</span>
+							<span class="where">a loaf on the counter, going hard</span>
+						</a>
+					</section>
+				</div>
+			</div>
+		</div>
+	</body>
+</html>

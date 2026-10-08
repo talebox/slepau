@@ -101,9 +101,15 @@ in it, or the field the launcher shows — closed, it costs no pixels. It opens
 scoped to the island you stand on when that island has a source, and one tap
 flips to everything. Sources are declared in the manifest and loaded lazily
 through the `island.js` seam, so the guest door's bundle is untouched; every
-row is an `<a href="/x/{id}">` and results group by app. The rules — scope,
+row is an `<a href="/x/{id}">` and results group by app, a row showing the
+one-line excerpt the source's own server framed around the match when it made
+one. One matching rule serves every source — `@utils/match` (`words`,
+`holds`), the JS half of `common/src/search.rs`: the query is cut into words,
+every word must land as the start of a word of the field, case folded — so a
+query means the same thing to notes, media and chats. The rules — scope,
 grouping, the cursor, which ask counts — are `@utils/search` under
-`search.test.js`. Back closes it the launcher's way (push on open, `popstate`
+`search.test.js`; the matching rule is under `match.test.js`. Back closes it
+the launcher's way (push on open, `popstate`
 reads it — SHELL-6, fixed 2026-09-21).
 
 ## Resolve — content intertwines, not just navigation

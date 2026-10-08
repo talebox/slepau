@@ -174,6 +174,110 @@ pub async fn page_get_id(
 	}
 }
 
+/// How many rows a search answers with — a screenful.
+const SEARCH_LIMIT: usize = 20;
+
+/// How much of a body a row shows on either side of the match.
+const SNIPPET_BEFORE: usize = 30;
+const SNIPPET_AFTER: usize = 110;
+
+/// **Where the body matched**, on one line: [`SNIPPET_BEFORE`] chars of
+/// run-up and [`SNIPPET_AFTER`] after the first matched word, `…` where it
+/// was cut — the shape tavla's `conversation::view::excerpt` gives a chat
+/// row. `""` when no word of the body starts with any of them, so a caller
+/// can set it without asking twice.
+fn snippet(body: &str, words: &[String]) -> String {
+	let flat = body.replace('\n', " ");
+	let Some((start, end)) = first_match(&flat, words) else {
+		return String::new();
+	};
+	// Chars, not bytes: the run-up and the tail are a reader's, not a
+	// machine's.
+	let head = flat[..start]
+		.char_indices()
+		.rev()
+		.nth(SNIPPET_BEFORE - 1)
+		.map_or(0, |(i, _)| i);
+	let tail = flat[end..]
+		.char_indices()
+		.nth(SNIPPET_AFTER)
+		.map_or(flat.len(), |(i, _)| end + i);
+	format!(
+		"{}{}{}",
+		if head > 0 { "…" } else { "" },
+		flat[head..tail].trim(),
+		if tail < flat.len() { "…" } else { "" }
+	)
+}
+
+/// The span, in `text`'s own bytes, of the first word that starts with one
+/// of `words` — the match [`common::search::holds`] made, framed by
+/// [`snippet`]. `None` when no word of the text starts with any of them.
+fn first_match(text: &str, words: &[String]) -> Option<(usize, usize)> {
+	// The fold per char, so a span of it can be walked back onto the text:
+	// a char's lowercase is another length (`İ` grows a combining dot), and
+	// a snippet has to land on a boundary a person's text really has.
+	let folded: String = text.chars().flat_map(char::to_lowercase).collect();
+	let (from, to) = matched_word(&folded, words)?;
+	let mut at = 0usize;
+	let mut start = None;
+	let mut end = text.len();
+	for (i, c) in text.char_indices() {
+		if at >= to {
+			end = i;
+			break;
+		}
+		if start.is_none() && at >= from {
+			start = Some(i);
+		}
+		at += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+	}
+	Some((start?, end))
+}
+
+/// The first word of an already-folded field that starts with one of
+/// `words`, as a span of the fold's own bytes.
+fn matched_word(folded: &str, words: &[String]) -> Option<(usize, usize)> {
+	let mut open: Option<usize> = None;
+	// A separator past the end, so the field's last word closes like any
+	// other.
+	for (i, c) in folded
+		.char_indices()
+		.chain(std::iter::once((folded.len(), ' ')))
+	{
+		if c.is_alphanumeric() {
+			open.get_or_insert(i);
+			continue;
+		}
+		let Some(from) = open.take() else { continue };
+		if let Some(w) = words
+			.iter()
+			.find(|w| folded[from..i].starts_with(w.as_str()))
+		{
+			return Some((from, from + w.len()));
+		}
+	}
+	None
+}
+
+/// **Search**: the caller's readable notes that hold the words asked for,
+/// title hits first, at most [`SEARCH_LIMIT`] rows.
+///
+/// **The house's one matching rule** (`common::search`, mirrored in the
+/// browser by `web/common/utils/match.js`): the term is lowercased and cut
+/// on everything that is not a letter or a digit, and a field holds it when
+/// every word of the term starts a word of the field, case-folded. So
+/// `lake` finds "the lakes", `ake` finds nothing, `stale wrong` needs both,
+/// and `café` does not find `cafe` (accents are not folded, on purpose).
+/// Nothing but punctuation is nothing to look for, and a term a person
+/// typed is never a pattern — `(trip` and `[stove]` are words like any
+/// other.
+///
+/// **A note is one text** — its title and its body together, the same
+/// haystack this door always read — so every word lands somewhere in the
+/// note, not necessarily in the same field. A row whose words are only in
+/// its title carries no [`ChunkView::snippet`] — the title is the where;
+/// a hit that says them in the body carries the line they sat in.
 async fn search_(
 	db: LockedAtomic<DB>,
 	user_claims: UserClaims,
@@ -186,46 +290,55 @@ async fn search_(
 		(guard.snapshot(), guard.read_state(&user_claims.user))
 	};
 
-	if term.is_empty() {
+	let words = common::search::words(&term);
+	if words.is_empty() {
 		return Err(DbError::Custom(
-			"Search term has to be at least 1 character.".into(),
+			"Search term has to have at least one letter or digit.".into(),
 		));
 	}
 
-	let regex = regex::Regex::new(format!("(?im){}", term).as_str());
-
+	let mut rows: Vec<(bool, ChunkView)> = db
+		.get_chunks(&user_claims.user)
+		.into_iter()
+		.filter_map(|chunk| {
+			// The fields a reader can see: the title and the body. The
+			// block is metadata — its props (`album: v1`), its claim and
+			// its shares are nobody's search hits, and searching the
+			// whole value was how a note was found by the name of a
+			// prop it merely carried (`docs/notes.md`).
+			let title = chunk.get_prop::<String>("title").unwrap_or_default();
+			let body = chunk.body();
+			// The note reads as one text, title and body together: every
+			// word lands in one or the other. The title alone holding
+			// them all is what ranks the note up (below).
+			let in_title = common::search::holds(&title, &words);
+			if !in_title && !common::search::holds(&format!("{title}\n{body}"), &words) {
+				return None;
+			}
+			let mut view = ChunkView::from((
+				&*db,
+				&chunk,
+				user_claims.user.as_str(),
+				ViewType::Well,
+				Some(&reads),
+			));
+			// **Where it matched, for a row that cannot show it**: the line
+			// in the body that says one of the words, when the body says one
+			// at all. A note whose words are only in its title carries none —
+			// the title is the where then.
+			let line = snippet(&body, &words);
+			view.snippet = (!line.is_empty()).then_some(line);
+			Some((in_title, view))
+		})
+		.collect();
+	// **The note named for it comes first** — stable, so the two halves keep
+	// `get_chunks`' own order within them.
+	rows.sort_by_key(|(in_title, _)| !*in_title);
 	Ok(Json(
-		db.get_chunks(&user_claims.user)
+		rows
 			.into_iter()
-			.filter_map(|chunk| {
-				// The fields a reader can see: the title and the body. The
-				// block is metadata — its props (`album: v1`), its claim and
-				// its shares are nobody's search hits, and searching the
-				// whole value was how a note was found by the name of a
-				// prop it merely carried (`docs/notes.md`).
-				let haystack = format!(
-					"{}\n{}",
-					chunk.get_prop::<String>("title").unwrap_or_default(),
-					chunk.body()
-				);
-				let contains = if let Ok(regex) = regex.as_ref() {
-					regex.is_match(&haystack)
-				} else {
-					haystack.contains(&term)
-				};
-				if contains {
-					Some(ChunkView::from((
-						&*db,
-						&chunk,
-						user_claims.user.as_str(),
-						ViewType::Well,
-						Some(&reads),
-					)))
-				} else {
-					None
-				}
-			})
-			.take(10)
+			.take(SEARCH_LIMIT)
+			.map(|(_, view)| view)
 			.collect::<Vec<_>>(),
 	))
 }
@@ -772,6 +885,34 @@ mod tests {
 			db.set_chunk(private.chunk("john"), "john").unwrap();
 		}
 		(db, id_shared, id_private)
+	}
+
+	/// What a search answers, as JSON — the raw body, so a cell can assert an
+	/// empty answer as well as read a row out of one. `unwrap` is the door:
+	/// a 400 is a test failure, never a row.
+	async fn searched(db: &LockedAtomic<DB>, who: &str, term: &str) -> String {
+		let r = search_post(State(db.clone()), Extension(user(who)), term.into())
+			.await
+			.unwrap()
+			.into_response();
+		let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		String::from_utf8(body.to_vec()).unwrap()
+	}
+
+	/// A DB holding exactly these notes, all of them `john`'s.
+	fn db_of(notes: &[crate::test_env::Fixture]) -> LockedAtomic<DB> {
+		// Keep test vreji logging out of the dev database
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		{
+			let mut db = db::write(&db);
+			for note in notes {
+				db.set_chunk(note.chunk("john"), "john").unwrap();
+			}
+		}
+		db
 	}
 
 	/// **The member's place at the door** — `POST /mark` writes it and
@@ -1429,23 +1570,81 @@ mod tests {
 			.set_chunk(album.chunk("john"), "john")
 			.unwrap();
 
-		/// The term, searched as `john`
-		async fn found(db: &LockedAtomic<DB>, term: &str) -> String {
-			let r = search_post(State(db.clone()), Extension(user("john")), term.into())
-				.await
-				.unwrap()
-				.into_response();
-			let body = axum::body::to_bytes(r.into_body(), usize::MAX)
-				.await
-				.unwrap();
-			String::from_utf8(body.to_vec()).unwrap()
-		}
-		assert_ne!(found(&db, "Trip").await, "[]", "the title is a field");
-		assert_ne!(found(&db, "stove").await, "[]", "the body is a field");
+		assert_ne!(
+			searched(&db, "john", "Trip").await,
+			"[]",
+			"the title is a field"
+		);
+		assert_ne!(
+			searched(&db, "john", "stove").await,
+			"[]",
+			"the body is a field"
+		);
 		assert_eq!(
-			found(&db, "privatedi").await,
+			searched(&db, "john", "privatedi").await,
 			"[]",
 			"a prop in the block is not something a reader can find a note by"
 		);
+	}
+
+	/// **Words, not a pattern.** The term is cut on punctuation, so a paren, a
+	/// bracket or a backslash is text like any other: nobody's regex ever ran
+	/// here, a term that is not a regex is not a 400, and a query cannot
+	/// escape the fields a reader sees.
+	#[tokio::test]
+	async fn search_is_words_not_a_regex() {
+		let db = db_of(&[
+			note("Trip").body("tent, stove and vent\n"),
+			note("Stale bread").body("a stale and wrong turn\n"),
+			note("Lake house").body("nothing here\n"),
+		]);
+
+		// `(` is no group, `[` no class, `\v` no escape — each finds what its
+		// own words start: the note *Trip*, the *stove*, and `sto`… `vent`.
+		assert_ne!(searched(&db, "john", "(trip").await, "[]");
+		assert_ne!(searched(&db, "john", "[stove]").await, "[]");
+		assert_ne!(searched(&db, "john", "sto\\ve").await, "[]");
+
+		// Every word has to land: `stale wrong` holds both, `stale paddle`
+		// holds one and is nowhere for it.
+		assert_ne!(searched(&db, "john", "stale wrong").await, "[]");
+		assert_eq!(searched(&db, "john", "stale paddle").await, "[]");
+
+		// **A note reads as one text** — its title and body together, so a
+		// word in each still holds it ("lake nothing" names a note that
+		// says lake up top and nothing below).
+		assert_ne!(searched(&db, "john", "lake nothing").await, "[]");
+
+		// A word's own start finds it; the middle of one never does.
+		assert_ne!(searched(&db, "john", "lake").await, "[]");
+		assert_eq!(searched(&db, "john", "ake").await, "[]", "no substring");
+	}
+
+	/// **A note named for the words leads.** Two notes hold the term — one in
+	/// its title, one only in its body: the title hit answers first and
+	/// carries no `snippet` (the title is the where), and the body hit carries
+	/// the line the word sat in. The ids are chosen so the body hit is the
+	/// listing's own first, or the rank would prove nothing.
+	#[tokio::test]
+	async fn search_ranks_the_title_first() {
+		let db = db_of(&[
+			note("Errands")
+				.under(ChunkId::from(1))
+				.body("bring the lake map\n"),
+			note("Lake house")
+				.under(ChunkId::from(2))
+				.body("nothing here\n"),
+		]);
+
+		let rows: Vec<serde_json::Value> =
+			serde_json::from_str(&searched(&db, "john", "lake").await).unwrap();
+		assert_eq!(rows.len(), 2, "{rows:?}");
+		assert_eq!(rows[0]["props"]["title"], "Lake house", "{rows:?}");
+		assert!(
+			rows[0].get("snippet").is_none(),
+			"a title hit is its own where: {rows:?}"
+		);
+		assert_eq!(rows[1]["props"]["title"], "Errands");
+		assert_eq!(rows[1]["snippet"], "bring the lake map");
 	}
 }

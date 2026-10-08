@@ -12,8 +12,13 @@
  * declares which islands have one (`search: label`, `@stores/registry`);
  * `@stores/islands` loads each lazily through the island's `island.js` seam.
  * Nothing here knows how a source finds things — chunk greps values on the
- * server, kurji asks its socket view for names — only how to ask several at
- * once and lay the answers out.
+ * server, kurji asks its socket view for names, tavla asks the box for the
+ * caller's own chats — only how to ask several at once and lay the answers
+ * out.
+ *
+ * The *matching* rule is not here either: a query means the same thing to
+ * every source because `@utils/match` says so (`words`/`holds`), and each
+ * server that greps the text runs its Rust half (`common/src/search.rs`).
  */
 
 /** The universal link (`config/routes.toml` `[front].x`): resolves at any
@@ -66,13 +71,20 @@ export async function ask(sources, query) {
 	return answers
 }
 
-/** One result row: `{ app, id, title, href }`. A hit with no title shows its
- * id — a proquint is a name a person can read back. */
+/** One result row: `{ app, id, title, href, where }`. A hit with no title
+ * shows its id — a proquint is a name a person can read back. `where` is the
+ * source's own one-line reason the row is here — the server that read the
+ * text framed it (tavla's snippet, chunk's), never a value the web parsed
+ * (`docs/notes.md`) — and is empty when the field the source holds already
+ * says it, so a title-only hit needs no second line. The `app` rides along
+ * for the row's resolver (`@utils/resolve`); it is a fact about the hit, not
+ * something the overlay paints. */
 export const hit = (app, raw) => ({
 	app,
 	id: raw.id,
 	title: raw.title || raw.id,
 	href: x_href(raw.id),
+	where: raw.where ?? "",
 })
 
 /** How many rows a group shows before it says "and N more". */

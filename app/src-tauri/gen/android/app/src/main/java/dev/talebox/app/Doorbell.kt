@@ -3,6 +3,7 @@ package dev.talebox.app
 import android.content.Context
 import android.os.PowerManager
 import android.util.Log
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
@@ -32,23 +33,51 @@ class Doorbell : PushService() {
    * The distributor holds a ten-second wake lock and unbinds this service
    * after five, which is not enough for a phone that has been asleep, so
    * we take a lock of our own for as long as the look actually takes.
+   *
+   * `var`, not `val`: a distributor unbinds us when it is done and Android
+   * destroys the service, but the connector can still hand a later ring to
+   * this same, stale instance. An `execute` on the executor `onDestroy`
+   * shut down throws `RejectedExecutionException` — which used to escape
+   * `onMessage` before the wake lock was even taken, so the ring died with
+   * no witness anywhere (the warm-process silence, 2026-10-05).
    */
-  private val work = Executors.newSingleThreadExecutor()
+  @Volatile private var work = Executors.newSingleThreadExecutor()
 
   override fun onMessage(message: PushMessage, instance: String) {
     val context = applicationContext
+    // Read on this thread, at the instant of the ring: `inFront` is what
+    // decides whether the look is hushed or spoken, and by the time the
+    // work thread runs the member may have looked away.
+    val front = MainActivity.inFront()
     awake("look") {
-      Notices.sayAll(context, Wake.pass(context.dataDir.absolutePath, MainActivity.inFront()))
+      // The phone-side half of a notification has no other witness. The
+      // wake carries nothing (`common::push`), so what was rung for, what
+      // the core answered and what went up on screen are all there is —
+      // and logcat is where a phone's reader actually is
+      // (`lib.rs::init_logging` sends the core's own lines here too).
+      Log.i(TAG, "Doorbell: rung; in front=$front; looking.")
+      val said = Wake.pass(context.dataDir.absolutePath, front)
+      val rows = Notices.sayAll(context, said)
+      val bytes = said.toByteArray(Charsets.UTF_8).size
+      Log.i(
+        TAG,
+        "Doorbell: $bytes bytes back, " +
+          "${rows.notices} to say, ${rows.posted} posted.",
+      )
     }
   }
 
   override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
     val context = applicationContext
+    // An address arriving is exactly the kind of thing nobody could see
+    // today: the next ring depends on it, and it is never spoken of again.
+    Log.i(TAG, "Doorbell: an address arrived; keeping it.")
     awake("address") { Wake.endpoint(context.dataDir.absolutePath, KIND, endpoint.url) }
   }
 
   override fun onUnregistered(instance: String) {
     val context = applicationContext
+    Log.i(TAG, "Doorbell: this phone's address was withdrawn.")
     awake("withdraw") { Wake.endpoint(context.dataDir.absolutePath, KIND, "") }
   }
 
@@ -59,13 +88,35 @@ class Doorbell : PushService() {
     // next enrolment sends `push: null` and the wakes stop.
     if (reason == FailedReason.NETWORK) return
     val context = applicationContext
+    Log.i(TAG, "Doorbell: no address to be had ($reason); giving up the old one.")
     awake("withdraw") { Wake.endpoint(context.dataDir.absolutePath, KIND, "") }
   }
 
   override fun onDestroy() {
     super.onDestroy()
-    // Stops taking new work; a look already underway finishes.
+    // Stops this lane taking new work; a look already underway finishes.
+    // A ring that arrives on this instance anyway is handed a fresh lane
+    // rather than dropped (`lane`).
     work.shutdown()
+  }
+
+  /**
+   * The lane a ring's work runs on, made again when Android has already
+   * destroyed the service this instance belonged to.
+   *
+   * Recreating is cheap and the alternative is a ring that vanishes, so
+   * the stale-service case is named in the log rather than guessed at.
+   */
+  private fun lane(): ExecutorService {
+    val running = work
+    if (!running.isShutdown) return running
+    return synchronized(this) {
+      if (work.isShutdown) {
+        Log.i(TAG, "Doorbell: the service had gone; a fresh lane took the ring.")
+        work = Executors.newSingleThreadExecutor()
+      }
+      work
+    }
   }
 
   /** Off the main thread, with the CPU held for as long as it takes. */
@@ -73,16 +124,24 @@ class Doorbell : PushService() {
     val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
     val lock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "talebox:$what")
     lock?.acquire(HELD_MS)
-    work.execute {
-      try {
-        block()
-      } catch (err: Throwable) {
-        // Failures say nothing, ever: a doorbell nobody could answer is
-        // our plumbing, and the next open is the truth anyway.
-        Log.d(TAG, "The doorbell went nowhere: $err")
-      } finally {
-        if (lock != null && lock.isHeld) lock.release()
+    try {
+      lane().execute {
+        try {
+          block()
+        } catch (err: Throwable) {
+          // Failures say nothing, ever: a doorbell nobody could answer is
+          // our plumbing, and the next open is the truth anyway.
+          Log.d(TAG, "The doorbell went nowhere: $err")
+        } finally {
+          if (lock != null && lock.isHeld) lock.release()
+        }
       }
+    } catch (err: Throwable) {
+      // A ring that cannot even be queued still has to say so — this is
+      // the one line such a ring leaves behind, and without it the next
+      // silence has no witness at all.
+      if (lock != null && lock.isHeld) lock.release()
+      Log.i(TAG, "Doorbell: the ring could not be queued: $err")
     }
   }
 

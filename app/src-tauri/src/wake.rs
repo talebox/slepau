@@ -118,6 +118,7 @@ pub fn register(data: &Path, registration: Option<&Registration>) {
 /// is told at once. Cold, there is nobody to tell it with, and the next
 /// time the app opens carries it.
 pub async fn remember(data: PathBuf, kind: String, endpoint: String) {
+	crate::init_logging();
 	let registration =
 		(!endpoint.is_empty() && !kind.is_empty()).then_some(Registration { kind, endpoint });
 	register(&data, registration.as_ref());
@@ -141,6 +142,11 @@ pub async fn remember(data: PathBuf, kind: String, endpoint: String) {
 /// deliverer is `Quiet` by design: the OS channel speaks, and it lives on
 /// the other side of the JNI door.
 pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
+	// A cold wake runs neither `run()` nor anything else that installs a
+	// logger, so this does: the `info!` lines below are the phone-side
+	// half's only witness, and on Android they land in logcat
+	// (`crate::init_logging`).
+	crate::init_logging();
 	// The same one TLS stack the rest of the app dials with. A cold wake
 	// has run none of `run()`'s setup, and rustls refuses to guess.
 	rustls::crypto::ring::default_provider()

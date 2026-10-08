@@ -107,3 +107,40 @@ promptly and re-request 206 windows), and #7's redirect delivery.
     and the first thing to watch. If it goes badly, the fallback is to drop the
     library and speak the UnifiedPush intents directly: the spec is small and
     our wake decrypts nothing.
+
+  **What a wake says in logcat** (2026-10-05). The doorbell and the core now
+  share one tag, so `adb logcat -s Talebox` reads a wake end to end:
+  `Doorbell.kt`'s own lines and the `info!` lines `wake.rs` writes — which
+  reach logcat only through `lib.rs`'s Android logger, no longer
+  `env_logger`'s discarded stderr. Four wakes, four readings:
+
+  ```
+  # a ring that found nothing
+  Doorbell: rung; in front=false; looking.
+  Doorbell: a cold look, in front: false.
+  Doorbell: 0 notice(s) to say.
+  Doorbell: 2 bytes back, 0 to say, 0 posted.
+
+  # a ring that found notices
+  Doorbell: rung; in front=false; looking.
+  Doorbell: a warm look, in front: false.
+  Doorbell: 3 notice(s) to say.
+  Doorbell: 412 bytes back, 3 to say, 3 posted.
+
+  # a ring nobody answered (the node never came up inside wake::PATIENCE)
+  Doorbell: a cold look, in front: false.
+  Doorbell: nobody answered the door; the next open will catch up.
+  Doorbell: 2 bytes back, 0 to say, 0 posted.
+
+  # a ring while the app is in front (the hush)
+  Doorbell: a warm look, in front: true.
+  Doorbell: 0 notice(s) to say.
+  Doorbell: 2 bytes back, 0 to say, 0 posted.
+  ```
+
+  A wake that lands on a `PushService` Android has already destroyed says
+  `Doorbell: the service had gone; a fresh lane took the ring.` before its
+  look; one that cannot even be queued says `Doorbell: the ring could not be
+  queued: …`. On the box, the journal now carries the pusher's own dial at
+  `info`: `<endpoint> took a wake.`, `<endpoint> said <status> to a wake.`,
+  or `Couldn't reach <endpoint>: …`.

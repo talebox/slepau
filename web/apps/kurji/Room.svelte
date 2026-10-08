@@ -99,6 +99,9 @@
 	import { THUMB_GONE } from "./attic";
 	import { delete_shape } from "./refs";
 	import { drops_from_data_transfer, picked } from "./drop_paths";
+	import { NOTICE, read_clipboard, read_pasted } from "/common/clipboard.js";
+	import { pasted } from "./paste.js";
+	import { read_path } from "@stores/bridge";
 	import {
 		VIEWS_PATH,
 		apply_fence,
@@ -1259,6 +1262,42 @@
 		}
 		await land_drops(drops);
 	}
+
+	/**
+	 * **A paste into the library** — the same tail a drop takes
+	 * (`land_drops`), through the household rule (`common/clipboard.js`). The
+	 * file-manager copy that used to do nothing at all is the leg this adds:
+	 * the shell reads the paths (`@stores/bridge`'s `read_path`; a browser
+	 * page has no such power, and the rule says so once — never the island's
+	 * old silence).
+	 *
+	 * Nothing fences a paste that no view asked for: the `+` scratch is an
+	 * upload and a pull, exactly as a drop there is. What a paste *is* is
+	 * `./paste.js`'s rule (this screen refines the household one: words have no
+	 * home in a library, so they are **said** rather than swallowed) and this is
+	 * only the router — a notice, or the one ingest tail. A field's own paste is
+	 * never touched, because that paste is the person typing.
+	 */
+	async function paste(ev) {
+		if (ev.target?.closest?.("input, textarea, [contenteditable]")) return;
+		const call = pasted({
+			clip: read_clipboard(ev.clipboardData),
+			can_read_paths: !!read_path,
+		});
+		if (!call) return;
+		ev.preventDefault();
+		if (call.action === "words" || call.action === "insert")
+			return notifications.add({ value: NOTICE.words_no_home, timeout: 5000 });
+		if (call.action === "say")
+			return notifications.add({ value: NOTICE[call.why], timeout: 5000 });
+		if (call.paths.length) {
+			const { files, said } = await read_pasted(call.paths, read_path);
+			if (said) notifications.addError(said);
+			if (!files.length) return;
+			return land_drops(files.map((file) => ({ file, path: "" })));
+		}
+		await land_drops([...call.files].map((file) => ({ file, path: "" })));
+	}
 </script>
 
 <input
@@ -1275,6 +1314,7 @@
 	bind:this={scroller}
 	on:scroll={on_scroll}
 	on:drop={drop}
+	on:paste={paste}
 	on:dragover={dragover}
 	on:dragenter={dragenter}
 	on:dragleave={dragleave}

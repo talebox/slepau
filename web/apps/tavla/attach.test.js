@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
 import { compile } from "svelte/compiler"
 
-import { create_tray, left_behind, sendable } from "./lib/attach.js"
+import { create_tray, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file } from "./lib/attach.js"
+import { GUARD, read_clipboard } from "../../common/clipboard.js"
 
 /** Only `name` and `type` are ever read off a file (and `size`, by nothing here). */
 const file = (name, type = "") => ({ name, type })
@@ -409,4 +410,87 @@ test("the send guard has one home: the store asks `sendable`", () => {
 	const head = src.slice(at, src.indexOf("\n}", at))
 	assert.match(head, /sendable\(\{ text, files: get\(attachments\) \}\)/, "the store asks the rule itself")
 	assert.ok(!/!\s*text\s*&&\s*!files\.length/.test(head), "and never spells the send guard again")
+})
+
+// ── what a paste into the chat is (the household rule, refined) ──────
+
+/** A `DataTransfer` with the flavours a browser answers for. */
+const clipboard = (flavors = {}, files = []) => ({
+	files,
+	types: Object.keys(flavors),
+	getData: (type) => flavors[type] ?? "",
+})
+
+/** The composer's own call (`Composer.svelte::on_paste`). */
+const on_paste = (flavors, { files = [], can_read_paths = false } = {}) =>
+	pasted(read_clipboard(clipboard(flavors, files)), { can_read_paths })
+
+test("the chat's guard is the household base, refined and no further", () => {
+	assert.deepEqual(CHAT_BUDGET, { lines: 12, columns: 6, bytes: 1000 })
+	assert.deepEqual(GUARD, { lines: 40, columns: 6, bytes: 5000 }, "the base is not touched")
+})
+
+test("a pasted file is the tray's, whatever words came with it", () => {
+	const png = file("cat.png", "image/png")
+	const call = on_paste({ "text/plain": "look at this" }, { files: [png] })
+	assert.equal(call.action, "attach")
+	assert.deepEqual(call.files, [png])
+})
+
+test("a pasted path list is the shell's to read", () => {
+	const call = on_paste({ "text/uri-list": "file:///home/me/a.png\n" }, { can_read_paths: true })
+	assert.equal(call.action, "attach")
+	assert.deepEqual(call.paths, ["file:///home/me/a.png"])
+})
+
+test("a path list with no shell is said, never swallowed", () => {
+	const call = on_paste({ "text/uri-list": "file:///home/me/a.png\n" })
+	assert.equal(call.action, "say")
+	assert.equal(call.why, "paths_no_shell")
+})
+
+test("a text that fits a chat is the message; a long one is a record", () => {
+	assert.deepEqual(on_paste({ "text/plain": "hi there" }), { action: "words", text: "hi there" })
+	const long = Array.from({ length: 13 }, () => "talk").join("\n")
+	const call = on_paste({ "text/plain": long })
+	assert.equal(call.action, "insert", "thirteen lines is not a chat message")
+	assert.equal(call.text, long)
+})
+
+test("a long paste goes up as a record of its own, and the chip is the message", async () => {
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const words = "a\n".repeat(20)
+	const going = tray.add([pasted_file(words)])
+	const [sending] = get(tray.files$)
+	assert.equal(sending.name, "pasted.txt", "the words are a file, not a bubble")
+	assert.equal(sending.state, "sending")
+	door.calls[0][0].land({ id: ID, name: "pasted.txt" })
+	const chips = await going
+	assert.deepEqual(chips.map((c) => c.state), ["ready"], "add answers with its own chips")
+	assert.equal(get(tray.files$)[0].id, ID)
+	// …and the words came back nowhere: nothing typed them into a bubble
+	assert.equal(give_back(words, chips), "")
+})
+
+test("a paste the door refuses gives the words back", async () => {
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const words = "the words the person had\n".repeat(60)
+	const going = tray.add([pasted_file(words)])
+	door.calls[0][0].fail(new Error("the box is full"))
+	const chips = await going
+	assert.equal(get(tray.files$)[0].state, "error", "the chip says what failed")
+	assert.equal(give_back(words, chips), words, "and the words are the person's again")
+})
+
+test("a pasted record is taken back off like any chip", async () => {
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([pasted_file("x\n".repeat(99))])
+	door.calls[0][0].land({ id: ID, name: "pasted.txt" })
+	await going
+	const [chip] = get(tray.files$)
+	tray.remove(chip.key)
+	assert.deepEqual(get(tray.files$), [], "a paste is the person's to take back")
 })

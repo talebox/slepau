@@ -30,7 +30,19 @@
  *
  * One budget, the owner's numbers, applied to every kind that is inlined —
  * a table's row count and width, a fence's lines and the file's bytes — so a
- * small note never swallows a spreadsheet. It lives in [`INSERT_BUDGET`].
+ * small note never swallows a spreadsheet. It is the household's base guard
+ * (`common/clipboard.js`'s `GUARD`), and chunk's is **the base itself**:
+ * `INSERT_BUDGET` is [`refine`]() with nothing turned.
+ *
+ * ## Where the rule lives now
+ *
+ * *What* a paste is — files, paths, words, and the decision
+ * (`attach | insert | words | say`) — is `common/clipboard.js`'s, the one
+ * household rule: this file is the **renderer of that decision for a note's
+ * body**. `Edit.svelte::paste` and `::drop` ask the rule; the over-budget text
+ * a paste carries is attached as a record exactly as a file is, and lands in
+ * [`insert_body`] as the named link — so this file's job is only the mapping
+ * below, on the bytes it is handed.
  *
  * ## What it trusts, and what it won't
  *
@@ -60,27 +72,21 @@
  * @returns {string} the body text to insert, or `""` for a record with no id.
  */
 
+import { fits, line_count, refine } from "../../../common/clipboard.js";
 import { kind_of } from "../../../common/utils/media.js";
 
 /**
- * **The size rule**, one place, the owner's own numbers (2026-10-06): *for
- * words/file dichotomy on csv (40 lines or 6 col or 5kB) either one of those
- * greater then its a file… we need to do something similar for the rest.*
- * So it is one budget, this one, for every kind inlined — a table's row count
- * and its width, a fence's lines and the file's bytes.
- *
- * - **`lines` and `columns`**: more than 40 rows or more than 6 columns is a
- *   file — `40` and `6` fit, `41` and `7` do not.
- * - **`bytes`**: more than 5000 **decimal** bytes (5 kB, not 5 KiB) is a
- *   file — 5000 fits, 5001 does not.
- * - A **line** is a `\n`; the last line without one still counts, so `"a"`,
- *   `"a\n"` and `"a\nb"` are one, one and two lines.
+ * **The size rule**, one place, the owner's own numbers (`common/clipboard.js`
+ * `GUARD` carries the quote): one budget for every kind inlined — a table's
+ * row count and its width, a fence's lines and the file's bytes — so a small
+ * note never swallows a spreadsheet. chunk's note is the base itself; an
+ * island tighter than a note refines it there (`apps/tavla/lib/attach.js`).
  *
  * Any one of the three over, and the file is the named link. `Edit.svelte`'s
  * door also reads `bytes` as its cap on what it will decode: a file over it
  * can only end as the link, so its words are never read.
  */
-export const INSERT_BUDGET = { lines: 40, columns: 6, bytes: 5000 };
+export const INSERT_BUDGET = refine();
 
 /** The probed kinds that are a picture (`SourceKind`'s `Raster`/`Raw`/
  *  `Vector`, lowercased on the wire). */
@@ -136,21 +142,6 @@ const extension_of = (name) => {
 	const at = base.lastIndexOf(".");
 	return at > 0 ? base.slice(at + 1).toLowerCase() : "";
 };
-
-/** A line is a `\n`; the last line without one still counts, and `""` is
- *  none. `"a"` → 1, `"a\n"` → 1, `"a\nb"` → 2, `"a\nb\n"` → 2. */
-const line_count = (text) => {
-	const s = String(text ?? "");
-	if (!s) return 0;
-	return s.split("\n").length - (s.endsWith("\n") ? 1 : 0);
-};
-
-/** **The one predicate**: does this much fit in a note? Any field over its
- *  budget is a file. A fence passes `columns` 0. */
-const fits = ({ lines = 0, columns = 0, bytes = 0 }) =>
-	lines <= INSERT_BUDGET.lines &&
-	columns <= INSERT_BUDGET.columns &&
-	bytes <= INSERT_BUDGET.bytes;
 
 /** The link text: the file's own name (never a bare id), with the brackets a
  *  link cannot hold and the newlines a line cannot, folded out. */
@@ -220,7 +211,7 @@ const table_of = (text, bytes, delim) => {
 	}
 	if (!records.length) return null;
 	const columns = records.reduce((n, cells) => Math.max(n, cells.length), 0);
-	if (!fits({ lines: records.length, columns, bytes })) return null;
+	if (!fits({ lines: records.length, columns, bytes }, INSERT_BUDGET)) return null;
 	const row = (cells) =>
 		`| ${[...cells, ...Array(columns - cells.length).fill("")]
 			.map((cell) => cell.replace(/\|/g, "\\|"))
@@ -233,7 +224,7 @@ const table_of = (text, bytes, delim) => {
  *  there are none to fence). */
 const fence_for_text = (text, bytes, lang) => {
 	if (!text) return null;
-	if (!fits({ lines: line_count(text), bytes })) return null;
+	if (!fits({ lines: line_count(text), bytes }, INSERT_BUDGET)) return null;
 	return fence_of(text, lang);
 };
 

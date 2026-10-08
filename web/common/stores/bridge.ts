@@ -48,6 +48,18 @@ export interface FamilyEntry {
 	active: boolean
 }
 
+/** One file read from a path the person pasted (the shell's own door). */
+export interface PathRead {
+	/** The file's own basename, for the record's name. */
+	name: string
+	/** The mime the shell guessed from the extension, or application/octet-stream. */
+	type: string
+	/** Byte length. */
+	size: number
+	/** The bytes, base64 (Tauri IPC carries JSON). */
+	bytes: string
+}
+
 export interface TaleboxBridge {
 	version: 1
 	/** WebSocket-shaped object over Tauri IPC, for SocketDB's make_socket */
@@ -75,6 +87,9 @@ export interface TaleboxBridge {
 	families?(): Promise<FamilyEntry[]>
 	/** Moves to a family already held, by its root public key in hex. */
 	switch_family?(root: string): Promise<FamilyInfo>
+	/** Reads one path the person pasted — a `text/uri-list` entry or a plain
+	 *  absolute path. The shell alone has this; a browser page does not. */
+	read_path?(path: string): Promise<PathRead>
 }
 
 const KINDS = ["ok", "offline", "syncing", "signed_out"]
@@ -211,3 +226,71 @@ export const families = (): Promise<FamilyEntry[]> =>
  */
 export const switch_family = (root: string): Promise<FamilyInfo | undefined> =>
 	bridge?.switch_family ? bridge.switch_family(root) : Promise.resolve(undefined)
+
+/** What came back, cut short enough to put in a notice. */
+const seen = (v: unknown) => {
+	try {
+		return (JSON.stringify(v) ?? String(v)).slice(0, 200)
+	} catch {
+		return String(v)
+	}
+}
+
+/**
+ * The `PathRead` as the `File` the shared upload door takes
+ * (`common/stores/media.ts`'s `post_many`). Base64 → bytes here, once —
+ * the door wants a `File` and never a base64 string.
+ *
+ * The house trusts the shape, not the sender: a payload that is not the
+ * documented one is refused with a sentence naming what actually came back,
+ * never dressed up as a `File` whose name is `undefined`.
+ */
+export const file_of = (read: PathRead): File => {
+	if (
+		!read ||
+		typeof read.name !== "string" ||
+		!read.name ||
+		typeof read.bytes !== "string"
+	)
+		throw new Error(`a path read came back as no file: ${seen(read)}`)
+	let binary: string
+	try {
+		binary = atob(read.bytes)
+	} catch {
+		throw new Error(`a path read came back as base64 the page can't decode: ${seen(read)}`)
+	}
+	const bytes = new Uint8Array(binary.length)
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+	return new File([bytes], read.name, {
+		type: typeof read.type === "string" && read.type ? read.type : "application/octet-stream",
+	})
+}
+
+/**
+ * A path reader over any bridge-shaped object (the house's injectable seam,
+ * like `make_pending_store`/`make_resume_listener`). A host with no
+ * `read_path` at all — a browser — refuses in a sentence: nothing here ever
+ * resolves a file nobody read.
+ */
+export const make_path_reader =
+	(b?: TaleboxBridge) =>
+	(path: string): Promise<File> => {
+		if (!b?.read_path)
+			return Promise.reject(
+				new Error(
+					"no shell is hosting this page, so nothing here can read a path on this machine — use the attach button"
+				)
+			)
+		// The shell's own refusal is its sentence, verbatim: it is not ours to rewrite
+		return b.read_path(path).then(file_of)
+	}
+
+/**
+ * The shell's read-a-path door, or `undefined` where no shell is hosting us:
+ * a browser page has no such power — reading a path on this machine is the
+ * shell's, running as the person — so a caller tells them apart with
+ * `if (read_path)`. Never a stub that resolves nothing.
+ */
+export const read_path: ((path: string) => Promise<File>) | undefined = bridge?.read_path
+	? make_path_reader(bridge)
+	: undefined

@@ -13,6 +13,9 @@
  *   - `fetch(input, init)` -> the core's HTTP transport (cookie included);
  *   - `pending()` / `on_pending(cb)` -> the journal's state, for the
  *     offline-honesty widget and the grey checks;
+ *   - `read_path(path)` -> the bytes of one file the person pasted, as
+ *     `{name, type, size, bytes}` — a power only the shell has, running as
+ *     them (`src-tauri/src/commands.rs`'s `read_path`);
  *   - `on_resume(cb)` -> the page came back after the shell froze it, which a
  *     socket the core carries can hear from nowhere else (see below).
  *
@@ -652,6 +655,11 @@
 		},
 		fetch: bridge_fetch,
 		pending: () => invoke("pending").catch(() => last_pending),
+		// One path the person pasted — a `file://` URL or an absolute path.
+		// Plumbing, no logic: the core refuses in its own sentence, and the
+		// page turns the answer into the `File` the upload door takes
+		// (`common/stores/bridge.ts`'s `file_of`).
+		read_path: (path) => invoke("read_path", { path }),
 		// What this install holds: the family the core is standing in, the
 		// list the identity card's switcher shows, and the quiet sibling of
 		// `family_set` that moves between them. A switch is the same boot

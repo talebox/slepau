@@ -128,6 +128,7 @@ The webview renders; the core owns the network.\n\n"
 			commands::pending,
 			commands::http_fetch,
 			commands::download,
+			commands::read_path,
 			commands::shell_state,
 			commands::scan,
 			deeplink::deep_link_current,

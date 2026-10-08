@@ -7,6 +7,14 @@
  * kurji is not sendable. That is what the states are for, and why the composer
  * waits while one is still going up.
  *
+ * **A paste arrives here three ways**, all of them the household rule's
+ * (`common/clipboard.js`'s `decide`, asked with this chat's own guard): a
+ * pasted file, a pasted path list the shell read (`stores/bridge.ts`'s
+ * `read_path`), and a pasted **text too long for a chat** — the words are
+ * handed here as one record of their own (`pasted_file`), because a chat is
+ * not a note with a page-sized textarea. A paste that fits the guard never
+ * comes here at all: it is the message.
+ *
  * `upload(drops, on_file)` is the one injected door: store.js passes the shared
  * batch door (`@stores/media`'s `post_many`), so **one add is one batch** —
  * the whole pick crosses under one id, with one card and one plan. The tray
@@ -18,7 +26,43 @@
  */
 import { get, writable } from "svelte/store"
 
+import { PASTED, decide, refine } from "../../../common/clipboard.js"
 import { media_url } from "./media.js"
+
+/**
+ * **The chat's own guard**, refined from the household base
+ * (`common/clipboard.js`'s `GUARD`, the note's forty lines and five kilobytes).
+ * A chat is not a note: a message is a few lines of talk, and anything longer
+ * is a file that the model can ask for by name. `lines` twelve is a paragraph
+ * or two before the bubble has swallowed the conversation; `bytes` a thousand
+ * is the same paragraph spelled in UTF-8. Tavla's own POST cap (`BODY_MAX`,
+ * `slepau/tavla/src/serve.rs`, 2 MiB) is not this number: it is what the box
+ * will *accept*, and this is what a message should *be*.
+ */
+export const CHAT_BUDGET = refine({ lines: 12, bytes: 1000 })
+
+/** **What a paste into the composer is** — the household rule, asked with the
+ *  chat's guard and whether a shell is here to read a path (a browser page has
+ *  no `read_path` at all). */
+export const pasted = (clip, { can_read_paths = false } = {}) =>
+	decide({ clip, budget: CHAT_BUDGET, can_read_paths })
+
+/** The file a long pasted text becomes: the words, as a record — the chip is
+ *  the message then, and the words are not also typed into the bubble. */
+export const pasted_file = (words) =>
+	new File([words], PASTED.name, { type: PASTED.type })
+
+/**
+ * **The words a failed attach owes back.** A long paste is the person's words;
+ * if the door refused the record they must come back to the box rather than
+ * leaving a failed chip and a silence (`left_behind`'s rule, one step further:
+ * there the words were still on screen, here they were the paste).
+ *
+ * `chips` is what that add resolved with (`add` answers with the batch's own
+ * chips), so this is about the paste's own file and not a neighbour's.
+ */
+export const give_back = (words, chips = []) =>
+	(chips || []).some((f) => f.state === "error") ? words : ""
 
 /**
  * The names of the chips a send left behind: the ones that never landed, so
@@ -61,8 +105,9 @@ export function create_tray(upload) {
 	/**
 	 * Take files into the tray and start **one batch** — one `upload` call for
 	 * the whole add, so the door mints one id and one card for it. Resolves
-	 * when every file has landed or failed, so a caller may await it; the UI
-	 * does not.
+	 * when every file has landed or failed — with **this add's own chips**, so a
+	 * caller can ask what happened to what it handed in (`give_back`) — and the
+	 * UI does not wait at all.
 	 */
 	function add(files) {
 		const batch = [...(files || [])].filter(Boolean)
@@ -107,7 +152,9 @@ export function create_tray(upload) {
 				name: drop.file.name || record.name || "file",
 			})
 		}
-		return upload(drops, settle)
+		return upload(drops, settle).then(() =>
+			get(files$).filter((f) => [...keys.values()].includes(f.key))
+		)
 	}
 
 	/** Take the landed files off the tray: a send's own snapshot. */

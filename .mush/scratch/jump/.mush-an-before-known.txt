@@ -1,0 +1,424 @@
+
+=== arm=known (delay 700ms, warm sizes) view=1280x900 frames=24 ===
+frames: dt | scrollTop | scrollHeight | clientHeight
+       0  st  2996  sh  3973  ch 900
+       8  st  3073  sh  3973  ch 900
+     696  st  3073  sh  3973  ch 900
+     713  st  3073  sh  3973  ch 900
+     724  st  3073  sh  4570  ch 900
+     770  st  3222  sh  4570  ch 900
+     785  st  3334  sh  4570  ch 900
+     891  st  3418  sh  4570  ch 900
+     908  st  3481  sh  4570  ch 900
+     924  st  3528  sh  4570  ch 900
+     941  st  3564  sh  4570  ch 900
+     957  st  3591  sh  4570  ch 900
+     974  st  3611  sh  4570  ch 900
+     991  st  3626  sh  4570  ch 900
+    1007  st  3637  sh  4570  ch 900
+    1024  st  3645  sh  4570  ch 900
+    1041  st  3651  sh  4570  ch 900
+    1057  st  3656  sh  4570  ch 900
+    1074  st  3660  sh  4570  ch 900
+    1091  st  3663  sh  4570  ch 900
+    1107  st  3665  sh  4570  ch 900
+    1124  st  3667  sh  4570  ch 900
+    1141  st  3669  sh  4570  ch 900
+    1157  st  3670  sh  4570  ch 900
+
+#1 section .log   h 900 → 900   contentTop 2996 → 3670
+   dt     8ms  h 900→900  :: a box above it grew +77.0px ; scrollTop +77.0
+   dt   770ms  h 900→900  :: a box above it grew +149.0px ; scrollTop +149.0
+   dt   785ms  h 900→900  :: a box above it grew +112.0px ; scrollTop +112.0
+   dt   891ms  h 900→900  :: a box above it grew +84.0px ; scrollTop +84.0
+   dt   908ms  h 900→900  :: a box above it grew +63.0px ; scrollTop +63.0
+   dt   924ms  h 900→900  :: a box above it grew +47.0px ; scrollTop +47.0
+   dt   941ms  h 900→900  :: a box above it grew +36.0px ; scrollTop +36.0
+   dt   957ms  h 900→900  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   974ms  h 900→900  :: a box above it grew +20.0px ; scrollTop +20.0
+   dt   991ms  h 900→900  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt  1007ms  h 900→900  :: a box above it grew +11.0px ; scrollTop +11.0
+   dt  1024ms  h 900→900  :: a box above it grew +8.0px ; scrollTop +8.0
+   dt  1041ms  h 900→900  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1057ms  h 900→900  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1074ms  h 900→900  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1091ms  h 900→900  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1107ms  h 900→900  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 900→900  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1141ms  h 900→900  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1157ms  h 900→900  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#40 div .work   h 0 → 0   contentTop 2996 → 3670
+   dt     8ms  h 0→0  :: a box above it grew +77.0px ; scrollTop +77.0
+   dt   770ms  h 0→0  :: a box above it grew +149.0px ; scrollTop +149.0
+   dt   785ms  h 0→0  :: a box above it grew +112.0px ; scrollTop +112.0
+   dt   891ms  h 0→0  :: a box above it grew +84.0px ; scrollTop +84.0
+   dt   908ms  h 0→0  :: a box above it grew +63.0px ; scrollTop +63.0
+   dt   924ms  h 0→0  :: a box above it grew +47.0px ; scrollTop +47.0
+   dt   941ms  h 0→0  :: a box above it grew +36.0px ; scrollTop +36.0
+   dt   957ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   974ms  h 0→0  :: a box above it grew +20.0px ; scrollTop +20.0
+   dt   991ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt  1007ms  h 0→0  :: a box above it grew +11.0px ; scrollTop +11.0
+   dt  1024ms  h 0→0  :: a box above it grew +8.0px ; scrollTop +8.0
+   dt  1041ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1057ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1074ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1091ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1107ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1141ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1157ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#48 div .work   h 0 → 0   contentTop 2996 → 3670
+   dt     8ms  h 0→0  :: a box above it grew +77.0px ; scrollTop +77.0
+   dt   770ms  h 0→0  :: a box above it grew +149.0px ; scrollTop +149.0
+   dt   785ms  h 0→0  :: a box above it grew +112.0px ; scrollTop +112.0
+   dt   891ms  h 0→0  :: a box above it grew +84.0px ; scrollTop +84.0
+   dt   908ms  h 0→0  :: a box above it grew +63.0px ; scrollTop +63.0
+   dt   924ms  h 0→0  :: a box above it grew +47.0px ; scrollTop +47.0
+   dt   941ms  h 0→0  :: a box above it grew +36.0px ; scrollTop +36.0
+   dt   957ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   974ms  h 0→0  :: a box above it grew +20.0px ; scrollTop +20.0
+   dt   991ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt  1007ms  h 0→0  :: a box above it grew +11.0px ; scrollTop +11.0
+   dt  1024ms  h 0→0  :: a box above it grew +8.0px ; scrollTop +8.0
+   dt  1041ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1057ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1074ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1091ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1107ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1141ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1157ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#57 div .work   h 0 → 0   contentTop 2996 → 3670
+   dt     8ms  h 0→0  :: a box above it grew +77.0px ; scrollTop +77.0
+   dt   770ms  h 0→0  :: a box above it grew +149.0px ; scrollTop +149.0
+   dt   785ms  h 0→0  :: a box above it grew +112.0px ; scrollTop +112.0
+   dt   891ms  h 0→0  :: a box above it grew +84.0px ; scrollTop +84.0
+   dt   908ms  h 0→0  :: a box above it grew +63.0px ; scrollTop +63.0
+   dt   924ms  h 0→0  :: a box above it grew +47.0px ; scrollTop +47.0
+   dt   941ms  h 0→0  :: a box above it grew +36.0px ; scrollTop +36.0
+   dt   957ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   974ms  h 0→0  :: a box above it grew +20.0px ; scrollTop +20.0
+   dt   991ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt  1007ms  h 0→0  :: a box above it grew +11.0px ; scrollTop +11.0
+   dt  1024ms  h 0→0  :: a box above it grew +8.0px ; scrollTop +8.0
+   dt  1041ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1057ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1074ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1091ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1107ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1141ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1157ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#66 div .work.open   h 0 → 0   contentTop 2996 → 3670
+   dt     8ms  h 0→0  :: a box above it grew +77.0px ; scrollTop +77.0
+   dt   770ms  h 0→0  :: a box above it grew +149.0px ; scrollTop +149.0
+   dt   785ms  h 0→0  :: a box above it grew +112.0px ; scrollTop +112.0
+   dt   891ms  h 0→0  :: a box above it grew +84.0px ; scrollTop +84.0
+   dt   908ms  h 0→0  :: a box above it grew +63.0px ; scrollTop +63.0
+   dt   924ms  h 0→0  :: a box above it grew +47.0px ; scrollTop +47.0
+   dt   941ms  h 0→0  :: a box above it grew +36.0px ; scrollTop +36.0
+   dt   957ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   974ms  h 0→0  :: a box above it grew +20.0px ; scrollTop +20.0
+   dt   991ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt  1007ms  h 0→0  :: a box above it grew +11.0px ; scrollTop +11.0
+   dt  1024ms  h 0→0  :: a box above it grew +8.0px ; scrollTop +8.0
+   dt  1041ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1057ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1074ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1091ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1107ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1141ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1157ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#97 article .msg.user.mine [sukaf_linu]   h 18.5 → 615.6   contentTop 3468.4 → 3468.3
+   dt   724ms  h 18.5→615.6  :: its own height +597.1px ; scrollTop +0.0
+
+#98 div .band   h 18.5 → 615.6   contentTop 3468.4 → 3468.3
+   dt   724ms  h 18.5→615.6  :: its own height +597.1px ; scrollTop +0.0
+
+#99 div .band-wrap   h 18.5 → 615.6   contentTop 3468.4 → 3468.3
+   dt   724ms  h 18.5→615.6  :: its own height +597.1px ; scrollTop +0.0
+
+#100 div .media   h 18.5 → 615.6   contentTop 3468.4 → 3468.3
+   dt   724ms  h 18.5→615.6  :: its own height +597.1px ; scrollTop +0.0
+
+#101 div .collage.cols2   h 18.5 → 615.6   contentTop 3468.4 → 3468.3
+   dt   724ms  h 18.5→615.6  :: its own height +597.1px ; scrollTop +0.0
+
+#102 button .tile.top   h 4.5 → 320.6   contentTop 3468.4 → 3468.3
+   dt   724ms  h 4.5→320.6  :: its own height +316.1px ; scrollTop +0.0
+
+#103 img . (webp&max=1000_2)   h 4.5 → 320.6   contentTop 3469.9 → 3468.3
+   dt   724ms  h 4.5→320.6  :: its own height +316.1px ; a box above it grew -1.5px ; scrollTop +0.0
+
+#104 button .tile   h 0 → 281   contentTop 3480.9 → 3797
+   dt   724ms  h 0→281  :: its own height +281.0px ; a box above it grew +316.2px ; scrollTop +0.0
+
+#105 img . (webp&max=500_2)   h 0 → 281   contentTop 3486.9 → 3797
+   dt   724ms  h 0→281  :: its own height +281.0px ; a box above it grew +310.2px ; scrollTop +0.0
+
+#106 button .tile   h 0 → 281   contentTop 3480.9 → 3797
+   dt   724ms  h 0→281  :: its own height +281.0px ; a box above it grew +316.2px ; scrollTop +0.0
+
+#107 img . (webp&max=500_2)   h 0 → 281   contentTop 3486.9 → 3797
+   dt   724ms  h 0→281  :: its own height +281.0px ; a box above it grew +310.2px ; scrollTop +0.0
+
+#108 article .msg.user.mine [junij_vika]   h 326.6 → 326.6   contentTop 3489.3 → 4086.4
+   dt   724ms  h 326.6→326.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#109 div .band   h 326.6 → 326.6   contentTop 3489.3 → 4086.4
+   dt   724ms  h 326.6→326.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#110 div .band-wrap   h 326.6 → 326.6   contentTop 3489.3 → 4086.4
+   dt   724ms  h 326.6→326.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#111 div .media   h 326.6 → 326.6   contentTop 3489.3 → 4086.4
+   dt   724ms  h 326.6→326.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#112 button .tile.one   h 320.6 → 320.6   contentTop 3489.3 → 4086.4
+   dt   724ms  h 320.6→320.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#113 img . (webp&max=1000_2&ss=1)   h 320.6 → 320.6   contentTop 3489.3 → 4086.4
+   dt   724ms  h 320.6→320.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#114 article .msg.user.mine [jubur_zaso]   h 64.3 → 64.3   contentTop 3818.3 → 4415.4
+   dt   724ms  h 64.3→64.3  :: a box above it grew +597.1px ; scrollTop +0.0
+
+#115 button .reply-bar   h 18.8 → 18.8   contentTop 3818.3 → 4415.4
+   dt   724ms  h 18.8→18.8  :: a box above it grew +597.1px ; scrollTop +0.0
+
+#116 div .band   h 40 → 40   contentTop 3842.6 → 4439.8
+   dt   724ms  h 40→40  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#117 div .clamp.clamped   h 25.6 → 25.6   contentTop 3849.8 → 4446.9
+   dt   724ms  h 25.6→25.6  :: a box above it grew +597.1px ; scrollTop +0.0
+
+#118 div .clamp-body   h 25.6 → 25.6   contentTop 3849.8 → 4446.9
+   dt   724ms  h 25.6→25.6  :: a box above it grew +597.1px ; scrollTop +0.0
+
+#119 article .msg.user.mine [momoj_riro]   h 64.3 → 64.3   contentTop 3885 → 4482.1
+   dt   724ms  h 64.3→64.3  :: a box above it grew +597.1px ; scrollTop +0.0
+
+#120 button .reply-bar   h 18.8 → 18.8   contentTop 3885 → 4482.1
+   dt   724ms  h 18.8→18.8  :: a box above it grew +597.1px ; scrollTop +0.0
+
+#121 div .band   h 40 → 40   contentTop 3909.4 → 4506.5
+   dt   724ms  h 40→40  :: a box above it grew +597.1px ; scrollTop +0.0
+
+#122 div .clamp.clamped   h 25.6 → 25.6   contentTop 3916.6 → 4513.7
+   dt   724ms  h 25.6→25.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+#123 div .clamp-body   h 25.6 → 25.6   contentTop 3916.6 → 4513.7
+   dt   724ms  h 25.6→25.6  :: a box above it grew +597.2px ; scrollTop +0.0
+
+=== arm=known (delay 700ms, warm sizes) view=412x915 frames=22 ===
+frames: dt | scrollTop | scrollHeight | clientHeight
+       0  st  2289  sh  3220  ch 905
+       6  st  2315  sh  3220  ch 905
+     692  st  2315  sh  3220  ch 905
+     712  st  2315  sh  3220  ch 905
+     726  st  2315  sh  3567  ch 905
+     742  st  2402  sh  3567  ch 905
+     758  st  2467  sh  3567  ch 905
+     902  st  2516  sh  3567  ch 905
+     907  st  2553  sh  3567  ch 905
+     925  st  2580  sh  3567  ch 905
+     941  st  2601  sh  3567  ch 905
+     958  st  2616  sh  3567  ch 905
+     974  st  2628  sh  3567  ch 905
+     991  st  2637  sh  3567  ch 905
+    1007  st  2643  sh  3567  ch 905
+    1024  st  2648  sh  3567  ch 905
+    1041  st  2652  sh  3567  ch 905
+    1058  st  2655  sh  3567  ch 905
+    1074  st  2657  sh  3567  ch 905
+    1091  st  2659  sh  3567  ch 905
+    1108  st  2661  sh  3567  ch 905
+    1124  st  2662  sh  3567  ch 905
+
+#1 section .log   h 915 → 915   contentTop 2289 → 2662
+   dt     6ms  h 915→915  :: a box above it grew +26.0px ; scrollTop +26.0
+   dt   742ms  h 915→915  :: a box above it grew +87.0px ; scrollTop +87.0
+   dt   758ms  h 915→915  :: a box above it grew +65.0px ; scrollTop +65.0
+   dt   902ms  h 915→915  :: a box above it grew +49.0px ; scrollTop +49.0
+   dt   907ms  h 915→915  :: a box above it grew +37.0px ; scrollTop +37.0
+   dt   925ms  h 915→915  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   941ms  h 915→915  :: a box above it grew +21.0px ; scrollTop +21.0
+   dt   958ms  h 915→915  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt   974ms  h 915→915  :: a box above it grew +12.0px ; scrollTop +12.0
+   dt   991ms  h 915→915  :: a box above it grew +9.0px ; scrollTop +9.0
+   dt  1007ms  h 915→915  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1024ms  h 915→915  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1041ms  h 915→915  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1058ms  h 915→915  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1074ms  h 915→915  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1091ms  h 915→915  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1108ms  h 915→915  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 915→915  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#40 div .work   h 0 → 0   contentTop 2289 → 2662
+   dt     6ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0
+   dt   742ms  h 0→0  :: a box above it grew +87.0px ; scrollTop +87.0
+   dt   758ms  h 0→0  :: a box above it grew +65.0px ; scrollTop +65.0
+   dt   902ms  h 0→0  :: a box above it grew +49.0px ; scrollTop +49.0
+   dt   907ms  h 0→0  :: a box above it grew +37.0px ; scrollTop +37.0
+   dt   925ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   941ms  h 0→0  :: a box above it grew +21.0px ; scrollTop +21.0
+   dt   958ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt   974ms  h 0→0  :: a box above it grew +12.0px ; scrollTop +12.0
+   dt   991ms  h 0→0  :: a box above it grew +9.0px ; scrollTop +9.0
+   dt  1007ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1024ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1041ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1058ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1074ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1091ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1108ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#48 div .work   h 0 → 0   contentTop 2289 → 2662
+   dt     6ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0
+   dt   742ms  h 0→0  :: a box above it grew +87.0px ; scrollTop +87.0
+   dt   758ms  h 0→0  :: a box above it grew +65.0px ; scrollTop +65.0
+   dt   902ms  h 0→0  :: a box above it grew +49.0px ; scrollTop +49.0
+   dt   907ms  h 0→0  :: a box above it grew +37.0px ; scrollTop +37.0
+   dt   925ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   941ms  h 0→0  :: a box above it grew +21.0px ; scrollTop +21.0
+   dt   958ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt   974ms  h 0→0  :: a box above it grew +12.0px ; scrollTop +12.0
+   dt   991ms  h 0→0  :: a box above it grew +9.0px ; scrollTop +9.0
+   dt  1007ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1024ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1041ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1058ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1074ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1091ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1108ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#56 div .work   h 0 → 0   contentTop 2289 → 2662
+   dt     6ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0
+   dt   742ms  h 0→0  :: a box above it grew +87.0px ; scrollTop +87.0
+   dt   758ms  h 0→0  :: a box above it grew +65.0px ; scrollTop +65.0
+   dt   902ms  h 0→0  :: a box above it grew +49.0px ; scrollTop +49.0
+   dt   907ms  h 0→0  :: a box above it grew +37.0px ; scrollTop +37.0
+   dt   925ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   941ms  h 0→0  :: a box above it grew +21.0px ; scrollTop +21.0
+   dt   958ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt   974ms  h 0→0  :: a box above it grew +12.0px ; scrollTop +12.0
+   dt   991ms  h 0→0  :: a box above it grew +9.0px ; scrollTop +9.0
+   dt  1007ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1024ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1041ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1058ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1074ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1091ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1108ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#64 div .work.open   h 0 → 0   contentTop 2289 → 2662
+   dt     6ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0
+   dt   742ms  h 0→0  :: a box above it grew +87.0px ; scrollTop +87.0
+   dt   758ms  h 0→0  :: a box above it grew +65.0px ; scrollTop +65.0
+   dt   902ms  h 0→0  :: a box above it grew +49.0px ; scrollTop +49.0
+   dt   907ms  h 0→0  :: a box above it grew +37.0px ; scrollTop +37.0
+   dt   925ms  h 0→0  :: a box above it grew +27.0px ; scrollTop +27.0
+   dt   941ms  h 0→0  :: a box above it grew +21.0px ; scrollTop +21.0
+   dt   958ms  h 0→0  :: a box above it grew +15.0px ; scrollTop +15.0
+   dt   974ms  h 0→0  :: a box above it grew +12.0px ; scrollTop +12.0
+   dt   991ms  h 0→0  :: a box above it grew +9.0px ; scrollTop +9.0
+   dt  1007ms  h 0→0  :: a box above it grew +6.0px ; scrollTop +6.0
+   dt  1024ms  h 0→0  :: a box above it grew +5.0px ; scrollTop +5.0
+   dt  1041ms  h 0→0  :: a box above it grew +4.0px ; scrollTop +4.0
+   dt  1058ms  h 0→0  :: a box above it grew +3.0px ; scrollTop +3.0
+   dt  1074ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1091ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1108ms  h 0→0  :: a box above it grew +2.0px ; scrollTop +2.0
+   dt  1124ms  h 0→0  :: a box above it grew +1.0px ; scrollTop +1.0
+
+#95 article .msg.user.mine [sukaf_linu]   h 18.5 → 365.1   contentTop 2851.9 → 2851.9
+   dt   726ms  h 18.5→365.1  :: its own height +346.6px ; scrollTop +0.0
+
+#96 div .band   h 18.5 → 365.1   contentTop 2851.9 → 2851.9
+   dt   726ms  h 18.5→365.1  :: its own height +346.6px ; scrollTop +0.0
+
+#97 div .band-wrap   h 18.5 → 365.1   contentTop 2851.9 → 2851.9
+   dt   726ms  h 18.5→365.1  :: its own height +346.6px ; scrollTop +0.0
+
+#98 div .media   h 18.5 → 365.1   contentTop 2851.9 → 2851.9
+   dt   726ms  h 18.5→365.1  :: its own height +346.6px ; scrollTop +0.0
+
+#99 div .collage.cols2   h 18.5 → 365.1   contentTop 2851.9 → 2851.9
+   dt   726ms  h 18.5→365.1  :: its own height +346.6px ; scrollTop +0.0
+
+#100 button .tile.top   h 4.5 → 188   contentTop 2851.9 → 2851.9
+   dt   726ms  h 4.5→188  :: its own height +183.5px ; scrollTop +0.0
+
+#101 img . (webp&max=1000_2)   h 4.5 → 188   contentTop 2853.4 → 2851.9
+   dt   726ms  h 4.5→188  :: its own height +183.5px ; a box above it grew -1.5px ; scrollTop +0.0
+
+#102 button .tile   h 0 → 163.1   contentTop 2864.4 → 3047.9
+   dt   726ms  h 0→163.1  :: its own height +163.1px ; a box above it grew +183.5px ; scrollTop +0.0
+
+#103 img . (webp&max=500_2)   h 0 → 163.1   contentTop 2870.4 → 3047.9
+   dt   726ms  h 0→163.1  :: its own height +163.1px ; a box above it grew +177.5px ; scrollTop +0.0
+
+#104 button .tile   h 0 → 163.1   contentTop 2864.4 → 3047.9
+   dt   726ms  h 0→163.1  :: its own height +163.1px ; a box above it grew +183.5px ; scrollTop +0.0
+
+#105 img . (webp&max=500_2)   h 0 → 163.1   contentTop 2870.4 → 3047.9
+   dt   726ms  h 0→163.1  :: its own height +163.1px ; a box above it grew +177.5px ; scrollTop +0.0
+
+#106 article .msg.user.mine [junij_vika]   h 194 → 194   contentTop 2872.8 → 3219.4
+   dt   726ms  h 194→194  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#107 div .band   h 194 → 194   contentTop 2872.8 → 3219.4
+   dt   726ms  h 194→194  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#108 div .band-wrap   h 194 → 194   contentTop 2872.8 → 3219.4
+   dt   726ms  h 194→194  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#109 div .media   h 194 → 194   contentTop 2872.8 → 3219.4
+   dt   726ms  h 194→194  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#110 button .tile.one   h 188 → 188   contentTop 2872.8 → 3219.4
+   dt   726ms  h 188→188  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#111 img . (webp&max=1000_2&ss=1)   h 188 → 188   contentTop 2872.8 → 3219.4
+   dt   726ms  h 188→188  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#112 article .msg.user.mine [jubur_zaso]   h 64.3 → 64.3   contentTop 3069.2 → 3415.7
+   dt   726ms  h 64.3→64.3  :: a box above it grew +346.5px ; scrollTop +0.0
+
+#113 button .reply-bar   h 18.8 → 18.8   contentTop 3069.2 → 3415.7
+   dt   726ms  h 18.8→18.8  :: a box above it grew +346.5px ; scrollTop +0.0
+
+#114 div .band   h 40 → 40   contentTop 3093.5 → 3440.1
+   dt   726ms  h 40→40  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#115 div .clamp.clamped   h 25.6 → 25.6   contentTop 3100.7 → 3447.3
+   dt   726ms  h 25.6→25.6  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#116 div .clamp-body   h 25.6 → 25.6   contentTop 3100.7 → 3447.3
+   dt   726ms  h 25.6→25.6  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#117 article .msg.user.mine [momoj_riro]   h 64.3 → 64.3   contentTop 3135.9 → 3482.5
+   dt   726ms  h 64.3→64.3  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#118 button .reply-bar   h 18.8 → 18.8   contentTop 3135.9 → 3482.5
+   dt   726ms  h 18.8→18.8  :: a box above it grew +346.6px ; scrollTop +0.0
+
+#119 div .band   h 40 → 40   contentTop 3160.3 → 3506.8
+   dt   726ms  h 40→40  :: a box above it grew +346.5px ; scrollTop +0.0
+
+#120 div .clamp.clamped   h 25.6 → 25.6   contentTop 3167.5 → 3514
+   dt   726ms  h 25.6→25.6  :: a box above it grew +346.5px ; scrollTop +0.0
+
+#121 div .clamp-body   h 25.6 → 25.6   contentTop 3167.5 → 3514
+   dt   726ms  h 25.6→25.6  :: a box above it grew +346.5px ; scrollTop +0.0

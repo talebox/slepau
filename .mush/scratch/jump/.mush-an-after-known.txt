@@ -1,0 +1,49 @@
+
+=== arm=known (delay 700ms, warm sizes) view=1280x900 frames=7 ===
+frames: dt | scrollTop | scrollHeight | clientHeight
+       0  st  3928  sh  4906  ch 900
+       8  st  4006  sh  4906  ch 900
+     693  st  4006  sh  4906  ch 900
+     702  st  4006  sh  4906  ch 900
+     719  st  4006  sh  4906  ch 900
+     762  st  4006  sh  4906  ch 900
+     769  st  4006  sh  4906  ch 900
+
+#1 section .log   h 900 → 900   contentTop 3928 → 4006
+   dt     8ms  h 900→900  :: a box above it grew +78.0px ; scrollTop +78.0
+
+#40 div .work   h 0 → 0   contentTop 3928 → 4006
+   dt     8ms  h 0→0  :: a box above it grew +78.0px ; scrollTop +78.0
+
+#48 div .work   h 0 → 0   contentTop 3928 → 4006
+   dt     8ms  h 0→0  :: a box above it grew +78.0px ; scrollTop +78.0
+
+#57 div .work   h 0 → 0   contentTop 3928 → 4006
+   dt     8ms  h 0→0  :: a box above it grew +78.0px ; scrollTop +78.0
+
+#66 div .work.open   h 0 → 0   contentTop 3928 → 4006
+   dt     8ms  h 0→0  :: a box above it grew +78.0px ; scrollTop +78.0
+
+=== arm=known (delay 700ms, warm sizes) view=412x915 frames=6 ===
+frames: dt | scrollTop | scrollHeight | clientHeight
+       0  st  2760  sh  3691  ch 905
+       9  st  2786  sh  3691  ch 905
+     693  st  2786  sh  3691  ch 905
+     706  st  2786  sh  3691  ch 905
+     726  st  2786  sh  3691  ch 905
+     739  st  2786  sh  3691  ch 905
+
+#1 section .log   h 915 → 915   contentTop 2760 → 2786
+   dt     9ms  h 915→915  :: a box above it grew +26.0px ; scrollTop +26.0
+
+#40 div .work   h 0 → 0   contentTop 2760 → 2786
+   dt     9ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0
+
+#48 div .work   h 0 → 0   contentTop 2760 → 2786
+   dt     9ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0
+
+#56 div .work   h 0 → 0   contentTop 2760 → 2786
+   dt     9ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0
+
+#64 div .work.open   h 0 → 0   contentTop 2760 → 2786
+   dt     9ms  h 0→0  :: a box above it grew +26.0px ; scrollTop +26.0

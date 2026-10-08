@@ -1,0 +1,69 @@
+The log does not jump, take two: an album's box is reserved from its own pictures' answer
+
+The owner says the jump is still there, and the frames say the same. This is a
+second take on `5861569f`, measured on a message set matching his own tail
+(`🐱 The Quatro :)`, branch 5 — three `.txt` cards, three `<audio controls>`
+strips, an album of three camera pictures, an mp4, two replies), with #355's
+harness extended (`Log.svelte` and every row it draws, compiled by the repo's
+own Parcel, bytes over CDP Fetch on `file://`, no port, no server).
+
+**The finding.** `MediaBand.svelte` handed `reserve_style` only to `.tile.one`,
+the one picture that *is* a message. A collage tile got nothing — and there the
+box is not merely the tile's own height: `.band` is shrink-to-fit (`.msg`'s
+`align-items`), the collage is `width: 100%` of it, and its `1fr` tracks are
+sized from what their pictures ask. Before the bytes a picture asks for
+nothing, so the album is 0 wide and every tile's `aspect-ratio` height is still
+to come; the bytes then grew the log and the tail snapped to it.
+
+* `known` arm (the session already holds the box's answers — what the
+  recording's nine opens are), 1280x900: the log's `scrollHeight` grew **+597**
+  after mount, all of it `.media .collage` 18.5 → 615.6 at 724 ms. **After: it
+  grows 0** and no element moves. 412x915: +347 → 0.
+* `warm` (the device remembers the shapes, the kinds are not here yet): the
+  album 157.5 → 18.5 (**−139** at the answer) then 18.5 → 615.6 (**+597** at
+  the bytes); after, one **+458** at the answer and nothing at the bytes.
+* Cold 1280x900: the same movers at 40-44 ms (the answers) instead of at the
+  bytes — the video's card→poster (+275.4), the three strips' card→strip
+  (+55.9), the single picture's reservation (+352), the 4-picture album
+  (+335.3, which was a bytes mover).
+
+**The rule.** `lib/sizes.js::width_style` — **the width alone**, for a box whose
+shape the sheet already owns. `MediaBand.svelte` gives every tile
+`width_style(dims_of(known(file)) ?? size_of(file.id))`: the record's own answer,
+the device's memory behind it, never a guessed ratio — and the sheet's
+`.tile img { max-width: 100% }` keeps the cell's own width, so the bytes land in
+the box the answer named and move nothing. The loaded layout is what it was
+(615.6, 586.6, 375.3, 365.1, 320.6, 281 px — identical before and after; the
+settled shots differ in 0.4% of pixels, all text antialiasing).
+
+**Left out, deliberately.** The video's card→poster and the three strips'
+card→strip still land with the box's own `HEAD` (~40 ms), because **no answer
+for their shape exists before it** — and the house refuses both a name reading
+(`lib/media_band.js`'s fallback table and its own cell: *"a video cannot be told
+from a name — nor from a chip"*) and a view-carried kind
+(`view.rs::AttachmentView`, *"No kind here on purpose"*). Naming them is the
+honest end of that road. Also left: the route-A chart's first open per device
+(#355's own #3, no box answers a non-record's shape). Two things were checked
+and are still: an audio strip does not grow when its `loadedmetadata` lands (the
+`.audio` div stays 69.8 px and its `.strip` 19 px while the `strip-time` span
+appears), and `--clamp-h` never changes after mount in any arm. The tray chips
+(`FileChips.svelte`) are the composer's own box, outside the log's scroller, so
+they are not an open's mover and were not touched.
+
+**The owner's call, not taken silently.** The album's *first open after a page
+load* still lands at the box's answer (+458 / +208), because at the first paint
+there is no width to ask for. A composition ruling would remove even that — the
+band owning its width inside a user message (`.band { width: 100% }`, so the
+words' bubble needs `width: fit-content` back and `GutterAct`'s anchor moves off
+the bubble's corner). I did not make it: the hint fixes the recording's own
+every-open jump without touching anybody's bubbles.
+
+Cells, each with the red-before in the report:
+* `sizes.test.js` "an album tile asks for a width and nothing else" — revert
+  `width_style`'s body to `return ""` → `not ok 3`.
+* `sizes.test.js` "every tile of an album asks for a width, not only the one
+  picture" — drop the two `style={…width}` wires → `not ok 11`.
+
+Gates: `agent fmt/guards/check/clippy` green; `cd web && yarn test` 2042/2042;
+`cargo test -p tavla` green. Shots and the raw timelines stay in
+`.mush/scratch/jump/` (untracked).

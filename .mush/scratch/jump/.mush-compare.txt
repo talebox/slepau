@@ -1,0 +1,168 @@
+
+### d700 1280x900
+    log    before: scrollHeight 2175 → 4906 (grew 2731, in 34 frames)
+    log    after : scrollHeight 2175 → 4906 (grew 2731, in 22 frames)
+    a single picture
+      before h 71 → 423 | own: +40ms 71→423 (+352.0) | above: none
+      after  h 71 → 423 | own: +44ms 71→423 (+352.0) | above: none
+    the txt cards
+      before h 176.9 → 176.9 | own: none | above: +40ms 1467.1→2731.8 (+1264.7), +52ms 2731.8→2757.7 (+25.9), +699ms 2757.7→3047.3 (+289.6), +716ms 3047.3→3073.2 (+25.9), +731ms 3073.2→3408.5 (+335.3)
+      after  h 176.9 → 176.9 | own: none | above: +44ms 1467.1→3067.1 (+1600.0), +60ms 3067.1→3093 (+25.9), +703ms 3093→3382.6 (+289.6), +721ms 3382.6→3408.5 (+25.9)
+    three audio strips
+      before h 157.5 → 213.4 | own: +40ms 157.5→213.4 (+55.9) | above: +40ms 1646.5→2911.1 (+1264.6), +52ms 2911.1→2937 (+25.9), +699ms 2937→3226.6 (+289.6), +716ms 3226.6→3252.5 (+25.9), +731ms 3252.5→3587.8 (+335.3)
+      after  h 157.5 → 213.4 | own: +44ms 157.5→213.4 (+55.9) | above: +44ms 1646.5→3246.4 (+1599.9), +60ms 3246.4→3272.3 (+25.9), +703ms 3272.3→3561.9 (+289.6), +721ms 3561.9→3587.8 (+25.9)
+    the photo album (3)
+      before h 157.5 → 615.6 | own: +40ms 157.5→18.5 (-139.0), +864ms 18.5→615.6 (+597.1) | above: +40ms 1806.4→3127 (+1320.6), +52ms 3127→3152.8 (+25.8), +699ms 3152.8→3442.5 (+289.7), +716ms 3442.5→3468.4 (+25.9), +731ms 3468.4→3803.6 (+335.2)
+      after  h 157.5 → 615.6 | own: +44ms 157.5→615.6 (+458.1) | above: +44ms 1806.4→3462.2 (+1655.8), +60ms 3462.2→3488.1 (+25.9), +703ms 3488.1→3777.7 (+289.6), +721ms 3777.7→3803.6 (+25.9)
+    the video
+      before h 51.2 → 326.6 | own: +40ms 51.2→326.6 (+275.4) | above: +40ms 1966.3→3147.8 (+1181.5), +52ms 3147.8→3173.7 (+25.9), +699ms 3173.7→3463.4 (+289.7), +716ms 3463.4→3489.3 (+25.9), +731ms 3489.3→3824.5 (+335.2), +864ms 3824.5→4421.6 (+597.1)
+      after  h 51.2 → 326.6 | own: +44ms 51.2→326.6 (+275.4) | above: +44ms 1966.3→4080.2 (+2113.9), +60ms 4080.2→4106.1 (+25.9), +703ms 4106.1→4395.8 (+289.7), +721ms 4395.8→4421.6 (+25.8)
+    a reply bar
+      before h 64.3 → 64.3 | own: none | above: +40ms 2019.8→3476.9 (+1457.1), +52ms 3476.9→3502.8 (+25.9), +699ms 3502.8→3792.4 (+289.6), +716ms 3792.4→3818.3 (+25.9), +731ms 3818.3→4153.5 (+335.2), +864ms 4153.5→4750.6 (+597.1)
+      after  h 64.3 → 64.3 | own: none | above: +44ms 2019.8→4409.3 (+2389.5), +60ms 4409.3→4435.1 (+25.8), +703ms 4435.1→4724.8 (+289.7), +721ms 4724.8→4750.7 (+25.9)
+    the 4-square album
+      before h 251.3 → 586.6 | own: +731ms 251.3→586.6 (+335.3) | above: +40ms 202.4→554.4 (+352.0)
+      after  h 251.3 → 586.6 | own: +44ms 251.3→586.6 (+335.3) | above: +44ms 202.4→554.4 (+352.0)
+    the first video
+      before h 118.4 → 393.9 | own: +40ms 118.4→393.9 (+275.5) | above: +40ms 463.3→815.3 (+352.0), +731ms 815.3→1150.6 (+335.3)
+      after  h 118.4 → 393.9 | own: +44ms 118.4→393.9 (+275.5) | above: +44ms 463.3→1150.6 (+687.3)
+
+### d700 412x915
+    log    before: scrollHeight 2241 → 3691 (grew 1450, in 26 frames)
+    log    after : scrollHeight 2241 → 3691 (grew 1450, in 23 frames)
+    a single picture
+      before h 71 → 279.8 | own: +32ms 71→279.8 (+208.8) | above: none
+      after  h 71 → 279.8 | own: +8ms 71→279.8 (+208.8) | above: none
+    the txt cards
+      before h 176.9 → 176.9 | own: none | above: +32ms 1537.4→2279.5 (+742.1), +710ms 2279.5→2456.8 (+177.3), +726ms 2456.8→2580.8 (+124.0)
+      after  h 176.9 → 176.9 | own: none | above: +8ms 1537.4→1746.2 (+208.8), +45ms 1746.2→2403.5 (+657.3), +705ms 2403.5→2580.8 (+177.3)
+    three audio strips
+      before h 157.5 → 213.4 | own: +32ms 157.5→213.4 (+55.9) | above: +32ms 1716.7→2458.8 (+742.1), +710ms 2458.8→2636.1 (+177.3), +726ms 2636.1→2760.1 (+124.0)
+      after  h 157.5 → 213.4 | own: +45ms 157.5→213.4 (+55.9) | above: +8ms 1716.7→1925.5 (+208.8), +45ms 1925.5→2582.8 (+657.3), +705ms 2582.8→2760.1 (+177.3)
+    the photo album (3)
+      before h 157.5 → 365.1 | own: +32ms 157.5→18.5 (-139.0), +743ms 18.5→365.1 (+346.6) | above: +32ms 1876.6→2674.7 (+798.1), +710ms 2674.7→2851.9 (+177.2), +726ms 2851.9→2975.9 (+124.0)
+      after  h 157.5 → 365.1 | own: +45ms 157.5→365.1 (+207.6) | above: +8ms 1876.6→2085.4 (+208.8), +45ms 2085.4→2798.7 (+713.3), +705ms 2798.7→2975.9 (+177.2)
+    the video
+      before h 51.2 → 194 | own: +32ms 51.2→194 (+142.8) | above: +32ms 2036.5→2695.6 (+659.1), +710ms 2695.6→2872.8 (+177.2), +726ms 2872.8→2996.8 (+124.0), +743ms 2996.8→3343.4 (+346.6)
+      after  h 51.2 → 194 | own: +45ms 51.2→194 (+142.8) | above: +8ms 2036.5→2245.3 (+208.8), +45ms 2245.3→3166.1 (+920.8), +705ms 3166.1→3343.4 (+177.3)
+    a reply bar
+      before h 64.3 → 64.3 | own: none | above: +32ms 2090→2891.9 (+801.9), +710ms 2891.9→3069.2 (+177.3), +726ms 3069.2→3193.2 (+124.0), +743ms 3193.2→3539.7 (+346.5)
+      after  h 64.3 → 64.3 | own: none | above: +8ms 2090→2298.9 (+208.9), +45ms 2298.9→3362.5 (+1063.6), +705ms 3362.5→3539.7 (+177.2)
+    the 4-square album
+      before h 251.3 → 375.3 | own: +726ms 251.3→375.3 (+124.0) | above: +32ms 202.4→411.3 (+208.9)
+      after  h 251.3 → 375.3 | own: +45ms 251.3→375.3 (+124.0) | above: +8ms 202.4→411.3 (+208.9)
+    the first video
+      before h 118.4 → 261.2 | own: +32ms 118.4→261.2 (+142.8) | above: +32ms 463.3→672.2 (+208.9), +726ms 672.2→796.2 (+124.0)
+      after  h 118.4 → 261.2 | own: +45ms 118.4→261.2 (+142.8) | above: +8ms 463.3→672.2 (+208.9), +45ms 672.2→796.2 (+124.0)
+
+### warm 1280x900
+    log    before: scrollHeight 3506 → 4570 (grew 1064, in 25 frames)
+    log    after : scrollHeight 3841 → 4906 (grew 1065, in 7 frames)
+    a single picture
+      before h 423 → 423 | own: none | above: none
+      after  h 423 → 423 | own: none | above: none
+    the txt cards
+      before h 176.9 → 176.9 | own: none | above: +43ms 2797.8→3073.2 (+275.4)
+      after  h 176.9 → 176.9 | own: none | above: +33ms 3133→3408.5 (+275.5)
+    three audio strips
+      before h 157.5 → 213.4 | own: +43ms 157.5→213.4 (+55.9) | above: +43ms 2977.1→3252.5 (+275.4)
+      after  h 157.5 → 213.4 | own: +33ms 157.5→213.4 (+55.9) | above: +33ms 3312.3→3587.8 (+275.5)
+    the photo album (3)
+      before h 157.5 → 615.6 | own: +43ms 157.5→18.5 (-139.0), +750ms 18.5→615.6 (+597.1) | above: +43ms 3137→3468.4 (+331.4)
+      after  h 157.5 → 615.6 | own: +33ms 157.5→615.6 (+458.1) | above: +33ms 3472.3→3803.6 (+331.3)
+    the video
+      before h 51.2 → 326.6 | own: +43ms 51.2→326.6 (+275.4) | above: +43ms 3296.9→3489.3 (+192.4), +750ms 3489.2→4086.4 (+597.2)
+      after  h 51.2 → 326.6 | own: +33ms 51.2→326.6 (+275.4) | above: +33ms 3632.2→4421.6 (+789.4)
+    a reply bar
+      before h 64.3 → 64.3 | own: none | above: +43ms 3350.5→3818.3 (+467.8), +750ms 3818.3→4415.4 (+597.1)
+      after  h 64.3 → 64.3 | own: none | above: +33ms 3685.7→4750.7 (+1065.0)
+    the 4-square album
+      before h 251.3 → 251.3 | own: none | above: none
+      after  h 586.6 → 586.6 | own: none | above: none
+    the first video
+      before h 118.4 → 393.9 | own: +43ms 118.4→393.9 (+275.5) | above: none
+      after  h 118.4 → 393.9 | own: +33ms 118.4→393.9 (+275.5) | above: none
+
+### warm 412x915
+    log    before: scrollHeight 3018 → 3567 (grew 549, in 23 frames)
+    log    after : scrollHeight 3142 → 3691 (grew 549, in 5 frames)
+    a single picture
+      before h 279.8 → 279.8 | own: none | above: none
+      after  h 279.8 → 279.8 | own: none | above: none
+    the txt cards
+      before h 176.9 → 176.9 | own: none | above: +31ms 2314→2456.8 (+142.8)
+      after  h 176.9 → 176.9 | own: none | above: +29ms 2438→2580.8 (+142.8)
+    three audio strips
+      before h 157.5 → 213.4 | own: +31ms 157.5→213.4 (+55.9) | above: +31ms 2493.3→2636.1 (+142.8)
+      after  h 157.5 → 213.4 | own: +29ms 157.5→213.4 (+55.9) | above: +29ms 2617.3→2760.1 (+142.8)
+    the photo album (3)
+      before h 157.5 → 365.1 | own: +31ms 157.5→18.5 (-139.0), +747ms 18.5→365.1 (+346.6) | above: +31ms 2653.2→2851.9 (+198.7)
+      after  h 157.5 → 365.1 | own: +29ms 157.5→365.1 (+207.6) | above: +29ms 2777.2→2975.9 (+198.7)
+    the video
+      before h 51.2 → 194 | own: +31ms 51.2→194 (+142.8) | above: +31ms 2813.1→2872.8 (+59.7), +747ms 2872.8→3219.4 (+346.6)
+      after  h 51.2 → 194 | own: +29ms 51.2→194 (+142.8) | above: +29ms 2937.1→3343.4 (+406.3)
+    a reply bar
+      before h 64.3 → 64.3 | own: none | above: +31ms 2866.7→3069.2 (+202.5), +747ms 3069.2→3415.7 (+346.5)
+      after  h 64.3 → 64.3 | own: none | above: +29ms 2990.7→3539.7 (+549.0)
+    the 4-square album
+      before h 251.3 → 251.3 | own: none | above: none
+      after  h 375.3 → 375.3 | own: none | above: none
+    the first video
+      before h 118.4 → 261.2 | own: +31ms 118.4→261.2 (+142.8) | above: none
+      after  h 118.4 → 261.2 | own: +29ms 118.4→261.2 (+142.8) | above: none
+
+### known 1280x900
+    log    before: scrollHeight 3973 → 4570 (grew 597, in 24 frames)
+    log    after : scrollHeight 4906 → 4906 (grew 0, in 7 frames)
+    a single picture
+      before h 423 → 423 | own: none | above: none
+      after  h 423 → 423 | own: none | above: none
+    the txt cards
+      before h 176.9 → 176.9 | own: none | above: none
+      after  h 176.9 → 176.9 | own: none | above: none
+    three audio strips
+      before h 213.4 → 213.4 | own: none | above: none
+      after  h 213.4 → 213.4 | own: none | above: none
+    the photo album (3)
+      before h 18.5 → 615.6 | own: +724ms 18.5→615.6 (+597.1) | above: none
+      after  h 615.6 → 615.6 | own: none | above: none
+    the video
+      before h 326.6 → 326.6 | own: none | above: +724ms 3489.2→4086.4 (+597.2)
+      after  h 326.6 → 326.6 | own: none | above: none
+    a reply bar
+      before h 64.3 → 64.3 | own: none | above: +724ms 3818.3→4415.4 (+597.1)
+      after  h 64.3 → 64.3 | own: none | above: none
+    the 4-square album
+      before h 251.3 → 251.3 | own: none | above: none
+      after  h 586.6 → 586.6 | own: none | above: none
+    the first video
+      before h 393.9 → 393.9 | own: none | above: none
+      after  h 393.9 → 393.9 | own: none | above: none
+
+### known 412x915
+    log    before: scrollHeight 3220 → 3567 (grew 347, in 22 frames)
+    log    after : scrollHeight 3691 → 3691 (grew 0, in 6 frames)
+    a single picture
+      before h 279.8 → 279.8 | own: none | above: none
+      after  h 279.8 → 279.8 | own: none | above: none
+    the txt cards
+      before h 176.9 → 176.9 | own: none | above: none
+      after  h 176.9 → 176.9 | own: none | above: none
+    three audio strips
+      before h 213.4 → 213.4 | own: none | above: none
+      after  h 213.4 → 213.4 | own: none | above: none
+    the photo album (3)
+      before h 18.5 → 365.1 | own: +726ms 18.5→365.1 (+346.6) | above: none
+      after  h 365.1 → 365.1 | own: none | above: none
+    the video
+      before h 194 → 194 | own: none | above: +726ms 2872.8→3219.4 (+346.6)
+      after  h 194 → 194 | own: none | above: none
+    a reply bar
+      before h 64.3 → 64.3 | own: none | above: +726ms 3069.2→3415.7 (+346.5)
+      after  h 64.3 → 64.3 | own: none | above: none
+    the 4-square album
+      before h 251.3 → 251.3 | own: none | above: none
+      after  h 375.3 → 375.3 | own: none | above: none
+    the first video
+      before h 261.2 → 261.2 | own: none | above: none
+      after  h 261.2 → 261.2 | own: none | above: none

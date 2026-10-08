@@ -8,7 +8,9 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 const toml = readFileSync(new URL("../../../config/regex.toml", import.meta.url), "utf8")
 for (const [, name, value] of toml.matchAll(/^(\w+) = ['"](.*)['"]$/gm))
@@ -18,8 +20,9 @@ const {
 	parse_x,
 	x_href,
 	split_id,
-	kind_of,
+	kinds_of,
 	island_of,
+	landing_of,
 	caption_of,
 	bounded,
 	outcome,
@@ -33,9 +36,10 @@ const {
 /** The shape of `@stores/registry`'s entries, as far as this cares. */
 const REGISTRY = [
 	{ name: "talebox" },
-	{ name: "chunk", inline: ["note"] },
-	{ name: "kurji", inline: ["media"] },
-	{ name: "tavla" },
+	{ name: "chunk", prefix: "/app/chunk", inline: ["note"] },
+	{ name: "kurji", prefix: "/app/kurji", inline: ["media"] },
+	{ name: "tavla", prefix: "/app/tavla", inline: ["conversation"] },
+	{ name: "vreji", prefix: "/app/vreji" },
 ]
 
 const NOTE = "babab_dabab"
@@ -79,11 +83,33 @@ test("a node prefix is one quint before a dash, and the rest is the id", () => {
 	assert.equal(split_id(`-${NOTE}`), undefined)
 })
 
-test("the id's shape is its kind: two quints a note, four a media", () => {
-	assert.equal(kind_of(NOTE), "note")
-	assert.equal(kind_of(`north-${NOTE}`), "note")
-	assert.equal(kind_of(PHOTO), "media")
-	assert.equal(kind_of(`north-${PHOTO}`), "media")
+test("the shape narrows the kind — it no longer names one", () => {
+	// Two quints are a note's id *and* a conversation's: the shape cannot
+	// settle which, so both are candidates, in the order they are asked.
+	assert.deepEqual(kinds_of(NOTE, undefined, REGISTRY), ["note", "conversation"])
+	assert.deepEqual(kinds_of(`north-${NOTE}`, undefined, REGISTRY), ["note", "conversation"])
+	// Four are a media's and a message node's — and no entry renders a
+	// message, so the only candidate left standing is the media.
+	assert.deepEqual(kinds_of(PHOTO, undefined, REGISTRY), ["media"])
+	assert.deepEqual(kinds_of(`north-${PHOTO}`, undefined, REGISTRY), ["media"])
+	// The app a row came from settles it, whichever side of the collision.
+	assert.deepEqual(kinds_of(NOTE, "chunk", REGISTRY), ["note"])
+	assert.deepEqual(kinds_of(NOTE, "tavla", REGISTRY), ["conversation"])
+	assert.deepEqual(kinds_of(PHOTO, "kurji", REGISTRY), ["media"])
+	// …and an app that renders neither candidate settles to *none* rather
+	// than to a wrong kind: a message id on a tavla row is nobody's card.
+	assert.deepEqual(kinds_of(PHOTO, "tavla", REGISTRY), [])
+	assert.deepEqual(kinds_of(NOTE, "kurji", REGISTRY), [])
+	assert.deepEqual(
+		kinds_of(NOTE, "vreji", REGISTRY),
+		[],
+		"an app that renders no kind settles nothing",
+	)
+	assert.deepEqual(
+		kinds_of(NOTE, "nobody", REGISTRY),
+		["note", "conversation"],
+		"a hint no entry can be read is no hint: the candidates are tried",
+	)
 	for (const other of [
 		"babab",
 		"babab_dabab_dabab",
@@ -95,13 +121,27 @@ test("the id's shape is its kind: two quints a note, four a media", () => {
 		"",
 		undefined,
 	])
-		assert.equal(kind_of(other), undefined, String(other))
+		assert.deepEqual(kinds_of(other, undefined, REGISTRY), [], String(other))
+})
+
+test("a kind lands on its island's own page; a kind with no page keeps the link", () => {
+	// The base is the registry's `entry.prefix`, handed in, so the door shape
+	// is never re-derived here and the function stays import-free.
+	assert.equal(landing_of("note", NOTE, "/app/chunk"), `/app/chunk/well/${NOTE}`)
+	assert.equal(landing_of("conversation", NOTE, "/app/tavla"), `/app/tavla?c=${NOTE}`)
+	// No page for one media id — the bytes are the page (SHELL-4's second
+	// half, reported not built) — and no base, no landing.
+	assert.equal(landing_of("media", PHOTO, "/app/kurji"), undefined)
+	assert.equal(landing_of("conversation", NOTE, undefined), undefined)
 })
 
 test("the registry says who renders a kind; nobody means a plain link", () => {
 	assert.equal(island_of("note", REGISTRY)?.name, "chunk")
 	assert.equal(island_of("media", REGISTRY)?.name, "kurji")
-	assert.equal(island_of("conversation", REGISTRY), undefined)
+	assert.equal(island_of("conversation", REGISTRY)?.name, "tavla")
+	// A message node is nobody's: the kind exists (`kinds_of`'s shape) and no
+	// entry lists it, which is what keeps a message id a plain link.
+	assert.equal(island_of("message", REGISTRY), undefined)
 	assert.equal(island_of(undefined, REGISTRY), undefined)
 	assert.equal(island_of("note", []), undefined)
 })
@@ -169,16 +209,24 @@ test("an anchor resolves when its href is a universal link and its content is wo
 
 // ── the sweep, over a page that is just enough of the DOM ─────────────
 
-const anchor = (href, text, children = 0) => ({
-	isConnected: true,
-	childElementCount: children,
-	dataset: {},
-	textContent: text,
-	getAttribute: (k) => (k === "href" ? href : null),
-	replaceChildren() {
-		this.textContent = ""
-	},
-})
+const anchor = (href, text, children = 0) => {
+	// `href` moves: the sweep repoints a resolved anchor (`resolved`, SHELL-4)
+	const attrs = { href }
+	return {
+		isConnected: true,
+		childElementCount: children,
+		dataset: {},
+		attrs,
+		textContent: text,
+		getAttribute: (k) => (k === "href" ? attrs.href : null),
+		setAttribute(k, v) {
+			attrs[k] = v
+		},
+		replaceChildren() {
+			this.textContent = ""
+		},
+	}
+}
 /** `querySelectorAll("a[href]:not([data-resolve])")`, by hand */
 const page = (...anchors) => ({
 	querySelectorAll: () => anchors.filter((a) => !("resolve" in a.dataset)),
@@ -201,8 +249,16 @@ class FakeView {
 	static mounted = []
 	static destroyed = []
 	constructor({ target, props }) {
-		FakeView.mounted.push({ target, props })
+		this.target = target
+		this.handlers = {}
+		FakeView.mounted.push({ target, props, view: this })
 		this.$destroy = () => FakeView.destroyed.push(target)
+	}
+	$on(name, fn) {
+		this.handlers[name] = fn
+	}
+	emit(name, detail) {
+		this.handlers[name]?.({ detail })
 	}
 }
 
@@ -216,10 +272,24 @@ test("the sweep dresses each universal link once, keeps its words, and lets it g
 
 	assert.equal(FakeView.mounted.length, 1, "only the universal link with words")
 	assert.equal(FakeView.mounted[0].target, a)
-	assert.deepEqual(FakeView.mounted[0].props, { id: NOTE, text: "the plan", wrap: false })
+	assert.deepEqual(FakeView.mounted[0].props, {
+		id: NOTE,
+		text: "the plan",
+		wrap: false,
+		app: undefined,
+	})
 	assert.equal(a.textContent, "", "the anchor's own text made way; the view shows the same words")
 	assert.ok("resolve" in a.dataset, "marked, so the next sweep skips it")
 	assert.ok(!("resolve" in b.dataset) && !("resolve" in c.dataset))
+
+	// The resolution's landing is reported, and the row is repointed there:
+	// that is what keeps a resolved row in the shell (SHELL-4).
+	FakeView.mounted[0].view.emit("resolved", { href: `/app/chunk/well/${NOTE}` })
+	assert.equal(
+		a.getAttribute("href"),
+		`/app/chunk/well/${NOTE}`,
+		"a resolved link goes to its island's own page, not a document load of /x/",
+	)
 
 	// The page is watched for `{@html}` re-renders, subtree and all
 	assert.equal(observers.length, 1)
@@ -247,6 +317,16 @@ test("the sweep dresses each universal link once, keeps its words, and lets it g
 	assert.deepEqual(FakeView.destroyed, [a, d])
 })
 
+test("a row's app rides into the mount, so a colliding shape is settled", () => {
+	FakeView.mounted.length = FakeView.destroyed.length = observers.length = 0
+	const a = anchor(`/x/${NOTE}`, "the plan")
+	// What the overlay puts on a hit's anchor (`@utils/search`'s `hit().app`)
+	a.dataset.app = "tavla"
+	const action = resolve_links(page(a), FakeView, "https://north.example")
+	assert.equal(FakeView.mounted[0].props.app, "tavla")
+	action.destroy()
+})
+
 test("the inline loaders are the door's: provided once, read by name, nobody's is a link", () => {
 	assert.equal(INLINE.chunk, undefined, "nothing until a door provides")
 	const chunk = () => Promise.resolve({ Inline: () => {} })
@@ -268,4 +348,36 @@ test("the shared component dials no seam of its own", () => {
 	const src = readFileSync(new URL("../comps/Resolve.svelte", import.meta.url), "utf8")
 	assert.ok(!/\bimport\s*\(/.test(src), "Resolve.svelte has an import() — move it to the door")
 	assert.match(src, /INLINE/, "…and reads the door's loaders instead")
+})
+
+// ── the manifest and the seams are two files describing one set of views ──
+
+const here = fileURLToPath(new URL(".", import.meta.url))
+const registry = readFileSync(join(here, "../stores/registry.js"), "utf8")
+const apps = join(here, "../../apps")
+
+/** name → the kinds it declares inline, out of the manifest's text. */
+const declaring = Object.fromEntries(
+	[...registry.matchAll(/name:\s*"(\w+)",[\s\S]*?(?=\n\t\},)/g)]
+		.map((m) => [m[1], m[0].match(/\n\t\tinline:\s*\[([^\]]*)\]/g)])
+		.filter(([, kinds]) => kinds),
+)
+/** …and the islands whose seam exports an `Inline`. */
+const inliners = readdirSync(apps).filter((app) => {
+	const seam = join(apps, app, "island.js")
+	return existsSync(seam) && /export\s*\{[^}]*\bInline\b[^}]*\}/.test(readFileSync(seam, "utf8"))
+})
+
+test("the manifest declares the inline views (or this test is watching nothing)", () => {
+	assert.deepEqual(Object.keys(declaring).sort(), ["chunk", "kurji", "tavla"])
+})
+
+/**
+ * A declared `inline` kind with no `Inline` export is a kind that resolves to
+ * a link nobody meant it to: the registry says who renders it and the seam
+ * says nothing, so the shape is a plain link with no complaint. The same
+ * drift `search.test.js` holds for `search:`.
+ */
+test("every island that renders a kind inline exports one from its seam", () => {
+	assert.deepEqual(inliners.sort(), Object.keys(declaring).sort())
 })

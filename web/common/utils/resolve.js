@@ -1,16 +1,28 @@
 /**
  * Universal links, resolved on the client — the pure half of
  * `@comps/Resolve.svelte` (docs/ui/plan.md, "Resolve"): what a `/x/{id}`
- * href is, which kind of resource the id's *shape* names, which island the
- * registry says renders that kind, the one bound the whole resolution lives
- * under, and the sweep that dresses the links in a rendered note.
+ * href is, which kinds the id's *shape* allows, which island the registry
+ * says renders each, where a kind lands when it is opened, the one bound
+ * the whole resolution lives under, and the sweep that dresses the links.
  *
- * The kind is the id's shape and nothing else, because that is the one
- * thing every door agrees on without asking: chunk mints `Proquint<u32>`
- * (two quints, `babab_dabab`) and media `Proquint<u64>` (four), and a
- * federated id carries its node's one quint before a dash
- * (`north-babab_dabab`, `talebox/src/web/plane.rs`). Phase 1 is local:
- * the fetch is this box's, and another box's absolute link stays a link —
+ * **The id's shape narrows the kind; it no longer *is* the kind.** It used
+ * to be: chunk minted `Proquint<u32>` (two quints, `babab_dabab`) and media
+ * `Proquint<u64>` (four), so the quints were the kind. Tavla mints
+ * conversation ids the same two quints (`conversation::u32_to_proquint`) and
+ * its message node keys are four, so a two-quint id is a note *or* a chat
+ * and a four-quint id a media *or* a message. So [`kinds_of`] returns the
+ * kinds a shape allows in the order to try — the one the `app` a row came
+ * from lists first when there is one (`@utils/search`'s hit carries it) —
+ * and `Resolve.svelte` asks them in turn, keeping the first that says ready.
+ * That is the client's half of the door's ask-in-turn
+ * (`slepau/talebox/src/web/resolve.rs`), which survives the collision
+ * because it asks every kind; a link nothing settles stays a plain
+ * `/x/{id}` and the door decides, honestly (the owner's 404 beats a wrong
+ * page).
+ *
+ * A federated id carries its node's one quint before a dash
+ * (`north-babab_dabab`, `talebox/src/web/plane.rs`). Phase 1 is local: the
+ * fetch is this box's, and another box's absolute link stays a link —
  * prefix routing and page 307s retired with C4, so the only 307 a door
  * sends is a blob's, to one of its holders.
  *
@@ -33,8 +45,15 @@ export const RESOLVE_MS = 8000
 
 /** `(?:_?[alphabet]{5})+` — one or more quints; the node's name is one. */
 const PROQUINT = new RegExp(`^${process.env.REGEX_PROQUINT}$`)
-/** A note is chunk's `Proquint<u32>`, a media is media's `Proquint<u64>`. */
-const KINDS = { 2: "note", 4: "media" }
+/**
+ * The kinds an id's *shape* allows, in the order they are tried. Two quints
+ * are a note's id and a conversation's; four a media's and a message node's.
+ * The shape narrows — only the record's owner (the ask) or the island a row
+ * came from (the `app`) settles which. A message node has no renderer yet
+ * (`@stores/registry` lists none), which is why a candidate is only a
+ * candidate: `kinds_of` drops the kinds nobody lists.
+ */
+const CANDIDATES = { 2: ["note", "conversation"], 4: ["media", "message"] }
 
 /** `/x/{id}` for an id. */
 export const x_href = (id) => `${X}${id}`
@@ -79,11 +98,44 @@ export function parse_x(href, origin) {
 	return split_id(path) ? path : undefined
 }
 
-/** The kind an id's shape names — `note`, `media` — or nothing. */
-export function kind_of(full) {
+/**
+ * The kinds to try for `full`, in order. With an `app` — the island a search
+ * row came from — only the kinds that island renders *and* the shape allows,
+ * and an island that renders neither candidate settles to none (a tavla row
+ * on a four-quint id is a message tavla does not render, so the link
+ * stands). Without one, every candidate some entry lists, in shape order. An
+ * id whose shape names nothing, or a kind nobody lists, is no kind at all —
+ * a plain link.
+ */
+export function kinds_of(full, app, registry) {
 	const parts = split_id(full)
-	if (!parts) return undefined
-	return KINDS[parts.id.split("_").length]
+	const shape = CANDIDATES[parts?.id.split("_").length] ?? []
+	const entry = app ? registry.find((e) => e.name === app) : undefined
+	if (entry) return shape.filter((kind) => entry.inline?.includes(kind))
+	return shape.filter((kind) => island_of(kind, registry))
+}
+
+/**
+ * Where a kind *lands* when it is opened rather than shown in place: the
+ * shell's own route for one record — chunk's well, tavla's room, which
+ * `apps/tavla/lib/link.js::room_href` is the one spelling of. `base` is the
+ * island's route space in the shell (`@stores/registry`'s `entry.prefix`,
+ * `island_prefix`), handed in rather than imported so this file stays
+ * module-free — `node --test` reads it (resolve.test.js) and cannot resolve
+ * the bundler's aliases. Nothing for a kind no island has a page for:
+ * media's bytes are the page (SHELL-4's second half, reported not built), so
+ * a media link keeps the universal href. This is what keeps a resolved row
+ * *in the shell* (SHELL-4's first half): `/app/chunk/well/{id}` and
+ * `/app/tavla?c={id}` are paths the shell's delegator swaps in place instead
+ * of loading a document. The *shell's* only, and its caller says so: on a
+ * standalone door the same `/x/{id}` is a page a guest may read, where
+ * `/app/…` would be a login wall.
+ */
+export function landing_of(kind, id, base) {
+	if (!base) return undefined
+	if (kind === "note") return `${base}/well/${id}`
+	if (kind === "conversation") return `${base}?c=${id}`
+	return undefined
 }
 
 /** The registry entry whose `inline` lists `kind`, or nothing (a plain link). */
@@ -162,6 +214,16 @@ export const resolvable = (href, childElementCount, origin) =>
  * `use:resolve_links={Resolve}`), also after `{@html}` re-renders: the live
  * preview re-injects the note on every change.
  *
+ * **The overlay's rows come through here too** (docs/ui/plan.md §Owed,
+ * SHELL-4): a search hit is an `<a href="/x/{id}">`, and dressing it is the
+ * *same* mechanism as dressing a note's links — one rule, not a second
+ * resolver. What that buys is the row staying in the shell: the mounted
+ * `Resolve` reports where the id lands (`$on("resolved")`) and the anchor is
+ * repointed there, so the shell's own delegator swaps the island instead of
+ * the browser loading `/x/{id}` as a document. A row whose resolution fell
+ * back, or a kind with no page, keeps the universal href — exactly the link
+ * it was.
+ *
  * The anchor stays — it is the click, the middle-click and the words — and
  * the view is mounted *inside* it, in place of its text: under `{@html}`
  * Svelte owns the nodes it injected, and an anchor swapped out from under
@@ -185,7 +247,15 @@ export function resolve_links(node, Component, origin = globalThis.location?.ori
 			a.dataset.resolve = ""
 			const text = a.textContent
 			a.replaceChildren()
-			roots.set(a, new Component({ target: a, props: { id, text, wrap: false } }))
+			const view = new Component({
+				target: a,
+				props: { id, text, wrap: false, app: a.dataset.app },
+			})
+			// `resolved` is the resolution's other half (SHELL-4): where the id
+			// lands, once a kind won. Repointing the anchor is what keeps a
+			// resolved row — and a resolved link in a note — inside the shell.
+			view.$on?.("resolved", (e) => a.setAttribute("href", e.detail.href))
+			roots.set(a, view)
 		}
 	}
 	sweep()

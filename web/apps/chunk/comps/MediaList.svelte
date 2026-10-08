@@ -177,6 +177,7 @@
 
 	// ── the cells: measured, never guessed ──────────────────────────────
 	let gw = 0;
+	let file;
 	let find;
 	/** The tile a thumb wants: bigger under a finger that is aiming at it. */
 	$: cell_px = gw < 480 ? 96 : 112;
@@ -263,13 +264,19 @@
 				<Media media={item} query={poster_q_box(item, cell, cell)} sizes="{cell}px" grid />
 			</div>
 		{/each}
-		{#if !items.length && !asking}
+		{#if !items.length && !asking && asked}
 			<p class="empty">{empty_line(query, said)}</p>
+		{/if}
+		{#if !asked}
+			<p class="empty"><Loading size="2em" /></p>
 		{/if}
 	</div>
 
 	<footer class="acts">
-		<span class="hint">{items.length} shown</span>
+		<!-- The door's own sentence, wherever it came from: a refusal at the
+		     bottom of a full grid is still a refusal, and silence is the one
+		     thing it may never be. -->
+		<span class="hint" class:bad={!!said}>{said || `${items.length} shown`}</span>
 		<button class="quiet" on:click={on_close}>Cancel</button>
 		<button class="insert" disabled={!selected.length} on:click={() => on_insert?.(selected)}>
 			Insert{selected.length ? ` ${selected.length}` : ""}
@@ -380,10 +387,6 @@
 		border-radius: 6px;
 		background: var(--background-alt);
 	}
-	.tiles :global(img) {
-		width: 100%;
-		height: 100%;
-	}
 	/* Where the keyboard is: the house's focus ring, over whichever of the
 	   selection's two rings the tile already wears. */
 	.tile:focus-visible {
@@ -406,6 +409,9 @@
 		flex: 1;
 		font-size: 0.85em;
 		color: var(--text-muted);
+	}
+	.hint.bad {
+		color: var(--tone-bad);
 	}
 	.acts button {
 		margin: 0;

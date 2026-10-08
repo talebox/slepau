@@ -14,6 +14,13 @@
 	 * left behind either: the message goes without it and the tray says what it
 	 * went without.
 	 *
+	 * **What a paste is, is the household rule's** (`common/clipboard.js`, asked
+	 * in `on_paste` with the chat's own guard, `lib/attach.js`'s `CHAT_BUDGET`):
+	 * a file joins the tray, a path list is the shell's to read, a text too long
+	 * for a chat becomes a record whose chip is the message, a text that fits is
+	 * left to the browser's own paste, and a path this screen cannot read is
+	 * said once — never the silent nothing a file-manager copy used to be.
+	 *
 	 * Leaving a chat blanks the composer — the words and the tray belong to the
 	 * chat they were typed in — which is what `drop()`, the App's handle on this
 	 * component, is for.
@@ -32,7 +39,10 @@
 		unattach,
 		uploading,
 	} from "./store.js"
-	import { left_behind, sendable } from "./lib/attach.js"
+	import { left_behind, pasted, pasted_file, sendable, give_back } from "./lib/attach.js"
+	import { NOTICE, read_clipboard, read_pasted } from "/common/clipboard.js"
+	import { read_path } from "@stores/bridge"
+	import notifications from "@stores/notifications"
 	import { autogrow } from "./lib/autogrow.js"
 	import { sends_on_enter } from "./lib/env.js"
 	import { face_of } from "./lib/rooms.js"
@@ -86,12 +96,45 @@
 		e.target.value = ""
 	}
 
+	/**
+	 * **A paste, through the one rule** (`common/clipboard.js`). A picture — or
+	 * any file — is the tray's. A **path list** is the shell's to read (a
+	 * browser page has no such power, and the rule says so once instead of
+	 * nothing). A **text too long for a chat** becomes a record, and the chip is
+	 * the message: the words are *not* also typed into the bubble, because the
+	 * model can ask the file for its contents and a bubble that swallows a
+	 * document is not a chat. A text that fits is the message: it is left to the
+	 * browser's own paste (never `preventDefault`ed here).
+	 */
 	function on_paste(e) {
-		const files = [...(e.clipboardData?.files || [])]
-		if (!files.length) return
-		// A pasted picture is the message; the text it came with is not.
+		const call = pasted(read_clipboard(e.clipboardData), {
+			can_read_paths: !!read_path,
+		})
+		if (!call || call.action === "words") return
 		e.preventDefault()
-		on_files(files)
+		if (call.action === "say") return notifications.add(NOTICE[call.why])
+		if (call.action === "insert") return void attach_words(call.text)
+		if (call.paths.length) return void attach_paths(call.paths)
+		on_files(call.files)
+	}
+
+	/** **A long paste is a record and the chip is the message.** The words are
+	 *  not also typed into the bubble, and they are not lost either: if the door
+	 *  refuses the record they come back to the box (`give_back`) — the paste
+	 *  was the person's, and a chip is not a substitute for their words. */
+	async function attach_words(words) {
+		const chips = await attach([pasted_file(words)])
+		const back = give_back(words, chips)
+		if (back) input = input ? `${input}\n${back}` : back
+	}
+
+	/** A pasted path list: only a shell may read one (`@stores/bridge`'s
+	 *  `read_path`), what it refuses is the door's own sentence said once, and
+	 *  what landed joins the tray like any other pick. */
+	async function attach_paths(paths) {
+		const { files, said } = await read_pasted(paths, read_path)
+		if (said) notifications.addError(said)
+		if (files.length) on_files(files)
 	}
 
 	async function submit() {

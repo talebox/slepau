@@ -11,6 +11,13 @@
 		marks,
 	} from "../store";
 	import notifications from "/common/stores/notifications";
+	import { read_path } from "@stores/bridge";
+	import {
+		NOTICE,
+		decide,
+		read_clipboard,
+		read_pasted,
+	} from "/common/clipboard.js";
 	import { bodyToHtml, bodyTransform, mdToHtml } from "@utils/formatting";
 	import { diagrams } from "@utils/diagrams";
 	import { resolve_links } from "@utils/resolve";
@@ -810,40 +817,76 @@
 			}
 		}
 	}
+	/**
+	 * **A paste, through the one rule** (`common/clipboard.js`). The file-manager
+	 * copy — a `text/uri-list` of paths, which `clipboardData.files` never
+	 * carries — used to land in silence here; now files go to the upload door,
+	 * a path list the shell can read goes the same way, words over the budget
+	 * become a record first, words that fit are left to the browser's own
+	 * paste, and a path a browser can only refuse is **said**. The rule answers
+	 * `words` for anything that should just be typed, and a screen must not
+	 * `preventDefault` those: the browser's paste is the paste.
+	 */
 	function paste(e) {
 		if (!may_write) return;
-		let clip = e.clipboardData || window.clipboardData; // DataTransfer
-		if (clip?.files?.length) {
-			e.preventDefault();
-			// The container catches a paste that bubbles out of either door's
-			// control (`on:paste` below); the raw textarea's own binding sees
-			// it first and stops it, so one paste is one insert, never two.
-			e.stopPropagation?.();
-			add_media_from_files([...clip.files]);
-		}
+		const call = decide({
+			clip: read_clipboard(e.clipboardData || window.clipboardData),
+			budget: INSERT_BUDGET,
+			can_read_paths: !!read_path,
+		});
+		if (!call || call.action === "words") return;
+		e.preventDefault();
+		// The container catches a paste that bubbles out of either door's
+		// control (`on:paste` below); the raw textarea's own binding sees
+		// it first and stops it, so one paste is one insert, never two.
+		e.stopPropagation?.();
+		land(call);
+	}
+	/** The file over-the-guard words become (`common/clipboard.js`'s `PASTED`):
+	 *  a `.txt` record whose own rendering, the words being over budget, is the
+	 *  named link — where a spreadsheet too big for a note lands too. */
+	const pasted_file = ({ text, file }) =>
+		new File([text], file.name, { type: file.type });
+	/** A pasted path list: **only a shell may read one** (`@stores/bridge`'s
+	 *  `read_path`; a browser page has no such power, and the rule says so
+	 *  instead), and what it refuses is the door's own sentence, said once —
+	 *  the paths that did land still land. */
+	async function add_media_from_paths(paths) {
+		const { files, said } = await read_pasted(paths, read_path);
+		if (said) notifications.addError(said);
+		if (files.length) await add_media_from_files(files);
+	}
+	/** What a decision that is not `words` does — the paste's and the drop's
+	 *  one road, so the two doors cannot drift apart. */
+	function land(call) {
+		if (call.action === "say") return notifications.add(NOTICE[call.why]);
+		if (call.action === "insert") return add_media_from_files([pasted_file(call)]);
+		if (call.paths.length) return add_media_from_paths(call.paths);
+		return add_media_from_files(call.files);
 	}
 	function dragover(ev) {
 		// Prevent default behavior (Prevent file from being opened)
 		ev.preventDefault();
 	}
 	function drop(ev) {
-		// Prevent default behavior (Prevent file from being opened)
+		// Prevent default behavior (Prevent file from being opened) — before the
+		// reader's own fence, so a note they may not write is not a navigation to
+		// the file they dropped on it.
 		ev.preventDefault();
-
 		if (!may_write) return;
-
-		let files = [];
-
-		if (ev.dataTransfer.items) {
-			// Use DataTransferItemList interface to access the file(s)
-			files = [...ev.dataTransfer.items]
-				.filter((v) => v.kind === "file")
-				.map((v) => v.getAsFile());
-		} else {
-			// Use DataTransfer interface to access the file(s)
-			files = [...ev.dataTransfer.files];
-		}
-		add_media_from_files(files);
+		// The same rule the paste asks (`paste` above). A drop's own
+		// `DataTransfer` carries the files themselves, and a folder is not
+		// walked here (it never was — a folder's structure is `drop_paths.js`'s,
+		// kurji's). A dropped text is decided like a pasted one, except that the
+		// drop's own default is always prevented: it is a navigation when the
+		// thing dropped is a link, and an insertion nowhere near a caret.
+		const call = decide({
+			clip: read_clipboard(ev.dataTransfer),
+			budget: INSERT_BUDGET,
+			can_read_paths: !!read_path,
+		});
+		if (!call || call.action === "words") return;
+		land(call);
 	}
 	// let showing_details = false;
 	let showing_table = false;

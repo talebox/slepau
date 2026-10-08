@@ -661,7 +661,10 @@ test("a new chat's screen carries no sentence, and needs no name", () => {
 test("a send says what it left behind, and never holds the words for a file", () => {
 	// The composer's own (`Composer.svelte`): the words and the tray are one
 	// component's, with `sendable` (`lib/attach.js`) the one guard over both.
-	assert.match(composer, /import \{ left_behind, sendable \} from "\.\/lib\/attach\.js"/)
+	// What a paste *is* comes from the same file (`pasted`, and the household
+	// rule behind it), so a long paste and a file cannot drift apart.
+	assert.match(composer, /import \{[^}]*left_behind[^}]*sendable[^}]*\} from "\.\/lib\/attach\.js"/)
+	assert.match(composer, /pasted\(read_clipboard\(e\.clipboardData\)/)
 	assert.match(composer, /const left = left_behind\(\$attachments\)/)
 	assert.match(composer, /Sent without \{tray_note\.join\(", "\)\}/)
 	assert.match(composer, /disabled=\{!can_send\}/, "the mark reads the one guard")

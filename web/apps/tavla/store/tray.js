@@ -26,7 +26,9 @@ export const uploading = derived(attachments, ($files) =>
 	$files.some((f) => f.state === "sending"),
 )
 
-/** Pick, paste or drop files in — each starts uploading right away. */
+/** Pick, paste or drop files in — each starts uploading right away.
+ *  Resolves with this add's own chips (`lib/attach.js`'s `add`), which is how
+ *  a caller that pasted words knows whether they landed (`give_back`). */
 export function attach(files) {
 	return tray.add(files)
 }

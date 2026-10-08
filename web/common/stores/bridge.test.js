@@ -11,6 +11,8 @@ import {
 	pending$,
 	pending_default,
 	make_socket,
+	make_path_reader,
+	read_path,
 	fetch as bridge_fetch,
 	family_info,
 	families,
@@ -132,7 +134,7 @@ test("normalize_pending keeps only what it recognizes", () => {
 	assert.equal(normalize_pending({ synced_at: 10 }).synced_at, 10)
 })
 
-test("is_pending matches a resource and anything under it", () => {
+	test("is_pending matches a resource and anything under it", () => {
 	const state = normalize_pending({
 		resources: ["chunks/babab_dabab/value", "chunks/kabab_dabab"],
 	})
@@ -142,4 +144,69 @@ test("is_pending matches a resource and anything under it", () => {
 	assert.equal(is_pending(state, "chunks/babab"), false, "not a path boundary")
 	assert.equal(is_pending(state, ""), false)
 	assert.equal(is_pending(undefined, "chunks/babab_dabab"), false)
+})
+
+test("a browser is offered no read-a-path door — that power is the shell's", async () => {
+	// A page that could read a path on this machine would be a hole, not a
+	// feature: `read_path` is `undefined` here so a caller can tell, and never
+	// a stub that resolves nothing.
+	assert.equal(read_path, undefined)
+	// The injectable seam refuses too, in a sentence, so a wiring site that
+	// skipped the check still gets told
+	await assert.rejects(make_path_reader()("/tmp/a.txt"), (e) => e instanceof Error)
+})
+
+test("a path a shell read arrives as the real File the upload door takes", async () => {
+	// Bytes, not characters: the base64 is decoded here, once
+	const bytes = new TextEncoder().encode("héllo → there")
+	let asked
+	const fake = {
+		read_path: (path) => {
+			asked = path
+			return Promise.resolve({
+				name: "note.txt",
+				type: "text/plain",
+				size: bytes.length,
+				bytes: Buffer.from(bytes).toString("base64"),
+			})
+		},
+	}
+	const file = await make_path_reader(fake)("/tmp/note.txt")
+	assert.equal(asked, "/tmp/note.txt")
+	assert.equal(file.name, "note.txt")
+	assert.equal(file.type, "text/plain")
+	assert.equal(file.size, bytes.length)
+	assert.equal(await file.text(), "héllo → there")
+})
+
+test("a shell's refusal is its own sentence, and nothing resolves behind it", async () => {
+	const reason = "'/tmp/nope.png' is a folder — paste the files inside it"
+	let landed
+	await assert.rejects(
+		make_path_reader({ read_path: () => Promise.reject(reason) })("/tmp/nope.png").then(
+			(f) => (landed = f)
+		),
+		(e) => e === reason
+	)
+	assert.equal(landed, undefined, "a refusal must not also produce a File")
+})
+
+test("a payload that isn't the promised shape is refused, never built into a File", async () => {
+	const garbage = [
+		{ name: "a.txt", type: "text/plain", size: 4 }, // no bytes at all
+		{ name: 7, bytes: "aGk=" }, // a name that isn't one
+		{ name: "", bytes: "aGk=" },
+		{ name: "a.txt", bytes: "not base64!!" },
+		null,
+	]
+	for (const bad of garbage) {
+		await assert.rejects(
+			make_path_reader({ read_path: () => Promise.resolve(bad) })("/tmp/a.txt"),
+			(e) =>
+				e instanceof Error &&
+				/a path read/.test(e.message) &&
+				e.message.includes(JSON.stringify(bad ?? null).slice(0, 40)),
+			`${JSON.stringify(bad)} must not become a File`
+		)
+	}
 })

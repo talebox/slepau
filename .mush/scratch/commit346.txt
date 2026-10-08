@@ -1,0 +1,36 @@
+tavla: a chip waits out a thumbnail kurji is still building
+
+The composer's tray drew two chips with no picture while the box was
+answering the chip's thumbnail ask `202 Accepted` + `Retry-After: 2`
+(`slepau/kurji/src/ends.rs::building_response` — a *cold derive*).
+`FileChips.svelte` asked with `<img src={thumb_url(...)} on:error=
+{no_picture}>`, and an `<img>` cannot read a status: "building, come back"
+arrived as the same `error` as "no such thumbnail", and `no_picture` dropped
+the picture for the life of the component. A reload asked again (a warm
+build now answers `200`), which is why it was only sometimes.
+
+The chip now asks the door *why*, with one shared rule —
+`web/common/utils/derives.js::ask_derive`, pure and DOM-free, cells in
+`common/utils/derives.test.js`, modelled on kurji's `attic.js::thumb_probe`
+but not importing across the island (`web/lint_islands.js`). A `202` tells
+`on_state("building")` (a wait is visible), the ask comes back after the
+door's own `Retry-After` (`retry_wait_ms`), and it is bounded in asks and in
+clock (`DERIVE_PROBES`/`DERIVE_BUDGET_MS`). `ready` paints the bytes the ask
+already fetched (a blob url, so the element never asks twice); `no-picture`
+(a real `204`/`404`, or a build that outlasted the budget) and `failed` drop
+the picture exactly as before; `stopped` is a caller that left.
+
+`FileChips.svelte`: a chip being asked is taken out (`asking`) so the
+browser's torn-image mark never shows; one the box is building wears the
+tray's own spinner (`waiting`) — a mark, not a word (`docs/tavla.md`); and a
+landed build paints (`shown`). The existing `sending`/`error`/✕/`editable`
+states are untouched.
+
+`lib/media.js`'s "a message that renders never queues a cold build" is made
+honest for the tray: a chip asks the record's key the moment the upload
+lands, before the ingest's own background pre-warm has built it. The chip's
+"A chip is never a broken image" is now true.
+
+Not touched, and reported instead: `MediaBand.svelte`'s transcript pictures
+(the same `on:error={no_picture}` at lines 135–147), kurji's own probes
+(`attic.js::thumb_probe`, `Media.svelte`'s `on_error` loop), and the box.

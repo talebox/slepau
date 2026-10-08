@@ -396,8 +396,10 @@ stack under it.
 
 `run.html` (the node's download page) offers every kind the head
 carries; the installed app reads the same `/release/latest` and shows a
-quiet line when its own version is behind, linking the APK on a phone
-and the exact-triple bundle on a desktop. Installing what lands stays
+quiet line when its own version is behind, linking the exact-triple
+bundle on a desktop and, on a phone, the node's own `run.html` in the
+system browser — the APK over a `download` the app's webview cannot save
+(`web/common/utils/update_offer.js`). Installing what lands stays
 the member's step — nothing self-installs except the node, whose
 supervisor owns that contract above. Every lane's nginx proxies
 `/release/` to the node's own door (`[front].release` in

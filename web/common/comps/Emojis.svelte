@@ -27,6 +27,14 @@
 	/** Closes the picker. Omitted on the emojis page, which *is* the picker —
 	 *  there the close is the browser's and no button pretends otherwise. */
 	export let on_close = undefined;
+	/** **The editor's own X is standing in this sheet's top-right corner** — a
+	 *  finger, on the editor's takeover door (`Edit.svelte`'s `editor_close`).
+	 *  Then this picker draws no × of its own and leaves the corner to it: the
+	 *  picker's `.bar` pads the corner clear, and the editor's X closes this
+	 *  sheet first (its `close` asks `all_off`). On a desk, and on the
+	 *  `/edit/{id}` route (where the editor has no X), this stays false and
+	 *  the picker keeps its own close. */
+	export let editor_close = false;
 	/** One screen of search hits; the mounts differ here alone. */
 	export let max = 100;
 
@@ -92,7 +100,7 @@
 
 <Modal {on_close} full>
 	<div class="picker">
-		<div class="bar">
+		<div class="bar" class:corner={editor_close}>
 			<input
 				bind:this={search_input}
 				bind:value={filter}
@@ -102,7 +110,7 @@
 				autocomplete="off"
 				autocapitalize="off"
 				spellcheck="false" />
-			{#if on_close}
+			{#if on_close && !editor_close}
 				<button type="button" class="close" aria-label="Close" on:click={on_close}
 					>×</button
 				>
@@ -162,6 +170,13 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
+	}
+	/* **The corner the editor's X owns** (`editor_close`): the bar's own
+	   content stops short of it, so neither the field nor anything else sits
+	   under the X. The X is a square off the screen's own edge
+	   (`--button-icon-size`), which is what fits here. */
+	.bar.corner {
+		padding-right: var(--button-icon-size);
 	}
 	.bar input {
 		flex: 1;

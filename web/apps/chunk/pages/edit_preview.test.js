@@ -1098,23 +1098,28 @@ test("the history panel wears the pointer's pose, and re-poses on a flip", async
 })
 
 /**
- * **A panel is not a page.** `History` is one listing behind two doors, and
- * the page on `/history/:id` scrolls under the island's chrome: `padding-bottom:
- * 40vh` is room for that chrome to scroll past, and the `100vw` notch
- * arithmetic measures the centred column's lean from the viewport's edge.
- * Neither is true of the editor's panel — a plate that stands off the edge and
- * never scrolls past anything — so `embedded` drops both; a finger's panel *is*
- * the screen, so there the page's own arithmetic is right again (and the notch
- * and gesture bar are real). The route door keeps every bit of it.
+ * **A panel is not a page, and a guest does not pad the plate.** `History` is
+ * one listing behind two doors, and the page on `/history/:id` scrolls under
+ * the island's chrome: `padding-bottom: 40vh` is room for that chrome to
+ * scroll past, and the `100vw` notch arithmetic measures the centred column's
+ * lean from the viewport's edge. Neither is true of the editor's panel — a
+ * plate that stands off the edge and never scrolls past anything, whose own
+ * padding is already the margin every row wants — so `embedded` drops both and
+ * adds no padding of its own (owner, 2026-10-08: *its container is really
+ * chunky … both the popup's padding and its own*). A finger's panel *is* the
+ * screen, so there the page's own arithmetic is right again and the sheet owes
+ * the phone's insets. The route door keeps every bit of it.
  */
-test("the embedded listing drops the page's own arithmetic, keeping it on a finger", () => {
+test("the embedded listing adds no padding of its own to the plate", () => {
 	const src = readFileSync(new URL("./History.svelte", import.meta.url), "utf8")
 	const block = (at) => src.slice(at, src.indexOf("}", at) + 1)
 	const embedded = block(src.indexOf(".history.embedded {"))
 	assert.ok(embedded.length > 1, "there is an embedded variant")
 	assert.ok(!/40vh/.test(embedded), "the plate carries no page-bottom air")
-	assert.match(embedded, /padding-bottom:/, "it still says its own bottom")
-	assert.match(embedded, /--notch-inset:/, "and its own notch arithmetic")
+	assert.match(embedded, /padding-top: 0/, "it adds no top padding to the plate")
+	assert.match(embedded, /padding-inline: 0/, "nor a side margin")
+	assert.match(embedded, /padding-bottom: 0/, "nor a bottom one")
+	assert.match(embedded, /--notch-inset:/, "but keeps its own notch arithmetic")
 	assert.match(embedded, /overflow-y:\s*auto/, "the listing owns its scroller")
 	const coarse = src.slice(src.indexOf("@media (pointer: coarse)"))
 	assert.match(

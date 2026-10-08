@@ -427,9 +427,10 @@
 	 *
 	 * `/history/:id` stays a route — the trash links to it for a note whose
 	 * editor is not open (`pages/Trash.svelte`) — and `History`'s `embedded`
-	 * is the whole difference between the two doors: here the back arrow
-	 * closes the panel and there is no "Open the note", because you never
-	 * left it.
+	 * is the whole difference between the two doors: here the panel draws no
+	 * arrow of its own and offers no "Open the note", because you never left
+	 * it. The way out is the editor's own: its X, which stands above this
+	 * panel, and the wash beside the plate on a desk.
 	 *
 	 * The history rail button opens the house dialog (`Modal`): a finger gets
 	 * the screen (`Modal`'s `full`), a desk a plate hung off the left edge over
@@ -889,6 +890,17 @@
 	let showing_emojis = false;
 	let showing_media = false;
 	/**
+	 * **Does the editor's own X own the top-right corner?** On a finger this X
+	 * stands above whichever surface the editor pulls up — the pickers and the
+	 * history panel (`close` asks `all_off` first, so a tap there puts the
+	 * layer away and leaves the note: the double duty). A desk's plate never
+	 * reaches the corner, so nothing reserves it there and the pickers' own ×
+	 * (and their wash) stay the way out. `!id` is the takeover door the X lives
+	 * behind: on the `/edit/{id}` route there is no X, so a picker keeps a
+	 * close of its own.
+	 */
+	$: editor_close = $is_touch$ && !id;
+	/**
 	 * Is the note's history panel up? Nothing leaves the editor for it
 	 * (`open_history`), so it is the editor's own state and not a route.
 	 */
@@ -1136,18 +1148,16 @@
 			     (`Modal`'s `full`), a desk a plate hung off the left edge over the
 			     wash — and the note stays open behind it, with its editor's words and
 			     its editor's timer (`open_history`). `History` is the same component
-			     `/history/:id` mounts — `embedded` is the difference. The pose is
-			     the pointer's (`is_touch$`), never the width. -->
+			     `/history/:id` mounts — `embedded` is the difference: no arrow of its
+			     own and no "Open the note", since the editor's X, or its wash, is
+			     already the way out. The pose is the pointer's (`is_touch$`), never
+			     the width. -->
 			<Modal
 				full={$is_touch$}
 				left={!$is_touch$}
 				on_close={() => (showing_history = false)}
 			>
-				<History
-					id={_id}
-					embedded
-					on:close={() => (showing_history = false)}
-				/>
+				<History id={_id} embedded {editor_close} />
 			</Modal>
 		{/if}
 
@@ -1203,6 +1213,7 @@
 					showing_emojis = false;
 				}}
 				on_close={() => (showing_emojis = false)}
+				{editor_close}
 			/>
 		{/if}
 		{#if showing_table}
@@ -1217,6 +1228,7 @@
 			     note — the chosen records through `add_media_from_selected`, and an
 			     upload through the one batch door. -->
 			<MediaPicker
+				{editor_close}
 				on_insert={(items) => {
 					add_media_from_selected(items);
 					showing_media = false;
@@ -1308,6 +1320,19 @@
 		top: 0;
 		right: 0;
 		border-radius: 0 0 0 24px;
+	}
+	/* **A finger's X stands above what it closes.** On a coarse pointer the
+	   pickers *are* the screen (`Modal`'s `full`) and, mounted after the X in
+	   this container, paint over it; `z-index` lifts the X back, so it is the
+	   close with the double duty (`close` drops the open layer first,
+	   `all_off`). They reserve the corner for it in their own heads
+	   (`editor_close`, passed to each). The history dialog is mounted *before*
+	   the X, so it never covers it, and a desk's plates never reach the corner
+	   — their own ×, or the wash, is the way out there. */
+	@media (pointer: coarse) {
+		.close {
+			z-index: 3;
+		}
 	}
 	.preview-btn {
 		right: 0;

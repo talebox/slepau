@@ -20,13 +20,15 @@
 	 * trash links to it for a note whose editor is not open
 	 * (`pages/Trash.svelte`) — and the editor opens this same component in the
 	 * house dialog (`pages/Edit.svelte`'s `open_history`: a left plate on a
-	 * desk, the screen on a finger). That is `embedded`: the back arrow closes
-	 * the dialog instead of walking the browser's history, "Open the note" is
-	 * not offered (you never left it), and the page's own bottom air and notch
-	 * arithmetic give way to the plate's (the `.history.embedded` rules below).
+	 * desk, the screen on a finger). That is `embedded`: the panel draws no
+	 * arrow of its own (the editor's own X, or its wash, puts it away —
+	 * `Edit.svelte`'s `editor_close`), "Open the note" is not offered (you never
+	 * left it), and the page's own bottom air, serration pad and notch
+	 * arithmetic give way to the plate's (the `.history.embedded` rules below),
+	 * which already pads — so on a desk the guest adds none of its own, and on
+	 * a finger, where the surface *is* the screen, it owes the phone's insets.
 	 */
 	import { slide } from "svelte/transition";
-	import { createEventDispatcher } from "svelte";
 	import { actions, db, editing_id$ } from "../store";
 	import { fetchE } from "@utils/network";
 	import { bytes_to_pretty } from "@utils/utils";
@@ -48,14 +50,18 @@
 	export let id;
 	/**
 	 * Is this the editor's panel rather than the `/history/:id` screen? Two
-	 * differences are in the markup: the back arrow (it closes the panel) and
-	 * "Open the note" (there is nothing to open — you are in it). A third is in
-	 * the styles below: the plate is not the page, so it wears the
-	 * `.history.embedded` variant instead of the page's bottom air and notch
-	 * arithmetic.
+	 * differences are in the markup: the arrow and "Open the note" are the
+	 * *route's* (only a route has somewhere to go back to, or a note to open),
+	 * so both are gone here — the editor's own X, or its wash, is the way out.
+	 * A third is in the styles below: the plate is not the page, so it wears
+	 * the `.history.embedded` variant instead of the page's bottom air,
+	 * serration pad and notch arithmetic.
 	 */
 	export let embedded = false;
-	const dispatch = createEventDispatcher();
+	/** **The editor's own X is standing in the top-right corner** (a finger, on
+	 *  the takeover door — `Edit.svelte`'s `editor_close`). The head keeps the
+	 *  corner clear for it; the panel draws no close of its own either way. */
+	export let editor_close = false;
 
 	const user$ = db.subscribeToUser();
 	$: me = $user$?.user;
@@ -173,21 +179,21 @@
 </script>
 
 <!-- The page pads the serration and says how far in it stands; the head row
-     is the one line that would hit the corner (docs/ui/chrome.md). -->
+     is the one line that would hit the corner (docs/ui/chrome.md). The
+     editor's panel is not the page: `.embedded` hands both to the plate
+     (`Modal` pads), and keeps only the corner the editor's X owns. -->
 <div class="history page serration-pad" class:embedded>
-	<div class="head fr fac notch-clear">
-		<button
-			class="back"
-			title={embedded ? "Back to the note" : "Back"}
-			on:click={() => (embedded ? dispatch("close") : history.back())}
-		>
-			<svg fill="currentColor" viewBox="0 0 16 16">
-				<path
-					fill-rule="evenodd"
-					d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0z"
-				/>
-			</svg>
-		</button>
+	<div class="head fr fac notch-clear" class:corner={editor_close}>
+		{#if !embedded}
+			<button class="back" title="Back" on:click={() => history.back()}>
+				<svg fill="currentColor" viewBox="0 0 16 16">
+					<path
+						fill-rule="evenodd"
+						d="M11.354 1.646a.5.5 0 0 1 0 .708L5.707 8l5.647 5.646a.5.5 0 0 1-.708.708l-6-6a.5.5 0 0 1 0-.708l6-6a.5.5 0 0 1 .708 0z"
+					/>
+				</svg>
+			</button>
+		{/if}
 		<h2>History <span class="detail">{name ?? id}</span></h2>
 		<div style="flex-grow:1" />
 		{#if !deleted && !embedded}
@@ -229,7 +235,12 @@
 						{/if}
 						<span class="detail">{size(s.bytes)}</span>
 					</button>
-					<button disabled={busy} title="Make this the note's newest version" on:click={() => restore(s)}>
+					<button
+						class="restore"
+						disabled={busy}
+						title="Make this the note's newest version"
+						on:click={() => restore(s)}
+					>
 						Restore this
 					</button>
 				</div>
@@ -288,7 +299,14 @@
 	   its own scroller here. */
 	.history.embedded {
 		max-width: none;
-		padding-bottom: 1em;
+		/* **The plate already pads** (`Modal`'s dialogue carries `padding: 2em`),
+		   so the guest adds none of its own on a desk; a guest that pads again
+		   doubles every margin (owner, 2026-10-08: *its container is really
+		   chunky … both the popup's padding and its own*). The serration pad gives
+		   way with it: a floating plate is not under the serration. */
+		padding-top: 0;
+		padding-inline: 0;
+		padding-bottom: 0;
 		--notch-inset: 100vw;
 		height: 100%;
 		box-sizing: border-box;
@@ -306,12 +324,18 @@
 	@media (pointer: coarse) {
 		.history.embedded {
 			--notch-inset: calc(max(0px, (100vw - 800px) / 2) + 1em);
-			padding-top: calc(env(safe-area-inset-top, 0px) + 0.5em);
-			padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1em);
+			padding: calc(env(safe-area-inset-top, 0px) + 0.5em) 1em
+				calc(env(safe-area-inset-bottom, 0px) + 1em);
 		}
 	}
 	.head {
 		gap: 0.5em;
+		margin-bottom: 0.5em;
+	}
+	/* **The corner the editor's X owns** (`editor_close`): the title stops short
+	   of it, beside the X rather than under it. */
+	.head.corner {
+		padding-right: var(--button-icon-size);
 	}
 	.head h2 {
 		margin: 0;
@@ -335,19 +359,40 @@
 		opacity: 0.75;
 		margin: 0;
 	}
+	/* The step cards: one border, one round, one rhythm — the row is the
+	   handle and the panel the reveal. */
 	.step {
 		border: 1px solid var(--border);
-		border-radius: 10px;
+		border-radius: 12px;
 		margin-block: 0.7em;
 		overflow: hidden;
 	}
 	.row {
 		gap: 0.5em;
-		padding: 0.3em 0.7em 0.3em 0.4em;
+		padding: 0.4em 0.7em 0.4em 0.45em;
 		background: var(--background-alt);
 	}
 	.row button {
 		margin: 0;
+	}
+	/* The one action the row offers, kept a quiet bordered word beside the
+	   sentence: the house's own `.quiet` shape, not a second primary. */
+	.restore {
+		flex: none;
+		padding: 0.35em 0.8em;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: none;
+		color: var(--text-muted);
+		font-size: 0.9em;
+		cursor: pointer;
+	}
+	.restore:hover {
+		color: var(--text-bright);
+	}
+	.restore:disabled {
+		opacity: 0.5;
+		cursor: default;
 	}
 	/* The sentence is the handle: it opens the step, and doesn't look like a
 	   form control */
@@ -371,14 +416,17 @@
 		color: var(--text-muted);
 	}
 	.panel {
-		padding: 0.5em 0.7em 0.7em;
+		padding: 0.6em 0.7em 0.8em;
 		border-top: 1px solid var(--border);
 	}
 	.panel p {
-		margin: 0 0 0.4em;
+		margin: 0 0 0.5em;
 	}
 	pre {
 		margin: 0;
+		padding: 0.6em 0.7em;
+		border-radius: 8px;
+		background: var(--background);
 		max-height: 50vh;
 		overflow: auto;
 		white-space: pre-wrap;

@@ -180,9 +180,10 @@ pub struct ViewMessage {
 /// **No kind here on purpose.** The tree keeps no mime and a name is the
 /// uploader's word ([`crate::types::Attachment`]), so what a file *is* comes
 /// from the box that holds it: the client asks the record itself, one cheap
-/// `HEAD` (a web chat reads kurji's `Content-Type` and caches it by id). An
-/// extension guess on this struct would be a second, worse answer sitting
-/// next to the true one — and it was.
+/// `HEAD` (a web chat reads kurji's `Content-Type` and the `x-media-width`/
+/// `-height` a picture's box is reserved from before its bytes, and caches
+/// both by id). An extension guess on this struct would be a second, worse
+/// answer sitting next to the true one — and it was.
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct AttachmentView {
 	pub id: String,

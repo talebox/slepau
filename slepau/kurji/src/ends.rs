@@ -66,6 +66,18 @@ const X_UPGRADE_ETA: &str = "x-upgrade-eta";
 /// renders and reads fine, it just can't say how long the thing was.
 const X_DOC_PAGES: &str = "x-doc-pages";
 
+/// A record's drawn shape — the display-space width and height off its own
+/// probe (`db::probe::Probe::dims`), for every response that serves it.
+///
+/// A viewer reserving the box a picture is about to fill has no other way to
+/// learn it before the bytes: the transcript carries `{id, name, url}` and no
+/// dimensions (`slepau/tavla/src/conversation/view.rs::AttachmentView`), and
+/// a picture that lands where a 0 px box stood pushes the column under it
+/// down. Both ride a resolved record; absent for anything no probe measured
+/// (a legacy row the sweep has not reached, a codec nobody opened).
+const X_MEDIA_WIDTH: &str = "x-media-width";
+const X_MEDIA_HEIGHT: &str = "x-media-height";
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct MediaQuery {
@@ -192,9 +204,9 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 	// The bytes half's record facts, read once: where the original lives
 	// here, and the two names that can answer for it elsewhere — the
 	// content's b3 and the sealed manifest's address — plus the document's
-	// own page count, which is a fact about the record and not about any one
-	// version of it (the header below).
-	let (original, pages) = {
+	// own page count and the record's own drawn shape, both facts about the
+	// record and not about any one version of it (the headers below).
+	let (original, pages, dims) = {
 		let db = db.rlock();
 		match db.get(id) {
 			Some(media) => {
@@ -206,9 +218,10 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 						address: media.meta.pool(),
 					}),
 					media.meta.probe.as_ref().and_then(|p| p.pages),
+					media.meta.probe.as_ref().and_then(|p| p.dims()),
 				)
 			},
-			None => (None, None),
+			None => (None, None, None),
 		}
 	};
 	// The record in force and the peers the wire last saw quiet — the same
@@ -436,6 +449,13 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 	// pdf can say it (a page-3 image belongs to the same 40-page document).
 	if let Some(pages) = pages {
 		headers.insert(X_DOC_PAGES, HeaderValue::from(pages));
+	}
+	// The record's own shape, on every response that serves it: a viewer
+	// reserves the box before the bytes with it (tavla's chat asks once per
+	// id and caches the answer).
+	if let Some((width, height)) = dims {
+		headers.insert(X_MEDIA_WIDTH, HeaderValue::from(width));
+		headers.insert(X_MEDIA_HEIGHT, HeaderValue::from(height));
 	}
 	// Version URLs are content-hashed, so a resolved artifact can be pinned
 	// forever (`immutable` also skips revalidation on back/forward). A
@@ -2045,6 +2065,41 @@ mod tests {
 		assert!(
 			!res.headers().contains_key(X_DOC_PAGES),
 			"nothing counted it"
+		);
+	}
+
+	/// A record's own drawn shape rides every response for it.
+	///
+	/// The chat reserves the box a picture is about to fill from this — one
+	/// `HEAD` per id, cached (`web/apps/tavla/lib/kinds.js`) — because the
+	/// transcript carries no dimensions
+	/// (`slepau/tavla/src/conversation/view.rs::AttachmentView`) and a picture
+	/// that lands where a 0 px box stood drags the column under it down. A
+	/// record nothing measured says nothing.
+	#[tokio::test]
+	async fn a_records_shape_rides_its_responses() {
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 3, false);
+		{
+			let media = db.rlock().get(id).unwrap();
+			let mut media = media.wlock();
+			media.meta.probe = Some(Box::new(probe::Probe {
+				width: Some(800),
+				height: Some(480),
+				..Default::default()
+			}));
+		}
+		let res = get(&db, id, "alice", version("")).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		assert_eq!(res.headers()[X_MEDIA_WIDTH], "800");
+		assert_eq!(res.headers()[X_MEDIA_HEIGHT], "480");
+
+		let plain = seed(&db, 4, false);
+		let res = get(&db, plain, "alice", version("")).await;
+		assert_eq!(res.status(), StatusCode::OK);
+		assert!(
+			!res.headers().contains_key(X_MEDIA_WIDTH),
+			"nothing measured it"
 		);
 	}
 

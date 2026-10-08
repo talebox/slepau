@@ -2,7 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { get } from "svelte/store"
 
-import { create_kinds, probe } from "./lib/kinds.js"
+import { create_kinds, dims_of, probe } from "./lib/kinds.js"
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
@@ -61,6 +61,8 @@ test("the door is the record's own bytes, read as a HEAD", async () => {
 				["content-type", "image/gif; charset=binary"],
 				["content-length", "4096"],
 				["x-doc-pages", "12"],
+				["x-media-width", "800"],
+				["x-media-height", "480"],
 			]),
 		}
 	}
@@ -69,11 +71,25 @@ test("the door is the record's own bytes, read as a HEAD", async () => {
 			type: "image/gif",
 			size: 4096,
 			pages: 12,
+			w: 800,
+			h: 480,
 		})
 		assert.deepEqual(seen, [["/kurji/hobab_dabab_kizuz_bogab?raw=true", "HEAD"]])
 	} finally {
 		globalThis.fetch = real
 	}
+})
+
+test("the shape a record's own answer carries is what a box is reserved from", () => {
+	assert.deepEqual(dims_of({ type: "image/png", w: 800, h: 480 }), { w: 800, h: 480 })
+	// Nothing measured, a refusal, junk, a half reading: no shape at all — the
+	// fallback's turn (`lib/sizes.js`), never a guessed ratio.
+	assert.equal(dims_of(undefined), null)
+	assert.equal(dims_of({ failed: true, w: 800, h: 480 }), null)
+	assert.equal(dims_of({ type: "image/png" }), null)
+	assert.equal(dims_of({ type: "image/png", w: 800 }), null)
+	assert.equal(dims_of({ type: "image/png", w: 0, h: 480 }), null)
+	assert.equal(dims_of({ type: "image/png", w: NaN, h: 480 }), null)
 })
 
 test("a record the box won't serve is a refusal, whatever it said", async () => {

@@ -141,7 +141,7 @@ test("every message is tappable, and a call's pictures are not links", () => {
 		!/<a href=\{img\.url\} target="_blank"/.test(work),
 		"a picture a call made is opened in the chat, not in a browser tab"
 	)
-	assert.match(work, /<div class="pictures">[\s\S]*?<button type="button">/)
+	assert.match(work, /<div class="pictures"[^>]*>[\s\S]*?<button type="button">/)
 	// …and drawn from the call's own answer (`gen_image` hands back the picture's
 	// url, and only that: one spelling, so the model has no bare id to copy into
 	// markdown — the owner's report, 2026-10-04, *twice now it's given milo a

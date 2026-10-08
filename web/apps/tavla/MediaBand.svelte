@@ -24,7 +24,7 @@
 	import { bytes_to_pretty } from "@utils/utils"
 	import { duration_pretty, poster_q, VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "@utils/media"
 	import { band_url, media_url, raw_url, thumb_url } from "./lib/media.js"
-	import { kinds } from "./lib/kinds.js"
+	import { kinds, dims_of } from "./lib/kinds.js"
 	import { animates, band_of, card_line, card_of, collage_of, shape_of } from "./lib/media_band.js"
 	import { remember, reserve_style, size_of } from "./lib/sizes.js"
 
@@ -52,11 +52,13 @@
 	let broken = []
 	const no_picture = (e) => (broken = [...broken, e.currentTarget.dataset.file])
 
-	// **A picture's box before its bytes land** (`lib/sizes.js`): the shape a
-	// record last measured in, so a band drawn again reserves it instead of
-	// collapsing to nothing and dragging the column under it. `reserved` is
-	// this mount's own — once a picture's bytes are here it is drawn at its
-	// natural size, cache or no cache, and the guess is dropped.
+	// **A picture's box before its bytes land**: the shape the box itself
+	// answered for the record (`lib/kinds.js`, one `HEAD` cached by id), and —
+	// where it answered nothing — the shape this device last measured it in
+	// (`lib/sizes.js`), so a band reserves instead of collapsing to nothing
+	// and dragging the column under it. `reserved` is this mount's own — once
+	// a picture's bytes are here it is drawn at its natural size, cache or no
+	// cache, and the guess is dropped.
 	let reserved = []
 	const landed = (file) => (e) => {
 		remember(file.id, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)
@@ -70,7 +72,9 @@
 			file,
 			key: key_of(file),
 			shape: shape_of(file, known(file)),
-			reserve: reserved.includes(file.id) ? "" : reserve_style(size_of(file.id)),
+			reserve: reserved.includes(file.id)
+				? ""
+				: reserve_style(dims_of(known(file)) ?? size_of(file.id)),
 		}))
 	/** WhatsApp's collapse: a wide tile on top, the rest under it, `+N` on the last. */
 	$: collage = collage_of(tiles)
@@ -214,8 +218,9 @@
 
 	/* One picture is the message: no crop, no fixed shape — its own aspect,
 	   fitted to the band. A portrait taller than the cap comes back narrower
-	   instead of being cut. Before the bytes land the tile wears the learned
-	   box (`lib/sizes.js::reserve_style`): the picture's own width, capped by
+	   instead of being cut. Before the bytes land the tile wears the reserved
+	   box (`lib/sizes.js::reserve_style`, from the box's own answer for
+	   the record or the device's memory): the picture's own width, capped by
 	   the same two limits the picture below wears (`max-width: 100%` and
 	   `max-height: 22rem`) and the ratio beside it, so the column under it
 	   does not move when it arrives. */

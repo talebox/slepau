@@ -140,9 +140,12 @@ test("a room's colour arrives at once, and costs one paint", () => {
  *  neighbour's line (`acts.test.js`'s own reader — this sheet is nested, so the
  *  selectors here are the nested spellings: `&.user`, `&.assistant.participant`). */
 function rule(text, selector) {
-	const at = text.indexOf(`${selector} {`)
+	// A selector may head a list (`svg.chart, img.chart`), so a match is found by
+	// its own `{` rather than by the literal `selector {`.
+	const solo = text.indexOf(`${selector} {`)
+	const at = solo > -1 ? solo : text.indexOf(`${selector},`)
 	assert.ok(at > -1, `${selector} has a rule`)
-	const from = at + selector.length + 1 // the selector's own `{`
+	const from = solo > -1 ? solo + selector.length + 1 : text.indexOf("{", at) // the selector's own `{`
 	let depth = 0
 	for (let i = from; i < text.length; i++) {
 		if (text[i] === "{") depth++

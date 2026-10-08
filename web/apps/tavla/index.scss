@@ -1235,7 +1235,13 @@ textarea:focus {
 			// square of pane. The room's own ground (`--background`, remapped by
 			// `.chat-area`) and a little of its own air: one inset block, the same
 			// corners a fence has.
-			svg.chart {
+			//
+			// **The `<img>` before the swap wears the same box**
+			// (`lib/inline_charts.js::reserve` adds the class and the drawing's own
+			// ratio): a chart is an `<img>` until its svg bytes land, and a box that
+			// changes shape on that swap is the jump this plate exists to stop.
+			svg.chart,
+			img.chart {
 				display: block;
 				width: 100%;
 				height: auto;

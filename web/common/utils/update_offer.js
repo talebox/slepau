@@ -6,15 +6,30 @@
  * save sheet (`a[download]`) fetches it — `app/src-tauri/src/lib.rs`'s
  * `on_download` is the desktop's, under its own `#[cfg(desktop)]`.
  *
- * A phone's road is the release **page**, and that is a choice now, not a
- * limit. `/release/apk` is a node path: the bridge's save sheet
- * (`bridge.js`, `commands::download`) is its door, on a phone as much as on
- * a desktop, and the Android WebView's own listener (`Downloads.kt`) closes
- * every other download road besides. The page stays the offer because an
- * APK already on a phone can reach it without this build's strip, and it
- * is where the member fetches and installs the APK in one familiar place.
- * Sending a phone back to `/release/apk` is a one-line change here, and the
- * owner's to make.
+ * A phone's road is the release **page** — settled, not a limit. The browser
+ * is where an APK is fetched and installed in the fewest steps there are: the
+ * owner, 2026-10-08, first asking why the sheet is worse — *through the
+ * release page hop we get the browser's click/download comfort, unless the
+ * apk in-app now downloads and updates itself there's no use for it, cause
+ * what I'll tell it a file to write it to then what when its done I have to
+ * open Files then find the file I named and click it to update?* — and then,
+ * offered the self-install road that would be the real replacement: *then
+ * lets stick with browser this seems like a lot of work to replace 3 taps
+ * (click to update + android apk + install apk) with 2 (click to update +
+ * update)*. The app *can* fetch `/release/apk` — the bridge's save sheet
+ * (`bridge.js`, `commands::download`) is its door on a phone as much as on a
+ * desktop, and the WebView's own listener (`Downloads.kt`) closes every other
+ * download road besides — but a page an installed app can always reach beats
+ * a strip only the newest build has.
+ *
+ * **Self-install is declined, not owed.** Fetching into the app's own files
+ * (no sheet) and handing the APK to the system installer — the app already
+ * ships the `FileProvider` that would carry the URI — costs
+ * `REQUEST_INSTALL_PACKAGES` in the manifest and the member granting *Install
+ * unknown apps* to this app once per device, and still ends at Android's own
+ * "update this app?" dialog: a device-wide permission errand, for one tap.
+ * Sending a phone back to `/release/apk` is a one-line change here that would
+ * make updating worse.
  *
  * The page is absolute at the node's own origin (`@utils/origin::share_origin`,
  * never `location`: in-app that is the webview's), and carries no `name` —

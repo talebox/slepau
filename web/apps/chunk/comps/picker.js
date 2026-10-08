@@ -19,7 +19,7 @@
  * the `search` it answers with is the one the field is asking ([`accepts`]).
  *
  * **The query is not cut here.** The box greps the names itself —
- * `slepau/kurji/src/db/view.rs::cut_of`, a lowercased *substring* over the
+ * `slepau/kurji/src/socket.rs::cut_of`, a lowercased *substring* over the
  * record's name and its id — which is **not** `common/src/search.rs`'s word
  * rule the household's other greps run (#348, `@utils/match`). Kurji's view
  * door has not been moved onto it; that is owed there, said here, and no

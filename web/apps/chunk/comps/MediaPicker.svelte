@@ -33,9 +33,10 @@
 	 * pre-warmed poster, a video's play mark, an audio waveform, a document's
 	 * first page, and the family's card for a kind nothing can picture. Under
 	 * it stands the record's own family mark (`file_icons.js`), so a tile the
-	 * box cannot serve is never a hole. The cells are **squares the grid
-	 * owns** (a fixed track, `aspect-ratio: 1`), so every box is reserved
-	 * before its bytes and a picture landing can move nothing.
+	 * box cannot serve is never a hole. The cells are **a square the grid
+	 * owns**: one measured number is both the column's width and the row's
+	 * height, so every box is reserved before its bytes and a picture landing
+	 * can move nothing.
 	 *
 	 * The rules are `./picker.js` — pure, `picker.test.js`'s cells — and this
 	 * file is only what to paint.
@@ -87,6 +88,10 @@
 	let items = [];
 	/** …and whether that page was the end of it */
 	let done = false;
+	/** Has **any** page landed? Until one has, the list is not empty, it is
+	 *  unanswered — and "nothing here yet" would be a line about the library
+	 *  written before the library said a word. */
+	let landed = false;
 	/** An ask is out (a keystroke's search, or a step) */
 	let asking = false;
 	/** The door's own refusal, when it made one (`picker.js::empty_line`) */
@@ -128,6 +133,7 @@
 		asked = id;
 		items = [];
 		done = false;
+		landed = false;
 		asking = false;
 		said = "";
 		query = "";
@@ -147,6 +153,7 @@
 		if (!accepts(page, query)) return;
 		items = land(items, page);
 		done = at_end(page);
+		landed = true;
 		// `complete: false` is the door's honesty line (`socket.rs`'s
 		// `dispatch`): the membership could not be resolved, or the cursor
 		// this page was to resume from left the order. It never presents a
@@ -176,6 +183,16 @@
 			(why) => {
 				asking = false;
 				said = typeof why === "string" ? why : "";
+				// **A refused question is not a list.** A change of mind that the
+				// door refused leaves the rows that answered the *old* question on
+				// screen, under a field that no longer asks it — so they go, and the
+				// refusal stands alone. A refused *step* keeps its list and says so
+				// in the action row.
+				if (reset) {
+					items = [];
+					done = true;
+					landed = true;
+				}
 			},
 		);
 	}
@@ -223,7 +240,12 @@
 	/** The tile a thumb wants: bigger under a finger that is aiming at it. */
 	$: cell_px = gw < 480 ? 96 : 112;
 	$: cols = Math.max(2, Math.floor((gw + GAP) / (cell_px + GAP)));
-	$: cell = Math.max(1, (gw - (cols - 1) * GAP) / cols);
+	/** One number, twice: the column's own width (`1fr` over `cols`) and the
+	 *  row's height, so a cell is square **by measurement** — nothing is left
+	 *  for a picture's own shape to move. `0` until the grid has been measured
+	 *  (`gw`), and no tile is mounted before then: a cell that asks the poster
+	 *  door at a width it is about to abandon buys a rung nobody looks at. */
+	$: cell = gw > 0 ? Math.max(1, (gw - (cols - 1) * GAP) / cols) : 0;
 	$: chosen = new Set(selected.map((m) => m.id));
 
 	// A fine pointer gets the caret in the field — the desk's own convenience.
@@ -305,8 +327,15 @@
 		</div>
 	{/if}
 
-	<div class="tiles" style="--cols: {cols}; --gap: {GAP}px" on:scroll={more} bind:clientWidth={gw}>
-		{#each items as item (item.id)}
+	<div
+		class="tiles"
+		class:measured={cell > 0}
+		style="--cols: {cols}; --gap: {GAP}px; --cell: {cell}px"
+		on:scroll={more}
+		bind:clientWidth={gw}
+	>
+		{#if cell}
+			{#each items as item (item.id)}
 			<!-- The tile is the control: one box to aim at, and the record's own
 			     name for a reader who cannot see it. -->
 			<div
@@ -349,11 +378,11 @@
 				</div>
 			</div>
 		{/each}
-		{#if !items.length && !asking && asked}
-			<p class="empty">{empty_line(query, said)}</p>
 		{/if}
-		{#if !asked}
+		{#if !landed || (!items.length && asking)}
 			<p class="empty"><Loading size="2em" /></p>
+		{:else if !items.length}
+			<p class="empty">{empty_line(query, said)}</p>
 		{/if}
 	</div>
 
@@ -378,6 +407,17 @@
 		height: 100%;
 		min-height: 0;
 		color: var(--text-main);
+	}
+
+	/* The sheet's own chrome holds its height; only the grid flexes. Without
+	   this a full grid in a definite-height column shrinks the rows above and
+	   below it — the view chips' labels were the first thing to lose their
+	   line (`flex: 0 1 auto` and an over-full column). */
+	.head,
+	.find,
+	.views,
+	.acts {
+		flex: none;
 	}
 
 	.head {
@@ -484,8 +524,18 @@
 		overflow-x: hidden;
 		display: grid;
 		grid-template-columns: repeat(var(--cols), 1fr);
+		/* Before the first measurement there is nothing to lay out, so the rows
+		   are their content's; from then on **the row is the cell**: a definite
+		   height, the same number the column width comes from. An `auto` row
+		   here lets Chrome hand a full grid's definite height round to its rows
+		   and the pitch collapses (measured: 129px cells on a 72.23px pitch,
+		   30 tiles in a 779px scroller). */
+		grid-auto-rows: max-content;
 		gap: var(--gap);
 		align-content: start;
+	}
+	.tiles.measured {
+		grid-auto-rows: var(--cell);
 	}
 	/* A phone's own insets, and the grid takes what is left of the screen: the
 	   sheet *is* the screen there (`Modal`'s `full`, which pads nothing), so the
@@ -500,17 +550,27 @@
 		}
 	}
 
-	/* A square the grid owns: the track is fixed, so every tile's box is
-	   reserved before a byte arrives and a picture landing moves nothing.
-	   The selection ring is the house's own (`.selectable`/`.selected`,
-	   `@styles/index.css`) — the island's focus ring, then `--tone-ok`. */
+	/* A square the grid owns — the row is the measured cell (`grid-auto-rows`
+	   above) and the column is `1fr`, both from the same number. The selection
+	   ring is the house's own (`.selectable`/`.selected`, `@styles/index.css`)
+	   plus **a ring over the picture**: the class's outline sits *inside* the
+	   box (`outline-offset: -3px`), so a full-bleed poster paints over it and a
+	   chosen tile that had loaded looked exactly like an unchosen one. */
 	.tile {
 		position: relative;
-		aspect-ratio: 1;
 		min-width: 0;
 		overflow: hidden;
 		border-radius: 6px;
 		background: var(--background-alt);
+	}
+	.tile.selected::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		outline: 3px solid var(--tone-ok);
+		outline-offset: -3px;
+		pointer-events: none;
 	}
 	/* Where the keyboard is: the house's focus ring, over whichever of the
 	   selection's two rings the tile already wears. */

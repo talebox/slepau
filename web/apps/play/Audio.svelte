@@ -505,6 +505,13 @@
 	.grow {
 		flex: 1 1 14em;
 	}
+	/* **The paint is the sheets'** — `water.css`'s `--background` and
+	   `--form-text`, both of which flip under `@media (prefers-color-scheme:
+	   dark)` — so this rule only sizes the control. It used to set
+	   `background: var(--bg, #fff)` with `color: inherit`, and `--bg` is no
+	   token any sheet defines (Strips' own room carries its fallback dark
+	   ground), so every field was a white box wearing dark mode's light
+	   text. */
 	input:not([type="radio"]):not([type="file"]),
 	select,
 	textarea {
@@ -512,11 +519,6 @@
 		width: 100%;
 		box-sizing: border-box;
 		font: inherit;
-		color: inherit;
-		background: var(--bg, #fff);
-		border: 1px solid var(--border, #ccc);
-		border-radius: 3px;
-		padding: 0.3em 0.4em;
 	}
 	textarea {
 		resize: vertical;

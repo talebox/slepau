@@ -40,6 +40,7 @@
 	import FieldEditor from "../comps/FieldEditor.svelte";
 	import { insert_body, INSERT_BUDGET } from "../comps/insert.js";
 	import History from "./History.svelte";
+	import Modal from "@comps/Modal.svelte";
 	import Emojis from "@comps/Emojis.svelte";
 	import TableHtml from "../comps/TableHTML.svelte";
 	import { get } from "svelte/store";
@@ -430,8 +431,11 @@
 	 * closes the panel and there is no "Open the note", because you never
 	 * left it.
 	 *
-	 * The pickers go down with it: the panel covers the column they float
-	 * over, and Escape closes the panel first (`all_off`, then `close`).
+	 * The history rail button opens the house dialog (`Modal`): a finger gets
+	 * the screen (`Modal`'s `full`), a desk a plate hung off the left edge over
+	 * the wash — the pose is the pointer's (`is_touch$`), never the width. The
+	 * pickers go down with it: the wash covers the screen they float over, and
+	 * Escape closes the panel first (`all_off`, then `close`).
 	 */
 	function open_history() {
 		showing_history = !showing_history;
@@ -1148,17 +1152,23 @@
 		</div>
 
 		{#if showing_history && _id}
-			<!-- The steps back, over the edit column: the note stays open behind
-			     it, with its editor's words and its editor's timer
-			     (`open_history`). `History` is the same component `/history/:id`
-			     mounts — `embedded` is the difference. -->
-			<div class="history-c">
+			<!-- The steps back, in the house dialog: a finger gets the screen
+			     (`Modal`'s `full`), a desk a plate hung off the left edge over the
+			     wash — and the note stays open behind it, with its editor's words and
+			     its editor's timer (`open_history`). `History` is the same component
+			     `/history/:id` mounts — `embedded` is the difference. The pose is
+			     the pointer's (`is_touch$`), never the width. -->
+			<Modal
+				full={$is_touch$}
+				left={!$is_touch$}
+				on_close={() => (showing_history = false)}
+			>
 				<History
 					id={_id}
 					embedded
 					on:close={() => (showing_history = false)}
 				/>
-			</div>
+			</Modal>
 		{/if}
 
 		{#if !id}
@@ -1285,22 +1295,13 @@
 	}
 
 	.edit,
-	.preview-c,
-	.history-c {
+	.preview-c {
 		background: var(--background-body);
 		position: absolute;
 		top: 0;
 		left: 0;
 		height: 100%;
 		width: 100%;
-	}
-
-	/* The panel covers the column it was opened from — the editor keeps its
-	   state and its words behind it, and a wide screen's preview pane stays
-	   where it was. */
-	.history-c {
-		overflow-y: auto;
-		overscroll-behavior: contain;
 	}
 
 	.preview-c {
@@ -1367,7 +1368,6 @@
 		   `explicit_preview` off, a wide screen is one column, not a half
 		   column with the other half blank. */
 		.container.previewing .edit,
-		.history-c,
 		.preview-c {
 			width: 50%;
 		}

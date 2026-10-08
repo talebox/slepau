@@ -14,7 +14,7 @@
 	 * drawer takes the list — and on a desk a centred plate. `Modal` owns the
 	 * dialog's machinery (Escape, the focus trap, the element focus returns
 	 * to) and the `Takeover` inside it owns the gear's berth; this file owns
-	 * only the sheet, insets and action row included. `Emojis.svelte` is the
+	 * only the sheet, insets and head row included. `Emojis.svelte` is the
 	 * precedent, and the sibling picker.
 	 *
 	 * **One listing, two questions.** A library's own page — `views/{id}/paged`,
@@ -67,6 +67,14 @@
 	 *  the editor owns: one drop is one batch is one card. */
 	export let on_upload;
 	export let on_close;
+	/** **The editor's own X is standing in this sheet's top-right corner** — a
+	 *  finger, on the editor's takeover door (`Edit.svelte`'s `editor_close`).
+	 *  Then the head pads that corner clear of the title, the upload door and
+	 *  the `Insert`, and draws no close of its own: the editor's X is it (its
+	 *  `close` asks `all_off` first, so a tap there puts this sheet away and
+	 *  leaves the note). On a desk, and on the `/edit/{id}` route (where the
+	 *  editor has no X), this stays false and the head keeps its own ×. */
+	export let editor_close = false;
 	/** The pose's own question in JS, where CSS cannot ask it: **does a
 	 *  thumb land here** — `(pointer: coarse)`, `Modal`'s `full` axis and the
 	 *  one `Emojis.svelte` reads. It decides one thing only: whether the field
@@ -187,7 +195,7 @@
 				// door refused leaves the rows that answered the *old* question on
 				// screen, under a field that no longer asks it — so they go, and the
 				// refusal stands alone. A refused *step* keeps its list and says so
-				// in the action row.
+				// on the hint line above the grid.
 				if (reset) {
 					items = [];
 					done = true;
@@ -263,8 +271,10 @@
 
 <Modal {on_close} full>
 	<div class="picker">
-	<header class="head">
-		<button class="icon" title="Close" aria-label="Close" on:click={on_close}>×</button>
+	<header class="head" class:corner={editor_close}>
+		{#if !editor_close}
+			<button class="icon" title="Close" aria-label="Close" on:click={on_close}>×</button>
+		{/if}
 		<h2>Insert media</h2>
 		<button class="icon" title="Upload" aria-label="Upload" on:click={() => file?.click()}>
 			<svg fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
@@ -275,6 +285,15 @@
 					d="M7.646 1.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1-.708.708L8.5 2.707V11.5a.5.5 0 0 1-1 0V2.707L5.354 4.854a.5.5 0 1 1-.708-.708l3-3z"
 				/>
 			</svg>
+		</button>
+		<!-- **The whole of it is one row now** (owner, 2026-10-08): the insert
+		     moves up here beside the upload, and the bottom action row is gone —
+		     `Cancel` with it (the head's own × on a desk, the editor's X on a
+		     finger). That is also what keeps the surface off the machine's berth
+		     at the screen's bottom middle: nothing of the picker's is drawn
+		     there. -->
+		<button class="insert" disabled={!selected.length} on:click={() => on_insert?.(selected)}>
+			Insert{selected.length ? ` ${selected.length}` : ""}
 		</button>
 		<input
 			class="file"
@@ -325,6 +344,16 @@
 				</button>
 			{/each}
 		</div>
+	{/if}
+
+	<!-- **The door's own sentence keeps its home above the grid.** A refusal
+	     at the bottom of a full grid is still a refusal, and silence is the one
+	     thing it may never be (`picker.js::empty_line` says the rest); the
+	     count rides with it. The action row that used to hold it is gone
+	     (owner, 2026-10-08: the whole bottom row, `Cancel` with it), so the
+	     sentence stands where the grid does — its own line, before it. -->
+	{#if said || items.length}
+		<p class="hint" class:bad={!!said}>{said || `${items.length} shown`}</p>
 	{/if}
 
 	<div
@@ -384,17 +413,6 @@
 			<p class="empty">{empty_line(query, said)}</p>
 		{/if}
 	</div>
-
-	<footer class="acts">
-		<!-- The door's own sentence, wherever it came from: a refusal at the
-		     bottom of a full grid is still a refusal, and silence is the one
-		     thing it may never be. -->
-		<span class="hint" class:bad={!!said}>{said || `${items.length} shown`}</span>
-		<button class="quiet" on:click={on_close}>Cancel</button>
-		<button class="insert" disabled={!selected.length} on:click={() => on_insert?.(selected)}>
-			Insert{selected.length ? ` ${selected.length}` : ""}
-		</button>
-	</footer>
 	</div>
 </Modal>
 
@@ -415,7 +433,7 @@
 	.head,
 	.find,
 	.views,
-	.acts {
+	.hint {
 		flex: none;
 	}
 
@@ -424,6 +442,13 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
+	}
+	/* **The corner the editor's X owns** (`editor_close`): the row's own
+	   content — the title, the upload door, `Insert` — stops short of it, so
+	   none of them sits under the X. The X is a square off the screen's own
+	   edge (`--button-icon-size`), which is what fits here. */
+	.head.corner {
+		padding-right: var(--button-icon-size);
 	}
 	.head h2 {
 		flex: 1;
@@ -516,8 +541,8 @@
 		min-height: 0;
 		/* The plate's own height is the dialog's (`Modal.svelte`'s
 		   `max-height`), so on a desk the grid takes a bound of its own and
-		   the head and the action row stay where they are. Under a finger the
-		   surface is the screen and the grid takes what is left of it. */
+		   the head stays where it is. Under a finger the surface is the screen
+		   and the grid takes what is left of it. */
 		max-height: min(58vh, 28rem);
 		overflow-y: auto;
 		overflow-x: hidden;
@@ -546,6 +571,11 @@
 		}
 		.tiles {
 			max-height: none;
+			/* **The grid is the bottom of the surface now**, so its last row is
+			   what would meet the machine's gear at the bottom middle — the
+			   floor `Chrome.svelte` gives the notch itself. The pad lets the
+			   grid scroll its last row clear of the berth. */
+			padding-bottom: max(44px, var(--gear-notch-h, 0px));
 		}
 	}
 
@@ -618,42 +648,27 @@
 		color: var(--text-muted);
 	}
 
-	.acts {
-		display: flex;
-		align-items: center;
-		justify-content: flex-end;
-		gap: 0.5rem;
-	}
-	/* The action row's own left half is bare on purpose: the machine's berth on
-	   a phone's own screen is the bottom border, centred (`Modal`'s
-	   `Takeover`), and this row keeps out of its way. The count and the door's
-	   own sentence sit *by the buttons*, where a hand is. */
+	/* The count, or the door's own refusal, on its own line above the grid —
+	   the home the action row used to give it. A refusal is a sentence, so it
+	   wraps rather than sitting beside a button. */
 	.hint {
-		min-width: 0;
+		margin: 0;
 		font-size: 0.85em;
 		color: var(--text-muted);
 	}
 	.hint.bad {
 		color: var(--tone-bad);
 	}
-	.acts button {
+
+	.insert {
+		flex: none;
 		margin: 0;
 		padding: 0.45em 1em;
 		border-radius: 8px;
-		cursor: pointer;
-	}
-	.quiet {
-		border: 1px solid var(--border);
-		background: none;
-		color: var(--text-muted);
-	}
-	.quiet:hover {
-		color: var(--text-bright);
-	}
-	.insert {
 		border: 1px solid var(--selection);
 		background: var(--selection);
 		color: var(--text-bright);
+		cursor: pointer;
 	}
 	.insert:disabled {
 		border-color: var(--border);

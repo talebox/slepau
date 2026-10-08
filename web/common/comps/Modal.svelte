@@ -4,6 +4,12 @@
 
 	let modal;
 	export let on_close;
+	/** **A phone gets the screen** (the owner's standard; `@apps/tavla/lib/env.js`
+	 *  works the same axis): a centred plate is a *desk's* pose, and a coarse
+	 *  pointer — a thumb, whatever the width says — makes this surface the
+	 *  screen, inset and unrounded. Opt-in, so every `Confirm` keeps its plate;
+	 *  the picker that needs the screen asks for it (`Emojis.svelte`). */
+	export let full = false;
 
 	const handle_keydown = (e) => {
 		if (e.key === "Escape") {
@@ -48,7 +54,7 @@
 
 <div class="modal-background" on:click={() => on_close?.()} />
 
-<div class="modal" role="dialog" aria-modal="true" bind:this={modal}>
+<div class="modal" class:full role="dialog" aria-modal="true" bind:this={modal}>
 	<slot />
 </div>
 
@@ -79,5 +85,24 @@
 		border-radius: 2em;
 		outline: 2px solid var(--border);
 		background: var(--background-alt);
+	}
+
+	/* …and **a phone gets the screen**: the same surface, with no plate edge at
+	   all. `overflow: hidden`, because the guest owns its own scroll — a
+	   picker's categories stay put under its field (`Emojis.svelte`'s
+	   `.picker`/`.grid`). */
+	@media (pointer: coarse) {
+		.modal.full {
+			inset: 0;
+			width: auto;
+			height: auto;
+			max-width: none;
+			max-height: none;
+			overflow: hidden;
+			transform: none;
+			padding: 0;
+			border-radius: 0;
+			outline: none;
+		}
 	}
 </style>

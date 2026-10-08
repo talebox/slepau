@@ -160,6 +160,20 @@ test("a chip whose thumbnail fails drops the picture", async () => {
 	)
 })
 
+test("the chip's waiting state is read in the template, never behind a helper", () => {
+	// The three new pieces (`asking`/`waiting`/`shown`) are read *in the
+	// template* for the same reason `broken` is: a `{#if}` or a `class:` behind
+	// a helper never re-ran. The compiled masks are the pin — `asking` takes
+	// the picture out while the door is asked, `waiting` shows the spinner, and
+	// `shown` the src — or a build that landed would leave the chip on "name +
+	// spinner" for ever (the defect the `@utils/derives` ask exists to cure).
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	const { js } = compile(src, { generate: "dom", filename: "FileChips.svelte" })
+	assert.match(js.code, /dirty & \/\*[^*]*\basking\b[^*]*\*\//, "the picture's block sees the ask")
+	assert.match(js.code, /dirty & \/\*[^*]*\bwaiting\b[^*]*\*\//, "the spinner sees the wait")
+	assert.match(js.code, /dirty & \/\*[^*]*\bshown\b[^*]*\*\//, "the src sees the bytes the ask brought")
+})
+
 // ── the send guard (`sendable`, read by the Send mark and by `submit`) ──
 
 test("the words are the message, trimmed; whitespace is not words", () => {

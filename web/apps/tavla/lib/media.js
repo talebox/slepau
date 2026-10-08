@@ -5,7 +5,10 @@
  * A record's own route (`types::Attachment::url`, what a view hands us) is the
  * bytes; everything the band shows is a *version* of them, and every version
  * named here is one the box pre-warms (`docs/kurji_planner.md`), so a message
- * that renders never queues a cold build.
+ * that renders never queues a cold build. A *tray* can, though: a chip asks
+ * `thumb_url` the moment the upload lands, before the ingest's own background
+ * pre-warm (`docs/kurji_planner.md`) has built it — the `202` the chip's wait
+ * is for (`@utils/derives`, `FileChips.svelte`).
  *
  * The kind→key rule itself is `@utils/media`'s `poster_q` and is not restated
  * here: what this file owns is the *box* a picture is drawn in — the tray's

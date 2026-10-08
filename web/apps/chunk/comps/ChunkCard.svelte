@@ -1,7 +1,7 @@
 <script>
 	import { at } from "../base";
 	import "./Chunk.css";
-	import { getContext, onDestroy } from "svelte";
+	import { afterUpdate, getContext, onDestroy } from "svelte";
 	import { navigate } from "routing";
 	import { bodyToHtml } from "@utils/formatting";
 	import { passed_since_pretty, stringToColour } from "@utils/utils";
@@ -30,6 +30,10 @@
 
 	let mstring;
 	let clear;
+	/** The face — the box the card's own edge cuts (the markup below). */
+	let face;
+	/** Is the face cut, or do the words fit? See `judge`. */
+	let cut = false;
 	function update(modified) {
 		clearTimeout(clear);
 		let m_d = passed_since_pretty(modified);
@@ -54,6 +58,37 @@
 	$: faces = user_data.get_photos(
 		owner_face(chunk?.owner, user_claims.user).map((f) => f.user)
 	);
+
+	// **A card is a fixed height and a note is often longer than it**: the box
+	// is 200–270px (`Chunks.svelte`), while what the view hands a card is an
+	// *excerpt* — ten lines or two hundred characters, whichever ends first
+	// (`slepau/chunk/src/db/view.rs::excerpt`) — so a note with more words than
+	// the card holds is chopped mid-line at the card's own edge. `cut` says
+	// whether that is happening, and the sheet fades the edge only while it
+	// is (`.face.cut`): a card whose words fit wears no fade, because a fade
+	// over words that end in the middle of a card is an edge that lies.
+	// The browser's own two numbers are the answer — never a guess at the
+	// words. `apps/tavla/lib/long.js` asks the same question of a message body
+	// before it folds it; the two islands share no code, so the question is
+	// asked here again, in that module's own words.
+	const judge = () => {
+		cut = !!face && face.scrollHeight > face.clientHeight;
+	};
+	// **The measure's own re-take.** `afterUpdate` is the words changing —
+	// longer text in the same box, a title that wraps to a second line — and
+	// the shell is the box changing under them: a redrawn grid, a font
+	// arriving, a card that grew because its row did. The browser's layout
+	// signal, never a scroll and never a guess (`apps/tavla/lib/re_size.js`,
+	// the same shell).
+	const watch = (node) => {
+		const seen =
+			typeof ResizeObserver === "function"
+				? new ResizeObserver(judge)
+				: null;
+		seen?.observe(node);
+		return { destroy: () => seen?.disconnect() };
+	};
+	afterUpdate(judge);
 </script>
 
 <div
@@ -69,23 +104,39 @@
 	class:with-children={chunk?.children}
 	class:unread={has_news(chunk)}
 >
-	<!-- The title came in with the excerpt before v2, because line 1 *was*
-	     the value's first line. It is a field now (`props.title`), and a body
-	     excerpt starts below it, so a card says it out loud. Every listing that
-	     draws a note carries that title (`view.rs` — the Notes arm carries only
-	     it), so a body with no title above it is a value whose line 1 is no
-	     heading: a heading-less draft, honestly blank. -->
-	{#if chunk?.props?.title}
-		<h1 class="title">{chunk.props.title}</h1>
-	{/if}
-	<!-- The body a card shows is a field: `body` is the view's own excerpt
-	     (`value_short` is a body excerpt now), and a row synthesized from a
-	     cached write carries `value` for the same reason. Either way it is a
-	     body — line 1 is the title and the block is metadata, and neither is
-	     in a card's hands (`docs/notes.md`). -->
-	{#if chunk?.body || chunk?.value}
-		{@html bodyToHtml(chunk.body ?? chunk.value)}
-	{/if}
+	<!-- **The face is the box the card's own edge cuts** — the title and the
+	     body — and it fades where it is cut, so a long note dissolves into the
+	     card's ground instead of being sliced through a line mid-glyph
+	     (`.face.cut` below; `judge` is what tells it there is more). The corner
+	     (`.bottom-tags`) stands outside it, so the faces and the age never
+	     dissolve. Placed rather than in flow because a mask fades *its own*
+	     box and the words must be cut where the card cuts them: `bottom: 0` is
+	     that line (the card's padding box, which is where its own
+	     `overflow: hidden` clips — so nothing about where a card's words stop
+	     moves), and `--pad` is the card's own padding, one copy. -->
+	<div class="face" class:cut bind:this={face} use:watch>
+		<!-- The title came in with the excerpt before v2, because line 1 *was*
+		     the value's first line. It is a field now (`props.title`), and a body
+		     excerpt starts below it, so a card says it out loud. Every listing that
+		     draws a note carries that title (`view.rs` — the Notes arm carries only
+		     it), so a body with no title above it is a value whose line 1 is no
+		     heading: a heading-less draft, honestly blank. -->
+		{#if chunk?.props?.title}
+			<h1 class="title">{chunk.props.title}</h1>
+		{/if}
+		<!-- The body a card shows is a field: `body` is the view's own excerpt
+		     (`value_short` is a body excerpt now), and a row synthesized from a
+		     cached write carries `value` for the same reason. Either way it is a
+		     body — line 1 is the title and the block is metadata, and neither is
+		     in a card's hands (`docs/notes.md`). -->
+		{#if chunk?.body || chunk?.value}
+			<!-- The body's own box, watched: more words make it taller, which is
+			     one of the two ways `cut` can change. -->
+			<div class="words" use:watch>
+				{@html bodyToHtml(chunk.body ?? chunk.value)}
+			</div>
+		{/if}
+	</div>
 
 	<slot />
 
@@ -157,7 +208,13 @@
 		transition: box-shadow 0.1s;
 		/* outline: var(--border) solid 1px; */
 
-		padding: 1em;
+		/* **One copy of the card's own padding** — the inset `.face` is placed
+		   by — and **how far a cut dissolves**: 2rem, the fold's own sliver in
+		   a body's last line (`apps/tavla/lib/long.js::FADE_REM`), on a card
+		   that is 200–270px tall. */
+		--pad: 1em;
+		--cut-fade: 2rem;
+		padding: var(--pad);
 
 		overflow: hidden;
 		cursor: pointer;
@@ -171,6 +228,29 @@
 	}
 	.chunk:hover {
 		background: var(--background);
+	}
+	/* **The face: the words, cut at the card's own edge.** It is the title and
+	   the body, one box, and it ends exactly where the card clips
+	   (`bottom: 0` — the card's padding box), so the words stop where they
+	   always did and the mask below has the card's edge to fade at. The
+	   corner tags and the markup a caller slots in (the card's doors) stay
+	   outside it: position is what keeps them above it as well as unmasked. */
+	.face {
+		position: absolute;
+		top: var(--pad);
+		left: var(--pad);
+		right: var(--pad);
+		bottom: 0;
+		overflow: hidden;
+	}
+	/* **A cut is a fade, not an edge** — the house's own idiom
+	   (`apps/tavla/index.scss` masks the fold the same way, and for the same
+	   reason: the ground under the words is not one colour to lay a gradient
+	   in, and this card's moves on hover). Drawn **only where the cut is
+	   real** (`cut`, `judge`): a card whose words fit is faded by nothing. */
+	.face.cut {
+		-webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--cut-fade)), transparent);
+		mask-image: linear-gradient(to bottom, #000 calc(100% - var(--cut-fade)), transparent);
 	}
 	/* **A card with news at or below it says so in bold** — the same word the
 	   gear uses for new (`@utils/news::BOLD`), the title's own weight and not a

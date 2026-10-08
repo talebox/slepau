@@ -2,7 +2,9 @@
  * **One listing road.** A listing is a view's own answer
  * (`slepau/kurji/src/socket.rs`'s `views/{id}/paged`): the room's grid
  * renders the home view locally (`engine.js`), the picker
- * (`common/comps/AllSelectable.svelte`) reads the home view's own page, and
+ * (`apps/chunk/comps/MediaPicker.svelte`, whose rules are
+ * `apps/chunk/comps/picker.js`) reads a view's own page — the home view's,
+ * or whichever of the person's own views its row is on — and
  * the chrome's media search (`store.js`) reads the room's loaded view, else
  * the home. The counter-only resource the socket used to answer is gone,
  * and no surface may ask it again.
@@ -45,14 +47,19 @@ test("no surface dials the killed counter-only listing", () => {
 })
 
 test("the picker and the overlay read a view's own page", () => {
-	const picker = readFileSync(new URL("common/comps/AllSelectable.svelte", web), "utf8")
-	// The home view's page, named by the views list's `root` row
-	assert.match(picker, /import \{ db, home_id\$ \}/)
+	const picker = readFileSync(new URL("apps/chunk/comps/MediaPicker.svelte", web), "utf8")
+	// The home view's page, named by the views list's `root` row — and the
+	// listing of views itself, which is what the picker browses
+	assert.match(picker, /import \{ db, home_id\$, views\$ \}/)
 	assert.match(picker, /views\/\$\{asked\}\/paged/)
 	assert.match(picker, /request_on: "subscription"/)
-	// A page that carries a search is another ask's answer: the picker
-	// ignores it rather than letting it replace the list.
-	assert.match(picker, /\$incoming\.query\?\.search/)
+	// A page that carries a search is *this* picker's only when it is the ask
+	// the field made: the rule lives in the picker's own module
+	// (`picker.js::accepts`), pinned by `picker.test.js` — the component asks
+	// it, rather than cutting the answer inline.
+	const rules = readFileSync(new URL("apps/chunk/comps/picker.js", web), "utf8")
+	assert.match(rules, /export const accepts = \(page, query\)/)
+	assert.match(picker, /if \(!accepts\(page, query\)\) return;/)
 
 	const store = readFileSync(new URL("apps/kurji/store.js", web), "utf8")
 	assert.match(store, /resource: `views\/\$\{view\}\/paged`/)

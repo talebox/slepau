@@ -18,12 +18,10 @@
  * `{ id, seed, flush }` — it keeps `fields` to itself.
  *
  * **What counts as a prop** is what `$$.props` holds, and that is a superset
- * of `export let`: an `export function` lands there too (checked: the
- * compiler emits `init(this, options, instance, create_fragment,
- * safe_not_equal, { selected: 0, trigger_new_items: 6 })` for
- * `common/comps/AllSelectable.svelte`, so `Edit.svelte`'s
- * `bind:trigger_new_items` — the media picker's "load more" trigger — is a
- * real binding and this scan must not cry wolf on it). So the rule here is:
+ * of `export let`: an `export function` lands there too (the retired
+ * `common/comps/AllSelectable.svelte` exported `trigger_new_items`, and the
+ * compiler emitted `{ selected: 0, trigger_new_items: 6 }` for it — a real
+ * binding, so this scan must not cry wolf on one). So the rule here is:
  * declared with `export`, as a `let` or a `function`.
  *
  * `bind:this` (a node reference) and bindings on HTML elements (`<input

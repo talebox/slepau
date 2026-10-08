@@ -6,7 +6,7 @@
  *    `init_with`, `request_on`, `request_on_reconnect` and `value` — the
  *    last is a read *with an argument*: `@stores/socket::subscribeTo` keeps
  *    it on the subscription and `request_for` sends it back on every ask,
- *    which is how `apps/chunk/comps/MediaList.svelte` asks its own page
+ *    which is how `apps/chunk/comps/MediaPicker.svelte` asks its own page
  *    size. A misspelled key is silent:
  *    `{ init: [] }` left the note editor's `views/notes` store `undefined`,
  *    and the spread in `FieldEditor.svelte`'s `titles` threw inside Svelte's
@@ -190,7 +190,7 @@ test("every subscribeTo option key is one the store reads (audit C1)", () => {
 		"apps/chunk/pages/Well.svelte",
 		"apps/chunk/pages/Graph.svelte",
 		"apps/samn/Node.svelte",
-		"apps/chunk/comps/MediaList.svelte",
+		"apps/chunk/comps/MediaPicker.svelte",
 	])
 		assert.ok(called.has(file), `${file} has a subscribeTo call`)
 	assert.ok(

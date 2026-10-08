@@ -1,64 +1,588 @@
 <script>
 	/**
-	 * **The media picker's surface** — the component `Edit.svelte` mounts.
-	 * The listing itself is `MediaList.svelte`; this file is only the pose it
-	 * stands in, because a surface has two of them and the house names both:
+	 * **The media picker** — the component `Edit.svelte` mounts, and the whole
+	 * of it: the surface, the listing, the selection and the two roads into a
+	 * note. It replaced the pair of fixed `div`s that used to live inline in
+	 * the editor (and `common/comps/AllSelectable.svelte`, a chunky *shared*
+	 * component gluing another island's store and its 975-line `Media.svelte`
+	 * into a bespoke listing whose cursor splices sat inline in a reactive
+	 * block, untestable and reachable from nowhere but chunk).
 	 *
-	 * - **A coarse pointer gets the screen** (`lib/env.js::phone`'s rule, and
-	 *   `is_touch$`'s own words — *a finger, never a width*): the picker
-	 *   occupies the viewport, full bleed, **with no backdrop**, exactly as
-	 *   tavla's drawer takes the list on a phone (`Sidebar.svelte`'s
-	 *   `.list-front`). So `Takeover.svelte` is mounted with it — the machine
-	 *   berths on the one edge this surface leaves bare (the bottom's *start*:
-	 *   the action row sits at its end, where the thumb already is) — and the
-	 *   sheet fills the screen.
-	 * - **A desk gets a plate over a scrim**: `Modal.svelte`, which is the
-	 *   house's whole overlay machinery — Escape, the focus trap, the
-	 *   previously-focused control restored on close — and it brings its own
-	 *   takeover for the berth.
+	 * **One component, two poses, and the pointer picks** (`apps/tavla/lib/env.js`:
+	 * touch decides the shape, width decides nothing): on a phone it *is* the
+	 * screen — `Modal`'s `full`, full bleed with no backdrop, the way tavla's
+	 * drawer takes the list — and on a desk a centred plate. `Modal` owns the
+	 * dialog's machinery (Escape, the focus trap, the element focus returns
+	 * to) and the `Takeover` inside it owns the gear's berth; this file owns
+	 * only the sheet, insets and action row included. `Emojis.svelte` is the
+	 * precedent, and the sibling picker.
 	 *
-	 * Why the phone does not simply use `Modal` too: `Modal`'s plate is
-	 * `transform: translate(-50%, -50%)`, and a transform is a containing
-	 * block for `position: fixed` descendants — a full-screen child could not
-	 * escape the plate. `Search.svelte` is the house's precedent for the same
-	 * shape (a takeover, its own fixed surface, no dialog), and the editor's
-	 * own Escape contract already drops this layer (`Edit.svelte::all_off`).
+	 * **One listing, two questions.** A library's own page — `views/{id}/paged`,
+	 * kurji's one listing door (`slepau/kurji/src/socket.rs`) — and the box's
+	 * own name search over it are the *same* ask with a `search` on it, so
+	 * they are one list: the field's words change what the next ask asks, and
+	 * the answer replaces what was there (`picker.js::land`). The id is the
+	 * home view's, or whichever of the person's own saved views the row under
+	 * the field is on — a view *is* this house's album (`docs/room.md`), so
+	 * the picker browses the person's questions instead of minting a shelf.
+	 * Nothing is filtered here: the door greps the names itself
+	 * (`picker.js`'s head says which rule that is, and what is owed).
+	 *
+	 * **A tile is the library's own record drawer**, asked the cell's own box:
+	 * `Media.svelte` in `grid` mode — the room field's own idiom — draws the
+	 * pre-warmed poster, a video's play mark, an audio waveform, a document's
+	 * first page, and the family's card for a kind nothing can picture. Under
+	 * it stands the record's own family mark (`file_icons.js`), so a tile the
+	 * box cannot serve is never a hole. The cells are **squares the grid
+	 * owns** (a fixed track, `aspect-ratio: 1`), so every box is reserved
+	 * before its bytes and a picture landing can move nothing.
+	 *
+	 * The rules are `./picker.js` — pure, `picker.test.js`'s cells — and this
+	 * file is only what to paint.
 	 */
 	import Modal from "@comps/Modal.svelte";
-	import Takeover from "@comps/Takeover.svelte";
-	import { is_touch$ } from "../store";
-	import MediaList from "./MediaList.svelte";
+	import { onDestroy, onMount } from "svelte";
+	import { db, home_id$, views$ } from "../../kurji/store";
+	import { pin_home } from "../../kurji/views.js";
+	import { FAMILIES, OUTLINE, family_of } from "../../kurji/file_icons.js";
+	import Media from "../../kurji/Media.svelte";
+	import Loading from "@comps/Loading.svelte";
+	import { poster_q_box } from "@utils/media";
+	import { debounce, debounce_clear } from "@utils/timeout";
+	import {
+		accepts,
+		at_end,
+		empty_line,
+		first_ask,
+		land,
+		next_ask,
+		toggle,
+	} from "./picker.js";
 
-	/** The chosen records — the editor's insert road */
+	/** The chosen records, whole and in the order they were tapped — what the
+	 *  editor inserts (`Edit.svelte::add_media_from_selected`). */
 	export let on_insert;
-	/** Files for the one upload door, which the editor owns */
+	/** Files for the one upload door (`@stores/media`'s `post_many`), which
+	 *  the editor owns: one drop is one batch is one card. */
 	export let on_upload;
 	export let on_close;
+	/** The pose's own question in JS, where CSS cannot ask it: **does a
+	 *  thumb land here** — `(pointer: coarse)`, `Modal`'s `full` axis and the
+	 *  one `Emojis.svelte` reads. It decides one thing only: whether the field
+	 *  takes the caret on open. */
+	const coarse = () => globalThis.matchMedia?.("(pointer: coarse)")?.matches ?? false;
+
+	/** The field's own settle — one key, this surface (`Search.svelte`'s own
+	 *  250 ms: a keystroke asks when it stops, never once per letter). */
+	const KEY = "media-picker";
+	const SETTLE_MS = 250;
+	/** The tiles' gap, in px — the columns and the cell are measured from the
+	 *  same number, in one place (`Field.svelte`'s own idiom). */
+	const GAP = 4;
+
+	/** The view this listing is the answer of — the home view's, or whichever
+	 *  of the person's own views the row is on */
+	let asked;
+	/** One list, whatever the question: what the box last answered */
+	let items = [];
+	/** …and whether that page was the end of it */
+	let done = false;
+	/** An ask is out (a keystroke's search, or a step) */
+	let asking = false;
+	/** The door's own refusal, when it made one (`picker.js::empty_line`) */
+	let said = "";
+	/** The field's words, as typed, and the selection */
+	let query = "";
+	let selected = [];
+
+	let unsub;
+	/** The person's own saved questions, the home view first (`pin_home`, the
+	 *  tabs' own rule): a view *is* this house's album — a saved membership
+	 *  over the library — so the picker browses them instead of inventing a
+	 *  second kind of shelf. */
+	let views = [];
+	$: views = (({ home, rest }) => [home, ...rest].filter(Boolean))(pin_home($views$));
+	// The home view's id, and only a *change* of it opens the listing again —
+	// the id is what a rename leaves alone, and the person's own pick (a chip)
+	// must not be yanked back to the floor by every ping.
+	let home;
+	$: if ($home_id$ && $home_id$ !== home) {
+		home = $home_id$;
+		open(home);
+	}
+
+	/**
+	 * Take a view's own page: the view's id names the resource, and the
+	 * subscription's own ask is the question the picker opens on — no words,
+	 * one page. A ping re-asks it (`@stores/socket`'s `request_for`), so a
+	 * library that moved under the picker is a fresh listing, which is why
+	 * that ask carries the page size and not a cursor.
+	 *
+	 * `keep` holds the selection across a change of view — the chosen records
+	 * are the library's, and a person who picked two out of one view and one
+	 * out of the next has picked three.
+	 */
+	function open(id, keep = false) {
+		unsub?.();
+		debounce_clear(KEY);
+		asked = id;
+		items = [];
+		done = false;
+		asking = false;
+		said = "";
+		query = "";
+		if (!keep) selected = [];
+		unsub = db
+			.subscribeTo(`views/${asked}/paged`, {
+				request_on: "subscription",
+				value: JSON.stringify(first_ask("")),
+			})
+			.subscribe(take);
+	}
+
+	/** A page lands on the subscription whichever ask it answers (one
+	 *  resource, many askers): this list takes the ones that answer the
+	 *  question on screen and only those. */
+	function take(page) {
+		if (!accepts(page, query)) return;
+		items = land(items, page);
+		done = at_end(page);
+		// `complete: false` is the door's honesty line (`socket.rs`'s
+		// `dispatch`): the membership could not be resolved, or the cursor
+		// this page was to resume from left the order. It never presents a
+		// subset as the page, and this never presents the silence as an end.
+		said = page.complete === false ? (page.reason ?? "") : "";
+		asking = false;
+	}
+
+	/**
+	 * Ask the question the picker is showing: its first page (`reset` — the
+	 * field's words changed) or the next page of the list in hand. A step
+	 * waits its turn — the scroll would otherwise stack asks at the bottom of
+	 * a fast grid — while a change of question goes out on top of whatever is
+	 * in flight: the older answer no longer answers the field and [`take`]
+	 * drops it by that rule alone.
+	 */
+	function ask(reset = false) {
+		if (!asked) return;
+		if (asking && !reset) return;
+		const ask = reset ? first_ask(query) : next_ask(items, done, query);
+		if (!ask) return;
+		said = "";
+		asking = true;
+		db.send(
+			{ resource: `views/${asked}/paged`, value: JSON.stringify(ask) },
+			undefined,
+			(why) => {
+				asking = false;
+				said = typeof why === "string" ? why : "";
+			},
+		);
+	}
+
+	/** The field, settling. Its words are the question, so a search is asked
+	 *  the moment the typing stops — and asking again is the whole answer to
+	 *  a change of mind. */
+	function settle() {
+		debounce(() => ask(true), SETTLE_MS, KEY);
+	}
+
+	/** The grid's floor: another page when the hand reaches the end of the
+	 *  list, and nothing at all when the list is through. */
+	function more(e) {
+		const el = e.target;
+		if (el.scrollTop + el.clientHeight + 8 < el.scrollHeight) return;
+		ask();
+	}
+
+	function pick(item) {
+		selected = toggle(selected, item);
+	}
+
+	/** The record's own family mark, and its hue — `file_icons.js`'s one map,
+	 *  the same reading `Media.svelte` paints a binary's card with
+	 *  (`family_of`/`FAMILIES`, its own `family_tint`). */
+	const family_of_item = (item) => FAMILIES[family_of(item?.meta?.type, item?.name)];
+	const tint_of = (item) => {
+		const hue = family_of_item(item).hue;
+		return hue == null ? "" : `color: oklch(0.68 0.14 ${hue})`;
+	};
+
+	/** The file door: the shared upload road, which the editor owns (one
+	 *  batch, one card, the landed records typed into the note). */
+	function upload(e) {
+		const files = Array.from(e.target.files ?? []);
+		e.target.value = "";
+		if (files.length) on_upload?.(files);
+	}
+
+	// ── the cells: measured, never guessed ──────────────────────────────
+	let gw = 0;
+	let file;
+	let find;
+	/** The tile a thumb wants: bigger under a finger that is aiming at it. */
+	$: cell_px = gw < 480 ? 96 : 112;
+	$: cols = Math.max(2, Math.floor((gw + GAP) / (cell_px + GAP)));
+	$: cell = Math.max(1, (gw - (cols - 1) * GAP) / cols);
+	$: chosen = new Set(selected.map((m) => m.id));
+
+	// A fine pointer gets the caret in the field — the desk's own convenience.
+	// A coarse one does not: a finger in the search box pops a keyboard over
+	// the very grid it was about to tap (`Edit.svelte`'s own `is_touch$` rule,
+	// one store, the same question).
+	onMount(() => {
+		if (!coarse()) find?.focus();
+	});
+	onDestroy(() => {
+		unsub?.();
+		debounce_clear(KEY);
+	});
 </script>
 
-{#if $is_touch$}
-	<Takeover edge="bottom" align="start" />
-	<div class="screen" role="dialog" aria-modal="true" aria-label="Insert media">
-		<MediaList {on_insert} {on_upload} {on_close} phone />
+<Modal {on_close} full>
+	<div class="picker">
+	<header class="head">
+		<button class="icon" title="Close" aria-label="Close" on:click={on_close}>×</button>
+		<h2>Insert media</h2>
+		<button class="icon" title="Upload" aria-label="Upload" on:click={() => file?.click()}>
+			<svg fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
+				<path
+					d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5z"
+				/>
+				<path
+					d="M7.646 1.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1-.708.708L8.5 2.707V11.5a.5.5 0 0 1-1 0V2.707L5.354 4.854a.5.5 0 1 1-.708-.708l3-3z"
+				/>
+			</svg>
+		</button>
+		<input
+			class="file"
+			type="file"
+			multiple
+			bind:this={file}
+			on:change={upload}
+			tabindex="-1"
+			aria-hidden="true"
+		/>
+	</header>
+
+	<div class="find">
+		<input
+			class="words"
+			type="search"
+			bind:this={find}
+			bind:value={query}
+			on:input={settle}
+			placeholder="Search media…"
+			autocomplete="off"
+			autocapitalize="off"
+			spellcheck="false"
+			aria-label="Search media"
+		/>
+		{#if asking}
+			<Loading size="1.2em" />
+		{/if}
 	</div>
-{:else}
-	<Modal {on_close}>
-		<MediaList {on_insert} {on_upload} {on_close} />
-	</Modal>
-{/if}
+
+	<!-- **The ways into the library are the person's own.** Kurji already
+	     keeps them: a *view* is a saved question over the whole library
+	     (`docs/room.md`), so the picker browses the views the person made
+	     instead of minting a shelf of its own — one row, and only when there
+	     is a choice to make. The mark is `asked`: whichever view the grid is
+	     really showing, never a second idea of it. -->
+	{#if views.length > 1}
+		<div class="views" role="group" aria-label="Which view">
+			{#each views as view (view.id)}
+				<button
+					class="lens"
+					class:active={asked === view.id}
+					aria-pressed={asked === view.id}
+					title={view.name}
+					on:click={() => open(view.id, true)}
+				>
+					{view.name}
+				</button>
+			{/each}
+		</div>
+	{/if}
+
+	<div class="tiles" style="--cols: {cols}; --gap: {GAP}px" on:scroll={more} bind:clientWidth={gw}>
+		{#each items as item (item.id)}
+			<!-- The tile is the control: one box to aim at, and the record's own
+			     name for a reader who cannot see it. -->
+			<div
+				class="tile"
+				class:selected={chosen.has(item.id)}
+				class:selectable={!chosen.has(item.id)}
+				role="button"
+				tabindex="0"
+				aria-pressed={chosen.has(item.id)}
+				title={item.name ?? item.id}
+				on:click={() => pick(item)}
+				on:keydown={(e) => {
+					if (e.key === "Enter" || e.key === " ") {
+						e.preventDefault();
+						pick(item);
+					}
+				}}
+			>
+				<!-- **The record's own mark, always underneath.** `Media`'s picture
+				     lands over it, and a record the box cannot picture at all — a
+				     legacy row, a codec nobody opened, a picture still being built
+				     — keeps the family's mark instead of a hole. The room field's
+				     cells layer exactly this way (`Field.svelte`'s `.own`). -->
+				<svg
+					class="mark"
+					style={tint_of(item)}
+					viewBox="0 0 24 24"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="1.5"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					aria-hidden="true"
+				>
+					{#each OUTLINE as d}<path {d} />{/each}
+					{#each family_of_item(item).glyph as d}<path {d} />{/each}
+				</svg>
+				<div class="face">
+					<Media media={item} query={poster_q_box(item, cell, cell)} sizes="{cell}px" grid />
+				</div>
+			</div>
+		{/each}
+		{#if !items.length && !asking && asked}
+			<p class="empty">{empty_line(query, said)}</p>
+		{/if}
+		{#if !asked}
+			<p class="empty"><Loading size="2em" /></p>
+		{/if}
+	</div>
+
+	<footer class="acts">
+		<!-- The door's own sentence, wherever it came from: a refusal at the
+		     bottom of a full grid is still a refusal, and silence is the one
+		     thing it may never be. -->
+		<span class="hint" class:bad={!!said}>{said || `${items.length} shown`}</span>
+		<button class="quiet" on:click={on_close}>Cancel</button>
+		<button class="insert" disabled={!selected.length} on:click={() => on_insert?.(selected)}>
+			Insert{selected.length ? ` ${selected.length}` : ""}
+		</button>
+	</footer>
+	</div>
+</Modal>
 
 <style>
-	/* The surface *is* the screen: nothing of the note is on show behind it,
-	   so there is no scrim to dim and no plate edge to draw — the top and the
-	   bottom pay the safe areas the way the phone's own chrome does. */
-	.screen {
-		position: fixed;
-		inset: 0;
-		z-index: 5;
+	.picker {
 		display: flex;
 		flex-direction: column;
-		padding: calc(env(safe-area-inset-top, 0px) + 0.5rem) 0.5rem
-			calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
-		background: var(--background-body);
+		gap: 0.5rem;
+		height: 100%;
+		min-height: 0;
+		color: var(--text-main);
+	}
+
+	.head {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.head h2 {
+		flex: 1;
+		margin: 0;
+		font-size: 1.05em;
+		font-weight: 600;
+		color: var(--text-bright);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	button.icon {
+		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 2.2rem;
+		height: 2.2rem;
+		padding: 0.55rem;
+		margin: 0;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--background);
+		color: var(--text-main);
+		font-size: 1.2rem;
+		line-height: 1;
+		cursor: pointer;
+	}
+	button.icon:hover {
+		color: var(--text-bright);
+	}
+	/* The upload door's own control, never painted: the button above is the
+	   only hand that reaches it, and the files it carries go out as one batch
+	   (`@stores/media`'s `post_many`). */
+	.file {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.find {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.words {
+		flex: 1;
+		min-width: 0;
+		margin: 0;
+		padding: 0.5em 0.7em;
+		font-size: 1em;
+		border-radius: 8px;
+		background: var(--background);
+	}
+
+	/* The views row: the room's own tab grammar, one notch quieter — a
+	   segment of the row's floor, no box (`Tabs.svelte`'s `.lens`). */
+	.views {
+		display: flex;
+		align-items: stretch;
+		gap: 0.25rem;
+		overflow-x: auto;
+	}
+	.lens {
+		flex: none;
+		margin: 0;
+		padding: 0.3em 0.7em;
+		font-size: 0.9em;
+		border: none;
+		border-radius: 0;
+		border-bottom: 2px solid transparent;
+		background: none;
+		color: var(--text-muted);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.lens:hover {
+		color: var(--text-bright);
+	}
+	.lens.active {
+		color: var(--text-bright);
+		font-weight: bold;
+		border-bottom-color: var(--selection);
+	}
+
+	.tiles {
+		flex: 1 1 auto;
+		min-height: 0;
+		/* The plate's own height is the dialog's (`Modal.svelte`'s
+		   `max-height`), so on a desk the grid takes a bound of its own and
+		   the head and the action row stay where they are. Under a finger the
+		   surface is the screen and the grid takes what is left of it. */
+		max-height: min(58vh, 28rem);
+		overflow-y: auto;
+		overflow-x: hidden;
+		display: grid;
+		grid-template-columns: repeat(var(--cols), 1fr);
+		gap: var(--gap);
+		align-content: start;
+	}
+	/* A phone's own insets, and the grid takes what is left of the screen: the
+	   sheet *is* the screen there (`Modal`'s `full`, which pads nothing), so the
+	   notch and the gesture bar are its edges. */
+	@media (pointer: coarse) {
+		.picker {
+			padding: calc(env(safe-area-inset-top, 0px) + 0.5rem) 0.5rem
+				calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+		}
+		.tiles {
+			max-height: none;
+		}
+	}
+
+	/* A square the grid owns: the track is fixed, so every tile's box is
+	   reserved before a byte arrives and a picture landing moves nothing.
+	   The selection ring is the house's own (`.selectable`/`.selected`,
+	   `@styles/index.css`) — the island's focus ring, then `--tone-ok`. */
+	.tile {
+		position: relative;
+		aspect-ratio: 1;
+		min-width: 0;
+		overflow: hidden;
+		border-radius: 6px;
+		background: var(--background-alt);
+	}
+	/* Where the keyboard is: the house's focus ring, over whichever of the
+	   selection's two rings the tile already wears. */
+	.tile:focus-visible {
+		outline: 2px solid var(--focus);
+		outline-offset: -2px;
+	}
+	/* The mark and the picture are two layers of the one box: both positioned,
+	   so their own order is the picture over the mark, and neither can fall
+	   behind the tile's ground. */
+	.mark {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		margin: auto;
+		width: 40%;
+		height: 40%;
+		color: var(--text-muted);
+	}
+	.face {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+	}
+
+	.empty {
+		grid-column: 1 / -1;
+		margin: 1.5rem 0.25rem;
+		color: var(--text-muted);
+	}
+
+	.acts {
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 0.5rem;
+	}
+	/* The action row's own left half is bare on purpose: the machine's berth on
+	   a phone's own screen is the bottom border, centred (`Modal`'s
+	   `Takeover`), and this row keeps out of its way. The count and the door's
+	   own sentence sit *by the buttons*, where a hand is. */
+	.hint {
+		min-width: 0;
+		font-size: 0.85em;
+		color: var(--text-muted);
+	}
+	.hint.bad {
+		color: var(--tone-bad);
+	}
+	.acts button {
+		margin: 0;
+		padding: 0.45em 1em;
+		border-radius: 8px;
+		cursor: pointer;
+	}
+	.quiet {
+		border: 1px solid var(--border);
+		background: none;
+		color: var(--text-muted);
+	}
+	.quiet:hover {
+		color: var(--text-bright);
+	}
+	.insert {
+		border: 1px solid var(--selection);
+		background: var(--selection);
+		color: var(--text-bright);
+	}
+	.insert:disabled {
+		border-color: var(--border);
+		background: none;
+		color: var(--text-muted);
+		cursor: default;
 	}
 </style>

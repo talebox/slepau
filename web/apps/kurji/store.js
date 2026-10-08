@@ -266,7 +266,7 @@ const runs_ask = coalesce(SNAP_COALESCE_MS, () => {
 class MediaDB extends SocketDB {
 	constructor() {
 		// This store isn't only media's: chunk's editor pulls it in through
-		// the media picker (`apps/chunk/comps/MediaList.svelte`), so inside the
+		// the media picker (`apps/chunk/comps/MediaPicker.svelte`), so inside the
 		// Talebox shell it must go through
 		// the bridge like every other socket. A real `WebSocket` there dials
 		// Tauri's own origin and dies; the bridge answers a stream the core
@@ -593,7 +593,7 @@ const paged_search = (query, ids) =>
  * asks once, by id: the view the room has loaded, else the home view — a
  * view's own answer either way, no second listing and no tail the server
  * happens to ignore. The ask is a one-off request, and the view's page is
- * only ever subscribed by the picker (`apps/chunk/comps/MediaList.svelte`),
+ * only ever subscribed by the picker (`apps/chunk/comps/MediaPicker.svelte`),
  * which takes a page only when its `search` is the question its own field is
  * asking (`apps/chunk/comps/picker.js::accepts`).
  *

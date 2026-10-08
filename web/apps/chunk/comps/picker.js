@@ -1,7 +1,7 @@
 /**
  * **The media picker's listing** — its rules, pure: no DOM, no store, no
  * socket, so `picker.test.js` holds them under plain `node --test`
- * (`docs/testing.md`). The component that asks them is `MediaList.svelte`.
+ * (`docs/testing.md`). The component that asks them is `MediaPicker.svelte`.
  *
  * A listing is a view's own page — `views/{id}/paged`, kurji's **one**
  * listing door (`slepau/kurji/src/socket.rs`, pinned by
@@ -29,7 +29,7 @@
 /** How many records one page asks for — the picker's own page, for a listing
  *  and for a search alike: one page size, so a step means the same thing
  *  wherever it is taken. It is also the size the subscription's own ask names
- *  (`MediaList.svelte::open`), because a bare ask would take the door's
+ *  (`MediaPicker.svelte::open`), because a bare ask would take the door's
  *  default (`CursorQuery::default`'s 10) and a picker's first screen holds
  *  more than that. */
 export const PAGE = 30

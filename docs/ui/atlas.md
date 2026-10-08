@@ -122,7 +122,7 @@ Always on (root + everything every screen drags in):
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
 - store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
-- comps/MediaPicker.svelte, comps/MediaList.svelte — socket: `views/{asked}/paged`
+- comps/MediaPicker.svelte — socket: `views/{asked}/paged`
 
 Shared by several screens:
 - comps/ChunkCard.svelte — links: `BASE/conflicts`

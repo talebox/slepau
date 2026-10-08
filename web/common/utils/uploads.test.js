@@ -611,3 +611,41 @@ test("three in flight: the count waits, the bytes are the pool's", async () => {
 			"the batch's count, whole at every event",
 		)
 })
+
+// ── the per-file report ─────────────────────────────────────────────
+
+// `batch_upload` (and so `post_many`) answers with the landed records in
+// **completion** order, and a failed file leaves no result at all — so a
+// caller holding a row per file (tavla's tray) cannot patch its rows by
+// position: a failure shifts every answer after it. `on_file` is the additive
+// seam that names the file this queue dequeued, landing or failing, so the row
+// is paired by identity. The results and `failed` are exactly what they were.
+
+test("a per-file report names the file it came from, landing or failing", async () => {
+	const { gate, upload } = door()
+	const seen = []
+	const batch = batch_upload(
+		named("a", "b", "c"),
+		upload,
+		() => {},
+		undefined,
+		"per_file_report",
+		(file, result, error) =>
+			seen.push([file.name, result?.id ?? null, error ? String(error) : null])
+	)
+	// Out of order on purpose: b lands, then a, then c is refused. The report
+	// follows completion, never the queue, so only identity could pair these —
+	// position would hand b's record to a's row and drop c's failure entirely.
+	await tick()
+	gate("b").resolve({ id: "b" })
+	await tick()
+	gate("a").resolve({ id: "a" })
+	await tick()
+	gate("c").reject("500 nope")
+	assert.deepEqual(await batch, [{ id: "b" }, { id: "a" }], "the results are unchanged")
+	assert.deepEqual(seen, [
+		["b", "b", null],
+		["a", "a", null],
+		["c", null, "500 nope"],
+	])
+})

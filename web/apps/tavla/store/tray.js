@@ -3,17 +3,20 @@
  * picked, pasted or dropped, and where each upload stands.
  *
  * The bytes never ride the chat POST: a file goes to kurji as a media record
- * (through the web tree's own uploader, so an upload inside the shell takes
- * the bridge and ticks the gear like any other write), and the message
- * carries the record's id. Until it lands there is nothing to send.
+ * (through the shared batch door — `@stores/media`'s `post_many` — so an
+ * upload inside the shell takes the bridge and ticks the gear like any other
+ * write, and the whole add draws one card), and the message carries the
+ * record's id. Until it lands there is nothing to send.
  */
 import { derived } from "svelte/store"
 
-import { post_progress } from "@utils/network"
+import media, { drop_id } from "@stores/media"
 import { create_tray } from "../lib/attach.js"
 
-/** The tray itself: `store/turns.js` takes its files and gives them back. */
-export const tray = create_tray((file) => post_progress("/kurji/kurji", file))
+/** The tray itself: **one add is one batch**, through the shared door — one
+ *  `drop_id()`, one card, one plan (`@stores/media`'s `post_many`), whose
+ *  per-file report lands each chip on its own record (`lib/attach.js`). */
+export const tray = create_tray((drops, on_file) => media.post_many(drops, drop_id(), on_file))
 
 /** What the composer is holding: `{key, name, image, state, id?, url?}`. */
 export const attachments = tray.files$

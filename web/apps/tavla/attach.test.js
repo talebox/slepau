@@ -11,9 +11,43 @@ const file = (name, type = "") => ({ name, type })
 
 const ID = "hobab_dabab_kizuz_bogab"
 
+/**
+ * A stand-in for the shared batch door (`common/stores/media.ts`'s
+ * `post_many`): the tray hands it the whole add's drops and its per-file
+ * report, and a cell settles one file at a time — the shape the real pool
+ * reports in, completion order and all. `calls` is one entry per door call
+ * (per add); each gate's `drop`, `land(record)` and `fail(reason)` are that
+ * file's own.
+ */
+const batch_door = () => {
+	const calls = []
+	const upload = (drops, report) => {
+		const gates = drops.map((drop) => {
+			let settle
+			const promise = new Promise((res) => (settle = res))
+			return {
+				drop,
+				report,
+				promise,
+				land: (record) => {
+					report(drop, record)
+					settle(record)
+				},
+				fail: (error) => {
+					report(drop, null, error)
+					settle(null)
+				},
+			}
+		})
+		calls.push(gates)
+		return Promise.all(gates.map((g) => g.promise))
+	}
+	return { calls, upload }
+}
+
 test("a file goes up as soon as it is picked, and is sendable when it lands", async () => {
-	let land
-	const tray = create_tray((f) => new Promise((res) => (land = res)))
+	const door = batch_door()
+	const tray = create_tray(door.upload)
 	const going = tray.add([file("cat.png", "image/png")])
 
 	const [sending] = get(tray.files$)
@@ -22,7 +56,7 @@ test("a file goes up as soon as it is picked, and is sendable when it lands", as
 	assert.equal(sending.image, true, "the name says picture — the chip may show it")
 	assert.equal(tray.take().length, 0, "a file in flight is not sendable")
 
-	land({ id: ID, name: "cat.png" })
+	door.calls[0][0].land({ id: ID, name: "cat.png" })
 	await going
 
 	const [ready] = get(tray.files$)
@@ -32,28 +66,33 @@ test("a file goes up as soon as it is picked, and is sendable when it lands", as
 })
 
 test("the name the message carries is the file's own", async () => {
-	const tray = create_tray(async () => ({ id: ID, name: "somebody-elses-name.jpg" }))
-	await tray.add([file("lake trip.jpg", "image/jpeg")])
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("lake trip.jpg", "image/jpeg")])
+	door.calls[0][0].land({ id: ID, name: "somebody-elses-name.jpg" })
+	await going
 	assert.equal(get(tray.files$)[0].name, "lake trip.jpg")
 })
 
 test("files go up together, in the order they arrived", async () => {
-	const lands = []
-	const tray = create_tray((f) => new Promise((res) => lands.push([f.name, res])))
+	const door = batch_door()
+	const tray = create_tray(door.upload)
 	const going = tray.add([file("a.txt", "text/plain"), file("b.txt", "text/plain")])
 	assert.deepEqual(get(tray.files$).map((f) => f.name), ["a.txt", "b.txt"])
-	// The second answers first: landing order is not pick order.
-	lands[1][1]({ id: "babab_babab_babab_babab" })
-	lands[0][1]({ id: ID })
+	// The second answers first: landing order is not pick order — so a chip is
+	// landed by the drop it came from, never by its place in the answers.
+	door.calls[0][1].land({ id: "babab_babab_babab_babab" })
+	door.calls[0][0].land({ id: ID })
 	await going
 	assert.deepEqual(get(tray.files$).map((f) => f.id), [ID, "babab_babab_babab_babab"])
 })
 
 test("an upload that fails says why, and stays out of the way of a send", async () => {
-	const tray = create_tray(async () => {
-		throw "413 the file is bigger than this box takes"
-	})
-	await tray.add([file("huge.mov", "video/quicktime")])
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("huge.mov", "video/quicktime")])
+	door.calls[0][0].fail("413 the file is bigger than this box takes")
+	await going
 	const [held] = get(tray.files$)
 	assert.equal(held.state, "error")
 	assert.match(held.error, /413/)
@@ -63,19 +102,23 @@ test("an upload that fails says why, and stays out of the way of a send", async 
 })
 
 test("a record that comes back without an id is a failure, not a message", async () => {
-	const tray = create_tray(async () => ({ name: "cat.png" }))
-	await tray.add([file("cat.png", "image/png")])
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("cat.png", "image/png")])
+	door.calls[0][0].land({ name: "cat.png" })
+	await going
 	assert.equal(get(tray.files$)[0].state, "error")
 })
 
 test("take() hands the landed files over and leaves the ones that failed", async () => {
-	let uploads = 0
-	const tray = create_tray(async (f) => {
-		if (++uploads === 2) throw "500 nope"
-		return { id: ID, name: f.name }
-	})
-	await tray.add([file("cat.png", "image/png")])
-	await tray.add([file("huge.mov", "video/quicktime")])
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const one = tray.add([file("cat.png", "image/png")])
+	door.calls[0][0].land({ id: ID, name: "cat.png" })
+	await one
+	const two = tray.add([file("huge.mov", "video/quicktime")])
+	door.calls[1][0].fail("500 nope")
+	await two
 	const taken = tray.take()
 	assert.equal(taken.length, 1, "only what landed")
 	assert.equal(get(tray.files$).length, 1, "the failure is the user's to see and clear")
@@ -85,8 +128,11 @@ test("take() hands the landed files over and leaves the ones that failed", async
 })
 
 test("a POST that failed hands the files back", async () => {
-	const tray = create_tray(async () => ({ id: ID, name: "cat.png" }))
-	await tray.add([file("cat.png", "image/png")])
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("cat.png", "image/png")])
+	door.calls[0][0].land({ id: ID, name: "cat.png" })
+	await going
 	const files = tray.take()
 	tray.restore(files)
 	const held = get(tray.files$)
@@ -95,34 +141,36 @@ test("a POST that failed hands the files back", async () => {
 })
 
 test("taking a file off the tray takes it off for good, landing or not", async () => {
-	let land
-	const tray = create_tray((f) => new Promise((res) => (land = res)))
+	const door = batch_door()
+	const tray = create_tray(door.upload)
 	const going = tray.add([file("cat.png", "image/png")])
 	const [key] = get(tray.files$).map((f) => f.key)
 	tray.remove(key)
-	land({ id: ID, name: "cat.png" })
+	door.calls[0][0].land({ id: ID, name: "cat.png" })
 	await going
 	assert.deepEqual(get(tray.files$), [], "a removed file has nobody to tell")
 })
 
 test("an empty pick, a null file: nothing to upload, nothing to show", async () => {
-	const tray = create_tray(async () => assert.fail("nothing should be uploaded"))
+	const door = batch_door()
+	const tray = create_tray(door.upload)
 	assert.deepEqual(await tray.add([]), [])
 	assert.deepEqual(await tray.add([null]), [])
 	assert.deepEqual(get(tray.files$), [])
+	assert.equal(door.calls.length, 0, "no files, no batch")
 })
 
 test("a send says which chips it left behind — the failures, by name", async () => {
-	const tray = create_tray((f) =>
-		f.name === "slow.png"
-			? new Promise(() => {})
-			: f.name === "huge.mov"
-				? Promise.reject("413 the file is bigger than this box takes")
-				: Promise.resolve({ id: ID, name: f.name })
-	)
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	// The slow file's door call never settles: it is still crossing at the send.
 	tray.add([file("slow.png", "image/png")])
-	await tray.add([file("cat.png", "image/png")])
-	await tray.add([file("huge.mov", "video/quicktime")])
+	const cat = tray.add([file("cat.png", "image/png")])
+	door.calls[1][0].land({ id: ID, name: "cat.png" })
+	await cat
+	const huge = tray.add([file("huge.mov", "video/quicktime")])
+	door.calls[2][0].fail("413 the file is bigger than this box takes")
+	await huge
 	const taken = tray.take()
 	assert.deepEqual(left_behind(get(tray.files$)), ["huge.mov"], "the failed chip, by name")
 	assert.equal(taken.length, 1, "the landed file rode the message, the one in flight did not")
@@ -134,14 +182,135 @@ test("blanking the tray takes a file mid-flight with it, whoever it was landing 
 	// A draft belongs to the chat it was filled in: switching chats blanks the
 	// tray (store.js's `clear_attachments`), and a file already on its way — its
 	// chip gone, its record unreferenced — has nobody left to tell.
-	let land
-	const tray = create_tray((f) => new Promise((res) => (land = res)))
+	const door = batch_door()
+	const tray = create_tray(door.upload)
 	const going = tray.add([file("cat.png", "image/png")])
 	tray.clear()
 	assert.deepEqual(get(tray.files$), [], "the tray is blank")
-	land({ id: ID, name: "cat.png" })
+	door.calls[0][0].land({ id: ID, name: "cat.png" })
 	await going
 	assert.deepEqual(get(tray.files$), [], "the late landing has nobody to tell")
+})
+
+// ── one add is one batch ──────────────────────────────────────────────
+
+// The owner's own words for the shared door (`common/stores/media.ts`): "a
+// batch of one is one card, one lane, one id". A pick, a paste and a drop are
+// each **one add**, so each is one door call carrying that whole add — never a
+// call per file, and never two adds sharing one batch.
+
+test("one add is one batch: the whole pick crosses under a single door call", async () => {
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("a.txt"), file("b.txt"), file("c.txt")])
+	assert.equal(door.calls.length, 1, "one add, one batch — one id, one card, one plan")
+	assert.deepEqual(
+		door.calls[0].map((g) => g.drop.file.name),
+		["a.txt", "b.txt", "c.txt"],
+		"and every file of it, in the order it was picked",
+	)
+	door.calls[0].forEach((g) => g.land({ id: `id_${g.drop.file.name}` }))
+	await going
+	const two = tray.add([file("d.txt")])
+	assert.equal(door.calls.length, 2, "a second add is a second batch")
+	door.calls[1][0].land({ id: "id_d.txt" })
+	await two
+	assert.deepEqual(
+		get(tray.files$).map((f) => f.id),
+		["id_a.txt", "id_b.txt", "id_c.txt", "id_d.txt"],
+	)
+})
+
+test("a failure lands on its own chip, and the rest of the batch lands", async () => {
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("a.txt"), file("big.mov", "video/quicktime"), file("c.txt")])
+	const [a, big, c] = door.calls[0]
+	// Out of completion order, and the middle one fails: a positional patch
+	// would put a.txt on c's record and lose big.mov's reason.
+	c.land({ id: "id_c" })
+	big.fail("413 the file is bigger than this box takes")
+	a.land({ id: "id_a" })
+	await going
+	assert.deepEqual(
+		get(tray.files$).map((f) => [f.name, f.state, f.id ?? f.error]),
+		[
+			["a.txt", "ready", "id_a"],
+			["big.mov", "error", "413 the file is bigger than this box takes"],
+			["c.txt", "ready", "id_c"],
+		],
+		"each chip on its own record; the failure keeps its own reason",
+	)
+	assert.equal(tray.take().length, 2, "the two that landed are the message")
+})
+
+test("the send waits while a chip crosses, and goes when the batch settles", async () => {
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	/** Exactly what `store/tray.js`'s `uploading` derives (pinned below). */
+	const crossing = (files) => files.some((f) => f.state === "sending")
+	const going = tray.add([file("a.txt"), file("b.txt")])
+	assert.ok(crossing(get(tray.files$)), "a file is still going up")
+	assert.ok(
+		!sendable({ text: "hi", files: get(tray.files$), uploading: crossing(get(tray.files$)) }),
+	)
+
+	door.calls[0][0].land({ id: "id_a" })
+	assert.ok(crossing(get(tray.files$)), "one landed, one still crossing — the send still waits")
+	assert.ok(
+		!sendable({ text: "hi", files: get(tray.files$), uploading: crossing(get(tray.files$)) }),
+	)
+
+	door.calls[0][1].fail("500 nope")
+	await going
+	assert.ok(!crossing(get(tray.files$)), "nothing is on the wire any more")
+	assert.ok(
+		sendable({ text: "hi", files: get(tray.files$), uploading: crossing(get(tray.files$)) }),
+		"the landed file is sendable; the failed chip does not hold the words",
+	)
+})
+
+// ── tavla's door is the shared batch door ─────────────────────────────
+
+test("tavla uploads through post_many: one batch id per add, no single-file path", () => {
+	// The owner, 2026-10-06: *lets get rid of that single upload path
+	// completely so no-one can use it in the future*. Tavla was the last
+	// island on it — `post_progress("/kurji/kurji", file)`, one ad-hoc XHR per
+	// file, no headers, no batch. The one door it now passes is the shared
+	// batch door, and the id is minted **once per add** (inside the door), so
+	// one add gets one `drop_id()`, one card and one plan — and nothing else
+	// in tavla can reach the bare uploader.
+	//
+	// Read as text: `store/tray.js` imports `@stores/media`, whose closure
+	// reaches the browser, so a plain `node --test` cannot load it.
+	const src = readFileSync(new URL("./store/tray.js", import.meta.url), "utf8")
+	assert.match(
+		src,
+		/media\.post_many\(drops, drop_id\(\), on_file\)/,
+		"the shared batch door, one call per add (one drop_id, one plan)"
+	)
+	assert.match(
+		src,
+		/files\.some\(\(f\) => f\.state === "sending"\)/,
+		"the composer waits while any chip of the batch still crosses"
+	)
+	assert.ok(!/post_progress/.test(src), "the per-file upload path is gone")
+})
+
+test("a crossing chip draws no spinner — the batch card carries the upload", () => {
+	// The card (`common/comps/Upload.svelte`, through `media.ts`'s `post_many`)
+	// now carries the count and the byte lanes, so the chip saying "uploading"
+	// with its own spinner was the same fact twice. What stays on the chip is
+	// what the card cannot know: the ✕ (`editable`), the failed mark with its
+	// reason in `title`, and the plain, unlinked name a file with no record yet
+	// has. The spinner is only the box *building a thumbnail* after a landing.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(
+		src,
+		/\{#if waiting\.includes\(of\(file\)\)\}\s*<span class="spinner"/,
+		"the spinner is the thumbnail wait alone"
+	)
+	assert.ok(!/state === "sending"[\s\S]{0,40}spinner/.test(src), "the upload is told once")
 })
 
 test("a chip whose thumbnail fails drops the picture", async () => {

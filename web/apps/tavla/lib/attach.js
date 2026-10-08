@@ -7,10 +7,14 @@
  * kurji is not sendable. That is what the states are for, and why the composer
  * waits while one is still going up.
  *
- * `upload(file)` is the one injected door: store.js passes the web tree's own
- * uploader (`@utils/network`'s `post_progress`), so a file goes up the way
- * every other write does — through the shell's bridge when one is hosting us,
- * reported to the gear — and resolves with the record kurji answered.
+ * `upload(drops, on_file)` is the one injected door: store.js passes the shared
+ * batch door (`@stores/media`'s `post_many`), so **one add is one batch** —
+ * the whole pick crosses under one id, with one card and one plan. The tray
+ * hands it the drops and the door reports each one back by identity
+ * (`on_file(drop, record)` as it lands, `on_file(drop, null, error)` as it
+ * fails): `post_many` answers in completion order and a failed file leaves no
+ * result, so a position and a name are both guesses — only the drop the door
+ * was handed names the chip.
  */
 import { get, writable } from "svelte/store"
 
@@ -55,46 +59,55 @@ export function create_tray(upload) {
 	const held = (key) => get(files$).some((f) => f.key === key)
 
 	/**
-	 * Take files into the tray and start each upload — concurrently, one
-	 * record per file. Resolves when every one of them has landed or failed,
-	 * so a caller may await it; the UI does not.
+	 * Take files into the tray and start **one batch** — one `upload` call for
+	 * the whole add, so the door mints one id and one card for it. Resolves
+	 * when every file has landed or failed, so a caller may await it; the UI
+	 * does not.
 	 */
 	function add(files) {
-		const going = []
-		for (const file of [...(files || [])]) {
-			if (!file) continue
+		const batch = [...(files || [])].filter(Boolean)
+		if (!batch.length) return Promise.resolve([])
+		const keys = new Map()
+		const drops = []
+		const chips = []
+		for (const file of batch) {
+			// The drop is `post_many`'s own shape, and a shaped drop survives
+			// `media.ts`'s `drop_of` *unchanged* — so the door hands this very
+			// object back (`batch_upload`'s `on_file`) and a chip is landed by the
+			// file it came from, never by a position in the completion list (a
+			// failure shifts every answer after it).
+			const drop = { file }
 			const key = next_key++
-			files$.update((list) => [
-				...list,
-				{
-					key,
-					name: file.name || "file",
-					// A hint for the chip's thumbnail, nothing more: what a file
-					// *is* comes from the box that holds it (`attachments.rs`).
-					image: `${file.type || ""}`.startsWith("image/"),
-					state: "sending",
-				},
-			])
-			going.push(
-				upload(file)
-					.then((record) => {
-						if (!held(key)) return
-						if (!record?.id) return patch(key, { state: "error", error: "no id came back" })
-						patch(key, {
-							state: "ready",
-							id: record.id,
-							url: media_url(record.id),
-							// The file's own name is what the transcript will
-							// carry (the label the message is sent with).
-							name: file.name || record.name || "file",
-						})
-					})
-					.catch((e) => {
-						if (held(key)) patch(key, { state: "error", error: e?.message || String(e) })
-					}),
-			)
+			keys.set(drop, key)
+			drops.push(drop)
+			chips.push({
+				key,
+				name: file.name || "file",
+				// A hint for the chip's thumbnail, nothing more: what a file
+				// *is* comes from the box that holds it (`attachments.rs`).
+				image: `${file.type || ""}`.startsWith("image/"),
+				state: "sending",
+			})
 		}
-		return Promise.all(going)
+		files$.update((list) => [...list, ...chips])
+		/** One file of the batch settled: land it on its record, or leave its
+		 *  chip in `error` with the door's own reason. A chip taken off has
+		 *  nobody to tell. */
+		const settle = (drop, record, error) => {
+			const key = keys.get(drop)
+			if (key == null || !held(key)) return
+			if (error) return patch(key, { state: "error", error: error?.message || String(error) })
+			if (!record?.id) return patch(key, { state: "error", error: "no id came back" })
+			patch(key, {
+				state: "ready",
+				id: record.id,
+				url: media_url(record.id),
+				// The file's own name is what the transcript will carry (the
+				// label the message is sent with).
+				name: drop.file.name || record.name || "file",
+			})
+		}
+		return upload(drops, settle)
 	}
 
 	/** Take the landed files off the tray: a send's own snapshot. */

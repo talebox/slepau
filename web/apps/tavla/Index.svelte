@@ -14,6 +14,7 @@
 	 * the cache, so you land in it again.
 	 */
 	import Gate from "@comps/Gate.svelte";
+	import Notifications from "@comps/Notifications.svelte";
 	import { user_assert_logged_in } from "@stores/user";
 	import App from "./App.svelte";
 
@@ -22,6 +23,12 @@
 	import "./index.scss";
 </script>
 
+<!-- Notifications stay outside the gate, the way kurji's root mounts them: a
+     refusal is still a page that may have something to say — and now the
+     composer's uploads cross through the shared batch door (`store/tray.js`),
+     whose card (`comps/Upload.svelte`) lands here. Before this the stack had
+     nowhere to go in tavla and a drop was silent. -->
+<Notifications />
 <Gate assert={user_assert_logged_in}>
 	<App />
 </Gate>

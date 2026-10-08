@@ -87,6 +87,14 @@ pub struct ChunkView {
 	/// is never told "read" about a member whose rows were not consulted.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub unread: Option<bool>,
+
+	/// **Where a search matched**, for a row that cannot show it: one line of
+	/// the body around the first matched word, `…` where it was cut. Set only
+	/// by `/search`, and only for a note that held the words in its body — a
+	/// title hit carries none, because the title is the where. Absent on every
+	/// other view.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub snippet: Option<String>,
 }
 
 /// `skip_serializing_if` wants a predicate over a reference; `bool`'s own
@@ -204,6 +212,7 @@ impl From<(&Graph, &Arc<DBChunk>, &str, ViewType, Option<&ReadState>)> for Chunk
 					conflict_of,
 					unread,
 					staged: false,
+					snippet: None,
 				},
 				ViewType::Graph => Self {
 					id,

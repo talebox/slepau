@@ -20,6 +20,9 @@
 	 * hit is an ordinary `<a href>` to its universal link: the shell's
 	 * delegator, a middle-click and a new tab all treat it as one, which is
 	 * why Enter *clicks* the active row rather than navigating on its behalf.
+	 * A row tells a person enough to choose: its title, its group's app, and
+	 * — when the source framed one — the server's own one-line `where` under
+	 * it (`@utils/search::hit`), never a value the web parsed.
 	 *
 	 * **Back closes it.** Opening pushes one history entry and `popstate`
 	 * reads it — the launcher's contract (`Shell.svelte`), copied here
@@ -263,7 +266,11 @@
 								class:active={i === cursor}
 								href={h.href}
 								on:mouseenter={() => (cursor = i)}
-								on:click={close}>{h.title}</a
+								on:click={close}
+							>
+								<span class="title">{h.title}</span>
+								{#if h.where}<span class="where">{h.where}</span>{/if}
+							</a
 							>
 						{/each}
 						{#if g.more}
@@ -401,8 +408,20 @@
 		color: var(--text-bright);
 		text-decoration: none;
 		overflow: hidden;
+	}
+	/* The row's own two lines, each cut to one — the title a person reads,
+	   then the source's where under it in the quiet ink. */
+	.title,
+	.where {
+		display: block;
 		white-space: nowrap;
+		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.where {
+		margin-top: 0.1em;
+		font-size: 0.85em;
+		color: var(--text-muted);
 	}
 	.hit.active {
 		background: var(--selection);

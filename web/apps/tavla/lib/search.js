@@ -4,13 +4,16 @@
  * row. Pure, so `search.test.js` holds it without a browser.
  *
  * The box does the finding (`slepau/tavla/src/socket.rs`, the `search` ask —
- * `docs/tavla.md` §3): a case-folded substring over the member's own
- * conversations, answering `[{id, title, snippet, at}]`. What is left on this
- * side is picking the match back out of a title or an excerpt so a row can
- * show it, and the three rules the chrome's own overlay already keeps
- * (`@utils/search`): trim the query, newest answer wins, never wrap the
- * cursor.
+ * `docs/tavla.md` §3): the household's one matching rule over the member's
+ * own conversations (`common/src/search.rs` — words, every word a
+ * word-prefix, case folded), answering `[{id, title, snippet, at}]`. What is
+ * left on this side is picking the match back out of a title or an excerpt
+ * so a row can show it — the first word the box matched
+ * (`@utils/match::words`) — and the three rules the chrome's own overlay
+ * already keeps (`@utils/search`): trim the query, newest answer wins, never
+ * wrap the cursor.
  */
+import { words } from "../../../common/utils/match.js"
 
 /** The query as the box should hear it. Whitespace is nothing to look for, so
  *  an empty one is not asked at all. */
@@ -66,31 +69,37 @@ export const step = (i, n, d) => (n ? Math.min(n - 1, Math.max(0, i + d)) : -1)
  * Doing the fold ourselves — one character at a time — is what lets a match be
  * cut back out of the original: a character's lowercase can be longer than the
  * character (`İ` folds to two of them), so a byte offset into the fold is not
- * one into the text. Rust's `view::find_fold` folds the same way on the box,
- * so a match it found is a match here.
+ * one into the text. The box folds the same way
+ * (`slepau/tavla/src/conversation/view.rs::fold`), so a word it matched is a
+ * word cut on the same boundary here.
  */
 const fold = (s) => [...String(s ?? "")].map((c) => c.toLowerCase()).join("")
 
 /**
- * Where `q` sits in `text`, case folded: `{ start, end }` in `text`'s own
- * indices, or `null`. An empty query is nothing to find.
+ * Where the first of the query's own words sits in `text`, case folded:
+ * `{ start, end }` in `text`'s own indices, or `null`. The box frames its
+ * excerpt around the first word it matched (`common/src/search.rs`), so the
+ * drawer highlights that same word — the whole phrase is not a word, and a
+ * row holding `stale` and `bread` apart would never show a literal
+ * `stale bread`. An empty query is nothing to find.
  */
 export function find(text, q) {
 	const t = String(text ?? "")
-	const needle = fold(q)
-	if (!needle || !t) return null
-	const at = fold(t).indexOf(needle)
-	if (at === -1) return null
-	const ends = at + needle.length
+	if (!t) return null
+	const folded = fold(t)
+	const word = words(q).find((w) => folded.includes(w))
+	if (!word) return null
+	const at = folded.indexOf(word)
+	const ends = at + word.length
 	// Walk the text and its fold together, one character at a time, so the
 	// folded span lands back on what a person reads.
-	let folded = 0
+	let f = 0
 	let start = null
 	let i = 0
 	for (const c of t) {
-		if (folded >= ends) return { start, end: i }
-		if (start === null && folded >= at) start = i
-		folded += fold(c).length
+		if (f >= ends) return { start, end: i }
+		if (start === null && f >= at) start = i
+		f += fold(c).length
 		i += c.length
 	}
 	return start === null ? null : { start, end: t.length }

@@ -8,7 +8,8 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { accounts, named_ids, row_title, merge_rows, rows_for } from "./search_rows.js"
+import { named_ids, row_title, merge_rows, rows_for } from "./search_rows.js"
+import { holds } from "../../common/utils/match.js"
 
 /** The photo from the report: timestamp-named, and the caption is what the
  * librarian matched — the query that answered "No hits." before this wire. */
@@ -20,15 +21,15 @@ const insect = {
 	score: 7,
 }
 
-test("accounts is the librarian's own match: every word a prefix, mid-word finds nothing", () => {
-	assert.ok(accounts("lake_house.jpg", "lake"), "lake finds lake_house.jpg")
-	assert.ok(accounts("A paddle boat floats on a lake.", "paddle"))
-	assert.ok(accounts("A close-up of a small, pale insect…", "small insect"), "words need not be adjacent")
-	assert.ok(accounts("2025-05-30T11:44:04-04:00.png", "2025-05-30"))
-	assert.ok(!accounts("lake_house.jpg", "ake"), "a mid-word fragment finds nothing")
-	assert.ok(!accounts("A close-up of a small, pale insect…", "small paddle"), "every word must land")
-	assert.ok(!accounts("", "insect"))
-	assert.ok(!accounts("insect", ""), "nothing asked accounts for nothing")
+test("the household's match: every word a prefix, mid-word finds nothing", () => {
+	assert.ok(holds("lake_house.jpg", "lake"), "lake finds lake_house.jpg")
+	assert.ok(holds("A paddle boat floats on a lake.", "paddle"))
+	assert.ok(holds("A close-up of a small, pale insect…", "small insect"), "words need not be adjacent")
+	assert.ok(holds("2025-05-30T11:44:04-04:00.png", "2025-05-30"))
+	assert.ok(!holds("lake_house.jpg", "ake"), "a mid-word fragment finds nothing")
+	assert.ok(!holds("A close-up of a small, pale insect…", "small paddle"), "every word must land")
+	assert.ok(!holds("", "insect"))
+	assert.ok(!holds("insect", ""), "nothing asked accounts for nothing")
 })
 
 test("a filename that accounts for the query titles itself", () => {

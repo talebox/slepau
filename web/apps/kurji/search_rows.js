@@ -23,39 +23,13 @@
  * filename should see the filename — and the caption when *it* accounts
  * and the name does not. `insect` on `2025-05-30T11:44:04-04:00.png` titles
  * the row "A close-up of a small, pale insect…", which is the hit made
- * legible. "Accounts" is the librarian's own match — every query word a
- * word-prefix of some word of the field (`search.rs`'s `hits`) — so the
- * title is chosen by the rule that put the row in the answer.
+ * legible. "Accounts" is the household's own match — every query word a
+ * word-prefix of some word of the field (`@utils/match::holds`, the same
+ * rule the librarian and every grepping server runs) — so the title is
+ * chosen by the rule that put the row in the answer.
  */
 import { clean } from "../../common/utils/search.js"
-
-/** The query's words, as the librarian cuts them: lowercased, split on
- * anything that is not a letter or a digit, deduped, in order
- * (`slepau/lanli/src/search.rs`'s `tokens`). */
-export const tokens = (query) => [
-	...new Set(
-		String(query ?? "")
-			.toLowerCase()
-			.split(/[^\p{L}\p{N}]+/u)
-			.filter(Boolean),
-	),
-]
-
-/**
- * Does `field` account for the query, as the librarian counts a hit: every
- * query word a prefix of some word of the field (`search.rs`'s `hits` —
- * `lake` finds `lake_house.jpg` and `lakes`, `ake` finds nothing). Every
- * word must land somewhere, exactly as it must for a record to answer at
- * all; an empty query accounts for nothing, because nothing was asked.
- */
-export const accounts = (field, query) => {
-	const asked = tokens(query)
-	if (!asked.length) return false
-	const held = String(field ?? "")
-		.toLowerCase()
-		.split(/[^\p{L}\p{N}]+/u)
-	return asked.every((word) => held.some((w) => w.startsWith(word)))
-}
+import { holds } from "../../common/utils/match.js"
 
 /** The librarian's `media` ids in its own (best-first) order, deduped — the
  * paged view's `ids`. A row with no `media` names a fact that is not a
@@ -81,7 +55,7 @@ export const named_ids = (lanli_rows) => {
  * overlay's own `hit` (`@utils/search`). */
 export const row_title = (name, caption, query) => {
 	const held = name ?? ""
-	if (!caption || accounts(held, query) || !accounts(caption, query)) return held
+	if (!caption || holds(held, query) || !holds(caption, query)) return held
 	return caption
 }
 

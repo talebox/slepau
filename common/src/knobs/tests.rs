@@ -238,6 +238,14 @@ fn the_settings_table_is_whole() {
 		);
 		caps.push(&cap.name);
 	}
+
+	// **The vocabulary's newest word is the complement of hearing**, and it
+	// is a capacity and nothing more: no binding asks for `text>audio` yet, so
+	// nothing else in the box holds it (docs/auth_super.md, §10).
+	assert!(
+		schema.knows_cap("text>audio"),
+		"the box no longer knows it can speak"
+	);
 }
 
 /// **The old model knobs are out of the table, every one of them.**

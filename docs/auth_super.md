@@ -260,11 +260,13 @@ card says so and what to do about it (set `TALEBOX_ADDR`, restart).
 endpoint, and the row's `name` is what the box asks it by (the `model` field
 of an OpenAI-shaped request). `caps` may name only the `[[cap]]` vocabulary
 at the top of `config/knobs.toml` (`text>text`, `image>text`, `text>image`,
-`text>embedding`, `audio>text`), which is also where the chips' words come
-from: a chip says the cap with an arrow (`text->text`,
+`text>embedding`, `audio>text`, `text>audio`), which is also where the chips'
+words come from: a chip says the cap with an arrow (`text->text`,
 `models.js::cap_said`) and keeps the box's `sentence` for its tooltip, so the
 page and the box's own refusals name one thing one way. A token nobody
-declared is refused at the door with a sentence.
+declared is refused at the door with a sentence. `text>audio` is the one cap
+no job asks for yet — nothing in the box speaks — so it is a capacity the box
+knows and a chip can show, and a binding will arrive when a job needs one.
 
 **A binding holds a row's name**, and **an empty binding means the thinking
 row**. `caps` is the whole promise: a binding whose row can't do the job

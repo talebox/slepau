@@ -20,22 +20,26 @@
 //!   vision endpoint takes, and a box that serves anything else is named with
 //!   its format, never sent. Not the original: a phone photo is megabytes, and
 //!   history re-sends it on every turn of the conversation.
-//! - **Words**: a text file is fetched as it was uploaded and inlined, so a
-//!   model with no eyes can still read a note, a log, or a csv. Bytes that
-//!   aren't UTF-8 are not words, and are named instead.
+//! - **Words**: a text file is fetched as it was uploaded and read for the
+//!   model's *default read* of it ([`crate::read::default_read`]) — the first
+//!   80 lines or 8 KiB, whichever comes first, and an outline of what was
+//!   left. A short note rides whole; a long log rides its head and one line of
+//!   arithmetic, and the model asks the `read_record` tool for the rest. Never
+//!   an uncapped body, and a message's files share no budget but the record's
+//!   own bound. Bytes that aren't UTF-8 are not words, and are named instead.
 //! - **A document** (a pdf): its *words* — read out of it by the box
-//!   (`type=text/plain`, poppler's `pdftotext`), bounded by the turn's word
-//!   budget and cut at a page, with the pages that rode said in the prompt
-//!   (`pages 1-8 of 40`). A scan has no words to read, so it becomes its
-//!   first pages as pictures — the same `image>text` gate every picture
-//!   meets — and a file neither path opens is named.
+//!   (`type=text/plain`, poppler's `pdftotext`) and given the same default
+//!   read. A scan has no words to read, so it becomes its first pages as
+//!   pictures — the same `image>text` gate every picture meets — and a file
+//!   neither path opens is named.
 //! - **Anything else** (a zip, a movie): named, with its route. The
 //!   model is told what it wasn't handed rather than sent something the
 //!   backend would refuse the whole request over.
 //!
-//! Every step is bounded — bytes per file, files per message, a deadline per
-//! fetch — because a prompt is not a filesystem: what would cost more than the
-//! box is willing to spend gets named instead of inlined.
+//! Every step is bounded — a default read per file, files per message, a
+//! deadline per fetch — because a prompt is not a filesystem: what would cost
+//! more than the box is willing to spend is named, or overtaken by the head
+//! and the outline, never inlined whole.
 
 use std::{
 	collections::HashMap,
@@ -49,6 +53,7 @@ use serde_json::{Value, json};
 
 use crate::{
 	proxy::format_size,
+	read,
 	types::{Attachment, ChatRequest, Message, media_id},
 };
 
@@ -56,11 +61,6 @@ use crate::{
 /// Past this it is named: the rung asked for is a few hundred KB, so this is
 /// the backstop for a box that hands back something enormous.
 pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
-
-/// The most of one text file that is inlined, and the most of all of them
-/// together in one prompt.
-pub const MAX_TEXT_BYTES: usize = 64 * 1024;
-pub const MAX_TEXT_TOTAL: usize = 256 * 1024;
 
 /// The most files one message hands the model. Past this they are still in
 /// the transcript, and still named to the model — the *content* of the ones
@@ -80,12 +80,8 @@ pub const MAX_PAGES: usize = 8;
 /// floor sits between the two, and the two mistakes are not symmetrical: a
 /// scan read as words is a model answering about a document it never opened,
 /// while a thin document looked at as pictures at least shows what is on it.
+/// (poppler's page marker this counts pages by is [`read::PAGE_BREAK`].)
 const WORDS_PER_PAGE: usize = 24;
-
-/// poppler's page marker: `pdftotext` writes a form feed after every page of
-/// a document. It is what makes a head of a document's text a whole number of
-/// pages, and how a reader knows which pages it kept.
-const PAGE_BREAK: u8 = 0x0c;
 
 /// How long one file has to answer. A turn waits for all of them at once, and
 /// none of them for longer than this: a wedged kurji is a sentence in the
@@ -131,18 +127,11 @@ pub enum Resolved {
 		pages: Vec<Arc<Vec<u8>>>,
 		total: Option<u32>,
 	},
-	/// Words: a text file's own bytes.
-	Words(Arc<Vec<u8>>),
-	/// A document's words, as the box read them out.
-	Document {
-		text: Arc<Vec<u8>>,
-		/// How many pages the document has, when the box counted them
-		/// (the `x-doc-pages` header, off its own probe).
-		total: Option<u32>,
-		/// Did the read itself stop short of the document's end? Then what
-		/// is here is its first pages however the budget trims below.
-		more: bool,
-	},
+	/// The default read of a text-bearing record ([`crate::read`]): a text
+	/// file's own words, or a document's as the box read them out. Already
+	/// rendered — the prompt carries exactly what the tool would answer for
+	/// the same record.
+	Text(String),
 	/// Nothing this box hands a model — an archive, a movie, a picture nobody
 	/// can see, a document whose words didn't come, or a fetch that failed.
 	/// `why` is the note the model gets beside the link, empty when the link
@@ -206,12 +195,11 @@ impl Resolver {
 		let Some(messages) = out.get_mut("messages").and_then(Value::as_array_mut) else {
 			return out;
 		};
-		let mut budget = MAX_TEXT_TOTAL;
 		for (message, value) in request.messages.iter().zip(messages.iter_mut()) {
 			if message.attachments.is_empty() {
 				continue;
 			}
-			let (text, images) = self.parts(message, &mut budget).await;
+			let (text, images) = self.parts(message).await;
 			value["content"] = if images.is_empty() {
 				Value::String(text)
 			} else {
@@ -234,7 +222,7 @@ impl Resolver {
 
 	/// One message's content: its own words (with whatever the files had to
 	/// say in words), and the picture parts.
-	async fn parts(&self, message: &Message, budget: &mut usize) -> (String, Vec<Value>) {
+	async fn parts(&self, message: &Message) -> (String, Vec<Value>) {
 		let mut text = message.content.clone().unwrap_or_default();
 		let mut images = Vec::new();
 
@@ -287,51 +275,9 @@ impl Resolver {
 						note(&mut text, &unreadable(file, mime));
 					}
 				},
-				Resolved::Words(bytes) if bytes.len() <= *budget => {
-					*budget -= bytes.len();
-					text.push_str(&format!(
-						"\n\n[{}]\n{}",
-						file.name,
-						String::from_utf8_lossy(bytes)
-					));
+				Resolved::Text(read) => {
+					text.push_str(&format!("\n\n[{}]\n{read}", file.name));
 				},
-				// A document's words: as many whole pages as the turn's budget
-				// holds, and the pages that rode said in the prompt
-				Resolved::Document {
-					text: words,
-					total,
-					more,
-				} => {
-					let room = (*budget).min(words.len());
-					match head_of(words, room) {
-						Some(head) => {
-							*budget -= head.len();
-							let kept = pages_kept(head);
-							// The model has the document's own first pages only when
-							// nothing was left behind — what the box's read stopped at,
-							// or what the budget just cut
-							let name = if *more || head.len() < words.len() {
-								format!("{} — {}", file.name, pages_note(kept, *total))
-							} else {
-								file.name.clone()
-							};
-							text.push_str(&format!("\n\n[{name}]\n{}", String::from_utf8_lossy(head)));
-						},
-						// Not even one page fits what is left of the turn's
-						// words: the link is the honest answer, as it is for a
-						// text file past the budget
-						None => note(
-							&mut text,
-							&format!("{} (too long to read here)", link(file)),
-						),
-					}
-				},
-				// Past the turn's own allowance for words: named, and the
-				// budget stays where it was for the files behind it.
-				Resolved::Words(_) => note(
-					&mut text,
-					&format!("{} (too long to read here)", link(file)),
-				),
 				Resolved::Named { why } => {
 					let said = if why.is_empty() {
 						link(file)
@@ -378,7 +324,7 @@ impl Resolver {
 				why: "couldn't be read".to_string(),
 			};
 		}
-		let (mime, size, pages) = match self.head(&file.id).await {
+		let (mime, _size, pages) = match self.head(&file.id).await {
 			Ok(v) => v,
 			Err(why) => return gone(file, why),
 		};
@@ -399,11 +345,6 @@ impl Resolver {
 			// An archive, a movie: nothing this box turns into something a
 			// model reads. Say so, and where it is.
 			return Resolved::Named { why: String::new() };
-		}
-		if size.is_some_and(|n| n > MAX_TEXT_BYTES as u64) {
-			return Resolved::Named {
-				why: "too long to read here".to_string(),
-			};
 		}
 		self.words(file).await
 	}
@@ -428,11 +369,7 @@ impl Resolver {
 		if let Some((text, more)) =
 			words.filter(|(text, _)| has_words(text, total, self.sees_images))
 		{
-			return Resolved::Document {
-				text: Arc::new(text),
-				total,
-				more,
-			};
+			return Resolved::Text(read::default_read(&text, more, None));
 		}
 		// Nothing worth reading: a scan, whose pages are pictures with a page
 		// number on them — or a box with no reader at all. A model that can't
@@ -447,12 +384,11 @@ impl Resolver {
 	/// there is more of the document than came back.
 	async fn text(&self, file: &Attachment) -> Result<(Vec<u8>, bool), String> {
 		let url = self.at(&file.id, DOCUMENT_QUERY)?;
-		match self.get(url, MAX_TEXT_BYTES, true).await? {
-			(_, Body::Read(text)) => Ok((whole_pages(text), false)),
-			// The box's answer was longer than this one will hold: what fits
-			// is still the document's *first pages*, cut at a page break so
-			// what the model reads ends where a page ended
-			(_, Body::TooBig { head, .. }) => Ok((whole_pages(head), true)),
+		match self.get(url, read::READ_BYTES, true).await? {
+			(_, Body::Read(text)) => Ok((text, false)),
+			// The box's answer was longer than this read fetches: what fits
+			// is still the document's *beginning*, and the outline says so
+			(_, Body::TooBig { head, .. }) => Ok((head, true)),
 		}
 	}
 
@@ -529,21 +465,25 @@ impl Resolver {
 
 	/// A text file, as it was uploaded — and only if it really is words: a
 	/// record kurji typed `text/plain` because nothing could type it better
-	/// still has to survive being read.
+	/// still has to survive being read. What the model gets is the default
+	/// read of it ([`read::default_read`]), never its whole body.
 	async fn words(&self, file: &Attachment) -> Resolved {
 		let url = match self.at(&file.id, ORIGINAL_QUERY) {
 			Ok(url) => url,
 			Err(why) => return gone(file, why),
 		};
-		match self.get(url, MAX_TEXT_BYTES, false).await {
-			Ok((_, Body::Read(bytes))) if std::str::from_utf8(&bytes).is_ok() => {
-				Resolved::Words(Arc::new(bytes))
+		match self.get(url, read::READ_BYTES, true).await {
+			Ok((_, Body::Read(bytes))) if read::reads_as_text(&bytes) => {
+				let total = Some(bytes.len() as u64);
+				Resolved::Text(read::default_read(&bytes, false, total))
 			},
-			Ok((_, Body::Read(_))) => Resolved::Named {
+			// Longer than this read fetches: the head and an outline of the
+			// rest, with the box's own size for the arithmetic
+			Ok((_, Body::TooBig { head, size })) if read::reads_as_text(&head) => {
+				Resolved::Text(read::default_read(&head, true, size))
+			},
+			Ok((_, Body::Read(_) | Body::TooBig { .. })) => Resolved::Named {
 				why: "not words this box reads".to_string(),
-			},
-			Ok((_, Body::TooBig { .. })) => Resolved::Named {
-				why: "too long to read here".to_string(),
 			},
 			Err(why) => gone(file, why),
 		}
@@ -751,37 +691,13 @@ fn has_words(text: &[u8], pages: Option<u32>, sees: bool) -> bool {
 	marks >= WORDS_PER_PAGE * pages.unwrap_or(1).max(1) as usize
 }
 
-/// A document's text, cut back to its last whole page.
+/// A document's text, cut back... no — the head of it that this read keeps,
+/// and how many pages it covers.
 ///
-/// The reader writes a form feed after every page, so a body that stops
-/// anywhere else stopped *inside* a page — and half a page is a sentence the
-/// model can't place. Text with no page break at all is one page (or a reader
-/// that writes none), and is taken whole.
-fn whole_pages(text: Vec<u8>) -> Vec<u8> {
-	match text.iter().rposition(|b| *b == PAGE_BREAK) {
-		Some(last) if last + 1 < text.len() => text[..=last].to_vec(),
-		_ => text,
-	}
-}
-
-/// The head of a document's words that fits `room`, cut at a page break.
-///
-/// `None` when not even one whole page fits: a page is the smallest unit of a
-/// document, and the callers name the file rather than hand over a fragment.
-fn head_of(text: &[u8], room: usize) -> Option<&[u8]> {
-	if text.len() <= room {
-		return Some(text);
-	}
-	let cut = text.get(..room)?.iter().rposition(|b| *b == PAGE_BREAK)?;
-	text.get(..=cut)
-}
-
-/// How many pages a document's text covers: one form feed a page, which is
-/// how `pdftotext` writes it and what the reader's own count is worth.
-fn pages_kept(text: &[u8]) -> u32 {
-	text.iter().filter(|b| **b == PAGE_BREAK).count() as u32
-}
-
+/// A whole page used to be the unit (a body that stopped anywhere else
+/// stopped *inside* a page). The default read is the unit now: the head and
+/// the outline are built by [`read::default_read`], and the page count is the
+/// box's own (`pages_note`) only for a scan, whose pages ride as pictures.
 /// Which pages of a document came, in the words the model reads: `pages 1-8
 /// of 40` when the document holds more, `pages 1-8` when nobody counted it,
 /// and `page 1 of 40` when one page is the whole of it.
@@ -894,7 +810,7 @@ mod tests {
 	/// asked for.
 	const JPEG: &[u8] = b"\xFF\xD8\xFFrung pixels";
 	const NOTE: &[u8] = b"the lake trip was 2019";
-	const HUGE: u64 = 900 * 1024 * 1024;
+	const BIG_LEN: usize = crate::read::READ_BYTES + 64;
 
 	const PIC: &str = "hobab_dabab_kizuz_bogab";
 	const DOC: &str = "hobab_dabab_kizuz_bodab";
@@ -924,22 +840,24 @@ mod tests {
 	const LONG_PAGES: u32 = 3;
 
 	/// A pdf's text, as poppler writes it: every page's words, then a form
-	/// feed — the page marker a trimmed read counts.
+	/// feed — the page marker a document's extraction is divisible by.
 	fn extraction() -> Vec<u8> {
 		let mut text = String::new();
 		for page in DOC_TEXT {
 			text.push_str(page);
 			text.push('\n');
-			text.push(PAGE_BREAK as char);
+			text.push(crate::read::PAGE_BREAK);
 		}
 		text.into_bytes()
 	}
 
 	/// A scan: one page break a page and not one word — what the reader makes of
 	/// a document that is pictures.
-	fn no_words(pages: u32) -> Vec<u8> { vec![PAGE_BREAK; pages as usize] }
+	fn no_words(pages: u32) -> Vec<u8> {
+		vec![crate::read::PAGE_BREAK as u8; pages as usize]
+	}
 
-	/// A document whose words are longer than this box reads in one go: three
+	/// A document whose own words are longer than one read fetches: three
 	/// pages of 30 KB, so the fetch's own cap lands inside the third.
 	fn long_extraction() -> Vec<u8> {
 		let mut text = String::new();
@@ -947,7 +865,7 @@ mod tests {
 			text.push_str(&format!("page {page} begins "));
 			text.push_str(&"x".repeat(30_000));
 			text.push('\n');
-			text.push(PAGE_BREAK as char);
+			text.push(crate::read::PAGE_BREAK);
 		}
 		text.into_bytes()
 	}
@@ -1017,14 +935,19 @@ mod tests {
 			RAW_WEBP => {
 				([(header::CONTENT_TYPE, "image/webp")], b"RIFF....WEBP").into_response()
 			},
-			// Kurji answers a HEAD with the record's real length; the body here
-			// is short because nobody may read it.
+			// The record's own length: the HEAD says it, and the GET a reader
+			// bounds has more than its cap holds.
+			BIG_ID if query == ORIGINAL_QUERY => (
+				[(header::CONTENT_TYPE, "text/plain")],
+				"x".repeat(BIG_LEN).into_bytes(),
+			)
+				.into_response(),
 			BIG_ID => {
 				let mut res =
 					([(header::CONTENT_TYPE, "text/plain")], b"".as_slice()).into_response();
 				res
 					.headers_mut()
-					.insert(header::CONTENT_LENGTH, HeaderValue::from(HUGE));
+					.insert(header::CONTENT_LENGTH, HeaderValue::from(BIG_LEN as u64));
 				res
 			},
 			// A body with no length said up front: the bound has to hold on
@@ -1246,44 +1169,37 @@ mod tests {
 		);
 	}
 
-	/// A document longer than the turn's words: whole pages ride, and the model
-	/// is told which ones — the sentence the person hears back too.
+	/// A document longer than one read fetches: its head rides, and the model is
+	/// told what was left — and the prompt carries exactly what the rule says,
+	/// byte for byte.
 	#[tokio::test]
-	async fn a_document_past_the_word_budget_is_trimmed_at_a_page() {
-		let (r, _asked) = ready(false).await;
-		let message =
-			Message::user("read this").with_attachments(vec![file("report.pdf", DOC)]);
-		// Room for the first two pages and their breaks, not for a third
-		let mut budget = DOC_TEXT[0].len() + DOC_TEXT[1].len() + 4;
-		let (text, images) = r.parts(&message, &mut budget).await;
-		assert!(images.is_empty(), "a document with words rides as words");
-		assert!(text.contains("pages 1-2 of 4"), "{text}");
-		assert!(
-			text.contains(DOC_TEXT[0]) && text.contains(DOC_TEXT[1]),
-			"{text}"
-		);
-		assert!(!text.contains(DOC_TEXT[2]), "{text}");
-		assert!(
-			budget < DOC_TEXT[0].len(),
-			"what rode came out of the budget"
-		);
-	}
-
-	/// A document whose own words outrun what this box reads in one go still
-	/// rides as its first pages — the head is cut at a page, and the pages it
-	/// is are said.
-	#[tokio::test]
-	async fn a_long_document_rides_as_the_pages_that_fit() {
+	async fn a_long_document_rides_its_head_and_an_outline_of_the_rest() {
 		let (r, asked) = ready(false).await;
 		let body = r
 			.body(&request("summarize it", vec![file("book.pdf", LONG)]))
 			.await;
 
-		let content = body["messages"][0]["content"].as_str().unwrap();
-		assert!(content.contains("pages 1-2 of 3"), "{content}");
-		assert!(content.contains("page 1 begins"), "{content}");
-		assert!(!content.contains("page 3 begins"), "{content}");
+		// The box's answer was cut at the read's own cap: the head is built
+		// from those bytes, and there is more
+		let cut = &long_extraction()[..crate::read::READ_BYTES];
+		let expected = crate::read::default_read(cut, true, None);
+		assert_eq!(
+			body["messages"][0]["content"].as_str().unwrap(),
+			format!("summarize it\n\n[book.pdf]\n{expected}"),
+			"the prompt carries the default read, byte for byte"
+		);
+		assert!(expected.contains("page 1 begins"), "the opening rides");
+		assert!(
+			expected.contains("and there is more"),
+			"and so does the shape"
+		);
+		assert!(!expected.contains("page 3 begins"), "the tail doesn't");
 		assert_eq!(asked.with(DOCUMENT_QUERY), 1, "read once, however long");
+		assert_eq!(
+			asked.with(ORIGINAL_QUERY),
+			0,
+			"the pdf's own bytes are never fetched"
+		);
 	}
 
 	/// The rule in one place: jpeg and png pass, and everything else — a webp
@@ -1414,28 +1330,10 @@ mod tests {
 		assert_eq!(asked.matching(&format!("{PICTURE_QUERY}&page=")), 0);
 	}
 
-	/// The trimmers and the sentence, on their own: a page is the smallest unit
-	/// of a document, and what the model is told about is what it got.
+	/// The page sentence, on its own: a scan's pages are the box's count, and
+	/// what the model is told about is what it got.
 	#[test]
-	fn a_documents_words_are_cut_at_a_page() {
-		// A head that stops mid-page is cut back to the break
-		let text = extraction();
-		let cut = whole_pages(text[..text.len() - 4].to_vec());
-		assert_eq!(cut.len(), extraction().len() - DOC_TEXT[3].len() - 2);
-		assert_eq!(pages_kept(&cut), 3);
-		// …and one that ends where a page ended is left alone
-		assert_eq!(whole_pages(text.clone()), text);
-
-		// Room for exactly two pages, and the break that ends the second
-		let two = DOC_TEXT[0].len() + DOC_TEXT[1].len() + 4;
-		let head = head_of(&text, two).unwrap();
-		assert_eq!(pages_kept(head), 2);
-		assert_eq!(head.len(), two);
-		// Room for less than a page: nothing, so the caller names the file
-		assert_eq!(head_of(&text, 3), None);
-		// Everything fits, and is taken whole
-		assert_eq!(head_of(&text, text.len()), Some(&text[..]));
-
+	fn a_scan_names_the_pages_it_was_given() {
 		assert_eq!(pages_note(8, Some(40)), "pages 1-8 of 40");
 		assert_eq!(pages_note(8, None), "pages 1-8");
 		assert_eq!(pages_note(3, Some(3)), "pages 1-3");
@@ -1481,32 +1379,23 @@ mod tests {
 		assert!(content.contains(GONE_ID), "{content}");
 	}
 
-	/// A record too long to read is named, and its bytes are never fetched.
+	/// A record too long to fetch whole is *read*, not named: its head rides a
+	/// prompt the way a short note does, with the box's own size in the outline
+	/// — the bytes a person's log holds are no longer turned away at the door.
 	#[tokio::test]
-	async fn a_text_file_kurji_says_is_huge_is_named_unread() {
+	async fn a_text_file_past_the_read_rides_its_head_and_an_outline() {
 		let (r, asked) = ready(false).await;
 		let body = r
 			.body(&request("what does it say?", vec![file("log.txt", BIG_ID)]))
 			.await;
 
 		let content = body["messages"][0]["content"].as_str().unwrap();
-		assert!(content.contains("too long to read here"), "{content}");
-		assert_eq!(asked.with(ORIGINAL_QUERY), 0, "nothing was fetched");
-		assert_eq!(asked.with(""), 1, "one question asked, one HEAD");
-	}
-
-	#[tokio::test]
-	async fn a_text_file_past_the_budget_is_named_not_inlined() {
-		let (r, _asked) = ready(false).await;
-		// Every text file shares one budget for the turn.
-		let mut budget = 10;
-		let message =
-			Message::user("read this").with_attachments(vec![file("trip.txt", NOTE_ID)]);
-		let (text, images) = r.parts(&message, &mut budget).await;
-		assert!(images.is_empty());
-		assert!(text.contains("too long to read here"), "{text}");
-		assert!(!text.contains("the lake trip"), "{text}");
-		assert_eq!(budget, 10, "nothing was spent");
+		assert!(content.contains("(default read:"), "{content}");
+		assert!(
+			content.contains(&format!("of {BIG_LEN} bytes")),
+			"the box's own size, not the fetched prefix: {content}"
+		);
+		assert_eq!(asked.with(ORIGINAL_QUERY), 1, "the head was fetched");
 	}
 
 	/// A message with more files than one prompt may carry: the first ones
@@ -1517,13 +1406,8 @@ mod tests {
 		let files: Vec<Attachment> = (0..MAX_FILES + 2)
 			.map(|_| file("log.txt", NOTE_ID))
 			.collect();
-		// A budget nothing can exhaust: this cell is about the file cap.
-		let mut budget = MAX_TEXT_TOTAL;
 		let (text, _) = r
-			.parts(
-				&Message::user("read all").with_attachments(files),
-				&mut budget,
-			)
+			.parts(&Message::user("read all").with_attachments(files))
 			.await;
 		assert!(
 			text.contains(&format!("only {MAX_FILES} files go with one message")),

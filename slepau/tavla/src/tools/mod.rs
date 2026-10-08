@@ -24,6 +24,7 @@ pub mod gen_image;
 // a chart are the same POST (`docs/kurji.md`, `crate::claims`).
 pub mod kurji;
 pub mod lanli_client;
+pub mod read_record;
 pub mod system_info;
 pub mod tell_librarian;
 pub mod views;
@@ -146,6 +147,15 @@ pub static TOOLS: &[ToolSpec] = &[
 		name: "views",
 		definition: views::definition,
 		runner: Runner::Blocking(views::run),
+	},
+	// The model's own read of a record: the same default read the resolver
+	// gives a message's attachments (`crate::read`), and its explicit asks
+	// beyond it. Members-only like its neighbours — it needs the asker's own
+	// token, since kurji's and lanli's doors decide what that token may read.
+	ToolSpec {
+		name: "read_record",
+		definition: read_record::definition,
+		runner: Runner::Blocking(read_record::run),
 	},
 ];
 
@@ -353,6 +363,23 @@ mod tests {
 			assert!(
 				def["function"]["parameters"]["type"].as_str() == Some("object"),
 				"'{}' parameters must be an object schema",
+				spec.name
+			);
+		}
+		// …and the name the schema wears is the name the model can ask for: the
+		// registry resolves it to this very entry, so the schema offered and the
+		// runner behind it are one name, never a lookalike. (`execute` is the
+		// exception by design — a keeper's shell, absent from this list and
+		// behind its own switch.)
+		let keeper = Asker {
+			keeper: true,
+			..Default::default()
+		};
+		for spec in TOOLS.iter().filter(|t| t.name != EXECUTE) {
+			assert_eq!(
+				find(spec.name, &keeper).map(|t| t.name),
+				Some(spec.name),
+				"'{}' is registered but not reachable by its own name",
 				spec.name
 			);
 		}

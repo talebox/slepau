@@ -9,7 +9,7 @@
 //!   keeping kurji's reference registry told about them
 //! - Attachments (`attachments`): the files a message carries, resolved into
 //!   what the model reads — a picture as a part when it can see, a text file
-//!   as words, anything else as a link it can talk about
+//!   as its default read (`read`), anything else as a link it can talk about
 //! - Owning running turns (`turns`), so an answer finishes whether or not
 //!   the device that asked is still listening — the turn rides the
 //!   transcript view as `pending`, whole on every fetch
@@ -35,6 +35,7 @@ pub mod engine;
 pub mod naming;
 pub mod once;
 pub mod proxy;
+pub mod read;
 pub mod relay;
 pub mod serve;
 pub mod settings;

@@ -355,8 +355,10 @@ pub(super) fn write_json_atomic<T: Serialize>(
 }
 
 /// The house write: a sibling `.tmp`, fill, fsync, rename, fsync the folder.
-/// A reader ever sees the old file or the new one, never a torn one.
-pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+/// A reader ever sees the old file or the new one, never a torn one — the one
+/// spelling every whole-file write in the app uses beside this crate's own
+/// ([`crate::cache`], [`crate::journal`], `client::secret`).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 	write_atomic_with(path, |file| file.write_all(bytes))
 }
 

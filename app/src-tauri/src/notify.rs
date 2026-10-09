@@ -50,8 +50,8 @@ use std::{
 	time::Duration,
 };
 
-use client::{MutexRecover, secret::TokenStore};
-use log::{debug, info};
+use client::{MutexRecover, family::store::write_atomic, secret::TokenStore};
+use log::{debug, info, warn};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -829,14 +829,38 @@ pub struct Told {
 }
 
 impl Told {
-	/// Reads what's on disk. A file we can't read is an empty told-set —
-	/// which costs one repeated sentence, and never a note.
+	/// Reads what's on disk. **A file that is not there is a fresh device** —
+	/// nothing has been said yet, and a first look is silent. A file that is
+	/// there and won't parse is a failure named for what it is — a torn write
+	/// or a shape this build doesn't know — never silently an empty set, whose
+	/// cost is every unread room buzzing again and every standing bubble
+	/// orphaned with no key left to withdraw it. [`Self::save`] cannot leave
+	/// one: the write is the house's `tmp` + rename, so a kill mid-write leaves
+	/// the old set whole.
 	pub fn open(path: Option<PathBuf>) -> Self {
-		let said: Vec<String> = path
-			.as_ref()
-			.and_then(|p| std::fs::read_to_string(p).ok())
-			.and_then(|v| serde_json::from_str(&v).ok())
-			.unwrap_or_default();
+		let said: Vec<String> = match path.as_ref() {
+			Some(p) => match std::fs::read_to_string(p) {
+				Ok(raw) => match serde_json::from_str(&raw) {
+					Ok(said) => said,
+					Err(err) => {
+						warn!(
+							"The told-set at {} won't parse ({err}); starting empty.",
+							p.display()
+						);
+						Vec::new()
+					},
+				},
+				Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+					warn!(
+						"The told-set at {} is unreadable ({err}); starting empty.",
+						p.display()
+					);
+					Vec::new()
+				},
+				Err(_) => Vec::new(),
+			},
+			None => Vec::new(),
+		};
 		let seen = said.iter().cloned().collect();
 		Self { path, said, seen }
 	}
@@ -892,16 +916,18 @@ impl Told {
 		true
 	}
 
-	/// Best-effort, like everything else here.
+	/// Best-effort, like everything else here — and **atomic**: the house's
+	/// `tmp` + rename ([`write_atomic`]), so a kill mid-write leaves the old
+	/// set whole rather than a half file that reads as empty (every unread
+	/// room buzzing again, every standing bubble orphaned).
 	fn save(&self) {
 		let Some(path) = &self.path else { return };
-		if let Some(dir) = path.parent() {
-			std::fs::create_dir_all(dir).ok();
-		}
 		let rows: Vec<&str> = self.said.iter().map(String::as_str).collect();
-		if let Ok(text) = serde_json::to_string(&rows)
-			&& let Err(err) = std::fs::write(path, text)
-		{
+		let Ok(text) = serde_json::to_string(&rows) else {
+			debug!("Couldn't keep the told-set: it won't serialize");
+			return;
+		};
+		if let Err(err) = write_atomic(path, text.as_bytes()) {
 			debug!("Couldn't keep the told-set: {err}");
 		}
 	}
@@ -971,6 +997,11 @@ impl Notify {
 	///
 	/// Not a bubble and not hushed: there is nothing to say and nothing to
 	/// mark, only an id to take down, so a window in front does not silence it.
+	///
+	/// **The caller owns whether these notices can land**: [`Notify::spend`]
+	/// consumes a read only where the look has a voice, and `crate::wake::once`
+	/// hands them back to Kotlin through `crate::wake::records` — the phone's
+	/// road to the shade.
 	pub fn withdraw(&self, rooms: &[String]) -> Vec<Notice> {
 		let mut told = self.told.mlock();
 		let mut out = Vec::new();
@@ -1022,18 +1053,22 @@ impl Notify {
 	}
 
 	/// **Both halves of one look, spent.** `speak` is whether this platform's own
-	/// look says a rise out loud — [`SPEAKS_FOR_ITSELF`] on the ping's path, and
-	/// whether the window is hidden in a wake — and it gates **only the rise**.
+	/// look says a rise out loud — [`SPEAKS_FOR_ITSELF`], which only the ping path
+	/// can be.
 	///
-	/// **The withdrawal is never gated by who speaks.** A read the member made on
-	/// another device rides the ping this device's own socket gets, so the phone's
-	/// warm look is the *fastest* road to taking its bubble down, and a
-	/// withdrawal is not speaking. Gating it behind the rise is exactly the bug
-	/// the phone log caught (2026-10-09): a room read on the desk left a stale
-	/// bubble on the phone for four minutes until the next wake.
+	/// **A withdrawal is consumed only where the look can speak.** A disk's ping
+	/// has a voice ([`Native`] delivers), so it withdraws the room and takes its
+	/// bubble down at once. A phone's ping has none — its clearing notices reach
+	/// [`Quiet`] and nowhere else — so it must *leave the watermark standing*:
+	/// the doorbell is the phone's one road to the shade (`crate::wake::once`'s
+	/// `withdraw`, whose notices ride [`crate::wake::records`] back to Kotlin).
+	/// Consuming it here would take the bubble down in memory and leave it
+	/// standing on the shade, with no later look able to withdraw it (the phone
+	/// log, 2026-10-09).
 	pub fn spend(&self, rooms: Rooms, speak: bool) -> (Vec<Item>, Vec<Notice>) {
 		let risen = if speak { rooms.risen } else { Vec::new() };
-		(risen, self.withdraw(&rooms.read))
+		let gone = if speak { self.withdraw(&rooms.read) } else { Vec::new() };
+		(risen, gone)
 	}
 
 	/// Everything the projection just found, minus what we've already said.
@@ -1407,9 +1442,12 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 		},
 		read: rooms.read,
 	};
-	// **A withdrawal is not speaking** ([`Notify::spend`]): the rise is spoken
-	// only where a voice is, and every read is taken down on this device's own
-	// look, phone included.
+	// **A withdrawal is spoken only where this look has a voice**
+	// ([`Notify::spend`]): the rise is spoken only where a voice is, and every
+	// read is taken down here on the desk's own look. A phone's ping has no
+	// voice — its clearing notices reach [`Quiet`] and nowhere else — so it
+	// leaves the read in the told-set for the doorbell, the phone's one road to
+	// the shade, to withdraw.
 	let (risen, gone) = notify.spend(rooms, SPEAKS_FOR_ITSELF);
 	say(app, Kind::Chats, risen);
 	for notice in gone {
@@ -2409,6 +2447,16 @@ mod tests {
 		(notify, heard)
 	}
 
+	/// A budget whose notices reach nobody — a phone's own process ([`Quiet`]),
+	/// which is what `notify::chats` speaks through there.
+	fn quiet_announced(first: &str) -> Notify {
+		let notify = Notify::new(Box::new(Quiet));
+		let rooms = notify.chat_look(first);
+		notify.offer(Kind::Chats, rooms.risen);
+		notify.flush(Kind::Chats);
+		notify
+	}
+
 	#[test]
 	fn the_chat_paths_are_the_shells_own() {
 		assert_eq!(tavla_path(), "/app/tavla");
@@ -3167,30 +3215,41 @@ mod tests {
 		assert!(faces(b"not json").is_empty());
 	}
 
-	/// **A withdrawal is not speaking, and no platform gates it**
-	/// (`Notify::spend`, `notify::chats`). A read the member made on another
-	/// device rides the ping this device's own socket gets, so **the phone's warm
-	/// look** — which says no rise of its own — must still take the room's bubble
-	/// down. The bug (the phone log, 2026-10-09): the withdrawal sat behind the
-	/// rise's gate and a read bubble stood stale for four minutes until the next
-	/// wake. Re-gating the withdrawal behind `SPEAKS_FOR_ITSELF` fails this cell.
+	/// **A read is consumed only where the look's clearing can land**
+	/// (`Notify::spend`, `notify::chats`). A desk's ping has a voice
+	/// ([`Native`] delivers the clear) and takes the room down at once. A phone's
+	/// ping has none — its notices reach [`Quiet`] and nowhere else — so it must
+	/// leave the watermark standing, or the read is forgotten with the bubble
+	/// still up and no later look able to withdraw it (the phone log,
+	/// 2026-10-09). The doorbell is the phone's road: `crate::wake::once`
+	/// withdraws the read it finds and returns the clear to Kotlin.
 	#[test]
-	fn a_read_is_withdrawn_where_no_rise_is_spoken() {
+	fn a_read_is_withdrawn_only_where_the_clearing_can_land() {
+		// A look with a voice: the room and the header it was the last of come
+		// down, delivered, not merely returned.
 		let (notify, heard) = announced(&sidebar(&[("babab_dabab", true)]));
 		let read = notify.chat_look(&sidebar(&[("babab_dabab", false)]));
 		assert!(read.risen.is_empty(), "nothing rose");
 		assert_eq!(read.read, vec!["babab_dabab".to_owned()]);
-		// The phone's own look: no rise spoken (`speak` false) — and the read
-		// still comes down, delivered, not merely returned.
-		let (risen, gone) = notify.spend(read, false);
-		assert!(risen.is_empty(), "a phone's own look says no rise");
+		let (risen, gone) = notify.spend(read, true);
+		assert!(risen.is_empty(), "no rise said");
 		assert_eq!(gone.len(), 2, "the room and the header it was the last of");
-		assert!(
-			gone
-				.iter()
-				.any(|n| n.clear && n.id == "talebox-chat-babab_dabab")
-		);
 		assert!(heard.0.mlock().iter().any(|n| n.clear));
+		// A look with no voice (a phone's ping): nothing is consumed, so the
+		// wake behind it still finds the read and withdraws it.
+		let quiet = quiet_announced(&sidebar(&[("babab_dabab", true)]));
+		let read = quiet.chat_look(&sidebar(&[("babab_dabab", false)]));
+		assert_eq!(read.read, vec!["babab_dabab".to_owned()]);
+		let (risen, gone) = quiet.spend(read, false);
+		assert!(risen.is_empty(), "no voice, no rise");
+		assert!(gone.is_empty(), "no voice, nothing consumed");
+		assert_eq!(
+			quiet
+				.chat_look(&sidebar(&[("babab_dabab", false)]))
+				.read,
+			vec!["babab_dabab".to_owned()],
+			"the watermark stands, so the next wake still withdraws the room"
+		);
 	}
 
 	/// **A silent update is still a visible one** (§6). A later message in a

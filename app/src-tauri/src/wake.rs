@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	core::{Outgoing, Shell},
+	http::Verdict,
 	notify::{Item, Kind, Notice, Notify},
 };
 
@@ -253,9 +254,10 @@ pub async fn mark_seen(data: PathBuf, bubble: String, node: String) -> String {
 /// happened.
 ///
 /// Answers [`answer`]: `why` is `""` when the reply landed **or is queued** — a
-/// durable queue is not a failure — or the reason it could not even be queued,
-/// which is what `Bubbles.kt` logs and posts back at the member; `clear` is the
-/// record ids to take down besides the bubble.
+/// durable queue is not a failure — and the reason otherwise: a refusal before
+/// the shell was opened, or the box's own final no ([`Verdict::Rejected`], which
+/// keeps the words in the outbox rather than deleting them). A plain retry waits
+/// silently. `clear` is the record ids to take down besides the bubble.
 pub async fn reply(data: PathBuf, bubble: String, node: String, text: String) -> String {
 	// A cold broadcast runs none of `run()`'s setup, so both of these are this
 	// function's job — exactly as they are [`mark_seen`]'s.
@@ -299,8 +301,16 @@ pub async fn reply(data: PathBuf, bubble: String, node: String, text: String) ->
 		client_id: client::proto::mint_op(),
 	};
 	// **Durable first.** Whatever the wire says next, the member's words are this
-	// device's to keep until the box has heard them.
-	shell.queue_reply(&out);
+	// device's to keep until the box has heard them. A disk that refuses to keep
+	// them is the one case where nothing is queued — so the member hears it
+	// rather than a promise this device cannot keep.
+	if let Err(why) = shell.queue_reply(&out) {
+		info!("Reply: the outbox wouldn't keep it: {why}");
+		return answer(
+			&format!("couldn't save it: {why}"),
+			crate::notify::budget(&shell).forget(room),
+		);
+	}
 	// A session is what the box reads; with none, the reply waits for a login
 	// rather than being posted into a refusal the box will not take back.
 	// From here the room's bubble comes down on the phone, so its spell ends
@@ -311,7 +321,7 @@ pub async fn reply(data: PathBuf, bubble: String, node: String, text: String) ->
 		return answer("", crate::notify::budget(&shell).forget(room));
 	}
 	match crate::http::post_reply(&shell, &out).await {
-		Ok(()) => {
+		(Verdict::Landed, _) => {
 			shell.confirm_reply(&out.client_id);
 			// **Replying is reading**: mark the box so the member's other devices
 			// withdraw too. Best-effort — the local forget below is what takes
@@ -326,10 +336,18 @@ pub async fn reply(data: PathBuf, bubble: String, node: String, text: String) ->
 			}
 			answer("", crate::notify::budget(&shell).forget(room))
 		},
-		Err(why) => {
+		(Verdict::Retry, why) => {
 			// A durable queue is not a failure: the next `Online` tries again.
 			info!("Reply: queued for when the wire is back ({why}).");
 			answer("", crate::notify::budget(&shell).forget(room))
+		},
+		(Verdict::Rejected, why) => {
+			// **The box said a final no.** The words stay in the outbox rather
+			// than vanish with no witness, and the reason is the member's to hear
+			// (`Bubbles.kt`'s `Notices.failed`) — never the silent "on its way" a
+			// write that did not land must not wear.
+			info!("Reply: the box refused it ({why}); the words wait in the outbox.");
+			answer(&why, crate::notify::budget(&shell).forget(room))
 		},
 	}
 }
@@ -421,8 +439,8 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	// one room and withdraws another would otherwise deliver the summary's
 	// clear *after* posting a fresh summary — cancelling a header whose child
 	// still stands. A clear must never land after a post, and a pass that only
-	// clears must never create one (`notify::chats` already delivers its
-	// withdrawal before the rise, through `spend`).
+	// clears must never create one (a desk's own ping already withdraws before
+	// its rise, through `notify::chats`/`spend`).
 	// Reading takes the bubble down everywhere, and a wake that is *about* the
 	// read must say so even when it finds the app in front: nothing is posted,
 	// and the rooms' bubbles are cancelled wherever they stand.

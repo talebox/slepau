@@ -706,61 +706,69 @@ pub fn reply_request(room: &str, text: &str, client_id: &str) -> (String, Vec<u8
 pub enum Verdict {
 	/// 2xx: the message is in the room, and the entry leaves the outbox.
 	Landed,
-	/// The box's final no (a stranger's 404, a member's 403, a full chat's
-	/// 413): it will not change its mind, so retrying is a queue nobody drains.
-	Rejected,
-	/// Not now: the box is answering, or it is coming up. The entry waits.
+	/// Not now: the box is answering, or coming up (408/409/5xx), it is asking
+	/// for a fresh session or a slower pace (401/429), or it is standing behind a
+	/// redirect this client will not follow (`redirect(Policy::none())`,
+	/// `core/mod.rs`). The entry waits.
 	Retry,
+	/// The box's final no (a stranger's 404, a member's 403, a full chat's
+	/// 413): it will not change its mind. The words stay in the outbox — a write
+	/// that did not land never deletes them — and the reason reaches the member
+	/// (`Bubbles.kt`'s `Notices.failed`).
+	Rejected,
 }
 
 /// The three-way fork the wire's answer takes — the same one a webview's queue
-/// makes (`web/apps/tavla/lib/sync.js::later`/`refused`): **2xx landed**, **408
-/// and 409 and 5xx retry**, everything else is a final no. Pure, so a cell can
-/// pin all three without a box.
+/// makes (`web/apps/tavla/lib/sync.js::later`/`refused`): **2xx landed**,
+/// **408/409/5xx, 401/429 and 3xx retry**, everything else is a final no.
+/// A 401 is a session past its cap or revoked and a 429 a rate limiter — both
+/// are "ask again", never "throw the words away" — and this client never
+/// follows a redirect, so a 3xx is the box not answering at all. Pure, so a
+/// cell can pin all three without a box.
 pub fn reply_verdict(status: u16) -> Verdict {
 	match status {
 		200..=299 => Verdict::Landed,
-		408 | 409 | 500..=599 => Verdict::Retry,
+		300..=399 | 401 | 408 | 409 | 429 | 500..=599 => Verdict::Retry,
 		_ => Verdict::Rejected,
 	}
 }
 
-/// Posts one queued reply. `Ok(())` means the entry should leave the outbox —
-/// the box has it, or has said a no it will not take back; `Err` is the reason
-/// it waits for the next `Online`. The box's own answer about a reply is logged
-/// here, because the round trip and its verdict are the same act.
-pub async fn post_reply(shell: &Arc<Shell>, out: &Outgoing) -> Result<(), String> {
+/// Posts one queued reply and answers **the fork with the box's own words**
+/// ([`reply_verdict`]): `Landed` is the only outcome that lets the caller
+/// delete the entry — a `Retry` waits silently (a durable queue is not a
+/// failure), a `Rejected` keeps the words and is the reason the member hears.
+/// The box's own answer is logged here, because the round trip and its verdict
+/// are the same act.
+pub async fn post_reply(shell: &Arc<Shell>, out: &Outgoing) -> (Verdict, String) {
 	let (url, body) = reply_request(&out.room, &out.text, &out.client_id);
 	let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
 	match fetch_bytes(shell, reqwest::Method::POST, &url, headers, body).await {
 		Ok(reply) => match reply_verdict(reply.status) {
 			Verdict::Landed => {
 				info!("A reply landed in {}.", out.room);
-				Ok(())
+				(Verdict::Landed, String::new())
 			},
+			Verdict::Retry => (Verdict::Retry, format!("the box answered {}", reply.status)),
 			Verdict::Rejected => {
-				// The box will not change its mind, and a retry forever is a queue
-				// nobody drains. The words are the member's and are gone with the
-				// entry — a silence that is at least logged.
-				warn!(
-					"{} refused a reply to {}; letting it go.",
-					reply.status, out.room
-				);
-				Ok(())
+				// The box will not change its mind — but the words are the member's,
+				// and a write that did not land must not vanish with no witness. The
+				// entry stays, and the reason is theirs to hear (`wake::reply`).
+				warn!("{} refused a reply to {}.", reply.status, out.room);
+				(Verdict::Rejected, format!("the box answered {}", reply.status))
 			},
-			Verdict::Retry => Err(format!("the box answered {}", reply.status)),
 		},
-		Err(why) => Err(why),
+		Err(why) => (Verdict::Retry, why),
 	}
 }
 
 /// **Drains the replies a bubble typed**, each posted and confirmed the moment
-/// the box has answered for it. Handle-free, so a cold wake — which owns the
-/// shell it opened — can call it (`crate::wake::once`). One pass, oldest first:
-/// a Retry leaves the entry where it is for the next `Online`.
+/// the box has **taken** it. Handle-free, so a cold wake — which owns the shell
+/// it opened — can call it (`crate::wake::once`). One pass, oldest first: a
+/// Retry and a final refusal both leave the entry where it is, because only a
+/// landed write may delete the member's words.
 pub async fn flush_outbox(shell: &Arc<Shell>) {
 	for out in shell.outbox() {
-		if post_reply(shell, &out).await.is_ok() {
+		if post_reply(shell, &out).await.0 == Verdict::Landed {
 			shell.confirm_reply(&out.client_id);
 		}
 	}
@@ -1221,8 +1229,11 @@ mod tests {
 	}
 
 	/// **The three-way fork**: what the box's answer means for the outbox. A 2xx
-	/// has it; 408/409 and 5xx are "not now"; the rest of the 4xx are final —
-	/// the same fork `web/apps/tavla/lib/sync.js` makes for a webview's queue.
+	/// has it; 408/409 and 5xx are "not now"; **a 401, a 429 and a 3xx are "not
+	/// now" too** — a session past its cap or a rate limiter is ask-again, and
+	/// this client never follows a redirect (`redirect(Policy::none())`); the
+	/// rest of the 4xx are final — the same fork `web/apps/tavla/lib/sync.js`
+	/// makes for a webview's queue.
 	#[test]
 	fn a_replys_answer_is_landed_refused_or_later() {
 		assert_eq!(reply_verdict(200), Verdict::Landed);
@@ -1233,9 +1244,20 @@ mod tests {
 		assert_eq!(reply_verdict(409), Verdict::Retry);
 		assert_eq!(reply_verdict(500), Verdict::Retry);
 		assert_eq!(reply_verdict(503), Verdict::Retry);
-		// Final noes: a stranger's 404, a member's 403, a full chat's 413.
+		// **A 401 is a renewable session, not a final no** (a token past its cap
+		// or revoked): the words wait for the login that renews it rather than
+		// being deleted while the shade says "on its way". A 429 is a rate
+		// limiter, and a 3xx is the box not answering at all — this client will
+		// not follow it.
+		assert_eq!(reply_verdict(401), Verdict::Retry);
+		assert_eq!(reply_verdict(429), Verdict::Retry);
+		assert_eq!(reply_verdict(302), Verdict::Retry);
+		// Final noes: a stranger's 404, a member's 403, a full chat's 413, and a
+		// malformed request's 400 — the member's words stay and the reason is
+		// theirs to hear, never deleted on a write that did not land.
 		assert_eq!(reply_verdict(403), Verdict::Rejected);
 		assert_eq!(reply_verdict(404), Verdict::Rejected);
 		assert_eq!(reply_verdict(413), Verdict::Rejected);
+		assert_eq!(reply_verdict(400), Verdict::Rejected);
 	}
 }

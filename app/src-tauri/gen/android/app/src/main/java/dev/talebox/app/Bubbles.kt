@@ -26,9 +26,8 @@ import java.util.concurrent.Executors
  * **A read** also takes this device's bubble down here, at once, under the same
  * hashed id `Notices.say` posted it with — the shade is this device's own, and
  * the next look would take it down anyway. **A reply takes its bubble down
- * too**, once the write has returned: a reply bubble is posted with
- * `LIFETIME_EXTENDED_BY_DIRECT_REPLY`, so the shade keeps it spinning until
- * the app updates or cancels it, and the write is finished with it either way.
+ * too**, once the write has returned: the bubble belongs to the shade until
+ * the app cancels it, and the write is finished with it either way.
  * Replying is reading (the owner's rule: *when looked at all the bubbles from
  * all devices should go away*), so a reply the core took also ends the room's
  * spell, and the group's header comes down with it when it was the last one
@@ -126,20 +125,25 @@ class Bubbles : BroadcastReceiver() {
     try {
       work.execute {
         try {
-          // **The write is finished with the bubble.** It was posted with
-          // `LIFETIME_EXTENDED_BY_DIRECT_REPLY`, so the shade keeps it spinning
-          // until the app updates or cancels it — cancel it here, success or
-          // hard failure alike, or it says "sending" forever. `why` is empty
-          // when the reply landed **or is queued** (a durable queue is not a
-          // failure); `clear` names the ids to take down besides it.
+          // **The write is finished with the bubble.** The shade shows it
+          // until the app cancels it, so cancel it here, success or hard
+          // failure alike, rather than leave it standing. `why` is empty when
+          // the reply landed **or is queued** (a durable queue is not a
+          // failure), and the reason otherwise.
           val a =
             Notices.answer(Wake.reply(app.dataDir.absolutePath, bubble, node, text))
           NotificationManagerCompat.from(app).cancel(bubble.hashCode())
+          // **The clear is honoured whether or not the door gave a reason.**
+          // `wake::reply` answers a reason *and* a clear list together on some
+          // paths (its no-family refusal names the group's header), so
+          // cancelling only inside the success arm leaves a header standing
+          // over a room that has already come down. `clear` names the ids to
+          // take down either way.
+          for (id in a.clear) {
+            NotificationManagerCompat.from(app).cancel(id.hashCode())
+          }
           if (a.why.isEmpty()) {
             Log.i(TAG, "Bubble: the reply is on its way.")
-            for (id in a.clear) {
-              NotificationManagerCompat.from(app).cancel(id.hashCode())
-            }
           } else {
             // **The words the member typed must not vanish silently** — so the
             // reason Rust answered becomes a bubble of this device's own.

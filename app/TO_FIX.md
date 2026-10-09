@@ -129,9 +129,8 @@ phone owes:
 - A **blank** reply (the input swiped away) does nothing at all: no message, no
   bubble, no crash.
 
-**The spinner and the header (2026-10-09).** A reply bubble is posted with
-`LIFETIME_EXTENDED_BY_DIRECT_REPLY`, so Android's shade keeps it spinning
-until the app updates or cancels it; the receiver now cancels it once the
+**The spinner and the header (2026-10-09).** A reply bubble is the shade's
+until the app updates or cancels it; the receiver cancels it once the
 write has returned, and the group's header comes down with the room when that
 room was the last one announced (the told-set is Rust's —
 `wake::answer`'s `clear`). What a desk asserts is the shape

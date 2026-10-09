@@ -1,0 +1,490 @@
+/**
+ * Text-to-speech and the voice roster, as the `/play/audio` room dials them.
+ *
+ * The endpoints are routes on the operator's model server (`tarak:4040`):
+ * `POST /v1/audio/speech` and the roster's four (`GET`/`POST
+ * /v1/audio/voices`, `GET`/`DELETE /v1/audio/voices/{id}`), OpenAI's shape
+ * and no key — the room hits them straight from the browser. Everything here
+ * is pure and celled (`speech.test.js`), so the room owns only the DOM, the
+ * fetch and the audio: this file owns the request bodies, the WAV container
+ * raw PCM needs, the SSE frames the stream hands back, the roster's rows as
+ * a picker, and the one clip requirement both a clone reference and a
+ * `POST /v1/audio/voices` reference carry.
+ *
+ * The stage's arithmetic, pinned here and in the cells: 24 kHz mono s16le,
+ * 80 ms per frame — 1920 samples, 3840 bytes apiece — and a long text is
+ * **chunked** (default on) with exactly 0.25 s of silence — 6000 samples,
+ * 12000 bytes, 3.125 frames — between chunks, written as raw samples, so the
+ * splice is deliberately not frame-aligned. `GET /v1/audio/voices`
+ * (`server/roster.rs`) is the voice list's own answer, the ten released
+ * speakers `S0`–`S9` are the fallback when that call fails, and the eleven
+ * client-compatibility aliases are the server's *own* mapping onto those ten
+ * — not OpenAI's voices.
+ *
+ * `speed` is sent only when it is exactly `1.0` (which is the absent field,
+ * byte for byte); every other value is refused by name there and dropped
+ * here. A container body (`wav`/`flac`) with `sse` is refused by name
+ * (`unsupported_combination`), so `body_of` drops whichever stream spelling
+ * would make it; a contradictory `stream`/`stream_format` pair is dropped
+ * the same way, `stream_format` winning.
+ */
+
+/** Where the room dials unless the operator points it elsewhere. */
+export const DEFAULT_BASE = "http://tarak:4040"
+
+export const SAMPLE_RATE = 24000
+export const CHANNELS = 1
+export const FRAME_MS = 80
+export const FRAME_SAMPLES = (SAMPLE_RATE * FRAME_MS) / 1000 // 1920
+export const BYTES_PER_SAMPLE = 2
+export const FRAME_BYTES = FRAME_SAMPLES * BYTES_PER_SAMPLE // 3840
+export const MAX_FRAMES = 750
+export const MAX_SECONDS = (MAX_FRAMES * FRAME_MS) / 1000 // 60
+
+/** The chunk splice: 0.25 s of s16le zeros at 24 kHz, between chunks. */
+export const SPLICE_SAMPLES = 6000
+export const SPLICE_BYTES = SPLICE_SAMPLES * BYTES_PER_SAMPLE // 12000
+export const SPLICE_SECONDS = SPLICE_SAMPLES / SAMPLE_RATE // 0.25
+/** 6000 / 1920 — 3.125, not a whole frame, and never rounded to one. */
+export const SPLICE_FRAMES = SPLICE_SAMPLES / FRAME_SAMPLES
+
+/** The ten released speakers, the fallback when the roster cannot answer. */
+export const FALLBACK_VOICES = Array.from({ length: 10 }, (_, i) => `S${i}`)
+export const DEFAULT_VOICE = "S0"
+/** The stage's own id (`GET /v1/models` advertises `tiny-voice`). */
+export const DEFAULT_MODEL = "tiny-voice"
+
+/**
+ * The client-compatibility aliases: OpenAI's voice *names*, mapped by the
+ * server onto its own ten speakers, in this fixed order. Eleven names, ten
+ * speakers — `sage` and `verse` both land on `S9`, because the alternative
+ * is refusing a name a client already sends.
+ */
+export const ALIASES = {
+	alloy: "S0",
+	echo: "S1",
+	fable: "S2",
+	onyx: "S3",
+	nova: "S4",
+	shimmer: "S5",
+	ash: "S6",
+	ballad: "S7",
+	coral: "S8",
+	sage: "S9",
+	verse: "S9",
+}
+export const ALIAS_NAMES = Object.keys(ALIASES)
+
+/** The response formats, in the order the picker offers them. */
+export const FORMATS = ["wav", "flac", "pcm"]
+
+/** One URL off the base, with a stray trailing slash forgiven. */
+const url_of = (base, path) =>
+	`${String(base || DEFAULT_BASE).trim().replace(/\/+$/, "")}${path}`
+
+/** The speech route. */
+export const speech_url = (base = DEFAULT_BASE) => url_of(base, "/v1/audio/speech")
+/** The roster: `GET` lists it, `POST` creates a voice. */
+export const roster_url = (base = DEFAULT_BASE) => url_of(base, "/v1/audio/voices")
+/** One voice's profile: `GET` reads it, `DELETE` tombstones it. */
+export const voice_url = (base, id) => url_of(base, `/v1/audio/voices/${encodeURIComponent(id)}`)
+
+/**
+ * A voice name as the ten speakers spell it: a speaker (`s3` → `S3`,
+ * case-insensitive) or one of the eleven aliases (`nova` → `S4`), and `null`
+ * for anything else — a roster id is not a speaker, so the server checks
+ * those first and the roster after (`speech` row in the route table).
+ */
+export function speaker_of(voice) {
+	const key = String(voice ?? "").trim().toLowerCase()
+	if (/^s[0-9]$/.test(key)) return key.toUpperCase()
+	return ALIASES[key] ?? null
+}
+
+/**
+ * The roster as the picker offers it, plus where it came from. `payload` is
+ * the parsed `GET /v1/audio/voices` body, or null when that call failed: the
+ * rows are the endpoint's, and the ten published speakers are the fallback —
+ * and the room says which it got (`from`), the `voices_of` pattern.
+ * Deleted voices are absent from this list (a tombstone is answered only by
+ * `GET /v1/audio/voices/{id}`), so there is nothing to filter here.
+ */
+export function roster_of(payload) {
+	if (payload && Array.isArray(payload.data))
+		return {
+			rows: payload.data.filter((r) => r && typeof r.id === "string"),
+			from: "endpoint",
+		}
+	return { rows: [], from: "fallback" }
+}
+
+/**
+ * The voice picker: the roster's ids (with the kind that matters — a
+ * `builtin` is the product's floor and cannot be deleted, a `user` is
+ * yours), the ten speakers, and the eleven aliases with the speaker each
+ * maps onto, so the mapping is visible. When the roster call fails the
+ * roster group is gone and the ten speakers are what is offered. No option
+ * shadows another: a roster id can never be a speaker or an alias (the
+ * server gives such a slug a hash suffix).
+ */
+export function voice_options(payload) {
+	const { rows, from } = roster_of(payload)
+	const groups = []
+	if (from === "endpoint")
+		groups.push({
+			label: "roster",
+			options: rows.map((r) => ({
+				value: r.id,
+				name: r.name || r.id,
+				kind: r.kind === "builtin" ? "builtin" : "user",
+			})),
+		})
+	groups.push({
+		label: "speakers",
+		options: FALLBACK_VOICES.map((s) => ({ value: s, name: s, kind: "speaker" })),
+	})
+	if (from === "endpoint")
+		groups.push({
+			label: "aliases",
+			options: ALIAS_NAMES.map((a) => ({
+				value: a,
+				name: a,
+				kind: "alias",
+				maps_to: ALIASES[a],
+			})),
+		})
+	return { groups, from }
+}
+
+/** A roster row a client created (and so can delete) versus a built-in. */
+export const is_deletable = (row) => row?.kind === "user"
+
+/**
+ * The stream formats a response format can carry: `wav` and `flac` need the
+ * total a delta stream has not got until the last frame (`wav` a byte count,
+ * `flac` a sample count), so the endpoint refuses both + `sse` by name and
+ * the picker never offers it; `pcm` is raw samples and streams fine.
+ */
+export const streams_for = (format) => (format === "wav" || format === "flac" ? ["audio"] : ["audio", "sse"])
+
+/**
+ * The speech request body: one field per knob, with empty or absent ones
+ * left out rather than sent as null. `chunk` travels as the boolean it is;
+ * `stream` and `stream_format` may both be given and must agree, so a
+ * contradictory pair is dropped (`stream_format` winning) and a container
+ * body's `sse` drops the stream spelling entirely. `speed` is here only when
+ * it is exactly `1.0`; anything else is dropped, not sent to be refused.
+ */
+export function body_of(fields = {}) {
+	const body = {}
+	const put = (key, value) => {
+		if (value === undefined || value === null) return
+		if (typeof value === "string" && value.trim() === "") return
+		body[key] = value
+	}
+	put("input", fields.input)
+	put("model", fields.model)
+	put("voice", fields.voice)
+	put("instructions", fields.instructions)
+	put("response_format", fields.response_format)
+
+	// The two spellings of the stream choice. Both may be sent; agreement is
+	// the wire's rule, and a disagreement keeps `stream_format`.
+	let stream = typeof fields.stream === "boolean" ? fields.stream : undefined
+	const stream_format = fields.stream_format
+	if (stream !== undefined && stream_format && (stream ? "sse" : "audio") !== stream_format)
+		stream = undefined
+
+	put("stream", stream)
+	put("stream_format", stream_format)
+
+	// A container with a delta stream is refused by name: drop the spelling
+	// that would spell it, whichever one it is.
+	const delta = body.stream_format === "sse" || body.stream === true
+	if (delta && (body.response_format === "wav" || body.response_format === "flac")) {
+		delete body.stream
+		delete body.stream_format
+	}
+
+	put("chunk", fields.chunk)
+	put("ref_audio", fields.ref_audio)
+	put("ref_text", fields.ref_text)
+	for (const key of ["cfg_scale", "seed"]) {
+		const raw = fields[key]
+		if (raw === undefined || raw === null || raw === "") continue
+		const n = Number(raw)
+		if (Number.isFinite(n)) body[key] = n
+	}
+	if (fields.speed !== undefined && fields.speed !== null && fields.speed !== "") {
+		const n = Number(fields.speed)
+		if (n === 1) body.speed = n
+	}
+	return body
+}
+
+/**
+ * A `POST /v1/audio/voices` body: the name, the reference clip and its exact
+ * transcript, and the optional character fields. Empty or absent fields are
+ * left out; `tone` takes the string or the array of strings the harvest uses
+ * (anything else is left for the endpoint to refuse by name).
+ */
+export function create_body(fields = {}) {
+	const body = {}
+	const put = (key, value) => {
+		if (value === undefined || value === null) return
+		if (typeof value === "string" && value.trim() === "") return
+		body[key] = value
+	}
+	put("name", fields.name)
+	put("ref_audio", fields.ref_audio)
+	put("ref_text", fields.ref_text)
+	for (const key of ["language_code", "gender", "age", "accent", "description"])
+		put(key, fields[key])
+	const tone = fields.tone
+	if (typeof tone === "string") put("tone", tone)
+	else if (Array.isArray(tone)) {
+		const tones = tone.map((t) => String(t ?? "").trim()).filter(Boolean)
+		if (tones.length) body.tone = tones
+	}
+	return body
+}
+
+/**
+ * The endpoint's refusal as the page shows it: status, code, its own message.
+ * A body that is not OpenAI's envelope keeps whatever text it has, and one
+ * with no words of its own falls back to the status.
+ */
+export function refusal_of(status, payload) {
+	const err =
+		payload && typeof payload === "object" && payload.error && typeof payload.error === "object"
+			? payload.error
+			: payload && typeof payload === "object"
+				? payload
+				: null
+	return {
+		status,
+		code: err?.code || err?.type || "",
+		message:
+			err?.message || (typeof payload === "string" && payload.trim()) || `HTTP ${status}`,
+	}
+}
+
+/**
+ * What a refusal code means here, in one sentence the page can put under the
+ * endpoint's own message — because several of these are *results to read*,
+ * not bugs: a deleted voice's record still exists, a built-in is the floor,
+ * and `device_memory` is a prompt past one turn rather than a broken card.
+ * An unknown code (the endpoint adds its own) gets no note.
+ */
+export function refusal_note(code) {
+	switch (code) {
+		case "voice_deleted":
+			return "The record still exists — GET /v1/audio/voices/{id} answers it with deleted_at set, and its id stays reserved, so a new upload of that name gets a new id."
+		case "voice_is_builtin":
+			return "A built-in is the product's default roster and is not removable; only a voice created through POST /v1/audio/voices can be deleted."
+		case "device_memory":
+			return "The request's own arenas would not fit the card; the message carries what it needs and what is free. A long input is chunked, so this is a prompt past one turn — chunk: false on a long text."
+		case "unknown_voice":
+			return "Not a speaker, an alias, or a roster id — the message lists the roster; a deleted id is voice_deleted instead."
+		case "voice_not_found":
+			return "No root has that id; the message lists the roster."
+		case "input_too_long":
+			return "Past what one turn can hold (or past the operator's prompt budget); chunk: true splits a long text at sentence boundaries."
+		case "unsupported_combination":
+			return "A container body (wav/flac) has no total for a delta stream, and two stream spellings must agree."
+		case "unsupported_speed":
+			return "Only absent or exactly 1.0 is accepted; a real speed would be a pitch-preserving time-stretch, which is not built there."
+		case "reference_too_long":
+			return "The clip's frames plus its transcript's ids are past the operator's prompt budget; the message carries the numbers."
+		case "missing_reference":
+			return "A clone needs the clip and its exact transcript together."
+		case "invalid_audio":
+			return "The reference is not a 24 kHz mono RIFF/WAVE — the same requirement a clone clip carries."
+		case "reference_will_not_encode":
+			return "The request is well-formed; the codec encoder refused the audio itself."
+		case "no_speech_stage":
+			return "This server was started without --voice: the route is present, the stage is not."
+		default:
+			return ""
+	}
+}
+
+/**
+ * The in-band `speech.audio.error` event, as the refusal the page shows. The
+ * stage sends the same object it would have sent as an HTTP error body, so
+ * the shape matches `refusal_of`'s — with no status, because the response
+ * head was a 200.
+ */
+export function in_band_error(payload) {
+	const err = payload && typeof payload === "object" ? payload : null
+	return {
+		status: 0,
+		code: err?.code || err?.type || "",
+		message:
+			err?.message || (typeof payload === "string" && payload.trim()) || "the stream failed",
+	}
+}
+
+/**
+ * One chunk of `text/event-stream` split into the frames it holds whole, plus
+ * the tail that is still in flight — the reader calls this as bytes land and
+ * feeds the tail back with the next chunk. A frame is the lines before a
+ * blank one; `data:` lines of one frame join with newlines, as the spec says.
+ */
+export function sse_parse(buffer) {
+	const text = String(buffer ?? "").replace(/\r/g, "")
+	const events = []
+	let rest = text
+	for (;;) {
+		const at = rest.indexOf("\n\n")
+		if (at < 0) break
+		const frame = rest.slice(0, at)
+		rest = rest.slice(at + 2)
+		const ev = { event: "", data: "" }
+		for (const line of frame.split("\n")) {
+			if (line.startsWith("event:")) ev.event = line.slice(6).trim()
+			else if (line.startsWith("data:")) ev.data += (ev.data ? "\n" : "") + line.slice(5).trim()
+		}
+		if (ev.event || ev.data) events.push(ev)
+	}
+	return { events, rest }
+}
+
+/**
+ * One parsed SSE frame as the stage shapes it: a `data:` line carrying JSON
+ * whose `type` names the event (`speech.audio.delta`, `...done`, `...error`).
+ * A frame that is not JSON keeps its raw text, so an unknown event is still
+ * visible rather than dropped. Delta PCM comes back base64-decoded, and the
+ * terminal `done` carries `chunks` and `chunk_frames` beside `frames` and
+ * `samples` — `samples` counts every sample written, the splices included,
+ * while `frames` counts the model's own.
+ */
+export function sse_frame(ev) {
+	let payload = null
+	try {
+		payload = JSON.parse(ev.data)
+	} catch {
+		payload = null
+	}
+	const type = (payload && typeof payload === "object" && payload.type) || ev.event || ""
+	if (type === "speech.audio.delta")
+		return { type, pcm: from_base64(payload?.audio ?? "") }
+	if (type === "speech.audio.done")
+		return {
+			type,
+			frames: payload?.frames ?? null,
+			samples: payload?.samples ?? null,
+			chunks: payload?.chunks ?? null,
+			chunk_frames: payload?.chunk_frames ?? null,
+			stop: payload?.stop ?? null,
+		}
+	if (type === "speech.audio.error")
+		return { type, error: in_band_error(payload ?? ev.data) }
+	return { type, text: ev.data }
+}
+
+/** s16le samples as floats in [-1, 1) — what Web Audio's `copyToChannel` eats. */
+export function pcm_floats(bytes) {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+	const out = new Float32Array(Math.floor(bytes.byteLength / BYTES_PER_SAMPLE))
+	for (let i = 0; i < out.length; i++) out[i] = view.getInt16(i * BYTES_PER_SAMPLE, true) / 0x8000
+	return out
+}
+
+/**
+ * Raw s16le PCM put inside a RIFF/WAVE container, so bytes the browser will
+ * not play as a file play and download as one. The header is 44 bytes of
+ * canonical PCM `fmt ` (`wrap_wav` is the whole container — no extensible
+ * chunk, since the stage is always 16-bit mono).
+ */
+export function wrap_wav(pcm, { sample_rate = SAMPLE_RATE, channels = CHANNELS } = {}) {
+	const bits = 16
+	const bytes = new Uint8Array(44 + pcm.byteLength)
+	const view = new DataView(bytes.buffer)
+	const ascii = (at, s) => {
+		for (let i = 0; i < s.length; i++) bytes[at + i] = s.charCodeAt(i)
+	}
+	ascii(0, "RIFF")
+	view.setUint32(4, 36 + pcm.byteLength, true)
+	ascii(8, "WAVE")
+	ascii(12, "fmt ")
+	view.setUint32(16, 16, true) // fmt chunk size
+	view.setUint16(20, 1, true) // PCM
+	view.setUint16(22, channels, true)
+	view.setUint32(24, sample_rate, true)
+	view.setUint32(28, (sample_rate * channels * bits) / 8, true)
+	view.setUint16(32, (channels * bits) / 8, true)
+	view.setUint16(34, bits, true)
+	ascii(36, "data")
+	view.setUint32(40, pcm.byteLength, true)
+	bytes.set(pcm, 44)
+	return bytes
+}
+
+/**
+ * A reference clip's own header, read rather than trusted: the page refuses
+ * in its own words what the stage would refuse anyway (`invalid_audio`) —
+ * not a RIFF/WAVE, not 24 kHz, not mono. It is **one** rule for **one**
+ * requirement: a `POST /v1/audio/voices` reference and a speech `ref_audio`
+ * clone reference want the same 24 kHz mono RIFF/WAVE, so both are judged
+ * here. The numbers it did find come back with the verdict.
+ */
+export function ref_check(bytes) {
+	const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? [])
+	const ascii = (at, n) => String.fromCharCode(...u8.subarray(at, at + n))
+	if (u8.byteLength < 44 || ascii(0, 4) !== "RIFF" || ascii(8, 4) !== "WAVE")
+		return { ok: false, reason: "not a RIFF/WAVE", sample_rate: null, channels: null }
+	const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
+	let at = 12
+	while (at + 8 <= u8.byteLength) {
+		const size = view.getUint32(at + 4, true)
+		if (ascii(at, 4) === "fmt " && at + 8 + 16 <= u8.byteLength) {
+			const channels = view.getUint16(at + 10, true)
+			const sample_rate = view.getUint32(at + 12, true)
+			if (sample_rate !== SAMPLE_RATE)
+				return { ok: false, reason: "not 24 kHz", sample_rate, channels }
+			if (channels !== CHANNELS) return { ok: false, reason: "not mono", sample_rate, channels }
+			return { ok: true, reason: null, sample_rate, channels }
+		}
+		at += 8 + size + (size % 2) // chunks sit on even bounds
+	}
+	return { ok: false, reason: "not a RIFF/WAVE", sample_rate: null, channels: null }
+}
+
+/** Bytes as base64, in chunks a `String.fromCharCode` call will take. */
+export function to_base64(bytes) {
+	const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? [])
+	let s = ""
+	for (let i = 0; i < u8.length; i += 0x8000)
+		s += String.fromCharCode(...u8.subarray(i, i + 0x8000))
+	return btoa(s)
+}
+
+/** base64 back to bytes, whitespace forgiven. */
+export function from_base64(text) {
+	const clean = String(text ?? "").replace(/\s+/g, "")
+	if (!clean) return new Uint8Array(0)
+	const bin = atob(clean)
+	const bytes = new Uint8Array(bin.length)
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+	return bytes
+}
+
+/** Samples in a byte count of s16le. */
+export const samples_of = (bytes) => Math.floor(bytes / BYTES_PER_SAMPLE)
+/** Seconds those samples last at `rate`. */
+export const seconds_of = (bytes, rate = SAMPLE_RATE) => samples_of(bytes) / rate
+/** Frames those bytes fill, at the stage's own 3840 bytes apiece. */
+export const frames_of = (bytes) => bytes / FRAME_BYTES
+
+/** The silence between `chunks` chunks, in samples and in bytes. */
+export const splice_samples = (chunks) => Math.max(0, (Number(chunks) || 0) - 1) * SPLICE_SAMPLES
+export const splice_bytes = (chunks) => Math.max(0, (Number(chunks) || 0) - 1) * SPLICE_BYTES
+
+/**
+ * The splice a `done` frame's own numbers expose: `samples` counts every
+ * sample written and `frames` only the model's, so their difference is the
+ * silence, exactly (three chunks of silence is not a whole number of frames).
+ */
+export const splice_from_wire = (frames, samples) =>
+	Math.max(0, (Number(samples) || 0) - (Number(frames) || 0) * FRAME_SAMPLES)

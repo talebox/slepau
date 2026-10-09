@@ -1,0 +1,76 @@
+
+== after desk 1280x800 (touch=false)
+{
+ "scrollHeight": 800,
+ "clientHeight": 800,
+ "innerHeight": 800,
+ "doc_overflow": 0,
+ "root": {
+  "cls": "room svelte-poupd8",
+  "h": 800,
+  "w": 1280
+ },
+ "panes": [
+  {
+   "t": "span",
+   "c": "sr svelte-poupd8",
+   "cy": "hidden",
+   "cx": "hidden",
+   "ch": 1,
+   "sh": 25,
+   "cw": 1,
+   "sw": 79
+  },
+  {
+   "t": "div",
+   "c": "panel svelte-poupd8",
+   "cy": "auto",
+   "cx": "auto",
+   "ch": 669,
+   "sh": 3594,
+   "cw": 437,
+   "sw": 437
+  }
+ ],
+ "errors": []
+}
+Clone panel: {"scrollHeight":800,"clientHeight":800,"innerHeight":800,"doc_overflow":0,"root":{"cls":"room svelte-poupd8","h":800,"w":1280},"panes":[{"t":"span","c":"sr svelte-poupd8","cy":"hidden","cx":"hidden","
+Advanced panel: {"scrollHeight":800,"clientHeight":800,"innerHeight":800,"doc_overflow":0,"root":{"cls":"room svelte-poupd8","h":800,"w":1280},"panes":[{"t":"span","c":"sr svelte-poupd8","cy":"hidden","cx":"hidden","
+
+== after phone 412x900 (touch=true)
+{
+ "scrollHeight": 900,
+ "clientHeight": 900,
+ "innerHeight": 900,
+ "doc_overflow": 0,
+ "root": {
+  "cls": "room svelte-poupd8",
+  "h": 900,
+  "w": 412
+ },
+ "panes": [
+  {
+   "t": "span",
+   "c": "sr svelte-poupd8",
+   "cy": "hidden",
+   "cx": "hidden",
+   "ch": 1,
+   "sh": 24,
+   "cw": 1,
+   "sw": 74
+  },
+  {
+   "t": "div",
+   "c": "panel svelte-poupd8",
+   "cy": "auto",
+   "cx": "auto",
+   "ch": 477,
+   "sh": 3438,
+   "cw": 395,
+   "sw": 395
+  }
+ ],
+ "errors": []
+}
+Clone panel: {"scrollHeight":900,"clientHeight":900,"innerHeight":900,"doc_overflow":0,"root":{"cls":"room svelte-poupd8","h":900,"w":412},"panes":[{"t":"span","c":"sr svelte-poupd8","cy":"hidden","cx":"hidden","c
+Advanced panel: {"scrollHeight":900,"clientHeight":900,"innerHeight":900,"doc_overflow":0,"root":{"cls":"room svelte-poupd8","h":900,"w":412},"panes":[{"t":"span","c":"sr svelte-poupd8","cy":"hidden","cx":"hidden","c

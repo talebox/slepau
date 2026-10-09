@@ -560,9 +560,10 @@ impl Shell {
 		// Whose last word it was is part of the answer: another family's
 		// values are not something to roll this one's writes back to
 		self.confirmed.mlock().clear();
-		// The delete queue and the media bytes are per family, like
-		// everything else under `families/`
+		// The delete queue, the reply outbox and the media bytes are per family,
+		// like everything else under `families/`
 		*self.deletes.mlock() = paths::read_deletes(&self.store, Some(&root));
+		*self.outbox.mlock() = paths::read_outbox(&self.store, Some(&root));
 		*self.blobs.mlock() = BlobCache::new(paths::blobs_dir(&self.store, Some(&root)));
 		info!("Family {} is this shell's.", hex(&root));
 		self.start_inner(app).await;

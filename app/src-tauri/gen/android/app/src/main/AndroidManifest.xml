@@ -75,6 +75,16 @@
             </intent-filter>
         </service>
 
+        <!-- The bubble's own door (`Bubbles.kt`): a `Mark as read` action is a
+             `PendingIntent.getBroadcast` that `Notices` aims at this class by
+             name, so it needs no intent filter — but an undeclared receiver is
+             a tap that does nothing at all, and that failure would show only on
+             a phone. Not exported, like everything else here: nothing outside
+             the app has any business marking a room read. -->
+        <receiver
+            android:name=".Bubbles"
+            android:exported="false" />
+
         <!-- The scanner's camera, our own (`QrScanActivity.kt`): not exported,
              because `Scanner` opens it with an explicit Intent and it hands
              back the one string it read. CAMERA is declared above; the runtime

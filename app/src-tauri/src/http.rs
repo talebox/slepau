@@ -20,7 +20,7 @@ use log::{debug, info, warn};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, Runtime};
 
-use crate::core::Shell;
+use crate::core::{Outgoing, Shell};
 
 /// A request that never answers must not hang the UI
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
@@ -686,6 +686,94 @@ pub async fn drain_deletes<R: Runtime>(app: tauri::AppHandle<R>) {
 	);
 }
 
+/// **The reply's door, and its body** — the path and the JSON a queued message
+/// travels as (`POST /tavla/conversations/{id}/messages`,
+/// `slepau/tavla/src/ends.rs::post_message`; the same call the UI makes,
+/// `web/apps/tavla/store/views.js`). **Rust composes every word**: two fields,
+/// the member's text and the id this device minted for it, and no attachments —
+/// a reply from a bubble is a plain message, and a mention typed into one starts
+/// no turn.
+///
+/// Pure, and the one shape this write has — so a desk can pin it which
+/// `Notices.kt` carrying the text across the door can never compose.
+pub fn reply_request(room: &str, text: &str, client_id: &str) -> (String, Vec<u8>) {
+	let body = serde_json::json!({ "text": text, "client_id": client_id }).to_string();
+	(format!("/tavla/conversations/{room}/messages"), body.into_bytes())
+}
+
+/// What the box's answer to a queued reply means for the outbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+	/// 2xx: the message is in the room, and the entry leaves the outbox.
+	Landed,
+	/// The box's final no (a stranger's 404, a member's 403, a full chat's
+	/// 413): it will not change its mind, so retrying is a queue nobody drains.
+	Rejected,
+	/// Not now: the box is answering, or it is coming up. The entry waits.
+	Retry,
+}
+
+/// The three-way fork the wire's answer takes — the same one a webview's queue
+/// makes (`web/apps/tavla/lib/sync.js::later`/`refused`): **2xx landed**, **408
+/// and 409 and 5xx retry**, everything else is a final no. Pure, so a cell can
+/// pin all three without a box.
+pub fn reply_verdict(status: u16) -> Verdict {
+	match status {
+		200..=299 => Verdict::Landed,
+		408 | 409 | 500..=599 => Verdict::Retry,
+		_ => Verdict::Rejected,
+	}
+}
+
+/// Posts one queued reply. `Ok(())` means the entry should leave the outbox —
+/// the box has it, or has said a no it will not take back; `Err` is the reason
+/// it waits for the next `Online`. The box's own answer about a reply is logged
+/// here, because the round trip and its verdict are the same act.
+pub async fn post_reply(shell: &Arc<Shell>, out: &Outgoing) -> Result<(), String> {
+	let (url, body) = reply_request(&out.room, &out.text, &out.client_id);
+	let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+	match fetch_bytes(shell, reqwest::Method::POST, &url, headers, body).await {
+		Ok(reply) => match reply_verdict(reply.status) {
+			Verdict::Landed => {
+				info!("A reply landed in {}.", out.room);
+				Ok(())
+			},
+			Verdict::Rejected => {
+				// The box will not change its mind, and a retry forever is a queue
+				// nobody drains. The words are the member's and are gone with the
+				// entry — a silence that is at least logged.
+				warn!(
+					"{} refused a reply to {}; letting it go.",
+					reply.status, out.room
+				);
+				Ok(())
+			},
+			Verdict::Retry => Err(format!("the box answered {}", reply.status)),
+		},
+		Err(why) => Err(why),
+	}
+}
+
+/// **Drains the replies a bubble typed**, each posted and confirmed the moment
+/// the box has answered for it. Handle-free, so a cold wake — which owns the
+/// shell it opened — can call it (`crate::wake::once`). One pass, oldest first:
+/// a Retry leaves the entry where it is for the next `Online`.
+pub async fn flush_outbox(shell: &Arc<Shell>) {
+	for out in shell.outbox() {
+		if post_reply(shell, &out).await.is_ok() {
+			shell.confirm_reply(&out.client_id);
+		}
+	}
+}
+
+/// What `Online` calls: the queued replies go out, and the queue's own count
+/// reaches the UI again — the same shape [`drain_deletes`] has.
+pub async fn drain_outbox<R: Runtime>(app: tauri::AppHandle<R>) {
+	let shell = app.state::<Arc<Shell>>().inner().clone();
+	flush_outbox(&shell).await;
+	crate::core::emit(&app, crate::core::EV_PENDING, shell.pending());
+}
+
 /// media gets [`UPLOAD_TIMEOUT`]: a photo or a video range on a slow link,
 /// going either way, is allowed to take a while. Everything else answers in
 /// API time or doesn't — a wedged node must not pin an `<img>` for minutes.
@@ -1115,5 +1203,39 @@ mod tests {
 			),
 			CookieAction::Clear
 		));
+	}
+
+	/// **Rust composes a reply's whole wire**: the room's own message door, and a
+	/// body of the member's text and the id this device minted — two fields, and
+	/// nothing a bubble could not know (docs/notifications.md, "Reply").
+	#[test]
+	fn a_reply_is_composed_here_and_rides_the_rooms_own_door() {
+		let (url, body) = reply_request("babab_dabab", "see you at six", "kabab_dabad");
+		assert_eq!(url, "/tavla/conversations/babab_dabab/messages");
+		let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+		assert_eq!(body["text"], "see you at six");
+		assert_eq!(body["client_id"], "kabab_dabad");
+		// Two fields and nothing else: a mention typed into a bubble is a plain
+		// message, never a turn, and there is no third word to become one.
+		assert_eq!(body.as_object().unwrap().len(), 2);
+	}
+
+	/// **The three-way fork**: what the box's answer means for the outbox. A 2xx
+	/// has it; 408/409 and 5xx are "not now"; the rest of the 4xx are final —
+	/// the same fork `web/apps/tavla/lib/sync.js` makes for a webview's queue.
+	#[test]
+	fn a_replys_answer_is_landed_refused_or_later() {
+		assert_eq!(reply_verdict(200), Verdict::Landed);
+		assert_eq!(reply_verdict(202), Verdict::Landed);
+		// 408/409 are the box's own "not now" (sync.js::later), and 5xx is a box
+		// coming up — the queue holds the words.
+		assert_eq!(reply_verdict(408), Verdict::Retry);
+		assert_eq!(reply_verdict(409), Verdict::Retry);
+		assert_eq!(reply_verdict(500), Verdict::Retry);
+		assert_eq!(reply_verdict(503), Verdict::Retry);
+		// Final noes: a stranger's 404, a member's 403, a full chat's 413.
+		assert_eq!(reply_verdict(403), Verdict::Rejected);
+		assert_eq!(reply_verdict(404), Verdict::Rejected);
+		assert_eq!(reply_verdict(413), Verdict::Rejected);
 	}
 }

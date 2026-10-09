@@ -7,10 +7,16 @@
 //! That is the whole privacy promise: not a discipline to audit, just a
 //! sender with no body parameter (docs/notifications.md).
 //!
-//! What the wake does, in order: connect → wait for `Online` → walk the
-//! mirror → diff → one sentence per row → sleep. **No foreground service,
-//! no sticky notice, no socket held**: the node holds the state, and this
-//! is a doorbell, not a wire.
+//! What the wake does, in order: connect → wait for `Online` → carry the
+//! outbox out → walk the mirror → diff → one sentence per row → sleep. **No
+//! foreground service, no sticky notice, no socket held**: the node holds the
+//! state, and this is a doorbell, not a wire.
+//!
+//! **The phone is not a listener only.** A bubble's actions are the member's own
+//! writes, composed and owned here: a read (`mark_seen`) and a reply (`reply`).
+//! A reply is the one that may have no wire at all, so it is queued durably
+//! (`Shell::queue_reply`, the same local outbox the delete queue keeps) and a
+//! wake — which is a wire — carries whatever is in it (`flush_outbox`).
 //!
 //! Two shapes of process ring it, and both end here:
 //!
@@ -39,7 +45,7 @@ use log::{debug, info};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	core::Shell,
+	core::{Outgoing, Shell},
 	notify::{Item, Kind, Notice, Notify, Quiet},
 };
 
@@ -131,6 +137,147 @@ pub async fn remember(data: PathBuf, kind: String, endpoint: String) {
 	crate::http::enroll(shell, token).await;
 }
 
+/// The POST body the `/seen` door reads (`SeenBody { node }`,
+/// `slepau/tavla/src/ends.rs`): the node the bubble drew, and nothing else.
+/// Pure, and the one shape this write has — the same reason the record is one
+/// shape, so a desk can pin it.
+pub fn seen_body(node: &str) -> String { serde_json::json!({ "node": node }).to_string() }
+
+/// **A member read a room from its bubble** — the phone's `Mark as read`, and
+/// the same write the UI makes when a room is read
+/// (`web/apps/tavla/lib/read.js::read_node`). The node is *the newest line the
+/// bubble drew* and not a time, because that is what `/seen` marks
+/// (`slepau/tavla/src/ends.rs::post_seen`).
+///
+/// `bubble` is the record's own opaque id and the room is derived from it here
+/// (`crate::notify::chat_room_of_bubble`) — the phone composes and parses
+/// nothing. The write is Rust's for the ordinary reason: the core owns the
+/// session, the token and the wire, and a bubble action has no webview.
+///
+/// Answers `""` when the node took the mark, or the reason it didn't: a phone
+/// silence is the one thing with no other witness (`crate::init_logging` sends
+/// these lines to logcat).
+pub async fn mark_seen(data: PathBuf, bubble: String, node: String) -> String {
+	// A cold broadcast runs none of `run()`'s setup, so both of these are this
+	// function's job — exactly as they are [`once`]'s.
+	crate::init_logging();
+	rustls::crypto::ring::default_provider()
+		.install_default()
+		.ok();
+	// Nothing to mark, and nothing to ask the node about either.
+	if node.is_empty() {
+		return "there was no node to mark".to_owned();
+	}
+	let Some(room) = crate::notify::chat_room_of_bubble(&bubble) else {
+		info!("Mark read: that id names no room.");
+		return "that bubble names no room".to_owned();
+	};
+	// The live shell where the app is already up, and one of our own when the
+	// broadcast is all Android started us for (`crate::core::live`).
+	let shell = match crate::core::live() {
+		Some(shell) => shell,
+		None => Arc::new(Shell::open(data)),
+	};
+	// Signed out has no session to write with, and a mark nobody asked for is
+	// worse than a dot left standing.
+	if shell.token().get().is_none() {
+		info!("Mark read: nobody is signed in here.");
+		return "nobody is signed in".to_owned();
+	}
+	let url = format!("/tavla/conversations/{room}/seen");
+	let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+	let body = seen_body(&node).into_bytes();
+	match crate::http::fetch_bytes(&shell, reqwest::Method::POST, &url, headers, body).await {
+		Ok(_) => {
+			info!("Mark read: the room is read.");
+			String::new()
+		},
+		Err(why) => {
+			// The reason is the witness: a read that went nowhere is a silence on
+			// a phone, and the next look is the truth either way.
+			info!("Mark read: the node wouldn't take it: {why}");
+			why
+		},
+	}
+}
+
+/// **A member replied to a room from its bubble** — the phone's `Reply`, and the
+/// same plain message the UI sends (`POST /tavla/conversations/{id}/messages`,
+/// `web/apps/tavla/store/views.js`). A reply is a person's message: it starts no
+/// turn, and **a mention typed into it starts none either**
+/// (`slepau/tavla/src/ends.rs::post_message` touches no model).
+///
+/// `bubble` is the record's own opaque id and the room is derived from it here
+/// (`crate::notify::chat_room_of_bubble`) — the phone carries the typed words
+/// across the door and composes nothing, exactly as it does for a read. The
+/// write is Rust's for the same reason: the core owns the session, the token and
+/// the wire, and a bubble action has no webview.
+///
+/// **The outbox is durable, because a phone that answers a bubble is exactly a
+/// phone that may have no wire.** The words are queued first
+/// (`Shell::queue_reply`), then tried; a retry leaves them for the next `Online`
+/// ([`crate::http::drain_outbox`]). Answers `""` when the reply landed **or is
+/// queued** — a durable queue is not a failure — or the reason it could not even
+/// be queued, which is what `Bubbles.kt` logs and posts back at the member.
+pub async fn reply(data: PathBuf, bubble: String, text: String) -> String {
+	// A cold broadcast runs none of `run()`'s setup, so both of these are this
+	// function's job — exactly as they are [`mark_seen`]'s.
+	crate::init_logging();
+	rustls::crypto::ring::default_provider()
+		.install_default()
+		.ok();
+	// Nothing to say is no message, and the member may simply have swiped the
+	// input away: the refusal lands before the shell is opened.
+	let text = text.trim().to_owned();
+	if text.is_empty() {
+		return "there was nothing to say".to_owned();
+	}
+	let Some(room) = crate::notify::chat_room_of_bubble(&bubble) else {
+		info!("Reply: that id names no room.");
+		return "that bubble names no room".to_owned();
+	};
+	// The live shell where the app is up, and one of our own when the broadcast
+	// is all Android started us for (`crate::core::live`).
+	let shell = match crate::core::live() {
+		Some(shell) => shell,
+		None => Arc::new(Shell::open(data)),
+	};
+	// No family is nowhere to queue under, and a reply the box can never hear is
+	// worse promised than refused — the one hard failure this write has.
+	if shell.active_root().is_none() {
+		info!("Reply: there is no family to queue it under.");
+		return "no family to queue it under".to_owned();
+	}
+	let out = Outgoing {
+		room: room.to_owned(),
+		text,
+		// The id this message will be retried under, minted here and never in the
+		// webview's vocabulary (`docs/tavla.md` §9 P8): the box's dedupe is keyed
+		// by it, so a retry after a lost reply lands as nothing.
+		client_id: client::proto::mint_op(),
+	};
+	// **Durable first.** Whatever the wire says next, the member's words are this
+	// device's to keep until the box has heard them.
+	shell.queue_reply(&out);
+	// A session is what the box reads; with none, the reply waits for a login
+	// rather than being posted into a refusal the box will not take back.
+	if shell.token().get().is_none() {
+		info!("Reply: nobody is signed in; it waits in the outbox.");
+		return String::new();
+	}
+	match crate::http::post_reply(&shell, &out).await {
+		Ok(()) => {
+			shell.confirm_reply(&out.client_id);
+			String::new()
+		},
+		Err(why) => {
+			// A durable queue is not a failure: the next `Online` tries again.
+			info!("Reply: queued for when the wire is back ({why}).");
+			String::new()
+		},
+	}
+}
+
 /// One pass: connect, look, and hand back what is worth saying.
 ///
 /// `in_front` is the member actually looking at the app — the phone's
@@ -169,6 +316,9 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	if shell.token().get().is_none() {
 		return Vec::new();
 	}
+	// **A wake is a wire**: whatever a bubble typed while the wire was down goes
+	// now, so a reply never waits for the app to be opened.
+	crate::http::flush_outbox(&shell).await;
 	// Warm, the wire may be counting out a backoff that grew while the
 	// phone was frozen; a doorbell is a good reason to try again now.
 	if !ours {
@@ -274,7 +424,7 @@ pub fn records(said: &[Notice]) -> String {
 
 /// Android's end of the doorbell.
 ///
-/// Three plain functions, called from `Wake.kt` — no Tauri, no window, no
+/// Four plain functions, called from `Wake.kt` — no Tauri, no window, no
 /// runtime in scope, because the push arrives on a service thread that
 /// knows about none of those. Everything above this line is ordinary Rust
 /// and tested as such; this is the glue, and it is deliberately the
@@ -285,7 +435,7 @@ pub mod android {
 
 	use tauri::wry::prelude::{JClass, JNIEnv, JString, jboolean, jstring};
 
-	use super::{once, records, remember};
+	use super::{mark_seen, once, records, remember, reply};
 
 	/// Never lets a panic cross back into Java: unwinding through a JNI
 	/// frame is undefined, and a phone aborting because a cache file
@@ -367,6 +517,64 @@ pub mod android {
 		};
 		guarded(move || crate::notify::open(&path));
 	}
+
+	/// `Wake.seen(dataDir, bubble, node)` — a bubble's `Mark as read`: the room
+	/// derived from the bubble's own id, read to the node the bubble drew
+	/// ([`mark_seen`]). Answers the reason it came to nothing, or `""` when the
+	/// node took the mark; `Bubbles.kt` logs what it gets, because a bubble tap
+	/// has no other witness.
+	#[unsafe(no_mangle)]
+	pub extern "system" fn Java_dev_talebox_app_Wake_seen<'a>(
+		mut env: JNIEnv<'a>,
+		_class: JClass<'a>,
+		data: JString<'a>,
+		bubble: JString<'a>,
+		node: JString<'a>,
+	) -> jstring {
+		let (Some(data), Some(bubble), Some(node)) = (
+			text(&mut env, &data),
+			text(&mut env, &bubble),
+			text(&mut env, &node),
+		) else {
+			return std::ptr::null_mut();
+		};
+		let why = guarded(move || briefly(mark_seen(PathBuf::from(data), bubble, node)))
+			.flatten()
+			.unwrap_or_else(|| "the read went nowhere".to_owned());
+		env
+			.new_string(why)
+			.map(|s| s.into_raw())
+			.unwrap_or(std::ptr::null_mut())
+	}
+
+	/// `Wake.reply(dataDir, bubble, text)` — the phone's `Reply`: the room derived
+	/// from the bubble's own id, and the member's typed words queued durably here
+	/// ([`reply`]). Answers the reason it could not even be queued, or `""` when it
+	/// landed or is waiting in the outbox; `Bubbles.kt` logs it and posts what it
+	/// gets, because a reply tap has no other witness.
+	#[unsafe(no_mangle)]
+	pub extern "system" fn Java_dev_talebox_app_Wake_reply<'a>(
+		mut env: JNIEnv<'a>,
+		_class: JClass<'a>,
+		data: JString<'a>,
+		bubble: JString<'a>,
+		text: JString<'a>,
+	) -> jstring {
+		let (Some(data), Some(bubble), Some(text)) = (
+			text(&mut env, &data),
+			text(&mut env, &bubble),
+			text(&mut env, &text),
+		) else {
+			return std::ptr::null_mut();
+		};
+		let why = guarded(move || briefly(reply(PathBuf::from(data), bubble, text)))
+			.flatten()
+			.unwrap_or_else(|| "the reply went nowhere".to_owned());
+		env
+			.new_string(why)
+			.map(|s| s.into_raw())
+			.unwrap_or(std::ptr::null_mut())
+	}
 }
 
 #[cfg(test)]
@@ -442,14 +650,16 @@ mod tests {
 	/// `updated`.
 	const WROTE: &str = r#"[{"id":"c","title":"the kitchen","unread":true,
 		"updated":2,"members":["me","Anna"],
-		"last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
+		"last":{"author":"anna","name":"Anna","preview":"…","at":1,
+			"node":"babab_dabab"}}]"#;
 
 	/// Groceries, a dot — and the box's own last word in it, unread.
 	const GROCERIES: &str = r#"[{"id":"g","title":"Groceries","unread":false,
 		"updated":1,"members":["me","anna"]}]"#;
 	const LYRA: &str = r#"[{"id":"g","title":"Groceries","unread":true,
 		"updated":2,"members":["me","anna"],
-		"last":{"author":"assistant","name":"Lyra","preview":"…","at":1}}]"#;
+		"last":{"author":"assistant","name":"Lyra","preview":"…","at":1,
+			"node":"dabab_babab"}}]"#;
 
 	/// Three rooms, dots — and the same three with something new in each.
 	const THREE_READ: &str = r#"[
@@ -459,11 +669,14 @@ mod tests {
 	]"#;
 	const THREE_UNREAD: &str = r#"[
 		{"id":"a","title":"Groceries","unread":true,"updated":3,"members":["me","anna"],
-		 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
+		 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3,
+		 	"node":"babab_dabab"}},
 		{"id":"b","title":"the kitchen","unread":true,"updated":2,"members":["me","anna"],
-		 "last":{"author":"anna","name":"Anna","preview":"…","at":2}},
+		 "last":{"author":"anna","name":"Anna","preview":"…","at":2,
+		 	"node":"dabab_babab"}},
 		{"id":"c","title":"Trip","unread":true,"updated":1,"members":["me","anna"],
-		 "last":{"author":"anna","name":"Anna","preview":"…","at":1}}
+		 "last":{"author":"anna","name":"Anna","preview":"…","at":1,
+		 	"node":"kabab_dabad"}}
 	]"#;
 
 	/// A budget, and the rooms it has already announced: the watermark a rise
@@ -650,6 +863,104 @@ mod tests {
 			2,
 			"the room and the header"
 		);
+	}
+
+	/// The room's own newest line, off `conversations/<id>` (`ViewMessage::node`)
+	/// — what a `Mark as read` action posts back at `/seen`.
+	#[test]
+	fn a_cold_wake_names_the_node_a_bubble_drew() {
+		// A row the wake only seeded (no tail fetched) still names it: the node
+		// rides the row's own `last`, exactly as the line does.
+		let notify = announced(READ);
+		let rooms = notify.chat_look(WROTE);
+		let said = budget(&notify, Kind::Chats, rooms.risen, false);
+		let bubble = said
+			.iter()
+			.find(|n| !n.summary)
+			.expect("the room's own bubble");
+		assert_eq!(bubble.node.as_deref(), Some("babab_dabab"));
+		assert_eq!(bubble.id, "talebox-chat-c");
+		// **The header names no node**: it is not a room's bubble, and a phone
+		// would be offering a read for a room it is not showing.
+		assert!(
+			said.iter().filter(|n| n.summary).all(|n| n.node.is_none()),
+			"a header is no room"
+		);
+	}
+
+	/// The one shape the phone's write has (`slepau/tavla/src/ends.rs::post_seen`
+	/// reads `SeenBody { node }`).
+	#[test]
+	fn a_read_posts_the_node_and_nothing_else() {
+		assert_eq!(seen_body("babab_dabab"), r#"{"node":"babab_dabab"}"#);
+		assert_eq!(
+			serde_json::from_str::<serde_json::Value>(&seen_body("c")).unwrap(),
+			serde_json::json!({ "node": "c" })
+		);
+	}
+
+	/// **A read with nothing to mark writes nothing.** Both refusals land before
+	/// the shell is opened, so a bubble whose extras were empty — or which names
+	/// no room at all — never dials, and answers with the reason the Kotlin logs.
+	#[tokio::test]
+	async fn a_read_with_nothing_to_mark_says_why_and_dials_nothing() {
+		let data = dir("mark_seen");
+		let no_node = mark_seen(
+			data.clone(),
+			"talebox-chat-c".to_owned(),
+			String::new(),
+		)
+		.await;
+		assert!(!no_node.is_empty(), "a reason, never a silent success");
+		let no_room = mark_seen(data.clone(), "talebox-shared".to_owned(), "babab_dabab".to_owned()).await;
+		assert!(!no_room.is_empty(), "no room, no request");
+		assert_eq!(
+			std::fs::read_dir(&data).unwrap().count(),
+			0,
+			"neither refusal opened a shell"
+		);
+		std::fs::remove_dir_all(&data).ok();
+	}
+
+	/// **A reply with nothing to send writes nothing.** The refusals land before
+	/// the shell is opened — an empty text is not a message, and an id that names
+	/// no room has nowhere to go — so neither dials, and each answers with the
+	/// reason the Kotlin posts back (`Notices.failed`).
+	#[tokio::test]
+	async fn a_reply_with_nothing_to_send_says_why_and_dials_nothing() {
+		let data = dir("reply");
+		let empty = reply(
+			data.clone(),
+			"talebox-chat-c".to_owned(),
+			"   ".to_owned(),
+		)
+		.await;
+		assert!(!empty.is_empty(), "a reason, never a silent success");
+		let no_room =
+			reply(data.clone(), "talebox-shared".to_owned(), "hello".to_owned()).await;
+		assert!(!no_room.is_empty(), "no room, no request");
+		assert_eq!(
+			std::fs::read_dir(&data).unwrap().count(),
+			0,
+			"neither refusal opened a shell"
+		);
+		std::fs::remove_dir_all(&data).ok();
+	}
+
+	/// **A reply with no family to queue under is refused, not dropped**: there is
+	/// nowhere for the outbox to live, and pretending otherwise would promise the
+	/// member a message this device could never carry.
+	#[tokio::test]
+	async fn a_reply_with_no_family_says_so() {
+		let data = dir("reply_no_family");
+		let why = reply(
+			data.clone(),
+			"talebox-chat-c".to_owned(),
+			"hello".to_owned(),
+		)
+		.await;
+		assert!(!why.is_empty(), "a reason, never a silent swallow");
+		std::fs::remove_dir_all(&data).ok();
 	}
 
 	#[tokio::test]

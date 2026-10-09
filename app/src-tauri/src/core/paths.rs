@@ -14,7 +14,7 @@ use std::{collections::HashMap, path::PathBuf};
 use client::{cache::Cache, family::store::Store};
 use log::warn;
 
-use super::{SECONDARY_STREAMS, service_of};
+use super::{Outgoing, SECONDARY_STREAMS, service_of};
 
 /// The family's directory, or the data dir itself before one is chosen.
 fn family_dir(store: &Store, root: Option<&[u8; 32]>) -> PathBuf {
@@ -91,6 +91,14 @@ pub(crate) fn deletes_path(store: &Store, root: Option<&[u8; 32]>) -> PathBuf {
 	}
 }
 
+/// **Replies a bubble typed**, waiting for the box that answers — one leaf per
+/// family, the no-family one under the data dir, exactly as the delete queue
+/// keeps its own. The device's own act, drained over HTTP
+/// ([`crate::http::drain_outbox`]).
+pub(crate) fn outbox_path(store: &Store, root: Option<&[u8; 32]>) -> PathBuf {
+	family_dir(store, root).join("outbox.json")
+}
+
 /// A secondary connection needs a journal to be handed; it never gets a
 /// write (`kurji.journal`, `tavla.journal`).
 pub(crate) fn secondary_journal_path(
@@ -164,5 +172,27 @@ pub(crate) fn write_deletes(store: &Store, root: Option<&[u8; 32]>, ids: &[Strin
 	if let Err(err) = std::fs::write(&path, serde_json::to_string(ids).unwrap_or_default())
 	{
 		warn!("Couldn't keep the delete queue: {err}");
+	}
+}
+
+pub(crate) fn read_outbox(store: &Store, root: Option<&[u8; 32]>) -> Vec<Outgoing> {
+	std::fs::read_to_string(outbox_path(store, root))
+		.ok()
+		.and_then(|v| serde_json::from_str(&v).ok())
+		.unwrap_or_default()
+}
+
+/// Persists the reply outbox; an empty outbox leaves no file behind.
+pub(crate) fn write_outbox(store: &Store, root: Option<&[u8; 32]>, out: &[Outgoing]) {
+	let path = outbox_path(store, root);
+	if out.is_empty() {
+		std::fs::remove_file(&path).ok();
+		return;
+	}
+	if let Some(dir) = path.parent() {
+		std::fs::create_dir_all(dir).ok();
+	}
+	if let Err(err) = std::fs::write(&path, serde_json::to_string(out).unwrap_or_default()) {
+		warn!("Couldn't keep the reply outbox: {err}");
 	}
 }

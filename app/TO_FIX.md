@@ -46,6 +46,64 @@ showing on the lock screen through the FileProvider content URI — which is
 the one thing that may simply not render if SystemUI will not read the grant,
 and the fallback is a line with no image rather than a broken one.
 
+**Reading a room from its bubble (2026-10-08).** A room's bubble now carries
+one action, `Mark as read` (`@string/notice_read`, `res/drawable/ic_read.xml`),
+and what a desk asserts is the shape — the action on a room's bubble and never
+on the group's header, the record's own `id` and its `node` on the intent, a
+receiver declared for it, and `Wake.seen` on the other side
+(`app/src/doorbell.test.js`). A phone owes:
+
+- The action is **in the shade** on a room's bubble, with its label and its
+  check; the chat group's header has none, and neither does a shared, conflict
+  or update bubble.
+- **Tap it**: this phone's bubble comes down at once — and stays down (the next
+  look, the next wake, must not put it back). The room's dot clears on the
+  desktop's drawer and on every other device of the member's, which is
+  `common::push::settle` ringing them to withdraw their own.
+- The same tap with the app **killed**: the broadcast starts this process on
+  its own, `goAsync` + the wake lock are what let the POST finish, and logcat
+  reads `Bubble: read; marking the room.` then `Bubble: the room is read.`
+  (`adb logcat -s Talebox`; `Bubble: the read went nowhere: …` is the other
+  answer, and the next look is the truth either way).
+- A tap on a bubble whose extras went missing (a stale shade entry from an
+  older build) does **nothing at all** — no crash, no app.
+- Reading on the desktop takes this phone's bubble down too, and reading on
+  this phone stops the room's next message from re-buzzing as a new spell.
+- A room whose row the box served an older view with no `node` shows **no
+  action**, and that is honest: there is nothing the bubble could say it drew.
+
+**Replying from a bubble (2026-10-09).** A room's bubble now carries a second,
+first action — `Reply` (`@string/notice_reply`, `res/drawable/ic_reply.xml`),
+a `RemoteInput` whose typed text `Bubbles.kt` hands to `wake::reply`. What a desk
+asserts is the shape: the action only on a room's bubble, `FLAG_MUTABLE` on its
+`PendingIntent`, the id on the intent, the dispatch, and the follow-up bubble on
+a hard failure (`app/src/doorbell.test.js`, and the Rust outbox's own cells). A
+phone owes:
+
+- **Reply is the action the shade shows** on a room's bubble, `Mark as read`
+  standing behind it; neither appears on the group's header or on a shared,
+  conflict or update bubble.
+- **Tap Reply and type**: the words land in the room as the member — visible on
+  this phone and on the member's other devices — and **the room's bubble stays
+  up** (a reply is not a read; the dot clears only when the room is opened).
+- The same reply with the app **killed**: the broadcast starts the process on its
+  own, and logcat reads `Bubble: reply; sending.` then
+  `Bubble: the reply is on its way.` (`adb logcat -s Talebox`).
+- **`FLAG_MUTABLE` is the thing this row is really for**: with the app killed,
+  the words typed into the shade must survive into the room. If they do not — an
+  empty message, or nothing at all — that is an Android 12+ `RemoteInput` on an
+  immutable `PendingIntent`, and the fix is the flag the Kotlin already sets.
+- **Reply with the phone in airplane mode**: `Bubble: the reply is on its way.`
+  is still the answer (a durable queue is not a failure), and the message reaches
+  the room by itself on the next `Online` — no app open needed, and nothing about
+  it is on the box until then.
+- A reply the device could not even queue (no family chosen, or a bubble whose
+  extras went missing) posts a **follow-up bubble** under
+  `@string/notice_reply_failed` with Rust's own reason — the one silence this
+  device must not keep.
+- A **blank** reply (the input swiped away) does nothing at all: no message, no
+  bubble, no crash.
+
 ## Verified fine (don't re-chase)
 
 - Upload spool across kills; weeks-asleep token expiry (whoami →

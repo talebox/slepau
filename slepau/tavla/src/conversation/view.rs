@@ -479,6 +479,11 @@ pub struct Last {
 	pub name: String,
 	pub preview: String,
 	pub at: u64,
+	/// **The node this line was said at** — the key [`last_message`] found, and
+	/// the one thing the row's `at` cannot stand in for: `/seen` marks a node,
+	/// not a time (`crate::ends::post_seen`). It rides the row so a notification
+	/// bubble can say what it drew and mark exactly that read (`notify::Notice`).
+	pub node: String,
 }
 
 /// The path the conversation currently reads along: root to head, cut after
@@ -1151,6 +1156,10 @@ pub fn due(owned: &Owned) -> Vec<String> {
 /// A message with no words previews its first file's name, the way the title
 /// does; one that only thought previews nothing. Both are honest: a sidebar
 /// row is a person's words, never a log line.
+///
+/// The row carries the **node** it found ([`Last::node`]): a read is a node and
+/// not a time (`crate::conversation::spine::mark_seen`), so a bubble that drew
+/// this line says exactly this key back at `/seen`.
 fn last_message(tree: &ConversationTree, assistant: &str) -> Option<Last> {
 	let head = tree.head_idx()?;
 	let node = tree
@@ -1165,6 +1174,7 @@ fn last_message(tree: &ConversationTree, assistant: &str) -> Option<Last> {
 		name: named(assistant, node.message.role, &node.author),
 		preview: said,
 		at: node.timestamp,
+		node: node.key.clone(),
 	})
 }
 
@@ -1925,6 +1935,7 @@ mod tests {
 		assert_eq!(last.name, assistant_name());
 		assert_eq!(last.preview, "Bye", "one line of what was said");
 		assert_eq!(last.at, t.nodes[5].timestamp);
+		assert_eq!(last.node, t.nodes[5].key, "the key the line was said at");
 
 		// Bo has not read it, and the row says so.
 		assert!(summary(&t, false, "bo", Some(&held)).unread);
@@ -1942,6 +1953,34 @@ mod tests {
 		assert_eq!(row.members, ["anna"]);
 		let v = serde_json::to_value(&row).unwrap();
 		assert!(v["last"].is_null(), "the row says null, not nothing: {v}");
+	}
+
+	/// **A row's newest line carries the node it was said at** (`Last::node`):
+	/// the key the sidebar's second line belongs to, and the one thing a phone's
+	/// bubble needs to mark a read — `/seen` marks **a node, not a time**
+	/// (`conversation::spine::mark_seen`, `docs/tavla.md` §3), so the row's own
+	/// `at` could never stand in for it.
+	#[test]
+	fn a_rows_newest_line_carries_the_node_it_was_said_at() {
+		let t = spoken(tree());
+		let head = t.nodes.last().unwrap().key.clone();
+		let held = owned(&t, &["anna", "bo"], &[("anna", &head)]);
+		let printed = serde_json::to_value(summary(&t, true, "anna", Some(&held))).unwrap();
+		let last = &printed["last"];
+		assert_eq!(
+			last["node"],
+			serde_json::json!(t.nodes[5].key),
+			"the key, not the stamp"
+		);
+		// The same node the row dates its line with, and the row's own quote of
+		// it never drifts from the line's.
+		assert_eq!(last["at"], serde_json::json!(t.nodes[5].timestamp));
+
+		// A room with nothing said in it has no line, and so no node at all — a
+		// bubble seeded from it offers nothing to mark.
+		let empty = ConversationTree::new("view_node_empty".into(), ClientMetrics::default());
+		let printed = serde_json::to_value(summary(&empty, false, "anna", None)).unwrap();
+		assert!(printed["last"].is_null(), "no line, no node: {printed}");
 	}
 
 	#[test]

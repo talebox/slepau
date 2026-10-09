@@ -413,6 +413,10 @@ let chats = null
 /** The way to a room a bubble names — `switch_chat` (`store/room.js`),
  *  handed in by the rooms (`notices` below). */
 let to_room = null
+/** **The room on screen**, handed in the same way (`store/room.js`'s
+ *  `shown_room`): the count's `open` is the room being *looked at*, and the
+ *  rooms own what is drawn — the views must not import them back. */
+let to_shown = null
 
 /** Built on the first of the two things it needs: the rooms' callback, and
  *  the judgement of whose blob this is — the floor is `cache.conversations`,
@@ -427,14 +431,15 @@ function open_notices() {
 		// bubble, so a fresh install shows dots and not a storm.
 		knew: cache.conversations,
 		speak: create_tab({ open: (id) => id && to_room(id) }),
-		open: () => get(current_id),
+		open: () => to_shown?.() ?? null,
 		front: in_front,
 	})
 }
 
-export function notices(open_room) {
+export function notices(open_room, room_shown) {
 	if (in_app) return
 	to_room = open_room
+	to_shown = room_shown
 	open_notices()
 }
 

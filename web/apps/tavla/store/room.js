@@ -16,7 +16,7 @@ import { fetchE, fetchJson } from "@utils/network"
 import { user_promise } from "@stores/user"
 import { assistant_in, born_title, box_thread, chat_title, door_lit, her_chat, LYRA, members_of, one_to_one_with, others, PEOPLE, pickup_for, row_unread, tab_of } from "../lib/rooms.js"
 import { phone } from "../lib/env.js"
-import { chat_entry, screen_in, SETTINGS, settings_entry } from "../lib/screens.js"
+import { chat_entry, landing_screen, room_on_screen, screen_in, SETTINGS, settings_entry } from "../lib/screens.js"
 import { create_marks } from "../lib/read.js"
 import { room_in } from "../lib/link.js"
 import { API, busy, cache, conversations, current_id, notices, on_view, schedule_cache, sync, transcript } from "./views.js"
@@ -31,12 +31,20 @@ const BASE = app_base("tavla")
 /**
  * A notice clicked while this island is already open: the shell moves the URL
  * (the bridge clicks an `<a href>` — `app/src/bridge.js`), and the room in it
- * is the ask. A crossing *to* tavla reads the same query at boot, just above.
+ * is the ask. A crossing *to* tavla reads the same query at boot, where the
+ * landing below takes the same move.
+ *
+ * **A link is a crossing; a back is the phone's own road.** A pop lands on an
+ * entry that still names the room — the boot's, or the chat's own — and
+ * entering again there would trap the back button, so only a push lands
+ * (`lib/screens.js::landing_screen`, which is also the boot's rule below).
  */
-globalHistory.listen(({ location: at }) => {
+globalHistory.listen(({ location: at, action }) => {
 	if (!at || at.pathname !== BASE) return
 	const id = room_in(at.search)
-	if (id && id !== get(current_id)) switch_chat(id)
+	if (!id) return
+	if (id !== get(current_id)) switch_chat(id)
+	if (action === "PUSH") land(at.search, true)
 })
 
 // ── The room (`docs/tavla.md` §1/§3) ───────────────────────────────────
@@ -53,8 +61,10 @@ export const armed$ = writable(null)
 
 // The tab's own voice, wired before the rows are watched below: a bubble's
 // click opens a room, and `switch_chat` is this file's — the views take the
-// callback, never import it back.
-notices(switch_chat)
+// callback, never import it back. `shown_room` rides beside it: the budget's
+// `open` is the room *on screen*, so a room this device holds while the
+// phone's list stands is still unread news.
+notices(switch_chat, () => get(shown_room))
 
 /** The box's own row for a room it holds is newer than any pickup: every
  *  pick is a `PATCH` the box answers and pings to every member, so once the
@@ -336,25 +346,47 @@ export async function hold_room(names, assistant, title = "") {
  *  `lib/env.js`'s `phone` is the one predicate between the two. */
 export const sidebar_open = writable(true)
 
+/**
+ * **The room on screen** (`lib/screens.js::room_on_screen`) — the room being
+ * *looked at*, which is `current_id` except while a phone's list is what is
+ * drawn. The two facts are the middle of the argument: a held room survives a
+ * trip to the list (the row's tap enters it again, the URL keeps naming it),
+ * and *held* is not *open*, so everything that would treat the room as read,
+ * dotted, lit or spoken about reads this and never `current_id`.
+ */
+export const shown_room = derived(
+	[current_id, phone, sidebar_open],
+	([$id, $is_phone, $list]) => room_on_screen($id, $is_phone, $list),
+)
+
 /** **The phone's back mark, and its screens** (`lib/screens.js`): the list is
  *  home, so a chat is entered and left — never overlaid. The entry is written
  *  only on a phone and only when we are not already standing on one (a screen
  *  opened over the list leaves the chat's entry current, and entering again
- *  must not stack a second: one visit, one back). */
-export function enter_chat() {
+ *  must not stack a second: one visit, one back).
+ *
+ *  **`replace` is who wrote the entry.** A row's tap stands on the list, so
+ *  it **pushes** the chat's entry and *back* returns to the list; a link the
+ *  shell already navigated to **is** an entry of its own (`land`), so it is
+ *  **marked** instead of stacked behind another — and *back* returns to the
+ *  screen the person left. */
+export function enter_chat({ replace = false } = {}) {
 	if (get(phone) && screen_in(history.state) !== "chat") {
 		try {
-			history.pushState(chat_entry(history.state), "", location.href)
+			const at = chat_entry(history.state)
+			if (replace) history.replaceState(at, "", location.href)
+			else history.pushState(at, "", location.href)
 		} catch {}
 	}
 	sidebar_open.set(false)
 }
 
 /** **Back goes to list.** The mark takes the browser's own road — `history.back()`
- *  onto the entry `enter_chat` pushed, which `App.svelte`'s `popstate` lands on
- *  — so the two agree by construction rather than by a second set of rules. A
- *  device that cannot push (iOS Safari's cap) has no entry to pop; there the
- *  list simply stands, which is where the back was going anyway. */
+ *  onto the entry the chat stands on (the one `enter_chat` pushed, or the
+ *  shell's own, marked) — so the two agree by construction rather than by a
+ *  second set of rules. A device that cannot push (iOS Safari's cap) has no
+ *  entry to pop; there the list simply stands, which is where the back was
+ *  going anyway. */
 export function show_list() {
 	sidebar_open.set(true)
 	if (get(phone) && screen_in(history.state) === "chat") {
@@ -363,6 +395,30 @@ export function show_list() {
 		} catch {}
 	}
 }
+
+/**
+ * **A room's link lands on the room** (`lib/screens.js::landing_screen`): on a
+ * phone the list steps aside for it — the same move a row's tap makes
+ * (`enter_chat`). A desk draws the room beside the drawer and owes nothing.
+ *
+ * `pushed` says the shell already moved the URL for this link (a notice's
+ * click while the island stands): that entry is the chat's, so it is marked
+ * rather than stacked behind a second. A **boot's** URL has no entry of its
+ * own yet, so entering pushes one and *back* is the list.
+ */
+function land(search, pushed = false) {
+	if (landing_screen(search, get(phone)) !== "chat") return
+	enter_chat({ replace: pushed })
+}
+
+/**
+ * **The boot's own landing.** One beat after the module loads: the shell is
+ * mounting this island as we speak (`apps/talebox/shell.js`), and a history
+ * entry pushed from inside that mount would wake the shell's own history seam
+ * mid-swap (`apps/talebox/seam.js`). A boot's URL is a link like any other, so
+ * it takes the same move a notice's click does — nothing more.
+ */
+setTimeout(() => land(location.search), 0)
 
 /** Which of the drawer's two partitions is in front (`lib/rooms.js`, `PEOPLE`
  *  and `LYRA`): the household's roster, or the box's own threads. One list is

@@ -62,6 +62,7 @@ export {
 	row_view,
 	set_room,
 	settings_open,
+	shown_room,
 	show_list,
 	sidebar_open,
 	start_room,

@@ -3783,13 +3783,14 @@ async function drive_days(page, size, shoot, { base, corpus, evidence }) {
 
 	await page.goto(`${base}${TAVLA}?c=${days.id}`)
 	await wait_for(page, alive, "the island")
-	if (size.touch) {
-		// **A phone opens on the list** (the owner's ruling): the link names the
-		// thread, and its own row is what a thumb enters it by.
-		await tab(page, "lyra")
-		await click_row(page, days.title)
-		await wait_for(page, `!document.querySelector("main.tavla.list-front")`, "the chat in front")
-	}
+	// **The link opens the room on either shape** (`lib/screens.js::
+	// landing_screen`): a phone's list is home, and a named room steps aside for
+	// it — the same move a row's tap makes. No drawer act is in the picture.
+	await wait_for(
+		page,
+		`!!document.querySelector("main.tavla") && !document.querySelector("main.tavla.list-front")`,
+		"the chat in front"
+	)
 	await wait_for(
 		page,
 		`document.querySelectorAll(".log .day-label").length === 3 &&

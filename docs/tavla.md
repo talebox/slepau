@@ -298,7 +298,7 @@ cold build.
 
 ```jsonc
 { id, title, named, updated, created, effort, running, assistant,
-  members, unread, last: { author, name, preview, at } }
+  members, unread, last: { author, name, preview, at, node } }
 ```
 
 - `members` — who is in the room; the UI draws its faces from it (the header's
@@ -323,7 +323,12 @@ cold build.
   last**, which the faces of a room lead with (`lib/rooms.js::spoken_last`,
   `FaceStack.svelte`: the drawer's row and the chat header both, animating the
   move when a message changes it — the box's own answers are the box's, and she
-  is not a face in the room, so an answer leaves the order alone).
+  is not a face in the room, so an answer leaves the order alone). Its `node` is
+  the key that message was said at, and it rides the row for the one reader that
+  cannot do without it: **a read marks a node and not a time** (§5,
+  `conversation::spine::mark_seen`), so a phone's `Mark as read` action says this
+  key back at `/seen` — the row's `at` would be a watermark that never moves
+  (`docs/notifications.md`, "The record").
 - `unread` — the member's own dot, derived from their `Seen` watermark (§5).
 
 The drawer is **one switcher over two partitions by who you are talking to**

@@ -23,6 +23,8 @@ const KOTLIN = "../src-tauri/gen/android/app/src/main/java/dev/talebox/app/"
 const MANIFEST = read("../src-tauri/gen/android/app/src/main/AndroidManifest.xml")
 const MAIN = read(`${KOTLIN}MainActivity.kt`)
 const NOTICES = read(`${KOTLIN}Notices.kt`)
+const WAKE = read(`${KOTLIN}Wake.kt`)
+const BUBBLES = read(`${KOTLIN}Bubbles.kt`)
 const STRINGS = read(
 	"../src-tauri/gen/android/app/src/main/res/values/strings.xml",
 )
@@ -166,4 +168,63 @@ test("a picture comes off the local disk, never a fetch here", () => {
 		"the provider is declared",
 	)
 	assert.ok(PATHS.includes("<root-path"), "and reaches the media blobs")
+})
+
+test("a room's bubble offers to read it, and the core owns the write", () => {
+	// The record's own `node` (`notify::Notice::node`) is the newest line a
+	// room's bubble drew, and it is present on a room's bubble alone — never the
+	// group's header, never a clear — so the action appears exactly where there
+	// is something to mark. The id and the node ride the intent; the **room is
+	// derived in the core** (`notify::chat_room_of_bubble`), so the Kotlin
+	// composes and parses none.
+	assert.ok(NOTICES.includes('word(row, "node")'), "the node is read")
+	assert.ok(NOTICES.includes("addAction("), "and the bubble has one action")
+	assert.ok(
+		NOTICES.includes("NotificationCompat.Action("),
+		"an action, not a bare intent",
+	)
+	assert.ok(
+		NOTICES.includes("PendingIntent.getBroadcast("),
+		"a broadcast reaches a receiver",
+	)
+	assert.ok(NOTICES.includes("Bubbles::class.java"), "aimed at the bubble's door")
+	assert.ok(NOTICES.includes("EXTRA_BUBBLE"), "the record's own id rides it")
+	assert.ok(NOTICES.includes("EXTRA_NODE"), "…and the node it drew")
+	assert.ok(
+		NOTICES.includes("FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE"),
+		"the one safe flag pair",
+	)
+	// The label is a resource, never a sentence composed here.
+	assert.ok(NOTICES.includes("R.string.notice_read"), "the label is named")
+	assert.ok(STRINGS.includes('name="notice_read"'), "@string/notice_read resolves")
+	assert.ok(
+		!NOTICES.includes('"Mark as read"'),
+		"never a label spelled out in the Kotlin",
+	)
+	assert.ok(NOTICES.includes("R.drawable.ic_read"), "with an icon of its own")
+})
+
+test("the bubble's action reaches the core off the main thread", () => {
+	// The receiver is the door for an action whose app process may be dead by
+	// the time it is tapped, the same way `Doorbell` is the door for a push. It
+	// cancels this device's own bubble first — the tap is the member's act and
+	// the shade is this device's — and then asks the core to mark the room.
+	assert.ok(MANIFEST.includes('android:name=".Bubbles"'), "the receiver is declared")
+	assert.ok(
+		/android:name="\.Bubbles"\s+android:exported="false"/.test(MANIFEST),
+		"and reachable only from inside the app",
+	)
+	assert.ok(BUBBLES.includes("BroadcastReceiver"), "it is a receiver")
+	assert.ok(BUBBLES.includes("Wake.seen("), "the write is the core's")
+	assert.ok(BUBBLES.includes("NotificationManagerCompat.from"), "the bubble comes down")
+	assert.ok(
+		BUBBLES.includes(".cancel(bubble.hashCode())"),
+		"under the same id it was posted with",
+	)
+	assert.ok(BUBBLES.includes("goAsync()"), "the process outlives onReceive")
+	assert.ok(BUBBLES.includes("PARTIAL_WAKE_LOCK"), "and the phone stays up for the POST")
+	assert.ok(BUBBLES.includes("execute {"), "off the main thread")
+	assert.ok(WAKE.includes("external fun seen("), "Wake.kt declares the door")
+	// An empty extra is nothing to do, never a crash.
+	assert.ok(BUBBLES.includes("isNullOrEmpty()"), "empty extras say nothing")
 })

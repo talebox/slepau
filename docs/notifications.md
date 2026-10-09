@@ -11,7 +11,9 @@ a chat bubble is a `MessagingStyle` under each speaker's own name with the
 room's **last few messages**, one **group per kind** with a chat summary
 (so the update bubble stands apart from a chat burst), the update reminds
 **once a week** while the build is behind, and a picture the wake fetched
-shows on the bubble. What is not built is named at the
+shows on the bubble, and a room's bubble carries a **`Mark as read`** action
+— the member's own write, straight at `/seen` (2026-10-08). What is not
+built is named at the
 foot (§Honest residue) and in promise 16's `pending`: the Android device
 pass and iOS. How the family hears about the few
 things worth hearing — on the desktop, on the phone, and eventually
@@ -208,7 +210,13 @@ Device-local, and the whole budget besides the pusher's trailing window:
   `SPEAKS_FOR_ITSELF`. That gate is the rise's alone, and putting it around the
   withdrawal was the four-minute stale bubble the phone log caught. Because a
   sleeping phone never looks, the node rings the member's other devices when the
-  read lands (`common::push::settle`);
+  read lands (`common::push::settle`). A phone can also read the room from the
+  bubble itself: a room's bubble carries one **`Mark as read`** action
+  (`Notices.kt`), whose broadcast (`Bubbles.kt`) cancels *this device's* bubble
+  at once and hands the record's own `id` and `node` to `wake::mark_seen` —
+  Rust derives the room (`notify::chat_room_of_bubble`) and POSTs `/seen`, the
+  same write the UI makes (`web/apps/tavla/lib/read.js`). Nothing about it is
+  the phone's beyond the tap;
 - **in front means quiet** — visible + focused marks the stamp and says nothing;
   signed out says nothing, and a failed fetch says nothing ever: no
   "couldn't check" bubble.
@@ -257,6 +265,7 @@ uses only its sentence — the richness below is the phone's.
   "path": "/app/tavla?c=babab_dabab",
   "alert": true, "clear": false,
   "group": "talebox:chats",
+  "node": "babab_dabab",
   "room": "Groceries", "who": "anna", "summary": false,
   "tail": [
     {"who": "anna", "text": "did you get the milk?", "at": 1700000000, "image": null}
@@ -274,6 +283,16 @@ uses only its sentence — the richness below is the phone's.
   chat burst** — the owner's ask. The summary comes down when the last room is
   read (`Notify::withdraw`), because a header with nothing behind it is a
   bubble about nothing.
+- **`node` is the newest node the tail drew** — the room's own `last.node`
+  (`conversation::view::Last`), and present on a room's bubble alone: `null`
+  for every other kind, for the chat summary, and for a withdrawal, because a
+  bubble coming down carries nothing new. A read marks **a node, not a time**
+  (`conversation::spine::mark_seen`, `slepau/tavla/src/ends.rs::post_seen`), so
+  this is what a **`Mark as read`** action posts back: the record's own opaque
+  `id` plus this key, and the core derives the room from the id
+  (`notify::chat_room_of_bubble`) exactly as it composes every sentence. The
+  phone composes and parses nothing — a room id invented there would be the
+  second vocabulary that drifts the first week.
 - **`room` and `tail` make the room a conversation.** `room` is the room's own
   name (never one it does not wear, §6); `tail` is the last few messages,
   oldest first, each with its speaker, its words and its stamp — `MessagingStyle`
@@ -347,7 +366,7 @@ stays one.
 | Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble), its **record** (group, room, who, the tail's bounds, the silent update's newest line), and **a withdrawal on the device's own look** however the rise is hushed | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
-| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
+| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; **a `Mark as read` tap taking this device's bubble down and the room's dot clearing everywhere, with the app killed**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
 
 ## Honest residue
 

@@ -26,12 +26,23 @@ import java.io.File
  * The record grew a few fields this round (`notify::Notice::record`), and
  * this reads them: `group` is the kind a bubble compresses with, `room` and
  * `tail` are the conversation a chat bubble expands into, `summary` is the
- * group's own header, and `image` is a picture the wake already fetched to
- * disk. Not one of those is a sentence — the sentences still arrive made.
+ * group's own header, `image` is a picture the wake already fetched to disk,
+ * and `node` is the newest line a room's bubble drew — the one thing its
+ * `Mark as read` action carries back (`Bubbles`). Not one of those is a
+ * sentence — the sentences still arrive made.
  */
 object Notices {
   /** Where a tap tells the shell to go: one of its own paths. */
   const val EXTRA_PATH = "dev.talebox.app.path"
+
+  /**
+   * What a `Mark as read` action carries back: the record's own `id` and the
+   * newest node it drew ([`notify::Notice::node`]). **The id is opaque and the
+   * room is derived from it in the core** (`notify::chat_room_of_bubble`), so
+   * no room is ever composed or parsed here.
+   */
+  const val EXTRA_BUBBLE = "dev.talebox.app.bubble"
+  const val EXTRA_NODE = "dev.talebox.app.node"
 
   private const val CHANNEL = "talebox"
 
@@ -138,6 +149,22 @@ object Notices {
     val alert = row.optBoolean("alert", true)
     bubble.setOnlyAlertOnce(!alert)
     if (!alert) bubble.setSilent(true)
+    // **A room's own bubble offers to read it.** `node` is the newest line the
+    // bubble drew and is present on a room's bubble alone — never the group's
+    // header, never a clear — so the action appears exactly where there is
+    // something to mark. The label is a resource, and the id and the node ride
+    // the intent: the core derives the room and owns the write
+    // (`wake::mark_seen`).
+    val node = word(row, "node")
+    if (node.isNotEmpty()) {
+      bubble.addAction(
+        NotificationCompat.Action(
+          R.drawable.ic_read,
+          context.getString(R.string.notice_read),
+          read(context, row.optString("id", CHANNEL), node, id),
+        ),
+      )
+    }
     return try {
       NotificationManagerCompat.from(context).notify(id, bubble.build())
       true
@@ -214,6 +241,25 @@ object Notices {
   private fun word(row: JSONObject, name: String): String {
     if (row.isNull(name)) return ""
     return row.optString(name)
+  }
+
+  /**
+   * **The bubble's read action**: a broadcast an explicit intent reaches by
+   * class name, so the manifest declares the receiver and no filter is needed.
+   * It carries the record's own id and the node the bubble drew — and nothing
+   * else, because the sentence and the room are the core's
+   * (`notify::chat_room_of_bubble`).
+   */
+  private fun read(context: Context, bubble: String, node: String, id: Int): PendingIntent {
+    val intent = Intent(context, Bubbles::class.java)
+      .putExtra(EXTRA_BUBBLE, bubble)
+      .putExtra(EXTRA_NODE, node)
+    return PendingIntent.getBroadcast(
+      context,
+      id,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
   }
 
   /**

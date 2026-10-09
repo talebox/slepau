@@ -6,6 +6,10 @@
          are the only user-facing strings this platform owns. -->
     <string name="notice_channel">Talebox</string>
     <string name="notice_channel_about">The few things worth telling you.</string>
+    <!-- A chat bubble's one action. A label is a resource and never a sentence
+         composed in Kotlin; this is the member's own act, so it is an
+         imperative. -->
+    <string name="notice_read">Mark as read</string>
     <!-- The scanner's one line of coaching, under the viewfinder. -->
     <string name="scan_hint">Point the camera at the box\u2019s invite code</string>
 </resources>

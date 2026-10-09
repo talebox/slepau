@@ -282,6 +282,12 @@ pub struct Bubble {
 	pub text: String,
 	/// Unix seconds the view stamped it, or 0 when it would not say.
 	pub at: u64,
+	/// **The node this line was said at** (`ViewMessage::node`): a read marks a
+	/// node and not a time (`web/apps/tavla/lib/read.js::read_node`), so this is
+	/// what the bubble's action posts back at `/seen`. A working field like
+	/// [`Bubble::media`] — the record's tail carries `at` and never this, and
+	/// [`Notice::node`] is the one place it surfaces.
+	pub node: Option<String>,
 	/// The media id the line's picture is under, before the bytes are looked
 	/// up ([`tail_lines`]) — a working field, never in the record.
 	pub media: Option<String>,
@@ -314,6 +320,12 @@ pub struct Notice {
 	/// **The group the bubble stands in** ([`Kind::group`]) — one key per
 	/// kind, so an update bubble is never swallowed by a chat burst.
 	pub group: String,
+	/// **The newest node the bubble drew** — the tail's own last line's node,
+	/// and only ever on a room's bubble. A read marks a node and not a time
+	/// (`/seen`), so this is what a `Mark as read` action posts back; `None`
+	/// for every other row, for the chat summary, and for a bubble coming down,
+	/// because a clear carries nothing new.
+	pub node: Option<String>,
 	/// The room's own name, for a `MessagingStyle`'s conversation title —
 	/// `None` for a room that wears no name (its title is the first thing
 	/// said, which is not a name to show, §6) and for every other row.
@@ -392,6 +404,7 @@ fn compose(kind: Kind, items: &[Item]) -> Vec<Notice> {
 		alert: true,
 		clear: false,
 		group: kind.group().to_owned(),
+		node: None,
 		room: None,
 		who: None,
 		summary: false,
@@ -438,6 +451,7 @@ fn chat_summary(items: &[Item]) -> Notice {
 		alert: false,
 		clear: false,
 		group: Kind::Chats.group().to_owned(),
+		node: None,
 		room: None,
 		who: None,
 		summary: true,
@@ -468,6 +482,11 @@ fn chat_notice(item: &Item) -> Notice {
 	// would stay the same*). The line is the tail's own last, which [`chat_item`]
 	// seeds from the row even for a room whose tail was not fetched.
 	let body = item.tail.last().map(|line| line.text.clone());
+	// **The newest node the bubble drew**: the tail's own last line's node,
+	// seeded from the row even when the tail was not fetched. It is the one
+	// field a `Mark as read` action needs, and `None` — no action — for a room
+	// whose row said no node.
+	let node = item.tail.last().and_then(|line| line.node.clone());
 	Notice {
 		kind: Kind::Chats,
 		id: chat_id(chat_room(&item.key)),
@@ -477,6 +496,7 @@ fn chat_notice(item: &Item) -> Notice {
 		alert: item.alert,
 		clear: false,
 		group: Kind::Chats.group().to_owned(),
+		node,
 		// An unnamed room is never named (§6), so it gets no conversation
 		// title either — the tail's own speakers carry the bubble.
 		room: item.named.then(|| item.what.clone()),
@@ -491,10 +511,23 @@ fn chat_notice(item: &Item) -> Notice {
 /// room is the part before the stamp.
 fn chat_room(key: &str) -> &str { key.rsplit_once(':').map_or(key, |(room, _)| room) }
 
+/// The one spelling of the prefix [`chat_id`] composes and
+/// [`chat_room_of_bubble`] strips.
+const CHAT_PREFIX: &str = "talebox-chat-";
+
 /// **A room's bubble's own name**: `Kind::Chats` plus the room, stable across
 /// restarts, so a second room's bubble never replaces the first and one
 /// room's bubble can be taken down without touching the others (§6).
-fn chat_id(room: &str) -> String { format!("talebox-chat-{room}") }
+fn chat_id(room: &str) -> String { format!("{CHAT_PREFIX}{room}") }
+
+/// **The room a bubble's own id names**, or nothing: the inverse of
+/// [`chat_id`]. A `Mark as read` action carries the record's opaque `id` back
+/// across the door and never a room of its own (`Notices.kt` composes and
+/// parses nothing), so the room is derived here — the one spelling of the
+/// prefix, read in both directions.
+pub fn chat_room_of_bubble(id: &str) -> Option<&str> {
+	id.strip_prefix(CHAT_PREFIX).filter(|room| !room.is_empty())
+}
 
 impl Notice {
 	/// **A bubble coming down**: the room is read, everywhere. No sentence —
@@ -510,6 +543,7 @@ impl Notice {
 			alert: false,
 			clear: true,
 			group: Kind::Chats.group().to_owned(),
+			node: None,
 			room: None,
 			who: None,
 			summary: false,
@@ -529,6 +563,7 @@ impl Notice {
 			alert: false,
 			clear: true,
 			group: Kind::Chats.group().to_owned(),
+			node: None,
 			room: None,
 			who: None,
 			summary: true,
@@ -551,6 +586,7 @@ impl Notice {
 			"alert": self.alert,
 			"clear": self.clear,
 			"group": self.group,
+			"node": self.node,
 			"room": self.room,
 			"who": self.who,
 			"summary": self.summary,
@@ -1405,6 +1441,10 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 				who,
 				text,
 				at: message.get("at").and_then(Value::as_u64).unwrap_or(0),
+				node: message
+					.get("node")
+					.and_then(Value::as_str)
+					.map(str::to_owned),
 				media,
 				image: None,
 			})
@@ -1561,6 +1601,14 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		.and_then(|l| l.get("at"))
 		.and_then(Value::as_u64)
 		.unwrap_or(0);
+	// **The node the newest line was said at** (`Summary::last.node`): a read
+	// marks a node and not a time, so a bubble's action says this key back
+	// (`crate::wake::mark_seen`). Absent on an older row, which is a bubble with
+	// nothing to mark.
+	let node = last
+		.and_then(|l| l.get("node"))
+		.and_then(Value::as_str)
+		.map(str::to_owned);
 	// The room's own people (`Summary::members`, with the member among them).
 	// Anyone else who can speak here is the box — it is in every room (§0) —
 	// and that is the one thing a sentence must not get backwards.
@@ -1606,6 +1654,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 				who: who.clone(),
 				text: preview,
 				at,
+				node,
 				media: None,
 				image: None,
 			})
@@ -2063,6 +2112,10 @@ mod tests {
 		assert_eq!(printed["path"], "/app/chunk/edit/babab_dabab");
 		assert_eq!(printed["group"], "talebox:shared");
 		assert_eq!(printed["summary"], false);
+		// **A row that is not a room's bubble names no node**: there is nothing
+		// about it to mark read, and a field that meant something for one kind
+		// and nothing for the rest would be a field a reader has to guess at.
+		assert_eq!(printed["node"], Value::Null);
 		assert_eq!(printed["tail"], serde_json::json!([]));
 	}
 
@@ -2077,6 +2130,11 @@ mod tests {
 	/// what makes a silent update visible.
 	const LINE: &str = "see you at six";
 
+	/// The node that line was said at (`Summary::last.node`, `ViewMessage::node`)
+	/// — a read marks a node and not a time, so this is what a bubble's action
+	/// posts back at `/seen`.
+	const NODE: &str = "babab_dabab";
+
 	/// [`chat_row`] with the row's own word on whether `title` is a name
 	/// (`Summary::named`): `false` is a room whose title is its first line.
 	fn chat_row_named(id: &str, title: &str, who: &str, people: &[&str], named: bool) -> Value {
@@ -2087,7 +2145,7 @@ mod tests {
 			"unread": true,
 			"updated": 1,
 			"members": people,
-			"last": { "author": who, "name": who, "preview": LINE, "at": 1 },
+			"last": { "author": who, "name": who, "preview": LINE, "at": 1, "node": NODE },
 		})
 	}
 
@@ -2118,7 +2176,8 @@ mod tests {
 					"unread": unread,
 					"updated": updated,
 					"members": ["me", "anna"],
-					"last": {"author": "anna", "name": "anna", "preview": LINE, "at": 1},
+					"last": {"author": "anna", "name": "anna", "preview": LINE, "at": 1,
+						"node": NODE},
 				})
 			})
 			.collect();
@@ -2143,6 +2202,24 @@ mod tests {
 		// island reads it back out of the address bar
 		// (`web/apps/tavla/lib/link.js`, `room_in`).
 		assert_eq!(chat_path("babab_dabab"), "/app/tavla?c=babab_dabab");
+	}
+
+	/// **The room is derived from the bubble's own id and never parsed by the
+	/// phone** (`crate::wake::mark_seen`): the action carries the record's opaque
+	/// `id` back across the door, and this is the one inverse of [`chat_id`].
+	#[test]
+	fn a_bubbles_own_id_names_the_room_or_nothing() {
+		assert_eq!(chat_room_of_bubble("talebox-chat-babab_dabab"), Some("babab_dabab"));
+		// Every other row's id is under the same name and is not a room.
+		assert_eq!(chat_room_of_bubble("talebox-shared"), None);
+		assert_eq!(chat_room_of_bubble("talebox-chats-summary"), None);
+		// A bare prefix names nobody, and neither does nonsense.
+		assert_eq!(chat_room_of_bubble("talebox-chat-"), None);
+		assert_eq!(chat_room_of_bubble(""), None);
+		// …and the two directions agree, which is what makes the pair safe.
+		for room in ["babab_dabab", "dabab_babab", "c"] {
+			assert_eq!(chat_room_of_bubble(&chat_id(room)), Some(room));
+		}
 	}
 
 	#[test]
@@ -2497,6 +2574,10 @@ mod tests {
 		// three): the group it stands in, the room's own name for a
 		// `MessagingStyle` conversation title, and the speaker it is from.
 		assert_eq!(printed["group"], "talebox:chats");
+		// **The newest node the bubble drew** (`Summary::last.node`): a read marks
+		// a node and not a time, so this is the one field a `Mark as read` action
+		// spends (`crate::wake::mark_seen`).
+		assert_eq!(printed["node"], NODE);
 		assert_eq!(printed["room"], "Groceries");
 		assert_eq!(printed["who"], "anna");
 		assert_eq!(printed["summary"], false);
@@ -2518,6 +2599,7 @@ mod tests {
 				who: "anna".to_owned(),
 				text: "did you get the milk?".to_owned(),
 				at: 5,
+				node: Some("kajad_dokot".to_owned()),
 				media: None,
 				image: None,
 			},
@@ -2525,6 +2607,7 @@ mod tests {
 				who: "milo".to_owned(),
 				text: "got it".to_owned(),
 				at: 6,
+				node: Some("bafab_zumiv".to_owned()),
 				media: Some("kajad_dokot".to_owned()),
 				image: Some("/blobs/x.bin".to_owned()),
 			},
@@ -2535,6 +2618,10 @@ mod tests {
 		assert_eq!(printed["tail"][1]["at"], 6);
 		assert_eq!(printed["tail"][1]["image"], "/blobs/x.bin");
 		assert!(printed["tail"][1].get("media").is_none());
+		// The working `node` never reaches a line either — it rides the record's
+		// own top-level field, and it is the **newest** line's.
+		assert!(printed["tail"][0].get("node").is_none());
+		assert_eq!(printed["node"], "bafab_zumiv");
 	}
 
 	/// **The tail is the room's last few lines** (`docs/notifications.md`,
@@ -2618,9 +2705,33 @@ mod tests {
 		assert_eq!(printed["path"], "");
 		assert_eq!(printed["room"], Value::Null);
 		assert_eq!(printed["who"], Value::Null);
+		// A bubble coming down carries nothing new, so there is nothing to mark.
+		assert_eq!(printed["node"], Value::Null);
 		assert_eq!(printed["tail"], serde_json::json!([]));
 		assert_eq!(printed["clear"], true);
 		assert_eq!(printed["alert"], false);
+	}
+
+	/// **Only a room's own bubble names a node** (`Notice::node`): the newest line
+	/// the tail drew, and `null` for every row that is not one — a shared note, a
+	/// copy, an update, the chat group's header, and both withdrawals, which
+	/// carry nothing new. A phone that found a node on any of those would offer
+	/// to mark a room read that it is not showing.
+	#[test]
+	fn only_a_rooms_bubble_names_a_node() {
+		let one = |kind| {
+			let rows = compose(kind, &[shared_item("babab_dabab", "anna")]);
+			rows[0].record()["node"].clone()
+		};
+		assert_eq!(one(Kind::Shared), Value::Null);
+		assert_eq!(one(Kind::Conflict), Value::Null);
+		assert_eq!(one(Kind::Update), Value::Null);
+		// The room's bubble names it; its header behind does not.
+		let rooms = compose(Kind::Chats, &[chat("c", "Groceries", "anna", &["me"])]);
+		assert_eq!(rooms[0].record()["node"], NODE);
+		assert_eq!(rooms[1].record()["node"], Value::Null, "a header is no room");
+		assert_eq!(Notice::clearing("c").record()["node"], Value::Null);
+		assert_eq!(Notice::clearing_summary().record()["node"], Value::Null);
 	}
 
 	/// **A withdrawal is not speaking, and no platform gates it**

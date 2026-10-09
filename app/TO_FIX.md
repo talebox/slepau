@@ -46,6 +46,32 @@ showing on the lock screen through the FileProvider content URI — which is
 the one thing that may simply not render if SystemUI will not read the grant,
 and the fallback is a line with no image rather than a broken one.
 
+**Reading a room from its bubble (2026-10-08).** A room's bubble now carries
+one action, `Mark as read` (`@string/notice_read`, `res/drawable/ic_read.xml`),
+and what a desk asserts is the shape — the action on a room's bubble and never
+on the group's header, the record's own `id` and its `node` on the intent, a
+receiver declared for it, and `Wake.seen` on the other side
+(`app/src/doorbell.test.js`). A phone owes:
+
+- The action is **in the shade** on a room's bubble, with its label and its
+  check; the chat group's header has none, and neither does a shared, conflict
+  or update bubble.
+- **Tap it**: this phone's bubble comes down at once — and stays down (the next
+  look, the next wake, must not put it back). The room's dot clears on the
+  desktop's drawer and on every other device of the member's, which is
+  `common::push::settle` ringing them to withdraw their own.
+- The same tap with the app **killed**: the broadcast starts this process on
+  its own, `goAsync` + the wake lock are what let the POST finish, and logcat
+  reads `Bubble: read; marking the room.` then `Bubble: the room is read.`
+  (`adb logcat -s Talebox`; `Bubble: the read went nowhere: …` is the other
+  answer, and the next look is the truth either way).
+- A tap on a bubble whose extras went missing (a stale shade entry from an
+  older build) does **nothing at all** — no crash, no app.
+- Reading on the desktop takes this phone's bubble down too, and reading on
+  this phone stops the room's next message from re-buzzing as a new spell.
+- A room whose row the box served an older view with no `node` shows **no
+  action**, and that is honest: there is nothing the bubble could say it drew.
+
 ## Verified fine (don't re-chase)
 
 - Upload spool across kills; weeks-asleep token expiry (whoami →

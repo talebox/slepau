@@ -558,16 +558,19 @@ pub mod android {
 		_class: JClass<'a>,
 		data: JString<'a>,
 		bubble: JString<'a>,
-		text: JString<'a>,
+		// Not `text`: the helper below has that name, and a parameter of the
+		// same name shadows it — which is how this went unnoticed until an
+		// android build found it (the host never compiles this door).
+		words: JString<'a>,
 	) -> jstring {
-		let (Some(data), Some(bubble), Some(text)) = (
+		let (Some(data), Some(bubble), Some(words)) = (
 			text(&mut env, &data),
 			text(&mut env, &bubble),
-			text(&mut env, &text),
+			text(&mut env, &words),
 		) else {
 			return std::ptr::null_mut();
 		};
-		let why = guarded(move || briefly(reply(PathBuf::from(data), bubble, text)))
+		let why = guarded(move || briefly(reply(PathBuf::from(data), bubble, words)))
 			.flatten()
 			.unwrap_or_else(|| "the reply went nowhere".to_owned());
 		env

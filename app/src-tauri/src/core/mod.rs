@@ -1075,16 +1075,26 @@ impl Shell {
 	/// can't look says nothing at all, exactly like every other failure in
 	/// this feature.
 	pub(crate) async fn start_alone(&self, patience: Duration) -> bool {
-		// Never over a core that is already up: its journal is open, and a
-		// second writer on one journal is the thing this shell may never do.
-		if self.handle().is_some() {
-			return true;
-		}
-		let _held = self.start_lock.lock().await;
 		// One deadline for the whole wake: the door, and the read-only wires
 		// the look is about to read. A wire that never answers inside it is a
 		// row that says nothing, and the rest of the wake still speaks.
 		let deadline = tokio::time::Instant::now() + patience;
+		// Never over a core that is already up: its journal is open, and a
+		// second writer on one journal is the thing this shell may never do.
+		//
+		// But a warm process still has to wait for the wires the look reads.
+		// Android frees a backgrounded app's sockets — the node's journal
+		// shows `ResetWithoutClosingHandshake` — so the app's own wires are
+		// torn down under it: the handle is carried and dialing, `wake::once`
+		// poked it, and this is where the wake waits for it instead of racing
+		// its own read — a request that lands on a dialing wire is answered
+		// "Offline" and the room row would say nothing. A wire already online
+		// answers at once.
+		if self.handle().is_some() {
+			self.alone_wires_online(deadline).await;
+			return true;
+		}
+		let _held = self.start_lock.lock().await;
 		let Some(root) = self.active_root() else {
 			return false;
 		};
@@ -1104,11 +1114,13 @@ impl Shell {
 		// The look that follows reads tavla's sidebar
 		// (`crate::notify::chat_items`), and that view rides a **secondary**
 		// wire a cold process does not have. Carry it the same way a warm
-		// start does, before anything is asked of it.
-		let mut side_wires = Vec::new();
+		// start does, before anything is asked of it. Its events are drained on
+		// the floor: the wait below reads the wire's own readiness
+		// (`Handle::online`), and a wire keeps speaking only while somebody
+		// holds its events.
 		for stream in ALONE_STREAMS {
-			if let Some(events) = self.carry(&root, stream).await {
-				side_wires.push(events);
+			if let Some(mut events) = self.carry(&root, stream).await {
+				tokio::spawn(async move { while events.recv().await.is_some() {} });
 			}
 		}
 		let (handle, mut events) =
@@ -1136,32 +1148,31 @@ impl Shell {
 				}
 			}
 		});
-		// The wires the room row is read over, answered on the floor beside
-		// the door's. Their `Online` is the look's too: a request to a wire
-		// still dialing is answered "Offline" and the room row would say
-		// nothing.
-		let mut side_online = Vec::new();
-		for mut events in side_wires {
-			let (online, woke) = tokio::sync::oneshot::channel();
-			side_online.push(woke);
-			tokio::spawn(async move {
-				let mut online = Some(online);
-				while let Some(event) = events.recv().await {
-					if matches!(event, Event::Status(Status::Online))
-						&& let Some(tx) = online.take()
-					{
-						tx.send(()).ok();
-					}
-				}
-			});
-		}
 		if !matches!(tokio::time::timeout_at(deadline, woke).await, Ok(Ok(()))) {
 			return false;
 		}
-		for woke in side_online {
-			let _ = tokio::time::timeout_at(deadline, woke).await;
-		}
+		// …then the wires the room row is read over, waited for the one road
+		// both a cold and a warm wake take. A request to a wire still dialing
+		// is answered "Offline" and the room row would say nothing.
+		self.alone_wires_online(deadline).await;
 		true
+	}
+
+	/// Waits, until `deadline`, for the read-only wires a wake's look reads
+	/// ([`ALONE_STREAMS`]) to come online — the read-only half of the door wait
+	/// above, and the whole of a warm wake's wait. A wire already up answers at
+	/// once; a wire that never comes up inside the budget leaves the look to fail
+	/// on its own, exactly as a cold wake with no answering wire does. Nothing is
+	/// dialed here: the streams are carried already (`Shell::carry`, or the app's
+	/// own handles), and the readiness it waits on is the wire's own
+	/// (`Handle::online`).
+	async fn alone_wires_online(&self, deadline: tokio::time::Instant) {
+		for stream in ALONE_STREAMS {
+			let Some(mut handle) = self.handle_for(stream) else {
+				continue;
+			};
+			let _ = tokio::time::timeout_at(deadline, handle.online()).await;
+		}
 	}
 
 	fn set_status(&self, status: Status) {
@@ -2003,11 +2014,19 @@ mod tests {
 	/// the smallest real secondary wire a cold look can read (tavla over
 	/// `ws://`, `crate::notify::chat_items`).
 	fn answering_box(view: &str) -> (u16, std::thread::JoinHandle<()>) {
+		answering_box_after(view, Duration::ZERO)
+	}
+
+	/// [`answering_box`], holding its answer back by `delay` before it
+	/// accepts: the wire is still dialing when a look runs, which is what a
+	/// warm wake meets after Android frees the app's sockets.
+	fn answering_box_after(view: &str, delay: Duration) -> (u16, std::thread::JoinHandle<()>) {
 		use tungstenite::Message;
 		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 		let port = listener.local_addr().unwrap().port();
 		let view = view.to_owned();
 		let box_thread = std::thread::spawn(move || {
+			std::thread::sleep(delay);
 			let (stream, _) = listener.accept().unwrap();
 			let mut ws = tungstenite::accept(stream).unwrap();
 			loop {
@@ -2080,6 +2099,51 @@ mod tests {
 		assert_eq!(items[0].what, "the kitchen");
 		assert_eq!(items[0].who.as_deref(), Some("Anna"));
 		assert!(!items[0].by_box, "a person wrote, not the box");
+	}
+
+	/// **A warm look waits for the wire it is about to read.** The app is alive
+	/// in the background; Android has freed its sockets, so its tavla wire is
+	/// carried but still dialing when the doorbell rings. `start_alone` must not
+	/// answer from the core being up alone — that is the race the owner's logcat
+	/// caught (`Connected to …/tavla/stream` 46 ms *after* the look), and the
+	/// wake said nothing. Here the box holds its answer back, so the read can
+	/// only succeed if the wake waited for the wire.
+	#[tokio::test]
+	async fn a_warm_look_waits_for_the_wire_it_reads() {
+		let read = r#"[{"id":"c","title":"Hi there","unread":false,"members":["me","milo"]}]"#;
+		let now = r#"[{"id":"c","title":"Hi there","unread":true,"members":["me","milo"],
+		    "last":{"author":"milo","name":"milo","preview":"…","at":1}}]"#;
+		// The wire is not up yet: the box takes its time before it answers.
+		let (port, _box) = answering_box_after(now, Duration::from_millis(300));
+		let shell = shell("warm_wire");
+		let notify = crate::notify::Notify::new(Box::new(crate::notify::Quiet));
+		// This device has looked before, so the rise is news this time.
+		assert!(notify.chat_look(read).is_empty());
+		// A core is up: this is a warm process (`wake::once`'s own branch), told
+		// by a handle nobody reads here.
+		let core_dir = std::env::temp_dir()
+			.join(format!("talebox_app_warm_core_{}", std::process::id()));
+		let core_journal = Journal::open(core_dir).unwrap();
+		let dead = conn::Config::at("http://127.0.0.1:1", STREAM, false, true).unwrap();
+		let (core, _core_events) =
+			conn::spawn_with(dead, Some("a-token".into()), core_journal, None);
+		shell.attach_core(core);
+		// Its tavla wire is carried already — as `Shell::carry` leaves it — and
+		// still dialing.
+		let addr = format!("http://127.0.0.1:{port}");
+		let cfg = conn::Config::at(addr, TAVLA_STREAM, false, false).unwrap();
+		let dir = std::env::temp_dir()
+			.join(format!("talebox_app_warm_wire_j_{}", std::process::id()));
+		let journal = Journal::open(dir).unwrap();
+		let (handle, _events) =
+			conn::spawn_with(cfg, Some("a-token".into()), journal, None);
+		shell.attach_secondary(TAVLA_STREAM, handle);
+		// The wake: warm, and it must wait for the wire its look reads.
+		assert!(shell.start_alone(Duration::from_secs(5)).await);
+		let items = crate::notify::chat_items(&Arc::new(shell), &notify).await;
+		assert_eq!(items.len(), 1, "the read answered, not Vec::new()");
+		assert_eq!(items[0].key, "c");
+		assert_eq!(items[0].who.as_deref(), Some("milo"));
 	}
 
 	#[test]

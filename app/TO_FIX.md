@@ -70,8 +70,9 @@ and a picture that would not load is a line with the default face rather than a
 broken one.
 
 **Reading a room from its bubble (2026-10-08).** A room's bubble now carries
-one action, `Mark as read` (`@string/notice_read`, `res/drawable/ic_read.xml`),
-and what a desk asserts is the shape — the action on a room's bubble and never
+two actions, `Reply` first and `Mark as read` behind it (`@string/notice_read`,
+`res/drawable/ic_read.xml`),
+and what a desk asserts is the shape — the read action on a room's bubble and never
 on the group's header, the record's own `id` and its `node` on the intent, a
 receiver declared for it, and `Wake.seen` on the other side
 (`app/src/doorbell.test.js`). A phone owes:
@@ -121,8 +122,8 @@ phone owes:
   is still the answer (a durable queue is not a failure), and the message reaches
   the room by itself on the next `Online` — no app open needed, and nothing about
   it is on the box until then.
-- A reply the device could not even queue (no family chosen, or a bubble whose
-  extras went missing) posts a **follow-up bubble** under
+- A reply the device could not even queue (no family chosen, or an id that
+  names no room) posts a **follow-up bubble** under
   `@string/notice_reply_failed` with Rust's own reason — the one silence this
   device must not keep.
 - A **blank** reply (the input swiped away) does nothing at all: no message, no

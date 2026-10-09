@@ -26,6 +26,7 @@
 import { writable } from "svelte/store"
 
 import { media_url, raw_url } from "./media.js"
+import { sides_of } from "./sizes.js"
 
 /** `HEAD` on the record's own bytes: its type, its length, its drawn shape, a
  *  pdf's pages. */
@@ -51,12 +52,13 @@ export async function probe(id) {
  * device: the box owns the record's shape, so a fresh browser need learn
  * nothing to hold the column still. `lib/sizes.js` is only the fallback for a
  * shape nothing knows (a chart that is not a record, a box that is down).
+ *
+ * The pair itself is the one shape rule ([`lib/sizes.js::sides_of`]): both
+ * sides finite and positive, or no shape.
  */
 export function dims_of(known) {
 	if (!known || known.failed) return null
-	const w = known.w
-	const h = known.h
-	return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? { w, h } : null
+	return sides_of(known)
 }
 
 /**

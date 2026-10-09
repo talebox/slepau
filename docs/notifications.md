@@ -214,9 +214,10 @@ Device-local, and the whole budget besides the pusher's trailing window:
   withdrawal was the four-minute stale bubble the phone log caught. Because a
   sleeping phone never looks, the node rings the member's other devices when the
   read lands (`common::push::settle`). A phone can also read the room from the
-  bubble itself: a room's bubble carries one **`Mark as read`** action
-  (`Notices.kt`), whose broadcast (`Bubbles.kt`) cancels *this device's* bubble
-  at once and hands the record's own `id` and `node` to `wake::mark_seen` —
+  bubble itself: a room's bubble carries two actions — **`Reply`** first and
+  **`Mark as read`** behind it (`Notices.kt`) — and the read's broadcast
+  (`Bubbles.kt`) cancels *this device's* bubble at once and hands the record's
+  own `id` and `node` to `wake::mark_seen` —
   Rust derives the room (`notify::chat_room_of_bubble`) and POSTs `/seen`, the
   same write the UI makes (`web/apps/tavla/lib/read.js`). Nothing about it is
   the phone's beyond the tap;
@@ -287,8 +288,11 @@ write, composed and owned by the core.
   one stable id). *Failures say nothing* is about other people's facts, never the
   member's own act: words typed into the shade and lost with no witness is the one
   silence the phone will not keep.
-- **A reply does not cancel the bubble.** A reply is not a read: the room is
-  still unread until the member opens it, so this device's bubble stands.
+- **A reply brings the bubble down.** Replying is reading (the owner,
+  2026-10-09): the room's spell ends locally on every path (`wake::reply`'s
+  `Notify::forget`), a reply that landed is followed by the box's own `/seen`
+  so the member's other devices withdraw too, and `Bubbles.kt` cancels this
+  device's bubble whatever the wire says.
 
 ### The voice
 
@@ -434,7 +438,7 @@ stays one.
 | Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out of the wake while the socket ping still reaches them**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble), its **record** (group, room, who, the tail's bounds, the silent update's newest line), and **a withdrawal on the device's own look** however the rise is hushed; the app: **a reply composed here** (the room's message door and the two-field body), **its answer's three-way fork** (2xx landed / 408–409–5xx retry / the rest final), **the outbox round-tripping, deduped by `client_id` and gone with its file**, and **a reply refused with a reason and no dial** for an empty text or an id that names no room | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
-| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; **a `Mark as read` tap taking this device's bubble down and the room's dot clearing everywhere, with the app killed**; **a `Reply` typed into a bubble landing in the room as the member** (in the shade, `FLAG_MUTABLE` intact, the bubble standing — a reply is not a read), with the app killed; **a reply typed with no signal landing on the next `Online`**; and a reply that could not even be queued showing its follow-up bubble**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
+| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; **a `Mark as read` tap taking this device's bubble down and the room's dot clearing everywhere, with the app killed**; **a `Reply` typed into a bubble landing in the room as the member** (in the shade, `FLAG_MUTABLE` intact, the bubble gone — a reply is a read), with the app killed; **a reply typed with no signal landing on the next `Online`**; and a reply that could not even be queued showing its follow-up bubble**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
 
 ## Honest residue
 

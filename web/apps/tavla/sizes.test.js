@@ -25,6 +25,7 @@ import {
 	trim,
 	width_style,
 } from "./lib/sizes.js"
+import { dims_of } from "./lib/kinds.js"
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const band = read("./MediaBand.svelte")
@@ -90,6 +91,41 @@ test("an album tile asks for a width and nothing else", () => {
 	assert.equal(width_style(null), "")
 	assert.equal(width_style({ w: 0, h: 480 }), "")
 	assert.equal(width_style({ w: NaN, h: 480 }), "")
+})
+
+// ── one shape rule, one verdict ────────────────────────────────────────
+test("one shape rule: a shape is a pair, and every reading agrees", () => {
+	// The five places that used to decide "is this a shape" — the three style
+	// rules, `recall`, and `lib/kinds.js::dims_of` — now read it through one
+	// (`lib/sizes.js::sides_of`). A size with `w` and no `h` is no shape
+	// anywhere: half a pair cannot say the height the column has to hold.
+	const shapes = [
+		[{ w: 800, h: 480 }, true],
+		[{ w: 800.4, h: 600.6 }, true],
+		[{ w: 800 }, false],
+		[{ w: 0, h: 4 }, false],
+		[{ w: 800, h: 0 }, false],
+		[{ w: NaN, h: 4 }, false],
+		[{ w: Infinity, h: 4 }, false],
+		[null, false],
+	]
+	for (const [shape, ok] of shapes) {
+		assert.deepEqual(
+			[
+				reserve_style(shape) !== "",
+				ratio_style(shape) !== "",
+				width_style(shape) !== "",
+				recall({ s: shape }, "s") !== null,
+			],
+			[ok, ok, ok, ok],
+			`${JSON.stringify(shape)} reads one way through every rule`
+		)
+	}
+	// `dims_of` is that same rule over the box's own answer.
+	assert.deepEqual(dims_of({ type: "image/png", w: 800, h: 480 }), { w: 800, h: 480 })
+	assert.equal(dims_of({ type: "image/png", w: 800 }), null, "no `h` is no shape")
+	assert.equal(dims_of({ type: "image/png", w: 0, h: 4 }), null)
+	assert.equal(dims_of({ failed: true, w: 800, h: 480 }), null)
 })
 
 test("a size is learned from the bytes, and nothing else is", () => {

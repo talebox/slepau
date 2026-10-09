@@ -58,7 +58,7 @@ pub const STREAM: &str = "/chunk/stream";
 /// kurji's stream, carried as well.
 ///
 /// A page holds more than one `SocketDB`: chunk's editor pulls kurji's
-/// store in through `AllSelectable.svelte`. The two used to be told apart
+/// store in through `MediaPicker.svelte`. The two used to be told apart
 /// by refusing the second, because every core message reached every
 /// bridge socket and two `SocketDB`s numbering their ids from 1 would
 /// answer each other's requests. They are told apart by **stream** now —

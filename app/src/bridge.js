@@ -181,7 +181,7 @@
 	 * (kurji's and tavla's) in `src-tauri/src/core.rs`.
 	 *
 	 * A page holds more than one `SocketDB`: chunk's editor pulls in
-	 * `AllSelectable.svelte`, which brings kurji's store and its
+	 * `MediaPicker.svelte`, which brings kurji's store and its
 	 * `/kurji/stream`. They can't simply share one channel — every core
 	 * message reaches every bridge socket, and two `SocketDB`s each
 	 * numbering their ids from 1 would answer each other's requests. So

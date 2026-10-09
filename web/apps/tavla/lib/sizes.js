@@ -127,11 +127,26 @@ export function learn(sizes, id, w, h, at = 0) {
 	return { ...sizes, [id]: { w, h, at } }
 }
 
+/**
+ * **The one shape rule.** A shape is a *pair*: both sides finite and positive,
+ * rounded to what a picture measured. Every reading a box is reserved from
+ * passes through here — [`recall`] (the device's memory), `lib/kinds.js`'s
+ * `dims_of` (the box's own answer for a record), and the three style rules
+ * below — so they cannot drift into five verdicts. **A size with `w` and no `h`
+ * is not a shape**: half a pair cannot say the height the column has to hold,
+ * and a `0` side is what an empty reading reports.
+ */
+export function sides_of(size) {
+	if (!size || !Number.isFinite(size.w) || !Number.isFinite(size.h)) return null
+	if (size.w <= 0 || size.h <= 0) return null
+	return { w: Math.round(size.w), h: Math.round(size.h) }
+}
+
 /** The rough size this device knows for a key, or `null` where it knows
- *  none — the fallback a reservation falls back to. */
+ *  none — the fallback a reservation falls back to, read through the one shape
+ *  rule ([`sides_of`]). */
 export function recall(sizes, id) {
-	const s = id ? sizes[id] : null
-	return s && s.w > 0 && s.h > 0 ? { w: s.w, h: s.h } : null
+	return id ? sides_of(sizes[id]) : null
 }
 
 /**
@@ -156,10 +171,9 @@ export function recall(sizes, id) {
  * No size is the empty string — today's unreserved picture exactly.
  */
 export function reserve_style(size, cap = null) {
-	if (!size || !Number.isFinite(size.w) || !Number.isFinite(size.h) || size.w <= 0 || size.h <= 0)
-		return ""
-	const w = Math.round(size.w)
-	const h = Math.round(size.h)
+	const shape = sides_of(size)
+	if (!shape) return ""
+	const { w, h } = shape
 	const width = cap ? `min(${w}px, calc(${cap} * ${w} / ${h}))` : `${w}px`
 	return `width: ${width}; aspect-ratio: auto ${w} / ${h}`
 }
@@ -173,11 +187,9 @@ export function reserve_style(size, cap = null) {
  * as [`reserve_style`].
  */
 export function ratio_style(size) {
-	if (!size || !Number.isFinite(size.w) || !Number.isFinite(size.h) || size.w <= 0 || size.h <= 0)
-		return ""
-	const w = Math.round(size.w)
-	const h = Math.round(size.h)
-	return `aspect-ratio: auto ${w} / ${h}`
+	const shape = sides_of(size)
+	if (!shape) return ""
+	return `aspect-ratio: auto ${shape.w} / ${shape.h}`
 }
 
 /**
@@ -193,12 +205,15 @@ export function ratio_style(size) {
  * tile's `aspect-ratio` height still to come. The record's own answer (or
  * this device's memory of it) is that ask. A width, and no height and no
  * ratio: the cell keeps the width (`max-width: 100%`), so the bytes land in
- * the box the answer named and move nothing. No size is the empty string,
- * exactly as [`reserve_style`].
+ * the box the answer named and move nothing. The shape is the one the other
+ * rules read ([`sides_of`]) — a reading with no `h` is not a shape here
+ * either, because an album tile is reserved from an answered pair or from
+ * nothing at all. No shape is the empty string, exactly as [`reserve_style`].
  */
 export function width_style(size) {
-	if (!size || !Number.isFinite(size.w) || size.w <= 0) return ""
-	return `width: ${Math.round(size.w)}px`
+	const shape = sides_of(size)
+	if (!shape) return ""
+	return `width: ${shape.w}px`
 }
 
 /** The device's storage, or `null` where the browser will not give one. */

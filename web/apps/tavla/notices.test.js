@@ -55,7 +55,7 @@ const budget = (over = {}) => {
 	return {
 		c,
 		v,
-		chats: create_chats({ speak: v, set: c.set, clear: c.clear, ...over }),
+		chats: create_chats({ speak: v, set: c.set, clear: c.clear, me: "me", ...over }),
 	}
 }
 
@@ -72,8 +72,12 @@ test("one room names who spoke and where; the box finished, a person wrote", () 
 	// Nobody we can name: the room is still worth naming, and the verb cannot
 	// claim the box answered.
 	assert.equal(sentence([{ id: "c", who: "", box: true, room: "Groceries" }]), "Someone wrote in Groceries.")
-	// A room with no name of its own is still a place.
-	assert.equal(sentence([{ id: "c", who: "anna", box: false, room: "" }]), "anna wrote in a chat.")
+	// **No name to say is no room clause**: a pair's row is the person
+	// (`words` below reads that from `members` and `me`), and `milo wrote in
+	// milo.` names the very person the sentence already names.
+	assert.equal(sentence([{ id: "c", who: "anna", box: false, room: "" }]), "anna wrote.")
+	assert.equal(sentence([{ id: "c", who: "Lyra", box: true, room: "" }]), "Lyra finished.")
+	assert.equal(sentence([{ id: "c", who: "", box: false, room: "" }]), "Someone wrote.")
 })
 
 test("many rooms are counted, never listed", () => {
@@ -121,14 +125,45 @@ test("one room, one sentence, and a click that names it", () => {
 test("who spoke is the room's people, not a guess: a member wrote, anything else finished", () => {
 	const b = budget({ knew: [row("c", { unread: false })] })
 	// The box's own name is nobody in the room — it is not a member of it.
-	b.chats.view([row("c", { unread: true, who: "Lyra", members: ["me", "anna"] })])
+	b.chats.view([row("c", { unread: true, who: "Lyra", members: ["me", "anna", "bo"] })])
 	b.c.wind()
 	assert.equal(b.v.said.find(([w]) => w === "show")[1].title, "Lyra finished in Groceries.")
 	// A person is in `members`, whoever they are.
 	const c = budget({ knew: [row("c", { unread: false })] })
-	c.chats.view([row("c", { unread: true, who: "anna", members: ["me", "anna"] })])
+	c.chats.view([row("c", { unread: true, who: "anna", members: ["me", "anna", "bo"] })])
 	c.c.wind()
 	assert.equal(c.v.said.find(([w]) => w === "show")[1].title, "anna wrote in Groceries.")
+})
+
+// ── A pair is the person, never a room ────────────────────────────────
+test("a pair's sentence names no room: the row is the person, and the words say so", () => {
+	// The bug (the owner's, 2026-10-09): the row is `milo`, and the sentence
+	// named the room after him — `milo wrote in milo.` A row's `members` include
+	// you, so `me` is what tells the pair from the group `named_room` refuses.
+	const b = budget({ knew: [row("c", { unread: false })] })
+	b.chats.view([
+		row("c", { unread: true, title: "milo", who: "milo", members: ["me", "milo"] }),
+	])
+	b.c.wind()
+	const [, shown] = b.v.said.find(([w]) => w === "show")
+	assert.equal(shown.title, "milo wrote.")
+	assert.equal(shown.chat, "c")
+
+	// The box speaking in that pair is no place either.
+	const c = budget({ knew: [row("c", { unread: false })] })
+	c.chats.view([
+		row("c", { unread: true, title: "milo", who: "Lyra", members: ["me", "milo"] }),
+	])
+	c.c.wind()
+	assert.equal(c.v.said.find(([w]) => w === "show")[1].title, "Lyra finished.")
+
+	// A group keeps its room clause — the pair rule is a pair's alone.
+	const g = budget({ knew: [row("c", { unread: false })] })
+	g.chats.view([
+		row("c", { unread: true, title: "the kitchen", who: "anna", members: ["me", "anna", "bo"] }),
+	])
+	g.c.wind()
+	assert.equal(g.v.said.find(([w]) => w === "show")[1].title, "anna wrote in the kitchen.")
 })
 
 // ── The window: a burst is one sentence ────────────────────────────────
@@ -199,8 +234,8 @@ test("a room read while another is still unread keeps the sentence honest", () =
 	assert.equal(b.v.said.find(([w]) => w === "show")[1].title, "2 chats have new messages.")
 	// One of them read: the sentence is about what is left.
 	b.chats.view([
-		row("a", { unread: false, title: "Groceries", who: "Lyra", members: ["me", "anna"] }),
-		row("b", { unread: true, title: "the kitchen", who: "anna", members: ["me", "anna"] }),
+		row("a", { unread: false, title: "Groceries", who: "Lyra", members: ["me", "anna", "bo"] }),
+		row("b", { unread: true, title: "the kitchen", who: "anna", members: ["me", "anna", "bo"] }),
 	])
 	const shown = b.v.said.filter(([w]) => w === "show")
 	assert.equal(shown.at(-1)[1].title, "anna wrote in the kitchen.")

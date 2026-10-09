@@ -266,6 +266,14 @@ pub struct Item {
 	/// `milo said something.` and never names it (§6). True for every row but a
 	/// chat; a thing is always named by its `what`.
 	pub named: bool,
+	/// **Is this room a pair** — exactly one other person (`Summary::pair`)? The
+	/// row's own word, from the box's own read of the pair rule
+	/// (`conversation::view::others`): a pair's sentence never names the room,
+	/// because `what` is the other person and the sentence already says who
+	/// spoke, so `milo wrote in milo.` is nobody's. True only for a chat row;
+	/// absent reads as a group, so a row from before this field still names its
+	/// room.
+	pub pair: bool,
 	/// **May this bubble buzz?** False for a room's later message in the same
 	/// unread spell: the text changes and the shade shows it, and nothing
 	/// alerts a second time (§6). True for a room's first message in a spell,
@@ -488,12 +496,17 @@ fn chat_summary(items: &[Item]) -> Notice {
 /// One room's bubble, from its row (`docs/tavla.md` §8): the room, who spoke
 /// last, and whether that was the box.
 ///
-/// **A room with no name is never named** (§6): `named` is false — the row's
-/// title is the box's own derivation and not a name it was given, a pair's
-/// viewer-aware name among them (`conversation::view::row_title`) — so the
-/// sentence says only that somebody spoke.
+/// **A room with no name is never named in the sentence** (§6): `named` false —
+/// the row's title is the box's own derivation and not a name it was given —
+/// says only that somebody spoke. **And a pair's sentence names no room even
+/// when it has a name**: `pair` is true, so the sentence drops the room clause
+/// whole — `milo wrote in milo.` is nobody's, because the row is already that
+/// person (`conversation::view::row_title`) and the sentence already says who
+/// spoke. The bubble's own title still reads the person
+/// (`Notice::room`).
 fn chat_notice(item: &Item) -> Notice {
-	let title = match (item.named, &item.who, item.by_box) {
+	let named = item.named && !item.pair;
+	let title = match (named, &item.who, item.by_box) {
 		(true, Some(who), true) => format!("{who} finished in {}.", item.what),
 		(true, Some(who), false) => format!("{who} wrote in {}.", item.what),
 		// Nobody the view could name, but the room has a name: it is still
@@ -529,8 +542,11 @@ fn chat_notice(item: &Item) -> Notice {
 		group: Kind::Chats.group().to_owned(),
 		node,
 		// An unnamed room is never named (§6), so it gets no conversation
-		// title either — the tail's own speakers carry the bubble.
-		room: item.named.then(|| item.what.clone()),
+		// title either — the tail's own speakers carry the bubble. **A pair's
+		// does**: the sentence drops the room clause, but the bubble is still
+		// headed by the person the row is (`Summary::title`), and `None` here
+		// would take the phone's own conversation title away.
+		room: (item.named || item.pair).then(|| item.what.clone()),
 		who: item.who.clone(),
 		face,
 		summary: false,
@@ -1272,6 +1288,7 @@ pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
 		path: note_path(id),
 		by_box: false,
 		named: true,
+		pair: false,
 		alert: true,
 		since: None,
 		tail: Vec::new(),
@@ -1361,6 +1378,7 @@ pub fn risen(
 				path: conflicts_path(),
 				by_box: false,
 				named: true,
+		pair: false,
 				alert: true,
 				since: None,
 				tail: Vec::new(),
@@ -1900,6 +1918,11 @@ fn chat_item(row: &Value, id: &str) -> Item {
 			.get("named")
 			.and_then(Value::as_bool)
 			.unwrap_or(true),
+		// **Whether the room is a pair** (`Summary::pair`): the box's own read
+		// of its pair rule (`conversation::view::others`), which is what keeps a
+		// pair's sentence from naming the room (`chat_notice`). Absent reads as a
+		// group — a row from a box before this field names its room, as it did.
+		pair: row.get("pair").and_then(Value::as_bool).unwrap_or(false),
 		path: chat_path(id),
 		// Overwritten by [`turned_unread`] for a room mid-spell; a row made by
 		// hand is the first of its own.
@@ -1997,6 +2020,7 @@ pub fn newer(document: &str, running: &str, now: u64) -> Option<Item> {
 		path: home_path(),
 		by_box: false,
 		named: true,
+		pair: false,
 		alert: true,
 		since: None,
 		tail: Vec::new(),
@@ -2097,6 +2121,7 @@ mod tests {
 			path: note_path(id),
 			by_box: false,
 			named: true,
+		pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2139,6 +2164,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
+		pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2198,6 +2224,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
+		pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2221,6 +2248,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
+		pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2413,7 +2441,9 @@ mod tests {
 	/// [`chat_row`] with the row's own word on whether `title` is a name
 	/// (`Summary::named`): `false` is a room whose title is its first line. `seen`
 	/// is the member's own read mark on the room (`Summary::seen`), `None` for a
-	/// box that holds none.
+	/// box that holds none. `pair` (`Summary::pair`) is the box's own read of its
+	/// pair rule, and the fixture stands in for it the way the box computes it:
+	/// exactly two people, the member among them.
 	fn chat_row_named(
 		id: &str,
 		title: &str,
@@ -2426,6 +2456,7 @@ mod tests {
 			"id": id,
 			"title": title,
 			"named": named,
+			"pair": people.len() == 2,
 			"unread": true,
 			"updated": 1,
 			"members": people,
@@ -2524,7 +2555,7 @@ mod tests {
 
 	#[test]
 	fn the_chat_sentence_names_the_room_and_the_voice() {
-		let finished = chat_notice(&chat("c", "Groceries", "Lyra", &["me", "anna"]));
+		let finished = chat_notice(&chat("c", "Groceries", "Lyra", &["me", "anna", "bo"]));
 		assert_eq!(finished.title, "Lyra finished in Groceries.");
 		assert_eq!(
 			finished.body.as_deref(),
@@ -2534,12 +2565,12 @@ mod tests {
 		assert_eq!(finished.path, "/app/tavla?c=c");
 		assert_eq!(finished.id, "talebox-chat-c", "a bubble per room");
 
-		let wrote = chat_notice(&chat("c", "the kitchen", "anna", &["me", "anna"]));
+		let wrote = chat_notice(&chat("c", "the kitchen", "anna", &["me", "anna", "bo"]));
 		assert_eq!(wrote.title, "anna wrote in the kitchen.");
 
 		// Nobody the view could name: the room is still worth naming, and the
 		// verb must not claim the box answered.
-		let mut nameless = chat("c", "Groceries", "anna", &["me", "anna"]);
+		let mut nameless = chat("c", "Groceries", "anna", &["me", "anna", "bo"]);
 		nameless.who = None;
 		nameless.by_box = true;
 		assert_eq!(chat_notice(&nameless).title, "Someone wrote in Groceries.");
@@ -2570,14 +2601,64 @@ mod tests {
 		assert_eq!(chat_notice(&nobody).title, "Someone said something.");
 
 		// A room that *wears* a name is untouched.
-		let named = chat("c", "Groceries", "anna", &["me", "anna"]);
+		let named = chat("c", "Groceries", "anna", &["me", "anna", "bo"]);
 		assert_eq!(chat_notice(&named).title, "anna wrote in Groceries.");
+	}
+
+	/// **A pair's sentence names no room** (`docs/tavla.md` §6): a pair's row
+	/// title is the other person (`conversation::view::row_title`), so a sentence
+	/// that named the room would say `milo wrote in milo.` — the bug the owner
+	/// read (2026-10-09). `pair` (`Summary::pair`) drops the room clause whole,
+	/// and **the bubble's own title still reads that person** (`Notice::room`).
+	#[test]
+	fn a_pairs_sentence_names_no_room() {
+		let wrote = chat_notice(&chat("c", "milo", "milo", &["me", "milo"]));
+		assert_eq!(wrote.title, "milo said something.");
+		assert_eq!(
+			wrote.room.as_deref(),
+			Some("milo"),
+			"the bubble is still headed by the person the row is"
+		);
+		assert_eq!(wrote.body.as_deref(), Some(LINE), "the newest line still shows");
+
+		// The box's own last word in that pair: no room clause either.
+		let finished = chat_notice(&chat("c", "milo", "Lyra", &["me", "milo"]));
+		assert_eq!(finished.title, "Lyra said something.");
+		assert_eq!(finished.room.as_deref(), Some("milo"));
+
+		// **A pair the box never titled is still the person**: `named` false, so
+		// the bubble's `room` would read `None` and lose the phone's own
+		// conversation title — `pair` keeps it.
+		let bare = chat_notice(&chat_unnamed("c", "milo", "milo", &["me", "milo"]));
+		assert_eq!(bare.title, "milo said something.");
+		assert_eq!(
+			bare.room.as_deref(),
+			Some("milo"),
+			"a pair's title is a name even when nothing was stored"
+		);
+
+		// A group keeps its room clause — the pair rule is a pair's alone.
+		let kitchen = chat_notice(&chat("c", "the kitchen", "anna", &["me", "anna", "bo"]));
+		assert_eq!(kitchen.title, "anna wrote in the kitchen.");
 	}
 
 	#[test]
 	fn a_room_row_says_whether_its_title_is_a_name() {
 		assert!(chat("c", "Groceries", "anna", &["me"]).named);
 		assert!(!chat_unnamed("c", "Hi there", "anna", &["me"]).named);
+	}
+
+	/// **The row's own word on a pair** (`Summary::pair`): exactly one other
+	/// person, the member out — what a sentence reads to refuse the room clause
+	/// (`chat_notice`), and never a redefinition of `named`, which stays true of
+	/// a pair whose title was decided.
+	#[test]
+	fn a_boxs_row_says_a_pair() {
+		assert!(chat("c", "milo", "milo", &["me", "milo"]).pair);
+		// The row still says its title was a name: the two facts are apart.
+		assert!(chat("c", "milo", "milo", &["me", "milo"]).named);
+		assert!(!chat("c", "the kitchen", "anna", &["me", "anna", "bo"]).pair);
+		assert!(!chat("c", "Groceries", "anna", &["me"]).pair, "the box's own thread");
 	}
 
 	#[test]
@@ -2856,7 +2937,7 @@ mod tests {
 	#[test]
 	fn a_chat_record_keeps_its_shape() {
 		let notice = chat_notice(&chat("babab_dabab", "Groceries", "anna", &[
-			"me", "anna",
+			"me", "anna", "bo",
 		]));
 		let printed = notice.record();
 		assert_eq!(printed["event"], "notice");

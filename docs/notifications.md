@@ -313,7 +313,7 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 |---|---|---|
 | Shared | `Anna shared a note with you.` | `3 notes shared with you.` |
 | Conflict | `Groceries came back as a copy.` — body `Yours and Anna's, side by side.` | `2 notes came back as copies.` |
-| Chat | `Lyra finished in Groceries.` — `Anna wrote in the kitchen.` — `milo said something.` (a room with no name); body is the newest line | the room's own tail, and the group header `Groceries has new messages.` — body `3 chats have new messages.` |
+| Chat | `Lyra finished in Groceries.` — `Anna wrote in the kitchen.` — `milo said something.` (a pair — the row is the person — and any room with no name); body is the newest line | the room's own tail, and the group header `Groceries has new messages.` — body `3 chats have new messages.` |
 | Join | `A new box wants to join.` — body `tuvok is waiting for your yes.` | |
 | Safety | the worry line `safety.rs` already writes | |
 | Update | `Talebox 0.7.9 is out.` — body `You're on 0.7.8.` | |

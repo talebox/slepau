@@ -29,7 +29,7 @@
  * `notices.test.js` holds the whole budget without a browser. The tab's own
  * voice — title, favicon dot, Web Notification — is `lib/tab.js`.
  */
-import { named_room, row_unread } from "./rooms.js"
+import { named_room, others, row_unread } from "./rooms.js"
 import { counted } from "./tab.js"
 
 /** The window a rise waits out: the app's own two seconds, one number. */
@@ -43,18 +43,24 @@ export const CHATS_TAG = "tavla-chats"
  * whether it was the box, and where.
  *
  * A row with no name at all is "Someone": a person who cannot be named still
- * said something, and only the box may be said to have finished. `box` is the
- * caller's word — the room's own people are what tell the two apart, and both
- * ends of this app read it the same way (`create_chats` below, and
- * `notify::chat_item` on the app's side).
+ * said something, and only the box may be said to have finished. **A room with
+ * no name to say is not named**: `room` is empty — a pair's row is the other
+ * person (`rooms.js::row_title`), and `milo wrote in milo.` names the very
+ * person the sentence already names — so the room clause is dropped whole and
+ * the sentence is `milo wrote.`. `box` is the caller's word — the room's own
+ * people are what tell the two apart, and both ends of this app read it the same
+ * way (`create_chats` below, and `notify::chat_notice` on the app's side, which
+ * says `milo said something.` for the same room: one rule, each surface's own
+ * prose).
  */
 export function sentence(rooms = []) {
 	if (rooms.length === 1) {
 		const { who = "", box, room = "" } = rooms[0]
 		const said = String(who).trim()
-		const where = String(room).trim() || "a chat"
-		if (!said) return `Someone wrote in ${where}.`
-		return `${said} ${box ? "finished" : "wrote"} in ${where}.`
+		const where = String(room).trim()
+		const verb = box ? "finished" : "wrote"
+		if (!said) return where ? `Someone wrote in ${where}.` : "Someone wrote."
+		return where ? `${said} ${verb} in ${where}.` : `${said} ${verb}.`
 	}
 	return `${rooms.length} chats have new messages.`
 }
@@ -72,6 +78,7 @@ export function create_chats({
 	speak = {},
 	open = () => null,
 	front = () => false,
+	me = "",
 	delay = NOTICE_WINDOW,
 	set = (fn, ms) => setTimeout(fn, ms),
 	clear = (t) => clearTimeout(t),
@@ -88,7 +95,9 @@ export function create_chats({
 	/** What one row says, in the notice's own terms. The room's people are its
 	 *  `members`; anything else that can speak here is the box (`docs/tavla.md`
 	 *  §0 — it is in every room), which is the one word a sentence cannot
-	 *  recover from. */
+	 *  recover from. `me` is the signed-in person, so the room's others are
+	 *  `rooms.js::others` and a pair's room is read as no room at all
+	 *  (`rooms.js::named_room`) — the title alone cannot say. */
 	const words = (row) => {
 		const who = String(row?.last?.name ?? "").trim()
 		const people = Array.isArray(row?.members) ? row.members : []
@@ -96,7 +105,7 @@ export function create_chats({
 			id: row.id,
 			who,
 			box: !!who && !people.includes(who),
-			room: named_room(row?.title) ? row.title : "",
+			room: named_room(row?.title, others(people, me)) ? row.title : "",
 		}
 	}
 

@@ -1,0 +1,32 @@
+fix: a pair's sentence names no room, and its search hit names the person
+
+The wave that made a pair's sidebar row read the other person
+(`view::row_title`) left two leftovers: the box's bubble said
+`milo wrote in milo.`, and a search hit still showed the stored name
+(`rubend`) where the sidebar said `milo`.
+
+- `view::Summary::pair` — `others(room, member).len() == 1`, from the one
+  read `row_title` itself now uses; `named` keeps its meaning.
+- `notify::Item::pair` carries it across the wire; `chat_notice` reads
+  `named && !pair` for the sentence, and `Notice::room` is `named || pair`,
+  so a pair says `milo said something.` while its bubble is still headed
+  `milo` (even a pair the box never titled).
+- `view::search`'s hit titles a pair with `row_title` — the hit shows the
+  person, and a search for that person is a name hit.
+- the web: `notices.js::words` passes `others(row.members, me)` to
+  `named_room` (`create_chats` takes `me`, handed in by `store/views.js` as
+  `open`/`front` already are), and `sentence` drops the room clause when
+  there is no name to say — a pair reads `milo wrote.`; the `a chat`
+  stand-in is gone.
+- cells: `notify.rs::tests::a_pairs_sentence_names_no_room`,
+  `a_boxs_row_says_a_pair`; `view.rs::tests::a_pairs_search_hit_shows_the_person`
+  and the pair half of the stored-title cell; `notices.test.js`'s pair cell.
+  Each reverted in place and watched to fail (see
+  `.mush/scratch/decisions.md`).
+- `docs/tavla.md` §3/§6/§8 and `docs/notifications.md` made true: the prose
+  that said a pair was covered by `named` false was not.
+
+Gates: `agent fmt`/`guards`/`check`/`clippy` OK; `cargo test -p tavla` 410
+passed; `cd app && cargo test` 163 passed (after `optics render`); the web's
+notices/rooms/search 67 passed (`yarn test` cannot run here: no
+`web/node_modules`, and installing is forbidden).

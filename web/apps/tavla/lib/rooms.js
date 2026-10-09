@@ -612,10 +612,13 @@ export const born_title = (title, held) =>
 /**
  * Does the room carry a name of its own, or is what the header shows its
  * people ([`chat_title`], [`room_title`])? A room just started has no words
- * yet, and a **pair's** line *is* the person, so neither has a name to say —
- * and a notice's sentence is the one reader left of this rule
- * (`lib/notices.js::words`: it passes the title alone, holding a row's
- * `members`, which include you, and no `me` — a stated gap, not a silent one).
+ * yet, and a **pair's** line *is* the person, so neither has a name to say.
+ *
+ * `others` is the room's people besides you ([`others`]) — the notice's
+ * sentence passes them (`lib/notices.js::words`, holding the row's `members`
+ * and the signed-in `me`), because a title alone cannot tell a pair from a
+ * group: the pair's title is a person's name, and it is one the sentence must
+ * not say.
  */
 export const named_room = (title, others = []) =>
 	others.length !== 1 && !!title && title !== NEW_CHAT

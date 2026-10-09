@@ -433,6 +433,12 @@ function open_notices() {
 		speak: create_tab({ open: (id) => id && to_room(id) }),
 		open: () => to_shown?.() ?? null,
 		front: in_front,
+		// **Who the room's people are to this page**: a notice's sentence reads
+		// the room's others from `members` (`lib/notices.js::words`), and only
+		// the signed-in name tells them from `me` — the title alone cannot
+		// (`lib/rooms.js::named_room`). `open_notices` runs under `decided`,
+		// which `verify` sets with `me` in the same breath.
+		me: me ?? "",
 	})
 }
 

@@ -1,0 +1,26 @@
+app: a reply's words survive a refusal, its clear lands, and the state files are whole
+
+Four fixes from the app-android audits (window 54ff0dee^..HEAD):
+
+- `Bubbles.kt::reply` cancels every `clear` id the door names whether or
+  not the door gave a reason: `wake::reply`'s no-family path answers a
+  reason *and* a clear list together, and the old success-only arm left
+  the group's header standing over a room already cancelled.
+- `http::reply_verdict` reads 401, 429 and 3xx as Retry, not a final no
+  (a capped session, a rate limiter, a redirect this client will not
+  follow). `post_reply` now answers the fork with the box's words, and
+  only a **landed** write deletes the member's words: a retry waits
+  silently, a final refusal keeps the entry and `wake::reply` answers its
+  reason (`Bubbles.kt` -> `Notices.failed`). `Shell::queue_reply` is
+  fallible too, so a reply the disk itself would not keep is refused, not
+  promised ("queued").
+- `Notify::spend` consumes a read only where the look can speak. A
+  desk's ping delivers the clear itself; a phone's ping has no voice, so
+  it leaves the room's watermark in the told-set for the next doorbell —
+  `wake::once`'s `withdraw` rides `wake::records` back to the shade.
+  Forgetting the read where the clear reached `Quiet` left a bubble no
+  later look could take down.
+- `notices.json`, `outbox.json` and `deletes.json` go through the house
+  atomic write (`client::family::store::write_atomic`, now `pub`), and
+  the readers name a torn or mismatched file instead of reading it as an
+  empty queue — one bad entry no longer costs the rest.

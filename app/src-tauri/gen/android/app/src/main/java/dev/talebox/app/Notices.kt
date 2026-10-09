@@ -5,6 +5,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.net.Uri
 import android.os.Build
 import android.util.Log
@@ -13,6 +21,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.FileProvider
+import androidx.core.graphics.PathParser
 import androidx.core.graphics.drawable.IconCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,7 +39,9 @@ import java.io.File
  * this reads them: `group` is the kind a bubble compresses with, `room` and
  * `tail` are the conversation a chat bubble expands into, `summary` is the
  * group's own header, `image` is a picture the wake already fetched to disk,
- * `face` is a sender's picture for a `Person` to wear, and `node` is the newest
+ * `face` is a sender's picture for a `Person` to wear and `mark` is the disc
+ * the web draws for a name who has none — one route, two answers (`face`), the
+ * photo first — and `node` is the newest
  * line a room's bubble drew — the one field that gates
  * both of its actions, `Reply` and `Mark as read` (`Bubbles`). Not one of those
  * is a sentence — the sentences still arrive made.
@@ -246,12 +257,15 @@ object Notices {
    * conversation title. Every word was written on the other side of the door;
    * this only places it in the style.
    *
-   * The sender is the message's `Person` — its name and, this round, its face:
-   * the sender's own picture where the record points at one, our bundled
-   * neutral default otherwise. **Every `Person` here wears a face**
-   * (`notify::Bubble::face`, `notify::Notice::face`): an iconless `Person` is
-   * the letter chip Android invents, and none is left — the bubble's one face
-   * is the sender's, in the header.
+   * The sender is the message's `Person` — its name and, this round, its face
+   * in the route's own order (`face`): the sender's own picture where the
+   * record points at one, else the mark the core cached for a name with no
+   * photo, else our bundled neutral default. **Every `Person` here wears a
+   * face** (`notify::Bubble::face`, `notify::Notice::face`): an iconless
+   * `Person` is the letter chip Android invents, and none is left — the
+   * bubble's one face is the sender's, in the header, and that header wears
+   * its own row's record — the newest speaker's picture or mark — because the
+   * row is what the core wrote about them.
    */
   private fun conversation(
     context: Context,
@@ -269,7 +283,7 @@ object Notices {
     val speaker = word(row, "who")
     val me = if (speaker.isEmpty()) context.getString(R.string.app_name) else speaker
     val style = NotificationCompat.MessagingStyle(Person.Builder().setName(me)
-      .setIcon(face(context, word(row, "face"))).build())
+      .setIcon(face(context, row)).build())
     val room = word(row, "room")
     if (room.isNotEmpty()) style.setConversationTitle(room)
     for (i in 0 until tail.length()) {
@@ -281,7 +295,7 @@ object Notices {
       // message, and never an invented sender.
       val who = word(line, "who")
       val person = if (who.isEmpty()) null else Person.Builder().setName(who)
-        .setIcon(face(context, word(line, "face"))).build()
+        .setIcon(face(context, line)).build()
       // The view stamps a message in unix seconds; the shade wants millis.
       val at = line.optLong("at", 0L)
       val message = NotificationCompat.MessagingStyle.Message(
@@ -314,19 +328,113 @@ object Notices {
   }
 
   /**
-   * **A person's face** (`notify::Bubble::face`, `notify::Notice::face`): the
-   * sender's own picture where the record points at one on this disk — the same
-   * content URI a message image rides (`picture`) — and our bundled neutral
-   * default otherwise (`res/drawable/ic_face.xml`). **Every `Person` this app
-   * builds wears one**: an iconless `Person` is the letter chip Android invents,
-   * which is the thing this round removes.
+   * **A person's face** (`notify::Bubble::face`, `notify::Notice::face`), in
+   * the order the web's `UserImg.svelte` branches in:
+   *
+   *  1. the sender's own picture, where the record points at one on this disk
+   *     — the same content URI a message image rides (`picture`);
+   *  2. else **the mark** the core cached for a name with no photo
+   *     (`notify::Bubble::mark`): one of four glyphs cut out of a disc tinted
+   *     with the name's own hue (`disc`, the web's own drawing);
+   *  3. else our bundled neutral default (`res/drawable/ic_face.xml`).
+   *
+   * A photo still wins, so a person who has one wears it in the shade exactly
+   * as they do in the app. **Every `Person` this app builds wears one** of the
+   * three: an iconless `Person` is the letter chip Android invents, which is
+   * the thing this round removes.
    */
-  private fun face(context: Context, path: String): IconCompat {
-    return if (path.isNotEmpty()) {
-      IconCompat.createWithContentUri(picture(context, path))
-    } else {
-      IconCompat.createWithResource(context, R.drawable.ic_face)
+  private fun face(context: Context, row: JSONObject): IconCompat {
+    val path = word(row, "face")
+    if (path.isNotEmpty()) return IconCompat.createWithContentUri(picture(context, path))
+    val mark = row.optJSONObject("mark")
+    if (mark != null) {
+      val drawn = disc(mark.optInt("mark", -1), word(mark, "tint"))
+      if (drawn != null) return IconCompat.createWithBitmap(drawn)
     }
+    return IconCompat.createWithResource(context, R.drawable.ic_face)
+  }
+
+  /**
+   * **The mark, drawn** (`web/common/comps/UserImg.svelte`; which glyph and
+   * which hue are `mark_of`/`hue_of` in `web/common/utils/identity.js`): one of
+   * four glyphs — atoms, an orbit, a gear, a wave — cut out of a disc filled
+   * with the tint the browser resolved for the name. There is no SVG engine on
+   * this path and none is needed: a glyph is a handful of numbers, and they are
+   * the web's own. The four arms below carry a `// mark N` comment each because
+   * `scripts/gates/marks_draw.py` reads those four anchors against the four
+   * `{#if mark === N}` arms there — the two drawings may not drift apart.
+   *
+   * **Why a bitmap.** `IconCompat.createWithResource` cannot tint: a drawable
+   * is the APK's colour, and this colour is a fact about one *name* — a hundred
+   * people are a hundred hues — so the disc is drawn here instead.
+   *
+   * **Cut out, not drawn on.** In the web the motif's paint is `--background`,
+   * which reads as a hole through the disc into the page's ground; here the
+   * glyph is drawn with the same paint switched to `PorterDuff.Mode.CLEAR`, so
+   * the shade's own ground shows through it — the machine's engraving's move.
+   *
+   * **A bad cache is a fallback, never a throw.** A `tint` that
+   * `Color.parseColor` refuses, or a glyph id outside 0–3 (a row from an older
+   * or a newer core), answers `null` and `face` wears the bundled disc instead.
+   * This runs on the way to a notification, where an exception costs the whole
+   * bubble.
+   */
+  private fun disc(mark: Int, tint: String): Bitmap? {
+    if (mark !in 0..3) return null
+    val colour = runCatching { Color.parseColor(tint) }.getOrNull() ?: return null
+    // 96 px is the web's own `viewBox="0 0 48 48"` at 2×, and every number
+    // below is that box's: one `scale` is the whole conversion.
+    val size = 96
+    val scale = size / 48f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // The disc is the whole box: centre (24,24), r 24.
+    paint.color = colour
+    paint.style = Paint.Style.FILL
+    canvas.drawCircle(24f * scale, 24f * scale, 24f * scale, paint)
+    paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+    when (mark) {
+      0 -> {
+        // mark 0 — **atoms**: three dots, filled; the paint is already filled.
+        canvas.drawCircle(18.5f * scale, 21f * scale, 6.5f * scale, paint)
+        canvas.drawCircle(31f * scale, 16.5f * scale, 3.5f * scale, paint)
+        canvas.drawCircle(27.5f * scale, 31.5f * scale, 4.5f * scale, paint)
+      }
+      1 -> {
+        // mark 1 — **orbit**: a stroked ring, and one filled moon riding it.
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.5f * scale
+        canvas.drawCircle(24f * scale, 24f * scale, 10f * scale, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(29.7f * scale, 15.8f * scale, 3.5f * scale, paint)
+      }
+      2 -> {
+        // mark 2 — **gear**: a serrated ring around a hub. The web's
+        // `stroke-dasharray="3.73"` is one value, so the dash and the gap are
+        // both 3.73 box units — the dashes are the teeth — and they scale with
+        // the stroke they are cut into.
+        val dash = 3.73f * scale
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 5f * scale
+        paint.pathEffect = DashPathEffect(floatArrayOf(dash, dash), 0f)
+        canvas.drawCircle(24f * scale, 24f * scale, 9.5f * scale, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(24f * scale, 24f * scale, 3.75f * scale, paint)
+      }
+      3 -> {
+        // mark 3 — **wave**: the web's own path data, stroke width and round
+        // cap. A path is not a number, so one matrix carries the box's units to
+        // this canvas — the only place `scale` is not a multiplication.
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 3f * scale
+        paint.strokeCap = Paint.StrokeCap.ROUND
+        val wave = PathParser.createPathFromPathData("M 9 26 q 5 -11 10 0 t 10 0 t 10 0")
+        wave.transform(Matrix().apply { setScale(scale, scale) })
+        canvas.drawPath(wave, paint)
+      }
+    }
+    return bitmap
   }
 
   /**

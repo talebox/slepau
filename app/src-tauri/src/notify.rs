@@ -271,6 +271,12 @@ pub struct Item {
 	/// alerts a second time (§6). True for a room's first message in a spell,
 	/// and for every other row.
 	pub alert: bool,
+	/// **This room's own read mark on this box** (`Summary::seen`,
+	/// `Owned::seen_of`): the node the member's watermark has reached, which
+	/// [`tails`] asks the room past so the bubble shows only what is new. `None`
+	/// when the box holds no mark for them — the ask is the newest few, as
+	/// before. A working field like [`Bubble::node`]: never in the record.
+	pub since: Option<String>,
 	/// **The lines a chat bubble shows**, oldest last — the room's tail, and
 	/// only ever for a room that is actually rising ([`tails`]). Empty for
 	/// every other row and for a room whose tail was not worth a request.
@@ -301,6 +307,11 @@ pub struct Bubble {
 	/// **Where the picture's bytes are on this device**, when we hold them —
 	/// the record's `image`. `None` shows no picture.
 	pub image: Option<String>,
+	/// **Where that line's sender's picture is on this device**, when the wake
+	/// found one ([`tails`]) — a local file path for the FileProvider, exactly
+	/// like [`Bubble::image`]. `None` shows no picture, and the phone falls
+	/// back to its bundled default face (`Notices.kt::conversation`).
+	pub face: Option<String>,
 }
 
 /// A composed sentence, on its way to whoever delivers.
@@ -341,6 +352,11 @@ pub struct Notice {
 	/// The speaker the bubble is "from" — the last message's name, for the
 	/// notification's person. `None` for every other row.
 	pub who: Option<String>,
+	/// **The bubble's own speaker's picture on this device** ([`Notice::who`]):
+	/// the newest tail line's `face`, and a local path like [`Bubble::face`].
+	/// `None` for every other row, and for a speaker whose picture the wake
+	/// could not find — the phone falls back to its bundled default face.
+	pub face: Option<String>,
 	/// **A group summary**, not a sentence of its own: the header a chat group
 	/// collapses to (`Notices.kt` `setGroupSummary`). Never a buzz.
 	pub summary: bool,
@@ -415,6 +431,7 @@ fn compose(kind: Kind, items: &[Item]) -> Vec<Notice> {
 		node: None,
 		room: None,
 		who: None,
+		face: None,
 		summary: false,
 		tail: Vec::new(),
 	}]
@@ -462,6 +479,7 @@ fn chat_summary(items: &[Item]) -> Notice {
 		node: None,
 		room: None,
 		who: None,
+		face: None,
 		summary: true,
 		tail: Vec::new(),
 	}
@@ -495,6 +513,10 @@ fn chat_notice(item: &Item) -> Notice {
 	// field a `Mark as read` action needs, and `None` — no action — for a room
 	// whose row said no node.
 	let node = item.tail.last().and_then(|line| line.node.clone());
+	// **The bubble's own speaker's face**: the newest line's picture, which
+	// [`tails`] looked up from the family's roster. `None` — the phone's
+	// bundled default — for a room whose speaker has no picture.
+	let face = item.tail.last().and_then(|line| line.face.clone());
 	Notice {
 		kind: Kind::Chats,
 		id: chat_id(chat_room(&item.key)),
@@ -509,6 +531,7 @@ fn chat_notice(item: &Item) -> Notice {
 		// title either — the tail's own speakers carry the bubble.
 		room: item.named.then(|| item.what.clone()),
 		who: item.who.clone(),
+		face,
 		summary: false,
 		tail: item.tail.clone(),
 	}
@@ -554,6 +577,7 @@ impl Notice {
 			node: None,
 			room: None,
 			who: None,
+			face: None,
 			summary: false,
 			tail: Vec::new(),
 		}
@@ -574,6 +598,7 @@ impl Notice {
 			node: None,
 			room: None,
 			who: None,
+			face: None,
 			summary: true,
 			tail: Vec::new(),
 		}
@@ -597,6 +622,7 @@ impl Notice {
 			"node": self.node,
 			"room": self.room,
 			"who": self.who,
+			"face": self.face,
 			"summary": self.summary,
 			"tail": self
 				.tail
@@ -607,6 +633,7 @@ impl Notice {
 						"text": line.text,
 						"at": line.at,
 						"image": line.image,
+						"face": line.face,
 					})
 				})
 				.collect::<Vec<_>>(),
@@ -967,6 +994,33 @@ impl Notify {
 		out
 	}
 
+	/// **Ends a room's unread spell now**, without waiting for the next look: a
+	/// bubble action is the member's own act, and the wake that would notice it
+	/// on the next look may be minutes away (`crate::wake::mark_seen`,
+	/// `crate::wake::reply`). Every announcement for the room leaves the
+	/// told-set ([`Told::forget_room`]) and the memory is saved, so a process
+	/// started cold by the action sees the same.
+	///
+	/// Answers the record ids this device must take down **as a consequence**:
+	/// the group's header ([`SUMMARY_ID`]) when that room was the last one
+	/// announced, and nothing at all otherwise — **the header stands iff a room
+	/// does** (the same rule [`Notify::withdraw`] reads in the other direction).
+	/// A room nobody announced takes nothing down: there is no header of its own
+	/// to clear, and never another room's.
+	pub fn forget(&self, room: &str) -> Vec<String> {
+		let mut told = self.told.mlock();
+		if !told.forget_room(room) {
+			return Vec::new();
+		}
+		let clear = if told.chat_watermarks().is_empty() {
+			vec![SUMMARY_ID.to_owned()]
+		} else {
+			Vec::new()
+		};
+		told.save();
+		clear
+	}
+
 	/// **Both halves of one look, spent.** `speak` is whether this platform's own
 	/// look says a rise out loud — [`SPEAKS_FOR_ITSELF`] on the ping's path, and
 	/// whether the window is hidden in a wake — and it gates **only the rise**.
@@ -1060,6 +1114,23 @@ pub fn attach(notify: &Arc<Notify>) { *SPEAKER.mlock() = Some(Arc::downgrade(not
 /// caller may keep one of its own for the length of a wake.
 pub fn speaker() -> Option<Arc<Notify>> {
 	SPEAKER.mlock().as_ref().and_then(std::sync::Weak::upgrade)
+}
+
+/// **The budget this pass is keeping**: the process's own ([`speaker`]) when the
+/// app is already up, or a fresh quiet one pointed at this family's told-set for
+/// a process Android started cold (`crate::wake`'s doorbell, and the bubble
+/// actions it rings). One told-set per process or none — a second one over the
+/// same `notices.json` would overwrite the first's memory (`crate::core::live`,
+/// `crate::wake::once`).
+pub(crate) fn budget(shell: &Arc<Shell>) -> Arc<Notify> {
+	match speaker() {
+		Some(live) => live,
+		None => {
+			let notify = Arc::new(Notify::new(Box::new(Quiet)));
+			notify.point_at(shell.notices());
+			notify
+		},
+	}
 }
 
 /// Points the told-set at a family's own file. Called when the core starts
@@ -1166,6 +1237,7 @@ pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
 		by_box: false,
 		named: true,
 		alert: true,
+		since: None,
 		tail: Vec::new(),
 	})
 }
@@ -1254,6 +1326,7 @@ pub fn risen(
 				by_box: false,
 				named: true,
 				alert: true,
+				since: None,
 				tail: Vec::new(),
 			})
 		})
@@ -1345,9 +1418,12 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// **The tail a chat bubble shows**, fetched for the rooms that are rising and
-/// nobody else — one request per room, the newest [`TAIL_MESSAGES`] displayed
-/// messages (`conversations/<id>` with `{"limit": n}`,
-/// `slepau/tavla/src/socket.rs`).
+/// nobody else — one request per room, and **only what is new**: a room this
+/// device has a read mark for asks `conversations/<id>` with
+/// `{"since": "<node key>", "limit": n}` and gets the newest `n` displayed
+/// messages **after** that mark, never the ones already read; a room with no
+/// mark asks for the newest `n`, `{"limit": n}` (`slepau/tavla/src/socket.rs`,
+/// [`tail_ask`]).
 ///
 /// This is the cost richness adds to a wake — bytes and battery — so it is kept
 /// in one place and bounded twice: at most [`TAIL_ROOMS`] rising rooms (a shade
@@ -1363,7 +1439,12 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
 		return items;
 	};
-	let ask = format!(r#"{{"limit":{TAIL_MESSAGES}}}"#);
+	// **The family's faces, once per wake** ([`roster`]): a rising room's bubble
+	// can then wear its speaker's own picture. It is fetched only where there is
+	// a rising room to spend it on, and a roster that doesn't answer is no
+	// roster — every face falls back to the bundled default, and nothing is said
+	// (failures say nothing, ever).
+	let photos = roster(shell).await;
 	let mut out = Vec::with_capacity(items.len());
 	for (n, mut item) in items.into_iter().enumerate() {
 		if n >= TAIL_ROOMS {
@@ -1372,16 +1453,14 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 		}
 		let room = chat_room(&item.key).to_owned();
 		match handle
-			.request(&format!("conversations/{room}"), Some(&ask))
+			.request(&format!("conversations/{room}"), Some(&tail_ask(&item)))
 			.await
 		{
 			Ok(Some(transcript)) => {
-				// A tail that parsed to nothing keeps the row's own line rather
-				// than losing what it showed.
-				let lines = tail_lines(&transcript);
-				if !lines.is_empty() {
-					item.tail = lines;
-				}
+				// What is new becomes the tail — and a read that found nothing
+				// new **empties** it, so the bubble falls back to its one
+				// sentence ([`tail_of`]).
+				tail_of(&mut item, &transcript);
 				// **One picture, the newest the tail carries**: the fetches a
 				// wake spends are bounded the same way the words are — what a
 				// bubble shows, and nothing it doesn't.
@@ -1389,12 +1468,100 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 					let id = shot.media.clone().unwrap_or_default();
 					shot.image = picture(shell, &id).await;
 				}
+				// **The room's speaker's own face** (`Summary::last.name`): every
+				// line of theirs the tail drew wears it, and it costs at most one
+				// picture fetch per room — the same bound the tail's own picture
+				// keeps. A speaker the roster doesn't name, or a picture that
+				// answers nothing, gets no face: the bundled default, never a
+				// broken one.
+				let who = item.who.clone();
+				if item.tail.iter().any(|line| Some(&line.who) == who.as_ref()) {
+					let face = match who.as_deref().and_then(|w| photos.get(w)) {
+						Some(id) => picture(shell, id).await,
+						None => None,
+					};
+					if let Some(face) = face {
+						for line in item.tail.iter_mut() {
+							if Some(&line.who) == who.as_ref() {
+								line.face = Some(face.clone());
+							}
+						}
+					}
+				}
 			},
 			_ => info!("Doorbell: no tail for a room that rose."),
 		}
 		out.push(item);
 	}
 	out
+}
+
+/// **The family's faces**, off the member-tier doc
+/// (`slepau/auth/src/ends/fed.rs::get_doc`): every member's `user` and their
+/// `photo`'s media id (`stats::Person`), which [`tails`] looks a room's speaker
+/// up in. A failure or another shape is no roster — an empty map — and every
+/// face falls back to the bundled default; nothing is said (failures say
+/// nothing, ever).
+async fn roster(shell: &Arc<Shell>) -> HashMap<String, String> {
+	let Ok(reply) = crate::http::fetch_bytes(
+		shell,
+		reqwest::Method::GET,
+		"/auth/fed",
+		Vec::new(),
+		Vec::new(),
+	)
+	.await
+	else {
+		return HashMap::new();
+	};
+	faces(&reply.body)
+}
+
+/// A `/auth/fed` answer's `members` as `user -> photo id` ([`roster`]): a
+/// member with no `photo` — or a body that isn't this shape — names no face.
+fn faces(body: &[u8]) -> HashMap<String, String> {
+	let Ok(view) = serde_json::from_slice::<Value>(body) else {
+		return HashMap::new();
+	};
+	view
+		.get("members")
+		.and_then(Value::as_array)
+		.map(|members| {
+			members
+				.iter()
+				.filter_map(|person| {
+					let user = person.get("user").and_then(Value::as_str)?;
+					let photo = person.get("photo").and_then(Value::as_str)?;
+					Some((user.to_owned(), photo.to_owned()))
+				})
+				.collect()
+		})
+		.unwrap_or_default()
+}
+
+/// **What a room's tail fetch asks the box** (`conversations/<id>`): a room
+/// with a read mark asks only for what is **new** past it —
+/// `{"since": "<node key>", "limit": n}` — and one with no mark asks for the
+/// newest `n`, exactly as before. Built as JSON, never spliced: the mark is the
+/// member's own node key and never a shape this code may assume.
+fn tail_ask(item: &Item) -> String {
+	match &item.since {
+		Some(since) => {
+			serde_json::json!({ "since": since, "limit": TAIL_MESSAGES }).to_string()
+		},
+		None => serde_json::json!({ "limit": TAIL_MESSAGES }).to_string(),
+	}
+}
+
+/// **The bubble's tail, taken from the room's answer** ([`tails`]): the
+/// transcript's own lines, and nothing else — a `since` ask answers with the
+/// messages after the member's mark, so no line already read can appear. An
+/// answer that holds no line **empties** the tail: the bubble falls back to its
+/// one sentence and carries no node, so it offers no read and no reply
+/// (`Notice::node` is then `None`). Only an answer does this; a read that
+/// failed never reaches here and keeps the row's own preview ([`chat_item`]).
+fn tail_of(item: &mut Item, transcript: &str) {
+	item.tail = tail_lines(transcript);
 }
 
 /// The lines a bubble shows, off `conversations/<id>`'s tail transcript: the
@@ -1455,6 +1622,7 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 					.map(str::to_owned),
 				media,
 				image: None,
+				face: None,
 			})
 		})
 		.collect()
@@ -1617,6 +1785,13 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		.and_then(|l| l.get("node"))
 		.and_then(Value::as_str)
 		.map(str::to_owned);
+	// **The member's own read mark** (`Summary::seen`, `Owned::seen_of`): the
+	// node their watermark has reached on this box, which [`tails`] asks the
+	// room past. Absent on a row from a box that holds no mark for them.
+	let since = row
+		.get("seen")
+		.and_then(Value::as_str)
+		.map(str::to_owned);
 	// The room's own people (`Summary::members`, with the member among them).
 	// Anyone else who can speak here is the box — it is in every room (§0) —
 	// and that is the one thing a sentence must not get backwards.
@@ -1652,6 +1827,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		// Overwritten by [`turned_unread`] for a room mid-spell; a row made by
 		// hand is the first of its own.
 		alert: true,
+		since,
 		// **The row's own newest line seeds the tail** (the same words the
 		// sidebar shows): so a room whose tail was not worth a request still
 		// shows what was said, and a later message in a spell **changes the
@@ -1665,6 +1841,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 				node,
 				media: None,
 				image: None,
+				face: None,
 			})
 			.into_iter()
 			.collect(),
@@ -1744,6 +1921,7 @@ pub fn newer(document: &str, running: &str, now: u64) -> Option<Item> {
 		by_box: false,
 		named: true,
 		alert: true,
+		since: None,
 		tail: Vec::new(),
 	})
 }
@@ -1843,6 +2021,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		}
 	}
@@ -1884,6 +2063,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		};
 		assert!(notify.offer(Kind::Conflict, vec![copy.clone()]));
@@ -1942,6 +2122,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		}]);
 		notify.flush(Kind::Conflict);
@@ -1964,6 +2145,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		};
 		notify.offer(Kind::Conflict, vec![
@@ -2124,6 +2306,14 @@ mod tests {
 		// about it to mark read, and a field that meant something for one kind
 		// and nothing for the rest would be a field a reader has to guess at.
 		assert_eq!(printed["node"], Value::Null);
+		// **…and no face either**: there is no speaker to be a face of, and the
+		// phone falls back to its own bundled default. The field is the record's
+		// even when it is null — a missing key reads the same as a null one.
+		assert!(
+			printed.get("face").is_some(),
+			"the record carries the field"
+		);
+		assert_eq!(printed["face"], Value::Null);
 		assert_eq!(printed["tail"], serde_json::json!([]));
 	}
 
@@ -2131,7 +2321,7 @@ mod tests {
 
 	/// One `Summary` row as the box answers it, unread at `updated = 1`.
 	fn chat_row(id: &str, title: &str, who: &str, people: &[&str]) -> Value {
-		chat_row_named(id, title, who, people, true)
+		chat_row_named(id, title, who, people, true, None)
 	}
 
 	/// The one line a row's `last` carries — the bubble's own newest words, and
@@ -2144,8 +2334,17 @@ mod tests {
 	const NODE: &str = "babab_dabab";
 
 	/// [`chat_row`] with the row's own word on whether `title` is a name
-	/// (`Summary::named`): `false` is a room whose title is its first line.
-	fn chat_row_named(id: &str, title: &str, who: &str, people: &[&str], named: bool) -> Value {
+	/// (`Summary::named`): `false` is a room whose title is its first line. `seen`
+	/// is the member's own read mark on the room (`Summary::seen`), `None` for a
+	/// box that holds none.
+	fn chat_row_named(
+		id: &str,
+		title: &str,
+		who: &str,
+		people: &[&str],
+		named: bool,
+		seen: Option<&str>,
+	) -> Value {
 		serde_json::json!({
 			"id": id,
 			"title": title,
@@ -2153,6 +2352,7 @@ mod tests {
 			"unread": true,
 			"updated": 1,
 			"members": people,
+			"seen": seen,
 			"last": { "author": who, "name": who, "preview": LINE, "at": 1, "node": NODE },
 		})
 	}
@@ -2164,7 +2364,13 @@ mod tests {
 	/// A room that wears no name: its `title` is the first thing said
 	/// (`conversation::view::title`).
 	fn chat_unnamed(id: &str, title: &str, who: &str, people: &[&str]) -> Item {
-		chat_item(&chat_row_named(id, title, who, people, false), id)
+		chat_item(&chat_row_named(id, title, who, people, false, None), id)
+	}
+
+	/// A room whose box holds the member's own read mark (`Summary::seen`): the
+	/// item a tail fetch asks past ([`tail_ask`]).
+	fn chat_marked(id: &str, title: &str, who: &str, people: &[&str], seen: &str) -> Item {
+		chat_item(&chat_row_named(id, title, who, people, true, Some(seen)), id)
 	}
 
 	/// A sidebar as the box answers it: these rooms, each unread at
@@ -2588,17 +2794,31 @@ mod tests {
 		assert_eq!(printed["node"], NODE);
 		assert_eq!(printed["room"], "Groceries");
 		assert_eq!(printed["who"], "anna");
+		// **The row's own preview names no picture**: the wake found none for
+		// this speaker, so the bubble and its one line carry `null` and the
+		// phone draws its bundled default face. The keys are the record's all the
+		// same: a missing one reads exactly like a null one.
+		assert!(
+			printed.get("face").is_some(),
+			"the record carries the field"
+		);
+		assert_eq!(printed["face"], Value::Null);
 		assert_eq!(printed["summary"], false);
 		// The row's own newest line seeds the tail, so even a room whose tail
 		// was not fetched has a `MessagingStyle` with something in it.
 		assert_eq!(printed["tail"].as_array().unwrap().len(), 1);
 		assert_eq!(printed["tail"][0]["who"], "anna");
 		assert_eq!(printed["tail"][0]["text"], LINE);
+		assert!(
+			printed["tail"][0].get("face").is_some(),
+			"each line carries it"
+		);
+		assert_eq!(printed["tail"][0]["face"], Value::Null);
 	}
 
 	/// **A bubble carries the room's tail** (`Notices.kt` folds it into a
-	/// `MessagingStyle`): each line's speaker, words, stamp and picture — and the
-	/// working `media` field never reaches the record.
+	/// `MessagingStyle`): each line's speaker, words, stamp, picture and face —
+	/// and the working `media` field never reaches the record.
 	#[test]
 	fn a_chat_record_carries_the_rooms_tail() {
 		let mut item = chat("c", "Groceries", "anna", &["me", "anna"]);
@@ -2610,6 +2830,7 @@ mod tests {
 				node: Some("kajad_dokot".to_owned()),
 				media: None,
 				image: None,
+				face: None,
 			},
 			Bubble {
 				who: "milo".to_owned(),
@@ -2618,18 +2839,27 @@ mod tests {
 				node: Some("bafab_zumiv".to_owned()),
 				media: Some("kajad_dokot".to_owned()),
 				image: Some("/blobs/x.bin".to_owned()),
+				face: Some("/blobs/face.bin".to_owned()),
 			},
 		];
 		let printed = chat_notice(&item).record();
 		assert_eq!(printed["tail"][0]["who"], "anna");
 		assert_eq!(printed["tail"][0]["text"], "did you get the milk?");
+		assert_eq!(printed["tail"][0]["face"], Value::Null, "anna has no face");
 		assert_eq!(printed["tail"][1]["at"], 6);
 		assert_eq!(printed["tail"][1]["image"], "/blobs/x.bin");
+		assert_eq!(
+			printed["tail"][1]["face"], "/blobs/face.bin",
+			"a line's own face is the record's, like its image"
+		);
 		assert!(printed["tail"][1].get("media").is_none());
 		// The working `node` never reaches a line either — it rides the record's
 		// own top-level field, and it is the **newest** line's.
 		assert!(printed["tail"][0].get("node").is_none());
 		assert_eq!(printed["node"], "bafab_zumiv");
+		// **The bubble's own face is its speaker's**: the newest line's, and the
+		// header `Notices.kt::conversation` gives the user person.
+		assert_eq!(printed["face"], "/blobs/face.bin");
 	}
 
 	/// **The tail is the room's last few lines** (`docs/notifications.md`,
@@ -2679,6 +2909,97 @@ mod tests {
 		assert!(tail_lines(r#"{"messages":[{"name":"x","content":" "}]}"#).is_empty());
 	}
 
+	/// **A room with a read mark asks only for what is new** (`notify::tails`,
+	/// `notify::tail_ask`): the fetch carries the member's own watermark as
+	/// `since`, so the box answers the displayed messages after it and never the
+	/// ones already read. A room the box holds no mark for asks for the newest
+	/// few, byte for byte what it asked before.
+	#[test]
+	fn a_room_with_a_read_mark_asks_only_for_what_is_new() {
+		let marked = chat_marked("c", "Groceries", "anna", &["me", "anna"], NODE);
+		let ask: Value = serde_json::from_str(&tail_ask(&marked)).expect("an ask is json");
+		assert_eq!(ask["since"], NODE, "the mark rides the ask");
+		assert_eq!(ask["limit"], TAIL_MESSAGES);
+		assert!(
+			ask.get("around").is_none(),
+			"a since read is the tail, not a centred page"
+		);
+
+		// No mark: today's ask, exactly.
+		let plain = chat("c", "Groceries", "anna", &["me", "anna"]);
+		assert_eq!(
+			serde_json::from_str::<Value>(&tail_ask(&plain)).unwrap(),
+			serde_json::json!({ "limit": TAIL_MESSAGES })
+		);
+
+		// The mark is somebody's node key, never a shape to splice: json quotes
+		// whatever it is.
+		let odd = Item {
+			since: Some("a\"b{}".to_owned()),
+			..marked
+		};
+		assert_eq!(
+			serde_json::from_str::<Value>(&tail_ask(&odd)).unwrap()["since"],
+			"a\"b{}"
+		);
+	}
+
+	/// **The row's own `seen` rides the item** (`Summary::seen`, `Item::since`):
+	/// the node the member's watermark has reached, and only that node. A row from
+	/// a box holding no mark reads `None`.
+	#[test]
+	fn a_chat_item_reads_the_members_own_read_mark() {
+		assert!(
+			chat("c", "Groceries", "anna", &["me", "anna"])
+				.since
+				.is_none(),
+			"no mark on the row, none on the item"
+		);
+		let marked = chat_marked("c", "Groceries", "anna", &["me", "anna"], NODE);
+		assert_eq!(marked.since.as_deref(), Some(NODE));
+	}
+
+	/// **A since answer leaves only the new lines** (`notify::tails`,
+	/// `notify::tail_of`): the read the box answers a `since` ask with holds the
+	/// messages after the mark, so the bubble can never show a line already read —
+	/// and a read that found **nothing new** empties the tail rather than keeping
+	/// the row's seeded preview, so the bubble falls back to its one sentence and
+	/// offers no read or reply (`Notice::node` is then `None`).
+	#[test]
+	fn a_since_answer_leaves_only_the_new_lines() {
+		// A room whose row seeded an already-read line, and the box's answer of
+		// what is new past the mark.
+		let mut item = chat("c", "Groceries", "anna", &["me", "anna"]);
+		assert_eq!(item.tail.len(), 1, "the row's own preview seeded a line");
+		let answer = serde_json::json!({
+			"messages": [
+				{"name": "anna", "content": "did you get the milk?", "at": 5,
+					"node": "kajad_dokot"},
+				{"name": "milo", "content": "got it", "at": 6, "node": "bafab_zumiv"},
+			]
+		})
+		.to_string();
+		tail_of(&mut item, &answer);
+		assert_eq!(
+			item.tail.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+			["did you get the milk?", "got it"],
+			"only the new lines, oldest first"
+		);
+		assert!(
+			item.tail.iter().all(|b| b.text != LINE),
+			"never the preview the member had already read"
+		);
+
+		// Nothing new after the mark: the tail empties, and the bubble is its one
+		// sentence with no node to mark or reply to.
+		let mut quiet = chat("c", "Groceries", "anna", &["me", "anna"]);
+		tail_of(&mut quiet, &serde_json::json!({ "messages": [] }).to_string());
+		assert!(quiet.tail.is_empty(), "the seeded preview is gone, not kept");
+		let notice = chat_notice(&quiet);
+		assert_eq!(notice.node, None, "nothing drawn, nothing to mark");
+		assert_eq!(notice.body, None, "the sentence stands alone");
+	}
+
 	/// **The last room read takes the group's header down** (`Notify::withdraw`):
 	/// a summary with nothing behind it is a bubble about nothing.
 	#[test]
@@ -2700,6 +3021,66 @@ mod tests {
 		assert!(header.summary);
 	}
 
+	/// **`forget` ends a room's spell now, and knows what else that takes down**
+	/// (`crate::wake::mark_seen`, `crate::wake::reply`): the room's announcements
+	/// leave the told-set without waiting for the next look, and the group's
+	/// header comes down **only when that room was the last one announced** —
+	/// *the header stands iff a room does* (`Notify::withdraw`).
+	#[test]
+	fn forgetting_a_room_takes_the_header_only_when_it_was_the_last() {
+		let (notify, _) =
+			announced(&sidebar(&[("babab_dabab", true), ("dabab_babab", true)]));
+		// One of two rooms announced: the room's bubble's own id is the whole
+		// answer, and the header stays for the room still standing.
+		assert_eq!(notify.forget("babab_dabab"), Vec::<String>::new());
+		// The spell really ended now, not on the next look: the same stamp is
+		// news again and buzzes.
+		let again = notify.chat_look(&sidebar(&[("babab_dabab", true)]));
+		assert!(
+			again
+				.risen
+				.iter()
+				.any(|i| i.key == "babab_dabab:1" && i.alert),
+			"the forgotten room is news again, now"
+		);
+		// The last room announced: the header must come down with it, or it
+		// would stand in the shade with nothing behind it.
+		assert_eq!(notify.forget("dabab_babab"), vec![SUMMARY_ID.to_owned()]);
+		// A room nobody announced takes nothing down — no header of its own to
+		// clear, and never another room's.
+		assert_eq!(notify.forget("nothing"), Vec::<String>::new());
+	}
+
+	/// **The forget is kept on disk**, so the action that ends a spell survives a
+	/// process started cold by it: the told-set lives beside the family's journal
+	/// (`Shell::notices`), and a second reader sees the room gone
+	/// ([`Told::save`]).
+	#[test]
+	fn forgetting_a_room_is_kept_on_disk() {
+		let path = std::env::temp_dir()
+			.join(format!("talebox_forget_{}", std::process::id()))
+			.join("notices.json");
+		std::fs::remove_dir_all(path.parent().unwrap()).ok();
+		let mut told = Told::open(Some(path.clone()));
+		assert!(told.mark("chats:c:5"));
+		told.save();
+		let notify = Notify::new(Box::new(Quiet));
+		notify.point_at(Some(path.clone()));
+		assert_eq!(notify.forget("c"), vec![SUMMARY_ID.to_owned()]);
+		// A process that comes back to the same file, cold, sees the spell ended.
+		assert!(Told::open(Some(path.clone())).chat_watermarks().is_empty());
+		std::fs::remove_dir_all(path.parent().unwrap()).ok();
+	}
+
+	/// **No rooms is no header** ([`compose`]): the chat group's header exists to
+	/// summarise a room, so an empty chat row composes nothing at all — the same
+	/// rule `Notify::withdraw` reads in the other direction, and the one a
+	/// re-post after a clear would otherwise break.
+	#[test]
+	fn no_rooms_is_no_header() {
+		assert!(compose(Kind::Chats, &[]).is_empty());
+	}
+
 	/// **A bubble coming down is a record of its own** (`Notices.kt::say`): no
 	/// title, nothing to click, and the room's own id to cancel.
 	#[test]
@@ -2713,8 +3094,14 @@ mod tests {
 		assert_eq!(printed["path"], "");
 		assert_eq!(printed["room"], Value::Null);
 		assert_eq!(printed["who"], Value::Null);
-		// A bubble coming down carries nothing new, so there is nothing to mark.
+		// A bubble coming down carries nothing new, so there is nothing to mark
+		// and no face to show — but both fields are still the record's.
 		assert_eq!(printed["node"], Value::Null);
+		assert!(
+			printed.get("face").is_some(),
+			"the record carries the field"
+		);
+		assert_eq!(printed["face"], Value::Null);
 		assert_eq!(printed["tail"], serde_json::json!([]));
 		assert_eq!(printed["clear"], true);
 		assert_eq!(printed["alert"], false);
@@ -2740,6 +3127,44 @@ mod tests {
 		assert_eq!(rooms[1].record()["node"], Value::Null, "a header is no room");
 		assert_eq!(Notice::clearing("c").record()["node"], Value::Null);
 		assert_eq!(Notice::clearing_summary().record()["node"], Value::Null);
+		// A face belongs to a room's speaker, so it appears where the node does
+		// and nowhere else: a header and a clear fall back to the phone's
+		// bundled default.
+		for printed in [
+			rooms[1].record(),
+			Notice::clearing("c").record(),
+			Notice::clearing_summary().record(),
+		] {
+			assert!(
+				printed.get("face").is_some(),
+				"the record carries the field"
+			);
+			assert_eq!(printed["face"], Value::Null, "no room, no face");
+		}
+	}
+
+	/// **The roster names a face or none** ([`faces`], [`roster`]): a `/auth/fed`
+	/// answer's `members` become `user -> photo id` for the speakers a bubble may
+	/// wear, and a member with no photo — or a body that isn't this shape at all —
+	/// names nobody, so the phone draws its bundled default rather than a broken
+	/// face.
+	#[test]
+	fn the_roster_names_a_face_or_none() {
+		let body = serde_json::json!({
+			"members": [
+				{"user": "anna", "photo": "kajad_dokot"},
+				{"user": "milo"},
+				{"user": "lyra", "photo": Value::Null},
+			]
+		})
+		.to_string();
+		let roster = faces(body.as_bytes());
+		assert_eq!(roster.get("anna").map(String::as_str), Some("kajad_dokot"));
+		assert_eq!(roster.get("milo"), None, "no photo, no face");
+		assert_eq!(roster.get("lyra"), None, "an explicit null is no photo");
+		// A body that isn't the roster, or isn't json at all, is no roster.
+		assert!(faces(br#"{"people": []}"#).is_empty());
+		assert!(faces(b"not json").is_empty());
 	}
 
 	/// **A withdrawal is not speaking, and no platform gates it**

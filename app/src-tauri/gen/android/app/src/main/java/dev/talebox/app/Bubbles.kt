@@ -25,8 +25,14 @@ import java.util.concurrent.Executors
  *
  * **A read** also takes this device's bubble down here, at once, under the same
  * hashed id `Notices.say` posted it with — the shade is this device's own, and
- * the next look would take it down anyway. **A reply does not**: a reply is not
- * a read, and the room is still unread until the member opens it.
+ * the next look would take it down anyway. **A reply takes its bubble down
+ * too**, once the write has returned: a reply bubble is posted with
+ * `LIFETIME_EXTENDED_BY_DIRECT_REPLY`, so the shade keeps it spinning until
+ * the app updates or cancels it, and the write is finished with it either way.
+ * Replying is reading (the owner's rule: *when looked at all the bubbles from
+ * all devices should go away*), so a reply the core took also ends the room's
+ * spell, and the group's header comes down with it when it was the last one
+ * (`wake::answer`'s `clear`).
  *
  * Empty extras are nothing to do — a broadcast with no bubble is not a crash —
  * and a blank reply is nothing at all: the member may simply have swiped the
@@ -66,12 +72,18 @@ class Bubbles : BroadcastReceiver() {
       // there is no stale-service case to hand a second one to.
       work.execute {
         try {
-          // `""` is the core's own yes — the read landed — and anything else is
-          // the reason it didn't. A read that went nowhere is not an error for
-          // the member: the next look is the truth.
-          val why = Wake.seen(app.dataDir.absolutePath, bubble, node)
-          if (why.isEmpty()) Log.i(TAG, "Bubble: the room is read.")
-          else Log.d(TAG, "Bubble: the read went nowhere: $why")
+          // The door's answer (`wake::answer`): `why` is empty when the read
+          // landed and the reason otherwise, and `clear` names what else must
+          // come down — the group's header, when this room was the last one
+          // announced (replying and reading are the same act there). A read
+          // that went nowhere is not an error for the member: the next look is
+          // the truth.
+          val a = Notices.answer(Wake.seen(app.dataDir.absolutePath, bubble, node))
+          if (a.why.isEmpty()) Log.i(TAG, "Bubble: the room is read.")
+          else Log.d(TAG, "Bubble: the read went nowhere: ${a.why}")
+          for (id in a.clear) {
+            NotificationManagerCompat.from(app).cancel(id.hashCode())
+          }
         } catch (err: Throwable) {
           Log.d(TAG, "The bubble went nowhere: $err")
         } finally {
@@ -98,10 +110,12 @@ class Bubbles : BroadcastReceiver() {
       ?.toString()
       ?.trim()
     val bubble = intent.getStringExtra(Notices.EXTRA_BUBBLE)
+    // The node the bubble drew: a reply is a read too, so the core marks the
+    // room read to it after the message lands (`wake::reply`). A reply intent
+    // from an older build carries none, and the member's words still go.
+    val node = intent.getStringExtra(Notices.EXTRA_NODE) ?: ""
     if (text.isNullOrEmpty() || bubble.isNullOrEmpty()) return
     val app = context.applicationContext
-    // **A reply is not a read**: this device's bubble stays up — the room is
-    // still unread until the member opens it — so nothing is cancelled here.
     Log.i(TAG, "Bubble: reply; sending.")
     // The same second belt as a read: the POST is not a few milliseconds, and
     // the phone may be asleep.
@@ -112,17 +126,28 @@ class Bubbles : BroadcastReceiver() {
     try {
       work.execute {
         try {
-          // `""` when the reply landed **or is queued** (a durable queue is not
-          // a failure); anything else is the reason it could not even be queued.
-          val why = Wake.reply(app.dataDir.absolutePath, bubble, text)
-          if (why.isEmpty()) Log.i(TAG, "Bubble: the reply is on its way.")
-          else {
+          // **The write is finished with the bubble.** It was posted with
+          // `LIFETIME_EXTENDED_BY_DIRECT_REPLY`, so the shade keeps it spinning
+          // until the app updates or cancels it — cancel it here, success or
+          // hard failure alike, or it says "sending" forever. `why` is empty
+          // when the reply landed **or is queued** (a durable queue is not a
+          // failure); `clear` names the ids to take down besides it.
+          val a =
+            Notices.answer(Wake.reply(app.dataDir.absolutePath, bubble, node, text))
+          NotificationManagerCompat.from(app).cancel(bubble.hashCode())
+          if (a.why.isEmpty()) {
+            Log.i(TAG, "Bubble: the reply is on its way.")
+            for (id in a.clear) {
+              NotificationManagerCompat.from(app).cancel(id.hashCode())
+            }
+          } else {
             // **The words the member typed must not vanish silently** — so the
             // reason Rust answered becomes a bubble of this device's own.
-            Log.i(TAG, "Bubble: the reply went nowhere: $why")
-            Notices.failed(app, why)
+            Log.i(TAG, "Bubble: the reply went nowhere: ${a.why}")
+            Notices.failed(app, a.why)
           }
         } catch (err: Throwable) {
+          NotificationManagerCompat.from(app).cancel(bubble.hashCode())
           Log.i(TAG, "Bubble: the reply could not be queued: $err")
           Notices.failed(app, err.message ?: "the reply could not be queued")
         } finally {
@@ -131,6 +156,7 @@ class Bubbles : BroadcastReceiver() {
         }
       }
     } catch (err: Throwable) {
+      NotificationManagerCompat.from(app).cancel(bubble.hashCode())
       if (lock != null && lock.isHeld) lock.release()
       pending.finish()
       Log.i(TAG, "Bubble: the reply could not be queued: $err")

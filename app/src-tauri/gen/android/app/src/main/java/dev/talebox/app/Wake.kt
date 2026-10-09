@@ -52,24 +52,29 @@ object Wake {
    * record's own id and `node` the newest line the bubble drew; the core
    * derives the room from the id, so nothing here composes or parses one.
    *
-   * Answers `""` when the node took the mark, or the reason it didn't —
-   * `Bubbles` logs it, because a bubble tap has no other witness. Blocks
-   * for as long as the write takes. Never call it on the main thread.
+   * Answers the door's own JSON object (`wake::answer`): `why` is `""` when
+   * the node took the mark, or the reason it didn't — `Bubbles` logs it,
+   * because a bubble tap has no other witness — and `clear` is the record ids
+   * to take down besides the bubble (the group's header, when this room was
+   * the last one announced). Blocks for as long as the write takes. Never
+   * call it on the main thread.
    */
   @JvmStatic external fun seen(data: String, bubble: String, node: String): String
 
   /**
    * **A room was answered from its bubble** — the bubble's `Reply`, and the
-   * same plain message the UI sends. `bubble` is the record's own id and the
-   * room is derived from it in the core; `text` is the member's typed words,
-   * which Rust queues durably before it tries the wire (`wake::reply`), so a
-   * reply typed with no signal still lands on the next `Online`. Nothing here
-   * composes a room or a sentence.
+   * same plain message the UI sends. `bubble` is the record's own id, `node`
+   * the newest line the bubble drew, and the room is derived from the id in
+   * the core; `text` is the member's typed words, which Rust queues durably
+   * before it tries the wire (`wake::reply`), so a reply typed with no signal
+   * still lands on the next `Online`. Nothing here composes a room or a
+   * sentence.
    *
-   * Answers `""` when the reply landed or is queued (a durable queue is not a
-   * failure), or the reason it could not even be queued — `Bubbles` logs it and
-   * posts it back at the member. Blocks for as long as the write takes. Never
-   * call it on the main thread.
+   * Answers the door's own JSON object (`wake::answer`): `why` is `""` when
+   * the reply landed or is queued (a durable queue is not a failure), or the
+   * reason it could not even be queued — `Bubbles` logs it and posts it back at
+   * the member — and `clear` is the record ids to take down. Blocks for as long
+   * as the write takes. Never call it on the main thread.
    */
-  @JvmStatic external fun reply(data: String, bubble: String, text: String): String
+  @JvmStatic external fun reply(data: String, bubble: String, node: String, text: String): String
 }

@@ -46,6 +46,29 @@ showing on the lock screen through the FileProvider content URI — which is
 the one thing that may simply not render if SystemUI will not read the grant,
 and the fallback is a line with no image rather than a broken one.
 
+**The sender's face (2026-10-09).** A conversation bubble now wears **one**
+face — the sender's — instead of the letter chip Android invents for a
+`Person` with no icon, and no second app glyph stands beside it (the status
+bar's `ic_notice` mark is unchanged). What a desk asserts is the shape: every
+`Person` carries an icon from the record's `face` or the bundled
+`res/drawable/ic_face.xml`, the style's user person is the record's own `who`,
+and the Kotlin dials no URL (`app/src/doorbell.test.js`). A phone owes:
+
+- **With a room whose speaker has a profile picture**: pull the shade down and
+look at the chat bubble's one face — it is the speaker's photo, not a letter
+chip. **Tap nothing else and look beside it**: no second app glyph stands next
+to the face (the status bar's `ic_notice` mark is the only other mark).
+- **With a speaker who has no picture** (or a box that would not answer the
+roster): the same bubble wears our neutral avatar — the same one every time,
+and readable in both light and dark mode.
+- **Tap the bubble to expand it**: every tail line wears **its own sender's**
+face — the photo where that sender has one, the default where not — never one
+face for the whole room.
+- A speaker's photo rides the **same FileProvider content URI** an image does;
+if faces render blank while message images render, the grant is the suspect,
+and a picture that would not load is a line with the default face rather than a
+broken one.
+
 **Reading a room from its bubble (2026-10-08).** A room's bubble now carries
 one action, `Mark as read` (`@string/notice_read`, `res/drawable/ic_read.xml`),
 and what a desk asserts is the shape — the action on a room's bubble and never
@@ -84,8 +107,9 @@ phone owes:
   standing behind it; neither appears on the group's header or on a shared,
   conflict or update bubble.
 - **Tap Reply and type**: the words land in the room as the member — visible on
-  this phone and on the member's other devices — and **the room's bubble stays
-  up** (a reply is not a read; the dot clears only when the room is opened).
+  this phone and on the member's other devices — and **the room's bubble goes,
+  and its shade spinner stops with it** (a reply finishes what its bubble
+  started). Replying is reading, so the room's dot clears too.
 - The same reply with the app **killed**: the broadcast starts the process on its
   own, and logcat reads `Bubble: reply; sending.` then
   `Bubble: the reply is on its way.` (`adb logcat -s Talebox`).
@@ -103,6 +127,30 @@ phone owes:
   device must not keep.
 - A **blank** reply (the input swiped away) does nothing at all: no message, no
   bubble, no crash.
+
+**The spinner and the header (2026-10-09).** A reply bubble is posted with
+`LIFETIME_EXTENDED_BY_DIRECT_REPLY`, so Android's shade keeps it spinning
+until the app updates or cancels it; the receiver now cancels it once the
+write has returned, and the group's header comes down with the room when that
+room was the last one announced (the told-set is Rust's —
+`wake::answer`'s `clear`). What a desk asserts is the shape
+(`app/src/doorbell.test.js`, and `wake::answer`/`Notify::forget`'s own Rust
+cells); a phone owes these exact taps:
+
+- **Reply to a room, then watch the bubble**: the shade's spinner stops and the
+  room's bubble goes — success or hard failure alike. If it says "sending"
+  forever, the cancel did not run.
+- **Reply to the last room up**: the group's header (`talebox-chats-summary`)
+  comes down with the room's bubble, so nothing is left standing in the shade.
+- **Reply and look at the desktop** (and at the member's other devices): the
+  room's dot is gone — replying marked it read on the box too. If the other
+  devices keep the dot, the `POST /seen` after the reply did not land.
+- **Reply with the device unable to queue it at all** (no family chosen): the
+  room's bubble still comes down, and the follow-up bubble under
+  `@string/notice_reply_failed` posts with Rust's own reason.
+- **Mark as read on the last room's bubble**: the room's bubble goes **and the
+  group's header comes down too** — no header standing over no room. The same
+  tap with the app killed reads `Bubble: the room is read.` in logcat.
 
 ## Verified fine (don't re-chase)
 

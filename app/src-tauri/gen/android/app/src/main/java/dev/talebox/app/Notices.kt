@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.FileProvider
+import androidx.core.graphics.drawable.IconCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -29,7 +30,8 @@ import java.io.File
  * this reads them: `group` is the kind a bubble compresses with, `room` and
  * `tail` are the conversation a chat bubble expands into, `summary` is the
  * group's own header, `image` is a picture the wake already fetched to disk,
- * and `node` is the newest line a room's bubble drew — the one field that gates
+ * `face` is a sender's picture for a `Person` to wear, and `node` is the newest
+ * line a room's bubble drew — the one field that gates
  * both of its actions, `Reply` and `Mark as read` (`Bubbles`). Not one of those
  * is a sentence — the sentences still arrive made.
  */
@@ -89,6 +91,39 @@ object Notices {
    * them apart would go looking in the wrong place.
    */
   data class Said(val notices: Int, val posted: Int)
+
+  /**
+   * **What a bubble action's door answered** (`wake::answer`): `why` is `""`
+   * when the act landed, or the reason it didn't, and `clear` is the record ids
+   * this device must cancel as a consequence of it (the chat group's header,
+   * when the room was the last one announced).
+   */
+  data class Answer(val why: String, val clear: List<String>)
+
+  /**
+   * Reads a door's answer (`Wake.seen`, `Wake.reply`). The two field names are
+   * the record's own — this parses its own door, it does not compose a
+   * sentence. A null, blank or garbled answer is a failure with a reason of its
+   * own: never a crash, and never a silent success a spinning shade would
+   * trust.
+   */
+  fun answer(raw: String?): Answer {
+    if (raw.isNullOrBlank()) return Answer("the door said nothing", emptyList())
+    return try {
+      val row = JSONObject(raw)
+      val clear = row.optJSONArray("clear")
+      Answer(
+        row.optString("why"),
+        if (clear == null) {
+          emptyList()
+        } else {
+          (0 until clear.length()).map { clear.optString(it) }.filter { it.isNotEmpty() }
+        },
+      )
+    } catch (err: Throwable) {
+      Answer("the door's answer made no sense", emptyList())
+    }
+  }
 
   /**
    * Says everything one pass composed, and answers how it went. Anything
@@ -185,7 +220,7 @@ object Notices {
     val node = word(row, "node")
     if (node.isNotEmpty()) {
       val bubbleId = row.optString("id", CHANNEL)
-      bubble.addAction(reply(context, bubbleId, id))
+      bubble.addAction(reply(context, bubbleId, node, id))
       bubble.addAction(
         NotificationCompat.Action(
           R.drawable.ic_read,
@@ -211,32 +246,42 @@ object Notices {
    * conversation title. Every word was written on the other side of the door;
    * this only places it in the style.
    *
-   * The sender is the message's `Person` — its name, and no picture: the app
-   * keeps no avatar to hand, and inventing one is a pipeline this round did
-   * not build (`docs/notifications.md`, "The phone").
+   * The sender is the message's `Person` — its name and, this round, its face:
+   * the sender's own picture where the record points at one, our bundled
+   * neutral default otherwise. **Every `Person` here wears a face**
+   * (`notify::Bubble::face`, `notify::Notice::face`): an iconless `Person` is
+   * the letter chip Android invents, and none is left — the bubble's one face
+   * is the sender's, in the header.
    */
   private fun conversation(
     context: Context,
     row: JSONObject,
     tail: JSONArray,
   ): NotificationCompat.Style {
-    // **The user person needs a name** — androidx refuses one without
-    // ("User's name must not be empty", `NotificationCompat.MessagingStyle`),
-    // and a nameless person threw the whole wake away. The record names the
-    // speakers and never the member, so the app names itself here: the marker
-    // this reader's own messages would carry, not a word invented for a
-    // person. The member's own name belongs in the record and is not there
-    // yet (`docs/notifications.md`, "The phone").
-    val me = context.getString(R.string.app_name)
-    val style = NotificationCompat.MessagingStyle(Person.Builder().setName(me).build())
+    // **The user person is the bubble's own speaker** (`notify::Notice::who`),
+    // wearing the speaker's own face (`notify::Notice::face`), or the bundled
+    // default. androidx refuses an empty name ("User's name must not be empty",
+    // `NotificationCompat.MessagingStyle`), so a record that named nobody — an
+    // older row, or a room no one has spoken in — falls back to the app's own
+    // name rather than throwing the whole wake away. The app's glyph is not
+    // shown beside the face: the sender's is the bubble's one face, here in the
+    // header.
+    val speaker = word(row, "who")
+    val me = if (speaker.isEmpty()) context.getString(R.string.app_name) else speaker
+    val style = NotificationCompat.MessagingStyle(Person.Builder().setName(me)
+      .setIcon(face(context, word(row, "face"))).build())
     val room = word(row, "room")
     if (room.isNotEmpty()) style.setConversationTitle(room)
     for (i in 0 until tail.length()) {
       val line = tail.optJSONObject(i) ?: continue
       val text = line.optString("text")
       if (text.isEmpty()) continue
+      // **Each line keeps its own sender and its own face** (`notify::Bubble`):
+      // a line with no `who` is the `null` person androidx accepts inside a
+      // message, and never an invented sender.
       val who = word(line, "who")
-      val person = if (who.isEmpty()) null else Person.Builder().setName(who).build()
+      val person = if (who.isEmpty()) null else Person.Builder().setName(who)
+        .setIcon(face(context, word(line, "face"))).build()
       // The view stamps a message in unix seconds; the shade wants millis.
       val at = line.optLong("at", 0L)
       val message = NotificationCompat.MessagingStyle.Message(
@@ -266,6 +311,22 @@ object Notices {
       "${context.packageName}.fileprovider",
       File(path),
     )
+  }
+
+  /**
+   * **A person's face** (`notify::Bubble::face`, `notify::Notice::face`): the
+   * sender's own picture where the record points at one on this disk — the same
+   * content URI a message image rides (`picture`) — and our bundled neutral
+   * default otherwise (`res/drawable/ic_face.xml`). **Every `Person` this app
+   * builds wears one**: an iconless `Person` is the letter chip Android invents,
+   * which is the thing this round removes.
+   */
+  private fun face(context: Context, path: String): IconCompat {
+    return if (path.isNotEmpty()) {
+      IconCompat.createWithContentUri(picture(context, path))
+    } else {
+      IconCompat.createWithResource(context, R.drawable.ic_face)
+    }
   }
 
   /**
@@ -302,16 +363,23 @@ object Notices {
    * aimed at the same receiver ([`Bubbles`]) under `ACTION_REPLY`. **The
    * `FLAG_MUTABLE` is load-bearing** — Android 12+ only attaches a `RemoteInput`'s
    * results to a mutable `PendingIntent`, and an immutable one drops the typed
-   * words with no error. Only the record's own `id` rides it: the room and the
-   * sentence are the core's (`wake::reply`), and the label is a resource.
+   * words with no error. The record's own `id` and the node it drew ride it:
+   * replying is reading, so the node is what the reply marks the room read to
+   * (`wake::reply`), and the room and the sentence stay the core's.
    */
-  private fun reply(context: Context, bubble: String, id: Int): NotificationCompat.Action {
+  private fun reply(
+    context: Context,
+    bubble: String,
+    node: String,
+    id: Int,
+  ): NotificationCompat.Action {
     val input = RemoteInput.Builder(Bubbles.KEY_REPLY)
       .setLabel(context.getString(R.string.notice_reply))
       .build()
     val intent = Intent(context, Bubbles::class.java)
       .setAction(Bubbles.ACTION_REPLY)
       .putExtra(EXTRA_BUBBLE, bubble)
+      .putExtra(EXTRA_NODE, node)
     val pending = PendingIntent.getBroadcast(
       context,
       id,

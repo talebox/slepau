@@ -317,7 +317,11 @@ pub async fn reply(data: PathBuf, bubble: String, node: String, text: String) ->
 			// withdraw too. Best-effort — the local forget below is what takes
 			// this device's bubble down, and a read that went nowhere is a
 			// silence the next look heals.
-			if let Err(why) = post_seen(&shell, room, &node).await {
+			// A reply intent from an older build carries no node — nothing to mark,
+			// and the local forget below still ends the spell.
+			if !node.is_empty()
+				&& let Err(why) = post_seen(&shell, room, &node).await
+			{
 				info!("Reply: the read after it wouldn't land: {why}");
 			}
 			answer("", crate::notify::budget(&shell).forget(room))
@@ -413,7 +417,6 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	} else {
 		crate::notify::tails(&shell, rooms.risen).await
 	};
-	said.extend(budget(&notify, Kind::Chats, risen, in_front));
 	// **The withdrawal comes before the rise**, and it must: a pass that rises
 	// one room and withdraws another would otherwise deliver the summary's
 	// clear *after* posting a fresh summary — cancelling a header whose child
@@ -424,6 +427,7 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	// read must say so even when it finds the app in front: nothing is posted,
 	// and the rooms' bubbles are cancelled wherever they stand.
 	said.extend(notify.withdraw(&rooms.read));
+	said.extend(budget(&notify, Kind::Chats, risen, in_front));
 	// No wake is ever spent on a release, but a phone that is awake anyway
 	// may as well ask (docs/notifications.md).
 	let release = crate::notify::update_item(&shell).await;

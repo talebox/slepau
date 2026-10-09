@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>arms — pre-bytes box of reservation arms</title>
+		<style>
+			html { font-size: 16px; }
+			html, body { margin: 0; background: #0e141a; color: #dfe7ee; font-family: ui-monospace, Menlo, Consolas, monospace; }
+			#column { width: 768px; max-width: 100%; margin: 0 auto; box-sizing: border-box; padding: 0 0 12px; }
+			.lab { height: 15px; font-size: 12px; line-height: 1.25; color: #ffdf5f; white-space: nowrap; }
+			.msg { display: flex; flex-direction: column; gap: 0.35rem; align-items: stretch; }
+			.band { display: flex; flex-direction: column; gap: 0.35rem; max-width: 75%; min-width: 0; position: relative; }
+			.band-wrap { min-width: 0; }
+			.media { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+			.tile.one { align-self: flex-start; max-width: 100%; background: none; border: 0; padding: 0; cursor: pointer; line-height: 0; }
+			.tile.one img { display: block; border-radius: 0.4rem; }
+		</style>
+	</head>
+	<body>
+		<div id="column"><div id="label">arms</div><div id="stage"></div></div>
+		<script>
+			const CAPS = "max-width: 100%; max-height: 22rem;"
+			// each arm: how the box is reserved before bytes (name shown, then the rule)
+			const ARMS = [
+				{ id: "w-ratio",    css: `${CAPS} width: auto; height: auto`, style: (w, h) => `width: ${w}px; aspect-ratio: auto ${w} / ${h}` },
+				{ id: "ratio",      css: `${CAPS} width: auto; height: auto`, style: (w, h) => `aspect-ratio: auto ${w} / ${h}` },
+				{ id: "attrs",      css: `${CAPS} width: auto; height: auto`, attrs: true },
+				{ id: "attrs-cls",  css: `${CAPS} height: auto`, attrs: true },
+				{ id: "attrs-bare", css: `${CAPS}`, attrs: true },
+				{ id: "h-ratio",    css: `${CAPS} width: auto; height: auto`, style: (w, h) => `height: ${h}px; aspect-ratio: auto ${w} / ${h}` },
+				{ id: "h-min",      css: `${CAPS} width: auto; height: auto`, style: (w, h) => `height: min(${h}px, 22rem); aspect-ratio: auto ${w} / ${h}` },
+				{ id: "w-min",      css: `${CAPS} width: auto; height: auto`, style: (w, h) => `width: min(${w}px, 100%); aspect-ratio: auto ${w} / ${h}` },
+				{ id: "w-cap",      css: `${CAPS} width: auto; height: auto`, style: (w, h) => `width: min(${w}px, 100%, calc(22rem * ${w} / ${h})); aspect-ratio: auto ${w} / ${h}` },
+				{ id: "w-cap2",     css: `${CAPS} width: auto; height: auto`, style: (w, h) => `width: min(${w}px, 100%, calc(22rem * ${w} / ${h})); aspect-ratio: auto ${w} / ${h}; max-height: 22rem` },
+				{ id: "w-capnc",    css: `${CAPS} width: auto; height: auto`, style: (w, h) => `width: min(${w}px, calc(22rem * ${w} / ${h})); aspect-ratio: auto ${w} / ${h}` },
+				{ id: "h-ratio-cw", css: `${CAPS} width: auto`, style: (w, h) => `height: min(${h}px, 22rem); aspect-ratio: auto ${w} / ${h}` },
+			]
+			window.__arms = ARMS
+			window.__arm = (cfg) => {
+				document.getElementById("column").style.width = (cfg.col || 768) + "px"
+				const stage = document.getElementById("stage")
+				stage.innerHTML = ""
+				ARMS.forEach((arm, i) => {
+					const msg = document.createElement("div")
+					msg.className = "msg"
+					msg.id = "arm" + i
+					const lab = document.createElement("div")
+					lab.className = "lab"
+					lab.textContent = `${arm.id} ${cfg.w}x${cfg.h} ${cfg.shape || "assistant"} col=${cfg.col || 768}`
+					const st = document.createElement("style")
+					st.textContent = `#arm${i} .tile.one img { ${arm.css} }`
+					const media = document.createElement("div")
+					media.className = "media"
+					const tile = document.createElement("button")
+					tile.className = "tile one"
+					const img = document.createElement("img")
+					img.alt = ""
+					if (arm.style) img.setAttribute("style", arm.style(cfg.w, cfg.h))
+					if (arm.attrs) { img.setAttribute("width", cfg.w); img.setAttribute("height", cfg.h) }
+					if (cfg.src) img.src = cfg.src
+					tile.append(img)
+					media.append(tile)
+					if (cfg.shape === "user") {
+						const band = document.createElement("div"); band.className = "band"
+						const wrap = document.createElement("div"); wrap.className = "band-wrap"
+						wrap.append(media); band.append(wrap); msg.append(st, lab, band)
+					} else { msg.append(st, lab, media) }
+					stage.append(msg)
+				})
+			}
+			window.__read = () => {
+				return ARMS.map((arm, i) => {
+					const media = document.querySelector(`#arm${i} .media`)
+					const m = media.getBoundingClientRect()
+					const img = document.querySelector(`#arm${i} img`)
+					const r = img.getBoundingClientRect()
+					const c = getComputedStyle(img)
+					return { id: arm.id, w: +r.width.toFixed(1), h: +r.height.toFixed(1), nat: img.naturalWidth + "x" + img.naturalHeight, css_w: c.width, css_h: c.height, ar: c.aspectRatio, media_w: +m.width.toFixed(1) }
+				})
+			}
+		</script>
+	</body>
+</html>

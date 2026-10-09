@@ -1,0 +1,19 @@
+tavla: the reserved box is the fitted box, so a picture's first paint is its last
+
+The one-picture tile reserved `width: <w>px` from the record's own shape. On
+Chromium's specified-size path `max-width` and `max-height` clamp
+independently — the clamp cannot travel through the ratio — so a 1125x2436
+portrait reserved the full column (768x352), and the picture snapped to its
+fitted 162.5x351.9 the frame the bytes landed.
+
+`lib/sizes.js::reserve_style` now takes the box's own height cap and reserves
+`width: min(<w>px, calc(<cap> * <w> / <h>))` — the fitted width, the cap
+carried back through the ratio — with `aspect-ratio: auto <w> / <h>` beside
+it. `MediaBand.svelte` hands it the sheet's `TILE_CAP` (`22rem`, the same
+`max-height` the box wears; a cell holds the two spellings together). A box
+with no height cap (`.md img`, `lib/inline_sizes.js`) omits the cap and keeps
+today's rule.
+
+The frame probe (`probe_fix.mjs`, the same CDP rig as `.mush/scratch/picbox/
+report.md`) shows every frame from insert to settle at the fitted box — a cold
+portrait's `f00` is 162.6x351.9 with natural=0x0 — and no scenario flashes.

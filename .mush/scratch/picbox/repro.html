@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>picbox — the one-picture tile of MediaBand.svelte</title>
+		<!--
+			The tile exactly as `web/apps/tavla/MediaBand.svelte` draws it, and the
+			CSS exactly as that file's <style> block spells it (`.tile.one` and
+			`.tile.one img`), inside the widths the real chat gives it:
+			`index.scss`'s `$column: 48rem` (768px) for the transcript column, and
+			`.band { max-width: 75% }` for a person's message.
+
+			The page owns no clock: `__arm(cfg)` resets, `__step()` advances exactly
+			one frame (this frame's mutation, one rAF, then a layout read), so the
+			Node side can screenshot a state that is stable and know exactly which
+			frame it is looking at.
+		-->
+		<style>
+			/* The app's own root size, so `22rem` is the 352px `MediaBand.svelte`
+			   means. The label's 12px is the label's business. */
+			html {
+				font-size: 16px;
+			}
+			html,
+			body {
+				margin: 0;
+				background: #0e141a;
+				color: #dfe7ee;
+				font-family: ui-monospace, Menlo, Consolas, monospace;
+			}
+			#column {
+				width: 768px;
+				max-width: 100%;
+				margin: 0 auto;
+				box-sizing: border-box;
+				padding: 0 0 12px;
+			}
+			#label {
+				height: 15px;
+				font-size: 12px;
+				line-height: 1.25;
+				color: #ffdf5f;
+				white-space: nowrap;
+			}
+			/* ── index.scss ─────────────────────────────────────────── */
+			.msg {
+				display: flex;
+				flex-direction: column;
+				gap: 0.35rem;
+				align-items: flex-end;
+			}
+			.msg.assistant {
+				align-items: stretch;
+			}
+			.band {
+				display: flex;
+				flex-direction: column;
+				gap: 0.35rem;
+				max-width: 75%;
+				min-width: 0;
+				position: relative;
+			}
+			.band-wrap {
+				min-width: 0;
+			}
+			/* ── MediaBand.svelte ───────────────────────────────────── */
+			.media {
+				display: flex;
+				flex-direction: column;
+				gap: 2px;
+				min-width: 0;
+				outline: 1px dashed rgba(255, 0, 255, 0.7);
+				outline-offset: 2px;
+			}
+			.tile.one {
+				align-self: flex-start;
+				max-width: 100%;
+				background: none;
+				border: 0;
+				padding: 0;
+				cursor: pointer;
+				line-height: 0;
+			}
+			.tile.one img {
+				display: block;
+				max-width: 100%;
+				max-height: 22rem;
+				width: auto;
+				height: auto;
+				border-radius: 0.4rem;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="column"><div id="label">picbox</div><div id="stage"></div></div>
+		<script>
+			;(() => {
+				const cfg = (window.__cfg = {
+					img: "img/portrait-tall.png",
+					w: 0,
+					h: 0,
+					col: 768,
+					shape: "assistant",
+					mode: "a", // a = style at insert (kept) · b = style at frame `n` · c = never
+					n: 1,
+					insert_at: 0, // the frame the row's tile is drawn on (the app holds it until the answer)
+					drop: false, // MediaBand's `landed`: the reservation is dropped once the bytes are here
+					blob: false,
+				})
+				let frame = -1
+				let blob_url = null
+				window.__img = null
+				window.__log = []
+				window.__held = null // set by the page: nothing; Node holds the bytes
+
+				/** `lib/sizes.js::reserve_style`, verbatim. */
+				const reserve = () => `width: ${cfg.w}px; aspect-ratio: auto ${cfg.w} / ${cfg.h}`
+
+				const el = (tag, cls) => {
+					const n = document.createElement(tag)
+					if (cls) n.className = cls
+					return n
+				}
+
+				window.__arm = (next = {}) => {
+					Object.assign(cfg, next)
+					document.getElementById("column").style.width = cfg.col + "px"
+					document.getElementById("label").textContent =
+						`${cfg.tag ?? ""} col=${cfg.col} shape=${cfg.shape} mode=${cfg.mode}` +
+						` n=${cfg.n} img=${cfg.img} ${cfg.w}x${cfg.h}` +
+						(cfg.blob ? " src=blob" : " src=file")
+					document.getElementById("stage").innerHTML = ""
+					window.__img = null
+					window.__log = []
+					frame = -1
+					return cfg
+				}
+
+				/** The bytes of the file the user asked for, already resident:
+				 *  the closest local stand-in for "the picture is in cache"
+				 *  (Chromium does not disk-cache `file://`). */
+				window.__blob = (b64) => {
+					const bin = atob(b64)
+					const u8 = new Uint8Array(bin.length)
+					for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i)
+					blob_url = URL.createObjectURL(new Blob([u8], { type: "image/png" }))
+					return blob_url
+				}
+
+				function build() {
+					const stage = document.getElementById("stage")
+					const media = el("div", "media")
+					const tile = el("button", "tile one")
+					const img = el("img")
+					img.alt = ""
+					img.dataset.file = "probe"
+					// The answer-known case: the record's own box present from the
+					// very first paint (a). `b` writes it later; `c` never does.
+					if (cfg.mode === "a") img.setAttribute("style", reserve())
+					// `landed` in MediaBand.svelte: the picture's bytes are here, so the
+					// guess is dropped (`reserved` holds the id, `reserve` becomes "")
+					// and the drawn size is the image's own from then on.
+					if (cfg.drop) img.addEventListener("load", () => img.removeAttribute("style"))
+					img.src = cfg.blob && blob_url ? blob_url : cfg.img
+					tile.append(img)
+					media.append(tile)
+					if (cfg.shape === "user") {
+						const band = el("div", "band")
+						const wrap = el("div", "band-wrap")
+						wrap.append(media)
+						band.append(wrap)
+						stage.append(band)
+					} else stage.append(media)
+					window.__img = img
+				}
+
+				const r2 = (n) => Math.round(n * 100) / 100
+
+				/** A frame with no tile drawn at all — the app's *held* row. */
+				function empty(at) {
+					const col = document.getElementById("column").getBoundingClientRect()
+					return {
+						frame,
+						at: at + ":none",
+						w: 0,
+						h: 0,
+						x: 0,
+						y: 0,
+						inline: "",
+						css_w: "—",
+						css_h: "—",
+						css_ar: "—",
+						nat_w: 0,
+						nat_h: 0,
+						complete: true,
+						media_w: 0,
+						col_w: r2(col.width),
+					}
+				}
+
+				function read(at) {
+					const img = window.__img
+					const media = document.querySelector(".media")
+					if (!img || !media) return empty(at)
+					const r = img.getBoundingClientRect()
+					const m = media.getBoundingClientRect()
+					const c = getComputedStyle(img)
+					return {
+						frame,
+						at,
+						x: r2(r.x),
+						y: r2(r.y),
+						w: r2(r.width),
+						h: r2(r.height),
+						inline: img.getAttribute("style") || "",
+						css_w: c.width,
+						css_h: c.height,
+						css_ar: c.aspectRatio,
+						nat_w: img.naturalWidth,
+						nat_h: img.naturalHeight,
+						complete: img.complete,
+						media_w: r2(m.width),
+						col_w: r2(document.getElementById("column").getBoundingClientRect().width),
+					}
+				}
+
+				const raf = (fn) =>
+					new Promise((done) => {
+						let fired = false
+						requestAnimationFrame(() => {
+							fired = true
+							fn?.()
+							done()
+						})
+						setTimeout(() => !fired && done(), 250)
+					})
+
+				window.__step = async () => {
+					frame++
+					const f = frame
+					if (f === (cfg.insert_at ?? 0)) build()
+					if (cfg.mode === "b" && f === cfg.n && window.__img)
+						window.__img.setAttribute("style", reserve())
+					// The box at insertion, before any layout flush — what the very
+					// next paint would show if nothing else changed.
+					const insert = f === (cfg.insert_at ?? 0) ? read("insert") : null
+					// Inside this frame's rAF callback: the state Blink is about to
+					// render — a `load` event lands in a *task*, which cannot run here.
+					let paint = null
+					await raf(() => (paint = read("paint")))
+					// After one task turn, where a queued `load` (and MediaBand's
+					// `landed`, in the microtask after it) has had its chance. The PNG
+					// is this reading, so the picture and the row agree.
+					await new Promise((r) => setTimeout(r, 0))
+					const after = read("after")
+					window.__log.push(...(insert ? [insert] : []), paint, after)
+					return { frame: f, insert, paint, after }
+				}
+			})()
+		</script>
+	</body>
+</html>

@@ -1,0 +1,7 @@
+/** The snippet a human pastes into the dev lane's console, tested here against
+ *  the repro page (`t_snippet.mjs`): the same per-frame columns as `probe.mjs`'s
+ *  table, one readable line per frame, dependency-free. It starts itself the
+ *  instant the tile enters the DOM (a MutationObserver, whose microtask runs
+ *  before the first paint of that frame), so the reserved box is caught even
+ *  when the picture's bytes win the race. */
+export const SNIPPET = `(()=>{let n=0,seen=0;const read=()=>{const i=document.querySelector('.media .tile.one img'),m=document.querySelector('.media');if(!i)return null;const r=i.getBoundingClientRect(),c=getComputedStyle(i),mw=m?m.getBoundingClientRect().width:0;return r.width.toFixed(1)+'x'+r.height.toFixed(1)+' box of '+mw.toFixed(0)+' ('+(mw?(100*r.width/mw).toFixed(0):'0')+'%'+(mw&&r.width>=mw-0.5?' FULL':'')+') quotient='+(r.width/r.height).toFixed(3)+' css='+c.width+'/'+c.height+' aspect-ratio='+c.aspectRatio+' inline="'+(i.getAttribute('style')||'')+'" natural='+i.naturalWidth+'x'+i.naturalHeight+' complete='+i.complete};const say=(tag)=>{const s=read();if(s)console.log('#picbox',tag,n++,s)};const look=()=>{if(!seen&&document.querySelector('.media .tile.one img')){seen=1;say('insert')}return seen};new MutationObserver(look).observe(document.documentElement,{childList:1,subtree:1});const t=()=>{if(!look())return requestAnimationFrame(t);say('frame');if(n<240)requestAnimationFrame(t)};t();console.log('#picbox armed — the one-picture tile, every frame from its first paint')})()`

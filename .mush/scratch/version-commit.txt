@@ -1,0 +1,27 @@
+the release number has two homes, so make them agree
+
+`Cargo.toml`'s `[workspace.package] version` is the published number:
+`scripts/env.nu` hands it to `release publish` as `APP_VERSION`, and the
+channel head, the node binary, the web bundle and the pacman package all
+build from it. The app is a separate workspace (the root `exclude`s it so
+GTK/webkit deps stay out of every service build), so `app/Cargo.toml`
+carries its own number — and that is the one the shell knows:
+`env!("CARGO_PKG_VERSION")` in `app/src-tauri` (what
+`web/common/utils/updates.js::check_update` compares against
+`/release/latest`, and what the weekly reminder reads) and what
+`scripts/app.nu` turns into the APK's `versionCode`/`versionName`.
+
+Both said 0.8.2 and only the root was documented, so a root-only bump
+would publish a head no installed phone could ever catch up to. Bump both
+to 0.8.3; the APK's derived versionCode is 8003. Cargo.lock in both
+workspaces follows.
+
+Pin the agreement so it cannot break silently: a new gate lane,
+`scripts/gates/version_scan.py`, runs in `agent guards` and refuses a tree
+where the two numbers differ, naming both files, both lines and both
+numbers. `scripts/gates/test_version_scan.py` pins the lane's edges.
+
+Correct the prose that named one home: docs/talebox_release.md (the
+end-to-end steps and the head-refusal note), scripts/release.nu's publish
+header, the `not_newer` refusal a publisher actually reads, and
+docs/best_practices.md's `agent guards` row.

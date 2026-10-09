@@ -336,17 +336,11 @@ test("a reply's words reach the core, and a failure is never swallowed", () => {
 	assert.ok(BUBBLES.includes("execute {"), "off the main thread")
 	// A blank reply is nothing at all — never an error, never a bubble.
 	assert.ok(BUBBLES.includes("isNullOrEmpty()"), "blank says nothing")
-	// **A reply is not a read**: only the read path cancels this device's bubble.
-	assert.equal(
-		(BUBBLES.match(/\.cancel\(/g) || []).length,
-		1,
-		"only a read takes the bubble down",
-	)
 	// A reply that could not even be queued is the one silence that must not
-	// happen: Rust's own reason becomes a bubble of this device's own.
+	// happen: the door's own reason becomes a bubble of this device's own.
 	assert.ok(
-		BUBBLES.includes("Notices.failed(app, why)"),
-		"the reason Rust returned is said, not swallowed",
+		BUBBLES.includes("Notices.failed(app, a.why)"),
+		"the reason the door returned is said, not swallowed",
 	)
 	assert.ok(NOTICES.includes("fun failed("), "Notices.failed is the door")
 	assert.ok(NOTICES.includes('"talebox-reply"'), "under one stable id")
@@ -355,6 +349,61 @@ test("a reply's words reach the core, and a failure is never swallowed", () => {
 		"and the title is a resource",
 	)
 	assert.ok(WAKE.includes("external fun reply("), "Wake.kt declares the door")
+})
+
+test("a reply finishes its bubble, and the header with it", () => {
+	// **A reply used to leave the shade spinning.** The record carries a `node`,
+	// so the reply's `RemoteInput` is attached to a notification posted with
+	// `LIFETIME_EXTENDED_BY_DIRECT_REPLY`; Android's shade keeps that bubble
+	// spinning until the app **updates or cancels** it (owner, 2026-10-09). A
+	// reply is not a read, but it is still an act the bubble is finished with:
+	// the receiver takes *this* device's bubble down either way, and cancels
+	// every record id the door's answer says to (the group's header, when the
+	// room was the last one up) — **the header stands iff a room does**.
+	assert.ok(
+		/private fun reply\(\s*context: Context,\s*bubble: String,\s*node: String,\s*id: Int,?\s*\)/.test(
+			NOTICES,
+		),
+		"the reply builder takes the node too",
+	)
+	assert.ok(
+		(NOTICES.match(/putExtra\(EXTRA_NODE/g) || []).length >= 2,
+		"the reply intent carries it beside the read's",
+	)
+	assert.ok(
+		WAKE.includes(
+			"external fun reply(data: String, bubble: String, node: String, text: String)",
+		),
+		"Wake.reply takes the node, in the same order",
+	)
+	assert.ok(
+		BUBBLES.includes("Wake.reply(app.dataDir.absolutePath, bubble, node, text)"),
+		"and the receiver hands it the node it read",
+	)
+	assert.ok(
+		(BUBBLES.match(/\.cancel\(bubble\.hashCode\(\)\)/g) || []).length >= 2,
+		"a reply takes its bubble down too, not just a read",
+	)
+	// The door's answer is parsed by name (`wake::answer`): the reason, and the
+	// ids this device must cancel as a consequence — and a garbled answer is a
+	// failure, never a crash and never a silent success.
+	assert.ok(BUBBLES.includes("Notices.answer("), "both doors' answers are parsed")
+	assert.ok(NOTICES.includes("class Answer("), "the answer is a shape of its own")
+	assert.ok(
+		BUBBLES.includes("for (id in a.clear)"),
+		"and every id it names is cancelled",
+	)
+	assert.ok(NOTICES.includes('optJSONArray("clear")'), "the clear list is read")
+	// A null, blank or garbled answer is a failure with a reason — never a
+	// crash, and never a silent success a spinning shade would trust.
+	assert.ok(
+		NOTICES.includes("if (raw.isNullOrBlank()) return Answer("),
+		"a missing answer says so",
+	)
+	assert.ok(
+		NOTICES.includes("catch (err: Throwable)") && NOTICES.includes("List<String>"),
+		"and a garbled one is still an Answer",
+	)
 })
 
 test("a row the shade refuses cannot take the whole wake with it", () => {

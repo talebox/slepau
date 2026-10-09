@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
 	core::{Outgoing, Shell},
-	notify::{Item, Kind, Notice, Notify, Quiet},
+	notify::{Item, Kind, Notice, Notify},
 };
 
 /// The lane we speak: UnifiedPush, the de-googled one. `webpush` and
@@ -143,6 +143,28 @@ pub async fn remember(data: PathBuf, kind: String, endpoint: String) {
 /// shape, so a desk can pin it.
 pub fn seen_body(node: &str) -> String { serde_json::json!({ "node": node }).to_string() }
 
+/// **What the two action doors answer**: the reason this came to nothing
+/// (`""` when it landed — the meaning an empty answer always had) and the
+/// record ids the door says to take down as a consequence (`"clear"`). Pure,
+/// so the shape is pinned rather than composed twice, and `Notices.answer` on
+/// the other side of the door parses exactly these two names.
+pub fn answer(why: &str, clear: Vec<String>) -> String {
+	serde_json::json!({ "why": why, "clear": clear }).to_string()
+}
+
+/// **Marks a room read on the box**: the one `/seen` write a `Mark as read`
+/// action and a reply that landed both spend (`slepau/tavla/src/ends.rs`).
+/// `room` is already derived from a bubble's own id and `node` is the newest
+/// line that bubble drew; `Err` is the reason it didn't land.
+async fn post_seen(shell: &Arc<Shell>, room: &str, node: &str) -> Result<(), String> {
+	let url = format!("/tavla/conversations/{room}/seen");
+	let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+	let body = seen_body(node).into_bytes();
+	crate::http::fetch_bytes(shell, reqwest::Method::POST, &url, headers, body)
+		.await
+		.map(|_| ())
+}
+
 /// **A member read a room from its bubble** — the phone's `Mark as read`, and
 /// the same write the UI makes when a room is read
 /// (`web/apps/tavla/lib/read.js::read_node`). The node is *the newest line the
@@ -154,7 +176,10 @@ pub fn seen_body(node: &str) -> String { serde_json::json!({ "node": node }).to_
 /// nothing. The write is Rust's for the ordinary reason: the core owns the
 /// session, the token and the wire, and a bubble action has no webview.
 ///
-/// Answers `""` when the node took the mark, or the reason it didn't: a phone
+/// Answers the door's own JSON object ([`answer`]): `why` is `""` when the
+/// node took the mark, or the reason it didn't; `clear` is the record ids this
+/// device must take down besides the bubble it already cancelled — the group's
+/// header when this room was the last one announced (`Notify::forget`). A phone
 /// silence is the one thing with no other witness (`crate::init_logging` sends
 /// these lines to logcat).
 pub async fn mark_seen(data: PathBuf, bubble: String, node: String) -> String {
@@ -166,11 +191,11 @@ pub async fn mark_seen(data: PathBuf, bubble: String, node: String) -> String {
 		.ok();
 	// Nothing to mark, and nothing to ask the node about either.
 	if node.is_empty() {
-		return "there was no node to mark".to_owned();
+		return answer("there was no node to mark", Vec::new());
 	}
 	let Some(room) = crate::notify::chat_room_of_bubble(&bubble) else {
 		info!("Mark read: that id names no room.");
-		return "that bubble names no room".to_owned();
+		return answer("that bubble names no room", Vec::new());
 	};
 	// The live shell where the app is already up, and one of our own when the
 	// broadcast is all Android started us for (`crate::core::live`).
@@ -182,21 +207,21 @@ pub async fn mark_seen(data: PathBuf, bubble: String, node: String) -> String {
 	// worse than a dot left standing.
 	if shell.token().get().is_none() {
 		info!("Mark read: nobody is signed in here.");
-		return "nobody is signed in".to_owned();
+		return answer("nobody is signed in", Vec::new());
 	}
-	let url = format!("/tavla/conversations/{room}/seen");
-	let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
-	let body = seen_body(&node).into_bytes();
-	match crate::http::fetch_bytes(&shell, reqwest::Method::POST, &url, headers, body).await {
-		Ok(_) => {
+	match post_seen(&shell, room, &node).await {
+		Ok(()) => {
 			info!("Mark read: the room is read.");
-			String::new()
+			// **Reading ends the room's spell here too**: the local told-set is
+			// what keeps the drawer's dot from re-bubbling, and it takes the
+			// group's header down with the room when that was the last one.
+			answer("", crate::notify::budget(&shell).forget(room))
 		},
 		Err(why) => {
 			// The reason is the witness: a read that went nowhere is a silence on
 			// a phone, and the next look is the truth either way.
 			info!("Mark read: the node wouldn't take it: {why}");
-			why
+			answer(&why, Vec::new())
 		},
 	}
 }
@@ -216,10 +241,22 @@ pub async fn mark_seen(data: PathBuf, bubble: String, node: String) -> String {
 /// **The outbox is durable, because a phone that answers a bubble is exactly a
 /// phone that may have no wire.** The words are queued first
 /// (`Shell::queue_reply`), then tried; a retry leaves them for the next `Online`
-/// ([`crate::http::drain_outbox`]). Answers `""` when the reply landed **or is
-/// queued** — a durable queue is not a failure — or the reason it could not even
-/// be queued, which is what `Bubbles.kt` logs and posts back at the member.
-pub async fn reply(data: PathBuf, bubble: String, text: String) -> String {
+/// ([`crate::http::drain_outbox`]).
+///
+/// **Replying is reading** (the owner, 2026-10-09: *when looked at all the
+/// bubbles from all devices should go away*): once the shell is open the room's
+/// bubble comes down on this device whatever happens, so its spell is ended
+/// locally (`Notify::forget`) and the header comes too when it was the last one;
+/// and a reply that actually **landed** is followed by the box's own
+/// `/seen` (`post_seen`) so the member's other devices withdraw as well —
+/// best-effort, logged and never spoken, because the local withdraw already
+/// happened.
+///
+/// Answers [`answer`]: `why` is `""` when the reply landed **or is queued** — a
+/// durable queue is not a failure — or the reason it could not even be queued,
+/// which is what `Bubbles.kt` logs and posts back at the member; `clear` is the
+/// record ids to take down besides the bubble.
+pub async fn reply(data: PathBuf, bubble: String, node: String, text: String) -> String {
 	// A cold broadcast runs none of `run()`'s setup, so both of these are this
 	// function's job — exactly as they are [`mark_seen`]'s.
 	crate::init_logging();
@@ -230,11 +267,11 @@ pub async fn reply(data: PathBuf, bubble: String, text: String) -> String {
 	// input away: the refusal lands before the shell is opened.
 	let text = text.trim().to_owned();
 	if text.is_empty() {
-		return "there was nothing to say".to_owned();
+		return answer("there was nothing to say", Vec::new());
 	}
 	let Some(room) = crate::notify::chat_room_of_bubble(&bubble) else {
 		info!("Reply: that id names no room.");
-		return "that bubble names no room".to_owned();
+		return answer("that bubble names no room", Vec::new());
 	};
 	// The live shell where the app is up, and one of our own when the broadcast
 	// is all Android started us for (`crate::core::live`).
@@ -243,10 +280,15 @@ pub async fn reply(data: PathBuf, bubble: String, text: String) -> String {
 		None => Arc::new(Shell::open(data)),
 	};
 	// No family is nowhere to queue under, and a reply the box can never hear is
-	// worse promised than refused — the one hard failure this write has.
+	// worse promised than refused — the one hard failure this write has. The
+	// room's bubble still comes down on this device, so its spell ends either
+	// way, and the clear list comes back with the reason.
 	if shell.active_root().is_none() {
 		info!("Reply: there is no family to queue it under.");
-		return "no family to queue it under".to_owned();
+		return answer(
+			"no family to queue it under",
+			crate::notify::budget(&shell).forget(room),
+		);
 	}
 	let out = Outgoing {
 		room: room.to_owned(),
@@ -261,19 +303,29 @@ pub async fn reply(data: PathBuf, bubble: String, text: String) -> String {
 	shell.queue_reply(&out);
 	// A session is what the box reads; with none, the reply waits for a login
 	// rather than being posted into a refusal the box will not take back.
+	// From here the room's bubble comes down on the phone, so its spell ends
+	// locally whatever the wire says next — and the header comes with it when
+	// it was the last room announced.
 	if shell.token().get().is_none() {
 		info!("Reply: nobody is signed in; it waits in the outbox.");
-		return String::new();
+		return answer("", crate::notify::budget(&shell).forget(room));
 	}
 	match crate::http::post_reply(&shell, &out).await {
 		Ok(()) => {
 			shell.confirm_reply(&out.client_id);
-			String::new()
+			// **Replying is reading**: mark the box so the member's other devices
+			// withdraw too. Best-effort — the local forget below is what takes
+			// this device's bubble down, and a read that went nowhere is a
+			// silence the next look heals.
+			if let Err(why) = post_seen(&shell, room, &node).await {
+				info!("Reply: the read after it wouldn't land: {why}");
+			}
+			answer("", crate::notify::budget(&shell).forget(room))
 		},
 		Err(why) => {
 			// A durable queue is not a failure: the next `Online` tries again.
 			info!("Reply: queued for when the wire is back ({why}).");
-			String::new()
+			answer("", crate::notify::budget(&shell).forget(room))
 		},
 	}
 }
@@ -335,17 +387,10 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 		return Vec::new();
 	}
 
-	// One told-set per process or none. A second one over the same
-	// `notices.json` would forget what the first remembered, and the member
-	// would hear the same sentence twice.
-	let notify = match crate::notify::speaker() {
-		Some(live) => live,
-		None => {
-			let notify = Arc::new(Notify::new(Box::new(Quiet)));
-			notify.point_at(shell.notices());
-			notify
-		},
-	};
+	// One told-set per process or none (`crate::notify::budget`). A second one
+	// over the same `notices.json` would forget what the first remembered, and
+	// the member would hear the same sentence twice.
+	let notify = crate::notify::budget(&shell);
 
 	let mut said = Vec::new();
 	// Shared with you. A device that has never walked holds nothing, so
@@ -369,6 +414,12 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 		crate::notify::tails(&shell, rooms.risen).await
 	};
 	said.extend(budget(&notify, Kind::Chats, risen, in_front));
+	// **The withdrawal comes before the rise**, and it must: a pass that rises
+	// one room and withdraws another would otherwise deliver the summary's
+	// clear *after* posting a fresh summary — cancelling a header whose child
+	// still stands. A clear must never land after a post, and a pass that only
+	// clears must never create one (`notify::chats` already delivers its
+	// withdrawal before the rise, through `spend`).
 	// Reading takes the bubble down everywhere, and a wake that is *about* the
 	// read must say so even when it finds the app in front: nothing is posted,
 	// and the rooms' bubbles are cancelled wherever they stand.
@@ -435,7 +486,7 @@ pub mod android {
 
 	use tauri::wry::prelude::{JClass, JNIEnv, JString, jboolean, jstring};
 
-	use super::{mark_seen, once, records, remember, reply};
+	use super::{answer, mark_seen, once, records, remember, reply};
 
 	/// Never lets a panic cross back into Java: unwinding through a JNI
 	/// frame is undefined, and a phone aborting because a cache file
@@ -520,9 +571,10 @@ pub mod android {
 
 	/// `Wake.seen(dataDir, bubble, node)` — a bubble's `Mark as read`: the room
 	/// derived from the bubble's own id, read to the node the bubble drew
-	/// ([`mark_seen`]). Answers the reason it came to nothing, or `""` when the
-	/// node took the mark; `Bubbles.kt` logs what it gets, because a bubble tap
-	/// has no other witness.
+	/// ([`mark_seen`]). Answers [`answer`]'s JSON object: the reason it came to
+	/// nothing or `""` when the node took the mark, and the record ids to take
+	/// down besides the bubble; `Bubbles.kt` parses and logs what it gets, because
+	/// a bubble tap has no other witness.
 	#[unsafe(no_mangle)]
 	pub extern "system" fn Java_dev_talebox_app_Wake_seen<'a>(
 		mut env: JNIEnv<'a>,
@@ -540,39 +592,42 @@ pub mod android {
 		};
 		let why = guarded(move || briefly(mark_seen(PathBuf::from(data), bubble, node)))
 			.flatten()
-			.unwrap_or_else(|| "the read went nowhere".to_owned());
+			.unwrap_or_else(|| answer("the read went nowhere", Vec::new()));
 		env
 			.new_string(why)
 			.map(|s| s.into_raw())
 			.unwrap_or(std::ptr::null_mut())
 	}
 
-	/// `Wake.reply(dataDir, bubble, text)` — the phone's `Reply`: the room derived
-	/// from the bubble's own id, and the member's typed words queued durably here
-	/// ([`reply`]). Answers the reason it could not even be queued, or `""` when it
-	/// landed or is waiting in the outbox; `Bubbles.kt` logs it and posts what it
-	/// gets, because a reply tap has no other witness.
+	/// `Wake.reply(dataDir, bubble, node, text)` — the phone's `Reply`: the room
+	/// derived from the bubble's own id, the node the bubble drew, and the member's
+	/// typed words queued durably here ([`reply`]). Answers [`answer`]'s JSON
+	/// object: the reason it could not even be queued or `""` when it landed or is
+	/// waiting in the outbox, and the record ids to take down; `Bubbles.kt` parses
+	/// it and posts the reason back, because a reply tap has no other witness.
 	#[unsafe(no_mangle)]
 	pub extern "system" fn Java_dev_talebox_app_Wake_reply<'a>(
 		mut env: JNIEnv<'a>,
 		_class: JClass<'a>,
 		data: JString<'a>,
 		bubble: JString<'a>,
-		// Not `text`: the helper below has that name, and a parameter of the
+		node: JString<'a>,
+		// Not `text`: the helper above has that name, and a parameter of the
 		// same name shadows it — which is how this went unnoticed until an
 		// android build found it (the host never compiles this door).
 		words: JString<'a>,
 	) -> jstring {
-		let (Some(data), Some(bubble), Some(words)) = (
+		let (Some(data), Some(bubble), Some(node), Some(words)) = (
 			text(&mut env, &data),
 			text(&mut env, &bubble),
+			text(&mut env, &node),
 			text(&mut env, &words),
 		) else {
 			return std::ptr::null_mut();
 		};
-		let why = guarded(move || briefly(reply(PathBuf::from(data), bubble, words)))
+		let why = guarded(move || briefly(reply(PathBuf::from(data), bubble, node, words)))
 			.flatten()
-			.unwrap_or_else(|| "the reply went nowhere".to_owned());
+			.unwrap_or_else(|| answer("the reply went nowhere", Vec::new()));
 		env
 			.new_string(why)
 			.map(|s| s.into_raw())
@@ -583,6 +638,7 @@ pub mod android {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::notify::Quiet;
 
 	fn dir(name: &str) -> PathBuf {
 		let dir =
@@ -903,21 +959,66 @@ mod tests {
 		);
 	}
 
+	/// **A door's answer is one shape** (`Notices.answer` on the other side of the
+	/// door): `why` — `""` when the act landed, the reason otherwise — and
+	/// `clear`, the record ids this door says to take down. A cell pins it because
+	/// the Kotlin parses these two fields by name, and a bare reason string would
+	/// leave it with nothing to cancel.
+	#[test]
+	fn an_answer_is_a_reason_and_a_clear_list() {
+		let row: serde_json::Value =
+			serde_json::from_str(&answer("no room", vec!["talebox-chats-summary".to_owned()]))
+				.expect("an answer is a json object");
+		assert_eq!(row["why"], "no room");
+		assert_eq!(row["clear"], serde_json::json!(["talebox-chats-summary"]));
+		// A successful act still carries both names, with nothing to take down.
+		let row: serde_json::Value =
+			serde_json::from_str(&answer("", Vec::new())).expect("still an object");
+		assert_eq!(row["why"], "");
+		assert_eq!(row["clear"], serde_json::json!([]));
+	}
+
+	/// A door's answer, read the way `Bubbles.kt` reads it: the reason and the
+	/// ids to cancel.
+	fn answer_parts(raw: &str) -> (String, Vec<String>) {
+		let row: serde_json::Value =
+			serde_json::from_str(raw).expect("an answer is a json object");
+		(
+			row["why"].as_str().unwrap_or_default().to_owned(),
+			row["clear"]
+				.as_array()
+				.map(|ids| {
+					ids
+						.iter()
+						.filter_map(|id| id.as_str().map(str::to_owned))
+						.collect()
+				})
+				.unwrap_or_default(),
+		)
+	}
+
 	/// **A read with nothing to mark writes nothing.** Both refusals land before
 	/// the shell is opened, so a bubble whose extras were empty — or which names
-	/// no room at all — never dials, and answers with the reason the Kotlin logs.
+	/// no room at all — never dials, and answers with the reason the Kotlin logs
+	/// (`Notices.answer` parses it, and the clear list is empty: nothing was
+	/// announced to take down).
 	#[tokio::test]
 	async fn a_read_with_nothing_to_mark_says_why_and_dials_nothing() {
 		let data = dir("mark_seen");
-		let no_node = mark_seen(
+		let no_node =
+			mark_seen(data.clone(), "talebox-chat-c".to_owned(), String::new()).await;
+		let (why, clear) = answer_parts(&no_node);
+		assert!(!why.is_empty(), "a reason, never a silent success");
+		assert!(clear.is_empty(), "nothing to take down");
+		let no_room = mark_seen(
 			data.clone(),
-			"talebox-chat-c".to_owned(),
-			String::new(),
+			"talebox-shared".to_owned(),
+			"babab_dabab".to_owned(),
 		)
 		.await;
-		assert!(!no_node.is_empty(), "a reason, never a silent success");
-		let no_room = mark_seen(data.clone(), "talebox-shared".to_owned(), "babab_dabab".to_owned()).await;
-		assert!(!no_room.is_empty(), "no room, no request");
+		let (why, clear) = answer_parts(&no_room);
+		assert!(!why.is_empty(), "no room, no request");
+		assert!(clear.is_empty(), "nothing to take down");
 		assert_eq!(
 			std::fs::read_dir(&data).unwrap().count(),
 			0,
@@ -936,13 +1037,23 @@ mod tests {
 		let empty = reply(
 			data.clone(),
 			"talebox-chat-c".to_owned(),
+			"babab_dabab".to_owned(),
 			"   ".to_owned(),
 		)
 		.await;
-		assert!(!empty.is_empty(), "a reason, never a silent success");
-		let no_room =
-			reply(data.clone(), "talebox-shared".to_owned(), "hello".to_owned()).await;
-		assert!(!no_room.is_empty(), "no room, no request");
+		let (why, clear) = answer_parts(&empty);
+		assert!(!why.is_empty(), "a reason, never a silent success");
+		assert!(clear.is_empty(), "nothing to take down");
+		let no_room = reply(
+			data.clone(),
+			"talebox-shared".to_owned(),
+			"babab_dabab".to_owned(),
+			"hello".to_owned(),
+		)
+		.await;
+		let (why, clear) = answer_parts(&no_room);
+		assert!(!why.is_empty(), "no room, no request");
+		assert!(clear.is_empty(), "nothing to take down");
 		assert_eq!(
 			std::fs::read_dir(&data).unwrap().count(),
 			0,
@@ -953,17 +1064,22 @@ mod tests {
 
 	/// **A reply with no family to queue under is refused, not dropped**: there is
 	/// nowhere for the outbox to live, and pretending otherwise would promise the
-	/// member a message this device could never carry.
+	/// member a message this device could never carry. The room's bubble still
+	/// comes down on the phone, but nothing was announced to take a header down
+	/// with it, so the clear list is empty.
 	#[tokio::test]
 	async fn a_reply_with_no_family_says_so() {
 		let data = dir("reply_no_family");
-		let why = reply(
+		let raw = reply(
 			data.clone(),
 			"talebox-chat-c".to_owned(),
+			"babab_dabab".to_owned(),
 			"hello".to_owned(),
 		)
 		.await;
+		let (why, clear) = answer_parts(&raw);
 		assert!(!why.is_empty(), "a reason, never a silent swallow");
+		assert!(clear.is_empty(), "nothing announced, nothing to clear");
 		std::fs::remove_dir_all(&data).ok();
 	}
 

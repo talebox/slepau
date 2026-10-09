@@ -994,6 +994,33 @@ impl Notify {
 		out
 	}
 
+	/// **Ends a room's unread spell now**, without waiting for the next look: a
+	/// bubble action is the member's own act, and the wake that would notice it
+	/// on the next look may be minutes away (`crate::wake::mark_seen`,
+	/// `crate::wake::reply`). Every announcement for the room leaves the
+	/// told-set ([`Told::forget_room`]) and the memory is saved, so a process
+	/// started cold by the action sees the same.
+	///
+	/// Answers the record ids this device must take down **as a consequence**:
+	/// the group's header ([`SUMMARY_ID`]) when that room was the last one
+	/// announced, and nothing at all otherwise — **the header stands iff a room
+	/// does** (the same rule [`Notify::withdraw`] reads in the other direction).
+	/// A room nobody announced takes nothing down: there is no header of its own
+	/// to clear, and never another room's.
+	pub fn forget(&self, room: &str) -> Vec<String> {
+		let mut told = self.told.mlock();
+		if !told.forget_room(room) {
+			return Vec::new();
+		}
+		let clear = if told.chat_watermarks().is_empty() {
+			vec![SUMMARY_ID.to_owned()]
+		} else {
+			Vec::new()
+		};
+		told.save();
+		clear
+	}
+
 	/// **Both halves of one look, spent.** `speak` is whether this platform's own
 	/// look says a rise out loud — [`SPEAKS_FOR_ITSELF`] on the ping's path, and
 	/// whether the window is hidden in a wake — and it gates **only the rise**.
@@ -1087,6 +1114,23 @@ pub fn attach(notify: &Arc<Notify>) { *SPEAKER.mlock() = Some(Arc::downgrade(not
 /// caller may keep one of its own for the length of a wake.
 pub fn speaker() -> Option<Arc<Notify>> {
 	SPEAKER.mlock().as_ref().and_then(std::sync::Weak::upgrade)
+}
+
+/// **The budget this pass is keeping**: the process's own ([`speaker`]) when the
+/// app is already up, or a fresh quiet one pointed at this family's told-set for
+/// a process Android started cold (`crate::wake`'s doorbell, and the bubble
+/// actions it rings). One told-set per process or none — a second one over the
+/// same `notices.json` would overwrite the first's memory (`crate::core::live`,
+/// `crate::wake::once`).
+pub(crate) fn budget(shell: &Arc<Shell>) -> Arc<Notify> {
+	match speaker() {
+		Some(live) => live,
+		None => {
+			let notify = Arc::new(Notify::new(Box::new(Quiet)));
+			notify.point_at(shell.notices());
+			notify
+		},
+	}
 }
 
 /// Points the told-set at a family's own file. Called when the core starts
@@ -2975,6 +3019,66 @@ mod tests {
 			.expect("the header");
 		assert!(header.clear);
 		assert!(header.summary);
+	}
+
+	/// **`forget` ends a room's spell now, and knows what else that takes down**
+	/// (`crate::wake::mark_seen`, `crate::wake::reply`): the room's announcements
+	/// leave the told-set without waiting for the next look, and the group's
+	/// header comes down **only when that room was the last one announced** —
+	/// *the header stands iff a room does* (`Notify::withdraw`).
+	#[test]
+	fn forgetting_a_room_takes_the_header_only_when_it_was_the_last() {
+		let (notify, _) =
+			announced(&sidebar(&[("babab_dabab", true), ("dabab_babab", true)]));
+		// One of two rooms announced: the room's bubble's own id is the whole
+		// answer, and the header stays for the room still standing.
+		assert_eq!(notify.forget("babab_dabab"), Vec::<String>::new());
+		// The spell really ended now, not on the next look: the same stamp is
+		// news again and buzzes.
+		let again = notify.chat_look(&sidebar(&[("babab_dabab", true)]));
+		assert!(
+			again
+				.risen
+				.iter()
+				.any(|i| i.key == "babab_dabab:1" && i.alert),
+			"the forgotten room is news again, now"
+		);
+		// The last room announced: the header must come down with it, or it
+		// would stand in the shade with nothing behind it.
+		assert_eq!(notify.forget("dabab_babab"), vec![SUMMARY_ID.to_owned()]);
+		// A room nobody announced takes nothing down — no header of its own to
+		// clear, and never another room's.
+		assert_eq!(notify.forget("nothing"), Vec::<String>::new());
+	}
+
+	/// **The forget is kept on disk**, so the action that ends a spell survives a
+	/// process started cold by it: the told-set lives beside the family's journal
+	/// (`Shell::notices`), and a second reader sees the room gone
+	/// ([`Told::save`]).
+	#[test]
+	fn forgetting_a_room_is_kept_on_disk() {
+		let path = std::env::temp_dir()
+			.join(format!("talebox_forget_{}", std::process::id()))
+			.join("notices.json");
+		std::fs::remove_dir_all(path.parent().unwrap()).ok();
+		let mut told = Told::open(Some(path.clone()));
+		assert!(told.mark("chats:c:5"));
+		told.save();
+		let notify = Notify::new(Box::new(Quiet));
+		notify.point_at(Some(path.clone()));
+		assert_eq!(notify.forget("c"), vec![SUMMARY_ID.to_owned()]);
+		// A process that comes back to the same file, cold, sees the spell ended.
+		assert!(Told::open(Some(path.clone())).chat_watermarks().is_empty());
+		std::fs::remove_dir_all(path.parent().unwrap()).ok();
+	}
+
+	/// **No rooms is no header** ([`compose`]): the chat group's header exists to
+	/// summarise a room, so an empty chat row composes nothing at all — the same
+	/// rule `Notify::withdraw` reads in the other direction, and the one a
+	/// re-post after a clear would otherwise break.
+	#[test]
+	fn no_rooms_is_no_header() {
+		assert!(compose(Kind::Chats, &[]).is_empty());
 	}
 
 	/// **A bubble coming down is a record of its own** (`Notices.kt::say`): no

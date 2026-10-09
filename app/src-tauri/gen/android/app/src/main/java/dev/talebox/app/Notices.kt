@@ -93,6 +93,39 @@ object Notices {
   data class Said(val notices: Int, val posted: Int)
 
   /**
+   * **What a bubble action's door answered** (`wake::answer`): `why` is `""`
+   * when the act landed, or the reason it didn't, and `clear` is the record ids
+   * this device must cancel as a consequence of it (the chat group's header,
+   * when the room was the last one announced).
+   */
+  data class Answer(val why: String, val clear: List<String>)
+
+  /**
+   * Reads a door's answer (`Wake.seen`, `Wake.reply`). The two field names are
+   * the record's own — this parses its own door, it does not compose a
+   * sentence. A null, blank or garbled answer is a failure with a reason of its
+   * own: never a crash, and never a silent success a spinning shade would
+   * trust.
+   */
+  fun answer(raw: String?): Answer {
+    if (raw.isNullOrBlank()) return Answer("the door said nothing", emptyList())
+    return try {
+      val row = JSONObject(raw)
+      val clear = row.optJSONArray("clear")
+      Answer(
+        row.optString("why"),
+        if (clear == null) {
+          emptyList()
+        } else {
+          (0 until clear.length()).map { clear.optString(it) }.filter { it.isNotEmpty() }
+        },
+      )
+    } catch (err: Throwable) {
+      Answer("the door's answer made no sense", emptyList())
+    }
+  }
+
+  /**
    * Says everything one pass composed, and answers how it went. Anything
    * that isn't a list of notices is nothing at all — a wake that came back
    * confused is our plumbing, not news.
@@ -187,7 +220,7 @@ object Notices {
     val node = word(row, "node")
     if (node.isNotEmpty()) {
       val bubbleId = row.optString("id", CHANNEL)
-      bubble.addAction(reply(context, bubbleId, id))
+      bubble.addAction(reply(context, bubbleId, node, id))
       bubble.addAction(
         NotificationCompat.Action(
           R.drawable.ic_read,
@@ -330,16 +363,23 @@ object Notices {
    * aimed at the same receiver ([`Bubbles`]) under `ACTION_REPLY`. **The
    * `FLAG_MUTABLE` is load-bearing** — Android 12+ only attaches a `RemoteInput`'s
    * results to a mutable `PendingIntent`, and an immutable one drops the typed
-   * words with no error. Only the record's own `id` rides it: the room and the
-   * sentence are the core's (`wake::reply`), and the label is a resource.
+   * words with no error. The record's own `id` and the node it drew ride it:
+   * replying is reading, so the node is what the reply marks the room read to
+   * (`wake::reply`), and the room and the sentence stay the core's.
    */
-  private fun reply(context: Context, bubble: String, id: Int): NotificationCompat.Action {
+  private fun reply(
+    context: Context,
+    bubble: String,
+    node: String,
+    id: Int,
+  ): NotificationCompat.Action {
     val input = RemoteInput.Builder(Bubbles.KEY_REPLY)
       .setLabel(context.getString(R.string.notice_reply))
       .build()
     val intent = Intent(context, Bubbles::class.java)
       .setAction(Bubbles.ACTION_REPLY)
       .putExtra(EXTRA_BUBBLE, bubble)
+      .putExtra(EXTRA_NODE, node)
     val pending = PendingIntent.getBroadcast(
       context,
       id,

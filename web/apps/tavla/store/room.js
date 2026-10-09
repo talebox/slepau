@@ -13,6 +13,7 @@ import { globalHistory } from "routing"
 
 import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
+import { hand_marks } from "@stores/bridge"
 import { user_promise } from "@stores/user"
 import { assistant_in, born_title, box_thread, chat_title, door_lit, her_chat, LYRA, members_of, one_to_one_with, others, PEOPLE, pickup_for, row_unread, tab_of } from "../lib/rooms.js"
 import { phone } from "../lib/env.js"
@@ -171,6 +172,12 @@ export function load_people() {
 		.then((doc) => {
 			const list = Array.isArray(doc?.members) ? doc.members : []
 			people$.set({ state: "here", list })
+			// Hand the shell the faces a notification needs. **A person's name is
+			// the only key a notification face is ever looked up by**
+			// (`notify.rs::Bubble::who`/`Notice::who`), so the roster's `user`
+			// strings go over and room names deliberately do not. Fire and
+			// forget: a failing bridge must never break the roster.
+			hand_marks(list.map((p) => p?.user).filter(Boolean)).catch(() => {})
 			return list
 		})
 		.catch(() => {

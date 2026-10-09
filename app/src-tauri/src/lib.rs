@@ -21,6 +21,7 @@ pub mod commands;
 pub mod core;
 pub mod deeplink;
 pub mod http;
+pub mod marks;
 pub mod notify;
 pub mod protocol;
 // A phone has a launcher and a task switcher; only a desktop needs telling

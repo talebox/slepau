@@ -56,6 +56,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::core::Shell;
+use crate::marks::Mark;
 
 /// A click on a notice: `{path}`, one of the shell's own. `bridge.js` turns
 /// it into a click on an `<a href>` so the shell's delegator runs
@@ -320,6 +321,13 @@ pub struct Bubble {
 	/// like [`Bubble::image`]. `None` shows no picture, and the phone falls
 	/// back to its bundled default face (`Notices.kt::conversation`).
 	pub face: Option<String>,
+	/// **The mark that line's sender wears where there is no picture**: the
+	/// name's own, derived here ([`crate::marks::of`] — the shell's mirror of
+	/// `mark_of` and `hue_of` in `web/common/utils/identity.js`). The phone
+	/// punches the glyph out of a disc this colour (`Notices.kt::face`). `None`
+	/// — the bundled grey disc — only for a line that names nobody, and never
+	/// alongside a [`Bubble::face`]: a picture outranks a mark.
+	pub mark: Option<Mark>,
 }
 
 /// A composed sentence, on its way to whoever delivers.
@@ -365,6 +373,12 @@ pub struct Notice {
 	/// `None` for every other row, and for a speaker whose picture the wake
 	/// could not find — the phone falls back to its bundled default face.
 	pub face: Option<String>,
+	/// **The mark the bubble's own speaker wears where the wake found no
+	/// picture for them** ([`Bubble::mark`], [`crate::marks`]): the newest tail
+	/// line's, the very speaker [`Notice::face`] is — the owner's ruling is that
+	/// the header wears its mark too. `None` for every other row, and for a
+	/// speaker who names nobody or has a picture.
+	pub mark: Option<Mark>,
 	/// **A group summary**, not a sentence of its own: the header a chat group
 	/// collapses to (`Notices.kt` `setGroupSummary`). Never a buzz.
 	pub summary: bool,
@@ -440,6 +454,7 @@ fn compose(kind: Kind, items: &[Item]) -> Vec<Notice> {
 		room: None,
 		who: None,
 		face: None,
+		mark: None,
 		summary: false,
 		tail: Vec::new(),
 	}]
@@ -488,6 +503,7 @@ fn chat_summary(items: &[Item]) -> Notice {
 		room: None,
 		who: None,
 		face: None,
+		mark: None,
 		summary: true,
 		tail: Vec::new(),
 	}
@@ -531,6 +547,9 @@ fn chat_notice(item: &Item) -> Notice {
 	// [`tails`] looked up from the family's roster. `None` — the phone's
 	// bundled default — for a room whose speaker has no picture.
 	let face = item.tail.last().and_then(|line| line.face.clone());
+	// …and **its mark**, from the same line: the header wears what its speaker
+	// wears, where the wake found no picture ([`tails`], [`crate::marks`]).
+	let mark = item.tail.last().and_then(|line| line.mark.clone());
 	Notice {
 		kind: Kind::Chats,
 		id: chat_id(chat_room(&item.key)),
@@ -549,6 +568,7 @@ fn chat_notice(item: &Item) -> Notice {
 		room: (item.named || item.pair).then(|| item.what.clone()),
 		who: item.who.clone(),
 		face,
+		mark,
 		summary: false,
 		tail: item.tail.clone(),
 	}
@@ -595,6 +615,7 @@ impl Notice {
 			room: None,
 			who: None,
 			face: None,
+			mark: None,
 			summary: false,
 			tail: Vec::new(),
 		}
@@ -616,6 +637,7 @@ impl Notice {
 			room: None,
 			who: None,
 			face: None,
+			mark: None,
 			summary: true,
 			tail: Vec::new(),
 		}
@@ -640,6 +662,7 @@ impl Notice {
 			"room": self.room,
 			"who": self.who,
 			"face": self.face,
+			"mark": self.mark,
 			"summary": self.summary,
 			"tail": self
 				.tail
@@ -651,6 +674,7 @@ impl Notice {
 						"at": line.at,
 						"image": line.image,
 						"face": line.face,
+						"mark": line.mark,
 					})
 				})
 				.collect::<Vec<_>>(),
@@ -1489,6 +1513,12 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 /// [`TAIL_MESSAGES`] messages each (a collapsed bubble shows one line and an
 /// expanded one a glance, not a scrollback). A failed read leaves the bubble its
 /// sentence and nothing more; failures say nothing, ever.
+///
+/// **Each line then wears what this phone can draw for its sender**: their own
+/// picture where the roster names one, and otherwise their **mark** — the four
+/// glyphs and the hue derived here ([`crate::marks::of`]), the shell's own
+/// mirror of the web's rule, so a wake needs no cache and no page to draw a
+/// face. A line that names nobody keeps no mark, and wears the bundled disc.
 pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 	if items.is_empty() {
 		return items;
@@ -1529,7 +1559,7 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 				// bubble shows, and nothing it doesn't.
 				if let Some(shot) = item.tail.iter_mut().rev().find(|b| b.media.is_some()) {
 					let id = shot.media.clone().unwrap_or_default();
-					shot.image = picture(shell, &id).await;
+					shot.image = picture(shell, &id, IMAGE_MAX).await;
 				}
 				// **Every line its own sender's face** ([`speakers`]): the people
 				// the tail shows and the roster names, one picture fetch each
@@ -1540,11 +1570,20 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 				// ([`Notice::face`]).
 				for (who, id) in speakers(&item.tail, &photos) {
 					if let std::collections::hash_map::Entry::Vacant(slot) = worn.entry(who) {
-						slot.insert(picture(shell, &id).await);
+						slot.insert(picture(shell, &id, FACE_MAX).await);
 					}
 				}
 				for line in item.tail.iter_mut() {
-					line.face = worn.get(&line.who).cloned().flatten();
+					// **Every line that names somebody wears their mark**
+					// ([`crate::marks::of`]): the rule is the shell's own now, so a
+					// wake needs no cache and no page to draw a face. Only a line
+					// that names nobody keeps the bundled disc.
+					let (face, mark) = worn_by(
+						worn.get(&line.who).cloned().flatten(),
+						crate::marks::of(&line.who),
+					);
+					line.face = face;
+					line.mark = mark;
 				}
 			},
 			_ => info!("Doorbell: no tail for a room that rose."),
@@ -1562,13 +1601,35 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 		.flat_map(|item| item.tail.iter())
 		.filter(|line| line.face.is_some())
 		.count();
+	// **…and how many of them wore a mark instead of a photo** ([`worn_by`]):
+	// with a mark derived here for every name, this is the count of the lines
+	// whose sender the roster had no picture for.
+	let marked = out
+		.iter()
+		.flat_map(|item| item.tail.iter())
+		.filter(|line| line.mark.is_some())
+		.count();
 	info!(
-		"Doorbell: the roster names {} face(s); {} of {} line(s) drew one.",
+		"Doorbell: the roster names {} face(s); {} of {} line(s) drew one, {} of them a mark.",
 		photos.len(),
 		wore,
-		lines
+		lines,
+		marked
 	);
 	out
+}
+
+/// **What one line wears**: its own sender's picture where the wake found one
+/// ([`Bubble::face`]), and **otherwise** their own mark ([`Bubble::mark`]).
+/// A picture outranks a mark — the phone shows the photograph when there is one,
+/// which is the same order `web/common/comps/UserImg.svelte` draws in — and
+/// neither there is neither field: the bundled grey disc
+/// (`res/drawable/ic_face.xml`).
+fn worn_by(face: Option<String>, mark: Option<Mark>) -> (Option<String>, Option<Mark>) {
+	match face {
+		Some(path) => (Some(path), None),
+		None => (None, mark),
+	}
 }
 
 /// **Whose faces the lines a bubble shows wear** ([`tails`]): each distinct
@@ -1718,20 +1779,32 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 				media,
 				image: None,
 				face: None,
+				mark: None,
 			})
 		})
 		.collect()
 }
 
+/// **How wide a notification's pictures are asked for** — the ladder rung the
+/// web asks the same route with (`web/common/comps/UserImg.svelte`'s
+/// `?max=125_2`, the home screen's `?max=500_2`). A 40-pixel avatar has no
+/// business pulling a 105 kB, 1735×2305 original, and a bubble can wear several.
+const FACE_MAX: u16 = 125;
+/// The line's own picture is drawn across the message, so it takes the ladder's
+/// largest rung — the same artifact a home-screen hero asks for.
+const IMAGE_MAX: u16 = 500;
+
 /// The bytes a bubble's picture points at, on this device: the blob the app
 /// already kept, or one fetched now for the bubble that shows it — and then the
 /// local path the phone renders from (`Notices.kt`). A picture that answers
 /// nothing is no picture, never a broken one.
-async fn picture(shell: &Arc<Shell>, id: &str) -> Option<String> {
+async fn picture(shell: &Arc<Shell>, id: &str, max: u16) -> Option<String> {
 	// The media proxy's own route (`web/common/utils/media.js`): the service
-	// segment, then kurji's, then the record's id. Media bytes are immutable
-	// under it, so a key we hold is the truth and a fetch is once.
-	let key = format!("/kurji/kurji/{id}");
+	// segment, then kurji's, then the record's id — and the rung the surface
+	// actually draws at (`?max=<side>_2`). Media bytes are immutable under the
+	// URL, a rung is its own bytes under its own key ([`crate::blob_cache`]), so
+	// asking for the shape the shade shows is a cache win and never a lie.
+	let key = format!("/kurji/kurji/{id}?max={max}_2");
 	if let Some(path) = shell.blob_path(&key) {
 		return Some(path);
 	}
@@ -1942,6 +2015,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 				media: None,
 				image: None,
 				face: None,
+				mark: None,
 			})
 			.into_iter()
 			.collect(),
@@ -2982,6 +3056,93 @@ mod tests {
 		assert_eq!(printed["tail"][0]["face"], Value::Null);
 	}
 
+	/// **What one line wears is one of three states, never two at once**
+	/// ([`worn_by`]): its sender's own picture where the wake found one, their
+	/// own mark ([`crate::marks::of`]) where it found none, and nothing where the
+	/// line names nobody. A picture outranks a mark — the order
+	/// `web/common/comps/UserImg.svelte` draws a person in, and the order
+	/// `Notices.kt::face` must draw in: the phone may never show a disc over
+	/// somebody's photograph.
+	#[test]
+	fn a_picture_outranks_a_mark() {
+		let photo = || Some("/blobs/face.bin".to_owned());
+		let mark = || {
+			Some(Mark {
+				mark: 1,
+				tint: "#4ac06c".to_owned(),
+			})
+		};
+		assert_eq!(worn_by(photo(), mark()), (photo(), None));
+		assert_eq!(worn_by(None, mark()), (None, mark()));
+		assert_eq!(worn_by(None, None), (None, None));
+	}
+
+	/// **A line that names somebody wears a mark; only the one that names nobody
+	/// keeps the bundled disc.** There is no cache to be missing
+	/// ([`crate::marks::of`] derives always), so `res/drawable/ic_face.xml` is
+	/// left for an empty `who` alone — the phone's own third case
+	/// (`Notices.kt::face`).
+	#[test]
+	fn only_a_line_that_names_nobody_keeps_the_bundled_disc() {
+		let (_, mark) = worn_by(None, crate::marks::of("anna"));
+		assert!(mark.is_some(), "a name wears its own mark");
+		// A picture still outranks it.
+		let photo = Some("/blobs/face.bin".to_owned());
+		assert_eq!(worn_by(photo.clone(), crate::marks::of("anna")), (photo, None));
+		// …and nobody speaking is the one line with no mark at all.
+		assert_eq!(worn_by(None, crate::marks::of("")), (None, None));
+	}
+
+	/// **A mark reaches the record on the line that wears it, and the bubble's
+	/// header wears its newest speaker's** (`Bubble::mark`, `Notice::mark`): the
+	/// phone reads exactly these two fields (`Notices.kt::face`), so their shape
+	/// is the contract — and the owner's ruling is that the header wears one too.
+	#[test]
+	fn a_line_and_the_header_carry_the_wakes_mark() {
+		let line = |who: &str, mark: Option<Mark>| Bubble {
+			who: who.to_owned(),
+			text: "hi".to_owned(),
+			at: 5,
+			node: None,
+			media: None,
+			image: None,
+			face: None,
+			mark,
+		};
+		let mut item = chat("c", "Groceries", "milo", &["me", "milo"]);
+		item.tail = vec![
+			line(
+				"anna",
+				Some(Mark {
+					mark: 2,
+					tint: "#c26a3a".to_owned(),
+				}),
+			),
+			line(
+				"milo",
+				Some(Mark {
+					mark: 3,
+					tint: "#7b74d8".to_owned(),
+				}),
+			),
+		];
+		let printed = chat_notice(&item).record();
+		assert_eq!(printed["tail"][0]["mark"]["mark"], 2);
+		assert_eq!(printed["tail"][0]["mark"]["tint"], "#c26a3a");
+		assert_eq!(printed["tail"][1]["mark"]["mark"], 3);
+		// The header's is the newest line's — the very speaker `face` is.
+		assert_eq!(printed["mark"]["mark"], 3);
+		assert_eq!(printed["mark"]["tint"], "#7b74d8");
+		// A line the cache did not name still carries the field, as `null`:
+		// a half-mark is not a shape this record has.
+		let mut bare = chat("c", "Groceries", "anna", &["me", "anna"]);
+		bare.tail = vec![line("anna", None)];
+		let printed = chat_notice(&bare).record();
+		assert!(printed["tail"][0].get("mark").is_some());
+		assert_eq!(printed["tail"][0]["mark"], Value::Null);
+		assert_eq!(printed["mark"], Value::Null);
+	}
+
 	/// **A bubble carries the room's tail** (`Notices.kt` folds it into a
 	/// `MessagingStyle`): each line's speaker, words, stamp, picture and face —
 	/// and the working `media` field never reaches the record.
@@ -2997,6 +3158,7 @@ mod tests {
 				media: None,
 				image: None,
 				face: None,
+				mark: None,
 			},
 			Bubble {
 				who: "milo".to_owned(),
@@ -3006,6 +3168,7 @@ mod tests {
 				media: Some("kajad_dokot".to_owned()),
 				image: Some("/blobs/x.bin".to_owned()),
 				face: Some("/blobs/face.bin".to_owned()),
+				mark: None,
 			},
 		];
 		let printed = chat_notice(&item).record();
@@ -3353,6 +3516,7 @@ mod tests {
 			media: None,
 			image: None,
 			face: None,
+			mark: None,
 		};
 		let face = |who: &str, id: &str| (who.to_owned(), id.to_owned());
 		// The bubble seen on the phone: milo, milo, rubend, milo — the roster

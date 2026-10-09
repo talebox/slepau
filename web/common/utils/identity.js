@@ -18,6 +18,14 @@
  * own boxes' faces. That spelling lost. There is one `hue_of` now, and a
  * name's disc and its bubble are the same hue by construction — they call the
  * same function.
+ *
+ * **Where the phone's copy lives.** Everything above is a *hue* — a number CSS
+ * reads on a disc, a bubble, a pane. The notification shade has no CSS, so the
+ * shell now mirrors this very rule in Rust (`app/src-tauri/src/marks.rs`: the
+ * same UTF-16 hash, the same wheel, and its own oklch→sRGB fold at the dark
+ * `--paint-l`) and bakes a face with no page, no bridge and no cache. The two
+ * spellings are held together by a fixture both sides read
+ * (`web/common/utils/marks.fixture.json`).
  */
 
 /**

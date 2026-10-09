@@ -122,3 +122,4 @@ test("the disc and the bubble read this module, and keep no copy", () => {
 		assert.ok(!/%\s*360/.test(src), `${file} keeps no hue wheel of its own`)
 	}
 })
+

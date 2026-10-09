@@ -1,0 +1,125 @@
+{
+	"how": ["h/mark/hue: web/common/utils/identity.js (FNV-1a over UTF-16 code units).","rgb: Chromium's own rgb(from oklch(0.72 0.16 <hue>) r g b), clamped to #rrggbb.","regenerate: node web/common/utils/marks_fixture.mjs"],
+	"names": {
+		"": {
+			"h": 2166136261,
+			"mark": 1,
+			"hue": 65,
+			"rgb": "#e78c08"
+		},
+		"rubend": {
+			"h": 3367551811,
+			"mark": 3,
+			"hue": 192,
+			"rgb": "#00c2be"
+		},
+		"milo": {
+			"h": 2223928406,
+			"mark": 2,
+			"hue": 101,
+			"rgb": "#bba600"
+		},
+		"anna": {
+			"h": 3385647739,
+			"mark": 3,
+			"hue": 214,
+			"rgb": "#00bce1"
+		},
+		"sara": {
+			"h": 3103155312,
+			"mark": 0,
+			"hue": 108,
+			"rgb": "#afab00"
+		},
+		"bob": {
+			"h": 2261164244,
+			"mark": 0,
+			"hue": 181,
+			"rgb": "#00c4aa"
+		},
+		"home": {
+			"h": 3536372366,
+			"mark": 2,
+			"hue": 91,
+			"rgb": "#ca9f00"
+		},
+		"Lyra": {
+			"h": 1276982263,
+			"mark": 3,
+			"hue": 205,
+			"rgb": "#00bfd4"
+		},
+		"the cousin's": {
+			"h": 3988269963,
+			"mark": 3,
+			"hue": 90,
+			"rgb": "#cb9e00"
+		},
+		"The Trio": {
+			"h": 693403462,
+			"mark": 2,
+			"hue": 65,
+			"rgb": "#e78c08"
+		},
+		"Renée": {
+			"h": 2302837668,
+			"mark": 0,
+			"hue": 17,
+			"rgb": "#f87580"
+		},
+		"José": {
+			"h": 3569425666,
+			"mark": 2,
+			"hue": 56,
+			"rgb": "#ee862b"
+		},
+		"naïve": {
+			"h": 921279308,
+			"mark": 0,
+			"hue": 227,
+			"rgb": "#00b6f1"
+		},
+		"Müller": {
+			"h": 1071134547,
+			"mark": 3,
+			"hue": 36,
+			"rgb": "#f77b5a"
+		},
+		"éclair": {
+			"h": 1143806661,
+			"mark": 1,
+			"hue": 345,
+			"rgb": "#e977bb"
+		},
+		"🌊 Sea shanties": {
+			"h": 3041403983,
+			"mark": 3,
+			"hue": 75,
+			"rgb": "#de9300"
+		},
+		"🐱 Cat Meow": {
+			"h": 1450305905,
+			"mark": 1,
+			"hue": 356,
+			"rgb": "#f075a8"
+		},
+		"𝕏 files": {
+			"h": 706830222,
+			"mark": 2,
+			"hue": 115,
+			"rgb": "#a2af10"
+		},
+		"𐍈 Woden": {
+			"h": 3784509124,
+			"mark": 0,
+			"hue": 1,
+			"rgb": "#f3759f"
+		},
+		"🔤 Reversed Hello World": {
+			"h": 4134139302,
+			"mark": 2,
+			"hue": 225,
+			"rgb": "#00b7ef"
+		}
+	}
+}

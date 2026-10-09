@@ -159,6 +159,22 @@ test("a chart is inlined, and it knows which record it is", () => {
 })
 
 /**
+ * **A chart's shape is the drawing's own, and the box is asked nothing.** A
+ * record chart is an svg, and kurji probes an svg as a vector with no measured
+ * sides (`kurji/src/db/probe.rs::SourceKind::Vector`; `ends.rs` writes
+ * `x-media-width`/`-height` only `if let Some((w, h)) = dims`), so no `HEAD`
+ * ever answers a shape for the ids this action handles — the ask was one wasted
+ * `HEAD` per chart per session and a reservation that could never come. The one
+ * witness is the bytes this action already fetches (`lib/chart_shape.js`),
+ * remembered so the next open reserves before any fetch.
+ */
+test("a chart's shape is the drawing's own, never a box's HEAD", () => {
+	assert.ok(!/\bkinds\b|dims_of/.test(inline), "the action asks the box nothing")
+	assert.match(inline, /reserve\(img, size_of\(key\)\)/, "the device's memory is the one witness")
+	assert.match(inline, /remember\(key, shape\.w, shape\.h\)/, "and the bytes that land teach it")
+})
+
+/**
  * **The drawing is a thing you open** (the owner's ask, 2026-10-04: pictures open
  * in kurji's viewer *like everyone else's*): an inlined chart is no longer an
  * `<img>`, so the walk reads the id it carries, and the message's album holds it

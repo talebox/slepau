@@ -361,7 +361,7 @@ Two decisions worth knowing:
   brotli path stays load-bearing there, where the node really does send bytes.
 - **The core carries chunk's stream, kurji's and tavla's; the rest are
   refused, not re-pointed.** A page holds more than one `SocketDB`: chunk's
-  editor pulls in `AllSelectable.svelte`, which brings kurji's store and its
+  editor pulls in `MediaPicker.svelte`, which brings kurji's store and its
   `/kurji/stream`, and the chat island holds `/tavla/stream` for the views
   every device of a member shares (`slepau/tavla/readme.md`). All are
   carried, and **every message names its stream** in both directions

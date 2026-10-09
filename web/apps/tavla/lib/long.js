@@ -42,7 +42,7 @@
  *     doubling, so the last line or two of a message never waits behind a button of
  *     its own (`Clamp.svelte`).
  *
- * [`overflows`] is the one measure the fold is decided by, and it lives here so
+ * [`cut_at`] is the one measure the fold is decided by, and it lives here so
  * that the rule can be read without a browser: the drawing's own answer, handed the
  * two numbers a body's box carries.
  */

@@ -150,7 +150,7 @@ test("chunk's stream is carried: it reaches the core, and hears it", async () =>
 })
 
 test("kurji's stream rides the core, and the two never cross", async () => {
-	// chunk's editor pulls kurji's store in through AllSelectable.svelte, so
+	// chunk's editor pulls kurji's store in through MediaPicker.svelte, so
 	// this socket exists on the notes page as well as on kurji's own. It used
 	// to be refused ("the app doesn't carry kurji yet"); it is carried now,
 	// and what keeps the two apart is the *stream* on every message — both

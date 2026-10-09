@@ -3,7 +3,7 @@
  *  the words. Returns a Svelte action's `{ destroy }`.
  *
  * **Why a size shell and not a markup one** (`lib/re_run.js`): a measure of a
- * drawn body (`lib/long.js::overflows`) can only change its answer when the body
+ * drawn body (`lib/long.js::cut_at`) can only change its answer when the body
  * is drawn differently, and a body is drawn differently when its box is — the cap
  * landing (`Clamp.svelte` hands the sheet `--clamp-h`), a pane appearing, a font
  * arriving, a step the reader took. A MutationObserver sees none of those: it sees

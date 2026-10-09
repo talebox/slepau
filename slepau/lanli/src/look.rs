@@ -197,12 +197,20 @@ pub fn tool() -> Value {
 						"description": "Up to 8 short lowercase tags.",
 					},
 					"people": { "type": "integer", "description": "How many people are visible." },
+					// **An optional field is declared `anyOf`, never the array
+					// form.** The decoder this box talks to answers the *string*
+					// `"null"` for `"type": ["string", "null"]` — a schema
+					// the model does not obey is a schema that lies, and a
+					// validator downstream then re-asks the same photo for ever.
+					// `anyOf` is the form it answers with a real `null`, and
+					// `parse_reply` still drops the word either way
+					// ([`said_nothing`]).
 					"text": {
-						"type": ["string", "null"],
+						"anyOf": [{ "type": "string" }, { "type": "null" }],
 						"description": "Any readable text in the picture, or null.",
 					},
 					"when": {
-						"type": ["string", "null"],
+						"anyOf": [{ "type": "string" }, { "type": "null" }],
 						"description": "A year YYYY or a decade YYYYs guessed from visual cues, or null.",
 					},
 					"kind": {
@@ -316,6 +324,12 @@ pub struct Look {
 	pub kind: Option<String>,
 }
 
+/// **The model's own word for nothing is the string `"null"`.** Asked for an
+/// optional field, it says so — and a word that means nothing is no fact: a
+/// picture whose readable text is the word `null` is a picture nobody can
+/// find, and a `when` of `null` is a decade nobody was in.
+fn said_nothing(word: &str) -> bool { word.trim().eq_ignore_ascii_case("null") }
+
 /// Strict-JSON parse of the model's reply. One markdown fence layer is
 /// tolerated; no caption is a **named** refusal — never a made-up one.
 pub fn parse_reply(text: &str) -> Result<Look, String> {
@@ -342,12 +356,12 @@ pub fn parse_reply(text: &str) -> Result<Look, String> {
 	let text = v["text"]
 		.as_str()
 		.map(str::trim)
-		.filter(|t| !t.is_empty())
+		.filter(|t| !t.is_empty() && !said_nothing(t))
 		.map(|t| cap_chars(t, TEXT_MAX));
 	let when = v["when"]
 		.as_str()
 		.map(str::trim)
-		.filter(|w| is_when(w))
+		.filter(|w| !said_nothing(w) && is_when(w))
 		.map(String::from);
 	let kind = v["kind"]
 		.as_str()
@@ -449,6 +463,44 @@ mod tests {
 		let j = judgment_of("small", &look, 9, 7);
 		assert_eq!(j.look(), Some(look));
 		assert_eq!(j.refused(), None);
+	}
+
+	#[test]
+	fn the_word_null_is_no_fact() {
+		// The model's own word for an empty optional field, however it is
+		// cased or padded: nothing said is nothing recorded, and the
+		// picture is not left wearing the word.
+		for word in ["null", "NULL", " null "] {
+			let look = parse_reply(&format!(
+				r#"{{"caption": "x", "text": "{word}", "when": "{word}"}}"#
+			))
+			.unwrap();
+			assert_eq!(look.text, None, "{word:?} is no readable text");
+			assert_eq!(look.when, None, "{word:?} is no date");
+		}
+		// …and a real word is still the fact it is.
+		let look =
+			parse_reply(r#"{"caption": "x", "text": "Golf 2", "when": "2004"}"#).unwrap();
+		assert_eq!(look.text.as_deref(), Some("Golf 2"));
+		assert_eq!(look.when.as_deref(), Some("2004"));
+	}
+
+	#[test]
+	fn an_optional_field_is_declared_the_way_the_model_obeys() {
+		// `anyOf`, never `"type": ["string", "null"]`: the array form is one
+		// the decoder answers with the *string* `null`, which is how a
+		// validating client came to re-ask the same photo for ever.
+		let props = tool()["function"]["parameters"]["properties"].clone();
+		for field in ["text", "when"] {
+			let anyof = props[field]["anyOf"]
+				.as_array()
+				.unwrap_or_else(|| panic!("{field} is not declared as anyOf: {}", props[field]));
+			assert_eq!(anyof.len(), 2, "{field} is string or null");
+			assert!(
+				props[field]["type"].is_null(),
+				"{field} wears no array type"
+			);
+		}
 	}
 
 	#[test]

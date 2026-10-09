@@ -374,10 +374,19 @@ export def "agent atlas check" [] {
 # from a root-only bump is one no installed phone can ever reach. Refuses a
 # tree where the two differ, naming both files and both numbers. Prints
 # `Cargo.toml and app/Cargo.toml both say 0.8.3`.
+#
+# The mark lane (`scripts/gates/marks_draw.py`): a person with no photo wears
+# one of four glyphs, and it is drawn twice — the web's SVG
+# (`UserImg.svelte`) and the phone's Canvas (`Notices.kt`'s `disc`, because
+# `IconCompat.createWithResource` cannot tint a name's hue). The two are one
+# handful of numbers, and the phone's copy is off every test path, so it
+# drifts in silence. Refuses a mark whose web numbers are not all in the
+# Kotlin's arm. Prints `marks_draw OK (4 glyphs)`.
 export def "agent guards" [] {
 	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
 	ok_when "conflict markers OK" { python3 scripts/gates/conflict_scan.py . }
 	ok_when "doc cites OK" { python3 scripts/gates/doc_cites.py . }
 	ok_when "scripts parse OK" { python3 scripts/gates/nu_parse.py . }
 	ok_when "versions agree" { python3 scripts/gates/version_scan.py . }
+	ok_when "marks draw OK" { python3 scripts/gates/marks_draw.py . }
 }

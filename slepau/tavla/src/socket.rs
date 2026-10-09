@@ -23,8 +23,13 @@
 //!   answers the page of history holding that key instead of the whole path;
 //!   `{"limit": <n>}` with no key answers the **newest `n`** displayed
 //!   messages, the tail a device parked at the bottom refetches on every
-//!   ping. A value that is absent, empty or unreadable is today's whole view,
-//!   unchanged (`view::transcript_window`, `view::transcript_tail_window`,
+//!   ping; and `{"since": "<node key>", "limit": <n>}` answers the newest `n`
+//!   displayed messages **after** that read mark and nothing before it — what
+//!   a notification bubble fetches so it shows only what the member has not
+//!   read (`notify::tails`). `around` wins over `since`, which wins over a
+//!   bare `limit`. A value that is absent, empty or unreadable is today's
+//!   whole view, unchanged (`view::transcript_window`,
+//!   `view::transcript_tail_window`, `view::transcript_since_window`,
 //!   `docs/tavla.md` §3).
 //! - `user` → `{ effort, model, assistant }` — the default new chats start
 //!   at, the name the box answers *as* (the empty state greets with it), and
@@ -273,10 +278,12 @@ pub fn dispatch(
 		let transcript = match ask {
 			// **A node key is a first-class address** (recon §6): the read
 			// opens the page holding the key the caller named, and `around`
-			// wins over `limit` — both together are today's centred page.
+			// wins over `since` and `limit` — both together are today's centred
+			// page.
 			Some(Page {
 				around: Some(around),
 				limit,
+				..
 			}) => {
 				let limit = limit.map_or(WINDOW_DEFAULT, |n| n.max(1) as usize);
 				match view::transcript_window(&tree, held, &around, limit) {
@@ -290,12 +297,27 @@ pub fn dispatch(
 					},
 				}
 			},
+			// **What is new past a read mark**: `{"since": "<node key>"}` asks
+			// for the newest messages **after** that key and nothing before it —
+			// the read a notification bubble makes, so it shows only what the
+			// member has not read (`view::transcript_since_window`). A key the
+			// read is not on counts everything, the safe direction `unread`
+			// already takes.
+			Some(Page {
+				around: None,
+				since: Some(since),
+				limit,
+			}) => {
+				let limit = limit.map_or(WINDOW_DEFAULT, |n| n.max(1) as usize);
+				view::transcript_since_window(&tree, held, &since, limit)
+			},
 			// **The tail, not a centred page**: `limit` with no key is the
 			// newest `limit` displayed messages — the refetch a device parked
 			// at the bottom makes on every ping
 			// (`view::transcript_tail_window`).
 			Some(Page {
 				around: None,
+				since: None,
 				limit: Some(limit),
 			}) => view::transcript_tail_window(&tree, held, limit.max(1) as usize),
 			// Neither field: today's whole view, the compatibility promise.
@@ -346,9 +368,11 @@ struct Ask {
 const WINDOW_DEFAULT: usize = 50;
 
 /// What `conversations/<id>` takes on the wire, optionally: the history around
-/// one node key — `{"around": "<node key>", "limit": <n>}` — or the **newest**
-/// page of it, `{"limit": <n>}` alone (`docs/tavla.md` §3,
-/// `view::transcript_window` / `view::transcript_tail_window`). The value is
+/// one node key — `{"around": "<node key>", "limit": <n>}` — the **newest**
+/// page of it, `{"limit": <n>}` alone, or **only what is new** past a read
+/// mark, `{"since": "<node key>", "limit": <n>}` (`docs/tavla.md` §3,
+/// `view::transcript_window` / `view::transcript_tail_window` /
+/// `view::transcript_since_window`). The value is
 /// optional, and one that isn't this shape is today's whole view — the rule
 /// `search` reads a bad value by; that is the compatibility promise, so nothing
 /// on the live lane changes shape or size.
@@ -356,9 +380,17 @@ const WINDOW_DEFAULT: usize = 50;
 struct Page {
 	/// The node key to open the history around. A key not on the read is
 	/// refused with a sentence naming it (`dispatch`). **Present wins over
-	/// `limit`**: both together are the centred page, unchanged.
+	/// `since` and `limit`**: both together are the centred page, unchanged.
 	#[serde(default)]
 	around: Option<String>,
+	/// **A read mark**: the node the caller has already read to, so the read
+	/// answers only the displayed messages **after** it
+	/// (`view::transcript_since_window`) — what a notification bubble fetches
+	/// so it never shows already-read words. A key that is not on the read
+	/// counts everything, the safe direction `unread` takes. Read only when
+	/// `around` is absent; `limit` bounds it the way it bounds the tail.
+	#[serde(default)]
+	since: Option<String>,
 	/// How many displayed messages the page holds — the centred page's width
 	/// when `around` is present, the whole **tail page**'s width when it is not.
 	/// Absent reads [`WINDOW_DEFAULT`] around a key, and the whole view with no
@@ -695,6 +727,11 @@ mod tests {
 	/// The tail read's value as the wire spells it: `{"limit": …}`, no `around`.
 	fn tail(limit: i64) -> String { serde_json::json!({ "limit": limit }).to_string() }
 
+	/// The since read's value as the wire spells it: `{"since": …, "limit": …}`.
+	fn since(mark: &str, limit: i64) -> String {
+		serde_json::json!({ "since": mark, "limit": limit }).to_string()
+	}
+
 	/// A chat of `turns` questions, each answered, saved where
 	/// `load_conversation` reads it — the fixture the search cell already uses.
 	/// Returns the displayed messages' node keys in order, so a cell can name an
@@ -806,7 +843,88 @@ mod tests {
 		sweep(user);
 	}
 
-	/// **A `limit` the read cannot fill is the whole read**, byte for byte: every
+	/// **The since read**: `{"since": <node key>}` asks for the displayed
+	/// messages **after** that read mark and nothing before it — the read a
+	/// notification bubble makes, so it can never show already-read words
+	/// (`view::transcript_since_window`). A mark at the newest message answers
+	/// an empty read: nothing new to show.
+	#[test]
+	fn a_since_read_answers_only_what_is_new() {
+		let user = "socket_since_new";
+		let id = crate::conversation::u32_to_proquint(0x1A31_C0DE);
+		let keys = save_chat(user, &id, 6); // q0 a0 q1 a1 … q5 a5
+		let turns = Turns::new();
+		// The mark "answer 1" is keys[3]: the eight messages after it are new.
+		let v = value_json(
+			&ask_none(read(&id, Some(&since(&keys[3], 12))), &turns, user)
+				.unwrap()
+				.unwrap(),
+		);
+		assert_eq!(said(&v), [
+			"question 2",
+			"answer 2",
+			"question 3",
+			"answer 3",
+			"question 4",
+			"answer 4",
+			"question 5",
+			"answer 5"
+		]);
+		assert!(
+			v["messages"]
+				.as_array()
+				.unwrap()
+				.iter()
+				.all(|m| m["node"] != serde_json::json!(keys[3])),
+			"never the line the mark stands on"
+		);
+		assert_eq!(v["before"]["content"], serde_json::json!("answer 1"));
+		assert_eq!(v["has_after"], serde_json::json!(false));
+		assert!(v["pending"].is_null(), "no turn runs");
+
+		// A mark at the newest message: nothing new, an empty read.
+		let whole = value_json(&ask_none(read(&id, None), &turns, user).unwrap().unwrap());
+		let head = whole["messages"].as_array().unwrap().last().unwrap()["node"]
+			.as_str()
+			.unwrap()
+			.to_owned();
+		let v = value_json(
+			&ask_none(read(&id, Some(&since(&head, 8))), &turns, user)
+				.unwrap()
+				.unwrap(),
+		);
+		assert_eq!(said(&v), Vec::<&str>::new(), "nothing said after the head");
+		sweep(user);
+	}
+
+	/// **A value that is not this shape is still the whole view** — the
+	/// compatibility promise `around`/`limit` already keep, kept for `since` too:
+	/// a wrong-typed mark, an unreadable `limit`, an empty object, and a value
+	/// that is no JSON at all.
+	#[test]
+	fn a_since_value_that_is_no_shape_is_the_whole_view() {
+		let user = "socket_since_bad";
+		let id = crate::conversation::u32_to_proquint(0x1A32_C0DE);
+		save_chat(user, &id, 4);
+		let turns = Turns::new();
+		let whole = value_json(&ask_none(read(&id, None), &turns, user).unwrap().unwrap());
+		for bad in [
+			r#"{"since": 12}"#,
+			r#"{"since": "…", "limit": "4"}"#,
+			"{}",
+			"not json",
+		] {
+			let v = value_json(
+				&ask_none(read(&id, Some(bad)), &turns, user)
+					.unwrap()
+					.unwrap(),
+			);
+			assert_eq!(v, whole, "{bad} is today's whole view");
+		}
+		sweep(user);
+	}
+
+	/// **A tail limit past the read is the whole read**, byte for byte: every
 	/// message, no `before` and both edges false — the answer a read with no value
 	/// gives, which is what makes the tail mode safe for a device that asks for
 	/// more than there is.

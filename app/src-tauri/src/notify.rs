@@ -271,6 +271,12 @@ pub struct Item {
 	/// alerts a second time (§6). True for a room's first message in a spell,
 	/// and for every other row.
 	pub alert: bool,
+	/// **This room's own read mark on this box** (`Summary::seen`,
+	/// `Owned::seen_of`): the node the member's watermark has reached, which
+	/// [`tails`] asks the room past so the bubble shows only what is new. `None`
+	/// when the box holds no mark for them — the ask is the newest few, as
+	/// before. A working field like [`Bubble::node`]: never in the record.
+	pub since: Option<String>,
 	/// **The lines a chat bubble shows**, oldest last — the room's tail, and
 	/// only ever for a room that is actually rising ([`tails`]). Empty for
 	/// every other row and for a room whose tail was not worth a request.
@@ -1166,6 +1172,7 @@ pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
 		by_box: false,
 		named: true,
 		alert: true,
+		since: None,
 		tail: Vec::new(),
 	})
 }
@@ -1254,6 +1261,7 @@ pub fn risen(
 				by_box: false,
 				named: true,
 				alert: true,
+				since: None,
 				tail: Vec::new(),
 			})
 		})
@@ -1345,9 +1353,12 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// **The tail a chat bubble shows**, fetched for the rooms that are rising and
-/// nobody else — one request per room, the newest [`TAIL_MESSAGES`] displayed
-/// messages (`conversations/<id>` with `{"limit": n}`,
-/// `slepau/tavla/src/socket.rs`).
+/// nobody else — one request per room, and **only what is new**: a room this
+/// device has a read mark for asks `conversations/<id>` with
+/// `{"since": "<node key>", "limit": n}` and gets the newest `n` displayed
+/// messages **after** that mark, never the ones already read; a room with no
+/// mark asks for the newest `n`, `{"limit": n}` (`slepau/tavla/src/socket.rs`,
+/// [`tail_ask`]).
 ///
 /// This is the cost richness adds to a wake — bytes and battery — so it is kept
 /// in one place and bounded twice: at most [`TAIL_ROOMS`] rising rooms (a shade
@@ -1363,7 +1374,6 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
 		return items;
 	};
-	let ask = format!(r#"{{"limit":{TAIL_MESSAGES}}}"#);
 	let mut out = Vec::with_capacity(items.len());
 	for (n, mut item) in items.into_iter().enumerate() {
 		if n >= TAIL_ROOMS {
@@ -1372,16 +1382,14 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 		}
 		let room = chat_room(&item.key).to_owned();
 		match handle
-			.request(&format!("conversations/{room}"), Some(&ask))
+			.request(&format!("conversations/{room}"), Some(&tail_ask(&item)))
 			.await
 		{
 			Ok(Some(transcript)) => {
-				// A tail that parsed to nothing keeps the row's own line rather
-				// than losing what it showed.
-				let lines = tail_lines(&transcript);
-				if !lines.is_empty() {
-					item.tail = lines;
-				}
+				// What is new becomes the tail — and a read that found nothing
+				// new **empties** it, so the bubble falls back to its one
+				// sentence ([`tail_of`]).
+				tail_of(&mut item, &transcript);
 				// **One picture, the newest the tail carries**: the fetches a
 				// wake spends are bounded the same way the words are — what a
 				// bubble shows, and nothing it doesn't.
@@ -1395,6 +1403,31 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 		out.push(item);
 	}
 	out
+}
+
+/// **What a room's tail fetch asks the box** (`conversations/<id>`): a room
+/// with a read mark asks only for what is **new** past it —
+/// `{"since": "<node key>", "limit": n}` — and one with no mark asks for the
+/// newest `n`, exactly as before. Built as JSON, never spliced: the mark is the
+/// member's own node key and never a shape this code may assume.
+fn tail_ask(item: &Item) -> String {
+	match &item.since {
+		Some(since) => {
+			serde_json::json!({ "since": since, "limit": TAIL_MESSAGES }).to_string()
+		},
+		None => serde_json::json!({ "limit": TAIL_MESSAGES }).to_string(),
+	}
+}
+
+/// **The bubble's tail, taken from the room's answer** ([`tails`]): the
+/// transcript's own lines, and nothing else — a `since` ask answers with the
+/// messages after the member's mark, so no line already read can appear. An
+/// answer that holds no line **empties** the tail: the bubble falls back to its
+/// one sentence and carries no node, so it offers no read and no reply
+/// (`Notice::node` is then `None`). Only an answer does this; a read that
+/// failed never reaches here and keeps the row's own preview ([`chat_item`]).
+fn tail_of(item: &mut Item, transcript: &str) {
+	item.tail = tail_lines(transcript);
 }
 
 /// The lines a bubble shows, off `conversations/<id>`'s tail transcript: the
@@ -1617,6 +1650,13 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		.and_then(|l| l.get("node"))
 		.and_then(Value::as_str)
 		.map(str::to_owned);
+	// **The member's own read mark** (`Summary::seen`, `Owned::seen_of`): the
+	// node their watermark has reached on this box, which [`tails`] asks the
+	// room past. Absent on a row from a box that holds no mark for them.
+	let since = row
+		.get("seen")
+		.and_then(Value::as_str)
+		.map(str::to_owned);
 	// The room's own people (`Summary::members`, with the member among them).
 	// Anyone else who can speak here is the box — it is in every room (§0) —
 	// and that is the one thing a sentence must not get backwards.
@@ -1652,6 +1692,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		// Overwritten by [`turned_unread`] for a room mid-spell; a row made by
 		// hand is the first of its own.
 		alert: true,
+		since,
 		// **The row's own newest line seeds the tail** (the same words the
 		// sidebar shows): so a room whose tail was not worth a request still
 		// shows what was said, and a later message in a spell **changes the
@@ -1744,6 +1785,7 @@ pub fn newer(document: &str, running: &str, now: u64) -> Option<Item> {
 		by_box: false,
 		named: true,
 		alert: true,
+		since: None,
 		tail: Vec::new(),
 	})
 }
@@ -1843,6 +1885,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		}
 	}
@@ -1884,6 +1927,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		};
 		assert!(notify.offer(Kind::Conflict, vec![copy.clone()]));
@@ -1942,6 +1986,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		}]);
 		notify.flush(Kind::Conflict);
@@ -1964,6 +2009,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		};
 		notify.offer(Kind::Conflict, vec![
@@ -2131,7 +2177,7 @@ mod tests {
 
 	/// One `Summary` row as the box answers it, unread at `updated = 1`.
 	fn chat_row(id: &str, title: &str, who: &str, people: &[&str]) -> Value {
-		chat_row_named(id, title, who, people, true)
+		chat_row_named(id, title, who, people, true, None)
 	}
 
 	/// The one line a row's `last` carries — the bubble's own newest words, and
@@ -2144,8 +2190,17 @@ mod tests {
 	const NODE: &str = "babab_dabab";
 
 	/// [`chat_row`] with the row's own word on whether `title` is a name
-	/// (`Summary::named`): `false` is a room whose title is its first line.
-	fn chat_row_named(id: &str, title: &str, who: &str, people: &[&str], named: bool) -> Value {
+	/// (`Summary::named`): `false` is a room whose title is its first line. `seen`
+	/// is the member's own read mark on the room (`Summary::seen`), `None` for a
+	/// box that holds none.
+	fn chat_row_named(
+		id: &str,
+		title: &str,
+		who: &str,
+		people: &[&str],
+		named: bool,
+		seen: Option<&str>,
+	) -> Value {
 		serde_json::json!({
 			"id": id,
 			"title": title,
@@ -2153,6 +2208,7 @@ mod tests {
 			"unread": true,
 			"updated": 1,
 			"members": people,
+			"seen": seen,
 			"last": { "author": who, "name": who, "preview": LINE, "at": 1, "node": NODE },
 		})
 	}
@@ -2164,7 +2220,13 @@ mod tests {
 	/// A room that wears no name: its `title` is the first thing said
 	/// (`conversation::view::title`).
 	fn chat_unnamed(id: &str, title: &str, who: &str, people: &[&str]) -> Item {
-		chat_item(&chat_row_named(id, title, who, people, false), id)
+		chat_item(&chat_row_named(id, title, who, people, false, None), id)
+	}
+
+	/// A room whose box holds the member's own read mark (`Summary::seen`): the
+	/// item a tail fetch asks past ([`tail_ask`]).
+	fn chat_marked(id: &str, title: &str, who: &str, people: &[&str], seen: &str) -> Item {
+		chat_item(&chat_row_named(id, title, who, people, true, Some(seen)), id)
 	}
 
 	/// A sidebar as the box answers it: these rooms, each unread at
@@ -2677,6 +2739,97 @@ mod tests {
 		assert!(tail[0].image.is_none(), "the image is looked up later");
 		// A message with neither words nor a file is nothing said.
 		assert!(tail_lines(r#"{"messages":[{"name":"x","content":" "}]}"#).is_empty());
+	}
+
+	/// **A room with a read mark asks only for what is new** (`notify::tails`,
+	/// `notify::tail_ask`): the fetch carries the member's own watermark as
+	/// `since`, so the box answers the displayed messages after it and never the
+	/// ones already read. A room the box holds no mark for asks for the newest
+	/// few, byte for byte what it asked before.
+	#[test]
+	fn a_room_with_a_read_mark_asks_only_for_what_is_new() {
+		let marked = chat_marked("c", "Groceries", "anna", &["me", "anna"], NODE);
+		let ask: Value = serde_json::from_str(&tail_ask(&marked)).expect("an ask is json");
+		assert_eq!(ask["since"], NODE, "the mark rides the ask");
+		assert_eq!(ask["limit"], TAIL_MESSAGES);
+		assert!(
+			ask.get("around").is_none(),
+			"a since read is the tail, not a centred page"
+		);
+
+		// No mark: today's ask, exactly.
+		let plain = chat("c", "Groceries", "anna", &["me", "anna"]);
+		assert_eq!(
+			serde_json::from_str::<Value>(&tail_ask(&plain)).unwrap(),
+			serde_json::json!({ "limit": TAIL_MESSAGES })
+		);
+
+		// The mark is somebody's node key, never a shape to splice: json quotes
+		// whatever it is.
+		let odd = Item {
+			since: Some("a\"b{}".to_owned()),
+			..marked
+		};
+		assert_eq!(
+			serde_json::from_str::<Value>(&tail_ask(&odd)).unwrap()["since"],
+			"a\"b{}"
+		);
+	}
+
+	/// **The row's own `seen` rides the item** (`Summary::seen`, `Item::since`):
+	/// the node the member's watermark has reached, and only that node. A row from
+	/// a box holding no mark reads `None`.
+	#[test]
+	fn a_chat_item_reads_the_members_own_read_mark() {
+		assert!(
+			chat("c", "Groceries", "anna", &["me", "anna"])
+				.since
+				.is_none(),
+			"no mark on the row, none on the item"
+		);
+		let marked = chat_marked("c", "Groceries", "anna", &["me", "anna"], NODE);
+		assert_eq!(marked.since.as_deref(), Some(NODE));
+	}
+
+	/// **A since answer leaves only the new lines** (`notify::tails`,
+	/// `notify::tail_of`): the read the box answers a `since` ask with holds the
+	/// messages after the mark, so the bubble can never show a line already read —
+	/// and a read that found **nothing new** empties the tail rather than keeping
+	/// the row's seeded preview, so the bubble falls back to its one sentence and
+	/// offers no read or reply (`Notice::node` is then `None`).
+	#[test]
+	fn a_since_answer_leaves_only_the_new_lines() {
+		// A room whose row seeded an already-read line, and the box's answer of
+		// what is new past the mark.
+		let mut item = chat("c", "Groceries", "anna", &["me", "anna"]);
+		assert_eq!(item.tail.len(), 1, "the row's own preview seeded a line");
+		let answer = serde_json::json!({
+			"messages": [
+				{"name": "anna", "content": "did you get the milk?", "at": 5,
+					"node": "kajad_dokot"},
+				{"name": "milo", "content": "got it", "at": 6, "node": "bafab_zumiv"},
+			]
+		})
+		.to_string();
+		tail_of(&mut item, &answer);
+		assert_eq!(
+			item.tail.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+			["did you get the milk?", "got it"],
+			"only the new lines, oldest first"
+		);
+		assert!(
+			item.tail.iter().all(|b| b.text != LINE),
+			"never the preview the member had already read"
+		);
+
+		// Nothing new after the mark: the tail empties, and the bubble is its one
+		// sentence with no node to mark or reply to.
+		let mut quiet = chat("c", "Groceries", "anna", &["me", "anna"]);
+		tail_of(&mut quiet, &serde_json::json!({ "messages": [] }).to_string());
+		assert!(quiet.tail.is_empty(), "the seeded preview is gone, not kept");
+		let notice = chat_notice(&quiet);
+		assert_eq!(notice.node, None, "nothing drawn, nothing to mark");
+		assert_eq!(notice.body, None, "the sentence stands alone");
 	}
 
 	/// **The last room read takes the group's header down** (`Notify::withdraw`):

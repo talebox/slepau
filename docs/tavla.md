@@ -197,9 +197,11 @@ business.
   auth's, always has been.
 - **The transcript read** — `conversations/<id>` over `/tavla/stream` (the
   socket, §3) — is the one read that takes a **value**: `{"around": "<node
-  key>", "limit": <n>}` opens the history around that key, and `{"limit": <n>}`
-  with no `around` is the tail itself — the **newest `n` displayed messages** —
-  instead of answering the whole path (§3, "A page at a time").
+  key>", "limit": <n>}` opens the history around that key, `{"since": "<node
+  key>", "limit": <n>}` answers only what is new past a read mark, and
+  `{"limit": <n>}` with no `around` is the tail itself — the **newest `n`
+  displayed messages** — instead of answering the whole path (§3, "A page at a
+  time").
 
 **Media in a room needs no new mechanism**: `media_get` already serves any
 signed-in member any id (`is_guest` is the only gate). Guests still see nothing.
@@ -298,7 +300,7 @@ cold build.
 
 ```jsonc
 { id, title, named, updated, created, effort, running, assistant,
-  members, unread, last: { author, name, preview, at, node } }
+  members, unread, seen, last: { author, name, preview, at, node } }
 ```
 
 - `members` — who is in the room; the UI draws its faces from it (the header's
@@ -330,6 +332,11 @@ cold build.
   key back at `/seen` — the row's `at` would be a watermark that never moves
   (`docs/notifications.md`, "The record").
 - `unread` — the member's own dot, derived from their `Seen` watermark (§5).
+- `seen` — **the member's own read mark** on this box: the node their `Seen`
+  watermark has reached (§5), or `null` when the box holds none. It is the same
+  mark `unread` is derived from, and it is what a notification bubble asks its
+  room past so it draws only what is new (`docs/notifications.md`, "The phone";
+  `notify::tails`, the read's `since`).
 
 The drawer is **one switcher over two partitions by who you are talking to**
 (the owner's ruling, 2026-09-27; `web/apps/tavla/lib/rooms.js`). **People** is
@@ -432,7 +439,12 @@ rides only a page that holds the tail (`has_after: false`), where it reads
 exactly as the whole view's does — and a `limit` with no `around` is the tail
 itself: `{"limit": <n>}` answers the **newest `n`** displayed messages, never a
 centred page clamped at the end, with `has_after: false`, `has_before` saying
-whether the read holds more above it, and the running turn's `pending`. **A
+whether the read holds more above it, and the running turn's `pending`. **And
+`{"since": "<node key>", "limit": <n>}` answers the newest `n` displayed
+messages strictly after that read mark** (`Summary::seen`), the safe direction
+of a mark the read no longer holds, and nothing before it — the read a
+notification bubble fetches so it shows only what the member has not read
+(`docs/notifications.md`, "The phone"). **A
 value that is absent, empty or unreadable is today's whole view, unchanged**,
 and a whole view carries `before: null`,
 `has_before: false`, `has_after: false` — honest edges for a read that *is* the

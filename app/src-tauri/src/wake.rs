@@ -641,6 +641,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			since: None,
 			tail: Vec::new(),
 		}
 	}

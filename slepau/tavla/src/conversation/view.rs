@@ -464,6 +464,13 @@ pub struct Summary {
 	/// **The member's own dot** (`docs/tavla.md` §5, [`unread`]) — never
 	/// anybody else's, and never a device's cache.
 	pub unread: bool,
+	/// **The member's own read mark** for the room ([`Owned::seen_of`],
+	/// `docs/tavla.md` §5): the node their `Seen` watermark has reached, or
+	/// `null` when the box holds no mark for them — a box with no log holds
+	/// none, and [`unread`] reads that as everything new. Rides the row so a
+	/// device can ask its room only for what is new past it (`notify::tails`),
+	/// never the lines it has already read.
+	pub seen: Option<String>,
 	/// The newest message on the head path, or `null` when the room has
 	/// nothing said in it yet.
 	pub last: Option<Last>,
@@ -986,6 +993,81 @@ pub fn project_tail_window(
 	}
 }
 
+/// **The newest `limit` displayed messages strictly after a read mark** — the
+/// read a notification bubble makes, so it shows only what is new past this
+/// device's own watermark and never a line already read
+/// (`docs/tavla.md` §5/§6, `notify::tails`).
+///
+/// The same rules as [`project_tail_window`]/[`page_above`]: measured in
+/// displayed messages and never raw nodes, so an assistant run comes whole
+/// ([`span_at`]/[`fold_span`]); `drawn` is the whole path's keys and `upto` the
+/// same cut [`project`] takes (`path_under_turn`). It is a tail —
+/// `has_after: false` — and `before` is the displayed message just above the
+/// window, `has_before` accordingly.
+///
+/// **A `since` that is not on the path counts every displayed message**, the
+/// safe direction [`unread`] already takes ("off it, everything counts"): a
+/// dropped or forked-away mark leaves no place to measure from, and showing
+/// more is never the lie.
+///
+/// `limit` of 0 reads as 1 ([`project_window`]'s own zero rule), and a mark at
+/// or below the newest displayed message answers an **empty `messages`** — the
+/// honest "nothing new", which the caller draws as a bubble of its one
+/// sentence.
+pub fn project_since_window(
+	tree: &ConversationTree,
+	upto: Option<&str>,
+	since: &str,
+	limit: usize,
+) -> Window {
+	let limit = limit.max(1);
+	let assistant = assistant_name();
+	let path = path_under_turn(tree, upto);
+	// **The whole path's keys**, never a window's: a reply whose target sits in
+	// another message still resolves (`view::ReplyView`).
+	let drawn: std::collections::HashSet<&str> =
+		path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
+	let fold =
+		|span: std::ops::Range<usize>| fold_span(tree, &path, span, &drawn, &assistant);
+	// The first node after the mark — or the path's own start when the mark is
+	// not on it (a drop, a fork): off the path, everything counts.
+	let at = path
+		.iter()
+		.position(|&i| tree.nodes[i].key == since)
+		.map_or(0, |pos| pos + 1);
+	// Walk up from the path's end, taking a displayed message whose span begins
+	// at or after the mark as the window; the first message above them is
+	// `before`, and one above *that* is what `has_before` says.
+	let mut messages: Vec<ViewMessage> = Vec::new();
+	let mut before: Option<ViewMessage> = None;
+	let mut has_before = false;
+	let mut cursor = path.len();
+	while cursor > 0 {
+		let span = span_before(tree, &path, cursor).expect("above the start lies a span");
+		cursor = span.start;
+		let Some(m) = fold(span) else {
+			continue;
+		};
+		if cursor >= at && messages.len() < limit {
+			messages.push(m);
+		} else if before.is_none() {
+			before = Some(m);
+		} else {
+			has_before = true;
+			break;
+		}
+	}
+	messages.reverse();
+	Window {
+		messages,
+		before,
+		has_before,
+		// A since-window reaches the path's newest message whenever the mark is
+		// on it: nothing displayed lies below it.
+		has_after: false,
+	}
+}
+
 /// The cut a read takes from the turn registry: `None` when no turn runs;
 /// when one does, the key of the node it continues from (the cut) and what it
 /// has said so far. Cutting at the anchor is the dedupe: whatever the turn
@@ -1064,6 +1146,29 @@ pub fn transcript_tail_window(
 ) -> Transcript {
 	let (upto, pending) = turn_cut(running);
 	page_transcript(tree, pending, project_tail_window(tree, upto, limit))
+}
+
+/// **The transcript view of what is new**: [`project_since_window`]'s newest
+/// messages after `since`, with the same header, turn cut and `seq` as
+/// [`transcript`] — the read `{"since": "<node key>", "limit": <n>}` answers
+/// (`crate::socket::dispatch`).
+///
+/// A since read is a tail whenever its mark is on the path, so `pending` rides
+/// it exactly as it rides [`transcript_tail_window`]. A mark at or below the
+/// newest displayed message answers an empty `messages`: the room's own
+/// "nothing new".
+pub fn transcript_since_window(
+	tree: &ConversationTree,
+	running: Option<(Option<&str>, Pending)>,
+	since: &str,
+	limit: usize,
+) -> Transcript {
+	let (upto, pending) = turn_cut(running);
+	page_transcript(
+		tree,
+		pending,
+		project_since_window(tree, upto, since, limit),
+	)
 }
 
 /// The transcript view of a folded page — [`transcript`]'s header and `seq`,
@@ -1209,6 +1314,10 @@ pub fn summary(
 ) -> Summary {
 	let tree = held.map_or(tree, |owned| &owned.tree);
 	let room = held.map_or_else(|| tree.metrics.room(member), |owned| owned.room.clone());
+	// The dot's own watermark, read once: `unread` and the row's `seen` are the
+	// same mark, so a device can never be told a room is unread and then asked
+	// for the lines after some other place.
+	let seen = held.and_then(|owned| owned.seen_of(member));
 	Summary {
 		id: tree.id.clone(),
 		title: title(tree),
@@ -1219,7 +1328,8 @@ pub fn summary(
 		running,
 		members: room.members.into_iter().collect(),
 		assistant: room.assistant,
-		unread: unread(tree, held.and_then(|owned| owned.seen_of(member)), member),
+		unread: unread(tree, seen, member),
+		seen: seen.map(str::to_owned),
 		last: last_message(tree, &assistant_name()),
 	}
 }
@@ -1981,6 +2091,30 @@ mod tests {
 		let empty = ConversationTree::new("view_node_empty".into(), ClientMetrics::default());
 		let printed = serde_json::to_value(summary(&empty, false, "anna", None)).unwrap();
 		assert!(printed["last"].is_null(), "no line, no node: {printed}");
+	}
+
+	/// **A row carries the member's own read mark** ([`Summary::seen`]): the same
+	/// watermark the dot is read from, so a device can ask its room for only what
+	/// is new past it (`notify::tails`). A member with no mark, and a box with no
+	/// log, have none to carry — the same absence [`unread`] reads as everything
+	/// new.
+	#[test]
+	fn a_row_carries_the_members_own_read_mark() {
+		let t = spoken(tree());
+		let head = t.nodes.last().unwrap().key.clone();
+		let held = owned(&t, &["anna", "bo"], &[("anna", &head)]);
+		let row = summary(&t, true, "anna", Some(&held));
+		assert_eq!(row.seen.as_deref(), Some(head.as_str()));
+		assert_eq!(
+			summary(&t, true, "bo", Some(&held)).seen,
+			None,
+			"a member who has marked nothing carries no mark"
+		);
+		assert_eq!(
+			summary(&t, false, "anna", None).seen,
+			None,
+			"a box with no log holds no watermark"
+		);
 	}
 
 	#[test]
@@ -2751,5 +2885,104 @@ mod tests {
 		assert_eq!(w.before.as_ref().map(|m| m.content.as_str()), Some("look"));
 		assert!(!w.has_before);
 		assert!(!w.has_after);
+	}
+
+	/// **A since-window is only the displayed messages after the mark** — what a
+	/// notification bubble shows, so it can never repeat what the member has
+	/// already read (`view::project_since_window`, `docs/tavla.md` §5/§6).
+	#[test]
+	fn a_since_window_shows_only_what_is_after_the_mark() {
+		let t = chat(6);
+		// The mark is "answer 1": the messages after it, and nothing before.
+		let w = project_since_window(&t, None, &key_of(&t, "answer 1"), 12);
+		assert_eq!(said(&w), [
+			"question 2",
+			"answer 2",
+			"question 3",
+			"answer 3",
+			"question 4",
+			"answer 4",
+			"question 5",
+			"answer 5"
+		]);
+		assert!(
+			w.messages.iter().all(|m| m.content != "answer 1"),
+			"never the mark's own message"
+		);
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("answer 1"),
+			"the message above the window is the one the mark stands on"
+		);
+		assert!(w.has_before, "the read goes on above it");
+		assert!(!w.has_after, "a since-window is a tail");
+	}
+
+	/// **A mark off the path counts every displayed message** — the same safe
+	/// reading [`unread`] takes ("off it, everything counts") — so it answers the
+	/// newest `limit`, exactly what the tail answers.
+	#[test]
+	fn a_since_window_off_the_path_is_the_newest_messages() {
+		let t = chat(6);
+		let w = project_since_window(&t, None, "zzzzz", 4);
+		let tail = project_tail_window(&t, None, 4);
+		assert_eq!(said(&w), said(&tail));
+		assert_eq!(said(&w), [
+			"question 4",
+			"answer 4",
+			"question 5",
+			"answer 5"
+		]);
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("answer 3")
+		);
+		assert!(w.has_before);
+		assert!(!w.has_after);
+	}
+
+	/// **A mark at the head yields an empty window** — nothing new to show, which
+	/// the caller draws as a bubble of its one sentence.
+	#[test]
+	fn a_mark_at_the_head_is_an_empty_window() {
+		let t = chat(3);
+		let head = key_of(&t, "answer 2");
+		let w = project_since_window(&t, None, &head, 8);
+		assert!(w.messages.is_empty(), "nothing said after the head");
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("answer 2"),
+			"the head is the message above the empty window"
+		);
+		assert!(w.has_before, "the path goes on above it");
+		assert!(!w.has_after);
+	}
+
+	/// **The message just above the window is carried whole and `has_before` is
+	/// about the one above *it***, and a `limit` of 0 reads as 1
+	/// ([`project_window`]'s own zero rule).
+	#[test]
+	fn a_since_window_carries_the_message_above_it() {
+		let t = tree();
+		// The run "Let me look. Found it" took three nodes and is one message;
+		// the mark is on its last node, so the run is the message above the
+		// window.
+		let w = project_since_window(&t, None, &t.nodes[3].key, 8);
+		assert_eq!(said(&w), ["thanks", "Bye"]);
+		let before = w.before.as_ref().expect("the run sits above the window");
+		assert_eq!(before.content, "Let me look. Found it");
+		assert_eq!(before.parts.len(), 3, "carried whole, not as a node");
+		assert!(w.has_before, "the first question is above the run");
+		assert!(!w.has_after);
+
+		// A limit of 0 is a window of one: the newest message, with the one above
+		// it as `before`.
+		let w = project_since_window(&t, None, &t.nodes[1].key, 0);
+		assert_eq!(said(&w), ["Bye"], "zero reads as one");
+		assert_eq!(
+			w.before.as_ref().map(|m| m.content.as_str()),
+			Some("thanks")
+		);
+		assert!(w.has_before);
 	}
 }

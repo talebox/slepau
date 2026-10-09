@@ -1477,12 +1477,18 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
 		return items;
 	};
-	// **The family's faces, once per wake** ([`roster`]): a rising room's bubble
-	// can then wear its speaker's own picture. It is fetched only where there is
-	// a rising room to spend it on, and a roster that doesn't answer is no
-	// roster — every face falls back to the bundled default, and nothing is said
-	// (failures say nothing, ever).
+	// **The family's faces, once per wake** ([`roster`]): the lines a rising
+	// room's bubble shows can then each wear their own sender's picture. It is
+	// fetched only where there is a rising room to spend it on, and a roster that
+	// doesn't answer is no roster — every face falls back to the bundled default,
+	// and nothing is said (failures say nothing, ever).
 	let photos = roster(shell).await;
+	// **One picture fetch per person per wake** ([`speakers`]): the wake's rooms
+	// share this map ([`TAIL_ROOMS`] of them, [`TAIL_MESSAGES`] lines each), so a
+	// speaker who said in two of them — or three lines in one — is fetched once.
+	// An entry is the local path, or `None` for a person whose picture answered
+	// nothing: looked up is looked up, and a failed fetch is not repeated.
+	let mut worn: HashMap<String, Option<String>> = HashMap::new();
 	let mut out = Vec::with_capacity(items.len());
 	for (n, mut item) in items.into_iter().enumerate() {
 		if n >= TAIL_ROOMS {
@@ -1506,30 +1512,62 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 					let id = shot.media.clone().unwrap_or_default();
 					shot.image = picture(shell, &id).await;
 				}
-				// **The room's speaker's own face** (`Summary::last.name`): every
-				// line of theirs the tail drew wears it, and it costs at most one
-				// picture fetch per room — the same bound the tail's own picture
-				// keeps. A speaker the roster doesn't name, or a picture that
-				// answers nothing, gets no face: the bundled default, never a
-				// broken one.
-				let who = item.who.clone();
-				if item.tail.iter().any(|line| Some(&line.who) == who.as_ref()) {
-					let face = match who.as_deref().and_then(|w| photos.get(w)) {
-						Some(id) => picture(shell, id).await,
-						None => None,
-					};
-					if let Some(face) = face {
-						for line in item.tail.iter_mut() {
-							if Some(&line.who) == who.as_ref() {
-								line.face = Some(face.clone());
-							}
-						}
+				// **Every line its own sender's face** ([`speakers`]): the people
+				// the tail shows and the roster names, one picture fetch each
+				// however many lines they said ([`worn`], shared across the wake's
+				// rooms). A line with no speaker, and a sender the roster doesn't
+				// name (milo), keeps no face: the bundled default, never a broken
+				// one — and the bubble's own face is still its newest speaker's
+				// ([`Notice::face`]).
+				for (who, id) in speakers(&item.tail, &photos) {
+					if let std::collections::hash_map::Entry::Vacant(slot) = worn.entry(who) {
+						slot.insert(picture(shell, &id).await);
 					}
+				}
+				for line in item.tail.iter_mut() {
+					line.face = worn.get(&line.who).cloned().flatten();
 				}
 			},
 			_ => info!("Doorbell: no tail for a room that rose."),
 		}
 		out.push(item);
+	}
+	// **What the wake's own decoration did**, once, in counts: a roster that
+	// names nobody and a bubble that wore no face *are* the phone's all-grey look,
+	// and every fallback on the way here is silent — so the one thing this
+	// feature can fail at is the one thing said out loud. Counts only, never a
+	// name, which is the member's own.
+	let lines: usize = out.iter().map(|item| item.tail.len()).sum();
+	let wore = out
+		.iter()
+		.flat_map(|item| item.tail.iter())
+		.filter(|line| line.face.is_some())
+		.count();
+	info!(
+		"Doorbell: the roster names {} face(s); {} of {} line(s) drew one.",
+		photos.len(),
+		wore,
+		lines
+	);
+	out
+}
+
+/// **Whose faces the lines a bubble shows wear** ([`tails`]): each distinct
+/// sender among them that the wake's roster ([`faces`]) names a picture for, in
+/// the order they first speak, as `user -> the photo id to fetch`. One entry per
+/// person however many lines they said, so a wake spends one picture fetch on
+/// them and never one per line — and a line with no `who`, or a sender the
+/// roster does not name (milo), is nobody to fetch: those lines keep no face and
+/// the phone draws its bundled default (`Notices.kt::conversation`).
+fn speakers(tail: &[Bubble], photos: &HashMap<String, String>) -> Vec<(String, String)> {
+	let mut out: Vec<(String, String)> = Vec::new();
+	for line in tail {
+		if out.iter().any(|(who, _)| who == &line.who) {
+			continue;
+		}
+		if let Some(id) = photos.get(&line.who) {
+			out.push((line.who.clone(), id.clone()));
+		}
 	}
 	out
 }
@@ -3213,6 +3251,54 @@ mod tests {
 		// A body that isn't the roster, or isn't json at all, is no roster.
 		assert!(faces(br#"{"people": []}"#).is_empty());
 		assert!(faces(b"not json").is_empty());
+	}
+
+	/// **Every line wears its own sender's face** ([`speakers`], [`tails`]): the
+	/// people a tail shows and the roster names, each **once** however many lines
+	/// they said — so a wake spends one picture fetch per person the bubble
+	/// actually quotes, not one per line and not one for the newest speaker only.
+	/// A line with no speaker, and a sender the roster does not name (milo),
+	/// keeps none and falls to the phone's bundled default.
+	#[test]
+	fn a_tail_spends_one_face_per_person_its_lines_show() {
+		let photos = HashMap::from([
+			("anna".to_owned(), "kajad_dokot".to_owned()),
+			("rubend".to_owned(), "pifav_dodoh".to_owned()),
+		]);
+		let said = |who: &str| Bubble {
+			who: who.to_owned(),
+			text: "hi".to_owned(),
+			at: 1,
+			node: None,
+			media: None,
+			image: None,
+			face: None,
+		};
+		let face = |who: &str, id: &str| (who.to_owned(), id.to_owned());
+		// The bubble seen on the phone: milo, milo, rubend, milo — the roster
+		// names rubend alone, and he is the one fetch this tail is worth. The
+		// newest speaker (milo, and so the bubble's own face) names no picture.
+		let tail = vec![said("milo"), said("milo"), said("rubend"), said("milo")];
+		assert_eq!(
+			speakers(&tail, &photos),
+			vec![face("rubend", "pifav_dodoh")],
+			"the newest speaker is not the only sender a line can wear"
+		);
+		// Three lines from one person are one entry — in the order they first
+		// speak, never one fetch per line.
+		let tail = vec![said("anna"), said("milo"), said("anna"), said("rubend")];
+		assert_eq!(
+			speakers(&tail, &photos),
+			vec![
+				face("anna", "kajad_dokot"),
+				face("rubend", "pifav_dodoh")
+			],
+			"one entry per person, in first-speech order"
+		);
+		// A line that names no speaker is nobody's face, and no roster at all
+		// spends no fetch.
+		assert!(speakers(&[said("")], &photos).is_empty());
+		assert!(speakers(&tail, &HashMap::new()).is_empty());
 	}
 
 	/// **A read is consumed only where the look's clearing can land**

@@ -265,7 +265,10 @@ cells); a phone owes these exact taps:
   while the phone was away, so a burst arrives where one ring was meant —
   every wake still says only *look*, so the burst is answered by one look
   and one behind it, and the rings that took the second one are counted:
-  `Doorbell: N ring(s) folded into one look.` (#419, 2026-10-09). On the
+  `Doorbell: N ring(s) folded into one look.` (#419, 2026-10-09). A wake that
+  fetched a tail also says what its faces did — `Doorbell: the roster names N
+  face(s); M of K line(s) drew one.` (#420, 2026-10-09) — because an all-grey
+  bubble is silent everywhere else. On the
   box, the journal now carries the pusher's own dial at `info`:
   `<endpoint> took a wake.`, `<endpoint> said <status> to a wake.`,
   or `Couldn't reach <endpoint>: …`.

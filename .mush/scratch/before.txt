@@ -1,0 +1,76 @@
+### socket cell (before)
+warning: the following packages contain code that will be rejected by a future version of Rust: static_init_macro v1.0.4
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+
+running 1 test
+test sync_contract::a_writers_own_socket_hears_their_plain_save ... FAILED
+
+failures:
+
+---- sync_contract::a_writers_own_socket_hears_their_plain_save stdout ----
+Created new db at "/home/rubend/p/talebox/.mush/wt/394/common/../.tmp/test_log/tavla-4fb9d5d65b6d70f6/4044472-56107469/vreji/main"
+
+thread 'sync_contract::a_writers_own_socket_hears_their_plain_save' (4044473) panicked at slepau/tavla/src/sync_contract.rs:1061:23:
+the writer's own socket is told their write landed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test failed, keeping /tmp/tavla_sync_4044472_writer_hears_self_0 for the post-mortem
+
+
+failures:
+    sync_contract::a_writers_own_socket_hears_their_plain_save
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 405 filtered out; finished in 1.30s
+
+error: test failed, to rerun pass `-p tavla --lib`
+
+### socket-rewrite cell (before)
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (target/debug/build/tavla/4fb9d5d65b6d70f6/out/tavla-4fb9d5d65b6d70f6)
+
+running 1 test
+test socket::tests::a_room_ping_is_for_every_member_and_names_the_caught_up ... FAILED
+
+failures:
+
+---- socket::tests::a_room_ping_is_for_every_member_and_names_the_caught_up stdout ----
+Created new db at "/home/rubend/p/talebox/.mush/wt/394/common/../.tmp/test_log/tavla-4fb9d5d65b6d70f6/4044719-56107619/vreji/main"
+
+thread 'socket::tests::a_room_ping_is_for_every_member_and_names_the_caught_up' (4044720) panicked at slepau/tavla/src/socket.rs:1580:9:
+assertion `left == right` failed: every member is on the wire
+  left: {"socket_due_bo"}
+ right: {"socket_due_bo", "socket_due_anna"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test failed, keeping /tmp/tavla_socket_4044719_due_audience_0 for the post-mortem
+
+
+failures:
+    socket::tests::a_room_ping_is_for_every_member_and_names_the_caught_up
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 405 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p tavla --lib`
+
+### push cell (before)
+    Finished `test` profile [unoptimized] target(s) in 0.14s
+warning: the following packages contain code that will be rejected by a future version of Rust: static_init_macro v1.0.4
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+     Running unittests src/lib.rs (target/debug/build/common/44f04a0592f0fdce/out/common-44f04a0592f0fdce)
+
+running 1 test
+test push::tests::a_caught_up_member_is_left_out_of_the_wake_beside_the_author ... FAILED
+
+failures:
+
+---- push::tests::a_caught_up_member_is_left_out_of_the_wake_beside_the_author stdout ----
+
+thread 'push::tests::a_caught_up_member_is_left_out_of_the_wake_beside_the_author' (4044794) panicked at common/src/push.rs:1150:9:
+every member left is the writer or already caught up
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    push::tests::a_caught_up_member_is_left_out_of_the_wake_beside_the_author
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 373 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p common --lib`

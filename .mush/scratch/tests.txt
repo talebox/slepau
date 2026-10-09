@@ -1,0 +1,58 @@
+=== tavla ===
+test tools::views::tests::a_named_lookup_answers_with_its_actual_members_paged_by_after ... ok
+test turns::tests::the_ping_gate_opens_at_once_then_holds_the_rate ... ok
+test sync_contract::a_drop_under_a_finishing_turn_is_refused_until_the_save_lands ... ok
+test ends::tests::an_unreadable_transcript_is_still_its_owners_to_delete ... ok
+test lifecycle::charts_are_members_only ... ok
+test tools::gen_chart::tests::test_run_writes_png ... ok
+test tools::execute::tests::test_execute_timeout_kills ... ok
+test ends::tests::a_conversation_id_redirects_to_the_shell_on_its_room ... ok
+test ends::tests::a_message_key_redirects_to_the_shell_on_its_chat_at_that_message ... ok
+test ends::tests::a_non_members_doors_are_404_and_never_403 ... ok
+
+test result: ok. 404 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 10.02s
+
+     Running unittests src/main.rs (target/debug/build/tavla/843d4b309be40415/out/tavla-843d4b309be40415)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests tavla
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== common push ===
+test push::tests::a_registry_written_after_the_last_read_is_seen_at_once ... ok
+test push::tests::the_node_window_outlasts_the_clients_mark ... ok
+test push::tests::a_dead_distributor_costs_nothing_but_the_wake ... ok
+test push::tests::the_flusher_leaves_once_the_deadline_has_come ... ok
+test push::tests::a_wake_carries_no_body_at_all ... ok
+test push::tests::a_dial_says_where_it_landed ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 348 filtered out; finished in 0.08s
+
+     Running tests/pool_backup.rs (target/debug/build/common/f0f3d2355d11b591/out/pool_backup-f0f3d2355d11b591)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+=== chunk ===
+thread 'unhealable::tests::a_restart_does_not_say_it_twice' (4120586) panicked at slepau/chunk/src/unhealable.rs:128:9:
+the first life said it
+
+
+failures:
+    db::tests_graph::a_persisted_loop_boots_with_one_link_cut_and_a_record
+    socket::tests::a_carried_write_claiming_somebody_else_needs_that_somebodys_proof
+    socket::tests::a_device_that_is_someone_elses_is_refused
+    socket::tests::socket_reads_log_chunk_view
+    unhealable::tests::a_note_that_keeps_forking_is_named_once
+    unhealable::tests::a_restart_does_not_say_it_twice
+
+test result: FAILED. 220 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+
+error: test failed, to rerun pass `-p chunk --lib`

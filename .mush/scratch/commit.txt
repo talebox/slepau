@@ -1,0 +1,24 @@
+tavla: the room's socket reaches every member, the wake the ones behind
+
+A person's own message saved and receipted, but their own tab never left
+"sending" and a second tab of the same account never saw it. One `users`
+set served two legs: `ping_room` and `save_conversation` pinged only
+`view::due` — "the members not already caught up" — so the writer, whose
+newest node is their own, was not due and their own socket never heard
+`conversations/<id>`. The desk's ghost (`web/apps/tavla/lib/sync.js`) only
+dies on a view at or past its receipt's seq, so it stood until a reload,
+and a second browser of the same member was the same silence.
+
+Split the two audiences. `common::socket::ResourceMessage` gains
+`caught_up` — the members a wake must skip, defaulting empty so chunk,
+progra, auth and every other producer are untouched — and `push::news`
+subtracts it beside the author. `ping_room` and `save_conversation` now
+name every member on the wire, carrying `view::caught_up` (`view::due`'s
+complement) so only the wake stays narrow; `ends::post_message`'s dedupe
+retry rides the same path, and the comment that lied about it is fixed.
+
+Cells: a writer's own socket hears their plain save (the regression #381
+introduced), the room-ping cell is rewritten to pin every member on the
+wire and the caught-up mark, and `news` resolves to nobody when only the
+caught-up are left and to the room when somebody is behind. docs/tavla.md
+§2/§6 and docs/notifications.md now say both legs.

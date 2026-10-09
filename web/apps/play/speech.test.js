@@ -20,6 +20,7 @@ import {
 	create_body,
 	DEFAULT_BASE,
 	DEFAULT_VOICE,
+	facts_of,
 	FALLBACK_VOICES,
 	FORMATS,
 	FRAME_BYTES,
@@ -35,6 +36,7 @@ import {
 	refusal_note,
 	refusal_of,
 	roster_of,
+	roster_search,
 	roster_url,
 	seconds_of,
 	SPLICE_BYTES,
@@ -123,6 +125,38 @@ test("the picker is the roster, the ten speakers, and the eleven aliases", () =>
 		"speakers",
 		"aliases",
 	])
+})
+
+test("the roster through a search box is a bounded, filtered list", () => {
+	const rows = ROSTER.data
+	// A blank query is the head of the roster, capped — never the whole sheet.
+	assert.deepEqual(roster_search(rows, "", 1).rows.map((r) => r.id), ["afonso"])
+	assert.equal(roster_search(rows, "", 1).total, 2, "the total still tells the truth")
+	// Substring, case-insensitive, over the id, the name and the kind.
+	assert.deepEqual(roster_search(rows, "JADE", 10).rows.map((r) => r.id), ["jade-3f2a"])
+	assert.deepEqual(roster_search(rows, "afon", 10).rows.map((r) => r.id), ["afonso"])
+	assert.deepEqual(roster_search(rows, "user", 10).rows.map((r) => r.id), ["jade-3f2a"])
+	assert.equal(roster_search(rows, "  zzz  ", 10).total, 0, "a trimmed query, no match")
+	// The cap bounds the surface; the total counts every match.
+	const many = Array.from({ length: 100 }, (_, i) => ({
+		id: `v${i}`,
+		name: `V${i}`,
+		kind: "builtin",
+	}))
+	assert.equal(roster_search(many, "", 40).rows.length, 40)
+	assert.equal(roster_search(many, "", 40).total, 100)
+	assert.equal(roster_search(many, "", 0).rows.length, 0)
+	// Nothing to search is an empty result, not a throw.
+	assert.deepEqual(roster_search(null, "x"), { rows: [], total: 0 })
+})
+
+test("a roster row's measured facts stay one compact line", () => {
+	assert.equal(
+		facts_of({ duration_s: 8.48, frames: 106, peak_dbfs: -0.85, rms_dbfs: -18.49 }),
+		"8.48 s · 106 frames · peak -0.85 / rms -18.49 dBFS"
+	)
+	assert.equal(facts_of({ id: "afonso", kind: "builtin" }), "", "no measurement, no claim")
+	assert.equal(facts_of(null), "")
 })
 
 test("the alias table is the server's own mapping onto the ten speakers", () => {

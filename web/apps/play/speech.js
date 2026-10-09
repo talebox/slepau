@@ -160,6 +160,42 @@ export function voice_options(payload) {
 export const is_deletable = (row) => row?.kind === "user"
 
 /**
+ * The roster through a search box, as a **bounded** surface: a
+ * case-insensitive substring of the id, the name or the kind, kept in the
+ * order the roster gave, and never more than `limit` rows back — the page
+ * draws this list inside a fixed-height pane and a hundred rows do not fit a
+ * screen. A blank query is the head of the roster rather than a filter, and
+ * `total` is how many matched, so the page can say "40 of 100" without
+ * inventing a count. Anything that is not a list to search is an empty
+ * result, not a throw.
+ */
+export function roster_search(rows, query = "", limit = 40) {
+	const list = Array.isArray(rows) ? rows : []
+	const q = String(query ?? "").trim().toLowerCase()
+	const hit = q
+		? list.filter((r) =>
+				[r.id, r.name, r.kind].some((v) => String(v ?? "").toLowerCase().includes(q))
+			)
+		: list
+	return { rows: hit.slice(0, Math.max(0, Number(limit) || 0)), total: hit.length }
+}
+
+/**
+ * A roster row's measured facts in one compact line: the seconds, the
+ * model's own frames, and the peak/rms pair the profile carries — short
+ * enough for a row in a bounded list. A figure the row has not got is left
+ * out rather than spelled as a dash.
+ */
+export function facts_of(row) {
+	const parts = []
+	if (row?.duration_s != null) parts.push(`${row.duration_s} s`)
+	if (row?.frames != null) parts.push(`${row.frames} frames`)
+	if (row?.peak_dbfs != null || row?.rms_dbfs != null)
+		parts.push(`peak ${row?.peak_dbfs ?? "—"} / rms ${row?.rms_dbfs ?? "—"} dBFS`)
+	return parts.join(" · ")
+}
+
+/**
  * The stream formats a response format can carry: `wav` and `flac` need the
  * total a delta stream has not got until the last frame (`wav` a byte count,
  * `flac` a sample count), so the endpoint refuses both + `sse` by name and

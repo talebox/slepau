@@ -136,18 +136,32 @@ export function recall(sizes, id) {
 
 /**
  * **The one reservation rule**: what a picture wears before its bytes are
- * here, given a size — its own width, capped by whatever `max-width` /
- * `max-height` the sheet puts on it, and `aspect-ratio: auto w / h`, which
- * yields to the real image's own ratio the moment it lands. `auto` is what
- * keeps the guess honest: it is a *fallback* ratio, never an override of the
- * bytes. No size is the empty string — today's unreserved picture exactly.
+ * here, given a size — the width the box will *fit into*, and
+ * `aspect-ratio: auto w / h`, which yields to the real image's own ratio the
+ * moment it lands. `auto` is what keeps the guess honest: it is a *fallback*
+ * ratio, never an override of the bytes.
+ *
+ * A definite width alone is **not** that box where the sheet caps a height
+ * too: Chromium clamps `max-width` and `max-height` **independently** on the
+ * specified-size path (the clamp does not travel through the ratio), so
+ * `width: <w>px` + `max-height: 22rem` reserves `min(w, 100%) × min(w/h, cap)`
+ * — full width at the cap for a portrait — and the picture then snaps to its
+ * fitted box when the bytes land. The fitted width is the one whose *height*
+ * also fits: `min(<w>px, cap × w / h)`, the box's own `max-height` (`cap`, a
+ * CSS length) carried back through the ratio, with the sheet's
+ * `max-width: 100%` clamping what is left. A box with **no** height cap omits
+ * `cap` and reserves its own width and the sheet's `max-width` alone, exactly
+ * as before (`.md img`).
+ *
+ * No size is the empty string — today's unreserved picture exactly.
  */
-export function reserve_style(size) {
+export function reserve_style(size, cap = null) {
 	if (!size || !Number.isFinite(size.w) || !Number.isFinite(size.h) || size.w <= 0 || size.h <= 0)
 		return ""
 	const w = Math.round(size.w)
 	const h = Math.round(size.h)
-	return `width: ${w}px; aspect-ratio: auto ${w} / ${h}`
+	const width = cap ? `min(${w}px, calc(${cap} * ${w} / ${h}))` : `${w}px`
+	return `width: ${width}; aspect-ratio: auto ${w} / ${h}`
 }
 
 /**

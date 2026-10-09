@@ -73,6 +73,14 @@
 		reserved = [...reserved, file.id]
 	}
 
+	/** The one-picture tile's own height cap, **the sheet's own**
+	 *  (`.tile.one img { max-height: 22rem }`, below): the reservation has to
+	 *  name it, because a definite width clamped by `max-width` cannot pull its
+	 *  height back through the ratio and reserve the box the bytes will fit
+	 *  (`lib/sizes.js::reserve_style`). `sizes.test.js` holds the two spellings
+	 *  together, so a cap moved in the sheet is a cap moved here. */
+	const TILE_CAP = "22rem"
+
 	/** One prepared tile per picture/video, in the message's own order.
 	 *
 	 * **A collage tile wears a reserved box too** — and there it is not only the
@@ -85,10 +93,10 @@
 	 * from the answer and the bytes fill a box that is already there.
 	 *
 	 * The two boxes are not the same: the one picture that *is* the message
-	 * wears its own width *and* ratio ([`reserve_style`]), because nothing else
-	 * owns them; an album tile wears the **width alone** ([`width_style`]),
-	 * because its crop is its cell's `aspect-ratio` and the cell keeps the
-	 * width (`max-width: 100%`). */
+	 * wears the box it will fit into ([`reserve_style`] with this tile's own
+	 * height cap), because nothing else owns its width; an album tile wears
+	 * the **width alone** ([`width_style`]), because its crop is its cell's
+	 * `aspect-ratio` and the cell keeps the width (`max-width: 100%`). */
 	$: tiles = band.tiles
 		.filter((file) => !broken.includes(file.id))
 		.map((file) => {
@@ -98,7 +106,7 @@
 				file,
 				key: key_of(file),
 				shape: shape_of(file, known(file), sized(file)),
-				reserve: here ? "" : reserve_style(size),
+				reserve: here ? "" : reserve_style(size, TILE_CAP),
 				width: here ? "" : width_style(size),
 			}
 		})
@@ -262,10 +270,10 @@
 	   fitted to the band. A portrait taller than the cap comes back narrower
 	   instead of being cut. Before the bytes land the tile wears the reserved
 	   box (`lib/sizes.js::reserve_style`, from the box's own answer for
-	   the record or the device's memory): the picture's own width, capped by
-	   the same two limits the picture below wears (`max-width: 100%` and
-	   `max-height: 22rem`) and the ratio beside it, so the column under it
-	   does not move when it arrives. */
+	   the record or the device's memory): the width the fitted picture will
+	   take — its own, with this box's height cap (`max-height: 22rem`, below)
+	   carried back through the ratio — and the ratio beside it, so the column
+	   under it does not move when it arrives. */
 	.tile.one {
 		align-self: flex-start;
 		max-width: 100%;

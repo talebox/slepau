@@ -366,9 +366,18 @@ export def "agent atlas check" [] {
 # lane — `scripts/nginx.nu` was broken exactly that way once (a parenthesised
 # clause inside a `$"…"`, where nushell reads `(…)` as a command). Prints
 # `scripts parse OK (N)`.
+#
+# The version lane (`scripts/gates/version_scan.py`): the release's one number
+# has two homes — `Cargo.toml`'s `[workspace.package] version` (the published
+# head, the node, the web bundle, the package) and `app/Cargo.toml`'s (the
+# shell's own version and the APK's versionCode) — and a release published
+# from a root-only bump is one no installed phone can ever reach. Refuses a
+# tree where the two differ, naming both files and both numbers. Prints
+# `Cargo.toml and app/Cargo.toml both say 0.8.3`.
 export def "agent guards" [] {
 	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
 	ok_when "conflict markers OK" { python3 scripts/gates/conflict_scan.py . }
 	ok_when "doc cites OK" { python3 scripts/gates/doc_cites.py . }
 	ok_when "scripts parse OK" { python3 scripts/gates/nu_parse.py . }
+	ok_when "versions agree" { python3 scripts/gates/version_scan.py . }
 }

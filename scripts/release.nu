@@ -139,9 +139,12 @@ def arch_package [version: string]: nothing -> record {
 }
 
 # Build the artifacts, then move the channel head. Needs keys/release.k.
-# The version is the workspace version — every artifact (binary, web bundle,
-# APK versionCode) is built from Cargo.toml, so bumping it there is the one
-# and only place a release gets its number.
+# The head's version is the root workspace's (`Cargo.toml`): the published
+# number, the node binary, the web bundle and the package. The app's is its
+# own separate workspace's (`app/Cargo.toml`) — `scripts/env.nu` reads the
+# first, `scripts/app.nu` reads the second for the APK's versionCode, and the
+# shell reports the second about itself. One release number in both;
+# `agent guards` refuses a tree where they differ.
 #
 # Desktop and Android are the defaults — they are what a family installs, and
 # a plain `release publish` that quietly skipped them shipped a release nobody

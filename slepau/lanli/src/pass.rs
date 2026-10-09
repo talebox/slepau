@@ -54,7 +54,7 @@ use crate::{
 	groups::Group,
 	hear,
 	judge::{self, Placard, Shelf},
-	look, near,
+	look, near, witness,
 };
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
@@ -115,8 +115,9 @@ pub const REQUEST_SECS: u64 = 300;
 pub const CONNECT_SECS: u64 = 10;
 
 /// The big model's wake-up probe: any answer within this means it's
-/// listening; silence means it's busy or away, and the judgments skip
-/// this pass rather than queue the whole loop behind it.
+/// listening; silence — a timeout, a refused connection — means the
+/// judgments skip this pass rather than queue the whole loop behind it,
+/// and what the probe heard is what the journal says ([`Woke`]).
 pub const PROBE_SECS: u64 = 5;
 
 /// Is this fact's own hash old enough for a look, a read, a listen or a
@@ -198,8 +199,8 @@ pub const NO_PICTURE_TTL_SECS: u64 = 3600;
 /// How many bytes of a text's head the read shows the small model.
 pub const READ_HEAD_BYTES: usize = 4 * 1024;
 
-/// The big model went quiet: double the wait and say how long. Answers
-/// the seconds granted.
+/// A model door went quiet, or failed: double the wait and say how long.
+/// Answers the seconds granted.
 pub fn give_room(db: &LockedAtomic<DB>, now: u64) -> u64 {
 	let mut db = write_db(db);
 	let p = &mut db.patience;
@@ -215,10 +216,27 @@ pub fn room_taken(db: &LockedAtomic<DB>) {
 	db.patience.big_until = 0;
 }
 
+/// What the wake-up probe heard — the whole answer, because "busy" was
+/// every failure's sentence and the owner could not tell a gateway that
+/// does not serve `/v1/models` from a 503 from a socket nobody listens on.
+///
+/// The policy is unchanged: [`Woke::Awake`] is *any* HTTP answer, even a
+/// 404, and only [`Woke::Asleep`] says no.
+pub enum Woke {
+	/// It answered: a door is there and the judgments may be asked. A
+	/// non-2xx status is no failure *here* by policy — it travels on to the
+	/// call itself, whose own line names the status it heard.
+	Awake,
+	/// It said nothing at all — a timeout, a refused connection, a name
+	/// that does not resolve — and this is [`why`]'s sentence for the
+	/// journal, which used to be thrown away for the single word "busy".
+	Asleep(String),
+}
+
 /// Is the model a job asks listening right now? Any HTTP answer counts — even a
 /// 404 from a box that doesn't serve `/v1/models` — only silence (a timeout, a
 /// refused connection) says no.
-pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
+pub async fn awake(client: &reqwest::Client, upstream: &str) -> Woke {
 	let said = client
 		.get(format!("{}/v1/models", upstream.trim_end_matches('/')))
 		.timeout(std::time::Duration::from_secs(PROBE_SECS))
@@ -229,10 +247,16 @@ pub async fn awake(client: &reqwest::Client, upstream: &str) -> bool {
 	// It rides the **binding** the judge job asks ([`models::JUDGE`]), which
 	// is the dropdown the page draws it under.
 	match &said {
-		Ok(_) => knobs::record(models::JUDGE, true, ""),
-		Err(err) => knobs::record(models::JUDGE, false, &why(err)),
+		Ok(_) => {
+			knobs::record(models::JUDGE, true, "");
+			Woke::Awake
+		},
+		Err(err) => {
+			let heard = why(err);
+			knobs::record(models::JUDGE, false, &heard);
+			Woke::Asleep(heard)
+		},
 	}
-	said.is_ok()
 }
 
 /// A transport failure in one line, for the settings page: reqwest says
@@ -396,6 +420,12 @@ lazy_static! {
 	/// sweep re-earns it within three sweeps of coming back up.
 	static ref STUMBLES: std::sync::Mutex<std::collections::HashMap<B3, (u32, u64)>> =
 		Default::default();
+
+	/// What the journal has already said about a refusal, this process
+	/// ([`witness::Ledger`]): the queues are deterministic, so a content a
+	/// door won't take is handed back at their head every sweep, and the
+	/// point of naming it is a witness, never a flood.
+	static ref SAID: std::sync::Mutex<witness::Ledger> = Default::default();
 }
 
 /// One more give-up on this input, and **true** once it has stumbled
@@ -760,15 +790,30 @@ pub async fn pass_once(
 			// already holds still applies for free.
 			moved |= judge_pass(env, upstream, client, db, nudges, settle, &mut stats).await;
 		} else if now < patience.big_until {
+			// The room was granted earlier ([`give_room`]); nobody asked
+			// for it, the probe or a call simply failed to reach it.
 			log::info!(
-				"The big model asked for room; the judgments wait another {}s.",
+				"The big model is resting after a failure; the judgments wait another {}s.",
 				patience.big_until - now
 			);
-		} else if awake(client, upstream).await {
-			moved |= judge_pass(env, upstream, client, db, nudges, settle, &mut stats).await;
 		} else {
-			let room = give_room(db, now);
-			log::info!("The big model is busy; the judgments wait {room}s.");
+			match awake(client, upstream).await {
+				Woke::Awake => {
+					moved |=
+						judge_pass(env, upstream, client, db, nudges, settle, &mut stats).await;
+				},
+				Woke::Asleep(heard) => {
+					// What the probe actually heard, not just "busy": a
+					// timeout, a refused connection, a name that does not
+					// resolve. A status it *did* answer with is no silence
+					// by policy ([`awake`]) — that answer travels on to the
+					// call itself, and the judgments' own line names it.
+					let room = give_room(db, now);
+					log::info!(
+						"The big model's wake-up probe heard nothing back ({heard}); the judgments wait {room}s."
+					);
+				},
+			}
 		}
 	}
 	// Rung 1 and the ladder again, last so they see this pass's own looks,
@@ -818,6 +863,13 @@ pub async fn pass_once(
 
 	stats.ms = start.elapsed().as_millis() as u64;
 	stats.when = get_secs();
+	// The pass's own account, in one line — the counters above were a row
+	// in `status` and five `log_node` meters, and the journal said nothing
+	// at all. `None` when nothing moved: a pass that spent nothing has
+	// nothing to report.
+	if let Some(line) = witness::pass_line(&stats, moved) {
+		log::info!("{line}");
+	}
 	{
 		let mut db = write_db(db);
 		db.last_pass = Some(stats);
@@ -1467,8 +1519,16 @@ fn stall_of(err: &ChatErr, key: &B3, now: u64, who: &str) -> Stall {
 struct Meter<'a> {
 	db: &'a LockedAtomic<DB>,
 	stats: &'a mut PassStats,
+	/// The candidate itself — the content hash `read_db`'s facts and
+	/// `look_candidates` are keyed on, which is what an operator can act
+	/// on — beside the cache key the refusal rides under.
+	b3: &'a B3,
 	key: &'a B3,
 	model: &'a str,
+	/// How this kind's refusals are named ([`SpendKind::WHO`]).
+	who: &'static str,
+	/// The kind's own cooldown rule ([`SpendKind::cooldown`]).
+	cooldown: fn(&str) -> Option<u64>,
 	now: u64,
 	called: fn(&mut PassStats),
 	refused: fn(&mut PassStats),
@@ -1482,8 +1542,30 @@ impl Meter<'_> {
 	/// This candidate is refused by name: one more refusal on the table,
 	/// and one row under its key — what [`SpendKind::cached`] reads to
 	/// hold it back until the reason's own rule lets go.
+	///
+	/// The row is the record; the line is beside it, and the line is what
+	/// did not exist before ([`witness`]). The first refusal of a
+	/// (candidate, reason) pair in this process is a *cooling* one and
+	/// says so at `info`; the same pair refused again can only mean the
+	/// code's own cooldown lapsed and the queue asked once more, which is
+	/// the loop, and it warns. A pair already on the record stays quiet,
+	/// so a content the door will not take is one line and not one a
+	/// sweep.
 	fn say(&mut self, reason: &str) {
 		(self.refused)(self.stats);
+		let word = SAID
+			.mlock()
+			.word(self.b3, reason, (self.cooldown)(reason), self.now);
+		match word {
+			witness::Word::Cooling => log::info!(
+				"{}",
+				witness::refusal_line(self.who, self.b3, reason, false)
+			),
+			witness::Word::AskedAgain => {
+				warn!("{}", witness::refusal_line(self.who, self.b3, reason, true))
+			},
+			witness::Word::Quiet => {},
+		}
 		write_db(self.db)
 			.remember(*self.key, judgment::refusal(self.model, reason, self.now));
 	}
@@ -1532,7 +1614,7 @@ trait SpendKind {
 	/// The dial's knob: which address this kind spends ([`Dial::on`]).
 	const KNOB: &'static str;
 	/// How refusals and warnings name this kind's address ([`wont_take`]):
-	/// "the household model", "the transcriber".
+	/// "the quick model", "the transcriber".
 	const WHO: &'static str;
 	/// The model name the cache remembers this kind's answers under — the
 	/// knob a household points somewhere else, not the label the sentences
@@ -1561,6 +1643,12 @@ trait SpendKind {
 	/// The kind's own refusal rules live here ([`look::final_refusal`]'s
 	/// cap at today's lease, `NO_PICTURE`'s own TTL).
 	fn cached(env: &PassEnv, db: &DB, b3: &B3, key: &B3, now: u64) -> Cached;
+	/// How long the rule above holds a refusal of this reason back before
+	/// asking again, or `None` when it never will ([`look::final_refusal`],
+	/// [`hear::final_refusal`]). [`Self::cached`] reads it while a row
+	/// stands; the journal reads it ([`witness`]) to tell a refusal that
+	/// cools from one that comes back.
+	fn cooldown(reason: &str) -> Option<u64>;
 	/// Does this candidate need kurji's door at all, or does the fact
 	/// already carry the words (the look's heard sound)?
 	fn fetches(snapshot: &Self::Snapshot) -> bool;
@@ -1650,8 +1738,11 @@ async fn spend_pass<K: SpendKind>(
 		let mut meter = Meter {
 			db,
 			stats,
+			b3: &b3,
 			key: &key,
 			model: &model,
+			who: K::WHO,
+			cooldown: K::cooldown,
 			now,
 			called: K::called,
 			refused: K::refused,
@@ -1703,7 +1794,8 @@ async fn spend_pass<K: SpendKind>(
 						// A named refusal on this content, and the queue
 						// carries on: it is deterministic, so without this
 						// a door that 4xxes one input leads it forever (R2).
-						warn!("{reason}; the next one still gets its turn.");
+						// `say` is the one voice for it now, named once for
+						// the pair and never once a sweep ([`witness`]).
 						meter.say(&reason);
 						continue;
 					},
@@ -1766,7 +1858,7 @@ impl SpendKind for LookSpend {
 	type Snapshot = LookFact;
 	type Reply = Value;
 	const KNOB: &'static str = models::QUICK;
-	const WHO: &'static str = "the household model";
+	const WHO: &'static str = "the quick model";
 
 	fn model(env: &PassEnv) -> String { env.small_model.clone() }
 	fn budget(env: &PassEnv) -> u64 { env.look_budget }
@@ -1789,6 +1881,20 @@ impl SpendKind for LookSpend {
 		(look::key_of(&looked.kind, b3), looked)
 	}
 
+	fn cooldown(reason: &str) -> Option<u64> {
+		if look::final_refusal(reason) {
+			// [`look::TOO_BIG`]: held for good — the same bytes weigh the
+			// same under their hash for ever, so nothing asks again
+			None
+		} else if reason == look::NO_PICTURE {
+			// its own hour: a converter can be installed, a document door
+			// grown, and content can't change under its hash ([`NO_PICTURE_TTL_SECS`])
+			Some(NO_PICTURE_TTL_SECS)
+		} else {
+			Some(judgment::REFUSAL_TTL_SECS)
+		}
+	}
+
 	fn cached(env: &PassEnv, db: &DB, b3: &B3, key: &B3, now: u64) -> Cached {
 		let Some(j) = db.judgment(key) else {
 			return Cached::Ask;
@@ -1796,9 +1902,9 @@ impl SpendKind for LookSpend {
 		let Some(reason) = j.refused() else {
 			return Cached::Hit;
 		};
-		if look::final_refusal(reason) {
+		let Some(hold) = Self::cooldown(reason) else {
 			return Cached::Held;
-		}
+		};
 		if reason == look::READ_TOO_BIG
 			&& db
 				.lease(b3, env.blob_max)
@@ -1809,12 +1915,7 @@ impl SpendKind for LookSpend {
 			// is a new question (the row's `max` is part of the answer)
 			return Cached::Held;
 		}
-		let ttl = if reason == look::NO_PICTURE {
-			NO_PICTURE_TTL_SECS
-		} else {
-			judgment::REFUSAL_TTL_SECS
-		};
-		if j.cooling(now, ttl) {
+		if j.cooling(now, hold) {
 			Cached::Held
 		} else {
 			Cached::Ask
@@ -2032,14 +2133,26 @@ impl SpendKind for HearSpend {
 
 	fn snapshot(_db: &DB, b3: &B3) -> (B3, ()) { (hear::input_hash(b3), ()) }
 
+	fn cooldown(reason: &str) -> Option<u64> {
+		if hear::final_refusal(reason) {
+			// nothing to hear, no words in the minute, or past the excerpt
+			// cap: held for good, so nothing asks again
+			None
+		} else {
+			Some(judgment::REFUSAL_TTL_SECS)
+		}
+	}
+
 	fn cached(_env: &PassEnv, db: &DB, _b3: &B3, key: &B3, now: u64) -> Cached {
 		match db.judgment(key) {
 			None => Cached::Ask,
 			Some(j) => match j.refused() {
 				None => Cached::Hit,
-				Some(reason) if hear::final_refusal(reason) => Cached::Held,
-				Some(_) if j.cooling(now, judgment::REFUSAL_TTL_SECS) => Cached::Held,
-				Some(_) => Cached::Ask,
+				Some(reason) => match Self::cooldown(reason) {
+					None => Cached::Held,
+					Some(hold) if j.cooling(now, hold) => Cached::Held,
+					Some(_) => Cached::Ask,
+				},
 			},
 		}
 	}
@@ -2423,7 +2536,11 @@ async fn tier3_pass(
 			},
 			Err(EmbedErr::Other(err)) => {
 				let room = give_room(db, get_secs());
-				warn!("The embeddings upstream said no ({err}); tiers 3–4 wait {room}s.");
+				// The room is the big model's patience ([`give_room`]), which
+				// is what actually waits: this rung stops and the next pass
+				// tries it again. "tiers 3–4 wait" was never true — nothing
+				// gates tier 3 on [`Patience::big_until`](crate::db::Patience).
+				warn!("The embeddings upstream said no ({err}); the judgments wait {room}s.");
 				break;
 			},
 			Ok(v) if v.is_empty() => continue,
@@ -2904,7 +3021,8 @@ mod tests {
 	}
 
 	/// A silent big model gets room, doubling to a cap; one answer clears
-	/// it — and while it's owed, tiers 3–4 don't even knock.
+	/// it — and while it's owed, the judgments don't even knock (tier 3 has
+	/// its own door and never waited on this room).
 	/// **P14.** The prefix test `covers` does, without the two `format!`s
 	/// it used to allocate per nudged path per candidate group — and it
 	/// still stops at a directory boundary, so a nudge on `a/b` never
@@ -2938,6 +3056,36 @@ mod tests {
 		assert_eq!(db.rlock().patience.big_backoff_secs, ROOM_MAX_SECS);
 		room_taken(&db);
 		assert_eq!(db.rlock().patience, crate::db::Patience::default());
+	}
+
+	/// The journal's rule reads the *same* cooldown `cached` does, so a
+	/// reason the kind holds for good can never be called a loop and a
+	/// reason it asks again can ([`witness::word`]).
+	///
+	/// **Revert proof.** With `LookSpend::cooldown`'s
+	/// `look::final_refusal` arm short-circuited to `false` — everything
+	/// cooling, nothing held for good — the first assertion fails:
+	/// `left: Some(3600), right: None`. Run.
+	#[test]
+	fn the_kinds_own_rule_says_which_refusals_will_be_asked_again() {
+		assert_eq!(<LookSpend as SpendKind>::cooldown(look::TOO_BIG), None);
+		assert_eq!(
+			<LookSpend as SpendKind>::cooldown(look::NO_PICTURE),
+			Some(NO_PICTURE_TTL_SECS)
+		);
+		assert_eq!(
+			<LookSpend as SpendKind>::cooldown(look::NOT_A_PICTURE),
+			Some(judgment::REFUSAL_TTL_SECS)
+		);
+		assert_eq!(
+			<LookSpend as SpendKind>::cooldown("the reply wasn't JSON"),
+			Some(judgment::REFUSAL_TTL_SECS)
+		);
+		assert_eq!(<HearSpend as SpendKind>::cooldown(hear::TOO_BIG), None);
+		assert_eq!(
+			<HearSpend as SpendKind>::cooldown(hear::NO_EXCERPT),
+			Some(judgment::REFUSAL_TTL_SECS)
+		);
 	}
 
 	/// The count above the spend table is about *this input*, and only
@@ -5931,7 +6079,7 @@ mod tests {
 			let db = db.rlock();
 			assert_eq!(
 				db.judgment(&look::input_hash(&b_bad)).unwrap().refused(),
-				Some("the household model wouldn't take this one (415 Unsupported Media Type)"),
+				Some("the quick model wouldn't take this one (415 Unsupported Media Type)"),
 			);
 			assert!(db.get(&b_bad).unwrap().caption.is_empty(), "never made up");
 			assert!(
@@ -6010,7 +6158,7 @@ mod tests {
 			let db = db.rlock();
 			assert_eq!(
 				db.judgment(&look::input_hash(&b_bad)).unwrap().refused(),
-				Some("the household model kept answering this one with nothing readable"),
+				Some("the quick model kept answering this one with nothing readable"),
 				"named — and no status to blame, because the status was fine"
 			);
 			assert!(db.get(&b_bad).unwrap().caption.is_empty(), "never made up");

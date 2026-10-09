@@ -1,0 +1,41 @@
+mush #421: a pair's row is the other person, not the name the other side minted
+
+The phone showed a chat titled `rubend` for a room Rubend knows as *milo*: the
+stored `Op::TitleSet` on a 1:1 was minted from Milo's side, and `notify::chat_item`
+copied the sidebar row's `title` straight into the bubble's name. The web already
+rules the other way — `web/apps/tavla/lib/rooms.js::row_title` (the owner,
+2026-09-28): a room with exactly one other person is named by that person, and a
+pair's own stored title is read by nothing.
+
+The rule's new home is `slepau/tavla/src/conversation/view.rs::row_title`, applied
+in the viewer-aware `summary(...)` path where `member` is already in scope: a room
+with exactly one other member is named by that member, whatever `metrics.title`
+holds. Everybody else keeps `view::title` unchanged — a group its stored name (or
+first line), the box's own thread its name, a room with nobody else its first
+line. Nothing is rewritten in the stored file: `Summary::named` still reports the
+stored title, and a group still shows it. The `conversations/<id>` transcript and
+the web header (`lib/rooms.js::chat_title`) already read the person for a pair,
+so all surfaces agree.
+
+Cells (view.rs, each a revert proof — reverting to `title(tree)` fails them):
+- `a_pair_is_named_by_the_other_person_even_when_a_title_was_stored`
+- `a_pair_viewer_never_sees_their_own_name` (the bug's own cell: rubend↔milo)
+- `a_group_keeps_its_stored_name`
+- `a_group_nobody_named_keeps_its_first_line`
+- `the_boxs_own_thread_keeps_its_name`
+
+`lifecycle.rs::the_openai_door_carries_the_room_a_new_chat_is_born_with` now births
+a **group** (anna, bob, carol) rather than a pair, because a picker names a group:
+a pair cannot wear a stored name at its row any more.
+
+Prose made true: `docs/tavla.md` §3 `named`, §6's sentence rule, and
+`docs/notifications.md`'s `room` bullet now say the bubble's name is the box's
+viewer-aware row title, and `notify.rs`'s `Item::named` docs no longer claim an
+unnamed room's title is always its first line.
+
+Gate: `agent fmt; agent guards; agent check; agent clippy` all OK; `cargo test -p
+tavla` 409 passed, 0 failed.
+
+**Not fixed until the owner deploys.** His box runs an Oct 8 build; this is a
+box-side rule, so the phone keeps showing the old name until he builds and deploys
+the new release. Nothing here is deployed, published, or observed live.

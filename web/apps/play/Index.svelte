@@ -15,7 +15,9 @@
 	 * A room in `WHOLE` gets the screen to itself: no nav above it, full
 	 * bleed, and a way back of its own. Strips is one — it's a whole
 	 * interface being tuned, not a knob panel, and a row of sibling links
-	 * over it reads as chrome that ships with it.
+	 * over it reads as chrome that ships with it. Audio is the other: its
+	 * own header carries the way back, because one screen's worth of room
+	 * is the whole point of it.
 	 */
 	import { onMount } from "svelte";
 	import { Router, Route, Link, globalHistory } from "routing";
@@ -44,7 +46,7 @@
 		style: `font-weight:${isCurrent ? "bold" : "initial"}`,
 	});
 
-	const WHOLE = ["strips"];
+	const WHOLE = ["strips", "audio"];
 	let path = typeof location === "undefined" ? "" : location.pathname;
 	onMount(() => globalHistory.listen(({ location }) => (path = location.pathname)));
 	$: whole = WHOLE.some((r) => path.startsWith(`/play/${r}`));

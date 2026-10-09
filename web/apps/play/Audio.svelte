@@ -7,37 +7,50 @@
 	 * `speech.js`'s header). There is no key and the server sends
 	 * `Access-Control-Allow-Origin: *`, so the room dials it straight from
 	 * the browser — no door, no knobs, no proxy (`speech.js::speech_url`).
-	 * Every field the speech route's own table renders is on the page: the
-	 * text, the model, the voice — the roster's ids, the ten speakers and the
-	 * eleven aliases the server maps onto them (`speech.js::voice_options`),
-	 * with the ten as the fallback when the roster will not answer — the
-	 * instructions, `cfg_scale`, `seed`, `response_format` (`wav`, `flac`,
-	 * `pcm`), the stream choice (`stream_format` or the chat-shaped `stream`),
-	 * `chunk`, and a clone reference. `speed` has no control: it is sent only
-	 * at exactly `1.0` and the page sends none.
 	 *
-	 * A second section is the roster itself: create a voice from the clip and
-	 * transcript, list it with its measured facts, fetch one by id (a deleted
-	 * one answers with `deleted_at`), and delete a user voice — a tombstone,
-	 * with a built-in's `403 voice_is_builtin` shown as itself.
+	 * **One screen.** The room is full-bleed (`position: fixed; inset: 0`)
+	 * and its own panes scroll, never the page: the act — type text, pick a
+	 * voice, Speak, hear it — sits in the left column and every secondary
+	 * surface lives in the right column's tab, each a fixed-height pane. The
+	 * roster is a hundred rows; it is a bounded list with a search box
+	 * (`speech.js::roster_search`) and its measured facts one compact line
+	 * (`speech.js::facts_of`), so it can never add a page of height.
 	 *
-	 * The page owns the DOM, the fetch and the audio; the rules — the bodies,
-	 * the WAV container raw PCM needs, the SSE frames, the roster's rows as a
-	 * picker, the one reference clip both a clone and a create carry — are
-	 * `speech.js`'s, celled in `speech.test.js`. So a `pcm` body is wrapped
-	 * here into the RIFF container it lacks before it plays, an `sse` body is
-	 * decoded frame by frame into a 24 kHz `AudioContext` while the rest is
-	 * still in flight, and a refusal is shown as what it is: status, code, the
-	 * endpoint's own message, and what that code means here
-	 * (`speech.js::refusal_note`) — a result, not a crash.
+	 * **The act, in the composer.** The text, a native `<datalist>` picker
+	 * over the roster's ids plus the ten speakers and the eleven aliases
+	 * (searchable in every browser's own way, one line tall), Speak/Stop, the
+	 * player and the download, and the refusal strip — a refusal is a result,
+	 * not a crash: the status, the code, the endpoint's own words and what
+	 * the code means (`speech.js::refusal_note`).
+	 *
+	 * **Behind the tabs.** *Voices* is the roster itself — search, the
+	 * bounded list, fetch one by id (a deleted one answers with
+	 * `deleted_at`), and delete (a tombstone; a built-in answers `403
+	 * voice_is_builtin`). *Clone* is the one reference clip both doors share
+	 * (judged by its own header, `speech.js::ref_check`): cloning the text
+	 * above, and storing a voice through `POST /v1/audio/voices`. *Advanced*
+	 * is the wire's least-touched knobs — `response_format`, `stream_format`,
+	 * `chunk`, `instructions`, `cfg_scale`, `seed` — and the base URL is one
+	 * line in the header, not a section of its own.
+	 *
+	 * **What was dropped, not hidden.** `model` has no control: the stage
+	 * records any string and resolves one checkpoint ("one stage, one
+	 * checkpoint"), so the field was a constant wearing a text box. The
+	 * chat-shaped `stream` spelling has no control either: the room always
+	 * spells `stream_format`. `speed` never had one — the stage accepts it
+	 * absent or exactly `1.0`. The page owns the DOM, the fetch and the
+	 * audio; the rules — the bodies, the WAV container raw PCM needs, the SSE
+	 * frames, the roster as a picker and as a bounded search, the one
+	 * reference clip both a clone and a create carry — are `speech.js`'s,
+	 * celled in `speech.test.js`.
 	 */
 	import { onDestroy, onMount } from "svelte";
 	import {
 		body_of,
 		create_body,
 		DEFAULT_BASE,
-		DEFAULT_MODEL,
 		DEFAULT_VOICE,
+		facts_of,
 		FORMATS,
 		FRAME_BYTES,
 		frames_of,
@@ -47,6 +60,7 @@
 		refusal_note,
 		refusal_of,
 		roster_of,
+		roster_search,
 		roster_url,
 		SAMPLE_RATE,
 		seconds_of,
@@ -64,19 +78,19 @@
 
 	let base = DEFAULT_BASE;
 	let text = "Hello from the play page — the Breeze stage reads this out.";
-	let model = DEFAULT_MODEL;
 	let voice = DEFAULT_VOICE;
 	let groups = voice_options(null).groups;
 	let roster_from = "";
 	let roster_note = "";
 	let rows = [];
+	let q = "";
+	let tab = "voices";
 
 	let instructions = "";
 	let seed = "42";
 	let cfg = "1.0";
 	let format = "wav";
 	let stream = "audio";
-	let stream_alias = false;
 	let chunk = true;
 
 	let ref_name = "";
@@ -121,6 +135,7 @@
 	let pieces = [];
 
 	$: streams = streams_for(format);
+	$: roster = roster_search(rows, q, 40);
 	$: landed_frames = Math.round(landed / FRAME_BYTES);
 	$: got_seconds = seconds_of(Math.max(0, got_bytes - 44));
 	$: chosen_speaker = speaker_of(voice);
@@ -226,16 +241,12 @@
 		release();
 		busy = true;
 		const cloning = !!ref_b64;
-		const stream_fields = stream_alias
-			? { stream: stream === "sse" }
-			: { stream_format: stream };
 		const body = body_of({
 			input: text,
-			model,
 			voice: cloning ? "" : voice,
 			instructions,
 			response_format: format,
-			...stream_fields,
+			stream_format: stream,
 			chunk,
 			cfg_scale: cfg,
 			seed,
@@ -425,7 +436,7 @@
 				return;
 			}
 			created = await res.json();
-			create_note = `created ${created.id} — it is in the roster below`;
+			create_note = `created ${created.id} — it is in the roster`;
 			await ask_stage();
 		} catch (e) {
 			error = { status: 0, code: "unreachable", message: `${roster_url(base)} — ${e?.message ?? e}` };
@@ -475,7 +486,7 @@
 		}
 	}
 
-	/** A unix-seconds stamp as a short date, for the measured facts. */
+	/** A unix-seconds stamp as a short date, for the profile a fetch lands. */
 	function when(secs) {
 		return secs ? new Date(secs * 1000).toISOString().replace("T", " ").slice(0, 16) : "—";
 	}
@@ -483,410 +494,488 @@
 	onDestroy(release);
 </script>
 
-<div class="play-room">
-	<h1>Audio</h1>
-	<p>
-		Text out loud, through the Breeze stage on
-		<code>tarak:4040</code> — dialled straight from this page, every field
-		the speech route's own table renders, plus the voice roster. A refusal
-		here is a result, not a crash: the status, the code, the endpoint's own
-		words and what the code means stay on screen.
-	</p>
-
-	<section>
-		<h2>The stage</h2>
-		<div class="row">
-			<label class="grow">
-				Base URL
-				<input bind:value={base} spellcheck="false" />
-			</label>
-			<button on:click={ask_stage}>Ask for the roster</button>
-		</div>
-		<p class="note">
-			{#if roster_from === "endpoint"}
-				{rows.length} voices from the roster
-				(<code>GET /v1/audio/voices</code>).
+<div class="room">
+	<header class="bar">
+		<a class="back" href="/play" title="back to the playground">← Play</a>
+		<h1>Audio</h1>
+		<label class="stage">
+			<span class="sr">Base URL</span>
+			<input bind:value={base} spellcheck="false" />
+		</label>
+		<button class="tiny" on:click={ask_stage} title="ask the roster again">↻</button>
+		<span class="from" class:bad={!!roster_note} title={roster_note || "the roster answered"}>
+			{#if roster_note}
+				roster !
+			{:else if roster_from === "endpoint"}
+				{rows.length} voices
 			{:else if roster_from === "fallback"}
-				The roster did not answer — the ten published speakers, S0–S9.
+				ten speakers
 			{:else}
-				Asking the roster…
+				…
 			{/if}
-			{#if roster_note}<span class="bad"> {roster_note}</span>{/if}
-		</p>
-	</section>
+		</span>
+	</header>
 
-	<section>
-		<h2>What to say</h2>
-		<label>
-			Text
-			<textarea bind:value={text} rows="3" placeholder="The words to speak"></textarea>
-		</label>
-		<div class="row">
-			<label>
-				Voice
-				<select bind:value={voice} disabled={!!ref_b64}>
+	<main>
+		<section class="say">
+			<label class="text">
+				<textarea bind:value={text} rows="3" placeholder="The words to speak"></textarea>
+			</label>
+
+			<div class="pick">
+				<input
+					class="who"
+					list="voice-list"
+					bind:value={voice}
+					disabled={!!ref_b64}
+					spellcheck="false"
+					placeholder="S0…S9, an alias, or a roster id"
+				/>
+				<datalist id="voice-list">
 					{#each groups as g}
-						<optgroup label={g.label}>
-							{#each g.options as o}
-								<option value={o.value}>{voice_label(o)}</option>
-							{/each}
-						</optgroup>
-					{/each}
-				</select>
-			</label>
-			<label>
-				Seed
-				<input bind:value={seed} size="6" spellcheck="false" />
-			</label>
-			<label>
-				cfg_scale
-				<input bind:value={cfg} size="6" spellcheck="false" />
-			</label>
-			<label class="grow">
-				Model
-				<input bind:value={model} spellcheck="false" />
-			</label>
-		</div>
-		<p class="note">
-			The aliases (<code>alloy</code>, <code>nova</code>, …) are the
-			<b>server's own</b> mapping onto the same ten speakers —
-			<code>alloy</code>→S0, <code>nova</code>→S4, <code>verse</code>→S9 —
-			not OpenAI's voices.
-			{#if chosen_speaker}
-				<b>{voice}</b> speaks as <b>{chosen_speaker}</b>.
-			{:else}
-				<b>{voice}</b> is a roster id, spoken from its own cached codes.
-			{/if}
-		</p>
-		<label>
-			Instructions
-			<input bind:value={instructions} placeholder="design/direction — a value other than 1.0 above needs one" />
-		</label>
-		<p class="note">
-			No speed knob: the stage accepts <code>speed</code> absent or exactly
-			<code>1.0</code> (a real speed would be a pitch-preserving
-			time-stretch, not built there), so this page sends none.
-		</p>
-	</section>
-
-	<section>
-		<h2>Format</h2>
-		<div class="row">
-			<fieldset>
-				<legend>response_format</legend>
-				{#each FORMATS as f}
-					<label>
-						<input type="radio" bind:group={format} value={f} on:change={() => pick_format(f)} />
-						{f}
-						{#if f === "wav"}— the default: a RIFF body{/if}
-						{#if f === "flac"}— a lossless FLAC stream{/if}
-						{#if f === "pcm"}— raw s16le, wrapped into a WAV here{/if}
-					</label>
-				{/each}
-			</fieldset>
-			<fieldset>
-				<legend>stream</legend>
-				<label><input type="radio" bind:group={stream} value="audio" /> audio — one body</label>
-				<label>
-					<input type="radio" bind:group={stream} value="sse" disabled={!streams.includes("sse")} />
-					sse — one frame per 80 ms, played as it lands
-					{#if !streams.includes("sse")}<span class="note"> (wav/flac have no total to head)</span>{/if}
-				</label>
-				<label>
-					<input type="checkbox" bind:checked={stream_alias} />
-					spell it with <code>stream</code> (the chat-shaped alias)
-				</label>
-			</fieldset>
-		</div>
-	</section>
-
-	<section>
-		<h2>Chunking</h2>
-		<label class="inline">
-			<input type="checkbox" bind:checked={chunk} />
-			<code>chunk</code> — split a long text at sentence boundaries (then
-			clauses, then words) and speak the chunks in order on the one turn.
-		</label>
-		<p class="note">
-			Between two chunks the stage writes exactly <b>0.25 s</b> of silence —
-			6000 samples of s16le zeros, 3.125 of its 80 ms frames — as raw
-			samples, so the splice is deliberately <b>not</b> frame-aligned.
-			<code>chunk: false</code> sends the whole text as one turn and
-			refuses by name what does not fit.
-		</p>
-	</section>
-
-	<section>
-		<h2>Reference clip</h2>
-		<p class="note">
-			A clip of you (24 kHz mono RIFF/WAVE) and its exact words. It serves
-			two doors: clone it for the text above (the picker then steps aside —
-			a clone needs no <code>voice</code>), and store it in the roster as a
-			voice below. The same 24 kHz mono RIFF/WAVE is required by both.
-		</p>
-		<div class="row">
-			<label class="grow">
-				Reference clip
-				<input type="file" accept=".wav,audio/wav,audio/*" on:change={pick_ref} />
-			</label>
-			{#if ref_name}
-				<button on:click={clear_ref}>Clear</button>
-			{/if}
-		</div>
-		{#if ref_reason}
-			<p class="bad">
-				That clip is {ref_reason} — the stage wants a 24 kHz mono
-				RIFF/WAVE. Nothing will be sent.
-			</p>
-		{/if}
-		{#if ref_b64}
-			<p class="note">
-				Cloning from <b>{ref_name}</b> ({ref_info}). Its words go below.
-			</p>
-			<label>
-				Reference transcript
-				<textarea bind:value={ref_text} rows="2" placeholder="Exactly what the clip says"></textarea>
-			</label>
-			{#if !ref_text.trim()}
-				<p class="note">
-					Cloning needs the clip's exact transcript with it — a voice is
-					in-context continuation, so without one the endpoint answers
-					<code>missing_reference</code> (create: <code>ref_text_required</code>).
-				</p>
-			{/if}
-		{/if}
-	</section>
-
-	<section>
-		<h2>Voice library</h2>
-		<p class="note">
-			The roster is a directory of directories; a voice is <b>built-in</b>
-			(the operator's default roster, the product's floor — it cannot be
-			deleted) or <b>yours</b> (created here, deletable). Deleted voices
-			are absent from this list and nowhere else: <code>GET
-			/v1/audio/voices/&#123;id&#125;</code> still answers one with its
-			<code>deleted_at</code>, and its id stays reserved.
-		</p>
-
-		<h3>Create from the clip above</h3>
-		<div class="row">
-			<label>
-				Name
-				<input bind:value={create_name} spellcheck="false" placeholder="Jade" />
-			</label>
-			<label>
-				language_code
-				<input bind:value={create_language} size="6" spellcheck="false" />
-			</label>
-			<label>
-				gender
-				<input bind:value={create_gender} size="8" spellcheck="false" />
-			</label>
-			<label>
-				age
-				<input bind:value={create_age} size="8" spellcheck="false" />
-			</label>
-		</div>
-		<div class="row">
-			<label>
-				accent
-				<input bind:value={create_accent} size="10" spellcheck="false" />
-			</label>
-			<label>
-				tone
-				<input bind:value={create_tone} size="16" spellcheck="false" placeholder="warm, dry" />
-			</label>
-			<label class="grow">
-				description
-				<input bind:value={create_description} spellcheck="false" />
-			</label>
-		</div>
-		<p class="note">tone takes a word, or several comma-separated.</p>
-		<div class="row">
-			<button on:click={create_voice} disabled={create_busy || !ref_b64}>
-				Store this voice
-			</button>
-			{#if create_busy}
-				<span class="note">creating — this computes the clip's RVQ codes, so it loads the stage…</span>
-			{/if}
-		</div>
-		{#if create_note}<p class="note">{create_note}</p>{/if}
-		{#if created}
-			<p class="note">
-				<code>{created.id}</code> · {created.name} · {created.kind} ·
-				{created.frames} frames · {created.duration_s} s ·
-				peak {created.peak_dbfs} dBFS · rms {created.rms_dbfs} dBFS
-			</p>
-		{/if}
-
-		<h3>The roster</h3>
-		{#if lib_note}<p class="note">{lib_note}</p>{/if}
-		{#if tombstone}
-			<p class="note">
-				<code>{tombstone.object}</code>: {tombstone.id} deleted —
-				<code>deleted: {String(tombstone.deleted)}</code>,
-				<code>deleted_at: {tombstone.deleted_at}</code>. The audio and the
-				record stay on disk.
-			</p>
-		{/if}
-		{#if rows.length}
-			<div class="scroll">
-				<table>
-					<thead>
-						<tr>
-							<th>id</th><th>name</th><th>kind</th><th>frames</th>
-							<th>s</th><th>peak</th><th>rms</th><th>created</th><th></th>
-						</tr>
-					</thead>
-					<tbody>
-						{#each rows as r (r.id)}
-							<tr>
-								<td><code>{r.id}</code></td>
-								<td>{r.name}</td>
-								<td>{r.kind}</td>
-								<td>{r.frames ?? "—"}</td>
-								<td>{r.duration_s ?? "—"}</td>
-								<td>{r.peak_dbfs ?? "—"}</td>
-								<td>{r.rms_dbfs ?? "—"}</td>
-								<td>{when(r.created_at)}</td>
-								<td>
-									<button
-										class="tiny"
-										title={is_deletable(r) ? "tombstone this voice" : "built-in: 403 voice_is_builtin"}
-										on:click={() => delete_voice(r.id)}
-									>
-										Delete
-									</button>
-								</td>
-							</tr>
+						{#each g.options as o}
+							<option value={o.value}>{voice_label(o)}</option>
 						{/each}
-					</tbody>
-				</table>
-			</div>
-		{:else}
-			<p class="note">No voices in the list (the roster is empty, or did not answer).</p>
-		{/if}
-
-		<h3>Fetch one by id</h3>
-		<div class="row">
-			<label class="grow">
-				id
-				<input bind:value={fetch_id} spellcheck="false" placeholder="afonso" />
-			</label>
-			<button on:click={fetch_voice} disabled={!fetch_id.trim()}>Fetch</button>
-		</div>
-		{#if fetch_note}<p class="note">{fetch_note}</p>{/if}
-		{#if fetched}
-			<p class="note">
-				<code>{fetched.id}</code> · {fetched.name} · {fetched.kind} ·
-				<code>source: {fetched.source}</code> ·
-				<code>deleted_at: {fetched.deleted_at ?? "null"}</code><br />
-				{fetched.frames} frames · {fetched.duration_s} s ·
-				peak {fetched.peak_dbfs} dBFS · rms {fetched.rms_dbfs} dBFS ·
-				seed {fetched.seed}
-				{#if fetched.language_code}· {fetched.language_code}{/if}
-				{#if fetched.gender}· {fetched.gender}{/if}
-				{#if fetched.age}· {fetched.age}{/if}
-				{#if fetched.accent}· {fetched.accent}{/if}
-				{#if fetched.tone}· {Array.isArray(fetched.tone) ? fetched.tone.join("/") : fetched.tone}{/if}
-			</p>
-		{/if}
-	</section>
-
-	<div class="row">
-		<button class="go" on:click={speak} disabled={busy}>Speak</button>
-		{#if busy || live}
-			<button on:click={stop}>Stop</button>
-		{/if}
-	</div>
-
-	{#if error}
-		<div class="refusal">
-			<p>
-				<b>{error.status === 0 ? "stream" : error.status}</b>
-				{#if error.code}<code>{error.code}</code>{/if}
-				{error.message}
-			</p>
-			{#if refusal_note(error.code)}
-				<p class="note">{refusal_note(error.code)}</p>
-			{/if}
-		</div>
-	{/if}
-
-	<section>
-		<h2>Result</h2>
-		{#if live}
-			<p>
-				Streaming — {landed} bytes · {landed_frames} of {got_frames || "…"} frames
-				· {seconds_of(landed).toFixed(1)} s heard so far.
-			</p>
-		{/if}
-		{#if url}
-			<audio bind:this={audio_el} src={url} controls preload="auto"></audio>
-			<p class="note">
-				{got_bytes} bytes as a playable {got_format.toUpperCase()}
-				{#if got_format === "flac"}
-					· the stage's own sample count is not in a FLAC body's bytes
-				{:else}
-					· {got_frames} frames · {got_seconds.toFixed(2)} s
-					{#if received !== got_bytes}
-						(the stage sent {received}; the WAV container adds {got_bytes - received} bytes)
+					{/each}
+				</datalist>
+				<span class="note how">
+					{#if ref_b64}
+						cloning — the voice steps aside
+					{:else if chosen_speaker}
+						speaks as <b>{chosen_speaker}</b>
+					{:else}
+						a roster id, spoken from its own cached codes
 					{/if}
-				{/if}
-			</p>
-			{#if got_chunks > 1}
-				<p class="note">
-					{got_chunks} chunks on the one turn, {got_chunks - 1} splice(s) of
-					0.25 s each = {splice} samples of silence. That is not a whole
-					number of 1920-sample frames — samples − frames×1920 = {splice}.
+				</span>
+			</div>
+
+			{#if ref_b64}
+				<p class="chip">
+					clone <b>{ref_name}</b> ({ref_info})
+					<button class="tiny" on:click={clear_ref}>clear</button>
 				</p>
 			{/if}
-			<p><a href={url} download={name}>Download {name}</a></p>
-		{:else if !live && !busy}
-			<p class="note">Nothing yet.</p>
-		{/if}
-	</section>
+
+			<div class="act">
+				<button class="go" on:click={speak} disabled={busy}>Speak</button>
+				{#if busy || live}
+					<button on:click={stop}>Stop</button>
+				{/if}
+				{#if busy}
+					<span class="note">working…</span>
+				{/if}
+			</div>
+
+			{#if error}
+				<div class="refusal">
+					<p>
+						<b>{error.status === 0 ? "stream" : error.status}</b>
+						{#if error.code}<code>{error.code}</code>{/if}
+						{error.message}
+					</p>
+					{#if refusal_note(error.code)}
+						<p class="note">{refusal_note(error.code)}</p>
+					{/if}
+				</div>
+			{/if}
+
+			<div class="out">
+				{#if live}
+					<p class="note">
+						streaming — {landed} bytes · {landed_frames} of {got_frames || "…"} frames ·
+						{seconds_of(landed).toFixed(1)} s heard
+					</p>
+				{/if}
+				{#if url}
+					<audio bind:this={audio_el} src={url} controls preload="auto"></audio>
+					<p class="note">
+						{got_bytes} bytes as {got_format.toUpperCase()}
+						{#if got_format === "flac"}
+							· a FLAC body's bytes carry no sample count
+						{:else}
+							· {got_frames} frames · {got_seconds.toFixed(2)} s
+							{#if received !== got_bytes}
+								(the stage sent {received}; the WAV container adds {got_bytes - received})
+							{/if}
+						{/if}
+						· <a href={url} download={name}>download {name}</a>
+					</p>
+					{#if got_chunks > 1}
+						<p class="note">
+							{got_chunks} chunks · {got_chunks - 1} splice(s) of 0.25 s = {splice}
+							samples — not a whole number of 1920-sample frames.
+						</p>
+					{/if}
+				{:else if !live && !busy}
+					<p class="note">Nothing yet — Speak puts the audio here.</p>
+				{/if}
+			</div>
+		</section>
+
+		<section class="side">
+			<div class="tabs" role="tablist">
+				<button
+					role="tab"
+					aria-selected={tab === "voices"}
+					class:on={tab === "voices"}
+					on:click={() => (tab = "voices")}>Voices</button
+				>
+				<button
+					role="tab"
+					aria-selected={tab === "clone"}
+					class:on={tab === "clone"}
+					on:click={() => (tab = "clone")}>Clone</button
+				>
+				<button
+					role="tab"
+					aria-selected={tab === "advanced"}
+					class:on={tab === "advanced"}
+					on:click={() => (tab = "advanced")}>Advanced</button
+				>
+			</div>
+
+			<div class="panel">
+				{#if tab === "voices"}
+					<label class="find">
+						<input bind:value={q} spellcheck="false" placeholder="search id, name or kind" />
+					</label>
+					{#if roster_note}<p class="bad">{roster_note}</p>{/if}
+					<p class="note">
+						{roster.total}
+						{roster.total === 1 ? "voice" : "voices"}
+						{#if roster.rows.length < roster.total}
+							— showing {roster.rows.length}
+						{/if}
+						· a built-in is the floor (not deletable); yours
+						tombstone here — and still answer by id.
+					</p>
+					{#if roster.rows.length}
+						<ul class="roster">
+							{#each roster.rows as r (r.id)}
+								<li>
+									<span class="nm">{r.name || r.id}</span>
+									<code class="id">{r.id}</code>
+									<span class="kind" class:mine={is_deletable(r)}>{r.kind}</span>
+									{#if facts_of(r)}<span class="note facts">{facts_of(r)}</span>{/if}
+									{#if is_deletable(r)}
+										<button
+											class="tiny"
+											on:click={() => delete_voice(r.id)}
+											title="tombstone this voice">delete</button
+										>
+									{/if}
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="note">No voice matches.</p>
+					{/if}
+					{#if lib_note}<p class="note">{lib_note}</p>{/if}
+					{#if tombstone}
+						<p class="note">
+							<code>{tombstone.object}</code>: {tombstone.id} deleted —
+							<code>deleted_at: {tombstone.deleted_at}</code>. The audio
+							and the record stay on disk; the id stays reserved.
+						</p>
+					{/if}
+					<details>
+						<summary>fetch one by id</summary>
+						<div class="row">
+							<input bind:value={fetch_id} spellcheck="false" placeholder="afonso" />
+							<button on:click={fetch_voice} disabled={!fetch_id.trim()}>Fetch</button>
+						</div>
+						{#if fetch_note}<p class="note">{fetch_note}</p>{/if}
+						{#if fetched}
+							<p class="note">
+								<code>{fetched.id}</code> · {fetched.name} · {fetched.kind} ·
+								<code>source: {fetched.source}</code> ·
+								<code>deleted_at: {fetched.deleted_at ?? "null"}</code><br />
+								{facts_of(fetched)} · seed {fetched.seed} · made
+								{when(fetched.created_at)}
+								{#if fetched.language_code}· {fetched.language_code}{/if}
+								{#if fetched.gender}· {fetched.gender}{/if}
+								{#if fetched.age}· {fetched.age}{/if}
+								{#if fetched.accent}· {fetched.accent}{/if}
+								{#if fetched.tone}
+									· {Array.isArray(fetched.tone) ? fetched.tone.join("/") : fetched.tone}
+								{/if}
+							</p>
+						{/if}
+					</details>
+				{:else if tab === "clone"}
+					<p class="note">
+						A clip of you (24 kHz mono RIFF/WAVE) and its exact words —
+						it clones the text on the left (the picker steps aside), and it
+						stores a voice in the roster.
+					</p>
+					<label class="field">
+						<span>Reference clip</span>
+						<input type="file" accept=".wav,audio/wav,audio/*" on:change={pick_ref} />
+					</label>
+					{#if ref_name}
+						<p class="note">
+							<b>{ref_name}</b>{#if ref_info} — {ref_info}{/if}
+							<button class="tiny" on:click={clear_ref}>clear</button>
+						</p>
+					{/if}
+					{#if ref_reason}
+						<p class="bad">
+							That clip is {ref_reason} — the stage wants a 24 kHz mono
+							RIFF/WAVE. Nothing will be sent.
+						</p>
+					{/if}
+					<label class="field">
+						<span>Reference transcript</span>
+						<textarea bind:value={ref_text} rows="2" placeholder="Exactly what the clip says"></textarea>
+					</label>
+					{#if ref_b64 && !ref_text.trim()}
+						<p class="note">
+							Cloning needs the clip's exact transcript with it — a voice is
+							in-context continuation, so without one the endpoint answers
+							<code>missing_reference</code> (create:
+							<code>ref_text_required</code>).
+						</p>
+					{/if}
+
+					<h3>Store it as a voice</h3>
+					<div class="row">
+						<label class="field grow">
+							<span>Name</span>
+							<input bind:value={create_name} spellcheck="false" placeholder="Jade" />
+						</label>
+						<button on:click={create_voice} disabled={create_busy || !ref_b64}>
+							Store this voice
+						</button>
+					</div>
+					<p class="note">The id comes from the name — <code>Jade</code> → <code>jade</code>.</p>
+					<details>
+						<summary>character (optional — recorded, not spoken)</summary>
+						<div class="row">
+							<label class="field grow">
+								<span>language_code</span>
+								<input bind:value={create_language} size="6" spellcheck="false" />
+							</label>
+							<label class="field grow">
+								<span>gender</span>
+								<input bind:value={create_gender} size="8" spellcheck="false" />
+							</label>
+							<label class="field grow">
+								<span>age</span>
+								<input bind:value={create_age} size="8" spellcheck="false" />
+							</label>
+						</div>
+						<div class="row">
+							<label class="field grow">
+								<span>accent</span>
+								<input bind:value={create_accent} size="10" spellcheck="false" />
+							</label>
+							<label class="field grow">
+								<span>tone</span>
+								<input bind:value={create_tone} size="16" spellcheck="false" placeholder="warm, dry" />
+							</label>
+						</div>
+						<label class="field">
+							<span>description</span>
+							<input bind:value={create_description} spellcheck="false" />
+						</label>
+						<p class="note">tone takes a word, or several comma-separated.</p>
+					</details>
+					{#if create_busy}
+						<p class="note">creating — this computes the clip's RVQ codes, so it loads the stage…</p>
+					{/if}
+					{#if create_note}<p class="note">{create_note}</p>{/if}
+					{#if created}
+						<p class="note">
+							<code>{created.id}</code> · {created.name} · {created.kind} ·
+							{facts_of(created)} · seed {created.seed} ·
+							peak {created.peak_dbfs} dBFS · rms {created.rms_dbfs} dBFS
+						</p>
+					{/if}
+				{:else}
+					<div class="row">
+						<fieldset>
+							<legend>response_format</legend>
+							{#each FORMATS as f}
+								<label class="inline">
+									<input type="radio" bind:group={format} value={f} on:change={() => pick_format(f)} />
+									{f}
+								</label>
+							{/each}
+							<p class="note">
+								wav is a RIFF body, flac a lossless stream, pcm raw s16le —
+								wrapped into a WAV here, so all three play and download.
+							</p>
+						</fieldset>
+						<fieldset>
+							<legend>stream_format</legend>
+							<label class="inline"><input type="radio" bind:group={stream} value="audio" /> audio — one body</label>
+							<label class="inline">
+								<input type="radio" bind:group={stream} value="sse" disabled={!streams.includes("sse")} />
+								sse — a frame per 80 ms, played as it lands
+							</label>
+							{#if !streams.includes("sse")}
+								<p class="note">
+									wav/flac have no total a delta stream could head, so sse
+									is not offered for them.
+								</p>
+							{/if}
+						</fieldset>
+					</div>
+					<label class="inline">
+						<input type="checkbox" bind:checked={chunk} />
+						<code>chunk</code> — split a long text at sentence boundaries,
+						then clauses, then words, and speak the chunks in order on the
+						one turn (between two, exactly 0.25 s of silence).
+					</label>
+					<label class="field">
+						<span>instructions</span>
+						<input bind:value={instructions} placeholder="design/direction — a cfg_scale other than 1.0 needs one" />
+					</label>
+					<div class="row">
+						<label class="field grow">
+							<span>cfg_scale</span>
+							<input bind:value={cfg} size="6" spellcheck="false" />
+						</label>
+						<label class="field grow">
+							<span>seed</span>
+							<input bind:value={seed} size="6" spellcheck="false" />
+						</label>
+					</div>
+					<p class="note">
+						The two spellings are sent as <code>stream_format</code>: the
+						chat-shaped <code>stream</code> alias has no control. No
+						<code>speed</code> knob either — the stage takes it absent or
+						exactly <code>1.0</code>. No <code>model</code> field: the
+						stage records any string and resolves one checkpoint.
+					</p>
+				{/if}
+			</div>
+		</section>
+	</main>
 </div>
 
 <style>
-	section {
-		margin: 1.5em 0;
+	/* Full-bleed and fixed: the room owns the viewport, its panes scroll
+	   inside it, and the page itself never can. Strips is the precedent. */
+	.room {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
 	}
-	h2 {
-		font-size: 1em;
-		margin: 0 0 0.4em;
+	.sr {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
 	}
-	h3 {
+	.bar {
+		flex: 0 0 auto;
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		padding: 0.45em 0.7em;
+		border-bottom: 1px solid var(--border, #ccc);
+		white-space: nowrap;
+		overflow: hidden;
+	}
+	.bar h1 {
+		font-size: 1.05em;
+		margin: 0;
+	}
+	.back {
+		text-decoration: none;
+		opacity: 0.75;
+	}
+	.stage {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.stage input {
+		display: block;
+		width: 100%;
+		min-width: 0;
+		box-sizing: border-box;
+		font: inherit;
+		font-size: 0.85em;
+		padding: 0.15em 0.4em;
+	}
+	.from {
+		font-size: 0.8em;
+		opacity: 0.7;
+	}
+	.bad {
+		color: var(--tone-bad, #b00);
+	}
+	main {
+		flex: 1 1 auto;
+		min-height: 0;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 24em);
+		gap: 0.9em;
+		padding: 0.7em 0.8em;
+	}
+	.say,
+	.side {
+		min-height: 0;
+		min-width: 0;
+	}
+	.say {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5em;
+		overflow-y: auto;
+	}
+	/* The composer's rows keep their height and the pane scrolls instead: a
+	   refusal must never squash the player out of existence. */
+	.say > * {
+		flex: 0 0 auto;
+	}
+	.side {
+		display: flex;
+		flex-direction: column;
+	}
+	.tabs {
+		flex: 0 0 auto;
+		display: flex;
+		gap: 0.2em;
+		border-bottom: 1px solid var(--border, #ccc);
+	}
+	.tabs button {
+		font: inherit;
+		background: none;
+		border: 0;
+		border-bottom: 2px solid transparent;
+		padding: 0.35em 0.7em;
+		opacity: 0.7;
+		cursor: pointer;
+	}
+	.tabs button.on {
+		opacity: 1;
+		font-weight: bold;
+		border-bottom-color: currentColor;
+	}
+	.panel {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 0.5em 0.1em 1em;
+	}
+	.panel h3 {
 		font-size: 0.95em;
 		margin: 1em 0 0.3em;
 	}
-	label {
-		display: block;
-		margin: 0.4em 0;
+	.panel details {
+		margin-top: 0.7em;
 	}
-	.row {
-		display: flex;
-		gap: 0.8em;
-		align-items: flex-end;
-		flex-wrap: wrap;
+	.panel summary {
+		cursor: pointer;
+		opacity: 0.8;
 	}
-	.row label,
-	.row fieldset {
-		margin: 0;
-	}
-	.grow {
-		flex: 1 1 14em;
-	}
-	/* **The paint is the sheets'** — `water.css`'s `--background` and
-	   `--form-text`, both of which flip under `@media (prefers-color-scheme:
-	   dark)` — so this rule only sizes the control. It used to set
-	   `background: var(--bg, #fff)` with `color: inherit`, and `--bg` is no
-	   token any sheet defines (Strips' own room carries its fallback dark
-	   ground), so every field was a white box wearing dark mode's light
-	   text. */
+	textarea,
 	input:not([type="radio"]):not([type="checkbox"]):not([type="file"]),
-	select,
-	textarea {
+	select {
 		display: block;
 		width: 100%;
 		box-sizing: border-box;
@@ -899,24 +988,65 @@
 		border: 1px solid var(--border, #ccc);
 		border-radius: 3px;
 		padding: 0.4em 0.7em 0.6em;
-		flex: 1 1 18em;
+		flex: 1 1 14em;
+		margin: 0;
 	}
 	legend {
 		padding: 0 0.3em;
 		opacity: 0.7;
 	}
-	fieldset label,
-	label.inline {
-		display: flex;
-		gap: 0.4em;
-		align-items: baseline;
-	}
 	.note {
 		opacity: 0.7;
 		margin: 0.3em 0;
 	}
-	.bad {
-		color: var(--tone-bad, #b00);
+	.row {
+		display: flex;
+		gap: 0.6em;
+		align-items: flex-end;
+		flex-wrap: wrap;
+	}
+	.row > * {
+		margin: 0;
+	}
+	.field {
+		display: block;
+		margin: 0.5em 0;
+	}
+	.field > span {
+		opacity: 0.7;
+		font-size: 0.9em;
+	}
+	.grow {
+		flex: 1 1 10em;
+	}
+	.inline {
+		display: flex;
+		gap: 0.4em;
+		align-items: baseline;
+	}
+	.pick input {
+		width: 100%;
+	}
+	.chip {
+		margin: 0;
+		padding: 0.2em 0.5em;
+		background: color-mix(in srgb, currentColor 8%, transparent);
+		border-radius: 3px;
+	}
+	.act {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+	}
+	button.go {
+		font-weight: bold;
+	}
+	.out {
+		min-height: 0;
+	}
+	audio {
+		width: 100%;
+		margin: 0.3em 0;
 	}
 	.refusal {
 		border-left: 3px solid var(--tone-bad, #b00);
@@ -929,34 +1059,74 @@
 	.refusal code {
 		margin-right: 0.4em;
 	}
-	.scroll {
-		overflow-x: auto;
+	.find {
+		display: block;
+		margin: 0.4em 0;
 	}
-	table {
-		width: 100%;
-		border-collapse: collapse;
-		font-size: 0.9em;
+	ul.roster {
+		list-style: none;
+		margin: 0.3em 0;
+		padding: 0;
 	}
-	th,
-	td {
-		text-align: left;
-		padding: 0.2em 0.4em;
+	ul.roster li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.4em;
+		padding: 0.2em 0;
 		border-bottom: 1px solid var(--border, #ccc);
-		white-space: nowrap;
 	}
-	th {
+	ul.roster .nm {
+		font-weight: 500;
+	}
+	ul.roster .id {
 		opacity: 0.7;
-		font-weight: normal;
+		font-size: 0.85em;
+	}
+	ul.roster .kind {
+		font-size: 0.75em;
+		opacity: 0.6;
+		border: 1px solid currentColor;
+		border-radius: 3px;
+		padding: 0 0.3em;
+	}
+	ul.roster .kind.mine {
+		opacity: 0.9;
+	}
+	ul.roster .facts {
+		margin-left: auto;
+		font-size: 0.8em;
+		white-space: nowrap;
 	}
 	button.tiny {
 		font-size: 0.85em;
 		padding: 0.1em 0.4em;
 	}
-	button.go {
-		font-weight: bold;
+	/* The thumb, not the mouse: a control under a finger gets a real target.
+	   The type does not shrink to make room for one. */
+	@media (pointer: coarse) {
+		button {
+			min-height: 2.75em;
+		}
+		button.tiny {
+			min-height: 2.4em;
+			padding: 0.2em 0.6em;
+		}
 	}
-	audio {
-		width: 100%;
-		margin: 0.4em 0;
+	/* The phone: one column. The composer takes what it needs (and shrinks
+	   and scrolls rather than push the page), the tab's pane takes the rest. */
+	@media (max-width: 44em) {
+		main {
+			display: flex;
+			flex-direction: column;
+			gap: 0.5em;
+			padding: 0.5em;
+		}
+		.say {
+			flex: 0 1 auto;
+		}
+		.side {
+			flex: 1 1 0;
+		}
 	}
 </style>

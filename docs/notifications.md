@@ -380,7 +380,8 @@ uses only its sentence — the richness below is the phone's.
   a picture shows.
 - **`face` is the sender's own picture, when the wake found one.** `Notice::face`
   is the bubble's own speaker's (`Notice::who`) — the conversation's header
-  `Person` — and `Bubble::face` is each tail line's sender's. Both are local file
+  `Person` — and `Bubble::face` is each tail line's sender's, so one expanded
+  bubble can show several faces at once. Both are local file
   paths like `image` (`notify::picture`), turned into a content URI by the
   poster, and both are `null` when the wake found no picture. The wake looks a
   speaker up in the family's roster (`GET /auth/fed`, `notify::roster`/
@@ -408,9 +409,13 @@ hushed, and nobody reads it). A failed read leaves the bubble its sentence and
 nothing more: failures say nothing, ever. One picture is fetched per room — the
 newest the tail carries — because that is the picture a collapsed bubble and a
 lock screen show. **The family's faces** (`GET /auth/fed`, `notify::roster`)
-ride the same wake: one request, only where a room is rising, and at most one
-picture per room for the speaker's own face — a roster that doesn't answer is no
-roster, and every face falls back to the bundled default.
+ride the same wake: one request, only where a room is rising, and **one picture
+per distinct person the lines show** (`notify::speakers`) — however many lines
+they said, or of the wake's rooms they said in — so rubend's words wear rubend's
+picture and a sender the roster doesn't name (milo) keeps the bundled default;
+a roster that doesn't answer is no roster, and every face falls back to the
+bundled default. That decoration says what it did: one `info` per wake naming
+what the roster gave and how many lines drew a face.
 
 ### Channels — deferred, and why
 

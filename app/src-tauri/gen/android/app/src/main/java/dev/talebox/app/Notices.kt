@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,9 +28,9 @@ import java.io.File
  * this reads them: `group` is the kind a bubble compresses with, `room` and
  * `tail` are the conversation a chat bubble expands into, `summary` is the
  * group's own header, `image` is a picture the wake already fetched to disk,
- * and `node` is the newest line a room's bubble drew — the one thing its
- * `Mark as read` action carries back (`Bubbles`). Not one of those is a
- * sentence — the sentences still arrive made.
+ * and `node` is the newest line a room's bubble drew — the one field that gates
+ * both of its actions, `Reply` and `Mark as read` (`Bubbles`). Not one of those
+ * is a sentence — the sentences still arrive made.
  */
 object Notices {
   /** Where a tap tells the shell to go: one of its own paths. */
@@ -45,6 +46,13 @@ object Notices {
   const val EXTRA_NODE = "dev.talebox.app.node"
 
   private const val CHANNEL = "talebox"
+
+  /**
+   * The follow-up bubble a *reply* that could not even be queued earns: one
+   * stable id, so a second failure replaces the first rather than stacking.
+   * Named for the act, never a room — this device is talking about itself.
+   */
+  private val REPLY_FAILED = "talebox-reply".hashCode()
 
   /**
    * One channel, so a person turning Talebox down has one switch to find
@@ -149,19 +157,22 @@ object Notices {
     val alert = row.optBoolean("alert", true)
     bubble.setOnlyAlertOnce(!alert)
     if (!alert) bubble.setSilent(true)
-    // **A room's own bubble offers to read it.** `node` is the newest line the
-    // bubble drew and is present on a room's bubble alone — never the group's
-    // header, never a clear — so the action appears exactly where there is
-    // something to mark. The label is a resource, and the id and the node ride
-    // the intent: the core derives the room and owns the write
-    // (`wake::mark_seen`).
+    // **A room's own bubble offers to answer it and to read it.** `node` is
+    // the newest line the bubble drew and is present on a room's bubble alone —
+    // never the group's header, never a clear — so both actions appear exactly
+    // where there is something to answer. **Reply first**: the first action is
+    // the one the shade shows, and answering is what a bubble is for. The
+    // labels are resources, and the id and the node ride the intents: the core
+    // derives the room and owns both writes (`wake::reply`, `wake::mark_seen`).
     val node = word(row, "node")
     if (node.isNotEmpty()) {
+      val bubbleId = row.optString("id", CHANNEL)
+      bubble.addAction(reply(context, bubbleId, id))
       bubble.addAction(
         NotificationCompat.Action(
           R.drawable.ic_read,
           context.getString(R.string.notice_read),
-          read(context, row.optString("id", CHANNEL), node, id),
+          read(context, bubbleId, node, id),
         ),
       )
     }
@@ -260,6 +271,58 @@ object Notices {
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+  }
+
+  /**
+   * **The bubble's reply action**: a `RemoteInput` the shade opens for typing,
+   * aimed at the same receiver ([`Bubbles`]) under `ACTION_REPLY`. **The
+   * `FLAG_MUTABLE` is load-bearing** — Android 12+ only attaches a `RemoteInput`'s
+   * results to a mutable `PendingIntent`, and an immutable one drops the typed
+   * words with no error. Only the record's own `id` rides it: the room and the
+   * sentence are the core's (`wake::reply`), and the label is a resource.
+   */
+  private fun reply(context: Context, bubble: String, id: Int): NotificationCompat.Action {
+    val input = RemoteInput.Builder(Bubbles.KEY_REPLY)
+      .setLabel(context.getString(R.string.notice_reply))
+      .build()
+    val intent = Intent(context, Bubbles::class.java)
+      .setAction(Bubbles.ACTION_REPLY)
+      .putExtra(EXTRA_BUBBLE, bubble)
+    val pending = PendingIntent.getBroadcast(
+      context,
+      id,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+    )
+    return NotificationCompat.Action.Builder(
+      R.drawable.ic_reply,
+      context.getString(R.string.notice_reply),
+      pending,
+    ).addRemoteInput(input).build()
+  }
+
+  /**
+   * **A reply this device could not even queue**, said in a bubble of its own.
+   * The member typed words into the shade and tapped send, and a tap that
+   * vanished with no witness is the one silence this app will not keep:
+   * docs/notifications.md's *failures say nothing* is about other people's
+   * facts, never this device's own act. The reason is Rust's own sentence
+   * (`wake::reply`); the title is a resource.
+   */
+  fun failed(context: Context, reason: String) {
+    channel(context)
+    val bubble = NotificationCompat.Builder(context, CHANNEL)
+      .setSmallIcon(R.drawable.ic_notice)
+      .setContentTitle(context.getString(R.string.notice_reply_failed))
+      .setContentText(reason)
+      .setAutoCancel(true)
+      .setCategory(NotificationCompat.CATEGORY_ERROR)
+    try {
+      NotificationManagerCompat.from(context).notify(REPLY_FAILED, bubble.build())
+    } catch (err: SecurityException) {
+      // Notifications turned off, or never allowed — an answer for the member,
+      // not an error, and the log line beside this call is the other witness.
+    }
   }
 
   /**

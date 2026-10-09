@@ -32,6 +32,13 @@
 //! them where they are cached instead of the primary's cache — and a room
 //! bubbles when its row is unread at a timestamp this device has not announced
 //! (§5's watermark; the fifty-chat case was never a storm, only a lie).
+//!
+//! **A room's bubble carries two actions** (`Notices.kt`), both gated by the
+//! record's own `node` — present on a room's bubble alone: `Mark as read` (the
+//! member's own `/seen`, `crate::wake::mark_seen`) and `Reply`, whose typed
+//! words ride the door and land as a plain message (`crate::wake::reply`). The
+//! phone composes neither: the room is derived here (`chat_room_of_bubble`) and
+//! the words are the member's.
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -322,9 +329,10 @@ pub struct Notice {
 	pub group: String,
 	/// **The newest node the bubble drew** — the tail's own last line's node,
 	/// and only ever on a room's bubble. A read marks a node and not a time
-	/// (`/seen`), so this is what a `Mark as read` action posts back; `None`
-	/// for every other row, for the chat summary, and for a bubble coming down,
-	/// because a clear carries nothing new.
+	/// (`/seen`), so this is what a `Mark as read` action posts back; it also
+	/// gates the bubble's `Reply` action, since a row that drew no line is no
+	/// room to answer. `None` for every other row, for the chat summary, and for
+	/// a bubble coming down, because a clear carries nothing new.
 	pub node: Option<String>,
 	/// The room's own name, for a `MessagingStyle`'s conversation title —
 	/// `None` for a room that wears no name (its title is the first thing

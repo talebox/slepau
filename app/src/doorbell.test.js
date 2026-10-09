@@ -29,6 +29,9 @@ const STRINGS = read(
 	"../src-tauri/gen/android/app/src/main/res/values/strings.xml",
 )
 const PATHS = read("../src-tauri/gen/android/app/src/main/res/xml/file_paths.xml")
+const IC_REPLY = read(
+	"../src-tauri/gen/android/app/src/main/res/drawable/ic_reply.xml",
+)
 
 test("the doorbell is the service the connector binds", () => {
 	// `InternalPushServiceConnection` binds by intent — the action below,
@@ -227,4 +230,80 @@ test("the bubble's action reaches the core off the main thread", () => {
 	assert.ok(WAKE.includes("external fun seen("), "Wake.kt declares the door")
 	// An empty extra is nothing to do, never a crash.
 	assert.ok(BUBBLES.includes("isNullOrEmpty()"), "empty extras say nothing")
+})
+
+test("a room's bubble also offers to reply, and the core owns the write", () => {
+	// A `RemoteInput` is the shade's own text field; the typed words ride the
+	// door and **the room is derived in the core** (`wake::reply`,
+	// `notify::chat_room_of_bubble`), so Kotlin carries only the record's id and
+	// the member's text. Reply stands **before** the read action: the first
+	// action is the one the shade shows, and answering is what a bubble is for.
+	assert.ok(
+		NOTICES.includes("RemoteInput.Builder(Bubbles.KEY_REPLY)"),
+		"the input's key is the receiver's one spelling",
+	)
+	assert.ok(NOTICES.includes("addRemoteInput(input)"), "and it rides the action")
+	assert.ok(NOTICES.includes("Bubbles.ACTION_REPLY"), "aimed at the reply door")
+	assert.ok(
+		NOTICES.includes("setAction(Bubbles.ACTION_REPLY)"),
+		"the action rides the intent, so the receiver can dispatch on it",
+	)
+	assert.ok(NOTICES.includes("EXTRA_BUBBLE"), "the record's own id rides it")
+	// **`FLAG_MUTABLE` is load-bearing**: Android 12+ only attaches a
+	// `RemoteInput`'s results to a mutable `PendingIntent`, and an immutable one
+	// drops the typed text with no error — a bug that shows only on a phone.
+	assert.ok(
+		NOTICES.includes("FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE"),
+		"the one flag a RemoteInput needs",
+	)
+	assert.ok(
+		NOTICES.indexOf("reply(context,") < NOTICES.indexOf("read(context,"),
+		"reply is the first action, so it is the primary",
+	)
+	// The labels are resources, never sentences composed here.
+	assert.ok(NOTICES.includes("R.string.notice_reply"), "the reply label is named")
+	assert.ok(STRINGS.includes('name="notice_reply"'), "@string/notice_reply resolves")
+	assert.ok(NOTICES.includes("R.drawable.ic_reply"), "with an icon of its own")
+	assert.ok(!NOTICES.includes('"Reply"'), "never a label spelled out in the Kotlin")
+	// The icon is the same flat-white vector shape the other two are.
+	assert.ok(IC_REPLY.includes("<vector"), "ic_reply is a vector")
+	assert.ok(IC_REPLY.includes('android:fillColor="#FFFFFFFF"'), "flat white")
+	assert.ok(IC_REPLY.includes('android:width="24dp"'), "24dp, like ic_notice")
+})
+
+test("a reply's words reach the core, and a failure is never swallowed", () => {
+	// One receiver, two actions: `onReceive` dispatches on the intent's own
+	// action, so a reply never marks a room read and a read never posts words.
+	assert.ok(BUBBLES.includes("intent.action"), "the action decides")
+	assert.ok(BUBBLES.includes("ACTION_REPLY ->"), "reply is dispatched")
+	assert.ok(
+		BUBBLES.includes("RemoteInput.getResultsFromIntent(intent)"),
+		"the shade's text is read from the results",
+	)
+	assert.ok(BUBBLES.includes("getCharSequence(KEY_REPLY)"), "under the key Kotlin set")
+	assert.ok(BUBBLES.includes("Wake.reply("), "the write is the core's")
+	assert.ok(BUBBLES.includes("goAsync()"), "the process outlives onReceive")
+	assert.ok(BUBBLES.includes("PARTIAL_WAKE_LOCK"), "and the phone stays up for the POST")
+	assert.ok(BUBBLES.includes("execute {"), "off the main thread")
+	// A blank reply is nothing at all — never an error, never a bubble.
+	assert.ok(BUBBLES.includes("isNullOrEmpty()"), "blank says nothing")
+	// **A reply is not a read**: only the read path cancels this device's bubble.
+	assert.equal(
+		(BUBBLES.match(/\.cancel\(/g) || []).length,
+		1,
+		"only a read takes the bubble down",
+	)
+	// A reply that could not even be queued is the one silence that must not
+	// happen: Rust's own reason becomes a bubble of this device's own.
+	assert.ok(
+		BUBBLES.includes("Notices.failed(app, why)"),
+		"the reason Rust returned is said, not swallowed",
+	)
+	assert.ok(NOTICES.includes("fun failed("), "Notices.failed is the door")
+	assert.ok(NOTICES.includes('"talebox-reply"'), "under one stable id")
+	assert.ok(
+		STRINGS.includes('name="notice_reply_failed"'),
+		"and the title is a resource",
+	)
+	assert.ok(WAKE.includes("external fun reply("), "Wake.kt declares the door")
 })

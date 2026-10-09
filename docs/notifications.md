@@ -12,7 +12,9 @@ room's **last few messages**, one **group per kind** with a chat summary
 (so the update bubble stands apart from a chat burst), the update reminds
 **once a week** while the build is behind, and a picture the wake fetched
 shows on the bubble, and a room's bubble carries a **`Mark as read`** action
-— the member's own write, straight at `/seen` (2026-10-08). What is not
+— the member's own write, straight at `/seen` (2026-10-08) — and a **`Reply`**
+action, whose typed words ride the plain message door and are queued durably
+when the phone has no wire (2026-10-09). What is not
 built is named at the
 foot (§Honest residue) and in promise 16's `pending`: the Android device
 pass and iOS. How the family hears about the few
@@ -236,6 +238,57 @@ Off the desktop a ping walks the mirror and says nothing
 in the same breath, and an app that ran the projection on the way past would mark
 the told-set and leave the wake with nothing to say.
 
+### Reply — the member's own words, out through the same door
+
+A room's bubble carries a second action, **`Reply`**, for the owner's reason: a
+phone that notices a message should answer it without being opened. It is the
+exact inverse of `Mark as read` in shape and the same in kind — the member's own
+write, composed and owned by the core.
+
+- **`node` gates both actions.** They are added only where the record's `node` is
+  non-empty — a room's own bubble, never the group's header, never a clear — so a
+  bubble that drew no line offers neither. **Reply is first**, so it is the
+  shade's primary; the read action stands behind it.
+- **Kotlin carries the text and nothing else.** `Notices.reply` puts a
+  `RemoteInput` on the action — its **`FLAG_MUTABLE` is load-bearing**, because
+  Android 12+ attaches typed results to a mutable `PendingIntent` alone — and the
+  intent carries only the record's own `id`. `Bubbles.kt` reads the words off
+  `RemoteInput.getResultsFromIntent` and hands them to `wake::reply` on a
+  background lane under `goAsync` + a wake lock, exactly as a read does. No room
+  id and no sentence is built there: the room is derived in the core
+  (`notify::chat_room_of_bubble`).
+- **The text rides the plain message door.** Rust composes every word
+  (`http::reply_request`): `POST /tavla/conversations/{id}/messages` with
+  `{"text", "client_id"}` — `slepau/tavla/src/ends.rs::post_message`, the same
+  call the UI's send makes (`web/apps/tavla/store/views.js`). **A reply is a plain
+  message**, never the OpenAI door: 
+  a mention typed into a bubble starts no turn (the box's own chain rule is what
+  answers a room, `docs/tavla.md` §4), and there are no attachments. The
+  `client_id` is minted in Rust (`client::proto::mint_op`), never the webview's
+  vocabulary, and is what the box dedupes the retry on.
+- **Offline is a durable per-device outbox**, mirroring the delete queue exactly
+  (`Shell::queue_reply`, `paths::outbox_path`, `http::drain_outbox`, spawned on
+  `Online`): the entry is queued *first* and then posted, and a transport failure
+  or a 408/409/5xx leaves it for the next `Online`. It is a pending write like any
+  other — it counts, names `conversations/<room>/messages`, and "Syncing" covers
+  its drain. This is the device's own act and **local-only**: no server-side state
+  about devices or their shades is added, and a wake — which is a wire — flushes
+  it (`wake::once` → `http::flush_outbox`).
+- **The answer forks in one pure place** (`http::reply_verdict`), the same
+  three-way fork a webview's queue makes
+  (`web/apps/tavla/lib/sync.js::later`/`refused`): 2xx landed, 408/409/5xx retry,
+  the rest of the 4xx final. A landed or finally-refused entry leaves the outbox;
+  a Retry keeps it.
+- **A hard failure is not a silent swallow.** `wake::reply` refuses before it
+  dials when there is nothing to say (a blank reply is not a message), when the id
+  names no room, or when there is no family to queue under — and `Bubbles.kt`
+  turns a non-empty reason into a bubble of this device's own (`Notices.failed`,
+  one stable id). *Failures say nothing* is about other people's facts, never the
+  member's own act: words typed into the shade and lost with no witness is the one
+  silence the phone will not keep.
+- **A reply does not cancel the bubble.** A reply is not a read: the room is
+  still unread until the member opens it, so this device's bubble stands.
+
 ### The voice
 
 `first_boot.rs` is the reference; a notification is its tersest form. Title one
@@ -363,10 +416,10 @@ stays one.
 
 | Layer | What | Where |
 |---|---|---|
-| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble), its **record** (group, room, who, the tail's bounds, the silent update's newest line), and **a withdrawal on the device's own look** however the rise is hushed | each crate |
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble), its **record** (group, room, who, the tail's bounds, the silent update's newest line), and **a withdrawal on the device's own look** however the rise is hushed; the app: **a reply composed here** (the room's message door and the two-field body), **its answer's three-way fork** (2xx landed / 408–409–5xx retry / the rest final), **the outbox round-tripping, deduped by `client_id` and gone with its file**, and **a reply refused with a reason and no dial** for an empty text or an id that names no room | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
-| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; **a `Mark as read` tap taking this device's bubble down and the room's dot clearing everywhere, with the app killed**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
+| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; **a `Mark as read` tap taking this device's bubble down and the room's dot clearing everywhere, with the app killed**; **a `Reply` typed into a bubble landing in the room as the member** (in the shade, `FLAG_MUTABLE` intact, the bubble standing — a reply is not a read), with the app killed; **a reply typed with no signal landing on the next `Online`**; and a reply that could not even be queued showing its follow-up bubble**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
 
 ## Honest residue
 

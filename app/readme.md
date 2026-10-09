@@ -540,6 +540,7 @@ families/<hex root>/kurji.journal   kurji's connection needs one; it stays empty
 families/<hex root>/kurji_cache.json  kurji's last-known answers, its own namespace
 families/<hex root>/tavla.journal / tavla_cache.json  the same for tavla's wire
 families/<hex root>/deletes.json  notes deleted offline, waiting for a box
+families/<hex root>/outbox.json  replies typed into a bubble, waiting for a box
 families/<hex root>/notices.json  what this device has already said (told-set)
 families/<hex root>/media_blobs/  viewed media bytes, a capped LRU (256 MiB)
 ```

@@ -168,6 +168,22 @@ pub struct Pending {
 	pub synced_at: Option<u64>,
 }
 
+/// **One reply a bubble typed and this device has not landed yet.** The text
+/// is a person's own message and the room is the one its bubble named; the
+/// `client_id` is the id this device mints for it, and the box dedupes on it
+/// (`slepau/tavla/src/ends.rs::post_message`, `crate::once`) — so a retry that
+/// follows a lost reply saves nothing twice.
+///
+/// It is the device's own act, local-only: one outbox per family, drained over
+/// HTTP exactly as the delete queue is (`crate::http::drain_outbox`). Nothing
+/// here is server-side state about a device or its shades.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Outgoing {
+	pub room: String,
+	pub text: String,
+	pub client_id: String,
+}
+
 /// The queue plus the connection state it has to be read against
 struct Live {
 	status: Status,
@@ -234,6 +250,11 @@ pub struct Shell {
 	/// can't say "delete" (an `Entry` is a signed value), so this queue rides
 	/// beside it — see docs/offline.md, "Deletes".
 	deletes: Mutex<Vec<String>>,
+	/// **Replies a bubble typed, waiting for the node** ([`Outgoing`]). A phone
+	/// that answers a bubble may have no wire, so the words are kept here —
+	/// the device's own act, beside the delete queue and per family
+	/// (docs/notifications.md, "Reply").
+	outbox: Mutex<Vec<Outgoing>>,
 	/// Viewed media bytes, for offline viewing (docs/offline.md, "Media")
 	blobs: Mutex<BlobCache>,
 	/// tavla's conversation state here: what this device holds of each of the
@@ -332,6 +353,7 @@ impl Shell {
 			info!("Family {}.", family::hex(&root));
 		}
 		let deletes = paths::read_deletes(&store, active.as_ref());
+		let outbox = paths::read_outbox(&store, active.as_ref());
 		let blobs = BlobCache::new(paths::blobs_dir(&store, active.as_ref()));
 		Self {
 			data,
@@ -343,6 +365,7 @@ impl Shell {
 			caches: Mutex::new(caches),
 			confirmed: Mutex::new(HashMap::new()),
 			deletes: Mutex::new(deletes),
+			outbox: Mutex::new(outbox),
 			blobs: Mutex::new(blobs),
 			tavla: Mutex::new(tavla),
 			resyncing: AtomicBool::new(false),
@@ -457,13 +480,19 @@ impl Shell {
 	}
 
 	pub fn pending(&self) -> Pending {
-		// Queued deletes are pending writes like any other: they count, they
-		// name their notes, and "Syncing" covers their drain too.
+		// Queued deletes and replies are pending writes like any other: they
+		// count, they name what they touch, and "Syncing" covers their drain too.
 		let deletes = self.deletes.mlock().clone();
+		let outbox = self.outbox.mlock().clone();
 		let live = self.live.mlock();
-		let count = live.count + deletes.len();
+		let count = live.count + deletes.len() + outbox.len();
 		let mut resources = live.resources.clone();
 		resources.extend(deletes.iter().map(|id| format!("chunks/{id}")));
+		resources.extend(
+			outbox
+				.iter()
+				.map(|out| format!("conversations/{}/messages", out.room)),
+		);
 		Pending {
 			count,
 			resources,
@@ -624,6 +653,31 @@ impl Shell {
 		let mut deletes = self.deletes.mlock();
 		deletes.retain(|id| !ids.contains(id));
 		paths::write_deletes(&self.store, root.as_ref(), &deletes);
+	}
+
+	/// **Keeps a reply a bubble typed until the wire can carry it.** The words
+	/// are the member's, and a phone that answers a bubble is a phone that may
+	/// have no wire — so they are durable here, deduped by the id this device
+	/// minted for the message, and drained by [`crate::http::drain_outbox`] the
+	/// way the delete queue is.
+	pub fn queue_reply(&self, out: &Outgoing) {
+		let root = self.active_root();
+		let mut outbox = self.outbox.mlock();
+		if !outbox.iter().any(|e| e.client_id == out.client_id) {
+			outbox.push(out.clone());
+		}
+		paths::write_outbox(&self.store, root.as_ref(), &outbox);
+	}
+
+	pub fn outbox(&self) -> Vec<Outgoing> { self.outbox.mlock().clone() }
+
+	/// The box has answered for this message — a yes or a no — and it leaves
+	/// the outbox.
+	pub fn confirm_reply(&self, client_id: &str) {
+		let root = self.active_root();
+		let mut outbox = self.outbox.mlock();
+		outbox.retain(|e| e.client_id != client_id);
+		paths::write_outbox(&self.store, root.as_ref(), &outbox);
 	}
 
 	/// Viewed media bytes, by their path-and-query key.
@@ -1256,6 +1310,8 @@ async fn pump<R: Runtime>(
 				// the mirror catches up with everything this device hasn't seen
 				if online {
 					tokio::spawn(crate::http::drain_deletes(app.clone()));
+					// …and anything a bubble typed while the wire was down goes too.
+					tokio::spawn(crate::http::drain_outbox(app.clone()));
 					tokio::spawn(resync(app.clone()));
 					// …and the two questions a reconnect is the moment to ask:
 					// is anything waiting in the inbox, and is this still the
@@ -2552,6 +2608,44 @@ mod tests {
 		shell.confirm_deletes(&["babab_dabab".to_owned()]);
 		assert!(shell.deletes().is_empty());
 		assert!(!paths::deletes_path(&shell.store, shell.active_root().as_ref()).exists());
+	}
+
+	/// **A reply typed into a bubble waits in the outbox** until the box has
+	/// heard it — the durable, per-device queue a phone with no wire leans on
+	/// (docs/notifications.md, "Reply"). The same shape the delete queue keeps:
+	/// deduped by its own key, counted as a pending write, and gone with its
+	/// file the moment the box answers.
+	#[test]
+	fn a_reply_waits_in_the_outbox_until_the_box_has_it() {
+		let shell = shell("outbox");
+		let out = Outgoing {
+			room: "babab_dabab".to_owned(),
+			text: "see you at six".to_owned(),
+			client_id: "kabab_dabad".to_owned(),
+		};
+		shell.queue_reply(&out);
+		// …twice is once: the queue is deduped by the id the device minted for
+		// the message, so a retry never lands twice.
+		shell.queue_reply(&out);
+		assert_eq!(shell.outbox(), vec![out.clone()]);
+
+		// Counted like any other pending write, under the room it will land in
+		let pending = shell.pending();
+		assert_eq!(pending.count, 1);
+		assert!(
+			pending
+				.resources
+				.contains(&"conversations/babab_dabab/messages".to_owned())
+		);
+
+		// The queue survives a restart: outbox.json is beside the journal
+		let reopened = Shell::open_with(shell.data.clone(), family::Env::none());
+		assert_eq!(reopened.outbox(), vec![out.clone()]);
+
+		// The box answered: the entry leaves the queue, and the file with it
+		shell.confirm_reply("kabab_dabad");
+		assert!(shell.outbox().is_empty());
+		assert!(!paths::outbox_path(&shell.store, shell.active_root().as_ref()).exists());
 	}
 
 	#[test]

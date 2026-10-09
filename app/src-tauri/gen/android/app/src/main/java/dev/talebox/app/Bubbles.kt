@@ -6,30 +6,42 @@ import android.content.Intent
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * The bubble's own door — what a `Mark as read` action rings.
+ * The bubble's own door — what a `Mark as read` or a `Reply` action rings.
  *
  * An action on a notification is a `PendingIntent`, and a `PendingIntent` is
  * handed to SystemUI: by the time the member taps it the app process may be
  * dead and gone, exactly as it may be when a distributor rings
- * (`Doorbell`). So this receiver does two things and decides nothing:
+ * (`Doorbell`). So this receiver does two things and decides nothing: it reads
+ * the intent's action, and it carries the member's act across the door to the
+ * core (`Wake.seen`, `Wake.reply`), which derives the room from the bubble's
+ * own id and owns the session, the token and the wire. **No room id and no
+ * sentence is composed here**, because a second vocabulary would drift the
+ * first week.
  *
- *   - **the tap is the member's act and the shade is this device's own**, so
- *     the bubble comes down here, at once, under the same hashed id
- *     `Notices.say` posted it with — the read itself is not this device's to
- *     guess at, and the next look would take it down anyway;
- *   - the room is marked read by the core (`Wake.seen` → `wake::mark_seen`),
- *     which derives the room from the bubble's own id and owns the session,
- *     the token and the wire. **No room id and no sentence is composed here**,
- *     because a second vocabulary would drift the first week.
+ * **A read** also takes this device's bubble down here, at once, under the same
+ * hashed id `Notices.say` posted it with — the shade is this device's own, and
+ * the next look would take it down anyway. **A reply does not**: a reply is not
+ * a read, and the room is still unread until the member opens it.
  *
- * Empty extras are nothing to do — a broadcast with no bubble is not a crash.
+ * Empty extras are nothing to do — a broadcast with no bubble is not a crash —
+ * and a blank reply is nothing at all: the member may simply have swiped the
+ * input away.
  */
 class Bubbles : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    when (intent.action) {
+      ACTION_REPLY -> reply(context, intent)
+      else -> read(context, intent)
+    }
+  }
+
+  /** A room's bubble was tapped on `Mark as read` ([`Notices.read`]). */
+  private fun read(context: Context, intent: Intent) {
     // Read once, and treat absent as empty: a bubble whose extras went missing
     // is a tap with nothing behind it, and a crash would be an app that dies
     // when a member tries to read a room.
@@ -76,15 +88,81 @@ class Bubbles : BroadcastReceiver() {
     }
   }
 
+  /** A member typed into the shade and tapped send ([`Notices.reply`]). */
+  private fun reply(context: Context, intent: Intent) {
+    // The typed words, off the `RemoteInput` the shade filled. Blank is
+    // nothing at all — an empty reply is not an error, and the member may
+    // simply have swiped the input away.
+    val text = RemoteInput.getResultsFromIntent(intent)
+      ?.getCharSequence(KEY_REPLY)
+      ?.toString()
+      ?.trim()
+    val bubble = intent.getStringExtra(Notices.EXTRA_BUBBLE)
+    if (text.isNullOrEmpty() || bubble.isNullOrEmpty()) return
+    val app = context.applicationContext
+    // **A reply is not a read**: this device's bubble stays up — the room is
+    // still unread until the member opens it — so nothing is cancelled here.
+    Log.i(TAG, "Bubble: reply; sending.")
+    // The same second belt as a read: the POST is not a few milliseconds, and
+    // the phone may be asleep.
+    val pending = goAsync()
+    val power = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    val lock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "talebox:reply")
+    lock?.acquire(HELD_MS)
+    try {
+      work.execute {
+        try {
+          // `""` when the reply landed **or is queued** (a durable queue is not
+          // a failure); anything else is the reason it could not even be queued.
+          val why = Wake.reply(app.dataDir.absolutePath, bubble, text)
+          if (why.isEmpty()) Log.i(TAG, "Bubble: the reply is on its way.")
+          else {
+            // **The words the member typed must not vanish silently** — so the
+            // reason Rust answered becomes a bubble of this device's own.
+            Log.i(TAG, "Bubble: the reply went nowhere: $why")
+            Notices.failed(app, why)
+          }
+        } catch (err: Throwable) {
+          Log.i(TAG, "Bubble: the reply could not be queued: $err")
+          Notices.failed(app, err.message ?: "the reply could not be queued")
+        } finally {
+          if (lock != null && lock.isHeld) lock.release()
+          pending.finish()
+        }
+      }
+    } catch (err: Throwable) {
+      if (lock != null && lock.isHeld) lock.release()
+      pending.finish()
+      Log.i(TAG, "Bubble: the reply could not be queued: $err")
+      Notices.failed(app, err.message ?: "the reply could not be queued")
+    }
+  }
+
   companion object {
     private const val TAG = "Talebox"
 
-    /** The lane the read runs on, for this process's lifetime. */
+    /**
+     * What a `Reply` action's intent carries ([`Notices.reply`]): the one
+     * action this receiver dispatches on. A read carries no action, so the
+     * `else` arm keeps it — a stale shade entry from an older build still
+     * marks the room read.
+     */
+    const val ACTION_REPLY = "dev.talebox.app.reply"
+
+    /**
+     * The `RemoteInput`'s key: what the shade files the typed text under. The
+     * poster builds the input with this and reads the results with it — one
+     * spelling, so a rename cannot silently blank a reply.
+     */
+    const val KEY_REPLY = "dev.talebox.app.reply.text"
+
+    /** The lane a write runs on, for this process's lifetime. */
     private val work: ExecutorService = Executors.newSingleThreadExecutor()
 
     /**
-     * A ceiling, not a plan: `wake::mark_seen` gives up on the node well
-     * before this, and the lock is released the moment it is done either way.
+     * A ceiling, not a plan: `wake::mark_seen`/`wake::reply` give up on the
+     * node well before this, and the lock is released the moment they are done
+     * either way.
      */
     private const val HELD_MS = 30_000L
   }

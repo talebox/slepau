@@ -56,9 +56,50 @@ export function shape_of_name(name = "") {
 	return PICTURE_EXT.includes(ext) ? "picture" : "card"
 }
 
-/** What one file is: kurji's answer when it came, the name's reading otherwise. */
-export function shape_of(file, known) {
-	return known && !known.failed ? shape_of_type(known.type) : shape_of_name(file?.name)
+/**
+ * **What a file may be drawn as *now*** — `picture`, `video`, `audio` or
+ * `card` — or `null` where a **tile** may not be drawn yet.
+ *
+ * The box's own answer is what a row is drawn from (`shape_of_type`). While it
+ * is on its way, two fallbacks stand in, in this order:
+ *
+ * * a shape **this device measured itself** (`lib/sizes.js`): a size is only
+ *   ever learned from an `<img>` that drew (`remember`), so a remembered shape
+ *   *is* proof of a picture — the owner's own album knows it is an album
+ *   before the box says so, and the first open after a page load stands still;
+ * * the **name**, last and least: a file the name already calls a *card*
+ *   (`shape_of_name`) is drawn as a card at once, because a card's box is the
+ *   sheet's and the name cannot make it a different shape.
+ *
+ * A **tile** is the one thing that cannot be guessed: its box is the picture's
+ * own width and ratio, and a tile drawn before its shape is the 0 px box the
+ * bytes then grow — the jump this rule exists to end. So a file the name calls
+ * a picture or video is `null` **while the ask is still out**: the row waits,
+ * drawing nothing and asking for no bytes until the shape is in hand. A box
+ * that has *answered* — with a refusal, say — is no longer a wait: the name's
+ * reading is drawn where the box gave none (a box that is down is what
+ * `lib/sizes.js` is the fallback for, and a fresh device has nothing to
+ * reserve with). The cost of the wait is a tile's bytes starting one `HEAD`
+ * round-trip later — paid only where neither the box has answered nor this
+ * device remembers (a first open, a fresh device).
+ */
+export function draw_of(file, known, sized = false) {
+	if (known && !known.failed) return shape_of_type(known.type)
+	if (sized) return "picture"
+	const by_name = shape_of_name(file?.name)
+	// A card is drawable at once (its box is the sheet's); a tile waits only
+	// while an ask that *can* answer is still out — a file with no `id` is no
+	// record (`lib/kinds.js::want` asks nothing for it), so its name is all it
+	// will ever have — and takes the name's reading once the box cannot answer.
+	if (!file?.id) return by_name
+	return by_name === "card" || known ? by_name : null
+}
+
+/** What one file is: the box's answer when it came, a shape this device
+ *  measured, the name's reading otherwise — the element a *drawn* row wears.
+ *  [`draw_of`] is the stricter rule: what may be drawn at all, right now. */
+export function shape_of(file, known, sized = false) {
+	return draw_of(file, known, sized) ?? shape_of_name(file?.name)
 }
 
 /** The type whose record still carries motion — a gif's original. */
@@ -70,16 +111,27 @@ export const animates = (known) => !!known && !known.failed && known.type === AN
 /**
  * A message's files split the way the band draws them: the pictures and
  * videos make one album (a message that is one picture is an album of one),
- * everything else keeps its own row in the order it was attached.
+ * everything else keeps its own row in the order it was attached — and a file
+ * whose **tile has no shape yet** is `held` ([`draw_of`]'s `null`).
+ *
+ * Held is not drawn, and its bytes are not asked for (`lib/kinds.js::want`
+ * still asks the box what it is): the answer — or this device's own memory —
+ * draws it a beat later, already inside the box its picture is about to fill,
+ * so the paint moves nothing. `sized` is that memory, a record's shape this
+ * device measured (`lib/sizes.js::size_of`), and the one fallback a tile takes
+ * before the box has spoken.
  */
-export function band_of(files = [], kinds = {}) {
+export function band_of(files = [], kinds = {}, sized = () => false) {
 	const tiles = []
 	const others = []
+	const held = []
 	for (const file of files) {
-		const shape = shape_of(file, kinds[file?.id])
-		;(shape === "picture" || shape === "video" ? tiles : others).push(file)
+		const shape = draw_of(file, kinds[file?.id], sized(file))
+		if (!shape) held.push(file)
+		else if (shape === "picture" || shape === "video") tiles.push(file)
+		else others.push(file)
 	}
-	return { tiles, others }
+	return { tiles, others, held }
 }
 
 /** Four tiles is the most a collage shows; the fifth and beyond become `+N`. */

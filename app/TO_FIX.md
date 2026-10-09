@@ -36,6 +36,16 @@ the stripped APK's actual size (C4's ndkVersion pin), video playback
 through the capped media range window (§3.2 — first play should start
 promptly and re-request 206 windows), and #7's redirect delivery.
 
+**The richer bubbles (2026-10-09).** The record now carries a group, a room,
+a tail and an image path (`docs/notifications.md`, "The record"); what a desk
+asserts is the shape, so a phone still owes: a chat bubble that expands into
+the room's last few messages under each speaker's name; a collapsed shade
+that groups the rooms and shows the summary while an update stands apart; a
+second message in a spell re-texting without a second buzz; and a picture
+showing on the lock screen through the FileProvider content URI — which is
+the one thing that may simply not render if SystemUI will not read the grant,
+and the fallback is a line with no image rather than a broken one.
+
 ## Verified fine (don't re-chase)
 
 - Upload spool across kills; weeks-asleep token expiry (whoami →

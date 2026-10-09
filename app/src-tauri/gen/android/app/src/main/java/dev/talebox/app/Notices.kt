@@ -5,11 +5,15 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
  * The bubble, and the one channel it stands in.
@@ -18,6 +22,12 @@ import org.json.JSONObject
  * — this hands it to the OS and nothing more. There is one vocabulary for
  * a notice and it lives in one place; a second one written here would
  * drift the first week.
+ *
+ * The record grew a few fields this round (`notify::Notice::record`), and
+ * this reads them: `group` is the kind a bubble compresses with, `room` and
+ * `tail` are the conversation a chat bubble expands into, `summary` is the
+ * group's own header, and `image` is a picture the wake already fetched to
+ * disk. Not one of those is a sentence — the sentences still arrive made.
  */
 object Notices {
   /** Where a tap tells the shell to go: one of its own paths. */
@@ -28,6 +38,11 @@ object Notices {
   /**
    * One channel, so a person turning Talebox down has one switch to find
    * rather than five.
+   *
+   * A **per-kind channel** would fall out of the grouping for free only if
+   * the names came free too; they do not (`docs/notifications.md`, "The
+   * phone"). The owner deferred channels unless they were on our path and
+   * easy, so this stays one switch and the groups do the compressing.
    */
   fun channel(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -96,6 +111,25 @@ object Notices {
       .setAutoCancel(true)
       .setCategory(NotificationCompat.CATEGORY_SOCIAL)
       .setContentIntent(tap(context, row.optString("path"), id))
+    // **One group per kind** (`notify::Kind::group`): every room shares
+    // `talebox:chats`, and every other kind has its own key — so a burst of
+    // chats compresses together and an update bubble can never be swallowed
+    // by it. Compressed and expanded are both the platform's now.
+    val group = word(row, "group")
+    if (group.isNotEmpty()) bubble.setGroup(group)
+    // **The group's header** (`notify::chat_summary`): a header, not a bubble
+    // — its own `alert` is already false, so it never buzzes twice for one
+    // spell. Android wants it posted and cancelled along with its children.
+    if (row.optBoolean("summary", false)) bubble.setGroupSummary(true)
+    // **The room's tail**, when the wake fetched one: a `MessagingStyle` that
+    // expands into the last few messages. Without it the bubble is the one
+    // sentence every other row is.
+    val tail = row.optJSONArray("tail")
+    if (tail != null && tail.length() > 0) {
+      bubble.setStyle(conversation(context, row, tail))
+    } else if (!body.isNullOrEmpty()) {
+      bubble.setContentText(body)
+    }
     // **Buzz once per unread spell** (`notify::Item::alert`): only the spell's
     // first bubble makes a sound. A later message in the same spell — and a
     // re-post after the member swiped it away, which the shade must still
@@ -104,7 +138,6 @@ object Notices {
     val alert = row.optBoolean("alert", true)
     bubble.setOnlyAlertOnce(!alert)
     if (!alert) bubble.setSilent(true)
-    if (!body.isNullOrEmpty()) bubble.setContentText(body)
     return try {
       NotificationManagerCompat.from(context).notify(id, bubble.build())
       true
@@ -114,6 +147,73 @@ object Notices {
       // doorbell can tell this silence from a wake that found nothing.
       false
     }
+  }
+
+  /**
+   * **The room as a conversation** (`notify::Bubble`): the last few messages,
+   * each under its speaker's own name and the room's own name as the
+   * conversation title. Every word was written on the other side of the door;
+   * this only places it in the style.
+   *
+   * The sender is the message's `Person` — its name, and no picture: the app
+   * keeps no avatar to hand, and inventing one is a pipeline this round did
+   * not build (`docs/notifications.md`, "The phone").
+   */
+  private fun conversation(
+    context: Context,
+    row: JSONObject,
+    tail: JSONArray,
+  ): NotificationCompat.Style {
+    // An empty user person: the record names the speakers never a pronoun for
+    // the member, and a word invented here would drift the one vocabulary.
+    val style = NotificationCompat.MessagingStyle(Person.Builder().build())
+    val room = word(row, "room")
+    if (room.isNotEmpty()) style.setConversationTitle(room)
+    for (i in 0 until tail.length()) {
+      val line = tail.optJSONObject(i) ?: continue
+      val text = line.optString("text")
+      if (text.isEmpty()) continue
+      val who = word(line, "who")
+      val person = if (who.isEmpty()) null else Person.Builder().setName(who).build()
+      // The view stamps a message in unix seconds; the shade wants millis.
+      val at = line.optLong("at", 0L)
+      val message = NotificationCompat.MessagingStyle.Message(
+        text,
+        if (at > 0) at * 1000L else System.currentTimeMillis(),
+        person,
+      )
+      // A picture the wake fetched to disk (`notify::picture`), shown on the
+      // message itself. **It rides the member's lock-screen privacy setting**,
+      // not ours: the owner is fine with pictures there, and a member who has
+      // turned lock-screen content off sees none.
+      val image = word(line, "image")
+      if (image.isNotEmpty()) message.setData("image/*", picture(context, image))
+      style.addMessage(message)
+    }
+    return style
+  }
+
+  /**
+   * **A picture off the local disk**: the path `notify::picture` left behind,
+   * turned into the content URI the shade can read by the FileProvider the
+   * manifest already declares (`file_paths.xml` grants the data dir).
+   */
+  private fun picture(context: Context, path: String): Uri {
+    return FileProvider.getUriForFile(
+      context,
+      "${context.packageName}.fileprovider",
+      File(path),
+    )
+  }
+
+  /**
+   * A record's own string field, or `""` when it is absent **or null** —
+   * `optString` turns a JSON null into the word "null", which would be a lie
+   * told by our own plumbing.
+   */
+  private fun word(row: JSONObject, name: String): String {
+    if (row.isNull(name)) return ""
+    return row.optString(name)
   }
 
   /**

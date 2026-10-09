@@ -26,6 +26,7 @@ const NOTICES = read(`${KOTLIN}Notices.kt`)
 const STRINGS = read(
 	"../src-tauri/gen/android/app/src/main/res/values/strings.xml",
 )
+const PATHS = read("../src-tauri/gen/android/app/src/main/res/xml/file_paths.xml")
 
 test("the doorbell is the service the connector binds", () => {
 	// `InternalPushServiceConnection` binds by intent — the action below,
@@ -120,4 +121,49 @@ test("a tapped bubble lands on one of the shell's own paths", () => {
 		"MainActivity reads it",
 	)
 	assert.ok(MAIN.includes("Wake.open("), "and hands it to the core")
+})
+
+test("a chat bubble expands into the room's own conversation", () => {
+	// `notify::compose` hands the chat row a `group`, the room's own name and
+	// its `tail`; Kotlin folds them into a `MessagingStyle` and decides nothing
+	// about the words. A room that lost its tail still says its one sentence.
+	assert.ok(NOTICES.includes("MessagingStyle"), "the room is a conversation")
+	assert.ok(NOTICES.includes("setConversationTitle"), "under the room's own name")
+	assert.ok(NOTICES.includes('optJSONArray("tail")'), "the tail is read")
+	assert.ok(NOTICES.includes("setStyle("), "and becomes the bubble's style")
+	assert.ok(
+		NOTICES.includes('word(row, "room")'),
+		"the room name is the core's, never built here",
+	)
+	// One group per kind, so an update bubble cannot be swallowed by a chat
+	// burst, and the chat group collapses to a header the core composed.
+	assert.ok(NOTICES.includes('word(row, "group")'), "the group is read")
+	assert.ok(NOTICES.includes("setGroup("), "and every kind stands in one")
+	assert.ok(NOTICES.includes("setGroupSummary(true)"), "the chats have a header")
+	assert.ok(NOTICES.includes('optBoolean("summary"'), "which the core decides")
+})
+
+test("a picture comes off the local disk, never a fetch here", () => {
+	// The wake fetched the picture and left a path (`notify::picture`); the
+	// Kotlin only turns it into a content URI the shade can read. A picture
+	// that never arrived is a line with no image, never a broken one — and the
+	// poster never dials a URL of its own.
+	assert.ok(NOTICES.includes("FileProvider.getUriForFile"), "a content URI")
+	assert.ok(
+		NOTICES.includes('.fileprovider'),
+		"under the authority the manifest declares",
+	)
+	assert.ok(NOTICES.includes("setData("), "the message carries it")
+	assert.ok(
+		NOTICES.includes('word(line, "image")'),
+		"only when the record points at one",
+	)
+	assert.ok(!/https?:\/\//.test(NOTICES), "a path, not a URL")
+	// The provider that serves it is declared and reaches the media blobs,
+	// which live under the app's data dir and none of the older roots.
+	assert.ok(
+		MANIFEST.includes("androidx.core.content.FileProvider"),
+		"the provider is declared",
+	)
+	assert.ok(PATHS.includes("<root-path"), "and reaches the media blobs")
 })

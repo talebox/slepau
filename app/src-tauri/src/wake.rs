@@ -210,7 +210,15 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	// said nothing and moved nothing, leaves the wake its news
 	// (`crate::notify::Notify::chat_look`).
 	let rooms = crate::notify::chat_items(&shell, &notify).await;
-	said.extend(budget(&notify, Kind::Chats, rooms.risen, in_front));
+	// **The tail a bubble shows is fetched only when a wake will speak**, and
+	// only for the rooms that are rising: in front says nothing (the look is
+	// hushed), so no request is spent on words nobody reads.
+	let risen = if in_front {
+		rooms.risen
+	} else {
+		crate::notify::tails(&shell, rooms.risen).await
+	};
+	said.extend(budget(&notify, Kind::Chats, risen, in_front));
 	// Reading takes the bubble down everywhere, and a wake that is *about* the
 	// read must say so even when it finds the app in front: nothing is posted,
 	// and the rooms' bubbles are cancelled wherever they stand.
@@ -422,6 +430,7 @@ mod tests {
 			by_box: false,
 			named: true,
 			alert: true,
+			tail: Vec::new(),
 		}
 	}
 
@@ -567,9 +576,15 @@ mod tests {
 		let rooms = notify.chat_look(THREE_UNREAD);
 		assert_eq!(rooms.risen.len(), 3);
 		let said = budget(&notify, Kind::Chats, rooms.risen, false);
-		assert_eq!(said.len(), 3, "one bubble per room, never one for all");
-		let ids: Vec<&str> = said.iter().map(|n| n.id.as_str()).collect();
+		// One bubble per room, and the group's header behind them.
+		assert_eq!(said.len(), 4, "one bubble per room, plus the header");
+		let ids: Vec<&str> = said
+			.iter()
+			.filter(|n| !n.summary)
+			.map(|n| n.id.as_str())
+			.collect();
 		assert_eq!(ids, ["talebox-chat-a", "talebox-chat-b", "talebox-chat-c"]);
+		assert!(said.last().unwrap().summary, "the header comes last");
 	}
 
 	/// **A spell buzzes once, and lasts until the room is read.** A device that
@@ -606,7 +621,7 @@ mod tests {
 		assert!(read.risen.is_empty());
 		assert_eq!(read.read, vec!["c".to_owned()]);
 		let gone = notify.withdraw(&read.read);
-		assert_eq!(gone.len(), 1);
+		assert_eq!(gone.len(), 2, "the room's bubble and the group's header");
 		assert!(gone[0].clear);
 		assert_eq!(gone[0].id, "talebox-chat-c");
 		// And the next message is the first of a new spell, so it buzzes.
@@ -630,7 +645,11 @@ mod tests {
 		// A room that is read on top of that comes down even so.
 		let read = fresh.chat_look(READ);
 		assert_eq!(read.read, vec!["c".to_owned()]);
-		assert_eq!(fresh.withdraw(&read.read).len(), 1);
+		assert_eq!(
+			fresh.withdraw(&read.read).len(),
+			2,
+			"the room and the header"
+		);
 	}
 
 	#[tokio::test]

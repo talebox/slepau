@@ -95,8 +95,8 @@ test("the scene marks the node it drew, never the box's newest node", () => {
 	const app = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
 	assert.match(
 		app,
-			/\$: if \(front && \$current_id\) marks\.mark\(\$current_id, read_node\(\$drawn, \$edges\)\)/,
-		"the drawn list and the window's own edges"
+		/\$: if \(front && \$shown_room\) marks\.mark\(\$shown_room, read_node\(\$drawn, \$edges\)\)/,
+		"the room on screen (`lib/screens.js`), the drawn list and the window's own edges"
 	)
 	assert.ok(!/\$transcript\?\.head/.test(app), "the box's head is not this device's read")
 })

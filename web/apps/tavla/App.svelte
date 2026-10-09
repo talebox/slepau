@@ -5,7 +5,7 @@
 		conversations, attach, in_room, me$, load_people, room,
 		assistant_name, marks,
 		retry, delete_message, drop_owed, send_again, settings_open,
-		edges, held, open_window,
+		edges, held, open_window, shown_room,
 	} from "./store.js"
 	import { dropzone } from "./lib/drop.js"
 	import { phone } from "./lib/env.js"
@@ -98,22 +98,25 @@
 	}
 
 	// ── Marking read (`docs/tavla.md` §5) ─────────────────────────────
-	// The scene, and all of it: mounted and in front, ~1 s debounced, on open,
-	// on every new view while in front, and on the way out. The dot itself is
-	// the box's (`unread` on the sidebar's rows); this side only clears it, by
-	// saying **the newest node it drew** — `lib/read.js::read_node`, which is the
-	// box's newest node only while the window holds the tail (a reader parked in
-	// old history marks nothing at all: the watermark must not move, and a device
-	// that moved it would be telling a lie). **A read you did not do is worse than
-	// a dot you did not clear.**
+	// The scene, and all of it: **the room on screen** and in front, ~1 s
+	// debounced, on open, on every new view while in front, and on the way out.
+	// It is `shown_room` (`lib/screens.js`), never `current_id`: on a phone the
+	// list is its own screen, and a room the list merely *holds* is not one
+	// anybody is looking at. The dot itself is the box's (`unread` on the
+	// sidebar's rows); this side only clears it, by saying **the newest node it
+	// drew** — `lib/read.js::read_node`, which is the box's newest node only
+	// while the window holds the tail (a reader parked in old history marks
+	// nothing at all: the watermark must not move, and a device that moved it
+	// would be telling a lie). **A read you did not do is worse than a dot you
+	// did not clear.**
 	let front = in_front()
 	/** The room whose mark is still pending — flushed when you leave it. */
-	let marked_id = $current_id
+	let marked_id = $shown_room
 
-	$: if (front && $current_id) marks.mark($current_id, read_node($drawn, $edges))
-	$: if ($current_id !== marked_id) {
+	$: if (front && $shown_room) marks.mark($shown_room, read_node($drawn, $edges))
+	$: if ($shown_room !== marked_id) {
 		if (marked_id) marks.flush(marked_id)
-		marked_id = $current_id
+		marked_id = $shown_room
 	}
 
 	// ── A link's landing (`lib/landing.js`) ───────────────────────────

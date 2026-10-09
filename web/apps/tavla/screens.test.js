@@ -13,7 +13,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { chat_entry, SCREEN, screen_in, SETTINGS, settings_entry } from "./lib/screens.js"
+import { chat_entry, landing_screen, room_on_screen, SCREEN, screen_in, SETTINGS, settings_entry } from "./lib/screens.js"
 
 const island = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8")
 
@@ -49,6 +49,36 @@ test("a popped entry lands on the list unless it says chat", () => {
 	assert.deepEqual(settings_entry({ overlay: true }), { overlay: true, tavla_screen: "settings" })
 	assert.equal(screen_in(settings_entry(null)), "settings")
 	assert.equal(screen_in(settings_entry(chat_entry({}))), "settings", "it keeps the chat under it")
+})
+
+test("a room's link lands on the room; the list is what a phone otherwise is", () => {
+	// The reported bug: a tap on a chat notification landed on the list with the
+	// room highlighted, because the link moved the island and never the phone's
+	// screen (`store/views.js::current_id` was set; nothing entered the chat).
+	// The rule, and nothing about how a component draws it.
+	const ROOM = "babab_dabab"
+	const NODE = "babab-babab-babab-babab"
+	assert.equal(landing_screen(`?c=${ROOM}`, true), "chat", "a phone's link enters the room")
+	assert.equal(landing_screen(`?c=${ROOM}&n=${NODE}`, true), "chat", "the key rides its room")
+	assert.equal(landing_screen("", true), "list", "a link that names nothing lands on home")
+	assert.equal(landing_screen("?c=dabab", true), "list", "a shape the box never mints")
+	assert.equal(landing_screen(`?n=${NODE}`, true), "list", "a bare key is nobody's room")
+	assert.equal(landing_screen(`?c=${ROOM}`, false), "list", "a desk draws the room beside the drawer")
+})
+
+test("a held room is not an open one while the list is the screen", () => {
+	// The second face of the same report: *even though I'm in the sidebar the
+	// app still thinks I'm inside the room* — its dot cleared and it marked the
+	// room read. The rule: what is drawn decides (`lib/screens.js`), and the
+	// store applies it (`store/room.js::shown_room`).
+	const ROOM = "babab_dabab"
+	assert.equal(room_on_screen(ROOM, true, false), ROOM, "the chat is the phone's screen")
+	assert.equal(room_on_screen(ROOM, true, true), null, "the phone's list is home")
+	assert.equal(room_on_screen(ROOM, false, true), ROOM, "a desk's drawer is a column beside the chat")
+	assert.equal(room_on_screen(ROOM, false, false), ROOM, "and its chat is drawn at every width")
+	assert.equal(room_on_screen(null, true, true), null, "a draft is no room")
+	assert.equal(room_on_screen(null, false, false), null)
+	assert.equal(room_on_screen(undefined, false, false), null)
 })
 
 test("the one predicate is the pointer, and every reader asks it", () => {
@@ -124,9 +154,12 @@ test("phone: the list is home and the chat stands down, not over", () => {
 test("a tap enters the chat; both backs land on the list", () => {
 	// A pick on a phone leaves the list: the chat takes the screen.
 	assert.match(drawer, /if \(\$phone\) enter_chat\(\)/, "a row enters the chat")
-	// The store's two ends: one entry pushed on entering, popped by the mark.
+	// The store's two ends: one entry written on entering (pushed by a row's
+	// tap, marked where the shell already moved the URL — `land`), popped by
+	// the mark.
 	assert.match(room, /export const sidebar_open = writable\(true\)/, "it stands at boot")
-	assert.match(room, /history\.pushState\(chat_entry\(history\.state\), "", location\.href\)/)
+	assert.match(room, /history\.pushState\(at, "", location\.href\)/)
+	assert.match(room, /history\.replaceState\(at, "", location\.href\)/, "a pushed link is marked, not stacked")
 	assert.match(room, /if \(get\(phone\) && screen_in\(history\.state\) === "chat"\) \{/)
 	assert.match(room, /history\.back\(\)/, "the mark takes the browser's own road")
 	// …and the browser's own back reads the same entry (`App.svelte`).

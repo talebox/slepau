@@ -58,7 +58,7 @@
 	import {
 		assistant_name, conversations, conversations_arrived, current_id,
 		drawer_tab, enter_chat, load_people, me$, new_chat, people$,
-		room, row_view, search_chats, sidebar_open, start_room, switch_chat,
+		room, row_view, search_chats, shown_room, sidebar_open, start_room, switch_chat,
 	} from "./store.js"
 	import { phone } from "./lib/env.js"
 	import {
@@ -429,7 +429,7 @@
 				{@const at = when(hit.at)}
 				<div
 					class="conv-item"
-					class:active={hit.id === $current_id}
+					class:active={hit.id === $shown_room}
 					class:cursor={i === cursor}
 					class:notch-clear={notch_head(hit, i)}
 					role="button"
@@ -503,13 +503,13 @@
 			{/if}
 			{#each listed as r, i (r.key)}
 				{#if r.conv}
-					{@const row = row_view(r.conv, $me$, $current_id, front, r.title)}
+					{@const row = row_view(r.conv, $me$, $shown_room, front, r.title)}
 					<ConvRow
 						conv={r.conv}
 						{row}
 						faces={faces_of(others(r.conv.members, $me$), $people$.list)}
 						assistant={$assistant_name}
-						active={r.conv.id === $current_id}
+						active={r.conv.id === $shown_room}
 						notch_clear={notch_head(r, i)}
 						on_open={() => open(r.conv.id)}
 					/>

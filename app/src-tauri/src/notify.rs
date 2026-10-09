@@ -56,7 +56,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::core::Shell;
-use crate::marks::{Cache, Mark};
+use crate::marks::Mark;
 
 /// A click on a notice: `{path}`, one of the shell's own. `bridge.js` turns
 /// it into a click on an `<a href>` so the shell's delegator runs
@@ -314,12 +314,11 @@ pub struct Bubble {
 	/// back to its bundled default face (`Notices.kt::conversation`).
 	pub face: Option<String>,
 	/// **The mark that line's sender wears where there is no picture**: the
-	/// webview's own answer for the name ([`crate::marks::Cache`], `mark_of` and
-	/// `hue_of` in `web/common/utils/identity.js`), cached by the app and read by
-	/// the wake. The phone punches the glyph out of a disc this colour
-	/// (`Notices.kt::face`). `None` — the bundled grey disc — for a sender the
-	/// cache does not hold, and never alongside a [`Bubble::face`]: a picture
-	/// outranks a mark.
+	/// name's own, derived here ([`crate::marks::of`] — the shell's mirror of
+	/// `mark_of` and `hue_of` in `web/common/utils/identity.js`). The phone
+	/// punches the glyph out of a disc this colour (`Notices.kt::face`). `None`
+	/// — the bundled grey disc — only for a line that names nobody, and never
+	/// alongside a [`Bubble::face`]: a picture outranks a mark.
 	pub mark: Option<Mark>,
 }
 
@@ -367,10 +366,10 @@ pub struct Notice {
 	/// could not find — the phone falls back to its bundled default face.
 	pub face: Option<String>,
 	/// **The mark the bubble's own speaker wears where the wake found no
-	/// picture for them** ([`Bubble::mark`], [`crate::marks::Cache`]): the newest
-	/// tail line's, the very speaker [`Notice::face`] is — the owner's ruling is
-	/// that the header wears its mark too. `None` for every other row, and for a
-	/// speaker who has a picture or no cached mark.
+	/// picture for them** ([`Bubble::mark`], [`crate::marks`]): the newest tail
+	/// line's, the very speaker [`Notice::face`] is — the owner's ruling is that
+	/// the header wears its mark too. `None` for every other row, and for a
+	/// speaker who names nobody or has a picture.
 	pub mark: Option<Mark>,
 	/// **A group summary**, not a sentence of its own: the header a chat group
 	/// collapses to (`Notices.kt` `setGroupSummary`). Never a buzz.
@@ -1462,7 +1461,7 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 	// nothing ([`SPEAKS_FOR_ITSELF`]), so it buys no tail.
 	let rooms = Rooms {
 		risen: if SPEAKS_FOR_ITSELF {
-			tails(&shell, rooms.risen, &crate::marks::read(shell.data())).await
+			tails(&shell, rooms.risen).await
 		} else {
 			Vec::new()
 		},
@@ -1499,11 +1498,10 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 ///
 /// **Each line then wears what this phone can draw for its sender**: their own
 /// picture where the roster names one, and otherwise their **mark** — the four
-/// glyphs and the hue the webview computed and cached ([`crate::marks`]), which
-/// is the whole reason that cache exists. `marks` is the cache as this look
-/// found it; a cache that is absent or unreadable answers nothing and is said
-/// out loud once, because the shade it leaves is this feature's own failure.
-pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>, marks: &Cache) -> Vec<Item> {
+/// glyphs and the hue derived here ([`crate::marks::of`]), the shell's own
+/// mirror of the web's rule, so a wake needs no cache and no page to draw a
+/// face. A line that names nobody keeps no mark, and wears the bundled disc.
+pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 	if items.is_empty() {
 		return items;
 	}
@@ -1558,9 +1556,13 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>, marks: &Cache) -
 					}
 				}
 				for line in item.tail.iter_mut() {
+					// **Every line that names somebody wears their mark**
+					// ([`crate::marks::of`]): the rule is the shell's own now, so a
+					// wake needs no cache and no page to draw a face. Only a line
+					// that names nobody keeps the bundled disc.
 					let (face, mark) = worn_by(
 						worn.get(&line.who).cloned().flatten(),
-						marks.get(&line.who).cloned(),
+						crate::marks::of(&line.who),
 					);
 					line.face = face;
 					line.mark = mark;
@@ -1582,8 +1584,8 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>, marks: &Cache) -
 		.filter(|line| line.face.is_some())
 		.count();
 	// **…and how many of them wore a mark instead of a photo** ([`worn_by`]):
-	// the one count that says whether the webview's hand-off crossed the door at
-	// all, which is otherwise invisible from this side.
+	// with a mark derived here for every name, this is the count of the lines
+	// whose sender the roster had no picture for.
 	let marked = out
 		.iter()
 		.flat_map(|item| item.tail.iter())
@@ -1596,20 +1598,11 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>, marks: &Cache) -
 		lines,
 		marked
 	);
-	// **A cache that answered nothing is said once** ([`Cache::silence`]): an
-	// absent or unreadable one is not a per-line failure but a whole look with
-	// nothing to draw — the all-grey shade this feature was built to remove —
-	// and silence here is exactly how it hid before.
-	if lines > 0
-		&& let Some(why) = marks.silence()
-	{
-		info!("Doorbell: {why}; a line without a face wears the bundled disc.");
-	}
 	out
 }
 
 /// **What one line wears**: its own sender's picture where the wake found one
-/// ([`Bubble::face`]), and **otherwise** their cached mark ([`Bubble::mark`]).
+/// ([`Bubble::face`]), and **otherwise** their own mark ([`Bubble::mark`]).
 /// A picture outranks a mark — the phone shows the photograph when there is one,
 /// which is the same order `web/common/comps/UserImg.svelte` draws in — and
 /// neither there is neither field: the bundled grey disc
@@ -2984,13 +2977,13 @@ mod tests {
 
 	/// **What one line wears is one of three states, never two at once**
 	/// ([`worn_by`]): its sender's own picture where the wake found one, their
-	/// cached mark where it found none, and nothing where the cache holds no mark
-	/// either. A picture outranks a mark — the order
+	/// own mark ([`crate::marks::of`]) where it found none, and nothing where the
+	/// line names nobody. A picture outranks a mark — the order
 	/// `web/common/comps/UserImg.svelte` draws a person in, and the order
 	/// `Notices.kt::face` must draw in: the phone may never show a disc over
 	/// somebody's photograph.
 	#[test]
-	fn a_picture_outranks_a_cached_mark() {
+	fn a_picture_outranks_a_mark() {
 		let photo = || Some("/blobs/face.bin".to_owned());
 		let mark = || {
 			Some(Mark {
@@ -3001,6 +2994,22 @@ mod tests {
 		assert_eq!(worn_by(photo(), mark()), (photo(), None));
 		assert_eq!(worn_by(None, mark()), (None, mark()));
 		assert_eq!(worn_by(None, None), (None, None));
+	}
+
+	/// **A line that names somebody wears a mark; only the one that names nobody
+	/// keeps the bundled disc.** There is no cache to be missing
+	/// ([`crate::marks::of`] derives always), so `res/drawable/ic_face.xml` is
+	/// left for an empty `who` alone — the phone's own third case
+	/// (`Notices.kt::face`).
+	#[test]
+	fn only_a_line_that_names_nobody_keeps_the_bundled_disc() {
+		let (_, mark) = worn_by(None, crate::marks::of("anna"));
+		assert!(mark.is_some(), "a name wears its own mark");
+		// A picture still outranks it.
+		let photo = Some("/blobs/face.bin".to_owned());
+		assert_eq!(worn_by(photo.clone(), crate::marks::of("anna")), (photo, None));
+		// …and nobody speaking is the one line with no mark at all.
+		assert_eq!(worn_by(None, crate::marks::of("")), (None, None));
 	}
 
 	/// **A mark reaches the record on the line that wears it, and the bubble's

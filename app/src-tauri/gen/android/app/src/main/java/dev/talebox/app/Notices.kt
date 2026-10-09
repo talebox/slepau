@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.net.Uri
@@ -418,7 +419,12 @@ object Notices {
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 5f * scale
         paint.pathEffect = DashPathEffect(floatArrayOf(dash, dash), 0f)
-        canvas.drawCircle(24f * scale, 24f * scale, 9.5f * scale, paint)
+        // A path, not `drawCircle`: Skia's plain circle is free to skip the
+        // paint's path effect, and it would draw a smooth ring with no teeth.
+        val ring = Path()
+        ring.addCircle(24f * scale, 24f * scale, 9.5f * scale, Path.Direction.CW)
+        canvas.drawPath(ring, paint)
+        paint.pathEffect = null
         paint.style = Paint.Style.FILL
         canvas.drawCircle(24f * scale, 24f * scale, 3.75f * scale, paint)
       }
@@ -428,7 +434,7 @@ object Notices {
         // this canvas — the only place `scale` is not a multiplication.
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 3f * scale
-        paint.strokeCap = Paint.StrokeCap.ROUND
+        paint.strokeCap = Paint.Cap.ROUND
         val wave = PathParser.createPathFromPathData("M 9 26 q 5 -11 10 0 t 10 0 t 10 0")
         wave.transform(Matrix().apply { setScale(scale, scale) })
         canvas.drawPath(wave, paint)

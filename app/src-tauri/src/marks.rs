@@ -1,258 +1,302 @@
-//! **The household's marks, written down where a cold wake can reach them.**
+//! **The rule, derived here** — one name is one mark, and the shell has it
+//! without a webview, a bridge or a file.
 //!
-//! A notification face with no picture is the bundled grey disc
-//! (`res/drawable/ic_face.xml`) unless the phone knows who is speaking — and
-//! only the webview knows, because the rule that says what a name looks like
-//! lives in one place (`web/common/utils/identity.js`: FNV-1a, `mark_of`'s four
-//! glyphs, `hue_of`'s wheel) and is **not** re-derived here. The webview
-//! computes the marks it already draws — its own rule, in its own engine — and
-//! hands the household over the bridge ([`crate::commands::marks`]); this
-//! module writes it down.
+//! `web/common/utils/identity.js` is where a name's identity has always been
+//! spelled: FNV-1a over the name's UTF-16 code units, the low two bits picking
+//! one of four glyphs ([`mark_of`]), and one wheel of hues ([`hue_of`]) with
+//! the box's own 240–300 band (and its 10° margins) cut out for her alone.
+//! This module is that rule **mirrored in Rust**, so the notification face a
+//! wake bakes needs nothing from the page: no Tauri command, no JS wrapper, no
+//! cache beside `push.json` and no cold read. `notify.rs` asks [`of`] for a
+//! name and gets the same `{mark, tint}` the disc over there draws.
 //!
-//! **Why a file at all.** A wake is headless: no window, no webview, nothing
-//! that could ask the page what a name looks like ([`crate::wake::once`]). An
-//! in-memory map would be empty exactly when a knock arrives, so the cache is a
-//! JSON object at the root of the data dir, beside `push.json` and
-//! `families.json` — the one directory both the app and the wake already open
-//! (`Shell::data`, and the `context.dataDir` Android passes to `Wake.pass`):
+//! **UTF-16, not UTF-8.** `identity.js` hashes `str.charCodeAt(i)` — the UTF-16
+//! *code units* — so [`fnv1a`] walks `str::encode_utf16`, never `as_bytes`. A
+//! name with any non-ASCII character is where the two spellings part (an emoji
+//! is one `char`, two code units, four UTF-8 bytes); hashing bytes would give a
+//! different mark and hue for exactly those names. The fixture below pins the
+//! spelling — see `a_non_bmp_name_hashes_as_utf16`.
 //!
-//! ```json
-//! {"milo": {"mark": 2, "tint": "#c26a3a"}}
-//! ```
+//! **The wheel, mirrored whole.** [`hue_of`] is `(h >>> 2) % 280`, folded so
+//! that anything landing in 230–309 jumps up by 80 instead: a wheel of 280
+//! hues that simply does not contain the box's band, not a nudge out of it.
+//! [`box_hue_of`] is the same hash laid *inside* 240–300, for the box's own
+//! mark. Neither is `h % 360`.
 //!
-//! **Nothing here derives anything.** A name the cache does not hold has no
-//! mark, a file that cannot be read has none either, and the old disc is the
-//! answer in both cases — never an invented one, and never a stopped
-//! notification ([`Cache::silence`] is how the wake says which silence it was).
-//! That is also why reading is total and validation is strict: a file with one
-//! entry no webview would write is a file this app did not write, and it
-//! answers *nothing* rather than half-true.
+//! **oklch → sRGB, once.** The disc is painted `oklch(var(--paint-l) 0.16
+//! <hue>)` (`web/common/comps/UserImg.svelte`); a notification shade has no
+//! CSS, so the hue is folded to bytes here — Oklch → Oklab → linear sRGB →
+//! gamma-encoded sRGB, the CSS Color 4 sample code's own matrices. The
+//! lightness is the **dark** block's `--paint-l`, 0.72
+//! (`web/common/optics/styles/water.css`), because a notification shade is the
+//! dark one whatever theme the app shows; the chroma is the 0.16 the disc
+//! spells. A cell reads that CSS and refuses a dark value this module does not
+//! carry.
+//!
+//! **Every name with a `who` gets a mark**, so `res/drawable/ic_face.xml` is
+//! left for exactly one line: the one that names nobody. There is no cache to
+//! miss: [`of`] derives, always, and answers `None` only for the empty name
+//! (nobody speaking), which `notify.rs` hands to the phone as no mark at all.
 
-use std::{
-	collections::{BTreeMap, HashMap},
-	path::{Path, PathBuf},
-};
-
-use client::family::store::write_atomic;
-use log::warn;
 use serde::{Deserialize, Serialize};
 
-/// One name's mark, exactly as the browser computed it
-/// (`web/common/utils/identity.js::mark_of`/`hue_of`, the hue resolved to sRGB
-/// by `identity.js::tint_of`): which of the four glyphs, and the colour of its
-/// disc.
+/// One name's mark, in the shape the record carries and `Notices.kt` reads:
+/// which of the four glyphs, and the `#rrggbb` of the disc it is punched out
+/// of.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
 	/// `mark_of(name)`: 0 atoms, 1 orbit, 2 gear, 3 wave
 	/// (`web/common/comps/UserImg.svelte` draws them).
 	pub mark: u8,
-	/// The disc's colour, `#rrggbb` — the browser's own sRGB for the name's
-	/// hue on the shade's dark `--paint-l`.
+	/// The disc's colour, `#rrggbb`: [`rgb_of`]'s own bytes for the name's hue.
 	pub tint: String,
 }
 
-impl Mark {
-	/// Is this a mark the phone could draw? The webview is the only writer,
-	/// but the file outlives the write: a glyph outside the four, or a tint
-	/// that is not `#rrggbb`, is not a mark this app was handed.
-	fn sound(&self) -> bool { self.mark < 4 && is_hex_colour(&self.tint) }
-}
-
-/// `#rrggbb`, either case — what the browser's own answer is formatted as.
-fn is_hex_colour(tint: &str) -> bool {
-	let bytes = tint.as_bytes();
-	bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
-}
-
-/// Where the cache lives: the data dir's root, beside `push.json`.
-pub fn path(data: &Path) -> PathBuf { data.join("marks.json") }
-
-/// Writes the household's marks down — atomically, so an interrupted write
-/// leaves the previous cache standing rather than half of one (the file itself
-/// is the only thing that must never be torn: a torn cache is
-/// [`Cache::Unreadable`], i.e. every face back to the grey disc).
-pub fn write(data: &Path, marks: &HashMap<String, Mark>) -> Result<(), String> {
-	// A `BTreeMap`, so the same map is always the same bytes and two writes of
-	// an unchanged roster are indistinguishable in a diff.
-	let ordered: BTreeMap<&str, &Mark> = marks.iter().map(|(n, m)| (n.as_str(), m)).collect();
-	let bytes = serde_json::to_vec(&ordered)
-		.map_err(|err| format!("the marks didn't serialise: {err}"))?;
-	write_atomic(&path(data), &bytes).map_err(|err| format!("the marks didn't write: {err}"))
-}
-
-/// What the cache answered. **Absent and unreadable are not the same thing**
-/// (the house rule): both answer no mark, and [`Self::silence`] is the one
-/// place the two are told apart — for the wake's own log line, never for a
-/// face.
-pub enum Cache {
-	/// The file, and the marks in it.
-	Marks(HashMap<String, Mark>),
-	/// No file: this phone has never had the webview hand its roster over —
-	/// never opened the app for this household, or the app is new here.
-	Missing,
-	/// The file is there and is not this shape: a write that died, a hand in
-	/// it, or a mark no webview would draw.
-	Unreadable,
-}
-
-impl Cache {
-	/// The mark a name wears — **its own and nobody else's**. A name the cache
-	/// does not hold answers nothing: no mark is ever invented here, because
-	/// the rule that would invent one (`mark_of`) is the webview's and this
-	/// module has no hash of its own.
-	pub fn get(&self, name: &str) -> Option<&Mark> {
-		match self {
-			Self::Marks(marks) => marks.get(name),
-			Self::Missing | Self::Unreadable => None,
-		}
+/// **FNV-1a, 32-bit, over the name's UTF-16 code units** — the same walk as
+/// `identity.js::fnv1a`'s `str.charCodeAt(i)` loop, `Math.imul`'s 32-bit
+/// wrapping multiply and all. A missing name is the empty string's hash, as
+/// there.
+pub fn fnv1a(name: &str) -> u32 {
+	let mut h: u32 = 0x811c_9dc5;
+	for unit in name.encode_utf16() {
+		h ^= u32::from(unit);
+		h = h.wrapping_mul(0x0100_0193);
 	}
-
-	/// Why there are no marks, in one clause — or `None` when there are. The
-	/// wake says this out loud once per look that decorates a bubble: a
-	/// silence here is how the all-grey shade hid before.
-	pub fn silence(&self) -> Option<&'static str> {
-		match self {
-			Self::Marks(_) => None,
-			Self::Missing => Some("no marks are cached on this phone yet"),
-			Self::Unreadable => Some("the cached marks made no sense"),
-		}
-	}
+	h
 }
 
-/// Reads the cache. **Never fails**: a missing, empty or malformed file is a
-/// [`Cache`] with no marks in it, and a read that cannot tell "absent" from
-/// "unreadable" would make the wake lie about which silence it heard.
-pub fn read(data: &Path) -> Cache {
-	let Ok(text) = std::fs::read_to_string(path(data)) else {
-		return Cache::Missing;
+/// The box's own band (`identity.js::BOX_HUES`): her chats and her mark live
+/// here, and nobody else's hue may.
+pub const BOX_HUES: [u16; 2] = [240, 300];
+
+/// The ten degrees of margin either side of her band — the owner's *<230 and
+/// >310*: nobody draws a hue a step away from hers.
+const MARGIN: u16 = 10;
+
+/// Where everybody else's wheel ends before the jump: `BOX_HUES[0] - MARGIN`.
+const FREE_LOW: u16 = BOX_HUES[0] - MARGIN;
+
+/// How wide that wheel is — 360 less her band and both margins: 280.
+const FREE_HUES: u16 = 360 - (BOX_HUES[1] - BOX_HUES[0]) - 2 * MARGIN;
+
+/// One hash, two answers: the low bits pick the mark…
+pub fn mark_of(name: &str) -> u8 { (fnv1a(name) & 3) as u8 }
+
+/// …the next ones pick its hue — **never in the box's own band**. The fold is
+/// a jump: `(h >>> 2) % 280`, and anything at or above [`FREE_LOW`] (230)
+/// moves up by the 80 hues her band and margins take with them.
+pub fn hue_of(name: &str) -> u16 {
+	let m = (fnv1a(name) >> 2) % u32::from(FREE_HUES);
+	let m = m as u16;
+	if m < FREE_LOW { m } else { m + (360 - FREE_HUES) }
+}
+
+/// **The box's own hue** — her mark's: the same hash laid inside 240–300
+/// instead of onto the wider wheel.
+pub fn box_hue_of(name: &str) -> u16 {
+	BOX_HUES[0] + ((fnv1a(name) >> 2) % u32::from(BOX_HUES[1] - BOX_HUES[0])) as u16
+}
+
+/// The disc's lightness: the **dark** block's `--paint-l`
+/// (`web/common/optics/styles/water.css`), the shade's own whatever theme the
+/// app shows.
+const TINT_L: f64 = 0.72;
+
+/// The disc's chroma, the same `0.16` `UserImg.svelte` spells.
+const TINT_C: f64 = 0.16;
+
+/// **`oklch(TINT_L TINT_C hue)` as an `#rrggbb`** — the bytes the browser's
+/// own fold would paint, by the CSS Color 4 sample code: Oklab → LMS (cubed) →
+/// XYZ (D65) → linear sRGB, gamma-encoded and rounded. Lowercase, and clamped
+/// at both ends. (Chromium's own 8-bit fold agrees with this at every hue
+/// except where the true value sits astride a rounding boundary; see
+/// `web/common/utils/marks_fixture.mjs`.)
+pub fn rgb_of(hue: u16) -> [u8; 3] {
+	let h = f64::from(hue).to_radians();
+	// oklch → oklab: a = C·cos h, b = C·sin h.
+	let (a, b) = (TINT_C * h.cos(), TINT_C * h.sin());
+	// oklab → LMS'.
+	let lms = [
+		(TINT_L + 0.396_337_777_376_174_9 * a + 0.215_803_757_309_913_6 * b).powi(3),
+		(TINT_L - 0.105_561_345_815_658_6 * a - 0.063_854_172_825_813_3 * b).powi(3),
+		(TINT_L - 0.089_484_177_529_811_9 * a - 1.291_485_548_019_409_2 * b).powi(3),
+	];
+	// LMS → XYZ (D65).
+	let xyz = [
+		1.226_879_873_374_155_7 * lms[0] - 0.557_814_996_555_481_3 * lms[1]
+			+ 0.281_391_050_177_215_83 * lms[2],
+		-0.040_575_762_624_313_72 * lms[0] + 1.112_286_829_397_059_4 * lms[1]
+			- 0.071_711_066_661_517_01 * lms[2],
+		-0.076_372_949_746_721_42 * lms[0] - 0.421_493_323_962_791_4 * lms[1]
+			+ 1.586_924_024_427_241_8 * lms[2],
+	];
+	// XYZ → linear sRGB.
+	let linear = [
+		3.240_969_941_904_522_6 * xyz[0] - 1.537_383_177_570_094 * xyz[1]
+			- 0.498_610_760_293_003_4 * xyz[2],
+		-0.969_243_636_280_879_6 * xyz[0] + 1.875_967_501_507_720_2 * xyz[1]
+			+ 0.041_555_057_407_175_59 * xyz[2],
+		0.055_630_079_696_993_66 * xyz[0] - 0.203_976_958_888_976_52 * xyz[1]
+			+ 1.056_971_514_242_878_6 * xyz[2],
+	];
+	linear.map(channel)
+}
+
+/// One linear sRGB channel, gamma-encoded (`≤ 0.0031308` is the linear
+/// segment) and rounded to `0..=255`, clamped at both ends.
+fn channel(x: f64) -> u8 {
+	let encoded = if x <= 0.003_130_8 {
+		12.92 * x
+	} else {
+		1.055 * x.powf(1.0 / 2.4) - 0.055
 	};
-	let parsed: HashMap<String, Mark> = match serde_json::from_str(&text) {
-		Ok(parsed) => parsed,
-		Err(err) => {
-			warn!("The cached marks made no sense: {err}");
-			return Cache::Unreadable;
-		},
-	};
-	// One entry no webview would write is a file this app did not write — the
-	// whole file answers nothing rather than the good half of it.
-	if parsed.values().any(|mark| !mark.sound()) {
-		warn!("The cached marks hold a mark no webview would draw.");
-		return Cache::Unreadable;
+	(encoded * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// The disc's colour as the `#rrggbb` the record carries.
+pub fn tint_of(hue: u16) -> String {
+	let [r, g, b] = rgb_of(hue);
+	format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// **What a name wears.** `Some` for every name that names somebody — no
+/// cache, no window, no page to ask — and `None` for the empty name alone: a
+/// line nobody spoke is the one the phone must still draw its bundled disc
+/// for.
+pub fn of(name: &str) -> Option<Mark> {
+	if name.is_empty() {
+		return None;
 	}
-	Cache::Marks(parsed)
+	Some(Mark {
+		mark: mark_of(name),
+		tint: tint_of(hue_of(name)),
+	})
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
 
-	/// A scratch dir of this process's own, the way this crate's other tests
-	/// take one (`notify::tests`).
-	fn scratch(name: &str) -> PathBuf {
-		let dir = std::env::temp_dir().join(format!("talebox_marks_{name}_{}", std::process::id()));
-		std::fs::remove_dir_all(&dir).ok();
-		dir
-	}
+	/// **The fixture is the pin.** `web/common/utils/marks.fixture.json`
+	/// carries, per name, the hash, mark and hue `identity.js` produces and
+	/// the `#rrggbb` a real Chromium fold of the disc's own `oklch(...)` gave
+	/// (its regeneration is one command, in the file's own header). A JS cell
+	/// reads the same file and asserts `identity.js` still produces the marks
+	/// and hues; this cell asserts this module produces all four values. Move
+	/// either rule and one of the pair goes red.
+	const FIXTURE: &str = include_str!("../../../web/common/utils/marks.fixture.json");
 
-	fn mark(glyph: u8, tint: &str) -> Mark {
-		Mark {
-			mark: glyph,
-			tint: tint.to_owned(),
-		}
-	}
+	/// The dark block's `--paint-l`, read out of the web's own CSS so a palette
+	/// move cannot leave [`TINT_L`] behind.
+	const WATER_CSS: &str = include_str!("../../../web/common/optics/styles/water.css");
 
-	fn held(marks: &[(&str, Mark)]) -> HashMap<String, Mark> {
-		marks
+	/// One fixture row, as the JSON spells it.
+	fn fixture() -> Vec<(String, u32, u8, u16, String)> {
+		let doc: serde_json::Value =
+			serde_json::from_str(FIXTURE).expect("the fixture is JSON");
+		doc["names"]
+			.as_object()
+			.expect("the fixture has `names`")
 			.iter()
-			.map(|(name, m)| ((*name).to_owned(), m.clone()))
+			.map(|(name, row)| {
+				(
+					name.clone(),
+					row["h"].as_u64().expect("h") as u32,
+					row["mark"].as_u64().expect("mark") as u8,
+					row["hue"].as_u64().expect("hue") as u16,
+					row["rgb"].as_str().expect("rgb").to_owned(),
+				)
+			})
 			.collect()
 	}
 
-	/// **A round trip is the same map, name for name** — what the webview
-	/// handed over is what the wake reads back, which is the whole cache.
+	/// **Every fixture name reproduces its fixture row** — the hash, the mark,
+	/// the hue and the browser's rgb. Nothing here is derived from this
+	/// module's own answer; the numbers are the web's and the engine's.
 	#[test]
-	fn a_round_trip_is_the_same_map() {
-		let dir = scratch("round");
-		let marks = held(&[
-			("milo", mark(2, "#c26a3a")),
-			("rubend", mark(0, "#4ac06c")),
-			("anna", mark(3, "#7b74d8")),
-		]);
-		write(&dir, &marks).expect("the marks write");
-		match read(&dir) {
-			Cache::Marks(back) => assert_eq!(back, marks),
-			Cache::Missing => panic!("the cache we just wrote read as absent"),
-			Cache::Unreadable => panic!("the cache we just wrote read as unreadable"),
+	fn the_rule_reproduces_the_fixtures_own_names() {
+		let rows = fixture();
+		assert!(rows.len() >= 12, "a spread of names, not one");
+		for (name, h, mark, hue, rgb) in rows {
+			assert_eq!(fnv1a(&name), h, "fnv1a({name:?})");
+			assert_eq!(mark_of(&name), mark, "mark_of({name:?})");
+			assert_eq!(hue_of(&name), hue, "hue_of({name:?})");
+			assert_eq!(tint_of(hue), rgb, "tint_of(hue_of({name:?}))");
 		}
-		std::fs::remove_dir_all(&dir).ok();
 	}
 
-	/// **A name the cache does not hold answers nothing**: the wake never
-	/// invents a mark, so a stranger's line keeps the bundled disc.
+	/// **The UTF-16 spelling, pinned by a pair.** `"🌊 Sea shanties"` holds a
+	/// non-BMP character — one `char`, a surrogate pair in UTF-16, four UTF-8
+	/// bytes — so the two spellings part here and nowhere in an ASCII name.
+	/// The web's UTF-16 hash gives (mark 3, hue 75); hashing the name's UTF-8
+	/// bytes instead gives (0, 188). The fixture holds the web's pair, so a
+	/// byte-walking `fnv1a` fails both this cell and the fixture's.
 	#[test]
-	fn a_name_the_cache_does_not_hold_answers_nothing() {
-		let dir = scratch("stranger");
-		write(&dir, &held(&[("milo", mark(1, "#c26a3a"))])).expect("the marks write");
-		let cache = read(&dir);
-		assert_eq!(cache.get("milo"), Some(&mark(1, "#c26a3a")));
-		assert_eq!(cache.get("nobody"), None);
-		// …and an empty name is a name, not a wildcard.
-		assert_eq!(cache.get(""), None);
-		std::fs::remove_dir_all(&dir).ok();
-	}
-
-	/// **Absent and unreadable are told apart, and neither answers a mark.**
-	/// A cache that cannot be read must never stop a notification — and must
-	/// never be half-read either: one bad entry is the whole file answering
-	/// nothing.
-	#[test]
-	fn an_unreadable_or_malformed_file_answers_nothing() {
-		let dir = scratch("malformed");
-		// No file at all: absent, and said so.
-		let missing = read(&dir);
-		assert_eq!(missing.get("milo"), None);
-		assert!(matches!(missing, Cache::Missing));
-		assert!(missing.silence().is_some());
-		// A file that isn't JSON, and one whose one entry is not a mark a
-		// webview would write — a glyph outside the four, and a tint that is
-		// not `#rrggbb`.
-		for text in [
-			"{oh no",
-			"[]",
-			r##"{"milo": {"mark": 4, "tint": "#c26a3a"}}"##,
-			r#"{"milo": {"mark": 2, "tint": "red"}}"#,
-			r##"{"milo": {"mark": 2, "tint": "#c26a3"}}"##,
-		] {
-			std::fs::create_dir_all(&dir).ok();
-			std::fs::write(path(&dir), text).expect("the file writes");
-			let cache = read(&dir);
-			assert_eq!(cache.get("milo"), None, "{text}");
-			assert!(matches!(cache, Cache::Unreadable), "{text}");
-			assert!(cache.silence().is_some(), "{text}");
+	fn a_non_bmp_name_hashes_as_utf16() {
+		let name = "🌊 Sea shanties";
+		// The UTF-8 spelling, spelled out, for the contrast the pin rests on.
+		let mut utf8: u32 = 0x811c_9dc5;
+		for byte in name.as_bytes() {
+			utf8 ^= u32::from(*byte);
+			utf8 = utf8.wrapping_mul(0x0100_0193);
 		}
-		std::fs::remove_dir_all(&dir).ok();
+		assert_ne!(fnv1a(name), utf8, "the two spellings must differ here");
+		// The same wheel, applied to each hash, for the pair the pin rests on.
+		let wheel = |h: u32| {
+			let m = (h >> 2) % u32::from(FREE_HUES);
+			if (m as u16) < FREE_LOW { m as u16 } else { m as u16 + (360 - FREE_HUES) }
+		};
+		// The web's UTF-16 hash gives (3, 75); a byte-walking one gives (0, 188).
+		assert_eq!((mark_of(name), hue_of(name)), (3, 75), "the web's UTF-16 pair");
+		assert_eq!(((utf8 & 3) as u8, wheel(utf8)), (0, 188), "the byte-walking pair");
+		assert_ne!((mark_of(name), hue_of(name)), ((utf8 & 3) as u8, wheel(utf8)));
 	}
 
-	/// **An entry is used only for its own name** — one household's two people
-	/// never swap discs, and a name that merely starts or ends like another's
-	/// is a different name.
+	/// **Every name that names somebody gets a mark; nobody's keeps none.**
+	/// There is no cache to be missing, so `ic_face` is left for one line only
+	/// — the one that names nobody.
 	#[test]
-	fn an_entry_is_used_only_for_its_own_name() {
-		let dir = scratch("ownname");
-		write(
-			&dir,
-			&held(&[
-				("milo", mark(0, "#4ac06c")),
-				("milord", mark(1, "#c26a3a")),
-				(" milo", mark(2, "#7b74d8")),
-			]),
-		)
-		.expect("the marks write");
-		let cache = read(&dir);
-		assert_eq!(cache.get("milo"), Some(&mark(0, "#4ac06c")));
-		assert_eq!(cache.get("milord"), Some(&mark(1, "#c26a3a")));
-		assert_eq!(cache.get(" milo"), Some(&mark(2, "#7b74d8")));
-		assert_eq!(cache.get("milo "), None);
-		std::fs::remove_dir_all(&dir).ok();
+	fn every_name_that_names_somebody_wears_a_mark() {
+		for name in ["milo", "rubend", "Renée", "🌊 Sea shanties", " ", "0"] {
+			let mark = of(name).unwrap_or_else(|| panic!("{name:?} names somebody"));
+			assert!(mark.mark < 4);
+			assert!(mark.tint.len() == 7 && mark.tint.starts_with('#'));
+		}
+		assert_eq!(of(""), None, "the empty name is nobody");
+	}
+
+	/// **The shade's lightness is the dark block's**, read from the CSS so a
+	/// palette move cannot leave [`TINT_L`] on a value the web no longer
+	/// draws. `water.css` spells `--paint-l` in the light block, the
+	/// `prefers-color-scheme: dark` block and the forced-dark block; a
+	/// notification shade is dark whatever the app shows, so [`TINT_L`] must
+	/// be the light value's opposite number — every dark spelling.
+	#[test]
+	fn the_shades_lightness_is_the_csss_dark_value() {
+		let values: Vec<&str> = WATER_CSS
+			.lines()
+			.filter_map(|line| line.trim().strip_prefix("--paint-l:"))
+			.map(|value| value.trim().trim_end_matches(';'))
+			.collect();
+		assert!(values.len() >= 3, "the three blocks spell --paint-l");
+		assert_eq!(values[0], "0.55", "the light block");
+		for dark in &values[1..] {
+			assert_eq!(*dark, TINT_L.to_string(), "a dark block spells TINT_L");
+		}
+	}
+
+	/// The four glyphs are the web's own numbers, and a hue is a hue.
+	#[test]
+	fn the_mark_is_one_of_four_and_the_hue_is_on_the_wheel() {
+		for name in ["", "milo", "sara", "🌊 Sea shanties", "𐍈 Woden"] {
+			assert!(mark_of(name) < 4);
+			let h = hue_of(name);
+			assert!(h <= 230 || h >= 310, "{name:?} → {h} is in her band");
+			let b = box_hue_of(name);
+			assert!((BOX_HUES[0]..=BOX_HUES[1]).contains(&b), "{name:?} → {b}");
+		}
+		// `milo`'s raw hash lands dead centre of her band and is jumped out.
+		assert_eq!(hue_of("milo"), 101);
+		assert_eq!(box_hue_of("milo"), 261);
 	}
 }

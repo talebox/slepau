@@ -682,10 +682,6 @@
 		// page turns the answer into the `File` the upload door takes
 		// (`common/stores/bridge.ts`'s `file_of`).
 		read_path: (path) => invoke("read_path", { path }),
-		// The household's marks — one `{ mark, tint }` per roster name. The core
-		// caches them on disk (`src-tauri/src/commands.rs`'s `marks`) where the
-		// wake path reads them, so a phone can draw a face with no page up.
-		marks: (entries) => invoke("marks", { entries }),
 		// What this install holds: the family the core is standing in, the
 		// list the identity card's switcher shows, and the quiet sibling of
 		// `family_set` that moves between them. A switch is the same boot

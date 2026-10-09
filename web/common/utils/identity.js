@@ -19,16 +19,13 @@
  * name's disc and its bubble are the same hue by construction — they call the
  * same function.
  *
- * **The one place a hue leaves the webview.** Everything above is a *hue* —
- * a number CSS reads on a disc, a bubble, a pane. The phone's shade has no
- * CSS: the shell bakes a face before any page is up, so what crosses the door
- * is a concrete sRGB triple ([`tint_of`]) beside the mark ([`mark_of`]) that
- * picks the glyph. The fold from oklch to sRGB is the engine's, never this
- * module's — a hue is written into a probe and the engine's own answer is read
- * back, exactly the conversion the disc is painted by, so it cannot drift from
- * it when the palette moves. Where the engine can't answer, a 1×1 canvas is the
- * same conversion by another door; with no DOM at all the honest answer is
- * `null`.
+ * **Where the phone's copy lives.** Everything above is a *hue* — a number CSS
+ * reads on a disc, a bubble, a pane. The notification shade has no CSS, so the
+ * shell now mirrors this very rule in Rust (`app/src-tauri/src/marks.rs`: the
+ * same UTF-16 hash, the same wheel, and its own oklch→sRGB fold at the dark
+ * `--paint-l`) and bakes a face with no page, no bridge and no cache. The two
+ * spellings are held together by a fixture both sides read
+ * (`web/common/utils/marks.fixture.json`).
  */
 
 /**
@@ -98,114 +95,3 @@ export const hue_of = (name) => {
  *  instead of onto the wider wheel. */
 export const box_hue_of = (name) =>
 	BOX_HUES[0] + ((fnv1a(name) >>> 2) % (BOX_HUES[1] - BOX_HUES[0]));
-
-/**
- * The disc's lightness and chroma, as the notification shade paints it: the
- * same 0.16 chroma `UserImg.svelte` draws, and `--paint-l`'s **dark** value.
- *
- * **The shade's lightness is spelled, not read.** A notification's shade is
- * the dark one whatever theme the app is showing, and `--paint-l`
- * (`common/optics/styles/water.css`) is 0.55 in the light block and **0.72 in
- * the `@media (prefers-color-scheme: dark)` block**. Reading the live custom
- * property would hand back the light value on a light-themed app, so the
- * constant is written here — the same 0.72 that dark block spells.
- */
-const TINT_L = 0.72;
-const TINT_C = 0.16;
-
-/** hue → `#rrggbb`, so the engine is asked once per hue, not once per render. */
-const tints = new Map();
-
-/** One 0–255 channel as two lowercase hex digits, clamped. */
-const channel = (n) =>
-	Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
-
-const to_hex = (r, g, b) =>
-	[r, g, b].every(Number.isFinite)
-		? `#${channel(r)}${channel(g)}${channel(b)}`
-		: null;
-
-/**
- * The engine's colour answer as a lowercase `#rrggbb`, or `null` when it is
- * not one this module recognises. Exported — and free of any DOM — so the
- * parse (the only arithmetic in the handoff) is tested in node.
- *
- * Two shapes are recognised, Chromium's two answers for the same probe:
- * `rgb(r, g, b)` with 0–255 channels, and the float form `color(srgb r g b)`
- * with 0–1 ones. Either case is accepted; anything else is `null`.
- */
-export const hex_of = (text) => {
-	if (typeof text !== "string") return null;
-	const s = text.trim();
-	const rgb = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i.exec(s);
-	if (rgb) return to_hex(+rgb[1], +rgb[2], +rgb[3]);
-	const srgb =
-		/^color\(\s*srgb\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s*\)$/i.exec(s);
-	if (srgb)
-		return to_hex(+srgb[1] * 255, +srgb[2] * 255, +srgb[3] * 255);
-	return null;
-};
-
-/**
- * The engine's own fold of `oklch(TINT_L TINT_C <hue>)` into sRGB, or `null`
- * where no engine can answer.
- *
- * The probe is written as **relative colour syntax** —
- * `rgb(from oklch(…) r g b)` — because Chromium serialises a plain
- * `color: oklch(…)` straight back as `oklch(…)`, which is no sRGB at all;
- * `r g b` makes it hand back the folded channels. It is feature-detected
- * before it is trusted (an engine without relative syntax would leave the
- * probe at its inherited colour and hand back a *wrong* hex, so a missing or
- * unrecognised answer sends us to the canvas instead).
- */
-const resolved = (hue) => {
-	if (typeof document === "undefined") return null;
-	const paint = `rgb(from oklch(${TINT_L} ${TINT_C} ${hue}) r g b)`;
-	try {
-		const root = document.body ?? document.documentElement;
-		const supported = !globalThis.CSS?.supports || globalThis.CSS.supports("color", paint);
-		if (root && typeof getComputedStyle === "function" && supported) {
-			const probe = document.createElement("span");
-			probe.style.color = paint;
-			// An engine that dropped the declaration leaves `color` empty and the
-			// probe unknowable — take the canvas door rather than a guessed hue.
-			if (probe.style.color) {
-				root.appendChild(probe);
-				const hex = hex_of(getComputedStyle(probe).color);
-				probe.remove();
-				if (hex) return hex;
-			}
-		}
-	} catch {}
-	// …and where the probe can't, a 1×1 canvas is the same engine, another door.
-	try {
-		const canvas = document.createElement("canvas");
-		canvas.width = canvas.height = 1;
-		const ctx = canvas.getContext?.("2d");
-		if (ctx) {
-			ctx.fillStyle = `oklch(${TINT_L} ${TINT_C} ${hue})`;
-			ctx.fillRect(0, 0, 1, 1);
-			const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-			return to_hex(r, g, b);
-		}
-	} catch {}
-	return null;
-};
-
-/**
- * **A name's hue as the browser's own sRGB** — the one number the webview
- * hands the shell, so a phone notification can paint the same disc
- * `UserImg.svelte` draws. Lowercase `#rrggbb`, or `null` where no engine could
- * fold the hue (node, a test): the honest answer, never a guess.
- *
- * Memoised per hue: the disc asks this once and the answer never moves.
- * `document` is touched only inside — this module is imported by node tests,
- * so an import-time DOM read would break the suite.
- */
-export const tint_of = (name) => {
-	const hue = hue_of(name);
-	if (tints.has(hue)) return tints.get(hue);
-	const hex = resolved(hue);
-	if (hex) tints.set(hue, hex);
-	return hex;
-};

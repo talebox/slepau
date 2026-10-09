@@ -222,7 +222,6 @@ The webview renders; the core owns the network.\n\n"
 			commands::family_switch,
 			commands::logout,
 			commands::log,
-			commands::marks,
 			commands::socket_send,
 			commands::pending,
 			commands::http_fetch,

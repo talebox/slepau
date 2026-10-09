@@ -12,7 +12,6 @@
 
 import { derived, readable } from "svelte/store"
 import type { Readable } from "svelte/store"
-import { mark_of, tint_of } from "../utils/identity.js"
 
 export type PendingStateKind = "ok" | "offline" | "syncing" | "signed_out"
 
@@ -91,14 +90,6 @@ export interface TaleboxBridge {
 	/** Reads one path the person pasted — a `text/uri-list` entry or a plain
 	 *  absolute path. The shell alone has this; a browser page does not. */
 	read_path?(path: string): Promise<PathRead>
-	/**
-	 * Hands the shell the household's marks, one entry per person keyed by the
-	 * exact roster name a notification face is looked up by (`{ name: { mark,
-	 * tint } }`). The shell caches them on disk where a headless wake — a
-	 * notification, before any page is up — can read them. A plain browser has
-	 * none, so nothing here is ever pending.
-	 */
-	marks?(entries: Record<string, { mark: number; tint: string }>): Promise<void>
 }
 
 const KINDS = ["ok", "offline", "syncing", "signed_out"]
@@ -303,52 +294,3 @@ export const make_path_reader =
 export const read_path: ((path: string) => Promise<File>) | undefined = bridge?.read_path
 	? make_path_reader(bridge)
 	: undefined
-
-/**
- * One mark per person, ready for the shell: `{ name: { mark, tint } }`. A name
- * whose hue the page can't resolve to sRGB (`tint_of` is `null` with no DOM)
- * is left out rather than guessed, and a missing name is nobody's face.
- */
-const marks_of = (names: string[]) => {
-	const entries: Record<string, { mark: number; tint: string }> = {}
-	for (const name of names ?? []) {
-		if (typeof name !== "string" || !name) continue
-		const tint = tint_of(name)
-		if (tint) entries[name] = { mark: mark_of(name), tint }
-	}
-	return entries
-}
-
-/**
- * A marks sender over any bridge-shaped object (the house's injectable seam,
- * like `make_pending_store`/`make_path_reader`). A roster is re-read on every
- * sidebar refresh, so it is *not* a fresh send: a signature of the last map
- * that went out is remembered, and only a *changed* map is handed over — the
- * shell's disk cache wants what a notification would draw, not a write per
- * render. Never rejects: a bridge that can't take the marks leaves the roster
- * alone, and a failed send is retried on the next refresh.
- */
-export const make_marks_sender =
-	(b?: TaleboxBridge) => {
-		let sent: string | undefined
-		return (names: string[]): Promise<void> => {
-			const entries = marks_of(names)
-			// No bridge, or nothing resolvable: there is nothing to hand over.
-			if (!b?.marks || Object.keys(entries).length === 0) return Promise.resolve()
-			const signature = JSON.stringify(entries)
-			if (signature === sent) return Promise.resolve()
-			sent = signature
-			try {
-				return Promise.resolve(b.marks(entries)).catch(() => {
-					sent = undefined
-				})
-			} catch {
-				// A bridge that throws synchronously is still no reason to reject.
-				sent = undefined
-				return Promise.resolve()
-			}
-		}
-	}
-
-/** The shell's marks door. A browser has no `marks`, so this stays quiet. */
-export const hand_marks = make_marks_sender(bridge)

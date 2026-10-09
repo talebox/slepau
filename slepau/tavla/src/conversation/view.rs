@@ -336,6 +336,18 @@ fn reply_view(
 	}
 }
 
+/// The conversation of the caller's own that draws `key`, if any: the walk and
+/// the wall [`conversation_holding`] and [`node_view`] share.
+///
+/// Membership is the **path the view folds** ([`path_under_turn`]), and only
+/// the caller's own directory is read ([`list_conversations`]).
+fn tree_holding(user: &str, key: &str) -> Option<ConversationTree> {
+	list_conversations(user).into_iter().find(|tree| {
+		let path = path_under_turn(tree, None);
+		path.iter().any(|&i| tree.nodes[i].key == key)
+	})
+}
+
 /// **Which of the member's own conversations draws `key`** — the chat a
 /// message link opens, or `None`.
 ///
@@ -345,19 +357,14 @@ fn reply_view(
 /// address. Only the caller's own directory is read
 /// ([`list_conversations`]), so a key in another member's chat is not found
 /// here at all — the wall the drawer, search and every other read keep.
+/// The walk itself is [`tree_holding`]'s.
 ///
 /// **What the lookup costs**: one walk of the member's conversations — each
 /// file's parse is cached (`manager::load_conversation`), so it is one in-memory
 /// path read per chat until the key is found, and nothing is written.
 /// The overlay's own search pays the same walk for the same reason.
 pub fn conversation_holding(user: &str, key: &str) -> Option<String> {
-	list_conversations(user)
-		.into_iter()
-		.find(|tree| {
-			let path = path_under_turn(tree, None);
-			path.iter().any(|&i| tree.nodes[i].key == key)
-		})
-		.map(|tree| tree.id)
+	tree_holding(user, key).map(|tree| tree.id)
 }
 
 /// **The message a node key names**, in the shape a reply bar wears
@@ -366,17 +373,16 @@ pub fn conversation_holding(user: &str, key: &str) -> Option<String> {
 /// the member's own draws it, exactly as a deleted target reads, so a device
 /// reads one shape either way and a key nobody holds is never a card.
 ///
-/// The same walk and the same wall as [`conversation_holding`]: the caller's
-/// own logs only, so somebody else's message is found here by nobody.
+/// The same walk and the same wall as [`conversation_holding`], both
+/// [`tree_holding`]'s: the caller's own logs only, so somebody else's message
+/// is found here by nobody.
 pub fn node_view(user: &str, key: &str) -> ReplyView {
 	let assistant = assistant_name();
-	for tree in list_conversations(user) {
+	if let Some(tree) = tree_holding(user, key) {
 		let path = path_under_turn(&tree, None);
-		if path.iter().any(|&i| tree.nodes[i].key == key) {
-			let drawn: std::collections::HashSet<&str> =
-				path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
-			return reply_view(&tree, key, &drawn, &assistant);
-		}
+		let drawn: std::collections::HashSet<&str> =
+			path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
+		return reply_view(&tree, key, &drawn, &assistant);
 	}
 	ReplyView {
 		node: key.to_string(),
@@ -781,12 +787,15 @@ fn fold_span(
 /// so a page's width is measured in what a device draws. `at` is a position
 /// where a message begins ([`span_at`]), or the path's end; `limit` of 0 gives
 /// an empty page with `before` the message above it (a centred page's
-/// `limit == 1`).
+/// `limit == 1`). `floor` is what a since-window is — a page that only counts
+/// messages at or after a mark, a span beginning below it going to `before`
+/// instead.
 fn page_above(
 	tree: &ConversationTree,
 	path: &[usize],
 	drawn: &std::collections::HashSet<&str>,
 	assistant: &str,
+	floor: usize,
 	at: usize,
 	limit: usize,
 ) -> (Vec<ViewMessage>, Option<ViewMessage>, bool) {
@@ -801,7 +810,7 @@ fn page_above(
 		let Some(m) = fold(prev) else {
 			continue;
 		};
-		if head.len() < limit {
+		if cursor >= floor && head.len() < limit {
 			head.push(m);
 		} else if before.is_none() {
 			before = Some(m);
@@ -919,7 +928,7 @@ pub fn project_window(
 	// page's head, the next one above is `before`, and one above *that* is what
 	// `has_before` says ([`page_above`]).
 	let (mut messages, before, has_before) =
-		page_above(tree, &path, &drawn, &assistant, held.start, half);
+		page_above(tree, &path, &drawn, &assistant, 0, held.start, half);
 
 	// The page itself: the head, the anchor's message, and then as many of the
 	// path's remaining messages as the limit holds.
@@ -982,7 +991,7 @@ pub fn project_tail_window(
 	let drawn: std::collections::HashSet<&str> =
 		path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
 	let (messages, before, has_before) =
-		page_above(tree, &path, &drawn, &assistant, path.len(), limit);
+		page_above(tree, &path, &drawn, &assistant, 0, path.len(), limit);
 	Window {
 		messages,
 		before,
@@ -1027,37 +1036,16 @@ pub fn project_since_window(
 	// another message still resolves (`view::ReplyView`).
 	let drawn: std::collections::HashSet<&str> =
 		path.iter().map(|&i| tree.nodes[i].key.as_str()).collect();
-	let fold =
-		|span: std::ops::Range<usize>| fold_span(tree, &path, span, &drawn, &assistant);
 	// The first node after the mark — or the path's own start when the mark is
 	// not on it (a drop, a fork): off the path, everything counts.
 	let at = path
 		.iter()
 		.position(|&i| tree.nodes[i].key == since)
 		.map_or(0, |pos| pos + 1);
-	// Walk up from the path's end, taking a displayed message whose span begins
-	// at or after the mark as the window; the first message above them is
-	// `before`, and one above *that* is what `has_before` says.
-	let mut messages: Vec<ViewMessage> = Vec::new();
-	let mut before: Option<ViewMessage> = None;
-	let mut has_before = false;
-	let mut cursor = path.len();
-	while cursor > 0 {
-		let span = span_before(tree, &path, cursor).expect("above the start lies a span");
-		cursor = span.start;
-		let Some(m) = fold(span) else {
-			continue;
-		};
-		if cursor >= at && messages.len() < limit {
-			messages.push(m);
-		} else if before.is_none() {
-			before = Some(m);
-		} else {
-			has_before = true;
-			break;
-		}
-	}
-	messages.reverse();
+	// The page the mark's own rule is: [`page_above`] with the mark as its
+	// `floor`.
+	let (messages, before, has_before) =
+		page_above(tree, &path, &drawn, &assistant, at, path.len(), limit);
 	Window {
 		messages,
 		before,

@@ -352,14 +352,12 @@ test("a reply's words reach the core, and a failure is never swallowed", () => {
 })
 
 test("a reply finishes its bubble, and the header with it", () => {
-	// **A reply used to leave the shade spinning.** The record carries a `node`,
-	// so the reply's `RemoteInput` is attached to a notification posted with
-	// `LIFETIME_EXTENDED_BY_DIRECT_REPLY`; Android's shade keeps that bubble
-	// spinning until the app **updates or cancels** it (owner, 2026-10-09). A
-	// reply is not a read, but it is still an act the bubble is finished with:
-	// the receiver takes *this* device's bubble down either way, and cancels
-	// every record id the door's answer says to (the group's header, when the
-	// room was the last one up) — **the header stands iff a room does**.
+	// **A reply used to leave the shade spinning.** The shade shows the bubble
+	// until the app **updates or cancels** it (owner, 2026-10-09), so the
+	// receiver takes *this* device's bubble down either way — a reply is an act
+	// the bubble is finished with — and cancels every record id the door's
+	// answer says to (the group's header, when the room was the last one up):
+	// **the header stands iff a room does**.
 	assert.ok(
 		/private fun reply\(\s*context: Context,\s*bubble: String,\s*node: String,\s*id: Int,?\s*\)/.test(
 			NOTICES,
@@ -428,4 +426,28 @@ test("a row the shade refuses cannot take the whole wake with it", () => {
 	// The speakers still come from the record, and a line with nobody named is
 	// the null person androidx accepts *inside* a message.
 	assert.ok(NOTICES.includes('word(line, "who")'), "a line's speaker is the record's")
+})
+
+test("a reason from the door still takes down what it names", () => {
+	// `wake::reply` answers a reason **and** a clear list together on its
+	// no-family path (the group's header, which must come down either way), so
+	// the clear cannot be spent inside the success arm alone: a non-empty `why`
+	// would skip it and leave a header standing over a room bubble that has
+	// already been cancelled — with nothing able to heal it, because the room's
+	// watermark is forgotten by then.
+	const reply = BUBBLES.slice(BUBBLES.indexOf("private fun reply("))
+	const afterAnswer = reply.slice(reply.indexOf("Notices.answer("))
+	assert.ok(
+		afterAnswer.indexOf("for (id in a.clear)") !== -1,
+		"the reply cancels every id the door named",
+	)
+	assert.ok(
+		afterAnswer.indexOf("for (id in a.clear)") <
+			afterAnswer.indexOf("if (a.why.isEmpty())"),
+		"before any branch on the reason, so no reason can skip it",
+	)
+	assert.ok(
+		reply.includes("Notices.failed(app, a.why)"),
+		"and still says the reason the door gave",
+	)
 })

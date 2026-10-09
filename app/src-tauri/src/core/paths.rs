@@ -9,10 +9,17 @@
 //! and is never read by a family. The spelling of each leaf comes from the
 //! store wherever the store names it, so the two can't drift.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+	collections::HashMap,
+	path::{Path, PathBuf},
+};
 
-use client::{cache::Cache, family::store::Store};
+use client::{
+	cache::Cache,
+	family::store::{Store, write_atomic},
+};
 use log::warn;
+use serde::de::DeserializeOwned;
 
 use super::{Outgoing, SECONDARY_STREAMS, service_of};
 
@@ -152,11 +159,51 @@ pub(crate) fn open_caches(
 		.collect()
 }
 
+/// Reads one whole-file JSON leaf of this device's own state — the queue of
+/// words, the queue of deletes.
+///
+/// **A leaf that is not there is a fresh device**, and silence is the honest
+/// answer. One that is there and won't parse is a torn write or a shape this
+/// build doesn't know: it is *named*, never read as an empty queue — an empty
+/// outbox is the member's words gone with nobody told (`client::cache::read`
+/// is the same rule). Since [`write_outbox`] and [`write_deletes`] go through
+/// the house write (a `tmp` + rename), a torn file cannot be one of ours.
+///
+/// **One entry the shape left behind must not cost the rest**: what parses is
+/// kept, and what doesn't is counted in the warning.
+fn read_leaf<T: DeserializeOwned>(path: &Path) -> Vec<T> {
+	let raw = match std::fs::read_to_string(path) {
+		Ok(raw) => raw,
+		Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+			warn!("{} is unreadable ({err}); nothing kept.", path.display());
+			return Vec::new();
+		},
+		Err(_) => return Vec::new(),
+	};
+	let rows: Vec<serde_json::Value> = match serde_json::from_str(&raw) {
+		Ok(rows) => rows,
+		Err(err) => {
+			warn!("{} won't parse ({err}); nothing kept.", path.display());
+			return Vec::new();
+		},
+	};
+	let total = rows.len();
+	let kept: Vec<T> = rows
+		.into_iter()
+		.filter_map(|row| serde_json::from_value(row).ok())
+		.collect();
+	if kept.len() < total {
+		warn!(
+			"{}: {} of {total} entries did not match the shape.",
+			path.display(),
+			total - kept.len()
+		);
+	}
+	kept
+}
+
 pub(crate) fn read_deletes(store: &Store, root: Option<&[u8; 32]>) -> Vec<String> {
-	std::fs::read_to_string(deletes_path(store, root))
-		.ok()
-		.and_then(|v| serde_json::from_str(&v).ok())
-		.unwrap_or_default()
+	read_leaf(&deletes_path(store, root))
 }
 
 /// Persists the delete queue; an empty queue leaves no file behind.
@@ -166,33 +213,31 @@ pub(crate) fn write_deletes(store: &Store, root: Option<&[u8; 32]>, ids: &[Strin
 		std::fs::remove_file(&path).ok();
 		return;
 	}
-	if let Some(dir) = path.parent() {
-		std::fs::create_dir_all(dir).ok();
-	}
-	if let Err(err) = std::fs::write(&path, serde_json::to_string(ids).unwrap_or_default())
-	{
+	let text = serde_json::to_string(ids).unwrap_or_default();
+	if let Err(err) = write_atomic(&path, text.as_bytes()) {
 		warn!("Couldn't keep the delete queue: {err}");
 	}
 }
 
 pub(crate) fn read_outbox(store: &Store, root: Option<&[u8; 32]>) -> Vec<Outgoing> {
-	std::fs::read_to_string(outbox_path(store, root))
-		.ok()
-		.and_then(|v| serde_json::from_str(&v).ok())
-		.unwrap_or_default()
+	read_leaf(&outbox_path(store, root))
 }
 
-/// Persists the reply outbox; an empty outbox leaves no file behind.
-pub(crate) fn write_outbox(store: &Store, root: Option<&[u8; 32]>, out: &[Outgoing]) {
+/// Persists the reply outbox; an empty outbox leaves no file behind. The same
+/// house write the delete queue keeps — the member's words are not lost to a
+/// kill mid-write. **`Err` is the disk refusing to keep them**, which
+/// [`crate::core::Shell::queue_reply`] hands to the member rather than promising
+/// a queue that isn't there.
+pub(crate) fn write_outbox(
+	store: &Store,
+	root: Option<&[u8; 32]>,
+	out: &[Outgoing],
+) -> Result<(), String> {
 	let path = outbox_path(store, root);
 	if out.is_empty() {
 		std::fs::remove_file(&path).ok();
-		return;
+		return Ok(());
 	}
-	if let Some(dir) = path.parent() {
-		std::fs::create_dir_all(dir).ok();
-	}
-	if let Err(err) = std::fs::write(&path, serde_json::to_string(out).unwrap_or_default()) {
-		warn!("Couldn't keep the reply outbox: {err}");
-	}
+	let text = serde_json::to_string(out).map_err(|err| err.to_string())?;
+	write_atomic(&path, text.as_bytes()).map_err(|err| err.to_string())
 }

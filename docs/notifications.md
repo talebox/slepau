@@ -207,14 +207,17 @@ Device-local, and the whole budget besides the pusher's trailing window:
   update is never swallowed by a chat burst;
 - **reading takes the bubble down, everywhere.** The look answers both halves —
   the rooms risen and the announced rooms now read — and a read is withdrawn
-  under the room's own id (`notify::Notice::clearing`). **A withdrawal is not
-  speaking** (`notify::Notify::spend`): it happens on the device's *own* look —
-  the ping-path look included, phone included — and is never gated behind
-  `SPEAKS_FOR_ITSELF`. That gate is the rise's alone, and putting it around the
-  withdrawal was the four-minute stale bubble the phone log caught. Because a
-  sleeping phone never looks, the node rings the member's other devices when the
-  read lands (`common::push::settle`). A phone can also read the room from the
-  bubble itself: a room's bubble carries one **`Mark as read`** action
+  under the room's own id (`notify::Notice::clearing`). **A withdrawal is
+  consumed only where the look can speak** (`notify::Notify::spend`): a desk's
+  ping delivers the clear itself, so it withdraws at once; a phone's ping has no
+  voice of its own (its notices reach `notify::Quiet`), so it **leaves the read
+  in the told-set** for the next doorbell — the phone's one road to the shade
+  (`wake::once`'s `withdraw`, whose notices ride `wake::records` back to
+  Kotlin). Forgetting the read where the clear reaches nobody left a bubble no
+  later look could take down; that was the phone log's stale bubble (2026-10-09).
+  Because a sleeping phone never looks, the node rings the member's other devices
+  when the read lands (`common::push::settle`). A phone can also read the room
+  from the bubble itself: a room's bubble carries one **`Mark as read`** action
   (`Notices.kt`), whose broadcast (`Bubbles.kt`) cancels *this device's* bubble
   at once and hands the record's own `id` and `node` to `wake::mark_seen` —
   Rust derives the room (`notify::chat_room_of_bubble`) and POSTs `/seen`, the
@@ -277,16 +280,23 @@ write, composed and owned by the core.
   it (`wake::once` → `http::flush_outbox`).
 - **The answer forks in one pure place** (`http::reply_verdict`), the same
   three-way fork a webview's queue makes
-  (`web/apps/tavla/lib/sync.js::later`/`refused`): 2xx landed, 408/409/5xx retry,
-  the rest of the 4xx final. A landed or finally-refused entry leaves the outbox;
-  a Retry keeps it.
+  (`web/apps/tavla/lib/sync.js::later`/`refused`): 2xx landed, 408/409/5xx **and
+  401/429/3xx** retry, the rest of the 4xx final. **Only a landed write deletes
+  the words**: a Retry keeps the entry and says nothing (a durable queue is not a
+  failure), and a final refusal keeps it too — a write that did not land never
+  loses the member's words — and is answered with the box's own reason
+  (`wake::reply` → `Bubbles.kt`'s `Notices.failed`). A 401 is a session past its
+  cap or revoked and a 429 a rate limiter, so both wait rather than throw the
+  words away; this client follows no redirect
+  (`redirect(Policy::none())`), so a 3xx is the box not answering at all.
 - **A hard failure is not a silent swallow.** `wake::reply` refuses before it
   dials when there is nothing to say (a blank reply is not a message), when the id
-  names no room, or when there is no family to queue under — and `Bubbles.kt`
-  turns a non-empty reason into a bubble of this device's own (`Notices.failed`,
-  one stable id). *Failures say nothing* is about other people's facts, never the
-  member's own act: words typed into the shade and lost with no witness is the one
-  silence the phone will not keep.
+  names no room, or when there is no family to queue under — and a box that
+  answers a final no is answered with its own reason, the same witness — and
+  `Bubbles.kt` turns a non-empty reason into a bubble of this device's own
+  (`Notices.failed`, one stable id). *Failures say nothing* is about other
+  people's facts, never the member's own act: words typed into the shade and lost
+  with no witness is the one silence the phone will not keep.
 - **A reply does not cancel the bubble.** A reply is not a read: the room is
   still unread until the member opens it, so this device's bubble stands.
 

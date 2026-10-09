@@ -660,13 +660,29 @@ impl Shell {
 	/// have no wire — so they are durable here, deduped by the id this device
 	/// minted for the message, and drained by [`crate::http::drain_outbox`] the
 	/// way the delete queue is.
-	pub fn queue_reply(&self, out: &Outgoing) {
+	///
+	/// **`Err` is the disk refusing to keep them** — the one case where nothing
+	/// is queued, so nothing is kept in memory either (a promise the file can't
+	/// back is the silence `wake::reply` exists to end).
+	pub fn queue_reply(&self, out: &Outgoing) -> Result<(), String> {
 		let root = self.active_root();
 		let mut outbox = self.outbox.mlock();
-		if !outbox.iter().any(|e| e.client_id == out.client_id) {
+		let fresh = !outbox.iter().any(|e| e.client_id == out.client_id);
+		if fresh {
 			outbox.push(out.clone());
 		}
-		paths::write_outbox(&self.store, root.as_ref(), &outbox);
+		match paths::write_outbox(&self.store, root.as_ref(), &outbox) {
+			Ok(()) => Ok(()),
+			Err(why) => {
+				// Nothing half-kept: a word in memory the file never held would be
+				// posted by a later flush, exactly the reply the member was told
+				// the disk refused.
+				if fresh {
+					outbox.retain(|e| e.client_id != out.client_id);
+				}
+				Err(why)
+			},
+		}
 	}
 
 	pub fn outbox(&self) -> Vec<Outgoing> { self.outbox.mlock().clone() }
@@ -677,7 +693,9 @@ impl Shell {
 		let root = self.active_root();
 		let mut outbox = self.outbox.mlock();
 		outbox.retain(|e| e.client_id != client_id);
-		paths::write_outbox(&self.store, root.as_ref(), &outbox);
+		if let Err(err) = paths::write_outbox(&self.store, root.as_ref(), &outbox) {
+			warn!("Couldn't keep the reply outbox: {err}");
+		}
 	}
 
 	/// Viewed media bytes, by their path-and-query key.
@@ -2623,10 +2641,10 @@ mod tests {
 			text: "see you at six".to_owned(),
 			client_id: "kabab_dabad".to_owned(),
 		};
-		shell.queue_reply(&out);
+		shell.queue_reply(&out).unwrap();
 		// …twice is once: the queue is deduped by the id the device minted for
 		// the message, so a retry never lands twice.
-		shell.queue_reply(&out);
+		shell.queue_reply(&out).unwrap();
 		assert_eq!(shell.outbox(), vec![out.clone()]);
 
 		// Counted like any other pending write, under the room it will land in
@@ -2646,6 +2664,56 @@ mod tests {
 		shell.confirm_reply("kabab_dabad");
 		assert!(shell.outbox().is_empty());
 		assert!(!paths::outbox_path(&shell.store, shell.active_root().as_ref()).exists());
+	}
+
+	/// **One bad outbox entry does not cost the rest.** A torn file
+	/// can no longer come from [`crate::core::paths::write_outbox`] — the house
+	/// write is a `tmp` + rename — but a complete entry the shape no longer
+	/// matches (an older build, a hand edit) must not read as an empty queue: the
+	/// member's other words stay, and the read names how many did not
+	/// (`paths::read_leaf`).
+	#[test]
+	fn one_bad_outbox_entry_does_not_take_the_good_ones() {
+		let shell = shell("outbox_shape");
+		let path = paths::outbox_path(&shell.store, shell.active_root().as_ref());
+		std::fs::write(
+			&path,
+			r#"[{"room":"r","text":"hi","client_id":"k"},{"room":"r"}]"#,
+		)
+		.unwrap();
+		let reopened = Shell::open_with(shell.data.clone(), family::Env::none());
+		let out = reopened.outbox();
+		assert_eq!(out.len(), 1, "the entry that matches the shape is kept");
+		assert_eq!(out[0].text, "hi");
+	}
+
+	/// **A reply the disk would not keep is refused, not promised.** A word
+	/// `write_outbox` could not make durable must not answer `""` ("queued"):
+	/// nothing was kept, so `wake::reply` answers the reason and the member hears
+	/// it (`Bubbles.kt`'s `Notices.failed`) — the one silence this app will not
+	/// keep.
+	#[test]
+	fn a_reply_the_disk_would_not_keep_is_refused() {
+		let shell = shell("outbox_nowhere");
+		let path = paths::outbox_path(&shell.store, shell.active_root().as_ref());
+		// A directory where the house write's `tmp` goes: `File::create` cannot
+		// make it, so the write fails without a read-only dir or a port.
+		let mut name = path.file_name().unwrap().to_os_string();
+		name.push(".tmp");
+		std::fs::create_dir_all(path.with_file_name(name)).unwrap();
+		let out = Outgoing {
+			room: "r".to_owned(),
+			text: "hi".to_owned(),
+			client_id: "k".to_owned(),
+		};
+		assert!(
+			shell.queue_reply(&out).is_err(),
+			"the disk refused it, and the caller hears"
+		);
+		assert!(
+			shell.outbox().is_empty(),
+			"nothing lingers that the file never held"
+		);
 	}
 
 	#[test]

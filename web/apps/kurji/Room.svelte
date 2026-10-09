@@ -1277,6 +1277,14 @@
 	 * home in a library, so they are **said** rather than swallowed) and this is
 	 * only the router — a notice, or the one ingest tail. A field's own paste is
 	 * never touched, because that paste is the person typing.
+	 *
+	 * **It is heard on the window, not on the plate.** A `paste` is dispatched
+	 * at the *focused* element, so with nothing focused in the room it lands on
+	 * `document.body` and never travels down to a listener on `.main` — the
+	 * file-manager copy this leg adds was exactly that silence. A chat's
+	 * composer can hang its own reader on its textarea (always focused); a
+	 * library has no focusable tile, so the window is where the event lands.
+	 * The field guard above is what keeps a field's paste the person's.
 	 */
 	async function paste(ev) {
 		if (ev.target?.closest?.("input, textarea, [contenteditable]")) return;
@@ -1300,6 +1308,8 @@
 	}
 </script>
 
+<svelte:window on:paste={paste} />
+
 <input
 	bind:this={file_input}
 	on:change={add_media}
@@ -1314,7 +1324,6 @@
 	bind:this={scroller}
 	on:scroll={on_scroll}
 	on:drop={drop}
-	on:paste={paste}
 	on:dragover={dragover}
 	on:dragenter={dragenter}
 	on:dragleave={dragleave}

@@ -33,13 +33,43 @@ test("a link's landing hands the key to the jump, once", () => {
 		"the key, and the seam's own options"
 	)
 
-	// Once: the guard is the caller's, and a boot that has landed does not ask
-	// again on the log's next redraw.
-	assert.equal(
-		land_link({ search: `?c=${ROOM}&n=${NODE}`, drawn: 4, jumped: true, jump, open }),
-		false
+	// Once: the guard is the caller's own state, and a boot that has landed
+	// does not ask again on the log's next redraw. The caller's pattern is the
+	// App's own — a plain `let` the landing *checks*, set only when the jump
+	// happened:
+	//     $: if (land_link({ …, jumped })) jumped = true
+	let jumped = false
+	const redraw = (drawn) => {
+		if (land_link({ search: `?c=${ROOM}&n=${NODE}`, drawn, jumped, jump, open })) jumped = true
+	}
+	redraw(1)
+	redraw(2)
+	redraw(3)
+	assert.equal(calls.length, 2, "the first landing and the hand-made one, and no third")
+
+	// The shape that re-jumps: a statement writing its own guard back stores
+	// the refusal on the run after a landing, and the run after *that* lands
+	// again — which is why the App may not be written this way.
+	const calls_own = []
+	const own_jump = (key) => calls_own.push(key)
+	let own = false
+	const own_runs = [1, 2, 3].map(
+		(drawn) => (own = land_link({ search: `?c=${ROOM}&n=${NODE}`, drawn, jumped: own, jump: own_jump }))
 	)
-	assert.equal(calls.length, 1, "one landing, never a re-jump on every redraw")
+	assert.deepEqual(own_runs, [true, false, true], "the guard the reading resets")
+	assert.equal(calls_own.length, 2, "two landings in three redraws — the bug's own shape")
+})
+
+test("the App checks the guard; it never writes the landing's own output back", () => {
+	const app = readFileSync(new URL("./App.svelte", import.meta.url), "utf8")
+	// The statement must *check* `land_link` and set the guard itself, so a
+	// redraw of the log finds the landing already spent.
+	assert.match(app, /\$: if \(\s*land_link\(\{/, "the landing is checked, then the guard is set")
+	assert.match(app, /\n\s\tjumped = true/, "…and the guard is its own state")
+	assert.ok(
+		!/\$: landed = land_link\(/.test(app),
+		"a statement that reads and writes its own guard re-lands on every other redraw"
+	)
 })
 
 test("a message rides its room: another island's `n=` lands nowhere", () => {

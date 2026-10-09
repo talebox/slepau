@@ -7,6 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { NOTICE, read_clipboard } from "../../common/clipboard.js";
 import { pasted } from "./paste.js";
@@ -50,4 +51,23 @@ test("words have no home in a library, however long they are", () => {
 test("a paste with nothing in it is nothing — not even a notice", () => {
 	assert.equal(on_paste({}), null);
 	assert.equal(on_paste({ "text/plain": "   \n " }), null);
+});
+
+/**
+ * **Where the window's paste is heard.** A `paste` is dispatched at the
+ * *focused* element; with nothing focused in the room that is
+ * `document.body`, and an event dispatched there never travels down to a
+ * descendant — so a listener on `.main` heard none of the file-manager copies
+ * this rule is for. The room has no focusable tile, so its reader hangs on the
+ * window, beside the field guard that keeps a field's paste its own. A source
+ * scan, the `listing_door.test.js` shape: mounting the whole room is a socket
+ * and a store this cell would have to fake.
+ */
+test("the library's paste is heard on the window, never on the plate", () => {
+	const room = readFileSync(new URL("./Room.svelte", import.meta.url), "utf8");
+	assert.equal(room.match(/on:paste=/g)?.length, 1, "one subscription, not a second one");
+	const at = room.indexOf("on:paste={paste}");
+	const win = room.indexOf("<svelte:window");
+	const end = room.indexOf("/>", win);
+	assert.ok(win >= 0 && at > win && at < end, "the paste is heard where the event lands");
 });

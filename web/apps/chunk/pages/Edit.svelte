@@ -664,7 +664,7 @@
 	function add_media_from_files(files) {
 		if (!files?.length) {
 			notifications.add("No files selected");
-			return;
+			return Promise.resolve([]);
 		}
 		// **One file takes the batch road too** — there is no single-file upload
 		// (owner, 2026-10-06: *lets get rid of that single upload path
@@ -684,6 +684,9 @@
 					items,
 					items.map((item, i) => by_name.get(item.name) ?? facts[i]),
 				);
+				// What landed, so the caller can ask whether *this* add's own file
+				// did (its give-back in `land` below).
+				return items;
 			},
 		);
 	}
@@ -855,9 +858,19 @@
 	}
 	/** What a decision that is not `words` does — the paste's and the drop's
 	 *  one road, so the two doors cannot drift apart. */
-	function land(call) {
+	async function land(call) {
 		if (call.action === "say") return notifications.add(NOTICE[call.why]);
-		if (call.action === "insert") return add_media_from_files([pasted_file(call)]);
+		if (call.action === "insert") {
+			// **A refused record owes the words back** (`common/clipboard.js`'s own
+			// sentence, kept by tavla's `lib/attach.js::give_back`). The door answers
+			// with what *landed* (`@stores/media`'s `post_many` swallows a per-file
+			// failure and resolves), so this add's own file — the one just made out
+			// of the words — being absent is the refusal, and the words are the
+			// person's, not the record's.
+			const landed = await add_media_from_files([pasted_file(call)]);
+			if (!landed?.length) editor_typeout(call.text);
+			return;
+		}
 		if (call.paths.length) return add_media_from_paths(call.paths);
 		return add_media_from_files(call.files);
 	}

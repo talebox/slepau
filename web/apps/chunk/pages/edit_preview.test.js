@@ -108,6 +108,12 @@ globalThis.__edit_sends = []
  */
 globalThis.__edit_reject = undefined
 /**
+ * What the fake media door answers a batch with, when a test wants a refusal:
+ * an empty list, the shape the real door's `batch_upload` resolves with when
+ * every file failed (a per-file failure is swallowed into its own list).
+ */
+globalThis.__edit_media_refuse = false
+/**
  * Every route the page asked for (`routing`'s `navigate`, recorded rather
  * than stubbed away). The editor's own column may not send the writer
  * anywhere — the history rail button used to, and navigating unmounts the
@@ -180,11 +186,13 @@ export const actions = {
 	media: {
 		post_many: (files) =>
 			Promise.resolve(
-				(Array.isArray(files) ? files : [files]).map((file) => ({
-					id: "abcd_efgh_ijkl_mnop",
-					name: file?.name,
-					meta: { type: file?.type || "image/png" },
-				})),
+				globalThis.__edit_media_refuse
+					? []
+					: (Array.isArray(files) ? files : [files]).map((file) => ({
+							id: "abcd_efgh_ijkl_mnop",
+							name: file?.name,
+							meta: { type: file?.type || "image/png" },
+						})),
 			),
 	},
 }
@@ -532,6 +540,7 @@ const reset_world = () => {
 	globalThis.__edit_sends.length = 0
 	globalThis.__edit_navigated.length = 0
 	globalThis.__edit_reject = undefined
+	globalThis.__edit_media_refuse = false
 	globalThis.__edit_editing_id.set(undefined)
 	globalThis.__edit_draft.set(undefined)
 	// The default viewer is the note's owner, so a test that types is a
@@ -1209,6 +1218,24 @@ const paste_one = (target, files = [{}]) => {
 }
 
 /**
+ * Paste **words** into the editor. Over the note's guard they are a file, so
+ * the rule makes one and attaches it (`comps/insert.js::INSERT_BUDGET`);
+ * this is the paste whose words a refused record owes back.
+ */
+const paste_words = (target, text) => {
+	const container = target.nodes().find((n) => has_class(n, "container"))
+	assert.ok(container, "the editor's plate is on screen")
+	const event = {
+		type: "paste",
+		clipboardData: { files: [], types: ["text/plain"], getData: () => text },
+		preventDefault() {},
+		stopPropagation() {},
+	}
+	for (const handler of container.listeners.get("paste") ?? [])
+		handler.call(container, event)
+}
+
+/**
  * **The emoji follows the caret; an embed does not.** The media write used to
  * follow the caret too, so choosing an image with the title (a note's *name*)
  * focused wrote `(image/<id>)` into the name — nobody's intent, and the
@@ -1308,6 +1335,35 @@ test("a pasted csv is a table in the field door's body", async () => {
 		`${before}| name | age |\n| --- | --- |\n| Ann | 3 |`,
 		"the pasted csv's table lands, not its id",
 	)
+	component.$destroy()
+})
+
+/**
+ * **A refused record owes the paste's words back** (`common/clipboard.js`'s
+ * `insert` leg, which tavla keeps in `lib/attach.js::give_back`). An
+ * over-guard paste is the person's words turned into a file; if the upload
+ * door refuses that file, the note must get the words, not a silence — the
+ * door's `post_many` resolves with what landed, so an absent record *is* the
+ * refusal (`batch_upload` swallows the failure).
+ */
+test("a refused upload of an over-guard paste owes the words back", async () => {
+	const { component, target } = await open_ID(true)
+	const body = target.nodes().find((n) => n.tag === "textarea")
+	assert.ok(body, "the raw door's own textarea is on screen")
+	const before = body.value
+	const words = Array.from({ length: 41 }, (_, i) => `line ${i + 1}`).join("\n")
+
+	globalThis.__edit_media_refuse = true
+	paste_words(target, words)
+	await a_turn()
+	await tick()
+
+	assert.ok(
+		body.value.includes(words),
+		`the refused paste's words are back: ${JSON.stringify(body.value)}`,
+	)
+	assert.equal(body.value.split(words).length - 1, 1, "…the words once, not twice")
+	assert.ok(body.value.length > before.length, "…and the note grew rather than emptied")
 	component.$destroy()
 })
 

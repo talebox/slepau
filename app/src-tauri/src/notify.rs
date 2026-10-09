@@ -261,10 +261,10 @@ pub struct Item {
 	pub by_box: bool,
 	/// Does `what` **name** the room? A chat row answers from the sidebar's own
 	/// `named` (`Summary::named`), and the distinction is the sentence's: a room
-	/// that wears no name has its `title` derived from the first thing said
-	/// (`conversation::view::title`), which is no name to say out loud — so the
-	/// room row says `milo said something.` and never names it (§6). True for
-	/// every row but a chat; a thing is always named by its `what`.
+	/// that wears no name — `named` false, a title the box derived and not one it
+	/// was given — is no name to say out loud, so the room row says
+	/// `milo said something.` and never names it (§6). True for every row but a
+	/// chat; a thing is always named by its `what`.
 	pub named: bool,
 	/// **May this bubble buzz?** False for a room's later message in the same
 	/// unread spell: the text changes and the shade shows it, and nothing
@@ -488,9 +488,10 @@ fn chat_summary(items: &[Item]) -> Notice {
 /// One room's bubble, from its row (`docs/tavla.md` §8): the room, who spoke
 /// last, and whether that was the box.
 ///
-/// **A room with no name is never named** (§6): its `title` is the first
-/// thing said (`conversation::view::title`), not a name the drawer shows, so
-/// the sentence says only that somebody spoke.
+/// **A room with no name is never named** (§6): `named` is false — the row's
+/// title is the box's own derivation and not a name it was given, a pair's
+/// viewer-aware name among them (`conversation::view::row_title`) — so the
+/// sentence says only that somebody spoke.
 fn chat_notice(item: &Item) -> Notice {
 	let title = match (item.named, &item.who, item.by_box) {
 		(true, Some(who), true) => format!("{who} finished in {}.", item.what),
@@ -2437,8 +2438,7 @@ mod tests {
 		chat_item(&chat_row(id, title, who, people), id)
 	}
 
-	/// A room that wears no name: its `title` is the first thing said
-	/// (`conversation::view::title`).
+	/// A room that wears no name — `named` false, the box's own derived title.
 	fn chat_unnamed(id: &str, title: &str, who: &str, people: &[&str]) -> Item {
 		chat_item(&chat_row_named(id, title, who, people, false, None), id)
 	}
@@ -2546,10 +2546,9 @@ mod tests {
 	}
 
 	/// **An unnamed room is never named in the sentence** (`docs/tavla.md` §6): a
-	/// room that wears no name has its `title` derived from the first thing said
-	/// (`conversation::view::title`), and the drawer never shows it — so the
-	/// sentence says that somebody spoke and not the room's first line (the owner,
-	/// seeing `milo wrote in Hi there.`).
+	/// room that wears no name — `named` false, the box's own derivation and not a
+	/// name it was given — is not named, so the sentence says that somebody spoke
+	/// and not the room's first line (the owner, seeing `milo wrote in Hi there.`).
 	#[test]
 	fn an_unnamed_room_is_not_named_in_the_sentence() {
 		let said = chat_notice(&chat_unnamed("c", "Hi there", "milo", &["me", "milo"]));

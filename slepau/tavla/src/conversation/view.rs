@@ -27,7 +27,7 @@ use serde::Serialize;
 use super::{
 	list_conversations,
 	spine::Owned,
-	tree::{ConversationNode, ConversationTree},
+	tree::{ConversationNode, ConversationTree, Room},
 };
 use crate::types::{Message, Role, truncate_preview};
 
@@ -444,15 +444,21 @@ pub struct Transcript {
 #[derive(Debug, Serialize, Clone)]
 pub struct Summary {
 	pub id: String,
+	/// **The row's own name for the chat**, viewer-aware where the member is
+	/// known (`row_title`): a room with one other person is named by that person,
+	/// whatever `metrics.title` holds. Everybody else reads [`title`] — a group
+	/// its name or first line, the box's own thread its name.
 	pub title: String,
-	/// **Whether the title is a name** (`Op::TitleSet` — the settings screen's
-	/// `rename`, the name a picker typed at the birth
+	/// **Whether the stored title is a name** (`Op::TitleSet` — the settings
+	/// screen's `rename`, the name a picker typed at the birth
 	/// ([`crate::ends::born_title`]), or the one line a box 1:1 gave itself from
 	/// its first exchange, [`crate::naming`]) and not the box's own derivation
 	/// from the first thing said ([`title`]). A header reads the chat's name
 	/// either way; a **drawer** needs them apart, because a room's row is who it
 	/// is with: a chat that wears a name says it, and one that has none says its
-	/// people rather than its first line.
+	/// people rather than its first line. A **pair** is the exception either way:
+	/// its row title is the other person (`row_title`), so `named` reads the
+	/// stored title there and never what the row shows.
 	pub named: bool,
 	/// Unix seconds.
 	pub updated: u64,
@@ -565,6 +571,9 @@ pub fn clean_title(raw: &str) -> Option<String> {
 /// The sidebar title: the name the user gave it, else the first thing they
 /// said on the visible path, flattened to one line. A first message that was
 /// only a file is named for the file.
+///
+/// **This is the box's own title, not a row's** — it knows no viewer. A room
+/// with one other person does not wear it at all ([`row_title`]).
 pub fn title(tree: &ConversationTree) -> String {
 	if let Some(t) = &tree.metrics.title
 		&& !t.is_empty()
@@ -587,6 +596,28 @@ pub fn title(tree: &ConversationTree) -> String {
 		.map(|f| truncate_preview(f.name.trim(), TITLE_CHARS))
 		.filter(|t| !t.is_empty())
 		.unwrap_or_else(|| "New chat".to_string())
+}
+
+/// **What a row calls the chat, for the member reading it** — the web's own
+/// rule (`web/apps/tavla/lib/rooms.js::row_title`, the owner's ruling of
+/// 2026-09-28), said again where the box knows the viewer: **a room with
+/// exactly one other person is named by that person**, whatever `metrics.title`
+/// holds. A pair cannot be renamed (`lib/rooms.js::pair`), so a `TitleSet` on
+/// it is read by nothing — and the name one side's box minted is the *other*
+/// side's name, which is exactly what must not show (`rubend` over a room milo
+/// knows as himself). Everybody else reads [`title`]: a group its name or its
+/// first line, the box's own thread its name, a room with nobody else its first
+/// line.
+fn row_title(tree: &ConversationTree, room: &Room, member: &str) -> String {
+	let others: Vec<&String> = room
+		.members
+		.iter()
+		.filter(|name| name.as_str() != member)
+		.collect();
+	match others.as_slice() {
+		[only] => (*only).clone(),
+		_ => title(tree),
+	}
 }
 
 /// **Whitespace is not words** — the send end's own rule
@@ -1333,7 +1364,7 @@ pub fn summary(
 	let seen = held.and_then(|owned| owned.seen_of(member));
 	Summary {
 		id: tree.id.clone(),
-		title: title(tree),
+		title: row_title(tree, &room, member),
 		named: tree.metrics.title.as_deref().is_some_and(|t| !t.is_empty()),
 		updated: tree.metrics.last_seen,
 		created: tree.metrics.first_seen,
@@ -2076,6 +2107,84 @@ mod tests {
 		assert_eq!(row.members, ["anna"]);
 		let v = serde_json::to_value(&row).unwrap();
 		assert!(v["last"].is_null(), "the row says null, not nothing: {v}");
+	}
+
+	/// **A pair is named by the other person, whatever the box titled it** (the
+	/// owner's ruling, 2026-09-28; the web's own rule,
+	/// `web/apps/tavla/lib/rooms.js::row_title`). A pair cannot be renamed
+	/// (`lib/rooms.js::pair`), so its stored `TitleSet` is read by nothing — and
+	/// the bug: the name the *other* side's box minted for the room (`naming`)
+	/// reached the phone as the bubble's name, so Rubend saw his own name over
+	/// the chat Milo knows as himself.
+	#[test]
+	fn a_pair_is_named_by_the_other_person_even_when_a_title_was_stored() {
+		let mut t = tree();
+		// The name Milo's box minted for the room: his own, as Rubend reads it.
+		t.metrics.title = Some("rubend".into());
+		let held = owned(&t, &["milo", "rubend"], &[]);
+		let row = summary(&t, false, "rubend", Some(&held));
+		assert_eq!(row.title, "milo", "the stored title is read by nothing");
+		assert!(
+			row.named,
+			"the stored title is still there, and still a name"
+		);
+	}
+
+	/// **A pair's viewer never sees their own name** — the bug's own cell. The
+	/// same room read by each side: Milo's row says Rubend, Rubend's says Milo,
+	/// and neither ever says the reader's own.
+	#[test]
+	fn a_pair_viewer_never_sees_their_own_name() {
+		let mut t = tree();
+		t.metrics.title = Some("milo".into()); // the name Rubend's box minted
+		let both = owned(&t, &["milo", "rubend"], &[]);
+		for (me, other) in [("rubend", "milo"), ("milo", "rubend")] {
+			let title = summary(&t, false, me, Some(&both)).title;
+			assert_eq!(title, other, "{me} reads the chat as {other}");
+			assert_ne!(title, me, "{me} is never their own chat's name");
+		}
+	}
+
+	/// **A group keeps its stored name** (`Summary::named`, a `TitleSet`): the
+	/// pair rule is a pair's alone, and three people in a room read the name
+	/// somebody gave it, whoever is looking.
+	#[test]
+	fn a_group_keeps_its_stored_name() {
+		let mut t = tree();
+		t.metrics.title = Some("The Trio".into());
+		let held = owned(&t, &["anna", "bo", "milo"], &[]);
+		for me in ["anna", "bo", "milo"] {
+			assert_eq!(summary(&t, false, me, Some(&held)).title, "The Trio");
+		}
+	}
+
+	/// **A group nobody named keeps [`title`]'s own line** — the box's row is the
+	/// first thing said, and this is not a rewrite of a group's row into the
+	/// web's people ([`row_title`] is the pair's rule and no more).
+	#[test]
+	fn a_group_nobody_named_keeps_its_first_line() {
+		let t = tree();
+		let held = owned(&t, &["anna", "bo", "milo"], &[]);
+		for me in ["anna", "bo", "milo"] {
+			assert_eq!(
+				summary(&t, false, me, Some(&held)).title,
+				"find the lake photo please"
+			);
+		}
+	}
+
+	/// **The box's own thread keeps its name** — one person in the room and no
+	/// other, so [`title`] answers: the name [`crate::naming`] minted for her,
+	/// else the first thing said.
+	#[test]
+	fn the_boxs_own_thread_keeps_its_name() {
+		let mut t = tree();
+		t.metrics.title = Some("The lake".into());
+		let held = owned(&t, &["anna"], &[]);
+		assert_eq!(summary(&t, false, "anna", Some(&held)).title, "The lake");
+		t.metrics.title = None;
+		let held = owned(&t, &["anna"], &[]);
+		assert_eq!(summary(&t, false, "anna", Some(&held)).title, title(&t));
 	}
 
 	/// **A row's newest line carries the node it was said at** (`Last::node`):

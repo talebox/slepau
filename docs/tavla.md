@@ -315,12 +315,14 @@ cold build.
   named the room).
 - `assistant` — whether the box is in the room (§1): the picker's other act, and
   what a device reads to know a mention here is addressed to nobody.
-- `named` — whether `title` is a name (`Op::TitleSet`: the
-  picker's field at the birth, a rename, or the one line a box 1:1 gave itself,
-  §0) and not the box's own derivation
-  from the first thing said (`view::title`). A header reads the name either
-  way; a **drawer** needs them apart, because a room's row is who it is with
-  unless it wears a name of its own (`row_title`).
+- `named` — whether `title` is a name the room was **given** (`Op::TitleSet`:
+  the picker's field at the birth, a rename, or the one line a box 1:1 gave
+  itself, §0) and not the box's own derivation from the first thing said
+  (`view::title`). A header reads the name either way; a **drawer** needs them
+  apart, because a room's row is who it is with unless it wears a name of its
+  own (`row_title`). A **pair** is the exception either way: where the viewer is
+  known its row title is the other person (`view::row_title`), whatever `named`
+  says — a pair's stored name is read by nothing.
 - `last` — the newest message's author and a short preview: the drawer's
   second line, and what a notification sentence is composed from *locally*
   (§6), so the carrier still learns nothing. Its `author` is also **who spoke
@@ -628,8 +630,9 @@ nobody else learns that you looked.
   in the same unread spell updates the text silently**; the spell's first
   message is the one that buzzes (`notify::Item::alert`, `Notices.kt`), and
   reading the room ends the spell so the next message buzzes again. **A room
-  that wears no name is not named**: its `title` is the first thing said
-  (`conversation::view::title`), never a name the drawer shows, so the sentence
+  that wears no name is not named**: `named` is false, so the box says only
+  that somebody spoke — a pair the row has already given the other person's own
+  name (`view::row_title`) included — and the sentence
   says `milo said something.` and not `milo wrote in Hi there.`
 - **Reading takes the bubble down, everywhere**: the look answers both halves —
   the rooms risen and the announced rooms now read — and a read is withdrawn

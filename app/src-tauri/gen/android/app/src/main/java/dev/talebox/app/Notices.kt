@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -33,6 +34,9 @@ import java.io.File
  * is a sentence — the sentences still arrive made.
  */
 object Notices {
+  /** The log tag this side of the door writes under (`crate::init_logging`). */
+  private const val TAG = "Talebox"
+
   /** Where a tap tells the shell to go: one of its own paths. */
   const val EXTRA_PATH = "dev.talebox.app.path"
 
@@ -101,7 +105,21 @@ object Notices {
     channel(context)
     var posted = 0
     for (i in 0 until rows.length()) {
-      if (say(context, rows.optJSONObject(i) ?: continue)) posted += 1
+      val row = rows.optJSONObject(i) ?: continue
+      // **One row the platform refuses must not silence the rest.** A bubble
+      // the shade cannot build (androidx answering "User's name must not be
+      // empty" for a nameless `Person`, 2026-10-09) used to take the whole
+      // pass with it: the doorbell logged one failure and *every* bubble in
+      // that wake died unseen. The row's own id says which one, and the pass
+      // carries on — the core's rule ("a failure is never silent"), said on
+      // this side of the door.
+      val went = try {
+        say(context, row)
+      } catch (err: Throwable) {
+        Log.i(TAG, "A notice went nowhere: ${row.optString("id")}: $err")
+        false
+      }
+      if (went) posted += 1
     }
     return Said(rows.length(), posted)
   }
@@ -202,9 +220,15 @@ object Notices {
     row: JSONObject,
     tail: JSONArray,
   ): NotificationCompat.Style {
-    // An empty user person: the record names the speakers never a pronoun for
-    // the member, and a word invented here would drift the one vocabulary.
-    val style = NotificationCompat.MessagingStyle(Person.Builder().build())
+    // **The user person needs a name** — androidx refuses one without
+    // ("User's name must not be empty", `NotificationCompat.MessagingStyle`),
+    // and a nameless person threw the whole wake away. The record names the
+    // speakers and never the member, so the app names itself here: the marker
+    // this reader's own messages would carry, not a word invented for a
+    // person. The member's own name belongs in the record and is not there
+    // yet (`docs/notifications.md`, "The phone").
+    val me = context.getString(R.string.app_name)
+    val style = NotificationCompat.MessagingStyle(Person.Builder().setName(me).build())
     val room = word(row, "room")
     if (room.isNotEmpty()) style.setConversationTitle(room)
     for (i in 0 until tail.length()) {

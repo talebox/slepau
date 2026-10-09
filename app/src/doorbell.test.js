@@ -307,3 +307,27 @@ test("a reply's words reach the core, and a failure is never swallowed", () => {
 	)
 	assert.ok(WAKE.includes("external fun reply("), "Wake.kt declares the door")
 })
+
+test("a row the shade refuses cannot take the whole wake with it", () => {
+	// 2026-10-09, on the owner's phone: androidx refused a `MessagingStyle`
+	// whose user person had no name ("User's name must not be empty"), the
+	// exception escaped the posting loop, and *every* bubble in that wake died
+	// — the doorbell logged one line and the member saw nothing at all. Two
+	// rules now, both textual here because Kotlin is not compiled on this box:
+	// the loop survives a bad row, and no `Person` is ever built nameless.
+	assert.ok(NOTICES.includes("catch (err: Throwable)"), "the loop catches")
+	assert.ok(
+		NOTICES.includes("A notice went nowhere"),
+		"and says which row, at `info` under the doorbell's own tag",
+	)
+	// The user person: built from a resource, never from nothing.
+	assert.ok(
+		NOTICES.includes("MessagingStyle(Person.Builder().setName("),
+		"the style's user has a name",
+	)
+	const nameless = NOTICES.match(/Person\.Builder\(\)\.build\(\)/g) || []
+	assert.equal(nameless.length, 0, "no nameless person anywhere")
+	// The speakers still come from the record, and a line with nobody named is
+	// the null person androidx accepts *inside* a message.
+	assert.ok(NOTICES.includes('word(line, "who")'), "a line's speaker is the record's")
+})

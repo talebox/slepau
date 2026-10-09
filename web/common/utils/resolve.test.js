@@ -379,6 +379,30 @@ test("a row resolves in place: its app sizes the ask, its own words stand", () =
 	action.destroy()
 })
 
+test("a row whose kind has no page keeps the words it was drawn with", () => {
+	FakeView.mounted.length = FakeView.destroyed.length = observers.length = 0
+	const a = row(`/x/${PHOTO}`, "kurji", "the kitchen", "matched “kitchen”")
+	const action = resolve_links(page(a), FakeView, "https://north.example")
+	// A kind with no page — media, a message — reports the universal href it
+	// was drawn with, and there is nowhere to repoint: so the row is left
+	// exactly as it was drawn (`Search.svelte`, `resolve_links`) rather than
+	// losing its title and `where` for a move that did not happen.
+	FakeView.mounted[0].view.emit("resolved", { href: `/x/${PHOTO}` })
+	assert.equal(a.getAttribute("href"), `/x/${PHOTO}`, "still the universal href")
+	assert.ok(
+		a.children.every((c) => !c.removed),
+		"…and its own words stand: nothing was eaten for nothing",
+	)
+	// A real landing is still the edge the words give way on
+	FakeView.mounted[0].view.emit("resolved", { href: `/app/tavla?c=${PHOTO}` })
+	assert.equal(a.getAttribute("href"), `/app/tavla?c=${PHOTO}`)
+	assert.ok(
+		a.children.every((c) => c.removed),
+		"…and then they stand down for the view",
+	)
+	action.destroy()
+})
+
 test("the inline loaders are the door's: provided once, read by name, nobody's is a link", () => {
 	assert.equal(INLINE.chunk, undefined, "nothing until a door provides")
 	const chunk = () => Promise.resolve({ Inline: () => {} })

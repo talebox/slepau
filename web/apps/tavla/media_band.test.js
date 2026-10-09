@@ -95,21 +95,41 @@ test("a tile nobody has measured is held, never guessed", () => {
 	assert.deepEqual(band_of([PIC]).tiles, [])
 	assert.deepEqual(band_of([PIC, GIF]).held, [PIC, GIF])
 
-	// A **card**'s box is the sheet's, so its name is enough to draw one at
-	// once — the row that waits is the one that could grow. The fallback still
-	// refuses to tell a video from a card (`shape_of_name`), so a video's own
-	// card is drawn at once and becomes its poster at the answer: the house's
-	// own documented limit, left where it is.
-	assert.equal(draw_of(PDF, undefined), "card")
-	assert.equal(draw_of(MOV, undefined), "card", "a name cannot tell a video from a card")
-	assert.deepEqual(band_of([PDF]).others, [PDF])
-	assert.deepEqual(band_of([PDF]).held, [])
+	// A name cannot draw a *record* either — not even a card: `song.mp3` is a
+	// card to the name and an `<audio>` strip to the box, and a card swapped one
+	// `HEAD` later is the same mover. So a file with an `id` is held whatever
+	// its name says; the name draws only a file nothing will ever answer for.
+	assert.equal(draw_of(PDF, undefined), null)
+	assert.equal(draw_of(MOV, undefined), null, "a name cannot tell a video from a card")
+	assert.deepEqual(band_of([PDF]).held, [PDF])
+	assert.deepEqual(band_of([PDF]).others, [])
+	assert.equal(draw_of(PDF, { failed: true }), "card", "a refusal is an answer: the name draws")
 
 	// A file with no `id` is no record: nothing is coming to answer for it
 	// (`lib/kinds.js::want` asks the box nothing), so its name is all it has —
 	// the row must not wait forever.
 	assert.equal(draw_of({ name: "cat.png" }, undefined), "picture")
 	assert.deepEqual(band_of([{ name: "cat.png" }]).tiles.length, 1)
+})
+
+test("a name the box can contradict is held, never drawn as a card first", () => {
+	// The swap this rule exists to end: `song.mp3` is a card to the name and an
+	// `<audio>` strip to the box, so a row drawn from the name is a card one
+	// `HEAD` long — the layout mover again, with the name in place of the guess.
+	assert.equal(draw_of({ id: "x", name: "song.mp3" }, undefined), null)
+	assert.equal(
+		draw_of({ id: "x", name: "song.mp3" }, { type: "audio/mpeg" }),
+		"audio",
+	)
+	// The reverse swap is the same rule: a name's card that the box calls a
+	// picture waits for the box too.
+	assert.equal(
+		draw_of({ id: "x", name: "notes.pdf" }, { type: "image/png" }),
+		"picture",
+	)
+	// A box that answered a *refusal* is no longer a wait: the name draws where
+	// the box gave none — a box that is down is what `lib/sizes.js` answers for.
+	assert.equal(draw_of({ id: "x", name: "song.mp3" }, { failed: true }), "card")
 })
 
 test("the box's answer, or a shape this device measured, is what draws a tile", () => {

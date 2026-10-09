@@ -24,6 +24,8 @@ const MANIFEST = read("../src-tauri/gen/android/app/src/main/AndroidManifest.xml
 const MAIN = read(`${KOTLIN}MainActivity.kt`)
 const NOTICES = read(`${KOTLIN}Notices.kt`)
 const WAKE = read(`${KOTLIN}Wake.kt`)
+const WAKE_RS = read("../src-tauri/src/wake.rs")
+const PROGUARD = read("../src-tauri/gen/android/app/proguard-rules.pro")
 const BUBBLES = read(`${KOTLIN}Bubbles.kt`)
 const STRINGS = read(
 	"../src-tauri/gen/android/app/src/main/res/values/strings.xml",
@@ -276,7 +278,8 @@ test("the bubble's action reaches the core off the main thread", () => {
 	assert.ok(BUBBLES.includes("goAsync()"), "the process outlives onReceive")
 	assert.ok(BUBBLES.includes("PARTIAL_WAKE_LOCK"), "and the phone stays up for the POST")
 	assert.ok(BUBBLES.includes("execute {"), "off the main thread")
-	assert.ok(WAKE.includes("external fun seen("), "Wake.kt declares the door")
+	// Whether `Wake.kt` actually declares that door, and with what shape, is
+	// pinned once — in the JNI cell at the foot of this file.
 	// An empty extra is nothing to do, never a crash.
 	assert.ok(BUBBLES.includes("isNullOrEmpty()"), "empty extras say nothing")
 })
@@ -348,7 +351,7 @@ test("a reply's words reach the core, and a failure is never swallowed", () => {
 		STRINGS.includes('name="notice_reply_failed"'),
 		"and the title is a resource",
 	)
-	assert.ok(WAKE.includes("external fun reply("), "Wake.kt declares the door")
+	// The door's own name and shape live in the JNI cell at the foot.
 })
 
 test("a reply finishes its bubble, and the header with it", () => {
@@ -370,12 +373,8 @@ test("a reply finishes its bubble, and the header with it", () => {
 		(NOTICES.match(/putExtra\(EXTRA_NODE/g) || []).length >= 2,
 		"the reply intent carries it beside the read's",
 	)
-	assert.ok(
-		WAKE.includes(
-			"external fun reply(data: String, bubble: String, node: String, text: String)",
-		),
-		"Wake.reply takes the node, in the same order",
-	)
+	// `Wake.reply`'s own four arguments are pinned once in the JNI cell below;
+	// the receiver still hands it the node it read, in that order.
 	assert.ok(
 		BUBBLES.includes("Wake.reply(app.dataDir.absolutePath, bubble, node, text)"),
 		"and the receiver hands it the node it read",
@@ -428,4 +427,86 @@ test("a row the shade refuses cannot take the whole wake with it", () => {
 	// The speakers still come from the record, and a line with nobody named is
 	// the null person androidx accepts *inside* a message.
 	assert.ok(NOTICES.includes('word(line, "who")'), "a line's speaker is the record's")
+})
+
+test("the JNI doors are one list, and Wake.kt is where it is written", () => {
+	// The wake contract has three spellings — the Kotlin `external fun`s, the
+	// `Java_dev_talebox_app_Wake_*` exports in `wake.rs`, and the proguard keep
+	// rule — and no compiler on this box reads any of them. Kotlin is the one
+	// home: its package and object name fix the symbol prefix, and its declared
+	// doors are the list the other two must match. This is a regex over each
+	// `external fun`'s parameter list, not a Kotlin parser: those names and
+	// shapes are all the JNI symbol needs.
+	const pkg = WAKE.match(/^\s*package\s+([\w.]+)/m)
+	assert.ok(pkg, "Wake.kt names a package")
+	assert.equal(pkg[1], "dev.talebox.app", "…and it is the symbol's prefix")
+	assert.match(
+		WAKE,
+		/\bobject\s+Wake\b/,
+		"the object is Wake, so the symbol is Java_dev_talebox_app_Wake_*",
+	)
+
+	// Each door: its name, its Kotlin argument types in order, its return.
+	// `@JvmStatic` and the whitespace around a parameter are ignored.
+	const doors = []
+	for (const m of WAKE.matchAll(
+		/external\s+fun\s+(\w+)\s*\(([^)]*)\)(?:\s*:\s*(\w+))?/g,
+	)) {
+		const args = m[2]
+			.split(",")
+			.map((p) => p.trim())
+			.filter(Boolean)
+			.map((p) => p.slice(p.indexOf(":") + 1).trim().match(/^\w+/)[0])
+		doors.push({ name: m[1], args, ret: m[3] || "Unit" })
+	}
+	assert.ok(doors.length > 0, "Wake.kt declares at least one door")
+
+	const prefix = "Java_dev_talebox_app_Wake_"
+	// wake.rs explains a door's chosen parameter name in a `//` comment *inside*
+	// the declaration (Reply's `words`), and that prose carries parens and
+	// commas of its own — strip line comments before reading the signatures.
+	const RUST = WAKE_RS.replace(/\/\/[^\n]*/g, "")
+	for (const door of doors) {
+		const symbol = `${prefix}${door.name}`
+		const fn = RUST.match(
+			new RegExp(`fn\\s+${symbol}\\b[^(]*\\(([^)]*)\\)([^{;]*)`),
+		)
+		assert.ok(fn, `wake.rs exports ${symbol}`)
+		const params = fn[1]
+			.split(",")
+			.map((p) => p.trim())
+			.filter(Boolean)
+		assert.equal(
+			params.length,
+			door.args.length + 2,
+			`${symbol}: JNIEnv and JClass, then Kotlin's args`,
+		)
+		// The JNI return: a Kotlin `String` crosses as a `jstring`, `Unit`
+		// as nothing at all.
+		const ret = /->\s*(\w+)/.exec(fn[2])
+		const want = door.ret === "String" ? "jstring" : "()"
+		assert.equal(
+			ret ? ret[1] : "()",
+			want,
+			`${symbol}: Kotlin ${door.ret} is Rust ${want}`,
+		)
+	}
+
+	// An export Wake.kt doesn't declare is a door nothing rings — the symbol a
+	// rename leaves behind, invisible until a real phone tries the first push.
+	const exported = [
+		...RUST.matchAll(/\bfn\s+(Java_dev_talebox_app_Wake_\w+)/g),
+	].map((m) => m[1])
+	assert.deepEqual(
+		exported.sort(),
+		doors.map((d) => prefix + d.name).sort(),
+		"wake.rs exports exactly the doors Wake.kt declares",
+	)
+
+	// The third spelling: a class or method the shrinker renames is a symbol
+	// the .so doesn't answer either.
+	assert.ok(
+		PROGUARD.includes("dev.talebox.app.Wake"),
+		"proguard keeps dev.talebox.app.Wake",
+	)
 })

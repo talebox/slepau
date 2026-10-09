@@ -56,6 +56,7 @@ pub mod sweep;
 pub(crate) mod test_env;
 pub mod told;
 pub mod when;
+pub mod witness;
 
 /// `LANLI_<NAME>`, else `<NAME>` — [`common::conf::Conf`]'s rule.
 pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name) }

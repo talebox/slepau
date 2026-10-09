@@ -46,6 +46,29 @@ showing on the lock screen through the FileProvider content URI — which is
 the one thing that may simply not render if SystemUI will not read the grant,
 and the fallback is a line with no image rather than a broken one.
 
+**The sender's face (2026-10-09).** A conversation bubble now wears **one**
+face — the sender's — instead of the letter chip Android invents for a
+`Person` with no icon, and no second app glyph stands beside it (the status
+bar's `ic_notice` mark is unchanged). What a desk asserts is the shape: every
+`Person` carries an icon from the record's `face` or the bundled
+`res/drawable/ic_face.xml`, the style's user person is the record's own `who`,
+and the Kotlin dials no URL (`app/src/doorbell.test.js`). A phone owes:
+
+- **With a room whose speaker has a profile picture**: pull the shade down and
+look at the chat bubble's one face — it is the speaker's photo, not a letter
+chip. **Tap nothing else and look beside it**: no second app glyph stands next
+to the face (the status bar's `ic_notice` mark is the only other mark).
+- **With a speaker who has no picture** (or a box that would not answer the
+roster): the same bubble wears our neutral avatar — the same one every time,
+and readable in both light and dark mode.
+- **Tap the bubble to expand it**: every tail line wears **its own sender's**
+face — the photo where that sender has one, the default where not — never one
+face for the whole room.
+- A speaker's photo rides the **same FileProvider content URI** an image does;
+if faces render blank while message images render, the grant is the suspect,
+and a picture that would not load is a line with the default face rather than a
+broken one.
+
 **Reading a room from its bubble (2026-10-08).** A room's bubble now carries
 one action, `Mark as read` (`@string/notice_read`, `res/drawable/ic_read.xml`),
 and what a desk asserts is the shape — the action on a room's bubble and never

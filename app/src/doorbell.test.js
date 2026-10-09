@@ -32,6 +32,9 @@ const PATHS = read("../src-tauri/gen/android/app/src/main/res/xml/file_paths.xml
 const IC_REPLY = read(
 	"../src-tauri/gen/android/app/src/main/res/drawable/ic_reply.xml",
 )
+const IC_FACE = read(
+	"../src-tauri/gen/android/app/src/main/res/drawable/ic_face.xml",
+)
 
 test("the doorbell is the service the connector binds", () => {
 	// `InternalPushServiceConnection` binds by intent — the action below,
@@ -146,6 +149,52 @@ test("a chat bubble expands into the room's own conversation", () => {
 	assert.ok(NOTICES.includes("setGroup("), "and every kind stands in one")
 	assert.ok(NOTICES.includes("setGroupSummary(true)"), "the chats have a header")
 	assert.ok(NOTICES.includes('optBoolean("summary"'), "which the core decides")
+})
+
+test("a conversation bubble wears the sender's face, or our own default", () => {
+	// The record carries the sender's picture on this disk (`notify::Notice::face`
+	// and `notify::Bubble::face`); the Kotlin turns it into the same content URI
+	// an image rides, and falls back to the bundled neutral avatar. **Every
+	// `Person` here wears one**: an iconless person is the letter chip Android
+	// invents, which is the ugly thing this change removes.
+	assert.ok(
+		NOTICES.includes("androidx.core.graphics.drawable.IconCompat"),
+		"a face is an IconCompat",
+	)
+	assert.ok(
+		NOTICES.includes("IconCompat.createWithContentUri(picture(context,"),
+		"the sender's own picture, off the local disk",
+	)
+	assert.ok(
+		NOTICES.includes("IconCompat.createWithResource(context, R.drawable.ic_face)"),
+		"or our bundled default",
+	)
+	// **The bubble's one face is its speaker's, in the header**: the style's
+	// user person is the record's own `who`, falling back to the app's name only
+	// when it named nobody (androidx refuses an empty one).
+	assert.ok(NOTICES.includes("NotificationCompat.MessagingStyle("), "the style")
+	assert.ok(NOTICES.includes('word(row, "who")'), "the header names the speaker")
+	assert.ok(NOTICES.includes('word(row, "face")'), "and wears the speaker's face")
+	// Each tail line keeps its own sender and its own face.
+	assert.ok(NOTICES.includes('word(line, "who")'), "a line's speaker is the record's")
+	assert.ok(NOTICES.includes('word(line, "face")'), "and so is its face")
+	// **No iconless `Person` is left** — not one `setName(...)` chain without a
+	// `setIcon` beside it, and no nameless builder at all.
+	const iconless = NOTICES.match(
+		/Person\.Builder\(\)\.setName\([^)]*\)\.build\(\)/g,
+	) || []
+	assert.equal(iconless.length, 0, "every Person wears a face")
+	// The face never becomes a URL dialled from this side of the door.
+	assert.ok(!/https?:\/\//.test(NOTICES), "a path, not a URL")
+	// The default is an avatar of ours, not the flat-white status-icon shape:
+	// it keeps a real colour, and the system does not mask and tint it.
+	assert.ok(IC_FACE.includes("<vector"), "ic_face is a vector")
+	assert.ok(IC_FACE.includes('android:width="24dp"'), "24dp, like ic_notice")
+	assert.ok(
+		/android:fillColor="#(?!FFFFFFFF)[0-9A-Fa-f]{8}"/.test(IC_FACE),
+		"a real fill colour, not the status icons' flat white",
+	)
+	assert.ok(!IC_FACE.includes("android:tint"), "an avatar keeps its colour")
 })
 
 test("a picture comes off the local disk, never a fetch here", () => {

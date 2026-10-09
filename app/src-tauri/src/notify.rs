@@ -307,6 +307,11 @@ pub struct Bubble {
 	/// **Where the picture's bytes are on this device**, when we hold them —
 	/// the record's `image`. `None` shows no picture.
 	pub image: Option<String>,
+	/// **Where that line's sender's picture is on this device**, when the wake
+	/// found one ([`tails`]) — a local file path for the FileProvider, exactly
+	/// like [`Bubble::image`]. `None` shows no picture, and the phone falls
+	/// back to its bundled default face (`Notices.kt::conversation`).
+	pub face: Option<String>,
 }
 
 /// A composed sentence, on its way to whoever delivers.
@@ -347,6 +352,11 @@ pub struct Notice {
 	/// The speaker the bubble is "from" — the last message's name, for the
 	/// notification's person. `None` for every other row.
 	pub who: Option<String>,
+	/// **The bubble's own speaker's picture on this device** ([`Notice::who`]):
+	/// the newest tail line's `face`, and a local path like [`Bubble::face`].
+	/// `None` for every other row, and for a speaker whose picture the wake
+	/// could not find — the phone falls back to its bundled default face.
+	pub face: Option<String>,
 	/// **A group summary**, not a sentence of its own: the header a chat group
 	/// collapses to (`Notices.kt` `setGroupSummary`). Never a buzz.
 	pub summary: bool,
@@ -421,6 +431,7 @@ fn compose(kind: Kind, items: &[Item]) -> Vec<Notice> {
 		node: None,
 		room: None,
 		who: None,
+		face: None,
 		summary: false,
 		tail: Vec::new(),
 	}]
@@ -468,6 +479,7 @@ fn chat_summary(items: &[Item]) -> Notice {
 		node: None,
 		room: None,
 		who: None,
+		face: None,
 		summary: true,
 		tail: Vec::new(),
 	}
@@ -501,6 +513,10 @@ fn chat_notice(item: &Item) -> Notice {
 	// field a `Mark as read` action needs, and `None` — no action — for a room
 	// whose row said no node.
 	let node = item.tail.last().and_then(|line| line.node.clone());
+	// **The bubble's own speaker's face**: the newest line's picture, which
+	// [`tails`] looked up from the family's roster. `None` — the phone's
+	// bundled default — for a room whose speaker has no picture.
+	let face = item.tail.last().and_then(|line| line.face.clone());
 	Notice {
 		kind: Kind::Chats,
 		id: chat_id(chat_room(&item.key)),
@@ -515,6 +531,7 @@ fn chat_notice(item: &Item) -> Notice {
 		// title either — the tail's own speakers carry the bubble.
 		room: item.named.then(|| item.what.clone()),
 		who: item.who.clone(),
+		face,
 		summary: false,
 		tail: item.tail.clone(),
 	}
@@ -560,6 +577,7 @@ impl Notice {
 			node: None,
 			room: None,
 			who: None,
+			face: None,
 			summary: false,
 			tail: Vec::new(),
 		}
@@ -580,6 +598,7 @@ impl Notice {
 			node: None,
 			room: None,
 			who: None,
+			face: None,
 			summary: true,
 			tail: Vec::new(),
 		}
@@ -603,6 +622,7 @@ impl Notice {
 			"node": self.node,
 			"room": self.room,
 			"who": self.who,
+			"face": self.face,
 			"summary": self.summary,
 			"tail": self
 				.tail
@@ -613,6 +633,7 @@ impl Notice {
 						"text": line.text,
 						"at": line.at,
 						"image": line.image,
+						"face": line.face,
 					})
 				})
 				.collect::<Vec<_>>(),
@@ -1374,6 +1395,12 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
 		return items;
 	};
+	// **The family's faces, once per wake** ([`roster`]): a rising room's bubble
+	// can then wear its speaker's own picture. It is fetched only where there is
+	// a rising room to spend it on, and a roster that doesn't answer is no
+	// roster — every face falls back to the bundled default, and nothing is said
+	// (failures say nothing, ever).
+	let photos = roster(shell).await;
 	let mut out = Vec::with_capacity(items.len());
 	for (n, mut item) in items.into_iter().enumerate() {
 		if n >= TAIL_ROOMS {
@@ -1397,12 +1424,75 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 					let id = shot.media.clone().unwrap_or_default();
 					shot.image = picture(shell, &id).await;
 				}
+				// **The room's speaker's own face** (`Summary::last.name`): every
+				// line of theirs the tail drew wears it, and it costs at most one
+				// picture fetch per room — the same bound the tail's own picture
+				// keeps. A speaker the roster doesn't name, or a picture that
+				// answers nothing, gets no face: the bundled default, never a
+				// broken one.
+				let who = item.who.clone();
+				if item.tail.iter().any(|line| Some(&line.who) == who.as_ref()) {
+					let face = match who.as_deref().and_then(|w| photos.get(w)) {
+						Some(id) => picture(shell, id).await,
+						None => None,
+					};
+					if let Some(face) = face {
+						for line in item.tail.iter_mut() {
+							if Some(&line.who) == who.as_ref() {
+								line.face = Some(face.clone());
+							}
+						}
+					}
+				}
 			},
 			_ => info!("Doorbell: no tail for a room that rose."),
 		}
 		out.push(item);
 	}
 	out
+}
+
+/// **The family's faces**, off the member-tier doc
+/// (`slepau/auth/src/ends/fed.rs::get_doc`): every member's `user` and their
+/// `photo`'s media id (`stats::Person`), which [`tails`] looks a room's speaker
+/// up in. A failure or another shape is no roster — an empty map — and every
+/// face falls back to the bundled default; nothing is said (failures say
+/// nothing, ever).
+async fn roster(shell: &Arc<Shell>) -> HashMap<String, String> {
+	let Ok(reply) = crate::http::fetch_bytes(
+		shell,
+		reqwest::Method::GET,
+		"/auth/fed",
+		Vec::new(),
+		Vec::new(),
+	)
+	.await
+	else {
+		return HashMap::new();
+	};
+	faces(&reply.body)
+}
+
+/// A `/auth/fed` answer's `members` as `user -> photo id` ([`roster`]): a
+/// member with no `photo` — or a body that isn't this shape — names no face.
+fn faces(body: &[u8]) -> HashMap<String, String> {
+	let Ok(view) = serde_json::from_slice::<Value>(body) else {
+		return HashMap::new();
+	};
+	view
+		.get("members")
+		.and_then(Value::as_array)
+		.map(|members| {
+			members
+				.iter()
+				.filter_map(|person| {
+					let user = person.get("user").and_then(Value::as_str)?;
+					let photo = person.get("photo").and_then(Value::as_str)?;
+					Some((user.to_owned(), photo.to_owned()))
+				})
+				.collect()
+		})
+		.unwrap_or_default()
 }
 
 /// **What a room's tail fetch asks the box** (`conversations/<id>`): a room
@@ -1488,6 +1578,7 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 					.map(str::to_owned),
 				media,
 				image: None,
+				face: None,
 			})
 		})
 		.collect()
@@ -1706,6 +1797,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 				node,
 				media: None,
 				image: None,
+				face: None,
 			})
 			.into_iter()
 			.collect(),
@@ -2170,6 +2262,14 @@ mod tests {
 		// about it to mark read, and a field that meant something for one kind
 		// and nothing for the rest would be a field a reader has to guess at.
 		assert_eq!(printed["node"], Value::Null);
+		// **…and no face either**: there is no speaker to be a face of, and the
+		// phone falls back to its own bundled default. The field is the record's
+		// even when it is null — a missing key reads the same as a null one.
+		assert!(
+			printed.get("face").is_some(),
+			"the record carries the field"
+		);
+		assert_eq!(printed["face"], Value::Null);
 		assert_eq!(printed["tail"], serde_json::json!([]));
 	}
 
@@ -2650,17 +2750,31 @@ mod tests {
 		assert_eq!(printed["node"], NODE);
 		assert_eq!(printed["room"], "Groceries");
 		assert_eq!(printed["who"], "anna");
+		// **The row's own preview names no picture**: the wake found none for
+		// this speaker, so the bubble and its one line carry `null` and the
+		// phone draws its bundled default face. The keys are the record's all the
+		// same: a missing one reads exactly like a null one.
+		assert!(
+			printed.get("face").is_some(),
+			"the record carries the field"
+		);
+		assert_eq!(printed["face"], Value::Null);
 		assert_eq!(printed["summary"], false);
 		// The row's own newest line seeds the tail, so even a room whose tail
 		// was not fetched has a `MessagingStyle` with something in it.
 		assert_eq!(printed["tail"].as_array().unwrap().len(), 1);
 		assert_eq!(printed["tail"][0]["who"], "anna");
 		assert_eq!(printed["tail"][0]["text"], LINE);
+		assert!(
+			printed["tail"][0].get("face").is_some(),
+			"each line carries it"
+		);
+		assert_eq!(printed["tail"][0]["face"], Value::Null);
 	}
 
 	/// **A bubble carries the room's tail** (`Notices.kt` folds it into a
-	/// `MessagingStyle`): each line's speaker, words, stamp and picture — and the
-	/// working `media` field never reaches the record.
+	/// `MessagingStyle`): each line's speaker, words, stamp, picture and face —
+	/// and the working `media` field never reaches the record.
 	#[test]
 	fn a_chat_record_carries_the_rooms_tail() {
 		let mut item = chat("c", "Groceries", "anna", &["me", "anna"]);
@@ -2672,6 +2786,7 @@ mod tests {
 				node: Some("kajad_dokot".to_owned()),
 				media: None,
 				image: None,
+				face: None,
 			},
 			Bubble {
 				who: "milo".to_owned(),
@@ -2680,18 +2795,27 @@ mod tests {
 				node: Some("bafab_zumiv".to_owned()),
 				media: Some("kajad_dokot".to_owned()),
 				image: Some("/blobs/x.bin".to_owned()),
+				face: Some("/blobs/face.bin".to_owned()),
 			},
 		];
 		let printed = chat_notice(&item).record();
 		assert_eq!(printed["tail"][0]["who"], "anna");
 		assert_eq!(printed["tail"][0]["text"], "did you get the milk?");
+		assert_eq!(printed["tail"][0]["face"], Value::Null, "anna has no face");
 		assert_eq!(printed["tail"][1]["at"], 6);
 		assert_eq!(printed["tail"][1]["image"], "/blobs/x.bin");
+		assert_eq!(
+			printed["tail"][1]["face"], "/blobs/face.bin",
+			"a line's own face is the record's, like its image"
+		);
 		assert!(printed["tail"][1].get("media").is_none());
 		// The working `node` never reaches a line either — it rides the record's
 		// own top-level field, and it is the **newest** line's.
 		assert!(printed["tail"][0].get("node").is_none());
 		assert_eq!(printed["node"], "bafab_zumiv");
+		// **The bubble's own face is its speaker's**: the newest line's, and the
+		// header `Notices.kt::conversation` gives the user person.
+		assert_eq!(printed["face"], "/blobs/face.bin");
 	}
 
 	/// **The tail is the room's last few lines** (`docs/notifications.md`,
@@ -2866,8 +2990,14 @@ mod tests {
 		assert_eq!(printed["path"], "");
 		assert_eq!(printed["room"], Value::Null);
 		assert_eq!(printed["who"], Value::Null);
-		// A bubble coming down carries nothing new, so there is nothing to mark.
+		// A bubble coming down carries nothing new, so there is nothing to mark
+		// and no face to show — but both fields are still the record's.
 		assert_eq!(printed["node"], Value::Null);
+		assert!(
+			printed.get("face").is_some(),
+			"the record carries the field"
+		);
+		assert_eq!(printed["face"], Value::Null);
 		assert_eq!(printed["tail"], serde_json::json!([]));
 		assert_eq!(printed["clear"], true);
 		assert_eq!(printed["alert"], false);
@@ -2893,6 +3023,44 @@ mod tests {
 		assert_eq!(rooms[1].record()["node"], Value::Null, "a header is no room");
 		assert_eq!(Notice::clearing("c").record()["node"], Value::Null);
 		assert_eq!(Notice::clearing_summary().record()["node"], Value::Null);
+		// A face belongs to a room's speaker, so it appears where the node does
+		// and nowhere else: a header and a clear fall back to the phone's
+		// bundled default.
+		for printed in [
+			rooms[1].record(),
+			Notice::clearing("c").record(),
+			Notice::clearing_summary().record(),
+		] {
+			assert!(
+				printed.get("face").is_some(),
+				"the record carries the field"
+			);
+			assert_eq!(printed["face"], Value::Null, "no room, no face");
+		}
+	}
+
+	/// **The roster names a face or none** ([`faces`], [`roster`]): a `/auth/fed`
+	/// answer's `members` become `user -> photo id` for the speakers a bubble may
+	/// wear, and a member with no photo — or a body that isn't this shape at all —
+	/// names nobody, so the phone draws its bundled default rather than a broken
+	/// face.
+	#[test]
+	fn the_roster_names_a_face_or_none() {
+		let body = serde_json::json!({
+			"members": [
+				{"user": "anna", "photo": "kajad_dokot"},
+				{"user": "milo"},
+				{"user": "lyra", "photo": Value::Null},
+			]
+		})
+		.to_string();
+		let roster = faces(body.as_bytes());
+		assert_eq!(roster.get("anna").map(String::as_str), Some("kajad_dokot"));
+		assert_eq!(roster.get("milo"), None, "no photo, no face");
+		assert_eq!(roster.get("lyra"), None, "an explicit null is no photo");
+		// A body that isn't the roster, or isn't json at all, is no roster.
+		assert!(faces(br#"{"people": []}"#).is_empty());
+		assert!(faces(b"not json").is_empty());
 	}
 
 	/// **A withdrawal is not speaking, and no platform gates it**

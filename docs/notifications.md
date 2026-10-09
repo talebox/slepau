@@ -319,9 +319,9 @@ uses only its sentence — the richness below is the phone's.
   "alert": true, "clear": false,
   "group": "talebox:chats",
   "node": "babab_dabab",
-  "room": "Groceries", "who": "anna", "summary": false,
+  "room": "Groceries", "who": "anna", "face": null, "summary": false,
   "tail": [
-    {"who": "anna", "text": "did you get the milk?", "at": 1700000000, "image": null}
+    {"who": "anna", "text": "did you get the milk?", "at": 1700000000, "image": null, "face": null}
   ]
 }
 ```
@@ -363,6 +363,17 @@ uses only its sentence — the richness below is the phone's.
   it into a content URI. **No word or URL is built in Kotlin**, and the lock
   screen is where the member's own privacy setting, not ours, decides whether
   a picture shows.
+- **`face` is the sender's own picture, when the wake found one.** `Notice::face`
+  is the bubble's own speaker's (`Notice::who`) — the conversation's header
+  `Person` — and `Bubble::face` is each tail line's sender's. Both are local file
+  paths like `image` (`notify::picture`), turned into a content URI by the
+  poster, and both are `null` when the wake found no picture. The wake looks a
+  speaker up in the family's roster (`GET /auth/fed`, `notify::roster`/
+  `notify::faces`): a speaker with no photo, or a roster that answers nothing,
+  leaves `null`, and the phone draws its own bundled neutral default
+  (`res/drawable/ic_face.xml`) — **never Android's letter chip, and never a
+  second app glyph beside the face**. The group summary and every non-chat row
+  carry none.
 
 ### The wake's extra fetch — bounded twice
 
@@ -381,7 +392,10 @@ Nothing bubbles → no request; the app is in front → no request (the look is
 hushed, and nobody reads it). A failed read leaves the bubble its sentence and
 nothing more: failures say nothing, ever. One picture is fetched per room — the
 newest the tail carries — because that is the picture a collapsed bubble and a
-lock screen show.
+lock screen show. **The family's faces** (`GET /auth/fed`, `notify::roster`)
+ride the same wake: one request, only where a room is rising, and at most one
+picture per room for the speaker's own face — a roster that doesn't answer is no
+roster, and every face falls back to the bundled default.
 
 ### Channels — deferred, and why
 

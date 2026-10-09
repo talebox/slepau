@@ -374,6 +374,13 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 		.install_default()
 		.ok();
 
+	// **The household's marks, off this phone's own disk** ([`crate::marks`]):
+	// the wake has no webview to ask, so the cache the app wrote when the page
+	// handed its roster over is the only answer a line's sender can wear where
+	// there is no picture. Read before the shell takes `data`; a missing or
+	// unreadable cache answers nothing and is said once by
+	// [`crate::notify::tails`].
+	let marks = crate::marks::read(&data);
 	let (shell, ours) = match crate::core::live() {
 		Some(shell) => (shell, false),
 		None => (Arc::new(Shell::open(data)), true),
@@ -433,7 +440,7 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	let risen = if in_front {
 		rooms.risen
 	} else {
-		crate::notify::tails(&shell, rooms.risen).await
+		crate::notify::tails(&shell, rooms.risen, &marks).await
 	};
 	// **The withdrawal comes before the rise**, and it must: a pass that rises
 	// one room and withdraws another would otherwise deliver the summary's

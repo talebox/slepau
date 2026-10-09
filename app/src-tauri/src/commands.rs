@@ -3,7 +3,7 @@
 //! Everything here is deliberately small: the bridge in `app/src/bridge.js`
 //! is the only caller, and it does no thinking of its own.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use client::{
@@ -17,6 +17,7 @@ use tauri::{AppHandle, Runtime, State};
 use crate::{
 	core::{self, FamilyEntry, FamilyInfo, Pending, Shell},
 	http::{self, HttpReply, HttpRequest, NO_FAMILY},
+	marks::Mark,
 };
 
 /// The family this shell holds: its key, its name, its first box, and
@@ -72,6 +73,25 @@ pub fn logout(shell: State<'_, Arc<Shell>>) -> FamilyInfo {
 		handle.set_token(None);
 	}
 	shell.family_info()
+}
+
+/// **The household's marks, handed over by the webview.** The one thing this
+/// shell cannot work out for itself: what a name looks like is a rule the web
+/// owns (`web/common/utils/identity.js`), and a wake is headless — no window,
+/// no page — so the answer has to be on disk before a knock arrives. The
+/// webview sends every name it has drawn, keyed by the exact name the record
+/// will carry; the cache is [`crate::marks`]'s, beside `push.json`.
+///
+/// The write is the whole contract and it never half-succeeds
+/// (`client::family::store::write_atomic`): a cache that cannot be written is
+/// an error the page may log, and an unreadable cache costs a face, never a
+/// notification.
+#[tauri::command]
+pub fn marks(shell: State<'_, Arc<Shell>>, entries: HashMap<String, Mark>) -> Result<(), String> {
+	let count = entries.len();
+	crate::marks::write(shell.data(), &entries)?;
+	debug!("The webview handed over {count} mark(s) to cache.");
+	Ok(())
 }
 
 /// The webview's `console.*` (and its uncaught errors), printed by the core.

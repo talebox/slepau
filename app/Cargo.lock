@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -2566,7 +2566,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "notci"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "regex",
  "serde",
@@ -4083,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "talebox-app"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "base64 0.23.1",
  "client",

@@ -802,10 +802,10 @@ pub fn not_newer(channel: &str, shipped: &str, asked: &str) -> PoolError {
 	match version_cmp(asked, shipped) {
 		Ordering::Equal => PoolError::Refused(format!(
 			"'{channel}' already ships {shipped} — that is the version at the head, not \
-			 one behind it, and a release needs a new one. Bump \
-			 `workspace.package.version` in Cargo.toml (`scripts/release.nu` builds every \
-			 artifact from it) and publish again. `release rollback` is what moves a \
-			 channel back."
+			 one behind it, and a release needs a new one. Bump the version in Cargo.toml \
+			 *and* app/Cargo.toml (the head builds from the first, the APK's versionCode \
+			 and the shell's own version from the second) and publish again. \
+			 `release rollback` is what moves a channel back."
 		)),
 		_ => PoolError::Refused(format!(
 			"'{channel}' already ships {shipped}, and {asked} is not newer. Publish it with \

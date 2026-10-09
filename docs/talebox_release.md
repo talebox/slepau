@@ -302,9 +302,13 @@ itself. Every one of them is `scripts/release.nu`, run from the repo root
 with nushell:
 
 ```sh
-# 1. The version. `[workspace.package] version` in Cargo.toml is the one
-#    number every artifact is built from — binary, web bundle, APK
-#    versionCode, package — so bumping it there is the whole bump.
+# 1. The version. One number, two homes: `[workspace.package] version` in
+#    Cargo.toml — the channel head, the node binary, the web bundle and the
+#    pacman package — and in app/Cargo.toml — the shell's own version (what
+#    the app reports and `check_update` compares against the head) and the
+#    APK's `versionCode`/`versionName` (`scripts/app.nu` derives them from it).
+#    Bump both to the same number; `agent guards` refuses a tree where they
+#    differ.
 
 # 2. What would go out. Builds nothing, and prints the `--artifact` rows the
 #    publish below would sign, the features per triple, and where the seed
@@ -348,8 +352,9 @@ sends anything:
   `TALEBOX_UPDATE=stable` in its unit) and restart it.
 
 `release publish` refuses a version that is not newer than the head, and the
-version already at the head is not a rollback whatever the flag says: bump
-Cargo.toml. Shipping an *older* version on purpose is `release publish
+version already at the head is not a rollback whatever the flag says: bump the
+version in Cargo.toml *and* app/Cargo.toml. Shipping an *older* version on
+purpose is `release publish
 --rollback --version <older>`, or `release rollback` to point the head at the
 build before the one it names now — which prints the version and sequence it
 landed on.

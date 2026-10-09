@@ -26,7 +26,7 @@ can't. Most edits stop at the first two rows.
 | `agent fmt` | formatting drift (the nightly `rustfmt.toml`) | always |
 | `agent check --warnings` | type errors **and** warnings | always |
 | `agent test <crate>` | the crate's own tests | the crate you touched |
-| `agent guards` | raw `.read()/.write()/.lock().unwrap()` sites (`scripts/gates/guard_scan.py`); a conflict marker left in a tracked file (`scripts/gates/conflict_scan.py`); an unresolved doc citation or undated `Status:` banner, and a fenced code block teaching a banned guard shape (`scripts/gates/doc_cites.py`); a `.nu` that does not parse (`scripts/gates/nu_parse.py`) | any lock work; every merge; any doc, readme or script edit |
+| `agent guards` | raw `.read()/.write()/.lock().unwrap()` sites (`scripts/gates/guard_scan.py`); a conflict marker left in a tracked file (`scripts/gates/conflict_scan.py`); an unresolved doc citation or undated `Status:` banner, and a fenced code block teaching a banned guard shape (`scripts/gates/doc_cites.py`); a `.nu` that does not parse (`scripts/gates/nu_parse.py`); the release's two version homes disagreeing — `Cargo.toml` vs `app/Cargo.toml` (`scripts/gates/version_scan.py`) | any lock work; every merge; any doc, readme or script edit; a version bump |
 | `agent nginx` | routing table vs rendered config | `config/routes.toml`, nginx parts |
 | `agent atlas check` | `docs/ui/atlas.md` vs a fresh render of routes, stores and links | routes, stores or links changed |
 | `test matrix` | the engine's floors, in-process (~11 s) | wire, placement, fold work |

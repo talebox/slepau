@@ -1,0 +1,21 @@
+# tavla in production, standalone. The one binary uses config/talebox/prod.toml.
+# Its spine and its transcripts are `<home>/tavla.spine.redb` and `<home>/tavla/`,
+# derived from the box's home (`common::home`, docs/data_dir.md).
+
+SOCKET="0.0.0.0:4008"
+
+# **The model endpoints are not configuration any more.** Which row answers
+# which job is the keeper's own Models list (`common::models::ask`,
+# `config/knobs.toml`); the old `UPSTREAM_URL`/`IMAGE_GEN_URL` spellings are
+# read by nothing. Drawing is a row in that list, bound under Drawing, and the
+# images land in kurji as the user's records.
+KURJI_SOCKET="0.0.0.0:4003"
+
+# Where lanli listens — review_filing's read half; accepted ops run
+# through kurji with the asking user's own token.
+LANLI_SOCKET="0.0.0.0:4009"
+
+# Tools the model sees. Unset means every tool except `execute` — a remote
+# shell has to be named here AND asked for by an admin's token to exist.
+# (review_filing is a default tool: the user's own rights, on their say-so.)
+#TOOL_WHITELIST="get_current_time,calculate_expression,weather,web_search,gen_image,gen_chart,review_filing"

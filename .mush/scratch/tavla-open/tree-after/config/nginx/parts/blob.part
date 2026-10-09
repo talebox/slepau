@@ -1,0 +1,44 @@
+# The blob plane: `[front].blob` / `holds` / `claim` in config/routes.toml,
+# answered by the node itself (slepau/talebox/src/blob.rs).
+#
+# An nginx lane in front of a node is a TLS terminator on this plane and
+# nothing else. The design's whole point is that **blobs never flow through
+# a middleman**: a peer that can reach the node pulls from the node, and
+# this door only exists for the peers that can't reach it any other way.
+# Which makes every buffering default a decision to be made on purpose
+# rather than inherited:
+#
+#   proxy_buffering off
+#     nginx's default reads the whole upstream response into memory and
+#     then spills it to a temp file. On a family box that temp file lands
+#     on the same disk the pool lives on, so every blob relayed through
+#     this door would be written a second time — the middleman we refused,
+#     wearing a proxy's hat. Stream it instead; there is nothing here to
+#     buffer *for*, since the only client is another node writing the bytes
+#     straight to its own store.
+#
+#   proxy_max_temp_file_size 0
+#     Belt and braces, and the line somebody will read the day buffering
+#     comes back on: never a temp file. With buffering off it is already
+#     moot, which is exactly why it is cheap to leave as the second lock.
+#
+#   proxy_read_timeout / proxy_send_timeout
+#     One blob may be as large as `blob::BLOB_MAX_BYTES` (128 MiB — a
+#     release artifact, not a photo), and the puller allows itself
+#     `blob::EXCHANGE_SECS` (300s) for the whole exchange. nginx's 60s
+#     default would make the door the thing that gives up first, and a
+#     relayed pull that dies at 60s looks to the holder like a source that
+#     lied about holding the blob. Match the node.
+#
+#   client_max_body_size
+#     Requests on this plane are a GET with no body and a claim of a few
+#     hundred bytes. Nothing is ever *uploaded* here — a claim names a
+#     source and the receiver pulls. 1m is nginx's own default, written
+#     down so nobody widens it later believing blobs arrive this way.
+proxy_buffering off;
+proxy_max_temp_file_size 0;
+proxy_read_timeout 300s;
+proxy_send_timeout 300s;
+client_max_body_size 1m;
+
+include sites/slepau.part;

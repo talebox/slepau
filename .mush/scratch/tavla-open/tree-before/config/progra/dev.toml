@@ -1,0 +1,8 @@
+# progra's dev lane (`dev service progra`). The one binary reads the same
+# names with the PROGRA_ prefix once progra is wired in.
+SOCKET="0.0.0.0:4010"
+URL="http://localhost:4010"
+
+# Bundles land in kurji as the pushing user's own kept records —
+# SOCKET from config/kurji/dev.toml is how progra finds it here.
+KURJI_SOCKET="0.0.0.0:4003"

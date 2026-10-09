@@ -1,0 +1,19 @@
+# For compile/debug run usage
+#DB_INIT = "https://chunk.anty.dev"
+
+# **The dev lane's one path row.** A box's filesystem is its home
+# (`pool/src/home.rs::home`): every spine, the pool, the keys, the registries,
+# the log and the gossip spool is this home plus a name, so there is nothing
+# else to say here (docs/data_dir.md). `.tmp/…` is anchored at the repo root
+# by `anchor_dev_paths` (`scripts/env.nu`), which is what stops a process
+# started from a package writing into `slepau/<crate>/.tmp` instead.
+TALEBOX_DATA=".tmp/dev"
+POOL_HOUSEHOLD="home"
+
+# `WEB_DIST`, `WEB_DIST_LOGIN` and `HOSTNAME_AUTH` were here and are gone:
+# nothing read them. A slepau serves no static files — nginx does, from the
+# roots `scripts/nginx.nu` renders, and the one binary does from its own
+# `TALEBOX_WEB_DIST` (slepau/talebox/src/web.rs). `WEB_DIST` had pointed at
+# `web/dist/web`, a Parcel target that has never existed, for long enough
+# to prove it: the audit in slepau/talebox/tests/it/config_audit.rs keeps
+# it from coming back.

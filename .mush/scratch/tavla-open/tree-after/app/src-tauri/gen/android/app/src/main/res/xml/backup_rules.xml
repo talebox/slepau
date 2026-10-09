@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API ≤30 backups. device.key is the phone's identity — a restore onto a
+     second device would have two phones signing as one, which the key forbids.
+     nodes/ holds the token and journals: secret or re-syncable, and a restored
+     journal signed by a cloned key is that same duplicate identity. Exclude
+     paths are literal (no wildcards), so the directory goes as a whole. The
+     plain `node` address rides along — harmless, saves retyping. -->
+<full-backup-content>
+    <exclude domain="file" path="device.key" />
+    <exclude domain="file" path="nodes" />
+</full-backup-content>

@@ -1,0 +1,11 @@
+# The compiler is a fact of the repo, not of the machine (docs/ram.md, T1).
+#
+# Pinned to the nightly this repo was building on when the pin landed. The
+# three feature gates that keep it here — `stmt_expr_attributes` in
+# `common`, `linked_list_remove`/`linked_list_retain` in `samn` — retire in
+# T1's second half, and this channel becomes `stable`. Until then a pinned
+# nightly at least means the same compiler for everyone, and an end to the
+# target/ hemorrhage a moving nightly caused (AGENTS.md, Gotchas).
+[toolchain]
+channel = "nightly-2026-08-22"
+components = ["rustfmt", "clippy"]

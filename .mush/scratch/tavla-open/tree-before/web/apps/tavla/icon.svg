@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+	<!-- Three dots — transparent background -->
+	<circle cx="160" cy="256" r="40" fill="#ffffff"/>
+	<circle cx="256" cy="256" r="40" fill="#ffffff"/>
+	<circle cx="352" cy="256" r="40" fill="#ffffff"/>
+</svg>

@@ -1,0 +1,103 @@
+[workspace]
+members = ["src-tauri"]
+resolver = "2"
+
+# Deliberately *not* a member of the root workspace (which `exclude`s us):
+# otherwise every service's `cargo check` would grow GTK/webkit system deps
+# and mobile targets. We consume `client` by path; the seam is pure Rust.
+[workspace.package]
+version = "0.8.2"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# The client core stays in the root workspace: `conn` brings the websocket
+# + TLS half it keeps behind a feature flag.
+client = { path = "../client", features = ["conn"] }
+# No `tray-icon` here: on Linux it is libayatana-appindicator, which cannot
+# answer a click and publishes its icon as a file path no strict host will
+# resolve (`src-tauri/src/tray/`). src-tauri turns the feature back on for
+# the platforms where it is the right answer.
+tauri = { version = "2" }
+tauri-build = { version = "2", features = [] }
+# The one way in and the one way out that need no status area at all: a
+# second `talebox-app` raises the first instead of opening a second core
+# over the same journal, and `--quit` is how a person stops a hidden app
+# from their launcher (`pkg/talebox.desktop`'s Quit action).
+#
+# `deep-link` is what makes the `talebox://` door work on Linux and Windows:
+# there the OS opens a link by launching a *second* process with the URL as
+# its only argument, so this feature parses the argv the second launch
+# forwards and fires the deep-link event on the instance already running.
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# The tray we speak ourselves on Linux: StatusNotifierItem *and* the
+# com.canonical.dbusmenu half, so a menu exists for hosts that draw one and
+# `Activate` reaches us on hosts that don't (swaybar). Rides the zbus
+# notify-rust already pulls in — no libayatana, no C toolchain.
+ksni = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The one routing table (config/routes.toml), read by src-tauri's build.rs.
+# Same version the root workspace pins, so the two halves of the repo agree.
+toml = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+log = "0.4"
+# Level + style only (`lib.rs`/`headless.rs` call `filter_or` and
+# `write_style_or`, never a `format_timestamp*`): `humantime` would be
+# `jiff`, a ~5 MB rlib nothing in this workspace prints.
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
+# Binary request bodies over the IPC (uploads). Same version the root
+# workspace pins, so the two halves of the repo agree.
+base64 = "0.23"
+# The transport shim behind the bridge's `fetch`. rustls with *ring* (no
+# OpenSSL, no aws-lc-rs and so no cmake) so the Android build stays a
+# cross-compile and not an adventure — and so the app has exactly one crypto
+# provider, the same one `client`'s tokio-rustls picks.
+reqwest = { version = "0.13", default-features = false, features = [
+	"rustls-no-provider",
+	"webpki-roots",
+] }
+rustls = { version = "0.23", default-features = false, features = [
+	"ring",
+	"logging",
+	"tls12",
+	"std",
+] }
+# Called from Rust only — capabilities gate webview→plugin IPC, so none of
+# these grow the ACL. opener: foreign links go to the system browser
+# (`on_navigation` in lib.rs). dialog + fs: downloads — the save sheet
+# (SAF's `content://` on Android) and the write behind it.
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+# The `talebox://pair?r=…&a=…` door: the OS's own scheme handler, per
+# platform, so a shared link opens the app the way a paste configures it.
+# `~2.4`, not `2`: 2.5+ wants tauri ^2.12 and this tree is pinned to 2.11,
+# and a caret would drag the whole Tauri stack up with it.
+tauri-plugin-deep-link = "~2.4"
+# The desktop's bubbles, through whatever notification service the machine
+# already runs. A plain Rust crate and *not* a Tauri plugin on purpose:
+# plugins are reached over the IPC, and the webview is not getting a way to
+# raise notifications — the ACL stays `core:default`. Default features are
+# the pure-Rust zbus path, which the tauri stack already builds; no libdbus,
+# no C toolchain, so the Android cross-compile stays a cross-compile.
+notify-rust = "4"
+# Tests only: the blocking websocket server a cell runs on loopback to give
+# `chat_items` a real secondary wire to read (`core`'s
+# `a_room_that_turned_unread_is_read_off_the_secondary_wire`). No shipped
+# binary links it.
+tungstenite = "0.29"
+
+[profile.release]
+# Thin LTO and no DWARF match the root workspace; the root's 2026-09-25
+# `strip = "symbols"` is not followed yet — the app keeps its symbol table,
+# so frames keep their names and lose only file:line.
+lto = "thin"
+debug = 0
+strip = "debuginfo"
+
+# Not the root workspace's dev profile (`debug = 0` + `strip = "debuginfo"`
+# since 2026-09-25): the app keeps line tables until the owner decides
+# whether it follows.
+[profile.dev]
+debug = "line-tables-only"

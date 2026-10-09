@@ -1,0 +1,310 @@
+[workspace]
+members = [
+	"client",
+	"dacru",
+	"pool",
+	"slepau/auth",
+	"slepau/chunk",
+	"slepau/kurji",
+	"slepau/lanli",
+	"slepau/progra",
+	"slepau/samn",
+	"slepau/talebox",
+	"slepau/tavla",
+	"slepau/vreji",
+	"slepau/lasna",
+	"slepau/zarci",
+	"smuni",
+	"notci",
+	"tcima"
+]
+# The Tauri shell is its own workspace: otherwise every service's
+# `cargo check` grows GTK/webkit system deps and mobile targets. It
+# consumes `client` by path; the seam between them is pure Rust.
+exclude = ["app"]
+resolver = "2"
+
+[workspace.package]
+version = "0.8.2"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+common = { path = "common" }
+client = { path = "client" }
+pool = { path = "pool" }
+# The ingest half of the filesystem door, as a library — talebox's `it`
+# suite drives the real pipeline against real doors (dacru/src/lib.rs).
+dacru = { path = "dacru" }
+# The librarian (docs/lanli.md) — a dev-dependency of talebox's `it`
+# suite until the one binary carries it.
+lanli = { path = "slepau/lanli" }
+# Derivable meaning, portable (docs/smuni.md): the floor rules, the
+# near-dup ladder, the vector sidecar, the judgment cache. A library with
+# no door, no state and no network; lanli is its first consumer.
+smuni = { path = "smuni" }
+# The note's words and shape (docs/notes.md): one crate, three consumers —
+# `common` re-exports it as `common::note` for every service, `dacru` links
+# it directly (no `common`, which would drag axum into a FUSE client), and
+# `client` links it for the claim a re-mint carries. regex + serde + NFC,
+# and nothing that keeps it off Android.
+notci = { path = "notci" }
+axum = { version = "0.8.9", features = ["ws", "macros", "tracing"] }
+axum-extra = { version = "0.12.6", features = ["typed-header"] }
+axum-macros = "0.5.1"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+# The one routing table (config/routes.toml), read by talebox's build.rs
+# and its config audit. Rendered by scripts/nginx.nu.
+toml = { version = "1" }
+log = { version = "0.4" }
+env_logger = "0.11"
+# Only the half this tree calls: `timeout` for the services' TimeoutLayer.
+# `full` also turned on the compression chain
+# (async-compression → compression-codecs → brotli 8 / zstd 0.13 /
+# zstd-safe 7) that nothing here speaks; `brotli 9` (chunk/client/common's
+# socket protocol) and `zstd 0.14` (pool's seal) have their own roots.
+# `fs` was here for `common/src/http.rs`'s ServeDir/ServeFile, deleted with
+# the module — nginx serves the dist and `slepau/talebox/src/web.rs` bakes
+# it in, so nothing in the tree names a `tower_http::services` type.
+tower-http = { version = "0.7.0", default-features = false, features = [
+	"timeout",
+] }
+tower = { version = "0.5.3", features = [
+	"limit",
+	"buffer",
+	'timeout',
+	'load-shed',
+] }
+tower_governor = { version = "0.8.0", default-features = false, features = ["axum"] }
+# `GovernorConfig`'s middleware parameter has no default, so naming the
+# finished config in `common::utils::governor`'s signature means naming
+# the middleware tower_governor itself builds with.
+governor = "0.10.4"
+hyper = { version = "1", features = ["full"] }
+# The front door's proxy half (slepau/talebox/src/web.rs): the pooled
+# loopback client and the tokio<->hyper io adapters. Already in the tree
+# through axum.
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+lazy_static = "1.4.0"
+proquint = { git = "https://github.com/rubend056/proquint-rs", branch="master"}
+rand = "0.10"
+diff = "0.1.13"
+# The library half only. Our fork's default features are its `bin` and
+# `sonnerie-serve` halves (hyper 0.14, http 0.2, shardio, …) plus `by-key`
+# (lending-cell) — none of them called anywhere in this tree — and cargo
+# unifies features per package, so samn-common's own line turns them off
+# too (its `std` feature only needs `FromRecord`/`ToRecord`).
+sonnerie = { git = "https://github.com/rubend056/sonnerie.git", branch = "master", default-features = false}
+nb = "1.1.0"
+time = {version = "0.3.36", features = ["local-offset", "macros", "formatting"]}
+regex = "1"
+# `standardize` (common) pins refs one way regardless of who typed the
+# title: macOS hands out NFD, everyone else NFC.
+unicode-normalization = "0.1"
+# A dev-dependency for talebox (`tests/it/node/mod.rs` allocates a pty so
+# the first-boot ceremonies can be driven the way a human drives them over
+# SSH), and a real one for dacru (FUSE replies speak errno).
+libc = "0.2"
+# The filesystem door (`dacru/`): pure-Rust FUSE, no libfuse at build time
+# — mounting shells out to the system's `fusermount3`. Linux first, and
+# says so; the path map and rooms stay FUSE-agnostic modules.
+fuser = "0.18"
+futures = "0.3"
+futures-util = "0.3"
+# tavla's outward half: the SSE proxy loop to the LLM upstream, and the
+# blocking tool client (weather, ComfyUI, the image POST to media). TLS is
+# rustls with **no provider**: reqwest's `default-tls` would enable
+# rustls's `aws-lc-rs` (C + assembly + cmake, the slowest single build
+# here) and feature unification would then build both providers for every
+# crate in the graph. The provider is ring, installed once in
+# `common::tls` — the same pick tokio-rustls makes below.
+# `default-features = false` must not cost anything but the provider, so
+# the three non-TLS defaults are spelled back out: charset decoding,
+# HTTP/2, and the system proxy.
+reqwest = { version = "0.13", default-features = false, features = [
+	"json",
+	"query",
+	"stream",
+	"blocking",
+	"multipart",
+	"rustls-no-provider",
+	"charset",
+	"http2",
+	"system-proxy",
+] }
+# Client-side websocket + TLS (the app's one connection home).
+# Version pinned to axum's, so the tree stays shared.
+tokio-tungstenite = "0.29"
+tokio-rustls = { version = "0.26", default-features = false, features = [
+	"ring",
+	"logging",
+	"tls12",
+] }
+# The provider itself, for the one process-wide install (`common::tls`):
+# rustls 0.23 ships none of its own, and reqwest's `rustls-no-provider`
+# panics until one is installed. Same features as the app's `rustls` line,
+# so the shell and the core disagree about nothing.
+rustls = { version = "0.23", default-features = false, features = [
+	"ring",
+	"logging",
+	"tls12",
+	"std",
+] }
+webpki-roots = "1"
+# What a dialed peer socket wears (`slepau/talebox/src/fed/transport.rs`,
+# `tune`): keepalive timings and, on Linux, TCP_USER_TIMEOUT — tokio's
+# `TcpStream` exposes neither. `all` is what unlocks the timeout setter.
+socket2 = { version = "0.6", features = ["all"] }
+brotli = "9"
+chrono = "0.4"
+# A zone by IANA name (`common::household`), which is what a *household's* day
+# has to be cut on: `chrono::Local` hands back the offset **now**, and an offset
+# with no history files a December evening by July's rules.
+chrono-tz = "0.10"
+pasetors = "0.8"
+base64 = "0.23"
+blake3 = "1"
+# The record schema, not the antenna: `common` links this crate for
+# `node`'s serde types and the key grammar (`common/src/samn.rs`,
+# `sonnerie/retention.rs`) and never for the radio, so the declaration
+# asks for `serde` alone. `std` is the bundle that would drag the drivers
+# (`cc1101`, `nrf24`, their `embedded-hal`/`nb`, the git `postcard`) into
+# every build; `samn` spells that half itself, on the one line where the
+# radio lives (`slepau/samn/Cargo.toml`'s `radio` forwards
+# `samn-common/std`).
+samn-common = { path = "samn-common", features = ["serde"] }
+# Pool: sealed, content-addressed storage (`pool/`). Deliberately absent
+# from `client`'s tree — the app never seals.
+#
+# `zstd`, `blake3`, `fastcdc` and `serde_json` above decide every address in
+# the pool, and a bump to any of them costs a full re-seal of every dataset
+# with nothing failing while it happens (docs/ram.md, D6). Caret ranges are
+# fine — the real pin is the committed `Cargo.lock`, since the crates that
+# actually emit the bytes (`zstd-sys`'s libzstd, `ryu`, `itoa`) are
+# transitive and cannot be named here. `pool::canon` is the detector; read
+# `common::spine::seal`'s module doc before changing one on purpose.
+zstd = "0.14"
+chacha20poly1305 = "0.11"
+fastcdc = "5"
+ed25519-dalek = "3"
+# Ed25519 identity keys double as X25519 sealing targets (`client::envelope`,
+# D7): same curve, one key on disk, and the conversion lives in one module.
+curve25519-dalek = "5"
+# Escrow object #0 (pool object under a recovery passphrase, workstream C).
+argon2 = "0.6"
+# The pool's cross-process writer lock (`pool/src/store.rs`, `DirLock`): the
+# CLI beside the running service is a supported workflow and a mutex reaches
+# one process. Already in the graph transitively; `fs` is the `flock` half.
+rustix = { version = "1", features = ["fs", "termios"] }
+hex = { version = "0.4", features = ["serde"] }
+# The exit hatch's CLI (`pool/src/cli.rs`), which the `talebox` bin mounts
+# as its own subcommands — one `Subcommand` enum, no duplication.
+clap = { version = "4.5", features = ["derive"] }
+# lanli's vector sidecar (docs/lanli.md, tier 3): a flat f16 file per
+# model, mmap'd for the cluster scan. Never rides the savefile.
+memmap2 = "0.9"
+# media's spine (docs/anchor.md M0b): the on-disk B-tree behind the
+# existing `DB` API — embedded, crash-safe, no daemon. The one honest
+# divergence from the savefile pattern the other slepau share.
+redb = "4"
+# The boundary vocabulary's `Display` (`common::error`): five kinds, and
+# the house's own sentence on each. Derive-only, no runtime — it exists so
+# a sentence lives in one place instead of being re-spelled at every door.
+thiserror = "2"
+
+[profile.release]
+# Thin LTO stays for now; fat is parked, not removed. The measured fat win
+# is the **pair** `lto = "fat"` + `codegen-units = 1` — fat with cargo's
+# default 16 CGUs was never measured, so flipping `lto` alone would buy
+# less than this number. Against the stripped binary this profile now
+# builds: released dacru 11.58 -> 9.56 MB (−17.4 %); the price is +116 %
+# release wall (283 -> 611 s cold, more for a heavy service). The
+# 2026-09-25 size audit's headline −26.5 % (14.70 -> 10.81 MB) is the same
+# pair measured before `strip = "symbols"` landed. To take it, flip both:
+# `lto = "fat"` and the parked `codegen-units = 1` below. `opt-level` stays
+# at cargo's default 3 (release prefers runtime speed; the size lever is
+# LTO, not opt-level).
+lto = "thin"
+# codegen-units = 1
+# No DWARF and no names: `debug = 0` stops rustc emitting debug info at
+# all (generating it for `strip` to take back was wasted build time —
+# debug = 0 and line-tables-only produce byte-identical binaries here), and
+# `strip = "symbols"` takes the last table out. It is the cheapest release
+# lever there is: it removes only bytes that never load — the 2026-09-25
+# audit measured released dacru 14.70 -> 11.58 MB (−21 %) at no build-wall
+# cost, and released kurji 40.88 -> 32.90 MB. `strip` is also what reaches
+# the prebuilt objects no profile of ours controls (rustup's std ships
+# DWARF; the `cc` deps follow this profile, measured in the dev commit).
+# Cost: a shipped backtrace names addresses, not frames; the panic line
+# itself (`panicked at src/foo.rs:12:5`) is a static string, not debug info,
+# and still prints.
+debug = 0
+strip = "symbols"
+
+# A dev binary is not mostly code: the 2026-09-25 size audit found 44–53 %
+# DWARF, 17–22 % symbol names and 19–24 % code. Two levers, and they take
+# different bytes (re-measured over the 17 lane bins this workspace builds,
+# worktree 288: 1708 MiB -> 775 MiB, −55 %):
+#
+#   * `debug = 0` stops rustc emitting DWARF — and `cc` reads the profile
+#     too, so libwebp/zstd/lz4's C objects lose their -g with it (the C
+#     objects in a debug = 0 target dir carry no `.debug_*`; only ring's
+#     own objects keep ~0.5 KB whatever the profile). 1708 -> 850 MiB.
+#   * `strip = "debuginfo"` is not a restatement of that: the *prebuilt*
+#     objects answer to no profile of ours — rustup's std ships DWARF, and
+#     every linked binary carries ~4.5 MB of it (gen_key: 4.5 of its 7.1
+#     MB). Only the link-time strip takes those sections out. 850 -> 775.
+#
+# Cost: dev backtraces keep frame names (`.symtab` survives) and lose the
+# `at file:line` under each frame; the panic line itself
+# (`panicked at src/foo.rs:12:5`) is a static string and still prints. For
+# one hunt, `CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_DEV_STRIP=none cargo
+# build …` puts file:line back — the strip is what removes it, so the debug
+# knob alone is not enough; `CARGO_PROFILE_DEV_STRIP=none` alone keeps the
+# prebuilt sections (the DWARF this profile stopped emitting stays gone).
+# No build wall is paid: identical units' codegen measured 0.79× against an
+# adjacent-window control (the box's own run-to-run spread is wider than
+# any delta from the profile).
+#
+# Line tables are also what let a debugger step; full DWARF made every debug
+# binary ~730 MB, and cargo's build dir keeps one per fingerprint and never
+# collects them — that is how target/ reached 71 GB in two days.
+[profile.dev]
+debug = 0
+strip = "debuginfo"
+
+# smuni is built optimized even in dev. It is the one crate here nobody
+# steps through: pure functions over frozen tables, no state, no network,
+# no async — and its own tests, lanli's, and every dev-lane pass that
+# embeds run thousands of texts through it. Unoptimized it embeds ~7,600
+# texts/s here and ~111,000 optimized: a 15x tax every test that touches a
+# vector was paying, for a debugger nobody opens. The dev profile's own
+# debug settings apply to it like every crate; this line buys speed only.
+[profile.dev.package.smuni]
+opt-level = 3
+
+# The decode chain behind every preview (`image` + the two hot readers +
+# the SIMD resize) and the C encoder it feeds: unoptimized, a 12 MP
+# photo's first rung costs **4.6 s** on the dev box's own binaries — 2.9 s
+# of it inside the JPEG decoder — and the upload's own probe decode 5.6 s
+# (`docs/kurji_planner.md`, "A cold derive's four seconds"). Same call as
+# `smuni` above, same reason: pure pixel crunching nobody steps through,
+# and the crate tests *and* the owner's own dev lane both ran the debug
+# build of it. `libwebp-sys` is C through `cc`, which reads the profile's
+# own opt-level — `-O0` until this line.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.zune-core]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+[profile.dev.package.libwebp-sys]
+opt-level = 3

@@ -1,0 +1,503 @@
+# The box's configuration — every environment name this repo reads.
+#
+# **This file is the list of what is configuration.** A name that is not here
+# is read by nothing, and a name a config file sets that is not here is dead
+# config — which is worse than no config, because it reads like a fact. Both
+# directions are a failing test (`slepau/talebox/tests/it/config_audit.rs`).
+#
+# It is the third of the three lists this repo keeps beside each other, and
+# they divide the same way `config/knobs.toml`'s header says:
+#
+#   knobs.toml   what a keeper may turn      — the settings
+#   claims.toml  what a token may carry      — the grants
+#   names.toml   where things are            — the plumbing
+#
+# A name here and a knob there is the ordinary case for a lifted setting: the
+# knob owns the value and lists the env spellings it shadows, and those
+# spellings are declared *there*, not here. So this file holds plumbing only.
+#
+# `scope` is the whole point of the table — it says who may disagree:
+#
+#   service  read through `Conf::var`, so `{SERVICE}_{NAME}` wins and two
+#            slepau in one process can hold different values. A port, a URL
+#            and a service's own knob have to be one of these: two services
+#            sharing a socket is a failed bind.
+#   box      a fact about the box. One value is the right value even when
+#            five slepau share a process, and a prefix would be a second
+#            answer to a question that has one — the household, whether the
+#            directory answers, the radio the box drives. **No path is here
+#            any more**: a box's filesystem is its home (`TALEBOX_DATA`), and
+#            every file under it is that home plus a name
+#            (`pool/src/home.rs`, docs/data_dir.md).
+#   node     the one binary's own: `talebox`, not a slepau it carries.
+#   client   a client program's own — the mount, the pocket, the app. One per
+#            person, never sharing a process with a slepau, so a bare
+#            `env::var` and no prefix.
+#   build    read by a `build.rs` and baked in at compile time. The table says
+#            *when* a name is read as well as who may disagree about it, and
+#            these are the ones a box's environment never answers.
+#   test     set by a test harness and by nothing else. A knob a config file
+#            can turn on is not a test knob; it is a setting.
+#
+# `about` is one clause, for the person changing it. Not a UI string.
+#
+# What is deliberately *not* here: names only a harness sets and only a test
+# reads (`IT_*`, `MATRIX_*`, the blind-anchor sidecars, `TALEBOX_*_CHILD`, the
+# `PROFILE_*` evidence inputs). They never reach a config file, so a row would
+# be a promise nobody can keep. The read check
+# (`config_audit::every_env_name_shipped_code_reads_is_declared`) holds them in
+# an exclusion list instead, each with its reason — the decision is written
+# down there rather than left as an absence here.
+
+# ── per-service: `{SERVICE}_{NAME}` first, `{NAME}` second ───────────────────
+
+[[name]]
+name = "SOCKET"
+scope = "service"
+about = "the address it listens on"
+
+[[name]]
+name = "URL"
+scope = "service"
+about = "where people reach it"
+
+[[name]]
+name = "SPINE_CACHE_MB"
+scope = "service"
+about = "redb's page-cache ceiling for its spine; 256 MiB by default"
+
+[[name]]
+name = "POOL_SEAL_MAX_BYTES"
+scope = "service"
+about = "new sealed bytes one seal pass may write before pausing; 0 uncaps"
+
+[[name]]
+name = "POOL_SEAL_PACE_MS"
+scope = "service"
+about = "how long to rest after each newly written blob; off by default"
+
+[[name]]
+name = "PAGE_TEMPLATE"
+scope = "service"
+about = "chunk's server-rendered page shell"
+
+[[name]]
+name = "MAX_ITERATIONS"
+scope = "service"
+about = "tavla's tool round-trips per turn"
+
+[[name]]
+name = "PROBE_HOST"
+scope = "service"
+about = "the host tavla's system_info pings"
+
+[[name]]
+name = "UPSTREAM_CONNECT_SECS"
+scope = "service"
+about = "how long an upstream may take to answer a SYN"
+
+[[name]]
+name = "UPSTREAM_IDLE_SECS"
+scope = "service"
+about = "how long an upstream may say nothing before the turn gives up"
+
+[[name]]
+name = "MEDIA_XACCEL"
+scope = "service"
+about = "the internal nginx prefix kurji hands resolved files off to"
+
+[[name]]
+name = "MEDIA_HW_ENCODE"
+scope = "service"
+about = "whether kurji asks the GPU to transcode"
+
+[[name]]
+name = "HISTORY_WINDOW_SECS"
+scope = "service"
+about = "how far back kurji's history view reaches"
+
+[[name]]
+name = "REWIND_BUDGET_BYTES"
+scope = "service"
+about = "how many bytes of prior versions kurji keeps across the box, oldest evicted first; 1 GiB by default"
+
+[[name]]
+name = "REWIND_KEEP"
+scope = "service"
+about = "how many prior versions one entry keeps, whatever the bytes; 8 by default"
+
+[[name]]
+name = "BLOB_MAX"
+scope = "service"
+about = "the biggest blob lanli will fetch to look at"
+
+[[name]]
+name = "LISTING_CAP"
+scope = "service"
+about = "how many files lanli puts in front of a judge at once"
+
+[[name]]
+name = "SETTLE_SECS"
+scope = "service"
+about = "how long lanli waits for arrivals to stop moving"
+
+[[name]]
+name = "GROUP_GAP_SECS"
+scope = "service"
+about = "how far apart two unstamped drops may be and still chain; a minute by default"
+
+[[name]]
+name = "SINGLE_GAP_SECS"
+scope = "service"
+about = "the same for stamped one-file drops; six hours by default"
+
+[[name]]
+name = "KURJI_URL"
+scope = "service"
+about = "where kurji is, for the services that ask it things"
+
+[[name]]
+name = "KURJI_SOCKET"
+scope = "service"
+about = "the same, as an address to dress as a loopback URL"
+
+[[name]]
+name = "LANLI_URL"
+scope = "service"
+about = "where lanli is, for the services that ask it things"
+
+[[name]]
+name = "LANLI_SOCKET"
+scope = "service"
+about = "the same, as an address to dress as a loopback URL"
+
+[[name]]
+name = "LOCAL_ADDR"
+scope = "service"
+about = "what lasna's device leg forwards to"
+
+[[name]]
+name = "CACHE_RECORDS"
+scope = "service"
+about = "how many of kurji's records may sit in memory at once; 250k by default"
+
+[[name]]
+name = "RUN_QUIET_SECS"
+scope = "service"
+about = "how long a run must say nothing before kurji calls it stopped"
+
+[[name]]
+name = "NEAR_SCAN_CAP"
+scope = "service"
+about = "how many candidates lanli's near scan walks; 20k by default"
+
+# ── the box: one value, whoever is asking ───────────────────────────────────
+
+# The `LASNA_*` names are read with a bare `env::var` (`lasna/src/main.rs`,
+# `device.rs`; `talebox/src/fed/node.rs`), so they do not carry `Conf`'s
+# prefix rule — exactly one of them, `LOCAL_ADDR`, does. They are a fact
+# about the box, not a prefixed per-service name, and are declared here
+# rather than given a prefix that would spell `LASNA_LASNA_MODE`.
+
+[[name]]
+name = "LASNA_MODE"
+scope = "box"
+about = "lasna's job: server, device:<host>, or idle"
+
+[[name]]
+name = "LASNA_SECRET"
+scope = "box"
+about = "the shared secret both tunnel ends put on the handshake line"
+
+[[name]]
+name = "LASNA_RELAY_URL"
+scope = "box"
+about = "the box's public relay base; its card relays <box name>.<this host>"
+
+[[name]]
+name = "LASNA_TLS"
+scope = "box"
+about = "the device leg's TLS policy: off, auto, or require"
+
+[[name]]
+name = "DEVICE_ID"
+scope = "box"
+about = "lasna's device-mode id, which is the subdomain it registers under"
+
+[[name]]
+name = "TALEBOX_STAGE"
+scope = "box"
+about = "whether this box runs the shared-stage third answer at all"
+
+[[name]]
+name = "TALEBOX_DIRECTORY"
+scope = "box"
+about = "whether the box's directory answers; the client reads the same name for where it looks"
+
+[[name]]
+name = "POOL_HOUSEHOLD"
+scope = "box"
+about = "this household's name, which rides every head"
+
+[[name]]
+name = "PUSH_DEBOUNCE_SECS"
+scope = "box"
+about = "an endpoint's wake waits this long for the burst to settle; a burst is one wake"
+
+[[name]]
+name = "K_RELEASE"
+scope = "box"
+about = "the release signing key"
+
+[[name]]
+name = "K_RELEASE_PUB"
+scope = "box"
+about = "the key a release channel is checked against"
+
+[[name]]
+name = "K_APK_KEYSTORE"
+scope = "box"
+about = "the Android signing keystore, for a release build"
+
+[[name]]
+name = "K_APK_PASS"
+scope = "box"
+about = "its passphrase"
+
+[[name]]
+name = "RATE_LIMIT_FACTOR"
+scope = "box"
+about = "scales every per-ip rate limit; the test lanes set it high"
+
+[[name]]
+name = "RADIO"
+scope = "box"
+about = "which radio samn drives, if any — one radio per box"
+
+[[name]]
+name = "NRF24_CE_LINE"
+scope = "box"
+about = "the GPIO line samn's nrf24 drives"
+
+[[name]]
+name = "NRF24_IRQ_LINE"
+scope = "box"
+about = "the GPIO line it watches"
+
+[[name]]
+name = "CC1101_G2_LINE"
+scope = "box"
+about = "the GPIO line samn's cc1101 raises"
+
+[[name]]
+name = "LOG_LEVEL"
+scope = "box"
+about = "env_logger's filter"
+
+[[name]]
+name = "LOG_STYLE"
+scope = "box"
+about = "env_logger's colouring"
+
+# ── the node: talebox's own, not a slepau's ─────────────────────────────────
+
+[[name]]
+name = "TALEBOX_DATA"
+scope = "node"
+about = "where the box lives; everything else defaults inside it"
+
+[[name]]
+name = "TALEBOX_ADDR"
+scope = "node"
+about = "where this box says it can be reached, read at boot: founding writes it into the record and asks when it names none; the record itself is what peers dial, and a later one changes it from auth's settings (or `doc sign`)"
+
+[[name]]
+name = "TALEBOX_WEB"
+scope = "node"
+about = "whether the node serves the web dist itself"
+
+[[name]]
+name = "TALEBOX_WEB_DIST"
+scope = "node"
+about = "where those bundles are — the one name allowed to say so"
+
+[[name]]
+name = "TALEBOX_WEB_SOCKET"
+scope = "node"
+about = "the node's own listener: the front door, and every route no slepau owns"
+
+[[name]]
+name = "TALEBOX_BINARY"
+scope = "node"
+about = "the binary a release flip promotes into"
+
+[[name]]
+name = "TALEBOX_FIRST_BOOT"
+scope = "node"
+about = "runs the gate again on a box that has already been through it"
+
+[[name]]
+name = "TALEBOX_HEAL"
+scope = "node"
+about = "whether the heal runs at all; `0`/`off` and no pass ever looks"
+
+[[name]]
+name = "TALEBOX_CLAIM_MAX_BYTES"
+scope = "node"
+about = "bytes of enrolled peers' claims one blob pass may pull; unset is unbounded"
+
+[[name]]
+name = "TALEBOX_CLAIM_MAX_BLOBS"
+scope = "node"
+about = "blobs of enrolled peers' claims one blob pass may pull; unset is unbounded"
+
+[[name]]
+name = "TALEBOX_HEAL_SECS"
+scope = "node"
+about = "how often a heal pass looks for blobs nobody holds; 6 h by default"
+
+[[name]]
+name = "TALEBOX_HEAL_MISSING_SECS"
+scope = "node"
+about = "how long a blob must be missing before a heal repairs it; 1 h by default, 0 is tests and drains"
+
+[[name]]
+name = "TALEBOX_HEAL_MAX_BYTES"
+scope = "node"
+about = "bytes one heal pass may copy; 1 GiB by default, 0 uncaps"
+
+[[name]]
+name = "TALEBOX_HEAL_MAX_BLOBS"
+scope = "node"
+about = "blobs one heal pass may copy; absent or 0 uncaps"
+
+[[name]]
+name = "TALEBOX_HEAL_PACE_MS"
+scope = "node"
+about = "rest after each heal copy, for a loaded Pi; off by default"
+
+[[name]]
+name = "TALEBOX_BEACON_SECS"
+scope = "node"
+about = "how often a beacon goes out; 20 s by default, and the lane's own cadence scales its ratios"
+
+[[name]]
+name = "TALEBOX_DIRECTORY_MAX"
+scope = "node"
+about = "how many families one shelf may list; 10 000 by default"
+
+[[name]]
+name = "TALEBOX_DIRECTORY_PUBLISH"
+scope = "node"
+about = "the directory base URLs this box publishes its own card to, comma-separated; empty publishes nothing"
+
+[[name]]
+name = "TALEBOX_UPDATE_SECS"
+scope = "node"
+about = "how often the updater looks at the release channel"
+
+[[name]]
+name = "TALEBOX_JOIN_TIMEOUT_SECS"
+scope = "node"
+about = "how long a joining box waits to be let in"
+
+# ── a client's own: one per person, never beside a slepau ────────────────────
+
+[[name]]
+name = "TALEBOX_ROOT"
+scope = "client"
+about = "the family root key a client is handed, in place of a server address"
+
+[[name]]
+name = "TALEBOX_RECORD"
+scope = "client"
+about = "a record file the client loads instead of asking a box for one"
+
+[[name]]
+name = "TALEBOX_AT"
+scope = "client"
+about = "the one box a client dials when it has no record"
+
+[[name]]
+name = "TALEBOX_STREAM"
+scope = "client"
+about = "the stream path a client asks its box for"
+
+[[name]]
+name = "TALEBOX_BROTLI"
+scope = "client"
+about = "whether a client asks for brotli replies"
+
+[[name]]
+name = "TALEBOX_MEDIA_POST"
+scope = "client"
+about = "where a client posts the media it uploads"
+
+[[name]]
+name = "DACRU_DATA"
+scope = "client"
+about = "dacru's own folder; the XDG data dir by default"
+
+[[name]]
+name = "DACRU_FRESH_MS"
+scope = "client"
+about = "how long dacru's room view trusts a listing; 10 s by default"
+
+[[name]]
+name = "DACRU_TOKEN_POLL_MS"
+scope = "client"
+about = "how often dacru re-reads its token file; 15 s by default"
+
+[[name]]
+name = "INGEST_SLICE_BYTES"
+scope = "client"
+about = "the slice dacru's ingest sends before it waits; the batch maximum by default"
+
+[[name]]
+name = "INGEST_IN_FLIGHT"
+scope = "client"
+about = "how many ingest requests dacru keeps in flight; 4 by default"
+
+[[name]]
+name = "TAKEOUT_IN_FLIGHT"
+scope = "client"
+about = "how many takeout requests dacru keeps in flight; 4 by default"
+
+# ── build time: baked in, never a box's environment ─────────────────────────
+
+[[name]]
+name = "WEB_DIST_EMBED"
+scope = "build"
+about = "the web dist `build.rs` bakes into a release binary; `web/dist` off disk otherwise"
+
+[[name]]
+name = "CHUNK_PAGE_PATH"
+scope = "build"
+about = "chunk's page shell, baked at build time; nothing sets it any more, and `PAGE_TEMPLATE` is the live one"
+
+# ── test knobs: the harness sets these, and no config file may ──────────────
+
+[[name]]
+name = "ARGON2_LIGHT"
+scope = "test"
+about = "argon2 at the cheapest legal parameters — in a config, unprotected passwords"
+
+[[name]]
+name = "TALEBOX_JOIN_POLL_MS"
+scope = "test"
+about = "the joiner's poll cadence"
+
+[[name]]
+name = "POOL_FLIP_CRASH_AFTER"
+scope = "test"
+about = "crashes a release flip at a chosen step, to prove the heal"
+
+[[name]]
+name = "MEDIA_SPINE_KILL_DIR"
+scope = "test"
+about = "where kurji's spine looks for a kill file mid-commit"
+
+[[name]]
+name = "TALEBOX_SEAL_DEBOUNCE_MS"
+scope = "test"
+about = "the seal loop's debounce, shortened so a suite needn't sit out the shipped five seconds"

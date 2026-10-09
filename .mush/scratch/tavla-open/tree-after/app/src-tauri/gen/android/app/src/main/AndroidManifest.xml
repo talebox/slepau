@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 13 and up shows nothing that wasn't asked for. Asked only
+         once a distributor is actually present (MainActivity.askToSpeak):
+         a phone with none will never be woken, and a permission sheet
+         about nothing is worse than no bubble. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- The scanner's camera. ML Kit's bundled detector turns a frame into
+         barcodes but shows no UI, so the preview and the frame loop are ours
+         (`QrScanActivity.kt`) and the app needs CAMERA itself. required="false"
+         is what keeps the app installable on a phone with no camera: the
+         refusal is a sentence, not a missing install. RECORD_AUDIO is still
+         not ours — a video <input capture> would ask for it, and nothing here
+         records. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <!-- Backups and device transfers must not clone device.key — two phones
+         signing as one identity is the exact thing the key forbids. -->
+    <application
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.talebox_app"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:label="@string/main_activity_title"
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- The `talebox://pair?r=…&a=…` door: a shared pair link opens the
+                 app the way a paste configures it. A custom scheme cannot be
+                 verified like an https app link, so with more than one app
+                 claiming `talebox` Android may show a chooser; an https app
+                 link is impossible here anyway (an intent filter needs a
+                 concrete host and the host is each box's own address). The
+                 block between the AUTO-GENERATED markers is what Tauri's
+                 deep-link plugin re-writes from tauri.conf.json — kept here so
+                 a bare clone already handles the scheme. -->
+            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <!-- ChromeOS ARC++ uses a different action for deep links -->
+                <action android:name="org.chromium.arc.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="talebox" />
+            </intent-filter>
+            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
+        </activity>
+
+        <!-- The doorbell (docs/notifications.md, "The phone"). Not
+             exported: the distributor never reaches this directly — the
+             connector's own receiver catches the push and binds this from
+             inside the app, which is also why nothing else is declared
+             here (the library's manifest carries the receiver and the
+             <queries> it needs to see a distributor at all). -->
+        <service
+            android:name=".Doorbell"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- The scanner's camera, our own (`QrScanActivity.kt`): not exported,
+             because `Scanner` opens it with an explicit Intent and it hands
+             back the one string it read. CAMERA is declared above; the runtime
+             grant is asked before this opens, and a denial is a sentence from
+             `Scanner`, never a dead button. -->
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:theme="@style/Theme.talebox_app" />
+
+        <!-- The runtime asks CAMERA/RECORD_AUDIO for <input type=file capture>.
+             CAMERA is declared above because the scanner owns a camera;
+             RECORD_AUDIO still is not, because nothing records — a video
+             <input capture> ask would still silently auto-deny. The
+             FileProvider below is what shares a picked file with the shell. -->
+        <provider
+          android:name="androidx.core.content.FileProvider"
+          android:authorities="${applicationId}.fileprovider"
+          android:exported="false"
+          android:grantUriPermissions="true">
+          <meta-data
+            android:name="android.support.FILE_PROVIDER_PATHS"
+            android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

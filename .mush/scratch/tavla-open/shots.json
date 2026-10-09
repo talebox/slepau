@@ -1,0 +1,477 @@
+{
+  "at": "2026-10-09T01:05:26.462Z",
+  "built": [
+    {
+      "rev": "before",
+      "ref": "HEAD^",
+      "sha": "df0ecde643b970f19cf6f201f55b4f61bcd1ff22"
+    },
+    {
+      "rev": "after",
+      "ref": "HEAD",
+      "sha": "8e0fa8c254761dbdf1c56259fded254755a8bec5"
+    }
+  ],
+  "shots": [
+    {
+      "rev": "before",
+      "page": "link",
+      "search": "?c=babab_dabab",
+      "size": "1280x800",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/before-link-1280x800.png",
+      "px": {
+        "width": 1280,
+        "height": 800
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": false,
+        "fine": false,
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": false,
+        "chat_visibility": "visible",
+        "msg_count": 2,
+        "log_visible": true,
+        "visible_msg_count": 2,
+        "header_h1": "bob",
+        "conv_items": [
+          "conv-item active",
+          "conv-item fresh svelte-1nnma4x new-group"
+        ],
+        "active_count": 1,
+        "conv_dot_count": 0,
+        "seen_calls": [
+          "POST /tavla/conversations/babab_dabab/seen"
+        ],
+        "call_count": 3,
+        "centre_el": "section.log",
+        "errors": [],
+        "main_class": "tavla"
+      }
+    },
+    {
+      "rev": "before",
+      "page": "link",
+      "search": "?c=babab_dabab",
+      "size": "412x900",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/before-link-412x900.png",
+      "px": {
+        "width": 412,
+        "height": 900
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": true,
+        "fine": false,
+        "innerWidth": 412,
+        "innerHeight": 900,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": true,
+        "chat_visibility": "hidden",
+        "msg_count": 2,
+        "log_visible": false,
+        "visible_msg_count": 0,
+        "header_h1": "bob",
+        "conv_items": [
+          "conv-item active",
+          "conv-item fresh svelte-1nnma4x notch-clear new-group"
+        ],
+        "active_count": 1,
+        "conv_dot_count": 0,
+        "seen_calls": [
+          "POST /tavla/conversations/babab_dabab/seen"
+        ],
+        "call_count": 3,
+        "centre_el": "nav.conv-list.svelte-1nnma4x.pinned",
+        "errors": [],
+        "main_class": "tavla list-front"
+      }
+    },
+    {
+      "rev": "before",
+      "page": "list",
+      "search": "?held=1",
+      "size": "1280x800",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/before-list-1280x800.png",
+      "px": {
+        "width": 1280,
+        "height": 800
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": false,
+        "fine": false,
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": false,
+        "chat_visibility": "visible",
+        "msg_count": 2,
+        "log_visible": true,
+        "visible_msg_count": 2,
+        "header_h1": "bob",
+        "conv_items": [
+          "conv-item active",
+          "conv-item fresh svelte-1nnma4x new-group"
+        ],
+        "active_count": 1,
+        "conv_dot_count": 0,
+        "seen_calls": [
+          "POST /tavla/conversations/babab_dabab/seen"
+        ],
+        "call_count": 3,
+        "centre_el": "section.log",
+        "errors": [],
+        "main_class": "tavla"
+      }
+    },
+    {
+      "rev": "before",
+      "page": "list",
+      "search": "?held=1",
+      "size": "412x900",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/before-list-412x900.png",
+      "px": {
+        "width": 412,
+        "height": 900
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": true,
+        "fine": false,
+        "innerWidth": 412,
+        "innerHeight": 900,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": true,
+        "chat_visibility": "hidden",
+        "msg_count": 2,
+        "log_visible": false,
+        "visible_msg_count": 0,
+        "header_h1": "bob",
+        "conv_items": [
+          "conv-item active",
+          "conv-item fresh svelte-1nnma4x notch-clear new-group"
+        ],
+        "active_count": 1,
+        "conv_dot_count": 0,
+        "seen_calls": [
+          "POST /tavla/conversations/babab_dabab/seen"
+        ],
+        "call_count": 3,
+        "centre_el": "nav.conv-list.svelte-1nnma4x.pinned",
+        "errors": [],
+        "main_class": "tavla list-front"
+      }
+    },
+    {
+      "rev": "after",
+      "page": "link",
+      "search": "?c=babab_dabab",
+      "size": "1280x800",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/after-link-1280x800.png",
+      "px": {
+        "width": 1280,
+        "height": 800
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": false,
+        "fine": false,
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": false,
+        "chat_visibility": "visible",
+        "msg_count": 2,
+        "log_visible": true,
+        "visible_msg_count": 2,
+        "header_h1": "bob",
+        "conv_items": [
+          "conv-item active",
+          "conv-item fresh svelte-1nnma4x new-group"
+        ],
+        "active_count": 1,
+        "conv_dot_count": 0,
+        "seen_calls": [
+          "POST /tavla/conversations/babab_dabab/seen"
+        ],
+        "call_count": 3,
+        "centre_el": "section.log",
+        "errors": [],
+        "main_class": "tavla"
+      }
+    },
+    {
+      "rev": "after",
+      "page": "link",
+      "search": "?c=babab_dabab",
+      "size": "412x900",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/after-link-412x900.png",
+      "px": {
+        "width": 412,
+        "height": 900
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": true,
+        "fine": false,
+        "innerWidth": 412,
+        "innerHeight": 900,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": false,
+        "chat_visibility": "visible",
+        "msg_count": 2,
+        "log_visible": true,
+        "visible_msg_count": 2,
+        "header_h1": "bob",
+        "conv_items": [],
+        "active_count": 0,
+        "conv_dot_count": 0,
+        "seen_calls": [
+          "POST /tavla/conversations/babab_dabab/seen"
+        ],
+        "call_count": 3,
+        "centre_el": "section.log",
+        "errors": [],
+        "main_class": "tavla"
+      }
+    },
+    {
+      "rev": "after",
+      "page": "list",
+      "search": "?held=1",
+      "size": "1280x800",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/after-list-1280x800.png",
+      "px": {
+        "width": 1280,
+        "height": 800
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": false,
+        "fine": false,
+        "innerWidth": 1280,
+        "innerHeight": 800,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": false,
+        "chat_visibility": "visible",
+        "msg_count": 2,
+        "log_visible": true,
+        "visible_msg_count": 2,
+        "header_h1": "bob",
+        "conv_items": [
+          "conv-item active",
+          "conv-item fresh svelte-1nnma4x new-group"
+        ],
+        "active_count": 1,
+        "conv_dot_count": 0,
+        "seen_calls": [
+          "POST /tavla/conversations/babab_dabab/seen"
+        ],
+        "call_count": 3,
+        "centre_el": "section.log",
+        "errors": [],
+        "main_class": "tavla"
+      }
+    },
+    {
+      "rev": "after",
+      "page": "list",
+      "search": "?held=1",
+      "size": "412x900",
+      "emulated": false,
+      "png": "/home/rubend/p/talebox/.mush/wt/379/.mush/scratch/tavla-open/after-list-412x900.png",
+      "px": {
+        "width": 412,
+        "height": 900
+      },
+      "actions": [],
+      "stray": [],
+      "m": {
+        "coarse": true,
+        "fine": false,
+        "innerWidth": 412,
+        "innerHeight": 900,
+        "hasFocus": true,
+        "hidden": false,
+        "list_front": true,
+        "chat_visibility": "hidden",
+        "msg_count": 2,
+        "log_visible": false,
+        "visible_msg_count": 0,
+        "header_h1": "bob",
+        "conv_items": [
+          "conv-item",
+          "conv-item fresh svelte-1nnma4x notch-clear new-group"
+        ],
+        "active_count": 0,
+        "conv_dot_count": 1,
+        "seen_calls": [],
+        "call_count": 2,
+        "centre_el": "nav.conv-list.svelte-1nnma4x.pinned",
+        "errors": [],
+        "main_class": "tavla list-front"
+      }
+    }
+  ],
+  "claims": [
+    {
+      "claim": "before+phone+link: list-front present",
+      "ok": true,
+      "detail": "list-front=true"
+    },
+    {
+      "claim": "before+phone+link: a .conv-item.active",
+      "ok": true,
+      "detail": "active=1"
+    },
+    {
+      "claim": "before+phone+link: chat-area hidden",
+      "ok": true,
+      "detail": "visibility=hidden"
+    },
+    {
+      "claim": "before+phone+link: .log .msg = 0",
+      "ok": false,
+      "detail": "msg=2 (checkVisibility=false, centre=nav.conv-list.svelte-1nnma4x.pinned)"
+    },
+    {
+      "claim": "before+phone+link: no message is visibly drawn (0 on a screen whose chat stands down)",
+      "ok": true,
+      "detail": "visible rows=0 of 2 in the DOM; .chat-area visibility=hidden; centre=nav.conv-list.svelte-1nnma4x.pinned"
+    },
+    {
+      "claim": "after+phone+link: list-front absent",
+      "ok": true,
+      "detail": "list-front=false"
+    },
+    {
+      "claim": "after+phone+link: chat-area visible",
+      "ok": true,
+      "detail": "visibility=visible"
+    },
+    {
+      "claim": "after+phone+link: .log .msg >= 2",
+      "ok": true,
+      "detail": "msg=2"
+    },
+    {
+      "claim": "after+phone+link: h1 is the room's title",
+      "ok": true,
+      "detail": "h1=\"bob\""
+    },
+    {
+      "claim": "before+phone+held: list-front present",
+      "ok": true,
+      "detail": "list-front=true"
+    },
+    {
+      "claim": "before+phone+held: the room's row is .active",
+      "ok": true,
+      "detail": "active=1 [\"conv-item active\",\"conv-item fresh svelte-1nnma4x notch-clear new-group\"]"
+    },
+    {
+      "claim": "before+phone+held: its unread dot is absent",
+      "ok": true,
+      "detail": "dots=0"
+    },
+    {
+      "claim": "before+phone+held: a /seen POST for the room",
+      "ok": true,
+      "detail": "seen=[\"POST /tavla/conversations/babab_dabab/seen\"]"
+    },
+    {
+      "claim": "after+phone+held: list-front present",
+      "ok": true,
+      "detail": "list-front=true"
+    },
+    {
+      "claim": "after+phone+held: no .conv-item.active",
+      "ok": true,
+      "detail": "active=0"
+    },
+    {
+      "claim": "after+phone+held: the room's unread dot is present",
+      "ok": true,
+      "detail": "dots=1"
+    },
+    {
+      "claim": "after+phone+held: no /seen POST",
+      "ok": true,
+      "detail": "seen=[]"
+    },
+    {
+      "claim": "desk+link (before): the conversation is drawn",
+      "ok": true,
+      "detail": "visibility=visible msg=2 h1=\"bob\""
+    },
+    {
+      "claim": "desk+link (after): the conversation is drawn",
+      "ok": true,
+      "detail": "visibility=visible msg=2 h1=\"bob\""
+    },
+    {
+      "claim": "before+link+1280x800: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    },
+    {
+      "claim": "before+link+412x900: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    },
+    {
+      "claim": "before+list+1280x800: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    },
+    {
+      "claim": "before+list+412x900: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    },
+    {
+      "claim": "after+link+1280x800: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    },
+    {
+      "claim": "after+link+412x900: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    },
+    {
+      "claim": "after+list+1280x800: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    },
+    {
+      "claim": "after+list+412x900: no file fetched beside the page",
+      "ok": true,
+      "detail": "sibling js requests=[] errors=[]"
+    }
+  ]
+}

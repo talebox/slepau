@@ -1,0 +1,262 @@
+# Notifications — the ping crosses the edge
+
+Status: **built, 2026-09-07** — the transport, the resolver, the two
+admin wakes, the desktop's stay-up and its attention budget; the
+restore-drill row followed 2026-09-12. What is not built is named at the
+foot (§Honest residue) and in promise 16's `pending`: the Android device
+pass and iOS. How the family hears about the few
+things worth hearing — on the desktop, on the phone, and eventually
+through a pocket — without the node storing a single notification.
+This is promise 16's transport ("the carrier learns when, never what")
+and its audience resolver, plus the client half that composes and
+budgets. It supersedes two earlier drafts: a client-side watcher (right
+diff, couldn't wake anybody, couldn't see admin events) and a
+notice-mailbox in a second sonnerie dir (could do both, and lied).
+
+**A notification is a projection** — of state the services already maintain,
+onto one member's attention, gated by what their device already knows. Nothing
+is stored, so nothing can go stale or leak a title past a revocation, and the
+log gains zero keys. The **ping** is the event, the **view** is the content, the
+device's own memory of what it has seen is the seen-state — its cache, or the
+row's own set where a live cache cannot serve (the chat row, "The budget").
+
+## The projection contract — every row, one shape
+
+| Row | The ping (emitter, audience) | The view | The diff | Clears by |
+|---|---|---|---|---|
+| Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
+| Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device has **not announced**, now unread, not in front | **saying it** — the row remembers what it said; **reading it** re-arms (the watermark takes the room back out) |
+| Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
+| Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
+| Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
+
+Words come off the view — the sharer is the row's `owner`, the title its `title`
+prop — and composition is local. Answerable rows *empty the view* when answered,
+on every device at once; the informational rows keep a told-set, and the chat
+row keeps its own memory of the rooms it has announced (below).
+
+**The chat row is the same shape, one row deeper** (`docs/tavla.md` §6): words off
+`last` — the box's own word, or a person's — coalesced to one bubble per kind under
+one stable id, with `members` telling box from person. A room this device has never
+looked at is a dot, never a bubble (`docs/tavla.md` §5).
+
+One row is **withdrawn**, not quiet: *a question from the librarian* — the
+settled design (`docs/kurji.md`, `docs/lanli.md`) refuses questions outright, and
+the librarian's whole voice is one settle line per arrival off `GET /lanli/stats`.
+Its pings stay unaddressed cache nudges.
+
+**Restore drill due**: the bin writes the `node_drill` record at the end of a
+drill and `pulse` reads its newest column-0 stamp — a box that is due (never
+drilled, a year silent) tells the admins once.
+
+One row is deliberately quiet in v1: **update available** gets no push — the
+desktop checks on `Online` and a slow ticker, the phone on its next wake, and the
+home island's strip is already the truth.
+
+## The node half
+
+### Endpoints ride device enrollment
+
+`POST /auth/user/device` already exists (`DeviceEnroll { key }`,
+`slepau/auth/src/ends/mod.rs`) — the enrollment of a device's signing key, which
+grants that device nothing. It grows one optional field: `{"key": "<hex>",
+"push": {"kind": "unifiedpush", "endpoint": "https://…"}}` — kinds
+`unifiedpush` now, `webpush` (keys ride along) later, `apns` named and store-lane.
+
+No `push` field — or an explicit `null` on re-enrollment — means no wake for that
+device, exactly as today; the endpoint rides the device entry, capped by
+`DEVICES_MAX`. auth publishes `<home>/push.json` beside `devices.json` and
+`revoked.json`, a row per registration — `{user, role, endpoint, kind}` — under
+the mtime cache every slepau reads them with (`slepau/auth/src/device.rs`).
+
+`role` rides along because auth is the only service that knows standings, so
+**the audience resolver promise 16 asks for is this file plus ten lines in the
+pusher**: names resolve to their endpoints, `@supers` and `@admins` filter on the
+word, one ordered ladder where an admin's wake reaches a super and a super's does
+not reach an admin. Both wakes here are `@supers` (`docs/auth_super.md`, Decision
+3).
+
+### The pusher — `common/src/push.rs`
+
+One small module, instantiated per service process, so the dev lanes and the one
+binary send identically:
+
+- `push::wake(audience)` — resolves the audience against `push.json`, arms each
+  endpoint's wake for the quiet period, and POSTs an **empty body** from the
+  task that leaves once the burst settles, logs failures at debug and gives up:
+  a wake is best-effort, and the socket and the next open are the truth.
+- `push::subscribe(resource_tx)` — the socketed services' adapter: one more
+  subscriber beside the socket loops, deliberately not in `Slepau::with_resource`
+  (a second receiver on the channel would wake every addressed ping twice).
+  `users` becomes `wake(users)`, **minus the ping's author** when it carries one:
+  a wake for your own write is a wake that can say nothing; no `users` broadcasts
+  to sockets only, an unaddressed ping being a cache nudge.
+- **A trailing collapse per device** — a ping arms that endpoint's wake for a
+  quiet period (5 s default, `PUSH_DEBOUNCE_SECS`), and every ping behind it
+  re-arms the same wake forward (`common/src/push.rs::owed`), so a burst of a
+  turn's saves is one dial that leaves once the endpoint settles. A wake is
+  **delayed** by this window, never **dropped** by it: the last event of a burst
+  is inside it, and a chatty endpoint rings at a cap (`REARMS`) rather than
+  waiting forever. The push carries nothing, so doubling up tells no one
+  anything — no event classes, no priorities.
+- Emitters without a socket layer (`redeem_node_invite` after the commit, vreji)
+  call `wake` directly. The feature's vreji record is one key, `node_wake`, count
+  per audience kind — the *fact that we poked*, which is the log's business.
+
+### The safety watcher — vreji grows a pulse
+
+`safety::read` computes `Green | Amber | Red` on request; nothing watched it over
+time (promise 15's pending). `slepau/vreji/src/pulse.rs` recomputes on a
+five-minute cadence, keeps the last verdict in memory, and on a transition into
+`Red` — or an `Amber` held three days, on a clock a test can move — calls
+`wake(@supers)`, while the box's own socket hears an unaddressed `safety` ping the
+same moment (`hops: 1` keeps it off the wire). It is an edge, not a level: holding
+red costs nothing more, and red → green → red tells again. A boot verdict gets
+**patience, not silence** — three ticks of held red, then it rings.
+
+## The client half
+
+A projection still needs a live process on the desktop:
+
+- **Stay up**: `CloseRequested` → `prevent_close()` + hide; `ExitRequested
+  { code: None }` → `prevent_exit()`; a tray with *Open Talebox* / *Quit* (`tauri`
+  feature `tray-icon`). No tray, no hiding. This keeps the session renewed (D7
+  needs a process at the cliff), the mirror fresh and the journal draining.
+- **Compose**: `app/src-tauri/src/notify.rs`, fed by the pings the core already
+  pumps (`core.rs::pump`), re-requests the row's view, diffs against the cache and
+  speaks. The mirror walk (`resync_walk`) gains a `chunks`-ping trigger (debounced
+  2 s) and returns its diff — new foreign ids — keeping offline reads fresh while
+  the window is hidden. The chat row is the exception, and only in *what it diffs
+  against*: its own memory, because its rise is the one the mirror has already
+  swallowed (see The budget).
+- **Delivery**: a `Deliver` trait — `Native` (`notify-rust`, Rust-only, ACL
+  `core:default`), `Recorded` (`app_headless` prints `{"event":"notice",…}`, how
+  `test app` asserts the budget), `Quiet` (mobile foreground, no D-Bus). A click
+  emits `talebox://open {path}`; the bridge clicks an `<a href=path>` so the
+  shell's delegator runs `navigate()` *and* `show()` — the cross-island rule.
+
+### The budget
+
+Device-local, and the whole budget besides the pusher's trailing window:
+
+- a told-set at `nodes/<slug>/notices.json`: the two informational rows, and the
+  chat row's **own memory** of the rooms it has announced (`notify::Told`,
+  `Kind::Chats`). Not the mirror, and that is the fix this row needed: a live
+  app's own socket walks the mirror milliseconds after a message, so the rise a
+  wake was rung for is the cache's own present by the time the wake reads it. The
+  mirror is what the *process* knows; this set is what the *member* has been told
+  — a room joins it when the bubble is said or hushed, leaves it when the room is
+  read (reading is the reset button; ignoring is not — and a read always reaches
+  the look, since `/seen` pings the sidebar to the member's own devices,
+  `slepau/tavla/src/ends.rs::post_seen`), and a device that has never
+  looked seeds it instead of speaking (fifty dots, no storm);
+- coalesce 2 s per kind (`3 notes shared with you.`), one stable notification id
+  per kind, so a second replaces the first;
+- **in front means quiet** — visible + focused marks told and says nothing;
+  signed out says nothing, and a failed fetch says nothing ever: no
+  "couldn't check" bubble.
+
+### The phone — wake, fetch, speak, sleep
+
+The app registers a UnifiedPush endpoint when a distributor app is present (the
+family's own ntfy, or any UP distributor — the de-googled path, an FCM-bridged
+distributor being the member's choice and never ours). The UP receiver (small
+Kotlin, the one platform piece) starts the core briefly: connect → `Online` →
+views re-requested → diff → a local notification through the OS channel → sleep.
+No foreground service, no socket held: the *node* holds the state and the wake is
+a doorbell. No distributor → no wake → everything catches up on open.
+
+Off the desktop a ping walks the mirror and says nothing
+(`notify::SPEAKS_FOR_ITSELF`): the share that rings the doorbell pings the socket
+in the same breath, and an app that ran the projection on the way past would mark
+the told-set and leave the wake with nothing to say.
+
+### The voice
+
+`first_boot.rs` is the reference; a notification is its tersest form. Title one
+sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
+
+| Kind | One | Many |
+|---|---|---|
+| Shared | `Anna shared a note with you.` | `3 notes shared with you.` |
+| Conflict | `Groceries came back as a copy.` — body `Yours and Anna's, side by side.` | `2 notes came back as copies.` |
+| Chat | `Lyra finished in Groceries.` — `Anna wrote in the kitchen.` — `milo said something.` (a room with no name) | `3 chats have new messages.` |
+| Join | `A new box wants to join.` — body `tuvok is waiting for your yes.` | |
+| Safety | the worry line `safety.rs` already writes | |
+| Update | `Talebox 0.7.9 is out.` — body `You're on 0.7.8.` | |
+
+## What this refuses
+
+- **A notice store, anywhere** — not in the log, not beside it: stored notices
+  are frozen derivations, and the log gains zero keys (`node_wake` aside).
+- **Content in a push** — impossible rather than forbidden: the sender has no
+  body parameter. The test pins the request shape.
+- **A notifications door on vreji** — the feed *is* the existing views; a
+  `/vreji/notices` would be the mailbox wearing a hat.
+- **FCM/APNs as the default lane** — UnifiedPush first, the family's own
+  distributor recommended; vendor lanes only where the platform leaves no floor.
+- **A foreground service for this** — wake-fetch-sleep needs none; a *live* phone
+  wire would be its own design with its own battery bill.
+- **Browser push** — the browser is the guest door; a connected tab already hears
+  pings. The *open tab's* half — title count, favicon dot, a Web Notification
+  where the browser allows one and the tab is hidden — landed with the chat row
+  (`docs/tavla.md` §6, `web/apps/tavla/lib/{notices,tab}.js`), and its ask is
+  now deliberate and once (`web/common/stores/alerts.js`, the account page's
+  switch): the tab reads the browser's real permission, a denial is said, and
+  **only a desktop browser is a target** — a phone browser needs TLS and a
+  service worker, so on a phone the voice is the app's.
+
+## Testing — cost-ordered
+
+| Layer | What | Where |
+|---|---|---|
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix` | each crate |
+| `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
+| Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
+| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
+
+## Honest residue
+
+- **First sync suppresses** — everything is "new" then; the baseline walk marks
+  told without speaking, and a told-set is device-local by design, so an
+  informational row may be said once per device. For "few and chosen" events that
+  is acceptable. The chat row's memory is device-local in the same way: a room
+  *this device* has announced is not bubbled again, whichever member is signed in
+  on it — one device, one attention.
+- **A wake is best-effort and the timing is the endpoint host's.** A dead
+  distributor or a dropped POST means the device learns on its next open, today's
+  floor; the host sees one POST per settled burst — the window *delays* it,
+  never drops it — and a self-hosted distributor keeps even that at home. The
+  payload is empty either way.
+- **A cold phone wake hears chat rooms, at the cost of one more dial.** Tavla's
+  sidebar rides a *carried* connection (`core::TAVLA_STREAM`), so a wake that
+  brought up the primary alone had nowhere to read it from;
+  `Shell::start_alone` now carries tavla's wire too (`core::ALONE_STREAMS`) and
+  waits for its `Online` inside the wake's own patience. That is one extra
+  connection for the length of a wake, dropped with the rest — still no socket
+  held. A wire that never answered leaves the chat row for the next open, as
+  before. Every durable tavla save pings `conversations` to the room's members
+  **but the write's author** (`conversation::manager::save_conversation` →
+  `common::push::subscribe`; `common/src/push.rs::news` drops the author, so a
+  person's own device is never rung by their own hand), so the sentence a
+  message earns is one the doorbell can now actually say — and the answer's
+  wake is not spent on the write before it.
+- **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
+  so a peer's ping wakes local registrations — what makes a write at north reach a
+  phone at south. But an op-log replay puts the same device record on every box, so
+  one shared write can ring one phone from two boxes: two POSTs, no bodies, each
+  box's own window. De-duplicating would need cross-box wake state, which costs
+  more than it saves.
+- **`push.json` is a capability file** — treated like `devices.json`: `keys/`,
+  owner-only, never committed, rotated by re-enrollment. It rides the spine and
+  the pool too: `Op::DeviceEnroll` carries the whole user record, so a registration
+  lands in redb and in sealed heads, as the argon2 password hash does — worth a
+  deliberate decision if that discipline is ever meant to reach that far. A
+  screen may show *that* a device is registered — the keeper's family page reads
+  `GET /auth/fed/wake` for who, role, device name and the two seconds — but
+  never the endpoint: that row has no address field at all, and the capability
+  URL stays in this file.
+- **The Android device pass is owed, and iOS is named with it — not built.**
+  Everything above the JNI door is asserted here; the on-device proof needs a
+  phone, and the build loop has no NDK. iOS is the store lane's vendor either way.

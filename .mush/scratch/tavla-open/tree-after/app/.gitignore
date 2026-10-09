@@ -1,0 +1,20 @@
+# Assembled by build.rs (the shell's screen) + scripts/app.nu (the Parcel
+# bundles). The repo already ignores `**/dist/**`; this says why.
+/dist
+
+# Its own workspace, so its own target dir (at the workspace root, here)
+/target
+
+# The Android/iOS project sources are tracked — the manifest, gradle files
+# and MainActivity carry real fixes, and `tauri android init` would silently
+# regenerate them without. The generated tree's own .gitignores already keep
+# build outputs out; these two are ours: schemas are rebuilt every build, and
+# signing secrets never land in git.
+/src-tauri/gen/schemas
+/src-tauri/gen/android/keystore.properties
+
+# Rendered by `optics render` (scripts/optics.nu) — the whole platform icon
+# fan-out and the Android launcher rasters. Run it once after a fresh clone;
+# the adaptive-icon XMLs (mipmap-anydpi-v26) and colors.xml stay tracked.
+/src-tauri/icons
+/src-tauri/gen/android/app/src/main/res/mipmap-*/*.png

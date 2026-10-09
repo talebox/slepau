@@ -1,0 +1,52 @@
+[package]
+name = "auth"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+
+[lib]
+
+[dependencies]
+common.workspace = true
+# The client core's device identity: auth is where a device key gets a
+# name (`crate::device`), so it needs the same `secret`/`journal` types the
+# phone signs with. `proto` only — no websocket client comes with it.
+client.workspace = true
+# The record lives beside the pool (`<pool>/fed/`), and the root key
+# that signs it is `pool`'s. auth's admin is the *other* face of
+# `talebox doc sign` — same mechanism, a button instead of a shell.
+pool.workspace = true
+# Node keys and root fingerprints, as hex — the shape the doc already uses.
+hex.workspace = true
+# The spine (docs/persistence.md, step 1): redb as auth's truth on disk,
+# behind the same `DBAuth` API — the schema lives in `db/spine.rs`.
+redb.workspace = true
+hyper.workspace = true
+tower = { workspace = true, features = [] }
+tower-http.workspace = true
+lazy_static.workspace = true
+tower_governor.workspace = true
+time.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The claims table (`config/claims.toml`, docs/auth_super.md §11): TOML
+# because a person reads what each claim is for beside the control it draws.
+toml.workspace = true
+log.workspace = true
+env_logger.workspace = true
+argon2.workspace = true
+# A fact's name is its canonical bytes hashed (`db::spine::Stamped`'s
+# `Fold::op_id`): blake3, the same address family every other content key
+# in the tree speaks.
+blake3.workspace = true
+pasetors.workspace = true
+rand.workspace = true
+axum-extra.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tower = { workspace = true, features = ["util"] }

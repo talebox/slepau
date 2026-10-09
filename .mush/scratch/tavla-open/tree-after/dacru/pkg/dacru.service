@@ -1,0 +1,80 @@
+# dacru, as a daemon — the unit that makes a mount behave like a disk:
+# there when you log in, still there when you quit the app, gone when you
+# log out (docs/dacru.md §Shape). A *user* unit, because the mount is one
+# person's notes with one person's token; nothing here wants root.
+#
+# `dacru daemon <dir>` writes this file with @DACRU@ filled in and turns
+# it on. The package drops the same file, already filled in, under
+# /usr/lib/systemd/user/ so `systemctl --user enable --now dacru` works on
+# a fresh install too. Both read the mountpoint from the same one line, so
+# moving the mount is moving that line.
+
+[Unit]
+Description=Your notes, mounted as plain files
+Documentation=https://talebox.dev
+# Nothing to wait for. The mount serves its cache offline and queues every
+# edit until the wire comes back, so ordering it after a network it may
+# never get would only delay a mount that works without one.
+#
+# A mount that flaps — no FUSE on the box, a mountpoint that went away —
+# gives up instead of burning the login session down: five tries in five
+# minutes and it stays down until someone looks at it.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+# Notify, not simple: a mount is only a mount once the kernel has it, and
+# `dacru mount` says READY at exactly that moment. So a `systemctl --user
+# start dacru` returns when there really are files at the mountpoint, and
+# anything ordered after this unit can trust that.
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=45
+# The mount's own exit is the service's exit. `fusermount3` is a setuid
+# helper that comes and goes inside the cgroup; waiting for the cgroup to
+# drain would leave a finished mount looking active forever.
+ExitType=main
+
+# Where the files show up. One line in ~/.config/dacru/mount.conf —
+# `DACRU_MOUNT=/somewhere/else` — moves it, which is exactly what
+# `dacru daemon <dir>` writes; a file read this way always beats an
+# Environment= line, so the default below is only the default. The `-`
+# means no file is fine.
+Environment=DACRU_MOUNT=%h/tale
+Environment=RUST_LOG=info
+EnvironmentFile=-%E/dacru/mount.conf
+
+# A run that was killed leaves the kernel holding a mount nobody serves
+# ("Transport endpoint is not connected"); clear it before mounting over
+# it. Finding nothing is the normal case, hence the `-` on both.
+ExecStartPre=-/usr/bin/fusermount3 -u -z ${DACRU_MOUNT}
+ExecStartPre=-/usr/bin/mkdir -p ${DACRU_MOUNT}
+# The quotes are the path's, not decoration: systemd splits this line on
+# whitespace, so a dacru living under `~/My Tools` would otherwise be a
+# command called `/home/anna/My` with `Tools/dacru` as its first argument —
+# every login, without a word. Whatever fills @DACRU@ escapes what has to
+# be escaped inside them (`\`, `"`, and `%`, which starts a specifier);
+# `dacru daemon` does it in daemon.rs, the package with a plain text
+# replace, which is why the quotes live here rather than in either.
+ExecStart="@DACRU@" mount ${DACRU_MOUNT}
+
+# SIGTERM to the mount itself, never to the whole cgroup: the unmount runs
+# `fusermount3` as a child, and killing that mid-flight is how a mount gets
+# stranded. This is the same path Ctrl-C already takes.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=20
+# …and if something inside kept it busy right through the timeout, detach
+# it anyway. A folder you can `cd` into beats a dead endpoint.
+ExecStopPost=-/usr/bin/fusermount3 -u -z ${DACRU_MOUNT}
+
+Restart=on-failure
+RestartSec=5
+
+# Deliberately unsandboxed. ProtectHome=, PrivateMounts= and their family
+# put the mount in a namespace of its own, and a mount only this service
+# can see is not a mount — the whole point is that every program on the
+# desktop finds the files.
+
+[Install]
+WantedBy=default.target

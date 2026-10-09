@@ -1,0 +1,27 @@
+# tavla's dev lane (`dev service tavla`). The one binary reads the same
+# names with the TAVLA_ prefix from config/talebox/*.toml.
+# Its transcripts and its spine are `<home>/tavla/` and `<home>/tavla.spine.redb`
+# — derived from the lane's home, so there is no dataset and no folder to name
+# here (`common::home`, docs/data_dir.md).
+
+SOCKET="0.0.0.0:4008"
+URL="http://localhost:4008"
+
+# **The model endpoints are not configuration any more.** Which row answers
+# which job is the keeper's own Models list (`common::models::ask`,
+# `config/knobs.toml`) — a choice made on the settings page, not by an
+# installer, and the old `UPSTREAM_URL`/`IMAGE_GEN_URL` spellings are read by
+# nothing. Drawing is a row in that list, bound under Drawing; the images
+# themselves land in kurji, as the asking user's records — SOCKET from
+# config/kurji/dev.toml is how tavla finds it on this lane.
+KURJI_SOCKET="0.0.0.0:4003"
+
+# Where lanli listens — find_photos and tell_librarian speak to it with
+# the asking user's own token. Unset means those tools refuse.
+# (review_filing retired with the inbox: docs/lanli.md seam 4 — the cards
+# tool never ships, and there are no cards left to review.)
+LANLI_SOCKET="0.0.0.0:4009"
+
+# Tools the model sees. Unset means every tool except `execute` — a remote
+# shell has to be named here AND asked for by an admin's token to exist.
+#TOOL_WHITELIST="get_current_time,calculate_expression,weather,web_search,gen_image,gen_chart,find_photos"

@@ -1,0 +1,60 @@
+/* The two halves of a card are hit areas, not washes: a pencil on the left
+   (open the note in the editor) and a children glyph on the right (walk in).
+   The icon draws the ink — `Well.svelte` sets its opacity from
+   `scaffold.js::scaffold_ink`, one device's own count — so the half itself
+   only shows and hides.
+
+   **A half is a `<button>`** (`Well.svelte`: a thing you click is a button, and
+   that is where its role, its keyboard and Enter come from), so it neutralises
+   what a button brings with it. It is also the card's first door's *sibling*,
+   later in the document and equally positioned, which is what makes it the one
+   a click on it reaches. */
+.left,
+.right {
+	position: absolute;
+	left: 0;
+	top: 0;
+	width: 50%;
+	height: 100%;
+	display: grid;
+	place-items: end center;
+	padding: 0 0 1em;
+	border: 0;
+	background: none;
+	font: inherit;
+	cursor: pointer;
+	color: var(--text-muted);
+}
+
+.right {
+	left: 50%;
+}
+
+.left svg,
+.right svg {
+	width: 1.8em;
+	height: 1.8em;
+}
+.left svg {
+	width: 1.5em;
+	height: 1.5em;
+}
+
+/* A desk reveals the halves on hover (`opacity: 0` → hover); a phone shows
+   them dimmed with no hover to give them — only the ink changes. This media
+   query is the one road for that reveal, and the ink the template computes
+   (`Well.svelte`) now asks **the same question in the same words**
+   (`is_touch$`), so one screen cannot get two answers. It is not the width:
+   that is a different question, and `Clock.svelte` is where it is asked
+   (`is_phone$`, whose breakpoint really is one). */
+@media (hover: hover) and (pointer: fine) {
+	.left,
+	.right {
+		opacity: 0;
+	}
+
+	.left:hover,
+	.right:hover {
+		opacity: 1;
+	}
+}

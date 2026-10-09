@@ -1,0 +1,165 @@
+# Every path a *client outside this repo's control* dials, and who answers it.
+#
+# The registry exists because a door can be perfectly tested and unreachable.
+# Four artifacts have to agree on each of these strings and none of them
+# imports another:
+#
+#   1. the handler                 slepau/<svc>/src/ends/*.rs, or the node's own
+#   2. the node's own door         slepau/talebox/src/web.rs   (`route`, `door::table`)
+#   3. the rendered nginx          scripts/nginx.nu × config/routes.toml
+#   4. the caller                  fed/join.rs, blob.rs, the app, a peer
+#
+# Read by `src/web/tests_dialed.rs` (artifact 2) and `tests/it/route_audit.rs`
+# (artifacts 3 and 4). A path added here fails both until every door answers.
+#
+# **Two paths per row, never one.** A front door and a handler disagree about
+# what a path is called, and collapsing that into a single `path` field is the
+# bug this registry was written to catch: `/auth/fed/join` is what a joining
+# box types, `/fed/join` is where auth mounts the handler, and the ceremony
+# shipped dialing the second one. So:
+#
+#   `dialed`   what a caller types at a front door — the literal in the caller
+#   `mounted`  the path the handler is registered at, after any prefix strip
+#
+# For a route the node answers itself the two are the same, and `front_key`
+# names the `[front]` key in config/routes.toml that renders it.
+#
+# `answers`:
+#   node   — the binary's own listener; nginx proxies, decides nothing
+#   <svc>  — a carried slepau; nginx strips the `/<svc>/` prefix
+#   file   — the dist
+# `caller` is the file that dials it, so a wrong path has one place to fix.
+
+[[path]]
+dialed = "/fed/stream"
+mounted = "/fed/stream"
+answers = "node"
+caller = "slepau/talebox/src/fed/transport.rs"
+front_key = "fed_stream"
+why = "the wire: one authenticated websocket per peer pair"
+
+[[path]]
+dialed = "/auth/fed/join"
+mounted = "/fed/join"
+answers = "auth"
+caller = "slepau/talebox/src/fed/join.rs"
+why = """a joining box redeems its enrollment secret. It has no account and no \
+doc, so this is a plain HTTP POST at whatever address the invite carried — \
+which is a front door, not a service port."""
+
+[[path]]
+dialed = "/auth/fed/doc"
+mounted = "/fed/doc"
+answers = "auth"
+caller = "slepau/talebox/src/fed/join.rs"
+why = """a joining box fetches its first signed doc. The wire's handshake wants \
+a doc on both sides, so the joiner cannot use the wire to get the thing the \
+wire requires."""
+
+[[path]]
+dialed = "/auth/fed/joins/babab-dabab"
+mounted = "/fed/joins/babab-dabab"
+answers = "auth"
+caller = "slepau/talebox/src/fed/join.rs"
+why = """a joining box asks whether its own booking is still on the approver's \
+screen. Without it a decline and an admin who hasn't clicked yet are the same \
+404 on /fed/doc, and the box waits out its timeout on a 'no'."""
+
+[[path]]
+dialed = "/pool/blob/babab"
+mounted = "/pool/blob/babab"
+answers = "node"
+caller = "slepau/talebox/src/blob.rs"
+front_key = "blob"
+why = "a holder pulls ciphertext it was claimed into"
+
+[[path]]
+dialed = "/pool/holds/babab"
+mounted = "/pool/holds/babab"
+answers = "node"
+caller = "slepau/talebox/src/blob.rs"
+front_key = "holds"
+why = "the census: does this box hold that address, yes or no"
+
+[[path]]
+dialed = "/pool/claim"
+mounted = "/pool/claim"
+answers = "node"
+caller = "slepau/talebox/src/blob.rs"
+front_key = "claim"
+why = "ensure_durable pushes a claim rather than the bytes"
+
+[[path]]
+dialed = "/pool/union/offer"
+mounted = "/pool/union/offer"
+answers = "node"
+caller = "slepau/talebox/src/union.rs"
+front_key = "union"
+why = "a stage offers the writes it holds to the box holding the pen"
+
+[[path]]
+dialed = "/x/babab-dabab"
+mounted = "/x/babab-dabab"
+answers = "node"
+# No web caller: `/x/` is a scheme humans and peers type, not one an app
+# builds — nothing under web/ constructs it. The lane is what exercises it.
+caller = "scripts/test.nu"
+front_key = "x"
+why = "universal links: one scheme for every resource in every slepau"
+
+[[path]]
+dialed = "/f/9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c"
+mounted = "/f/9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c9f2c"
+answers = "node"
+caller = "scripts/test.nu"
+front_key = "directory"
+why = """the directory: a family's record by its full root key, unauthenticated
+because the record carries the key that verifies it. No in-tree caller dials it
+yet — the client core's Directory source (F1) and the lane (W8) will."""
+
+[[path]]
+dialed = "/pair"
+mounted = "/pair"
+answers = "node"
+caller = "web/common/utils/pair.js"
+front_key = "pair"
+why = """the door a pair code points at. A phone's stock camera — the way most
+people will actually scan — opens the link `pair.js` builds (
+`https://<box>/pair?r=<root>&a=<address>`) with no account and no app, so the
+page it lands on has to answer without JavaScript. The node renders it from the
+record, which is runtime state, so the lane proxies and decides nothing."""
+
+[[path]]
+dialed = "/login"
+mounted = "/login"
+answers = "auth"
+caller = "web/apps/login"
+why = """the shared sign-in POST. The one slepau path nginx does *not* prefix: \
+every app's login form posts here, so the path is unchanged on the way in."""
+
+[[path]]
+dialed = "/auth/invite"
+mounted = "/invite"
+answers = "auth"
+caller = "web/apps/auth/Invites.svelte"
+why = "a person redeems an invite link; no account yet, same as /fed/join"
+
+[[path]]
+dialed = "/lanli/search"
+mounted = "/search"
+answers = "lanli"
+caller = "web/apps/kurji/store.js"
+why = """the search overlay asks the librarian what it knows, and a view's \
+meaning filters resolve through the same service. lanli is optional but \
+front-routed: on a box that doesn't carry it this is a 502 the room degrades \
+on, not a 404 pretending the door never existed. (This entry named \
+`/lanli/proposals` until the inbox retired — docs/lanli.md seam 4.)"""
+
+[[path]]
+dialed = "/progra/repos/bundle"
+mounted = "/repos/bundle"
+answers = "progra"
+caller = "dacru/src/send.rs"
+why = """the git rule's native path: dacru bundles a repo and hands it to progra \
+through whatever front door `dacru login` saved. Optional but front-routed — \
+a box without progra answers 502 and the shelf falls back to the receipt."""

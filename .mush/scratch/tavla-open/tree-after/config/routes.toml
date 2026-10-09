@@ -1,0 +1,301 @@
+# The one routing table.
+#
+# `scripts/nginx.nu` renders every nginx config from this file (dev, server,
+# device and stack flavors); `scripts/dev.nu` and `scripts/stack.nu` read the
+# same map, and talebox's `build.rs` generates its built-in front door's
+# routing (`slepau/talebox/src/web.rs`) from it — which is why a family node
+# needs no nginx at all. Nothing else should know a port number, and nothing
+# should hand-edit an nginx config again.
+#
+# TOML because that is this repo's convention for config shared across
+# languages (`config/regex.toml` already crosses Rust <-> JS; this one
+# crosses nu <-> Rust).
+#
+# Per-slepau keys:
+#   port           the dev/local port; every lane is this plus an offset
+#   pages          location matcher -> html file under the web dist. The
+#                  matcher is written for the *subdomain* shape; the path
+#                  shape gets `/<name>` spliced in by the renderer.
+#   app            the member UI is a shell island: `/app…` on this
+#                  slepau's doors redirects to the front door's
+#                  `/app/<name>…`. One member URL, one shape — the app has
+#                  no standalone member door to drift from the shell.
+#   stream         the service carries a websocket at /stream
+#   node           the one binary carries this slepau: the lanes' env tables
+#                  (stack.nu's `node_service_env`) are built from this marker
+#   root_redirect  `/` bounces here instead of proxying (samn, vreji)
+#   kurji          this host also routes kurji (its app embeds photos)
+#   optional       a cargo feature gates the service out of the one binary.
+#                  One reader: `slepau/talebox/build.rs`'s `default_ports`,
+#                  which leaves it out of a bare box's DEFAULT_PORTS (the
+#                  sockets first boot points at). It does not filter the
+#                  front door — `[front].slepau` is that list, by hand — so
+#                  an optional service routed there (lanli, progra) answers
+#                  the honest 502 "not here" when its feature is off, and
+#                  every caller degrades to it (scripts/stack.nu).
+#   relay          lasna's wildcard proquint server (server flavor only)
+
+# The node binary's built-in front door (config/talebox/*.toml): the dist,
+# /version, /release, and — with nothing in front — every slepau by path.
+[web]
+port = 4000
+
+[slepau.auth]
+port = 4001
+# `node = true`: carried by the one binary — see the key table above.
+node = true
+app = true
+pages = { "= /" = "auth/home.html" }
+
+[slepau.chunk]
+port = 4002
+node = true
+stream = true
+kurji = true
+app = true
+pages = { "= /" = "chunk/home.html", "~ ^/preview" = "chunk/preview.html" }
+
+[slepau.kurji]
+port = 4003
+node = true
+stream = true
+max_body = "200M"
+app = true
+pages = { "= /" = "kurji/home.html" }
+# The caretaker was `media` until phase 8's rename (docs/kurji.md seam 5).
+# `/kurji/*` is the only prefix — no `/media/*` alias was kept, because a box
+# updates as one piece: its binary, its dacru and its app all move together,
+# so there is no older client left to answer. The *service* renamed; its
+# paths, its env values and its pool dataset did not.
+
+[slepau.vreji]
+port = 4004
+node = true
+app = true
+root_redirect = "/app"
+
+[slepau.samn]
+port = 4005
+stream = true
+root_redirect = "/app"
+optional = true
+pages = { "~ ^/app" = "samn/index.html" }
+
+[slepau.lasna]
+port = 4006
+# No pages: lasna has no web app yet — routing one here would 404.
+# The wildcard proquint server: every `<device>.talebox` that isn't a
+# plajva name lands on the client leg. Server flavor only.
+relay = { device = 7000, client = 7001 }
+
+[slepau.zarci]
+port = 4007
+stream = true
+kurji = true
+optional = true
+pages = { "= /" = "zarci/index.html", "~ ^/app" = "zarci/index.html" }
+
+[slepau.tavla]
+port = 4008
+node = true
+app = true
+# The chat embeds what it makes: generated images are kurji records
+# (`/kurji/<id>`), so tavla's doors route kurji too.
+kurji = true
+pages = { "= /" = "tavla/index.html" }
+# `/tavla/stream` carries views and pings (the sidebar, a transcript,
+# what's answering), like every other island's socket. The tokens themselves
+# still ride SSE on the plain api proxy: the service marks those responses
+# `X-Accel-Buffering: no` so nginx doesn't pool them — nothing here has to
+# know it streams.
+stream = true
+
+[slepau.lanli]
+port = 4009
+node = true
+stream = true
+# The librarian (docs/lanli.md): derivable meaning over the household's
+# bytes. Still `optional` (a cargo feature), but front-routed: the kurji
+# island calls `/lanli/search` and `/lanli/told`, kurji's views resolve
+# their meaning filters through `/lanli/resolve`, and dacru's rooms ask
+# `/lanli/stream` — all through a front door.
+optional = true
+
+[slepau.progra]
+port = 4010
+node = true
+# Code hosting: refs + objects over the anchor. A shim, deliberately.
+optional = true
+# Bundles are whole repos on one POST — nginx's default 1M would 413 them all.
+max_body = "200M"
+
+# The front door: the default_server / `talebox` host, in the path shape.
+# The union of what `talebox.conf` and `monolithic.conf` exposed by hand,
+# minus the lasna relay (which is its own server block).
+[front]
+# `<web dist>/<root>` is the document root, i.e. the talebox app itself.
+root = "talebox"
+# Which slepau are routed by path here. samn and zarci are deliberately
+# absent: a route to a service the build doesn't carry is a 502, and
+# nothing always-shipped dials them. lanli and progra are the exception
+# that proves the rule: their callers ship on every box (the kurji
+# island's filing room dials /lanli/*, dacru's ingest dials
+# /progra/repos/bundle at whatever front door login saved), so on a box
+# that doesn't carry them a 502 is the honest answer ("not here") where
+# a 404 would lie ("no such door") — and every caller already degrades:
+# the filing room shows its error line, dacru's shelf falls back to the
+# receipt with one warm line, the facet rooms just don't appear.
+slepau = ["auth", "chunk", "kurji", "vreji", "tavla", "lanli", "progra"]
+# `/play` is the sandbox the design docs are settled in — the palette, the
+# chrome's motion, and the islands' motion, all under one roof. A gate, not a
+# destination: when the knobs stop moving the values land in the code and the
+# page can go. The catch-all rewrites every `/play*` path to the SPA, which
+# routes its own rooms (`web/apps/play/Index.svelte`).
+pages = { "~ ^/emojis/?$" = "emojis/index.html", "~ ^/play" = "play/index.html", "~ ^/app" = "shell/shell.html" }
+# Plain proxies with no prefix stripped. The guest face: chunk renders a
+# chunk shared with `public` here, logged-out.
+public = { "/page/" = "chunk" }
+
+# ── what the *node* answers, not a slepau ──
+#
+# Both of these are decided from the record, which is runtime state:
+# they cannot be rendered into an nginx config, so an nginx lane proxies
+# them to the binary's own door ([web].port) and the door decides. That is
+# the whole point of "one routing rule, total" — the lanes stay dumb TLS
+# fronts and nothing is rendered twice. On a box where the node isn't
+# running these 502 like any other proxied route.
+
+# The federation wire (`slepau/talebox/src/fed.rs`): one authenticated
+# websocket per peer pair, carrying doc/beacon/head/ping. It belongs to the
+# node, not to a slepau, which is why it isn't a `stream = true` on one.
+fed_stream = "/fed/stream"
+# The release lane (`slepau/talebox/src/release.rs`): `/release/latest`,
+# `/release/apk`, `/release/artifact/{kind}/{target}` — what run.html and a
+# phone download from. The node's own (the channel head is runtime state),
+# so every lane proxies it like the wire and the blob plane; without this a
+# box behind nginx serves a download page that can't see its own releases.
+release = "/release/"
+# `/x/{id}` universal links — one scheme for every resource in every slepau.
+# The door reads the id's first quint: a foreign node's is a 307 to its
+# owner, ours (or a prefix no doc knows) resolves here.
+x = "/x/"
+# …and where "resolves here" is asked first. The guest face, because that is
+# the one public resolver a replica can answer from while the owner is down;
+# the door knocks here, then on every other kind's face (kurji's `/kurji/`,
+# `slepau/talebox/src/web/resolve.rs`), and the first that answers is the
+# page. Must be a prefix `public` above already routes, or a local `/x/`
+# would 404.
+x_local = "/page/"
+
+# ── the blob plane (`slepau/talebox/src/blob.rs`) ──
+#
+# The other half of "blobs never ride the wire": a holder pulls the bytes
+# over HTTP, by address, and verifies every one of them against that address
+# before it stores them. Node-key authenticated (`common::blob`) — the doc is
+# the CA here too — and the node's own, not a slepau's, for the same reason
+# the wire is: which box holds a blob is a runtime question the record
+# answers, so an nginx lane proxies and decides nothing.
+
+# `<blob><address>` — the raw ciphertext of a blob this box holds. The
+# redirect leg is client-facing: a box that does *not* hold it answers 307
+# to a member-tier holder (`Doc::serving_holders`), never a proxy, because
+# TBs must not flow through a middleman. The *bytes* leg stays node-keyed
+# either way — the holder serves ciphertext to an enrolled peer and to
+# nobody else; a browser renders blobs through the services, never here.
+blob = "/pool/blob/"
+# `<holds><address>` — 200 or 404, and nothing else. The census half, so
+# scrub/heal can count copies without asking for one. A separate path from
+# `blob` on purpose: that one may answer 307, and a census that counted a
+# redirect would count a copy that lives somewhere else.
+holds = "/pool/holds/"
+# The claim: "you are a holder of this address, here is where to get it."
+# The receiving node pulls the bytes itself and answers once it holds them.
+claim = "/pool/claim"
+
+# ── entry union (`slepau/talebox/src/union.rs`) ──
+#
+# `<union>offer` and `<union>cargo` — a carrier says which (user, op) pairs
+# it holds for a dataset, and ships the ones the pen lacks. `<union>gossip`
+# is the freshness exchange beside them (D5–D7): registers, mint-requests,
+# envelopes and receipts, one bundle each way. The same node-key
+# authentication the three paths above use, on the same door, for the same
+# reason: the wire is a 4 KiB control plane and a journal's worth of
+# entries is not a control message.
+#
+# The node's route and not a slepau's, even though the entries land in a
+# slepau's DB. *Which* box holds a dataset's pen is a runtime question the
+# record answers — the very question that makes a carrier a carrier
+# — so the box that answers has to be the one reading the doc, and an nginx
+# lane proxies and decides nothing.
+union = "/pool/union/"
+
+# ── the directory (`slepau/talebox/src/directory.rs`) ──
+#
+# `GET`/`PUT /f/{key}` — the newest record this box holds for a family's
+# 64-hex root key, plus every box's answer for its own root. Public on
+# purpose: the record carries the key that verifies it, so the directory can
+# withhold but never forge, and the client's first-contact repair reads this
+# path. The node's own route (which record is newest is runtime state), so
+# the lane proxies and decides nothing.
+directory = "/f/"
+
+# The pair page (`slepau/talebox/src/pair.rs`): `/pair?r=<64-hex root>&a=<address>`
+# is the URL the keeper's family page draws a code of, so a phone's stock camera
+# lands on it. Public and JavaScript-free — the device that scanned has no
+# account yet — and rendered by the node, because the root key and the box's
+# addresses are the record's runtime state. Nothing on it is a secret: both are
+# already in the record — auth's public door, `/auth/fed/doc` on the box's front
+# door — and in the directory (`GET /f/<root>`).
+pair = "/pair"
+
+# Port offsets and nginx ports per lane.
+#
+# A test suite leases a *shift* on top of these offsets (scripts/lease.nu):
+# `TALEBOX_LANE_SHIFT` moves every port in the lane family together, so two
+# agents can run the same suite on one machine. The table's relative layout
+# is still the only thing that knows the shape; the lease only moves it.
+[lanes.dev]
+offset = 0
+nginx = 8000
+[lanes.docker]
+# 4001 -> 4501: what the containers publish on the host.
+offset = 500
+nginx = 80
+[lanes.stack]
+# 4001 -> 4121: the throwaway stack (`test e2e`, `app stack`), unprivileged nginx.
+offset = 120
+nginx = 8123
+
+# ── the two-node federation lane (`fed up`, `test fed`) ──
+#
+# Two entries and not one, because a lane *is* one offset: `lane_offset`
+# returns a scalar and `route_ports` builds one map out of it, so two boxes
+# on one host are two lanes by construction. Trying to express them as one
+# lane with a per-node offset would mean every reader of the table
+# (scripts/nginx.nu, scripts/dev.nu, talebox's build.rs) learning a second
+# shape for the sake of one test, and the renderer's `ctx.ports` and
+# `ctx.offset` would have to be kept in step by hand — which is exactly the
+# drift this file exists to prevent.
+#
+# They are named for the households they run, so the ports, the ceremony and
+# the logs all say the same word. `north` holds the pen (root tier) and is
+# the one with an address, so the dial rule in slepau/talebox/src/fed.rs
+# sends `south` out to it and nobody dials twice.
+[lanes.fed_north]
+# 4001 -> 4141, front door on 8140.
+offset = 140
+nginx = 8140
+[lanes.fed_south]
+# 4001 -> 4161, front door on 8160.
+offset = 160
+nginx = 8160
+[lanes.fed_campsite]
+# The fed walkthroughs' Pi box — the entry fed.nu's `fed_pi_ports` comment
+# prescribed. 4001 -> 4181; it runs no nginx, so `nginx` is the node
+# binary's own door (web + 180), the same answer `fed_pi_ports` computed.
+offset = 180
+nginx = 4180
+
+[tls]
+# Certbot's live directory, used by the server flavor.
+cert_dir = "/etc/letsencrypt/live/talebox.dev"

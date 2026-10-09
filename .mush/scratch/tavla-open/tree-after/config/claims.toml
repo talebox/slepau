@@ -1,0 +1,172 @@
+# What a person's token may carry — every claim the box reads, and the
+# control that turns it (docs/auth_super.md, §11).
+#
+# **Every claim here has its own control; nothing is typed.** There is no key
+# box, no value box and no "Add": a person's page shows every control in its
+# resting state — `no limit`, every tool on, every grant off — and the
+# record's map only gains a key where a control was turned.
+#
+# The map stays open for *services*, not for keyboards (`auth::UserClaims`'s
+# `claims` is a `BTreeMap` on purpose): a service that reads a new claim adds
+# it here with a sentence and a control, and that is the contract. A claim
+# nobody reads has no control because it has no meaning.
+#
+# `who` says whose hand turns it:
+#
+#   admin   an admin sets it on a member, a super on anybody
+#   super   the keeper's alone: only a super may change it, on anybody — and
+#           only a super may put it on an invite
+#   member  theirs, on their own Account — read-only everywhere else
+#   box     the box's own; never shown, and refused **by name** at the edit
+#           door, so somebody typing `role` gets a sentence instead of a
+#           claim that is silently overwritten at the next login
+#
+# `kind` is a control, once, the same vocabulary `config/knobs.toml` uses:
+# `text`, `bytes`, `set_of`.
+#
+# `empty` says what an **empty** `set_of` means, and the two answers are why
+# `tools` and `caps` are two claims and not one: a tool defaults to *yes* and
+# is taken away (`empty = "all"`), a grant defaults to *no* and is given
+# (`empty = "none"`). A field and not a reading of `resting`, which is prose —
+# rewording a sentence must never silently flip every toggle on the page.
+#
+# `everyone` says whether the household page (`everyone.claims`, the settings'
+# "Everyone gets") offers it as everyone's default. Absent means yes. `tools`
+# and `caps` say no: the box already has the one tools list a keeper turns
+# (`assistant.tools`), and a grant is given to somebody, not to whoever signs
+# in next — both stay a person's, set on their record or their invite. A row a
+# box already holds is still drawn there, so it can be taken off.
+
+# ── what an admin gives a person ────────────────────────────────────────────
+
+[[claim]]
+name = "media_limit"
+title = "Room for photos and video"
+kind = "bytes"
+who = "admin"
+resting = "no limit"
+sentence = "How much one person's media may take up."
+
+[[claim]]
+name = "tools"
+title = "Tools the assistant may use for them"
+kind = "set_of"
+who = "admin"
+# A person's, never a household default: the box's own list (`assistant.tools`)
+# is the one tools list on the settings page — two lists of the same thirteen
+# toggles on one screen is how a keeper turns the wrong one.
+everyone = false
+empty = "all"
+resting = "the box's list"
+sentence = "Within what the box allows: a tool the box has off is off here too. Leave it alone and they get the box's list."
+# The same registry `config/knobs.toml`'s `assistant.tools` offers, and the
+# audit holds the two lists and tavla's own `TOOLS` equal.
+options = [
+	{ name = "get_random_number", sentence = "Rolls a die." },
+	{ name = "get_current_time", sentence = "Checks the clock." },
+	{ name = "generate_uuid", sentence = "Makes up an identifier." },
+	{ name = "calculate_expression", sentence = "Does the arithmetic." },
+	{ name = "web_search", sentence = "Searches the web." },
+	{ name = "weather", sentence = "Looks up the forecast." },
+	{ name = "gen_image", sentence = "Draws a picture." },
+	{ name = "gen_chart", sentence = "Draws a chart of some numbers." },
+	{ name = "system_info", sentence = "Says how this box is doing." },
+	{ name = "find_photos", sentence = "Asks the librarian for photos." },
+	{ name = "tell_librarian", sentence = "Tells the librarian something worth keeping." },
+	{ name = "about", sentence = "Explains what Talebox is." },
+	{ name = "views", sentence = "Builds a view of the library." },
+]
+
+[[claim]]
+name = "style"
+title = "Picture styles"
+kind = "set_of"
+who = "super"
+# A person's, never a household default: an invite that arrived able to ask for
+# explicit pictures is a door left open, not a default — **and the keeper's
+# hand alone** (`who = "super"`), so no admin can hand it out either. It is a
+# 1:1's grant as well: a style is honoured in a chat of that person's own with
+# the assistant (`tools::Asker::may_style` reads the room too), never in a room
+# where the picture would land in everybody's log.
+everyone = false
+empty = "none"
+resting = "none"
+sentence = "Which picture styles gen_image may draw in — in a chat of your own with her, never in a room. Nothing unless given."
+# The same list tavla gates the schema by (`gen_image`'s `ADULT_STYLE_*`), held
+# equal by the audit test — an option nobody can pick is a toggle that does
+# nothing, and a style with no option is a picture nobody can be granted.
+options = [
+	{ name = "woman", sentence = "The woman style: the sensual rewrite, POV and a look at the camera, and the NSFW LoRAs." },
+]
+
+[[claim]]
+name = "caps"
+title = "Grants"
+kind = "set_of"
+who = "admin"
+# A person's too: a grant handed to everyone — including whoever is invited
+# next — is a door left open, not a default.
+everyone = false
+empty = "none"
+resting = "none"
+sentence = "A service account's bread and butter. On a person these are rare — a grant opens one door and nothing else."
+options = [
+	{ name = "status:read", sentence = "Sees the safety screen." },
+	{ name = "lanli:read", sentence = "Reads the librarian's facts." },
+]
+
+# ── theirs ──────────────────────────────────────────────────────────────────
+
+[[claim]]
+name = "photo"
+title = "Photo"
+kind = "text"
+who = "member"
+resting = "none"
+sentence = "Their face, set on their own Account."
+
+[[claim]]
+name = "birthday"
+title = "Birthday"
+kind = "text"
+who = "member"
+resting = "none"
+sentence = "Set on their own Account, and read by the clock."
+
+# ── the box's own ───────────────────────────────────────────────────────────
+#
+# Refused by name at the edit door. They ride a token because the token needs
+# them; they are never something a person sets, and a screen that offered them
+# would be offering a mistake.
+
+[[claim]]
+name = "user"
+title = "Name"
+kind = "text"
+who = "box"
+resting = ""
+sentence = "Who this is. The record's own name, not a claim anybody writes."
+
+[[claim]]
+name = "role"
+title = "Standing"
+kind = "text"
+who = "box"
+resting = "member"
+sentence = "member, admin or super — decided by the login off the record, never copied from a claim."
+
+[[claim]]
+name = "iat"
+title = "Signed at"
+kind = "text"
+who = "box"
+resting = ""
+sentence = "When this token was minted. The revocation watermark compares against it."
+
+[[claim]]
+name = "exp"
+title = "Good until"
+kind = "text"
+who = "box"
+resting = ""
+sentence = "When it stops verifying on its own."

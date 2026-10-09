@@ -1,0 +1,36 @@
+[package]
+name = "dacru"
+description = "The filesystem door: a mount, not a screen"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+# A client, forever: owns no datasets, never in the record. Reads
+# come from `client::cache`, writes (M2) from `client::journal` — anything
+# the client core can't express, dacru must not do. Not a slepau (nothing
+# behind nginx here), so it lives beside `client/` and `pool/`, not under
+# `slepau/`.
+[dependencies]
+client = { workspace = true, features = ["conn"] }
+# The note's text (`docs/notes.md`): one implementation, not a twin. It is
+# the reason `common` is not a dependency here — `notci` is regex, serde and
+# NFC, where the services' crate would drag axum, redb and reqwest into a
+# FUSE client for one pattern.
+notci.workspace = true
+fuser.workspace = true
+libc.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+clap.workspace = true
+# `ingest`'s full-content hashing — the same hash the have-protocol will
+# speak next wave
+blake3.workspace = true
+
+[dev-dependencies]
+# `test_env::TmpDir` in the tests below, and nothing else: the note's region
+# logic used to be pinned here to `common::note` on the corpus, and both are
+# `notci`'s now.
+common.workspace = true

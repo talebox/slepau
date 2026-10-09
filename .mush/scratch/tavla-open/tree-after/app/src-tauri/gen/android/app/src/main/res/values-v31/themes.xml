@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- API 31+ only — the splash attr's floor. The launcher tile's ground is
+         #152017 in both schemes, so the splash keeps it for both too. -->
+    <style name="Theme.talebox_app" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowSplashScreenBackground">#152017</item>
+    </style>
+</resources>

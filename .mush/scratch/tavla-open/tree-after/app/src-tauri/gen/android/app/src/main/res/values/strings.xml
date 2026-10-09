@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Talebox</string>
+    <string name="main_activity_title">Talebox</string>
+    <!-- The one notification channel, as a person meets it in Settings.
+         Everything a bubble says is composed on the Rust side; these two
+         are the only user-facing strings this platform owns. -->
+    <string name="notice_channel">Talebox</string>
+    <string name="notice_channel_about">The few things worth telling you.</string>
+    <!-- The scanner's one line of coaching, under the viewfinder. -->
+    <string name="scan_hint">Point the camera at the box\u2019s invite code</string>
+</resources>

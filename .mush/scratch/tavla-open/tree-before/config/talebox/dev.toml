@@ -1,0 +1,74 @@
+# The one binary — `dev node`, and the release artifact.
+#
+# One process, one env: the carried services cannot share a socket, so every
+# name that differs per service carries the service's own prefix.
+# `common::conf` resolves {SERVICE}_{NAME} first and {NAME} second, so the
+# per-service configs beside this one (config/<svc>/dev.toml, which set
+# the bare names) keep meaning exactly what they always meant.
+#
+# Nothing here says where the box writes. The lane's home is config/dev.toml's
+# `TALEBOX_DATA` (`pool/src/home.rs::home`): every spine, folder, key, registry
+# and the one pool are that home plus a name (docs/data_dir.md).
+#
+# The ports are the ones nginx already proxies to — that is the whole
+# point of "nginx unchanged".
+
+AUTH_SOCKET="0.0.0.0:4001"
+AUTH_URL="http://localhost:4001"
+
+CHUNK_SOCKET="0.0.0.0:4002"
+CHUNK_URL="http://localhost:4002"
+
+KURJI_SOCKET="0.0.0.0:4003"
+KURJI_URL="http://localhost:4003"
+
+VREJI_SOCKET="0.0.0.0:4004"
+VREJI_URL="http://localhost:4004"
+
+TAVLA_SOCKET="0.0.0.0:4008"
+TAVLA_URL="http://localhost:4008"
+# **No model endpoints here, on purpose.** Which row answers which job is the
+# keeper's Models list (`common::models::ask`, `config/knobs.toml`), set on the
+# settings page — the `TAVLA_UPSTREAM_URL` and `TAVLA_IMAGE_GEN_URL` spellings
+# this file used to carry are read by nothing, so a box that upgrades from them
+# has no models until somebody picks rows (docs/auth_super.md, §10). Generated
+# images land in kurji as the asking user's records; tavla finds kurji through
+# the bare KURJI_SOCKET above, like chunk's claims poster.
+
+# Optional, and off unless the binary was built --features samn/zarci.
+SAMN_SOCKET="0.0.0.0:4005"
+SAMN_URL="http://localhost:4005"
+
+ZARCI_SOCKET="0.0.0.0:4007"
+ZARCI_URL="http://localhost:4007"
+
+# Optional too, but front-routed (config/routes.toml [front].slepau): the
+# built-in door proxies /lanli/* and /progra/* to these sockets, so they
+# must be set even when the feature is off — unset, Conf's default is
+# :4000, which is the door itself. Both find kurji through the bare
+# KURJI_SOCKET above, like tavla.
+LANLI_SOCKET="0.0.0.0:4009"
+LANLI_URL="http://localhost:4009"
+# The librarian's models are the same keeper's list: the look asks
+# `models.quick`, the judgments `models.judge`, the listens `models.hear`, the
+# vectors `models.embed` — a binding with nothing behind it means that job
+# idles, and the old `LANLI_UPSTREAM_URL`-shaped spellings are read by nothing
+# (config/lanli/dev.toml, docs/lanli.md, "The models").
+
+PROGRA_SOCKET="0.0.0.0:4010"
+PROGRA_URL="http://localhost:4010"
+
+# The embedded dist, on the one port in the 400x block no slepau uses.
+# A debug build has nothing baked in, so it reads web/dist off disk;
+# `build node` bakes it in and this keeps working unchanged.
+TALEBOX_WEB_SOCKET="0.0.0.0:4000"
+# The front door's URL as other boxes reach it (`https://north.example`, or a
+# comma-separated few) — written into this box's record entry at
+# founding, so peers have a road to dial. Unset, the bound socket above names
+# it when it names a host (`0.0.0.0` names none); empty means none, a box
+# behind NAT that dials out — and a founding box that knows none is asked for
+# one at the terminal, before anything is written. The record is what peers
+# dial, and a founded box signs a later address into it — from auth's settings
+# page (the address card) or with `talebox doc sign --file`; set this again to
+# the same line only so this box's own card agrees.
+# TALEBOX_ADDR="https://north.example"

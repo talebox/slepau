@@ -1,0 +1,18 @@
+# Production/Release
+
+# The pool (see common/src/init/backup.rs, docs/replication.md).
+#
+# One pool for the box, and nothing here names it: a release build's home is
+# the `node` folder beside the binary (`pool/src/home.rs::home`), and the pool
+# is `<home>/pool` like every other path a box writes. The dataset names are
+# the services' own (`common::conf::Conf::pool_dataset`), so one folder holds
+# all of them without a collision.
+POOL_HOUSEHOLD="home"
+
+# First seal on Pi-class hardware: new sealed bytes per pass before it
+# pauses and resumes, and an optional rest after each blob written.
+POOL_SEAL_MAX_BYTES="67108864"
+POOL_SEAL_PACE_MS="0"
+# How often every blob is re-hashed against its address. A day; the test
+# lanes turn it down to seconds to watch a scrub find a damaged one.
+POOL_SCRUB_EVERY_SECS="86400"

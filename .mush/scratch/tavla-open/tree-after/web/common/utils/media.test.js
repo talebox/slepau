@@ -1,0 +1,326 @@
+import test from "node:test"
+import assert from "node:assert"
+import {
+	AR_MAX,
+	AR_MIN,
+	IMAGE_LADDER,
+	POSTER_Q,
+	SPRITE_COLS,
+	VIDEO_POSTER_Q,
+	VIDEO_STAGE_Q,
+	aspect_of,
+	dims_of,
+	duration_pretty,
+	fit_width,
+	fullscreen_of,
+	kind_of,
+	landed,
+	poster_need,
+	poster_q,
+	poster_q_box,
+	poster_rung,
+	poster_url,
+	scrub_note,
+	sprite_interval,
+	sprite_tiles,
+	srcset_for,
+	tile_at,
+	timeline_of,
+	time_readout,
+} from "./media.js"
+
+const media = (meta, versions = {}) => ({ id: "babab-babab", meta, versions })
+const raster = (w, h) => media({ type: "image/jpeg", probe: { width: w, height: h, kind: "raster" } })
+
+test("kind comes from the probe, and falls back to the mime", () => {
+	assert.equal(kind_of(raster(100, 100)), "raster")
+	// A camera raw wearing an image mime: only the probe knows
+	assert.equal(kind_of(media({ type: "image/tiff", probe: { kind: "raw" } })), "raw")
+	// Un-probed media and failed probes (kind unknown) use the mime
+	assert.equal(kind_of(media({ type: "video/mp4" })), "video")
+	assert.equal(kind_of(media({ type: "audio/mpeg", probe: { kind: "unknown" } })), "audio")
+	assert.equal(kind_of(media({ type: "application/pdf" })), "document")
+	assert.equal(kind_of(media({ type: "image/svg+xml" })), "vector")
+	assert.equal(kind_of(media({ type: "application/zip" })), "unknown")
+	assert.equal(kind_of(undefined), "unknown")
+})
+
+test("a tile's shape is the media's own, clamped at the extremes", () => {
+	assert.equal(aspect_of(raster(1600, 900)), 16 / 9)
+	// Only past the clamp does cover-cropping ever happen
+	assert.equal(aspect_of(raster(10000, 1000)), AR_MAX)
+	assert.equal(aspect_of(raster(1000, 10000)), AR_MIN)
+	// Assigned shapes are themselves the hint: audio is the waveform's strip,
+	// cover art and binaries are square cards, an unmeasured page is portrait
+	assert.equal(aspect_of(media({ type: "audio/mpeg", probe: { kind: "audio" } })), AR_MAX)
+	assert.equal(
+		aspect_of(media({ type: "audio/mpeg", probe: { kind: "audio", has_cover: true } })),
+		1
+	)
+	assert.equal(aspect_of(media({ type: "application/zip" })), 1)
+	assert.equal(aspect_of(media({ type: "application/pdf" })), AR_MIN)
+	// Un-probed media degrades to a square, never to a broken layout
+	assert.equal(aspect_of(media({ type: "image/jpeg" })), 1)
+	assert.equal(aspect_of(undefined), 1)
+})
+
+test("durations read like a player, not like a number", () => {
+	assert.equal(duration_pretty(65), "1:05")
+	assert.equal(duration_pretty(3723), "1:02:03")
+	assert.equal(duration_pretty(0), undefined)
+	assert.equal(duration_pretty(undefined), undefined)
+})
+
+test("an area bound is not a width", () => {
+	// 500_2 is 500² pixels of area: a square lands at 500, a 2:1 doesn't
+	assert.equal(fit_width(1000, 1000, 500), 500)
+	assert.equal(fit_width(2000, 1000, 500), 707)
+	// Never upscales — the server won't either
+	assert.equal(fit_width(300, 300, 500), 300)
+	assert.equal(fit_width(0, 10, 500), undefined)
+})
+
+test("srcset only offers artifacts that are already pre-warmed", () => {
+	const big = raster(4000, 3000)
+	const set = srcset_for(big.id, big, { type: "image/webp", max: "500_2" })
+	assert.equal(
+		set,
+		"/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, " +
+			"/kurji/kurji/babab-babab?type=image/webp&max=500_2 577w, " +
+				"/kurji/kurji/babab-babab?type=image/webp&max=1000_2 1155w, " +
+				"/kurji/kurji/babab-babab?type=image/webp&max=2000_2 2309w"
+	)
+	// Every step is one the service pre-warms
+	IMAGE_LADDER.forEach((step) => assert.ok(set.includes(`max=${step}_2`)))
+
+	// A small source: the steps above its own size resolve to the same
+	// artifact, so the honest choice below it is the whole ladder — the 125
+	// rung is a real build where the 500 one *is* the original webp
+	const small = raster(400, 300)
+	assert.equal(
+		srcset_for(small.id, small, { type: "image/webp", max: "500_2" }),
+		"/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, " +
+			"/kurji/kurji/babab-babab?type=image/webp&max=500_2 400w"
+	)
+
+	// A transform changes *which* picture this is; other sizes are other frames
+	assert.equal(
+		srcset_for(big.id, big, { type: "image/webp", max: "500_2", ss: "1" }),
+		undefined
+	)
+	// Off-ladder bounds (the Details query box) are left alone
+	assert.equal(srcset_for(big.id, big, { type: "image/webp", max: "750_2" }), undefined)
+	// Nothing measured, nothing to promise
+	assert.equal(srcset_for("x", media({ type: "image/jpeg" }), { type: "image/webp", max: "500_2" }), undefined)
+	assert.equal(dims_of(media({ type: "image/jpeg" })), undefined)
+})
+
+test("sprite geometry agrees with the sheet the server builds", () => {
+	const tiles = SPRITE_COLS * SPRITE_COLS
+	// ~100 tiles whatever the length, so one sprite key per media
+	for (const duration of [120, 1200, 3600]) {
+		assert.ok(Math.abs(sprite_interval(duration) * tiles - duration) < 1)
+		assert.equal(sprite_tiles(duration), tiles)
+	}
+	// Short clips hit the 10/s sampling ceiling instead of asking for 100 frames
+	assert.equal(sprite_interval(3), 0.1)
+	assert.equal(sprite_tiles(3), 30)
+	assert.equal(sprite_interval(0), 1)
+
+	// Tile lookup walks the grid row by row, and never past the end
+	assert.deepEqual(tile_at(0, 1000), { index: 0, col: 0, row: 0 })
+	assert.deepEqual(tile_at(100, 1000), { index: 10, col: 0, row: 1 })
+	assert.deepEqual(tile_at(999, 1000), { index: 99, col: 9, row: 9 })
+	assert.deepEqual(tile_at(5000, 1000), { index: 99, col: 9, row: 9 })
+	assert.deepEqual(tile_at(-5, 1000), { index: 0, col: 0, row: 0 })
+})
+
+test("the atlas is a timeline: the video's colours, and where it cuts", () => {
+	// What `ImageData` hands back over the sheet drawn at one pixel per tile:
+	// RGBA bytes, row-major — which is time's own order (`tile_at`)
+	const sheet = (rows, cols = SPRITE_COLS) => ({
+		width: cols,
+		height: rows.length,
+		data: new Uint8ClampedArray(rows.flat(2)),
+	})
+	const RED = [200, 30, 30, 255]
+	const BLUE = [20, 40, 200, 255]
+
+	// Four tiles over a 2-wide grid: two of one shot, then a hard cut. One stop
+	// per tile, in the middle of its own slice (the browser blends between
+	// them, so the strip reads as the video's colours and not as bands), and the
+	// two ends reaching the rail's own edges.
+	const hard = timeline_of(sheet([[RED, RED], [BLUE, BLUE]]), 2, 4)
+	assert.equal(
+		hard.ribbon,
+		"linear-gradient(90deg, rgb(200, 30, 30) 0%, rgb(200, 30, 30) 12.50%, " +
+			"rgb(200, 30, 30) 37.50%, rgb(20, 40, 200) 62.50%, " +
+			"rgb(20, 40, 200) 87.50%, rgb(20, 40, 200) 100%)"
+	)
+	assert.deepEqual(hard.cuts, [0.5])
+
+	// The drift inside one shot is not a scene: a lamp dimming, a face moving,
+	// a pan down a corridor
+	const drift = timeline_of(sheet([[RED, [188, 36, 36]], [BLUE, [26, 46, 190]]]), 2, 4)
+	assert.deepEqual(drift.cuts, [0.5], "only the cut, never the drift")
+
+	// A short clip's sheet has holes at the end. A transparent tile is no colour
+	// at all (`sprite_tiles` is the count; this is the belt for a sheet that
+	// pads in alpha), the ribbon spans only the frames there are, and a cut is
+	// still a cut
+	const HOLE = [0, 0, 0, 0]
+	const short = timeline_of(sheet([[RED, BLUE], [HOLE, HOLE]]), 2, 4)
+	assert.deepEqual(short.cuts, [0.5])
+	assert.ok(short.ribbon.startsWith("linear-gradient(90deg, rgb(200, 30, 30) 0%"), short.ribbon)
+	assert.ok(short.ribbon.includes("rgb(20, 40, 200) 75.00%"), short.ribbon)
+	assert.ok(!short.ribbon.includes("rgb(0, 0, 0)"), short.ribbon)
+
+	// Nothing to read: no sheet, one tile, or a sheet with no pixels — the strip
+	// falls back to its plain rail, and the words say why (`scrub_note`)
+	assert.deepEqual(timeline_of(undefined), { ribbon: "", cuts: [] })
+	assert.deepEqual(timeline_of(sheet([[RED]]), 1, 1), { ribbon: "", cuts: [] })
+	assert.deepEqual(timeline_of(sheet([])), { ribbon: "", cuts: [] })
+})
+
+test("the player's clock and the two full-screen roads", () => {
+	// The clock: what has played, and the whole — and a length nobody knows yet
+	// is the clock alone, never a `0:00` that reads as "nothing"
+	assert.equal(time_readout(7, 44), "0:07 / 0:44")
+	assert.equal(time_readout(0, 3965), "0:00 / 1:06:05")
+	assert.equal(time_readout(7, 0), "0:07")
+	assert.equal(time_readout(7, undefined), "0:07")
+	assert.equal(time_readout(undefined, undefined), "0:00")
+
+	// Full screen: a desk's own road first — asked of *our* wrapper, so the
+	// chrome we drew goes with the picture — then Safari-on-an-iPhone's, on the
+	// video itself, where Apple's player takes over. Neither is a `null` the
+	// player has to say out loud rather than a button that does nothing.
+	assert.equal(fullscreen_of({ requestFullscreen: () => {} }), "requestFullscreen")
+	assert.equal(fullscreen_of({ webkitEnterFullscreen: () => {} }), "webkitEnterFullscreen")
+	// The desk road wins when both stand there: it is the one that keeps our chrome
+	assert.equal(
+		fullscreen_of({ requestFullscreen: () => {}, webkitEnterFullscreen: () => {} }),
+		"requestFullscreen"
+	)
+	assert.equal(fullscreen_of({}), null)
+	assert.equal(fullscreen_of(null), null)
+	assert.equal(fullscreen_of(undefined), null)
+})
+
+test("a dense cell's poster asks the rung its own box lands on", () => {
+	// The field's own cells (`Field.svelte`'s `cell_px`): 34–46px, so ≈68–92
+	// device pixels at the retina density — the policy's bottom rung, where
+	// the tile used to ask `POSTER_Q`'s 500²
+	for (const px of [34, 40, 46]) {
+		assert.equal(poster_need(px, px), px * 2)
+		assert.equal(poster_rung(px, px), 125, `${px}px cell`)
+	}
+	// Density is clamped at 2, the same clamp the thumb door makes: a DPR-3
+	// phone asks what a retina one asks, and an unmeasured box is a cell
+	assert.equal(poster_rung(46, 46, 3), poster_rung(46, 46, 2))
+	assert.equal(poster_rung(0, 0, 0), 125)
+
+	// The key: a dense box names the rung it lands on …
+	const pic = raster(4000, 3000)
+	assert.equal(poster_q_box(pic, 46, 46), "type=image/webp&max=125_2")
+	assert.equal(poster_q_box(pic, 34, 46, 3), "type=image/webp&max=125_2")
+	// … and a box past the bottom rung keeps the gallery's own key — the
+	// browse flow's rows ask `poster_q` today, and the poster rungs have no
+	// `250` for a mid-size box to land on rather than a soft `125_2`
+	assert.equal(poster_q_box(pic, 112, 112), POSTER_Q, "a rail-cell-sized box")
+	assert.equal(poster_q_box(pic, 170, 170), POSTER_Q, "a phone row")
+	assert.equal(poster_q_box(pic, 270, 270), POSTER_Q, "the desktop row")
+	// … and a video's or an unmeasurable record's own key whatever the box
+	const clip = media({
+		type: "video/mp4",
+		probe: { kind: "video", width: 1920, height: 1080, duration: 30 },
+	})
+	assert.equal(poster_q_box(clip, 46, 46), VIDEO_POSTER_Q, "video untouched")
+	assert.equal(poster_q_box({ id: "babab-babab" }, 46, 46), VIDEO_POSTER_Q)
+
+	// A small ask still gets the climb: the first candidate *is* the ask, and
+	// the honest steps above it are the pre-warmed ones
+	const set = srcset_for(pic.id, pic, { type: "image/webp", max: "125_2" })
+	assert.ok(set.startsWith("/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, "))
+	assert.ok(set.endsWith("max=2000_2 2309w"))
+
+	// The client's rungs are the planner's own (`plan::DIM_LADDER`): a subset,
+	// never a second ladder
+	const planner = [125, 250, 500, 1000, 2000, 4000]
+	IMAGE_LADDER.forEach((r) => assert.ok(planner.includes(r)))
+})
+
+test("poster_q asks each kind for a key the box pre-warms", () => {
+	const clip = media({
+		type: "video/mp4",
+		probe: { kind: "video", width: 1920, height: 1080, duration: 30 },
+	})
+	const pic = raster(4000, 3000)
+	const song = media({ type: "audio/mpeg", probe: { kind: "audio", duration: 180 } })
+	const pdf = media({
+		type: "application/pdf",
+		probe: { kind: "document", width: 595, height: 842, pages: 3 },
+	})
+
+	// The gallery's rung, for every kind whose still is a plain build — the
+	// key `initial_versions` pre-warms for a picture's tile, a waveform and a
+	// pdf page
+	for (const m of [pic, song, pdf]) assert.equal(poster_q(m), POSTER_Q)
+
+	// A video's still is a frame grab, and frame 0 of real-world video is
+	// routinely black: its own `ss=1` key, the one its policy pre-warms
+	assert.equal(poster_q(clip), VIDEO_POSTER_Q)
+	assert.notEqual(poster_q(clip), POSTER_Q, "never the plain, black frame 0")
+
+	// A record we can't inspect (an album embed, a note's inline media): one
+	// ask has to be right whatever it turns out to be — `ss` is a video-only
+	// transform, stripped by the planner for every other kind (`plan::gate`)
+	assert.equal(poster_q({ id: "babab-babab" }), VIDEO_POSTER_Q)
+	assert.equal(poster_url({ id: "babab-babab" }), `/kurji/kurji/babab-babab?${VIDEO_POSTER_Q}`)
+	assert.equal(poster_url(clip), `/kurji/kurji/babab-babab?${VIDEO_POSTER_Q}`)
+	assert.equal(poster_url(pic), `/kurji/kurji/babab-babab?${POSTER_Q}`)
+
+	// The stage's video poster is a rung up the same ladder, pre-warmed too
+	assert.equal(VIDEO_STAGE_Q, "type=image/webp&max=1000_2&ss=1")
+
+	// And no video is ever offered a ladder of plain rungs: `srcset` would
+	// pick between cold frame-0 builds next to a `src` that is neither
+	assert.equal(
+		srcset_for(clip.id, clip, { type: "image/webp", max: "500_2" }),
+		undefined,
+		"the image ladder is not a video's"
+	)
+})
+
+test("the scrub strip says why it has no previews, and only then", () => {
+	// Previews to give: the strip is its normal self
+	assert.equal(scrub_note({ duration: 12 }), "")
+	assert.equal(scrub_note({ duration: 12, failed: false }), "")
+
+	// A sheet the door wouldn't build: the bar stays, and still seeks
+	assert.equal(
+		scrub_note({ duration: 12, failed: true }),
+		"Scrub previews couldn't be built — the bar still seeks."
+	)
+
+	// No known length (the probe hasn't answered, or the record has none):
+	// the reason is the sheet's own input, and no false promise of seeking
+	const no_length = "No length known yet — nothing to build previews from."
+	assert.equal(scrub_note({ duration: 0 }), no_length)
+	assert.equal(scrub_note({}), no_length)
+	assert.equal(scrub_note(), no_length)
+	// …and it outranks a failed sheet, which has nothing to have failed on
+	assert.equal(scrub_note({ duration: 0, failed: true }), no_length)
+})
+
+test("a broken image is complete, and never a landing", () => {
+	// `decode()` rejects for content that renders (SVG on WebKit), so a
+	// settled load is the landing…
+	assert.equal(landed(true, 46), true)
+	// …but a failed fetch is `complete` too: `naturalWidth` is the tell, and
+	// a broken base must stay cold, or a *named* <img> wears Firefox's
+	// torn-image glyph and the file's name over the tile
+	assert.equal(landed(true, 0), false)
+	assert.equal(landed(false, 0), false)
+	assert.equal(landed(undefined, undefined), false)
+})

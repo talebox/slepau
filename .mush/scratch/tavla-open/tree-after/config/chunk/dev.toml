@@ -1,0 +1,13 @@
+SOCKET="0.0.0.0:4002"
+URL="http://localhost:4002"
+
+# Where the claims reconciler states note->media references (the reference
+# registry, docs/anchor.md M0d). The one binary sets this itself
+# (config/talebox/*.toml); the separate-process dev lane says it here.
+KURJI_URL="http://localhost:4003"
+
+# `/page/<id>` is rendered from a template baked into the binary from the
+# prod build (slepau/chunk/build.rs, which prefers web/dist). This lane's nginx serves
+# `web/dist_watch` (scripts/nginx.nu), whose hashed asset names differ, so
+# the page reads the watch build's copy instead and finds its stylesheets.
+PAGE_TEMPLATE="web/dist_watch/chunk/page.html"

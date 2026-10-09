@@ -1,0 +1,12 @@
+[
+  {
+    "rev": "before",
+    "ref": "HEAD^",
+    "sha": "df0ecde643b970f19cf6f201f55b4f61bcd1ff22"
+  },
+  {
+    "rev": "after",
+    "ref": "HEAD",
+    "sha": "8e0fa8c254761dbdf1c56259fded254755a8bec5"
+  }
+]

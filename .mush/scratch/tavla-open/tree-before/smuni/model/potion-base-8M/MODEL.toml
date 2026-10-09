@@ -1,0 +1,99 @@
+# potion-base-8M, as smuni ships it.
+#
+# Written by `cargo run -p smuni --example convert -- <hf dir>`. Every
+# number below is computed from the files it read — re-run it against a
+# fresh download of the revision and the sha256s must come back the same.
+# Only `converted` moves, and it records the UTC day the committed bytes
+# were made, not the day you checked them.
+
+[source]
+repo = "minishlab/potion-base-8M"
+revision = "bf8b056651a2c21b8d2565580b8569da283cab23"
+url = "https://huggingface.co/minishlab/potion-base-8M/tree/bf8b056651a2c21b8d2565580b8569da283cab23"
+license = "MIT"
+distilled_from = "BAAI/bge-base-en-v1.5"
+converted = "2026-09-09"
+
+# The identity string. It is the cache key's model half: swap the model
+# and every vector re-derives under a new key, while the old sidecar file
+# simply stops being read. Nothing is ever invalidated by time.
+[model]
+identity = "potion-base-8M-f16"
+rows = 29528
+dims = 256
+source_dtype = "f32"
+dtype = "f16"
+endianness = "little"
+row_bytes = 512
+language = "English"
+
+# What half precision costs, measured over all 29528 rows at
+# conversion. `docs/smuni.md` claims f16 loses nothing a cosine cares
+# about; this is the number under that claim.
+[drift]
+max_abs_error = 1.562e-2
+worst_row_cosine = 0.999999963
+
+[artifacts]
+"weights.f16le" = { bytes = 15118336, sha256 = "6740f5f5f05949685793caccbb94a6de1a229e0bba4d2165f5c6f07d596a9db1" }
+"vocab.tsv" = { bytes = 219690, sha256 = "1394523a67ddd404a825428018c0582a6998bcfa044ecbcbf1f4d71adb94c61c" }
+
+# vocab.tsv is one token per line, row order, LF, and a trailing LF.
+# No token contains a tab, a newline or a carriage return — verified at
+# conversion, which refuses to write the file otherwise — so no escaping
+# is defined and none is needed. It is the Hub's own vocab.txt, byte for
+# byte; the name says what the file is, not that it was transformed.
+
+# The tokenizer contract, read off tokenizer.json rather than retyped.
+# These are the knobs; the order of operations they imply is in
+# [tokenizer.steps] below.
+[tokenizer]
+kind = "BERT WordPiece, uncased"
+lowercase = true
+strip_accents = "null (follows lowercase, so true)"
+clean_text = true
+handle_chinese_chars = true
+continuing_subword_prefix = "##"
+max_input_chars_per_word = 100
+unk_token = "[UNK]"
+unk_token_id = 1
+max_length = 512
+median_token_length = 6
+char_pre_truncation = 3072
+add_special_tokens = false
+
+# The reference is model2vec's StaticModel. Where it and a paper (or
+# docs/smuni.md) disagree, it wins — smuni/tests/fixtures carries the
+# ids and the vectors it produced, and they are the gate. Four of these
+# steps are not what a naive reading of the doc would give you; they are
+# marked.
+[tokenizer.steps]
+order = [
+  "1. cut the text to 3072 characters — max_length x median_token_length (SURPRISE: a character cap, applied before tokenizing, by code point)",
+  "2. match the added tokens ([PAD] [UNK] [CLS] [SEP] [MASK]) in the raw text, case-sensitively and mid-word (SURPRISE: this happens before lowercasing, so [CLS] matches and [cls] does not)",
+  "3. clean: DELETE control characters and U+FFFD outright, turn tab, newline and carriage return into spaces (SURPRISE: deleting joins the halves of a word — 'before\\u0000after' is one word)",
+  "4. pad every CJK character with spaces, so each becomes its own word (kana and Hangul are outside the ranges)",
+  "5. NFD and drop every nonspacing mark, THEN lowercase — in that order (this also decomposes Hangul syllables into jamo)",
+  "6. split on whitespace, then split off each punctuation character",
+  "7. per word: over 100 characters becomes [UNK]; otherwise greedy longest-match WordPiece with '##' continuations, and [UNK] if no split covers it",
+  "8. drop every [UNK] (SURPRISE: they are removed, not embedded — a text of nothing but unknown words has no tokens at all)",
+  "9. keep the first 512 ids",
+]
+
+[embed]
+steps = "look up one row per id, take the mean over ids, divide by the L2 norm plus 1e-32"
+empty = "no ids means the zero vector — callers read that as 'nothing to say', never an error"
+per_token_weights = "none — the safetensors carries one tensor, and config.json's apply_zipf is a distillation-time flag, already baked into these rows"
+
+# Every file of the revision, as downloaded.
+[sources]
+".gitattributes" = { bytes = 1519, sha256 = "11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361" }
+"README.md" = { bytes = 5203, sha256 = "de8ec91bf63c5f4c0e20751c227b2d049953e1cab5f8d5d44211c59a44795bdd" }
+"config.json" = { bytes = 202, sha256 = "2a6ac0e9aaa356a68a5688070db78fc3a464fefe85d2f06a1905ce3718687553" }
+"model.safetensors" = { bytes = 30236760, sha256 = "f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2" }
+"modules.json" = { bytes = 278, sha256 = "a68dcbed0429dcdd5bfdca92b0b03cc30d09122c0a3fcf4758787d4b244e45b2" }
+"onnx/model.onnx" = { bytes = 30240854, sha256 = "da4c828fe012ec97f053278f363645b52c3815ec9a1d13d695ac901398c10f2e" }
+"special_tokens_map.json" = { bytes = 134, sha256 = "a9e8fb6f99fb0b8803f0e6942fdf4d95d6645204620b67dc3310a1024bcbac59" }
+"tokenizer.json" = { bytes = 683666, sha256 = "e67e803f624fb4d67dea1c730d06e1067e1b14d830e2c2202569e3ef0f70bb50" }
+"tokenizer_config.json" = { bytes = 1431, sha256 = "6725995e3ab3039857ff5bd99178a7cdf42863abb04449e7bb31feb1f55fe567" }
+"vocab.txt" = { bytes = 219690, sha256 = "1394523a67ddd404a825428018c0582a6998bcfa044ecbcbf1f4d71adb94c61c" }

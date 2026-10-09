@@ -1,0 +1,19 @@
+[package]
+name = "tcima"
+description = "Network weather for a TCP door: a userspace shim that degrades links on purpose"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+# The library is the machinery so tests can drive it in-process; the bin is
+# a thin clap surface over it. No sudo, no netem — pure userspace TCP, per
+# docs/net_testing.md instrument 2.
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+clap.workspace = true
+axum.workspace = true
+log.workspace = true
+env_logger.workspace = true

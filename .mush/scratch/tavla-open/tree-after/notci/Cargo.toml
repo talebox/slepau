@@ -1,0 +1,32 @@
+[package]
+name = "notci"
+description = "The note's words and shape: line 1 is the title, the props block is the tail"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+# Three consumers, one implementation (docs/notes.md): `common` re-exports
+# it for every service, `dacru` links it directly (it deliberately does not
+# link `common`, which would drag axum and redb into a FUSE client), and
+# `client` links it for the claim splice alone. The refusals are enforced by
+# what is absent: no axum, no tokio, no socket, no savefile, no config, no
+# network, no HTTP — it has to build for Android, so it is regex, serde and
+# NFC and nothing else.
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+# `standardize` pins a ref one way whoever typed the title: macOS hands out
+# NFD, everyone else NFC.
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+# The corpus (`config/note_vectors.json`) is JSON, and so is the note a case
+# carries.
+serde_json.workspace = true
+
+# The rows of `config/regex.toml` this crate reads, baked in by `build.rs`,
+# so a compile needs nothing from the shell — docs/ram.md, T2.
+[build-dependencies]
+toml.workspace = true

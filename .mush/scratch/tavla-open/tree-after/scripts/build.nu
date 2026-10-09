@@ -1,0 +1,280 @@
+#!/bin/nu
+
+# Release artifacts. The web dist first, then the one binary that bakes it in.
+
+use env.nu *
+
+# The `profile`/`build_args` pair every lane derives from one `--release`
+# flag — cargo's profile directory name and the args that select it, in one
+# place (docs/dedup_2026-08-30.md 2.7).
+export def cargo_profile [release: bool]: nothing -> record {
+	if $release { {profile: "release", args: ["--release"]} } else { {profile: "debug", args: []} }
+}
+
+# The slepau the one binary carries beyond the plain core, plus the search a
+# person expects in its tool list. `lanli` and `progra` are Cargo-optional
+# (the core needs neither) but **front-routed**: the web UI dials `/lanli/*`
+# and dacru dials `/progra/repos/bundle`, so a node built without them 502s
+# its own pages. `web-search` is tavla's 50-engine metasearch
+# (`slepau/tavla/Cargo.toml`), which a node's user expects to find in the
+# tool list. All three are the shipped default — `build node` (what `release
+# publish` seals) and the dev lanes carry them; the cargo default stays bare,
+# so a bare `cargo build --workspace` (every cold agent build) skips
+# `searxng-rs`'s second HTTP/TLS stack. Pass `--features ''` for that build.
+#
+# `samn` and `zarci` are the next step of the same bargain and are **not**
+# here (routes.toml marks them `optional`): a family node has no radio and
+# no store, so `build node` skips them — and `--features samn` forwards to
+# samn's own `samn/radio` (`slepau/samn/Cargo.toml`), making the build that
+# asks for the antenna the only one that compiles `linux-embedded-hal`.
+export const NODE_FEATURES = "lanli,progra,web-search"
+
+# Where `build node` / `build dacru` leave their artifact dirs, keyed on the
+# bare/host build having no suffix (docs/dedup_2026-08-30.md 1.6). release.nu
+# asks here rather than re-deriving, so a convention change can't build a
+# binary and then fail to find it — or seal a stale one.
+export def node_out_dir [target: string = ""]: nothing -> string {
+	if $target == "" { "out/bin_node" } else { $"out/bin_node_($target)" }
+}
+
+export def dacru_out_dir [target: string = ""]: nothing -> string {
+	if $target == "" { "out/bin_dacru" } else { $"out/bin_dacru_($target)" }
+}
+
+# **Where a release's node row points**, and where its seed is written.
+#
+# `build node` leaves a bare binary; the seed is a *copy* of it with the
+# container on its tail — `<bare>.seeded`, beside it — and never the bare
+# file itself. So the build is an input: byte-identical from one publish to
+# the next, and a second publish overwrites the copy from it instead of
+# growing anything (`docs/talebox_release.md`, "The seed"). One spelling,
+# asked by `build node --seed`, `release publish` and its dry run, so the
+# artifact row cannot name a file the seed step did not write.
+export def seeded_binary [bare: string]: nothing -> string { $"($bare).seeded" }
+
+# The production web bundles, into `web/dist` — the canonical UI every
+# downstream reads (the rendered nginx roots, `build node`'s embed, the
+# Tauri shell's `app/dist`). `web/package.json` targets `dist_watch` (the
+# dev HMR lane); this is the one-off that retargets `distDir` to `dist`,
+# because `--dist-dir` can't override a per-target `distDir`. Skipped when
+# `web/dist` is already newer than every source — a no-op rebuild still
+# costs ~5s and cascades into `app_dist` + a cargo rebuild.
+#
+# The default set is `web/targets.js`'s: every target but the demo-only ones
+# (`zarci`, a store nothing uses yet). `--all` carries them, which is the
+# demo road — `dev node --features samn,zarci` asks for it. The skip is
+# conditional on that too, so a default build of a dist carrying the store
+# rebuilds without it (and vice versa) rather than calling it up to date.
+#
+# Env: `load_env` only — the UI build consumes REGEX_* (regex.toml) and
+# APP_VERSION/APP_BUILD_TIME, full stop. The service config `load_env_prod`
+# would set — the box's home and the keys and pools under it
+# (docs/data_dir.md) — is irrelevant to parcel, so it is wrong here: it would
+# load config the build never reads. Calling
+# this from a dev or stack flow is therefore safe — nothing flavor-specific
+# leaks into `$env`.
+# The island lint (web/lint_islands.js): a cross-island <Link>/navigate()
+# is still worth a line — one `file:line: what — rule` per finding — but it
+# no longer blanks a page (the shell swaps on the URL moving), so the lint
+# is **advisory**: it prints and exits 0, and a finding does not stop the
+# build. Only node itself failing (a crash, a missing toolchain) does.
+# `yarn test` runs the same lint (web/lint_islands.test.js).
+def lint_islands [] {
+	let run = (^node web/lint_islands.js out+err>| complete)
+	if $run.exit_code != 0 {
+		if ($run.stdout | is-not-empty) { print ($run.stdout | str trim) }
+		if ($run.stderr | is-not-empty) { print --stderr ($run.stderr | str trim) }
+		error make --unspanned {msg: "The island lint didn't run — node's own words above."}
+	}
+}
+
+export def "build web" [--all] {
+	load_env
+	lint_islands
+
+	# Who rides: the default targets, or every one with `--all` (`web/targets.js`
+	# is the one list). A dist already carrying the store is not "up to date"
+	# for a default build, and one without it is not up to date for `--all`.
+	let names = (^node web/targets.js ...(if $all { [--all] } else { [] }) --names
+		| str trim | split row " ")
+	if ($names | is-empty) {
+		error make --unspanned {msg: "build web: web/targets.js named no targets"}
+	}
+	let want_store = ("zarci" in $names)
+
+	if ("web/dist" | path exists) {
+		let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
+			| where ($in | path type) == file
+			| each { ls -l $in | get modified | first }
+			| sort
+			| last)
+		let dist_built = (ls -af web/dist | get modified | sort | last)
+		let have_store = ("web/dist/zarci" | path exists)
+		if (($dist_built | into datetime) >= ($newest_src | into datetime)) and ($want_store == $have_store) {
+			print "web/dist is up to date."
+			return
+		}
+	}
+	rm -rf web/dist web/.prod_build
+	mkdir web/.prod_build
+
+	# Symlink source, deps, and config into the temp project.
+	for f in [apps common deps node_modules .parcelrc .terserrc] {
+		if ($"web/($f)" | path exists) {
+			^ln -s $"../($f)" $"web/.prod_build/($f)"
+		}
+	}
+
+	# Generated package.json: distDir → ../dist/<target> (--dist-dir can't
+	# override per-target distDir, so this is the only way). Only the targets
+	# `names` named, so the default bundle simply has no zarci entry to build.
+	let pkg = (open web/package.json)
+	mut targets = {}
+	for key in $names {
+		$targets = ($targets | upsert $key ($pkg.targets | get $key | update distDir $"../dist/($key)"))
+	}
+	$pkg | upsert targets $targets | to json | save -f web/.prod_build/package.json
+
+	cd web/.prod_build
+	try {
+		^../node_modules/.bin/parcel build --public-url /web --no-source-maps --no-cache
+	} catch {|err|
+		cd ../..
+		rm -rf web/.prod_build
+		error make {msg: $"Parcel build failed: ($err)"}
+	}
+	cd ../..
+	rm -rf web/.prod_build
+	heal_web_dist
+	# chunk's build script watches this file as the proxy for "the bundle may
+	# have appeared" — a `rerun-if-changed` on `web/dist/...` itself would be
+	# always-dirty until the bundle exists, which costs every dev checkout a
+	# chunk + talebox relink per cargo command (21 s, measured 2026-09-16).
+	# This touch is what flips the page chunk bakes from the placeholder to
+	# the real bundle.
+	touch slepau/chunk/page.placeholder.html
+	print "web/dist built."
+}
+
+# Parcel sometimes emits a bundle two targets share into only one of their
+# folders (the cross-target dedup `web/common/stores/registry.js` warns
+# about): every other target then 404s on a file its own loader references.
+# Hashed names are content-addressed, so copying the emitted one in is
+# byte-exact — and looped to a fixpoint, because the copy can carry hashed
+# references of its own.
+def heal_web_dist [] {
+	mut passes = 0
+	loop {
+		mut copied = 0
+		for dir in (glob web/dist/* | where {|p| ($p | path type) == "dir" }) {
+			let refs = (
+				glob $"($dir)/*.{js,html}"
+				| each {|f|
+					open --raw $f
+					# A stem may carry dots (`mermaid.core.<hash>.js`); a name cut
+					# at the last one is a bundle no target holds — falsely.
+					| parse --regex '(?<name>[\w-]+(?:\.[\w-]+)*\.[0-9a-f]{8}\.(?:js|css))'
+					| get name
+				}
+				| flatten | uniq
+			)
+			for name in $refs {
+				if ($"($dir)/($name)" | path exists) { continue }
+				let found = (glob $"web/dist/*/($name)")
+				if ($found | is-empty) {
+					print $"[web] ($dir | path basename)/ references ($name), which no target holds — a real parcel bug, not healable."
+					continue
+				}
+				let src = ($found | first)
+				cp $src $"($dir)/($name)"
+				if ($"($src).br" | path exists) { cp $"($src).br" $"($dir)/($name).br" }
+				print $"[web] healed ($dir | path basename)/($name) — parcel emitted it only in ($src | path dirname | path basename)/."
+				$copied += 1
+			}
+		}
+		$passes += 1
+		if $copied == 0 or $passes > 5 { break }
+	}
+}
+
+# The node: one file, web dist baked in, [`NODE_FEATURES`] carried
+# (`--features` defaults to it), and — with `--seed` — the release's own
+# apps inside the file, so a box founded from it serves them from the
+# first second with nothing published (`docs/talebox_release.md`, "The
+# seed").
+#
+#   build node                                          # this host
+#   build node --target armv7-unknown-linux-gnueabihf
+#   build node --features ''                            # bare, feature-off check
+#   build node --seed [apk:android:out/talebox.apk desktop:x86_64-unknown-linux-gnu:out/talebox-app.pkg.tar.zst]
+#
+# `--seed` is a list of `<kind>:<target>:<path>` specs (the spelling
+# `release publish --artifact` uses), one per carried artifact; it refuses
+# a `node` spec, because a binary cannot contain its own final digest. It
+# needs the release root secret, and it writes no channel head — `release
+# publish` lands that. The seed lands on a **sibling** (`seeded_binary`):
+# the build is never appended to, so a rebuild is never a half-seeded file,
+# and a second run overwrites the sibling rather than stacking a seed on the
+# one already there.
+export def "build node" [
+	--target: string = ""
+	--features: string = $NODE_FEATURES
+	--seed: list<string> = []
+	--channel: string = "stable"
+	--notes: string = ""
+] {
+	load_env_prod
+
+	# `build web` is skip-if-newer, so this is a no-op when the dist is
+	# fresh — and when it isn't, rebuilding here beats embedding a stale
+	# bundle (the old `path exists` guard couldn't tell the difference).
+	build web
+	# include_bytes! wants absolute paths, and cargo runs build.rs from the
+	# crate dir
+	$env.WEB_DIST_EMBED = $"(pwd)/web/dist"
+
+	mut feats = "embed-web"
+	if $features != "" { $feats = $"($feats),($features)" }
+	mut args = [--release --bin talebox --features $feats]
+	let dir = (node_out_dir $target)
+	if $target != "" { $args = ($args | append [--target $target]) }
+
+	mkdir $dir
+	cargo build -Zunstable-options --artifact-dir $dir ...$args
+	let binary = $"($dir)/talebox"
+
+	if ($seed | is-not-empty) {
+		# **The build is an input.** The seed goes on a *copy* of it, beside
+		# it: the file cargo just wrote stays byte-identical, the copy is
+		# written fresh from it, and a sibling an earlier run left behind is
+		# overwritten rather than grown.
+		let seeded = (seeded_binary $binary)
+		cp $binary $seeded
+		# `pool release …` is release.nu's shim, spelled here because
+		# release.nu is the file that uses this one — one cargo line is
+		# cheaper than the cycle.
+		mut seed_args = [release seed --channel $channel --version $env.APP_VERSION --append-to $seeded]
+		if $notes != "" { $seed_args = ($seed_args | append [--notes $notes]) }
+		for spec in $seed { $seed_args = ($seed_args | append [--artifact $spec]) }
+		cargo run --quiet --release --bin pool -- ...$seed_args
+		print $"The node binary is ($binary), bare — and ($seeded) carries its release: ($seed | length) artifact\(s)."
+		return
+	}
+	print $"The node binary is ($binary) — one file."
+}
+
+# The filesystem door: one binary too, and no web dist to bake in.
+#
+#   build dacru
+#   build dacru --target aarch64-unknown-linux-gnu
+export def "build dacru" [--target: string = ""] {
+	load_env_prod
+
+	mut args = [--release --bin dacru]
+	let dir = (dacru_out_dir $target)
+	if $target != "" { $args = ($args | append [--target $target]) }
+
+	mkdir $dir
+	cargo build -Zunstable-options --artifact-dir $dir ...$args
+	print $"The filesystem door is ($dir)/dacru — one file."
+}

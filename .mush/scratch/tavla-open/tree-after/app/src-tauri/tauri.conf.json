@@ -1,0 +1,32 @@
+{
+	"$schema": "https://schema.tauri.app/config/2",
+	"productName": "Talebox",
+	"identifier": "dev.talebox.app",
+	"build": {
+		"frontendDist": "../dist"
+	},
+	"app": {
+		"withGlobalTauri": true,
+		"windows": [],
+		"security": {
+			"csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'"
+		}
+	},
+	"plugins": {
+		"deep-link": {
+			"desktop": { "schemes": ["talebox"] },
+			"mobile": [{ "scheme": ["talebox"] }]
+		}
+	},
+	"bundle": {
+		"active": false,
+		"targets": [],
+		"icon": ["icons/icon.png"],
+		"iOS": {
+			"minimumSystemVersion": "13.0"
+		},
+		"category": "Productivity",
+		"shortDescription": "Your notes, at home, offline-first",
+		"longDescription": "The Talebox shell: the existing Svelte apps in a webview, with the client core owning every byte that leaves the device. Writes land in a journal first, always."
+	}
+}

@@ -1,0 +1,441 @@
+# The box's settings — what a keeper may turn, and what each one means.
+#
+# **This file is the list of what is a setting.** A name that is not here is
+# not a setting: plumbing (where things are — paths, sockets, keys, folders)
+# stays env and is read through `Conf::var`, untouched; a tuning constant
+# nobody outside a test lane touches stays a code default with an env
+# override and no UI (docs/auth_super.md, §8).
+#
+# The sorting rule that decided every row below:
+#
+#   Would the keeper change it *after* install, from a phone, and does the
+#   box keep working — degrading, not dying — at any value? Then it is a
+#   setting. Is it *where things are*? Then it is plumbing. Is it a tuning
+#   constant? Then it is code.
+#
+# **The default is written here and nowhere else.** `common::knobs` resolves
+#
+#     knobs.json row  →  env, each spelling in `env` order  →  the default here
+#
+# so a row beats env (the phone wins over what the installer shipped), and
+# *back to default* drops the row so the env underneath is what is left. Code
+# reads a setting by its knob name — `knobs::secs("signin.lasts")` — never by an
+# env spelling; the env names live on only as installers' aliases in
+# `config/*/*.toml`.
+#
+# Groups are what a setting is *about*, not which slepau reads it: a model row
+# is one household fact that tavla and the librarian both ask for through the
+# binding that names it, and a page that asked for it twice is a page that gets
+# two different answers by accident.
+#
+# `kind` is a control, once, everywhere it appears:
+#
+#   text       a field · text_long a textarea
+#   zone       a select, over the zones this box was built with (`common::household::zones` —
+#              no list in the table: the box is what has to honour a name)
+#   secs       Duration.svelte · bytes Size.svelte · count the same shape
+#   bool       a toggle
+#   one_of     chips, over `options`
+#   set_of     a toggle per option, over `options`; empty means all of them
+#   claims     the claims control (docs/auth_super.md, §11)
+#
+# …and the two the Models band is made of:
+#
+#   catalogue  a list of `{ name, url, key?, caps }` rows — add, edit, remove
+#   binding    a dropdown over the catalogue's rows, held to the `cap` below
+#
+# One kind is the door's rather than the page's: `secret` is write-only and
+# **no row wears it any more** (a model's key rides inside its `catalogue` row,
+# and the door answers `key_set`). `retention` was named here as a second, "the
+# pool's own grammar"; `common::knobs::Kind` has no such variant and no row ever
+# wore it, so the sentence went rather than leave a reader hunting for a kind
+# the code cannot parse.
+# A kind the page has no control for draws that fact rather than a control that
+# lies.
+#
+# **A row's `caps` may name only the `[[cap]]` vocabulary below**, one row per
+# `input>output` pair, and a binding's `cap` is one of them too.
+
+# ── what a model can do, the whole vocabulary ───────────────────────────────
+#
+# `input>output`, and nothing else is a cap. The `sentence` is a fragment on
+# purpose: a chip reads `draw pictures`, and a refusal says `… can't draw
+# pictures` — so adding a capability is a row here, a reader that asks for it,
+# and nothing else.
+
+[[cap]]
+name = "text>text"
+sentence = "read and answer words"
+
+[[cap]]
+name = "image>text"
+sentence = "look at a picture"
+
+[[cap]]
+name = "text>image"
+sentence = "draw pictures"
+
+[[cap]]
+name = "text>embedding"
+sentence = "turn words into numbers"
+
+[[cap]]
+name = "audio>text"
+sentence = "hear a recording"
+
+[[cap]]
+name = "text>audio"
+sentence = "speak words aloud"
+
+# ── the groups, in the order the page draws them ────────────────────────────
+
+[[group]]
+name = "signin"
+title = "Sign-ins"
+
+[[group]]
+name = "everyone"
+title = "Everyone gets"
+
+[[group]]
+name = "models"
+title = "Models"
+sentence = "Every model this box may ask, and which one does what."
+
+[[group]]
+name = "assistant"
+title = "Assistant"
+
+[[group]]
+name = "librarian"
+title = "Librarian"
+
+[[group]]
+name = "media"
+title = "Media"
+
+[[group]]
+name = "storage"
+title = "Storage"
+sentence = "The pool and the log."
+
+[[group]]
+name = "updates"
+title = "Updates"
+
+[[group]]
+name = "household"
+title = "This house"
+sentence = "When the family's days turn."
+
+# ── Sign-ins ────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "signin.lasts"
+group = "signin"
+title = "A sign-in lasts"
+kind = "secs"
+default = 0
+sentence = "How long before somebody has to type their password again. Leave it alone and it's a day; whatever you set, the box never mints more than a week."
+
+# ── Everyone gets ───────────────────────────────────────────────────────────
+
+# One knob, and it draws no head of its own — the group's title says it, and
+# each claim inside carries its own origin and its own way back. Only the
+# claims that make sense as everyone's are offered here: `config/claims.toml`
+# marks `tools` and `caps` as a person's (`everyone = false`).
+[[knob]]
+name = "everyone.claims"
+group = "everyone"
+title = "Everyone gets"
+kind = "claims"
+default = {}
+sentence = "What every member gets unless their own record says otherwise."
+
+# ── Models ──────────────────────────────────────────────────────────────────
+#
+# **One list of models, and six names that say which one does what.** A row is
+# an endpoint the box may ask: the `name` it asks by (the `model` field of an
+# OpenAI-shaped request, and what a binding stores), where it answers, an
+# optional bearer `key`, and the `caps` it has. A binding holds the name of a
+# row, or nothing — **nothing means the thinking model**, and the box says so
+# in a sentence when that model can't do the job rather than quietly asking
+# some other endpoint.
+#
+# **The old per-purpose knobs are gone, and so are the spellings that fed
+# them.** An upgraded box therefore has no models at all until the keeper
+# picks rows in Models — the installer's `TAVLA_UPSTREAM_URL` and its like
+# are no longer read by anything, and a name that is not in this file is not
+# a setting. `common::knobs::resolve` answers an unknown name with its
+# default, so nothing fails to boot; there is simply no model to ask.
+
+[[knob]]
+name = "models.catalogue"
+group = "models"
+title = "Models"
+kind = "catalogue"
+default = []
+sentence = "Every model this box may ask: what to call it, where it answers, an optional key, and what it can do."
+
+[[knob]]
+name = "models.thinking"
+group = "models"
+title = "Thinking"
+kind = "binding"
+cap = "text>text"
+default = ""
+sentence = "The model that does the thinking — every chat turn. Nothing here, and chats say there isn't one yet."
+
+[[knob]]
+name = "models.quick"
+group = "models"
+title = "Quick jobs"
+kind = "binding"
+cap = "text>text"
+default = ""
+sentence = "The odd job beside a turn: rewriting a picture's prompt, the librarian's first pass. Left empty, the thinking model does them if it can."
+
+[[knob]]
+name = "models.judge"
+group = "models"
+title = "Judging"
+kind = "binding"
+cap = "text>text"
+default = ""
+sentence = "The model the librarian thinks hard with. Left empty, the thinking model judges if it can."
+
+[[knob]]
+name = "models.embed"
+group = "models"
+title = "Embedding"
+kind = "binding"
+cap = "text>embedding"
+default = ""
+sentence = "What turns words into numbers the librarian compares. Left empty, the thinking model does it if it can."
+
+[[knob]]
+name = "models.hear"
+group = "models"
+title = "Hearing"
+kind = "binding"
+cap = "audio>text"
+default = ""
+sentence = "Where speech becomes words. Left empty, the librarian never listens."
+
+[[knob]]
+name = "models.draw"
+group = "models"
+title = "Drawing"
+kind = "binding"
+cap = "text>image"
+default = ""
+sentence = "Where pictures are made. Left empty, the assistant refuses to draw."
+
+# ── Assistant ───────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "assistant.name"
+group = "assistant"
+title = "Its name"
+kind = "text"
+default = "Lyra"
+sentence = "What the assistant calls itself. It learns the box's name from the record, not from here."
+
+[[knob]]
+name = "assistant.house_rules"
+group = "assistant"
+title = "House rules"
+kind = "text_long"
+default = ""
+sentence = "Added to what the assistant already knows about itself. Say what this household wants, not how the tools work — that part stays true on its own as the tools change."
+
+[[knob]]
+name = "assistant.context"
+group = "assistant"
+title = "A chat may hold"
+kind = "count"
+default = 150000
+sentence = "How full a chat may get, in tokens, before the assistant refuses the turn and says so. Set it to what your model can read at once; zero means no wall."
+
+[[knob]]
+name = "assistant.tools"
+group = "assistant"
+title = "Tools it may use"
+kind = "set_of"
+default = []
+sentence = "Every tool is on unless you turn one off — for the whole box. Trimming one person is done on their record, under People. A shell is not in this list — see below."
+env = ["TAVLA_TOOL_WHITELIST", "TOOL_WHITELIST"]
+# Every tool the assistant has, and nothing else — `execute` is not one of
+# them here: a shell is `assistant.shell`, below, and a super's turn.
+# `tests/it/config_audit.rs` holds this list and tavla's own `TOOLS` equal, so
+# a new tool that forgets a sentence fails the build and not the keeper.
+options = [
+	{ name = "get_random_number", sentence = "Rolls a die." },
+	{ name = "get_current_time", sentence = "Checks the clock." },
+	{ name = "generate_uuid", sentence = "Makes up an identifier." },
+	{ name = "calculate_expression", sentence = "Does the arithmetic." },
+	{ name = "web_search", sentence = "Searches the web, through the engines below." },
+	{ name = "weather", sentence = "Looks up the forecast." },
+	{ name = "gen_image", sentence = "Draws a picture, on the image model." },
+	{ name = "gen_chart", sentence = "Draws a chart of some numbers." },
+	{ name = "system_info", sentence = "Says how this box is doing." },
+	{ name = "find_photos", sentence = "Asks the librarian for photos." },
+	{ name = "tell_librarian", sentence = "Tells the librarian something worth keeping." },
+	{ name = "about", sentence = "Explains what Talebox is." },
+	{ name = "views", sentence = "Builds a view of the library." },
+]
+
+[[knob]]
+name = "assistant.shell"
+group = "assistant"
+title = "A shell on this box"
+kind = "bool"
+default = false
+sentence = "Lets the assistant run commands on this machine. Off, and off is right. Even on it exists only for a super's turn — a shell is the keeper's."
+
+[[knob]]
+name = "assistant.search_engines"
+group = "assistant"
+title = "Search engines"
+kind = "set_of"
+default = ["duckduckgo", "brave", "wikipedia"]
+sentence = "Which engines the web search asks."
+env = ["TAVLA_SEARCH_ENGINES", "SEARCH_ENGINES"]
+options = [
+	{ name = "duckduckgo", sentence = "" },
+	{ name = "brave", sentence = "" },
+	{ name = "wikipedia", sentence = "" },
+	{ name = "google", sentence = "" },
+	{ name = "bing", sentence = "" },
+	{ name = "startpage", sentence = "" },
+]
+
+# ── Librarian ───────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "librarian.looks_per_sweep"
+group = "librarian"
+title = "Photos looked at"
+kind = "count"
+default = 64
+sentence = "How many pictures the librarian looks at each time it wakes."
+env = ["LANLI_LOOK_BUDGET", "LOOK_BUDGET"]
+
+[[knob]]
+name = "librarian.judgments_per_sweep"
+group = "librarian"
+title = "Judgments made"
+kind = "count"
+default = 8
+sentence = "How many things it thinks hard about each time. The dear one."
+env = ["LANLI_JUDGE_BUDGET", "JUDGE_BUDGET"]
+
+[[knob]]
+name = "librarian.listens_per_sweep"
+group = "librarian"
+title = "Recordings heard"
+kind = "count"
+default = 32
+sentence = "How many recordings it transcribes each time."
+env = ["LANLI_HEAR_BUDGET", "HEAR_BUDGET"]
+
+[[knob]]
+name = "librarian.sweep_every"
+group = "librarian"
+title = "It wakes every"
+kind = "secs"
+default = 300
+sentence = "How often the librarian goes round the shelves."
+env = ["LANLI_SWEEP_SECS", "SWEEP_SECS"]
+
+# ── Media ───────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "media.guest_posts"
+group = "media"
+title = "May guests post media?"
+kind = "bool"
+default = false
+sentence = "Lets somebody with no account add a photo. Off, unless this box is a guestbook."
+
+[[knob]]
+name = "media.cache_max"
+group = "media"
+title = "Room for built versions"
+kind = "bytes"
+default = 0
+sentence = "How much disk the thumbnails and re-encodes may take before the oldest go. Zero is the binary's own answer."
+env = ["MEDIA_CACHE_MAX_BYTES", "CACHE_MAX_BYTES"]
+
+# ── Storage ─────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "storage.log_keep"
+group = "storage"
+title = "Keep the activity log"
+kind = "secs"
+default = 0
+sentence = "How far back the log goes. Zero is forever, which is the default — old records are the ones people go looking for."
+# **No alias for `LOG_RETENTION_DAYS`, on purpose.** It counted days and this
+# counts seconds, and nothing here converts units: a box whose installer
+# shipped `LOG_RETENTION_DAYS=90` would silently go from ninety days to ninety
+# seconds and eat the log it was asked to keep. An alias whose meaning is not
+# the knob's meaning is worse than no alias — the installer's line simply stops
+# being read, and the box keeps everything, which is this knob's own default
+# and the safe direction to fail in.
+env = []
+
+[[knob]]
+name = "storage.scrub_every"
+group = "storage"
+title = "Check the pool every"
+kind = "secs"
+default = 86400
+sentence = "How often the box reads its own sealed copies back to make sure they are still there and still whole."
+env = ["POOL_SCRUB_EVERY_SECS"]
+
+# ── Updates ─────────────────────────────────────────────────────────────────
+
+[[knob]]
+name = "updates.channel"
+group = "updates"
+title = "Updates"
+kind = "one_of"
+default = "off"
+sentence = "Where this box looks for a newer version of itself."
+env = ["TALEBOX_UPDATE"]
+options = [
+	{ name = "off", sentence = "Nothing arrives on its own." },
+	{ name = "stable", sentence = "Releases, once they have settled." },
+	{ name = "canary", sentence = "Every release the moment it is cut — the box that finds the bugs first." },
+]
+
+# ── This house ──────────────────────────────────────────────────────────────
+
+# **The clock every cut the box makes is cut on** (`common::household`): what
+# time it is when the assistant says so, which month a picture files under, the
+# hour a line of the box's own log belongs to. The services inherit no `TZ`, so
+# `chrono::Local` is UTC on a box whose household is not — and the box's day then
+# runs ahead of the family's evening, which is how a picture drawn at 20:21 on
+# the 3rd came to say the 4th.
+#
+# **Empty means the machine's own zone** (`TZ`, then `/etc/localtime`) — where a
+# house that never turns this knob lives. The page offers a select over the names
+# this box was built with (`common::household::zones` — the tz database, minus the
+# aliases), so a keeper picks a clock instead of spelling one; the CLI still takes
+# any name the box parses, an alias being the same clock. A name that isn't one is
+# a line in the log and the machine's own clock, never a box that stops keeping
+# time.
+#
+# **No `TZ` alias, on purpose.** `TZ` is not the installer's spelling of this
+# setting: it *is* the machine's own zone, which is what empty already means, and
+# the one variable every libc call in the process tree reads. A row here wins
+# over it and the row is what a phone can set.
+[[knob]]
+name = "household.zone"
+group = "household"
+title = "The house's clock"
+kind = "zone"
+default = ""
+sentence = "The zone this house lives in. Left empty, the box keeps the machine's own zone."
+env = ["TALEBOX_ZONE"]

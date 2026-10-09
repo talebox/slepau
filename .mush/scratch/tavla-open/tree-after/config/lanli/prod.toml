@@ -1,0 +1,18 @@
+# lanli in production, standalone. The one binary uses config/talebox/prod.toml.
+SOCKET="0.0.0.0:4009"
+
+# Where kurji listens — lanli reads facts through kurji's views and holds
+# a client socket on its /stream.
+KURJI_SOCKET="0.0.0.0:4003"
+
+# The sweep's cadence and the three budgets are still aliases of the
+# librarian's own knobs (`librarian.sweep_every`, …), and dev.toml carries the
+# note on each. **Which model answers which job is not here**: it is the
+# keeper's Models list (`common::models::ask`, `config/knobs.toml`), set on the
+# settings page, and the old `UPSTREAM_URL`/`UPSTREAM_SMALL_URL`/`HEAR_URL`/
+# `JUDGE_MODEL` spellings are read by nothing.
+#JUDGE_BUDGET="8"
+#LOOK_BUDGET="64"
+#HEAR_BUDGET="32"
+# This one is plumbing still: the byte lease's own cap (`config/names.toml`).
+#BLOB_MAX="262144"

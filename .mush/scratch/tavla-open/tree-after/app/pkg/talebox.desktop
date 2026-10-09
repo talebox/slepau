@@ -1,0 +1,28 @@
+[Desktop Entry]
+Categories=Office;
+Comment=Your notes, at home, offline-first
+Exec=talebox-app %u
+StartupWMClass=talebox-app
+Icon=talebox-app
+Name=Talebox
+Terminal=false
+Type=Application
+# The `talebox://` handler. `%u` is what makes xdg-open hand the URL to
+# `talebox-app` at all, and MimeType is what makes the desktop find this
+# entry when a link is opened: a packaged app declares its own scheme
+# handler, so the first click works before the app has ever run its
+# self-registration (src-tauri/src/deeplink.rs).
+MimeType=x-scheme-handler/talebox;
+Actions=Quit;
+
+# The way out that doesn't need a status area.
+#
+# Closing the window only puts Talebox away (src-tauri/src/tray/), and some
+# desktops can render a tray icon but not its menu — swaybar's tray is
+# `// TODO menu` to this day — so "Quit" has to exist somewhere that isn't
+# the tray. Every launcher shows this on a right-click, and clicking Talebox
+# itself raises the window that's already running rather than starting a
+# second one; both are the single-instance plugin in `lib.rs`.
+[Desktop Action Quit]
+Name=Quit Talebox
+Exec=talebox-app --quit

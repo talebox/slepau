@@ -1,0 +1,377 @@
+# Chrome — the serration, the visiting gear, and the machine's poses
+
+> **Status: mostly built** (2026-09-07) — the singleton machine, the
+> serration, the transient gear, the tick contract, takeovers, the overlay,
+> the narrow curve and the entrance roll-in are in (`Machine.svelte`,
+> `Gears.svelte`, `Takeover.svelte`, `Search.svelte`, `@stores/chrome`,
+> `@utils/chrome`, `@utils/entrance`); the gear is the status in the plain
+> browser too, and nothing else in the shell says status; the search is the
+> chrome's. Still open: the narrow train's answer to a jam.
+
+`docs/ui/plan.md` owns the system; `docs/ui/atlas.md` the screens. This doc
+is the *seam*: the chrome, the launcher, and the motion between the two.
+
+## The spine: one machine, four poses
+
+One machine, in the shell above `#island`, never unmounts; the chrome, the
+launcher, the home hero and the transition are poses of it:
+
+1. **Parked (chrome).** Inside any app: the serration along the top edge
+   plus the visiting gear at its island's corner — the top-left by default,
+   the right for an island whose registry entry says `corner: "right"`
+   (tavla's, whose drawer owns the left edge). The gear *is* the current
+   app's gear — same tooth count, same DOM node.
+2. **Overlay (launcher).** The machine blooms over the blurred island: the
+   frame unfolds from serration to ring (wide) or racks (narrow), the app
+   gears fly to their bearings, your gear leads.
+3. **Home.** The machine fully unfolded as the island itself, home strips
+   around it. **Home has no chrome**: the chrome is the machine seen through
+   a slot, and home is the machine.
+4. **Diving (transient).** The chosen gear grows to cover the screen — the
+   cheap view swap — then recedes into the corner as the parked pose of the
+   *new* island.
+
+`Machine.svelte` is the one component and one DOM node for every pose —
+parked, opening, open, closing, dive, berthed — so a gear keeps its node
+and rolls phase-continuously; `Chrome.svelte` survives only as `/play`'s
+parked pose. Outside the island's containment, above it everywhere but
+home; the layer is `pointer-events: none` with `auto` links, and home
+scrolls the **document** under the pinned machine.
+
+## The chrome: a serration and a visiting gear
+
+One rule decided the shape: a fact you already know wants no pixels, so the
+serrated hairline is the whole standing rent. The **frame** — the talebox
+element the gears mesh against — is exactly one on screen at a time.
+
+### The anatomy
+
+- **The serration** — a rack whose pitch line sits at the screen's top
+  edge, so only the teeth poke down: **~12px tall at the settled pitch,
+  full width**, drawn past the visible range so no end shows. The frame's
+  parked pose, the one ambient surface every screen keeps; **ok** is the
+  app's own hue, **warn/bad** the household's alarm tones.
+- **The gear** — the current app's actual gear, centre off-screen past that
+  corner, meshing the serration. Teeth come from the registry's
+  per-island `teeth` (18–26 today; `BASE_TEETH` 26, clamped 10–64); the
+  ring solves its own count from its planets. One tick = one tooth pitch =
+  360/N of rotation (kurji 13.8°, vreji 20°) and one pitch of serration
+  travel; pitch, the one scale knob, settled at **15px** — small teeth
+  read as noise long before they read as small.
+
+**Which corner** is the island's own: the registry entry's `corner`, left
+when it says nothing, `right` for tavla — and `@stores/islands` publishes it
+as `body[data-gear-corner]`, the hook the notch classes read. The side
+mirrors the *pixels* and nothing else. The gear's seat is the same function
+of its absolute x either way, so a visit rolls in from the corner it lives
+in, turning the way that roll demands, while the tick keeps the sign it has
+on every other screen (see §The tick contract) and the serration's travel is
+untouched. Mirroring the *turn* with the picture would leave the gear
+skidding sideways on every visit and each tick against the grain.
+
+Teeth may move because they are periodic; text may not — labels ride a
+stationary layer (the gear's name on its axle cap). Its three poses:
+
+| pose | what shows | overlap |
+|---|---|---|
+| **Rest** | a **40px** crescent of the gear's edge down its border — one radius below the serration's pitch line (its right edge on the left corner, its left edge on the right); it seeds the launcher's invisible hitbox | effectively zero |
+| **Visit** | on a tick — yours or a member's — it rolls in along the serration to **30px** inside its own edge, turns its whole pitches, lingers, rolls back out (~0.2s) | a beat |
+| **Jam** | it rolls in, drops 2–3px out of mesh, stays parked with a visible gap until resolved; then it re-engages, whirrs out the backlog, rolls away | on purpose — an alarm is *supposed* to cost pixels |
+
+The rent of every screen is the serrated hairline; the three states read
+without colour; the tap target is self-teaching — the thing that keeps
+appearing in that corner is the thing you learn to tap. The corner hitbox
+opens the overlay; 6px of serration is no tap target, so home is reached
+from the overlay's ring anchor.
+
+### The gear is the status
+
+**A gear is always on screen** — the rest crescent at minimum — and the
+machine is the **only** status surface, in every door, the plain browser
+included. Sync is its motion, trouble is its jam, identity and safety are
+the frame's hue; connection state is its business too: `honesty_status`
+does not mute on `watching_socket: false` (a reported drop is a fact
+whoever holds the socket), so in a browser the socket *is* the machine's
+truth (WEB-1). A lost connection rides the **hue**, not the jam: the jam is
+a write that failed, cleared by the next landed write.
+
+Words are the exception, not a surface: the disappearing bottom-left card
+(`Notifications.svelte`) carries in-app sentences, and the OS's
+notifications the rare events beyond it. Two sentences exist for states
+that block everything until a person acts — a failed island import puts
+`New version — reload to continue.` with a Reload button where the island
+would be (WEB-3), a session refused mid-use tints the frame warn with
+`Signed out — log in again` bottom-left (WEB-4). If a fact needs telling,
+the machine turns, jams or tints; if it needs *reading*, it arrives as a
+card — nothing else spends ambient pixels on status. The family's name
+rides it too (F6): home's frame word, each parked gear's title.
+
+### The tick contract
+
+- **Sources.** Local saves and actions, and remote members' changes as
+  resource pings over the socket — the same forward pitch, because the gear
+  doesn't care whose hand turned it: the chrome is ambient **household
+  presence**. Remote ticks are a **knob** (on/off, a shallower visit).
+- **Coalescing.** An autosave burst is *one* visit with several pitches,
+  never a cuckoo clock; pending pitches cap at ~2–3, consumed by the clock.
+- **What clears a jam.** A jam is outstanding until the next write that
+  lands, whichever write it is — no island retries the failed write on your
+  behalf. The backlog goes with it, ticking as it clears: the catch-up
+  whirr, and why `resolved()` says the save it carried "counts, late".
+- **Who reports.** Two transports, not one call site per island: `fetchE`
+  reports any request whose *method* is a write (`POST`/`PUT`/`PATCH`/
+  `DELETE`) — the server's own question, covering every island at once — and
+  chunk's socket writes, which no `fetchE` sees. **A write over the socket
+  must say `report()`** (the test holds it); a read that must be a POST says
+  `quiet: true`. `remote()` is the socket's own ping, never echoed to the
+  connection that caused it.
+- **Homework doesn't tick.** A remote tick is *someone editing in another
+  room*; the box working on its own is nobody. `quiet_resources` prefixes
+  refresh the views that asked and tick nothing (kurji declares `media/`;
+  tavla `conversations/` — the box's turn pings `conversations/<id>` four times
+  a second while she answers, to say *pending grew*, and a gear that never
+  stops says nothing. A ping for the bare `conversations` is still news: a
+  save, her answer landing, somebody's message) —
+  the app declares its own noise, the chrome learns no vocabulary. Meshed
+  neighbours alternate, so the tick follows each gear's canonical spin, for
+  phase continuity through the dive.
+
+## Overlap: the notch discipline
+
+A shell intrusion islands must lay out around is the camera-notch problem,
+and it has the camera-notch answer: the shell declares the intrusion as CSS
+variables (`--serration-h`, `--gear-notch-w/h`) and islands consume them
+through three classes, in `web/common/optics/styles/index.css` — the whole
+vocabulary. A fourth, hand-rolled, is a screen that will drift.
+
+The **corner is the island's**: the decree names the one its registry entry
+asks for (`corner`; the left when an entry says nothing, the right for
+tavla), and the classes follow it. The numbers never change meaning —
+`--gear-notch-w/h` are how far the gear stands off *its own* border — and
+`--notch-inset` means "how far from that edge you already stand", so
+`.notch-clear` indents from whichever edge the gear is on. The two vertical
+classes are the same on either side: a serration is the whole top edge, and
+a thing that cannot move sideways still goes below the gear.
+
+| class | for | what it does |
+|---|---|---|
+| `.serration-pad` | a top surface whose corner on the gear's side is empty | pads `--serration-h` + `--serration-gap` (4px) |
+| `.notch-clear` | one line that hits the corner | indents past `--gear-notch-w` plus `--notch-clear-gap` (12px), less `--notch-inset` (how far from that edge you already stand — a centred column owes only the remainder), from the left edge or, under `body[data-gear-corner="right"]`, from the right, and follows the gear out on a visit |
+| `.notch-drop` | a thing at the top that can't move sideways: a takeover's header, an editor's first line | pads `--gear-notch-h` (floor `--notch-gap`, 8px), i.e. goes *below* the gear |
+
+`--gear-notch-h` contains the serration, so `.notch-drop` does not stack
+with `.serration-pad`; standalone doors have no machine and the fallbacks
+make all three a no-op — safe to write unconditionally. **The corner the
+island's registry asks for is reserved**, by decree, for the sliver and its
+hitbox only: so it dies by decision, not a thousand overlaps.
+
+### …and what a takeover does instead
+
+The above is about **standing furniture** — a breadcrumb, a toolbar, a
+heading — which lays out around the machine because the machine is the
+room's edge. A **takeover** is not furniture: it replaces the room (chunk's
+editor and its search, kurji's lightbox, a drawer, any modal). The notch
+discipline is wrong twice — it shifts a screen that had nothing to dodge,
+and it leaves the gear on the surface that should be the only thing you can
+see or touch.
+
+So a takeover goes **over** the machine, and the machine stands down while
+it is up: mount `web/common/comps/Takeover.svelte` inside the block that renders the
+surface, and it holds a count in `@stores/chrome` for exactly its own
+lifetime; the shell turns that into `body.takeover` and the layers trade.
+Nothing else checks the pose — the z-order is the whole gate. The test:
+**would you expect the corner gear to be tappable right now?** Yes means
+furniture and pays the notch; no means a takeover, which must not *also*
+wear a notch class. Standalone doors serve no machine: the chrome degrades
+to a static serration + sliver whose tap is a real `app_href` page-load
+home.
+
+**A takeover a host mounts inside its own furniture owes that host a layer.**
+An island's z-indexes are local to it (`#island` is `contain: layout paint`),
+so a room that is mounted *inside a message* — tavla hosting kurji's lightbox
+in a chat's media band — is laid out against whatever the chat already
+layers over the conversation: the log's day sticky and a message's `⋯` stand
+at 3, and a room that comes in at 2 hangs under them (the owner's eye,
+2026-09-28: the day plate stood at the top of the lightbox for as long as its
+five seconds ran). The host gives it the top of its own ladder
+(`MediaBand.svelte`'s `.viewer`).
+
+Search is the standing example: `Search.svelte` goes over the machine and
+berths it while it is up; `docs/ui/plan.md` owns its scoping and keys.
+
+The other is **kurji's lightbox**, and it is the case the berth was built for
+— a viewer is where renames and shares land, so its gear must stay on screen.
+On a desk it names the **top-right, 100px in from the corner** (the owner's
+ruling, 2026-09-28): the bar is a full-width strip whose only other occupant is
+the `✕`, and the gear is a half-disc down from the top border, beside the
+surface it is reporting on. On a phone that bar has a thumb's worth of room and
+a sheet riding under it, so the lightbox keeps the house default — the bottom
+border, centred (`Details.svelte`'s `berth`).
+
+## Home is the machine unfolded
+
+No chrome on home. The bar's old jobs, each landing natively:
+
+| Chrome job | Where it lands on home |
+|---|---|
+| Switcher + wordmark | The machine *is* the switcher; the name is already etched on the rim |
+| Safety hue | The frame's hue: **ok** the app's, **warn/bad** the household's |
+| Sync tick / jam | Per-gear, on the machine |
+| Identity | The `Identity.svelte` card — Settings and **Sign out** inside it, so the way out is one component (SHELL-2) |
+| Search | The chrome's overlay — Ctrl-F, or the launcher's field |
+
+**Per-gear state on the machine:** an app with unsaved or conflicted work
+shows as *its gear disengaged* — retracted off its bearing, off-pitch,
+still — while the rest turn. Home then answers **is everything saved,
+everywhere** at a glance, with zero new vocabulary; the trap is that the
+reduced-motion frame is already frozen, so stillness alone can never be the
+signal.
+
+The disengage is free on the ring — every planet falls into the hole — but
+not always on the train: a gear hemmed in by a rack on each side has no
+*short* way out, and `retract` reports `d = 0` rather than inventing a
+direction (`gears.test.js`). So narrow may have to answer with the machine's
+stop; the overlay's curve escapes it because it *leaves* its rack
+(`gears.test.js` holds both). Home's narrow pose is still the two-rack
+train — the ring unrolled.
+
+**Both stops are coasts, and stopping means stopping the clock**
+(`clutch.js`): the machine's stop turns its own time down over two teeth and
+leaves it stopped, so letting go starts it where it stood. Coming back is
+mesh math, not an ease — a whole tooth of lag is no lag, so the bite lands
+on the nearest tooth and pays the difference by turning a few percent
+faster or slower on the way in, where the gear has room.
+
+## The overlay
+
+**The ring is an anchor.** This reverses `docs/ui/plan.md`'s struck-through ban,
+whose reason — the overlay could not get you home — is dissolved rather
+than argued with: the ring is already labelled and state-truthful.
+
+- **Opening:** tap the corner. The frame is conserved — the serration fades
+  as the ring blooms (wide) or slides to become a rack (narrow) — and your
+  gear rolls out of the corner and leads, first in, phase-continuous.
+- **Your gear is the driver:** the solver holds at any β, so the overlay's
+  β is solved *from your gear's current phase*; everything else lands
+  relative to you.
+- **Background:** faint blur + the *island's* hue tint, not talebox's; only
+  its right rack stays talebox-coloured.
+- **Overlay → home is not a navigation:** tap the ring and the machine is
+  already on screen — the blur resolves into the home background, the
+  strips fade in; the machine *settles*.
+- **Back closes it** — one history state pushed on open, the launcher's
+  contract; miserable retrofitted, so it ships with it. The bar's on-demand
+  jobs land here too: the identity card beside the search field, and search
+  itself — the top-right field opens `Search.svelte`, a takeover.
+- **A move closes it.** The pose belongs to the page it was opened over, so a
+  door taken from inside the launcher — the card's Settings, a gear, the frame
+  — closes it as the URL moves under it (`shell.js`'s `move` announces,
+  `Shell.svelte` closes). Announced and never edited into history, because the
+  entry the launcher pushed keeps its flag: Back from wherever the door landed
+  brings the launcher back, the dive's contract, one door over. Without it the
+  pose outlived the page — a settings island arrived wearing the gears.
+
+## The entrance — rolling in from the mesh math
+
+The solver's central property is an animation contract, not just a layout
+one: the planet phase is a closed-form function of position along the mesh
+(`solve_ring`), so a planet travelling from one bearing to another has a
+*known* rotation at every point of the trip. That is **rolling without
+slipping** — the roll's angular velocity is the Willis ratio with the ring
+held, 1.7–2.7× the resting spin. "Speeds up, then settles" *is the gear
+ratio*, nothing tuned by eye; `gears.test.js` proves the outlines never
+touch.
+
+- **δ is the one free parameter** — 1.6 rad of the planet's own turn
+  (`web/common/utils/entrance/schedule.js`'s `SWEEP`), a constant rather
+  than a knob: the tuning surface is tempo only.
+- **Free flight is free.** Before contact nothing is meshing, so the gear
+  carries its spin and arrives phase-correct by rolling the last stretch.
+- **The narrow shape is solved, not drawn** (`solve_curve`): one rack down
+  the right edge — the thumb's — your gear at its bottom-right as the
+  **head**, the rest strung along a curve to the top-left. The head is a
+  *seat*, not a position: it is the island you are in, and only it meshes
+  the driver. Adding an island draws smaller gears — the bargain the ring
+  already makes when its count widens.
+- **Racks never enter** — an entering rack is a large moving path with no
+  natural start; the serration is *already there*, and overlay racks slide.
+
+### One clock, and the bug not to re-create
+
+Every motion — entrance, dive, visit — is a pure function of one progress
+value advanced by the *same* rAF tick as `--phi`, never a parallel CSS
+animation: one piece of infrastructure, the roll slaved to the same reading
+and priced against the machine's phase at its own start.
+
+**Motion on the first solve is a bug.** Gears flying in on every load was a
+measured solve read as a fly-in; the first placement is a cut, every one
+after it a glide, and an intentional entrance is triggered by *the overlay
+opening*, never by the first solve.
+
+`prefers-reduced-motion`: the machine is already frozen at a solved, meshed
+frame — the entrance crossfades, the visit crossfades sliver ↔ half-gear,
+the jam is already static.
+
+## Not a physics engine
+
+What exists is a *closed-form kinematic solver* — positions, phases, speeds
+and rack travel, analytic from one integer per gear and proved by polygon
+intersection. A physics engine would lose determinism (integrated state is
+path-dependent, so nothing for `gears.test.js` to assert), the one clock (an
+integrator's history is a second clock), and correctness (teeth would
+interpenetrate at some ratio on someone's phone): the problem is
+*scheduling*, not dynamics.
+
+## The playground
+
+The one animation that wracked brains — work and trouble without crowding
+the eyes — was settled at `/play`, not in argument: scene 1 mounts the
+chrome with its knobs (pitch, visit depth, linger, tick duration,
+coalescing cap, disengage gap, safety states, reduced motion) plus **Save**
+and **Fail**; scene 2 mounts the machine (disengage vs. whole-machine stop,
+the train's half-stop, the frozen frame).
+
+The knobs were turned by a person and landed in `@utils/chrome`: pitch 15,
+sliver 40, visit depth 30, roll 0.2s — the values that moved got bigger,
+the one that shrank was time. The playground stays until its second finding
+is answered: the train often cannot disengage at all, so narrow may have to
+answer a jam with the stop — the question `escape.js` leaves here.
+
+## Relocations
+
+- **Download my data → the account page.** From home to `Account.svelte`'s
+  "Your data" — the exit hatch is still a right, and the room that holds the
+  rest of what is yours is where it belongs. `download` is honoured in the
+  path shape and ignored cross-origin; `app_href` handles the chunk endpoint
+  on an auth page. One `docs/ui/plan.md` sentence ("one tap from home") was the
+  right's expression, not the right.
+- **The family list and the reach line → the account page.** The families
+  this install holds rode the identity card, and "which road reaches this
+  box" was a strip on home. Neither is about arriving: the card is identity
+  — face, standing, the gear, the way out — and the road is a fact about the
+  box, so both sit behind the gear (`Account.svelte`), with the list's `Add a
+  family` key and `@utils/reach`'s one sentence.
+- **Safety: ambient everywhere, detail in auth.** The frame's hue *is* the
+  safety channel on every screen, the ring's hue the same on home: the frame
+  is always present, so safety is never absent, and the day it turns amber
+  it turns amber *everywhere*. Detail links to the fed map in auth — never
+  embedded. The home strip's fate (fold, shrink, or keep) is **open** and
+  low-stakes, a member's question.
+
+## Link hygiene on the gears
+
+Symptom: Chromium paints a visited gear black; underlines appear.
+`Gears.svelte` emits `<a class="app">`, and water.css's unqualified `a`
+reaches inside SVG. The likely mechanism (**unverified in a browser**): the
+visited-link pass drops custom properties, `fill`/`stroke` are on its
+allowed list, and every machine paint goes through `var()` — so use the
+literal-then-var pattern:
+
+```css
+.app, .app:visited { color: inherit; text-decoration: none; }
+/* literal first, so the visited pass has something that survives */
+.app .gear path { fill: #fff; fill: var(--background); }
+```
+
+`Rack.svelte`, `Frame.svelte` and `Gears.svelte` carry it; confirm by
+setting one literal and clicking a gear.

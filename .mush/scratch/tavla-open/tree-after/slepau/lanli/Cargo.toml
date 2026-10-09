@@ -1,0 +1,65 @@
+[package]
+name = "lanli"
+description = "The librarian: derivable meaning over the household's bytes"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+[dependencies]
+auth = { path = "../auth" }
+common.workspace = true
+# The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
+# carries: the facts face this crate registers speaks `client`'s vocabulary.
+client.workspace = true
+# `pool::release::RootKey`, which the test fixture (`test_env`) mints the
+# record's root key with — not the spine's `pool::head::Marks` chunk's and
+# progra's spines need.
+pool.workspace = true
+# The spine (docs/family_services.md, lanli): redb as the truth on disk,
+# the registers as rows, the old savefile deleted at boot.
+redb.workspace = true
+# The portable half (docs/smuni.md): the floor rules, the near-dup ladder,
+# the vector sidecar, and the discipline the judgment cache keeps. Pure —
+# lanli brings the doors, the budgets and the prompt contracts.
+smuni.workspace = true
+
+axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+hyper.workspace = true
+tokio.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+
+# The sweep's read half: media's facts feed and tree walk, over HTTP —
+# and tier 3's byte lease (`/librarian/blob/…`, size-capped).
+reqwest.workspace = true
+
+# The look: a JPEG thumb rides the chat request as a data URL.
+base64.workspace = true
+# The vector sidecar, mapped for a question (`smuni::vectors` writes it;
+# `crate::near` reads it on the door path).
+memmap2.workspace = true
+# The marks a group carries between passes (names, answers, churn) —
+# blake3 the rest of the way is `smuni::judgment`'s.
+blake3.workspace = true
+# The watcher's half: a client socket on media's /stream, loopback ws.
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+
+# The per-ip limiter the doors carry (R8) — the same one chunk and auth
+# have, keyed by `common::client_ip::ClientIpKey`.
+tower_governor.workspace = true
+
+lazy_static.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[dev-dependencies]
+# The sweep's shutdown test mints a service token on its way to the door,
+# and `auth::validate::KP` panics without key files. Same reason tavla
+# grows its own `keys()`: auth's `test_env` is `pub(crate)` over there.
+pasetors.workspace = true

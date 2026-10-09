@@ -1,0 +1,186 @@
+/**
+ * **A picture in a message opens kurji's stage** — one behaviour, wherever the
+ * picture stands (the owner's ask, 2026-10-04: *shouldn't the images and media
+ * she sends be opened in kurji's viewer like everyone else's?*).
+ *
+ * It did not, in two of the three places a message wears pictures: the band of
+ * what was sent opened the lightbox (`MediaBand.svelte`), but a picture she
+ * wrote into her own words — `![creepy duck](/kurji/kohuf_sohul_gazam_rasat)`,
+ * which is what `gen_image` tells her to do, and what she does — was a bare
+ * `<img>` a tap did nothing to, and a call's picture in the ledger was an
+ * `<a target="_blank">`: the record in a browser tab, which is how a *file*
+ * opens and not how a picture in a chat does.
+ *
+ * The rule is one line — `lib/media.js::record_id`, a picture's src as the
+ * record behind it, `null` for anything kurji does not serve — and the seams are
+ * these: one action reads the message and asks (`lib/open_pictures.js`), one
+ * store holds the answer (`lib/gallery.js`), one host draws it (`Gallery.svelte`,
+ * mounted by `App.svelte`), and no surface knows how a lightbox is mounted.
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { get } from "svelte/store"
+import { readFileSync } from "node:fs"
+
+import { record_id } from "./lib/media.js"
+import { close_stage, open_stage, stage$, walk_stage } from "./lib/gallery.js"
+
+const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
+const scss = read("./index.scss")
+const app = read("./App.svelte")
+const gallery = read("./Gallery.svelte")
+const band = read("./MediaBand.svelte")
+const work = read("./Work.svelte")
+const assistant = read("./AssistantMessage.svelte")
+const user = read("./UserMessage.svelte")
+const action = read("./lib/open_pictures.js")
+
+/**
+ * **The record a picture names.** A picture is drawn with a *version* of the
+ * bytes — the band's `?type=image/webp&max=500_2`, a gif's `?raw=true` — and
+ * opened on the record itself, so every key answers the same id; and a picture
+ * kurji does not serve answers `null`, because a stage that offered to walk a
+ * chart or a foreign hotlink would be offering a black screen.
+ */
+test("a picture's src, and the record behind it", () => {
+	const cases = [
+		["/kurji/kohuf_sohul_gazam_rasat", "kohuf_sohul_gazam_rasat"],
+		// The band's own two keys, and the tray's thumbnail (`lib/media.js`).
+		["/kurji/abc?type=image/webp&max=500_2", "abc"],
+		["/kurji/abc?raw=true", "abc"],
+		// The browser hands `img.src` back absolutized: the host is not the id's.
+		["http://127.0.0.1:8000/kurji/abc?type=image/webp&max=1000_2", "abc"],
+		// A referenced library video's still — what `find_photos` hands a clip's
+		// row (`slepau/tavla/src/tools/find_photos.rs::VIDEO_STILL`) — names the
+		// record too, so the tap opens its player like the band's own tile.
+		["/kurji/abc?type=image/webp&max=1000_2&ss=1", "abc"],
+		// Not records: a chart the box rendered, a foreign picture, a blob still
+		// on its way up (`store/tray.js`).
+		["/tavla/charts/tapil_javad.svg", null],
+		["https://example.com/cat.png", null],
+		["blob:http://127.0.0.1:4000/9f2c", null],
+		["", null],
+	]
+	for (const [src, want] of cases) {
+		assert.equal(record_id(src), want, `${src || "(empty)"} → ${want}`)
+	}
+})
+
+/** The stage is one store: `open` names the album and the record, a walk moves
+ *  the record and leaves the album where it was (the album is what the tap came
+ *  from, `Details.svelte`'s `list`), and the ✕ closes it. */
+test("one stage: an album, a walk, and a close", () => {
+	close_stage()
+	assert.equal(get(stage$), null, "nothing is open to begin with")
+
+	open_stage(["a", "b", "c"], "b")
+	assert.deepEqual(get(stage$), { list: ["a", "b", "c"], id: "b" })
+
+	const list = get(stage$).list
+	walk_stage("c")
+	assert.equal(get(stage$).id, "c", "the walk moves the record")
+	assert.equal(get(stage$).list, list, "…and the album is the one the tap came from")
+
+	// An id that is not a record (`record_id`'s `null`) opens nothing: the tap
+	// leaves the message as it was rather than pretending something happened.
+	open_stage(["a"], null)
+	assert.equal(get(stage$).id, "c", "a tap that names no record changes nothing")
+
+	close_stage()
+	assert.equal(get(stage$), null, "and the ✕ leaves nothing open")
+})
+
+/**
+ * **One host, and nobody else's stage.** Kurji's viewer is loaded lazily and
+ * mounted once — a chat that never taps a picture never loads it — and the
+ * three surfaces that draw pictures only *ask*. The seam is a text pin because
+ * the alternative is a stage per surface, which is three drawers of one
+ * lightbox.
+ */
+test("one stage is mounted, and it is nobody's but the chat's", () => {
+	assert.match(app, /import Gallery from "\.\/Gallery\.svelte"/)
+	assert.equal(
+		(app.match(/<Gallery \/>/g) ?? []).length,
+		1,
+		"the chat mounts the one stage — once"
+	)
+	assert.match(gallery, /import\("\.\.\/kurji\/stage\.js"\)/, "loaded on the first tap")
+	assert.match(gallery, /list=\{\$stage\$\.list\}/, "the album the tap came from")
+	assert.match(gallery, /on_walk=\{walk_stage\}/)
+
+	assert.ok(
+		!/kurji\/stage\.js/.test(band),
+		"the band asks (`lib/open_pictures.js`); the stage is not its own anymore"
+	)
+	assert.ok(!/let Stage/.test(band), "and it holds no viewer state at all")
+})
+
+/**
+ * **The tap is the message's**, so it catches every picture in it: the band's
+ * tiles, the pictures in her words, and a call's pictures in the ledger — one
+ * listener on the article, no observer, because the album is read off the DOM
+ * at the tap (a band that arrives a frame later, a block the letter reveal
+ * re-injects, a ledger unfolded by a tap are all just there when the hand
+ * lands).
+ */
+test("every message is tappable, and a call's pictures are not links", () => {
+	assert.match(assistant, /use:open_pictures/, "her answer")
+	assert.match(user, /use:open_pictures/, "and mine, whose band is the same band")
+
+	// The trays are not a message's media: a composer chip is a link to the
+	// record, and nothing else in a message is a second verb over a picture.
+	assert.match(action, /closest\("\.file"\)/)
+	// The album is the message's own pictures, in the order it draws them — the
+	// drawings among them, which say which record they are themselves.
+	assert.match(action, /querySelectorAll\("img, svg\[data-record\]"\)/)
+	assert.match(action, /record_id\(src_of\(el\)\)/)
+
+	// A call's picture: a button the action catches, not a new tab (the owner's
+	// report — *like everyone else's*).
+	assert.ok(
+		!/<a href=\{img\.url\} target="_blank"/.test(work),
+		"a picture a call made is opened in the chat, not in a browser tab"
+	)
+	assert.match(work, /<div class="pictures"[^>]*>[\s\S]*?<button type="button">/)
+	// …and drawn from the call's own answer (`gen_image` hands back the picture's
+	// url, and only that: one spelling, so the model has no bare id to copy into
+	// markdown — the owner's report, 2026-10-04, *twice now it's given milo a
+	// broken image with just the id*). The alt is deliberately empty: the answer
+	// carries nothing a reader could use, and her words beside it say what it is.
+	assert.match(work, /<img src=\{img\.url\} alt="" \/>/)
+	assert.match(
+		scss,
+		/\.pictures \{[\s\S]*?button \{\n\t\t\tdisplay: block;\n\t\t\tpadding: 0;/,
+		"and it is drawn the way the link was (the house's own button reset)"
+	)
+})
+
+/**
+ * **A picture is opened, not downloaded** (the owner's follow-up, 2026-10-04:
+ * *each media item doesn't have the cursor change — and they still show the
+ * corner download icon; can they just behave like all the other media in a
+ * chat?*). A band tile is a `<button>`: a pointer under the hand and no mark
+ * over it. Her pictures are markdown `<img>`s, so the pointer is a rule — and
+ * the corner mark was `lib/export_images.js` dressing every `<img>`.
+ *
+ * **That action is gone entirely** (the owner's word, 2026-10-04: *yes the
+ * export should leave as well — a download button on the viewer is already
+ * available*). It had been narrowed to charts — the one block kurji held no
+ * record of — and a chart made since *is* a record: tapping it opens kurji's
+ * stage, whose Inspector saves the record's own SVG (`charts.test.js`). So the
+ * app carries no export action, no `.img-wrap`, no corner mark, and the only
+ * way to keep anything is the viewer's own download.
+ */
+test("a picture is a thing you open, and nothing wears a corner mark", () => {
+	// The action, its wrapper and its button: gone, with the rule that dressed
+	// them (a *deleted* file is the honest pin — a leftover `use:` would fail the
+	// svelte build, which is what this is here to catch early).
+	assert.ok(!/export_images/.test(assistant), "no message dresses a download mark")
+	assert.ok(!/\.img-export|\.img-wrap/.test(scss), "and no rule is left for one")
+	assert.throws(() => read("./lib/export_images.js"))
+
+	// The pointer, where a tap does something: the record's own reader
+	// (`lib/media.js::record_id`), read off the src so a picture that arrives
+	// mid-stream is dressed the frame it lands.
+	assert.match(scss, /img \{[\s\S]{0,900}?\[src\*="\/kurji\/"\] \{\n\t\t\t\t\tcursor: pointer;/)
+})

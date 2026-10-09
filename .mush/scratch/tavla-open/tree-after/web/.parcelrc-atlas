@@ -1,0 +1,7 @@
+{
+	"extends": "./.parcelrc",
+	"reporters": ["./atlas/reporter.cjs"],
+	"compressors": {
+		"*.{html,css,js,svg,db}": ["@parcel/compressor-raw"]
+	}
+}

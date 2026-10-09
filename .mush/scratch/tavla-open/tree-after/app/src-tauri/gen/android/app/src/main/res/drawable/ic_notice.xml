@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The talebox mark (web/common/optics/icons/talebox.svg), by hand: a
+     status-bar icon is masked to its alpha and tinted by the system, so it
+     has to be flat white on nothing — the launcher raster `optics render`
+     makes would come out as a white blob. Same 16-unit viewport as the
+     source, and the rounded box is the svg's <rect> written as a path,
+     because a VectorDrawable only knows paths. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16"
+    android:tint="#FFFFFFFF">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M3.4,8.5V7.4c0,-0.95 0.3,-1.8 0.85,-2.45L3.9,2.1a0.5,0.5 0 0 1 0.84,-0.34L7,4a6.2,6.2 0 0 1 2,0l2.26,-2.24a0.5,0.5 0 0 1 0.84,0.34l-0.35,2.85c0.55,0.65 0.85,1.5 0.85,2.45v1.1H3.4zM5.9,6.1a0.95,0.95 0 1 0 0,1.9 0.95,0.95 0 0 0 0,-1.9zM10.1,6.1a0.95,0.95 0 1 0 0,1.9 0.95,0.95 0 0 0 0,-1.9z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3.3,8.5h9.4a1.5,1.5 0 0 1 1.5,1.5v2.9a1.5,1.5 0 0 1 -1.5,1.5h-9.4a1.5,1.5 0 0 1 -1.5,-1.5v-2.9a1.5,1.5 0 0 1 1.5,-1.5z" />
+</vector>

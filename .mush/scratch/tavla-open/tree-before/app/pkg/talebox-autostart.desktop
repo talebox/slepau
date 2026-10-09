@@ -1,0 +1,25 @@
+# Talebox at login, in the tray.
+#
+# Not decoration: a process that isn't running renews no session, drains no
+# journal, mirrors nothing and hears no doorbell. D7's renewal happens at
+# the cliff, whenever that falls; the queue leaves for home the moment the
+# node answers; the mirror walks while nobody is looking. All three need
+# somebody home (docs/notifications.md, "The client half").
+#
+# `--hidden` is the whole difference from the menu entry: Talebox waits in
+# the tray instead of opening a window over whatever you meant to do at
+# login. With no tray to be found in, it shows the window anyway — an app
+# you can't find and can't stop is worse than one you reopen.
+#
+# To turn it off: your desktop's Startup Applications list has a switch for
+# it, or
+#     echo -e '[Desktop Entry]\nHidden=true' > ~/.config/autostart/talebox.desktop
+[Desktop Entry]
+Type=Application
+Name=Talebox
+Comment=Keeps your notes going home while you're away
+Exec=talebox-app --hidden
+Icon=talebox-app
+StartupWMClass=talebox-app
+Terminal=false
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,94 @@
+[package]
+name = "common"
+description = "Code "
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+
+[dependencies]
+# The note's text (`common::note`, a re-export; `common::utils::standardize`
+# is the same crate's): one implementation shared with dacru and the client
+# core (docs/notes.md).
+notci.workspace = true
+# `proto` only: `conn` is opt-in, so no service pulls a websocket client
+client.workspace = true
+# Backups and recovery seal into the pool; `client` deliberately doesn't
+# see it (`pool::tests::the_pool_never_reaches_the_app`)
+pool.workspace = true
+hyper.workspace = true
+axum.workspace = true
+tower.workspace = true
+tower_governor.workspace = true
+# The middleware type `utils::governor` returns (`NoOpMiddleware`).
+governor.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The record's body (`common::federation`): TOML because a human
+# signs it and a human should be able to read what they signed.
+toml.workspace = true
+# Node keys, root keys and signatures, as hex in JSON envelopes — the same
+# `hex::serde` shape `pool`'s signed heads already use.
+hex.workspace = true
+ed25519-dalek.workspace = true
+# The doc digest a beacon carries (`SignedDoc::digest`) — how two nodes at
+# the same epoch notice they don't hold the same doc.
+blake3.workspace = true
+log.workspace = true
+lazy_static.workspace = true
+rand.workspace = true
+proquint.workspace = true
+diff.workspace = true
+env_logger.workspace = true
+samn-common.workspace = true
+regex.workspace = true
+futures.workspace = true
+brotli.workspace = true
+psl = "2.1.3"
+sonnerie.workspace = true
+chrono.workspace = true
+# The household's clock (`common::household`): the zone every cut the box makes
+# belongs to — `chrono::Local` is UTC on a box whose services inherit no `TZ`,
+# and a named zone is what the household's own day is cut on. Already in the
+# tree through `slepau/tavla`, which reads a model's IANA zone name with it.
+chrono-tz.workspace = true
+# The machine's own zone, by name — the crate `chrono`'s own `Local` calls, so
+# "the default is the machine's own" is read the same way in both places.
+# (A zone *name*, because an offset now is the wrong offset in another season.)
+iana-time-zone = "0.1"
+# The spine (`common::spine`): redb as every service's truth on disk —
+# extracted from media's, which proved the shape (docs/persistence.md).
+redb.workspace = true
+postcard = "1.0.8"
+base64.workspace = true
+# The pusher's one outbound call (`common::push`): an empty POST to a
+# distributor the device chose. Already in the tree through lanli and tavla.
+reqwest.workspace = true
+# The process's one TLS provider (`common::tls`): rustls with ring, the
+# same pick tokio-rustls makes. reqwest's `rustls-no-provider` has no
+# fallback and panics until a default is installed.
+rustls.workspace = true
+# …and the install has to happen before `main`, because the binaries that
+# need it most (nextest's, one process per test) have a `main` nobody here
+# writes. Build-time only: `[ctor]` is a proc macro.
+ctor = { version = "0.8", default-features = false, features = ["proc_macro"] }
+# The boundary vocabulary (`common::error`): five kinds, one `Display` per
+# sentence, so a door renders the house's words instead of a debug print.
+thiserror.workspace = true
+
+# `test-util` is `start_paused` for the socket loop's revocation pins (the
+# same deal `client` makes for conn's stall/flap pins): a twenty-second
+# interval for free. Dev-only, so no shipped binary can pause its own clock.
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+# The shared grammar (`config/regex.toml`) baked in by `build.rs`, so a
+# compile needs nothing from the shell — docs/ram.md, T2.
+[build-dependencies]
+toml.workspace = true
+
+# glibc's `mallopt`/`malloc_trim` — `common::alloc` (docs/ram.md, Lane A).
+# Target-gated so musl/macOS builds don't carry it for two no-op fns.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true

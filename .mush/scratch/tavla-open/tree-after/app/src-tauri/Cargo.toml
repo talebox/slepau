@@ -1,0 +1,80 @@
+[package]
+name = "talebox-app"
+description = "Talebox app shell: the webview renders, the core owns the network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# Two binaries live here (the shell and `app_headless`), so `cargo run` —
+# which is what `cargo tauri dev` shells out to — needs to be told which
+# one is the app.
+default-run = "talebox-app"
+
+# The standard Tauri 2 mobile-ready layout: `run()` lives in the lib behind
+# `#[cfg_attr(mobile, tauri::mobile_entry_point)]`, `main.rs` is the thin
+# desktop entry. Android links the cdylib, iOS the staticlib.
+[lib]
+name = "talebox_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+# A phone has no terminal to read logs in, and release webviews ship with no
+# inspector: `--features devtools` opts one build into it without making it
+# part of what we ship.
+[features]
+devtools = ["tauri/devtools"]
+# The shell driven like `client_headless`: `tauri/test` provides a real
+# `AppHandle` over a mock runtime — no window, no display server — so
+# `app_headless` can run the real core.rs/commands.rs/http.rs under a test
+# harness (docs/app_testing.md).
+headless = ["tauri/test"]
+
+# JSON lines in on stdin, JSON lines out on stdout, logs on stderr.
+[[bin]]
+name = "app_headless"
+path = "src/bin/headless.rs"
+required-features = ["headless"]
+
+[build-dependencies]
+tauri-build.workspace = true
+toml.workspace = true
+
+[dependencies]
+tauri.workspace = true
+client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+log.workspace = true
+env_logger.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+base64.workspace = true
+tauri-plugin-opener.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-fs.workspace = true
+tauri-plugin-deep-link.workspace = true
+
+# Tauri's own tray, on the two platforms where it is the right answer. Linux
+# is deliberately absent: there the feature is libayatana-appindicator, which
+# exports no `ContextMenu`, forwards no `Activate`, and names its icon by
+# absolute path — see `src/tray/sni.rs` for what we do instead.
+[target.'cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { workspace = true, features = ["tray-icon"] }
+
+# Our own StatusNotifierItem, menu included (`src/tray/sni.rs`).
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni.workspace = true
+
+# Desktop-only, both of them. notify-rust: the bubble itself, on the
+# platforms that have one of their own — Android speaks its OS channel from
+# Kotlin (the UnifiedPush receiver, later) and iOS is the store lane's, so
+# neither links it (`notify::Native`). single-instance: findable and
+# stoppable with no status area at all — a second launch raises the first,
+# and `--quit` stops it. A phone's launcher already does both, and there is
+# only ever one task.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+notify-rust.workspace = true
+tauri-plugin-single-instance.workspace = true
+
+# Tests only — a loopback websocket server for `core`'s cold-wire cell.
+[dev-dependencies]
+tungstenite.workspace = true

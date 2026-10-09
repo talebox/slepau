@@ -1,0 +1,448 @@
+# The plan's 18 promises, each mapped to the tests that keep it.
+#
+# `docs/talebox_plan.md` already claims this file's contents, in prose:
+#
+#   "The contract, collected. Each promise names the machinery that keeps it
+#    and the walkthrough that tests it. Revisions may weaken a promise — but
+#    only here, out loud, never silently in a mechanism section."
+#
+# Nothing enforced that. A promise could be weakened by deleting a call site
+# and the suite stayed green — which is what happened to promise 5 (until
+# 2026-09-07): `Ceremony::with_wire` had no production caller, no key a tier
+# promised was ever delivered, and eighteen federation tests passed over the
+# hole — the acceptance test asserted a file existed, true of the wrong key.
+#
+# `slepau/talebox/tests/it/promises.rs` reads this file and fails when the plan
+# lists a promise this file doesn't, when a promise has no test at all, or when
+# a test named here is not in the tree — a rename that quietly unhooks a
+# promise is the same bug as deleting the test.
+#
+# `covers` is the assertion. A cover is a test, or — for the machinery the
+# promise is *about* rather than checked by — the same reference with a `code:`
+# prefix (`code:common/src/node.rs:close_sessions`). A promise whose only
+# covers are `code:` and whose `pending` is empty fails: the code keeping a
+# promise is not a test of it. `pending` is a leg the tree cannot reach yet,
+# with the reason and the unblocker; it is a *named absence*, not a pass, the
+# same convention `scripts/test.nu`'s `fed_pending` uses.
+
+[[promise]]
+n = 1
+says = "a note made on your phone, anywhere, lands and syncs everywhere"
+covers = [
+	"web/e2e/core.test.js:offline capture: queue with nobody home, drain on reunion",
+	"web/e2e/sync.test.js",
+	"client/src/conn/tests.rs:a_reunion_of_a_few_hundred_notes_drains_through_a_narrow_wire",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_key_alone_boots_against_the_second_box",
+	"web/e2e/shell.test.js:first run: a typed family key boots, no address",
+]
+pending = [
+	"the *phone* half: every lane drives a headless Rust client or a node process, and no lane runs a webview. Unblocked by a lane that boots the Tauri shell under `--bundled` (see app/readme.md — `cargo tauri dev` is not what ships).",
+]
+
+[[promise]]
+n = 2
+says = "nothing durable-acked is ever lost; at most a visible conflict copy"
+covers = [
+	"client/src/journal/tests.rs",
+	"client/src/demote/tests.rs",
+	"pool/src/tests.rs:pools_over_one_folder_never_both_accept_the_same_seq",
+	"pool/src/tests.rs:a_torn_high_water_heals_from_the_newest_believable_head",
+	"pool/src/tests.rs:an_unreadable_key_is_never_minted_over",
+	"slepau/kurji/src/ends.rs:deleting_one_tenant_of_a_blob_keeps_the_bytes_for_the_other",
+	"slepau/kurji/src/ingest.rs:two_ingests_of_one_photo_make_one_record",
+	"slepau/chunk/src/db/tests.rs:a_fast_forward_checks_its_base_where_it_applies",
+	"slepau/chunk/src/db/spine.rs:adopting_facts_materializes_the_fold_whatever_the_order",
+	"slepau/talebox/src/fed/tests/matrix/chunk.rs:a_partitioned_pair_converges_to_one_state_and_one_conflict_copy",
+	"client/src/canon.rs:a_transient_4xx_keeps_the_op_queued",
+	"dacru/src/canon.rs:a_401_mid_drain_keeps_the_birth_and_its_spool",
+	"dacru/src/canon.rs:a_rewrite_the_journal_refuses_leaves_the_old_version_alone",
+	"dacru/src/kurji.rs:a_refusal_is_final_and_a_dead_wire_keeps_the_birth",
+	"dacru/src/kurji.rs:a_birth_drains_and_the_record_names_the_row",
+	"client/src/counter.rs:a_birth_knows_a_refusal_from_a_come_back_later",
+	"dacru/src/outbox.rs:a_dead_syncer_cant_black_hole_a_save",
+	"dacru/src/canon.rs:a_queue_from_the_last_mount_drains_on_its_own",
+	"dacru/src/room/queue.rs:a_sweep_between_the_spool_and_the_line_cant_take_a_birth",
+	"dacru/src/kurji.rs:a_sweep_between_the_spool_and_the_line_cant_take_a_birth",
+	"dacru/src/watch.rs:a_send_that_failed_goes_again_on_the_next_quiet_pass",
+	"dacru/src/world.rs:a_value_ping_moves_the_base_the_next_save_rides",
+	"dacru/src/world.rs:a_char_split_across_two_writes_lands_whole",
+	"dacru/src/world.rs:bytes_that_can_never_be_text_answer_einval_and_the_note_stands",
+	"dacru/src/world.rs:a_binary_copied_into_chunks_fails_at_the_first_bad_write_and_births_nothing",
+	"dacru/src/world.rs:an_overwrite_that_splits_a_char_is_judged_on_the_merged_buffer",
+	"dacru/src/world.rs:a_save_takes_the_text_it_has_and_a_half_written_char_waits_for_its_end",
+	"dacru/src/canon.rs:the_tree_room_takes_any_bytes",
+	"slepau/kurji/src/ends.rs:a_record_born_after_its_bytes_last_tenant_left_still_serves_them",
+	"slepau/kurji/src/db/blobs.rs:settling_relands_the_temp_when_the_blob_went_meanwhile",
+	"slepau/kurji/src/db/def.rs:a_blob_is_released_only_when_no_record_holds_it",
+	"slepau/kurji/src/canon.rs:undoing_the_unfiling_of_a_deleted_record_refuses_until_its_bytes_are_back",
+	"pool/src/tests.rs:a_flipped_byte_in_a_mid_history_head_freezes_the_sweep",
+	"pool/src/tests.rs:an_unenrolled_nodes_history_still_stands",
+	"pool/src/tests.rs:a_touch_between_the_sweeps_look_and_its_delete_keeps_the_blob",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_create_the_ring_forgot_goes_again_and_makes_no_second_note",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:an_edit_the_ring_forgot_goes_again_and_mints_no_copy",
+	"slepau/chunk/src/db/tests.rs:a_stale_base_carrying_the_current_words_is_not_a_conflict",
+	"slepau/talebox/src/fed/tests/identity.rs:a_checkout_is_confirmed_only_by_the_owner_it_named",
+	"slepau/talebox/src/fed/tests/identity.rs:a_beacon_in_another_nodes_name_is_offered_no_key",
+	"slepau/talebox/tests/it/fed_boot.rs:a_doc_that_cant_be_read_boots_the_box_fenced_not_solo",
+	"slepau/talebox/tests/it/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
+	"scripts/test.nu:fed_walk_3",
+	"scripts/test.nu:fed_walk_4",
+	"scripts/test.nu:fed_walk_5",
+]
+
+[[promise]]
+n = 3
+says = "durability is chosen, then enforced by math; lose any K−1 holders and nothing is gone"
+covers = [
+	"pool/src/tests_place.rs",
+	"slepau/vreji/src/safety.rs",
+	"slepau/talebox/tests/it/durable_ack.rs:an_ack_is_not_durable_until_the_copies_the_policy_asked_for_exist",
+	"slepau/talebox/tests/it/durable_ack.rs:a_scrub_finds_the_blob_that_went_missing_rather_than_a_reader_finding_it",
+	"scripts/test.nu:fed_walk_1",
+]
+pending = [
+	"K−1 losses recovering a *user-visible* thing: every test asserts at the blob layer, and nothing kills holders and then opens the photo. Unblocked by a three-box lane, since K−1 of two is one.",
+]
+
+[[promise]]
+n = 4
+says = "every remote byte is sealed; a keyless holder verifies everything and reads nothing"
+covers = [
+	"common/src/blob/tests.rs",
+	"slepau/talebox/src/web/tests.rs:a_blind_holder_refuses_a_plaintext_path_even_if_asked",
+	"slepau/talebox/src/blob/tests.rs:a_blind_holder_may_still_be_claimed_into",
+]
+pending = [
+	"'reads nothing' as a property of the disk rather than of a route: no test walks a blind holder's pool and asserts no plaintext is in it. Unblocked by a fixture with known plaintext sealed into a blind box's pool.",
+]
+
+[[promise]]
+n = 5
+says = "custody is key possession, chosen at invite time"
+covers = [
+	"slepau/auth/src/db/tests.rs:a_node_invite_carries_its_tier_to_the_join",
+	"slepau/auth/src/fed/tests.rs:a_blind_holder_invite_never_grants_member_caps",
+	"slepau/auth/src/fed/tests.rs:approving_a_member_sends_the_family_key_sealed_to_it",
+	"slepau/auth/src/fed/tests.rs:approving_a_blind_holder_sends_no_key_at_all",
+	"slepau/talebox/src/fed/tests.rs:the_pen_answers_a_members_beacon_with_the_family_key",
+	"slepau/talebox/src/fed/tests.rs:a_blind_holder_is_offered_nothing_and_only_the_pen_offers",
+	"slepau/talebox/src/fed/tests.rs:a_key_is_taken_only_from_the_pen_and_never_by_it",
+	"pool/src/seal/tests.rs:a_pool_takes_the_households_key_once_and_retires_its_own",
+	"pool/src/seal/tests.rs:a_swap_that_died_between_its_two_writes_still_takes_the_households_key",
+	"slepau/auth/src/fed/tests.rs:an_approval_on_a_box_with_an_address_says_the_wire_will_form",
+	"slepau/talebox/tests/it/join_ceremony.rs:the_tier_the_screen_offers_is_the_tier_the_doc_grants",
+	"slepau/talebox/tests/it/join_ceremony.rs:an_enrolled_member_ends_up_holding_the_keys_its_tier_promises",
+]
+
+[[promise]]
+n = 6
+says = "no machine merges your words; conflicts return as named copies in an inbox a human empties"
+covers = [
+	"client/src/journal/tests.rs:a_note_home_moved_lands_beside_it_never_on_it",
+	"client/src/journal/tests.rs:a_note_the_owner_never_heard_of_is_re_homed_in_the_log_it_drains_from",
+	"client/src/journal/tests.rs:a_runs_drafts_leave_the_queue_when_its_head_drains",
+	"client/src/demote/tests.rs:forty_edits_to_one_note_make_one_conflict_copy",
+	"slepau/chunk/src/db/fold.rs:a_base_matching_edit_applies_and_a_concurrent_one_becomes_a_copy",
+	"web/e2e/core.test.js:a stale base comes back as a copy beside the original",
+	"web/e2e/inbox.test.js",
+]
+
+[[promise]]
+n = 7
+says = "partition never blocks authorship"
+covers = [
+	"common/src/fenced/tests.rs",
+	"scripts/test.nu:fed_walk_3",
+	"scripts/test.nu:fed_walk_5",
+]
+
+[[promise]]
+n = 8
+says = "identity outlives its box; sessions survive auth's death up to their TTL"
+covers = [
+	"scripts/test.nu:fed_walk_2",
+	"slepau/talebox/tests/it/recovery.rs:a_session_outlives_its_box_but_not_its_ttl",
+]
+
+[[promise]]
+n = 9
+says = "leaving is trivial, forever; materialized exports are plain files and drills prove restores"
+covers = [
+	"pool/src/tests_exit.rs",
+	"slepau/talebox/tests/it/exit_readable.rs:a_materialized_export_is_readable_with_no_binary_left_in_the_world",
+	"slepau/talebox/tests/it/exit_readable.rs:an_exported_database_answers_a_question_without_a_schema",
+	"slepau/talebox/tests/it/exit_readable.rs:any_user_can_download_their_own_data_and_only_their_own",
+	"slepau/talebox/tests/it/recovery.rs:a_drill_prints_what_the_family_would_get_back_and_writes_nothing",
+	"dacru/src/takeout/plan.rs:the_export_plans_every_photo_and_receipts_everything_else",
+	"dacru/src/takeout/mod.rs:a_takeout_lands_every_photo_with_its_album_and_its_date",
+	"dacru/src/takeout/mod.rs:a_second_run_over_the_same_tree_is_one_have_and_nothing_more",
+	"dacru/src/takeout/mod.rs:a_re_run_that_forgot_everything_makes_no_second_record",
+	"slepau/talebox/tests/it/takeout.rs:a_takeout_landed_at_the_real_door_files_its_album_a_told_date_and_joins_by_hash",
+	"scripts/drill.nu",
+	"scripts/test.nu",
+]
+
+[[promise]]
+n = 10
+says = "the system updates itself — readers first, auto-rollback on crash-loop, old code never reads data from the future"
+covers = [
+	"pool/src/tests_release.rs",
+	"slepau/talebox/src/update.rs",
+	"slepau/talebox/tests/it/release.rs",
+	"pool/src/tests_release.rs:a_promote_cut_short_after_any_step_converges_at_the_next_start",
+	"pool/src/tests_release.rs:a_rollback_cut_short_after_any_step_converges_at_the_next_start",
+	"slepau/talebox/tests/it/release.rs:a_rollback_cut_short_after_intent_converges_at_the_next_boot",
+	"slepau/talebox/tests/it/one_binary.rs:a_head_from_the_future_stops_the_whole_node",
+	"slepau/talebox/src/fed/tests.rs:the_wave_orders_reader_before_owner",
+	"common/src/spine/seal.rs:an_envelope_from_a_newer_build_is_refused_by_name",
+	"common/src/spine/boot.rs:a_head_sealed_by_a_newer_build_refuses_to_boot_rather_than_starting_empty",
+	"common/src/spine/boot.rs:a_head_that_doesnt_parse_refuses_to_boot_rather_than_starting_empty",
+	"pool/src/tests_release.rs:a_torn_boot_state_never_makes_a_poisoned_build_stageable",
+	"pool/src/tests_release.rs:two_updaters_over_one_folder_never_both_flip",
+	"pool/src/tests_release.rs:a_kind_this_build_has_no_name_for_is_carried_not_refused",
+	"pool/src/tests_release.rs:a_binary_that_never_reaches_main_is_rolled_back_by_the_supervisor",
+	"pool/src/tests_release.rs:a_supervisor_that_names_itself_poisons_the_build_that_works",
+]
+
+[[promise]]
+n = 11
+says = "one install, one login, every slepau — and one URL scheme that resolves from replicated indexes at any box, with blob 307s the only cross-box redirect"
+covers = [
+	"slepau/talebox/src/web/tests_dialed.rs",
+	"app/src/bridge.test.js",
+	"web/e2e/one_login.test.js",
+	"web/apps/login/view.test.js",
+	"web/apps/talebox/shell.test.js:the way out is live, and the launcher is where an island can reach it (SHELL-2)",
+	"web/e2e/shell.test.js:first run: a typed family key boots, no address",
+	"slepau/talebox/src/web/tests.rs:a_universal_link_to_a_media_id_lands_on_kurjis_face",
+	"slepau/talebox/src/web/tests.rs:a_kind_that_couldnt_be_asked_is_never_read_as_nobody",
+	"slepau/talebox/src/web/tests.rs:every_kinds_face_is_a_proxy_on_this_door",
+]
+pending = [
+	"the *install*: no lane runs a webview, so `tauri://localhost` storage, service workers and pushState are verified by hand — the checklist is app/readme.md's `cargo tauri dev is not the app we ship` table (run under `app run --bundled`). Unblocked by an `app check --bundled` lane.",
+]
+
+[[promise]]
+n = 12
+says = "offline never lies; pending wears the grey check and staleness is badged"
+covers = [
+	"web/common/utils/honesty.test.js",
+	"web/apps/chunk/pages/autosave.test.js",
+	"web/common/stores/stranded.test.js",
+	"web/common/stores/socket.test.js",
+	"app/src/bridge.test.js",
+	"web/e2e/honesty.test.js",
+	"web/e2e/core.test.js:offline capture: queue with nobody home, drain on reunion",
+	"web/e2e/kurji_offline.test.js:an airplane-mode photo lands home, and the retry makes no duplicate",
+	"web/e2e/honesty.test.js:the owner going away shows up, and coming back needs no reload",
+	"web/e2e/shell.test.js:door dark: an offline create still shows in views/notes",
+	"web/e2e/shell.test.js:offline boot: the cached record is the key's whole road",
+	"slepau/vreji/src/safety.rs:conflicts_are_counted_from_chunks_records",
+	"dacru/src/kurji.rs:a_drop_is_a_birth_and_a_rewrite_is_refused",
+	"dacru/src/kurji.rs:a_crawler_stats_the_room_and_moves_nothing",
+	"dacru/src/status.rs:signed_out_says_how_long_how_much_and_what_to_type",
+	"dacru/src/status.rs:a_token_past_its_day_is_signed_out_with_no_marker",
+	"dacru/src/status.rs:the_mount_is_in_the_lines_and_in_the_json",
+	"dacru/src/status.rs:the_json_is_a_shape_a_reader_can_rely_on",
+	"dacru/src/rules.rs:a_crashed_mount_is_nowhere_to_point_a_window",
+	"slepau/talebox/tests/it/anchor_blind_views.rs:a_view_whose_meaning_half_cannot_resolve_counts_null_and_never_a_subset",
+	"slepau/talebox/tests/it/anchor_blind_views.rs:a_view_with_a_meaning_filter_resolves_when_the_librarian_is_up",
+]
+
+[[promise]]
+n = 13
+says = "joining is rare and heavy; logging in is routine and light"
+covers = [
+	"slepau/auth/src/ends/fed/tests.rs",
+	"slepau/talebox/tests/it/join_ceremony.rs",
+	"slepau/talebox/src/first_boot/tests.rs",
+	"slepau/talebox/tests/it/first_boot.rs",
+]
+pending = [
+	"the ≤10-ceremony budget: nothing counts ceremonies, so a flow could grow a sixth click and no test would notice.",
+]
+
+[[promise]]
+n = 14
+says = "two things in two places rebuild everything"
+covers = [
+	"pool/src/tests_escrow.rs",
+	"slepau/talebox/tests/it/doc.rs:the_recovery_kit_carries_the_key_that_signs_the_doc",
+	"slepau/talebox/tests/it/recovery.rs:a_kit_and_a_passphrase_rebuild_the_estate_on_blank_hardware",
+	"slepau/talebox/tests/it/recovery.rs:a_wrong_passphrase_leaves_the_blank_hardware_blank",
+	"slepau/auth/src/db/spine.rs:settings_live_in_the_one_store",
+]
+
+[[promise]]
+n = 15
+says = "safety is one screen; currency is one query"
+covers = [
+	"slepau/vreji/src/safety.rs",
+	"slepau/vreji/src/fed.rs",
+	"slepau/vreji/src/pulse.rs",
+	"slepau/vreji/src/pulse.rs:a_transition_tells_the_admins_once_and_holding_tells_them_no_more",
+	"slepau/vreji/src/pulse.rs:an_amber_that_sits_three_days_reaches_the_admins",
+	"slepau/vreji/src/pulse.rs:the_verdict_a_box_boots_with_is_a_baseline_not_an_edge",
+	"slepau/vreji/src/pulse.rs:a_screen_that_is_open_hears_the_safety_ping",
+	"web/common/utils/verdict.test.js",
+	"scripts/test.nu:test fed",
+]
+pending = [
+	"'amber 3+ days, or any red' notifying root admins: the watcher exists now (`slepau/vreji/src/pulse.rs`) and its clock is a parameter, so both legs \u2014 the edge into red, and an amber that has held three days \u2014 are asserted on a clock a test moves without sleeping. What no test yet drives is the join to the phone: the cells stand a counter where `push::wake(@admins)` goes, so 'the watcher really calls the pusher' rests on reading one line. Closing it needs an `it` cell that drives a real box's verdict to red, which would use the per-box `push.json` each box's home already holds.",
+]
+
+[[promise]]
+n = 16
+says = "the carrier learns when, never what; notifications are few and chosen"
+covers = [
+	"common/src/push.rs",
+	"common/src/push.rs:a_wake_carries_no_body_at_all",
+	"common/src/push.rs:admins_resolve_to_the_admins_and_nobody_else",
+	"common/src/push.rs:a_named_audience_resolves_to_that_persons_devices_and_stops_there",
+	"common/src/push.rs:a_burst_is_one_wake_after_it_settles",
+	"common/src/push.rs:a_dead_distributor_costs_nothing_but_the_wake",
+	"common/src/push.rs:an_unaddressed_ping_is_a_nudge_and_wakes_nobody",
+	"slepau/auth/src/push.rs",
+	"slepau/auth/src/ends/mod.rs:a_device_registers_where_to_wake_it_and_can_take_it_back",
+	"slepau/auth/src/db/tests.rs:the_push_registry_says_who_is_an_admin_and_falls_off_with_the_key",
+	"slepau/talebox/tests/it/notify.rs:a_booking_wakes_the_admins_and_approving_empties_the_view",
+	"slepau/talebox/tests/it/notify.rs:a_share_wakes_the_person_it_names",
+	"slepau/vreji/src/pulse.rs:a_transition_tells_the_admins_once_and_holding_tells_them_no_more",
+	"slepau/vreji/src/pulse.rs:a_box_that_has_never_drilled_is_due",
+	"slepau/vreji/src/pulse.rs:a_box_that_drilled_just_now_is_not_due",
+	"slepau/vreji/src/pulse.rs:a_drill_older_than_the_year_is_due_again",
+	"slepau/vreji/src/pulse.rs:a_due_drill_a_box_comes_up_in_waits_out_the_settling_period",
+	"slepau/vreji/src/pulse.rs:a_drill_that_comes_due_while_the_box_runs_is_told_once",
+	"slepau/vreji/src/pulse.rs:a_drill_that_comes_due_tells_the_admins_once",
+	"common/src/push.rs:a_registry_written_after_the_last_read_is_seen_at_once",
+	"app/src-tauri/src/notify.rs:the_shell_paths_are_the_islands_own",
+	"app/src-tauri/src/notify.rs:an_informational_row_is_said_once_per_thing",
+	"app/src-tauri/src/notify.rs:an_answerable_row_keeps_no_seen_state",
+	"app/src-tauri/src/notify.rs:a_windows_worth_of_shares_is_one_sentence",
+	"app/src-tauri/src/notify.rs:in_front_marks_told_and_says_nothing",
+	"app/src-tauri/src/notify.rs:only_a_risen_count_is_news",
+	"app/src-tauri/src/notify.rs:the_told_set_survives_a_restart_and_stays_bounded",
+	"app/src-tauri/src/notify.rs:the_headless_record_keeps_its_shape",
+	"app/src/bridge.test.js",
+	"app/src/doorbell.test.js",
+	"app/src-tauri/src/wake.rs",
+	"app/src-tauri/src/wake.rs:an_address_is_remembered_and_can_be_taken_back",
+	"app/src-tauri/src/wake.rs:a_wake_up_address_is_the_two_words_auth_stores",
+	"app/src-tauri/src/wake.rs:a_doorbell_says_it_once_and_not_at_all_when_youre_looking",
+	"app/src-tauri/src/wake.rs:the_door_hands_back_the_lanes_own_lines",
+	"app/src-tauri/src/wake.rs:a_signed_out_phone_is_never_woken_into_saying_anything",
+	"app/src-tauri/src/http.rs:enrolment_carries_the_wake_up_address_and_withdraws_it_by_name",
+	"app/src-tauri/src/notify.rs:only_a_platform_with_a_voice_speaks_off_its_own_pings",
+]
+pending = [
+	"the 'restore drill due' row landed 2026-09-12: the bin writes `node_drill` after a drill, `pulse` reads its newest row, and the interval is a year. Its clock is tested in-process; what no lane drives is a real box coming up due with a registered phone (`<home>/push.json`) and taking the wake — a box that comes up due waits out the boot settling period, so the notify suite would wait ~15 minutes for it.",
+	"the Android half compiles here and is not yet proof: `app android --debug` (2026-10-05) writes an APK against the installed NDK, and the packaged manifest reads back with `aapt2` \u2014 the `Doorbell` service under the connector's `PUSH_EVENT` filter, `POST_NOTIFICATIONS` and `INTERNET` and nothing wider, both channel strings, and the `versionCode` `app android` writes from `app/Cargo.toml`. What *is* asserted is everything above that JNI door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, that the bubble a chat turn earns is actually shown by the OS channel, and that a tap on a cold start reaches the note rather than the app. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
+	"iOS: UnifiedPush has no floor on that platform, so the phone half there is APNs or nothing. Named in the design and not built; nothing on the node changes when it is, because a registration already carries its `kind` uninterpreted.",
+]
+
+[[promise]]
+n = 17
+says = "revocation is honest; live sockets drop on the wire's word, a stolen token dies at its TTL"
+covers = [
+	"slepau/auth/src/revoke.rs",
+	"code:common/src/node.rs:close_sessions",
+	"slepau/talebox/tests/it/revocation.rs",
+	"slepau/talebox/src/fed/tests.rs:a_doc_that_moves_a_pen_closes_that_datasets_sessions",
+	"common/src/socket.rs:a_chatty_socket_still_loses_its_revoked_credential_within_the_interval",
+	"common/src/socket.rs:a_close_the_socket_lagged_past_still_closes_it",
+	"slepau/auth/src/validate/tests.rs:a_watermark_only_gossip_delivered_survives_a_boot_republish",
+	"slepau/auth/src/validate/tests.rs:a_boots_own_newer_watermark_still_wins_the_max",
+	"slepau/auth/src/validate/tests.rs:an_unreadable_revoked_file_keeps_the_last_set_in_force",
+	"slepau/auth/src/validate/tests.rs:a_deleted_revoked_file_un_revokes_nobody",
+	"slepau/auth/src/validate/tests.rs:a_boot_leaves_an_unreadable_file_alone_and_still_honours_the_db",
+	"common/src/gossip.rs:a_carried_watermark_is_ordered_by_its_counter_not_its_second",
+	"common/src/gossip.rs:a_rewrite_in_the_same_second_still_advances_the_counter",
+	"common/src/gossip.rs:a_carried_watermark_the_file_refused_folds_when_the_file_reads_again",
+	"slepau/auth/src/validate/tests.rs:a_publish_in_the_same_second_is_a_new_register_and_an_idle_boot_is_not",
+	"slepau/auth/src/validate/tests.rs:a_file_that_comes_back_readable_under_the_same_mtime_is_read_again",
+	"common/src/socket.rs:a_pen_move_the_socket_lagged_past_still_closes_it",
+	"slepau/talebox/src/fed/tests.rs:a_pen_that_moved_on_disk_closes_sessions_when_the_node_rereads_it",
+	"common/src/federation/tests.rs:an_accept_from_a_base_that_moved_is_refused_not_tiebroken",
+	"slepau/auth/src/fed/tests.rs:a_flip_that_raced_an_approval_is_refused_rather_than_forked",
+	"slepau/auth/src/fed/tests.rs:a_flip_attested_dead_dials_nobody",
+]
+pending = [
+	"'on the wire's word', *across* boxes: revocation.rs asserts it on one box only. What travels (FED-10, 2026-09-07): the close crosses at once as a wire ping carrying close_for_users (Plane::close_sessions -> every carried fanout -> WireHandle::broadcast_ping_from -> the peer's deliver_ping), and the refusal of a reconnection follows as auth's signed watermark — common::gossip::SignedWatermark, ordered by the monotonic counter revoked.json now carries in its body, never its mtime — on the union gossip hop every non-pen box makes to auth's pen (talebox::union::gossip_sweep: every beacon tick while its spool carries, every fifteenth otherwise, ~5 min) and on every pocket exchange, max-merged under the file lock into the revoked.json every service's socket valid() and every authenticate reads. It does not ride beacons or pings. Unasserted: that the close ping lands at a peer, and that the peer refuses the reconnection once it has absorbed — the two-box lane's to assert (Phase 8); and the window between the close and the peer's next sweep (idle: up to ~5 min) in which a revoked token can still reconnect there — bounded and named, not pretend-instant. Decided (robustness 2026-09-06 §5-D5): rides FED-10's counter, never the promise-16 notification transport.",
+]
+
+[[promise]]
+n = 18
+says = "a family is a key, and a key is enough: it is found by its name, its boxes stay dialable when they move, and joining costs a paste, not a server"
+covers = [
+	"slepau/talebox/src/directory.rs:a_box_answers_its_own_record_with_no_directory_state",
+	"slepau/talebox/src/directory.rs:a_record_one_epoch_ahead_succeeds_and_one_behind_is_stale",
+	"slepau/talebox/src/directory.rs:a_record_is_accepted_only_under_the_key_in_the_path",
+	"slepau/talebox/src/directory.rs:a_refusal_hands_the_stale_publisher_the_record_it_missed",
+	"common/src/federation/tests.rs:succession_spells_the_fence_once",
+	"client/src/reach.rs:a_card_verifies_only_under_the_key_that_signed_it",
+	"common/src/reach.rs:a_card_over_the_bound_is_refused_before_it_is_signed",
+	"client/src/reach.rs:a_tampered_address_does_not_verify",
+	"common/src/reach.rs:the_card_key_signs_and_a_wire_proof_does_not_verify_as_a_card",
+	"common/src/wire/tests.rs:a_beacon_with_a_card_at_the_bound_still_fits_the_wire",
+	"slepau/talebox/src/fed/tests/reach.rs:a_beacon_carries_a_boxs_card_and_a_peer_caches_it_under_its_key",
+	"slepau/talebox/src/fed/tests/reach.rs:a_card_from_a_key_the_record_does_not_name_is_ignored",
+	"slepau/talebox/src/fed/tests/reach.rs:an_older_card_never_replaces_the_one_in_the_cache",
+	"slepau/talebox/src/fed/tests/reach.rs:a_record_that_drops_a_key_stops_that_keys_card_from_dialing",
+	"slepau/talebox/src/fed/tests/reach.rs:the_seed_is_dialed_before_the_card_and_the_relay_after_both",
+	"slepau/talebox/src/fed/tests/reach.rs:a_dead_seed_yields_to_the_card",
+	"slepau/talebox/src/fed/tests/matrix/discovery.rs:address_moves",
+	"slepau/talebox/src/directory.rs:a_card_is_held_only_for_a_box_the_held_record_names",
+	"slepau/talebox/src/directory.rs:cards_answer_newest_first_and_an_unknown_key_is_a_404",
+	"slepau/talebox/src/directory.rs:a_newer_card_replaces_an_older_one_and_an_older_one_is_refused",
+	"slepau/talebox/src/directory.rs:a_newer_record_drops_the_cards_of_the_boxes_it_dropped",
+	"slepau/talebox/src/directory.rs:only_a_listed_family_reaches_the_index",
+	"slepau/talebox/src/directory.rs:unlisting_is_the_next_record_and_the_key_still_works",
+	"slepau/talebox/src/directory.rs:a_listed_entry_carries_no_address_and_the_record_is_one_get_away",
+	"slepau/talebox/src/directory.rs:a_new_epoch_reaches_every_configured_directory_on_its_own",
+	"slepau/talebox/src/directory.rs:a_publisher_publishes_once_per_epoch",
+	"slepau/talebox/src/directory.rs:a_behind_publisher_takes_the_record_the_directory_kept",
+	"slepau/talebox/src/directory.rs:page_bounds_are_honoured",
+	"common/src/federation/tests.rs:a_listing_field_round_trips_and_a_body_that_says_nothing_is_unlisted",
+	"slepau/talebox/tests/it/doc.rs:show_prints_the_spoken_name_and_the_listing_toggle",
+	"slepau/talebox/tests/it/doc.rs:publish_puts_the_record_at_every_configured_directory",
+	"slepau/talebox/src/fed/join/tests.rs:the_invite_the_admin_screen_writes_is_three_fields",
+	"slepau/talebox/src/fed/join/tests.rs:an_invite_with_no_address_asks_a_directory_then_the_records_boxes",
+	"slepau/talebox/src/fed/join/tests.rs:an_invite_with_at_goes_there_first_and_the_record_follows",
+	"slepau/talebox/src/fed/join/tests.rs:an_invite_with_no_door_still_leaves_a_pending_file_for_the_directory_road",
+	"slepau/talebox/src/first_boot/tests.rs:the_shape_the_join_prompt_shows_is_the_one_the_reader_takes",
+	"slepau/talebox/tests/it/join_ceremony.rs:a_join_with_no_address_resumes_from_its_pending_file",
+	"slepau/auth/src/ends/fed/tests.rs:the_blob_the_screen_writes_is_the_blob_the_joining_box_reads",
+	"slepau/auth/src/db/union.rs:an_invite_redeemed_at_one_box_is_a_fact_the_other_folds",
+	"slepau/auth/src/db/union.rs:a_join_claimed_at_one_box_is_a_fact_the_other_folds",
+	"slepau/auth/src/db/union.rs:a_second_claim_for_one_secret_loses_by_its_counter_and_author",
+	"slepau/auth/src/db/union.rs:a_withdrawn_invite_is_a_tombstone_and_a_re_mint_is_a_new_id",
+	"slepau/auth/src/db/union.rs:two_concurrent_redemptions_converge_to_one_member",
+	"slepau/auth/src/db/tests.rs:redeeming_the_same_secret_and_key_twice_books_one_join",
+	"slepau/auth/src/db/tests.rs:a_node_invite_books_one_join_under_concurrency",
+	"slepau/auth/src/db/spine.rs:an_imported_roster_folds_from_its_own_log",
+	"slepau/talebox/src/fed/tests/matrix/auth.rs:invite_any_box",
+	"slepau/talebox/tests/it/join_ceremony.rs:a_join_posted_at_south_is_approved_at_north",
+	"slepau/lasna/src/device.rs:the_public_relay_url_is_composed_from_the_device_id_and_the_base",
+	"slepau/talebox/src/fed/tests/reach.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
+	"slepau/talebox/src/fed/tests/reach.rs:the_relay_word_is_the_boxes_name_in_front_of_the_base",
+	"client/src/family/tests.rs:a_card_whose_only_road_is_its_relay_is_dialed_when_the_seed_is_empty",
+	"client/src/family/tests.rs:a_key_alone_boots_from_a_directory_with_no_url_typed",
+	"client/src/family/tests.rs:a_key_with_no_road_anywhere_gets_the_honest_sentence",
+	"client/src/family/tests.rs:a_first_contact_repairs_a_stale_cache",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_key_alone_boots_against_the_second_box",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_stale_record_is_refused_and_repaired_on_contact",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_dead_seed_yields_to_the_boxes_own_reach_card",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_journal_queued_at_one_box_drains_at_the_next",
+	"slepau/talebox/src/fed/tests/conn_driver.rs:a_session_minted_at_one_box_is_read_at_another",
+	"slepau/talebox/src/directory.rs:the_index_is_a_map_and_survives_a_reopen",
+	"slepau/talebox/src/directory.rs:one_address_cannot_flood_the_directory",
+	"slepau/talebox/tests/it/fed_boot.rs:a_boot_leaves_the_epoch_alone",
+	"scripts/test.nu:a key alone gets the record with no cookie",
+	"scripts/test.nu:a new epoch reaches the directory",
+	"scripts/test.nu:the address moves with no new epoch",
+	"slepau/auth/src/fed/tests.rs:moving_an_address_is_epoch_plus_one_and_signing_it_twice_is_nothing",
+	"slepau/auth/src/fed/tests.rs:a_box_without_the_pen_cannot_move_its_own_address",
+	"slepau/auth/src/fed/tests.rs:an_undialable_address_is_refused_by_name_and_the_last_door_cannot_be_signed_away",
+	"slepau/auth/src/ends/fed/tests.rs:the_address_card_signs_epoch_plus_one_and_refuses_by_name",
+	"slepau/auth/src/ends/fed/tests.rs:a_super_on_a_box_without_the_pen_is_refused_by_name",
+]

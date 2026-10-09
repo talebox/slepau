@@ -1,0 +1,5490 @@
+{
+  "format": "view_membership/v1",
+  "owner": "john",
+  "near_cuts": {
+    "word": 0.1,
+    "item": 0.55,
+    "place": 0.55
+  },
+  "doc": [
+    "The membership's reading, pinned by one corpus both languages answer to:",
+    "`slepau/kurji/src/db/parity.rs` drives DB::resolve_membership and",
+    "DB::resolve_view with it, and `web/apps/kurji/parity.test.js` drives the",
+    "room's sweep/sweep_cold. Every case must answer identically on both sides,",
+    "and a case that declines must decline on both — neither side may produce a",
+    "number.",
+    "",
+    "format: `format` is this file's own name and version. `owner` is the one",
+    "owner every record belongs to. `near_cuts` is lanli's own cut table",
+    "(`Near::cut`): NEAR_WORD 0.10 for a word seed, NEAR_LIKE 0.55 for an item",
+    "or a place; a clause's own `threshold` wins over both. The stub cuts at it,",
+    "and the client cuts locally at its own copy (NEAR_CUT), which this file",
+    "therefore pins too. `cases` is the corpus; a case is:",
+    "",
+    "  name       — the case's own name; a runner's failure names it.",
+    "  why        — the rule the case exists to pin, in one line.",
+    "  records    — the corpus the case resolves over, every record owned by",
+    "               `owner`. A record carries only what a judge reads:",
+    "    id         — a canonical proquint (23 chars, `_`-separated), the wire's",
+    "                 own spelling; the expectation names ids the same way.",
+    "    name       — the file's name, and what the `kind` facet is derived",
+    "                 from (smuni::rules::kind_from_name's extension table), so",
+    "                 `kind` must be the facet that name names.",
+    "    kind       — one of image/video/audio/document/text/archive/code/other",
+    "                 (KindFacet's eight words).",
+    "    created    — the record's created stamp, seconds since epoch: the",
+    "                 `created` clock. Always there, never a memory.",
+    "    taken      — the shot's date, seconds since epoch, or absent for an",
+    "                 honest undated: the default `taken` clock.",
+    "    counted    — Media::counted, the raw fact. The counter is",
+    "                 arrival.how == drop OR this flag, on both sides.",
+    "    arrival    — {how: drop|ingest, batch?}, absent on a record from before",
+    "                 the stamp. A missing batch is the empty string, verbatim —",
+    "                 an arrival always carries a batch, empty when nobody sent",
+    "                 one.",
+    "    paths      — the tree paths naming these bytes",
+    "                 (hosts/<machine>/<dirs>/<file>), by reference; absent means",
+    "                 the record is in no tree (a loose cell). A path under",
+    "                 hosts/<machine>/ is what the `machine` filter reads, and a",
+    "                 record with several paths sits on each of its machines.",
+    "    mtime      — the tree entry's mtime, seconds since epoch: the `mtime`",
+    "                 clock, read as the newest entry naming the record. null is",
+    "                 a hand drop no machine ever wrote, which is in no range.",
+    "",
+    "  membership — the question, exactly Membership's wire: all_of/any_of/",
+    "               none_of (lists of filters) and folders/folders_out (tree",
+    "               paths, held whole / subtracted last). The blank membership",
+    "               holds everything the owner has; a folders-only membership",
+    "               holds just those folders; `folders` unions on top of the",
+    "               groups.",
+    "  fence_out  — the view's hand-removals. The held set is always the",
+    "               membership's own answer minus this list.",
+    "  answers    — what the stub librarian answers: [{filter, scores}], where",
+    "               `filter` is the clause **exactly as it stands in the",
+    "               membership** and `scores` is id -> score. A filter with no",
+    "               row is one the box cannot answer — the runners model that",
+    "               refusal, never an empty set: a label/person/event/shelf",
+    "               clause with no row means **the marks door didn't answer**,",
+    "               and a text/near one a `/lanli/members` set that never",
+    "               landed.",
+    "  clock      — the view's own clock (the question's fallback reading; a",
+    "               date_range carries its own). Absent is taken.",
+    "  order      — newest|closest. It moves the render, never the membership.",
+    "  now        — the pinned wall clock (seconds) a rolling `within` rolls",
+    "               against, so a window case is deterministic: the client",
+    "               folds it into `question.now`, and the server's runner —",
+    "               whose clock is the wall clock itself, un-pinnable —",
+    "               shifts the case's record stamps by (real now - this), so",
+    "               each stamp keeps exactly the distance from now the fixture",
+    "               gave it. A case that rolls no window reads no clock.",
+    "  expect     — {state: answered, ids, count, excluded?} or",
+    "               {state: declined, why, line?}.",
+    "",
+    "answered: both sides must produce exactly `ids` (a set; spelled sorted),",
+    "`count` of them, and — when `excluded` is present — remove exactly that",
+    "many from the membership's own answer through fence_out. declined: the",
+    "server answers Err and the client reports settling; neither may produce a",
+    "held set or a count. `why` names the layer that declined:",
+    "  unreadable     — a clause this build doesn't speak, a shape the wire",
+    "                   never had (a counted value that is not a bool, a",
+    "                   date_range with no content, a machine naming no",
+    "                   machine, a word-valued clause whose word is not a",
+    "                   string), or a membership that can't decode at all (a",
+    "                   non-string or blank folder entry, a folder list that",
+    "                   isn't a list); both sides say `line`,",
+    "                   Filter::unreadable's sentence, verbatim.",
+    "  lanli          — the stub has no answer for a meaning filter: the server",
+    "                   is honestly absent, the client settles.",
+    "  near_unaskable — the seed points at a record or folder this box can't ask",
+    "                   about; the server says `line`, the client settles.",
+    "",
+    "The constants that exist twice are pinned by behaviour, not by a copied",
+    "number: each window case puts a record exactly on now - secs and one",
+    "second outside it (Window::secs / WINDOW_SECS); each floor case puts a",
+    "record exactly on the detent's floor and just under it (Detent::floor /",
+    "FLOORS); each near case puts a record exactly on the seed's own cut and",
+    "just under it (Near::cut / NEAR_CUT). `Near::cut` is the one pair a kurji",
+    "runner cannot see move — kurji never applies the cut, lanli does, before",
+    "the answer comes back — so the corpus's `near_cuts` table is also",
+    "asserted against lanli's own copy by `slepau/lanli/src/near.rs`'s test,",
+    "and against the room's copy (NEAR_CUT) by",
+    "`web/apps/kurji/parity.test.js`.",
+    "",
+    "An item seed's value is a proquint (`SeedWire::Item` is `MediaId`):",
+    "`u64::from_quint` reads exactly 23 characters of consonant/vowel/`_`/`-`",
+    "summing to exactly 64 bits, and a value it can't read lands in",
+    "`Seed::Unknown` — unreadable, never an ask, the same refusal a newer",
+    "seed `type` gets. A spelling it *can* read (a `-`, separators moved off",
+    "the writer's places) is the id it decodes to, in the one spelling",
+    "`u64::to_quint` writes; the item-seed cases pin both halves.",
+    "",
+    "A folder path is read the way `resolve_tree_path` walks it: `/`-separated",
+    "segments with the empty ones dropped, so `\"/hosts/x\"` and `\"hosts//x\"`",
+    "name `hosts/x` on both sides. A path with no segment at all (`\"\"`,",
+    "`\"///\"`) names the tree's own root instead — every record — and is",
+    "refused, never answered; the folder cases pin the read, and the blank",
+    "entry cases the refusal.",
+    "",
+    "A machine name is read the same way, one level down: the box builds",
+    "`hosts/<name>` and resolves it with the same walk, so a spelling with",
+    "empty segments (`\"/anna\"`, `\"//anna/\"`, `\"//anna//Pictures/\"`) lands",
+    "on the same machine or folder the canonical spelling names, and both",
+    "sides answer the same members. A name with no segment at all (`\"\"`,",
+    "`\"//\"`) names the whole `hosts/` root instead — *every* machine, never",
+    "none — and is refused, exactly like the folder path whose walk it is;",
+    "the machine spelling cases pin the read, and the nameless cases the",
+    "refusal.",
+    "",
+    "Refusing on the client side is modelled per source (`docs/room.md` §2): a",
+    "text or near clause with no answer has no /lanli/members set, so the engine",
+    "settles; a label, person, event or shelf clause with no answer means the",
+    "marks door itself did not answer — the client has no half-answer for one",
+    "word — so the runners mark that source failed."
+  ],
+  "cases": [
+    {
+      "name": "blank_membership_holds_everything",
+      "why": "A membership with nothing at all set is the whole corpus — the timeline starter's rule.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "holiday.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "run.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "kept.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 3
+      }
+    },
+    {
+      "name": "fence_out_shaves_the_blank_membership",
+      "why": "A view holds exactly what its question answers, minus fence.out — the fence subtraction runs even on the blank shortcut.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "holiday.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "run.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "kept.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "fence_out": [
+        "babab_babab_babab_babad"
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2,
+        "excluded": 1
+      }
+    },
+    {
+      "name": "folders_only_answers_the_folder",
+      "why": "folders alone answer exactly the folder's members — not everything, the ambiguity the totally-empty rule avoids.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "hosts/anna/Pictures"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "folder_path_with_a_leading_slash_answers_the_folder",
+      "why": "`resolve_tree_path` splits a path on `/` and drops the empty segments, so `/hosts/anna/Pictures` walks the same folder as the canonical spelling — a leading slash names the folder, and both sides must answer the same members.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "/hosts/anna/Pictures"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "folder_path_with_a_doubled_slash_answers_the_folder",
+      "why": "The empty segments in `hosts//anna///Pictures/` are exactly the ones `resolve_tree_path` drops when it splits the path, so the walk is the folder `hosts/anna/Pictures` — the client must read the path the box reads, never compare the spelling the box never compares.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "hosts//anna///Pictures/"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "folders_out_subtracts_from_a_blank_question",
+      "why": "folders_out is folders' subtractive twin: a record under it sits outside the view whatever the question said.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          "hosts/anna/Pictures"
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babaf",
+          "babab_babab_babab_babag"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "folders_out_path_with_a_leading_slash_subtracts",
+      "why": "`folders_out` reads the same walk as `folders` (`subtract_folders_out` over `folder_members`), so its leading-slash spelling subtracts the folder's members and nothing else.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          "/hosts/anna/Pictures"
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babaf",
+          "babab_babab_babab_babag"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "a_sloppy_folder_path_that_names_nothing_answers_empty",
+      "why": "Canonicalising is not widening: `//hosts/nobody//nowhere/` names the folder `hosts/nobody/nowhere`, which the tree doesn't have, and an unknown folder is honestly nothing on both sides — never 'everything'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "//hosts/nobody//nowhere/"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [],
+        "count": 0
+      }
+    },
+    {
+      "name": "an_unknown_folder_answers_empty",
+      "why": "A folder path nobody has (a typo, a renamed dir) answers empty, never an error.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "hosts/nobody/nowhere"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [],
+        "count": 0
+      }
+    },
+    {
+      "name": "folders_union_on_top_of_the_groups",
+      "why": "folders union on top of the groups: a video the filter never matched is a member because its folder is held whole.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "other.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "hosts/anna/Pictures"
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "folders_out_beats_the_groups",
+      "why": "The subtraction has the last word: a record the groups matched is taken back out by its folder.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "shot.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/builds/shot.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          "hosts/anna/Pictures"
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "all_of_kind_narrows",
+      "why": "A kind clause in all_of keeps exactly its own facet.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "paper.pdf",
+          "kind": "document",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaj",
+          "name": "bundle.zip",
+          "kind": "archive",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babak",
+          "name": "main.rs",
+          "kind": "code",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babal",
+          "name": "data.bin",
+          "kind": "other",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "any_of_all_eight_kinds",
+      "why": "any_of over the eight facets is the whole corpus: the eight words are the variants that exist.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "paper.pdf",
+          "kind": "document",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaj",
+          "name": "bundle.zip",
+          "kind": "archive",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babak",
+          "name": "main.rs",
+          "kind": "code",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babal",
+          "name": "data.bin",
+          "kind": "other",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          },
+          {
+            "type": "kind",
+            "value": "video"
+          },
+          {
+            "type": "kind",
+            "value": "audio"
+          },
+          {
+            "type": "kind",
+            "value": "document"
+          },
+          {
+            "type": "kind",
+            "value": "text"
+          },
+          {
+            "type": "kind",
+            "value": "archive"
+          },
+          {
+            "type": "kind",
+            "value": "code"
+          },
+          {
+            "type": "kind",
+            "value": "other"
+          }
+        ],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad",
+          "babab_babab_babab_babaf",
+          "babab_babab_babab_babag",
+          "babab_babab_babab_babah",
+          "babab_babab_babab_babaj",
+          "babab_babab_babab_babak",
+          "babab_babab_babab_babal"
+        ],
+        "count": 8
+      }
+    },
+    {
+      "name": "none_of_kind_excludes",
+      "why": "none_of is NOT-any: ingest arrivals that are not images.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "shot.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "arrival",
+            "value": "ingest"
+          }
+        ],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "arrival_drop_matches_the_hand",
+      "why": "arrival(drop) is the provenance fact of a hand's drop.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "run.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "old.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "bare.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "arrival",
+            "value": "drop"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babag"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "arrival_ingest_matches_a_run",
+      "why": "arrival(ingest) is the provenance fact of a machine's run.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "run.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "old.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "bare.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "arrival",
+            "value": "ingest"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "batch_matches_verbatim",
+      "why": "A batch is the run's own id, verbatim.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "run.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "old.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "bare.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "batch",
+            "value": "b1"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "batch_empty_matches_a_bare_arrival",
+      "why": "An arrival always carries a batch, empty when nobody sent one — the empty batch clause answers it, and a record with no arrival is not one.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "run.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "old.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "bare.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "batch",
+            "value": ""
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babag"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "counted_true_is_the_counter",
+      "why": "The counter is arrival.how == drop OR the counted flag — a hand promotion is on it.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "promoted.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "run.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "counted",
+            "value": true
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "counted_false_is_off_the_counter",
+      "why": "The other face of the same bool: an ordinary ingest is off the counter.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "promoted.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "run.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "counted",
+            "value": false
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babaf"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "machine_names_its_tree",
+      "why": "A machine filter reads the hosts/<machine>/ path, and a record on several machines answers each of them.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "e.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/e.txt",
+            "hosts/bob/backup/e.txt"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "anna"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf",
+          "babab_babab_babab_babah"
+        ],
+        "count": 3
+      }
+    },
+    {
+      "name": "date_from_to_on_taken_is_inclusive",
+      "why": "A taken-clock range is inclusive at both ends, and an undated record is in no range ever.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 1000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 2000
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 999
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 2001
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "e.jpg",
+          "kind": "image",
+          "created": 1500,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "from": 1000,
+              "to": 2000
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "date_created_clock_reads_created",
+      "why": "The created clock is always there — the range reads the record's own stamp, not its taken date.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 999,
+          "counted": true,
+          "taken": 5000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 1000,
+          "counted": true,
+          "taken": 10
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 2000,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.jpg",
+          "kind": "image",
+          "created": 2001,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "from": 1000,
+              "to": 2000,
+              "clock": "created"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "date_mtime_clock_reads_the_tree",
+      "why": "The mtime clock is the machine's own word off the tree entry; a hand drop with no mtime is in no range.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/a.jpg"
+          ],
+          "mtime": 1500
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.mp4"
+          ],
+          "mtime": 3000
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "from": 1000,
+              "to": 2000,
+              "clock": "mtime"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "mtime",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "date_within_7d_pins_the_boundary",
+      "why": "`within` rolls from the pinned now: a record exactly on now - 7d is in, one second older is out (Window::secs / WINDOW_SECS).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 99395200
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 99395199
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 99999900
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.jpg",
+          "kind": "image",
+          "created": 99999900,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "within": "7d"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "date_within_30d_pins_the_boundary",
+      "why": "The 30-day window's own span, pinned at its edge.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 97408000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 97407999
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "within": "30d"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "date_within_90d_pins_the_boundary",
+      "why": "The 90-day window's own span, pinned at its edge.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 92224000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 92223999
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "within": "90d"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "date_within_365d_pins_the_boundary",
+      "why": "The year-long window's own span, pinned at its edge.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 68464000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 68463999
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "within": "365d"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "date_mtime_within_reads_the_rolling_window",
+      "why": "The rolling window on the mtime clock, edge included.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/a.jpg"
+          ],
+          "mtime": 99395200
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/b.jpg"
+          ],
+          "mtime": 99395199
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/c.png"
+          ],
+          "mtime": 99999900
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/d.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "within": "7d",
+              "clock": "mtime"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "mtime",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "date_within_wins_over_from_to",
+      "why": "`within` and from/to are one field asked two ways, and the rolling one wins.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 99395200
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 400
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "from": 1,
+              "to": 500,
+              "within": "7d"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "label_default_floor_is_likely",
+      "why": "An untuned label answers at likely's floor, 0.60, inclusive (Detent::floor / FLOORS).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "e.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaj",
+          "name": "f.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babak",
+          "name": "g.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babal",
+          "name": "h.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": "dog"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "label",
+            "value": "dog"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.005,
+            "babab_babab_babab_babad": 0.01,
+            "babab_babab_babab_babaf": 0.59,
+            "babab_babab_babab_babag": 0.6,
+            "babab_babab_babab_babah": 0.79,
+            "babab_babab_babab_babaj": 0.8,
+            "babab_babab_babab_babak": 0.81,
+            "babab_babab_babab_babal": 0.9
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babag",
+          "babab_babab_babab_babah",
+          "babab_babab_babab_babaj",
+          "babab_babab_babab_babak",
+          "babab_babab_babab_babal"
+        ],
+        "count": 5
+      }
+    },
+    {
+      "name": "label_floor_certain",
+      "why": "`min: certain` answers at 0.80, inclusive.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "e.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaj",
+          "name": "f.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babak",
+          "name": "g.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babal",
+          "name": "h.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": {
+              "name": "dog",
+              "min": "certain"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "label",
+            "value": {
+              "name": "dog",
+              "min": "certain"
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.005,
+            "babab_babab_babab_babad": 0.01,
+            "babab_babab_babab_babaf": 0.59,
+            "babab_babab_babab_babag": 0.6,
+            "babab_babab_babab_babah": 0.79,
+            "babab_babab_babab_babaj": 0.8,
+            "babab_babab_babab_babak": 0.81,
+            "babab_babab_babab_babal": 0.9
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babaj",
+          "babab_babab_babab_babak",
+          "babab_babab_babab_babal"
+        ],
+        "count": 3
+      }
+    },
+    {
+      "name": "label_floor_maybe",
+      "why": "`min: maybe` answers at 0.01, inclusive — everything the box wondered about.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "e.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaj",
+          "name": "f.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babak",
+          "name": "g.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babal",
+          "name": "h.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": {
+              "name": "dog",
+              "min": "maybe"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "label",
+            "value": {
+              "name": "dog",
+              "min": "maybe"
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.005,
+            "babab_babab_babab_babad": 0.01,
+            "babab_babab_babab_babaf": 0.59,
+            "babab_babab_babab_babag": 0.6,
+            "babab_babab_babab_babah": 0.79,
+            "babab_babab_babab_babaj": 0.8,
+            "babab_babab_babab_babak": 0.81,
+            "babab_babab_babab_babal": 0.9
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad",
+          "babab_babab_babab_babaf",
+          "babab_babab_babab_babag",
+          "babab_babab_babab_babah",
+          "babab_babab_babab_babaj",
+          "babab_babab_babab_babak",
+          "babab_babab_babab_babal"
+        ],
+        "count": 7
+      }
+    },
+    {
+      "name": "person_answers_off_its_marks",
+      "why": "A person clause is a scored meaning filter like a label, at its own floor.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "person",
+            "value": "anna"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "person",
+            "value": "anna"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.59,
+            "babab_babab_babab_babad": 0.6,
+            "babab_babab_babab_babaf": 0.9
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "event_answers_off_its_marks",
+      "why": "An event clause is a scored meaning filter like a label, at its own floor.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "event",
+            "value": "xmas"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "event",
+            "value": "xmas"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.2,
+            "babab_babab_babab_babad": 0.7
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "shelf_words_answer_off_their_own_marks",
+      "why": "keep/tuck/system are one meaning filter each, and any_of over all three covers the words.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "e.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [
+          {
+            "type": "shelf",
+            "value": "keep"
+          },
+          {
+            "type": "shelf",
+            "value": "tuck"
+          },
+          {
+            "type": "shelf",
+            "value": "system"
+          }
+        ],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "shelf",
+            "value": "keep"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.9,
+            "babab_babab_babab_babad": 0.0,
+            "babab_babab_babab_babaf": 0.0,
+            "babab_babab_babab_babag": 0.3,
+            "babab_babab_babab_babah": 0.61
+          }
+        },
+        {
+          "filter": {
+            "type": "shelf",
+            "value": "tuck"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.0,
+            "babab_babab_babab_babad": 0.9,
+            "babab_babab_babab_babaf": 0.0,
+            "babab_babab_babab_babag": 0.3,
+            "babab_babab_babab_babah": 0.0
+          }
+        },
+        {
+          "filter": {
+            "type": "shelf",
+            "value": "system"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.0,
+            "babab_babab_babab_babad": 0.0,
+            "babab_babab_babab_babaf": 0.9,
+            "babab_babab_babab_babag": 0.3,
+            "babab_babab_babab_babah": 0.0
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad",
+          "babab_babab_babab_babaf",
+          "babab_babab_babab_babah"
+        ],
+        "count": 4
+      }
+    },
+    {
+      "name": "text_answers_from_the_stub",
+      "why": "A text clause answers the lanli set at likely's floor, inclusive.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "text",
+            "value": "sunset"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "text",
+            "value": "sunset"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.3,
+            "babab_babab_babab_babad": 0.7,
+            "babab_babab_babab_babaf": 0.1
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "text_at_maybe_loosens",
+      "why": "The same text clause at `maybe` answers at 0.01.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "text",
+            "value": {
+              "name": "sunset",
+              "min": "maybe"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "text",
+            "value": {
+              "name": "sunset",
+              "min": "maybe"
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.3,
+            "babab_babab_babab_babad": 0.7,
+            "babab_babab_babab_babaf": 0.1
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 3
+      }
+    },
+    {
+      "name": "mixed_kind_and_label",
+      "why": "A local clause and a meaning clause in one all_of: the intersection.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          },
+          {
+            "type": "label",
+            "value": "dog"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "label",
+            "value": "dog"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.7,
+            "babab_babab_babab_babad": 0.9,
+            "babab_babab_babab_babaf": 0.8
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "any_of_a_local_and_a_meaning_clause",
+      "why": "any_of unions a local clause and a meaning clause.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [
+          {
+            "type": "kind",
+            "value": "video"
+          },
+          {
+            "type": "label",
+            "value": "dog"
+          }
+        ],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "label",
+            "value": "dog"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.9,
+            "babab_babab_babab_babad": 0.1,
+            "babab_babab_babab_babaf": 0.1
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "none_of_excludes_a_meaning_match",
+      "why": "none_of with an answered meaning clause: the labelled record is out, and only it.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "label",
+            "value": "dog"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "label",
+            "value": "dog"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.9,
+            "babab_babab_babab_babad": 0.1
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babad"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "all_three_groups_compose",
+      "why": "One question with all three groups: kind AND (dog OR cat) AND NOT ingest.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "e.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          }
+        ],
+        "any_of": [
+          {
+            "type": "label",
+            "value": "dog"
+          },
+          {
+            "type": "label",
+            "value": "cat"
+          }
+        ],
+        "none_of": [
+          {
+            "type": "arrival",
+            "value": "ingest"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "label",
+            "value": "dog"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.9,
+            "babab_babab_babab_babad": 0.1,
+            "babab_babab_babab_babaf": 0.9,
+            "babab_babab_babab_babag": 0.9,
+            "babab_babab_babab_babah": 0.1
+          }
+        },
+        {
+          "filter": {
+            "type": "label",
+            "value": "cat"
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.1,
+            "babab_babab_babab_babad": 0.9,
+            "babab_babab_babab_babaf": 0.1,
+            "babab_babab_babab_babag": 0.1,
+            "babab_babab_babab_babah": 0.1
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "near_word_seed_cuts_at_its_own_number",
+      "why": "A bare word seed cuts at NEAR_WORD 0.10, inclusive (Near::cut / NEAR_CUT.word).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "word",
+                "value": "sunset"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "word",
+                "value": "sunset"
+              }
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.12,
+            "babab_babab_babab_babad": 0.09,
+            "babab_babab_babab_babaf": 0.05
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "near_word_threshold_wins",
+      "why": "A named threshold overrides the seed's own cut, and is inclusive.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "word",
+                "value": "sunset"
+              },
+              "threshold": 0.2
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "word",
+                "value": "sunset"
+              },
+              "threshold": 0.2
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.25,
+            "babab_babab_babab_babad": 0.2,
+            "babab_babab_babab_babaf": 0.15
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "near_item_seed_cuts_at_the_like_number",
+      "why": "An item seed cuts at NEAR_LIKE 0.55, inclusive (Near::cut / NEAR_CUT.item).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babab"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babab"
+              }
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.6,
+            "babab_babab_babab_babad": 0.55,
+            "babab_babab_babab_babaf": 0.5
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "near_place_seed_cuts_at_the_like_number",
+      "why": "A place seed cuts at NEAR_LIKE 0.55 and must be a tree path this box holds.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "place",
+                "value": "hosts/anna/Pictures"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "place",
+                "value": "hosts/anna/Pictures"
+              }
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.6,
+            "babab_babab_babab_babad": 0.5,
+            "babab_babab_babab_babaf": 0.58
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "unknown_filter_type_declines",
+      "why": "A filter type this build doesn't know ('hologram') is unreadable — never vacuously true, never silently dropped.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "hologram",
+            "value": 7
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "unknown_kind_word_declines",
+      "why": "A kind word a newer box wrote keeps its spelling and is unreadable here.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "kind",
+            "value": "hologram"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "unknown_window_declines",
+      "why": "A window word a newer box wrote ('13d') is unreadable.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "within": "13d"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "unknown_clock_declines",
+      "why": "A clock word a newer box wrote is unreadable.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": {
+              "clock": "quantum"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "unknown_detent_declines",
+      "why": "A detent word a newer box wrote is unreadable, never a quiet fallback to likely.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": {
+              "name": "dog",
+              "min": "absolute"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "unknown_shelf_word_declines",
+      "why": "A shelf word a newer box wrote is unreadable, never 'no members'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "shelf",
+            "value": "hologram"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "unknown_seed_kind_declines",
+      "why": "A near seed kind a newer box wrote is unreadable.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "hologram",
+                "value": "x"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "mixed_question_with_an_unreadable_clause_declines",
+      "why": "One unreadable clause declines the whole question, though the local clause alone would answer — honest-absent is not a plausible subset.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "arrival",
+            "value": "drop"
+          },
+          {
+            "type": "kind",
+            "value": "hologram"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "a_meaning_clause_the_stub_cannot_answer_declines",
+      "why": "A marks-judged clause with no `answers` row is the corpus modelling **the marks door itself not answering** — never 'nothing matched': the label is honest-absent, so both sides settle instead of answering an empty set that would read as 'this view is empty'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "drop"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "arrival",
+            "value": "drop"
+          },
+          {
+            "type": "label",
+            "value": "dog"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "lanli"
+      }
+    },
+    {
+      "name": "none_of_a_settling_clause_declines",
+      "why": "A settling none_of clause must not read as false — which would mean 'everything'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "text",
+            "value": "sunset"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "lanli"
+      }
+    },
+    {
+      "name": "near_item_seed_this_box_does_not_hold_declines",
+      "why": "A 'like this' pointing at a record the box doesn't have is unaskable — said, not answered with an empty set.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babil"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "near_unaskable",
+        "line": "\"Like this\" points at a file I don't have. Pick another one."
+      }
+    },
+    {
+      "name": "near_item_seed_with_hyphen_separators_answers",
+      "why": "`u64::from_quint` reads `-` anywhere a `_` may sit (23 characters, 64 bits of consonant/vowel), so a hyphen spelling is the id `babab_babab_babab_babab` — and the answer row spells that id the writer's canonical way, so both sides must read the two spellings as one question.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab-babab-babab-babab"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babab"
+              }
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.6,
+            "babab_babab_babab_babad": 0.55,
+            "babab_babab_babab_babaf": 0.5
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "near_item_seed_with_moved_separators_answers",
+      "why": "The parser reads separators anywhere — `from_quint` skips them and counts bits — so `___bababbababbababbabab` is the id `babab_babab_babab_babab` too, a spelling no writer in the tree mints and the box still reads.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "___bababbababbababbabab"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [
+        {
+          "filter": {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babab"
+              }
+            }
+          },
+          "scores": {
+            "babab_babab_babab_babab": 0.6,
+            "babab_babab_babab_babad": 0.55,
+            "babab_babab_babab_babaf": 0.5
+          }
+        }
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babad"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "near_item_seed_that_is_not_a_proquint_declines",
+      "why": "An item seed the parser can't read never became `Seed::Item` on the box: `SeedWire` fails, the untagged `Seed` keeps the JSON as `Seed::Unknown`, and `Filter::unreadable` refuses the view. The room may not carry the string to lanli and answer a question the box declined.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "not-a-proquint"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [],
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "near_item_seed_short_of_its_bits_declines",
+      "why": "Length is not the rule: `impl_from_quint!(64, 23)` wants 23 characters **and** exactly 64 bits, so a 23-character spelling whose last quint carries 14 (`babab_babab_babab_babai`) is unreadable too — exactly as a value with a letter the proquint alphabet doesn't have.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "item",
+                "value": "babab_babab_babab_babai"
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "answers": [],
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "fence_out_shaves_the_answered_set",
+      "why": "fence.out subtracts from the question's own answer — the one fence part that changes what a view holds.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "paper.pdf",
+          "kind": "document",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babah",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babaj",
+          "name": "bundle.zip",
+          "kind": "archive",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babak",
+          "name": "main.rs",
+          "kind": "code",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babal",
+          "name": "data.bin",
+          "kind": "other",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "kind",
+            "value": "image"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "fence_out": [
+        "babab_babab_babab_babab"
+      ],
+      "expect": {
+        "state": "answered",
+        "ids": [],
+        "count": 0,
+        "excluded": 1
+      }
+    },
+    {
+      "name": "counted_string_false_declines",
+      "why": "A counted value that is not a bool — 'false' typed as a string — is a shape the wire never had: the box fails the bool and refuses the clause, so the room may not read it as the on face.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "promoted.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "run.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "counted",
+            "value": "false"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "counted_string_false_in_none_of_declines",
+      "why": "The same refused spelling under none_of: an unreadable clause excludes nothing — read as the off face it would take the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "drop.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "drop"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "promoted.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "run.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": false,
+          "arrival": {
+            "how": "ingest",
+            "batch": "b1"
+          }
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "counted",
+            "value": "false"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "date_range_null_declines",
+      "why": "A date_range whose value is null is a shape the wire never had — `{}` is any date at all, a refused content is not; the box refuses the clause and the room may not read it as every date.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 1000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 2000
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "date_range",
+            "value": null
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "date_range_without_a_value_declines",
+      "why": "The same refusal with the value key absent, under none_of — where 'every date' read as false would return the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 1000
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "taken": 2000
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "date_range"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_empty_names_no_machine_declines",
+      "why": "An empty machine name names no machine: `hosts/` is every machine's whole tree, not none, so both sides refuse the clause — never 'everything' and never 'nothing'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": ""
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_empty_in_none_of_declines",
+      "why": "The same empty machine name under none_of: an unreadable clause may not read as false — which would return the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "d.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "machine",
+            "value": ""
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folder_entry_that_is_not_a_string_declines",
+      "why": "A folders entry that is not a string (a `5`) is a shape `Membership`'s `Vec<String>` never had: the box fails to decode the whole view, so the room refuses the question instead of coercing a path nobody named — the valid path beside it answers nothing on its own.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          "hosts/anna/Pictures",
+          5
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_out_entry_that_is_not_a_string_declines",
+      "why": "The subtractive twin: a non-string entry in folders_out refuses the whole membership too, so neither side subtracts a path it would have coerced.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/2019/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "song.mp3",
+          "kind": "audio",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/song.mp3"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babag",
+          "name": "notes.txt",
+          "kind": "text",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          5
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "batch_value_that_is_not_a_string_declines",
+      "why": "`Filter::Batch(String)` wants the run's own id as a string: a `5` is not the batch `\"5\"`, and the box fails the whole clause into `Filter::Unknown` — so the room refuses it rather than answering a batch nobody named.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "batch",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_value_that_is_not_a_string_declines",
+      "why": "`Filter::Machine(String)` wants a machine's name as a string: a `5` is not the machine `\"5\"` — the box fails the whole clause into `Filter::Unknown`, so the room refuses it rather than reading a machine nobody named.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_leading_slash_names_the_machine",
+      "why": "The box builds `hosts/<name>` and resolves it with `resolve_tree_path`, which drops the empty segments — so `\"/anna\"` walks the machine `anna`, and the client must read the spelling the box reads, never compare it literally.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "/anna"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "machine_doubled_and_trailing_slashes_name_the_machine",
+      "why": "Empty segments before and after the name are exactly the ones the walk drops, so `\"//anna/\"` is the machine `anna` — one machine, named once, on both sides.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "//anna/"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "machine_nested_path_with_doubled_slashes_names_the_folder",
+      "why": "A machine value with a real segment after the first names the folder under `hosts/` (`\"//anna//Pictures/\"` walks `hosts/anna/Pictures`), never a machine literally called `//anna//Pictures` — the client reads the path, not the spelling.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "//anna//Pictures/"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babaf"
+        ],
+        "count": 1
+      }
+    },
+    {
+      "name": "machine_spelling_in_none_of_excludes_its_machine",
+      "why": "A machine spelling read the box's way excludes that machine under `none_of` too: read literally it would exclude nothing and answer the whole library, so the canonical read is the only honest one.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "machine",
+            "value": "//bob/"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "answered",
+        "ids": [
+          "babab_babab_babab_babab",
+          "babab_babab_babab_babaf"
+        ],
+        "count": 2
+      }
+    },
+    {
+      "name": "machine_all_slashes_names_no_machine_declines",
+      "why": "A machine name with no segment at all (`\"//\"`) resolves to the whole `hosts/` root — *every* machine, never none — so it is refused exactly like the empty name it canonicalises to.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "machine",
+            "value": "//"
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "machine_all_slashes_in_none_of_declines",
+      "why": "The same nameless machine spelling under `none_of`: an unreadable clause may not read as false — which would return the whole library.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Downloads/a.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/bob/backup/b.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babaf",
+          "name": "c.png",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/c.png"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [
+          {
+            "type": "machine",
+            "value": "///"
+          }
+        ],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "arrival_value_that_is_not_a_string_declines",
+      "why": "`Filter::Arrival(Arrived)` wants one of two words as a string: a `5` fails the whole clause into `Filter::Unknown`, so the room refuses it — the number is never the word `\"5\"`.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "arrival",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "scored_word_that_is_not_a_string_declines",
+      "why": "`Scored`'s bare word is a string: a `5` is not the word `\"5\"`, and the box fails the whole clause into `Filter::Unknown` — the room refuses it rather than answering the label `\"5\"` nobody named.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": 5
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "scored_name_that_is_not_a_string_declines",
+      "why": "A tuned `Scored` payload's `name` is a string: `{\"name\": 5}` is not the label `\"5\"` — the box fails the whole clause into `Filter::Unknown`, so the room refuses it.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": {
+              "name": 5,
+              "min": "certain"
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "scored_payload_without_a_word_declines",
+      "why": "A tuned `Scored` payload must carry its `name`: `{}` is not the empty word — the box fails the whole clause into `Filter::Unknown`, and the room may not read it as a label named `\"\"`.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "label",
+            "value": {}
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "near_seed_value_that_is_not_a_string_declines",
+      "why": "A `near` seed's value is a JSON string — a word, an id or a path, one for every seed kind: a `5` fails the seed into `Seed::Unknown`, so the box refuses the whole clause and the room may not read the word `\"5\"` (`SeedWire`).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "a.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "b.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true
+        }
+      ],
+      "membership": {
+        "all_of": [
+          {
+            "type": "near",
+            "value": {
+              "seed": {
+                "type": "word",
+                "value": 5
+              }
+            }
+          }
+        ],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folder_entry_that_names_no_folder_declines",
+      "why": "A `folders` entry of `\"\"` names no folder: `resolve_tree_path` drops the empty segments and hands back the tree's own root, so the walk would hold *every* record the tree names — the box refuses the whole membership rather than answer 'everything' (the empty machine name's rule one level down).",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [
+          ""
+        ],
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_out_entry_that_names_no_folder_declines",
+      "why": "The subtractive twin: a `\"\"` in `folders_out` would shut *every* tree record out of the view — 'nothing' answered as a confident empty view — so the box refuses the whole membership, never nothing subtracted.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": [
+          ""
+        ]
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_that_is_not_a_list_declines",
+      "why": "A `folders` that is not a list (a `5`) is a `Membership` the box cannot decode at all — the view is kept verbatim and never served — so the room refuses the question rather than reading it as no list, which would answer 'everything'.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": 5,
+        "folders_out": []
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    },
+    {
+      "name": "folders_out_that_is_not_a_list_declines",
+      "why": "The subtractive twin: a `folders_out` that is not a list is the same `Membership` the box cannot decode — the room refuses the question instead of subtracting nothing as though it were no subtraction at all.",
+      "records": [
+        {
+          "id": "babab_babab_babab_babab",
+          "name": "photo.jpg",
+          "kind": "image",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/photo.jpg"
+          ],
+          "mtime": null
+        },
+        {
+          "id": "babab_babab_babab_babad",
+          "name": "clip.mp4",
+          "kind": "video",
+          "created": 100,
+          "counted": true,
+          "paths": [
+            "hosts/anna/Pictures/clip.mp4"
+          ],
+          "mtime": null
+        }
+      ],
+      "membership": {
+        "all_of": [],
+        "any_of": [],
+        "none_of": [],
+        "folders": [],
+        "folders_out": 5
+      },
+      "clock": "taken",
+      "order": "newest",
+      "now": 100000000,
+      "expect": {
+        "state": "declined",
+        "why": "unreadable",
+        "line": "Part of this view was written by a newer Talebox — I can't read it from here."
+      }
+    }
+  ]
+}

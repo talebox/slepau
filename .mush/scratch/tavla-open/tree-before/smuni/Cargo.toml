@@ -1,0 +1,23 @@
+[package]
+name = "smuni"
+description = "Derivable meaning, portable: the floor rules, the near-dup ladder, the vector sidecar, the judgment cache"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+# The refusal list is enforced by what is absent: no axum, no tokio, no
+# socket, no savefile, no config, no network, no HTTP. Functions in, values
+# out. The one impurity is the vector sidecar's mmap, whose path comes from
+# the caller — `memmap2` is the whole of it.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+lazy_static.workspace = true
+# The judgment cache's keys: blake3(version ‖ input), the same address
+# family the blob store uses.
+blake3.workspace = true
+# The vector sidecar: flat f16 files, mapped for a scan.
+memmap2.workspace = true

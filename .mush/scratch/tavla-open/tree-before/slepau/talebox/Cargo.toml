@@ -1,0 +1,165 @@
+[package]
+name = "talebox"
+description = "The node binary: every slepau's router in one process"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+# The node, as a library. It is still the *packaging* of the services
+# rather than a service — nothing else in the workspace may depend on it —
+# but a library is the difference between a test asking the front door's
+# router a question and a test booting five listeners to ask it. `main.rs`
+# is the clap surface over this and holds no behaviour of its own.
+[lib]
+name = "talebox"
+path = "src/lib.rs"
+
+[[bin]]
+name = "talebox"
+path = "src/main.rs"
+
+[features]
+default = []
+# Bake `web/dist` into the binary (see `build.rs`). Off by default so a
+# dev build doesn't need the web bundles to exist; `build node` turns it
+# on, which is what makes the release artifact one file.
+embed-web = []
+# The two slepau a family node doesn't have hardware or a use for. See
+# `src/serve.rs`'s table for why each is optional rather than carried.
+# `samn/radio` is not decoration: samn's whole lib and its
+# `linux-embedded-hal` subtree are behind that feature
+# (`slepau/samn/Cargo.toml`), so this flag is what lets the node run the
+# antenna — and a node without it never compiles the radio at all.
+samn = ["dep:samn", "samn/radio"]
+zarci = ["dep:zarci"]
+# The librarian and the code shelf. Cargo keeps them off by default so the
+# feature-off arms still have a build, but the front door routes `/lanli/*`
+# and `/progra/*` and the web UI dials them — so `build node` (what
+# `release publish` seals) and the dev lanes carry them: scripts/build.nu's
+# `NODE_FEATURES`, the one spelling. `--features ''` is the bare build.
+lanli = ["dep:lanli"]
+progra = ["dep:progra"]
+# The 50-engine metasearch behind tavla's `web_search` tool, off the cargo
+# default so a bare `cargo build --workspace` / `-p talebox` skips the whole
+# second HTTP/TLS stack `searxng-rs` drags in (openssl, native-tls, reqwest
+# 0.11, axum 0.7, tera …). Forwards to tavla's own `web-search`.
+#
+# The boxes a person runs turn it on explicitly — `NODE_FEATURES`
+# (scripts/build.nu: `build node`, `dev up --node`, `dev node`) and the dev
+# lane's own tavla (`scripts/dev.nu`: `dev up`'s service lane, `dev service
+# tavla`). A bare workspace build is what the gate is for.
+web-search = ["tavla/web-search"]
+
+[build-dependencies]
+# `build.rs` generates the front door's routing table (`routing.rs`) from
+# config/routes.toml — the same table `scripts/nginx.nu` renders the nginx
+# lanes from, so the one routing table is authoritative for the binary too.
+toml.workspace = true
+
+[dependencies]
+auth = { path = "../auth" }
+chunk = { path = "../chunk" }
+kurji = { path = "../kurji" }
+# Tavla's `web_search` is the `web-search` feature below, not this line: off
+# the cargo default, because the tool hauls `searxng-rs`'s second HTTP/TLS
+# stack behind it.
+tavla = { path = "../tavla" }
+vreji = { path = "../vreji" }
+samn = { path = "../samn", optional = true }
+zarci = { path = "../zarci", optional = true }
+lanli = { path = "../lanli", optional = true }
+progra = { path = "../progra", optional = true }
+
+common.workspace = true
+pool.workspace = true
+# The journal and the demotion planner, for the two drains `src/fed.rs`
+# triggers: an ex-owner replaying its divergent tail, and a stage replaying
+# what it took while the owner was away. Written once in chapter 1 for
+# exactly this, so the node consumes it rather than restating it.
+client.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+# The directory's per-IP governor — the same layer, keyed by the same
+# `common::client_ip::ClientIpKey`, that chunk's and auth's doors already
+# carry (`slepau/talebox/src/directory.rs`).
+tower_governor.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+clap.workspace = true
+log.workspace = true
+env_logger.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The federation wire's transport (`src/fed.rs`). The dial-out half is the
+# same tokio-tungstenite + rustls stack `client/src/conn.rs` dials home
+# with — one TLS stack for the tree, not two. The server half is axum's ws,
+# which is already here. WebPKI buys confidentiality on a hop that may
+# cross the open internet; it authenticates nobody, because the placement
+# doc is the CA.
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+# …and what the dialed socket wears so a black-holed peer is found in
+# seconds rather than whenever TCP gives up retransmitting (FED-6).
+socket2.workspace = true
+# The release lane's ETag: the plaintext digest a head carries, as hex
+hex.workspace = true
+
+# One integration binary, not thirteen. cargo runs test *binaries* one
+# after another and links each one whole; libtest parallelizes only inside
+# one of them — and these suites are process orchestration, so overlapping
+# them is nearly free. `tests/it/main.rs` is the crate root; every former
+# `tests/*.rs` is a module of it. See its docs for the one rule this adds.
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dev-dependencies]
+# `tests/it/node/mod.rs` opens a pty. The first-boot ceremonies refuse a
+# non-terminal on purpose (`first_boot::is_tty`), so a pipe cannot drive
+# them — and driving them is the whole subject of the ceremony suites.
+libc.workspace = true
+# `tests/it/one_binary.rs` mints the PASETO keys the node needs to boot.
+# No HTTP client: it writes the requests, so the test depends on nothing
+# the binary doesn't.
+pasetors.workspace = true
+# The conn driver (`src/fed/tests/conn_driver.rs`) spawns the real client
+# core against real in-process chunk doors. `conn` is the websocket half
+# the shipped node never carries — a dev-dependency, so no release binary
+# grows a client of itself.
+client = { workspace = true, features = ["conn"] }
+# `tests/it/release.rs` reads the `release_rollback` record back out of the
+# node's own log — "the vreji record says so" is half of M3's acceptance,
+# so it is asserted rather than eyeballed.
+sonnerie.workspace = true
+# `tests/it/config_audit.rs` checks the shipped configs against the routing
+# table, so a port can't drift between config/talebox/*.toml and nginx.
+toml.workspace = true
+# `tests/it/door.rs` asks the front door's router questions in this process
+# instead of booting a box — the same `oneshot` pattern `auth::ends` and
+# `auth::validate` already test their routers with. It is what `src/lib.rs`
+# exists for.
+tower.workspace = true
+# …and a runtime to `.await` those answers on. The suites that spawn boxes
+# need none, which is why this is a dev-dependency and not a wider one.
+# `test-util` is `start_paused` for the weather suite (`fed/tests.rs`,
+# docs/net_testing.md): virtual minutes for free. Dev-only, so no shipped
+# binary can pause its own clock.
+tokio = { workspace = true, features = ["test-util"] }
+# `tests/it/ingest.rs` is M1's gate: the real dacru pipeline (as a library,
+# re-execed into its own killable process) against this node's real media
+# doors — ingest twice, kill -9 mid-send and resume.
+dacru.workspace = true
+# …and the suite re-verifies every landed blob against its content address.
+blake3.workspace = true
+# `tests/it/lanli.rs` is the librarian's gate: the real lanli (re-execed
+# into its own process, same trick as dacru's) sweeping this node's real
+# media doors. Dev-only until the one binary carries it.
+lanli.workspace = true
+# `tests/it/progra.rs` is the code shelf's gate: the real progra (same
+# re-exec trick) anchoring dacru's bundles through this node's real media
+# doors. Dev-only until the one binary carries it — the path spelling
+# because the regular dependency above is the feature-gated one.
+progra = { path = "../progra" }

@@ -1,0 +1,77 @@
+[package]
+name = "client"
+description = "Talebox client core: protocol, journal, cache, connection"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+
+# No axum, no server deps: this crate has to build for Android.
+[dependencies]
+# The note's text (`proto::set_claim`, and `remint`'s value half): one
+# implementation for the server, the mount and this crate (docs/notes.md),
+# regex + serde + NFC and nothing that keeps it off a phone.
+notci.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+brotli.workspace = true
+log.workspace = true
+proquint.workspace = true
+rand.workspace = true
+# The device identity key (`secret::DeviceKey`) and the signature every
+# journal entry carries. Pure Rust, no system deps: it builds for Android
+# like the rest of this crate.
+ed25519-dalek.workspace = true
+hex.workspace = true
+# The pocket's addressed envelopes (`envelope`, D7): the same identity key
+# read as X25519, XChaCha20-Poly1305 over the payload, blake3 as the KDF.
+# All pure Rust; the Android constraint holds.
+curve25519-dalek.workspace = true
+chacha20poly1305.workspace = true
+blake3.workspace = true
+base64.workspace = true
+# The record's body (`client::record`): the root signs TOML a human reads
+# (`common::federation`), and the client projects what it dials with out of
+# those bytes without reaching `common`.
+toml.workspace = true
+
+tokio = { workspace = true, optional = true }
+# `conn`'s one use is `bin/headless.rs`'s plain `init()`: no timestamp
+# formatter, no regex filter syntax. Spelled out rather than inherited —
+# `workspace = true` cannot carry `default-features = false` — because this
+# declaration is what carries `env_logger` into the app workspace (`conn`),
+# where dropping `humantime` (jiff) is the point.
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"], optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[features]
+# The network half is opt-in: `common` (and so every service) only wants
+# `proto`, and shouldn't drag a websocket client into its tree. The app
+# and the headless test binary ask for it explicitly.
+default = []
+conn = [
+	"tokio",
+	"tokio-tungstenite",
+	"tokio-rustls",
+	"webpki-roots",
+	"futures-util",
+	"env_logger",
+]
+
+# `test-util` is `start_paused` for conn's stall/flap pins (the same deal
+# talebox's weather suite gets): virtual minutes for free. Dev-only, so no
+# shipped binary can pause its own clock.
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+# The core with no webview attached, for e2e
+[[bin]]
+name = "client_headless"
+path = "src/bin/headless.rs"
+required-features = ["conn"]
+
+

@@ -1,0 +1,220 @@
+# family.toml — the record.
+#
+# This one file is the family. It names every box, says where each was
+# last seen, and decides who may write and how widely everything is kept.
+# The root key signs the canonical body this tool writes back (`doc` in
+# `<pool>/fed/doc.json`: `{doc, root, sig}`) — comments are not part of
+# what is signed, so write them for a reader, never for the signature —
+# and the public half of that key is the family's name. Anyone who knows
+# the name can take a copy of this record and check it for themselves, so
+# a record can be handed around without trusting whoever handed it over.
+#
+# It is public on purpose. Box keys, addresses and policies are visible
+# to anyone holding it, so nothing secret is ever written here: no family
+# key, no device key, no password. A record that can be passed around is
+# a family that can be found.
+
+format = 1
+# The version of this layout. Adding a field, with a sensible default for
+# records that predate it, keeps the number; changing what an existing
+# field means raises it. A record from a newer format is refused by name
+# rather than read wrongly.
+
+epoch = 48
+# The fence. Every change to anything below is a new epoch, and the root
+# signs the whole file again. A box refuses an epoch older than the
+# newest it has seen, so a stale record can never unwind a newer one. Two
+# records at the same epoch are a fork; every box picks the same winner,
+# so a fork stays a hiccup and never becomes a split.
+
+root = "ed25519:9f2c…"
+# The family's root public key: "ed25519:" and 64 hex digits. It must be
+# the key that signed this record, and the family's spoken name is
+# derived from it. Keeping it in the body as well as on the envelope is
+# what lets a record travel as a file, a paste or a QR and still say
+# which family it is.
+
+listing = false
+# Whether a directory may list this family. Off by default, and a record
+# that says nothing is byte-identical to what this layout wrote before
+# the field existed — the added field does not move `format`, which stays
+# 1. Off means the family is simply not indexed: discovery is opt-in, and
+# the key remains the capability. On is one root signature away, the same
+# ceremony as every other change, and it is what lets a directory answer
+# "which families exist?" with a spoken name, the epoch it holds and when
+# it last accepted a record — never with addresses, box keys or policies;
+# the record itself is one `GET /f/<key>` away for anyone holding the
+# key. Unlisted is not unpublished: an unlisted family is still answered
+# and still publishes wherever it is told to.
+
+[dataset_defaults]
+# What every dataset gets unless its own [datasets.*] table says
+# otherwise. The defaults are the seamless ones on purpose: small truths
+# are small, and a family should have to speak up only when its data must
+# live somewhere in particular.
+
+facts = "everywhere"
+# How widely the dataset's facts — its log of small, signed writes — are
+# replicated.
+#
+#   "everywhere"  every box that holds the family key keeps the whole
+#                 log, so any box can answer any read and no box is
+#                 special. A mobile box is still a member; it is just
+#                 never counted or waited for.
+#   a number      at least that many households hold the log, drawn
+#                 from the record itself so every box chooses the same
+#                 set. A household, never a box: two machines under one
+#                 roof are one fire, not two copies.
+#   "writer"      only the box that owns the dataset's history holds it,
+#                 for facts that can never leave the machine they come
+#                 from. It asks for exactly one writer, below.
+
+blobs = 2
+# How widely the dataset's bytes are placed — the photos, videos and
+# files themselves. Same values as facts, and "at least" means the same
+# thing; the difference is that this one is a count of households the
+# pool places toward and heals toward, and a family that comes up short
+# sees amber rather than a failure. A copy somebody pinned never counts
+# toward it, so a box that drives away can't quietly become the family's
+# only copy.
+
+write = "member"
+# Who may write this dataset.
+#
+#   "member"  any box that holds the family key. Root implies member,
+#             and a blind box never writes.
+#   "root"    only boxes that hold the root key.
+#   a name    exactly that box; a list of names, exactly those.
+#
+# Several writers merge, because every replica folds the same facts into
+# the same state. One writer means one history: that writer's own.
+#
+# Writes are local first, so a fact can reach any door, and a box that
+# isn't the writer carries it to the writer instead of folding it itself.
+# The door is a mailbox, not a co-author.
+
+history = "90d,12m"
+# How long seals are kept: one a day for 90 days, then one a month for
+# 12 months. A seal is a snapshot plus the writers it covers, and keeping
+# some is what lets a box catch up without replaying everything. This is
+# a floor — a box may keep more, never less — and not a schedule to
+# delete on.
+
+[boxes.tuvok]
+# The table key is the box's name: one proquint, derived from the key
+# below, never chosen by hand. A name that doesn't derive from its key is
+# refused, so no box can answer for another's identity.
+
+key = "ed25519:…"
+# Required. The box's Ed25519 public key. It signs the box's seals, its
+# reach cards and its side of every handshake, and it is the only thing
+# that proves who a box is — this record is the authority; there is no
+# certificate chain above it. Losing the key loses the post, and the
+# family removes the key in the next epoch.
+
+household = "north"
+# The fire this box shares. A number on facts or blobs counts households,
+# never boxes, so two machines under one roof say the same word here and
+# the pool never treats them as two places. A box that says nothing is a
+# household of its own — which is the default, and the reason to label a
+# pair is that you know something the record can't.
+
+share = 4
+# How much disk this box offers the pool, relative to the other boxes: a
+# box with twice the share takes roughly twice the bytes. This is a
+# ratio, not a number of gigabytes, because placement is computed by
+# every box alone from this record and a blob's address — and a ratio is
+# the only shape that needs nobody to know who is holding what right
+# now. Zero means it keeps what it has and takes nothing new, which is
+# how a box is drained without being removed. Defaults to 1. Only bytes
+# are counted here; facts follow the facts line above.
+
+at = ["https://tuvok.example.net"]
+# Where this box was last seen: base addresses a peer or a client can
+# dial, in order — direct, or through a relay if that is the road in. A
+# reach card — the box's own signed note about where it is right now —
+# repairs a stale address, so changing ISPs costs no new epoch.
+#
+# This is what makes a box part of the family's availability: placement
+# hands a copy to a holder by dialing it, so a box the record cannot
+# point at is never a counted home for bytes — and a box it can point at
+# is a door. It is still a member: facts ride any connection, including
+# one this box opens itself, so it folds the log and serves whoever
+# reaches it locally. Empty by default.
+
+root = true
+# This box holds the root key and may sign new records. A family needs at
+# least one, and a root is always a member too. The root key never lives
+# on a blind box. False by default.
+
+[boxes.kilim]
+key = "ed25519:…"
+share = 16
+at = ["https://kilim.example.net"]
+
+[boxes.ridif]
+key = "ed25519:…"
+household = "north"       # under tuvok's roof: never a second place
+# Everything else follows the defaults: share 1, no address, not root,
+# not blind, not mobile, nothing pinned.
+
+[boxes.balok]
+key = "ed25519:…"
+household = "cousins"
+blind = true
+# A blind box stores ciphertext it can never read: no family key, so it
+# never folds the log, never serves a read, never writes and never signs
+# a record. It still counts as a holder of placed bytes — a box that
+# cannot read still cannot lie about a hash. False by default.
+
+[boxes.rover]
+key = "ed25519:…"
+pin = ["chunk"]
+# Datasets this box keeps whole, beyond placement. A pin answers "I want
+# these notes with me whether or not the placement maths agrees." It
+# covers the dataset's facts and seals and every blob those facts point
+# at — the photos a note references, not just the note's text — because a
+# note that won't render its pictures is not the thing anyone pinned.
+# That is the whole worth of a pin: the log is already spread to every
+# member, so the bytes it reaches are the only thing a pin adds. It can
+# be big, and it is the box's own deliberate word; the walk is the same
+# one garbage collection already does, pointed at keeping instead of
+# sweeping. A pinned copy is extra and never counts toward anyone's
+# blobs number, so pinning can never weaken the family's promises.
+# Nothing pinned by default.
+
+mobile = true
+# Drives away: never counted for placement, never waited on by a heal or
+# a release wave, and it implies share 0. It still folds the log like the
+# member it is and keeps whatever it pins — it is simply never a promise
+# anyone leans on. False by default.
+
+[datasets.samn]
+# Names are opaque and short: lowercase letters, digits and underscores,
+# never longer than 32 characters. Nothing parses them, so a name means
+# only itself — family data is named bare, and data bolted to one machine
+# says so with write, not with a prefix. A dataset names only what
+# differs from the defaults above; the rest follows.
+
+facts = "writer"
+# The antenna's log never leaves its box.
+
+blobs = "writer"
+# Neither do its readings.
+
+write = "ridif"
+# Ridif owns this history. A write still reaches it through any door;
+# ridif is the box that folds it.
+
+# history can be set here too, when one dataset deserves a longer or
+# shorter memory than the family default.
+
+# chunk, auth and kurji need no line at all: facts everywhere, bytes
+# placed on two boxes, any member may write.
+#
+# A record that couldn't work is refused rather than half-honored: at
+# least one box, at least one box anyone can dial, at least one root,
+# every name derived from the key beside it, no two boxes sharing a key,
+# no empty household word, no blind box holding the root or named as a
+# writer, and a "writer" policy that names exactly one writer. Everything
+# else is a choice a family is allowed to make, even a costly one.

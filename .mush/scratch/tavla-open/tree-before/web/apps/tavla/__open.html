@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tavla island, fixture</title>
+</head>
+<body>
+<!-- The shell's own frame: the island is mounted full-bleed (apps/talebox/
+     shell.js gives an island its pane; App.svelte's main.tavla is what the
+     sheet nests under). -->
+<div id="island" style="position:fixed;inset:0;overflow:hidden"></div>
+<script>(function () {
+	globalThis.SHELL = true
+	globalThis.PREFIX = ""
+	var ROOM = "babab_dabab"
+	var store = new Map()
+	try {
+		Object.defineProperty(window, "localStorage", {
+			configurable: true,
+			get: function () {
+				return {
+					getItem: function (k) { return store.has(String(k)) ? store.get(String(k)) : null },
+					setItem: function (k, v) { store.set(String(k), String(v)) },
+					removeItem: function (k) { store.delete(String(k)) },
+					clear: function () { store.clear() },
+					key: function (i) { return Array.from(store.keys())[i] || null },
+					get length() { return store.size },
+				}
+			},
+		})
+	} catch (e) { console.warn("tavla-open: no localStorage shim:", e) }
+	// ?held=1 is the held-room page: no query to land on, the blob's own
+	// current_id the room the list is left holding.
+	var held = location.search.indexOf("held=1") >= 0
+	var now = Math.floor(Date.now() / 1000)
+	var blob = {
+		v: 1,
+		user: "alice",
+		current_id: held ? ROOM : null,
+		conversations: [{
+			id: ROOM,
+			title: "bob",
+			members: ["alice", "bob"],
+			assistant: false,
+			unread: true,
+			updated: now - 60,
+			last: { name: "bob", preview: "hello there", at: now - 60 },
+		}],
+		transcripts: {},
+	}
+	blob.transcripts[ROOM] = {
+		seq: 2,
+		messages: [
+			{ node: "babab-babab-babab-babab", role: "user", content: "hello there", at: now - 120 },
+			{ node: "dabab-dabab-dabab-dabab", role: "user", content: "hello there", at: now - 60 },
+		],
+	}
+	try { localStorage.setItem("tavla:cache", JSON.stringify(blob)) } catch (e) {}
+	window.__calls = []
+	window.fetch = function (url, opts) {
+		var u = String(url)
+		window.__calls.push({ url: u, method: (opts && opts.method) || "GET" })
+		var body = {}
+		if (/\/auth\/user(\?|$)/.test(u)) body = { user: "alice" }
+		else if (/\/auth\/fed(\?|$)/.test(u)) body = { members: [{ user: "alice" }, { user: "bob" }] }
+		return Promise.resolve(new Response(JSON.stringify(body), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		}))
+	}
+	function Sock() { this.readyState = 0 }
+	Sock.prototype.addEventListener = function () {}
+	Sock.prototype.removeEventListener = function () {}
+	Sock.prototype.send = function () {}
+	Sock.prototype.close = function () {}
+	window.WebSocket = Sock
+})()
+</script>
+<script type="module" src="./__open.js"></script>
+</body>
+</html>

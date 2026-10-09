@@ -1,0 +1,39 @@
+[package]
+name = "zarci"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+auth = { path = "../auth" }
+common.workspace = true
+# The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
+# carries: the facts face this crate registers speaks `client`'s vocabulary.
+client.workspace = true
+# The ladder's marks (`pool::head::Marks`, which `store::spine::boot` reads
+# them from) — the same dependency chunk's spine has, for the same one line.
+pool.workspace = true
+# A fact's name is its canonical bytes hashed (`Fold::op_id`), as auth's is:
+# blake3, the address family every other content key in the tree speaks.
+blake3.workspace = true
+hyper.workspace = true
+tower = { workspace = true, features = [] }
+tower-http.workspace = true
+lazy_static.workspace = true
+tower_governor.workspace = true
+time.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+pasetors.workspace = true
+rand.workspace = true
+futures-util.workspace = true
+sonnerie.workspace = true
+nonmax = "0.5.5"
+toml = "1"
+# The spine (docs/persistence.md, step 2): redb as zarci's truth on disk,
+# the events as rows, the Store as a fold rebuilt at boot.
+redb.workspace = true

@@ -1,0 +1,17 @@
+/* C — A's grid with the second column left-packed: Save keeps its own width
+   and the second line ends where its own label does. */
+.panel.svelte-1ormw9i .acts {
+	display: grid;
+	grid-template-columns: max-content;
+	gap: 0.35rem;
+}
+.panel.svelte-1ormw9i .acts > button { margin: 0; padding-inline: 1rem; }
+@media (min-width: 25em) {
+	.panel.svelte-1ormw9i .acts {
+		grid-template-columns: repeat(2, minmax(0, max-content));
+		justify-items: start;
+	}
+}
+@media (min-width: 44em) {
+	.panel.svelte-1ormw9i .acts { grid-template-columns: repeat(4, minmax(0, max-content)); }
+}

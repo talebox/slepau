@@ -460,6 +460,15 @@ pub struct Summary {
 	/// its row title is the other person (`row_title`), so `named` reads the
 	/// stored title there and never what the row shows.
 	pub named: bool,
+	/// **Is this room a pair** — exactly one other person in it ([`others`])?
+	/// The same fact [`row_title`] reads to name the row by that person, said
+	/// once more for a reader that needs it apart from the name: a notice's
+	/// sentence (`notify::chat_notice`) must not name a pair's room at all — the
+	/// row already says `milo`, and `milo wrote in milo.` is nobody's sentence —
+	/// while the bubble's own title still reads that person (`Summary::title`).
+	/// Never a redefinition of [`Summary::named`]: a pair's stored title is still
+	/// a name there.
+	pub pair: bool,
 	/// Unix seconds.
 	pub updated: u64,
 	pub created: u64,
@@ -609,15 +618,21 @@ pub fn title(tree: &ConversationTree) -> String {
 /// first line, the box's own thread its name, a room with nobody else its first
 /// line.
 fn row_title(tree: &ConversationTree, room: &Room, member: &str) -> String {
-	let others: Vec<&String> = room
-		.members
-		.iter()
-		.filter(|name| name.as_str() != member)
-		.collect();
-	match others.as_slice() {
+	match others(room, member).as_slice() {
 		[only] => (*only).clone(),
 		_ => title(tree),
 	}
+}
+
+/// The room's people besides `member`, in the room's own canonical order —
+/// the one read [`row_title`]'s pair rule and a row's own [`Summary::pair`]
+/// both come from, so a row never names a room its sentence refuses to name.
+fn others<'a>(room: &'a Room, member: &str) -> Vec<&'a String> {
+	room
+		.members
+		.iter()
+		.filter(|name| name.as_str() != member)
+		.collect()
 }
 
 /// **Whitespace is not words** — the send end's own rule
@@ -1362,10 +1377,15 @@ pub fn summary(
 	// same mark, so a device can never be told a room is unread and then asked
 	// for the lines after some other place.
 	let seen = held.and_then(|owned| owned.seen_of(member));
+	// The pair rule's own read, once: `row_title` names a pair's row by the
+	// other person, and `pair` says the same fact to a sentence that must not
+	// name the room at all (`notify::chat_notice`).
+	let beside = others(&room, member);
 	Summary {
 		id: tree.id.clone(),
 		title: row_title(tree, &room, member),
 		named: tree.metrics.title.as_deref().is_some_and(|t| !t.is_empty()),
+		pair: beside.len() == 1,
 		updated: tree.metrics.last_seen,
 		created: tree.metrics.first_seen,
 		effort: tree.metrics.effort.clone(),
@@ -1427,7 +1447,7 @@ pub fn search(user: &str, q: &str) -> Vec<Hit> {
 	}
 	let mut rows: Vec<(bool, Hit)> = list_conversations(user)
 		.iter()
-		.filter_map(|tree| hit(tree, &words))
+		.filter_map(|tree| hit(user, tree, &words))
 		.collect();
 	// A title hit first, then the drawer's own order within each half.
 	rows.sort_by_key(|(in_title, _)| !*in_title);
@@ -1445,8 +1465,13 @@ pub fn search(user: &str, q: &str) -> Vec<Hit> {
 /// message; the row's excerpt points at the first message that says one of
 /// the words. A name a person gave the room is a match on its own: the
 /// sidebar names things so they can be found again.
-fn hit(tree: &ConversationTree, words: &[String]) -> Option<(bool, Hit)> {
-	let title = title(tree);
+///
+/// **The name is the row's own** ([`row_title`]): a pair's row reads the
+/// other person, and a search for that person finds it as a name hit — the
+/// stored title one side's box minted names nobody (`title`).
+fn hit(user: &str, tree: &ConversationTree, words: &[String]) -> Option<(bool, Hit)> {
+	let room = tree.metrics.room(user);
+	let title = row_title(tree, &room, user);
 	let in_title = common::search::holds(&title, words);
 	// The words the person and the model said on the visible path, each
 	// message whole so the row's excerpt can point at one.
@@ -2128,6 +2153,14 @@ mod tests {
 			row.named,
 			"the stored title is still there, and still a name"
 		);
+		assert!(
+			row.pair,
+			"and the row says the same fact a sentence reads to refuse the room clause"
+		);
+		// **The row on the wire says it too** (`notify::Item::pair`): the app
+		// reads the pair rule off this field and never re-derives it.
+		let printed = serde_json::to_value(&row).unwrap();
+		assert_eq!(printed["pair"], serde_json::json!(true));
 	}
 
 	/// **A pair's viewer never sees their own name** — the bug's own cell. The
@@ -2155,6 +2188,10 @@ mod tests {
 		let held = owned(&t, &["anna", "bo", "milo"], &[]);
 		for me in ["anna", "bo", "milo"] {
 			assert_eq!(summary(&t, false, me, Some(&held)).title, "The Trio");
+			assert!(
+				!summary(&t, false, me, Some(&held)).pair,
+				"three is no pair"
+			);
 		}
 	}
 
@@ -2472,9 +2509,10 @@ mod tests {
 	// ── Search: the words a person said, folded (docs/tavla.md §3) ────────
 
 	/// The row a conversation answers `q` with, or `None` — what [`search`]
-	/// asks of every tree it walks.
+	/// asks of every tree it walks (the member is the row's own reader here:
+	/// these trees hold nobody, so the room is the member's own).
 	fn one(t: &ConversationTree, q: &str) -> Option<Hit> {
-		hit(t, &common::search::words(q)).map(|(_, row)| row)
+		hit("me", t, &common::search::words(q)).map(|(_, row)| row)
 	}
 
 	#[test]
@@ -2603,6 +2641,48 @@ mod tests {
 
 		// `ake` starts in the middle of `lake`, so it is no word at all.
 		assert!(search(me, "ake").is_empty());
+
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// **A pair's search hit shows the person** ([`row_title`]), not the stored
+	/// name one side's box minted: a search result for a pair reads what the
+	/// sidebar reads, and a search for that person is a name hit — the stored
+	/// title names nobody (the same rule, through `search`'s own ranking by
+	/// name).
+	#[test]
+	fn a_pairs_search_hit_shows_the_person() {
+		common::test_env::own_home();
+		// The reader is one side of the pair; the other person is `milo`.
+		let me = "rubend";
+		let dir = crate::config::data_dir().join("conversations").join(me);
+		let _ = std::fs::remove_dir_all(&dir);
+		let id = crate::conversation::u32_to_proquint(0x5EA4_C0DE);
+		let mut tree = ConversationTree::new(id.clone(), ClientMetrics::default());
+		// The name the box minted for the room — the reader's own, and what the
+		// hit used to show.
+		tree.metrics.title = Some("rubend".into());
+		tree.metrics.members = Some(vec!["milo".into(), me.into()]);
+		tree.metrics.last_seen = 10;
+		let n = tree.add_node(None, Message::user("bring the milk"));
+		tree.nodes[n].author = me.into();
+		crate::conversation::save_conversation(None, me, &mut tree).unwrap();
+
+		let rows = search(me, "milk");
+		assert_eq!(rows.len(), 1);
+		assert_eq!(rows[0].title, "milo", "the row is the other person");
+		assert!(rows[0].snippet.contains("milk"), "{}", rows[0].snippet);
+
+		// The sidebar names things so they can be found again: the person is a
+		// name hit, and the stored `rubend` is read by nothing.
+		let rows = search(me, "milo");
+		assert_eq!(rows.len(), 1, "found by the name the row wears");
+		assert_eq!(rows[0].title, "milo");
+		assert_eq!(rows[0].snippet, "", "the title is the excerpt then");
+		assert!(
+			search(me, "rubend").is_empty(),
+			"the stored name is the reader's own and names nothing"
+		);
 
 		let _ = std::fs::remove_dir_all(&dir);
 	}

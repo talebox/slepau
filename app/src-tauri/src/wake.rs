@@ -718,6 +718,7 @@ mod tests {
 			path: crate::notify::note_path(id),
 			by_box: false,
 			named: true,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),

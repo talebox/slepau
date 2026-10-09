@@ -301,7 +301,7 @@ cold build.
 `{id, title, updated, created, effort, running}`:
 
 ```jsonc
-{ id, title, named, updated, created, effort, running, assistant,
+{ id, title, named, pair, updated, created, effort, running, assistant,
   members, unread, seen, last: { author, name, preview, at, node } }
 ```
 
@@ -323,6 +323,12 @@ cold build.
   own (`row_title`). A **pair** is the exception either way: where the viewer is
   known its row title is the other person (`view::row_title`), whatever `named`
   says — a pair's stored name is read by nothing.
+- `pair` — whether the room has **exactly one other person** (`view::Summary::pair`,
+  the same read `row_title` names the row by). The app's own sentence reads it
+  (`notify::chat_notice`): a pair's room is the person already said, so the
+  sentence drops the room clause whole (`milo said something.`, where the web
+  says `milo wrote.`). Never a redefinition of `named` — a pair's stored title
+  is still a name there.
 - `last` — the newest message's author and a short preview: the drawer's
   second line, and what a notification sentence is composed from *locally*
   (§6), so the carrier still learns nothing. Its `author` is also **who spoke
@@ -631,9 +637,11 @@ nobody else learns that you looked.
   message is the one that buzzes (`notify::Item::alert`, `Notices.kt`), and
   reading the room ends the spell so the next message buzzes again. **A room
   that wears no name is not named**: `named` is false, so the box says only
-  that somebody spoke — a pair the row has already given the other person's own
-  name (`view::row_title`) included — and the sentence
-  says `milo said something.` and not `milo wrote in Hi there.`
+  that somebody spoke, and the sentence says `milo said something.` and not
+  `milo wrote in Hi there.` **And a pair's sentence names no room at all**:
+  the row is the other person (`view::row_title`, `Summary::pair`), so
+  `milo wrote in milo.` is nobody's — the room clause is dropped whole, and the
+  bubble's own title still reads that person (`Notice::room`).
 - **Reading takes the bubble down, everywhere**: the look answers both halves —
   the rooms risen and the announced rooms now read — and a read is withdrawn
   under the room's own id. A sleeping phone never looks, so the node rings the
@@ -682,7 +690,7 @@ notification's are the tersest form of them:
 
 | When | The words |
 |---|---|
-| A room turned unread, one | `Lyra finished in Groceries.` · `Anna wrote in the kitchen.` · `milo said something.` (a room with no name) |
+| A room turned unread, one | `Lyra finished in Groceries.` · `Anna wrote in the kitchen.` · `milo said something.` (a pair — the row is the person — and any room with no name) |
 | Many | `3 chats have new messages.` |
 | You are at the wall (§9 P5) | `This chat is full (150k tokens). Start a new one, or drop older messages.` |
 | A file the model cannot read | `I couldn't read that one — here's its name and where it lives.` |

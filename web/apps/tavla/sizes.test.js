@@ -36,14 +36,39 @@ test("a learned size is a width and a ratio, and no size is no box", () => {
 	assert.equal(
 		reserve_style({ w: 800, h: 600 }),
 		"width: 800px; aspect-ratio: auto 800 / 600",
-		"the picture's own width, capped by the sheet, with the ratio as a fallback"
+		"a box with no height cap reserves its own width, the sheet's max-width alone"
 	)
 	assert.equal(reserve_style({ w: 800.4, h: 600.6 }), "width: 800px; aspect-ratio: auto 800 / 601")
+	// A box that caps its height (the one-picture tile, `MediaBand.svelte`'s
+	// `max-height: 22rem`) reserves the width the *fitted* picture takes: the
+	// cap carried back through the ratio, because a definite width clamped by
+	// `max-width` cannot pull its height back — the two clamps are independent.
+	assert.equal(
+		reserve_style({ w: 1125, h: 2436 }, "22rem"),
+		"width: min(1125px, calc(22rem * 1125 / 2436)); aspect-ratio: auto 1125 / 2436",
+		"a taller-than-cap portrait reserves the width whose height fits the cap"
+	)
+	assert.equal(
+		reserve_style({ w: 1000, h: 300 }, "22rem"),
+		"width: min(1000px, calc(22rem * 1000 / 300)); aspect-ratio: auto 1000 / 300",
+		"one shorter than the cap keeps its own width — the min keeps it"
+	)
 	// No size, or one nobody can use: today's unreserved picture exactly.
 	assert.equal(reserve_style(null), "")
+	assert.equal(reserve_style(null, "22rem"), "")
 	assert.equal(reserve_style({ w: 0, h: 600 }), "")
-	assert.equal(reserve_style({ w: 800, h: NaN }), "")
+	assert.equal(reserve_style({ w: 800, h: NaN }, "22rem"), "")
 	assert.equal(reserve_style({ w: 800, h: Infinity }), "")
+})
+
+test("the tile's own height cap is the sheet's own", () => {
+	// The reservation names the cap it carries back (`reserve_style(size,
+	// TILE_CAP)`); the sheet clamps the same box to it. A cap moved in one is
+	// moved in the other, or this cell fails.
+	const cap = /const TILE_CAP = "([^"]+)"/.exec(band)?.[1]
+	assert.equal(cap, "22rem", "the tile names its height cap")
+	assert.match(band, /reserve_style\(size, TILE_CAP\)/, "and hands it to the rule")
+	assert.ok(band.includes(`max-height: ${cap}`), "and the sheet clamps the box to it")
 })
 
 test("the ratio alone is what a box with a width already reserves from", () => {

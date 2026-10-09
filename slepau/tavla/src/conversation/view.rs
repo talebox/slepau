@@ -1240,15 +1240,40 @@ pub fn unread(tree: &ConversationTree, seen: Option<&str>, member: &str) -> bool
 /// due, the box's own answer included: an answer nobody has read is exactly
 /// what a wake is for.
 ///
-/// What the emitters ping with, so a room's change reaches the people it is
-/// news for and no further (`crate::socket::ping_room`,
-/// `conversation::manager::save_conversation`).
+/// What the wake is for, and no further: the emitters name **every** member on
+/// the wire and carry these as the smaller audience the pusher rings
+/// (`crate::socket::ping_room`, `conversation::manager::save_conversation`,
+/// `common::push::news`; [`caught_up`] is their complement).
 pub fn due(owned: &Owned) -> Vec<String> {
 	owned
 		.room
 		.members
 		.iter()
 		.filter(|member| unread(&owned.tree, owned.seen_of(member), member))
+		.cloned()
+		.collect()
+}
+
+/// The mirror of [`due`]: the room's members a live ping still names but a
+/// wake must skip — the ones whose own mark already covers the newest word.
+///
+/// A save can change a room without a new authored node (a rename, a
+/// membership change), and the writer's own message is news for their device
+/// whether or not the wake follows, so **every** member is on the wire
+/// (`crate::socket::ping_room`). Only the wake is theirs to skip, and these
+/// are the names that say so: the room minus [`due`], carried on the ping
+/// (`common::push::news`).
+///
+/// [`due`] is the spelling the rule is written in — a member who is due is
+/// rung — so this is derived from it rather than repeating [`unread`], and the
+/// two can never drift.
+pub fn caught_up(owned: &Owned) -> Vec<String> {
+	let behind = due(owned);
+	owned
+		.room
+		.members
+		.iter()
+		.filter(|member| !behind.contains(*member))
 		.cloned()
 		.collect()
 }

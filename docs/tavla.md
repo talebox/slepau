@@ -132,8 +132,10 @@ business.
 ## 2. The doors
 
 - **`POST /tavla/conversations/{id}/messages`** — a person's message:
-  `{text, attachments, client_id}`. Saves, commits to the spine, pings the
-  members' devices **but the sender's own**, touches no model. A message may be
+  `{text, attachments, client_id}`. Saves, commits to the spine, pings
+  **every** member's devices — the sender's own included, so their echo
+  settles and the ghost dies — while the wake skips the sender and anyone
+  already caught up (§6), touches no model. A message may be
   files and no words; one
   with neither is refused. The reply is the same receipt a detached send gets —
   `202 {conversation, seq}` — so a device's echo dies on the same rule whichever
@@ -596,14 +598,21 @@ nobody else learns that you looked.
 
 | Row | The ping (emitter, audience) | The view | The diff | Clears by |
 |---|---|---|---|---|
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, **every member** of the room **but the write's author**, and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | saying it — one bubble per room under the room's own id, silent after the first; **reading it takes it down** everywhere |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, a **socket ping for every member** of the room (the writer's own devices and a caught-up member included, or a ghost never dies and a second tab never moves), and a **wake for the room but the write's author** and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | saying it — one bubble per room under the room's own id, silent after the first; **reading it takes it down** everywhere |
 
-- **The write's author is left out of the ping** (`common/src/push.rs::news`):
-  your own words make nothing unread (§5), so a wake for them could only say
-  nothing — and skipping it is what keeps the answer's own wake from being
-  held behind the writer's. **A member who has already read the newest word is
-  left out too** (`view::due`, `slepau/tavla/src/socket.rs::ping_room`): a wake
-  for them could only make their device fetch and say nothing.
+- **Every member's device hears the ping; the wake is the smaller audience.**
+  A ping is a refetch, and a view that is never pinged never settles: the
+  writer's own tab would keep its ghost and a second tab of the same account
+  would never see the message, so `slepau/tavla/src/socket.rs::ping_room` and
+  `conversation::manager::save_conversation` name **every** member on the wire
+  (`web/apps/tavla/lib/sync.js` is where the ghost dies). The push that follows
+  is narrower (`common/src/push.rs::news`): **the write's author is removed
+  first** — your own words make nothing unread (§5), and skipping it is what
+  keeps the answer's own wake from being held behind the writer's — **and so is
+  a member whose own seen already covers the newest word** (`view::due`, the
+  complement `view::caught_up`, carried on the ping as
+  `common::socket::ResourceMessage::caught_up`): their device still fetches and
+  settles, but a wake for them could only say nothing.
 - **The window is the reader's grace.** The seen mark is debounced about a
   second (`web/apps/tavla/lib/read.js::MARK_DELAY`) and the pusher dials five
   seconds after the write (`common/src/push.rs::DEBOUNCE_SECS`), so a member

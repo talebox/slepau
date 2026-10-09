@@ -531,8 +531,9 @@ pub async fn post_message(
 	{
 		// The message is already in the log; the retry only wants to hear
 		// that it is. Ping again, so a device that missed the first ping
-		// settles its view and lets the ghost go. It is this person's own
-		// write, so their devices are not woken for it (`socket::ping_room`).
+		// settles its view and lets the ghost go — the writer's own device
+		// above all: the socket leg reaches every member, and it is only the
+		// wake that skips the hand that wrote it (`socket::ping_room`).
 		socket::ping_room(
 			app.writer.as_ref(),
 			&id,

@@ -607,11 +607,13 @@ impl Turns {
 				members.iter().map(String::as_str),
 				"conversations",
 				Some(&author),
+				[],
 			);
 			socket::ping_users(
 				members.iter().map(String::as_str),
 				&format!("conversations/{}", turn.conversation),
 				Some(&author),
+				[],
 			);
 		}
 		stale

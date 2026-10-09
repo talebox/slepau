@@ -122,21 +122,29 @@
 	// ── A link's landing (`lib/landing.js`) ───────────────────────────
 	/** The address this boot was opened on, read once: a message's link names
 	 *  its room (`c=`) and the message (`n=`), and both are read by the one
-	 *  landing (`lib/link.js`). `landed` is the guard `land_link` keeps: a
+	 *  landing (`lib/link.js`). `jumped` is the guard `land_link` keeps: a
 	 *  boot owes **one** jump, and the log re-draws many times. It waits for
 	 *  the chat to be open (a first drawn row): the jump may ask the box for
 	 *  the window around the key, and that needs a room. The jump is the reply
-	 *  bar's own seam (`lib/jump.js::to_node`), never a second one. */
+	 *  bar's own seam (`lib/jump.js::to_node`), never a second one.
+	 *
+	 *  **The guard is this device's own state, and the statement only ever
+	 *  *checks* it** — `$drawn` is a fresh array on every view, so a statement
+	 *  that wrote its own output back would re-run, store the refusal, and
+	 *  land again on the run after (`lib/landing.js`'s "Once"). */
 	const opening = location.search
-	let landed = false
-	$: landed = land_link({
-		search: opening,
-		drawn: $drawn.length,
-		jumped: landed,
-		jump: to_node,
-		open: open_window,
-		expand: expand_node,
-	})
+	let jumped = false
+	$: if (
+		land_link({
+			search: opening,
+			drawn: $drawn.length,
+			jumped,
+			jump: to_node,
+			open: open_window,
+			expand: expand_node,
+		})
+	)
+		jumped = true
 
 	// In front is "the window is visible and focused" — the app's one notion
 	// (`notify::in_front`), read at the moment it is asked: a hidden tab, or a

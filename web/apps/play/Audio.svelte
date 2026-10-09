@@ -69,6 +69,7 @@
 		splice_from_wire,
 		sse_frame,
 		sse_parse,
+		stream_clip,
 		streams_for,
 		to_base64,
 		voice_options,
@@ -353,6 +354,12 @@
 			if (frame.samples != null) received = frame.samples * 2;
 			if (frame.chunks != null) got_chunks = frame.chunks;
 		} else if (frame.type === "speech.audio.error") {
+			// The refusal is recorded and the read runs on to its end: the
+			// frames already in flight are the ones already heard, and a
+			// `finish_stream` that asks `stream_clip` for the clip (which
+			// answers null once `error` is set) is enough to keep the
+			// promise — no abort, no new state, no silencing of the live
+			// audio the listener is mid-way through.
 			error = frame.error;
 		}
 	}
@@ -372,21 +379,19 @@
 	}
 
 	/** The stream's pieces as one WAV: what was heard live is also what can be
-	 * replayed and downloaded. */
+	 * replayed and downloaded. A run the stage refused has no clip
+	 * (`speech.js::stream_clip` answers null), so nothing here is minted — no
+	 * URL, no name, no byte lines — and the refusal strip above is the whole
+	 * answer. */
 	function finish_stream() {
 		live = false;
-		const total = pieces.reduce((n, p) => n + p.byteLength, 0);
-		const all = new Uint8Array(total);
-		let off = 0;
-		for (const p of pieces) {
-			all.set(p, off);
-			off += p.byteLength;
-		}
-		if (!received) received = total;
-		const wav = wrap_wav(all);
+		const clip = stream_clip(pieces, error);
+		if (!clip) return;
+		if (!received) received = clip.pcm.byteLength;
+		const wav = wrap_wav(clip.pcm);
 		got_bytes = wav.byteLength;
 		got_format = "wav";
-		if (got_frames === 0) got_frames = Math.round(frames_of(total));
+		if (got_frames === 0) got_frames = Math.round(frames_of(clip.pcm.byteLength));
 		url = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
 		name = "speech-stream.wav";
 	}
@@ -606,7 +611,7 @@
 							samples — not a whole number of 1920-sample frames.
 						</p>
 					{/if}
-				{:else if !live && !busy}
+				{:else if !live && !busy && !error}
 					<p class="note">Nothing yet — Speak puts the audio here.</p>
 				{/if}
 			</div>

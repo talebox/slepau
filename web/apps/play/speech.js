@@ -419,6 +419,29 @@ export function sse_frame(ev) {
 	return { type, text: ev.data }
 }
 
+/**
+ * A delta run's pieces as the one clip it may become: the concatenated PCM,
+ * or `null` when the run carried a `speech.audio.error`. The stage refuses
+ * *in* the 200 body, so a refused run still has every delta that arrived
+ * before the refusal — a prefix of the speech, not the speech — and a clip
+ * minted from it would present that fragment as the answer
+ * (`Audio.svelte::finish_stream`). A refusal is a result, not a crash: the
+ * caller mints no URL, no name and no byte lines, and the error strip is the
+ * whole outcome. A clean run, empty or not, is the clip: `{ pcm }`.
+ */
+export function stream_clip(pieces, error = null) {
+	if (error) return null
+	const list = Array.isArray(pieces) ? pieces : []
+	const total = list.reduce((n, p) => n + p.byteLength, 0)
+	const pcm = new Uint8Array(total)
+	let off = 0
+	for (const p of list) {
+		pcm.set(p, off)
+		off += p.byteLength
+	}
+	return { pcm }
+}
+
 /** s16le samples as floats in [-1, 1) — what Web Audio's `copyToChannel` eats. */
 export function pcm_floats(bytes) {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)

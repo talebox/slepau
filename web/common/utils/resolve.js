@@ -280,6 +280,11 @@ export function resolve_links(node, Component, origin = globalThis.location?.ori
 			// on. Repointing the anchor is what keeps a row — and a link in a
 			// note — inside the shell.
 			view.$on?.("resolved", (e) => {
+				// Only a resolution that *moves* the anchor takes its words:
+				// a kind with no page (media, a message) reports the universal
+				// href it was drawn with, so the row keeps its title and `where`
+				// — exactly the row it was.
+				if (e.detail.href === a.getAttribute("href")) return
 				for (const el of words) el.remove()
 				a.setAttribute("href", e.detail.href)
 			})

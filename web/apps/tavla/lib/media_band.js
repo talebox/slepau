@@ -8,10 +8,11 @@
  * reads that answer: which element a served type asks for, what a card says
  * about it, and how an album collapses into one collage.
  *
- * The name is only the *fallback*: the moment before the box answers, and a
- * box that wouldn't (offline, a record since deleted). That reading is the
- * one the chips used — the uploader's extension — and it survives nowhere
- * else (`docs/timeline.md` §0: no compatibility clause, no second reading).
+ * The name is only the *fallback*, and only where the box cannot be asked or
+ * would not answer: a file with no record, and a box that refused (offline, a
+ * record since deleted). That reading is the one the chips used — the
+ * uploader's extension — and it survives nowhere else (`docs/timeline.md` §0:
+ * no compatibility clause, no second reading).
  *
  * Dependency- and DOM-free on purpose (see docs/testing.md), so every rule
  * here is a `node --test` cell.
@@ -46,8 +47,10 @@ export function shape_of_type(type) {
 
 /**
  * The old reading — `types.rs::is_image`'s table, mirrored. It answers only
- * where the box didn't, so it is deliberately *not* a second classification:
- * it cannot tell a video from a pdf either, and it is not asked to.
+ * where the box cannot: a file with no record, or a box that refused
+ * ([`draw_of`]'s two cases). It is deliberately *not* a second classification:
+ * it cannot tell a video from a pdf either, and a record's name is never read
+ * while the box may still contradict it.
  */
 const PICTURE_EXT = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic"]
 
@@ -67,32 +70,37 @@ export function shape_of_name(name = "") {
  *   ever learned from an `<img>` that drew (`remember`), so a remembered shape
  *   *is* proof of a picture — the owner's own album knows it is an album
  *   before the box says so, and the first open after a page load stands still;
- * * the **name**, last and least: a file the name already calls a *card*
- *   (`shape_of_name`) is drawn as a card at once, because a card's box is the
- *   sheet's and the name cannot make it a different shape.
+ * * the **name**, last and least (`shape_of_name`), and only where nothing
+ *   can contradict it: a file with no `id` (nothing will ever answer —
+ *   `lib/kinds.js::want` asks nothing for it) or a box that *answered* a
+ *   refusal. `song.mp3` is a card to the name and an `<audio>` strip to the
+ *   box, so a name is no shape for a record at all.
  *
  * A **tile** is the one thing that cannot be guessed: its box is the picture's
  * own width and ratio, and a tile drawn before its shape is the 0 px box the
- * bytes then grow — the jump this rule exists to end. So a file the name calls
- * a picture or video is `null` **while the ask is still out**: the row waits,
- * drawing nothing and asking for no bytes until the shape is in hand. A box
- * that has *answered* — with a refusal, say — is no longer a wait: the name's
- * reading is drawn where the box gave none (a box that is down is what
- * `lib/sizes.js` is the fallback for, and a fresh device has nothing to
- * reserve with). The cost of the wait is a tile's bytes starting one `HEAD`
- * round-trip later — paid only where neither the box has answered nor this
- * device remembers (a first open, a fresh device).
+ * bytes then grow — the jump this rule exists to end. **A name cannot draw a
+ * record either**, for the same reason: its reading can be contradicted one
+ * `HEAD` later, and a card swapped for an `<audio>` strip is the same mover.
+ * So a file with an `id` whose box has not answered, and which this device has
+ * not measured, is `null` **whatever its name says**: the row waits, drawing
+ * nothing and asking for no bytes until the shape is in hand. A box that has
+ * *answered* — with a refusal, say — is no longer a wait: the name's reading
+ * is drawn where the box gave none (a box that is down is what `lib/sizes.js`
+ * is the fallback for, and a fresh device has nothing to reserve with). The
+ * cost of the wait is a file's bytes starting one `HEAD` round-trip later —
+ * paid only where neither the box has answered nor this device remembers (a
+ * first open, a fresh device).
  */
 export function draw_of(file, known, sized = false) {
 	if (known && !known.failed) return shape_of_type(known.type)
 	if (sized) return "picture"
-	const by_name = shape_of_name(file?.name)
-	// A card is drawable at once (its box is the sheet's); a tile waits only
-	// while an ask that *can* answer is still out — a file with no `id` is no
-	// record (`lib/kinds.js::want` asks nothing for it), so its name is all it
-	// will ever have — and takes the name's reading once the box cannot answer.
-	if (!file?.id) return by_name
-	return by_name === "card" || known ? by_name : null
+	// The name draws only where nothing can contradict it: a file with no `id`
+	// is no record (`lib/kinds.js::want` asks nothing for it), so its name is
+	// all it will ever have — and a refusal (`known`, past the branch above) is
+	// the box's own answer that it has none. Anything else is a shape the box
+	// may still speak for, and a name drawn now is the swap this rule exists to
+	// end.
+	return !file?.id || known ? shape_of_name(file?.name) : null
 }
 
 /** What one file is: the box's answer when it came, a shape this device

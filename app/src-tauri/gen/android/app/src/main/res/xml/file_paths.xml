@@ -2,4 +2,9 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <external-path name="my_images" path="." />
   <cache-path name="my_cache_images" path="." />
+  <!-- A notification's picture (`Notices.kt::picture`): the media blob the
+       wake fetched lives under the app's data dir, which is none of the
+       roots above. The provider is not exported and grants per URI, so this
+       exposes nothing to another app. -->
+  <root-path name="notices" path="." />
 </paths>

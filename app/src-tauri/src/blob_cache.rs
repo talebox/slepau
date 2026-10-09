@@ -60,6 +60,15 @@ impl BlobCache {
 		Some((meta.content_type, bytes))
 	}
 
+	/// The local file holding `key`'s bytes, if we have them — and only if the
+	/// `.bin` is really there: a `.meta` pointing at nothing reads as a miss,
+	/// the same as [`Self::get`]. What a notification's picture points at.
+	pub fn path(&self, key: &str) -> Option<PathBuf> {
+		let (meta_path, bin_path) = self.paths(key);
+		let meta: Meta = serde_json::from_str(&fs::read_to_string(meta_path).ok()?).ok()?;
+		(meta.key == key && bin_path.exists()).then_some(bin_path)
+	}
+
 	/// Stores the bytes, then evicts oldest-first past [`CAP`].
 	pub fn put(&self, key: &str, content_type: &str, bytes: &[u8]) {
 		if bytes.len() > ENTRY_MAX {
@@ -148,6 +157,26 @@ mod tests {
 		);
 		// A different query is a different version, and a miss
 		assert!(cache.get("/kurji/kurji/babab_dabab?max=900").is_none());
+	}
+
+	/// **The held bytes have a path a notification can point at**
+	/// (`notify::picture`): a key we hold answers with its file, a key we don't
+	/// is a miss, and the path is the bytes themselves.
+	#[test]
+	fn a_held_blob_answers_with_the_file_its_bytes_are_in() {
+		let cache = BlobCache::new(tmp());
+		assert!(
+			cache.path("/kurji/kurji/babab_dabab").is_none(),
+			"nothing held is no path",
+		);
+		cache.put("/kurji/kurji/babab_dabab", "image/webp", b"bytes");
+		let path = cache.path("/kurji/kurji/babab_dabab").expect("held");
+		assert_eq!(
+			path.extension().and_then(std::ffi::OsStr::to_str),
+			Some("bin")
+		);
+		assert_eq!(fs::read(&path).unwrap(), b"bytes");
+		assert!(cache.path("/kurji/kurji/dabad_babab").is_none());
 	}
 
 	#[test]

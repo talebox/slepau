@@ -635,6 +635,16 @@ impl Shell {
 		self.blobs.mlock().put(key, content_type, bytes);
 	}
 
+	/// The local file holding a media key's bytes, when we hold them — what a
+	/// notification's picture points at ([`crate::notify::tails`]).
+	pub fn blob_path(&self, key: &str) -> Option<String> {
+		self
+			.blobs
+			.mlock()
+			.path(key)
+			.map(|p| p.to_string_lossy().into_owned())
+	}
+
 	/// The node's search, answered from the mirror: a case-insensitive
 	/// substring walk over every note held, newest first — what
 	/// `local_search` (crate::http) serves when the node can't be asked.

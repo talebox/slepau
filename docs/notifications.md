@@ -6,7 +6,12 @@ restore-drill row followed 2026-09-12. The chat row's **per-device
 watermark**, its **one bubble per room**, the **buzz once per unread
 spell** and **read-withdrawal** landed 2026-10-08 (the owner's ruling);
 what was an "announced set" before is named in "The budget" as the lie
-it was. What is not built is named at the
+it was. **The bubbles now look and read like notifications** (2026-10-09):
+a chat bubble is a `MessagingStyle` under each speaker's own name with the
+room's **last few messages**, one **group per kind** with a chat summary
+(so the update bubble stands apart from a chat burst), the update reminds
+**once a week** while the build is behind, and a picture the wake fetched
+shows on the bubble. What is not built is named at the
 foot (§Honest residue) and in promise 16's `pending`: the Android device
 pass and iOS. How the family hears about the few
 things worth hearing — on the desktop, on the phone, and eventually
@@ -34,7 +39,7 @@ chat row's own **watermark** where a live cache cannot serve (the chat row,
 | A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author**, and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | **saying it** — one bubble per room, under the room's own id; a later message in the spell updates it silently; **reading it** takes the bubble down everywhere (the watermark is forgotten, the node rings the member's other devices so each withdraws its own) |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
-| Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
+| Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set, keyed by the version **and the week** — once a week while the build is behind (`notify::REMIND_EVERY`) |
 
 Words come off the view — the sharer is the row's `owner`, the title its `title`
 prop — and composition is local. Answerable rows *empty the view* when answered,
@@ -63,7 +68,10 @@ drilled, a year silent) tells the admins once.
 
 One row is deliberately quiet in v1: **update available** gets no push — the
 desktop checks on `Online` and a slow ticker, the phone on its next wake, and the
-home island's strip is already the truth.
+home island's strip is already the truth. It is said **once a week** for as long
+as the build is behind and then silent for another week: the week rides the
+told-set key (`update:<version>:<week>`, `notify::newer`), so there is no clock
+and no second state.
 
 ## The node half
 
@@ -189,12 +197,18 @@ Device-local, and the whole budget besides the pusher's trailing window:
   `setOnlyAlertOnce(true)`, so the text updates and the shade shows it without a
   second sound. **A phone can promise no more than that**: the platform owns the
   sound, and a member who has turned Talebox down in Settings hears nothing at
-  all — the count in logcat says which silence it is;
+  all — the count in logcat says which silence it is. The rooms share one
+  **group** with a silent summary; every other kind has its own group, so an
+  update is never swallowed by a chat burst;
 - **reading takes the bubble down, everywhere.** The look answers both halves —
   the rooms risen and the announced rooms now read — and a read is withdrawn
-  under the room's own id (`notify::Notice::clearing`). Because a sleeping phone
-  never looks, the node rings the member's other devices when the read lands
-  (`common::push::settle`);
+  under the room's own id (`notify::Notice::clearing`). **A withdrawal is not
+  speaking** (`notify::Notify::spend`): it happens on the device's *own* look —
+  the ping-path look included, phone included — and is never gated behind
+  `SPEAKS_FOR_ITSELF`. That gate is the rise's alone, and putting it around the
+  withdrawal was the four-minute stale bubble the phone log caught. Because a
+  sleeping phone never looks, the node rings the member's other devices when the
+  read lands (`common::push::settle`);
 - **in front means quiet** — visible + focused marks the stamp and says nothing;
   signed out says nothing, and a failed fetch says nothing ever: no
   "couldn't check" bubble.
@@ -223,10 +237,87 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 |---|---|---|
 | Shared | `Anna shared a note with you.` | `3 notes shared with you.` |
 | Conflict | `Groceries came back as a copy.` — body `Yours and Anna's, side by side.` | `2 notes came back as copies.` |
-| Chat | `Lyra finished in Groceries.` — `Anna wrote in the kitchen.` — `milo said something.` (a room with no name) | `3 chats have new messages.` |
+| Chat | `Lyra finished in Groceries.` — `Anna wrote in the kitchen.` — `milo said something.` (a room with no name); body is the newest line | the room's own tail, and the group header `Groceries has new messages.` — body `3 chats have new messages.` |
 | Join | `A new box wants to join.` — body `tuvok is waiting for your yes.` | |
 | Safety | the worry line `safety.rs` already writes | |
 | Update | `Talebox 0.7.9 is out.` — body `You're on 0.7.8.` | |
+
+### The record — the one contract between the two ends
+
+The core composes every word (`notify::compose`) and prints the record
+(`notify::Notice::record`); the phone's poster (`Notices.kt`) renders it and
+decides nothing. The desktop's `Native` deliverer reads the same record and
+uses only its sentence — the richness below is the phone's.
+
+```json
+{
+  "event": "notice", "kind": "chats",
+  "id": "talebox-chat-babab_dabab",
+  "title": "anna wrote in Groceries.", "body": "did you get the milk?",
+  "path": "/app/tavla?c=babab_dabab",
+  "alert": true, "clear": false,
+  "group": "talebox:chats",
+  "room": "Groceries", "who": "anna", "summary": false,
+  "tail": [
+    {"who": "anna", "text": "did you get the milk?", "at": 1700000000, "image": null}
+  ]
+}
+```
+
+- **`group` is one key per kind** (`notify::Kind::group`). The rooms share
+  `talebox:chats` and a group **summary** (`summary: true`, its own stable id
+  `talebox-chats-summary`) names the room whose `updated` is newest, with the
+  count alongside when there is more than one — and is **silent**, because the
+  buzz belongs to the room's own bubble. Every
+  other kind (`talebox:shared`, `talebox:conflict`, `talebox:update`) has its
+  own key, so an **update bubble is standalone and cannot be swallowed by a
+  chat burst** — the owner's ask. The summary comes down when the last room is
+  read (`Notify::withdraw`), because a header with nothing behind it is a
+  bubble about nothing.
+- **`room` and `tail` make the room a conversation.** `room` is the room's own
+  name (never one it does not wear, §6); `tail` is the last few messages,
+  oldest first, each with its speaker, its words and its stamp — `MessagingStyle`
+  on the phone. `who` is the last speaker, the bubble's own person. Every word
+  in the tail is the view's; a line that carried a file but said nothing shows
+  the file's name (`conversation::view::preview_of`'s rule). A room whose tail
+  was not fetched still has one line: `chat_item` seeds the tail from the row's
+  own `last`, so **a later message in a spell changes what the bubble says**
+  even though `alert` is false and nothing buzzes a second time — the owner's
+  ask, and the thing a member needs to see the bubble has moved on. The
+  composed `body` is that newest line too, so the desktop and the headless lane
+  see the same change.
+- **`image` is a local path, not a URL.** A line whose picture the app can show
+  carries the file the wake fetched into the media blob cache; the poster turns
+  it into a content URI. **No word or URL is built in Kotlin**, and the lock
+  screen is where the member's own privacy setting, not ours, decides whether
+  a picture shows.
+
+### The wake's extra fetch — bounded twice
+
+A richer bubble costs a wake **bytes and battery**, so the look that finds a
+room rising also fetches its tail (`notify::tails`), in one place, and only for
+the rooms that are actually rising. It is bounded twice:
+
+- at most **TAIL_ROOMS = 3** rising rooms per wake (about what a shade shows
+  at once; a storm of rooms turning unread must not become a storm of requests
+  on a phone that was just woken) — the rest keep their sentence and no tail;
+- at most **TAIL_MESSAGES = 5** messages each (`conversations/<id>` with
+  `{"limit": 5}`, the tail read `slepau/tavla/src/socket.rs` already serves) — a
+  collapsed bubble shows one line and an expanded one a glance, not a scrollback.
+
+Nothing bubbles → no request; the app is in front → no request (the look is
+hushed, and nobody reads it). A failed read leaves the bubble its sentence and
+nothing more: failures say nothing, ever. One picture is fetched per room — the
+newest the tail carries — because that is the picture a collapsed bubble and a
+lock screen show.
+
+### Channels — deferred, and why
+
+The owner deferred a channel per kind "unless it's on our path and easy". It is
+not free: each channel needs its own name and description resources, and the one
+channel is a deliberate promise — **a person turning Talebox down has one switch
+to find, not five**. The grouping is what compresses a kind, so the channel
+stays one.
 
 ## What this refuses
 
@@ -253,10 +344,10 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 
 | Layer | What | Where |
 |---|---|---|
-| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble) | each crate |
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble), its **record** (group, room, who, the tail's bounds, the silent update's newest line), and **a withdrawal on the device's own look** however the rise is hushed | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
-| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
+| Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
 
 ## Honest residue
 
@@ -320,3 +411,20 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 - **The Android device pass is owed, and iOS is named with it — not built.**
   Everything above the JNI door is asserted here; the on-device proof needs a
   phone, and the build loop has no NDK. iOS is the store lane's vendor either way.
+- **The picture is the one thing a desk cannot finish.** The wake fetches the
+  newest picture's bytes into the media blob cache and hands the record a path
+  (`notify::picture`); the phone turns it into a content URI through the
+  FileProvider the manifest already declares (`file_paths.xml` grants the data
+  dir). Whether SystemUI can read *that* URI on a real phone — and whether the
+  member's lock-screen privacy setting hides it, which is theirs to decide — is
+  a device row (`app/TO_FIX.md`), not a cell. A picture that never arrived is a
+  line with no image, never a broken one.
+- **The desktop reads the same record and shows the sentence.** `Native` has no
+  `MessagingStyle` and no groups, so the tail, room and group fields are the
+  phone's; the one contract is still one record, and the desktop's bubble
+  replaced-in-place behaviour is unchanged.
+- **A wake's tail can be behind a save it has not heard about.** The tail is
+  read from `conversations/<id>` on the carried tavla wire, the same view a
+  device refetches on every ping; the ping is what settles it, and a wake that
+  read before the save says the room's sentence with one message fewer rather
+  than a lie.

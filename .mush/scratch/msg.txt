@@ -1,0 +1,43 @@
+lanli: the librarian's refusals and its pass say what they heard
+
+The journal was silent about everything that mattered. A refusal wrote a
+row under the candidate's key and bumped a counter, and nothing else; the
+look's refusals wore the *judgment's* own words ("the household model"),
+so a caption pass that could not reach the small model read exactly like
+the big model being away — the owner spent a morning convinced a hundred
+warnings were the judgment's. Nothing named the content a look was about,
+so a hundred asks for one photo and a hundred for a hundred photos were
+the same silence. The pass ended without a word. And `awake()` answered
+`bool`, so every probe failure was "busy".
+
+- `witness` (new, pure): the rule behind the lines. `Ledger` names one
+  (candidate, reason) pair once — `info` as it cools, `warn` when the
+  kind's own TTL lapses and the queue asks the same content a second
+  time, which is the loop, and quiet from then on, so a deterministic
+  queue is a witness and never a flood. `refusal_line` is the one
+  sentence; `pass_line` renders the counters the pass already keeps.
+- `pass::Meter::say` writes the refusal row exactly as before and logs
+  beside it, naming the candidate — the b3 `read_db`/`look_candidates`
+  are keyed on, the one thing an operator can act on. The per-pass
+  `warn!` that repeated the reason down the queue is gone: `say` is the
+  one voice for a named refusal.
+- `SpendKind::cooldown` is the kind's own TTL rule, and `LookSpend`'s and
+  `HearSpend`'s `cached` now read it too, so the rule has one home. The
+  journal reads the same rule, so a reason held for good is never called
+  a loop. `LookSpend::WHO` is "the quick model".
+- `pass_once` logs one line per pass that moved something, from
+  `PassStats`.
+- `awake` answers `Woke::Awake` / `Woke::Asleep(what it heard)`: silence
+  is a timeout or a refused connection in the line, not "busy". A
+  non-2xx answer is still an answer by policy, and its status reaches the
+  journal through the judgment's own line. The "asked for room" sentence
+  said the model asked; the room is granted, so it says so. Tier 3's
+  "tiers 3–4 wait {room}s" was never true — nothing gates tier 3 on
+  `Patience::big_until` — and now says what does wait.
+
+No behaviour change: same policy, same budgets, same TTLs, same backoff,
+same room, same refusals. Cells: four in `witness`, one in `pass`, and two
+changed expectations for the look's own name — each with its revert proof
+in the comment.
+
+Gates: box fmt/guards/check/clippy OK; `cargo test -p lanli` 301 passed.

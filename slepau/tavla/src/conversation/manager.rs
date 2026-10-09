@@ -42,15 +42,6 @@ fn user_dir(user: &str) -> PathBuf {
 	conversations_dir().join(user)
 }
 
-/// Ping every member of the room this tree says it is — or `saver` alone when
-/// it says nothing about one, which is §1's special case. `author` is who
-/// wrote the change, in the room's own currency, so the pusher can leave that
-/// person's own devices alone (`crate::socket::ping_users`).
-fn ping_room(tree: &ConversationTree, saver: &str, resource: &str, author: Option<&str>) {
-	let room = tree.metrics.room(saver);
-	crate::socket::ping_users(room.members.iter().map(String::as_str), resource, author);
-}
-
 /// Write the tree to its file. Every save is a new version: `seq` is
 /// recomputed from the log, so the view a device fetches after the ping
 /// carries a number it can compare with the one it holds.
@@ -89,6 +80,14 @@ pub fn save_conversation(
 		));
 	}
 
+	// Who hears the save: the room, minus whoever is already caught up. The log
+	// is the last word on both — it carries the room *and* every member's
+	// watermark — so the fold the save itself committed is the one to ask
+	// (`view::due`: a member whose own mark covers the newest word is not rung,
+	// their device would fetch and say nothing). Without a writer, or for a
+	// conversation the fold does not hold, the live tree's own room is all
+	// there is: the file's members, with no watermark to ask.
+	let mut audience: Option<Vec<String>> = None;
 	match writer {
 		Some(writer) => {
 			// The write lock is the relay's too: an adoption and a save can
@@ -117,6 +116,9 @@ pub fn save_conversation(
 				if let Err(why) = spine::materialize_room(&folded, &tree.id, &data_dir()) {
 					log::warn!("couldn't write the room's copies of {}: {why}", tree.id);
 				}
+				// The audience too: no second fold, and no second lock, for an
+				// answer this save already holds.
+				audience = folded.conversations.get(&tree.id).map(view::due);
 			} else {
 				// The commit didn't land (a disk failure): the file keeps the
 				// live tree so the next save has a state to retry from.
@@ -135,9 +137,11 @@ pub fn save_conversation(
 	// The reference registry rides the save: kurji learns what this
 	// conversation now points at (crate::claims).
 	crate::claims::notify_saved();
-	// And so do the devices of **every member**, not just the saver's: a room's
-	// change is the room's (`docs/tavla.md` §2/§6), so every durable change
-	// pings `conversations` and `conversations/<id>` to all of them, and the
+	// And so do the devices of **every member who is not already caught up**:
+	// a room's change is the room's (`docs/tavla.md` §2/§6), so every durable
+	// change pings `conversations` and then `conversations/<id>` — the room
+	// last, because that is the resource the pusher keeps for the wake it arms
+	// (`common::push::settle` settles a wake owed for that very room) — and the
 	// sidebar and this transcript re-request themselves (crate::socket).
 	//
 	// **The author is who wrote the newest word, not the saver.** On the
@@ -147,11 +151,16 @@ pub fn save_conversation(
 	// name, so the person *is* woken — the notification this feature exists
 	// for (docs/notifications.md). The saver is only ever the file's owner,
 	// and guessing them here would silence exactly that answer.
+	let audience =
+		audience.unwrap_or_else(|| tree.metrics.room(user).members.into_iter().collect());
 	let author = view::last_speaker(tree);
-	ping_room(tree, user, "conversations", author.as_deref());
-	ping_room(
-		tree,
-		user,
+	crate::socket::ping_users(
+		audience.iter().map(String::as_str),
+		"conversations",
+		author.as_deref(),
+	);
+	crate::socket::ping_users(
+		audience.iter().map(String::as_str),
 		&format!("conversations/{}", tree.id),
 		author.as_deref(),
 	);

@@ -177,7 +177,8 @@ lazy_static! {
 /// One endpoint's wake, waiting out its burst.
 struct Pending {
 	/// The second this wake is owed at. Every ping re-arms it forward, up to
-	/// the cap; nothing cancels it.
+	/// the cap; only a read of the very room it is about cancels it
+	/// ([`settle`]).
 	due_at: u64,
 	/// When the first ping of the burst armed it — the floor the cap counts
 	/// from, so a chatty endpoint cannot push the wake away forever.
@@ -186,6 +187,14 @@ struct Pending {
 	row: Registration,
 	/// The audience that armed it, for the log line ([`deliver`]).
 	audience: Audience,
+	/// **The resource of the ping that last armed it** — the
+	/// [`crate::socket::ResourceMessage`]'s `message.resource`, as it went on
+	/// the wire: `conversations/<id>`, or `""` for a wake that is about
+	/// nothing in particular ([`wake`]). What a read settles against
+	/// ([`settle`]): a wake owed for the very room that was read is one the
+	/// device must not be rung for at all, and a wake owed for another room is
+	/// left alone.
+	resource: String,
 }
 
 /// Parse `path` into `cache` when `mtime` has moved since the rows were
@@ -279,16 +288,20 @@ fn owed(arm_at: u64, now: u64) -> u64 {
 	(now + quiet).min(arm_at + quiet * REARMS)
 }
 
-/// Arm — or re-arm — `endpoint`'s wake for `row` at `now`. Answers the
-/// deadline it now holds.
+/// Arm — or re-arm — `endpoint`'s wake for `row` at `now`, remembering that
+/// `resource` is what it is about. Answers the deadline it now holds.
 ///
-/// A re-arm only moves the deadline: the pending wake is never cancelled, so
-/// nothing a ping carries is lost, and the task already sleeping for the old
-/// deadline leaves the wake to the newer one ([`wait_then_deliver`]).
+/// A re-arm only moves the deadline — and the resource with it, since the
+/// last ping is the one the wake is now owed for: the wake is never
+/// cancelled by a ping, so nothing a ping carries is lost, and the task
+/// already sleeping for the old deadline leaves the wake to the newer one
+/// ([`wait_then_deliver`]). Only a read of that resource cancels it
+/// ([`settle_at`]).
 fn arm(
 	pending: &mut HashMap<String, Pending>,
 	row: Registration,
 	audience: &Audience,
+	resource: &str,
 	now: u64,
 ) -> u64 {
 	let entry = pending
@@ -298,10 +311,12 @@ fn arm(
 			arm_at: now,
 			row: row.clone(),
 			audience: audience.clone(),
+			resource: resource.to_string(),
 		});
 	entry.due_at = owed(entry.arm_at, now);
 	entry.row = row;
 	entry.audience = audience.clone();
+	entry.resource = resource.to_string();
 	entry.due_at
 }
 
@@ -321,6 +336,50 @@ fn ripe(pending: &mut HashMap<String, Pending>, now: u64) -> Vec<Pending> {
 		.collect()
 }
 
+/// The pure half of [`settle`]: what one read of `room` does to the pending
+/// wakes the audience's endpoints hold.
+///
+/// Answers the deadlines whose waiters the caller must spawn. A wake
+/// **cancelled** answers nothing — its endpoint is owed nothing at all now —
+/// and a wake **left alone** answers nothing too, being already owed for
+/// something else. Only a fresh arm answers its own deadline.
+///
+/// `now` is handed in so a cell drives this with a fake clock and no sleeps,
+/// exactly as [`arm`] and [`ripe`] are driven.
+fn settle_at(
+	pending: &mut HashMap<String, Pending>,
+	rows: &[Registration],
+	audience: &Audience,
+	room: &str,
+	now: u64,
+) -> Vec<u64> {
+	let resource = format!("conversations/{room}");
+	let mut armed = Vec::new();
+	for row in rows {
+		// Read the state before touching it, so `pending` is never borrowed
+		// twice: this endpoint is either waiting for this very room, waiting
+		// for another, or owed nothing.
+		match pending
+			.get(&row.endpoint)
+			.map(|wake| wake.resource == resource)
+		{
+			// The read reached the room before the wake did: that device was
+			// never told, so it holds no bubble to take down and must not be
+			// rung at all.
+			Some(true) => {
+				pending.remove(&row.endpoint);
+			},
+			// Owed for something else: re-arming it would only delay a wake
+			// this read has nothing to say about.
+			Some(false) => {},
+			// Nothing pending: it may still hold a bubble from a wake that
+			// has already gone out, so it is rung to fetch and take it down.
+			None => armed.push(arm(pending, row.clone(), audience, &resource, now)),
+		}
+	}
+	armed
+}
+
 fn client() -> &'static reqwest::Client {
 	static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 	CLIENT.get_or_init(|| {
@@ -335,26 +394,36 @@ fn client() -> &'static reqwest::Client {
 ///
 /// Best-effort and off the caller's thread: an emitter poking a phone must
 /// never be an emitter waiting on one. Delivery failures are a debug line
-/// and nothing else.
-pub fn wake(audience: Audience) {
+/// and nothing else. The wake remembers no resource: auth's enrolment and
+/// vreji's pulse are about the box, not a room, and no read settles them
+/// ([`wake_of`], [`settle`]).
+pub fn wake(audience: Audience) { wake_of(audience, "") }
+
+/// [`wake`] for a ping that knows what it is about: `resource` — a
+/// [`crate::socket::ResourceMessage`]'s `message.resource` — rides the
+/// endpoint's pending wake ([`Pending::resource`]), so a member's own read of
+/// that very room cancels it before it dials ([`settle`]). `""` is [`wake`]'s
+/// own: a wake about nothing in particular, which no read ever settles.
+fn wake_of(audience: Audience, resource: &str) {
 	if tokio::runtime::Handle::try_current().is_err() {
 		// No runtime is a test or a one-shot CLI, and neither has anybody to
 		// wake. Silently doing nothing is right; panicking is not.
 		return;
 	}
+	let resource = resource.to_string();
 	tokio::spawn(async move {
-		wake_now(audience);
+		wake_now(audience, &resource);
 	});
 }
 
-/// Resolve `audience`, arm a wake for each of its endpoints, and start the
-/// task that delivers when the quiet has passed. Answers how many endpoints
-/// were armed.
+/// Resolve `audience`, arm a wake for each of its endpoints — owed for
+/// `resource` — and start the task that delivers when the quiet has passed.
+/// Answers how many endpoints were armed.
 ///
 /// **Nothing is poked here.** The wake goes out from the task, once the burst
 /// has settled (`owed`); a caller that wants to see the wire shape drives
 /// `deliver` directly (the body cell).
-pub fn wake_now(audience: Audience) -> usize {
+pub fn wake_now(audience: Audience, resource: &str) -> usize {
 	let rows = resolve(&audience);
 	if rows.is_empty() {
 		return 0;
@@ -364,13 +433,57 @@ pub fn wake_now(audience: Audience) -> usize {
 	{
 		let mut pending = PENDING.mlock();
 		for row in rows {
-			armed.push(arm(&mut pending, row, &audience, now));
+			armed.push(arm(&mut pending, row, &audience, resource, now));
 		}
 	}
 	for due_at in &armed {
 		tokio::spawn(wait_then_deliver(*due_at));
 	}
 	armed.len()
+}
+
+/// **One read landed in `room`.** The member's look at a room is both the
+/// reason their *other* devices are rung and the reason a wake still waiting
+/// out its window must not go out at all.
+///
+/// For each endpoint the audience resolves to:
+///
+///   - a pending wake **for this very room** ([`Pending::resource`] ==
+///     `conversations/{room}`) is cancelled: that device was never told about
+///     the message, so there is no bubble to take down and it must not be rung
+///     at all — the owner's *the phone is never woken at all*;
+///   - a pending wake for **another** resource is left exactly as it is: it is
+///     owed for something else, and re-arming it would only delay it;
+///   - **no** pending wake arms one for this room: the device may be holding a
+///     bubble from a wake that has already gone out, so it is rung to fetch —
+///     and its own look takes that bubble down, which is the owner's *when
+///     looked at all the bubbles from all devices should go away as well*.
+///
+/// **The window is the grace.** [`DEBOUNCE_SECS`] outlasts the client's own
+/// mark delay (`web/apps/tavla/lib/read.js::MARK_DELAY`, pinned by
+/// `the_node_window_outlasts_the_clients_mark`), so a reader's mark lands
+/// while the write's wake is still waiting and cancels it: the bubble is
+/// never drawn, rather than drawn and taken away.
+///
+/// Best-effort and off the caller's thread, exactly like [`wake`]: a reader
+/// marking a page must never wait on a phone, and a process with no runtime
+/// has nobody to ring.
+pub fn settle(audience: Audience, room: &str) {
+	if tokio::runtime::Handle::try_current().is_err() {
+		return;
+	}
+	let room = room.to_string();
+	tokio::spawn(async move {
+		let rows = resolve(&audience);
+		let now = get_secs();
+		let armed = {
+			let mut pending = PENDING.mlock();
+			settle_at(&mut pending, &rows, &audience, &room, now)
+		};
+		for due_at in &armed {
+			tokio::spawn(wait_then_deliver(*due_at));
+		}
+	});
 }
 
 /// Sleep out the quiet, then deliver every wake the clock has reached.
@@ -478,6 +591,10 @@ pub fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
 /// happens to be connected — lanli's shelf pings, for one — and the pusher
 /// rightly ignores it. Nothing here invents an event; it forwards the ones
 /// the emitters already resolved.
+///
+/// The ping's own `resource` rides the wake it arms ([`wake_of`]), so a
+/// member who reads that room before the window is out cancels the wake
+/// instead of being rung for words they have already seen ([`settle`]).
 pub fn subscribe(tx_resource: ResourceSender) {
 	if tokio::runtime::Handle::try_current().is_err() {
 		// The same courtesy [`wake`] extends, for the same reason: a process
@@ -491,7 +608,7 @@ pub fn subscribe(tx_resource: ResourceSender) {
 			match rx.recv().await {
 				Ok(message) => {
 					if let Some(audience) = news(&message) {
-						wake(audience);
+						wake_of(audience, &message.message.resource);
 					}
 				},
 				// A wake we lagged past is a wake we don't owe: the device
@@ -705,7 +822,7 @@ mod tests {
 		let audience = Audience::Admins;
 
 		for at in [t, t + 1, t + 2] {
-			arm(&mut pending, rows[0].clone(), &audience, at);
+			arm(&mut pending, rows[0].clone(), &audience, "", at);
 			assert!(
 				ripe(&mut pending, at).is_empty(),
 				"nothing is owed while the burst is still going"
@@ -744,7 +861,7 @@ mod tests {
 		let rows = [row("anna", "admin", "https://up.example/twenty")];
 		let audience = Audience::Admins;
 
-		let first = arm(&mut pending, rows[0].clone(), &audience, t);
+		let first = arm(&mut pending, rows[0].clone(), &audience, "", t);
 		assert_eq!(first, t + quiet, "armed to leave after the quiet");
 		assert_eq!(
 			ripe(&mut pending, t + quiet).len(),
@@ -756,7 +873,7 @@ mod tests {
 			"and it leaves nothing behind to swallow the next write"
 		);
 
-		let second = arm(&mut pending, rows[0].clone(), &audience, t + 20);
+		let second = arm(&mut pending, rows[0].clone(), &audience, "", t + 20);
 		assert_eq!(
 			second,
 			t + 20 + quiet,
@@ -784,7 +901,7 @@ mod tests {
 
 		let mut owed_at = 0;
 		for now in t..t + cap + 5 {
-			owed_at = arm(&mut pending, rows[0].clone(), &audience, now);
+			owed_at = arm(&mut pending, rows[0].clone(), &audience, "", now);
 		}
 		assert_eq!(owed_at, t + cap, "re-arming is capped at the first ping");
 		assert_eq!(
@@ -824,6 +941,7 @@ mod tests {
 				&mut pending,
 				row("anna", "admin", &format!("http://{addr}/wake")),
 				&Audience::Admins,
+				"",
 				now - quiet - 1,
 			);
 		}
@@ -1057,18 +1175,153 @@ mod tests {
 
 		// The person's own write: news for nobody, so `wake` is never called.
 		if let Some(audience) = news(&to("anna")) {
-			arm(&mut pending, row.clone(), &audience, t);
+			arm(&mut pending, row.clone(), &audience, "", t);
 		}
 		assert!(pending.is_empty(), "your own write arms nothing");
 
 		// The box's answer a minute later: it arms a wake of its own, with
 		// nothing of the person's own write in front of it.
 		let audience = news(&to("Lyra")).expect("the answer is news for the person");
-		arm(&mut pending, row, &audience, t + 60);
+		arm(&mut pending, row, &audience, "", t + 60);
 		assert_eq!(
 			ripe(&mut pending, t + 60 + quiet).len(),
 			1,
 			"the answer's wake is not inside a window the quiet ping left behind"
+		);
+	}
+
+	// ── A read settles the room ([`settle`], [`settle_at`]) ───────────────
+
+	/// **A read cancels a wake still waiting for that very room.** The device
+	/// that was never told about the message holds no bubble to take down, so
+	/// it must not be rung at all — not rung late, not rung with a note: no
+	/// wake is left and no waiter is spawned for it.
+	#[test]
+	fn a_read_cancels_a_wake_still_waiting_for_that_room() {
+		let t = 5_000_000;
+		let mut pending = HashMap::new();
+		let rows = [row("anna", "member", "https://up.example/waiter")];
+		let audience = Audience::Users(["anna".to_string()].into());
+
+		arm(
+			&mut pending,
+			rows[0].clone(),
+			&audience,
+			"conversations/r",
+			t,
+		);
+		assert_eq!(pending.len(), 1, "the write armed the device");
+
+		let armed = settle_at(&mut pending, &rows, &audience, "r", t + 1);
+		assert!(
+			armed.is_empty(),
+			"a read rings nobody the write had already armed"
+		);
+		assert!(
+			pending.is_empty(),
+			"the wake is gone, not merely settled forward"
+		);
+	}
+
+	/// **A read rings a device that holds no wake.** A device that has been
+	/// rung before and not looked yet is holding a bubble, so the read arms it
+	/// one — that is how its own look takes the bubble down.
+	#[test]
+	fn a_read_rings_a_device_that_holds_no_wake() {
+		let t = 5_000_001;
+		let mut pending = HashMap::new();
+		let rows = [row("anna", "member", "https://up.example/holder")];
+		let audience = Audience::Users(["anna".to_string()].into());
+
+		let armed = settle_at(&mut pending, &rows, &audience, "r", t);
+		assert_eq!(armed.len(), 1, "the other device is rung once");
+		let wake = pending
+			.get("https://up.example/holder")
+			.expect("the device is armed for the room that was read");
+		assert_eq!(wake.resource, "conversations/r");
+		assert_eq!(
+			armed[0], wake.due_at,
+			"and for the deadline it was armed at"
+		);
+	}
+
+	/// **A read leaves another room's wake alone.** The device is owed a wake
+	/// for something else: re-arming it would only push that one out, and
+	/// cancelling it would lose it.
+	#[test]
+	fn a_read_leaves_another_rooms_wake_alone() {
+		let t = 5_000_002;
+		let mut pending = HashMap::new();
+		let rows = [row("anna", "member", "https://up.example/elsewhere")];
+		let audience = Audience::Users(["anna".to_string()].into());
+
+		let held = arm(
+			&mut pending,
+			rows[0].clone(),
+			&audience,
+			"conversations/other",
+			t,
+		);
+		let armed = settle_at(&mut pending, &rows, &audience, "r", t + 1);
+		assert!(armed.is_empty(), "nothing new is owed");
+		let wake = &pending["https://up.example/elsewhere"];
+		assert_eq!(wake.resource, "conversations/other", "still that room's");
+		assert_eq!(wake.due_at, held, "and on the deadline it already held");
+	}
+
+	/// **A read for one person settles only that person's endpoints.** The
+	/// audience is resolved first (`pick`), and a member who is not in it keeps
+	/// their own wake for the very same room — somebody else's read is not
+	/// theirs to cancel.
+	#[test]
+	fn a_read_for_one_person_does_not_settle_another() {
+		let t = 5_000_003;
+		let rows = [
+			row("anna", "member", "https://up.example/anna"),
+			row("john", "member", "https://up.example/john"),
+		];
+		let who = Audience::Users(["anna".to_string()].into());
+		let mut pending = HashMap::new();
+
+		// John's own wake for the room, waiting out its window.
+		arm(&mut pending, rows[1].clone(), &who, "conversations/r", t);
+		let armed = settle_at(&mut pending, &pick(&rows, &who), &who, "r", t + 1);
+
+		assert_eq!(armed.len(), 1, "anna, who has nothing pending, is armed");
+		assert_eq!(
+			armed[0], pending["https://up.example/anna"].due_at,
+			"for her own deadline"
+		);
+		assert!(
+			pending.contains_key("https://up.example/john"),
+			"john's wake for the same room is his, not another member's to cancel"
+		);
+	}
+
+	/// **The pusher's window outlasts the client's mark.** A reader's mark is
+	/// debounced by `MARK_DELAY` milliseconds on the device
+	/// (`web/apps/tavla/lib/read.js`), and [`settle`] is only a way to take a
+	/// bubble down because that mark can land *before* the wake goes out. A
+	/// window shorter than the mark would dial first: the member sees a bubble
+	/// appear and vanish, and the read that was meant to cancel it arrives at a
+	/// device that has already been rung.
+	#[test]
+	fn the_node_window_outlasts_the_clients_mark() {
+		let js = include_str!("../../web/apps/tavla/lib/read.js");
+		let mark_ms: u64 = js
+			.lines()
+			.find_map(|line| line.trim().strip_prefix("export const MARK_DELAY ="))
+			.expect("read.js still names MARK_DELAY")
+			.trim()
+			.trim_end_matches(';')
+			.parse()
+			.expect("MARK_DELAY is a whole number of milliseconds");
+		assert!(
+			*DEBOUNCE_SECS > mark_ms / 1000,
+			"the pusher's {}s window must outlast the client's {mark_ms}ms mark, \
+			 or the dial beats the mark and the bubble the read was meant to \
+			 cancel is already on the screen",
+			*DEBOUNCE_SECS
 		);
 	}
 

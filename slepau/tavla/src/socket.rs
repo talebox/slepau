@@ -114,12 +114,15 @@ pub fn ping_users<'a>(
 	}
 }
 
-/// Ping **every member of `conversation`'s room** — the people a durable
-/// change is theirs as well as the caller's (`docs/tavla.md` §2/§6). The room
-/// comes from the log this box writes to; a box without one, or a
-/// conversation it does not hold, falls back to `fallback` alone (the person
-/// whose device is asking). `author` is who wrote the change, so the pusher
-/// leaves their own devices alone (`socket::ping_users`).
+/// Ping **every member of `conversation`'s room who is not already caught
+/// up** — the people a durable change is news for, and only them
+/// (`docs/tavla.md` §2/§6). The room comes from the log this box writes to,
+/// and so does every member's watermark: a member whose own mark already
+/// covers the newest word is dropped ([`view::due`]), because their device
+/// would fetch and say nothing. A box without one, or a conversation it does
+/// not hold, falls back to `fallback` alone (the person whose device is
+/// asking). `author` is who wrote the change, so the pusher leaves their own
+/// devices alone (`socket::ping_users`).
 pub fn ping_room(
 	writer: Option<&crate::conversation::spine::Writer>,
 	conversation: &str,
@@ -131,7 +134,12 @@ pub fn ping_room(
 		return ping(fallback, resource, author);
 	};
 	let guard = writer.spine.rlock();
-	let members = guard.fold().members_of(conversation, fallback);
+	let members = guard
+		.fold()
+		.conversations
+		.get(conversation)
+		.map(view::due)
+		.unwrap_or_else(|| vec![fallback.to_string()]);
 	drop(guard);
 	ping_users(members.iter().map(String::as_str), resource, author);
 }
@@ -1393,6 +1401,74 @@ mod tests {
 			"the mark is what a fetch reads: {after}"
 		);
 		sweep(user);
+	}
+
+	/// **A room's ping is for the members who have not read it** (`view::due`).
+	/// The audience comes off the log — the room and every watermark in it — so
+	/// the member whose mark covers the newest word is left out, and only them:
+	/// their device would fetch and say nothing. The ping channel is the pin,
+	/// because the names on the wire are the whole answer.
+	#[test]
+	fn a_room_ping_leaves_a_caught_up_member_out() {
+		common::test_env::own_home();
+		let user = "socket_due_anna";
+		let other = "socket_due_bo";
+		let id = crate::conversation::u32_to_proquint(0x3EED_0004);
+		sweep(user);
+		sweep(other);
+		let (writer, _dir) = boxed("due_audience");
+
+		let mut tree = ConversationTree::new(id.clone(), Default::default());
+		let ask = tree.add_node(None, crate::types::Message::user("the lake photo please"));
+		tree.nodes[ask].author = user.to_string();
+		tree.set_head(Some(ask));
+		tree.metrics.members = Some(vec![user.to_string(), other.to_string()]);
+		tree.metrics.assistant = Some(true);
+		crate::conversation::save_conversation(Some(&writer), user, &mut tree).unwrap();
+
+		// `pings()` installs this process's sender (once); a sibling test's ping
+		// lands on the same channel, so the one under test is told apart by its
+		// resource.
+		let room = format!("conversations/{id}");
+		let mut rx = crate::sync_contract::pings();
+		let head = load_conversation(user, &id).unwrap().metrics.head.unwrap();
+		assert!(spine::mark_seen(Some(&writer), user, &id, &head).unwrap());
+		while rx.try_recv().is_ok() {}
+
+		ping_room(Some(&writer), &id, user, &room, Some("box"));
+		let mut heard = None;
+		for _ in 0..200 {
+			while let Ok(m) = rx.try_recv() {
+				if m.message.resource == room {
+					heard = Some(m);
+				}
+			}
+			if heard.is_some() {
+				break;
+			}
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
+		let mut heard = heard.expect("the room hears the ping");
+		assert_eq!(
+			heard.users.take().unwrap(),
+			HashSet::from([other.to_string()]),
+			"the member who has read it is not pinged for it"
+		);
+
+		// Both caught up: the ping names nobody, so none goes out at all.
+		assert!(spine::mark_seen(Some(&writer), other, &id, &head).unwrap());
+		while let Ok(m) = rx.try_recv() {
+			assert_ne!(
+				m.message.resource, room,
+				"a room with nobody left to tell is not pinged"
+			);
+		}
+		ping_room(Some(&writer), &id, user, &room, Some("box"));
+		while let Ok(m) = rx.try_recv() {
+			assert_ne!(m.message.resource, room, "and the quiet one is not either");
+		}
+		sweep(user);
+		sweep(other);
 	}
 
 	/// **The honest miss**: a box with no log has no folded answer to keep. The

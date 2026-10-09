@@ -205,13 +205,16 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 	// The inbox, rise-only.
 	let copies = crate::notify::conflict_items(&shell).await;
 	said.extend(budget(&notify, Kind::Conflict, copies, in_front));
-	// A room that turned unread (`docs/tavla.md` §6). The look itself knows a
-	// first look when it sees one — a device that has never looked at a sidebar
-	// bubbles nothing — and it reads the row's own memory, so this process's own
-	// ping, which said nothing, leaves the wake its news
+	// A room that turned unread (`docs/tavla.md` §6), and the rooms read since:
+	// the look reads the row's own watermark, so this process's own ping, which
+	// said nothing and moved nothing, leaves the wake its news
 	// (`crate::notify::Notify::chat_look`).
 	let rooms = crate::notify::chat_items(&shell, &notify).await;
-	said.extend(budget(&notify, Kind::Chats, rooms, in_front));
+	said.extend(budget(&notify, Kind::Chats, rooms.risen, in_front));
+	// Reading takes the bubble down everywhere, and a wake that is *about* the
+	// read must say so even when it finds the app in front: nothing is posted,
+	// and the rooms' bubbles are cancelled wherever they stand.
+	said.extend(notify.withdraw(&rooms.read));
 	// No wake is ever spent on a release, but a phone that is awake anyway
 	// may as well ask (docs/notifications.md).
 	let release = crate::notify::update_item(&shell).await;
@@ -241,10 +244,10 @@ pub async fn once(data: PathBuf, in_front: bool) -> Vec<Notice> {
 /// `quiet` marks told and says nothing: the first sync, and the app sitting
 /// in front of the member. Both are cases where they already know, and a
 /// told-set that didn't move would say it the moment they looked away.
-fn budget(notify: &Notify, kind: Kind, items: Vec<Item>, quiet: bool) -> Option<Notice> {
+fn budget(notify: &Notify, kind: Kind, items: Vec<Item>, quiet: bool) -> Vec<Notice> {
 	if quiet {
 		notify.hush(kind, &items);
-		return None;
+		return Vec::new();
 	}
 	notify.offer(kind, items);
 	// Flushed whatever `offer` answered: a window the running app had open
@@ -418,45 +421,49 @@ mod tests {
 			path: crate::notify::note_path(id),
 			by_box: false,
 			named: true,
+			alert: true,
 		}
 	}
 
 	/// One room, a dot.
-	const READ: &str =
-		r#"[{"id":"c","title":"the kitchen","unread":false,"members":["me","Anna"]}]"#;
+	const READ: &str = r#"[{"id":"c","title":"the kitchen","unread":false,
+		"updated":1,"members":["me","Anna"]}]"#;
 
-	/// The same room with a person's last word in it, unread.
+	/// The same room with a person's last word in it, unread at a newer
+	/// `updated`.
 	const WROTE: &str = r#"[{"id":"c","title":"the kitchen","unread":true,
-		"members":["me","Anna"],
+		"updated":2,"members":["me","Anna"],
 		"last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
 
 	/// Groceries, a dot — and the box's own last word in it, unread.
-	const GROCERIES: &str =
-		r#"[{"id":"g","title":"Groceries","unread":false,"members":["me","anna"]}]"#;
+	const GROCERIES: &str = r#"[{"id":"g","title":"Groceries","unread":false,
+		"updated":1,"members":["me","anna"]}]"#;
 	const LYRA: &str = r#"[{"id":"g","title":"Groceries","unread":true,
-		"members":["me","anna"],
+		"updated":2,"members":["me","anna"],
 		"last":{"author":"assistant","name":"Lyra","preview":"…","at":1}}]"#;
 
 	/// Three rooms, dots — and the same three with something new in each.
 	const THREE_READ: &str = r#"[
-		{"id":"a","title":"Groceries","unread":false,"members":["me","anna"]},
-		{"id":"b","title":"the kitchen","unread":false,"members":["me","anna"]},
-		{"id":"c","title":"Trip","unread":false,"members":["me","anna"]}
+		{"id":"a","title":"Groceries","unread":false,"updated":1,"members":["me","anna"]},
+		{"id":"b","title":"the kitchen","unread":false,"updated":1,"members":["me","anna"]},
+		{"id":"c","title":"Trip","unread":false,"updated":1,"members":["me","anna"]}
 	]"#;
 	const THREE_UNREAD: &str = r#"[
-		{"id":"a","title":"Groceries","unread":true,"members":["me","anna"],
+		{"id":"a","title":"Groceries","unread":true,"updated":3,"members":["me","anna"],
 		 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
-		{"id":"b","title":"the kitchen","unread":true,"members":["me","anna"],
+		{"id":"b","title":"the kitchen","unread":true,"updated":2,"members":["me","anna"],
 		 "last":{"author":"anna","name":"Anna","preview":"…","at":2}},
-		{"id":"c","title":"Trip","unread":true,"members":["me","anna"],
+		{"id":"c","title":"Trip","unread":true,"updated":1,"members":["me","anna"],
 		 "last":{"author":"anna","name":"Anna","preview":"…","at":1}}
 	]"#;
 
-	/// A budget that has looked once already: a first look is a first sync
-	/// (`crate::notify::Notify::chat_look`), so what follows it is a rise.
-	fn looked_at(first: &str) -> Notify {
+	/// A budget, and the rooms it has already announced: the watermark a rise
+	/// is read against is the row's own (`crate::notify::Notify::chat_look`),
+	/// so `said` is what a device that has been here looks like.
+	fn announced(sidebar: &str) -> Notify {
 		let notify = Notify::new(Box::new(Quiet));
-		assert!(notify.chat_look(first).is_empty(), "a first look says nothing");
+		let rooms = notify.chat_look(sidebar);
+		budget(&notify, Kind::Chats, rooms.risen, false);
 		notify
 	}
 
@@ -468,9 +475,9 @@ mod tests {
 			Kind::Shared,
 			vec![shared("babab_dabab", "anna")],
 			false,
-		)
-		.expect("a sentence");
-		assert_eq!(said.title, "anna shared a note with you.");
+		);
+		assert_eq!(said.len(), 1);
+		assert_eq!(said[0].title, "anna shared a note with you.");
 		// A second wake about the same note: the told-set already moved
 		assert!(
 			budget(
@@ -479,7 +486,7 @@ mod tests {
 				vec![shared("babab_dabab", "anna")],
 				false
 			)
-			.is_none()
+			.is_empty()
 		);
 		// And one the member is looking at says nothing, but is still
 		// marked told — or it would be said the moment they look away
@@ -490,7 +497,7 @@ mod tests {
 				vec![shared("babab_dabad", "anna")],
 				true
 			)
-			.is_none()
+			.is_empty()
 		);
 		assert!(
 			budget(
@@ -499,15 +506,15 @@ mod tests {
 				vec![shared("babab_dabad", "anna")],
 				false
 			)
-			.is_none()
+			.is_empty()
 		);
 	}
 
 	#[test]
 	fn nothing_worth_saying_is_no_sentence() {
 		let notify = Notify::new(Box::new(Quiet));
-		assert!(budget(&notify, Kind::Shared, Vec::new(), false).is_none());
-		assert!(budget(&notify, Kind::Conflict, Vec::new(), false).is_none());
+		assert!(budget(&notify, Kind::Shared, Vec::new(), false).is_empty());
+		assert!(budget(&notify, Kind::Conflict, Vec::new(), false).is_empty());
 	}
 
 	#[test]
@@ -515,14 +522,12 @@ mod tests {
 		// The Kotlin reads exactly what `app_headless` prints — one shape,
 		// so the phone and the test lane can't drift into two vocabularies.
 		let notify = Notify::new(Box::new(Quiet));
-		let said: Vec<Notice> = budget(
+		let said = budget(
 			&notify,
 			Kind::Shared,
 			vec![shared("babab_dabab", "anna")],
 			false,
-		)
-		.into_iter()
-		.collect();
+		);
 		let rows: serde_json::Value = serde_json::from_str(&records(&said)).unwrap();
 		assert_eq!(rows[0]["event"], "notice");
 		assert_eq!(rows[0]["kind"], "shared");
@@ -534,51 +539,98 @@ mod tests {
 	}
 
 	/// The cold look's room row, end to end but for the wire: what
-	/// `crate::notify::chat_items` hands the wake off this device's own memory,
-	/// through the one budget a doorbell has (`docs/tavla.md` §6).
+	/// `crate::notify::chat_items` hands the wake off this device's own
+	/// watermark, through the one budget a doorbell has (`docs/tavla.md` §6).
+	///
+	/// **One bubble per room** now: a look that finds three rooms risen says
+	/// three sentences, each under its own id, so a second room's bubble never
+	/// replaces the first and any one can be taken down alone.
 	#[test]
 	fn a_cold_wake_names_the_rooms_that_turned_unread() {
 		// One room: the sentence names the room and the voice.
-		let notify = looked_at(READ);
+		let notify = announced(READ);
 		let rooms = notify.chat_look(WROTE);
-		let said = budget(&notify, Kind::Chats, rooms, false).expect("a sentence");
-		assert_eq!(said.title, "Anna wrote in the kitchen.");
-		assert_eq!(said.path, crate::notify::chat_path("c"));
+		assert_eq!(rooms.risen.len(), 1);
+		let said = budget(&notify, Kind::Chats, rooms.risen, false);
+		assert_eq!(said[0].title, "Anna wrote in the kitchen.");
+		assert_eq!(said[0].path, crate::notify::chat_path("c"));
+		assert_eq!(said[0].id, "talebox-chat-c");
 
 		// …and the box's own last word reads "finished".
-		let notify = looked_at(GROCERIES);
+		let notify = announced(GROCERIES);
 		let rooms = notify.chat_look(LYRA);
-		let said = budget(&notify, Kind::Chats, rooms, false).expect("a sentence");
-		assert_eq!(said.title, "Lyra finished in Groceries.");
+		let said = budget(&notify, Kind::Chats, rooms.risen, false);
+		assert_eq!(said[0].title, "Lyra finished in Groceries.");
 
-		// Three rooms: counted, and the click lands on the chat itself.
-		let notify = looked_at(THREE_READ);
+		// Three rooms: three bubbles, one per room's own id.
+		let notify = announced(THREE_READ);
 		let rooms = notify.chat_look(THREE_UNREAD);
-		assert_eq!(rooms.len(), 3);
-		let said = budget(&notify, Kind::Chats, rooms, false).expect("a sentence");
-		assert_eq!(said.title, "3 chats have new messages.");
-		assert_eq!(said.path, crate::notify::tavla_path());
+		assert_eq!(rooms.risen.len(), 3);
+		let said = budget(&notify, Kind::Chats, rooms.risen, false);
+		assert_eq!(said.len(), 3, "one bubble per room, never one for all");
+		let ids: Vec<&str> = said.iter().map(|n| n.id.as_str()).collect();
+		assert_eq!(ids, ["talebox-chat-a", "talebox-chat-b", "talebox-chat-c"]);
 	}
 
-	/// **Never a storm, and never a word in front.** A device that has never
-	/// looked at a sidebar meets every room as a dot; and a wake that finds the
-	/// member looking says nothing — the request itself is what advances the
-	/// watermark — while remembering, so the same unread spell is never said to
-	/// them the moment they look away.
+	/// **A spell buzzes once, and lasts until the room is read.** A device that
+	/// has never announced a room meets its first unread message as a bubble
+	/// that alerts; a later message in the same spell updates the same bubble
+	/// silently; reading it — which the look now also answers, so the bubble can
+	/// come down — ends the spell, and the next message alerts again.
 	#[test]
-	fn a_cold_wake_a_device_never_met_and_one_in_front_say_nothing() {
-		// A device that has never looked: a first look is a first sync.
-		let fresh = Notify::new(Box::new(Quiet));
-		assert!(fresh.chat_look(WROTE).is_empty());
-		assert!(budget(&fresh, Kind::Chats, Vec::new(), false).is_none());
+	fn a_cold_wake_buzzes_once_a_spell_and_then_takes_it_down() {
+		// The first message in the spell is the one that alerts.
+		let notify = Notify::new(Box::new(Quiet));
+		let first = notify.chat_look(WROTE);
+		assert_eq!(first.risen.len(), 1);
+		assert!(first.risen[0].alert);
+		let said = budget(&notify, Kind::Chats, first.risen, false);
+		assert!(said[0].alert, "the spell's first bubble is the one that buzzes");
+		assert!(first.read.is_empty());
 
-		// In front: the risen room still goes through the budget, and stays quiet.
-		let notify = looked_at(READ);
-		let risen = notify.chat_look(WROTE);
-		assert_eq!(risen.len(), 1);
-		assert!(budget(&notify, Kind::Chats, risen, true).is_none());
-		// …and the memory moved with it.
-		assert!(notify.chat_look(WROTE).is_empty());
+		// A later message in the same spell: the same room, a newer stamp, and
+		// nothing left to buzz.
+		let again = notify.chat_look(
+			r#"[{"id":"c","title":"the kitchen","unread":true,"updated":3,
+			"members":["me","Anna"],
+			"last":{"author":"anna","name":"Anna","preview":"…","at":2}}]"#,
+		);
+		assert_eq!(again.risen.len(), 1);
+		assert!(!again.risen[0].alert, "the spell's second message is silent");
+		let said = budget(&notify, Kind::Chats, again.risen, false);
+		assert!(!said[0].alert);
+		assert_eq!(said[0].id, "talebox-chat-c", "the same bubble, updated");
+
+		// Read: the look says the bubble comes down, and it goes.
+		let read = notify.chat_look(READ);
+		assert!(read.risen.is_empty());
+		assert_eq!(read.read, vec!["c".to_owned()]);
+		let gone = notify.withdraw(&read.read);
+		assert_eq!(gone.len(), 1);
+		assert!(gone[0].clear);
+		assert_eq!(gone[0].id, "talebox-chat-c");
+		// And the next message is the first of a new spell, so it buzzes.
+		let next = notify.chat_look(WROTE);
+		assert_eq!(next.risen.len(), 1);
+		assert!(next.risen[0].alert);
+	}
+
+	/// **A look in front says nothing — and the wake's look says it.** The app
+	/// sitting in front hushes the bubble (`budget` with `quiet`), which still
+	/// moves the watermark; off the desktop a ping's look says nothing and moves
+	/// nothing, so the wake behind it keeps its news.
+	#[test]
+	fn a_cold_wake_in_front_says_nothing_and_remembers() {
+		let fresh = Notify::new(Box::new(Quiet));
+		let rooms = fresh.chat_look(WROTE);
+		assert_eq!(rooms.risen.len(), 1, "a fresh device bubbles its first spell");
+		assert!(budget(&fresh, Kind::Chats, rooms.risen, true).is_empty());
+		// …and the memory moved with it: the same spell is not said again.
+		assert!(fresh.chat_look(WROTE).risen.is_empty());
+		// A room that is read on top of that comes down even so.
+		let read = fresh.chat_look(READ);
+		assert_eq!(read.read, vec!["c".to_owned()]);
+		assert_eq!(fresh.withdraw(&read.read).len(), 1);
 	}
 
 	#[tokio::test]

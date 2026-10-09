@@ -2,7 +2,11 @@
 
 Status: **built, 2026-09-07** — the transport, the resolver, the two
 admin wakes, the desktop's stay-up and its attention budget; the
-restore-drill row followed 2026-09-12. What is not built is named at the
+restore-drill row followed 2026-09-12. The chat row's **per-device
+watermark**, its **one bubble per room**, the **buzz once per unread
+spell** and **read-withdrawal** landed 2026-10-08 (the owner's ruling);
+what was an "announced set" before is named in "The budget" as the lie
+it was. What is not built is named at the
 foot (§Honest residue) and in promise 16's `pending`: the Android device
 pass and iOS. How the family hears about the few
 things worth hearing — on the desktop, on the phone, and eventually
@@ -18,7 +22,8 @@ onto one member's attention, gated by what their device already knows. Nothing
 is stored, so nothing can go stale or leak a title past a revocation, and the
 log gains zero keys. The **ping** is the event, the **view** is the content, the
 device's own memory of what it has seen is the seen-state — its cache, or the
-row's own set where a live cache cannot serve (the chat row, "The budget").
+chat row's own **watermark** where a live cache cannot serve (the chat row,
+"The budget").
 
 ## The projection contract — every row, one shape
 
@@ -26,7 +31,7 @@ row's own set where a live cache cannot serve (the chat row, "The budget").
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device has **not announced**, now unread, not in front | **saying it** — the row remembers what it said; **reading it** re-arms (the watermark takes the room back out) |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author**, and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | **saying it** — one bubble per room, under the room's own id; a later message in the spell updates it silently; **reading it** takes the bubble down everywhere (the watermark is forgotten, the node rings the member's other devices so each withdraws its own) |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set (informational) |
@@ -34,12 +39,18 @@ row's own set where a live cache cannot serve (the chat row, "The budget").
 Words come off the view — the sharer is the row's `owner`, the title its `title`
 prop — and composition is local. Answerable rows *empty the view* when answered,
 on every device at once; the informational rows keep a told-set, and the chat
-row keeps its own memory of the rooms it has announced (below).
+row keeps a **watermark** of its own (below).
 
-**The chat row is the same shape, one row deeper** (`docs/tavla.md` §6): words off
-`last` — the box's own word, or a person's — coalesced to one bubble per kind under
-one stable id, with `members` telling box from person. A room this device has never
-looked at is a dot, never a bubble (`docs/tavla.md` §5).
+**The chat row is the same shape, one row deeper and one bubble wider**
+(`docs/tavla.md` §6): words off `last` — the box's own word, or a person's — with
+`members` telling box from person. It is **one bubble per room, under the room's
+own id** (`talebox-chat-<room>`), never one per kind: a second room's bubble must
+not replace the first, and one room's must be takeable down without the others. A
+room is announced when its row is unread at an `updated` this device has not
+announced; a later message in the same spell is a silent text update; **reading
+it takes the bubble down, everywhere**. There is no "first look says nothing"
+seed: a device that has never met a room announces it like any other
+(`docs/tavla.md` §5).
 
 One row is **withdrawn**, not quiet: *a question from the librarian* — the
 settled design (`docs/kurji.md`, `docs/lanli.md`) refuses questions outright, and
@@ -92,6 +103,21 @@ binary send identically:
   `users` becomes `wake(users)`, **minus the ping's author** when it carries one:
   a wake for your own write is a wake that can say nothing; no `users` broadcasts
   to sockets only, an unaddressed ping being a cache nudge.
+- `push::settle(audience, room)` — **a read landed.** An endpoint with a wake
+  still waiting out its burst *for that room* has it **cancelled**: the device was
+  never told about the message, so there is no bubble to take down and no reason
+  to ring it. Any other pending wake is left alone, and an endpoint with no
+  pending wake for the room is rung — a bubble that went up before the read has
+  to come down. Half of the owner's rule; the other half is `view::due`, which
+  leaves a member who has already read out of a *write's* audience at the emitter
+  (`slepau/tavla/src/socket.rs::ping_room`).
+- **The window is the reader's grace.** The client's own seen mark is debounced
+  about a second (`web/apps/tavla/lib/read.js::MARK_DELAY`) and the pusher dials
+  five seconds after the write (`DEBOUNCE_SECS`), so a member who is looking when
+  the message lands has marked it before the wake leaves and is never rung at
+  all. The ordering is load-bearing and pinned by a cell (`common/src/push.rs`
+  `the_node_window_outlasts_the_clients_mark`): if the window were shorter than
+  the mark delay the member would see a bubble appear and vanish.
 - **A trailing collapse per device** — a ping arms that endpoint's wake for a
   quiet period (5 s default, `PUSH_DEBOUNCE_SECS`), and every ping behind it
   re-arms the same wake forward (`common/src/push.rs::owed`), so a burst of a
@@ -141,19 +167,35 @@ A projection still needs a live process on the desktop:
 Device-local, and the whole budget besides the pusher's trailing window:
 
 - a told-set at `nodes/<slug>/notices.json`: the two informational rows, and the
-  chat row's **own memory** of the rooms it has announced (`notify::Told`,
-  `Kind::Chats`). Not the mirror, and that is the fix this row needed: a live
-  app's own socket walks the mirror milliseconds after a message, so the rise a
-  wake was rung for is the cache's own present by the time the wake reads it. The
-  mirror is what the *process* knows; this set is what the *member* has been told
-  — a room joins it when the bubble is said or hushed, leaves it when the room is
-  read (reading is the reset button; ignoring is not — and a read always reaches
-  the look, since `/seen` pings the sidebar to the member's own devices,
-  `slepau/tavla/src/ends.rs::post_seen`), and a device that has never
-  looked seeds it instead of speaking (fifty dots, no storm);
-- coalesce 2 s per kind (`3 notes shared with you.`), one stable notification id
-  per kind, so a second replaces the first;
-- **in front means quiet** — visible + focused marks told and says nothing;
+  chat row's own **watermark** (`notify::Told`, `Kind::Chats`) —
+  `chats:<room>:<updated>` for every `Summary::updated` this device has
+  announced. **A watermark, not a set**: a room is news when its row is unread at
+  a stamp this device has not announced, so a second message in a spell is a
+  silent update to the bubble already up, and reading the room (which forgets
+  every stamp for it) makes the next message the spell's first again. `forget`,
+  `keys` and the "has this device looked" sentinel are gone, and with them the
+  lie that a room could be silent because *another* device knew it. It is still
+  **not the mirror**, and that is the fix this row needed: a live app's own socket
+  walks the mirror milliseconds after a message, so the rise a wake was rung for
+  is the cache's own present by the time the wake reads it. The mirror is what the
+  *process* knows; this is what the *member* has been told. (`/seen` still reaches
+  the look — `slepau/tavla/src/ends.rs::post_seen` — now so the member's other
+  devices are rung to withdraw their own bubble, not to re-arm this one);
+- **one bubble per room, and a buzz once per spell.** Every other row coalesces
+  2 s per kind and stands under one stable id, so a second replaces the first; the
+  chat row is one bubble per room under `talebox-chat-<room>` (stable across
+  restarts), and `notify::Item::alert` is false for every message after the
+  spell's first — `Notices.kt` posts those with `setSilent(true)` and
+  `setOnlyAlertOnce(true)`, so the text updates and the shade shows it without a
+  second sound. **A phone can promise no more than that**: the platform owns the
+  sound, and a member who has turned Talebox down in Settings hears nothing at
+  all — the count in logcat says which silence it is;
+- **reading takes the bubble down, everywhere.** The look answers both halves —
+  the rooms risen and the announced rooms now read — and a read is withdrawn
+  under the room's own id (`notify::Notice::clearing`). Because a sleeping phone
+  never looks, the node rings the member's other devices when the read lands
+  (`common::push::settle`);
+- **in front means quiet** — visible + focused marks the stamp and says nothing;
   signed out says nothing, and a failed fetch says nothing ever: no
   "couldn't check" bubble.
 
@@ -211,7 +253,7 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
 
 | Layer | What | Where |
 |---|---|---|
-| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix` | each crate |
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble) | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
 | Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
@@ -222,8 +264,22 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   told without speaking, and a told-set is device-local by design, so an
   informational row may be said once per device. For "few and chosen" events that
   is acceptable. The chat row's memory is device-local in the same way: a room
-  *this device* has announced is not bubbled again, whichever member is signed in
-  on it — one device, one attention.
+  *this device* has announced at a stamp is not announced again at that stamp,
+  whichever member is signed in on it — one device, one attention. A device that
+  has never met a room does bubble it, first look or not: the fifty-chat storm the
+  old seed avoided was the price of a lie (a room could be silent because another
+  device knew it), and the owner ruled the bubble is wanted.
+- **A read can cost a wake the device did not need.** `push::settle` rings an
+  endpoint with no pending wake for the room, because the node cannot know whether
+  a bubble is standing on it — that would be box state, which this feature
+  refuses. A device woken to find nothing to take down says nothing and sleeps
+  again, and the trailing window bounds the cost to one ring per burst.
+- **The desktop cannot take its own bubble down by id.** `notify-rust` closes
+  through the handle a click is already waiting on, so `Native` forgets the
+  standing id and lets the next bubble replace it. It costs nothing in the
+  ordinary case — a desktop bubble only stands while the window is behind
+  something else, and reading is in front, where the bubble was hushed — and the
+  phone, where withdrawal matters, is the OS channel's.
 - **A wake is best-effort and the timing is the endpoint host's.** A dead
   distributor or a dropped POST means the device learns on its next open, today's
   floor; the host sees one POST per settled burst — the window *delays* it,
@@ -237,11 +293,15 @@ sentence with a full stop; body one more or nothing; no ids, no counts of bytes.
   connection for the length of a wake, dropped with the rest — still no socket
   held. A wire that never answered leaves the chat row for the next open, as
   before. Every durable tavla save pings `conversations` to the room's members
-  **but the write's author** (`conversation::manager::save_conversation` →
+  **but the write's author, and but a member whose own seen already covers the
+  newest word** (`conversation::manager::save_conversation` →
   `common::push::subscribe`; `common/src/push.rs::news` drops the author, so a
   person's own device is never rung by their own hand), so the sentence a
   message earns is one the doorbell can now actually say — and the answer's
-  wake is not spent on the write before it.
+  wake is not spent on the write before it. A **read** is its own ring now: the
+  member's other devices are woken to withdraw, unless a wake for that room is
+  still waiting out its window, in which case it is cancelled instead
+  (`push::settle`).
 - **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
   so a peer's ping wakes local registrations — what makes a write at north reach a
   phone at south. But an op-log replay puts the same device record on every box, so

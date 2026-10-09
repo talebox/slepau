@@ -95,8 +95,12 @@ promptly and re-request 206 windows), and #7's redirect delivery.
     a message does wake this phone, and the wake now carries tavla's wire
     (`core::ALONE_STREAMS`) and composes the room's sentence; what this APK
     cannot prove is the bubble itself.
-  - The OS channel's bubble: one per kind, a second replacing the first, and
-    the channel's name where a person meets it in Settings.
+  - The OS channel's bubble: **one per room**, each under the room's own id
+    (`talebox-chat-<room>`), a later message in the same unread spell
+    re-texting the same bubble without a second buzz, and the channel's name
+    where a person meets it in Settings. Then read the room on the desktop and
+    watch the phone's bubble come down (the read rings this device through
+    `common::push::settle`) — the withdrawal a desk cannot show.
   - A click landing on the inbox — and on a **cold** start, where the tap is
     what launched the app and the webview may not be listening yet.
   - Battery over a week of family-normal traffic.

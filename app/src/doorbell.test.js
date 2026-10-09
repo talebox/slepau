@@ -72,6 +72,40 @@ test("a bubble needs the permission asked for and the channel named", () => {
 	}
 })
 
+test("a spell buzzes once and a read takes the bubble down", () => {
+	// Both decisions are the core's — `notify::Item::alert` is false for every
+	// message after a room's spell's first, and `notify::Notice::clearing` is a
+	// row with no title whose whole message is the id. Kotlin spends the two
+	// Android switches and decides nothing: a clear cancels, a non-alert row is
+	// delivered silently, so a later message re-texts the shade without a
+	// second sound — and a re-post after the member swiped it away is still
+	// silent, because `alert` is false and not because the shade remembered.
+	assert.ok(NOTICES.includes('optBoolean("clear"'), "a clear row is read")
+	assert.ok(NOTICES.includes(".cancel(id)"), "and its bubble comes down")
+	assert.ok(NOTICES.includes('optBoolean("alert"'), "alert is read")
+	assert.ok(NOTICES.includes("setSilent(true)"), "a silent re-post")
+	assert.ok(NOTICES.includes("setOnlyAlertOnce"), "and Android's once-only switch")
+	assert.ok(
+		NOTICES.includes("setOnlyAlertOnce(!alert)"),
+		"a share still buzzes every time; a room's later message does not",
+	)
+})
+
+test("a bubble's id comes from the core, one per room", () => {
+	// `notify::chat_id` names the chat row's bubbles `talebox-chat-<room>` — a
+	// stable id derived from the room and never a counter — so a second room's
+	// bubble cannot replace the first and any one can be cancelled alone. The
+	// Kotlin only hashes the string it is handed into the int Android wants.
+	assert.ok(
+		NOTICES.includes('row.optString("id", CHANNEL).hashCode()'),
+		"the id is the core's, hashed once",
+	)
+	assert.ok(
+		!/talebox-chat/.test(NOTICES),
+		"and Kotlin never builds one: a second vocabulary would drift the first week",
+	)
+})
+
 test("a tapped bubble lands on one of the shell's own paths", () => {
 	// The one string this app puts on an Intent and reads back: `Notices` sets
 	// it, `MainActivity.landed` spends it once, and the core emits it as

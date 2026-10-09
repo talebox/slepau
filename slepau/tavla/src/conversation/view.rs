@@ -1121,6 +1121,28 @@ pub fn unread(tree: &ConversationTree, seen: Option<&str>, member: &str) -> bool
 		.any(|&i| tree.nodes[i].author != member)
 }
 
+/// **Who a room's write is for**: the members who are not already caught up
+/// with it.
+///
+/// A member whose own watermark covers the newest word is dropped — their
+/// device would fetch and say nothing, so a wake is a buzz for nothing
+/// ([`unread`], the same rule the sidebar's dot reads). Everybody else is
+/// due, the box's own answer included: an answer nobody has read is exactly
+/// what a wake is for.
+///
+/// What the emitters ping with, so a room's change reaches the people it is
+/// news for and no further (`crate::socket::ping_room`,
+/// `conversation::manager::save_conversation`).
+pub fn due(owned: &Owned) -> Vec<String> {
+	owned
+		.room
+		.members
+		.iter()
+		.filter(|member| unread(&owned.tree, owned.seen_of(member), member))
+		.cloned()
+		.collect()
+}
+
 /// The newest message on the head path, as a row shows it: the last node the
 /// room reads that is a *message* — a person's line or an answer (tool
 /// results are parts of the answer above them, and a system node is nobody's
@@ -1789,6 +1811,32 @@ mod tests {
 		let mine = spoken(mine);
 		assert!(!unread(&mine, Some(key(0)), "anna"), "her own second line");
 		assert!(unread(&mine, Some(key(0)), "bo"), "but not to the room");
+	}
+
+	/// **Who a room's write is for** ([`due`]): the members who are not already
+	/// caught up with it. A member whose watermark covers the newest word is
+	/// dropped — their device would fetch and say nothing — and one who has
+	/// marked nothing is due, which is [`unread`]'s own reading of them.
+	#[test]
+	fn a_caught_up_member_is_not_due() {
+		let t = spoken(tree());
+		let head = t.nodes.last().unwrap().key.clone();
+
+		let held = owned(&t, &["anna", "bo"], &[("anna", &head)]);
+		assert_eq!(
+			due(&held),
+			vec!["bo".to_string()],
+			"only the member who has not read it is due"
+		);
+
+		// The same member caught up too: nothing left to tell.
+		let held = owned(&t, &["anna", "bo"], &[("anna", &head), ("bo", &head)]);
+		assert!(due(&held).is_empty(), "a room nobody has missed is quiet");
+
+		// A member's own words never make them due; the room is what is left
+		// (`docs/tavla.md` §5).
+		let held = owned(&t, &["anna", "bo"], &[("bo", &head)]);
+		assert_eq!(due(&held), vec!["anna".to_string()]);
 	}
 
 	/// **A preview says what a person reads**, not the markdown that drew it:

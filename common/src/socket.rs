@@ -62,6 +62,19 @@ pub struct ResourceMessage {
 	/// nothing is resolved, arms no wake at all, which is what keeps the
 	/// answer's own wake from being held behind it.
 	pub author: Option<String>,
+	/// **Who the change is *not* news for, beside the author.**
+	///
+	/// A room's ping has two audiences, and [`Self::users`] is the wider one:
+	/// every live socket the change must reach, because a view that never
+	/// fetches never settles (`docs/tavla.md` §2). This is the smaller one the
+	/// wake serves — the members `conversation::view::due` leaves out, whose
+	/// own mark already covers the newest word. Their devices still hear the
+	/// ping, but `common::push::news` removes them before the wake resolves,
+	/// so a buzz is never for words already read (§5/§6).
+	///
+	/// Empty for every producer but a room's own ping: a message with no
+	/// `caught_up` wakes everyone it names but the author, exactly as before.
+	pub caught_up: HashSet<String>,
 	/// If this is Some, sockets that have contained users will close.
 	pub close_for_users: Option<HashSet<String>>,
 	/// Close every session on this channel, whoever is holding it.
@@ -93,6 +106,7 @@ impl Default for ResourceMessage {
 			id: resource_id_next(),
 			users: Default::default(),
 			author: Default::default(),
+			caught_up: Default::default(),
 			message: Default::default(),
 			close_for_users: Default::default(),
 			close_all: false,

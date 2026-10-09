@@ -40,7 +40,7 @@ chat row's own **watermark** where a live cache cannot serve (the chat row,
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, every member of the room **but the write's author**, and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | **saying it** — one bubble per room, under the room's own id; a later message in the spell updates it silently; **reading it** takes the bubble down everywhere (the watermark is forgotten, the node rings the member's other devices so each withdraws its own) |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, a **socket ping for every member** of the room (the writer's own devices and a caught-up member included, or a ghost never dies and a second tab never moves), and a **wake for the room but the write's author** and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | **saying it** — one bubble per room, under the room's own id; a later message in the spell updates it silently; **reading it** takes the bubble down everywhere (the watermark is forgotten, the node rings the member's other devices so each withdraws its own) |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set, keyed by the version **and the week** — once a week while the build is behind (`notify::REMIND_EVERY`) |
@@ -121,7 +121,8 @@ binary send identically:
   to ring it. Any other pending wake is left alone, and an endpoint with no
   pending wake for the room is rung — a bubble that went up before the read has
   to come down. Half of the owner's rule; the other half is `view::due`, which
-  leaves a member who has already read out of a *write's* audience at the emitter
+  leaves a member who has already read out of a *write's* wake at the emitter
+  — the socket ping still names them, carried as `caught_up`
   (`slepau/tavla/src/socket.rs::ping_room`).
 - **The window is the reader's grace.** The client's own seen mark is debounced
   about a second (`web/apps/tavla/lib/read.js::MARK_DELAY`) and the pusher dials
@@ -430,7 +431,7 @@ stays one.
 
 | Layer | What | Where |
 |---|---|---|
-| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble), its **record** (group, room, who, the tail's bounds, the silent update's newest line), and **a withdrawal on the device's own look** however the rise is hushed; the app: **a reply composed here** (the room's message door and the two-field body), **its answer's three-way fork** (2xx landed / 408–409–5xx retry / the rest final), **the outbox round-tripping, deduped by `client_id` and gone with its file**, and **a reply refused with a reason and no dial** for an empty text or an id that names no room | each crate |
+| Unit (seconds) | pusher: audience resolution from a fixture `push.json`, `@supers`/`@admins` filtering, the trailing collapse (a burst is one wake; a second write is not swallowed), the author dropping out of the audience, **a read settling a wake still waiting for its room** and **the window outlasting the client's mark delay**, **tavla's `view::due` leaving a caught-up member out of the wake while the socket ping still reaches them**, **the POST has no body** (a recording endpoint asserts `content-length: 0`); auth: enrollment round-trips `push`, `push.json` written, capped with devices; client: told-set once-per-thing, rise-only, coalescing, in-front suppression, the walk's diff, the shell paths pinned to `island_prefix`, and the chat row's **watermark** (a stamp not announced is news, a read forgets it and withdraws the room's bubble), its **record** (group, room, who, the tail's bounds, the silent update's newest line), and **a withdrawal on the device's own look** however the rise is hushed; the app: **a reply composed here** (the room's message door and the two-field body), **its answer's three-way fork** (2xx landed / 408–409–5xx retry / the rest final), **the outbox round-tripping, deduped by `client_id` and gone with its file**, and **a reply refused with a reason and no dial** for an empty text or an id that names no room | each crate |
 | `tests/it` (seconds per suite) | a booking wakes a local endpoint listener as `@supers` and an approve clears the joins view; a safety transition wakes once, holding red wakes zero more | `slepau/talebox/tests/it/` |
 | Headless lane (`test app`, minutes) | Anna shares → John's `app_headless` prints one `notice` and a re-edit prints none; a stale-base write → `conflict` notice; resolving zeroes `views/conflicts` with no further notice | `web/e2e/shell.test.js` |
 | Device checklist (nothing provable at a desk) | UP registration against a real ntfy; a wake with the app killed; the OS channel's bubble; a click landing on the inbox; **a `MessagingStyle` expansion, the group compression and an update standing apart; a silent update's new line; a picture on the lock screen through the FileProvider URI**; **a `Mark as read` tap taking this device's bubble down and the room's dot clearing everywhere, with the app killed**; **a `Reply` typed into a bubble landing in the room as the member** (in the shade, `FLAG_MUTABLE` intact, the bubble standing — a reply is not a read), with the app killed; **a reply typed with no signal landing on the next `Online`**; and a reply that could not even be queued showing its follow-up bubble**; battery over a week of family-normal traffic | `app/TO_FIX.md` list |
@@ -469,13 +470,15 @@ stays one.
   waits for its `Online` inside the wake's own patience. That is one extra
   connection for the length of a wake, dropped with the rest — still no socket
   held. A wire that never answered leaves the chat row for the next open, as
-  before. Every durable tavla save pings `conversations` to the room's members
+  before. Every durable tavla save pings `conversations` to **every member's
+  socket** — the writer's own device included, so the view that settles its
+  ghost is fetched — and the wake is the smaller audience
   **but the write's author, and but a member whose own seen already covers the
   newest word** (`conversation::manager::save_conversation` →
-  `common::push::subscribe`; `common/src/push.rs::news` drops the author, so a
-  person's own device is never rung by their own hand), so the sentence a
-  message earns is one the doorbell can now actually say — and the answer's
-  wake is not spent on the write before it. A **read** is its own ring now: the
+  `common::push::subscribe`; `common/src/push.rs::news` drops the author and the
+  caught-up, so a person's own device is never rung by their own hand), so the
+  sentence a message earns is one the doorbell can now actually say — and the
+  answer's wake is not spent on the write before it. A **read** is its own ring now: the
   member's other devices are woken to withdraw, unless a wake for that room is
   still waiting out its window, in which case it is cancelled instead
   (`push::settle`).

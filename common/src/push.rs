@@ -570,6 +570,13 @@ async fn deliver(rows: Vec<Registration>, audience: &Audience) -> usize {
 /// that endpoint, so the answer the write was waiting on is not held behind
 /// the write before it.
 ///
+/// **And so does a member already caught up**
+/// ([`crate::socket::ResourceMessage::caught_up`]): their device hears the
+/// ping on the socket, so their view settles, but a wake for words they have
+/// already read could only say nothing (`view::due`, §5/§6). Subtracting them
+/// here is what lets the socket leg carry every member while the wake stays
+/// the smaller audience it always was.
+///
 /// Public so a service's emit boundary can pin it: chunk's
 /// `socket::tests::a_persons_write_names_its_author` drives this over the
 /// very [`crate::socket::ResourceMessage`] its door puts on the wire, so the
@@ -579,6 +586,9 @@ pub fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
 	let mut users = message.users.clone()?;
 	if let Some(author) = message.author.as_deref() {
 		users.remove(author);
+	}
+	for member in &message.caught_up {
+		users.remove(member);
 	}
 	(!users.is_empty()).then_some(Audience::Users(users))
 }
@@ -1130,6 +1140,41 @@ mod tests {
 			news(&ping).is_none(),
 			"a room that is only the writer has nobody else to tell"
 		);
+	}
+
+	/// **A member already caught up is left out of the wake beside the author**
+	/// (`docs/tavla.md` §5/§6). A room ping reaches every live socket — the
+	/// writer's own device and the member who has read it included, so their
+	/// views settle — but `caught_up` marks the ones `view::due` left out, and
+	/// the pusher subtracts them here, beside [`ResourceMessage::author`]. When
+	/// the writer and the caught-up member are the whole room, nobody is left
+	/// to wake; when somebody else is behind, the wake is exactly them.
+	#[test]
+	fn a_caught_up_member_is_left_out_of_the_wake_beside_the_author() {
+		// anna wrote it, bo has read it: the room is on the wire, the wake is
+		// nobody.
+		let room: HashSet<String> = ["anna", "bo"].map(str::to_string).into();
+		let mut ping = crate::socket::ResourceMessage::from(("conversations", room));
+		ping.author = Some("anna".into());
+		ping.caught_up = HashSet::from(["bo".to_string()]);
+		assert!(
+			news(&ping).is_none(),
+			"every member left is the writer or already caught up"
+		);
+
+		// cy is behind: the wake is the room that is not caught up.
+		let room: HashSet<String> = ["anna", "bo", "cy"].map(str::to_string).into();
+		let mut ping = crate::socket::ResourceMessage::from(("conversations", room));
+		ping.author = Some("anna".into());
+		ping.caught_up = HashSet::from(["bo".to_string()]);
+		match news(&ping) {
+			Some(Audience::Users(users)) => assert_eq!(
+				users,
+				HashSet::from(["cy".to_string()]),
+				"the caught-up member stays off the wake"
+			),
+			other => panic!("somebody behind is news: {other:?}"),
+		}
 	}
 
 	/// **The box's answer is the wake this feature exists for.** Its author is

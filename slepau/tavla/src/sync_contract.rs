@@ -995,6 +995,88 @@ async fn a_rooms_message_lands_while_the_box_answers_and_is_never_hidden() {
 	}
 }
 
+/// **The writer's own socket hears their own write** — the ghost's death,
+/// and the regression a room ping's `due` filter introduced.
+///
+/// A desk tab's optimistic bubble dies only when a view with `seq` at or
+/// past its receipt arrives (`web/apps/tavla/lib/sync.js`); a tab that is
+/// never pinged for its own message never fetches that view, so the bubble
+/// stands until a reload. A room's change reaches **every** member's socket
+/// (`docs/tavla.md` §2), and the wake is the smaller audience that skips the
+/// already-caught-up (§6). A one-person room with the writer caught up is
+/// both: on the wire, and off the wake.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_writers_own_socket_hears_their_plain_save() {
+	let mut ping_rx = pings();
+	let id = conversation::u32_to_proquint(0x5EED_0011);
+	conversation::delete_conversation(None, USER, &id).ok();
+	let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
+	drop(tx);
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx])));
+	let mut app = rig(bodies, Arc::new(Semaphore::new(0))).await;
+	let dir = common::test_env::TmpDir::new("tavla_sync", "writer_hears_self");
+	let spine: LockedAtomic<Arc<conversation::spine::Spine>> = Arc::new(RwLock::new(
+		Arc::new(conversation::spine::boot_at(&dir.join("tavla.spine.redb"))),
+	));
+	app.writer = Some(conversation::spine::Writer::new(
+		spine.clone(),
+		"box".into(),
+	));
+
+	// One person, a room of one: their first line, so the next one is their
+	// own write from a device that is already up to date.
+	let mut room = conversation::ConversationTree::new(id.clone(), Default::default());
+	let first = room.add_node(None, Message::user("the first word"));
+	room.nodes[first].author = USER.to_string();
+	room.set_head(Some(first));
+	room.metrics.members = Some(vec![USER.to_string()]);
+	room.metrics.assistant = Some(true);
+	conversation::save_conversation(app.writer.as_ref(), USER, &mut room).unwrap();
+	drain(&mut ping_rx);
+
+	let body: ends::MessageBody =
+		serde_json::from_value(json!({ "text": "mine, and mine to see" })).unwrap();
+	let response = ends::post_message(
+		State(app.clone()),
+		Extension(claims()),
+		Path(id.clone()),
+		Json(body),
+	)
+	.await;
+	assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+	let transcript = format!("conversations/{id}");
+	let mut heard = None;
+	for _ in 0..200 {
+		while let Ok(m) = ping_rx.try_recv() {
+			if m.message.resource == transcript {
+				heard = Some(m);
+			}
+		}
+		if heard.is_some() {
+			break;
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	let heard = heard.expect("the writer's own socket is told their write landed");
+	assert_eq!(
+		heard.users.unwrap(),
+		std::collections::HashSet::from([USER.to_string()]),
+		"the writer is on the wire: the view that kills the ghost rides this ping"
+	);
+	assert_eq!(
+		heard.author.as_deref(),
+		Some(USER),
+		"and the wake knows whose hand it was"
+	);
+	assert_eq!(
+		heard.caught_up,
+		std::collections::HashSet::from([USER.to_string()]),
+		"the hand that wrote it is caught up: the socket leg reaches them, the wake does not"
+	);
+	conversation::delete_conversation(None, USER, &id).ok();
+}
+
 /// **Why `seq` steps by two on a plain save** (`docs/tavla_sync.md`, Send —
 /// the human's "increments of 2"): the save commits two facts — the message
 /// (`Op::MessageAdded`) and the head register that names it (`Op::HeadMoved`)

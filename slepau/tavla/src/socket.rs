@@ -90,8 +90,11 @@ pub fn set_sender(tx: ResourceSender) { SENDER.set(tx).ok(); }
 /// pusher removes before it wakes anybody (`common::push::news`), so a device
 /// is never rung for its own user's write. `None` for a ping that is nobody's
 /// write in particular: a nudge, a peer's relay.
+///
+/// Nobody here is [`ping_users`]'s caught-up set: a ping that names one
+/// person means them, and this one has no room's watermark to ask.
 pub fn ping(user: &str, resource: &str, author: Option<&str>) {
-	ping_users([user], resource, author);
+	ping_users([user], resource, author, []);
 }
 
 /// [`ping`] for a set of people in one message — a room's members, or a
@@ -103,10 +106,18 @@ pub fn ping(user: &str, resource: &str, author: Option<&str>) {
 /// here is what keeps the writer's own ping from holding up the wake the
 /// *next* one — the answer — needs (`common::push::news`). `None` when the
 /// caller means nobody.
+///
+/// `caught_up` is the second audience a room's change needs
+/// ([`common::socket::ResourceMessage::caught_up`]): the named members whose
+/// own mark already covers the newest word, on the wire so their views settle
+/// but off the wake the pusher arms (`view::due`'s complement,
+/// `view::caught_up`). Empty — every named device is news — for a ping that is
+/// a nudge or a member's own devices.
 pub fn ping_users<'a>(
 	users: impl IntoIterator<Item = &'a str>,
 	resource: &str,
 	author: Option<&str>,
+	caught_up: impl IntoIterator<Item = &'a str>,
 ) {
 	if let Some(tx) = SENDER.get() {
 		let users: HashSet<String> = users.into_iter().map(str::to_string).collect();
@@ -115,19 +126,25 @@ pub fn ping_users<'a>(
 		}
 		let mut message = ResourceMessage::from((resource, users));
 		message.author = author.map(str::to_string);
+		message.caught_up = caught_up.into_iter().map(str::to_string).collect();
 		tx.send(message).ok();
 	}
 }
 
-/// Ping **every member of `conversation`'s room who is not already caught
-/// up** — the people a durable change is news for, and only them
-/// (`docs/tavla.md` §2/§6). The room comes from the log this box writes to,
-/// and so does every member's watermark: a member whose own mark already
-/// covers the newest word is dropped ([`view::due`]), because their device
-/// would fetch and say nothing. A box without one, or a conversation it does
-/// not hold, falls back to `fallback` alone (the person whose device is
-/// asking). `author` is who wrote the change, so the pusher leaves their own
-/// devices alone (`socket::ping_users`).
+/// Ping **every member of `conversation`'s room** — a live stream must be told
+/// whenever the room changed, and a save can change it without a new authored
+/// node (a rename, a membership change), so the writer's own devices and a
+/// member who is already caught up hear it like anybody else
+/// (`docs/tavla.md` §2). The wake is the smaller audience: the members
+/// [`view::due`] says are behind are the ones the pusher rings, and everybody
+/// else is named in `caught_up` for it to skip (§6).
+///
+/// The room and every watermark come from the log this box writes to; a box
+/// without one, or a conversation it does not hold, has no watermark to ask,
+/// so `fallback` alone is named and nobody is caught up (the safe direction for
+/// a wake is *more* unread, never less — §5). `author` is who wrote the change,
+/// so the pusher leaves their own devices out of the wake
+/// (`socket::ping_users`).
 pub fn ping_room(
 	writer: Option<&crate::conversation::spine::Writer>,
 	conversation: &str,
@@ -139,14 +156,20 @@ pub fn ping_room(
 		return ping(fallback, resource, author);
 	};
 	let guard = writer.spine.rlock();
-	let members = guard
-		.fold()
-		.conversations
-		.get(conversation)
-		.map(view::due)
-		.unwrap_or_else(|| vec![fallback.to_string()]);
+	let (members, caught_up) = match guard.fold().conversations.get(conversation) {
+		Some(owned) => (
+			owned.room.members.iter().cloned().collect::<Vec<String>>(),
+			view::caught_up(owned),
+		),
+		None => (vec![fallback.to_string()], Vec::new()),
+	};
 	drop(guard);
-	ping_users(members.iter().map(String::as_str), resource, author);
+	ping_users(
+		members.iter().map(String::as_str),
+		resource,
+		author,
+		caught_up.iter().map(String::as_str),
+	);
 }
 
 /// The socket options tavla's `/stream` runs with: plain text, no pool
@@ -769,6 +792,24 @@ mod tests {
 		common::test_env::own_home();
 		std::fs::remove_dir_all(crate::config::data_dir().join("conversations").join(user))
 			.ok();
+	}
+
+	/// The next ping for `resource` on the process-wide channel, or a panic. A
+	/// sibling test's ping lands on the same sender (`crate::sync_contract::pings`),
+	/// so the resource under test is what tells them apart.
+	fn wait_room(
+		rx: &mut tokio::sync::broadcast::Receiver<ResourceMessage>,
+		resource: &str,
+	) -> ResourceMessage {
+		for _ in 0..200 {
+			while let Ok(m) = rx.try_recv() {
+				if m.message.resource == resource {
+					return m;
+				}
+			}
+			std::thread::sleep(std::time::Duration::from_millis(5));
+		}
+		panic!("no ping for {resource}");
 	}
 
 	/// The words of a page, in order.
@@ -1521,13 +1562,15 @@ mod tests {
 		sweep(user);
 	}
 
-	/// **A room's ping is for the members who have not read it** (`view::due`).
-	/// The audience comes off the log — the room and every watermark in it — so
-	/// the member whose mark covers the newest word is left out, and only them:
-	/// their device would fetch and say nothing. The ping channel is the pin,
-	/// because the names on the wire are the whole answer.
+	/// **A room's ping is for every member; the wake is for the ones behind**
+	/// (`docs/tavla.md` §2/§6). The audience on the wire is the room itself —
+	/// the writer's own device and a caught-up member alike must fetch, or a
+	/// ghost never dies and a second tab never moves — and `caught_up` names the
+	/// members [`view::due`] left out, the ones `common::push::news` drops before
+	/// the wake resolves. The ping channel is the pin, because the names on the
+	/// wire are the whole answer.
 	#[test]
-	fn a_room_ping_leaves_a_caught_up_member_out() {
+	fn a_room_ping_is_for_every_member_and_names_the_caught_up() {
 		common::test_env::own_home();
 		let user = "socket_due_anna";
 		let other = "socket_due_bo";
@@ -1553,38 +1596,37 @@ mod tests {
 		assert!(spine::mark_seen(Some(&writer), user, &id, &head).unwrap());
 		while rx.try_recv().is_ok() {}
 
+		// The writer has read their own line: their socket still hears the save,
+		// and their wake is the one that is skipped.
 		ping_room(Some(&writer), &id, user, &room, Some("box"));
-		let mut heard = None;
-		for _ in 0..200 {
-			while let Ok(m) = rx.try_recv() {
-				if m.message.resource == room {
-					heard = Some(m);
-				}
-			}
-			if heard.is_some() {
-				break;
-			}
-			std::thread::sleep(std::time::Duration::from_millis(5));
-		}
-		let mut heard = heard.expect("the room hears the ping");
+		let mut heard = wait_room(&mut rx, &room);
 		assert_eq!(
 			heard.users.take().unwrap(),
-			HashSet::from([other.to_string()]),
-			"the member who has read it is not pinged for it"
+			HashSet::from([user.to_string(), other.to_string()]),
+			"every member is on the wire"
+		);
+		assert_eq!(
+			heard.caught_up,
+			HashSet::from([user.to_string()]),
+			"and the member who has read it is named for the wake to skip"
 		);
 
-		// Both caught up: the ping names nobody, so none goes out at all.
+		// Both caught up: the socket ping still goes out for both, and both are
+		// caught up — so the wake resolves to nobody, but the leg runs on.
 		assert!(spine::mark_seen(Some(&writer), other, &id, &head).unwrap());
-		while let Ok(m) = rx.try_recv() {
-			assert_ne!(
-				m.message.resource, room,
-				"a room with nobody left to tell is not pinged"
-			);
-		}
+		while rx.try_recv().is_ok() {}
 		ping_room(Some(&writer), &id, user, &room, Some("box"));
-		while let Ok(m) = rx.try_recv() {
-			assert_ne!(m.message.resource, room, "and the quiet one is not either");
-		}
+		let mut heard = wait_room(&mut rx, &room);
+		assert_eq!(
+			heard.users.take().unwrap(),
+			HashSet::from([user.to_string(), other.to_string()]),
+			"the socket leg never goes dark"
+		);
+		assert_eq!(
+			heard.caught_up,
+			HashSet::from([user.to_string(), other.to_string()]),
+			"and a room nobody is behind wakes nobody"
+		);
 		sweep(user);
 		sweep(other);
 	}

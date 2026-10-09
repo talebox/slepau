@@ -2066,14 +2066,16 @@ mod tests {
 	#[tokio::test]
 	async fn a_room_that_turned_unread_is_read_off_the_secondary_wire() {
 		let read =
-			r#"[{"id":"c","title":"the kitchen","unread":false,"members":["me","Anna"]}]"#;
-		let now = r#"[{"id":"c","title":"the kitchen","unread":true,"members":["me","Anna"],
+			r#"[{"id":"c","title":"the kitchen","unread":false,"updated":1,
+			    "members":["me","Anna"]}]"#;
+		let now = r#"[{"id":"c","title":"the kitchen","unread":true,"updated":2,
+		    "members":["me","Anna"],
 		    "last":{"author":"anna","name":"Anna","preview":"…","at":1}}]"#;
 		let (port, _box) = answering_box(now);
 		let shell = shell("chat_wire");
 		let notify = crate::notify::Notify::new(Box::new(crate::notify::Quiet));
-		// This device has looked before, and the room was a dot then.
-		assert!(notify.chat_look(read).is_empty());
+		// A room the sidebar calls read is never a rise.
+		assert!(notify.chat_look(read).risen.is_empty());
 		// A ping's own walk got there first: the cache already holds the rise.
 		shell.cache_set_from_node_for(TAVLA_STREAM, "conversations", now);
 		let addr = format!("http://127.0.0.1:{port}");
@@ -2093,12 +2095,12 @@ mod tests {
 				Ok(None) | Err(_) => panic!("the secondary wire never came online"),
 			}
 		}
-		let items = crate::notify::chat_items(&Arc::new(shell), &notify).await;
-		assert_eq!(items.len(), 1, "the read answered, not Vec::new()");
-		assert_eq!(items[0].key, "c");
-		assert_eq!(items[0].what, "the kitchen");
-		assert_eq!(items[0].who.as_deref(), Some("Anna"));
-		assert!(!items[0].by_box, "a person wrote, not the box");
+		let rooms = crate::notify::chat_items(&Arc::new(shell), &notify).await;
+		assert_eq!(rooms.risen.len(), 1, "the read answered, not Rooms::default()");
+		assert_eq!(rooms.risen[0].key, "c:2");
+		assert_eq!(rooms.risen[0].what, "the kitchen");
+		assert_eq!(rooms.risen[0].who.as_deref(), Some("Anna"));
+		assert!(!rooms.risen[0].by_box, "a person wrote, not the box");
 	}
 
 	/// **A warm look waits for the wire it is about to read.** The app is alive
@@ -2110,15 +2112,17 @@ mod tests {
 	/// only succeed if the wake waited for the wire.
 	#[tokio::test]
 	async fn a_warm_look_waits_for_the_wire_it_reads() {
-		let read = r#"[{"id":"c","title":"Hi there","unread":false,"members":["me","milo"]}]"#;
-		let now = r#"[{"id":"c","title":"Hi there","unread":true,"members":["me","milo"],
+		let read = r#"[{"id":"c","title":"Hi there","unread":false,"updated":1,
+		    "members":["me","milo"]}]"#;
+		let now = r#"[{"id":"c","title":"Hi there","unread":true,"updated":2,
+		    "members":["me","milo"],
 		    "last":{"author":"milo","name":"milo","preview":"…","at":1}}]"#;
 		// The wire is not up yet: the box takes its time before it answers.
 		let (port, _box) = answering_box_after(now, Duration::from_millis(300));
 		let shell = shell("warm_wire");
 		let notify = crate::notify::Notify::new(Box::new(crate::notify::Quiet));
-		// This device has looked before, so the rise is news this time.
-		assert!(notify.chat_look(read).is_empty());
+		// A room the sidebar calls read is never a rise.
+		assert!(notify.chat_look(read).risen.is_empty());
 		// A core is up: this is a warm process (`wake::once`'s own branch), told
 		// by a handle nobody reads here.
 		let core_dir = std::env::temp_dir()
@@ -2141,9 +2145,9 @@ mod tests {
 		// The wake: warm, and it must wait for the wire its look reads.
 		assert!(shell.start_alone(Duration::from_secs(5)).await);
 		let items = crate::notify::chat_items(&Arc::new(shell), &notify).await;
-		assert_eq!(items.len(), 1, "the read answered, not Vec::new()");
-		assert_eq!(items[0].key, "c");
-		assert_eq!(items[0].who.as_deref(), Some("milo"));
+		assert_eq!(items.risen.len(), 1, "the read answered, not Rooms::default()");
+		assert_eq!(items.risen[0].key, "c:2");
+		assert_eq!(items.risen[0].who.as_deref(), Some("milo"));
 	}
 
 	#[test]

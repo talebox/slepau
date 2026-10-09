@@ -73,19 +73,37 @@ object Notices {
   }
 
   private fun say(context: Context, row: JSONObject): Boolean {
+    // One stable id per bubble, and it comes from the core: one per kind
+    // (`notify::Kind::id`), and **one per room for the chat row**
+    // (`notify::chat_id`) so a second room's bubble never replaces the first
+    // and each can be taken down alone. Hashing it to the int Android wants is
+    // the only thing left for the platform to decide.
+    val id = row.optString("id", CHANNEL).hashCode()
+    // **A bubble coming down** (`notify::Notice::clearing`): the room is read,
+    // everywhere, so the id is the whole message — no title, nothing to click.
+    // A cancellation is not a bubble, but it is the delivery this row asked
+    // for, so it counts.
+    if (row.optBoolean("clear", false)) {
+      NotificationManagerCompat.from(context).cancel(id)
+      return true
+    }
     val title = row.optString("title")
     if (title.isEmpty()) return false
     val body = if (row.isNull("body")) null else row.optString("body")
-    // One stable id per kind, so a second bubble **replaces** the first
-    // instead of stacking behind it — the same rule `notify::Kind::id`
-    // keeps on the desktop, and half of the whole budget.
-    val id = row.optString("id", CHANNEL).hashCode()
     val bubble = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.ic_notice)
       .setContentTitle(title)
       .setAutoCancel(true)
       .setCategory(NotificationCompat.CATEGORY_SOCIAL)
       .setContentIntent(tap(context, row.optString("path"), id))
+    // **Buzz once per unread spell** (`notify::Item::alert`): only the spell's
+    // first bubble makes a sound. A later message in the same spell — and a
+    // re-post after the member swiped it away, which the shade must still
+    // show — is delivered **silently**; `setOnlyAlertOnce` is the belt under
+    // that, so even an update the member never touched does not sound twice.
+    val alert = row.optBoolean("alert", true)
+    bubble.setOnlyAlertOnce(!alert)
+    if (!alert) bubble.setSilent(true)
     if (!body.isNullOrEmpty()) bubble.setContentText(body)
     return try {
       NotificationManagerCompat.from(context).notify(id, bubble.build())

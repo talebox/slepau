@@ -14,22 +14,24 @@
 //! "update available" are informational — nothing a person does makes them go
 //! away — so those two keep a told-set, device-local, beside the journal. A
 //! room that turned unread is answerable *and* remembering: the member's own
-//! watermark clears its dot, and the row still keeps a memory of the rooms it
-//! has announced ([`Notify::chat_look`]) — because the mirror cache is the
+//! watermark clears its dot, and the row keeps a watermark of its own —
+//! `chats:<room>:<updated>`, the newest `Summary::updated` this device has
+//! announced ([`Notify::chat_look`]) — because the mirror cache is the
 //! *process's* knowledge, and a live process walks it in milliseconds, so a
 //! row that read its rise off the cache would never say the one thing it
 //! exists to say.
 //!
 //! The budget is the rest of the file: coalesce two seconds per kind, one
-//! stable id per kind so a second bubble replaces the first, in front means
-//! quiet, signed out says nothing, and **failures say nothing, ever**. A
-//! "couldn't check" bubble is noise about our own plumbing.
+//! stable id per kind so a second bubble replaces the first — **and one id per
+//! room for the chat row**, so each room's bubble stands and falls alone — in
+//! front means quiet, signed out says nothing, and **failures say nothing,
+//! ever**. A "couldn't check" bubble is noise about our own plumbing.
 //!
 //! **Chats arrive on a carried wire** (docs/tavla.md §6): tavla's views ride
 //! the secondary connection (`core::TAVLA_STREAM`), so the projection reads
-//! them where they are cached instead of the primary's cache — and a device
-//! that has never looked at a sidebar bubbles nothing at all (§5's fifty-chat
-//! case).
+//! them where they are cached instead of the primary's cache — and a room
+//! bubbles when its row is unread at a timestamp this device has not announced
+//! (§5's watermark; the fifty-chat case was never a storm, only a lie).
 
 use std::{
 	collections::{HashMap, HashSet},
@@ -137,9 +139,11 @@ pub enum Kind {
 	Conflict,
 	Update,
 	/// **A room turned unread** (`docs/tavla.md` §6): tavla, every member of
-	/// the room. Answerable like a conflict — the watermark clears it — and it
-	/// still keeps a memory of its own ([`Notify::chat_look`]): "the process
-	/// knows" and "the member has been told" are two different things.
+	/// the room the write's author and the already-caught-up leave out. It is
+	/// **one bubble per room** under the room's own id ([`chat_id`]), and it
+	/// keeps a watermark of its own ([`Notify::chat_look`]): "the process
+	/// knows" and "the member has been told at this stamp" are two different
+	/// things.
 	Chats,
 }
 
@@ -160,6 +164,10 @@ impl Kind {
 	/// the replacement itself rides the service's own id (see
 	/// [`Native`]); this is the name the record carries, and what
 	/// `test app` matches a notice by.
+	///
+	/// **The chat row does not use this.** It is one bubble per room, so its
+	/// id is the room's own ([`chat_id`]) and this arm is never a bubble's
+	/// name — kept because a kind is still one word in the record.
 	pub fn id(self) -> &'static str {
 		match self {
 			Kind::Shared => "talebox-shared",
@@ -173,8 +181,9 @@ impl Kind {
 	/// copy: that one clears by being resolved, on every device at once, so
 	/// its view is its own seen-state and a told-set could only swallow the
 	/// second copy of a note. The chat row is the other shape — it answers to
-	/// the watermark *and* remembers, because the rise it announces is one the
-	/// mirror cannot be trusted to have missed ([`Notify::chat_look`]).
+	/// the member's watermark *and* remembers its own, because the rise it
+	/// announces is one the mirror cannot be trusted to have missed
+	/// ([`Notify::chat_look`]).
 	pub fn keeps_told(self) -> bool { !matches!(self, Kind::Conflict) }
 
 	/// Where a click lands when the sentence is about several things: a
@@ -192,7 +201,9 @@ impl Kind {
 /// One thing worth saying, before the voice gets hold of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
-	/// What the told-set remembers it by — a note id, a version, a room.
+	/// What the told-set remembers it by — a note id, a version, and for a
+	/// room **the room and the `updated` it announced** (`<room>:<updated>`),
+	/// because a room's memory is a watermark rather than a set ([`Told`]).
 	pub key: String,
 	/// The note's title, the version, or the room — never an id.
 	pub what: String,
@@ -213,22 +224,51 @@ pub struct Item {
 	/// room row says `milo said something.` and never names it (§6). True for
 	/// every row but a chat; a thing is always named by its `what`.
 	pub named: bool,
+	/// **May this bubble buzz?** False for a room's later message in the same
+	/// unread spell: the text changes and the shade shows it, and nothing
+	/// alerts a second time (§6). True for a room's first message in a spell,
+	/// and for every other row.
+	pub alert: bool,
 }
 
 /// A composed sentence, on its way to whoever delivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
 	pub kind: Kind,
+	/// **The bubble's own name.** One stable id per kind for the rows that
+	/// are one bubble ([`Kind::id`]) — but the chat row is **one bubble per
+	/// room**, named `Kind::Chats` + the room ([`chat_id`]), so a second
+	/// room's bubble never replaces the first and any one room's can be taken
+	/// down alone. Stable across restarts.
+	pub id: String,
 	pub title: String,
 	pub body: Option<String>,
 	pub path: String,
+	/// May this post make a sound ([`Item::alert`])? A room's later message
+	/// in an unread spell is delivered silently — the text updates, the shade
+	/// shows it, and nothing buzzes twice (§6).
+	pub alert: bool,
+	/// **A bubble coming down**, not a sentence: the room is read, everywhere,
+	/// and the delivery cancels [`Self::id`] (`Notices.kt`). `title` is empty
+	/// and there is nothing to click.
+	pub clear: bool,
 }
 
 /// The voice (docs/notifications.md, "The voice"): a title that is one
 /// sentence with a full stop, a body that is one more or nothing, and never
 /// an id or a byte count.
-fn compose(kind: Kind, items: &[Item]) -> Option<Notice> {
-	let first = items.first()?;
+///
+/// **One bubble per kind — but one per room for the chat row.** Every other
+/// row stands under one stable id ([`Kind::id`]), so a second share replaces
+/// the first. A room does not: each gets its own id ([`chat_id`]), and the
+/// notices come one per room.
+fn compose(kind: Kind, items: &[Item]) -> Vec<Notice> {
+	if kind == Kind::Chats {
+		return items.iter().map(chat_notice).collect();
+	}
+	let Some(first) = items.first() else {
+		return Vec::new();
+	};
 	let n = items.len();
 	let (title, body) = match (kind, n) {
 		(Kind::Shared, 1) => (
@@ -248,24 +288,8 @@ fn compose(kind: Kind, items: &[Item]) -> Option<Notice> {
 				.map(|who| format!("Yours and {who}'s, side by side.")),
 		),
 		(Kind::Conflict, n) => (format!("{n} notes came back as copies."), None),
-		// `Lyra finished in Groceries.` · `Anna wrote in the kitchen.` — the
-		// box's own last word, or a person's, and the room both happened in.
-		// **A room with no name is never named** (§6): its `title` is the first
-		// thing said (`conversation::view::title`), not a name the drawer shows,
-		// so the sentence says only that somebody spoke.
-		(Kind::Chats, 1) => (
-			match (first.named, &first.who, first.by_box) {
-				(true, Some(who), true) => format!("{who} finished in {}.", first.what),
-				(true, Some(who), false) => format!("{who} wrote in {}.", first.what),
-				// Nobody the view could name, but the room has a name: it is still
-				// worth naming, and "finished" would claim the box answered.
-				(true, None, _) => format!("Someone wrote in {}.", first.what),
-				(false, Some(who), _) => format!("{who} said something."),
-				(false, None, _) => "Someone said something.".to_owned(),
-			},
-			None,
-		),
-		(Kind::Chats, n) => (format!("{n} chats have new messages."), None),
+		// The chat row is handled above, one bubble per room.
+		(Kind::Chats, _) => unreachable!(),
 		(Kind::Update, _) => (
 			format!("Talebox {} is out.", first.what),
 			Some(format!("You're on {}.", env!("CARGO_PKG_VERSION"))),
@@ -276,15 +300,70 @@ fn compose(kind: Kind, items: &[Item]) -> Option<Notice> {
 	} else {
 		kind.many_path()
 	};
-	Some(Notice {
+	vec![Notice {
 		kind,
+		id: kind.id().to_owned(),
 		title,
 		body,
 		path,
-	})
+		alert: true,
+		clear: false,
+	}]
 }
 
+/// One room's bubble, from its row (`docs/tavla.md` §8): the room, who spoke
+/// last, and whether that was the box.
+///
+/// **A room with no name is never named** (§6): its `title` is the first
+/// thing said (`conversation::view::title`), not a name the drawer shows, so
+/// the sentence says only that somebody spoke.
+fn chat_notice(item: &Item) -> Notice {
+	let (title, body) = match (item.named, &item.who, item.by_box) {
+		(true, Some(who), true) => (format!("{who} finished in {}.", item.what), None),
+		(true, Some(who), false) => (format!("{who} wrote in {}.", item.what), None),
+		// Nobody the view could name, but the room has a name: it is still
+		// worth naming, and "finished" would claim the box answered.
+		(true, None, _) => (format!("Someone wrote in {}.", item.what), None),
+		(false, Some(who), _) => (format!("{who} said something."), None),
+		(false, None, _) => ("Someone said something.".to_owned(), None),
+	};
+	Notice {
+		kind: Kind::Chats,
+		id: chat_id(chat_room(&item.key)),
+		title,
+		body,
+		path: item.path.clone(),
+		alert: item.alert,
+		clear: false,
+	}
+}
+
+/// The room a chat row's told-set key names. A chat key carries the room
+/// **and** the `updated` it announced (`<room>:<updated>`, [`Told`]), so the
+/// room is the part before the stamp.
+fn chat_room(key: &str) -> &str { key.rsplit_once(':').map_or(key, |(room, _)| room) }
+
+/// **A room's bubble's own name**: `Kind::Chats` plus the room, stable across
+/// restarts, so a second room's bubble never replaces the first and one
+/// room's bubble can be taken down without touching the others (§6).
+fn chat_id(room: &str) -> String { format!("talebox-chat-{room}") }
+
 impl Notice {
+	/// **A bubble coming down**: the room is read, everywhere. No sentence —
+	/// the id is the whole message, and the delivery cancels it
+	/// (`Notices.kt::say`).
+	fn clearing(room: &str) -> Self {
+		Self {
+			kind: Kind::Chats,
+			id: chat_id(room),
+			title: String::new(),
+			body: None,
+			path: String::new(),
+			alert: false,
+			clear: true,
+		}
+	}
+
 	/// The line `app_headless` prints, and so what `test app` reads to
 	/// assert the budget. **The shape is the contract** — a lane matching
 	/// on these fields breaks silently if one moves, which is the worst way
@@ -293,10 +372,12 @@ impl Notice {
 		serde_json::json!({
 			"event": "notice",
 			"kind": self.kind.name(),
-			"id": self.kind.id(),
+			"id": self.id,
 			"title": self.title,
 			"body": self.body,
 			"path": self.path,
+			"alert": self.alert,
+			"clear": self.clear,
 		})
 	}
 }
@@ -350,11 +431,12 @@ pub trait Deliver: Send + Sync {
 #[cfg(desktop)]
 pub struct Native {
 	open: Open,
-	/// The bubble each kind last put up, by the id the service gave it.
+	/// The bubble each id last put up, by the id the service gave it.
 	/// Handing it back is what makes the second one *replace* the first
 	/// instead of stacking behind it — the ids are the server's own, so
-	/// nothing here can stomp another app's notification.
-	standing: Mutex<HashMap<Kind, u32>>,
+	/// nothing here can stomp another app's notification. Keyed by
+	/// [`Notice::id`], so the chat row's per-room bubbles stand apart.
+	standing: Mutex<HashMap<String, u32>>,
 }
 
 #[cfg(desktop)]
@@ -370,12 +452,25 @@ impl Native {
 #[cfg(desktop)]
 impl Deliver for Native {
 	fn deliver(&self, notice: &Notice) {
+		// **A bubble coming down.** The desktop's own service has no
+		// close-by-id — `notify-rust` closes through the handle a click is
+		// already waiting on — and a desktop bubble only ever stands while the
+		// window is behind something else, where reading never happens (`say`
+		// hushes in front). So a clear forgets the standing id, which is what
+		// makes the room's next bubble fresh, and says so at `debug` rather
+		// than claim a bubble it cannot take down. On a phone the OS channel
+		// owns this (`Notices.kt::say`).
+		if notice.clear {
+			self.standing.mlock().remove(&notice.id);
+			debug!("Nothing to close for {} here.", notice.id);
+			return;
+		}
 		let mut bubble = notify_rust::Notification::new();
 		bubble.appname("Talebox").summary(&notice.title);
 		if let Some(body) = &notice.body {
 			bubble.body(body);
 		}
-		if let Some(id) = self.standing.mlock().get(&notice.kind) {
+		if let Some(id) = self.standing.mlock().get(&notice.id) {
 			bubble.id(*id);
 		}
 		#[cfg(all(unix, not(target_os = "macos")))]
@@ -388,7 +483,7 @@ impl Deliver for Native {
 			// per bubble, and at most three ever stand at once.
 			match bubble.action("default", "Open").show() {
 				Ok(handle) => {
-					self.standing.mlock().insert(notice.kind, handle.id());
+					self.standing.mlock().insert(notice.id.clone(), handle.id());
 					let open = self.open.clone();
 					let path = notice.path.clone();
 					std::thread::spawn(move || {
@@ -453,17 +548,17 @@ impl Deliver for Quiet {
 
 // ── the told-set ───────────────────────────────────────────────────────
 
-/// The empty item under `chats` that spells **"this device has looked"** in
-/// the on-disk told-set ([`Told::open`], [`Told::save`]): a room id is never
-/// empty, so the empty one is free. In memory it is [`Told::looked`], a field
-/// out of the cap's reach; the file keeps the same one-list shape it always
-/// had. It is the seed `docs/tavla.md` §5's fifty-chat case turns on: a device
-/// that has never looked says nothing, and remembers every room it met.
-const LOOKED: &str = "";
-
 /// What this device has already said, per row that keeps one. Device-local
 /// by design: for events that are few and chosen that is acceptable, and
 /// arguably correct (docs/notifications.md, "Honest residue").
+///
+/// **The chat row's keys are a watermark, not a set** (`docs/tavla.md` §5/§6):
+/// `chats:<room>:<updated>` for each `Summary::updated` this device has
+/// announced. A room is news when the sidebar says it is unread at a
+/// timestamp this device has not announced — so a second message in a spell
+/// is a **silent update to the bubble already up** (the row's own text moves,
+/// [`Item::alert`] is false), the spell's first message is the one that
+/// buzzes, and nothing is ever silent because *another* device knew the room.
 #[derive(Default)]
 pub struct Told {
 	/// `families/<hex root>/notices.json`, or nowhere at all before a family
@@ -472,38 +567,19 @@ pub struct Told {
 	/// Oldest first, so the cap drops the right end.
 	said: Vec<String>,
 	seen: HashSet<String>,
-	/// Has this device looked at a sidebar at all? A **field**, not a key in
-	/// [`Self::said`]: the cap drops oldest-first, and the looked mark is taken
-	/// before any room, so as a key it would be the very first thing evicted —
-	/// after which [`Notify::chat_look`] would think it was looking for the
-	/// first time again, re-seed in silence and swallow a real rise. Persisted
-	/// as the empty item under `chats` ([`LOOKED`]), so the file keeps one shape
-	/// (`Self::save`, `Self::open`).
-	looked: bool,
 }
 
 impl Told {
 	/// Reads what's on disk. A file we can't read is an empty told-set —
 	/// which costs one repeated sentence, and never a note.
 	pub fn open(path: Option<PathBuf>) -> Self {
-		let mut said: Vec<String> = path
+		let said: Vec<String> = path
 			.as_ref()
 			.and_then(|p| std::fs::read_to_string(p).ok())
 			.and_then(|v| serde_json::from_str(&v).ok())
 			.unwrap_or_default();
-		// The looked mark rides the file as the empty item under `chats`, and
-		// is lifted out of the list here: it is a fact about this device, not a
-		// room, and the cap must never reach it.
-		let looked_at = key(Kind::Chats, LOOKED);
-		let looked = said.iter().any(|held| held == &looked_at);
-		said.retain(|held| held != &looked_at);
 		let seen = said.iter().cloned().collect();
-		Self {
-			path,
-			said,
-			seen,
-			looked,
-		}
+		Self { path, said, seen }
 	}
 
 	/// Marks `key` told. `true` the first time — which is also the only
@@ -522,36 +598,39 @@ impl Told {
 		true
 	}
 
-	/// Marks that this device has looked at a sidebar. `true` the first time —
-	/// which is also the only look that seeds in silence (`docs/tavla.md` §5).
-	/// Never touches [`Self::said`], so the cap can't evict it.
-	pub fn mark_looked(&mut self) -> bool {
-		let first = !self.looked;
-		self.looked = true;
-		first
+	/// **The chat row's watermark**: every room this device has announced, by
+	/// the newest `updated` it has said out loud. Read back out of
+	/// [`Self::said`]'s own `chats:<room>:<updated>` keys ([`Notify::chat_look`]).
+	fn chat_watermarks(&self) -> HashMap<String, u64> {
+		let mut marks: HashMap<String, u64> = HashMap::new();
+		for key in &self.said {
+			let Some(rest) = key.strip_prefix("chats:") else {
+				continue;
+			};
+			let Some((room, stamp)) = rest.rsplit_once(':') else {
+				continue;
+			};
+			let Ok(updated) = stamp.parse::<u64>() else {
+				continue;
+			};
+			let held = marks.entry(room.to_owned()).or_insert(updated);
+			*held = (*held).max(updated);
+		}
+		marks
 	}
 
-	/// Forgets `key`. `true` when it was there to forget — the other half of a
-	/// row that remembers for itself: the chat row drops a room the member has
-	/// read, so the next message there is news again.
-	pub fn forget(&mut self, key: &str) -> bool {
-		if !self.seen.remove(key) {
+	/// **Ends a room's unread spell.** Every announcement for it is forgotten,
+	/// so the next message there is news again — and buzzes, because the spell
+	/// has no first message left. `true` when there was one, which is also the
+	/// bubble this comes down.
+	fn forget_room(&mut self, room: &str) -> bool {
+		let prefix = format!("chats:{room}:");
+		if !self.said.iter().any(|key| key.starts_with(&prefix)) {
 			return false;
 		}
-		self.said.retain(|held| held != key);
+		self.said.retain(|key| !key.starts_with(&prefix));
+		self.seen.retain(|key| !key.starts_with(&prefix));
 		true
-	}
-
-	/// The `item`s this device holds under `kind` — a row that keeps its own
-	/// memory has to read it back, not just test one key at a time. The looked
-	/// mark is a field and never among them ([`Told::mark_looked`]).
-	pub fn keys(&self, kind: Kind) -> HashSet<String> {
-		let prefix = format!("{}:", kind.name());
-		self.said
-			.iter()
-			.filter_map(|key| key.strip_prefix(&prefix))
-			.map(str::to_owned)
-			.collect()
 	}
 
 	/// Best-effort, like everything else here.
@@ -560,13 +639,7 @@ impl Told {
 		if let Some(dir) = path.parent() {
 			std::fs::create_dir_all(dir).ok();
 		}
-		// The looked mark rides back out as the empty item under `chats`, so
-		// the file keeps one shape and an older reader still sees it.
-		let looked_at = key(Kind::Chats, LOOKED);
-		let mut rows: Vec<&str> = self.said.iter().map(String::as_str).collect();
-		if self.looked {
-			rows.push(&looked_at);
-		}
+		let rows: Vec<&str> = self.said.iter().map(String::as_str).collect();
 		if let Ok(text) = serde_json::to_string(&rows)
 			&& let Err(err) = std::fs::write(path, text)
 		{
@@ -603,57 +676,58 @@ impl Notify {
 	/// don't share a journal.
 	pub fn point_at(&self, path: Option<PathBuf>) { *self.told.mlock() = Told::open(path); }
 
-	/// **The chat row's look**: the sidebar the box just answered, through this
-	/// device's own memory of the rooms it has already announced.
+	/// **The chat row's look**: the sidebar the box just answered, read through
+	/// this device's own watermark per room.
 	///
-	/// The memory is the row's alone — the told-set's `chats` keys — and never
-	/// the mirror cache. A live app's own socket walks the mirror milliseconds
-	/// after a message, so the mirror's present *is* the rise a wake was rung
-	/// for: a row that read its knowledge off that cache could never say the one
-	/// thing it exists to say (docs/notifications.md, "The budget").
+	/// The memory is the row's alone — the told-set's `chats:<room>:<updated>`
+	/// keys ([`Told`]) — and never the mirror cache. A live app's own socket
+	/// walks the mirror milliseconds after a message, so the mirror's present
+	/// *is* the rise a wake was rung for: a row that read its knowledge off
+	/// that cache could never say the one thing it exists to say
+	/// (docs/notifications.md, "The budget").
 	///
-	/// Three things move here, and only here:
+	/// It is **read-only**. The memory moves where a bubble is taken up
+	/// (`offer`/`hush`) or taken down ([`Notify::withdraw`]) — never here,
+	/// because a look that says nothing (a phone's own ping,
+	/// [`SPEAKS_FOR_ITSELF`]) must leave the wake behind it its news, and a
+	/// phone that consumed the read rooms here would have nothing left to take
+	/// down.
 	///
-	/// - a room `now` no longer says unread — read, or gone from the sidebar —
-	///   is forgotten: reading is the reset button, and the next message there
-	///   is news again. A read always reaches here: `/seen` pings the sidebar to
-	///   the member's own devices (`slepau/tavla/src/ends.rs::post_seen`), so the
-	///   device that reads is the device that looks;
-	/// - a device that has never looked holds nothing, so its first look seeds
-	///   the memory with every room it met and says nothing about any of them
-	///   (dots, no storm — docs/tavla.md §5);
-	/// - the rest is [`turned_unread`]'s question, and its answer is the news.
+	/// The answer is both halves of the owner's rule (§6): the rooms that
+	/// **turned unread** at a timestamp this device has not announced, whose
+	/// bubble must go up ([`turned_unread`]), and the rooms whose bubble is up
+	/// and whose dot is gone, which must come down ([`read_rooms`]).
+	pub fn chat_look(&self, now: &str) -> Rooms {
+		let announced = self.told.mlock().chat_watermarks();
+		Rooms {
+			risen: turned_unread(&announced, now),
+			read: read_rooms(&announced, now),
+		}
+	}
+
+	/// **Reading takes the bubble down, everywhere** (§6): each announced room
+	/// `now` says is read ends its spell — the watermark is forgotten, so the
+	/// next message there is news again *and* buzzes — and a notice carries the
+	/// room's own id to cancel.
 	///
-	/// A room joins the memory when the bubble is taken up: `offer` and `hush`
-	/// both mark a row that keeps a told-set, so a look that says nothing (a
-	/// phone's own ping, [`SPEAKS_FOR_ITSELF`]) marks nothing either — and the
-	/// wake behind it still has its news.
-	pub fn chat_look(&self, now: &str) -> Vec<Item> {
+	/// Not a bubble and not hushed: there is nothing to say and nothing to
+	/// mark, only an id to take down, so a window in front does not silence it.
+	pub fn withdraw(&self, rooms: &[String]) -> Vec<Notice> {
 		let mut told = self.told.mlock();
-		let first = told.mark_looked();
-		let rooms = told.keys(Kind::Chats);
-		let unread = unread_rooms(now);
-		// The look itself moved the memory when it was the first (the marker
-		// above), so the file has to hear about that too.
-		let mut moved = first;
-		for room in &rooms {
-			if !unread.contains(room) {
-				moved |= told.forget(&key(Kind::Chats, room));
+		let mut out = Vec::new();
+		for room in rooms {
+			if told.forget_room(room) {
+				out.push(Notice::clearing(room));
 			}
 		}
-		if first {
-			for room in &unread {
-				told.mark(&key(Kind::Chats, room));
-			}
+		if out.is_empty() {
+			return out;
 		}
-		if moved {
-			told.save();
+		told.save();
+		for notice in &out {
+			self.deliver.deliver(notice);
 		}
-		if first {
-			info!("Doorbell: this device has never looked at a sidebar; dots, no storm.");
-			return Vec::new();
-		}
-		turned_unread(&rooms, now)
+		out
 	}
 
 	/// Everything the projection just found, minus what we've already said.
@@ -675,12 +749,17 @@ impl Notify {
 	/// knows, and a told-set that didn't move would say it later anyway.
 	pub fn hush(&self, kind: Kind, items: &[Item]) { self.untold(kind, items.to_vec()); }
 
-	/// Closes a kind's window: one sentence for everything in it.
-	pub fn flush(&self, kind: Kind) -> Option<Notice> {
-		let items = self.waiting.mlock().remove(&kind)?;
-		let notice = compose(kind, &items)?;
-		self.deliver.deliver(&notice);
-		Some(notice)
+	/// Closes a kind's window: one notice per bubble it holds — one sentence for
+	/// every kind but the chat row, which is one bubble per room.
+	pub fn flush(&self, kind: Kind) -> Vec<Notice> {
+		let Some(items) = self.waiting.mlock().remove(&kind) else {
+			return Vec::new();
+		};
+		let notices = compose(kind, &items);
+		for notice in &notices {
+			self.deliver.deliver(notice);
+		}
+		notices
 	}
 
 	/// Filters a row that keeps a told-set through it (and marks what passes);
@@ -790,8 +869,10 @@ pub fn say<R: Runtime>(app: &AppHandle<R>, kind: Kind, items: Vec<Item>) {
 	let app = app.clone();
 	tokio::spawn(async move {
 		tokio::time::sleep(WINDOW).await;
-		if let Some(notice) = state(&app).and_then(|n| n.flush(kind)) {
-			debug!("Said: {}", notice.title);
+		if let Some(notify) = state(&app) {
+			for notice in notify.flush(kind) {
+				debug!("Said: {}", notice.title);
+			}
 		}
 	});
 }
@@ -832,6 +913,7 @@ pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
 		path: note_path(id),
 		by_box: false,
 		named: true,
+		alert: true,
 	})
 }
 
@@ -918,6 +1000,7 @@ pub fn risen(
 				path: conflicts_path(),
 				by_box: false,
 				named: true,
+				alert: true,
 			})
 		})
 		.collect()
@@ -953,12 +1036,28 @@ fn other_side(
 	None
 }
 
-/// The chat's rooms that turned unread, spoken (`docs/tavla.md` §6).
+/// **What one look at the sidebar found**: the rooms whose bubble must go up,
+/// and the rooms whose bubble must come down because they are read. Both
+/// halves of the owner's rule, and the only thing a look decides (§6).
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Rooms {
+	pub risen: Vec<Item>,
+	pub read: Vec<String>,
+}
+
+/// The chat's rooms that turned unread, spoken (`docs/tavla.md` §6), and the
+/// rooms read since, taken down.
 ///
 /// The diff is against the row's own memory of what this device has told the
 /// member, never against the mirror cache: a live app's socket keeps that
 /// cache to the millisecond, so the rise a wake came to announce would already
 /// be the cache's own present ([`Notify::chat_look`]).
+///
+/// **Reading takes the bubble down, everywhere**: a room the sidebar says is
+/// read is withdrawn — and because a sleeping phone never looks, the node
+/// rings the member's other devices when the read lands so each can withdraw
+/// its own (`slepau/tavla/src/ends.rs::post_seen`,
+/// `common::push::settle`).
 pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 	let Some(shell) = app.try_state::<Arc<Shell>>() else {
 		return;
@@ -968,22 +1067,30 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 	let Some(notify) = state(app) else {
 		return;
 	};
-	let items = chat_items(&shell.inner().clone(), &notify).await;
-	say(app, Kind::Chats, items);
+	let rooms = chat_items(&shell.inner().clone(), &notify).await;
+	say(app, Kind::Chats, rooms.risen);
+	// The desktop is the reader whose own look can withdraw: off the desktop
+	// the ping's look said nothing ([`SPEAKS_FOR_ITSELF`]) and moved nothing,
+	// so the wake's own look is the one that takes the bubbles down.
+	if SPEAKS_FOR_ITSELF {
+		for notice in notify.withdraw(&rooms.read) {
+			debug!("Withdrew: {}", notice.id);
+		}
+	}
 }
 
-/// [`chats`] with nobody to speak through: the re-read, the diff, and the
-/// rooms it found. A wake has no `AppHandle` (`crate::wake`), and this is the
+/// [`chats`] with nobody to speak through: the re-read, the diff, and both
+/// halves of it. A wake has no `AppHandle` (`crate::wake`), and this is the
 /// half that never needed one — but the memory is the budget's, so the budget
 /// comes along: a phone's own ping walks this path and says nothing at all
-/// ([`SPEAKS_FOR_ITSELF`]), and the look it makes must mark nothing either, or
+/// ([`SPEAKS_FOR_ITSELF`]), and the look it makes must move nothing either, or
 /// the wake behind it would find the rise already told.
 ///
 /// The sidebar rides tavla's **secondary** connection, so this asks that
 /// handle and reads that cache — and a box with no `tavla` stream carried
 /// answers nothing at all rather than somebody else's view. A cold wake
 /// carries it too (`crate::core::ALONE_STREAMS`, `Shell::start_alone`).
-pub(crate) async fn chat_items(shell: &Arc<Shell>, notify: &Notify) -> Vec<Item> {
+pub(crate) async fn chat_items(shell: &Arc<Shell>, notify: &Notify) -> Rooms {
 	// The three ways this stays quiet are logged at `info` on purpose: a
 	// doorbell that composes nothing is *this* feature's own failure, and a
 	// failure nobody can see is the one thing `docs/notifications.md`'s
@@ -991,47 +1098,44 @@ pub(crate) async fn chat_items(shell: &Arc<Shell>, notify: &Notify) -> Vec<Item>
 	// only — never a title, which is the member's own.
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
 		info!("Doorbell: no tavla wire carried; there is no sidebar to read.");
-		return Vec::new();
+		return Rooms::default();
 	};
 	let now = match handle.request(CONVERSATIONS, None).await {
 		Ok(Some(v)) => v,
 		// Failures say nothing, ever.
 		_ => {
 			info!("Doorbell: tavla answered nothing for the sidebar.");
-			return Vec::new();
+			return Rooms::default();
 		},
 	};
 	shell.cache_set_from_node_for(crate::core::TAVLA_STREAM, CONVERSATIONS, &now);
-	let risen = notify.chat_look(&now);
-	info!("Doorbell: {} room(s) turned unread.", risen.len());
-	risen
+	let rooms = notify.chat_look(&now);
+	info!(
+		"Doorbell: {} room(s) turned unread, {} read.",
+		rooms.risen.len(),
+		rooms.read.len()
+	);
+	rooms
 }
 
 /// The sidebar's rows, as the box answers them.
 fn rows(now: &str) -> Vec<Value> { serde_json::from_str(now).unwrap_or_default() }
 
-/// The rooms `now` says are unread, by id — what a look leaves in the chat
-/// row's memory, and what it seeds a first one with.
-fn unread_rooms(now: &str) -> HashSet<String> {
-	rows(now)
-		.iter()
-		.filter(|row| row.get("unread").and_then(Value::as_bool) == Some(true))
-		.filter_map(|row| row.get("id").and_then(Value::as_str))
-		.map(str::to_owned)
-		.collect()
-}
-
-/// **A room the member has not been told about, now unread** — the diff the
-/// chat row is written for (`docs/tavla.md` §5/§6), and nothing else.
+/// **A room the member has not been told about at this timestamp, now unread**
+/// — the diff the chat row is written for (`docs/tavla.md` §5/§6), and nothing
+/// else.
 ///
-/// `announced` is the row's own memory: the rooms this device has already said
-/// something about ([`Notify::chat_look`]). A room in it has had its bubble,
-/// and only reading takes it back out. **Not the mirror cache**, and that is
-/// the whole point: the mirror is what the *process* knows, this is what the
-/// member has been told, and on a live app the two are milliseconds apart.
-/// A room that is read, or gone from the sidebar, is not unread and so is not
-/// news here either (`docs/tavla.md` §5).
-pub fn turned_unread(announced: &HashSet<String>, now: &str) -> Vec<Item> {
+/// `announced` is this device's watermark per room: the newest
+/// `Summary::updated` it has already said something about
+/// ([`Told::chat_watermarks`]). A room announced at that same timestamp is
+/// the dot's own news, not a new bubble; one whose dot moved is a **silent
+/// update** to the bubble already up ([`Item::alert`] false); one that was not
+/// in the map at all is the spell's first message, which is the one that
+/// buzzes. **Not the mirror cache**, and that is the whole point: the mirror
+/// is what the *process* knows, this is what the member has been told, and on
+/// a live app the two are milliseconds apart. A room that is read is not
+/// unread and so is not news here at all (`docs/tavla.md` §5).
+pub fn turned_unread(announced: &HashMap<String, u64>, now: &str) -> Vec<Item> {
 	rows(now)
 		.iter()
 		.filter_map(|row| {
@@ -1039,13 +1143,49 @@ pub fn turned_unread(announced: &HashSet<String>, now: &str) -> Vec<Item> {
 			if row.get("unread").and_then(Value::as_bool) != Some(true) {
 				return None;
 			}
-			// Told already: the dot has been saying it all along.
-			if announced.contains(id) {
+			let updated = row.get("updated").and_then(Value::as_u64).unwrap_or(0);
+			// Said at this timestamp already: the bubble is up and current.
+			if announced.get(id).is_some_and(|said| *said >= updated) {
 				return None;
 			}
-			Some(chat_item(row, id))
+			let mut item = chat_item(row, id);
+			// **The watermark, not the room**: the told-set's key carries the
+			// `updated` it announced, so a later message in the same spell is a
+			// new key (a silent update) and reading — which forgets them all —
+			// makes the next message the spell's first again.
+			item.key = format!("{id}:{updated}");
+			item.alert = !announced.contains_key(id);
+			Some(item)
 		})
 		.collect()
+}
+
+/// **The announced rooms `now` says are read** — the bubbles to take down
+/// (`docs/tavla.md` §5/§6).
+///
+/// A room still in the sidebar and no longer unread has been read; one **gone
+/// from the sidebar** has been read too, because nothing that is not there can
+/// be news and a memory that kept it would grow forever. The answer is sorted,
+/// so a delivery is a function of the sidebar and not of a map's iteration.
+pub fn read_rooms(announced: &HashMap<String, u64>, now: &str) -> Vec<String> {
+	let sidebar = rows(now);
+	let live: HashSet<&str> = sidebar
+		.iter()
+		.filter_map(|row| row.get("id").and_then(Value::as_str))
+		.collect();
+	let mut read: Vec<String> = announced
+		.keys()
+		.filter(|room| !live.contains(room.as_str()))
+		.cloned()
+		.collect();
+	read.extend(sidebar.iter().filter_map(|row| {
+		let id = row.get("id").and_then(Value::as_str)?;
+		let unread = row.get("unread").and_then(Value::as_bool) == Some(true);
+		(!unread && announced.contains_key(id)).then(|| id.to_owned())
+	}));
+	read.sort();
+	read.dedup();
+	read
 }
 
 /// One row of the sidebar as something sayable (`docs/tavla.md` §8): the room,
@@ -1090,6 +1230,9 @@ fn chat_item(row: &Value, id: &str) -> Item {
 			.and_then(Value::as_bool)
 			.unwrap_or(true),
 		path: chat_path(id),
+		// Overwritten by [`turned_unread`] for a room mid-spell; a row made by
+		// hand is the first of its own.
+		alert: true,
 	}
 }
 
@@ -1150,6 +1293,7 @@ pub fn newer(document: &str, running: &str) -> Option<Item> {
 		path: home_path(),
 		by_box: false,
 		named: true,
+		alert: true,
 	})
 }
 
@@ -1243,6 +1387,7 @@ mod tests {
 			path: note_path(id),
 			by_box: false,
 			named: true,
+			alert: true,
 		}
 	}
 
@@ -1266,7 +1411,7 @@ mod tests {
 		notify.flush(Kind::Shared);
 		// The same note again — a re-edit, another ping, another walk
 		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
-		assert!(notify.flush(Kind::Shared).is_none());
+		assert!(notify.flush(Kind::Shared).is_empty());
 		assert_eq!(heard.0.mlock().len(), 1);
 	}
 
@@ -1282,6 +1427,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
+			alert: true,
 		};
 		assert!(notify.offer(Kind::Conflict, vec![copy.clone()]));
 		notify.flush(Kind::Conflict);
@@ -1325,7 +1471,7 @@ mod tests {
 		notify.hush(Kind::Shared, &[shared_item("babab_dabab", "anna")]);
 		assert!(heard.0.mlock().is_empty());
 		assert!(!notify.offer(Kind::Shared, vec![shared_item("babab_dabab", "anna")]));
-		assert!(notify.flush(Kind::Shared).is_none());
+		assert!(notify.flush(Kind::Shared).is_empty());
 	}
 
 	#[test]
@@ -1338,6 +1484,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
+			alert: true,
 		}]);
 		notify.flush(Kind::Conflict);
 		let said = heard.0.mlock();
@@ -1358,6 +1505,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
+			alert: true,
 		};
 		notify.offer(Kind::Conflict, vec![
 			copy("babab_dabab"),
@@ -1373,7 +1521,9 @@ mod tests {
 	#[test]
 	fn a_release_is_named_against_the_build_thats_running() {
 		let item = newer(r#"{"version":"9.9.9"}"#, "0.0.1").expect("a newer build");
-		let notice = compose(Kind::Update, &[item]).unwrap();
+		let notice = compose(Kind::Update, &[item]);
+		assert_eq!(notice.len(), 1);
+		let notice = &notice[0];
 		assert_eq!(notice.title, "Talebox 9.9.9 is out.");
 		assert_eq!(
 			notice.body,
@@ -1476,8 +1626,9 @@ mod tests {
 	fn the_headless_record_keeps_its_shape() {
 		// `test app` matches on these fields; moving one breaks the lane
 		// silently, which is the worst way for a lane to break.
-		let notice = compose(Kind::Shared, &[shared_item("babab_dabab", "anna")]).unwrap();
-		let printed = notice.record();
+		let notices = compose(Kind::Shared, &[shared_item("babab_dabab", "anna")]);
+		assert_eq!(notices.len(), 1);
+		let printed = notices[0].record();
 		assert_eq!(printed["event"], "notice");
 		assert_eq!(printed["kind"], "shared");
 		assert_eq!(printed["id"], "talebox-shared");
@@ -1488,7 +1639,7 @@ mod tests {
 
 	// ── Chats (`docs/tavla.md` §6) ─────────────────────────────────────
 
-	/// One `Summary` row as the box answers it, unread.
+	/// One `Summary` row as the box answers it, unread at `updated = 1`.
 	fn chat_row(id: &str, title: &str, who: &str, people: &[&str]) -> Value {
 		chat_row_named(id, title, who, people, true)
 	}
@@ -1501,6 +1652,7 @@ mod tests {
 			"title": title,
 			"named": named,
 			"unread": true,
+			"updated": 1,
 			"members": people,
 			"last": { "author": who, "name": who, "preview": "…", "at": 1 },
 		})
@@ -1516,9 +1668,13 @@ mod tests {
 		chat_item(&chat_row_named(id, title, who, people, false), id)
 	}
 
-	/// A sidebar as the box answers it: these rooms, and only the ones named
-	/// unread, in the list's own order.
-	fn sidebar(rooms: &[(&str, bool)]) -> String {
+	/// A sidebar as the box answers it: these rooms, each unread at
+	/// `updated = 1` (or read), in the list's own order.
+	fn sidebar(rooms: &[(&str, bool)]) -> String { sidebar_at(rooms, 1) }
+
+	/// [`sidebar`] at a given `updated`, so a message **later in the same spell**
+	/// is a row whose stamp moved and whose dot stayed.
+	fn sidebar_at(rooms: &[(&str, bool)], updated: u64) -> String {
 		let rows: Vec<Value> = rooms
 			.iter()
 			.map(|(id, unread)| {
@@ -1527,6 +1683,7 @@ mod tests {
 					"title": "Groceries",
 					"named": true,
 					"unread": unread,
+					"updated": updated,
 					"members": ["me", "anna"],
 					"last": {"author": "anna", "name": "anna", "preview": "…", "at": 1},
 				})
@@ -1535,12 +1692,14 @@ mod tests {
 		serde_json::to_string(&rows).expect("a sidebar is json")
 	}
 
-	/// A budget that has already looked once. Every question about the row's
-	/// memory starts past its first look, which seeds and says nothing
-	/// (`docs/tavla.md` §5).
-	fn looked() -> (Notify, Arc<Heard>) {
+	/// A budget that has already announced the rooms `first` says are unread —
+	/// the watermark a rise is read against is the row's own, never the
+	/// process's ([`Notify::chat_look`]).
+	fn announced(first: &str) -> (Notify, Arc<Heard>) {
 		let (notify, heard) = notifier();
-		assert!(notify.chat_look(&sidebar(&[("babab_dabab", false)])).is_empty());
+		let rooms = notify.chat_look(first);
+		notify.offer(Kind::Chats, rooms.risen);
+		notify.flush(Kind::Chats);
 		(notify, heard)
 	}
 
@@ -1555,18 +1714,13 @@ mod tests {
 
 	#[test]
 	fn the_chat_sentence_names_the_room_and_the_voice() {
-		let finished = compose(Kind::Chats, &[chat("c", "Groceries", "Lyra", &[
-			"me", "anna",
-		])])
-		.unwrap();
+		let finished = chat_notice(&chat("c", "Groceries", "Lyra", &["me", "anna"]));
 		assert_eq!(finished.title, "Lyra finished in Groceries.");
 		assert_eq!(finished.body, None);
 		assert_eq!(finished.path, "/app/tavla?c=c");
+		assert_eq!(finished.id, "talebox-chat-c", "a bubble per room");
 
-		let wrote = compose(Kind::Chats, &[chat("c", "the kitchen", "anna", &[
-			"me", "anna",
-		])])
-		.unwrap();
+		let wrote = chat_notice(&chat("c", "the kitchen", "anna", &["me", "anna"]));
 		assert_eq!(wrote.title, "anna wrote in the kitchen.");
 
 		// Nobody the view could name: the room is still worth naming, and the
@@ -1574,10 +1728,7 @@ mod tests {
 		let mut nameless = chat("c", "Groceries", "anna", &["me", "anna"]);
 		nameless.who = None;
 		nameless.by_box = true;
-		assert_eq!(
-			compose(Kind::Chats, &[nameless]).unwrap().title,
-			"Someone wrote in Groceries."
-		);
+		assert_eq!(chat_notice(&nameless).title, "Someone wrote in Groceries.");
 	}
 
 	/// **An unnamed room is never named in the sentence** (`docs/tavla.md` §6): a
@@ -1587,35 +1738,23 @@ mod tests {
 	/// seeing `milo wrote in Hi there.`).
 	#[test]
 	fn an_unnamed_room_is_not_named_in_the_sentence() {
-		let said = compose(Kind::Chats, &[chat_unnamed("c", "Hi there", "milo", &[
-			"me", "milo",
-		])])
-		.unwrap();
+		let said = chat_notice(&chat_unnamed("c", "Hi there", "milo", &["me", "milo"]));
 		assert_eq!(said.title, "milo said something.");
 		assert_eq!(said.body, None);
 		assert_eq!(said.path, "/app/tavla?c=c");
 
 		// The box's last word gets the same treatment: unnamed is unnamed.
-		let said = compose(Kind::Chats, &[chat_unnamed("c", "Hi there", "Lyra", &[
-			"me", "milo",
-		])])
-		.unwrap();
+		let said = chat_notice(&chat_unnamed("c", "Hi there", "Lyra", &["me", "milo"]));
 		assert_eq!(said.title, "Lyra said something.");
 
 		// Nobody the view could name, in a room with no name: still honest.
 		let mut nobody = chat_unnamed("c", "Hi there", "milo", &["me", "milo"]);
 		nobody.who = None;
-		assert_eq!(
-			compose(Kind::Chats, &[nobody]).unwrap().title,
-			"Someone said something."
-		);
+		assert_eq!(chat_notice(&nobody).title, "Someone said something.");
 
 		// A room that *wears* a name is untouched.
 		let named = chat("c", "Groceries", "anna", &["me", "anna"]);
-		assert_eq!(
-			compose(Kind::Chats, &[named]).unwrap().title,
-			"anna wrote in Groceries."
-		);
+		assert_eq!(chat_notice(&named).title, "anna wrote in Groceries.");
 	}
 
 	#[test]
@@ -1645,200 +1784,225 @@ mod tests {
 		assert_eq!(chat("c", "Groceries", "anna", &["me"]).what, "Groceries");
 	}
 
+	/// **One bubble per room, with its own id** (`docs/tavla.md` §6). Today's
+	/// one-id-per-kind rule made a second room's bubble replace the first and
+	/// left no room's bubble takeable alone; two rooms are two bubbles now, each
+	/// clicking through to its own room.
 	#[test]
-	fn several_rooms_are_counted_and_the_click_opens_the_chat() {
+	fn each_room_gets_its_own_bubble_and_click() {
 		let one = chat("babab_dabab", "Groceries", "anna", &["me", "anna"]);
 		let two = chat("dabab_babab", "the kitchen", "anna", &["me", "anna"]);
-		let notice = compose(Kind::Chats, &[one.clone(), two]).unwrap();
-		assert_eq!(notice.title, "2 chats have new messages.");
-		assert_eq!(notice.body, None);
-		assert_eq!(notice.path, "/app/tavla", "several rooms: the chat itself");
-		// One room: the sentence names it, and the click lands in it.
-		assert_eq!(
-			compose(Kind::Chats, &[one]).unwrap().path,
-			"/app/tavla?c=babab_dabab"
-		);
+		let notices = compose(Kind::Chats, &[one, two]);
+		assert_eq!(notices.len(), 2, "never one bubble for two rooms");
+		assert_eq!(notices[0].id, "talebox-chat-babab_dabab");
+		assert_eq!(notices[1].id, "talebox-chat-dabab_babab");
+		assert_eq!(notices[0].path, "/app/tavla?c=babab_dabab");
+		assert_eq!(notices[1].path, "/app/tavla?c=dabab_babab");
 	}
 
-	/// **Fifty chats, no storm** (`docs/tavla.md` §5): a device that has never
-	/// looked says nothing about anything it meets, remembers every room it met,
-	/// and is an ordinary device from its second look on.
+	/// **The rule.** A room is news when `now` says it is unread at a
+	/// `Summary::updated` this device has not announced — a **watermark**, not a
+	/// set of rooms ([`Told::chat_watermarks`]). A device that announced the
+	/// room at an older stamp hears it again; one that announced this exact
+	/// stamp does not.
 	#[test]
-	fn a_device_that_never_looked_says_nothing_and_remembers() {
-		let (notify, heard) = notifier();
-		let fifty = sidebar(&[("babab_dabab", true), ("dabab_babab", true)]);
-		assert!(
-			notify.chat_look(&fifty).is_empty(),
-			"a first look is a first sync"
-		);
-		assert!(heard.0.mlock().is_empty());
-		// The rooms it met are dots, and now it knows them.
-		assert!(notify.chat_look(&fifty).is_empty());
-		// A room that turns unread after that is news.
-		let risen = notify.chat_look(&sidebar(&[
-			("babab_dabab", true),
-			("dabab_babab", true),
-			("kabab_dabad", true),
-		]));
-		assert_eq!(risen.len(), 1);
-		assert_eq!(risen[0].key, "kabab_dabad");
-	}
-
-	/// **The rule.** A room is news when `now` says it is unread and this device
-	/// has not already told the member about it — the *member's* memory, never
-	/// the mirror's ([`Notify::chat_look`]).
-	#[test]
-	fn a_room_the_member_was_not_told_about_is_the_only_news() {
+	fn a_room_is_news_at_every_stamp_it_has_not_announced() {
 		let now = r#"[
-			{"id":"babab_dabab","title":"Groceries","unread":true,"members":["me"],
+			{"id":"babab_dabab","title":"Groceries","unread":true,"updated":3,
+			 "members":["me"],
 			 "last":{"author":"assistant","name":"Lyra","preview":"…","at":3}},
-			{"id":"dabab_babab","title":"the kitchen","unread":true,"members":["me","anna"],
+			{"id":"dabab_babab","title":"the kitchen","unread":true,"updated":2,
+			 "members":["me","anna"],
 			 "last":{"author":"anna","name":"anna","preview":"…","at":2}},
-			{"id":"kabab_dabad","title":"Trip","unread":false,"members":["me","anna"]}
+			{"id":"kabab_dabad","title":"Trip","unread":false,"updated":1,
+			 "members":["me","anna"]}
 		]"#;
-		// The kitchen has had its bubble already.
-		let told = HashSet::from(["dabab_babab".to_owned()]);
-		let risen = turned_unread(&told, now);
-		assert_eq!(risen.len(), 1, "one room is news, and only one");
-		assert_eq!(risen[0].key, "babab_dabab");
+		// Groceries is known at an older stamp; the kitchen at the current one.
+		let announced = HashMap::from([
+			("babab_dabab".to_owned(), 2),
+			("dabab_babab".to_owned(), 2),
+		]);
+		let risen = turned_unread(&announced, now);
+		assert_eq!(risen.len(), 1, "one room moved on, and only one");
+		assert_eq!(risen[0].key, "babab_dabab:3", "the key is the stamp");
 		assert_eq!(risen[0].what, "Groceries");
 		assert_eq!(risen[0].who.as_deref(), Some("Lyra"));
 		assert!(risen[0].by_box);
 		assert_eq!(risen[0].path, "/app/tavla?c=babab_dabab");
-		// Nothing told: both unread rooms are news, and the read one is a dot.
-		assert_eq!(turned_unread(&HashSet::new(), now).len(), 2);
-		// Both told: nothing at all.
-		let both = HashSet::from(["babab_dabab".to_owned(), "dabab_babab".to_owned()]);
-		assert!(turned_unread(&both, now).is_empty());
+		assert!(!risen[0].alert, "the spell is already buzzing");
+		// Nothing announced: both unread rooms are news, and each alerts.
+		let fresh = turned_unread(&HashMap::new(), now);
+		assert_eq!(fresh.len(), 2);
+		assert!(fresh.iter().all(|item| item.alert));
+		// Announced at the exact stamps: nothing at all.
+		let current = HashMap::from([
+			("babab_dabab".to_owned(), 3),
+			("dabab_babab".to_owned(), 2),
+		]);
+		assert!(turned_unread(&current, now).is_empty());
 	}
 
 	/// **The bug this row's memory was rewritten for.** A phone's app process is
 	/// alive: its own socket walks the mirror milliseconds after a message, so
 	/// the cache holds the very rise the wake was rung for. The ping's look says
-	/// nothing (`SPEAKS_FOR_ITSELF`) — and must mark nothing, because the memory
-	/// is the member's, not the process's — so the wake behind it still has news.
+	/// nothing ([`SPEAKS_FOR_ITSELF`]) and moves nothing, so the wake behind it
+	/// still has news.
 	#[test]
 	fn a_ping_that_says_nothing_leaves_the_wake_something_to_say() {
-		let (notify, heard) = looked();
-		// A message lands in a room this device had read, and the app's own
-		// socket sees it at once.
+		let (notify, heard) = notifier();
 		let unread = sidebar(&[("dabab_babab", true)]);
-		assert_eq!(notify.chat_look(&unread).len(), 1, "the mirror's look saw it");
+		assert_eq!(notify.chat_look(&unread).risen.len(), 1, "the look saw it");
 		assert!(heard.0.mlock().is_empty(), "and said nothing");
 		// The wake looks a moment later, at the same sidebar: still news.
 		let wake = notify.chat_look(&unread);
-		assert_eq!(wake.len(), 1, "the ping did not eat the wake's news");
-		assert_eq!(wake[0].key, "dabab_babab");
+		assert_eq!(wake.risen.len(), 1, "the ping did not eat the wake's news");
+		assert_eq!(wake.risen[0].key, "dabab_babab:1");
 	}
 
 	/// **In front says nothing and remembers** (`docs/tavla.md` §6): the room
 	/// arrived on the screen the member is looking at, so the bubble is hushed —
-	/// and the same unread spell is never said to them later.
+	/// and the same stamp is never said to them later.
 	#[test]
 	fn in_front_hushes_a_room_and_it_does_not_bubble_after() {
-		let (notify, heard) = looked();
+		let (notify, heard) = notifier();
 		let unread = sidebar(&[("dabab_babab", true)]);
-		let risen = notify.chat_look(&unread);
-		assert_eq!(risen.len(), 1);
-		notify.hush(Kind::Chats, &risen);
+		let rooms = notify.chat_look(&unread);
+		assert_eq!(rooms.risen.len(), 1);
+		notify.hush(Kind::Chats, &rooms.risen);
 		assert!(heard.0.mlock().is_empty(), "in front says nothing");
-		assert!(notify.chat_look(&unread).is_empty(), "…and remembers");
+		assert!(notify.chat_look(&unread).risen.is_empty(), "…and remembers");
 	}
 
 	/// **Reading is the reset button, and ignoring is not** (`docs/tavla.md`
-	/// §5): the watermark clears the dot and takes the room out of the row's
-	/// memory, so the next message there is news again.
+	/// §5): the watermark clears the dot, the bubble comes down, and the next
+	/// message there is the first of a new spell — news again, and it alerts.
 	#[test]
-	fn reading_a_room_arms_it_again() {
-		let (notify, heard) = looked();
-		let unread = sidebar(&[("dabab_babab", true)]);
-		assert!(notify.offer(Kind::Chats, notify.chat_look(&unread)));
-		notify.flush(Kind::Chats);
+	fn reading_takes_the_bubble_down_and_ends_the_spell() {
+		let (notify, heard) = announced(&sidebar(&[("dabab_babab", true)]));
 		assert_eq!(heard.0.mlock().len(), 1);
-		assert!(notify.chat_look(&unread).is_empty(), "told once, not twice");
-		// Read: the room leaves the memory …
-		assert!(notify.chat_look(&sidebar(&[("dabab_babab", false)])).is_empty());
-		// … and the next message there bubbles again.
-		let again = notify.chat_look(&unread);
-		assert_eq!(again.len(), 1);
-		assert_eq!(again[0].key, "dabab_babab");
+		// Ignoring it is not news: the same stamp has been said.
+		assert!(
+			notify
+				.chat_look(&sidebar(&[("dabab_babab", true)]))
+				.risen
+				.is_empty()
+		);
+		// A second message in the spell is a silent update, not a second buzz.
+		let again = notify.chat_look(&sidebar_at(&[("dabab_babab", true)], 2));
+		assert_eq!(again.risen.len(), 1);
+		assert!(!again.risen[0].alert);
+		assert_eq!(again.risen[0].key, "dabab_babab:2");
+		// Read: the look says the bubble comes down, and it goes.
+		let read = notify.chat_look(&sidebar(&[("dabab_babab", false)]));
+		assert!(read.risen.is_empty());
+		assert_eq!(read.read, vec!["dabab_babab".to_owned()]);
+		let gone = notify.withdraw(&read.read);
+		assert_eq!(gone.len(), 1);
+		assert!(gone[0].clear);
+		assert_eq!(gone[0].id, "talebox-chat-dabab_babab");
+		// The next message there is the first of a new spell, so it alerts.
+		let again = notify.chat_look(&sidebar(&[("dabab_babab", true)]));
+		assert_eq!(again.risen.len(), 1);
+		assert!(again.risen[0].alert);
+		// …and a room that was never announced is never withdrawn.
+		let (quiet, _) = notifier();
+		assert!(quiet.withdraw(&["nothing".to_owned()]).is_empty());
 	}
 
-	/// A room that leaves the sidebar leaves the memory with it: nothing that is
-	/// not there can be news, and a set that kept it would grow forever.
+	/// A room that leaves the sidebar is read too: nothing that is not there can
+	/// be news, and a memory that kept it would grow forever. The look answers
+	/// it as a bubble to take down, not as a silence nobody sees.
 	#[test]
-	fn a_room_that_left_the_sidebar_leaves_the_memory() {
-		let (notify, _) = looked();
-		let unread = sidebar(&[("dabab_babab", true)]);
-		assert!(notify.offer(Kind::Chats, notify.chat_look(&unread)));
-		notify.flush(Kind::Chats);
-		assert!(notify.chat_look(&sidebar(&[])).is_empty());
+	fn a_room_that_left_the_sidebar_is_withdrawn() {
+		let (notify, _) = announced(&sidebar(&[("dabab_babab", true)]));
+		let gone = notify.chat_look(&sidebar(&[]));
+		assert!(gone.risen.is_empty());
+		assert_eq!(gone.read, vec!["dabab_babab".to_owned()]);
+		assert_eq!(notify.withdraw(&gone.read).len(), 1);
 		// The id coming back unread is news, exactly as it would be new.
-		assert_eq!(notify.chat_look(&unread).len(), 1);
+		let back = notify.chat_look(&sidebar(&[("dabab_babab", true)]));
+		assert_eq!(back.risen.len(), 1);
+		assert!(back.risen[0].alert);
 	}
 
-	/// The row's memory is the told-set's own keys, and it is the one row that
-	/// takes one back out: `forget` is what makes reading the reset button, and
-	/// `keys` is how the look reads its own memory back (`docs/notifications.md`,
-	/// "The budget"; docs/tavla.md §5).
+	/// The row's memory is the told-set's own keys, and the row is the one that
+	/// takes them back out: `chat_watermarks` is how a look reads its stamp back,
+	/// and `forget_room` is what makes reading the reset button
+	/// (`docs/notifications.md`, "The budget"; docs/tavla.md §5).
 	#[test]
 	fn a_row_that_remembers_for_itself_reads_back_and_forgets() {
 		let mut told = Told::open(None);
-		assert!(!told.forget("chats:babab_dabab"), "nothing to forget");
-		assert!(told.mark_looked());
-		assert!(!told.mark_looked(), "looked is said once");
-		assert!(told.mark("chats:babab_dabab"));
-		assert!(told.mark("chats:dabab_babab"));
+		assert!(!told.forget_room("babab_dabab"), "nothing to forget");
+		assert!(told.mark("chats:babab_dabab:3"));
+		assert!(told.mark("chats:babab_dabab:5"));
+		assert!(told.mark("chats:dabab_babab:2"));
 		assert!(told.mark("shared:a-note"));
-		// The looked mark is not a room, and neither is another row's key.
+		// The newest stamp is the watermark, and another row's key is not a room.
 		assert_eq!(
-			told.keys(Kind::Chats),
-			HashSet::from(["babab_dabab".to_owned(), "dabab_babab".to_owned()])
+			told.chat_watermarks(),
+			HashMap::from([
+				("babab_dabab".to_owned(), 5),
+				("dabab_babab".to_owned(), 2),
+			])
 		);
-		assert!(told.forget("chats:babab_dabab"));
-		assert!(!told.forget("chats:babab_dabab"));
+		assert!(told.forget_room("babab_dabab"));
+		assert!(!told.forget_room("babab_dabab"));
 		assert_eq!(
-			told.keys(Kind::Chats),
-			HashSet::from(["dabab_babab".to_owned()])
+			told.chat_watermarks(),
+			HashMap::from([("dabab_babab".to_owned(), 2)])
 		);
+		// A key that is no stamp is nobody's watermark.
+		assert!(told.mark("chats:kabab_dabad:not-a-stamp"));
+		assert_eq!(told.chat_watermarks().len(), 1);
 	}
 
-	/// **The looked mark outlives the cap.** `Told` drops oldest-first at
-	/// [`TOLD_MAX`] across every kind, and the looked mark is taken before any
-	/// room — held as a key it would be the very first thing evicted, after
-	/// which [`Notify::chat_look`] would think it was looking for the first time
-	/// again, re-seed in silence and swallow a real rise. It is a field, so the
-	/// cap cannot reach it.
+	/// **A watermark survives a restart**, and the bubble's own id does too: it
+	/// is derived from the room and never a counter, so a phone that comes back
+	/// to a room's bubble takes the same one down (`docs/notifications.md`,
+	/// "Honest residue").
 	#[test]
-	fn a_looked_device_still_bubbles_after_the_told_set_fills() {
-		let (notify, _heard) = notifier();
-		// The first look seeds and says nothing (docs/tavla.md §5).
-		assert!(notify.chat_look(&sidebar(&[("room0", false)])).is_empty());
-		// More rooms than the cap holds, marked straight into the row's memory.
-		{
-			let mut told = notify.told.mlock();
-			for n in 0..TOLD_MAX + 1 {
-				assert!(told.mark(&key(Kind::Chats, &format!("filler{n}"))));
-			}
-		}
-		// The looked mark never aged out: a room that rises now is still news.
-		let risen = notify.chat_look(&sidebar(&[("room0", true)]));
-		assert_eq!(risen.len(), 1, "the rise was swallowed by a forgotten look");
-		assert_eq!(risen[0].key, "room0");
+	fn the_watermark_and_the_bubble_id_survive_a_restart() {
+		let path = std::env::temp_dir()
+			.join(format!("talebox_watermark_{}", std::process::id()))
+			.join("notices.json");
+		std::fs::remove_file(&path).ok();
+		let mut told = Told::open(Some(path.clone()));
+		assert!(told.mark("chats:c:5"));
+		told.save();
+		let again = Told::open(Some(path.clone()));
+		assert_eq!(again.chat_watermarks(), HashMap::from([("c".to_owned(), 5)]));
+		assert_eq!(chat_id("c"), "talebox-chat-c");
+		std::fs::remove_file(&path).ok();
 	}
 
 	#[test]
 	fn a_chat_record_keeps_its_shape() {
-		let notice = compose(Kind::Chats, &[chat("babab_dabab", "Groceries", "anna", &[
+		let notice = chat_notice(&chat("babab_dabab", "Groceries", "anna", &[
 			"me", "anna",
-		])])
-		.unwrap();
+		]));
 		let printed = notice.record();
 		assert_eq!(printed["event"], "notice");
 		assert_eq!(printed["kind"], "chats");
-		assert_eq!(printed["id"], "talebox-chats");
+		assert_eq!(printed["id"], "talebox-chat-babab_dabab");
 		assert_eq!(printed["title"], "anna wrote in Groceries.");
 		assert_eq!(printed["body"], Value::Null);
 		assert_eq!(printed["path"], "/app/tavla?c=babab_dabab");
+		assert_eq!(printed["alert"], true);
+		assert_eq!(printed["clear"], false);
+	}
+
+	/// **A bubble coming down is a record of its own** (`Notices.kt::say`): no
+	/// title, nothing to click, and the room's own id to cancel.
+	#[test]
+	fn a_clearing_record_carries_the_room_and_nothing_else() {
+		let printed = Notice::clearing("babab_dabab").record();
+		assert_eq!(printed["event"], "notice");
+		assert_eq!(printed["kind"], "chats");
+		assert_eq!(printed["id"], "talebox-chat-babab_dabab");
+		assert_eq!(printed["title"], "");
+		assert_eq!(printed["body"], Value::Null);
+		assert_eq!(printed["path"], "");
+		assert_eq!(printed["clear"], true);
+		assert_eq!(printed["alert"], false);
 	}
 }

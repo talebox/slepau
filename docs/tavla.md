@@ -560,11 +560,14 @@ week of phone activity shows exactly what nobody has read: usually nothing,
 occasionally the real thing. Were the watermark local, that laptop would show
 fifty phantom unreads, and every fix for it would be a lie that hides real
 messages. The one device-local thing left is the **bubble budget** (§6): a device
-only bubbles a room the member **has not been told about** — and the memory of
-what it has told them is the row's own, never the cache. A live app's socket
-keeps its cache to the millisecond, so a row that measured the rise against it
-would find its news already there and say nothing; the process's knowledge and
-the member's are two different things.
+bubbles a room its row says is unread at a `Summary::updated` this device has not
+announced — and the memory of what it announced is the row's own watermark, never
+the cache. A live app's socket keeps its cache to the millisecond, so a row that
+measured the rise against it would find its news already there and say nothing;
+the process's knowledge and the member's are two different things. A device that
+has never met a room bubbles it like any other: the fifty dots were never a storm
+the member could not want, only the price of a lie (a room silent because another
+device already knew it).
 
 **Private by construction.** The watermark is written only by its member, read
 only by their views, pinged only to their sockets. It is not a read receipt:
@@ -576,30 +579,49 @@ nobody else learns that you looked.
 
 | Row | The ping (emitter, audience) | The view | The diff | Clears by |
 |---|---|---|---|---|
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, **every member** of the room **but the write's author** | `conversations` (row `unread`, `last`) | a room this device has **not announced**, now unread, not in front | saying it — the row keeps its own memory of what it has said; reading it re-arms |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, **every member** of the room **but the write's author**, and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | saying it — one bubble per room under the room's own id, silent after the first; **reading it takes it down** everywhere |
 
 - **The write's author is left out of the ping** (`common/src/push.rs::news`):
   your own words make nothing unread (§5), so a wake for them could only say
   nothing — and skipping it is what keeps the answer's own wake from being
-  held behind the writer's.
-
+  held behind the writer's. **A member who has already read the newest word is
+  left out too** (`view::due`, `slepau/tavla/src/socket.rs::ping_room`): a wake
+  for them could only make their device fetch and say nothing.
+- **The window is the reader's grace.** The seen mark is debounced about a
+  second (`web/apps/tavla/lib/read.js::MARK_DELAY`) and the pusher dials five
+  seconds after the write (`common/src/push.rs::DEBOUNCE_SECS`), so a member
+  looking at the room when the message lands has marked it before the wake
+  leaves and their phone is **never rung at all**. A read is itself a ring for
+  the member's *other* devices (`ends.rs::post_seen` → `common::push::settle`),
+  and a wake still waiting out its window for that room is cancelled rather than
+  rung — no bubble ever appeared, so there is nothing to take down.
 - **Composition is local, from `last`**: `Lyra finished in Groceries.` /
-  `Anna wrote in the kitchen.` Coalesced to **one bubble per kind** (`3 chats
-  have new messages.`), one stable notification id so a second replaces the
-  first — the budget `docs/notifications.md` already specifies. **A room that
-  wears no name is not named**: its `title` is the first thing said
+  `Anna wrote in the kitchen.` — and **one bubble per room**, under the room's
+  own id (`talebox-chat-<room>`), so a second room's bubble never replaces the
+  first and one room's can be taken down without the others. **A later message
+  in the same unread spell updates the text silently**; the spell's first
+  message is the one that buzzes (`notify::Item::alert`, `Notices.kt`), and
+  reading the room ends the spell so the next message buzzes again. **A room
+  that wears no name is not named**: its `title` is the first thing said
   (`conversation::view::title`), never a name the drawer shows, so the sentence
   says `milo said something.` and not `milo wrote in Hi there.`
-- **In front is quiet *and* read**: the same rule advances the watermark, so a
-  bubble and a dot can never disagree — and the hush remembers, so a room that
-  arrived on screen is never bubbled later for that same unread spell.
+- **Reading takes the bubble down, everywhere**: the look answers both halves —
+  the rooms risen and the announced rooms now read — and a read is withdrawn
+  under the room's own id. A sleeping phone never looks, so the node rings the
+  member's other devices when the read lands (`common::push::settle`).
+- **In front is quiet**: the window visible and focused hushes the bubble — it
+  still marks the stamp, so the same message is not said the moment they look
+  away — while the room's dot is cleared by the seen mark §5 already writes
+  while the room is mounted and in front. The two rules are different on
+  purpose: a window is not a room, and the wake's audience turns on the mark
+  (§5), not on which island is showing.
 - **Nothing new is stored on the node.** The wake is still an empty POST; the
-  row's memory of the rooms it has announced stays device-local (the same
-  `notices.json` the other rows keep their told-set in); the words come off a
-  view the device fetches anyway. **That memory is the row's own and not the
-  mirror's** — the mirror is the process's, and a live process walks it in
-  milliseconds — and reading a room takes it back out, so the next message there
-  is news again (§5's reset button).
+  row's memory is a device-local **watermark** — `chats:<room>:<updated>` in the
+  same `notices.json` the other rows keep their told-set in — and the words come
+  off a view the device fetches anyway. **That memory is the row's own and not
+  the mirror's** — the mirror is the process's, and a live process walks it in
+  milliseconds — and reading a room forgets every stamp for it, so the next
+  message there is the first of a new spell.
 - **A click opens the room** at the head — the shell's `talebox://open` path.
 - **The web tab's half is built** (`lib/tab.js`) and its ask is deliberate and
   once (`@stores/alerts`, the switch on the account page): where the browser
@@ -715,8 +737,12 @@ The sync contract's list (`docs/tavla_sync.md`) still holds, and the room adds:
       on every box — no branch, no vanished line
 - [ ] read on the phone, the laptop (woken from sleep) shows no dot; unread
       everywhere it truly is
-- [ ] a phone that was off for a day bubbles once, not per room
-- [ ] a fresh install shows dots, never a bubble storm
+- [ ] a phone that was off for a day bubbles **once per unread room** — one
+      alert each — and a room that keeps receiving updates while unread keeps
+      the same bubble, silently re-texted
+- [ ] a fresh install shows dots **and** bubbles the rooms it finds unread, one
+      bubble per room and one buzz each; reading one on any device takes that
+      bubble down on every device
 - [ ] a non-member (a guest, an unlisted account) gets a 404 from every door
 - [ ] the export downloads what the transcript shows
 - [ ] a document attached in a room: the model reads what it can, names what it

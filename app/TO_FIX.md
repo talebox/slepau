@@ -261,6 +261,11 @@ cells); a phone owes these exact taps:
   A wake that lands on a `PushService` Android has already destroyed says
   `Doorbell: the service had gone; a fresh lane took the ring.` before its
   look; one that cannot even be queued says `Doorbell: the ring could not be
-  queued: …`. On the box, the journal now carries the pusher's own dial at
-  `info`: `<endpoint> took a wake.`, `<endpoint> said <status> to a wake.`,
+  queued: …`. A distributor that reconnects flushes the wakes it cached
+  while the phone was away, so a burst arrives where one ring was meant —
+  every wake still says only *look*, so the burst is answered by one look
+  and one behind it, and the rings that took the second one are counted:
+  `Doorbell: N ring(s) folded into one look.` (#419, 2026-10-09). On the
+  box, the journal now carries the pusher's own dial at `info`:
+  `<endpoint> took a wake.`, `<endpoint> said <status> to a wake.`,
   or `Couldn't reach <endpoint>: …`.

@@ -1,0 +1,23 @@
+tavla: one shape rule, one dead HEAD removed, and the sentences that lied
+
+The reservation rule was spelled five times and the five disagreed. `sizes.js`
+now has one home for "is this a shape" (`sides_of`: both sides finite and
+positive), and `recall`, `reserve_style`, `ratio_style`, `width_style` and
+`kinds.js::dims_of` all read a reading through it. A size with `w` but no `h` is
+no shape anywhere — the question `width_style` alone used to answer differently.
+`reserve_style`'s fitted-box arithmetic is untouched byte for byte.
+
+`inline_charts.js` reserved a record chart from `dims_of`, but a chart is an svg
+and kurji probes an svg as a vector with no measured sides, so `ends.rs` never
+writes `x-media-width`/`-height` for it: the subscribe branch was dead and every
+chart paid one wasted `HEAD`. Removed; the drawing's own bytes are the one
+witness, as the module prose now says. Both new cells have a revert proof.
+
+Stale sentences fixed: `docs/notifications.md` no longer says a reply leaves the
+bubble standing (the code, `Bubbles.kt` and `TO_FIX.md` all cancel it) or that a
+room's bubble carries one action (it carries `Reply` and `Mark as read`);
+`TO_FIX.md` drops "a bubble whose extras went missing", which `Bubbles.kt`
+returns from silently; `docs/ui/atlas.md` drops the deleted `Receipts.svelte`
+row; four app-side comments name `MediaPicker.svelte` for the deleted
+`AllSelectable.svelte`; `long.js`/`re_size.js` cite `cut_at`, the measure that
+exists.

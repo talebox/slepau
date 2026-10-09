@@ -7,7 +7,8 @@
  * 3840 bytes per 80 ms frame, 750 frames to the 60 s cap, the 6000-sample
  * chunk splice), the bodies built from the fields (speech and create), the
  * roster's rows as a picker with the alias table, the refusal notes, the WAV
- * container raw PCM needs, the SSE frames the stream hands back, and the one
+ * container raw PCM needs, the SSE frames the stream hands back, the clip a
+ * refused run must not become, and the one
  * reference-clip header both a clone and a roster create carry.
  */
 import { test } from "node:test"
@@ -50,6 +51,7 @@ import {
 	splice_samples,
 	sse_frame,
 	sse_parse,
+	stream_clip,
 	streams_for,
 	to_base64,
 	voice_options,
@@ -444,6 +446,44 @@ test("sse_frame names the stage's events and decodes the delta", () => {
 	const unknown = sse_frame({ event: "", data: "keep-alive" })
 	assert.equal(unknown.type, "")
 	assert.equal(unknown.text, "keep-alive")
+})
+
+test("a run the stage refused yields no clip", () => {
+	// The room's own seam: the body's bytes → `sse_parse` → `sse_frame` →
+	// the fold `Audio.svelte::take` does over what it hands back.
+	const run = (text) => {
+		const pieces = []
+		let error = null
+		for (const ev of sse_parse(text).events) {
+			const frame = sse_frame(ev)
+			if (frame.type === "speech.audio.delta") pieces.push(frame.pcm)
+			else if (frame.type === "speech.audio.error") error = frame.error
+		}
+		return { pieces, error }
+	}
+	const delta = `data: ${JSON.stringify({
+		type: "speech.audio.delta",
+		audio: to_base64(new Uint8Array([1, 2, 3, 4])),
+	})}\n\n`
+	const refusal = `data: ${JSON.stringify({
+		type: "speech.audio.error",
+		code: "speech_failed",
+		message: "the chain gave out",
+	})}\n\n`
+	const done = `data: ${JSON.stringify({ type: "speech.audio.done", frames: 1, samples: 2 })}\n\n`
+
+	// A clean run of deltas is the clip.
+	const clean = run(delta + delta + done)
+	assert.deepEqual([...stream_clip(clean.pieces, clean.error).pcm], [1, 2, 3, 4, 1, 2, 3, 4])
+
+	// The same deltas, then the stage's own refusal: no clip at all, so
+	// `finish_stream` mints no url and no name.
+	const refused = run(delta + refusal + done)
+	assert.equal(refused.pieces.length, 1, "the frames before the refusal still arrived")
+	assert.equal(stream_clip(refused.pieces, refused.error), null)
+	// And the refusal's own code and words survive for the strip.
+	assert.equal(refused.error.code, "speech_failed")
+	assert.equal(refused.error.message, "the chain gave out")
 })
 
 test("base64 makes the round trip both ways", () => {

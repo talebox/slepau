@@ -1,0 +1,43 @@
+mush #426: the mark rule lives in Rust, with no bridge and no cache
+
+The other road to the same notification face: a name's mark is derived in the
+shell, not handed over by the webview. `marks.rs` is now the rule —
+`web/common/utils/identity.js` mirrored in Rust: FNV-1a over the name's
+**UTF-16 code units** (not its UTF-8 bytes, which part on every non-ASCII name),
+`mark_of`'s low two bits, `hue_of`'s 280-hue wheel with the box's 240–300 band
+and its 10° margins cut out, `box_hue_of` inside the band, and — new here —
+`oklch(TINT_L TINT_C <hue>)` folded to `#rrggbb` by the CSS Color 4 sample
+code at the dark block's `--paint-l` (0.72, `water.css`). `notify.rs` fills a
+line's mark from `marks::of(name)`, so every name with a `who` wears a mark and
+`res/drawable/ic_face.xml` is left for a line that names nobody. A wake needs
+no window, no page, no bridge and no file.
+
+The pin is two-sided. `web/common/utils/marks.fixture.json` holds, per name,
+the hash, mark and hue `identity.js` produced and the sRGB a real Chromium fold
+of the disc's own `oklch(...)` gave (`node web/common/utils/marks_fixture.mjs`
+regenerates it, over `/usr/bin/chromium`). A JS cell reads it and asserts
+`identity.js` still produces those marks and hues; a Rust cell `include_str!`s
+the same file and asserts this module produces all four values. Move either
+rule alone and one of the pair goes red.
+
+Deleted with the bridge road, outright: the `marks` Tauri command and its
+`invoke` entry, `TaleboxBridge.marks` and `hand_marks`/`make_marks_sender`/
+`marks_of` with their five cells, the roster call in `store/room.js`, the
+`marks.json` read/write and `Cache`, the cold read in `wake.rs`, and
+`tint_of`/`hex_of` with the engine probe and their three cells — dead once no
+hue crosses the door. The Android half is unchanged but for the two build-found
+fixes from `mush/422` (`2d462e06`): the gear's ring as a `Path`, the wave's
+`Paint.Cap.ROUND`.
+
+Cells (each with its revert proof in `.mush/scratch/decisions.md`): the fixture
+names reproduce the fixture's hash, mark, hue and rgb; a non-BMP name hashes as
+the web's UTF-16 pair (3, 75) and not a byte-walking (0, 188); every name with
+a `who` wears a mark and the empty one keeps the bundled disc; the shade's
+lightness is the CSS dark blocks' own; and the wide wheel still jumps her band.
+
+Honest edge, not fudged: Chromium's 8-bit fold and the standard pipeline agree
+at every hue but the ten whose true value sits astride a rounding boundary (58,
+66, 141, 198, 222, 233, 272, 279, 286, 350), where they differ by one step. No
+fixture name lands on one.
+
+Not built here: the phone comparison waits on the sibling that holds the phone.

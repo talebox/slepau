@@ -7,7 +7,7 @@
 //! Every write saves, bumps `seq` and pings, so every device settles on
 //! the same view.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use auth::UserClaims;
 use axum::{
@@ -581,9 +581,16 @@ pub async fn post_message(
 ///
 /// Idempotent and monotone: a mark at or before the one held — or a node this
 /// room no longer reads — is a no-op, and the answer says so without a word
-/// about anybody else's place. Pings go to **the member's own devices only**:
-/// a read state is nobody else's business, so this is the one ping that is not
-/// for the room.
+/// about anybody else's place.
+///
+/// A mark that **moved** does two things. It pings **the member's own devices
+/// only** — a read state is nobody else's business, so this is the one ping
+/// that is not for the room, and the pusher leaves the reader's own endpoint
+/// out of it (`common::push::news`: they made this write, so it arms no wake).
+/// And it settles the room for them ([`common::push::settle`]): their *other*
+/// devices are rung to fetch and take their own bubble down — or, when a wake
+/// for this room is still waiting out its window, cancelled before it dials,
+/// because a phone that was never told holds no bubble to take down.
 pub async fn post_seen(
 	State(app): State<AppState>,
 	Extension(user): Extension<UserClaims>,
@@ -615,11 +622,21 @@ pub async fn post_seen(
 			},
 		};
 	if moved {
-		// The watermark is the marker's own write: their own devices hear it
-		// on the socket, but the pusher leaves their endpoint alone
-		// (`common::push::news`), so a read never holds up the wake the
-		// room's next answer needs.
+		// The member's own live sockets hear the mark — a read state is nobody
+		// else's business, so this is the one ping that is not for the room.
+		// It carries the reader as its author, so the pusher resolves them out
+		// (`common::push::news`) and arms no wake of its own: the reader is
+		// caught up by definition, and it is their *other* devices `settle`
+		// rings.
 		socket::ping(&user.user, "conversations", Some(&user.user));
+		// **A read is itself a reason to ring the member's devices.** One that
+		// has not looked yet may be holding a bubble for this room, and one
+		// whose wake is still waiting out its window must not be rung at all:
+		// `settle` tells the two apart (`common::push::settle`).
+		common::push::settle(
+			common::push::Audience::Users(HashSet::from([user.user.clone()])),
+			&id,
+		);
 	}
 	Json(serde_json::json!({ "conversation": id, "seen": body.node })).into_response()
 }

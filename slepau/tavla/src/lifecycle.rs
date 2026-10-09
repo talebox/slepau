@@ -1316,14 +1316,14 @@ async fn a_rooms_head_is_the_newest_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 	let _keep_sender_alive = pings();
-	let (anna, bob) = ("anna", "bob");
+	let (anna, bob, carol) = ("anna", "bob", "carol");
 	let id = fresh_id(0x21FE_000D);
 	// **The markdown outlives the run** (`config::data_dir()` is the process's,
 	// not the log's): `fresh_id` clears the test user's copy of the id, and this
-	// cell's people are anna and bob — a room still on disk under either name
-	// would make the first send a plain save into a chat the box already holds,
-	// and no mint, no room and no name would be read at all.
-	for who in [anna, bob] {
+	// cell's people are anna, bob and carol — a room still on disk under any of
+	// them would make the first send a plain save into a chat the box already
+	// holds, and no mint, no room and no name would be read at all.
+	for who in [anna, bob, carol] {
 		conversation::delete_conversation(None, who, &id).ok();
 	}
 	let (upstream, _seen) = recording(vec![scripted_frames(&[json!({
@@ -1362,13 +1362,15 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 		}
 	};
 
-	// The device picked bob and named itself too: the room is the two of them,
-	// once each, in the canonical order. (An actual household's names —
-	// `REGEX_USERNAME` is the door's, and these must pass it to have files.) The
-	// picker's own field named the room on the same send, and the door cleans it
-	// (`ends::born_title` → `view::clean_title`), so the sidebar reads a name.
+	// The device picked bob and carol and named itself too: the room is the
+	// three of them, once each, in the canonical order. (An actual household's
+	// names — `REGEX_USERNAME` is the door's, and these must pass it to have
+	// files.) The picker's own field named the room on the same send, and the
+	// door cleans it (`ends::born_title` → `view::clean_title`), so the sidebar
+	// reads a name — **a group's alone**: a pair is named by the person and
+	// reads its stored title never (`view::row_title`).
 	let res = ask(
-		Some(vec![bob.into(), anna.into(), bob.into()]),
+		Some(vec![bob.into(), anna.into(), carol.into(), bob.into()]),
 		Some(true),
 		Some("  the lake   plan ".into()),
 		anna,
@@ -1376,11 +1378,11 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 	.await;
 	assert_eq!(res.status(), StatusCode::ACCEPTED);
 	settled(&app, anna, &id, "Morning, both.").await;
-	for who in [anna, bob] {
+	for who in [anna, bob, carol] {
 		let mine = row(&sidebar(&app, who), &id);
 		assert_eq!(
 			mine["members"],
-			json!([anna, bob]),
+			json!([anna, bob, carol]),
 			"{who} reads the room the first send carried him into"
 		);
 		assert_eq!(
@@ -1409,7 +1411,7 @@ async fn the_openai_door_carries_the_room_a_new_chat_is_born_with() {
 	let mine = row(&sidebar(&app, anna), &id);
 	assert_eq!(
 		mine["members"],
-		json!([anna, bob]),
+		json!([anna, bob, carol]),
 		"a send cannot shrink a room"
 	);
 	assert_eq!(

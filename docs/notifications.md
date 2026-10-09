@@ -362,7 +362,9 @@ uses only its sentence — the richness below is the phone's.
   phone composes and parses nothing — a room id invented there would be the
   second vocabulary that drifts the first week.
 - **`room` and `tail` make the room a conversation.** `room` is the room's own
-  name (never one it does not wear, §6); `tail` is the last few messages,
+  name — the box's **viewer-aware** row title (`conversation::view::row_title`,
+  so a pair is the other person, §6), never one it does not wear; `tail` is the
+  last few messages,
   oldest first, each with its speaker, its words and its stamp — `MessagingStyle`
   on the phone. `who` is the last speaker, the bubble's own person. Every word
   in the tail is the view's; a line that carried a file but said nothing shows

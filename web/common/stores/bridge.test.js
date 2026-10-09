@@ -17,7 +17,10 @@ import {
 	family_info,
 	families,
 	switch_family,
+	hand_marks,
+	make_marks_sender,
 } from "./bridge.ts"
+import { mark_of, tint_of } from "../utils/identity.js"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -209,4 +212,112 @@ test("a payload that isn't the promised shape is refused, never built into a Fil
 			`${JSON.stringify(bad)} must not become a File`
 		)
 	}
+})
+
+// ── the marks handoff ─────────────────────────────────────────────────
+/**
+ * The shell bakes a face for a notification before any page is up, so it is
+ * handed a person's mark and a concrete sRGB tint (`hand_marks`). The hue→sRGB
+ * fold is `identity`'s, and with no `document` it answers `null` — so a stub
+ * engine stands in here, and these cells are about the *handoff*: what goes
+ * over, keyed by whom, and how often. It is a stub, not a DOM dependency.
+ */
+globalThis.CSS = { supports: () => true }
+globalThis.document = {
+	createElement: () => ({ style: {}, remove() {} }),
+	body: { appendChild: () => {} },
+}
+globalThis.getComputedStyle = () => ({ color: "rgb(74, 192, 108)" })
+
+test("hand_marks asks mark_of and tint_of about the roster's own name strings", async () => {
+	// The whole handoff in one cell: the map's key is the person's `user`
+	// string, and the mark and tint are that *exact* string's.
+	const calls = []
+	const send = make_marks_sender({
+		version: 1,
+		marks: async (entries) => calls.push(entries),
+	})
+	await send(["milo"])
+	assert.deepEqual(calls, [
+		{ milo: { mark: mark_of("milo"), tint: tint_of("milo") } },
+	])
+	assert.equal(calls[0].milo.tint, "#4ac06c", "the probe engine's own answer")
+})
+
+test("the exported hand_marks reaches a bridge set before its module loads", async () => {
+	// `bridge.ts` binds `globalThis.__talebox__` at load (the house's pattern,
+	// as `network.test.js` relies on), so the fake goes in before the import.
+	const calls = []
+	globalThis.__talebox__ = {
+		version: 1,
+		marks: async (entries) => calls.push(entries),
+	}
+	try {
+		const fresh = await import("./bridge.ts?hand_marks")
+		assert.equal(fresh.in_app, true)
+		await fresh.hand_marks(["milo"])
+		assert.deepEqual(calls, [
+			{ milo: { mark: mark_of("milo"), tint: tint_of("milo") } },
+		])
+	} finally {
+		delete globalThis.__talebox__
+	}
+})
+
+test("hand_marks sends only when the map changed, never per render", async () => {
+	// The roster is re-read on every sidebar refresh; the shell's disk cache
+	// does not want the same bytes written per render.
+	const calls = []
+	const send = make_marks_sender({
+		version: 1,
+		marks: async (entries) => calls.push(entries),
+	})
+	await send(["milo", "sara"])
+	await send(["milo", "sara"])
+	assert.equal(calls.length, 1, "an unchanged map is not re-sent")
+	await send(["milo", "sara", "bob"])
+	assert.equal(calls.length, 2, "a name added is a changed map")
+	assert.ok("bob" in calls[1], "the added name went out")
+	assert.ok(!("bob" in calls[0]))
+})
+
+test("hand_marks stays quiet where no shell hosts the page", async () => {
+	// The file's own top import ran with no `__talebox__`, so this is the
+	// browser's `hand_marks`: it must answer at once and send to nobody.
+	assert.equal(in_app, false)
+	await hand_marks(["milo"])
+	await hand_marks([])
+})
+
+test("a bridge that refuses the marks is swallowed, never the caller's problem", async () => {
+	// A failing invoke must not reject the roster's read; a synchronous throw
+	// is the same nothing.
+	await make_marks_sender({
+		version: 1,
+		marks: () => Promise.reject(new Error("no room on disk")),
+	})(["milo"])
+	await make_marks_sender({
+		version: 1,
+		marks: () => {
+			throw new Error("boom")
+		},
+	})(["milo"])
+})
+
+test("a name whose hue can't be resolved is skipped, not guessed", async () => {
+	// With no `document` there is no engine to fold the hue, so nothing is
+	// resolvable — and nothing is sent rather than a made-up colour.
+	const calls = []
+	const send = make_marks_sender({
+		version: 1,
+		marks: async (entries) => calls.push(entries),
+	})
+	const held = globalThis.document
+	delete globalThis.document
+	try {
+		await send(["nobody_stinted_yet"])
+	} finally {
+		globalThis.document = held
+	}
+	assert.deepEqual(calls, [])
 })

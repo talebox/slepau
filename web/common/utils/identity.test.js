@@ -12,7 +12,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 
-import { BOX_HUES, box_hue_of, fnv1a, hue_of, mark_of } from "./identity.js"
+import { BOX_HUES, box_hue_of, fnv1a, hex_of, hue_of, mark_of, tint_of } from "./identity.js"
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8")
 
@@ -120,5 +120,73 @@ test("the disc and the bubble read this module, and keep no copy", () => {
 		assert.match(src, /hue_of/, `${file} re-exports the hue`)
 		assert.ok(!/0x01000193/.test(src), `${file} keeps no FNV-1a of its own`)
 		assert.ok(!/%\s*360/.test(src), `${file} keeps no hue wheel of its own`)
+	}
+})
+
+/**
+ * **The one place a hue leaves the webview** (`tint_of`) — and the parse it
+ * rests on (`hex_of`), the only arithmetic in the handoff.
+ *
+ * The fold is the engine's: a hue goes into a probe and the engine's own
+ * answer comes back, in one of two shapes. `hex_of` is that answer's reader,
+ * free of any DOM, so it is pinned bare here with the two serialisations the
+ * same probe can produce — the 0–255 `rgb()` and the 0–1 float `color(srgb …)`
+ * — and a stub `document`/`getComputedStyle` shows the probe road end to end.
+ * With no DOM at all the honest answer is `null`, never a guessed hue.
+ */
+test("hex_of reads the engine's two answers as one lowercase hex", () => {
+	// The same colour, Chromium's two serialisations (`Marks.svelte`'s disc and
+	// the notification's tint must not disagree over a serialisation).
+	assert.equal(hex_of("rgb(74, 192, 108)"), "#4ac06c")
+	assert.equal(hex_of("color(srgb 0.289933 0.751801 0.424527)"), "#4ac06c")
+	// …and the engine may spell either in any case it likes.
+	assert.equal(hex_of("RGB(74, 192, 108)"), "#4ac06c")
+	assert.equal(hex_of("Color(SRGB 0.289933 0.751801 0.424527)"), "#4ac06c")
+	// The ends of the ramp are the ends, not one past them.
+	assert.equal(hex_of("rgb(0, 0, 0)"), "#000000")
+	assert.equal(hex_of("rgb(255, 255, 255)"), "#ffffff")
+	// Anything that is not one of the two shapes is refused, not coerced.
+	for (const bad of [
+		"oklch(0.72 0.16 120)",
+		"rgb(from oklch(0.72 0.16 120) r g b)",
+		"nonsense",
+		"rgb(a, b, c)",
+		"",
+		undefined,
+		null,
+	])
+		assert.equal(hex_of(bad), null, `${JSON.stringify(bad)} is not an answer`)
+})
+
+test("with no DOM a hue's tint is honestly null, never a guess", () => {
+	assert.equal(tint_of("milo"), null)
+	assert.equal(tint_of(""), null)
+})
+
+test("the probe's folded answer is parsed into the hex the shell carries", () => {
+	// A stub engine, not a DOM dependency: the point is that `tint_of` writes a
+	// hue into a probe and reads the engine's own `color` back.
+	const had = {
+		document: globalThis.document,
+		getComputedStyle: globalThis.getComputedStyle,
+		CSS: globalThis.CSS,
+	}
+	let probe = null
+	globalThis.CSS = { supports: () => true }
+	globalThis.document = {
+		createElement: () => ({ style: {}, remove() {} }),
+		body: { appendChild: () => {} },
+	}
+	globalThis.getComputedStyle = (el) => {
+		probe = el
+		return { color: "rgb(74, 192, 108)" }
+	}
+	try {
+		assert.equal(tint_of("milo"), "#4ac06c")
+		assert.match(probe.style.color, /^rgb\(from oklch\(0\.72 0\.16 \d+\) r g b\)$/)
+	} finally {
+		for (const k of ["document", "getComputedStyle", "CSS"])
+			if (had[k] === undefined) delete globalThis[k]
+			else globalThis[k] = had[k]
 	}
 })

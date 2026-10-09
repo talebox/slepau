@@ -586,7 +586,10 @@ nobody else learns that you looked.
 - **Composition is local, from `last`**: `Lyra finished in Groceries.` /
   `Anna wrote in the kitchen.` Coalesced to **one bubble per kind** (`3 chats
   have new messages.`), one stable notification id so a second replaces the
-  first — the budget `docs/notifications.md` already specifies.
+  first — the budget `docs/notifications.md` already specifies. **A room that
+  wears no name is not named**: its `title` is the first thing said
+  (`conversation::view::title`), never a name the drawer shows, so the sentence
+  says `milo said something.` and not `milo wrote in Hi there.`
 - **In front is quiet *and* read**: the same rule advances the watermark, so a
   bubble and a dot can never disagree — and the hush remembers, so a room that
   arrived on screen is never bubbled later for that same unread spell.
@@ -628,7 +631,7 @@ notification's are the tersest form of them:
 
 | When | The words |
 |---|---|
-| A room turned unread, one | `Lyra finished in Groceries.` · `Anna wrote in the kitchen.` |
+| A room turned unread, one | `Lyra finished in Groceries.` · `Anna wrote in the kitchen.` · `milo said something.` (a room with no name) |
 | Many | `3 chats have new messages.` |
 | You are at the wall (§9 P5) | `This chat is full (150k tokens). Start a new one, or drop older messages.` |
 | A file the model cannot read | `I couldn't read that one — here's its name and where it lives.` |

@@ -43,7 +43,7 @@ use log::{debug, error, info};
 use tokio::{
 	io::{AsyncRead, AsyncWrite},
 	net::TcpStream,
-	sync::mpsc,
+	sync::{mpsc, watch},
 	time::{self, Instant},
 };
 use tokio_rustls::{
@@ -110,9 +110,31 @@ pub fn spawn_with(
 	uploads: Option<Uploads>,
 ) -> (Handle, mpsc::UnboundedReceiver<Event>) {
 	let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-	let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+	let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+	let (fwd_tx, fwd_rx) = mpsc::unbounded_channel();
+	// The wire's health, kept beside its events: a status becomes something
+	// a holder of the handle can await (`Handle::online`) without draining
+	// the event stream the app already pumps. This task ends with the wire,
+	// and that is how `online` learns that online is never coming.
+	let (status_tx, status_rx) = watch::channel(Status::Connecting);
+	tokio::spawn(async move {
+		while let Some(event) = ev_rx.recv().await {
+			if let Event::Status(status) = &event {
+				status_tx.send_replace(status.clone());
+			}
+			if fwd_tx.send(event).is_err() {
+				break;
+			}
+		}
+	});
 	tokio::spawn(run(cfg, token, journal, uploads, cmd_rx, ev_tx));
-	(Handle(cmd_tx), ev_rx)
+	(
+		Handle {
+			cmd: cmd_tx,
+			status: status_rx,
+		},
+		fwd_rx,
+	)
 }
 
 /// The dial ladder's memory: when each road may be tried again, and the

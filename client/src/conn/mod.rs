@@ -38,7 +38,7 @@ mod tests;
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
 use log::{debug, error, warn};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 #[cfg(test)]
 use tokio_tungstenite::WebSocketStream;
 
@@ -338,9 +338,30 @@ pub enum Command {
 
 /// The app's end of the core
 #[derive(Clone)]
-pub struct Handle(mpsc::UnboundedSender<Command>);
+pub struct Handle {
+	cmd: mpsc::UnboundedSender<Command>,
+	/// The wire's last-known health, kept where a caller holding only this
+	/// handle can wait on it. A read must not land on a wire still dialing
+	/// (`app::core::Shell::start_alone`), and the app has no other way to
+	/// watch a wire whose events it already pumps.
+	status: watch::Receiver<Status>,
+}
 
 impl Handle {
+	/// Wait until this wire is online — the one moment a read is worth
+	/// asking. Answers at once when it is already up, and `false` only when
+	/// the task that owned the wire has stopped, so online will never come.
+	pub async fn online(&mut self) -> bool {
+		loop {
+			if matches!(*self.status.borrow(), Status::Online) {
+				return true;
+			}
+			if self.status.changed().await.is_err() {
+				return false;
+			}
+		}
+	}
+
 	/// Queues a write. Offline is not an error, it's just a slower drain.
 	pub fn write(&self, resource: &str, value: &str, base: Option<&str>) {
 		self.send(Command::Write {
@@ -398,7 +419,7 @@ impl Handle {
 	pub fn poke(&self) { self.send(Command::Poke); }
 	pub fn shutdown(&self) { self.send(Command::Shutdown); }
 	fn send(&self, c: Command) {
-		if self.0.send(c).is_err() {
+		if self.cmd.send(c).is_err() {
 			warn!("Core stopped, command dropped.");
 		}
 	}

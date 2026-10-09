@@ -417,6 +417,7 @@ mod tests {
 			who: Some(who.to_owned()),
 			path: crate::notify::note_path(id),
 			by_box: false,
+			named: true,
 		}
 	}
 

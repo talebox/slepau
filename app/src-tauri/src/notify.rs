@@ -206,6 +206,13 @@ pub struct Item {
 	/// (`docs/tavla.md` §8: the box *finished*, a person *wrote*). Every other
 	/// row is about a thing, not a voice.
 	pub by_box: bool,
+	/// Does `what` **name** the room? A chat row answers from the sidebar's own
+	/// `named` (`Summary::named`), and the distinction is the sentence's: a room
+	/// that wears no name has its `title` derived from the first thing said
+	/// (`conversation::view::title`), which is no name to say out loud — so the
+	/// room row says `milo said something.` and never names it (§6). True for
+	/// every row but a chat; a thing is always named by its `what`.
+	pub named: bool,
 }
 
 /// A composed sentence, on its way to whoever delivers.
@@ -243,13 +250,18 @@ fn compose(kind: Kind, items: &[Item]) -> Option<Notice> {
 		(Kind::Conflict, n) => (format!("{n} notes came back as copies."), None),
 		// `Lyra finished in Groceries.` · `Anna wrote in the kitchen.` — the
 		// box's own last word, or a person's, and the room both happened in.
+		// **A room with no name is never named** (§6): its `title` is the first
+		// thing said (`conversation::view::title`), not a name the drawer shows,
+		// so the sentence says only that somebody spoke.
 		(Kind::Chats, 1) => (
-			match (&first.who, first.by_box) {
-				(Some(who), true) => format!("{who} finished in {}.", first.what),
-				(Some(who), false) => format!("{who} wrote in {}.", first.what),
-				// Nobody the view could name: the room is still worth naming,
-				// and "finished" would claim the box answered.
-				(None, _) => format!("Someone wrote in {}.", first.what),
+			match (first.named, &first.who, first.by_box) {
+				(true, Some(who), true) => format!("{who} finished in {}.", first.what),
+				(true, Some(who), false) => format!("{who} wrote in {}.", first.what),
+				// Nobody the view could name, but the room has a name: it is still
+				// worth naming, and "finished" would claim the box answered.
+				(true, None, _) => format!("Someone wrote in {}.", first.what),
+				(false, Some(who), _) => format!("{who} said something."),
+				(false, None, _) => "Someone said something.".to_owned(),
 			},
 			None,
 		),
@@ -441,10 +453,12 @@ impl Deliver for Quiet {
 
 // ── the told-set ───────────────────────────────────────────────────────
 
-/// The chat row's memory holds one entry that is not a room: **that this
-/// device has looked at all**. A room id is never empty, so the empty one is
-/// free — and it is the seed `docs/tavla.md` §5's fifty-chat case turns on: a
-/// device that has never looked says nothing, and remembers every room it met.
+/// The empty item under `chats` that spells **"this device has looked"** in
+/// the on-disk told-set ([`Told::open`], [`Told::save`]): a room id is never
+/// empty, so the empty one is free. In memory it is [`Told::looked`], a field
+/// out of the cap's reach; the file keeps the same one-list shape it always
+/// had. It is the seed `docs/tavla.md` §5's fifty-chat case turns on: a device
+/// that has never looked says nothing, and remembers every room it met.
 const LOOKED: &str = "";
 
 /// What this device has already said, per row that keeps one. Device-local
@@ -458,19 +472,38 @@ pub struct Told {
 	/// Oldest first, so the cap drops the right end.
 	said: Vec<String>,
 	seen: HashSet<String>,
+	/// Has this device looked at a sidebar at all? A **field**, not a key in
+	/// [`Self::said`]: the cap drops oldest-first, and the looked mark is taken
+	/// before any room, so as a key it would be the very first thing evicted —
+	/// after which [`Notify::chat_look`] would think it was looking for the
+	/// first time again, re-seed in silence and swallow a real rise. Persisted
+	/// as the empty item under `chats` ([`LOOKED`]), so the file keeps one shape
+	/// (`Self::save`, `Self::open`).
+	looked: bool,
 }
 
 impl Told {
 	/// Reads what's on disk. A file we can't read is an empty told-set —
 	/// which costs one repeated sentence, and never a note.
 	pub fn open(path: Option<PathBuf>) -> Self {
-		let said: Vec<String> = path
+		let mut said: Vec<String> = path
 			.as_ref()
 			.and_then(|p| std::fs::read_to_string(p).ok())
 			.and_then(|v| serde_json::from_str(&v).ok())
 			.unwrap_or_default();
+		// The looked mark rides the file as the empty item under `chats`, and
+		// is lifted out of the list here: it is a fact about this device, not a
+		// room, and the cap must never reach it.
+		let looked_at = key(Kind::Chats, LOOKED);
+		let looked = said.iter().any(|held| held == &looked_at);
+		said.retain(|held| held != &looked_at);
 		let seen = said.iter().cloned().collect();
-		Self { path, said, seen }
+		Self {
+			path,
+			said,
+			seen,
+			looked,
+		}
 	}
 
 	/// Marks `key` told. `true` the first time — which is also the only
@@ -489,6 +522,15 @@ impl Told {
 		true
 	}
 
+	/// Marks that this device has looked at a sidebar. `true` the first time —
+	/// which is also the only look that seeds in silence (`docs/tavla.md` §5).
+	/// Never touches [`Self::said`], so the cap can't evict it.
+	pub fn mark_looked(&mut self) -> bool {
+		let first = !self.looked;
+		self.looked = true;
+		first
+	}
+
 	/// Forgets `key`. `true` when it was there to forget — the other half of a
 	/// row that remembers for itself: the chat row drops a room the member has
 	/// read, so the next message there is news again.
@@ -501,14 +543,13 @@ impl Told {
 	}
 
 	/// The `item`s this device holds under `kind` — a row that keeps its own
-	/// memory has to read it back, not just test one key at a time. The empty
-	/// item is the row's own "I have looked" entry ([`LOOKED`]), never a room.
+	/// memory has to read it back, not just test one key at a time. The looked
+	/// mark is a field and never among them ([`Told::mark_looked`]).
 	pub fn keys(&self, kind: Kind) -> HashSet<String> {
 		let prefix = format!("{}:", kind.name());
 		self.said
 			.iter()
 			.filter_map(|key| key.strip_prefix(&prefix))
-			.filter(|item| !item.is_empty())
 			.map(str::to_owned)
 			.collect()
 	}
@@ -519,7 +560,14 @@ impl Told {
 		if let Some(dir) = path.parent() {
 			std::fs::create_dir_all(dir).ok();
 		}
-		if let Ok(text) = serde_json::to_string(&self.said)
+		// The looked mark rides back out as the empty item under `chats`, so
+		// the file keeps one shape and an older reader still sees it.
+		let looked_at = key(Kind::Chats, LOOKED);
+		let mut rows: Vec<&str> = self.said.iter().map(String::as_str).collect();
+		if self.looked {
+			rows.push(&looked_at);
+		}
+		if let Ok(text) = serde_json::to_string(&rows)
 			&& let Err(err) = std::fs::write(path, text)
 		{
 			debug!("Couldn't keep the told-set: {err}");
@@ -582,7 +630,7 @@ impl Notify {
 	/// wake behind it still has its news.
 	pub fn chat_look(&self, now: &str) -> Vec<Item> {
 		let mut told = self.told.mlock();
-		let first = told.mark(&key(Kind::Chats, LOOKED));
+		let first = told.mark_looked();
 		let rooms = told.keys(Kind::Chats);
 		let unread = unread_rooms(now);
 		// The look itself moved the memory when it was the first (the marker
@@ -783,6 +831,7 @@ pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
 		who: Some(owner.to_owned()),
 		path: note_path(id),
 		by_box: false,
+		named: true,
 	})
 }
 
@@ -868,6 +917,7 @@ pub fn risen(
 				who: other_side(me, mine, of.and_then(&original).as_deref()),
 				path: conflicts_path(),
 				by_box: false,
+				named: true,
 			})
 		})
 		.collect()
@@ -1032,6 +1082,13 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		},
 		who: (!who.is_empty()).then(|| who.clone()),
 		by_box: !who.is_empty() && !people.contains(&who.as_str()),
+		// The row's own word on whether `title` is a name (`Summary::named`).
+		// Absent reads as a name, so a row from before this field still names
+		// its room rather than falling back to "said something".
+		named: row
+			.get("named")
+			.and_then(Value::as_bool)
+			.unwrap_or(true),
 		path: chat_path(id),
 	}
 }
@@ -1092,6 +1149,7 @@ pub fn newer(document: &str, running: &str) -> Option<Item> {
 		who: None,
 		path: home_path(),
 		by_box: false,
+		named: true,
 	})
 }
 
@@ -1184,6 +1242,7 @@ mod tests {
 			who: Some(who.to_owned()),
 			path: note_path(id),
 			by_box: false,
+			named: true,
 		}
 	}
 
@@ -1222,6 +1281,7 @@ mod tests {
 			who: Some("anna".to_owned()),
 			path: conflicts_path(),
 			by_box: false,
+			named: true,
 		};
 		assert!(notify.offer(Kind::Conflict, vec![copy.clone()]));
 		notify.flush(Kind::Conflict);
@@ -1277,6 +1337,7 @@ mod tests {
 			who: Some("anna".to_owned()),
 			path: conflicts_path(),
 			by_box: false,
+			named: true,
 		}]);
 		notify.flush(Kind::Conflict);
 		let said = heard.0.mlock();
@@ -1296,6 +1357,7 @@ mod tests {
 			who: None,
 			path: conflicts_path(),
 			by_box: false,
+			named: true,
 		};
 		notify.offer(Kind::Conflict, vec![
 			copy("babab_dabab"),
@@ -1428,9 +1490,16 @@ mod tests {
 
 	/// One `Summary` row as the box answers it, unread.
 	fn chat_row(id: &str, title: &str, who: &str, people: &[&str]) -> Value {
+		chat_row_named(id, title, who, people, true)
+	}
+
+	/// [`chat_row`] with the row's own word on whether `title` is a name
+	/// (`Summary::named`): `false` is a room whose title is its first line.
+	fn chat_row_named(id: &str, title: &str, who: &str, people: &[&str], named: bool) -> Value {
 		serde_json::json!({
 			"id": id,
 			"title": title,
+			"named": named,
 			"unread": true,
 			"members": people,
 			"last": { "author": who, "name": who, "preview": "…", "at": 1 },
@@ -1439,6 +1508,12 @@ mod tests {
 
 	fn chat(id: &str, title: &str, who: &str, people: &[&str]) -> Item {
 		chat_item(&chat_row(id, title, who, people), id)
+	}
+
+	/// A room that wears no name: its `title` is the first thing said
+	/// (`conversation::view::title`).
+	fn chat_unnamed(id: &str, title: &str, who: &str, people: &[&str]) -> Item {
+		chat_item(&chat_row_named(id, title, who, people, false), id)
 	}
 
 	/// A sidebar as the box answers it: these rooms, and only the ones named
@@ -1450,6 +1525,7 @@ mod tests {
 				serde_json::json!({
 					"id": id,
 					"title": "Groceries",
+					"named": true,
 					"unread": unread,
 					"members": ["me", "anna"],
 					"last": {"author": "anna", "name": "anna", "preview": "…", "at": 1},
@@ -1504,6 +1580,50 @@ mod tests {
 		);
 	}
 
+	/// **An unnamed room is never named in the sentence** (`docs/tavla.md` §6): a
+	/// room that wears no name has its `title` derived from the first thing said
+	/// (`conversation::view::title`), and the drawer never shows it — so the
+	/// sentence says that somebody spoke and not the room's first line (the owner,
+	/// seeing `milo wrote in Hi there.`).
+	#[test]
+	fn an_unnamed_room_is_not_named_in_the_sentence() {
+		let said = compose(Kind::Chats, &[chat_unnamed("c", "Hi there", "milo", &[
+			"me", "milo",
+		])])
+		.unwrap();
+		assert_eq!(said.title, "milo said something.");
+		assert_eq!(said.body, None);
+		assert_eq!(said.path, "/app/tavla?c=c");
+
+		// The box's last word gets the same treatment: unnamed is unnamed.
+		let said = compose(Kind::Chats, &[chat_unnamed("c", "Hi there", "Lyra", &[
+			"me", "milo",
+		])])
+		.unwrap();
+		assert_eq!(said.title, "Lyra said something.");
+
+		// Nobody the view could name, in a room with no name: still honest.
+		let mut nobody = chat_unnamed("c", "Hi there", "milo", &["me", "milo"]);
+		nobody.who = None;
+		assert_eq!(
+			compose(Kind::Chats, &[nobody]).unwrap().title,
+			"Someone said something."
+		);
+
+		// A room that *wears* a name is untouched.
+		let named = chat("c", "Groceries", "anna", &["me", "anna"]);
+		assert_eq!(
+			compose(Kind::Chats, &[named]).unwrap().title,
+			"anna wrote in Groceries."
+		);
+	}
+
+	#[test]
+	fn a_room_row_says_whether_its_title_is_a_name() {
+		assert!(chat("c", "Groceries", "anna", &["me"]).named);
+		assert!(!chat_unnamed("c", "Hi there", "anna", &["me"]).named);
+	}
+
 	#[test]
 	fn the_box_finished_and_a_person_wrote() {
 		// The room's people are its `members`. The box is not one of them — it
@@ -1520,8 +1640,8 @@ mod tests {
 	fn a_room_with_no_name_of_its_own_is_still_a_place() {
 		// "New chat" is the box's placeholder (`conversation::view::title`): in
 		// a sentence it says nothing, and the room is named generically instead.
-		assert_eq!(chat("c", "New chat", "anna", &["me"]).what, "a chat");
-		assert_eq!(chat("c", "", "anna", &["me"]).what, "a chat");
+		assert_eq!(chat_unnamed("c", "New chat", "anna", &["me"]).what, "a chat");
+		assert_eq!(chat_unnamed("c", "", "anna", &["me"]).what, "a chat");
 		assert_eq!(chat("c", "Groceries", "anna", &["me"]).what, "Groceries");
 	}
 
@@ -1665,12 +1785,12 @@ mod tests {
 	fn a_row_that_remembers_for_itself_reads_back_and_forgets() {
 		let mut told = Told::open(None);
 		assert!(!told.forget("chats:babab_dabab"), "nothing to forget");
-		assert!(told.mark(&key(Kind::Chats, LOOKED)));
-		assert!(!told.mark(&key(Kind::Chats, LOOKED)), "looked is said once");
+		assert!(told.mark_looked());
+		assert!(!told.mark_looked(), "looked is said once");
 		assert!(told.mark("chats:babab_dabab"));
 		assert!(told.mark("chats:dabab_babab"));
 		assert!(told.mark("shared:a-note"));
-		// `LOOKED` is not a room, and neither is another row's key.
+		// The looked mark is not a room, and neither is another row's key.
 		assert_eq!(
 			told.keys(Kind::Chats),
 			HashSet::from(["babab_dabab".to_owned(), "dabab_babab".to_owned()])
@@ -1681,6 +1801,30 @@ mod tests {
 			told.keys(Kind::Chats),
 			HashSet::from(["dabab_babab".to_owned()])
 		);
+	}
+
+	/// **The looked mark outlives the cap.** `Told` drops oldest-first at
+	/// [`TOLD_MAX`] across every kind, and the looked mark is taken before any
+	/// room — held as a key it would be the very first thing evicted, after
+	/// which [`Notify::chat_look`] would think it was looking for the first time
+	/// again, re-seed in silence and swallow a real rise. It is a field, so the
+	/// cap cannot reach it.
+	#[test]
+	fn a_looked_device_still_bubbles_after_the_told_set_fills() {
+		let (notify, _heard) = notifier();
+		// The first look seeds and says nothing (docs/tavla.md §5).
+		assert!(notify.chat_look(&sidebar(&[("room0", false)])).is_empty());
+		// More rooms than the cap holds, marked straight into the row's memory.
+		{
+			let mut told = notify.told.mlock();
+			for n in 0..TOLD_MAX + 1 {
+				assert!(told.mark(&key(Kind::Chats, &format!("filler{n}"))));
+			}
+		}
+		// The looked mark never aged out: a room that rises now is still news.
+		let risen = notify.chat_look(&sidebar(&[("room0", true)]));
+		assert_eq!(risen.len(), 1, "the rise was swallowed by a forgotten look");
+		assert_eq!(risen[0].key, "room0");
 	}
 
 	#[test]

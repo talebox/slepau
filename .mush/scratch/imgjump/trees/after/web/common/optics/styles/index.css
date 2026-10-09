@@ -1,0 +1,434 @@
+/**
+ * The shared utility layer: flex/grid helpers, .round/.border, buttons,
+ * selection outlines — everything water.css (the element layer) does not
+ * cover. Plain CSS on purpose: this is the frozen output of the old sass
+ * tree (common/styles/common/**), whose 2k lines of machinery emitted
+ * exactly this and nothing else. New styles go here as css, or in a
+ * component — never a new preprocessor layer.
+ */
+/* **The two surfaces that sit *over* the island are built from `--h` too**, so
+   they are redeclared on `.hue-scope` — the element the tilt is written on
+   (`@stores/islands`) and the selector the palette's own block carries
+   (`water.css`) — and never on `:root` alone.
+
+   A custom property is substituted where it is *declared*, and inherits as the
+   colour it became. Declared here on `:root` alone, these two freeze at
+   `<html>`'s `--h` — and `<html>`'s `--hue-offset` is a *door's*
+   (`:root { --hue-offset: N }`, each app's own sheet), which in the shell is
+   whichever island's bundle injected one last. Chunk's drawer and breadcrumb
+   wore tavla's 45 that way: invisible at `-2`'s 13% alpha on a desk, plain at
+   `-1`'s 80% on a phone (owner, 2026-10-06: *the touch makes everything here
+   in chunk blueish*). Read with the paragraph above `--hue-offset` in
+   `water.css`: the same lesson, one element up. */
+:root,
+.hue-scope {
+  --background-transparent: oklch(0.955 0.024 var(--h) / 0.8);
+  --background-transparent-2: oklch(0.955 0.024 var(--h) / 0.13);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  .hue-scope {
+    --background-transparent: oklch(0.23 0.024 var(--h) / 0.8);
+    --background-transparent-2: oklch(0.23 0.024 var(--h) / 0.13);
+  }
+}
+/* The notch discipline (docs/ui/chrome.md, "Overlap: the notch discipline").
+   The shell's machine declares what its parked pose covers — `--serration-h`
+   (status-bar-class, the top serration) and `--gear-notch-w/h` (the corner
+   the gear owns by decree) — and every island lays out around it with these
+   three classes. Standalone doors have no machine: the vars don't exist and
+   the fallbacks make all three a no-op.
+
+   **The corner is the island's** (`body[data-gear-corner]`, written by
+   `@stores/islands` from the registry entry's `corner`): left for an island
+   that does not ask, right for tavla, whose drawer owns the screen's left
+   edge. The numbers never change meaning — `--gear-notch-w/h` are how far the
+   gear stands off *its own* border — so only the class that reads sideways
+   moves with it: `.notch-clear` indents from the right edge on the right, and
+   `--notch-inset` is how far from *that* edge you already stand. The two
+   vertical classes cannot tell the difference: a serration is the whole top
+   edge and a thing that cannot move sideways still goes below the gear.
+
+   Which one is a question about *what is in the corner*, and there are only
+   ever three answers:
+
+   `.serration-pad` — a top surface that spans the screen but keeps the
+   corner on the gear's side empty (a toolbar whose controls start further in,
+   a scroller's first row). Pads the serration like a status bar, keeping your
+   own gap (override `--serration-gap` if 4px isn't yours).
+
+   `.notch-clear` — one line that would collide with the corner. It starts
+   past the gear plus `--notch-clear-gap` (12px) of breathing room, and follows
+   it out on a visit (the transition is the follow). Centered layouts aren't at
+   the viewport's edge — say how far from it you stand via `--notch-inset` and
+   only the remainder indents. The gap is capped by the gear's own width so a
+   door with no machine still sees a no-op, like the other two classes.
+
+   `.notch-drop` — a thing at the top that cannot be pushed sideways: a
+   takeover's header row, an editor's first line, anything whose own edge is a
+   control. It goes *below* the gear instead of beside it.
+   `--gear-notch-h` already contains the serration, so this does not stack
+   with `.serration-pad`; `--notch-gap` (8px) is the floor for the standalone
+   door and for the frames where the gear is fully home. */
+.serration-pad {
+  padding-top: calc(var(--serration-h, 0px) + var(--serration-gap, 4px));
+}
+.notch-clear {
+  /* the indent, as one number: the gear's width plus a breath, less how far
+     you already stand from the edge it is on */
+  --notch-indent: max(0px, calc(var(--gear-notch-w, 0px) - var(--notch-inset, 0px) + min(var(--gear-notch-w, 0px), var(--notch-clear-gap, 12px))));
+  margin-left: var(--notch-indent);
+  transition: margin-left 0.1s linear;
+}
+/* …and the corner tavla asked for: the *same* indent, from the other edge.
+   `margin-left: 0` is part of the class's contract — a notch is one edge, and
+   an element wearing this class has said the rest is its own layout's, so the
+   left rule must not survive the flip. */
+body[data-gear-corner="right"] .notch-clear {
+  margin-left: 0;
+  margin-right: var(--notch-indent);
+  transition: margin-right 0.1s linear;
+}
+.notch-drop {
+  padding-top: max(var(--gear-notch-h, 0px), var(--notch-gap, 8px));
+  transition: padding-top 0.1s linear;
+}
+
+.round {
+  border-radius: 10px;
+}
+
+.border {
+  border: 1px solid var(--border);
+}
+
+img {
+  display: block;
+}
+
+/* **The root's size — a desk ramp, and a floor under the hand's end of it.**
+
+   One line governs the whole tree (~234 `em`/`rem` font-size declarations are
+   small fractions of it), and it is a *desk* ramp read at both ends: `min(15px
+   + 0.25vw, 19px)` resolves to ≈16px at a phone's 390 CSS px against 19px on a
+   desk, so tavla's drawer row (`.conv-item`, `apps/tavla/index.scss`) read
+   13.6px in the hand and 16.2px at the desk. The hand got the smaller end of a
+   desk's rule, which is the tiny feeling the owner named (2026-10-05).
+
+   A correction by `devicePixelRatio` was tried and taken off (owner, same day:
+   *take that DRP scaling off*). A browser gives no ppi, no physical size and no
+   viewing distance, so the density is a proxy *for* the screen and not the
+   screen; what stands is the one thing that needs no proxy — **a finger never
+   reads the narrow end of a desk's ramp**. So a coarse pointer floors at 17px
+   and the desk is untouched (the rule above it is byte for byte what it was).
+
+   What does *not* ride this, and is owed its own decision: the machine's
+   `--serration-h` / `--gear-notch-w|h` (`Machine.svelte` writes them in px from
+   `@utils/chrome`'s KNOBS), the px handed to the marks beside the words
+   (`LyraMark size={22}`), `home.scss`'s second and steeper ramp, and kurji's
+   one-off px font sizes. */
+:root {
+  --button-icon-size: 64px;
+}
+
+/* **A control a reader cannot type in says so before the first keystroke**:
+   the same field, its edge and its words muted (owner, 2026-10-06: *more muted
+   border and text color would work nicely as a visual feedback*). Derived from
+   `--border`, so every theme gets its own version of it and no sheet has to
+   know a colour; `--text-muted` is water.css's own and is the words' half.
+   Read by the note's two editors — `FieldEditor.svelte`'s title and body,
+   `Edit.svelte`'s raw textarea. */
+:root {
+  --border-muted: oklch(from var(--border) l c h / 0.4);
+}
+
+html {
+  font-size: min(15px + 0.25vw, 19px);
+}
+
+/* In the hand: never the narrow end of a desk's ramp. */
+@media (pointer: coarse) {
+  html {
+    font-size: max(17px, min(15px + 0.25vw, 19px));
+  }
+}
+
+/* The icon default — and *only* a default.
+
+   `:where()` carries no specificity, so this loses to every other rule in the
+   system: a component that sizes its own <svg> in CSS simply wins, with no
+   `!important` and nothing to know about. It used to be a bare `svg`
+   selector, which beat any element-level rule and, worse, beat the `width`
+   and `height` *attributes* on the element itself — those are presentation
+   attributes and lose to every stylesheet declaration. A solved, measured,
+   full-width machine was silently rendered at 24x16px by an icon rule it had
+   never heard of (docs/ui/chrome.md; `Chrome.svelte`'s `.mach`).
+
+   `:not([width])` is the other half: an <svg> that states its own size in
+   attributes has said what it wants, and this stops arguing. The two are
+   split so that stating one dimension doesn't silently free the other.
+
+   The geometry is deliberately unchanged, contradiction and all: `width` here
+   and `height` below (the two rules were far apart and disagreed), so an icon
+   in a square viewBox has always drawn 1em tall, centred in a 1.5em box. Made
+   square, every icon in every app grows by half — a visual decision, not a
+   cleanup, so it isn't smuggled in here. */
+:where(svg:not([width])) {
+  width: 1.5em;
+}
+
+a.button {
+  display: inline-block;
+  padding: 0.7em;
+  border-radius: 10px;
+  border: 2px solid;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.grid-r {
+  display: grid;
+  --cols: 1;
+  grid-template-columns: repeat(var(--cols), 1fr);
+}
+
+@media (min-width: 36rem) {
+  .grid-r {
+    --cols: 2;
+  }
+}
+@media (min-width: 56rem) {
+  .grid-r {
+    --cols: 3;
+  }
+}
+@media (min-width: 72rem) {
+  .grid-r {
+    --cols: 4;
+  }
+}
+@media (min-width: 92em) {
+  .grid-r {
+    --cols: 5;
+  }
+}
+.page {
+  max-width: 800px;
+  margin: auto;
+}
+
+/* A ```mermaid fence in a note (@utils/formatting, chunk/src/format.rs).
+   Until @utils/diagrams draws it — or where nothing does — it reads as the
+   code block it is; drawn, the svg takes the block and the monospace goes. */
+pre.mermaid {
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--background);
+  overflow-x: auto;
+  font-family: MonaspaceKrypton, monospace;
+}
+pre.mermaid.drawn {
+  font: inherit;
+  white-space: normal;
+  background: none;
+  text-align: center;
+}
+pre.mermaid.drawn > svg {
+  max-width: 100%;
+  height: auto;
+}
+/* The source stays; this one line under it says why it isn't a picture */
+pre.mermaid > .diagram-error {
+  margin-top: 8px;
+  font-family: inherit;
+  white-space: normal;
+  color: var(--form-text, inherit);
+  opacity: 0.8;
+}
+
+/* A document-style island root (auth, vreji): the centered 800px column
+   water.css used to give `body`, restored at the island level now that the
+   shell's body is full-bleed. Also the island's scroll container — `#island`
+   itself can't scroll (it's the fixed-positioning containing block via
+   `contain`), so a document island scrolls here instead. `position: absolute`
+   so the percentage-height chain from `#island`'s flex height doesn't collapse.
+
+   The scroller is the *full* island, not the column — a wheel turned over the
+   side gutters must still scroll the page, and everything above `.doc` is
+   `overflow: hidden`, where a scroll goes to die. So the 800px column is cut
+   by the inline padding instead of `max-width`: same geometry, but the
+   gutters belong to the scroller. */
+.doc {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 20px calc(max(0px, (100% - 800px) / 2) + 20px);
+  /* The notch discipline, paid once for every document island: the top
+     padding absorbs the serration, and `--notch-inset` tells `.notch-clear`
+     descendants how far this column already stands from the viewport's left
+     edge — the gear's edge for every island that does not ask for the right
+     (`corner`) — so centered columns only owe the corner the remainder. */
+  padding-top: calc(var(--serration-h, 0px) + 20px);
+  --notch-inset: calc(max(0px, (100vw - 800px) / 2) + 20px);
+}
+
+.f,
+.fr,
+.fc,
+.frw,
+.fcw {
+  display: flex;
+}
+
+.fr {
+  flex-direction: row;
+}
+
+.fc {
+  flex-direction: column;
+}
+
+.frw {
+  flex-flow: row wrap;
+}
+
+.fcw {
+  flex-flow: column wrap;
+}
+
+.fac {
+  align-items: center;
+}
+
+.fjc {
+  justify-content: center;
+}
+
+.tac {
+  text-align: center;
+}
+
+.fw {
+  width: 100%;
+}
+
+.tip {
+  outline: 3px dashed rgba(136, 136, 136, 0.5333333333);
+  border-radius: 12px;
+  padding: 1em;
+  margin-block: 1em;
+  margin-inline: auto;
+  width: fit-content;
+  text-align: center;
+  align-items: center;
+  gap: 1em;
+}
+
+.app-info {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.flex-center {
+  display: flex;
+  height: 100%;
+  flex-flow: column nowrap;
+  justify-content: center;
+  align-items: center;
+}
+
+ul {
+  padding-left: 20px;
+}
+
+.grow-c * {
+  flex-grow: 1;
+}
+
+button.icon {
+  position: relative;
+  padding: 16px;
+}
+
+button.icon.fixed {
+  position: fixed;
+  margin: 0;
+  width: var(--button-icon-size);
+  height: var(--button-icon-size);
+  /* Pure icon buttons (SVG, no text). Without this, holding the mouse down
+     on one at the viewport's bottom edge starts a drag-selection, and the
+     browser's auto-scroll-on-select kicks in and scrolls the page down —
+     surfacing a scrollbar that isn't otherwise there. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Sized by its box, so it beats the default above on specificity alone. */
+.icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The other half of the icon default — see the note beside the width rule.
+   This one is later, which is why 1em and not the 1.5em stated up there is
+   what icons have actually been drawing at. */
+:where(svg:not([height])) {
+  height: 1em;
+}
+
+/* Selection speaks the palette: candidates wear the island's focus ring
+   (it rotates with the hue, like every accent), the chosen wear --tone-ok —
+   the same green the select checkmark turns, because green always means
+   "picked/safe". Rings sit inside the box (negative offset) so a cell
+   flush against a clipping ancestor never loses its edge. */
+.selectable, .selected {
+  cursor: pointer;
+  transition: outline-color 0.15s, outline-offset 0.15s;
+}
+
+.selectable {
+  outline: 1px dashed var(--focus);
+  outline-offset: -1px;
+}
+
+.selectable:hover {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.selectable.selected, .selected {
+  outline: 3px solid var(--tone-ok);
+  outline-offset: -3px;
+}
+
+.side-actions {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--button-icon-size) + 30px);
+}
+
+.action {
+  margin: 0;
+  border-radius: 0;
+  width: var(--button-icon-size);
+  height: var(--button-icon-size);
+}
+
+.action:first-of-type {
+  border-top-left-radius: 24px;
+}
+
+.action:last-of-type {
+  border-bottom-left-radius: 24px;
+}
+
+.chunk h1 {
+  margin-top: 0;
+}

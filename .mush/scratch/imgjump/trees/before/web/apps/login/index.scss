@@ -1,0 +1,15 @@
+// The threshold, not an island: every slepau lands you here, so it
+// tilts toward none of them. No ground or accent chroma at all —
+// color returns the moment you're through (docs/ui/plan.md).
+:root {
+	--c-bg: 0;
+	--c-acc: 0;
+}
+
+.bad {
+	outline: 1px solid #F008
+}
+
+.good {
+	outline: 1px solid #0F08
+}

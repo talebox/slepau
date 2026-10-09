@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>Tavla</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg">
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, height=device-height, initial-scale=1.0;"
+    />
+
+    <meta name="description" content="Chat with your household's LLM — tools, images, charts.">
+
+    <!-- Style -->
+    <link rel="stylesheet" href="npm:@styles/water.css" />
+    <!-- This island tilts the main hue (docs/ui/plan.md, /web/hue) -->
+    <style>:root { --hue-offset: 45; }</style>
+  </head>
+
+  <body>
+    <h1>Tavla</h1>
+    <p>
+      Chat with your household's LLM. It can search the web, check the
+      weather, draw charts and make images — everything it makes lands in
+      your own media.
+    </p>
+    <!-- The member door: hosts.js points this at /app on whichever door
+         shape this box serves, and the shell's tavla island answers. -->
+    <a id="tavla" href="/app"><button>Open the chat</button></a>
+
+    <script src="npm:@utils/hosts.js"></script>
+  </body>
+</html>

@@ -1,0 +1,287 @@
+/**
+ * The shell's surface, pinned where it can be (docs/ui/plan.md §Owed):
+ *
+ *   SHELL-2   the way out is live, and the launcher is where an island
+ *             can reach it
+ *   SHELL-6   Back closes the search, like it closes the launcher
+ *   SHELL-7   the launcher's dialog contains the machine, and the island
+ *             behind a takeover is `inert`
+ *   SHELL-12  one number and one default, in both places
+ *
+ * web's `node --test` has no DOM lane (`docs/app_testing.md` lane 3 is still
+ * a plan), so these read the files that own the rules — `lint_islands.test.js`
+ * next door is the precedent for a source guard, and it exports
+ * `strip_comments`, so a commented-out button is not mistaken for a live one.
+ * What this cannot prove is the wiring in a browser — that the inert island
+ * really leaves the tab order, that Back really reaches `on_pop` — and it does
+ * not pretend to. When lane 3 lands, these shrink to the parts a browser
+ * cannot see.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { strip_comments } from "../../lint_islands.js";
+import { KNOBS } from "../../common/utils/chrome.js";
+
+const code = (rel) => strip_comments(readFileSync(new URL(rel, import.meta.url), "utf8"));
+const raw = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
+
+const identity = code("../../common/comps/Identity.svelte");
+const search = code("../../common/comps/Search.svelte");
+const drawer = code("../../common/comps/Drawer.svelte");
+const machine = code("../../common/comps/Machine.svelte");
+const chrome = code("../../common/comps/Chrome.svelte");
+const optics = raw("../../common/optics/styles/index.css");
+const water = raw("../../common/optics/styles/water.css");
+const shell = code("./Shell.svelte");
+const shelljs = code("./shell.js");
+const home = code("./Home.svelte");
+
+test("the way out is live, and the launcher is where an island can reach it (SHELL-2)", () => {
+	// The card's sign-out is a <button> wired to logout(), not the masthead
+	// icon `1da19815` commented out. The mutation that matters: re-comment the
+	// button and `strip_comments` blanks its handler, so this stops matching.
+	assert.match(identity, /<button\b[^>]*on:click=\{logout\}/, "Identity has a live sign-out");
+	assert.match(identity, /aria-label="Sign out"/, "…and it says what it is");
+	// A <button>, never an <a>: the shell's delegator intercepts `a[href]`, and
+	// `logout()` navigates itself (`utils.js`), so an anchor would cross an
+	// island instead of ending the session.
+	assert.ok(!/<a\b[^>]*logout/.test(identity), "sign-out is not an anchor");
+
+	// Shell mounts the card inside the launcher's open branch; the bounded gap
+	// keeps it from matching some later, unrelated `<Identity />`.
+	assert.match(
+		shell,
+		/\{#if !home && open\}(?:(?!\{\/if\})[\s\S])*?<Identity\s*\/>/,
+		"the card mounts in the launcher"
+	);
+
+	// One card, three mounts — the answer to "how do I get out" — and the dead
+	// `variant="chrome"` popover is gone rather than left looking supported.
+	for (const [name, src] of [
+		["Shell.svelte", shell],
+		["Home.svelte", home],
+		["Drawer.svelte", drawer],
+	]) {
+		assert.match(
+			src,
+			/import Identity from "(\.\/|@comps\/)Identity\.svelte"/,
+			`${name} imports the card`
+		);
+		assert.match(src, /<Identity\s*\/>/, `${name} mounts it`);
+	}
+	assert.ok(!/variant=/.test(identity), "Identity has no dead variant prop");
+	assert.ok(!/variant="(chrome|panel)"/.test(shell + home + drawer), "no call site keeps one");
+});
+
+test("Back closes the search, like it closes the launcher (SHELL-6)", () => {
+	// The launcher is the model (`Shell.svelte`): push on open, read the state
+	// on `popstate`, clear the flag in place on a tap/Escape.
+	assert.match(
+		shell,
+		/history\.pushState\(\{ \.\.\.history\.state, overlay: true \}/,
+		"the launcher still pushes its entry"
+	);
+	assert.match(
+		search,
+		/history\.pushState\(\{ \.\.\.history\.state, search: true \}/,
+		"the search pushes one on open"
+	);
+	assert.match(search, /<svelte:window[^>]*on:popstate=\{on_pop\}/, "…and listens for Back");
+	assert.match(search, /open = !!history\.state\?\.search/, "the state it lands on is the answer");
+	assert.match(search, /delete s\.search/, "Escape/×/a row clear the flag in place");
+	// Closing in place (not history.back()) is what keeps a later Back a real
+	// Back — the same shape as `Shell.svelte`'s close_overlay.
+	assert.match(search, /history\.replaceState\(s, "", location\.href\)/);
+});
+
+test("a door out of the launcher closes it, and Back brings it back", () => {
+	// The bug: Settings is an `<a>` in the identity card, so its click is the
+	// shell's — delegator → `cross` → `move` — and nothing told the launcher. It
+	// stood open over the island it landed on (a settings page wearing the gears
+	// and the card), and Back, which lands on the entry the launcher pushed,
+	// left it there: the pose outlived the page it was opened over.
+	//
+	// The order inside `move` is the contract, not style. `close_overlay`
+	// replaces the state of whichever entry is *current*, so a close before
+	// `navigate` would strip the `overlay` flag from the launcher's own entry and
+	// Back would land somewhere the launcher never was; announced after it, the
+	// new entry has no flag to clear and the launcher's keeps its own — which is
+	// what keeps Back from a door you took out of the launcher a real Back, the
+	// same shape as Back from a gear you launched from it.
+	const move = shelljs.slice(
+		shelljs.indexOf("const move ="),
+		shelljs.indexOf('addEventListener("shell:navigate"')
+	);
+	assert.match(
+		move,
+		/navigate\(to, opts\)[\s\S]*shell:moved/,
+		"the move announces itself, once the URL has moved"
+	);
+	assert.ok(!/delete s\.overlay/.test(move), "and edits no history entry");
+
+	assert.match(shell, /const on_moved = \(\) => close_overlay\(\)/, "the chrome closes with it");
+	assert.match(shell, /addEventListener\("shell:moved", on_moved\)/, "…hearing the one announcement");
+	assert.match(
+		shell,
+		/removeEventListener\("shell:moved", on_moved\)/,
+		"…and unlistening on destroy"
+	);
+});
+
+test("the launcher's dialog contains the machine, not just its backdrop (SHELL-7)", () => {
+	// One dialog declaration, on the wrapper — the veil is inside it, not one.
+	assert.equal((shell.match(/role=\{open \? "dialog"/g) ?? []).length, 1);
+	assert.equal((shell.match(/aria-modal=/g) ?? []).length, 1);
+	assert.ok(!/class="veil"[^>]*role=/.test(shell), "the backdrop no longer wears the role");
+
+	const open_at = shell.indexOf('class="takeover"');
+	const close_at = shell.indexOf("</div>", shell.indexOf("<Search"));
+	const inside = shell.slice(open_at, close_at);
+	assert.match(inside, /<Machine\b/, "the machine is inside the wrapper");
+	assert.match(inside, /<Search\b/, "…and the search field the launcher shows");
+
+	// The page behind comes out of the tree while a takeover is up.
+	assert.match(
+		shell,
+		/getElementById\("island"\)\?\.toggleAttribute\("inert", open \|\| searching\)/,
+		"#island is inert while the launcher or the search owns the screen"
+	);
+});
+
+test("the machine's side default is the one the shell ships (SHELL-12)", () => {
+	const declared = machine.match(/export let side = "(\w+)"/);
+	assert.ok(declared, "Machine declares a side default");
+	const shipped = shell.match(
+		/localStorage\.getItem\("machine_side"\)\)\s*===\s*"(\w+)"\s*\?\s*"(\w+)"\s*:\s*"(\w+)"/
+	);
+	assert.ok(shipped, "Shell reads the localStorage judge and names both sides");
+	assert.equal(shipped[1], shipped[2], "the value tested for is the value selected");
+	assert.equal(
+		declared[1],
+		shipped[3],
+		`Machine defaults "${declared[1]}" while Shell ships "${shipped[3]}"`
+	);
+});
+
+test("chrome.md states the pitch @utils/chrome implements (SHELL-12)", () => {
+	// The doc names the settled pitch twice: a sentence ("settled at **Npx**")
+	// and the knobs list ("pitch N, sliver …"). The audit found the list at 20
+	// while the code and the sentence said 15. This reads claims, not prose: a
+	// rewrite that keeps the numbers keeps passing.
+	const doc = raw("../../../docs/ui/chrome.md");
+	const claims = [
+		...doc.matchAll(/settled at \*\*(\d+)px/gi),
+		...doc.matchAll(/pitch\s+(\d+)\s*,/gi),
+	].map((m) => Number(m[1]));
+	assert.ok(claims.length >= 2, "chrome.md still names the pitch (" + claims.length + " claims)");
+	for (const n of claims)
+		assert.equal(n, KNOBS.pitch, "chrome.md says pitch " + n + ", @utils/chrome says " + KNOBS.pitch);
+});
+
+test("the parked corner is the island's, and the vocabulary follows it", () => {
+	// The decree names the corner the registry asks for (docs/ui/chrome.md,
+	// "the notch discipline"). The machine reads its entry and stands the
+	// launcher's hitbox there; the playground's chrome takes the same side as a
+	// prop, so the reference implementation cannot drift from the live one.
+	assert.match(machine, /\$: corner_right = entry\?\.corner === "right"/, "Machine asks the entry");
+	assert.match(machine, /class:right=\{corner_right\}/, "…and puts its hitbox on the right");
+	assert.match(chrome, /export let corner = "left"/, "Chrome declares the side");
+	assert.match(chrome, /class:right=\{corner === "right"\}/, "…and rides it as a class");
+	// One vocabulary: the three notch classes live in the shared sheet, and the
+	// sideways one follows the body hook the loaders write — never a second,
+	// hand-rolled set inside an island.
+	assert.match(
+		optics,
+		/body\[data-gear-corner="right"\] \.notch-clear/,
+		"the sheet follows the body hook"
+	);
+});
+
+test("the hand reads the ramp's floor, never its narrow end (SHELL-14)", () => {
+	// A `devicePixelRatio` share was baked, judged on the phone and taken off
+	// (owner, 2026-10-05: *we went a little too hard on the dpr* … *take that
+	// DRP scaling off*). A browser reports density, never the size of the
+	// screen, so what stands is the half that needs no proxy: a finger does not
+	// read the narrow end of a desk's ramp, and the desk reads what it always
+	// did. The ladder's rungs are gone with it — a `dppx` query left in the
+	// sheet would be the correction creeping back.
+	assert.match(
+		optics,
+		/html \{\s*font-size: min\(15px \+ 0\.25vw, 19px\);\s*\}/,
+		"the desk's ramp stands as it was"
+	);
+	assert.match(
+		optics,
+		/@media \(pointer: coarse\) \{\s*html \{\s*font-size: max\(17px, min\(15px \+ 0\.25vw, 19px\)\);\s*\}\s*\}/,
+		"…and a coarse pointer floors at 17px"
+	);
+	assert.ok(!/min-resolution|dppx/.test(optics), "no density ladder is left behind");
+});
+
+test("a surface built from the hue is not declared at the document root alone", () => {
+	// A custom property is substituted where it is *declared*, and inherits as the
+	// colour it became — so a token built from `var(--h)` under `:root` alone
+	// freezes at `<html>`'s hue. `<html>`'s `--hue-offset` is a *door's*
+	// (`:root { --hue-offset: N }`, each app's own sheet), and in the shell it is
+	// whichever island's bundle injected one last: chunk's drawer and breadcrumb
+	// wore tavla's 45 that way, invisible at `-2`'s 13% alpha on a desk and plain
+	// at `-1`'s 80% on a phone (owner, 2026-10-06: *the touch makes everything
+	// here in chunk blueish*). The tilt is written on `.hue-scope`
+	// (`@stores/islands`, `water.css`'s own block), so a root block says both.
+	// `.darkroom` is exempt by this rule's shape and rightly: it is a *body*
+	// class, so it is already the element the tilt is written on.
+	let read = 0;
+	for (const [name, sheet] of [
+		["index.css", optics],
+		["water.css", water],
+	]) {
+		const lines = sheet.split("\n");
+		lines.forEach((line, i) => {
+			if (!/^\s*--[\w-]+:.*var\(--h\)/.test(line)) return;
+			let at = i;
+			while (at > 0 && !/\{\s*$/.test(lines[at])) at--;
+			// The selector may be continued from the line above (`:root,` / `.hue-scope {`) —
+			// and only then: anything else up there is a comment or a neighbour.
+			const above = (lines[at - 1] ?? "").trimEnd();
+			const selector = `${/,\s*$/.test(above) ? above + " " : ""}${lines[at].trim()}`;
+			if (!/:root|\bhtml\b/.test(selector)) return; // a nested surface, not the root
+			read++;
+			assert.match(
+				selector,
+				/\.hue-scope/,
+				`${name}: ${selector} must be redeclared where the tilt is written`,
+			);
+		});
+	}
+	assert.ok(read >= 2, `the scan read ${read} root blocks built from --h — both themes`);
+});
+
+test("the sheet covers the machine while it moves, too (SHELL-13)", () => {
+	// `Gears` raises its own box above the island's 1 for the length of an
+	// entrance or a glide (`.gears-box.above`, z 2): a gear crossing the
+	// sheet's edge mid-flight shouldn't be sliced by it. Home is the one pose
+	// where that is backwards — there the sheet is exactly what covers the
+	// machine, so a gear lifted over it is pasted on the cards: drawn over the
+	// strips as they scroll up, and taking the taps under it, for the whole of
+	// a staggered entrance (`docs/ui/chrome.md`, "one machine, four poses";
+	// owner, 2026-10-05). The shell answers the class with `auto`, and this is
+	// the sentence a next reader would delete.
+	const sheet = code("./shell.scss");
+	const hero = sheet.match(/#chrome \.gears-box \{(?:(?!\n\t\}).)*/s);
+	assert.ok(hero, "the home pose still declares the hero's box");
+	assert.match(
+		hero[0],
+		/&\.above \{\s*z-index: auto;?\s*\}/,
+		`the hero may not raise itself over the island: ${hero[0]}`
+	);
+	// …and the island is still the one that covers it, at z 1
+	assert.match(sheet, /#island \{[\s\S]*?z-index: 1;/, "the island still rides above the hero");
+	// …while the rule the raise exists for is still in `Gears`, for the poses
+	// where an overlay's gear crosses an island's content
+	assert.match(
+		code("../../common/comps/Gears.svelte"),
+		/\.gears-box\.above \{\s*z-index: 2;?\s*\}/,
+		"the raise itself stays"
+	);
+});

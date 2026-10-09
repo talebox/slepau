@@ -8,6 +8,7 @@ import {
 	card_line,
 	card_of,
 	collage_of,
+	draw_of,
 	shape_of,
 	shape_of_name,
 	shape_of_type,
@@ -65,14 +66,16 @@ test("only a gif asks for its own bytes: every other picture takes a rung", () =
 })
 
 test("the album splits the way the band draws it", () => {
-	const one = band_of([PIC])
+	const one = band_of([PIC], { [PIC.id]: { type: "image/png" } })
 	assert.deepEqual(one.tiles, [PIC])
 	assert.deepEqual(one.others, [])
+	assert.deepEqual(one.held, [])
 
 	// Pictures and videos are one collage, in the message's own order; an
 	// audio or a card keeps its own row. (The kinds are the box's answer here:
 	// the names alone could not put the .mov among the pictures.)
 	const mixed = band_of([PIC, PDF, GIF, MOV, SONG], {
+		[PIC.id]: { type: "image/png" },
 		[GIF.id]: { type: "image/gif" },
 		[MOV.id]: { type: "video/mp4" },
 		[PDF.id]: { type: "application/pdf" },
@@ -80,6 +83,54 @@ test("the album splits the way the band draws it", () => {
 	})
 	assert.deepEqual(mixed.tiles, [PIC, GIF, MOV])
 	assert.deepEqual(mixed.others, [PDF, SONG])
+})
+
+// ── the row that waits ─────────────────────────────────────────────────
+// A tile cannot be drawn from a name: its box is the picture's own shape, and
+// a tile drawn before that shape is the 0 px box the bytes then grow (the
+// owner's first-open jump). So the band holds it, and asks for no bytes.
+test("a tile nobody has measured is held, never guessed", () => {
+	assert.equal(draw_of(PIC, undefined), null, "a picture's name is not a shape")
+	assert.deepEqual(band_of([PIC]).held, [PIC])
+	assert.deepEqual(band_of([PIC]).tiles, [])
+	assert.deepEqual(band_of([PIC, GIF]).held, [PIC, GIF])
+
+	// A **card**'s box is the sheet's, so its name is enough to draw one at
+	// once — the row that waits is the one that could grow. The fallback still
+	// refuses to tell a video from a card (`shape_of_name`), so a video's own
+	// card is drawn at once and becomes its poster at the answer: the house's
+	// own documented limit, left where it is.
+	assert.equal(draw_of(PDF, undefined), "card")
+	assert.equal(draw_of(MOV, undefined), "card", "a name cannot tell a video from a card")
+	assert.deepEqual(band_of([PDF]).others, [PDF])
+	assert.deepEqual(band_of([PDF]).held, [])
+
+	// A file with no `id` is no record: nothing is coming to answer for it
+	// (`lib/kinds.js::want` asks the box nothing), so its name is all it has —
+	// the row must not wait forever.
+	assert.equal(draw_of({ name: "cat.png" }, undefined), "picture")
+	assert.deepEqual(band_of([{ name: "cat.png" }]).tiles.length, 1)
+})
+
+test("the box's answer, or a shape this device measured, is what draws a tile", () => {
+	// The box's own answer, the moment it comes.
+	assert.equal(draw_of(PIC, { type: "image/png" }), "picture")
+	assert.deepEqual(band_of([PIC], { [PIC.id]: { type: "image/png" } }).tiles, [PIC])
+	// A refusal is an answer too — and one that says nothing about the shape: a
+	// tile is drawn at once, unreserved, rather than held forever (a box that is
+	// down is what `lib/sizes.js` answers for; a fresh device has nothing).
+	assert.equal(draw_of(PIC, { failed: true }), "picture")
+	assert.deepEqual(band_of([PIC], { [PIC.id]: { failed: true } }).tiles, [PIC])
+
+	// A shape this device measured is proof of a picture (`lib/sizes.js`): it is
+	// what draws the owner's album before the box has spoken — and it corrects a
+	// name that calls a raw photograph a card.
+	const raw = file("hobab_dabab_kizuz_bodak", "IMG_9752.dng")
+	assert.equal(shape_of(raw, undefined), "card", "the name alone reads a dng as a card")
+	assert.equal(draw_of(raw, undefined, true), "picture", "the memory reads it as a picture")
+	assert.equal(shape_of(raw, undefined, true), "picture")
+	assert.deepEqual(band_of([raw], {}, (f) => f.id === raw.id).tiles, [raw])
+	assert.deepEqual(band_of([raw], {}, (f) => f.id === raw.id).held, [])
 })
 
 test("four tiles are a collage; the fifth is a +N", () => {

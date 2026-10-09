@@ -44,7 +44,12 @@
 	$: for (const file of files || []) kinds.want(file.id)
 
 	$: known = (file) => $kinds$[file?.id]
-	$: band = band_of(files || [], $kinds$)
+	// **The device's own memory of a record's shape** (`lib/sizes.js`): proof of a
+	// picture before the box answers — a size is only ever learned from an `<img>`
+	// that drew. It is what lets a first open after a page load draw the album
+	// rather than three cards.
+	$: sized = (file) => size_of(file.id) !== null
+	$: band = band_of(files || [], $kinds$, sized)
 
 	// A poster the box couldn't serve drops the picture and keeps the name
 	// (`FileChips`' own guarantee, kept where the pictures went): the record is
@@ -56,9 +61,12 @@
 	// answered for the record (`lib/kinds.js`, one `HEAD` cached by id), and —
 	// where it answered nothing — the shape this device last measured it in
 	// (`lib/sizes.js`), so a band reserves instead of collapsing to nothing
-	// and dragging the column under it. `reserved` is this mount's own — once
-	// a picture's bytes are here it is drawn at its natural size, cache or no
-	// cache, and the guess is dropped.
+	// and dragging the column under it. A tile whose shape **neither** has said
+	// is not drawn at all (`lib/media_band.js::draw_of` holds it): a tile drawn
+	// from a name is the 0 px box the bytes grow, so the row waits, and asks for
+	// no bytes until the answer or the memory draws it. `reserved` is this
+	// mount's own — once a picture's bytes are here it is drawn at its natural
+	// size, cache or no cache, and the guess is dropped.
 	let reserved = []
 	const landed = (file) => (e) => {
 		remember(file.id, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)
@@ -89,7 +97,7 @@
 			return {
 				file,
 				key: key_of(file),
-				shape: shape_of(file, known(file)),
+				shape: shape_of(file, known(file), sized(file)),
 				reserve: here ? "" : reserve_style(size),
 				width: here ? "" : width_style(size),
 			}
@@ -103,7 +111,7 @@
 		(file) => ({
 			file,
 			key: key_of(file),
-			shape: shape_of(file, known(file)),
+			shape: shape_of(file, known(file), sized(file)),
 			card: card_of(file, known(file), bytes_to_pretty),
 		})
 	)

@@ -1,0 +1,33 @@
+/* The house fonts, all self-hosted so every device renders the same
+ * (a `local()` src would hand rendering to whatever version the OS ships).
+ * Emoji live in emoji.css — generated slices, see update_emoji.nu. */
+@import "./emoji.css";
+
+/* Variable fonts: without these range descriptors the browser clamps the
+   axes to their defaults and *synthesizes* bold (smeared 400 outlines —
+   ugliest on macOS, likely why OpenSans once got demoted below the system
+   fonts). With them, bold/semibold come from the real wght axis. */
+@font-face {
+  font-family: "OpenSans";
+  font-style: normal;
+  font-weight: 300 800;
+  font-stretch: 75% 100%;
+  src: url("OpenSans.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "OpenSans";
+  font-style: italic;
+  font-weight: 300 800;
+  font-stretch: 75% 100%;
+  src: url("OpenSans-Italic.woff2") format("woff2");
+  font-display: swap;
+}
+
+/* Monospace font from Github */
+@font-face {
+  font-family: "MonaspaceKrypton";
+  src: url("MonaspaceKrypton.woff2") format("woff2");
+  font-display: swap;
+}

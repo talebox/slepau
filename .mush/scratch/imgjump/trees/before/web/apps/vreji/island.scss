@@ -1,0 +1,633 @@
+// One hue, small offsets — this island tilts the main hue (docs/ui/plan.md, /web/hue).
+:root {
+	--hue-offset: -30;
+}
+
+// The one screen (docs/ui/vreji.md): a head of three lines with the control
+// surface level with it, a canvas, a ledger. Everything island-local nests
+// under .room so the rules die with the island's bundle instead of leaking
+// into the shell's other islands.
+.room {
+	// `#island` clips and must not scroll (shell.scss: a scroll container
+	// that is also the fixed containing block would drag every island's
+	// fixed furniture with it) — each view scrolls its own box. `.room` is
+	// vreji's: the same inset-and-scroll `.doc` is for the other apps.
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	max-width: 80em;
+	margin-inline: auto;
+	padding: 1em;
+	// The notch discipline (docs/ui/chrome.md), paid once for the island. The
+	// serration is status-bar-class, so the room pads it like one — written out
+	// rather than as `.serration-pad`, because the `padding` shorthand above
+	// would out-specify the class and eat the clearance. The inset is what
+	// `.notch-clear` descendants subtract: how far from the viewport's left edge
+	// this centered column already stands. Its two numbers are the two rules
+	// above — change a max-width or a padding here and change them here too.
+	padding-top: calc(var(--serration-h, 0px) + 1em);
+	--notch-inset: calc(max(0px, (100vw - 80em) / 2) + 1em);
+	display: flex;
+	flex-direction: column;
+	gap: var(--gap);
+
+	// ── the density lever ───────────────────────────────────────────────
+	// One knob for how the room breathes, referenced everywhere below.
+	// Tight enough that a full box covers the screen with data; loose
+	// enough that panels read as panels. Tune here, nowhere else.
+	--gap: 1.1em; // between bands, panels, columns
+	--pad: 0.9em 1.1em; // inside a panel
+	--row-pad: 2px; // around each data row
+
+	.loading {
+		opacity: 0.6;
+	}
+	.error {
+		color: var(--tone-bad);
+	}
+	.muted {
+		opacity: 0.65;
+		font-size: 0.9em;
+	}
+
+	// ── the head ────────────────────────────────────────────────────────
+	// The three answers on the left, the one control surface on the right,
+	// visibly governing everything below. No headings: the lines are them.
+	.head {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: start;
+		gap: 0.4em 1.5em;
+	}
+	@media (max-width: 56em) {
+		.head {
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+	.answers {
+		position: relative;
+		// The frame keeps its height while its content changes: the threshold
+		// stands in the same box the three lines will.
+		min-height: 4.6em;
+	}
+	// One shared grid for the three answers: marker | text | trailing
+	// detail. Every line keeps the same left edge and the same right edge —
+	// the head's structure is alignment, not captions ("nobody meets a
+	// band"). Subgrid, so the verdict's <details> wrapper doesn't break the
+	// columns.
+	.lines {
+		opacity: 1;
+		transition: opacity 0.5s ease;
+		&:not(.landed) {
+			opacity: 0;
+		}
+		display: grid;
+		grid-template-columns: 1.1em minmax(0, 1fr) auto;
+		column-gap: 0.4em;
+		row-gap: 0.35em;
+		align-items: baseline;
+	}
+	.lines .line,
+	.lines details.verdict-detail,
+	.lines details.verdict-detail > summary {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: baseline;
+	}
+	// The drawer spans the whole line. Two rules for the same span because
+	// engines disagree on who the grid item is: newer ones wrap a <details>'
+	// non-summary content in `::details-content` (which would otherwise be
+	// auto-placed into the 1.1em marker column — one letter per line), older
+	// ones hand the grid the .drawer itself. Separate rules, so a parser
+	// that doesn't know the pseudo drops only its own.
+	.lines details.verdict-detail .drawer {
+		grid-column: 1 / -1;
+	}
+	.lines details.verdict-detail::details-content {
+		grid-column: 1 / -1;
+	}
+	// first paint plays the dialect where the head will stand, then fades
+	// out as the three lines fade in — one crossfade, one place
+	.threshold {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		pointer-events: none;
+		transition: opacity 0.6s ease;
+		&.done {
+			opacity: 0;
+		}
+	}
+	p.line {
+		margin: 0;
+	}
+	// The marker gutter: a dot, a ⚠, or nothing — its own column, so a
+	// marker can't push its line's text around and a line that wraps keeps
+	// its left edge. Baseline-aligned like the text beside it.
+	.line > :first-child {
+		justify-self: center;
+	}
+	.line .text {
+		min-width: 0;
+	}
+	// The trailing detail — the backup age, the front-desk lever — stands
+	// on the right edge, the same edge the panels' last column uses.
+	.line .detail {
+		justify-self: end;
+		white-space: nowrap;
+	}
+	// Narrow, the detail would squeeze the text into a sliver; it takes the
+	// next row of the text column instead.
+	@media (max-width: 46em) {
+		.line .detail {
+			grid-column: 2;
+			justify-self: start;
+		}
+	}
+	.headline {
+		font-weight: bold;
+	}
+	.dot {
+		width: 0.7em;
+		height: 0.7em;
+		border-radius: 99px;
+		background: var(--tone-ok);
+		flex-shrink: 0;
+		&.warn {
+			background: var(--tone-warn);
+		}
+		&.bad {
+			background: var(--tone-bad);
+		}
+		// unknown is not a state of your data, it's a state of our knowledge
+		&.hollow {
+			background: none;
+			border: 2px solid var(--text-muted);
+			box-sizing: border-box;
+		}
+	}
+	.line.quiet {
+		opacity: 0.75;
+	}
+	.line.watch .warn-mark {
+		color: var(--tone-warn);
+	}
+	.line .lever {
+		font-size: 0.85em;
+		white-space: nowrap;
+	}
+	.line.story {
+		font-size: 1.1em;
+	}
+	// The empty state's identity animation (Story.svelte) — the data spark
+	// is gone (the bar chart owns the shape), the atoms trace stays.
+	.story-atoms {
+		display: inline-block;
+		width: 160px;
+		vertical-align: middle;
+		margin-left: 0.4em;
+	}
+
+	// ── the control surface ─────────────────────────────────────────────
+	.controls {
+		display: flex;
+		align-items: center;
+		gap: 0.75em;
+		flex-wrap: wrap;
+		.chips {
+			display: flex;
+			gap: 0.4em;
+			flex-wrap: wrap;
+		}
+		.windows {
+			display: flex;
+			gap: 0.25em;
+		}
+	}
+	button.chip {
+		font-size: 0.85em;
+		padding: 0.15em 0.6em;
+		border-radius: 99px;
+		background: var(--background-alt);
+		border: 1px solid var(--border);
+		.x {
+			opacity: 0.6;
+			margin-left: 0.3em;
+		}
+	}
+	button.win {
+		font-size: 0.85em;
+		padding: 0.15em 0.6em;
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 6px;
+		&.active {
+			border-color: var(--border);
+			background: var(--background-alt);
+		}
+	}
+	// every name in every panel is a chip-adder
+	button.chip-add {
+		background: none;
+		border: none;
+		padding: 0;
+		margin: 0;
+		font: inherit;
+		color: var(--links);
+		cursor: pointer;
+		&:hover {
+			text-decoration: underline;
+		}
+	}
+
+	// ── the verdict drawer ──────────────────────────────────────────────
+	// water.css dresses details as a card in its own right; here the summary
+	// is the head's first line, so the card goes and the line stays.
+	details.verdict-detail {
+		background: none;
+		padding: 0;
+		margin: 0;
+		border-radius: 0;
+		overflow: visible;
+		// The summary is the head's first line, so the details stays uncarded
+		// — no border, no padding, no jump when it opens. The card the drawer
+		// becomes when open lives on `.drawer` below.
+		&[open] > summary {
+			margin-bottom: 0.4em;
+		}
+		> summary {
+			background: none;
+			padding: 0;
+			margin: 0;
+			outline: none;
+			cursor: pointer;
+		}
+	}
+	// a drawer, not a takeover: the table one side, the history the other.
+	// When open it is a panel like the rest of the room — same border,
+	// radius, padding and ground as `.panel` — so the summary (the head's
+	// first line) stays put and the drawer carries the frame.
+	.drawer {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 1em 2em;
+		background: var(--background);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: var(--pad);
+	}
+	@media (min-width: 56em) {
+		.drawer {
+			grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		}
+	}
+	.reason {
+		margin: 0.3em 0;
+	}
+	// The checklist — answers with dots. Judgments live on the server
+	// (`safety.checks`); these lines only wear them. One grid, rows
+	// subgridded in, so the dots, the answers and the muted details each
+	// stand in their own aligned column instead of raggedly trailing the
+	// answer they belong to.
+	.checks {
+		display: grid;
+		grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+		column-gap: 0.55em;
+		row-gap: 0.35em;
+		margin: 0.6em 0 0.4em;
+	}
+	.check {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: center;
+		margin: 0;
+		.muted {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+	}
+	// a fact the screen doesn't judge keeps the column, not the claim
+	.dot.none {
+		background: none;
+	}
+	// "the numbers" — the raw table, folded. Same un-carding as the verdict
+	// drawer itself: water.css dresses details as a panel, and a fold inside
+	// a fold must not look like one.
+	details.numbers {
+		background: none;
+		padding: 0;
+		margin: 0.2em 0 0;
+		border-radius: 0;
+		overflow: visible;
+		&[open] {
+			padding: 0;
+		}
+		> summary {
+			background: none;
+			padding: 0.2em 0;
+			margin: 0;
+			outline: none;
+			cursor: pointer;
+			font-size: 0.9em;
+			.dot {
+				display: inline-block;
+				vertical-align: middle;
+				margin-right: 0.3em;
+			}
+		}
+	}
+	dl {
+		display: grid;
+		grid-template-columns: 1fr;
+		gap: 0.1em 1em;
+		margin: 0.5em 0 0;
+	}
+	@media (min-width: 600px) {
+		dl {
+			grid-template-columns: auto 1fr;
+			align-items: baseline;
+		}
+	}
+	dt {
+		opacity: 0.7;
+		margin: 0;
+	}
+	@media (max-width: 599px) {
+		dt:not(:first-of-type) {
+			margin-top: 0.5em;
+		}
+	}
+	dd {
+		margin: 0;
+		// The annotation gets its own muted line: inline it wraps the value
+		// mid-thought ("39 GB free of 467 GB backups take…") in a narrow
+		// column, and that read as clutter, not detail.
+		small {
+			display: block;
+			opacity: 0.7;
+		}
+		code {
+			font-size: 0.9em;
+		}
+	}
+	// the history: sentence first, spark second, every piece the same shape
+	.piece {
+		margin-bottom: 1em;
+		&:last-child {
+			margin-bottom: 0;
+		}
+		h4 {
+			margin: 0 0 0.4em;
+			font-size: 0.95em;
+			opacity: 0.75;
+		}
+		.sentence {
+			margin: 0 0 0.3em;
+		}
+		// the spark fills its column but not past a spark's read: a line as
+		// wide as the panel reads as a banner, not a trend
+		.spark {
+			max-width: 16em;
+		}
+	}
+	.mark {
+		display: flex;
+		align-items: baseline;
+		gap: 0.7em;
+		padding-block: 1px;
+		&.red {
+			color: var(--tone-bad);
+		}
+	}
+	button.more {
+		background: none;
+		border: none;
+		padding: 0.2em 0;
+		font: inherit;
+		font-size: 0.85em;
+		color: var(--links);
+		cursor: pointer;
+	}
+
+	// ── the body: canvas and ledger ─────────────────────────────────────
+	.body {
+		display: flex;
+		flex-direction: column;
+		gap: var(--gap);
+		// a repaint never blanks: the old answer holds, dimmed, until the new
+		// one lands
+		transition: opacity 0.2s ease;
+		&.stale {
+			opacity: 0.45;
+		}
+	}
+	// The canvas holds all three: paint and ledger share the left column —
+	// the same question at two zooms — and the lists take the right. On a
+	// phone they stack paint, lists, ledger: the ledger pages, so nothing
+	// short should have to live below it.
+	.canvas {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas: "paint" "lists" "ledger";
+		gap: var(--gap);
+		align-items: start;
+	}
+	.canvas .activity {
+		grid-area: paint;
+		min-width: 0;
+	}
+	.canvas .lists {
+		grid-area: lists;
+	}
+	.canvas .ledger-panel {
+		grid-area: ledger;
+		min-width: 0;
+	}
+	// The grid reflows (docs/ui/vreji.md, panels adjust to their data): the
+	// split exists only while both sides earned their frame. A filtered view
+	// that hid every list gives the paint-and-ledger column the whole width,
+	// never a dead one.
+	@media (min-width: 56em) {
+		.canvas:not(.solo) {
+			grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+			grid-template-areas: "paint lists" "ledger lists";
+		}
+	}
+	.lists {
+		display: flex;
+		flex-direction: column;
+		gap: var(--gap);
+	}
+	.panel {
+		background: var(--background);
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: var(--pad);
+		h3 {
+			margin: 0 0 0.5em;
+			font-size: 1em;
+			opacity: 0.75;
+		}
+	}
+	.legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.2em 0.9em;
+		margin-bottom: 0.6em;
+		font-size: 0.85em;
+	}
+	.legend .key {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35em;
+	}
+	.swatch {
+		width: 0.7em;
+		height: 0.7em;
+		border-radius: 2px;
+		display: inline-block;
+	}
+	// The three lists share one column grid: name | count | spark | last
+	// seen — the same template in every panel, so they read as one table
+	// split into frames. The cell wraps the spark (Rows.svelte) so an empty
+	// vector can't shift its neighbours out of their columns.
+	.rows {
+		display: grid;
+		grid-template-columns:
+			minmax(0, 1fr)
+			max-content
+			minmax(2.5em, 7em)
+			max-content;
+		column-gap: 0.7em;
+	}
+	.rowline {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: center;
+		padding-block: var(--row-pad);
+		.name {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+		.count {
+			justify-self: end;
+			font-variant-numeric: tabular-nums;
+		}
+		.spark-cell {
+			min-width: 0;
+		}
+		.when {
+			white-space: nowrap;
+			justify-self: end;
+		}
+	}
+
+	// ── the ledger ──────────────────────────────────────────────────────
+	// One full-width grid, every run subgridded into it: when | what | who
+	// | tail, the same four columns on every row and none of them blank.
+	// Who is one column, not two — the user when the record has one, the ip
+	// otherwise. The who column takes the slack and the tail stands on the
+	// right edge, so the grid spans the panel instead of hugging its
+	// content.
+	.ledger {
+		display: grid;
+		grid-template-columns:
+			max-content
+			minmax(6em, max-content)
+			minmax(0, 1fr)
+			max-content;
+		column-gap: 1em;
+		font-size: 0.9em;
+	}
+	.ledger .run {
+		grid-column: 1 / -1;
+		display: grid;
+		grid-template-columns: subgrid;
+		align-items: baseline;
+		padding-block: var(--row-pad);
+		> span {
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+	}
+	// The day rule: a thin line across the grid where the date changes, so
+	// the clock column stays anchored without every row repeating it.
+	.ledger .day {
+		grid-column: 1 / -1;
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		margin: 0.8em 0 0.2em;
+		font-size: 0.85em;
+		color: var(--text-muted);
+		&::after {
+			content: "";
+			flex: 1;
+			border-top: 1px solid var(--border);
+		}
+		&:first-child {
+			margin-top: 0.1em;
+		}
+	}
+	.ledger .run:hover {
+		background: var(--background-alt);
+	}
+	// The weights (fold.js `weight_of`): read churn is most of an honest log
+	// and none of what anyone opens it for, so it fades back — still there,
+	// still counted, just not typeset like a deletion. Errors come forward.
+	.ledger .run.quiet {
+		opacity: 0.55;
+		transition: opacity 0.15s ease;
+		&:hover {
+			opacity: 1;
+		}
+	}
+	.ledger .run.loud .what {
+		color: var(--tone-warn);
+	}
+	// The hierarchy: the key and the actor are the row in plain text; time
+	// and the tail are muted. Chips stay clickable; the underline on hover
+	// is what says so.
+	.ledger .when {
+		color: var(--text-muted);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	.ledger .tail {
+		color: var(--text-muted);
+		justify-self: end;
+		text-align: right;
+	}
+	.ledger button.chip-add,
+	.ledger button.unfold {
+		color: inherit;
+	}
+	.ledger .run.raw {
+		opacity: 0.7;
+	}
+	button.unfold {
+		background: none;
+		border: none;
+		padding: 0;
+		font: inherit;
+		color: var(--links);
+		cursor: pointer;
+		&:hover {
+			text-decoration: underline;
+		}
+	}
+	.load-older {
+		display: block;
+		margin: 0.6em auto 0;
+	}
+}

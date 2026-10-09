@@ -1,0 +1,206 @@
+// The shell page. water.css's body has `margin: 20px auto; max-width: 800px`
+// — fine for the guest door's centered column, wrong for a full-bleed shell.
+// Reset to full width, no margin, and make the page a column so the island
+// gets the viewport — all of it, now that the machine is a layer rather than
+// a masthead.
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	max-width: none;
+}
+
+html {
+	height: 100%;
+}
+
+body {
+	display: flex;
+	flex-direction: column;
+	min-height: 100dvh;
+	height: 100%;
+	// The machine stays; an island scrolls inside itself (see below). A page
+	// that also scrolled would drag it off the top — except on home, where
+	// the page *is* the scroller and the machine is fixed above it.
+	overflow: hidden;
+}
+
+// The machine's host. A fixed layer, not a row in the body's column: the
+// serration sits *on* the island's top edge and the gear crosses into its
+// corner, so it cannot be something the island is laid out below. It has no
+// height of its own — `Chrome.svelte` insets itself into the top of it and
+// declares what it covers as `--serration-h` / `--gear-notch-*` for islands
+// to lay out around (the notch discipline).
+//
+// It is transparent to the pointer **except for what you can actually tap**:
+// its corner hitbox parked, its gears on home. This layer covers the island's
+// top edge, so anything else here would eat the island's clicks and its
+// scroll gestures.
+#chrome {
+	position: fixed;
+	inset: 0 0 auto 0;
+	z-index: 5;
+	pointer-events: none;
+
+	:is(a, button) {
+		pointer-events: auto;
+	}
+}
+
+// Home is the one pose with a size (below), and the one that inverts the layer
+// (further below). `data-island` rather than a class from either root: #chrome
+// and #island are two separate Svelte roots' hosts, and neither component owns
+// the other's element. `mount_island` sets it in the one place that knows.
+body {
+	// How tall the machine stands on home. Here rather than in either
+	// component because two elements in two roots have to agree on it: this
+	// layer's height, and where the home island's strips begin.
+	--machine-h: min(72vh, 34rem);
+}
+
+// A phone is mostly machine at 72vh, and the strips would be reading through a
+// letterbox. The machine is the launcher, not the screen.
+@media (max-height: 700px), (max-width: 600px) {
+	body {
+		--machine-h: min(52vh, 20rem);
+	}
+}
+
+// **Home is the machine unfolded**: it takes a hero's worth of the layer, and
+// the island's strips are a sheet underneath that scrolls up *over* it — the
+// sheet moves, the machine never does (see `Home.svelte`).
+//
+// Home is the one pose where the **document** scrolls. That is the whole of
+// the gesture: the gears are a fixed layer *of the scrolling page*, so a wheel
+// or a swipe over one is an ordinary page scroll — same momentum, same
+// keyboard, no forwarder, and nothing anywhere has to know where the sheet is.
+//
+// The island rides above the *hero* — its 1 against the hero's no-z — and
+// #chrome has no box of its own on home (`position: static`), so the machine's
+// own layers land in the root at the z each asked for: the hero behind the
+// island's 1, `.mach-layer` (3, 11 raised), the search (10) and the cover (12)
+// in front of it. So the sheet draws over the gears, a dive's disc draws over
+// the sheet, and a crossing is still hidden. The one thing that may not raise
+// itself here is the hero's own box — see `&.above` below. Pinning is each
+// part's own business — the hero by the rule below, everything else is `fixed`
+// already — because a `fixed` (or `sticky`) host is a stacking context, and one
+// that closed its children in would put the gears and the disc on the same side
+// of the sheet.
+//
+// …and the island is transparent to the pointer, because the band above the
+// sheet is the machine's: a gear takes its own tap there (the `:is(a, button)`
+// rule up in #chrome), and the sheet is the one child that opts back in.
+body[data-island="talebox"] {
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
+	#chrome {
+		position: static;
+		// …and no z, which a flex item answers even from `static`: one is
+		// enough to make a stacking context of it and trap everything inside —
+		// the hero *and* the disc, back on the wrong side of the sheet.
+		z-index: auto;
+	}
+	// the hero's box, and the machine's height on the page
+	#chrome .gears-box {
+		position: fixed;
+		inset: 0 0 auto 0;
+		height: var(--machine-h);
+
+		// **And it stays under the sheet while it moves.** `Gears` raises its own
+		// box above the island's 1 for the length of an entrance or a glide
+		// (`.gears-box.above`, z 2), so a gear crossing the sheet's edge mid-flight
+		// isn't sliced by it — right in every pose but this one, where the sheet is
+		// exactly what covers the machine: the gears are the ground and the strips
+		// are the paper. Raised here, a gear is pasted on the cards — drawn over
+		// the strips as they scroll up, and *taking the taps under it*, because
+		// #chrome's gears are the one thing in this layer that answers the pointer
+		// — for the whole of a staggered entrance (owner, 2026-10-05). An entrance
+		// on home rolls in over the band the sheet hasn't reached yet; anything
+		// past that edge is behind the paper, which is what the paper is for.
+		&.above {
+			z-index: auto;
+		}
+	}
+	#island {
+		// the sheet's height, not the viewport's leftover: the document scrolls it
+		flex: none;
+		z-index: 1;
+		background: none;
+		pointer-events: none;
+	}
+	#island .sheet {
+		pointer-events: auto;
+	}
+}
+
+// **A takeover doesn't move the layers — it moves the machine.** The notch
+// discipline is for an island's standing furniture (a breadcrumb, a toolbar, a
+// heading), which lays out around the machine because the machine is the room's
+// edge and the furniture is in the room. Chunk's editor, kurji's lightbox, a
+// drawer, a modal: those replace the room, and padding them around the corner
+// gear shifts a screen that had nothing to dodge while still leaving the gear
+// on top of it.
+//
+// There was a version of this that traded z-orders here, dropping #chrome under
+// #island for the duration. It is gone, and the reason is worth keeping: the
+// surfaces that take the screen are the ones *making the news*, so burying the
+// machine under them withheld the tick for exactly as long as you were earning
+// it. The surface names a berth instead (`@comps/Takeover.svelte` → `berth$` →
+// `Machine.svelte`) and the gear goes and sits on that border, off everything,
+// still ticking. Nothing about the layers has to change, so nothing here does.
+
+
+// The island is the rest of the page, and it is a *box*: positioned, with a
+// real height. An island that wants all of it insets itself into this — a
+// percentage-height chain would collapse here, since this height comes from
+// flex rather than from the `height` property.
+//
+// **`contain` is what makes an island an island**, and it is the whole
+// integration. Every app was written as the entire page, so its own furniture
+// is `position: fixed; top: 0` — chunk's breadcrumb, its search bar, its
+// drawer, the editor overlay. `fixed` means *the viewport*, so under the
+// shell every one of them slid beneath the masthead: the top bar covered the
+// breadcrumb and cut the drawer's head off.
+//
+// `contain: paint` makes this element the containing block for fixed and
+// absolutely positioned descendants. So `top: 0` inside an island means the
+// top of the island — right under the chrome — and `height: 100%` means the
+// island's height, not the viewport's. One property, and every fixed thing in
+// every app lands where it meant to, including the ones nobody has written
+// yet. The alternative was teaching each of them a `--chrome-h` offset, which
+// is a rule every future view has to remember.
+//
+// It also means the island is the fixed positioning context for its own
+// furniture — but it must NOT itself scroll. A scroll container that is also a
+// fixed containing block (via `contain`/`transform`) makes `position: fixed`
+// descendants scroll with the content instead of staying put — so chunk's
+// breadcrumb and FABs would slide off-screen the moment a folder had enough
+// chunks to scroll. The island clips (`overflow: hidden`); each view scrolls
+// its own inner container (chunk's `.main`, see `Index.svelte`).
+#island {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	contain: layout paint;
+	overflow: hidden;
+	// It paints its own ground, so the island's hue tilt is actually visible
+	// (`.hue-scope` is on <body>, the offset set on :root by `mount_island`).
+	// Without this the body's colour shows through and every island looks the
+	// same.
+	background: var(--background-body);
+}
+
+// SHELL-9: a cold deep link's first paint. `shell.html` puts one quiet line in
+// #island, so the moment before the island's module arrives is a wait rather
+// than a void; `mount_with` clears the host before the Svelte root appends
+// (`@stores/stranded`), so the line is never caught under a mounted island.
+// The padding is the stranded sentence's own (`stranded.js`), so the two waits
+// — "loading" and "didn't load" — sit in the same place.
+#island .cold {
+	margin: 0;
+	padding: 3em 1.5em;
+	text-align: center;
+	color: var(--text-muted);
+	font-size: 0.9rem;
+}

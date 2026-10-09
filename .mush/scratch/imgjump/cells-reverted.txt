@@ -1,0 +1,33 @@
+not ok 6 - the album splits the way the band draws it
+not ok 7 - a tile nobody has measured is held, never guessed
+not ok 8 - the box's answer, or a shape this device measured, is what draws a tile
+# tests 10
+# pass 7
+# fail 3
+not ok 7 - a tile nobody has measured is held, never guessed
+  ---
+  duration_ms: 0.59676
+  type: 'test'
+  location: '/home/rubend/p/talebox/.mush/wt/383/web/apps/tavla/media_band.test.js:92:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    a picture's name is not a shape
+    
+    'picture' !== null
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+--
+not ok 8 - the box's answer, or a shape this device measured, is what draws a tile
+  ---
+  duration_ms: 0.478422
+  type: 'test'
+  location: '/home/rubend/p/talebox/.mush/wt/383/web/apps/tavla/media_band.test.js:115:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    the memory reads it as a picture
+    
+    'card' !== 'picture'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+	<title>Play</title>
+	<link rel="icon" type="image/svg+xml" href="npm:@optics/icons/play.svg">
+	<link rel="icon" type="image/png" href="npm:@optics/gen/play.png?width=64&height=64">
+	<link rel="manifest" href="npm:@optics/gen/play.webmanifest">
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0;" />
+
+	<meta name="description"
+		content="Talebox playgrounds — hue (the palette), gears (the chrome's motion), and atoms (the islands' motion). Turn the knobs until each feels right.">
+
+	<!-- Style: **both** sheets, exactly what the shell loads. This page mounts
+	     the real components so that nothing it teaches is a claim about a copy
+	     - and it was loading half the CSS, which made it a copy in the one way
+	     nobody thought to check. `@styles/index.css` has a global
+	     `svg { width: 1.5em }` icon rule that shrank the chrome's machine to
+	     24x16px the moment it went into the shell, and this page could not have
+	     shown that. -->
+	<link rel="stylesheet" href="npm:@styles/water.css">
+	<link rel="stylesheet" href="npm:@styles/index.css">
+</head>
+
+<body>
+	<div id="app"></div>
+	<script type="module" src="index.js"></script>
+</body>
+
+</html>

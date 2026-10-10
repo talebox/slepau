@@ -197,8 +197,17 @@ impl DB {
 	/// Re-fills every image's look fields from the cache — the pass calls
 	/// it after new looks land, so captions show without waiting for the
 	/// next sweep. Answers whether any row changed.
+	///
+	/// **And writes the rows that moved through the store** (`facts_landed`).
+	/// A memory-only adopt is invisible to the sweep's own diff — that
+	/// compares a fresh derivation against the memory this just moved — so
+	/// the derived columns would never reach a spine anywhere but here, and
+	/// a box whose store is kurji's (`docs/lanli_plan.md` §5.1) would answer
+	/// `/about` with no caption at all the moment its own process went away.
+	/// The row carries the head; the head is written where the store is.
 	pub fn adopt_looks(&mut self) -> bool {
 		let mut changed = false;
+		let mut landed: Vec<(B3, Facts)> = Vec::new();
 		let looks: Vec<(B3, Option<Look>)> = self
 			.facts
 			.iter()
@@ -212,7 +221,8 @@ impl DB {
 			let mut next = f.clone();
 			next.set_look(look.as_ref());
 			if next != *f {
-				*f = next;
+				*f = next.clone();
+				landed.push((b3, next));
 				changed = true;
 			}
 		}
@@ -223,13 +233,20 @@ impl DB {
 			.map(|(b3, _)| (*b3, self.heard_of(b3).unwrap_or_default()))
 			.collect();
 		for (b3, heard) in heards {
-			if let Some(f) = self.facts.get_mut(&b3)
-				&& f.heard != heard
-			{
+			let row = {
+				let Some(f) = self.facts.get_mut(&b3) else {
+					continue;
+				};
+				if f.heard == heard {
+					continue;
+				}
 				f.heard = heard;
-				changed = true;
-			}
+				f.clone()
+			};
+			landed.push((b3, row));
+			changed = true;
 		}
+		self.facts_landed(landed);
 		changed
 	}
 }

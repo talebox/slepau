@@ -1297,3 +1297,186 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 		"the view forgets the moment lanli does: {after}"
 	);
 }
+
+// ── stage 1's witness: the store answers with the mind gone ─────────────
+
+/// The canned look's caption, verbatim — the derived column this gate
+/// reads back out of kurji's own store ([`stub_chat`]'s `LOOKED`).
+const CAPTION: &str = "A paddle boat floats on a lake in front of a bridge in a park.";
+
+/// **Stage 1's witness** (`docs/lanli_plan.md` §5.1: *the derived facts
+/// answer from kurji's spine with the mind's URL pointed at nothing*).
+///
+/// One real picture through the real pipeline with the look canned, one
+/// sentence told at the librarian's own door — and then **the librarian
+/// process is killed before the question is asked**. Its socket refuses a
+/// knock; only kurji answers. `GET /about?b3=` comes back out of the box's
+/// own store: the caption and the columns the model derived, the told row
+/// the person wrote, scoped to whoever owns the bytes.
+///
+/// Why this is the stage's witness: the hop and the second spine are
+/// exactly what stage 1 removes. The ask that used to need a librarian
+/// process standing behind it — and a second copy of every fact it knew —
+/// is answered here with that process gone, by the box that already holds
+/// the bytes.
+#[test]
+fn the_store_answers_with_the_mind_unreachable() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let box_ = Spawn::new("lanli", "store").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "store_home");
+	let home = scratch.join("librarian");
+	// The look is the quick row's job, and this cell judges nothing
+	node::models(&home, &[("models.quick", "household-small", &upstream)]);
+	let mut librarian = lanli_at(&box_, &home, node::free_port(), &[(
+		"LANLI_SETTLE_SECS",
+		"0".into(),
+	)]);
+
+	// One real picture, ingested exactly as a human would
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	put(&root, "photos/one.png", PIXEL);
+	let b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The look lands on the leaf — an eventually: probe, thumb, a sweep
+	let settled = poll(SETTLE, Duration::from_millis(500), || {
+		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		let leaf = images["files"]
+			.as_array()?
+			.iter()
+			.find(|f| f["b3"] == json!(b3))?
+			.clone();
+		leaf["caption"].as_str()?;
+		Some(leaf)
+	});
+	let Some(leaf) = settled else {
+		panic!(
+			"the look never landed.\n— lanli said —\n{}",
+			librarian.out.mlock()
+		);
+	};
+	assert_eq!(leaf["caption"], json!(CAPTION), "the model's words: {leaf}");
+
+	// The person's own words, at the librarian's own door — the register
+	// the store has to hold too
+	let said = "grandma's lake trip, the summer we all went";
+	let (code, told) = door(
+		&librarian,
+		"POST",
+		"/told",
+		Some(&json!({ "b3s": [b3], "text": said }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{told}");
+	let told_id = told["id"].as_str().unwrap().to_string();
+	assert_eq!(told["by"], json!("john12"));
+
+	// …and it reached the store before the mind died: the librarian's own
+	// `/about` already answers with both halves
+	let live = poll(SETTLE, Duration::from_millis(250), || {
+		let (status, text) = request(
+			librarian.port,
+			"GET",
+			&format!("/about?b3={b3}"),
+			None,
+			Some(&cookie),
+		);
+		let about = node::json(&text);
+		(status == 200
+			&& about["caption"] == json!(CAPTION)
+			&& about["told"][0]["id"] == json!(told_id))
+		.then_some(about)
+	});
+	let Some(live) = live else {
+		panic!(
+			"the told row never reached the store.\n— lanli said —\n{}",
+			librarian.out.mlock()
+		);
+	};
+	assert_eq!(live["told"][0]["text"], json!(said), "{live}");
+
+	// Kill the mind. From here on, only kurji answers.
+	librarian.child.kill().expect("killing the librarian");
+	librarian.child.wait().expect("reaping the librarian");
+	let addr: std::net::SocketAddr =
+		format!("127.0.0.1:{}", librarian.port).parse().unwrap();
+	assert!(
+		std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err(),
+		"the librarian's socket still answers on {}",
+		librarian.port
+	);
+
+	// The ask, of the box that holds the store — nothing behind it
+	let (status, text) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={b3}"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{text}");
+	let about = node::json(&text);
+	// 1. the model's words, verbatim, out of a process that is gone
+	assert_eq!(about["caption"], json!(CAPTION), "{about}");
+	// 2. the columns the canned look carried — and no `seen_text`: the
+	//    reply's `text` was null, and an empty column is skipped
+	assert_eq!(
+		about["tags"],
+		json!([
+			"lake",
+			"bridge",
+			"paddle boat",
+			"park",
+			"trees",
+			"people",
+			"water",
+			"nature"
+		]),
+		"{about}"
+	);
+	assert_eq!(about["people"], json!(30), "{about}");
+	assert_eq!(about["when_guess"], json!("1990s"), "{about}");
+	assert_eq!(about["look_kind"], json!("photo"), "{about}");
+	assert!(about.get("seen_text").is_none(), "{about}");
+	// 3. the register: the person's sentence, and who said it
+	assert_eq!(about["told"][0]["id"], json!(told_id), "{about}");
+	assert_eq!(about["told"][0]["text"], json!(said), "{about}");
+	assert_eq!(about["told"][0]["by"], json!("john12"), "{about}");
+
+	// 4. a derived fact is as visible as the bytes it came from: a second
+	//    member, who owns none of them, gets nothing
+	node::new_member(&box_, &cookie, "nadia1", "nadia1");
+	let nadia = node::login(&box_, "nadia1", "nadia1");
+	let (status, _) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={b3}"),
+		None,
+		Some(&nadia),
+	);
+	assert_eq!(status, 404, "nadia owns none of those bytes");
+
+	// 5. and what this box never heard of is nothing there, too — a hash
+	//    nobody derived, and an ask with no hash at all
+	let unknown = "ff".repeat(32);
+	let (status, _) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={unknown}"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 404, "a b3 this box never derived");
+	let (status, _) = request(box_.ports.kurji, "GET", "/about", None, Some(&cookie));
+	assert_eq!(status, 404, "an ask with no b3 at all");
+}

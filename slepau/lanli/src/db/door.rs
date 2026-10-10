@@ -24,6 +24,15 @@
 //! growing an async write path through every door lanli serves. The call
 //! itself is loopback: the store is in the same process's sibling service on
 //! this box, not across the network.
+//!
+//! **And off the runtime, because `reqwest::blocking` refuses to be built or
+//! driven inside one** — `wait::enter`'s own check panics in a debug build
+//! (*cannot drop a runtime in a context where blocking is not allowed*) —
+//! while every caller here is in a runtime: lanli's boot, the sweep's tick,
+//! a handler under the write guard. [`Door::off_runtime`] is that boundary:
+//! the one blocking call rides a plain thread and is joined before the
+//! caller goes on. (The same trap took kurji's meaning filters down once —
+//! `db::views::lanli_resolve`'s doc keeps the post-mortem.)
 
 use std::time::Duration;
 
@@ -81,13 +90,29 @@ struct Seq {
 }
 
 impl Door {
+	/// **One blocking call, off the runtime.** `reqwest::blocking` panics
+	/// when its client is built *or driven* from inside a tokio runtime
+	/// context (its `wait::enter` assert), and every caller of this file is
+	/// in one. A plain thread has no runtime context, so the call rides one
+	/// and is joined before the caller goes on holding whatever it holds.
+	fn off_runtime<T: Send>(call: impl FnOnce() -> T + Send) -> T {
+		std::thread::scope(|scope| {
+			scope
+				.spawn(call)
+				.join()
+				.expect("the door's own thread panicked")
+		})
+	}
+
 	/// Builds the one client every call shares. The base URL is whatever
 	/// lanli's `kurji_url()` answered, trailing slash and all.
 	pub fn connect(base: &str) -> Result<Self, String> {
-		let client = reqwest::blocking::Client::builder()
-			.timeout(TIMEOUT)
-			.build()
-			.map_err(|e| format!("lanli's door client didn't build: {e}"))?;
+		let client = Self::off_runtime(|| {
+			reqwest::blocking::Client::builder()
+				.timeout(TIMEOUT)
+				.build()
+		})
+		.map_err(|e| format!("lanli's door client didn't build: {e}"))?;
 		Ok(Self {
 			client,
 			base: base.trim_end_matches('/').to_string(),
@@ -96,14 +121,17 @@ impl Door {
 
 	/// One authenticated GET, parsed.
 	fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, String> {
-		let res = self
-			.client
-			.get(format!("{}{path}", self.base))
-			.bearer_auth(auth::service::mint(SERVICE))
-			.send()
-			.map_err(|e| format!("The librarian's door at {} didn't open: {e}", self.base))?;
-		let status = res.status();
-		let body = res.text().unwrap_or_default();
+		let (status, body) = Self::off_runtime(|| {
+			let res = self
+				.client
+				.get(format!("{}{path}", self.base))
+				.bearer_auth(auth::service::mint(SERVICE))
+				.send()
+				.map_err(|e| format!("The librarian's door at {} didn't open: {e}", self.base))?;
+			let status = res.status();
+			let body = res.text().unwrap_or_default();
+			Ok::<_, String>((status, body))
+		})?;
 		if !status.is_success() {
 			return Err(format!(
 				"The librarian's door at {} refused {path}: {status}: {body}",
@@ -119,20 +147,23 @@ impl Door {
 	}
 
 	/// One authenticated POST, the sentence of a refusal handed back whole.
-	fn post<B: Serialize, T: serde::de::DeserializeOwned>(
+	fn post<B: Serialize + Sync, T: serde::de::DeserializeOwned>(
 		&self,
 		path: &str,
 		body: &B,
 	) -> Result<T, String> {
-		let res = self
-			.client
-			.post(format!("{}{path}", self.base))
-			.bearer_auth(auth::service::mint(SERVICE))
-			.json(body)
-			.send()
-			.map_err(|e| format!("The librarian's door at {} didn't open: {e}", self.base))?;
-		let status = res.status();
-		let text = res.text().unwrap_or_default();
+		let (status, text) = Self::off_runtime(|| {
+			let res = self
+				.client
+				.post(format!("{}{path}", self.base))
+				.bearer_auth(auth::service::mint(SERVICE))
+				.json(body)
+				.send()
+				.map_err(|e| format!("The librarian's door at {} didn't open: {e}", self.base))?;
+			let status = res.status();
+			let text = res.text().unwrap_or_default();
+			Ok::<_, String>((status, text))
+		})?;
 		if !status.is_success() {
 			return Err(format!(
 				"The librarian's door at {} refused {path}: {status}: {text}",

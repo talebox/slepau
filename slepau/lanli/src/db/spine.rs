@@ -901,7 +901,19 @@ pub fn boot(_conf: &'static Conf) -> DB {
 		);
 		return DB::default();
 	};
-	let spine = match Spine::connect(&base) {
+	boot_from(&base)
+}
+
+/// [`boot`] with the door's address in hand rather than read off the box.
+///
+/// **Both a boot and a re-boot go through here** (`crate::sweep::refresh`,
+/// `docs/lanli_plan.md` §5.1): in the one binary kurji and lanli wake in the
+/// same pid, so lanli's boot regularly runs before kurji's listener is
+/// bound — and a box whose first boot found nobody tries again on the
+/// sweep's own beat. One rule for both, so a re-boot lands the state a boot
+/// would have.
+pub fn boot_from(base: &str) -> DB {
+	let spine = match Spine::connect(base) {
 		Ok(spine) => spine,
 		Err(why) => {
 			log::error!("Couldn't build the door to lanli's store at {base}: {why}");

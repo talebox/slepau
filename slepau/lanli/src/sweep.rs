@@ -923,31 +923,99 @@ async fn sweep_once(
 	Ok((stats, vectored, folded))
 }
 
-/// **Has the store moved since lanli last read it?** `Ok(false)` is nothing
-/// to do: a `Local` handle (the store is right here, and its writes already
-/// landed in this DB) or a seq that hasn't moved. `Ok(true)` means the whole
-/// state was pulled from the door and the in-memory DB rebased onto it,
-/// exactly as a union's own rebase does.
+/// What the sweep remembers about the store between ticks — where it stood
+/// when lanli last read it, and, when the boot found no door at all, when
+/// that door was last knocked on ([`refresh`]).
+#[derive(Default)]
+struct Reading {
+	/// The store's op-log end, as last read. `None` until something has read
+	/// it: every write is invisible until then.
+	seen: Option<u64>,
+	/// When the missing door was last knocked on — `None` while the store is
+	/// here, which is every tick but a boot race's first few.
+	knocked: Option<std::time::Instant>,
+}
+
+/// What one tick's look at the store did — [`refresh`]'s answer, one arm per
+/// sentence the loop says about it.
+enum Moved {
+	/// Nothing to do: no door to ask, or a seq that hasn't moved.
+	Nothing,
+	/// The store moved under lanli: the whole state was pulled from the door
+	/// and the in-memory DB rebased onto it.
+	Reloaded,
+	/// A box that booted with no store found one, and took it whole.
+	Adopted,
+}
+
+/// **Has the store moved since lanli last read it?** `Moved::Nothing` is
+/// nothing to do: a `Local` handle (the store is right here, and its writes
+/// already landed in this DB) or a seq that hasn't moved. `Reloaded` means
+/// the whole state was pulled from the door and the in-memory DB rebased onto
+/// it, exactly as a union's own rebase does. `Adopted` is a box that booted
+/// with no store at all finding one — see [`reboot`].
 ///
 /// The door calls block (`reqwest::blocking`), which stage 1 accepts for
 /// every write lanli makes: they are loopback asks to the sibling service
 /// on this box, and nothing else is waiting on this task while it asks.
-fn refresh(db: &LockedAtomic<DB>, seen: &mut Option<u64>) -> Result<bool, String> {
+fn refresh(
+	db: &LockedAtomic<DB>,
+	reading: &mut Reading,
+	base: &str,
+) -> Result<Moved, String> {
 	// Two bindings, on purpose: the read guard is dropped at the end of the
 	// first statement, so nothing below takes the write lock while holding it.
 	let spine = db.rlock().spine();
-	let Some(spine) = spine else { return Ok(false) };
+	let Some(spine) = spine else {
+		return Ok(reboot(db, reading, base));
+	};
+	// The door is here: whatever a boot race left behind is behind us.
+	reading.knocked = None;
 	let Some(door) = spine.remote() else {
-		return Ok(false);
+		return Ok(Moved::Nothing);
 	};
 	let seq = door.seq()?;
-	if *seen == Some(seq) {
-		return Ok(false);
+	if reading.seen == Some(seq) {
+		return Ok(Moved::Nothing);
 	}
 	let data = door.state()?;
-	*seen = Some(seq);
+	reading.seen = Some(seq);
 	db.wlock().rebase_from(data);
-	Ok(true)
+	Ok(Moved::Reloaded)
+}
+
+/// **[`refresh`]'s missing-handle half.** `db::spine::boot` answers a
+/// *spineless* `DB::default()` whenever the door didn't answer at boot — and
+/// in the one binary kurji and lanli wake in the same pid, so lanli's boot
+/// regularly runs before kurji's listener is bound. Nothing else ever tried
+/// again: such a box stayed spineless for ever, every commit a no-op and the
+/// store never refilled by the loop, however long the door stood there
+/// afterwards. So the boot is tried again here, on the sweep's own beat.
+///
+/// **One knock per [`RETRY`], and one line with it**: a tick is a nudge as
+/// often as it is the cadence, and a door still not there must not cost a
+/// boot (and its own two error lines) per person who touches the box.
+///
+/// A store that answers is taken **whole** — the same load a boot lands, with
+/// `seen` set to where its log ends, so the next tick's seq ask has nothing
+/// to pull. The door round trip is outside every guard, so a slow or absent
+/// door never holds the box's locks while it fails.
+fn reboot(db: &LockedAtomic<DB>, reading: &mut Reading, base: &str) -> Moved {
+	let now = std::time::Instant::now();
+	if reading
+		.knocked
+		.is_some_and(|at| now.duration_since(at) < RETRY)
+	{
+		return Moved::Nothing;
+	}
+	reading.knocked = Some(now);
+	let fresh = crate::db::spine::boot_from(base);
+	let Some(spine) = fresh.spine() else {
+		return Moved::Nothing;
+	};
+	reading.seen = Some(spine.oplog_end());
+	*db.wlock() = fresh;
+	Moved::Adopted
 }
 
 /// The reconciler: wake on [`nudge`], debounce, sweep; open with a boot
@@ -978,10 +1046,14 @@ pub async fn sweep_service(
 	let mut due = Some(tokio::time::Instant::now());
 	// Failures repeat on the retry cadence; say so once, not once per try.
 	let mut failing = false;
-	// Where the store stood when lanli last read it. The boot load asked the
-	// same question ([`crate::db::spine::load`]) — `Local` here is a plain
-	// read, `Remote` one cheap door call — and every tick below compares.
-	let mut seen = db.rlock().spine().map(|spine| spine.oplog_end());
+	// Where the store stood when lanli last read it, and whether a missing
+	// door has been knocked on since. The boot load asked the same question
+	// ([`crate::db::spine::load`]) — `Local` here is a plain read, `Remote` one
+	// cheap door call — and every tick below compares.
+	let mut reading = Reading {
+		seen: db.rlock().spine().map(|spine| spine.oplog_end()),
+		knocked: None,
+	};
 	// The door being down repeats on every tick; say so once, not once per
 	// tick.
 	let mut door_down = false;
@@ -1005,9 +1077,14 @@ pub async fn sweep_service(
 				// pulled only when that number moved. A `Local` handle asks
 				// nothing: the store is right there, and its writes already
 				// landed in this DB.
-				match refresh(&db, &mut seen) {
-					Ok(true) => info!("The store moved under lanli; reloaded its state."),
-					Ok(false) => door_down = false,
+				match refresh(&db, &mut reading, &base) {
+					Ok(Moved::Reloaded) => {
+						info!("The store moved under lanli; reloaded its state.")
+					},
+					Ok(Moved::Adopted) => info!(
+						"The store answered at last; lanli's state is loaded from it."
+					),
+					Ok(Moved::Nothing) => door_down = false,
 					Err(why) => {
 						if !door_down {
 							warn!(
@@ -1329,6 +1406,117 @@ mod tests {
 		let addr = listener.local_addr().unwrap();
 		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 		format!("http://{addr}")
+	}
+
+	/// A store that answers the two doors a boot reads — `/librarian/state`
+	/// and `/librarian/seq` — over a real loopback listener: the far side of
+	/// `db::door`, with the two verbs and nothing else on it.
+	async fn fake_store(state: crate::db::DBData) -> String {
+		use axum::{Json, Router, routing::get};
+		let state = std::sync::Arc::new(serde_json::to_value(&state).unwrap());
+		let app = Router::new()
+			.route(
+				"/librarian/state",
+				get(move || {
+					let state = state.clone();
+					async move { Json((*state).clone()) }
+				}),
+			)
+			.route(
+				"/librarian/seq",
+				get(|| async { Json(serde_json::json!({ "seq": 7 })) }),
+			);
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+		format!("http://{addr}")
+	}
+
+	/// **A librarian whose door was late must find it.**
+	///
+	/// `db::spine::boot` answers a *spineless* `DB::default()` whenever the
+	/// door didn't answer at boot — and in the one binary kurji and lanli wake
+	/// in the same pid, so lanli's boot regularly runs before kurji's listener
+	/// is bound. Nothing else ever tried again, so such a box stayed spineless
+	/// for ever: every commit a no-op, the store never refilled by the loop,
+	/// however long the door stood there afterwards. The tick that finds one
+	/// takes it whole.
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn a_door_that_was_late_is_found_by_a_later_tick() {
+		crate::test_keys();
+		// The store, with one fact in it — what a box whose boot found nobody
+		// holds none of.
+		let mut store = DB::default();
+		store.absorb_sweep(
+			BTreeMap::from([(b3("aa"), Facts {
+				kind: "image".into(),
+				name: "IMG_0001.jpg".into(),
+				..Default::default()
+			})]),
+			BTreeMap::new(),
+		);
+		assert_eq!(store.facts_len(), 1);
+		let base = fake_store(crate::db::DBData::from(&store)).await;
+
+		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
+		assert!(db.rlock().spine().is_none(), "the boot found no door");
+		let mut reading = Reading::default();
+		assert!(matches!(
+			refresh(&db, &mut reading, &base),
+			Ok(Moved::Adopted)
+		));
+		assert_eq!(read_db(&db).facts_len(), 1, "the store's state is here now");
+		let spine = db.rlock().spine().expect("…and a handle to it");
+		assert!(
+			spine.remote().is_some(),
+			"through the door, not a file of its own"
+		);
+		assert_eq!(
+			reading.seen,
+			Some(spine.oplog_end()),
+			"the tick knows where the store stands"
+		);
+		// The next tick asks the seq, and finds it hasn't moved.
+		assert!(matches!(
+			refresh(&db, &mut reading, &base),
+			Ok(Moved::Nothing)
+		));
+	}
+
+	/// **A missing door is knocked on once a [`RETRY`], not once a tick.** A
+	/// tick is a nudge as often as it is the cadence, and a door that is still
+	/// not there must not cost a boot per knock — least of all its two error
+	/// lines.
+	#[test]
+	fn a_missing_door_is_knocked_on_once_a_retry() {
+		crate::test_keys();
+		// Nothing listens on port 1, so the re-boot finds nobody — fast.
+		let base = "http://127.0.0.1:1";
+		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
+		let mut reading = Reading::default();
+		assert!(matches!(
+			refresh(&db, &mut reading, base),
+			Ok(Moved::Nothing)
+		));
+		let first = reading.knocked.expect("the first tick knocked");
+		assert!(db.rlock().spine().is_none(), "nobody answered");
+		// Inside the beat the next tick doesn't knock — but it does still
+		// look, so a door that came back is found the moment it is due.
+		assert!(matches!(
+			refresh(&db, &mut reading, base),
+			Ok(Moved::Nothing)
+		));
+		assert_eq!(reading.knocked, Some(first));
+		// Past the beat, it knocks again.
+		reading.knocked = std::time::Instant::now().checked_sub(RETRY * 2);
+		assert!(matches!(
+			refresh(&db, &mut reading, base),
+			Ok(Moved::Nothing)
+		));
+		assert!(
+			reading.knocked.is_some_and(|at| at > first),
+			"a second knock, once the beat has passed"
+		);
 	}
 
 	/// **The folds land with the sweep's account, never behind it.**

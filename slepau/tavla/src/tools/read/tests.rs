@@ -497,3 +497,41 @@ async fn an_ask_names_at_most_the_most_records() {
 		"{out}"
 	);
 }
+
+/// **A `b3` hashes one record, so it answers for one record.** In a batch it
+/// rides beside the record it names — here the picture — and never beside the
+/// note read with it; a librarian field asked of the wrong record says so
+/// instead of answering with a stranger's caption.
+#[tokio::test]
+async fn one_b3_answers_for_the_record_it_names_and_no_other() {
+	let (base, _asked) = fake().await;
+	let out = run_tool(
+		json!({"ids": [NOTE_ID, PIC_ID], "b3": B3}),
+		ctx_at(&base, "anna-token"),
+	)
+	.await;
+	let records = out["records"].as_array().unwrap();
+	assert_eq!(records.len(), 2, "{out}");
+	assert!(
+		records[0].get("reads").is_none(),
+		"the note is not the b3's record: {out}"
+	);
+	assert_eq!(records[1]["reads"]["caption"], "A paddle boat on the lake.");
+
+	let field = run_tool(
+		json!({"ids": [NOTE_ID, PIC_ID], "b3": B3, "field": "caption"}),
+		ctx_at(&base, "anna-token"),
+	)
+	.await;
+	let records = field["records"].as_array().unwrap();
+	assert!(records[0]["error"].is_string(), "{field}");
+	assert_eq!(records[1]["value"], "A paddle boat on the lake.");
+
+	// …and one id with one b3 keeps the shape this tool has always had.
+	let lone = run_tool(
+		json!({"ids": [PIC_ID], "b3": B3, "field": "caption"}),
+		ctx_at(&base, "anna-token"),
+	)
+	.await;
+	assert_eq!(only(&lone)["value"], "A paddle boat on the lake.");
+}

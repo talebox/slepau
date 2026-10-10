@@ -6,8 +6,9 @@
 //! The ask is an array — `ids`, one or more media ids or `/kurji/<id>` urls —
 //! and the answer is per id, **in the order asked**: one unreadable record
 //! answers with its own error beside the records that read, and never
-//! silences them. Every per-read knob (`b3`, `all`, a slice, a page, one
-//! `field`) applies to each id in the ask. Reading many at once is bounded
+//! silences them. Every per-read knob (`all`, a slice, a page, one `field`)
+//! applies to each id in the ask; a `b3` hashes one record and answers only
+//! for the record it names. Reading many at once is bounded
 //! too: one ask reads at most [`MAX_IDS`] records and returns at most
 //! [`TOTAL_TEXT`] bytes of text across them, and whatever the bound leaves out
 //! is named rather than silently dropped.
@@ -67,7 +68,7 @@ pub fn definition() -> Value {
 		"type": "function",
 		"function": {
 			"name": "read",
-			"description": "Read one or more records from the household's library — a file someone attached, a photo a search found, a note, a report. Give `ids`: an array of media ids or /kurji/<id> urls. The answer comes back per id, in the order asked, and a bad id answers its own error without spoiling the others. Add the b3 hash find_photos handed beside an id to also get what the librarian knows (the caption, the text seen in a picture, the minute it heard). With no other argument you get the default read: for words, the first 80 lines or 8 KiB — whichever comes first — and a note of how much was left; for a picture, a video, a song or anything else, what the household already knows about it, never the raw bytes. Ask for more with `all`, a `from_line`/`lines` slice, a `from_byte`/`bytes` slice, a `page`, or one `field`; each applies to every id in the ask. One ask reads at most 32 records and returns at most 64 KiB of their text — beyond that, what was left is named, not dropped.",
+			"description": "Read one or more records from the household's library — a file someone attached, a photo a search found, a note, a report. Give `ids`: an array of media ids or /kurji/<id> urls. The answer comes back per id, in the order asked, and a bad id answers its own error without spoiling the others. Add the b3 hash find_photos handed beside an id to also get what the librarian knows (the caption, the text seen in a picture, the minute it heard) — a b3 hashes one record, so in a batch it answers for the record it names and for no other. With no other argument you get the default read: for words, the first 80 lines or 8 KiB — whichever comes first — and a note of how much was left; for a picture, a video, a song or anything else, what the household already knows about it, never the raw bytes. Ask for more with `all`, a `from_line`/`lines` slice, a `from_byte`/`bytes` slice, a `page`, or one `field`; each applies to every id in the ask. One ask reads at most 32 records and returns at most 64 KiB of their text — beyond that, what was left is named, not dropped.",
 			"parameters": {
 				"type": "object",
 				"properties": {
@@ -125,9 +126,9 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		Err(why) => return json!({"error": why}),
 	};
 
-	// The librarian's half, asked once for the whole ask: `b3` names one
-	// record, and whatever it answers rides beside every id — the model
-	// pairs a b3 with the record it belongs to.
+	// The librarian's half, asked once for the whole ask: `b3` hashes one
+	// record, and its answer rides beside that record alone — [`librarian`]
+	// says which record that is.
 	let mut reads: Option<Value> = None;
 	if let Some(b3) = ask.b3.as_deref() {
 		reads = Some(match about(ctx, cookie, b3) {
@@ -175,9 +176,30 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 			}));
 			continue;
 		}
-		records.push(one(kurji, cookie, raw, &ask, reads.as_ref(), &mut left));
+		records.push(one(
+			kurji,
+			cookie,
+			raw,
+			&ask,
+			reads.as_ref(),
+			ids.len(),
+			&mut left,
+		));
 	}
 	json!({"records": records})
+}
+
+/// The librarian's answer **for this record**, or nothing. A `b3` hashes one
+/// record, so an ask naming several must never read one record's caption off
+/// another's: the answer says which record it is about (`media`), and an
+/// answer that names none belongs to the lone record of a one-record ask —
+/// the shape this tool has always had.
+fn librarian<'a>(reads: Option<&'a Value>, id: &str, ids: usize) -> Option<&'a Value> {
+	let reads = reads?;
+	match reads.get("media").and_then(Value::as_str) {
+		Some(named) => (named == id).then_some(reads),
+		None => (ids == 1).then_some(reads),
+	}
 }
 
 /// One record of an ask: its own metadata, the librarian's answer when it has
@@ -189,6 +211,7 @@ fn one(
 	raw: &Value,
 	ask: &Ask,
 	reads: Option<&Value>,
+	ids: usize,
 	left: &mut Option<usize>,
 ) -> Value {
 	let Some(raw) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
@@ -200,6 +223,7 @@ fn one(
 			"error": format!("'{raw}' isn't a media id or a /kurji/<id> url."),
 		});
 	};
+	let reads = librarian(reads, &id, ids);
 
 	// A field the librarian alone answers needs no record route
 	if let Some(field) = ask.field.as_deref()

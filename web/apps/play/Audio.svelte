@@ -28,7 +28,9 @@
 	 * `sse` path plays frames as they land, and a one-body answer starts
 	 * playing the moment it lands — on the same click's chain — with the
 	 * browser's own refusal, if it makes one, said on the page rather than
-	 * left looking dead.
+	 * left looking dead. **Speak speaks the picked voice, always**: the
+	 * composer never carries a reference clip, so a clip loaded in the Clone
+	 * tab cannot quietly turn every utterance into a clone.
 	 *
 	 * **Behind the tabs.** *Voices* is the roster itself — search, the
 	 * bounded list, a row opened for its profile **from the row in hand**
@@ -40,10 +42,11 @@
 	 * and the **▶** at a row's right — an audition of that voice, one at a
 	 * time, without touching the prompt above (`speech.js::preview_of`; the
 	 * reference seam answers `null` today, so an audition is a short
-	 * synthesis, `speech.js::audition_body`). *Clone* is the one reference clip
-	 * both doors share (judged by its own header, `speech.js::ref_check`):
-	 * cloning the text above, and storing a voice through
-	 * `POST /v1/audio/voices`. *Advanced*
+	 * synthesis, `speech.js::audition_body`). *Clone* is the reference clip's
+	 * one home (judged by its own header, `speech.js::ref_check`): a dropped
+	 * file or a microphone recording, stored as a voice through
+	 * `POST /v1/audio/voices` and then picked from the roster like any other.
+	 * *Advanced*
 	 * is the wire's least-touched knobs — `response_format`, `stream_format`,
 	 * `chunk`, `instructions`, `cfg_scale`, `seed` — and the line the
 	 * `tiny-voice` card of `GET /v1/models` advertises
@@ -58,8 +61,8 @@
 	 * absent or exactly `1.0`. The page owns the DOM, the fetch and the
 	 * audio; the rules — the bodies, the WAV container raw PCM needs, the SSE
 	 * frames, the roster as a picker and as a bounded search, the one
-	 * reference clip both a clone and a create carry — are `speech.js`'s,
-	 * celled in `speech.test.js`.
+	 * reference clip a roster create carries, and the s16le a rendering turns
+	 * into — are `speech.js`'s, celled in `speech.test.js`.
 	 */
 	import { onDestroy, onMount, tick } from "svelte";
 	import {
@@ -74,8 +77,10 @@
 		FRAME_BYTES,
 		frames_of,
 		is_deletable,
+		mic_refusal,
 		models_url,
 		pcm_floats,
+		pcm_of_floats,
 		preview_of,
 		ref_check,
 		refusal_note,
@@ -122,6 +127,12 @@
 	let ref_reason = "";
 	let ref_b64 = "";
 	let ref_text = "";
+
+	let recording = false;
+	let rec_chunks = [];
+	let rec_stream = null;
+	let recorder = null;
+	let record_error = null;
 
 	let create_name = "";
 	let create_language = "";
@@ -222,15 +233,14 @@
 		if (!streams_for(next).includes(stream)) stream = "audio";
 	}
 
-	/** A dropped clip, judged by its own header before it is ever base64'd:
-	 * the page says "not a RIFF/WAVE", "not 24 kHz", "not mono" in its own
-	 * words (`speech.js::ref_check`), which is the `invalid_audio` the stage
-	 * would name anyway. The same check and clip serve a clone and a create. */
-	async function pick_ref(event) {
-		const file = event.target.files?.[0];
-		if (!file) return;
-		ref_name = file.name;
-		const bytes = new Uint8Array(await file.arrayBuffer());
+	/** A clip lands here whatever road it took — a dropped file or a finished
+	 * recording — so the check, the base64 and the info line are one place.
+	 * Judged by its own header before it is ever base64'd: the page says "not a
+	 * RIFF/WAVE", "not 24 kHz", "not mono" in its own words
+	 * (`speech.js::ref_check`), which is the `invalid_audio` the stage would
+	 * name anyway. The only home this clip has is the Clone tab's create. */
+	function land_ref(name, bytes) {
+		ref_name = name;
 		const check = ref_check(bytes);
 		if (!check.ok) {
 			ref_b64 = "";
@@ -241,7 +251,103 @@
 		ref_b64 = to_base64(bytes);
 		ref_reason = "";
 		ref_info = `${check.sample_rate / 1000} kHz ${check.channels === 1 ? "mono" : "stereo"} · ${seconds_of(Math.max(0, bytes.byteLength - 44)).toFixed(1)} s`;
-		if (!create_name) create_name = file.name.replace(/\.[^.]+$/, "");
+		if (!create_name) create_name = name.replace(/\.[^.]+$/, "");
+	}
+
+	/** A dropped clip. */
+	async function pick_ref(event) {
+		const file = event.target.files?.[0];
+		if (!file) return;
+		land_ref(file.name, new Uint8Array(await file.arrayBuffer()));
+	}
+
+	/** The microphone road's one non-DOM step: a decoded recording, downmixed
+	 * to mono and resampled to the stage's 24 kHz by an `OfflineAudioContext`,
+	 * rendered to floats, turned into s16le (`speech.js::pcm_of_floats`) and
+	 * wrapped as the RIFF/WAVE `ref_check` accepts (`speech.js::wrap_wav`).
+	 * `MediaRecorder` answers Opus/WebM (MP4 on Safari), never WAV, so this is
+	 * where the format the stage wants is made. */
+	async function to_wav(array_buffer) {
+		const Ctor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+		const probe = new Ctor(1, 1, SAMPLE_RATE);
+		const buf = await probe.decodeAudioData(array_buffer);
+		const frames = Math.max(1, Math.round((buf.duration || 0) * SAMPLE_RATE));
+		const off = new Ctor(1, frames, SAMPLE_RATE);
+		const src = off.createBufferSource();
+		src.buffer = buf;
+		src.connect(off.destination);
+		src.start();
+		const rendered = await off.startRendering();
+		return wrap_wav(pcm_of_floats(rendered.getChannelData(0)), {
+			sample_rate: SAMPLE_RATE,
+			channels: 1,
+		});
+	}
+
+	/** Record → stop → the clip is in hand. The mic needs a secure context:
+	 * over plain http from another host the browser offers no `mediaDevices` at
+	 * all, so the control says why (`speech.js::mic_refusal`) instead of
+	 * looking dead — as it does for a refused permission or a decode failure. */
+	async function start_recording() {
+		record_error = null;
+		if (recording) return;
+		if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+			record_error = mic_refusal({
+				name: "SecurityError",
+				message: "not a secure context — the microphone needs https, or localhost",
+			});
+			return;
+		}
+		try {
+			rec_stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		} catch (e) {
+			record_error = mic_refusal(e);
+			return;
+		}
+		rec_chunks = [];
+		try {
+			recorder = new MediaRecorder(rec_stream);
+		} catch (e) {
+			stop_stream();
+			record_error = mic_refusal(e);
+			return;
+		}
+		recorder.ondataavailable = (e) => {
+			if (e.data?.size) rec_chunks.push(e.data);
+		};
+		recorder.onstop = () => land_recording();
+		recording = true;
+		recorder.start();
+	}
+
+	function stop_recording() {
+		if (recorder && recorder.state !== "inactive") recorder.stop();
+	}
+
+	function stop_stream() {
+		rec_stream?.getTracks().forEach((t) => t.stop());
+		rec_stream = null;
+	}
+
+	/** The recording's bytes, decoded and wrapped, land exactly where a dropped
+	 * file does — the same `land_ref`, so `ref_check` → `ref_b64` → create. */
+	async function land_recording() {
+		recording = false;
+		const chunks = rec_chunks;
+		rec_chunks = [];
+		recorder = null;
+		stop_stream();
+		if (!chunks.length) return;
+		const blob = new Blob(chunks, { type: chunks[0].type || "audio/webm" });
+		try {
+			land_ref("microphone.wav", await to_wav(await blob.arrayBuffer()));
+		} catch (e) {
+			record_error = {
+				status: 0,
+				code: "record_failed",
+				message: `${e?.name ?? "the browser"} would not decode the recording — ${e?.message ?? "no reason given"}`,
+			};
+		}
 	}
 
 	function clear_ref() {
@@ -250,6 +356,7 @@
 		ref_reason = "";
 		ref_b64 = "";
 		ref_text = "";
+		record_error = null;
 	}
 
 	/** Let go of the last answer — its object URL, its live context and the
@@ -283,18 +390,18 @@
 		release();
 		stop_preview();
 		busy = true;
-		const cloning = !!ref_b64;
+		// The composer speaks the picked voice, always: the clip and its
+		// transcript are the Clone tab's to store, and `body_of` carries no
+		// reference at all — a loaded clip can never blank the voice here.
 		const body = body_of({
 			input: text,
-			voice: cloning ? "" : voice,
+			voice,
 			instructions,
 			response_format: format,
 			stream_format: stream,
 			chunk,
 			cfg_scale: cfg,
 			seed,
-			ref_audio: ref_b64,
-			ref_text,
 		});
 		ctrl = new AbortController();
 		try {
@@ -673,6 +780,10 @@
 	onDestroy(() => {
 		stop_preview();
 		release();
+		if (recorder) recorder.onstop = null;
+		recorder = null;
+		recording = false;
+		stop_stream();
 	});
 </script>
 
@@ -709,7 +820,6 @@
 					class="who"
 					list="voice-list"
 					bind:value={voice}
-					disabled={!!ref_b64}
 					spellcheck="false"
 					placeholder="S0…S9, an alias, or a roster id"
 				/>
@@ -721,22 +831,13 @@
 					{/each}
 				</datalist>
 				<span class="note how">
-					{#if ref_b64}
-						cloning — the voice steps aside
-					{:else if chosen_speaker}
+					{#if chosen_speaker}
 						speaks as <b>{chosen_speaker}</b>
 					{:else}
 						a roster id, spoken from its own cached codes
 					{/if}
 				</span>
 			</div>
-
-			{#if ref_b64}
-				<p class="chip">
-					clone <b>{ref_name}</b> ({ref_info})
-					<button class="tiny" on:click={clear_ref}>clear</button>
-				</p>
-			{/if}
 
 			<div class="act">
 				<button class="go" on:click={speak} disabled={busy}>Speak</button>
@@ -928,13 +1029,38 @@
 				{:else if tab === "clone"}
 					<p class="note">
 						A clip of you (24 kHz mono RIFF/WAVE) and its exact words —
-						it clones the text on the left (the picker steps aside), and it
-						stores a voice in the roster.
+						the room stores it as a voice through
+						<code>POST /v1/audio/voices</code>, and it is picked from the
+						roster like any other afterwards. Drop a file, or record one;
+						either lands in the same place. It never changes what Speak
+						sends — the picker on the left is always who speaks.
 					</p>
-					<label class="field">
-						<span>Reference clip</span>
-						<input type="file" accept=".wav,audio/wav,audio/*" on:change={pick_ref} />
-					</label>
+					<div class="row">
+						<label class="field grow">
+							<span>Reference clip</span>
+							<input type="file" accept=".wav,audio/wav,audio/*" on:change={pick_ref} />
+						</label>
+						<button
+							class="tiny"
+							on:click={recording ? stop_recording : start_recording}
+							title="record a clip — the browser's audio is downmixed to 24 kHz mono and wrapped as a RIFF/WAVE here"
+						>{recording ? "■ stop" : "● record"}</button>
+					</div>
+					{#if recording}
+						<p class="note">recording — stop to keep it; the clip lands as a dropped file would.</p>
+					{/if}
+					{#if record_error}
+						<div class="refusal">
+							<p>
+								<b>{record_error.status === 0 ? "mic" : record_error.status}</b>
+								{#if record_error.code}<code>{record_error.code}</code>{/if}
+								{record_error.message}
+							</p>
+							{#if refusal_note(record_error.code)}
+								<p class="note">{refusal_note(record_error.code)}</p>
+							{/if}
+						</div>
+					{/if}
 					{#if ref_name}
 						<p class="note">
 							<b>{ref_name}</b>{#if ref_info} — {ref_info}{/if}
@@ -953,10 +1079,10 @@
 					</label>
 					{#if ref_b64 && !ref_text.trim()}
 						<p class="note">
-							Cloning needs the clip's exact transcript with it — a voice is
-							in-context continuation, so without one the endpoint answers
-							<code>missing_reference</code> (create:
-							<code>ref_text_required</code>).
+							A voice is in-context continuation: the clip and its exact
+							transcript travel together. With no transcript there is nothing
+							to store — the endpoint would answer <code>ref_text_required</code>,
+							and the room does not send the half.
 						</p>
 					{/if}
 
@@ -966,7 +1092,7 @@
 							<span>Name</span>
 							<input bind:value={create_name} spellcheck="false" placeholder="Jade" />
 						</label>
-						<button on:click={create_voice} disabled={create_busy || !ref_b64}>
+						<button on:click={create_voice} disabled={create_busy || !ref_b64 || !ref_text.trim()}>
 							Store this voice
 						</button>
 					</div>
@@ -1259,12 +1385,6 @@
 	}
 	.pick input {
 		width: 100%;
-	}
-	.chip {
-		margin: 0;
-		padding: 0.2em 0.5em;
-		background: color-mix(in srgb, currentColor 8%, transparent);
-		border-radius: 3px;
 	}
 	.act {
 		display: flex;

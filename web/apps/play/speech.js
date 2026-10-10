@@ -8,8 +8,9 @@
  * is pure and celled (`speech.test.js`), so the room owns only the DOM, the
  * fetch and the audio: this file owns the request bodies, the WAV container
  * raw PCM needs, the SSE frames the stream hands back, the roster's rows as
- * a picker, and the one clip requirement both a clone reference and a
- * `POST /v1/audio/voices` reference carry.
+ * a picker, and the one clip requirement a `POST /v1/audio/voices` reference
+ * carries — the speech route's own body never reaches for a reference clip
+ * (`body_of`), so the composer always speaks the picked voice.
  *
  * The stage's arithmetic, pinned here and in the cells: 24 kHz mono s16le,
  * 80 ms per frame — 1920 samples, 3840 bytes apiece — and a long text is
@@ -27,6 +28,11 @@
  * (`unsupported_combination`), so `body_of` drops whichever stream spelling
  * would make it; a contradictory `stream`/`stream_format` pair is dropped
  * the same way, `stream_format` winning.
+ *
+ * **One reference, one home.** A clip and its exact transcript are a pair the
+ * roster create carries (`create_body`) and nothing else does: a speech body
+ * never holds either half, and a create body drops a lone half rather than
+ * sending it to be refused by name.
  *
  * **The character is the picker's navigation.** A roster row carries the
  * client's own character beside its measurements — `language_code`,
@@ -299,6 +305,10 @@ export const streams_for = (format) => (format === "wav" || format === "flac" ? 
  * contradictory pair is dropped (`stream_format` winning) and a container
  * body's `sse` drops the stream spelling entirely. `speed` is here only when
  * it is exactly `1.0`; anything else is dropped, not sent to be refused.
+ *
+ * No `ref_audio`/`ref_text`: the composer always speaks the picked `voice`, so
+ * a clip loaded in the Clone tab can never turn an utterance into a clone.
+ * The reference pair travels only on `create_body`.
  */
 export function body_of(fields = {}) {
 	const body = {}
@@ -332,8 +342,6 @@ export function body_of(fields = {}) {
 	}
 
 	put("chunk", fields.chunk)
-	put("ref_audio", fields.ref_audio)
-	put("ref_text", fields.ref_text)
 	for (const key of ["cfg_scale", "seed"]) {
 		const raw = fields[key]
 		if (raw === undefined || raw === null || raw === "") continue
@@ -373,9 +381,12 @@ export function preview_of(base, id) {
 
 /**
  * A `POST /v1/audio/voices` body: the name, the reference clip and its exact
- * transcript, and the optional character fields. Empty or absent fields are
- * left out; `tone` takes the string or the array of strings the harvest uses
- * (anything else is left for the endpoint to refuse by name).
+ * transcript — the pair, or neither half — and the optional character fields.
+ * Empty or absent fields are left out; `tone` takes the string or the array of
+ * strings the harvest uses (anything else is left for the endpoint to refuse
+ * by name). A sole `ref_audio` (a clip with no transcript) is not sent to be
+ * refused `ref_text_required`, and a sole `ref_text` is not a reference: the
+ * pair invariant is enforced here, before a round trip.
  */
 export function create_body(fields = {}) {
 	const body = {}
@@ -385,8 +396,11 @@ export function create_body(fields = {}) {
 		body[key] = value
 	}
 	put("name", fields.name)
-	put("ref_audio", fields.ref_audio)
-	put("ref_text", fields.ref_text)
+	const has = (v) => v !== undefined && v !== null && String(v).trim() !== ""
+	if (has(fields.ref_audio) && has(fields.ref_text)) {
+		body.ref_audio = fields.ref_audio
+		body.ref_text = fields.ref_text
+	}
 	for (const key of ["language_code", "gender", "age", "accent", "description"])
 		put(key, fields[key])
 	const tone = fields.tone
@@ -419,6 +433,32 @@ export function refusal_of(status, payload) {
 }
 
 /**
+ * A microphone failure as the room's own refusal. `getUserMedia`'s DOMException
+ * name is mapped to a code the page can explain (`refusal_note`) and its own
+ * words are kept. The insecure-context case is the page's, not the browser's:
+ * `navigator.mediaDevices` is simply absent over plain http from another host,
+ * so the caller hands a synthetic `SecurityError` in (`Audio.svelte`).
+ */
+export function mic_refusal(err) {
+	const name = String(err?.name ?? "")
+	const code =
+		name === "SecurityError"
+			? "mic_insecure"
+			: name === "NotAllowedError" || name === "PermissionDeniedError"
+				? "mic_denied"
+				: name === "NotFoundError" || name === "DevicesNotFoundError"
+					? "mic_missing"
+					: name === "NotSupportedError"
+						? "mic_unsupported"
+						: "mic_failed"
+	return {
+		status: 0,
+		code,
+		message: `${name || "getUserMedia"} — ${err?.message ?? "no reason given"}`,
+	}
+}
+
+/**
  * What a refusal code means here, in one sentence the page can put under the
  * endpoint's own message — because several of these are *results to read*,
  * not bugs: a deleted voice's record still exists, a built-in is the floor,
@@ -446,15 +486,27 @@ export function refusal_note(code) {
 		case "reference_too_long":
 			return "The clip's frames plus its transcript's ids are past the operator's prompt budget; the message carries the numbers."
 		case "missing_reference":
-			return "A clone needs the clip and its exact transcript together."
+			return "The stage's reference requirement: a clip and its exact transcript travel together — the room's roster create carries the pair, and sends neither half alone."
 		case "invalid_audio":
-			return "The reference is not a 24 kHz mono RIFF/WAVE — the same requirement a clone clip carries."
+			return "The reference is not a 24 kHz mono RIFF/WAVE — the same requirement a roster create's clip carries."
 		case "reference_will_not_encode":
 			return "The request is well-formed; the codec encoder refused the audio itself."
 		case "no_speech_stage":
 			return "This server was started without --voice: the route is present, the stage is not."
 		case "autoplay":
 			return "The browser refused to start playback on its own; press play on the player (or the row's ▶) — the audio is already there."
+		case "mic_insecure":
+			return "The microphone needs a secure context — https, or localhost. This page is neither, so the browser offers no microphone; open the room over https or on localhost, or drop a clip file instead."
+		case "mic_denied":
+			return "Permission was refused — allow the microphone for this site in the browser, then record again, or drop a clip file instead."
+		case "mic_missing":
+			return "The browser can see no microphone to record from; drop a clip file instead."
+		case "mic_unsupported":
+			return "This browser cannot capture audio through MediaRecorder here; drop a clip file instead."
+		case "mic_failed":
+			return "The browser could not start the capture; try again, or drop a clip file instead."
+		case "record_failed":
+			return "The recording could not be decoded into a clip; record again, or drop a clip file instead."
 		default:
 			return ""
 	}
@@ -612,6 +664,24 @@ export function pcm_floats(bytes) {
 	const out = new Float32Array(Math.floor(bytes.byteLength / BYTES_PER_SAMPLE))
 	for (let i = 0; i < out.length; i++) out[i] = view.getInt16(i * BYTES_PER_SAMPLE, true) / 0x8000
 	return out
+}
+
+/**
+ * Floats in [-1, 1] as s16le bytes — the step between what an
+ * `OfflineAudioContext` renders (24 kHz mono, the microphone road) and the
+ * RIFF container that clip becomes (`wrap_wav`). The inverse of `pcm_floats`
+ * where the s16 grid allows it; a sample out of range is clamped, not wrapped,
+ * so full scale stays full scale.
+ */
+export function pcm_of_floats(floats) {
+	const list = floats ?? []
+	const bytes = new Uint8Array(list.length * BYTES_PER_SAMPLE)
+	const view = new DataView(bytes.buffer)
+	for (let i = 0; i < list.length; i++) {
+		const n = Math.max(-1, Math.min(1, Number(list[i]) || 0))
+		view.setInt16(i * BYTES_PER_SAMPLE, Math.round(n < 0 ? n * 0x8000 : n * 0x7fff), true)
+	}
+	return bytes
 }
 
 /**

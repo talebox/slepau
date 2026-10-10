@@ -6,7 +6,7 @@
 //! one answer to "what does this record say, by default?", it lives here, and
 //! both callers use it: the resolver, on the model's behalf, when a message
 //! carries the record ([`crate::attachments`]), and the model itself, when it
-//! asks to read one ([`crate::tools::read_record`]).
+//! asks to read one ([`crate::tools::read`]).
 //!
 //! **A text-bearing record's default read is its head, and — when there is
 //! more — an outline of what was left.** The head is the first [`HEAD_LINES`]
@@ -30,7 +30,7 @@
 //!
 //! Nothing here does I/O. The caller fetches — [`READ_BYTES`] is the most a
 //! *default* read ever needs from the box, and [`MAX_FETCH`] the most an
-//! explicit ask ([`crate::tools::read_record`]'s slices) will take — and
+//! explicit ask ([`crate::tools::read`]'s slices) will take — and
 //! hands the bytes in.
 
 /// The most lines the default read shows.

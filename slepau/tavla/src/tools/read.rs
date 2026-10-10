@@ -1,7 +1,16 @@
-//! `read_record` — **the model's own read of any record in the household's
-//! library** (the owner's ask: *the tools … shouldn't be handing the model an
-//! entire file's contents uncapped (it should be only when the model asks for
-//! it)*).
+//! `read` — **the model's own read of the household's library**, one record
+//! or several at once (the owner's ask: *the tools … shouldn't be handing the
+//! model an entire file's contents uncapped (it should be only when the model
+//! asks for it)*).
+//!
+//! The ask is an array — `ids`, one or more media ids or `/kurji/<id>` urls —
+//! and the answer is per id, **in the order asked**: one unreadable record
+//! answers with its own error beside the records that read, and never
+//! silences them. Every per-read knob (`b3`, `all`, a slice, a page, one
+//! `field`) applies to each id in the ask. Reading many at once is bounded
+//! too: one ask reads at most [`MAX_IDS`] records and returns at most
+//! [`TOTAL_TEXT`] bytes of text across them, and whatever the bound leaves out
+//! is named rather than silently dropped.
 //!
 //! A named record — a file someone attached, a photo a search found, a note
 //! in the transcript — is read the one way [`crate::read`] defines, and no
@@ -41,18 +50,31 @@ const OWN_FIELDS: [&str; 4] = ["kind", "mime", "size", "pages"];
 /// bound, named here because this is where the wire call happens.
 const FETCH: usize = read::MAX_FETCH;
 
+/// The most records one ask reads. A record's own metadata is small, but a
+/// thousand ids would still be a thousand `HEAD`s and a reply nobody asked
+/// for; the rest of an over-long ask are named in their own entries.
+const MAX_IDS: usize = 32;
+
+/// The most text one ask returns across all the records it names — the same
+/// byte count the resolver takes a default read by ([`read::READ_BYTES`]),
+/// so a batch cannot cost the prompt more than a handful of single reads.
+/// Only an ask with several ids is bounded here: a lone record keeps its own
+/// bound (the default read, or [`read::MAX_FETCH`] for an explicit ask).
+const TOTAL_TEXT: usize = read::READ_BYTES;
+
 pub fn definition() -> Value {
 	json!({
 		"type": "function",
 		"function": {
-			"name": "read_record",
-			"description": "Read one record from the household's library — a file someone attached, a photo a search found, a note, a report. Give its media id or its /kurji/<id> url; give the b3 hash find_photos handed beside it to also get what the librarian knows (the caption, the text seen in a picture, the minute it heard). With no other argument you get the default read: for words, the first 80 lines or 8 KiB — whichever comes first — and a note of how much was left; for a picture, a video, a song or anything else, what the household already knows about it, never the raw bytes. Ask for more with `all`, a `from_line`/`lines` slice, a `from_byte`/`bytes` slice, a `page`, or one `field`.",
+			"name": "read",
+			"description": "Read one or more records from the household's library — a file someone attached, a photo a search found, a note, a report. Give `ids`: an array of media ids or /kurji/<id> urls. The answer comes back per id, in the order asked, and a bad id answers its own error without spoiling the others. Add the b3 hash find_photos handed beside an id to also get what the librarian knows (the caption, the text seen in a picture, the minute it heard). With no other argument you get the default read: for words, the first 80 lines or 8 KiB — whichever comes first — and a note of how much was left; for a picture, a video, a song or anything else, what the household already knows about it, never the raw bytes. Ask for more with `all`, a `from_line`/`lines` slice, a `from_byte`/`bytes` slice, a `page`, or one `field`; each applies to every id in the ask. One ask reads at most 32 records and returns at most 64 KiB of their text — beyond that, what was left is named, not dropped.",
 			"parameters": {
 				"type": "object",
 				"properties": {
-					"id": {
-						"type": "string",
-						"description": "The record's media id (a proquint like `hobab_dabab_kizuz_bogab`) or its `/kurji/<id>` url."
+					"ids": {
+						"type": "array",
+						"items": {"type": "string"},
+						"description": "The records to read, one or more: a media id (a proquint like `hobab_dabab_kizuz_bogab`) or its `/kurji/<id>` url. Each is answered in the order given."
 					},
 					"b3": {
 						"type": "string",
@@ -103,30 +125,90 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		Err(why) => return json!({"error": why}),
 	};
 
-	let mut out = Map::new();
-	let mut id = ask.id.clone();
+	// The librarian's half, asked once for the whole ask: `b3` names one
+	// record, and whatever it answers rides beside every id — the model
+	// pairs a b3 with the record it belongs to.
 	let mut reads: Option<Value> = None;
-
-	// The librarian's half: reachable by b3, and it names the record's id
 	if let Some(b3) = ask.b3.as_deref() {
-		match about(ctx, cookie, b3) {
-			Ok(v) => {
-				if id.is_none() {
-					id = v.get("media").and_then(Value::as_str).map(str::to_owned);
-				}
-				reads = Some(v);
-			},
-			Err(why) => reads = Some(json!({"error": why})),
-		}
+		reads = Some(match about(ctx, cookie, b3) {
+			Ok(v) => v,
+			Err(why) => json!({"error": why}),
+		});
 	}
+
+	// The records: the ids asked, or the one the librarian's answer names.
+	let ids: Vec<Value> = if ask.ids.is_empty() {
+		match reads
+			.as_ref()
+			.and_then(|r| r.get("media"))
+			.and_then(Value::as_str)
+		{
+			Some(id) => vec![json!(id)],
+			None => {
+				return match reads {
+					Some(reads) => json!({"records": [{"reads": reads}]}),
+					None => json!({
+						"error": "Name the record: its media id, its /kurji/<id> url, or its b3 hash.",
+					}),
+				};
+			},
+		}
+	} else {
+		ask.ids.clone()
+	};
+
+	let Some(kurji) = ctx.kurji_url.as_deref() else {
+		return json!({"error": "No kurji on this box — nothing to read."});
+	};
+	let kurji = kurji.trim_end_matches('/');
+
+	// A batch's text is bounded; a lone record is not (its own read is).
+	let mut left = (ids.len() > 1).then_some(TOTAL_TEXT);
+	let mut records = Vec::with_capacity(ids.len().min(MAX_IDS));
+	for (at, raw) in ids.iter().enumerate() {
+		if at >= MAX_IDS {
+			records.push(json!({
+				"id": raw,
+				"error": format!(
+					"One ask reads at most {MAX_IDS} records — ask for this one in its own read."
+				),
+			}));
+			continue;
+		}
+		records.push(one(kurji, cookie, raw, &ask, reads.as_ref(), &mut left));
+	}
+	json!({"records": records})
+}
+
+/// One record of an ask: its own metadata, the librarian's answer when it has
+/// one, and its words — or its own error, which travels with this entry and
+/// no other.
+fn one(
+	kurji: &str,
+	cookie: &str,
+	raw: &Value,
+	ask: &Ask,
+	reads: Option<&Value>,
+	left: &mut Option<usize>,
+) -> Value {
+	let Some(raw) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+		return json!({"error": "Every id must be a media id or a /kurji/<id> url."});
+	};
+	let Some(id) = media_of(raw) else {
+		return json!({
+			"id": raw,
+			"error": format!("'{raw}' isn't a media id or a /kurji/<id> url."),
+		});
+	};
 
 	// A field the librarian alone answers needs no record route
 	if let Some(field) = ask.field.as_deref()
 		&& !OWN_FIELDS.contains(&field)
 	{
-		return match reads.as_ref().and_then(|r| r.get(field)).cloned() {
-			Some(value) => json!({"field": field, "value": value}),
+		return match reads.and_then(|r| r.get(field)).cloned() {
+			Some(value) => json!({"id": id, "field": field, "value": value}),
 			None => json!({
+				"id": id,
 				"error": format!(
 					"'{field}' is the librarian's — give the record's b3 hash (find_photos hands it)."
 				),
@@ -134,24 +216,9 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		};
 	}
 
-	let Some(id) = id else {
-		// No record route to ask: the librarian's own answer (or its own no)
-		// is all there is, and it says what happened.
-		return match reads {
-			Some(reads) => json!({"reads": reads}),
-			None => json!({
-				"error": "Name the record: its media id, its /kurji/<id> url, or its b3 hash.",
-			}),
-		};
-	};
-	let Some(kurji) = ctx.kurji_url.as_deref() else {
-		return json!({"error": "No kurji on this box — nothing to read."});
-	};
-	let kurji = kurji.trim_end_matches('/');
-
 	let (mime, size, pages) = match head(&format!("{kurji}/kurji/{id}"), cookie) {
 		Ok(v) => v,
-		Err(why) => return json!({"error": why}),
+		Err(why) => return json!({"id": id, "error": why}),
 	};
 	let kind = kind_of(&mime);
 
@@ -166,6 +233,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		return json!({"id": id, "field": field, "value": value});
 	}
 
+	let mut out = Map::new();
 	out.insert("id".into(), json!(id));
 	out.insert("kind".into(), json!(kind));
 	out.insert("mime".into(), json!(mime));
@@ -175,20 +243,44 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 	if let Some(pages) = pages {
 		out.insert("pages".into(), json!(pages));
 	}
-	if let Some(reads) = &reads {
+	if let Some(reads) = reads {
 		out.insert("reads".into(), reads.clone());
 	}
 
 	// Only a text-bearing record has bytes to read: a picture, a video, a
 	// song, an archive answer with what is known, never with their body.
-	if let Some(text) = text_of(kurji, cookie, &id, kind, &ask, size) {
-		out.insert("text".into(), Value::String(text));
+	match text_of(kurji, cookie, &id, kind, ask, size) {
+		Ok(None) => {},
+		Ok(Some(text)) => match left {
+			// The record fits what is left of the ask's text: take it whole.
+			Some(remaining) if text.len() <= *remaining => {
+				*remaining -= text.len();
+				out.insert("text".into(), json!(text));
+			},
+			// …and a record the ask has no room for is named, not dropped.
+			Some(_) => {
+				out.insert(
+					"left_out".into(),
+					json!(format!(
+						"the ask's {TOTAL_TEXT} bytes of text were spent on the records before this one — read it alone for its {} bytes",
+						text.len(),
+					)),
+				);
+			},
+			None => {
+				out.insert("text".into(), json!(text));
+			},
+		},
+		Err(why) => {
+			out.insert("error".into(), json!(why));
+		},
 	}
 	Value::Object(out)
 }
 
 /// The words of a text-bearing record, as the ask wants them: the default
-/// read, a slice, `all`, or one page. `None` for a record that is not text.
+/// read, a slice, `all`, or one page. `Ok(None)` for a record that is not
+/// text; `Err` when the record's own bytes could not be read.
 fn text_of(
 	kurji: &str,
 	cookie: &str,
@@ -196,16 +288,16 @@ fn text_of(
 	kind: &str,
 	ask: &Ask,
 	size: Option<u64>,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
 	let query = match kind {
 		"text" => "raw=true",
 		"document" => "type=text/plain",
-		_ => return None,
+		_ => return Ok(None),
 	};
 	let url = format!("{kurji}/kurji/{id}?{query}");
-	let (bytes, more) = fetch(&url, cookie).ok()?;
+	let (bytes, more) = fetch(&url, cookie)?;
 	let text = String::from_utf8_lossy(&bytes).into_owned();
-	Some(match ask.want {
+	Ok(Some(match ask.want {
 		Want::All => {
 			if more {
 				format!(
@@ -227,7 +319,7 @@ fn text_of(
 			let total = (kind != "document").then_some(size).flatten();
 			read::default_read(&bytes, more, total)
 		},
-	})
+	}))
 }
 
 /// What the ask wants of the text, checked once.
@@ -243,7 +335,7 @@ enum Want {
 /// The parsed arguments.
 #[derive(Debug, PartialEq)]
 struct Ask {
-	id: Option<String>,
+	ids: Vec<Value>,
 	b3: Option<String>,
 	field: Option<String>,
 	want: Want,
@@ -251,29 +343,31 @@ struct Ask {
 
 impl Ask {
 	fn parse(args: &Value) -> Result<Self, String> {
-		let id = args["id"].as_str().map(str::trim).filter(|s| !s.is_empty());
 		let b3 = args["b3"]
 			.as_str()
 			.map(str::trim)
 			.filter(|s| !s.is_empty())
 			.map(str::to_owned);
-		if id.is_none() && b3.is_none() {
-			return Err(
-				"Name the record: its media id, its /kurji/<id> url, or its b3 hash.".into(),
-			);
-		}
 		if let Some(b3) = &b3
 			&& !is_b3(b3)
 		{
 			return Err(format!("'{b3}' isn't a full b3 hash — 64 hex characters."));
 		}
-		let id = match id {
-			Some(raw) => Some(
-				media_of(raw)
-					.ok_or_else(|| format!("'{raw}' isn't a media id or a /kurji/<id> url."))?,
-			),
-			None => None,
+		// Every id is kept raw: one that names no record is that entry's own
+		// error, never the whole ask's — a bad id must not silence its
+		// neighbours.
+		let ids = match args.get("ids") {
+			None | Some(Value::Null) => Vec::new(),
+			Some(Value::Array(items)) => items.clone(),
+			Some(_) => {
+				return Err("`ids` is an array of media ids or /kurji/<id> urls.".into());
+			},
 		};
+		if ids.is_empty() && b3.is_none() {
+			return Err(
+				"Name the record: its media id, its /kurji/<id> url, or its b3 hash.".into(),
+			);
+		}
 		let field = args["field"]
 			.as_str()
 			.map(str::trim)
@@ -297,7 +391,7 @@ impl Ask {
 			Want::Default
 		};
 		Ok(Self {
-			id,
+			ids,
 			b3,
 			field,
 			want,

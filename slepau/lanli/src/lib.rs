@@ -65,7 +65,12 @@ pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name
 /// folder's answer. The models' own names are composed inside it
 /// ([`smuni::vectors::VectorFile::in_dir`]), and the compaction's scratch
 /// keeps them company: the rename it ends with never crosses a filesystem.
-pub(crate) fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli") }
+///
+/// **`pub` since the read path moved** (`docs/lanli_plan.md` §5.2): the
+/// doors that hand [`crate::db::DB::members`] its vectors are kurji's now,
+/// and the sidecar's folder stays one definition rather than a path
+/// composed twice. The artifacts themselves follow the store in stage 3.
+pub fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli") }
 
 /// Key files for the tokens a sibling's doors take — [`auth::validate::KP`]
 /// panics without them, and a fresh clone has none. tavla grows its own for

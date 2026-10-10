@@ -3,8 +3,8 @@
 > **Status: stage 1 landed 2026-10-10 — `f7a1d7cc` (this plan), `d52ea765`
 > (the store becomes a door), `4cfa885f` (kurji holds it), `da860d95` (the
 > witness, and the two wires it found dead), `b8f360bb` + `f4b28e53` (the
-> version keys and a door found after a late boot). Stages 2–4 unbuilt.
-> Swept at `8900810f`.**
+> version keys and a door found after a late boot). **Stage 2 landed
+> 2026-10-10.** Stages 3–4 unbuilt. Swept at `8900810f`.**
 >
 > What stage 1 moved: kurji owns a fresh `<home>/library.spine.redb` and
 > serves the derived columns and the register (`GET /about`, the four
@@ -19,6 +19,19 @@
 > opposite rule on purpose (§3): it is keyed by the embedded model's own
 > identity. What did *not* move is everything below stage 1: the read path,
 > the loop and the listener are still lanli's, and the hop is still there.
+>
+> **What stage 2 moved** (§5.2): the read path is kurji's, and the hop it
+> cost is gone. kurji's views answer the meaning filters and the order
+> in-process, out of the store it already held (`db::views::lanli_resolve`,
+> `lanli_closest`, `lanli_say` and `lanli_unsay` are calls into
+> `lanli::db::DB`, and the `reqwest` client, `lanli_url` and the
+> `POST /resolve` fallback went with them); kurji serves the read doors the
+> shipped callers use (`read.rs`: search, told, members, resolve, guesses,
+> vocabulary, devices, marks, colours, anchors) at the paths lanli serves
+> them under today, and the two facet-view socket resources as well.
+> lanli's crate, its routes, its loop and the listener are untouched — that
+> is stage 3 — and so are the callers and `config/routes.toml`, which is
+> the step after.
 >
 > This file owns the change. `docs/lanli.md` is the record of what the
 > librarian is *today*; it is rewritten (or folded into `docs/kurji.md`) in the
@@ -141,13 +154,17 @@ profiles).
    The store is fresh (`<home>/library.spine.redb`) and kurji-owned: the box
    rebuilds rather than migrates, and a box that had a `told` register in
    lanli's old file loses it with the file.
-2. **The read path moves.** kurji's views answer the meaning filters, search
-   and the neighbours from its own rows. *This step alone retires the hop and
-   the whole cost of the split* — including the walk that re-asks one record's
-   words many times over and the single refusal that silences every item in it
-   (measured 2026-10-10 on the household box: 540 asks for 66 records).
-   *Witness:* kurji's view tests, run with no lanli route in
-   `config/routes.toml`.
+2. **The read path moves — landed 2026-10-10.** kurji's views answer the
+   meaning filters, search and the neighbours from its own rows. *This step
+   alone retires the hop and the whole cost of the split* — including the walk
+   that re-asks one record's words many times over and the single refusal that
+   silences every item in it (measured 2026-10-10 on the household box: 540
+   asks for 66 records). *Witness:* there is no hop left to witness —
+   `db::views` holds no HTTP client and no lanli URL, so kurji's view,
+   socket and read-door cells (`read.rs`'s own three, the socket's facet
+   cell, and `serve`'s `every_door_answers_in_both_spellings`) pass with
+   lanli neither running nor mounted. The callers and `config/routes.toml`
+   still name lanli's paths, deliberately: that switch is a step of its own.
 3. **The loop moves, the listener goes.** The sweep becomes a kurji task, the
    contracts become the library, and the slepau's shell, routes, knobs row and
    it-lane go with it. *Witness:* the it-suite walking ingest → derivation →

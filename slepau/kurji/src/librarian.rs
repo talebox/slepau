@@ -597,8 +597,9 @@ pub async fn union(
 }
 
 /// The one answer for a box that holds no librarian's store at all — a
-/// fresh `AppState::for_test`, or a box whose `boot_at` never ran.
-fn no_store() -> (StatusCode, String) {
+/// fresh `AppState::for_test`, or a box whose `boot_at` never ran. Also
+/// what every door in [`crate::read`] answers, for the same reason.
+pub(crate) fn no_store() -> (StatusCode, String) {
 	(
 		StatusCode::SERVICE_UNAVAILABLE,
 		"This box holds no librarian's store.".into(),

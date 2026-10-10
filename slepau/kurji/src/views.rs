@@ -31,7 +31,7 @@ use auth::UserClaims;
 use axum::{
 	Extension, Json,
 	extract::{Path, Query, Request, State},
-	http::{HeaderMap, StatusCode},
+	http::StatusCode,
 	middleware::Next,
 	response::{IntoResponse, Response},
 };
@@ -39,6 +39,7 @@ use common::{
 	socket::ResourceSender,
 	utils::{LockRecover, LockedAtomic},
 };
+use lanli::db::DB as Library;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{
@@ -47,8 +48,7 @@ use crate::db::{
 	views::{
 		Clock, Edge, Edit, FenceInResult, Filter, HOME_VIEW_STAYS, Layout, MeaningAnswers,
 		Membership, ON_RECORD_NOT_HELD, Order, Refusal, Told, VIEW_MOVED, View, ViewId,
-		answered, auth_cookie, lanli_resolve, lanli_resolve_now, lanli_say, lanli_unsay,
-		meaning_of, meaning_of_edge,
+		answered, lanli_resolve, lanli_say, lanli_unsay, meaning_of, meaning_of_edge,
 	},
 };
 
@@ -158,20 +158,22 @@ pub struct ViewAnswer {
 /// `?count=0` (or `count=false`) is the escape for a caller that only
 /// wants the record — a save, a rename, a fence tap, anything that then
 /// re-reads the view to show its name and membership back. Resolving a
-/// view means walking the corpus and, for a meaning membership, a lanli
-/// round trip; `count=0` skips all of it, and `count`/`members` are then
-/// **absent from the answer** rather than `null`. Anything else, or no
-/// `count` at all, behaves exactly as before.
+/// view means walking the corpus and, for a meaning membership, the
+/// library's own scored sets ([`lanli_resolve`] — in-process since
+/// `docs/lanli_plan.md` §5.2, no hop and no token); `count=0` skips all
+/// of it, and `count`/`members` are then **absent from the answer**
+/// rather than `null`. Anything else, or no `count` at all, behaves
+/// exactly as before.
 pub async fn views_get(
 	Path(id): Path<ViewId>,
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
-	headers: HeaderMap,
+	State(library): State<LockedAtomic<Library>>,
 	Query(query): Query<ViewGetQuery>,
 ) -> Result<impl IntoResponse, Response> {
-	// The view first, under a lock that is dropped before lanli is asked
-	// anything: the meaning half is resolved over the network, and no DB
-	// lock may be held across that (the blind hunt's first red).
+	// The view first, under a lock that is dropped before the meaning half
+	// is resolved: the ask reads the library's own tables, and no kurji
+	// lock is held across it.
 	let view = db
 		.rlock()
 		.get_view(id, &user.user)
@@ -184,8 +186,7 @@ pub async fn views_get(
 			more: false,
 		}));
 	}
-	let token = auth_cookie(&headers).unwrap_or_default();
-	let meaning = lanli_resolve(&token, &meaning_of(&view.membership)).await;
+	let meaning = lanli_resolve(&library, &user.user, &meaning_of(&view.membership));
 	let resolved = match &meaning {
 		Err(_) => None,
 		Ok(answers) => db
@@ -463,41 +464,50 @@ pub async fn views_fence(
 	State(db): State<LockedAtomic<DB>>,
 	State(tx_resource): State<ResourceSender>,
 	Extension(user): Extension<UserClaims>,
-	headers: HeaderMap,
+	State(library): State<LockedAtomic<Library>>,
 	Json(body): Json<FenceBody>,
 ) -> Result<impl IntoResponse, Response> {
-	let pen = Lanli(auth_cookie(&headers).unwrap_or_default());
+	let pen = Lanli {
+		library,
+		user: user.user.clone(),
+	};
 	fence_flow(db, tx_resource, &user.user, id, body, &pen)
 		.await
 		.map(Json)
 }
 
 /// A [`Pen`]'s reach past its own call: a `'static`, cloneable handle
-/// that takes one told back — the person's cookie is already in it — for
-/// the only work a fence flow owes after its future is gone ([`Escrow`]).
+/// that takes one told back — the real pen's library and person are
+/// already in it — for the only work a fence flow owes after its future
+/// is gone ([`Escrow`]).
 type Unsayer = Arc<
 	dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
 		+ Send
 		+ Sync,
 >;
 
-/// The two lanli doors a fence flow needs, behind one seam — the same
+/// The two library calls a fence flow needs, behind one seam — the same
 /// reason `crate::db::views::TellLanli` is a closure on the synchronous
 /// side: this crate's own tests have no librarian to answer them, and the
 /// take-back is the half that only shows itself when a told *did* land.
+///
+/// All three still answer `impl Future` — that is the seam's shape — even
+/// though the real pen no longer awaits anything: the crate's own test
+/// pens (and the [`Escrow`]'s reach past the call) are futures, and the
+/// trait is what the flow is written against.
 ///
 /// `+ Send` on both futures is load-bearing: [`views_fence`] is an axum
 /// handler, and a handler's future has to be `Send` all the way down.
 trait Pen {
 	/// Says one told, as the person, answering the told's id.
-	/// `Ok(None)` — it landed, but this lanli didn't name it, so nothing
+	/// `Ok(None)` — it landed, but this library didn't name it, so nothing
 	/// here can ever take it back.
 	fn say(
 		&self,
 		b3s: &[String],
 		told: &Told,
 	) -> impl Future<Output = Result<Option<String>, String>> + Send;
-	/// [`Pen::say`]'s inverse: takes one told back off lanli.
+	/// [`Pen::say`]'s inverse: takes one told back off the library.
 	fn unsay(&self, told_id: &str) -> impl Future<Output = Result<(), String>> + Send;
 	/// Asks the membership's meaning filters, the way a resolve does —
 	/// but **after** a fence commit, because `added` is a claim about
@@ -509,7 +519,7 @@ trait Pen {
 	) -> impl Future<Output = Result<MeaningAnswers, String>> + Send;
 	/// The take-back's other half: a handle to this same pen that a task
 	/// outliving the call can use ([`Escrow`]). The real [`Lanli`] hands
-	/// over a closure carrying the person's own cookie, which is what
+	/// over a closure carrying the library and the person, which is what
 	/// makes a dropped request's sentences recoverable at all. `None` —
 	/// the default — means this pen is only reachable while the call that
 	/// borrowed it lives: the crate's own test pens, whose take-back stays
@@ -518,33 +528,41 @@ trait Pen {
 	fn detached(&self) -> Option<Unsayer> { None }
 }
 
-/// The real pair — lanli's own doors, reached with the person's own
-/// cookie, because both the word and the taking back of it are theirs.
-struct Lanli(String);
+/// The real pair: the library kurji already holds ([`Library`]) and the
+/// person whose sentences these are, because both the word and the taking
+/// back of it are theirs.
+///
+/// This used to be the person's own `auth` cookie handed to lanli's doors
+/// over HTTP; `docs/lanli_plan.md` §5.2 makes the store a call and the
+/// scoping a resolved username.
+struct Lanli {
+	library: LockedAtomic<Library>,
+	user: String,
+}
 
 impl Pen for Lanli {
 	async fn say(&self, b3s: &[String], told: &Told) -> Result<Option<String>, String> {
-		lanli_say(&self.0, b3s, told).await
+		lanli_say(&self.library, &self.user, b3s, told)
 	}
 	async fn unsay(&self, told_id: &str) -> Result<(), String> {
-		lanli_unsay(&self.0, told_id).await
+		lanli_unsay(&self.library, &self.user, told_id)
 	}
 	async fn resolve(&self, filters: &[Filter]) -> Result<MeaningAnswers, String> {
-		lanli_resolve_now(&self.0, filters)
+		lanli_resolve(&self.library, &self.user, filters)
 	}
 	fn detached(&self) -> Option<Unsayer> {
-		let token = self.0.clone();
+		let (library, user) = (self.library.clone(), self.user.clone());
 		Some(Arc::new(move |told: String| {
-			let token = token.clone();
-			Box::pin(async move { lanli_unsay(&token, &told).await })
+			let (library, user) = (library.clone(), user.clone());
+			Box::pin(async move { lanli_unsay(&library, &user, &told) })
 		}))
 	}
 }
 
-/// One sentence this flow put into lanli in the person's voice, and the
-/// handle to take it back with. `told` is `None` when lanli didn't name
-/// the row — the one case nothing here can undo, and therefore the one
-/// case that has to be said out loud.
+/// One sentence this flow put into the library in the person's voice, and
+/// the handle to take it back with. `told` is `None` when the library
+/// didn't name the row — the one case nothing here can undo, and
+/// therefore the one case that has to be said out loud.
 #[derive(Clone)]
 struct Said {
 	media: MediaId,
@@ -555,7 +573,7 @@ struct Said {
 /// Every sentence a fence flow has put into lanli in the person's voice
 /// and not yet accounted for, held **outside the request's own future**.
 ///
-/// A told is a network hop, and this flow can be dropped on it: the
+/// A told is an `await`, and this flow can be dropped on it: the
 /// route's own timeout (`crate::serve::short_timeout`, 30 s) drops the
 /// handler future, and a closed tab does the same. A dropped future runs
 /// none of the lines after the await it was sitting on — so a plan's
@@ -684,9 +702,12 @@ impl Drop for Escrow {
 /// [`views_fence`]'s whole flow, with lanli behind [`Pen`].
 ///
 /// Plan under a read lock, say the tolds with **none** held, commit under
-/// a write lock — a drop-in's told is a network hop, and the door that
-/// used to make it underneath `db.write()` blocked every other writer on
-/// the box for as long as lanli took to answer.
+/// a write lock — a drop-in's told used to be a network hop, and the door
+/// that made it underneath `db.write()` blocked every other writer on the
+/// box for as long as lanli took to answer. The hop is gone
+/// (`docs/lanli_plan.md` §5.2) and the shape stayed: the real pen's `say`
+/// is still a future the flow awaits, and this crate's test pens hang on
+/// theirs.
 ///
 /// The gap that buys is real, though, and this is where it is paid for.
 /// A plan is decided about the view as it was; between the plan and the
@@ -736,7 +757,7 @@ async fn fence_flow<P: Pen>(
 	let mut result = FenceInResult::default();
 	// Every sentence that actually landed, whatever became of its drop —
 	// this is the list the flow has to be able to take back, and an
-	// [`Escrow`] holds it because the hop that says it is where this
+	// [`Escrow`] holds it because the await that says it is where this
 	// future can be dropped.
 	let mut escrow = Escrow::new(id, pen.detached());
 	for outcome in plan.drops {
@@ -747,7 +768,7 @@ async fn fence_flow<P: Pen>(
 				let mut failed = None;
 				for told in &drop.tolds {
 					// The one line a lost future can't take back: the row's id is
-					// lanli's to mint, so if this future dies on the hop below, the
+					// the library's to mint, so if this future dies on the await below, the
 					// sentence is only ever visible here (`LOG_LEVEL=info` is the
 					// box's default, and `/told` is how the person finds it).
 					log::info!(
@@ -919,16 +940,17 @@ pub async fn views_edge(
 	Path(id): Path<ViewId>,
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user): Extension<UserClaims>,
-	headers: HeaderMap,
+	State(library): State<LockedAtomic<Library>>,
 ) -> Result<impl IntoResponse, Response> {
 	let view = db
 		.rlock()
 		.get_view(id, &user.user)
 		.ok_or_else(|| not_found("No view like that — it may have been deleted.".into()))?;
-	let token = auth_cookie(&headers).unwrap_or_default();
-	// Same order as `views_get`: the meaning half asked with no lock held,
-	// including the near-miss band's own extra ask (`meaning_of_edge`).
-	let edge = match lanli_resolve(&token, &meaning_of_edge(&view.membership)).await {
+	// Same order as `views_get`: the meaning half asked with no kurji lock
+	// held, including the near-miss band's own extra ask
+	// (`meaning_of_edge`).
+	let edge = match lanli_resolve(&library, &user.user, &meaning_of_edge(&view.membership))
+	{
 		Err(why) => Edge::unaskable(why),
 		Ok(answers) => db
 			.rlock()
@@ -1054,6 +1076,12 @@ mod tests {
 	}
 
 	fn test_db() -> LockedAtomic<DB> { Arc::new(RwLock::new(DB::default())) }
+
+	/// The library a fresh `AppState::for_test` carries: present, empty, and
+	/// with **no store attached** — the honest-absent line every meaning ask
+	/// meets in these cells ([`crate::db::views::NO_LANLI`]), exactly as a
+	/// box whose boot never attached the spine answers.
+	fn no_library() -> LockedAtomic<Library> { Arc::new(RwLock::new(Library::default())) }
 
 	/// The gate the view routes mount ([`crate::serve::view_routes`]): an
 	/// ask from `public` — the claims `authenticate` leaves behind — is
@@ -1213,7 +1241,7 @@ mod tests {
 			Path(id),
 			State(db),
 			Extension(user("john")),
-			HeaderMap::new(),
+			State(no_library()),
 			Query(ViewGetQuery::default()),
 		)
 		.await
@@ -1264,7 +1292,7 @@ mod tests {
 					Path(view.id),
 					State(db),
 					Extension(user("john")),
-					HeaderMap::new(),
+					State(no_library()),
 					Query(ViewGetQuery {
 						after: after.map(MediaId::from),
 						..Default::default()
@@ -1301,7 +1329,7 @@ mod tests {
 		assert!(ids(&none_left).is_empty());
 	}
 
-	/// A meaning filter with no lanli configured leaves `members` (and
+	/// A meaning filter with no store behind it leaves `members` (and
 	/// `count`) honestly absent — never a plausible subset
 	/// (`docs/kurji.md`, "What must not happen").
 	#[tokio::test]
@@ -1321,7 +1349,7 @@ mod tests {
 			Path(view.id),
 			State(db),
 			Extension(user("john")),
-			HeaderMap::new(),
+			State(no_library()),
 			Query(ViewGetQuery::default()),
 		)
 		.await
@@ -1333,7 +1361,7 @@ mod tests {
 	}
 
 	/// `?count=0` is the escape for a caller that only wants the record:
-	/// no resolve, no lanli round trip, and `count`/`members` left out of
+	/// no resolve, no library read, and `count`/`members` left out of
 	/// the answer entirely — *absent*, which is a different thing from
 	/// the `null` that means "asked, and it couldn't be answered". The
 	/// default is untouched.
@@ -1362,7 +1390,7 @@ mod tests {
 					Path(view.id),
 					State(db),
 					Extension(user("john")),
-					HeaderMap::new(),
+					State(no_library()),
 					Query(ViewGetQuery { after: None, count }),
 				)
 				.await
@@ -1426,7 +1454,7 @@ mod tests {
 					Path(view.id),
 					State(db),
 					Extension(user("john")),
-					HeaderMap::new(),
+					State(no_library()),
 					Query(ViewGetQuery {
 						after: after.map(MediaId::from),
 						..Default::default()
@@ -1464,7 +1492,7 @@ mod tests {
 			Path(view.id),
 			State(db.clone()),
 			Extension(user("john")),
-			HeaderMap::new(),
+			State(no_library()),
 		)
 		.await
 		.map(IntoResponse::into_response)
@@ -1521,7 +1549,7 @@ mod tests {
 			Path(unanswerable.id),
 			State(db.clone()),
 			Extension(user("john")),
-			HeaderMap::new(),
+			State(no_library()),
 		)
 		.await
 		.map(IntoResponse::into_response)
@@ -1547,7 +1575,7 @@ mod tests {
 			Path(answerable.id),
 			State(db),
 			Extension(user("john")),
-			HeaderMap::new(),
+			State(no_library()),
 		)
 		.await
 		.map(IntoResponse::into_response)
@@ -1638,7 +1666,7 @@ mod tests {
 			Path(view.id),
 			State(db),
 			Extension(user("john")),
-			HeaderMap::new(),
+			State(no_library()),
 			Query(ViewGetQuery::default()),
 		)
 		.await
@@ -1732,7 +1760,7 @@ mod tests {
 			State(db.clone()),
 			State(tx.clone()),
 			Extension(user("john")),
-			HeaderMap::new(),
+			State(no_library()),
 			Json(FenceBody {
 				out: vec![media_id],
 				..Default::default()
@@ -1779,7 +1807,7 @@ mod tests {
 					State(db),
 					State(tx),
 					Extension(user("john")),
-					HeaderMap::new(),
+					State(no_library()),
 					Json(body),
 				)
 				.await

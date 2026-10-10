@@ -3,8 +3,10 @@
 //! of organization, and the only one. A view is membership + layout +
 //! fence — kurji resolves the filters it owns (kind, date, arrival,
 //! batch, folder) over its own facts; meaning filters (label, person,
-//! event, text) are lanli's, resolved through `POST /lanli/resolve` and
-//! folded in by set arithmetic. **Seam 2** built membership + layout +
+//! event, text) are the library's, resolved **in-process** against the
+//! store kurji itself holds (`docs/lanli_plan.md` §5.2 — the hop and its
+//! whole cost are gone) and folded in by set arithmetic. **Seam 2**
+//! built membership + layout +
 //! the starter set, read-only. **Seam 3** gives the fence its two verbs
 //! (`DB::fence_view`) and the honesty line (`DB::view_edge`) — both live
 //! on `DB::resolve_view`.
@@ -35,9 +37,10 @@
 //! layout, and `Near` on the wire. Every one of them is additive: an old
 //! view blob loads and means exactly what it meant.
 //!
-//! **Joined 2026-09-09**: lanli answers `Near` now (its `near` clause on
-//! `/members`, its vectors underneath), and [`Order::Closest`] gets its
-//! number from `POST /lanli/closest` — a *rank over the membership*, at
+//! **Joined 2026-09-09**: the library answers `Near` now (its `near`
+//! clause on `DB::members`, its vectors underneath — [`vectors`]), and
+//! [`Order::Closest`] gets its number from `DB::closest` — a *rank over
+//! the membership*, at
 //! the widest detent, never a second gate. The one thing a `near` never
 //! carries is a [`Detent`]: a cosine is a distance and a detent is a
 //! confidence in a judgment, and the wire's single float cannot mean
@@ -59,7 +62,11 @@ use common::{
 	proquint::Proquint,
 	utils::{LockRecover, LockedAtomic, get_secs},
 };
-use lazy_static::lazy_static;
+use lanli::{
+	db::{B3, DB as Library},
+	resolve::Filter as MeaningFilter,
+	told::Said,
+};
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 
 use super::{Arrived, DB, Media, MediaId, oplog::Op, spine, tree, view::KindFacet};
@@ -517,8 +524,8 @@ impl Filter {
 				newer()
 			},
 			Filter::Machine(name) if name.trim_matches('/').is_empty() => newer(),
-			// lanli resolves this one now (`POST /lanli/closest`, and the
-			// `near` clause on `/members`). What's left unreadable is a
+			// The library resolves this one now (`DB::closest`, and the
+			// `near` clause on `DB::members`). What's left unreadable is a
 			// seed *kind* a newer box named — never a `Near` as such.
 			Filter::Near {
 				seed: Seed::Unknown(_),
@@ -650,9 +657,9 @@ impl Filter {
 		}
 	}
 
-	/// The wire shape lanli's meaning doors read
+	/// The wire shape the library's meaning doors read
 	/// (`{filters: [{label|person|event|text|shelf: "…", min?}, …]}`,
-	/// `slepau/lanli/src/resolve.rs`) — only ever called with a meaning
+	/// `lanli::resolve::Filter`) — only ever called with a meaning
 	/// filter, and deliberately not this enum's own `Filter` serde shape
 	/// (`{type, value}`): the two are different wires for different
 	/// readers.
@@ -1096,7 +1103,7 @@ pub enum Order {
 	/// item 11): the gate is min-of-max, the order is a weighted sum, and
 	/// only the second one may move the grid. Offered only when there is
 	/// something to be close to ([`View::can_order_closest`]); scored by
-	/// `POST /lanli/closest` ([`lanli_closest`]) and applied by
+	/// `DB::closest` ([`lanli_closest`]) and applied by
 	/// [`rank_by_closest`].
 	Closest,
 	/// An order a newer Talebox knows and this one doesn't — **the word it
@@ -1415,46 +1422,32 @@ pub fn answered(
 	}
 }
 
-/// The `auth` cookie off a request's raw headers — the asker's own token,
-/// forwarded verbatim so lanli answers scoped to them
-/// (`docs/kurji.md`: "Scoped to the asker's token, like `/search` and
-/// `/about`"). `UserClaims` doesn't carry the raw token back out, so this
-/// reads the header directly — same shape as `tavla::config::auth_cookie`.
-pub fn auth_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
-	headers
-		.get(axum::http::header::COOKIE)?
-		.to_str()
-		.ok()?
-		.split(';')
-		.filter_map(|kv| kv.trim().split_once('='))
-		.find(|(k, _)| *k == "auth")
-		.map(|(_, v)| v.to_string())
+/// kurji's [`Filter`] as the library's own ([`MeaningFilter`]) — the
+/// **existing wire contract**, reused rather than restated: the value
+/// [`Filter::meaning_wire`] composes is exactly what `lanli::resolve`
+/// deserializes, so the two sides of this seam cannot drift. Only ever
+/// called with a meaning filter ([`meaning_of`]'s set), which is the
+/// only set `meaning_wire` can spell.
+///
+/// A value the library can't read is an `Err` — honest-absent, said
+/// before any lock is taken, never a filter quietly dropped.
+fn meaning_filter(f: &Filter) -> Result<MeaningFilter, String> {
+	serde_json::from_value::<MeaningFilter>(f.meaning_wire())
+		.map_err(|why| format!("This box can't read that filter: {why}"))
 }
 
-/// Where lanli listens, kurji's own copy of the cross-service discovery
-/// rule (`progra::anchor::kurji_url`, `tavla::config::lanli_url`):
-/// `KURJI_LANLI_URL`/`LANLI_URL`, else `KURJI_LANLI_SOCKET`/`LANLI_SOCKET`
-/// dressed as a loopback URL. `None` means this box has no lanli — the
-/// honest-absent line, same as a lanli that's merely down.
-fn lanli_url() -> Option<String> {
-	common::conf::Conf::var(crate::serve::SERVICE, "LANLI_URL").or_else(|| {
-		common::conf::Conf::var(crate::serve::SERVICE, "LANLI_SOCKET")
-			.map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
-	})
-}
+/// The sidecars [`DB::members`], [`DB::closest`] and the read doors hand
+/// their `near` clauses — `<home>/cache/lanli/`, one path off
+/// [`lanli::vectors_dir`] rather than a second copy of it. They stay
+/// lanli's folder until the artifacts follow the store
+/// (`docs/lanli_plan.md` §3, stage 3).
+fn vectors(db: &Library) -> lanli::near::Vectors { db.vectors(&lanli::vectors_dir()) }
 
-lazy_static! {
-	/// One client for the process — connection reuse, and one place the
-	/// timeout lives. A librarian that doesn't answer inside it is the
-	/// honest-absent line ([`DB::resolve_membership`]'s `Err`), never a
-	/// door that holds a browser open.
-	static ref LANLI: reqwest::Client = reqwest::Client::builder()
-		.timeout(std::time::Duration::from_secs(20))
-		.build()
-		.unwrap_or_default();
-}
-
-/// The sentence a box with no librarian answers a meaning ask with.
+/// The sentence a box with no library's store answers a meaning ask with
+/// — a fresh `AppState::for_test`, or a box whose boot never attached the
+/// spine. It is today's sentence, word for word: what used to be "no
+/// lanli is configured" is now "the library has no store here", and the
+/// answer — honest-absent, never an empty set — is unchanged.
 const NO_LANLI: &str = "Meaning filters (label, person, event, text) need lanli, and \
                         this box has none configured.";
 
@@ -1465,9 +1458,9 @@ thread_local! {
 	/// below ([`lanli_resolve`] for the REST half, [`lanli_resolve_now`]
 	/// for the socket's).
 	///
-	/// Faking a librarian any other way means a real listener plus
-	/// `KURJI_LANLI_URL`, and that is process-global state in a binary
-	/// whose other tests are asserting this box has *no* librarian
+	/// Faking a librarian any other way means attaching a real store to
+	/// every library the box holds, and that is process-global state in a
+	/// binary whose other tests are asserting this box has *no* librarian
 	/// (`socket::tests::a_view_needing_a_down_lanli_answers_honestly_incomplete`,
 	/// `views::tests::views_get_members_are_honestly_absent_when_meaning_cant_resolve`)
 	/// — one `set_var` and they start passing against somebody else's
@@ -1475,16 +1468,16 @@ thread_local! {
 	/// thread, read on that same thread by both entry points, and gone
 	/// when the guard drops.
 	///
-	/// It stands in at the *transport* and nowhere else, so everything
-	/// under it stays real: [`answered`]'s floors, the owner's own corpus,
-	/// the fence, the page.
+	/// It stands in at the *ask* and nowhere else, so everything under it
+	/// stays real: [`answered`]'s floors, the owner's own corpus, the
+	/// fence, the page.
 	static FAKE_LANLI: std::cell::RefCell<Option<MeaningAnswers>> =
 		const { std::cell::RefCell::new(None) };
 }
 
 /// Answers every meaning ask on this thread with `answers` until the
 /// guard drops. Membership only — `closest`'s rank ([`lanli_closest`])
-/// still wants a real librarian.
+/// still wants a real store.
 #[cfg(test)]
 pub(crate) fn fake_lanli(answers: MeaningAnswers) -> FakeLanli {
 	FAKE_LANLI.with(|f| *f.borrow_mut() = Some(answers));
@@ -1507,46 +1500,48 @@ impl Drop for FakeLanli {
 #[cfg(test)]
 fn faked_lanli() -> Option<MeaningAnswers> { FAKE_LANLI.with(|f| f.borrow().clone()) }
 
-/// The real ask: **one** `POST {lanli}/members {filters: […]} → {sets:
-/// [[[id, score], …], …]}` — one scored set per requested filter, in
-/// request order, never merged. One request for a whole membership, and
-/// the engine the counts door needs (`docs/kurji.md`, item 6).
+/// The real ask, **in-process**: one scored set per requested filter, in
+/// request order, never merged — [`Library::members`] itself
+/// (`docs/kurji.md`, item 6; `CONTRACT-strips.md` §6a).
 ///
-/// Falls back to the older `POST /resolve`, asked once per distinct
-/// filter, when a box's lanli doesn't have `/members` yet. That door
-/// answers a plain id list at its own fixed 0.6 gate, so a filter naming
-/// an explicit floor is **honestly absent** there rather than quietly
-/// answered at the wrong one — the difference between a guess a person
-/// tuned and a number nobody can see is the whole of item 8.
+/// This was one `POST {lanli}/members` over a `reqwest` client, with a
+/// fallback to the older `POST /resolve` (a plain id list at lanli's own
+/// fixed 0.6 gate, one request per filter, and honestly absent for a
+/// filter naming a floor the old door couldn't honour).
+/// `docs/lanli_plan.md` §5.2 retires both: the store is kurji's own
+/// ([`crate::serve::AppState::library`]) and the crate is linked in, so
+/// the filter crosses as a value — the same [`Filter::meaning_wire`]
+/// contract, read back by the library's own [`MeaningFilter`], which is
+/// why the two sides of this seam cannot drift. One door, one shape, no
+/// version to fall back from.
 ///
-/// **Asked before the DB lock is taken, and `async` on purpose.** This
-/// used to be a `reqwest::blocking` client called from inside axum's own
-/// async handlers, underneath a held `db.read()`: in a debug build that
-/// panics the moment the box actually has a lanli to reach ("cannot drop
-/// a runtime in a context where blocking is not allowed"), in a release
-/// build it blocks a runtime worker with the DB lock in hand — so the
-/// meaning half of views was dead exactly when a librarian existed, and
-/// looked healthy only because no shipped config named one.
+/// **Synchronous, and no kurji lock is held by the caller.** The library
+/// takes its own read guard here, for exactly as long as the tables are
+/// read. The old shape had to be `async` for a hop that must not sit
+/// under `db.read()`; there is no hop left to wait for.
 ///
-/// `token` is the asker's own `auth` cookie ([`auth_cookie`]) — an empty
-/// one still asks (a public/logged-out caller has views of their own to
-/// resolve against, same as any door), lanli's own auth decides the rest.
-pub async fn lanli_resolve(
-	token: &str,
+/// `user` is the **resolved** asker (kurji's own `UserClaims`), never a
+/// raw cookie: the library scopes every set to what that person owns
+/// exactly as it did when the token travelled, and kurji has no reason to
+/// carry a token at all now.
+///
+/// An empty filter list answers empty — "nothing asked, nothing
+/// answered" — and a box whose store was never attached is [`NO_LANLI`],
+/// said before a single table is read: honest-absent, never an empty set.
+pub fn lanli_resolve(
+	library: &LockedAtomic<Library>,
+	user: &str,
 	filters: &[Filter],
 ) -> Result<MeaningAnswers, String> {
 	if filters.is_empty() {
 		return Ok(Vec::new());
 	}
 	// A librarian this thread is pretending to have ([`fake_lanli`]),
-	// answered before the URL is even looked up.
+	// answered before the store is even looked at.
 	#[cfg(test)]
 	if let Some(answers) = faked_lanli() {
 		return Ok(answers);
 	}
-	let Some(base) = lanli_url() else {
-		return Err(NO_LANLI.into());
-	};
 	// Distinct, in order: a filter repeated across groups costs one ask.
 	let mut wanted: Vec<&Filter> = Vec::new();
 	for f in filters {
@@ -1554,241 +1549,103 @@ pub async fn lanli_resolve(
 			wanted.push(f);
 		}
 	}
-	match lanli_members(&base, token, &wanted).await {
-		Ok(answers) => return Ok(answers),
-		// A transport failure is honestly absent — only a door that isn't
-		// there falls back to the older one.
-		Err(MembersMiss::Down(why)) => return Err(why),
-		Err(MembersMiss::Absent) => {},
+	let meaning: Vec<MeaningFilter> = wanted
+		.iter()
+		.map(|f| meaning_filter(f))
+		.collect::<Result<_, _>>()?;
+	let db = library.rlock();
+	if db.spine().is_none() {
+		return Err(NO_LANLI.into());
 	}
-	let mut answers: MeaningAnswers = Vec::new();
-	for f in wanted {
-		// The old door answers a plain id list at its own fixed gate, so a
-		// floor that isn't that gate can't be honoured there — and a floor
-		// answered at the wrong number is worse than an honest "I can't".
-		if f.min().is_some_and(|d| d != Detent::Likely) {
-			return Err(
-				"This box's librarian can't tell me how sure it is yet, so I can't answer \
-				 *how sure*."
-					.into(),
-			);
-		}
-		// A lanli old enough to have no `/members` has no `near` either —
-		// and it would read the clause's other keys, find none, and answer
-		// an empty set. That reads as "nothing is like this", which is a
-		// lie about a door that was never asked.
-		if matches!(f, Filter::Near { .. }) {
-			return Err(
-				"This box's librarian doesn't do \"like this\" yet, so I can't answer it.".into(),
-			);
-		}
-		let body = serde_json::json!({ "filters": [f.meaning_wire()] });
-		let res = LANLI
-			.post(format!("{base}/resolve"))
-			.header(reqwest::header::COOKIE, format!("auth={token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.json(&body)
-			.send()
-			.await
-			.map_err(|e| format!("lanli didn't answer: {e}"))?;
-		if !res.status().is_success() {
-			return Err(format!("lanli said no: {}", res.status()));
-		}
-		let value: serde_json::Value = res.json().await.map_err(|e| format!("lanli: {e}"))?;
-		answers.push((
-			f.clone(),
-			value["ids"]
-				.as_array()
-				.into_iter()
-				.flatten()
-				.filter_map(|v| v.as_str())
-				.filter_map(|s| MediaId::from_quint(s).ok())
-				// `/resolve` is the pre-scores door: everything it hands
-				// back cleared its own 0.6 gate and nothing else is
-				// knowable, so that is exactly the score claimed.
-				.map(|id| (id, Detent::Likely.floor()))
-				.collect(),
-		));
-	}
-	Ok(answers)
-}
-
-/// Why `/members` didn't answer: it isn't there (an older lanli — try the
-/// door that is), or the librarian is down (honestly absent, and no
-/// second ask will change that).
-enum MembersMiss {
-	Absent,
-	Down(String),
-}
-
-/// `POST {lanli}/members` itself — one request, one scored set per
-/// filter, in request order (`CONTRACT-strips.md` §6a).
-async fn lanli_members(
-	base: &str,
-	token: &str,
-	filters: &[&Filter],
-) -> Result<MeaningAnswers, MembersMiss> {
-	let body = serde_json::json!({
-		"filters": filters.iter().map(|f| f.meaning_wire()).collect::<Vec<_>>(),
-	});
-	let res = LANLI
-		.post(format!("{base}/members"))
-		.header(reqwest::header::COOKIE, format!("auth={token}"))
-		.header("x-real-ip", "127.0.0.1")
-		.json(&body)
-		.send()
-		.await
-		.map_err(|e| MembersMiss::Down(format!("lanli didn't answer: {e}")))?;
-	let status = res.status();
-	if status == reqwest::StatusCode::NOT_FOUND
-		|| status == reqwest::StatusCode::METHOD_NOT_ALLOWED
-	{
-		return Err(MembersMiss::Absent);
-	}
-	if !status.is_success() {
-		return Err(MembersMiss::Down(format!("lanli said no: {status}")));
-	}
-	let value: serde_json::Value = res
-		.json()
-		.await
-		.map_err(|e| MembersMiss::Down(format!("lanli: {e}")))?;
-	let sets = value["sets"]
-		.as_array()
-		.ok_or(MembersMiss::Absent)?
-		.to_owned();
-	if sets.len() != filters.len() {
-		return Err(MembersMiss::Down(
-			"lanli answered a different number of sets than I asked about.".into(),
-		));
-	}
+	// The pair-back is by value and in request order: [`answered`] looks
+	// each filter up again by equality, and a filter this build can't
+	// spell never reaches the library ([`meaning_of`]).
+	let (sets, _near_capped) = db.members(user, &meaning, &vectors(&db));
 	Ok(
-		filters
-			.iter()
+		wanted
+			.into_iter()
 			.zip(sets)
 			.map(|(f, set)| {
 				let scores: ScoredSet = set
-					.as_array()
 					.into_iter()
-					.flatten()
-					.filter_map(|pair| {
-						let id = MediaId::from_quint(pair.get(0)?.as_str()?).ok()?;
-						Some((id, pair.get(1)?.as_f64()? as f32))
-					})
+					.filter_map(|(id, score)| Some((MediaId::from_quint(&id).ok()?, score)))
 					.collect();
-				((*f).clone(), scores)
+				(f.clone(), scores)
 			})
 			.collect(),
 	)
 }
 
 /// **The order, never the gate** (`docs/kurji.md`, item 11):
-/// `POST {lanli}/closest {filters: […]} → {closest: [[id, score], …]}`,
-/// strongest first — one score per record, the weighted mean across every
-/// clause of the question, at the widest detent.
+/// [`Library::closest`], strongest first — one score per record, the
+/// weighted mean across every clause of the question, at the widest
+/// detent.
+///
+/// This was `POST {lanli}/closest`; `docs/lanli_plan.md` §5.2 makes it a
+/// call into the library kurji already holds, the same way
+/// [`lanli_resolve`] is. Everything about the *meaning* is the library's
+/// and unchanged — only the road is shorter.
 ///
 /// A different number from the one that decided membership, computed by a
 /// different reducer over the same inputs, and **only this one may move
-/// the grid**. It is a *union rank*: lanli answers about records this
-/// view never held and says nothing about ones it does, so the caller
-/// intersects with its own membership and keeps its own tie-break for the
-/// rest ([`rank_by_closest`]). An `Err` is an order that couldn't be had,
-/// which degrades to newest — an order is a render, and a render falls
-/// back rather than refusing (`Order::degraded`).
-pub async fn lanli_closest(
-	token: &str,
+/// the grid**. It is a *union rank*: the library answers about records
+/// this view never held and says nothing about ones it does, so the
+/// caller intersects with its own membership and keeps its own tie-break
+/// for the rest ([`rank_by_closest`]). An `Err` is an order that couldn't
+/// be had, which degrades to newest — an order is a render, and a render
+/// falls back rather than refusing (`Order::degraded`).
+///
+/// No [`fake_lanli`] stands in here: the fake answers membership, and an
+/// order wants the real index.
+pub fn lanli_closest(
+	library: &LockedAtomic<Library>,
+	user: &str,
 	filters: &[Filter],
 ) -> Result<HashMap<MediaId, f32>, String> {
 	if filters.is_empty() {
 		return Ok(HashMap::new());
 	}
-	let Some(base) = lanli_url() else {
+	let meaning: Vec<MeaningFilter> = filters
+		.iter()
+		.map(meaning_filter)
+		.collect::<Result<_, _>>()?;
+	let db = library.rlock();
+	if db.spine().is_none() {
 		return Err(NO_LANLI.into());
-	};
-	let body = serde_json::json!({
-		"filters": filters.iter().map(|f| f.meaning_wire()).collect::<Vec<_>>(),
-	});
-	let res = LANLI
-		.post(format!("{base}/closest"))
-		.header(reqwest::header::COOKIE, format!("auth={token}"))
-		.header("x-real-ip", "127.0.0.1")
-		.json(&body)
-		.send()
-		.await
-		.map_err(|e| format!("lanli didn't answer: {e}"))?;
-	if !res.status().is_success() {
-		return Err(format!("lanli said no: {}", res.status()));
 	}
-	let value: serde_json::Value = res.json().await.map_err(|e| format!("lanli: {e}"))?;
+	let (closest, _near_capped) = db.closest(user, &meaning, &vectors(&db));
 	Ok(
-		value["closest"]
-			.as_array()
+		closest
 			.into_iter()
-			.flatten()
-			.filter_map(|pair| {
-				let id = MediaId::from_quint(pair.get(0)?.as_str()?).ok()?;
-				Some((id, pair.get(1)?.as_f64()? as f32))
-			})
+			.filter_map(|(id, score)| Some((MediaId::from_quint(&id).ok()?, score)))
 			.collect(),
 	)
 }
 
-/// A lanli ask for a caller that has no `.await` to spend: the socket's
-/// dispatch is a plain `Fn` (`common::socket::handle_socket`'s handler),
-/// so its one ask has to be waited for right here. On a multi-thread
-/// runtime that's `block_in_place` — tokio hands this worker's other
-/// tasks to a sibling for the duration; anywhere else, a thread of its
-/// own with a runtime of its own. Either way the ask happens *before* the
-/// DB lock is taken, never underneath it.
-fn ask_now<T: Send>(
-	fut: impl Future<Output = Result<T, String>> + Send,
-) -> Result<T, String> {
-	use tokio::runtime::{Handle, RuntimeFlavor};
-	match Handle::try_current() {
-		Ok(h) if matches!(h.runtime_flavor(), RuntimeFlavor::MultiThread) => {
-			tokio::task::block_in_place(|| h.block_on(fut))
-		},
-		_ => std::thread::scope(|s| {
-			s.spawn(|| {
-				tokio::runtime::Builder::new_current_thread()
-					.enable_all()
-					.build()
-					.map_err(|e| format!("lanli couldn't be asked: {e}"))?
-					.block_on(fut)
-			})
-			.join()
-			.map_err(|_| "lanli couldn't be asked.".to_string())?
-		}),
-	}
-}
-
-/// [`lanli_resolve`], waited for ([`ask_now`]).
+/// [`lanli_resolve`] — the socket's own entry, and now nothing but the
+/// call itself.
+///
+/// It used to be the async ask waited for by hand ([`ask_now`]'s
+/// `block_in_place`, or a runtime of its own), because
+/// `common::socket`'s dispatch is a plain `Fn` with no `.await` to spend.
+/// The read happens in this process on the caller's own thread now, so
+/// there is nothing to wait for and nothing to hand over.
 pub fn lanli_resolve_now(
-	token: &str,
+	library: &LockedAtomic<Library>,
+	user: &str,
 	filters: &[Filter],
 ) -> Result<MeaningAnswers, String> {
-	if filters.is_empty() {
-		return Ok(Vec::new());
-	}
-	// Asked *here*, on the caller's own thread: [`ask_now`] runs the
-	// future on a thread of its own wherever there is no multi-thread
-	// runtime to lend, and a thread-local doesn't travel.
-	#[cfg(test)]
-	if let Some(answers) = faked_lanli() {
-		return Ok(answers);
-	}
-	ask_now(lanli_resolve(token, filters))
+	lanli_resolve(library, user, filters)
 }
 
-/// [`lanli_closest`], waited for ([`ask_now`]) — the socket's page is
-/// where an order actually lands.
+/// [`lanli_closest`] — the socket's own entry, for the same reason
+/// [`lanli_resolve_now`] exists: the name the socket's dispatch calls.
 pub fn lanli_closest_now(
-	token: &str,
+	library: &LockedAtomic<Library>,
+	user: &str,
 	filters: &[Filter],
 ) -> Result<HashMap<MediaId, f32>, String> {
-	if filters.is_empty() {
-		return Ok(HashMap::new());
-	}
-	ask_now(lanli_closest(token, filters))
+	lanli_closest(library, user, filters)
 }
 
 /// What a page is **actually** ordered in, what to rank it by, and — when
@@ -1847,31 +1704,31 @@ pub fn rank_by_closest(
 	});
 }
 
-/// One sentence a drop-in has to say, and the structured hints lanli
-/// files it under. The hints are what make `docs/kurji.md`'s "a label is
-/// **always invertible**" true: `POST /lanli/correct` only ever pulls a
-/// label out of a sentence when a model is configured, so a box with no
-/// model would keep the words and silently lose the word that made the
-/// drop true — the view would hold its member by fence alone and nothing
-/// else in the house would ever agree.
+/// One sentence a drop-in has to say, and the structured hints the
+/// library files it under. The hints are what make `docs/kurji.md`'s "a
+/// label is **always invertible**" true: the reader that pulls a label out
+/// of a sentence needs a model, so a box with no model would keep the
+/// words and silently lose the word that made the drop true — the view
+/// would hold its member by fence alone and nothing else in the house
+/// would ever agree.
 ///
 /// The same rule holds for a person, an event and a shelf, and for the
-/// same reason: the words "Rosa is in this one." are not something
-/// `POST /lanli/resolve {person: "Rosa"}` can ever find again, and a
-/// shelf's own reader reads told rows' `shelf` field, never labels.
+/// same reason: the words "Rosa is in this one." are not something a
+/// `person` filter can ever find again, and a shelf's own reader reads
+/// told rows' `shelf` field, never labels.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Told {
 	pub text: String,
-	/// Sent as `label` to `POST /lanli/correct`, where it is what
-	/// `POST /lanli/resolve {label}` looks the record back up by.
+	/// Rides to [`lanli_say`] as `Said::label`, where it is what a `label`
+	/// filter looks the record back up by.
 	pub label: Option<String>,
-	/// Sent as `person`, and read back by `POST /lanli/resolve {person}`.
+	/// As `Said::person`, and read back by a `person` filter.
 	pub person: Option<String>,
-	/// Sent as `event`, and read back by `POST /lanli/resolve {event}`.
+	/// As `Said::event`, and read back by an `event` filter.
 	pub event: Option<String>,
-	/// Sent as `shelf`, and read back by `POST /lanli/resolve {shelf}`
-	/// (lanli's `CorrectBody` has carried the field all along; kurji used
-	/// to send a shelf as a `label` instead, which no shelf reader reads).
+	/// As `Said::shelf`, and read back by a `shelf` filter (the library's
+	/// own told row has carried the field all along; kurji used to send a
+	/// shelf as a `label` instead, which no shelf reader reads).
 	pub shelf: Option<String>,
 }
 
@@ -1882,92 +1739,87 @@ pub struct Told {
 /// house voice ([`invert_filter`] composes it).
 pub type TellLanli<'a> = dyn Fn(&[String], &Told) -> Result<(), String> + 'a;
 
-/// The real door: `POST {lanli}/correct {b3s, text, label?, person?,
-/// event?, shelf?} → the row` — this side only cares that it landed, not
-/// what lanli read out of it (`docs/lanli.md`: lanli holds no pen; the
-/// sentence itself is the whole ask). The four structured fields are
-/// the part that survives a box with no model: a field is sent only when
-/// the filter named it, never as `null`. Async, and called with no lock
-/// held, for [`lanli_resolve`]'s reasons exactly.
+/// The real door, **in-process**: [`Library::correct`] with
+/// [`lanli::told::Said`] carrying whichever of `label` / `person` /
+/// `event` / `shelf` the filter named — this side only cares that it
+/// landed, not what the library read out of it (`docs/lanli.md`: lanli
+/// holds no pen; the sentence itself is the whole ask). The four
+/// structured fields are the part that survives a box with no model, and
+/// a field the filter didn't name stays `None` — "not part of this
+/// told", never an empty string.
 ///
-/// Answers the told's **id**, out of the row lanli hands back — the one
-/// thing that makes a told take-back-able ([`lanli_unsay`]). `Ok(None)`
-/// is the honest middle: the word landed, but this lanli didn't name it,
-/// so nothing here can ever take it back again.
-pub async fn lanli_say(
-	token: &str,
+/// This was `POST {lanli}/correct`, and it is the case
+/// `docs/lanli_plan.md` §5.2 makes plainest: a **drop-in's sentence is
+/// machine-composed** ([`invert_filter`]) and always names its field, so
+/// the door needs no reader and no model — exactly the half that was
+/// always answerable inside this box. (The reader stays lanli's until
+/// stage 3: it needs a model.)
+///
+/// **Synchronous, and no kurji lock is held by the caller**: the
+/// library's own write guard is taken here, for the write's duration.
+///
+/// Answers the told's **id** — the one thing that makes a told
+/// take-back-able ([`lanli_unsay`]). `Ok(None)` is the honest middle:
+/// the word landed, but this library didn't name it, so nothing here can
+/// ever take it back again.
+pub fn lanli_say(
+	library: &LockedAtomic<Library>,
+	user: &str,
 	b3s: &[String],
 	told: &Told,
 ) -> Result<Option<String>, String> {
-	let Some(base) = lanli_url() else {
-		return Err("Telling it needs lanli, and this box has none configured.".into());
-	};
-	let body = correct_body(b3s, told);
-	let res = LANLI
-		.post(format!("{base}/correct"))
-		.header(reqwest::header::COOKIE, format!("auth={token}"))
-		.header("x-real-ip", "127.0.0.1")
-		.json(&body)
-		.send()
-		.await
-		.map_err(|e| format!("lanli didn't answer: {e}"))?;
-	if !res.status().is_success() {
-		return Err(format!("lanli said no: {}", res.status()));
+	if library.rlock().spine().is_none() {
+		return Err(
+			"Telling it needs the library's store, and this box has none attached.".into(),
+		);
 	}
-	let row: serde_json::Value = res.json().await.unwrap_or_default();
-	Ok(
-		row
-			.get("id")
-			.and_then(|id| id.as_str())
-			.map(|id| id.to_string()),
-	)
+	let b3s: Vec<B3> = b3s
+		.iter()
+		.map(|b3| {
+			b3.parse::<B3>()
+				.map_err(|_| "That's not a content hash.".to_string())
+		})
+		.collect::<Result<_, _>>()?;
+	let said = Said {
+		label: told.label.as_deref(),
+		person: told.person.as_deref(),
+		event: told.event.as_deref(),
+		shelf: told.shelf.as_deref(),
+	};
+	let row = library
+		.wlock()
+		.correct(user, &b3s, None, &told.text, said, get_secs())?;
+	Ok(Some(row.id))
 }
 
-/// [`lanli_say`]'s inverse: `DELETE {lanli}/told/{id}` — the author's own
+/// [`lanli_say`]'s inverse: [`Library::untell`] — the author's own
 /// take-back door (`slepau/lanli/src/ends.rs`'s `told_delete`), reached
-/// with the person's own token because the told was written in the
-/// person's own voice and nobody else may pull it.
+/// as the person because the told was written in the person's own voice
+/// and nobody else may pull it. The `bool` beside the refusal — "it's
+/// there, but it isn't yours" — is the door's `403`/`404` split
+/// (`crate::read::told_delete`), and this half wants neither: it only
+/// ever needs to know the word is gone.
 ///
-/// Why kurji ever needs it: a drop-in's told is said over the wire with
-/// **no lock held**, and the commit that follows can still refuse (the
-/// view moved, [`View::edits`]). A refusal that left the sentence
-/// standing would have put words in someone's mouth for a membership
-/// that never happened — so the flow takes them back. Async, and called
-/// with no lock held, for [`lanli_say`]'s reasons exactly.
-pub async fn lanli_unsay(token: &str, told_id: &str) -> Result<(), String> {
-	let Some(base) = lanli_url() else {
-		return Err("Taking it back needs lanli, and this box has none configured.".into());
-	};
-	let res = LANLI
-		.delete(format!("{base}/told/{told_id}"))
-		.header(reqwest::header::COOKIE, format!("auth={token}"))
-		.header("x-real-ip", "127.0.0.1")
-		.send()
-		.await
-		.map_err(|e| format!("lanli didn't answer: {e}"))?;
-	if !res.status().is_success() {
-		return Err(format!("lanli said no: {}", res.status()));
+/// Why kurji ever needs it: a drop-in's told is said **with no lock
+/// held**, and the commit that follows can still refuse (the view moved,
+/// [`View::edits`]). A refusal that left the sentence standing would have
+/// put words in someone's mouth for a membership that never happened —
+/// so the flow takes them back. No lock held by the caller, for
+/// [`lanli_say`]'s reasons exactly.
+pub fn lanli_unsay(
+	library: &LockedAtomic<Library>,
+	user: &str,
+	told_id: &str,
+) -> Result<(), String> {
+	if library.rlock().spine().is_none() {
+		return Err(
+			"Taking it back needs the library's store, and this box has none attached.".into(),
+		);
 	}
-	Ok(())
-}
-
-/// [`lanli_say`]'s wire, alone, so it can be read without a lanli to
-/// answer: `{b3s, text}` always, plus whichever of `label` / `person` /
-/// `event` / `shelf` the filter named — a field absent means "not part of
-/// this told", which is not the same thing as `null`.
-fn correct_body(b3s: &[String], told: &Told) -> serde_json::Value {
-	let mut body = serde_json::json!({ "b3s": b3s, "text": told.text });
-	for (field, value) in [
-		("label", &told.label),
-		("person", &told.person),
-		("event", &told.event),
-		("shelf", &told.shelf),
-	] {
-		if let Some(value) = value {
-			body[field] = serde_json::json!(value);
-		}
-	}
-	body
+	library
+		.wlock()
+		.untell(user, told_id)
+		.map_err(|(_there, why)| why)
 }
 
 /// One filter's answer to "can a drop-in make this true?" — the
@@ -3314,10 +3166,12 @@ impl DB {
 
 	/// [`DB::fence_view`]'s read half: what each dropped id would need
 	/// said, in the order it was asked for, decided under a read lock the
-	/// caller can then **drop** — the tolds are said over the network, as
-	/// the person, and nothing may hold a lock across that (the blind
-	/// hunt's first red). An `Err` is still the view itself being
-	/// unreachable; a per-id refusal is an `Err` inside the list.
+	/// caller can then **drop** — the tolds are said as the person, and
+	/// nothing may hold a lock across that (the blind hunt's first red; a
+	/// network hop when this shape was built, an `await` now that the
+	/// library is linked in, `docs/lanli_plan.md` §5.2). An `Err` is still
+	/// the view itself being unreachable; a per-id refusal is an `Err`
+	/// inside the list.
 	///
 	/// The answer carries the view's [`edit generation`](View::edits) as
 	/// [`FencePlan::at`], and the caller hands it back to
@@ -5765,23 +5619,11 @@ mod tests {
 		assert_eq!(event.person, None);
 		assert_eq!(event.label, None);
 
-		// …and that is exactly what goes on the wire to lanli.
-		assert_eq!(
-			correct_body(&["b3".to_string()], &person),
-			serde_json::json!({
-				"b3s": ["b3"],
-				"text": "Rosa is in this one.",
-				"person": "Rosa",
-			})
-		);
-		assert_eq!(
-			correct_body(&["b3".to_string()], &event),
-			serde_json::json!({
-				"b3s": ["b3"],
-				"text": "This belongs to the Rosa's wedding event.",
-				"event": "Rosa's wedding",
-			})
-		);
+		// …and that is exactly what goes across to the library now:
+		// `lanli_say` builds `lanli::told::Said` field for field from the
+		// `Told` above, so the fields asserted here *are* the ask — there is
+		// no JSON body left on this side of the seam to check against
+		// (`docs/lanli_plan.md` §5.2).
 	}
 
 	/// An `any_of` group is the person's own "either of these" — so a
@@ -7495,14 +7337,7 @@ mod tests {
 			"the shelf rides across as a shelf — a label is not what the shelf reader reads"
 		);
 		assert_eq!(told.label, None, "and it is not smuggled in as a label");
-		assert_eq!(
-			correct_body(&["b3".to_string()], &told),
-			serde_json::json!({
-				"b3s": ["b3"],
-				"text": "This belongs on the tuck shelf.",
-				"shelf": "tuck",
-			})
-		);
+		// …which is exactly the field `lanli_say` reads into `Said::shelf`.
 	}
 
 	/// …and the reason it matters under the new rule: the view holds the

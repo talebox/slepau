@@ -22,7 +22,7 @@ impl DB {
 	/// [`ToldWrite`] rather than a plain `&mut`, so the index that
 	/// inverts the table can never drift from it — there is no bare
 	/// handle on the map to be had.
-	pub(crate) fn told_mut(&mut self) -> ToldWrite<'_> { ToldWrite { db: self } }
+	pub fn told_mut(&mut self) -> ToldWrite<'_> { ToldWrite { db: self } }
 
 	/// Everything said about one content, oldest first — the rows that
 	/// name it outright and the rows that cover the group it sits in,
@@ -85,7 +85,7 @@ impl DB {
 
 	// ── groups: what was judged ───────────────────────────────────────
 
-	pub(crate) fn judged(&self) -> &BTreeMap<String, Judged> { &self.judged }
+	pub fn judged(&self) -> &BTreeMap<String, Judged> { &self.judged }
 
 	/// The re-judgment memory, open for writing. Marks the shelf verdicts
 	/// moved on the *ask*, not on the write: a handle out is a write as
@@ -94,7 +94,7 @@ impl DB {
 	/// same ask raises the box-local table's mark ([`LocalMoved`]), for
 	/// the same reason: a `&mut` out cannot be watched, and a row written
 	/// without the mark is a row lost at the next boot.
-	pub(crate) fn judged_mut(&mut self) -> &mut BTreeMap<String, Judged> {
+	pub fn judged_mut(&mut self) -> &mut BTreeMap<String, Judged> {
 		self.shelves_mark += 1;
 		self.local_moved.judged = true;
 		&mut self.judged
@@ -128,14 +128,14 @@ impl ToldIndex {
 /// The told table, open for writing — and the index that inverts it,
 /// kept in step by construction. Each method takes the handle by value,
 /// so one call is one write and the re-inversion cannot be forgotten.
-pub(crate) struct ToldWrite<'a> {
+pub struct ToldWrite<'a> {
 	db: &'a mut DB,
 }
 
 impl<'a> ToldWrite<'a> {
 	/// Lands a row — or replaces the one already under that id — and
 	/// re-inverts. Answers what was there, like the map it wraps.
-	pub(crate) fn insert(self, id: String, row: Told) -> Option<Told> {
+	pub fn insert(self, id: String, row: Told) -> Option<Told> {
 		let old = self.db.told.insert(id, row);
 		self.db.reindex_told();
 		self.db.shelves_moved();

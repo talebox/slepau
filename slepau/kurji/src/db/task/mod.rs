@@ -352,7 +352,8 @@ pub async fn conversion_service(
 			let mut spawned = false;
 			// This loop fills the JoinSet with tasks.
 			loop {
-				let used: usize = in_flight.values().sum();
+				let used: usize =
+					in_flight.values().sum::<usize>() + usize::from(db.derive_in_flight);
 				let Some((_ref, weight)) = pick_task(&db, used, cpus) else {
 					break;
 				};

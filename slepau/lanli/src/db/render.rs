@@ -280,10 +280,7 @@ impl DB {
 	/// timeline, and a housemate's photo would stand in for one they
 	/// can't see.
 	pub fn rebuild_index(&mut self) {
-		#[cfg(test)]
-		{
-			self.rebuilds += 1;
-		}
+		self.rebuilds += 1;
 		self.index.clear();
 		self.rule_labels.clear();
 		self.media_index.clear();

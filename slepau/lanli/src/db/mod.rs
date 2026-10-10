@@ -66,11 +66,6 @@ use crate::{
 mod b3;
 mod cache;
 mod data;
-/// **The door** (`docs/lanli_plan.md` §5.1): the four calls a box that does
-/// not hold the store makes into the box that does. Public because
-/// [`spine::Spine::remote`] answers one, and the sweep and the union arm
-/// both speak through it.
-pub mod door;
 mod facts;
 mod fold;
 mod grouping;
@@ -91,7 +86,7 @@ pub use facts::{DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
 pub use human::ToldIndex;
 pub use render::{quint_of, quint_suffixed};
-pub(crate) use vectors::Gen;
+pub use vectors::Gen;
 pub use vectors::{Lease, VecIndex};
 
 /// What one sweep did — the honesty row. `blob_bytes` is the cost promise
@@ -249,7 +244,7 @@ pub struct DB {
 	/// are its cache, and every write commits through it. The unit tests
 	/// build spined and spineless DBs alike; `None` is exactly what a
 	/// savefile-era DB was.
-	pub(crate) spine: Option<std::sync::Arc<spine::Spine>>,
+	pub spine: Option<std::sync::Arc<spine::Spine>>,
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
 	/// Facet key (`date/2019/07`, `kind/image`, `label/home/taxes`,
@@ -328,7 +323,7 @@ pub struct DB {
 	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:
 	/// a restart forgets it, so the first sweep after a load always
 	/// re-derives the folds — clusters are derived, never persisted.
-	pub(crate) clusters_from: Option<(String, f32, u64)>,
+	pub clusters_from: Option<(String, f32, u64)>,
 	/// Vector offset maps, per model — box-local rows, never facts: a
 	/// replica re-embeds or reads numbers (`db::fold`).
 	vectors: BTreeMap<String, VecIndex>,
@@ -367,20 +362,15 @@ pub struct DB {
 	/// How many times the index has been rebuilt, and how many times the
 	/// groups have been re-derived. Both are whole passes over the corpus
 	/// under the write guard, and "how many of these does one cycle do"
-	/// is a promise with no other way to check it — so the meter exists
-	/// only under `cfg(test)`, where [`Self::rebuilds`] and
-	/// [`Self::regroups`] read it.
-	#[cfg(test)]
+	/// is a promise with no other way to check it — so this is the meter
+	/// that checks it ([`Self::rebuilds`], [`Self::regroups`]).
+	///
+	/// **Kept in every build since stage 3**: the cells that pin "one
+	/// sweep is one landing" moved with the sweep into kurji, where
+	/// `cfg(test)` in this crate cannot reach them, and two `u64` that
+	/// count is a cheap price for a promise that has no other witness.
 	rebuilds: u64,
-	#[cfg(test)]
 	regroups: u64,
-	/// The rows a door test's corpus wears ([`crate::near::Vectors::held`]).
-	/// The ends cells drive the real handlers, and a real handler reads its
-	/// floats out of the box's home (`<home>/cache/lanli`) — so
-	/// [`DB::vectors`] answers these rows when a box was handed any, and
-	/// `cfg(test)` keeps the field out of a running box entirely.
-	#[cfg(test)]
-	held_vectors: BTreeMap<B3, Vec<f32>>,
 }
 
 impl DB {
@@ -398,29 +388,23 @@ impl DB {
 	}
 }
 
-#[cfg(test)]
 impl DB {
 	/// Index rebuilds so far — the write lock's meter (see the fields).
-	pub(crate) fn rebuilds(&self) -> u64 { self.rebuilds }
+	///
+	/// **Public since stage 3**: the cells that pin "one sweep is one
+	/// landing" moved with the sweep into kurji, and the meter is what they
+	/// read.
+	pub fn rebuilds(&self) -> u64 { self.rebuilds }
 
 	/// Group re-derivations so far.
-	pub(crate) fn regroups(&self) -> u64 { self.regroups }
+	pub fn regroups(&self) -> u64 { self.regroups }
+}
 
+#[cfg(test)]
+impl DB {
 	/// Durable writes of the box-local rows so far — [`LocalMoved`]'s
 	/// meter: a cycle that changed nothing must not appear here.
 	pub(crate) fn local_writes(&self) -> u64 { self.local_writes }
-
-	/// The held rows this box was handed, if any — see the field. `None`
-	/// is a box with a real sidecar (or none), the production shape.
-	pub(crate) fn held_vectors(&self) -> Option<&BTreeMap<B3, Vec<f32>>> {
-		(!self.held_vectors.is_empty()).then_some(&self.held_vectors)
-	}
-
-	/// Hand a box a corpus with no sidecar behind it — the door cells'
-	/// fixture ([`DB::vectors`] answers it while it stands).
-	pub(crate) fn hold_vectors(&mut self, rows: BTreeMap<B3, Vec<f32>>) {
-		self.held_vectors = rows;
-	}
 }
 
 /// Which of the box-local three — `judged`, `leases`, `vectors` — has

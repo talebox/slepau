@@ -61,7 +61,7 @@ impl DB {
 	/// capability finds the old answer under the very same key — and this is
 	/// what refuses it: the question is asked again rather than the old words
 	/// served.
-	pub(crate) fn answer(&self, knob: &str, key: &B3) -> Option<&Judgment> {
+	pub fn answer(&self, knob: &str, key: &B3) -> Option<&Judgment> {
 		self
 			.judgment(key)
 			.filter(|j| judgment::in_force(j, self.in_force.of(knob)))
@@ -209,7 +209,7 @@ impl DB {
 	/// changed. The live row carries looks a fresh derivation does not, so
 	/// a comparison made without this reports every row changed, every
 	/// sweep: worse than the cost it was trying to save.
-	pub(crate) fn fill_look(&self, b3: &B3, f: &mut Facts) {
+	pub fn fill_look(&self, b3: &B3, f: &mut Facts) {
 		if look::refills(&f.kind) {
 			f.set_look(self.look_of(&f.kind, b3).as_ref());
 		}

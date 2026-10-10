@@ -484,7 +484,7 @@ impl DB {
 	/// out loud (`docs/kurji.md`, item 3: "keep the build output out of
 	/// this view"). Answered off the judgments themselves, never off the
 	/// rendered label index: a `system` place renders no label at all
-	/// (`crate::pass::render_labels` skips its whole subtree), and it must
+	/// (`crate::labels::render_labels` skips its whole subtree), and it must
 	/// still be findable by name — out of the lenses, never out of search
 	/// (`docs/lanli.md`, the system shelf).
 	///
@@ -1760,7 +1760,7 @@ mod tests {
 	#[test]
 	fn a_system_place_files_no_label_and_is_findable_anyway() {
 		let db = shelved_box();
-		let (labels, _) = crate::pass::render_labels(&db);
+		let (labels, _) = crate::labels::render_labels(&db);
 		let filed: Vec<&B3> = labels.values().flat_map(|m| m.keys()).collect();
 		// The two left places' own members, named the way the fixture
 		// spelled them — a hash has no prefix to read any more

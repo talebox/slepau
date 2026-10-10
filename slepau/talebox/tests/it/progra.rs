@@ -13,7 +13,7 @@
 //! - a re-ingest is a cheerful no-op: same repo, same bundle, no new
 //!   record, no new claim.
 //!
-//! progra runs as a **real process**, the `lanli`/`dacru` re-exec trick,
+//! progra runs as a **real process**, the same re-exec trick `dacru` uses,
 //! wearing the box's keys — and dacru reaches it through the **front
 //! door**, which is this wave's routing decision proven on the wire.
 

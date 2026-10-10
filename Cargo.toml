@@ -36,8 +36,8 @@ pool = { path = "pool" }
 # The ingest half of the filesystem door, as a library — talebox's `it`
 # suite drives the real pipeline against real doors (dacru/src/lib.rs).
 dacru = { path = "dacru" }
-# The librarian (docs/lanli.md) — a dev-dependency of talebox's `it`
-# suite until the one binary carries it.
+# The librarian (docs/lanli.md) — the library kurji links; the `it` suite
+# drives its contracts directly now that the loop is a kurji task.
 lanli = { path = "slepau/lanli" }
 # Derivable meaning, portable (docs/smuni.md): the floor rules, the
 # near-dup ladder, the vector sidecar, the judgment cache. A library with

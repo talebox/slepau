@@ -1,8 +1,9 @@
 //! The mount's read doors (docs/anchor.md, M2 — "the union, mounted"):
 //! the tree walk and the blob fetch dacru's `hosts/` room reads through.
-//! All GET, all logged-in like the ingest doors they mirror — the tree
-//! walk additionally answers the librarian (`crate::librarian`, docs/
-//! lanli.md ask #1; the blob door deliberately does not) — registered
+//! All GET, all logged-in like the ingest doors they mirror, and every row
+//! scoped to whoever is asking — the librarian's read-everything account
+//! retired with the listener, so the walk serves members only
+//! (`docs/lanli_plan.md` §5.3) — registered
 //! bare and `/kurji`-prefixed like everything else:
 //!
 //! - `GET /tree/{id}` — one entry, statted. `{id}` is a quint, or `root`
@@ -83,23 +84,17 @@ use crate::{
 /// Rows per `list` page, and its cap — one bite, like the ingest doors.
 const MAX_PAGE: usize = 10_000;
 
-/// The tree walk's gate: a person, or the librarian (`docs/lanli.md`,
-/// ask #1) — lanli reads the same views a mount does, read-only, and
-/// scopes its own answers per asker. The blob door stays owners-only:
-/// the librarian never holds a byte.
+/// The tree walk's gate: whoever is logged in. The librarian that used to
+/// read every tree here (its read-everything account, `lanli:read`) is
+/// gone with the listener — the loop is a kurji task and reads the tree
+/// in process (`docs/lanli_plan.md` §5.3) — so the walk has one rule
+/// again.
 ///
 /// Answers who is asking, for the rows' sake ([`Asker`]).
-fn reader<'a>(
-	user_claims: &'a UserClaims,
-	headers: &HeaderMap,
-) -> Result<Asker<'a>, (StatusCode, String)> {
-	let librarian = crate::librarian::is_librarian(user_claims, headers);
-	if !librarian {
-		logged_in(user_claims, "browse your files")?;
-	}
+fn reader<'a>(user_claims: &'a UserClaims) -> Result<Asker<'a>, (StatusCode, String)> {
+	logged_in(user_claims, "browse your files")?;
 	Ok(Asker {
 		user: &user_claims.user,
-		librarian,
 	})
 }
 
@@ -112,21 +107,13 @@ fn reader<'a>(
 /// for — the same provenance scoping [`spots`] has always had. Under
 /// `hosts/` even the path is scoped: a machine root is its owner's to
 /// read, and [`visible`] is that gate (rule 3, `docs/anchor.md`).
-///
-/// The librarian is the exception, and not much of one: it reads the
-/// whole tree by design (`docs/lanli.md`, ask #1 — the hashes are how it
-/// tells a file's spots from its record) and it holds no bytes, because
-/// the blob door below is owners-only and a service owns nothing
-/// (`docs/kurji.md`, "The household stance").
 struct Asker<'a> {
 	user: &'a str,
-	librarian: bool,
 }
 impl Asker<'_> {
 	/// May this asker be told what these bytes are called?
 	fn knows(&self, e: &Entry, media_id: Option<MediaId>, db: &DB) -> bool {
-		self.librarian
-			|| e.provenance == self.user
+		e.provenance == self.user
 			|| media_id.is_some_and(|id| db.is_owner(id, self.user))
 	}
 
@@ -134,12 +121,10 @@ impl Asker<'_> {
 	/// record since. Stricter than the current row's, and deliberately: the
 	/// entry's provenance names who holds it *now*, and the state a write
 	/// displaced was held by [`Version::by`] — so the address rides to
-	/// whoever held it, whoever holds a record for those exact bytes, or
-	/// the librarian. The entry's current writer is not told the bytes they
-	/// never held.
+	/// whoever held it, or to whoever holds a record for those exact bytes.
+	/// The entry's current writer is not told the bytes they never held.
 	fn knows_bytes(&self, version: &Version, db: &DB) -> bool {
-		self.librarian
-			|| version.by == self.user
+		version.by == self.user
 			|| db
 				.id_by_hash(&version.blob)
 				.is_some_and(|id| db.is_owner(id, self.user))
@@ -221,13 +206,10 @@ pub(crate) fn machine_root_of(tree: &Tree, mut id: EntryId) -> Option<EntryId> {
 /// Whether this asker may read the entry **at all**. `hosts/` lists *your*
 /// machines (rule 3, `docs/anchor.md`, "The machine is a key"): an entry
 /// at or under another account's machine root is [`nothing`] to everyone
-/// but the librarian, who reads the whole tree by design. The rest of the
-/// tree — the user's own root, served by these same doors — stays as it
-/// was: any logged-in asker reads it, hash scoping and all ([`Asker`]).
+/// else. The rest of the tree — the user's own root, served by these same
+/// doors — stays as it was: any logged-in asker reads it, hash scoping
+/// and all ([`Asker`]).
 fn visible(tree: &Tree, asker: &Asker, id: EntryId) -> bool {
-	if asker.librarian {
-		return true;
-	}
 	match machine_root_of(tree, id) {
 		Some(root) => tree.stat(root).is_some_and(|e| e.provenance == asker.user),
 		None => true,
@@ -355,11 +337,10 @@ pub struct Versions {
 /// One point lookup: the entry behind an id.
 pub async fn stat(
 	Path(id): Path<String>,
-	headers: HeaderMap,
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
-	let asker = reader(&user_claims, &headers)?;
+	let asker = reader(&user_claims)?;
 	let id = entry_id(&id)?;
 	let db = db.rlock();
 	let tree = db.tree();
@@ -383,11 +364,10 @@ pub async fn stat(
 )]
 pub async fn versions(
 	Path(id): Path<String>,
-	headers: HeaderMap,
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Versions>, (StatusCode, String)> {
-	let asker = reader(&user_claims, &headers)?;
+	let asker = reader(&user_claims)?;
 	let id = entry_id(&id)?;
 	let db = db.rlock();
 	let tree = db.tree();
@@ -430,11 +410,10 @@ pub struct Page {
 pub async fn list(
 	Path(id): Path<String>,
 	Query(query): Query<ListQuery>,
-	headers: HeaderMap,
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Page>, (StatusCode, String)> {
-	let asker = reader(&user_claims, &headers)?;
+	let asker = reader(&user_claims)?;
 	let id = entry_id(&id)?;
 	let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
 	let db = db.rlock();
@@ -476,11 +455,10 @@ pub struct LookupQuery {
 pub async fn lookup(
 	Path(id): Path<String>,
 	Query(query): Query<LookupQuery>,
-	headers: HeaderMap,
 	State(db): State<LockedAtomic<DB>>,
 	Extension(user_claims): Extension<UserClaims>,
 ) -> Result<Json<Row>, (StatusCode, String)> {
-	let asker = reader(&user_claims, &headers)?;
+	let asker = reader(&user_claims)?;
 	let id = entry_id(&id)?;
 	let db = db.rlock();
 	let tree = db.tree();
@@ -1226,7 +1204,6 @@ mod tests {
 	) -> Result<Versions, StatusCode> {
 		versions(
 			Path(id.to_string()),
-			HeaderMap::new(),
 			State(db.clone()),
 			Extension(user(as_user)),
 		)
@@ -1415,15 +1392,6 @@ mod tests {
 		let page = list_of(&db, "bob", &dir, "", None).await.unwrap();
 		assert_eq!(named(&page, "a.bin"), Some(held), "he holds a record now");
 		assert_eq!(named(&page, "b.bin"), None);
-
-		// The librarian reads the whole tree by design and holds no bytes
-		let page = list_as(&db, librarian(), &dir).await.unwrap();
-		assert_eq!(named(&page, "a.bin"), Some(held));
-		assert_eq!(named(&page, "b.bin"), Some(unheld));
-		assert!(
-			list_as(&db, librarian(), &laptop.to_quint()).await.is_ok(),
-			"a machine is in the librarian's tree too, asker-scoping and all"
-		);
 	}
 
 	/// Rule 3 (`docs/anchor.md`, "The machine is a key"): `hosts/` lists
@@ -1490,7 +1458,7 @@ mod tests {
 			Some(StatusCode::NOT_FOUND),
 			"a stranger's machine root is nothing, even from `hosts/`"
 		);
-		// Anna's own machine is hers, whole — and the librarian's.
+		// Anna's own machine is hers, whole.
 		assert!(stat_of(&db, "anna", &laptop.to_quint()).await.is_ok());
 		assert!(
 			list_of(&db, "anna", &laptop.to_quint(), "", None)
@@ -1503,21 +1471,16 @@ mod tests {
 				.is_ok()
 		);
 		assert!(stat_of(&db, "anna", &file.to_quint()).await.is_ok());
-		assert!(
-			list_as(&db, librarian(), &laptop.to_quint()).await.is_ok(),
-			"lanli reads the whole tree by design"
-		);
 	}
 
 	/// The `hosts/` room itself is any logged-in asker's — it names no
 	/// machine — but its listing carries only *your* machines (rule 3): a
 	/// housemate's tree is omitted from the page, never a 404 for the
-	/// whole room. The librarian, reading the whole tree by design, still
-	/// sees every one.
+	/// whole room.
 	#[tokio::test]
 	async fn the_hosts_listing_shows_only_your_machines() {
 		let db = new_db();
-		let (mine, theirs);
+		let mine;
 		{
 			let mut db = db.wlock();
 			let tree = db.tree_mut();
@@ -1528,13 +1491,13 @@ mod tests {
 					None,
 				)
 				.unwrap();
-			theirs = tree
-				.note_machine(
-					None,
-					MachineSpec::new("dadab_babab", "ccdd", "pc", "bob", 9),
-					None,
-				)
-				.unwrap();
+			// A housemate's machine, whole — the one this listing must not show
+			tree.note_machine(
+				None,
+				MachineSpec::new("dadab_babab", "ccdd", "pc", "bob", 9),
+				None,
+			)
+			.unwrap();
 		}
 		let hosts = {
 			let db = db.rlock();
@@ -1559,12 +1522,6 @@ mod tests {
 			.unwrap();
 		assert_eq!(page.entries.len(), 1);
 		assert!(!page.more, "one visible machine is the whole page");
-		let page = list_as(&db, librarian(), &hosts.to_quint()).await.unwrap();
-		assert_eq!(
-			page.entries.iter().map(|r| r.id).collect::<Vec<_>>(),
-			[mine, theirs],
-			"lanli reads every machine by design"
-		);
 	}
 
 	/// A dir row folds the hallway below it: `home` holding only `rubend`
@@ -1662,7 +1619,6 @@ mod tests {
 	) -> Result<Row, StatusCode> {
 		stat(
 			Path(id.to_string()),
-			HeaderMap::new(),
 			State(db.clone()),
 			Extension(user(as_user)),
 		)
@@ -1681,23 +1637,7 @@ mod tests {
 		list_as_claims(db, user(as_user), id, after, limit).await
 	}
 
-	/// lanli's claims: the cap is what the tree walk reads as "the
-	/// librarian" ([`crate::librarian::is_librarian`]).
-	fn librarian() -> UserClaims {
-		let mut claims = user("lanli");
-		claims.caps = [auth::CAP_LANLI_READ.to_string()].into();
-		claims
-	}
-
 	/// One whole listing, for an asker who isn't just a username.
-	async fn list_as(
-		db: &LockedAtomic<DB>,
-		claims: UserClaims,
-		id: &str,
-	) -> Result<Page, StatusCode> {
-		list_as_claims(db, claims, id, "", None).await
-	}
-
 	async fn list_as_claims(
 		db: &LockedAtomic<DB>,
 		claims: UserClaims,
@@ -1711,7 +1651,6 @@ mod tests {
 				after: after.into(),
 				limit,
 			}),
-			HeaderMap::new(),
 			State(db.clone()),
 			Extension(claims),
 		)
@@ -1729,7 +1668,6 @@ mod tests {
 		lookup(
 			Path(id.to_string()),
 			Query(LookupQuery { name: name.into() }),
-			HeaderMap::new(),
 			State(db.clone()),
 			Extension(user(as_user)),
 		)
@@ -2527,30 +2465,6 @@ mod tests {
 		assert_eq!(
 			stat_of(&db, "public", "root").await.err(),
 			Some(StatusCode::FORBIDDEN)
-		);
-		// The librarian's cap opens the walk — but never the bytes
-		let mut librarian = user("lanli");
-		librarian.caps = [auth::CAP_LANLI_READ.to_string()].into();
-		let walked = stat(
-			Path("root".to_string()),
-			HeaderMap::new(),
-			State(db.clone()),
-			Extension(librarian.clone()),
-		)
-		.await;
-		assert!(walked.is_ok(), "the tree walk is the librarian's to read");
-		let bytes = blob(
-			Path(b3.hex()),
-			Query(BlobQuery::default()),
-			None,
-			test_ip(),
-			State(db.clone()),
-			Extension(librarian),
-		)
-		.await;
-		assert!(
-			bytes.is_err(),
-			"the blob door stays owners-only: the librarian never holds a byte"
 		);
 		assert_eq!(
 			list_of(&db, "public", "root", "", None).await.err(),

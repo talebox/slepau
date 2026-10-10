@@ -3103,6 +3103,7 @@ dependencies = [
  "proquint",
  "redb",
  "regex",
+ "reqwest 0.13.4",
  "serde",
  "serde_json",
  "smuni",
@@ -3118,28 +3119,19 @@ name = "lanli"
 version = "0.8.3"
 dependencies = [
  "auth",
- "axum 0.8.9",
  "base64 0.23.1",
  "blake3",
  "client",
  "common",
- "env_logger",
- "futures-util",
  "hyper 1.11.1",
  "lazy_static",
  "log",
  "memmap2",
  "pool",
  "redb",
- "reqwest 0.13.4",
  "serde",
  "serde_json",
  "smuni",
- "tokio",
- "tokio-tungstenite",
- "tower 0.5.3",
- "tower-http 0.7.1",
- "tower_governor",
 ]
 
 [[package]]

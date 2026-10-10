@@ -52,19 +52,9 @@ impl DB {
 				"This DB has no spine, so there is nowhere to union facts into.".into(),
 			);
 		};
-		// The store is kurji's: adopt, fold and materialize all happen
-		// there, and what comes back is the state the rows now say. The
-		// rebase below is the local arm's own. Nothing in this process
-		// calls this any more (the facts face moved with the store); it
-		// stays because the handle may be a door and the arm would be a
-		// lie otherwise.
-		if let Some(door) = spine.remote() {
-			let united = door.union(facts)?;
-			if united.landed > 0 {
-				self.rebase_from(united.data);
-			}
-			return Ok(united.landed);
-		}
+		// The store is here, so adopt, fold and materialize happen here too
+		// — one transaction over the store's own tables. Stage 3 retired
+		// the door (and with it the arm that called one).
 		let (landed, _) = adopt_facts(&spine, facts)?;
 		if landed > 0 {
 			self.rebase(&spine)?;

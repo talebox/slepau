@@ -56,10 +56,7 @@ const CAPS = {
 	empty: "none",
 	resting: "none",
 	sentence: "A grant opens one door and nothing else.",
-	options: [
-		{ name: "status:read", sentence: "Sees the safety screen." },
-		{ name: "lanli:read", sentence: "Reads the librarian's facts." },
-	],
+	options: [{ name: "status:read", sentence: "Sees the safety screen." }],
 };
 const PHOTO = {
 	name: "photo",

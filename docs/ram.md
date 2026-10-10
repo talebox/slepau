@@ -56,7 +56,8 @@ The diagnosis as measured 2026-09-10 at 274k records, before Part II's waves; th
   `save_db` built the whole DB as one JSON `String`, pretty-printed in debug
   builds — **both are deleted with the lane (2026-10-04); the numbers stay
   as what it cost**.
-- **lanli** (`slepau/lanli/`): `L-a` `B3 = String` — 64-char hex, ~104 B/copy
+- **lanli** (`slepau/lanli/`, and the loop in `slepau/kurji/src/derive/`
+  since stage 3): `L-a` `B3 = String` — 64-char hex, ~104 B/copy
   against 32 raw, in every index and candidate `Vec` (160–270 MB duplicated
   hex @274k); `L-b` the sweep holds four corpus-sized structures at once
   (`rows`, the dir-chain `spots`, the replacement `facts` map, the old
@@ -126,7 +127,7 @@ Nothing here changes a wire format, a savefile format (`FORMAT` stays 7), an env
   serialization per debounced save — 150 MB per seal on lanli — has no code
   left to fix; the measurement stands as what it cost.
 
-### Lane L — lanli (`slepau/lanli/`)
+### Lane L — lanli (`slepau/lanli/`, the loop in `slepau/kurji/src/derive/`)
 
 - **L1. `B3` becomes a 32-byte value.** `struct B3([u8; 32])` — `Copy + Ord +
   Hash`, hex at the doors, serde as hex strings. Kills L-a. *Witness:* the hex

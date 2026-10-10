@@ -30,7 +30,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
 use crate::{
-	attic, canon, db, ends, ingest, librarian, library, read, relay, socket, views,
+	attic, canon, db, derive, ends, ingest, librarian, library, library_ends, read, relay,
+	socket, views,
 };
 
 pub const SERVICE: &str = "kurji";
@@ -87,6 +88,9 @@ pub struct AppState {
 	/// Where a door asks for the conversion it needs right now;
 	/// [`db::task::conversion_service`] drains the other end.
 	pub task_tx: mpsc::Sender<db::task::Task>,
+	/// **Where a door asks for a derivation** (`docs/lanli_plan.md` §5.3):
+	/// the loop is a kurji task now, and asking for one is a `202`.
+	pub derive: crate::derive::Handle,
 	/// So an open socket lets go when the box stops.
 	pub shutdown_rx: watch::Receiver<()>,
 }
@@ -110,6 +114,7 @@ impl AppState {
 			resource_tx,
 			pool: None,
 			task_tx: mpsc::channel(1).0,
+			derive: crate::derive::Handle::channel().0,
 			shutdown_rx: watch::channel(()).1,
 		}
 	}
@@ -138,10 +143,13 @@ pub fn router(state: AppState, fence: Fence) -> Router {
 	let fenced = Router::new()
 		.route(
 			"/stream",
-			// Members, and the librarian listening for pings — see
-			// `librarian::stream_auth` for why it isn't `auth_required`
+			// Members only, like every other read: the librarian that used to
+			// hold a client socket here for pings retired with the listener
+			// (`docs/lanli_plan.md` §5.3), so a service token opens nothing.
 			get(socket::websocket_handler)
-				.layer::<_, std::convert::Infallible>(from_fn(librarian::stream_auth))
+				.layer::<_, std::convert::Infallible>(from_fn(
+					auth::validate::flow::auth_required,
+				))
 				.layer(short_timeout()),
 		)
 		// The test lane's probe: the it-suite and `web/e2e` read the box's raw
@@ -253,9 +261,9 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// **The librarian's store, now kurji's** (`docs/lanli_plan.md` §5.1):
 	// a fresh `<home>/library.spine.redb`, named for what it holds rather
 	// than for the crate that used to hold it. **Nothing is carried over.**
-	// lanli's old `<home>/lanli.spine.redb` sits untouched until stage 3
-	// retires the service, and no code on this path reads it, falls back to
-	// it or backfills from it: a box that ports over starts with an empty
+	// lanli's old `<home>/lanli.spine.redb` is not read, not fallen back to
+	// and not backfilled from — and since stage 3 there is no lanli process
+	// left to read it either: a box that ports over starts with an empty
 	// librarian store and rebuilds it by re-deriving.
 	//
 	// What that costs is a box's warmth, never its knowledge: every derived
@@ -279,7 +287,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		// whoever holds the fact log holds the face (`crate::library`, and
 		// the reason it moved here with the store).
 		plane.register_intake(
-			lanli::serve::SERVICE,
+			lanli::SERVICE,
 			Arc::new(library::Relay::new(library.clone(), resource_tx.clone())),
 		);
 	}
@@ -385,6 +393,25 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		});
 	}
 
+	// **The loop, as a kurji task** (`docs/lanli_plan.md` §5.3): lanli's
+	// sweep and pass, running where the store and the bytes are. Its input
+	// bytes come off this box's own store ([`derive::bytes::Store`]) — the
+	// librarian-only doors that used to hand them over retired with it.
+	let (derive, derive_rx) = derive::Handle::channel();
+	let source: Arc<dyn derive::bytes::Media> = Arc::new(derive::bytes::Store {
+		media: db.clone(),
+		task_tx: task_tx.clone(),
+	});
+	let derive_service = tokio::spawn(derive::service(
+		library.clone(),
+		db.clone(),
+		source,
+		resource_tx.clone(),
+		shutdown_rx.clone(),
+		derive.clone(),
+		derive_rx,
+	));
+
 	let app = router(
 		AppState {
 			db: db.clone(),
@@ -392,6 +419,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 			resource_tx: resource_tx.clone(),
 			pool: common::init::pool(),
 			task_tx,
+			derive: derive.clone(),
 			shutdown_rx: shutdown_rx.clone(),
 		},
 		common::node::fence(conf),
@@ -431,7 +459,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		.and_then(|spine| spine.direct())
 		.expect("boot_at attached the librarian's spine");
 	let library_backup = tokio::spawn(spine_backup_service(
-		lanli::serve::conf(),
+		Conf::of(lanli::SERVICE),
 		library_spine,
 		shutdown_rx.clone(),
 	));
@@ -441,6 +469,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		app,
 		vec![
 			conversion_service,
+			derive_service,
 			maintenance_handle,
 			backup,
 			hit_flusher,
@@ -574,6 +603,25 @@ fn reads_as_posts(prefix: &str) -> Router<AppState> {
 		// POST as a write, so they sit here beside `/refs` rather than
 		// under the fence. [`read_routes`] holds the GETs of the same
 		// family.
+		//
+		// **`/when` and `/derive` ride here for the same reason**
+		// (`docs/lanli_plan.md` §5.3): the reader answers a suggestion and
+		// applies nothing, and asking for a derivation queues work and
+		// writes nothing a caller can name.
+		.route(
+			&format!("{prefix}/when"),
+			post(library_ends::when).layer((
+				from_fn(auth::validate::flow::auth_required),
+				short_timeout(),
+			)),
+		)
+		.route(
+			&format!("{prefix}/derive"),
+			post(library_ends::derive).layer((
+				from_fn(auth::validate::flow::auth_required),
+				short_timeout(),
+			)),
+		)
 		.route(
 			&format!("{prefix}/resolve"),
 			post(read::resolve).layer((
@@ -756,6 +804,35 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		// anchors and the marks snapshot — the reads that used to be a hop
 		// to a sibling, answered from the store this box already holds.
 		.merge(read_routes(prefix))
+		// **The doors that needed a model or the loop**
+		// (`docs/lanli_plan.md` §5.3): the reader behind the page's Save,
+		// the correction that writes a person's word and lets the reader
+		// sharpen it, the drop strip, the store's own account and the
+		// person profile. They were lanli's while lanli had a process; the
+		// process is a library now, so they answer here, at the same paths
+		// under kurji's prefix and with the same JSON.
+		.route(
+			&format!("{prefix}/librarian"),
+			get(library_ends::stats).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/arrivals"),
+			get(library_ends::arrivals).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/correct"),
+			post(library_ends::correct).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/profile"),
+			get(library_ends::profile_get)
+				.post(library_ends::profile_post)
+				.layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/profile/{{id}}"),
+			delete(library_ends::profile_delete).layer(short_timeout()),
+		)
 		// The ingest doors (docs/anchor.md M1): the have-protocol, batched
 		// blob landing, the hosts/ tree journal. Logged-in users, like the
 		// uploads — dacru speaks them with its owner's token.
@@ -869,52 +946,9 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/blob/{{hash}}/thumb"),
 			get(attic::thumb).layer(media_timeout()),
 		)
-		// The librarian's facts feed (docs/lanli.md, ask #1): every record's
-		// meta, by hash — gated inside on `lanli:read`, never a plain login
-		.route(
-			&format!("{prefix}/facts"),
-			get(librarian::facts).layer(short_timeout()),
-		)
-		// The librarian's byte lease (docs/lanli.md, tier 3): same gate as
-		// the facts feed, size-capped by the caller — the user-facing
-		// /blob stays owners-only. Big like a download can be.
-		.route(
-			&format!("{prefix}/librarian/blob/{{hash}}"),
-			get(librarian::blob_lease).layer(media_timeout()),
-		)
-		// …and its look: a jpeg rendition the model can read, built on
-		// demand through the planner like the attic's thumbs. Generous like
-		// media_get's — a cold ask may wait behind a burst.
-		// …and its listen: the first minute as a WAV a transcriber takes,
-		// rendered on the first ask
-		.route(
-			&format!("{prefix}/librarian/hear/{{hash}}"),
-			get(librarian::hear_lease).layer(media_timeout()),
-		)
-		.route(
-			&format!("{prefix}/librarian/thumb/{{hash}}"),
-			get(librarian::thumb_lease).layer(media_timeout()),
-		)
-		// **The library's store, and the household reader over it**
-		// (`docs/lanli_plan.md` §5.1). The four doors are the librarian's —
-		// service token or the cap, gated inside like the facts feed — and
-		// they are what a running lanli boots from, writes through and polls.
-		.route(
-			&format!("{prefix}/librarian/state"),
-			get(librarian::state).layer(short_timeout()),
-		)
-		.route(
-			&format!("{prefix}/librarian/seq"),
-			get(librarian::seq).layer(short_timeout()),
-		)
-		.route(
-			&format!("{prefix}/librarian/rows"),
-			post(librarian::rows).layer(short_timeout()),
-		)
-		.route(
-			&format!("{prefix}/librarian/union"),
-			post(librarian::union).layer(short_timeout()),
-		)
+		// The librarian's facts feed retired with the listener: nothing but
+		// the loop read it, and the loop is a kurji task now
+		// (`docs/lanli_plan.md` §5.3), reading `DB::facts_page` in process.
 		// …and `/about`: one content's derived columns and told rows, for
 		// whoever owns it — an ordinary member's door, answered straight out
 		// of the store with no librarian process in the loop. A static
@@ -1153,13 +1187,9 @@ mod test {
 			("GET", "/tree/babab_babab/versions", ""),
 			("POST", "/tree/restore", r#"{"id":"babab_babab"}"#),
 			("GET", "/blob/00", ""),
-			// The library's doors and the household reader over them
-			// (`docs/lanli_plan.md` §5.1): the librarian's four, and `/about`
-			// for an ordinary member.
-			("GET", "/librarian/state", ""),
-			("GET", "/librarian/seq", ""),
-			("POST", "/librarian/rows", r#"{"rows":{}}"#),
-			("POST", "/librarian/union", r#"{"facts":[]}"#),
+			// The household reader over the library's store
+			// (`docs/lanli_plan.md` §5.1) — the librarian-only doors above it
+			// retired with the listener (§5.3)
 			("GET", "/about?b3=00", ""),
 			// …and the library's **read doors** (`docs/lanli_plan.md`
 			// §5.2): one line per door, so a forgotten mount is a failing

@@ -32,12 +32,17 @@ embed-web = []
 # antenna — and a node without it never compiles the radio at all.
 samn = ["dep:samn", "samn/radio"]
 zarci = ["dep:zarci"]
-# The librarian and the code shelf. Cargo keeps them off by default so the
-# feature-off arms still have a build, but the front door routes `/lanli/*`
-# and `/progra/*` and the web UI dials them — so `build node` (what
-# `release publish` seals) and the dev lanes carry them: scripts/build.nu's
-# `NODE_FEATURES`, the one spelling. `--features ''` is the bare build.
-lanli = ["dep:lanli"]
+# The code shelf. Cargo keeps it off by default so the feature-off arm still
+# has a build, but the front door routes `/progra/*` and dacru's shelf dials
+# it — so `build node` (what `release publish` seals) and the dev lanes carry
+# it: scripts/build.nu's `NODE_FEATURES`, the one spelling. `--features ''`
+# is the bare build.
+#
+# **`lanli` is not here, and that is stage 3** (`docs/lanli_plan.md` §5.3):
+# the listener went, and what is left is a library kurji links. There is no
+# router to gate, so `optional` is not a cargo feature any more — a box with
+# no mind is a box with no `models.*` row, which is the whole of the
+# removability story.
 progra = ["dep:progra"]
 # The 50-engine metasearch behind tavla's `web_search` tool, off the cargo
 # default so a bare `cargo build --workspace` / `-p talebox` skips the whole
@@ -67,7 +72,7 @@ tavla = { path = "../tavla" }
 vreji = { path = "../vreji" }
 samn = { path = "../samn", optional = true }
 zarci = { path = "../zarci", optional = true }
-lanli = { path = "../lanli", optional = true }
+lanli = { path = "../lanli" }
 progra = { path = "../progra", optional = true }
 
 common.workspace = true
@@ -154,9 +159,8 @@ tokio = { workspace = true, features = ["test-util"] }
 dacru.workspace = true
 # …and the suite re-verifies every landed blob against its content address.
 blake3.workspace = true
-# `tests/it/lanli.rs` is the librarian's gate: the real lanli (re-execed
-# into its own process, same trick as dacru's) sweeping this node's real
-# media doors. Dev-only until the one binary carries it.
+# `tests/it/lanli.rs` is the loop's gate: the real box (one binary, one
+# process since stage 3) deriving over its real media doors.
 lanli.workspace = true
 # `tests/it/progra.rs` is the code shelf's gate: the real progra (same
 # re-exec trick) anchoring dacru's bundles through this node's real media

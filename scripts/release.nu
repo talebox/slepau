@@ -63,7 +63,7 @@ def dacru_binary [target: string]: nothing -> string {
 # on its own line rather than quietly shipping two different binaries under one
 # version.
 def node_features [target: string]: nothing -> string {
-	if $target == (host_triple) { $NODE_FEATURES } else { "lanli,progra" }
+	if $target == (host_triple) { $NODE_FEATURES } else { "progra" }
 }
 
 # dacru is FUSE, and FUSE is Linux — it rides beside the node binary for

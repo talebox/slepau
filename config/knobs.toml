@@ -314,40 +314,40 @@ options = [
 # ── Librarian ───────────────────────────────────────────────────────────────
 
 [[knob]]
-name = "librarian.looks_per_sweep"
+name = "kurji.looks_per_task"
 group = "librarian"
 title = "Photos looked at"
 kind = "count"
 default = 64
 sentence = "How many pictures the librarian looks at each time it wakes."
-env = ["LANLI_LOOK_BUDGET", "LOOK_BUDGET"]
+env = ["KURJI_LOOKS_PER_TASK", "LOOKS_PER_TASK"]
 
 [[knob]]
-name = "librarian.judgments_per_sweep"
+name = "kurji.judgments_per_task"
 group = "librarian"
 title = "Judgments made"
 kind = "count"
 default = 8
 sentence = "How many things it thinks hard about each time. The dear one."
-env = ["LANLI_JUDGE_BUDGET", "JUDGE_BUDGET"]
+env = ["KURJI_JUDGMENTS_PER_TASK", "JUDGMENTS_PER_TASK"]
 
 [[knob]]
-name = "librarian.listens_per_sweep"
+name = "kurji.hearings_per_task"
 group = "librarian"
 title = "Recordings heard"
 kind = "count"
 default = 32
 sentence = "How many recordings it transcribes each time."
-env = ["LANLI_HEAR_BUDGET", "HEAR_BUDGET"]
+env = ["KURJI_HEARINGS_PER_TASK", "HEARINGS_PER_TASK"]
 
 [[knob]]
-name = "librarian.sweep_every"
+name = "kurji.derive_every"
 group = "librarian"
 title = "It wakes every"
 kind = "secs"
 default = 300
 sentence = "How often the librarian goes round the shelves."
-env = ["LANLI_SWEEP_SECS", "SWEEP_SECS"]
+env = ["KURJI_DERIVE_SECS", "DERIVE_SECS"]
 
 # ── Media ───────────────────────────────────────────────────────────────────
 

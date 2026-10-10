@@ -271,7 +271,7 @@ def front_host [ctx: record]: nothing -> string {
 
 	# [front].slepau, rendered as written: the `optional` marker does not
 	# filter this (config/routes.toml's header) — a service this box doesn't
-	# carry 502s here, and for lanli and progra that is the documented
+	# carry 502s here, and for progra that is the documented
 	# honest answer.
 	mut has_kurji = false
 	for name in ($front | get -o slepau | default []) {

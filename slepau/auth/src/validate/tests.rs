@@ -222,7 +222,7 @@ async fn caps_round_trip() {
 		"A cap survives mint -> verify -> UserClaims"
 	);
 	assert!(claims.can("tavla:tool:ls"));
-	assert!(!claims.can("lanli:read"), "and only the caps granted");
+	assert!(!claims.can("tavla:tool:rm"), "and only the caps granted");
 }
 
 #[tokio::test]

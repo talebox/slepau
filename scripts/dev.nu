@@ -43,7 +43,7 @@ def kill_stray_watch [] {
 # vreji is in here because the front door reads it: the home island's safety
 # strip is `GET /vreji/safety`, so a lane without it opens on a member screen
 # with its main answer missing.
-const DEFAULT_SERVICES = [auth chunk kurji vreji tavla lanli]
+const DEFAULT_SERVICES = [auth chunk kurji vreji tavla]
 
 # The runtime env for one service in the dev lane: the shared config, the
 # service's own `config/<name>/dev.toml` on top, then the box's other knob
@@ -51,7 +51,7 @@ const DEFAULT_SERVICES = [auth chunk kurji vreji tavla lanli]
 # env says nothing about — its own word is never overruled.
 #
 # A knob resolves out of the process's own env, and this lane is one process per
-# service: the model urls live in tavla's and lanli's files, so auth — which
+# service: the model urls live in tavla's file, so auth — which
 # answers the settings page — drew `default` over an address tavla was dialling.
 # Only the aliases `config/knobs.toml` declares are read, so plumbing never
 # rides along.

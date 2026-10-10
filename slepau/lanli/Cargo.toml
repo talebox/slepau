@@ -22,38 +22,31 @@ pool.workspace = true
 redb.workspace = true
 # The portable half (docs/smuni.md): the floor rules, the near-dup ladder,
 # the vector sidecar, and the discipline the judgment cache keeps. Pure —
-# lanli brings the doors, the budgets and the prompt contracts.
+# lanli brings the prompt contracts, the summaries, the parsers and the
+# keys.
 smuni.workspace = true
 
-axum.workspace = true
-tower.workspace = true
-tower-http.workspace = true
+# **No server, no client, no HTTP, no tokio.** Before stage 3 this crate
+# was a service: axum, tower, tower-http, tower_governor, reqwest,
+# tokio-tungstenite, futures-util, tokio and env_logger were its doors, its
+# governor and its watcher on kurji's `/stream`. All of that went with the
+# listener (`docs/lanli_plan.md` §5.3), and what is left is a *library*:
+# synchronous, holding nothing, fetching nothing — a caller hands it bytes,
+# a slice or words and takes an answer. `hyper` stays for the one
+# `StatusCode` the cap helpers hand a door back.
 hyper.workspace = true
-tokio.workspace = true
 
 serde.workspace = true
 serde_json.workspace = true
 
-# The sweep's read half: media's facts feed and tree walk, over HTTP —
-# and tier 3's byte lease (`/librarian/blob/…`, size-capped).
-reqwest.workspace = true
-
 # The look: a JPEG thumb rides the chat request as a data URL.
 base64.workspace = true
 # The vector sidecar, mapped for a question (`smuni::vectors` writes it;
-# `crate::near` reads it on the door path).
+# `crate::near` reads it).
 memmap2.workspace = true
 # The marks a group carries between passes (names, answers, churn) —
 # blake3 the rest of the way is `smuni::judgment`'s.
 blake3.workspace = true
-# The watcher's half: a client socket on media's /stream, loopback ws.
-tokio-tungstenite.workspace = true
-futures-util.workspace = true
-
-# The per-ip limiter the doors carry (R8) — the same one chunk and auth
-# have, keyed by `common::client_ip::ClientIpKey`.
-tower_governor.workspace = true
 
 lazy_static.workspace = true
 log.workspace = true
-env_logger.workspace = true

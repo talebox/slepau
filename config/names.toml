@@ -129,17 +129,17 @@ about = "how many prior versions one entry keeps, whatever the bytes; 8 by defau
 [[name]]
 name = "BLOB_MAX"
 scope = "service"
-about = "the biggest blob lanli will fetch to look at"
+about = "the biggest blob the librarian will fetch to look at"
 
 [[name]]
 name = "LISTING_CAP"
 scope = "service"
-about = "how many files lanli puts in front of a judge at once"
+about = "how many files the librarian puts in front of a judge at once"
 
 [[name]]
 name = "SETTLE_SECS"
 scope = "service"
-about = "how long lanli waits for arrivals to stop moving"
+about = "how long the librarian waits for arrivals to stop moving"
 
 [[name]]
 name = "GROUP_GAP_SECS"
@@ -179,7 +179,7 @@ about = "how long a run must say nothing before kurji calls it stopped"
 [[name]]
 name = "NEAR_SCAN_CAP"
 scope = "service"
-about = "how many candidates lanli's near scan walks; 20k by default"
+about = "how many candidates the librarian's near scan walks; 20k by default"
 
 # ── the box: one value, whoever is asking ───────────────────────────────────
 

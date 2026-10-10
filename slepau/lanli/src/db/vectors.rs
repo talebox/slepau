@@ -35,20 +35,20 @@ use super::{B3, DB};
 /// cannot name.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[serde(default)]
-pub(crate) struct Gen {
+pub struct Gen {
 	/// The sidecar's byte length when these offsets were last written
 	/// down. An offset whose row ends past it was never written down.
-	pub(crate) len: u64,
+	pub len: u64,
 	/// The identity — the inode — of the file the offsets went into. `0`
 	/// where nothing could say: a platform without one, or a file that
 	/// was not there to be named.
-	pub(crate) ino: u64,
+	pub ino: u64,
 }
 
 impl Gen {
 	/// The generation of the file at `path`: its byte length `len` and
 	/// whatever identity the platform can give it.
-	pub(crate) fn of(path: &Path, len: u64) -> Self {
+	pub fn of(path: &Path, len: u64) -> Self {
 		Self {
 			len,
 			ino: ino_of(path),
@@ -116,7 +116,7 @@ pub struct VecIndex {
 	/// spine's `local` row beside the offsets, and a row with no mark
 	/// written down simply has none.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) generation: Option<Gen>,
+	pub generation: Option<Gen>,
 }
 
 /// The offset map on the wire is the bare map, refcount or not — the
@@ -240,7 +240,7 @@ impl DB {
 	/// mismatched sidecar if that model ever comes back — but the floats
 	/// it used to address left with the facts, and the file they sit in
 	/// is nobody's.
-	pub(crate) fn vector_models(&self) -> impl Iterator<Item = String> + '_ {
+	pub fn vector_models(&self) -> impl Iterator<Item = String> + '_ {
 		self
 			.vectors
 			.iter()
@@ -301,7 +301,7 @@ impl DB {
 	///
 	/// The generation rides in with the offsets — one call, one file — so
 	/// the row can never name the new rows under the old file's identity.
-	pub(crate) fn set_offsets(
+	pub fn set_offsets(
 		&mut self,
 		model: &str,
 		offsets: BTreeMap<B3, u64>,
@@ -319,7 +319,7 @@ impl DB {
 	/// Records which file the row addresses, without touching the
 	/// offsets — the write [`crate::pass`]'s compaction makes *before* it
 	/// swaps the file in (`Gen` says why).
-	pub(crate) fn set_gen(&mut self, model: &str, mark: Gen) {
+	pub fn set_gen(&mut self, model: &str, mark: Gen) {
 		if let Some(index) = self.vectors.get_mut(model) {
 			index.generation = Some(mark);
 			self.local_moved.vectors = true;
@@ -346,7 +346,7 @@ impl DB {
 	/// re-embedded rather than read, and ahead of any append, so what
 	/// reaches the row is one file's offsets throughout. Answers whether
 	/// the offsets stood.
-	pub(crate) fn reconcile_sidecar(
+	pub fn reconcile_sidecar(
 		&mut self,
 		model: &str,
 		path: &Path,

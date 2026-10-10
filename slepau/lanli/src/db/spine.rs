@@ -63,36 +63,19 @@ use redb::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{
-	B3, DB, DBData, Facts, Judged, Judgment, Lease, LocalMoved, Told, VecIndex, door,
-};
+use super::{B3, DB, DBData, Facts, Judged, Judgment, Lease, LocalMoved, Told, VecIndex};
 
-/// Where the store is: in this process ([`boot_at`], and every test), or
-/// behind the door another process answers ([`boot`]).
-pub(crate) enum Handle {
-	/// The store in this very process — kurji's own view of it, and what
-	/// every `cfg(test)` lane builds.
-	Local(Arc<common::spine::Spine<LanliSchema>>),
-	/// The door: the same store, held by the box that owns it (kurji).
-	Remote(door::Door),
-}
-
-/// **lanli's spine, wherever the process holding it runs.** The name that
-/// used to be the generic core itself is now the handle over local-or-remote:
-/// the crate's call sites ask this for the same methods they always did, and
-/// only [`Spine::direct`] — what a facts face needs — cares which it is.
-pub struct Spine {
-	handle: Handle,
-}
+/// **lanli's spine.** It used to be a handle over local-or-remote — the
+/// store in this process, or a door into the process that held it
+/// (`docs/lanli_plan.md` §5.1). Stage 3 retired the door: the loop runs
+/// where the store is, so there is one arm left and this is it.
+pub struct Spine(Arc<common::spine::Spine<LanliSchema>>);
 
 /// Where the store is, never the store: a [`DB`] is printed in tests and
 /// logs, and the whole log is not worth printing with it.
 impl std::fmt::Debug for Spine {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		f.write_str(match &self.handle {
-			Handle::Local(_) => "Spine::Local",
-			Handle::Remote(_) => "Spine::Remote",
-		})
+		f.write_str("Spine::Local")
 	}
 }
 
@@ -278,66 +261,21 @@ impl Spine {
 		Ok(Self::local(common::spine::Spine::open(path)?))
 	}
 
-	/// **The remote handle**: the same store, held by the box that owns it.
-	/// Nothing is opened here — the door is built, and the first call says
-	/// whether it answers.
-	pub fn connect(base: &str) -> Result<Self, String> {
-		Ok(Self {
-			handle: Handle::Remote(door::Door::connect(base)?),
-		})
-	}
+	fn local(spine: common::spine::Spine<LanliSchema>) -> Self { Self(Arc::new(spine)) }
 
-	fn local(spine: common::spine::Spine<LanliSchema>) -> Self {
-		Self {
-			handle: Handle::Local(Arc::new(spine)),
-		}
-	}
-
-	/// **The real spine, when it is here.** The facts face needs the log
-	/// itself — a client handle cannot answer `FactsFace::spine()` — so this
-	/// is `Some` only on a `Local` handle and `None` behind the door.
+	/// **The real spine.** The facts face needs the log itself, and since
+	/// stage 3 there is nowhere else for it to be.
 	pub fn direct(&self) -> Option<Arc<common::spine::Spine<LanliSchema>>> {
-		match &self.handle {
-			Handle::Local(spine) => Some(spine.clone()),
-			Handle::Remote(_) => None,
-		}
+		Some(self.0.clone())
 	}
 
-	/// The door, when this handle is one — how the sweep notices the store
-	/// moved (`crate::sweep`) and how `DB::absorb_facts` reaches the union
-	/// verb. `None` on `Local`, where both happen in-process.
-	pub fn remote(&self) -> Option<&door::Door> {
-		match &self.handle {
-			Handle::Local(_) => None,
-			Handle::Remote(door) => Some(door),
-		}
-	}
+	/// Whether the store holds a world.
+	pub fn has_world(&self) -> bool { self.0.has_world() }
 
-	/// Whether the store holds a world. A door handle cannot tell — the
-	/// question is the store's own — and nothing asks it of one: the
-	/// remote boot's answer is the state the door returns.
-	pub fn has_world(&self) -> bool {
-		match &self.handle {
-			Handle::Local(spine) => spine.has_world(),
-			Handle::Remote(_) => true,
-		}
-	}
+	/// The one-time import.
+	pub fn import(&self, data: &DBData) -> Result<(), String> { self.0.import(data) }
 
-	/// The one-time import. Local only: a box that does not hold the store
-	/// has no transaction to write the first world into.
-	pub fn import(&self, data: &DBData) -> Result<(), String> {
-		match &self.handle {
-			Handle::Local(spine) => spine.import(data),
-			Handle::Remote(_) => Err("The store is kurji's now: lanli imports nothing, it loads what the door answers.".into()),
-		}
-	}
-
-	pub fn export(&self) -> Result<DBData, String> {
-		match &self.handle {
-			Handle::Local(spine) => spine.export(),
-			Handle::Remote(door) => door.state(),
-		}
-	}
+	pub fn export(&self) -> Result<DBData, String> { self.0.export() }
 
 	pub fn commit(
 		&self,
@@ -346,16 +284,7 @@ impl Spine {
 		actor: &str,
 		durable: bool,
 	) -> Vec<u64> {
-		match &self.handle {
-			Handle::Local(spine) => spine.commit(rows, ops, actor, durable),
-			Handle::Remote(door) => door
-				.rows(&rows, &ops, actor)
-				.map(|_| Vec::new())
-				.unwrap_or_else(|why| {
-					log::error!("The door wouldn't take a commit: {why}");
-					Vec::new()
-				}),
-		}
+		self.0.commit(rows, ops, actor, durable)
 	}
 
 	pub fn try_commit(
@@ -365,59 +294,27 @@ impl Spine {
 		actor: &str,
 		durable: bool,
 	) -> Result<Vec<u64>, String> {
-		match &self.handle {
-			Handle::Local(spine) => spine.try_commit(rows, ops, actor, durable),
-			Handle::Remote(door) => door.rows(&rows, &ops, actor).map(|_| Vec::new()),
-		}
+		self.0.try_commit(rows, ops, actor, durable)
 	}
 
-	/// **The counter is minted where the log is.** On a `Local` handle this
-	/// numbers the batch from the store's own op-log, exactly as it always
-	/// did; on the door handle it stamps nothing — the door numbers the ops
-	/// it receives, which is the whole reason a write goes through it. The
-	/// zero is a placeholder the door never reads.
+	/// **The counter is minted where the log is** — and the log is here.
 	pub fn stamp<O>(
 		&self,
 		actor: &str,
 		ops: Vec<O>,
 		with: impl FnMut(u64, O) -> Stamped,
 	) -> Vec<Stamped> {
-		match &self.handle {
-			Handle::Local(spine) => spine.stamp(actor, ops, with),
-			Handle::Remote(_) => {
-				let mut with = with;
-				ops.into_iter().map(|op| with(0, op)).collect()
-			},
-		}
+		self.0.stamp(actor, ops, with)
 	}
 
-	/// The author's next counter, which only the process holding the log can
-	/// answer: a door handle numbers nothing (`stamp`), and a caller here
-	/// would be asking the wrong process.
-	pub fn next_counter(&self, author: &str) -> u64 {
-		match &self.handle {
-			Handle::Local(spine) => spine.next_counter(author),
-			Handle::Remote(_) => 0,
-		}
-	}
+	/// The author's next counter.
+	pub fn next_counter(&self, author: &str) -> u64 { self.0.next_counter(author) }
 
-	/// Where the op-log ends. The door answers it over HTTP, and a door that
-	/// doesn't is a `0` the sweep's own ask (`crate::sweep`) never trusts —
-	/// it asks [`Spine::remote`] directly and keeps the error.
-	pub fn oplog_end(&self) -> u64 {
-		match &self.handle {
-			Handle::Local(spine) => spine.oplog_end(),
-			Handle::Remote(door) => door.seq().unwrap_or_else(|why| {
-				log::warn!("Couldn't ask the store where its log ends: {why}");
-				0
-			}),
-		}
-	}
+	/// Where the op-log ends.
+	pub fn oplog_end(&self) -> u64 { self.0.oplog_end() }
 
-	/// The union receiver's one call ([`adopt_facts`]). Local only: the fold
-	/// and the row diff are one transaction over the store's own tables, and
-	/// a handle that doesn't hold them goes through `db::door` instead
-	/// (`DB::absorb_facts`).
+	/// The union receiver's one call ([`adopt_facts`]): the fold and the
+	/// row diff are one transaction over the store's own tables.
 	pub fn union_facts_with<F>(
 		&self,
 		facts: &[Fact<Stamped>],
@@ -426,44 +323,17 @@ impl Spine {
 	where
 		F: FnOnce(&WriteTransaction, &[Fact<Stamped>], &DBData) -> Result<Rows, String>,
 	{
-		match &self.handle {
-			Handle::Local(spine) => spine.union_facts_with(facts, rows_for),
-			Handle::Remote(_) => {
-				Err("The store is kurji's: the union verb rides the door, not this fold.".into())
-			},
-		}
+		self.0.union_facts_with(facts, rows_for)
 	}
 
-	/// This box's log, as union names. The facts face moved with the store
-	/// (`slepau/kurji/src/library.rs`), so nothing asks a door handle for
-	/// these; an empty log is what a box that holds none has.
-	pub fn held(&self) -> Vec<client::union::Held> {
-		match &self.handle {
-			Handle::Local(spine) => spine.held(),
-			Handle::Remote(_) => Vec::new(),
-		}
-	}
+	/// This box's log, as union names.
+	pub fn held(&self) -> Vec<client::union::Held> { self.0.held() }
 
-	pub fn cargo(&self, want: &[client::union::Held]) -> Vec<Fact<Stamped>> {
-		match &self.handle {
-			Handle::Local(spine) => spine.cargo(want),
-			Handle::Remote(_) => Vec::new(),
-		}
-	}
+	pub fn cargo(&self, want: &[client::union::Held]) -> Vec<Fact<Stamped>> { self.0.cargo(want) }
 
-	pub fn has_fact(&self, author: &str, op: &str) -> bool {
-		match &self.handle {
-			Handle::Local(spine) => spine.has_fact(author, op),
-			Handle::Remote(_) => false,
-		}
-	}
+	pub fn has_fact(&self, author: &str, op: &str) -> bool { self.0.has_fact(author, op) }
 
-	pub fn facts(&self) -> Vec<Fact<Stamped>> {
-		match &self.handle {
-			Handle::Local(spine) => spine.facts(),
-			Handle::Remote(_) => Vec::new(),
-		}
-	}
+	pub fn facts(&self) -> Vec<Fact<Stamped>> { self.0.facts() }
 }
 
 /// lanli's [`Schema`]: the four register tables plus `local`, the whole
@@ -875,60 +745,6 @@ impl DB {
 			}
 		}
 		landed
-	}
-}
-
-/// **lanli's boot: the door, and the state behind it**
-/// (`docs/lanli_plan.md` §5.1). The store lives in the box that owns it
-/// ([`boot_at`], kurji's own arm); this process opens nothing of its own and
-/// loads what the door answers. A box whose store is unreachable serves —
-/// its every commit a no-op and its every answer empty — exactly the way a
-/// spineless DB always behaved, and never crashes on boot over a door that
-/// is not up yet.
-///
-/// The old savefile was a pre-`family.md` spelling. Importing it would
-/// carry its `told`, `answers` and `profile` forward, and the plan's cut
-/// refuses that: those tables are people's, and the clean-install rule
-/// says no installed box is worth keeping (`docs/family_services.md`,
-/// lanli, "Materialize. Migrate."). Facts and judgments are re-derivable —
-/// the sweep and the pass rebuild them from kurji — so the one
-/// irrecoverable loss is named where it belongs.
-pub fn boot(_conf: &'static Conf) -> DB {
-	let Some(base) = crate::kurji_url() else {
-		log::error!(
-			"No KURJI_URL/KURJI_SOCKET, so the door to lanli's store is nowhere: \
-			 the box serves with no spine."
-		);
-		return DB::default();
-	};
-	boot_from(&base)
-}
-
-/// [`boot`] with the door's address in hand rather than read off the box.
-///
-/// **Both a boot and a re-boot go through here** (`crate::sweep::refresh`,
-/// `docs/lanli_plan.md` §5.1): in the one binary kurji and lanli wake in the
-/// same pid, so lanli's boot regularly runs before kurji's listener is
-/// bound — and a box whose first boot found nobody tries again on the
-/// sweep's own beat. One rule for both, so a re-boot lands the state a boot
-/// would have.
-pub fn boot_from(base: &str) -> DB {
-	let spine = match Spine::connect(base) {
-		Ok(spine) => spine,
-		Err(why) => {
-			log::error!("Couldn't build the door to lanli's store at {base}: {why}");
-			return DB::default();
-		},
-	};
-	match load_result(spine) {
-		Ok(db) => db,
-		Err(why) => {
-			log::error!(
-				"The store at {base} wouldn't answer ({why}); the box serves with no \
-				 spine."
-			);
-			DB::default()
-		},
 	}
 }
 

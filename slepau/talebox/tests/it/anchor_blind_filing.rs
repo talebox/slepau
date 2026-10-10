@@ -51,18 +51,32 @@
 //! `file_judgment`'s reply is `describe_group`'s shape (`shelf`, not
 //! `verdict`); every stub still answers `describe_group` as its one tool.
 //!
-//! The librarian process is the real `lanli::serve::build`, re-exec'd
-//! from this very test binary (`lanli_server` below) with its whole
-//! environment handed to the child — nothing here mutates the shared
-//! process env (the one rule tests/it/main.rs adds). Models only ever
-//! talk to [`stub_upstream`], a capturing fake — never a real endpoint.
+//! **The loop is kurji's own task** (`docs/lanli_plan.md` §5.3). There is
+//! no lanli process and no `lanli::serve` any more: what used to be re-exec'd
+//! from this binary as a child is the sweep + pass kurji spawns in
+//! `serve::build`, its input bytes read in-process off the box's own store,
+//! and its Models list the box's own `knobs.json`. So a cell here boots one
+//! real box ([`blind_box`]) and asks **its** doors — `/kurji/librarian` for
+//! the store's account, kurji's `/stream` for the `status`/`nudge`/`facets…`
+//! resources, and the moved reader's doors (`/correct`, `/resolve`) at
+//! kurji's own port. Models only ever talk to [`stub_upstream`], a capturing
+//! fake — never a real endpoint.
+//!
+//! **A drop or an ingest is not a nudge.** The loop wakes at boot, on
+//! `kurji.derive_every`, on `POST /kurji/derive` and on the socket's `nudge`
+//! — never on the resource ping an ingest emits. Every cell here therefore
+//! sets `DERIVE_SECS` in its own box (usually to seconds; the one cell that
+//! counts passes explicitly says so with a very long cadence and asks),
+//! which is the shipped loop on the shipped knob, not a different path.
+//!
+//! Nothing here mutates the shared process env (the one rule
+//! `tests/it/main.rs` adds): a box gets its settings through [`blind_box`]'s
+//! own env.
 
 use std::{
 	collections::BTreeSet,
 	io::{Read, Write},
 	net::{TcpListener, TcpStream},
-	path::PathBuf,
-	process::{Child, Command, Stdio},
 	sync::{Arc, Mutex},
 	time::Duration,
 };
@@ -88,155 +102,45 @@ const TS_2022_01_01: u64 = 1_640_995_200;
 
 // ── the librarian, as a process ─────────────────────────────────────────
 
-/// The re-exec door: when `LANLI_BLIND_SERVE` is set this "test" is the
-/// lanli server, serving until killed. Unset (every normal run) it is a
-/// no-op. Same trick the other out-of-binary services use, owned here so
-/// this module stays inside its one-file write scope.
-#[test]
-fn lanli_server() {
-	if std::env::var("LANLI_BLIND_SERVE").is_err() {
-		return;
-	}
-	let rt = tokio::runtime::Builder::new_multi_thread()
-		.enable_all()
-		.build()
-		.unwrap();
-	rt.block_on(async {
-		let (tx, rx) = tokio::sync::watch::channel(());
-		// The parent kills the process; the channel never fires.
-		std::mem::forget(tx);
-		let slepau = lanli::serve::build(rx.clone()).await;
-		slepau.run(rx).await;
-	});
-}
-
-struct Librarian {
-	child: Child,
-	port: u16,
-	log: PathBuf,
-}
-
-impl Drop for Librarian {
-	fn drop(&mut self) {
-		self.child.kill().ok();
-		self.child.wait().ok();
-	}
-}
-
-/// Boots the real lanli against `box_`'s media, with this cell's config.
-/// `extra` pairs override the defaults; every name is set both bare and
-/// `LANLI_`-prefixed (the config file documents both spellings).
+/// The box a blind cell drives: the harness's real one binary, with this
+/// cell's own settings. `stub`, when given, is bound as the judge row
+/// (`common::models::JUDGE`) with `budget` judgments per derivation and
+/// written into the box's `knobs.json` **before it boots** — the loop reads
+/// its Models list fresh every round, and a boot round that already has it
+/// is one fewer thing to wait out. The row is called `blind-big`, the name
+/// every cell here has asked the model by.
 ///
-/// **The librarian runs in the box's own home** — `TALEBOX_DATA` is
-/// `box_.dir`. Every path it writes is that home plus a name
-/// (`common::home`): its spine, its vector cache under `cache/lanli/`, its
-/// log. That is also what puts the box's `knobs.json` in front of it, which
-/// is how [`judging`] hands it a model.
-fn librarian(box_: &Node, extra: &[(&str, String)]) -> Librarian {
-	let port = node::free_port();
-	let log = box_.file("lanli.log");
-	let out = std::fs::File::create(&log).unwrap();
-	let err = out.try_clone().unwrap();
-
-	let mut cmd = Command::new(std::env::current_exe().unwrap());
-	cmd
-		.args([
-			"anchor_blind_filing::lanli_server",
-			"--exact",
-			"--nocapture",
-			"--test-threads=1",
-		])
-		.stdout(Stdio::from(out))
-		.stderr(Stdio::from(err))
-		.env("LANLI_BLIND_SERVE", "1")
-		.env("LOG_LEVEL", "debug")
-		.env("RATE_LIMIT_FACTOR", "1000")
-		.env("TALEBOX_DATA", box_.dir.as_os_str());
-
-	// The parent test process runs under the dev env (KURJI_SOCKET and
-	// friends point at the dev lane) — scrub every name this child reads
-	// before setting the ones this cell means. There are no paths in here:
-	// every path is `TALEBOX_DATA` plus a name, so the ambient environment
-	// has nothing left to move. The models are not here to scrub either: a
-	// cell points them at its stub by writing the box's Models list
-	// (`judging`, `node::models`).
-	for k in [
-		"SOCKET",
-		"URL",
-		"KURJI_SOCKET",
-		"KURJI_URL",
-		"SWEEP_SECS",
-		"LOOK_BUDGET",
-		"JUDGE_BUDGET",
-		"FILE",
-		"GROUP_GAP_SECS",
-		"SINGLE_GAP_SECS",
-		"LISTING_CAP",
-		"NEAR_DUP_BITS",
-		"BLOB_MAX",
-	] {
-		cmd.env_remove(k);
-		cmd.env_remove(format!("LANLI_{k}"));
+/// **`DERIVE_SECS` defaults long** — the boot round, plus whatever a cell
+/// explicitly asks for with [`derive`]. A drop or an ingest is not a nudge
+/// (`docs/lanli_plan.md` §5.3: the loop wakes at boot, on this cadence, on
+/// `POST /kurji/derive` and on the socket's `nudge`), so a cell that counts
+/// passes says so with its own short cadence rather than inheriting one.
+fn blind_box(what: &str, stub: Option<(&Stub, u32)>, extra: &[(&str, String)]) -> Node {
+	let mut spawn = Spawn::new("blind_filing", what).env("DERIVE_SECS", "100000");
+	if let Some((stub, budget)) = stub {
+		let url = format!("http://127.0.0.1:{}", stub.port);
+		node::models(spawn.dir(), &[("models.judge", "blind-big", &url)]);
+		spawn = spawn.env("JUDGMENTS_PER_TASK", budget.to_string());
 	}
-
-	let mut pairs: Vec<(String, String)> = vec![
-		("SOCKET".into(), format!("127.0.0.1:{port}")),
-		("URL".into(), format!("http://127.0.0.1:{port}")),
-		(
-			"KURJI_URL".into(),
-			format!("http://127.0.0.1:{}", box_.ports.kurji),
-		),
-		(
-			"KURJI_SOCKET".into(),
-			format!("127.0.0.1:{}", box_.ports.kurji),
-		),
-		// Cells that want the periodic sweep say so; the default is "only
-		// the boot sweep", so call counting has one pass to count.
-		("SWEEP_SECS".into(), "100000".into()),
-	];
 	for (k, v) in extra {
-		pairs.push((k.to_string(), v.clone()));
+		spawn = spawn.env(*k, v);
 	}
-	for (k, v) in &pairs {
-		cmd.env(k, v);
-		cmd.env(format!("LANLI_{k}"), v);
-	}
-
-	let child = cmd.spawn().expect("the librarian to start");
-	Librarian { child, port, log }
+	spawn.start()
 }
 
-/// The big box (docs/lanli.md, "The models — two, by job"): judgments at
-/// the stub, `JUDGE_BUDGET` of them per sweep. The stub's address reaches
-/// the librarian the way a keeper's own choice does — the row `models.judge`
-/// names in the box's `knobs.json` ([`node::models`]) — and the row is
-/// called `blind-big`, the name every cell here has asked the model by.
-fn judging(box_: &Node, stub: &Stub, budget: u32) -> Vec<(&'static str, String)> {
-	let url = format!("http://127.0.0.1:{}", stub.port);
-	node::models(&box_.dir, &[("models.judge", "blind-big", &url)]);
-	vec![("JUDGE_BUDGET", budget.to_string())]
-}
-
-fn llog(l: &Librarian) -> String {
-	let text = std::fs::read_to_string(&l.log).unwrap_or_default();
-	let tail = text.len().saturating_sub(4000);
-	text[tail..].to_string()
-}
-
-/// One request at the librarian's own port, bare path first, `/lanli`
-/// prefix as the fallback (services register both spellings elsewhere).
-fn lreq(
-	l: &Librarian,
-	method: &str,
-	path: &str,
-	body: Option<&str>,
-	cookie: &str,
-) -> (u16, String) {
-	let (status, res) = node::request(l.port, method, path, body, Some(cookie));
-	if status == 404 || status == 405 {
-		return node::request(l.port, method, &format!("/lanli{path}"), body, Some(cookie));
-	}
-	(status, res)
+/// **Ask the box for a derivation** — the door a drop is not
+/// (`library_ends::derive`, `202 Accepted`). It queues one round behind
+/// whatever is in flight, on the loop's own debounce; the caller waits for
+/// it through `status`.
+fn derive(box_: &Node, cookie: &str) {
+	let (status, said) = node::request(
+		box_.ports.kurji,
+		"POST",
+		"/kurji/derive",
+		Some("{}"),
+		Some(cookie),
+	);
+	assert_eq!(status, 202, "the derive door queues a round: {status}\n{said}");
 }
 
 // ── the stub upstream — the only model any box may ever see ────────────
@@ -641,13 +545,16 @@ fn request_headed(
 // ── views over lanli's socket ───────────────────────────────────────────
 
 /// The nudge door: fire-and-forget (no `id`), exactly the protocol's
-/// existing shape (docs/lanli.md, "The wire — how lanli hears").
-fn ws_nudge(l: &Librarian, cookie: &str, value: Option<Value>) {
+/// existing shape (docs/lanli.md, "The wire — how the loop hears"). Since
+/// `docs/lanli_plan.md` §5.3 it answers on **kurji's** `/stream`, and its
+/// member cookie is the only way in — there is no service token and no
+/// lanli listener left to hold one.
+fn ws_nudge(box_: &Node, cookie: &str, value: Option<Value>) {
 	let rt = tokio::runtime::Builder::new_current_thread()
 		.enable_all()
 		.build()
 		.unwrap();
-	let port = l.port;
+	let port = box_.ports.kurji;
 	let cookie = cookie.to_string();
 	rt.block_on(async move {
 		use futures_util::SinkExt;
@@ -660,9 +567,16 @@ fn ws_nudge(l: &Librarian, cookie: &str, value: Option<Value>) {
 		req
 			.headers_mut()
 			.insert("X-Real-IP", "127.0.0.1".parse().unwrap());
-		let (mut ws, _) = tokio_tungstenite::connect_async(req)
-			.await
-			.expect("lanli's /stream should upgrade for the nudge");
+		let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+		let (mut ws, _) = loop {
+			match tokio_tungstenite::connect_async(req.clone()).await {
+				Ok(ws) => break ws,
+				Err(_) if tokio::time::Instant::now() < deadline => {
+					tokio::time::sleep(Duration::from_millis(100)).await;
+				},
+				Err(e) => panic!("kurji's /stream should upgrade for the nudge ({e})"),
+			}
+		};
 		let mut msg = j!({ "resource": "nudge" });
 		if let Some(v) = value {
 			msg["value"] = Value::String(v.to_string());
@@ -675,38 +589,42 @@ fn ws_nudge(l: &Librarian, cookie: &str, value: Option<Value>) {
 	});
 }
 
-/// One view request over lanli's `/stream`: `{id, resource}` in,
+/// One view request over kurji's `/stream`: `{id, resource}` in,
 /// `Ok(value)` or `Err(the error's value)` out.
-fn ws_view_result(l: &Librarian, cookie: &str, resource: &str) -> Result<Value, Value> {
+fn ws_view_result(box_: &Node, cookie: &str, resource: &str) -> Result<Value, Value> {
 	let rt = tokio::runtime::Builder::new_current_thread()
 		.enable_all()
 		.build()
 		.unwrap();
-	let port = l.port;
+	let port = box_.ports.kurji;
 	let cookie = cookie.to_string();
 	let resource = resource.to_string();
-	let log = llog(l);
+	let log = box_.output();
 	rt.block_on(async move {
 		use futures_util::{SinkExt, StreamExt};
 		use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
-		let mut socket = None;
-		for path in ["/stream", "/lanli/stream"] {
-			let mut req = format!("ws://127.0.0.1:{port}{path}")
-				.into_client_request()
-				.unwrap();
-			req.headers_mut().insert("Cookie", cookie.parse().unwrap());
-			req
-				.headers_mut()
-				.insert("X-Real-IP", "127.0.0.1".parse().unwrap());
-			if let Ok((ws, _)) = tokio_tungstenite::connect_async(req).await {
-				socket = Some(ws);
-				break;
+		let mut req = format!("ws://127.0.0.1:{port}/stream")
+			.into_client_request()
+			.unwrap();
+		req.headers_mut().insert("Cookie", cookie.parse().unwrap());
+		req
+			.headers_mut()
+			.insert("X-Real-IP", "127.0.0.1".parse().unwrap());
+		// Connect is an eventually, like `node::request`'s own: a box still
+		// binding its listeners is not a box that is down.
+		let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+		let mut ws = loop {
+			match tokio_tungstenite::connect_async(req.clone()).await {
+				Ok((ws, _)) => break ws,
+				Err(_) if tokio::time::Instant::now() < deadline => {
+					tokio::time::sleep(Duration::from_millis(100)).await;
+				},
+				Err(e) => {
+					panic!("kurji's /stream should upgrade ({e}) — the box said:\n{log}")
+				},
 			}
-		}
-		let mut ws = socket.unwrap_or_else(|| {
-			panic!("lanli's /stream should upgrade — librarian said:\n{log}")
-		});
+		};
 		let ask = j!({ "id": 7, "resource": resource }).to_string();
 		ws.send(Message::Text(ask.into())).await.unwrap();
 		loop {
@@ -746,8 +664,8 @@ fn ws_view_result(l: &Librarian, cookie: &str, resource: &str) -> Result<Value, 
 
 /// [`ws_view_result`], asserting the reply is `Ok` — what a view a
 /// consumer renders must be.
-fn ws_view(l: &Librarian, cookie: &str, resource: &str) -> Value {
-	ws_view_result(l, cookie, resource)
+fn ws_view(box_: &Node, cookie: &str, resource: &str) -> Value {
+	ws_view_result(box_, cookie, resource)
 		.unwrap_or_else(|e| panic!("the {resource:?} view answered an error: {e}"))
 }
 
@@ -763,81 +681,76 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 	}
 }
 
-fn stats(l: &Librarian, cookie: &str) -> Value {
-	let (status, res) = lreq(l, "GET", "/stats", None, cookie);
-	assert_eq!(
-		status,
-		200,
-		"lanli's /stats should answer a logged-in asker:\n{res}\n— librarian said —\n{}",
-		llog(l)
-	);
-	node::json(&res)
-}
+/// The store's own account — the `status` resource on **kurji's** socket
+/// (`DBStats`: facts, judgments, `last_sweep`, `last_pass`). It was
+/// lanli's `/stats` until `docs/lanli_plan.md` §5.3; the JSON is the same,
+/// answered by the box that runs the loop.
+fn stats(box_: &Node, cookie: &str) -> Value { ws_view(box_, cookie, "status") }
 
 /// The last pass's account (`status`'s `last_pass`), null until one ran.
-fn last_pass(l: &Librarian, cookie: &str) -> Value {
-	find_key(&stats(l, cookie), "last_pass")
+fn last_pass(box_: &Node, cookie: &str) -> Value {
+	find_key(&stats(box_, cookie), "last_pass")
 		.cloned()
 		.unwrap_or(Value::Null)
 }
 
 /// Waits until a sweep has seen at least `want` unique contents.
-fn wait_uniques(l: &Librarian, cookie: &str, want: u64) {
+fn wait_uniques(box_: &Node, cookie: &str, want: u64) {
 	let ok = node::until(WAIT, || {
-		find_key(&stats(l, cookie), "uniques").and_then(Value::as_u64) >= Some(want)
+		find_key(&stats(box_, cookie), "uniques").and_then(Value::as_u64) >= Some(want)
 	});
 	assert!(
 		ok,
-		"waited {WAIT:?} for a sweep to see {want} uniques; stats: {}\n— librarian said —\n{}",
-		stats(l, cookie),
-		llog(l)
+		"waited {WAIT:?} for a sweep to see {want} uniques; stats: {}\n— the box said —\n{}",
+		stats(box_, cookie),
+		box_.output()
 	);
 }
 
-/// Waits until a pass has been accounted in /stats (its `judge_calls`
+/// Waits until a pass has been accounted in `status` (its `judge_calls`
 /// meter exists), answering the whole stats.
-fn wait_pass(l: &Librarian, cookie: &str) -> Value {
+fn wait_pass(box_: &Node, cookie: &str) -> Value {
 	let ok = node::until(WAIT, || {
-		find_key(&stats(l, cookie), "judge_calls").is_some()
+		find_key(&stats(box_, cookie), "judge_calls").is_some()
 	});
 	assert!(
 		ok,
-		"waited {WAIT:?} for a pass to show in /stats (last_pass.judge_calls): {}\n— librarian said —\n{}",
-		stats(l, cookie),
-		llog(l)
+		"waited {WAIT:?} for a pass to show in status (last_pass.judge_calls): {}\n— the box said —\n{}",
+		stats(box_, cookie),
+		box_.output()
 	);
-	stats(l, cookie)
+	stats(box_, cookie)
 }
 
 /// The last sweep's identity, for "another sweep happened" waits.
-fn sweep_mark(l: &Librarian, cookie: &str) -> Option<u64> {
-	let s = stats(l, cookie);
+fn sweep_mark(box_: &Node, cookie: &str) -> Option<u64> {
+	let s = stats(box_, cookie);
 	let sweep = find_key(&s, "last_sweep")?;
 	sweep.get("when").and_then(Value::as_u64)
 }
 
 /// Blocks until `more` further sweeps have run (distinct `when` marks —
-/// the cells that use this run the sweep on a seconds cadence).
-fn wait_more_sweeps(l: &Librarian, cookie: &str, more: usize) {
+/// the cells that use this run the loop on a seconds cadence).
+fn wait_more_sweeps(box_: &Node, cookie: &str, more: usize) {
 	let mut seen = BTreeSet::new();
-	seen.extend(sweep_mark(l, cookie));
+	seen.extend(sweep_mark(box_, cookie));
 	let want = seen.len() + more;
 	let ok = node::until(WAIT, || {
-		seen.extend(sweep_mark(l, cookie));
+		seen.extend(sweep_mark(box_, cookie));
 		seen.len() >= want
 	});
 	assert!(
 		ok,
-		"waited {WAIT:?} for {more} more sweeps; marks seen: {seen:?}\n— librarian said —\n{}",
-		llog(l)
+		"waited {WAIT:?} for {more} more sweeps; marks seen: {seen:?}\n— the box said —\n{}",
+		box_.output()
 	);
 }
 
 // ── facet vocabulary ────────────────────────────────────────────────────
 
 /// The top-level facet list as name → count.
-fn facet_counts(l: &Librarian, cookie: &str) -> std::collections::BTreeMap<String, u64> {
-	let v = ws_view(l, cookie, "facets");
+fn facet_counts(box_: &Node, cookie: &str) -> std::collections::BTreeMap<String, u64> {
+	let v = ws_view(box_, cookie, "facets");
 	let mut out = std::collections::BTreeMap::new();
 	if let Some(a) = v.as_array() {
 		for row in a {
@@ -855,8 +768,8 @@ fn facet_counts(l: &Librarian, cookie: &str) -> std::collections::BTreeMap<Strin
 }
 
 /// A normalized, order-independent snapshot of a facet view subtree.
-fn snap(l: &Librarian, cookie: &str, resource: &str, depth: usize) -> Value {
-	let v = ws_view(l, cookie, resource);
+fn snap(box_: &Node, cookie: &str, resource: &str, depth: usize) -> Value {
+	let v = ws_view(box_, cookie, resource);
 	let mut dirs = serde_json::Map::new();
 	if depth > 0
 		&& let Some(a) = v.get("dirs").and_then(Value::as_array)
@@ -865,7 +778,7 @@ fn snap(l: &Librarian, cookie: &str, resource: &str, depth: usize) -> Value {
 			if let Some(name) = d.get("name").and_then(Value::as_str) {
 				dirs.insert(
 					name.into(),
-					snap(l, cookie, &format!("{resource}/{name}"), depth - 1),
+					snap(box_, cookie, &format!("{resource}/{name}"), depth - 1),
 				);
 			}
 		}
@@ -891,20 +804,20 @@ fn snap(l: &Librarian, cookie: &str, resource: &str, depth: usize) -> Value {
 }
 
 /// Every facet, three levels deep, normalized — the regenerability diff.
-fn facet_snapshot(l: &Librarian, cookie: &str) -> Value {
+fn facet_snapshot(box_: &Node, cookie: &str) -> Value {
 	let mut out = serde_json::Map::new();
-	for (facet, count) in facet_counts(l, cookie) {
+	for (facet, count) in facet_counts(box_, cookie) {
 		out.insert(
 			facet.clone(),
-			j!({ "count": count, "tree": snap(l, cookie, &format!("facets/{facet}"), 3) }),
+			j!({ "count": count, "tree": snap(box_, cookie, &format!("facets/{facet}"), 3) }),
 		);
 	}
 	Value::Object(out)
 }
 
 /// Every leaf b3 under one facet, three levels deep.
-fn facet_leaf_b3s(l: &Librarian, cookie: &str, facet: &str) -> Vec<String> {
-	let tree = snap(l, cookie, &format!("facets/{facet}"), 3);
+fn facet_leaf_b3s(box_: &Node, cookie: &str, facet: &str) -> Vec<String> {
+	let tree = snap(box_, cookie, &format!("facets/{facet}"), 3);
 	let mut out = Vec::new();
 	fn walk(v: &Value, out: &mut Vec<String>) {
 		if let Some(files) = v.get("files").and_then(Value::as_array) {
@@ -969,7 +882,7 @@ fn dated_corpus() -> Vec<F> {
 /// judgments, and the deterministic sweep fetches zero bytes of content.
 #[test]
 fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
-	let box_ = Spawn::new("blind_filing", "by_kind").start();
+	let box_ = blind_box("by_kind", None, &[("DERIVE_SECS", "2".into())]);
 	let cookie = node::super_cookie(&box_);
 
 	let dup = format!("{SENTINEL} the same bytes on two old laptops");
@@ -988,19 +901,18 @@ fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
 		TS_2021_03_02,
 	)]);
 
-	let l = librarian(&box_, &[]);
-	wait_uniques(&l, &cookie, 2);
+	wait_uniques(&box_, &cookie, 2);
 
 	// by-kind answers with no model configured.
-	let counts = facet_counts(&l, &cookie);
+	let counts = facet_counts(&box_, &cookie);
 	assert!(
 		counts.get("kind").copied().unwrap_or(0) >= 2,
 		"by-kind/ should work on a box that never loaded a model (docs/lanli.md); facets: {counts:?}\n{}",
-		llog(&l)
+		box_.output()
 	);
 
 	// Leaves are contents, not entries: the dup is exactly one leaf.
-	let leaves = facet_leaf_b3s(&l, &cookie, "kind");
+	let leaves = facet_leaf_b3s(&box_, &cookie, "kind");
 	let dups = leaves.iter().filter(|b| **b == b3_dup).count();
 	assert_eq!(
 		dups, 1,
@@ -1008,7 +920,7 @@ fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
 	);
 
 	// Facts come from views, never bytes.
-	let s = stats(&l, &cookie);
+	let s = stats(&box_, &cookie);
 	let sweep_bytes = find_key(&s, "last_sweep")
 		.and_then(|v| v.get("blob_bytes"))
 		.and_then(Value::as_u64);
@@ -1017,7 +929,7 @@ fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
 		Some(0),
 		"the deterministic sweep has no fetch path for content (lanli never holds a byte); stats: {s}"
 	);
-	let pass = last_pass(&l, &cookie);
+	let pass = last_pass(&box_, &cookie);
 	if !pass.is_null() {
 		for meter in ["judge_calls", "look_calls"] {
 			assert_eq!(
@@ -1036,7 +948,7 @@ fn by_kind_answers_with_no_model_and_the_dup_is_one_leaf() {
 /// fed by EXIF, names and told words, never a clock a copy reset.
 #[test]
 fn a_name_date_beats_mtime_in_by_date() {
-	let box_ = Spawn::new("blind_filing", "name_date").start();
+	let box_ = blind_box("name_date", None, &[("DERIVE_SECS", "2".into())]);
 	let cookie = node::super_cookie(&box_);
 	let body = format!("{SENTINEL} a whatsapp photo");
 	let b3 = blake3::hash(body.as_bytes()).to_hex().to_string();
@@ -1047,10 +959,9 @@ fn a_name_date_beats_mtime_in_by_date() {
 		file("Documents/corpus.dat", &undated, TS_2021_03_02),
 	]);
 
-	let l = librarian(&box_, &[]);
-	wait_uniques(&l, &cookie, 2);
+	wait_uniques(&box_, &cookie, 2);
 
-	let date = ws_view(&l, &cookie, "facets/date");
+	let date = ws_view(&box_, &cookie, "facets/date");
 	let years: Vec<String> = date
 		.get("dirs")
 		.and_then(Value::as_array)
@@ -1063,7 +974,7 @@ fn a_name_date_beats_mtime_in_by_date() {
 	assert!(
 		years.contains(&"2019".to_string()),
 		"a name carrying 2019-07-04 dates the file 2019 (a name dates a thing, docs/lanli.md); by-date years: {years:?}\n{}",
-		llog(&l)
+		box_.output()
 	);
 	assert!(
 		!years.contains(&"2022".to_string()),
@@ -1074,18 +985,18 @@ fn a_name_date_beats_mtime_in_by_date() {
 		"a file with no EXIF and no name date is undated — its mtime year must not exist as a \
 		 facet dir; by-date years: {years:?}"
 	);
-	let date_leaves = facet_leaf_b3s(&l, &cookie, "date");
+	let date_leaves = facet_leaf_b3s(&box_, &cookie, "date");
 	assert!(
 		!date_leaves.contains(&undated_b3),
 		"an undated thing sits in no by-date at all (docs/lanli.md, refusals; it stays findable \
 		 by kind and search); date leaves: {date_leaves:?}"
 	);
 	assert!(
-		facet_leaf_b3s(&l, &cookie, "kind").contains(&undated_b3),
+		facet_leaf_b3s(&box_, &cookie, "kind").contains(&undated_b3),
 		"… and 'never hides': the undated file still renders under by-kind"
 	);
 
-	let july = ws_view(&l, &cookie, "facets/date/2019/07");
+	let july = ws_view(&box_, &cookie, "facets/date/2019/07");
 	let leaf_b3s: Vec<&str> = july
 		.get("files")
 		.and_then(Value::as_array)
@@ -1105,7 +1016,7 @@ fn a_name_date_beats_mtime_in_by_date() {
 /// derived bytes and re-sweeping rebuilds identical facets."
 #[test]
 fn a_lost_savefile_rebuilds_identical_facets() {
-	let box_ = Spawn::new("blind_filing", "regen").start();
+	let mut box_ = blind_box("regen", None, &[("DERIVE_SECS", "2".into())]);
 	let cookie = node::super_cookie(&box_);
 	let mut corpus = dated_corpus();
 	corpus.push(file(
@@ -1115,30 +1026,38 @@ fn a_lost_savefile_rebuilds_identical_facets() {
 	));
 	ingest(&box_, &cookie, "oldbox", &corpus);
 
-	let l = librarian(&box_, &[]);
-	wait_uniques(&l, &cookie, 4);
-	let before = facet_snapshot(&l, &cookie);
+	wait_uniques(&box_, &cookie, 4);
+	let before = facet_snapshot(&box_, &cookie);
 	assert!(
 		before.as_object().map(|m| !m.is_empty()).unwrap_or(false),
 		"the snapshot before the loss should not be empty: {before}"
 	);
-	drop(l); // killed, never graceful — the savefile is simply gone
 
-	// Two things, and only two, can hold a sweep's work outside the spine:
-	// the pre-spine savefile (gone — nothing reads one any more), and the
-	// derived bytes it can rebuild — the vector sidecars under
+	// **The derived bytes go, and the process that derived them goes with
+	// them.** Two things, and only two, can hold a sweep's work outside the
+	// spine: the pre-spine savefile (gone — nothing reads one any more), and
+	// the derived bytes it can rebuild — the vector sidecars under
 	// `cache/lanli/`. The second is the whole of what this promise is about
-	// now, so it goes.
+	// now, so it goes; and the box is shut all the way down and booted again
+	// over the same home, so nothing that derived survives in memory either.
+	// (The old cell killed a *lanli child* here; since
+	// `docs/lanli_plan.md` §5.3 there is no child — the loop is inside this
+	// very process — so the reboot is what the death now means.)
+	box_.shut_down();
 	std::fs::remove_dir_all(box_.file("cache/lanli")).ok();
 
-	let l = librarian(&box_, &[]);
-	wait_uniques(&l, &cookie, 4);
-	let after = facet_snapshot(&l, &cookie);
+	let box_ = Spawn::again(&box_).start();
+	box_.waits_up();
+	// The same box, so the same session: the cookie was minted by these
+	// keys and the reboot kept them (`Spawn::again`). `super_cookie` would
+	// try to *register* the super again, and the box already has its people.
+	wait_uniques(&box_, &cookie, 4);
+	let after = facet_snapshot(&box_, &cookie);
 	assert_eq!(
 		before,
 		after,
-		"dropping the derived bytes and re-sweeping must rebuild IDENTICAL facets (docs/lanli.md, Facets)\n— librarian said —\n{}",
-		llog(&l)
+		"dropping the derived bytes and re-deriving must rebuild IDENTICAL facets (docs/lanli.md, Facets)\n— the box said —\n{}",
+		box_.output()
 	);
 }
 
@@ -1150,22 +1069,19 @@ fn a_lost_savefile_rebuilds_identical_facets() {
 /// are groups.
 #[test]
 fn judgments_stop_exactly_at_the_budget() {
-	let box_ = Spawn::new("blind_filing", "budget").start();
+	let stub = stub_upstream(file_judgment());
+	let box_ = blind_box("budget", Some((&stub, 2)), &[("DERIVE_SECS", "1".into())]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(4, 3));
 
-	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&box_, &stub, 2);
-	env.push(("SWEEP_SECS", "1".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 12);
-	wait_pass(&l, &cookie);
+	wait_uniques(&box_, &cookie, 12);
+	wait_pass(&box_, &cookie);
 
 	// Watch the meter through several passes.
 	let mut passes: Vec<(u64, u64, u64)> = Vec::new(); // (when, calls, hits)
 	let deadline = std::time::Instant::now() + Duration::from_secs(3);
 	while std::time::Instant::now() < deadline {
-		let pass = last_pass(&l, &cookie);
+		let pass = last_pass(&box_, &cookie);
 		let row = (
 			pass.get("when").and_then(Value::as_u64).unwrap_or(0),
 			pass
@@ -1189,13 +1105,13 @@ fn judgments_stop_exactly_at_the_budget() {
 		over.is_empty(),
 		"a pass spent past its budget of 2 — the cap is a wall (docs/lanli.md, JUDGE_BUDGET); \
 		 passes (when, calls, hits): {passes:?}\n{}",
-		llog(&l)
+		box_.output()
 	);
 	assert!(
 		passes.iter().any(|(_, c, _)| *c == 2),
 		"with more groups than budget, some pass spends exactly its 2 — not fewer; \
 		 passes (when, calls, hits): {passes:?}\n{}",
-		llog(&l)
+		box_.output()
 	);
 
 	// The wire: one request per group, never more — four dirs, their two
@@ -1226,15 +1142,12 @@ fn judgments_stop_exactly_at_the_budget() {
 /// sweeps over an unchanged library spend nothing.
 #[test]
 fn a_second_identical_sweep_spends_zero_tokens() {
-	let box_ = Spawn::new("blind_filing", "cache").start();
+	let stub = stub_upstream(file_judgment());
+	let box_ = blind_box("cache", Some((&stub, 64)), &[("DERIVE_SECS", "3".into())]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(3, 3));
 
-	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&box_, &stub, 64);
-	env.push(("SWEEP_SECS", "3".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 9);
+	wait_uniques(&box_, &cookie, 9);
 
 	// The first pass judges the three dirs (and whatever parents nest them).
 	let ok = node::until(WAIT, || stub.judged() >= 3);
@@ -1242,18 +1155,18 @@ fn a_second_identical_sweep_spends_zero_tokens() {
 		ok,
 		"three ambiguous dirs under a roomy budget should be judged; the stub saw {}:\n{}",
 		stub.judged(),
-		llog(&l)
+		box_.output()
 	);
 	let spent = settled(&stub);
 
 	// Two more sweeps over identical content: zero tokens.
-	wait_more_sweeps(&l, &cookie, 2);
+	wait_more_sweeps(&box_, &cookie, 2);
 	assert_eq!(
 		stub.judged(),
 		spent,
 		"a second identical sweep spends ZERO tokens (docs/lanli.md, seam 8's gate); judged since:\n{:?}\n{}",
 		heads(&stub.chats()[spent..], 400),
-		llog(&l)
+		box_.output()
 	);
 }
 
@@ -1263,7 +1176,16 @@ fn a_second_identical_sweep_spends_zero_tokens() {
 /// are many": 60 files in four dirs is a handful of calls, never 60.
 #[test]
 fn the_model_sees_listings_never_contents_and_never_every_file() {
-	let box_ = Spawn::new("blind_filing", "funnel").start();
+	let stub = stub_upstream(file_judgment());
+	let box_ = blind_box(
+		"funnel",
+		Some((&stub, 64)),
+		&[
+			("DERIVE_SECS", "2".into()),
+			// Below the default: the cap is a knob, the household's word
+			("LISTING_CAP", "20".into()),
+		],
+	);
 	let cookie = node::super_cookie(&box_);
 
 	let mut corpus = ambiguous_corpus(3, 10);
@@ -1276,20 +1198,15 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 	}
 	ingest(&box_, &cookie, "oldbox", &corpus);
 
-	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&box_, &stub, 64);
-	// Below the default: the cap is a knob, the household's word
-	env.push(("LISTING_CAP", "20".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 60);
-	wait_pass(&l, &cookie);
+	wait_uniques(&box_, &cookie, 60);
+	wait_pass(&box_, &cookie);
 	settled_with(&stub, Duration::from_millis(600));
 
 	let calls = stub.calls();
 	assert!(
 		!calls.is_empty(),
 		"four ambiguous dirs and a configured big box means at least one judgment\n{}",
-		llog(&l)
+		box_.output()
 	);
 	assert!(
 		calls.len() <= 6,
@@ -1344,32 +1261,31 @@ fn the_model_sees_listings_never_contents_and_never_every_file() {
 /// to what the asker's own token can read."
 #[test]
 fn answers_are_scoped_to_the_askers_token() {
-	let box_ = Spawn::new("blind_filing", "scoping").start();
+	let box_ = blind_box("scoping", None, &[("DERIVE_SECS", "3".into())]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &dated_corpus());
 	node::new_member(&box_, &cookie, "mary12", "mary12");
 	let mary = node::login(&box_, "mary12", "mary12");
 
-	let l = librarian(&box_, &[("SWEEP_SECS", "3".into())]);
-	wait_uniques(&l, &cookie, 3);
-	wait_pass(&l, &cookie);
+	wait_uniques(&box_, &cookie, 3);
+	wait_pass(&box_, &cookie);
 
 	// Positive control: the owner sees a populated household (the
 	// deterministic floor — by-date — needs no model at all).
-	let johns = facet_counts(&l, &cookie);
+	let johns = facet_counts(&box_, &cookie);
 	assert!(
 		johns.values().any(|c| *c > 0),
 		"the owner's facets should be populated (positive control): {johns:?}"
 	);
 
 	// Mary owns none of it: her facets are empty …
-	let marys = facet_counts(&l, &mary);
+	let marys = facet_counts(&box_, &mary);
 	assert!(
 		marys.values().all(|c| *c == 0),
 		"facet answers join hash → entries the ASKER owns before anything leaves lanli \
 		 (docs/lanli.md, scoping invariant); mary sees: {marys:?}"
 	);
-	let mary_dates = ws_view(&l, &mary, "facets/date");
+	let mary_dates = ws_view(&box_, &mary, "facets/date");
 	let mary_dirs = mary_dates
 		.get("dirs")
 		.and_then(Value::as_array)
@@ -1383,8 +1299,8 @@ fn answers_are_scoped_to_the_askers_token() {
 	// The side channel the doc names: to mary, a facet key that exists only
 	// in john's estate must be INDISTINGUISHABLE from one that exists in
 	// nobody's — an Ok/Err (or empty/err) difference is existence leaking.
-	let johns_year = ws_view_result(&l, &mary, "facets/date/2019");
-	let nobodys_year = ws_view_result(&l, &mary, "facets/date/1999");
+	let johns_year = ws_view_result(&box_, &mary, "facets/date/2019");
+	let nobodys_year = ws_view_result(&box_, &mary, "facets/date/1999");
 	let shape = |r: &Result<Value, Value>| match r {
 		Ok(v) => format!(
 			"ok dirs={} files={}",
@@ -1408,48 +1324,45 @@ fn answers_are_scoped_to_the_askers_token() {
 /// reply is not re-asked every sweep.
 #[test]
 fn a_malformed_reply_is_a_refusal_never_a_label() {
-	let box_ = Spawn::new("blind_filing", "refusal").start();
+	let stub = stub_upstream("I really cannot say, sorry.");
+	let box_ = blind_box("refusal", Some((&stub, 64)), &[("DERIVE_SECS", "3".into())]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));
 
-	let stub = stub_upstream("I really cannot say, sorry.");
-	let mut env = judging(&box_, &stub, 64);
-	env.push(("SWEEP_SECS", "3".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 6);
+	wait_uniques(&box_, &cookie, 6);
 
 	let ok = node::until(WAIT, || stub.judged() >= 2);
 	assert!(
 		ok,
 		"two ambiguous dirs should each be asked once; judged {}\n{}",
 		stub.judged(),
-		llog(&l)
+		box_.output()
 	);
 
 	// The refusal is visible in the meter.
 	let ok = node::until(WAIT, || {
-		find_key(&stats(&l, &cookie), "judge_refusals").and_then(Value::as_u64) >= Some(1)
+		find_key(&stats(&box_, &cookie), "judge_refusals").and_then(Value::as_u64) >= Some(1)
 	});
 	assert!(
 		ok,
 		"refusals are metered and visible in status (last_pass.judge_refusals); stats: {}\n{}",
-		stats(&l, &cookie),
-		llog(&l)
+		stats(&box_, &cookie),
+		box_.output()
 	);
 
 	// Cached: sweeps keep coming, the same bad question is not re-asked.
 	let asked = settled(&stub);
-	wait_more_sweeps(&l, &cookie, 2);
+	wait_more_sweeps(&box_, &cookie, 2);
 	assert_eq!(
 		stub.judged(),
 		asked,
 		"a refusal stays cached — one bad reply must not be re-asked every sweep; asked again:\n{:?}\n{}",
 		heads(&stub.chats()[asked.min(stub.judged())..], 300),
-		llog(&l)
+		box_.output()
 	);
 
 	// Never a made-up label: the model's prose appears in no facet.
-	let snapshot = facet_snapshot(&l, &cookie).to_string();
+	let snapshot = facet_snapshot(&box_, &cookie).to_string();
 	assert!(
 		!snapshot.to_ascii_lowercase().contains("cannot"),
 		"a malformed reply must never become a label; facets: {snapshot}"
@@ -1462,7 +1375,7 @@ fn a_malformed_reply_is_a_refusal_never_a_label() {
 /// by-date, never two, and re-derivation diffs in rather than appending.
 #[test]
 fn the_same_content_at_two_hosts_is_one_facet_leaf() {
-	let box_ = Spawn::new("blind_filing", "two_hosts").start();
+	let box_ = blind_box("two_hosts", None, &[("DERIVE_SECS", "3".into())]);
 	let cookie = node::super_cookie(&box_);
 	let body = format!("{SENTINEL} one photo, two laptops");
 	let b3 = blake3::hash(body.as_bytes()).to_hex().to_string();
@@ -1477,21 +1390,20 @@ fn the_same_content_at_two_hosts_is_one_facet_leaf() {
 		TS_2021_03_02,
 	)]);
 
-	let l = librarian(&box_, &[("SWEEP_SECS", "3".into())]);
-	wait_uniques(&l, &cookie, 1);
-	wait_pass(&l, &cookie);
+	wait_uniques(&box_, &cookie, 1);
+	wait_pass(&box_, &cookie);
 	let ok = node::until(WAIT, || {
-		facet_leaf_b3s(&l, &cookie, "date/2019/07").contains(&b3)
+		facet_leaf_b3s(&box_, &cookie, "date/2019/07").contains(&b3)
 	});
 	assert!(
 		ok,
 		"the name-dated photo should land on by-date with zero model calls \
 		 (docs/lanli.md, the floor); facets: {}\n{}",
-		facet_snapshot(&l, &cookie),
-		llog(&l)
+		facet_snapshot(&box_, &cookie),
+		box_.output()
 	);
 
-	let leaves = facet_leaf_b3s(&l, &cookie, "date/2019/07");
+	let leaves = facet_leaf_b3s(&box_, &cookie, "date/2019/07");
 	assert_eq!(
 		leaves.iter().filter(|leaf| **leaf == b3).count(),
 		1,
@@ -1499,8 +1411,8 @@ fn the_same_content_at_two_hosts_is_one_facet_leaf() {
 	);
 
 	// And across sweeps, it never lands twice.
-	wait_more_sweeps(&l, &cookie, 2);
-	let again = facet_leaf_b3s(&l, &cookie, "date/2019/07");
+	wait_more_sweeps(&box_, &cookie, 2);
+	let again = facet_leaf_b3s(&box_, &cookie, "date/2019/07");
 	assert_eq!(
 		again.iter().filter(|leaf| **leaf == b3).count(),
 		1,
@@ -1516,16 +1428,13 @@ fn the_same_content_at_two_hosts_is_one_facet_leaf() {
 /// even to ask whether it's awake.
 #[test]
 fn a_budget_of_zero_means_zero_calls() {
-	let box_ = Spawn::new("blind_filing", "budget_zero").start();
+	let stub = stub_upstream(file_judgment());
+	let box_ = blind_box("budget_zero", Some((&stub, 0)), &[("DERIVE_SECS", "3".into())]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));
 
-	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&box_, &stub, 0);
-	env.push(("SWEEP_SECS", "3".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 6);
-	wait_more_sweeps(&l, &cookie, 2);
+	wait_uniques(&box_, &cookie, 6);
+	wait_more_sweeps(&box_, &cookie, 2);
 
 	assert_eq!(
 		stub.judged(),
@@ -1537,7 +1446,7 @@ fn a_budget_of_zero_means_zero_calls() {
 			.iter()
 			.map(|(p, _)| p.clone())
 			.collect::<Vec<_>>(),
-		llog(&l)
+		box_.output()
 	);
 	assert_eq!(
 		stub.count(),
@@ -1549,11 +1458,11 @@ fn a_budget_of_zero_means_zero_calls() {
 			.iter()
 			.map(|(p, _)| p.clone())
 			.collect::<Vec<_>>(),
-		llog(&l)
+		box_.output()
 	);
 
-	// …and the deterministic librarian still answers (the corollary).
-	let counts = facet_counts(&l, &cookie);
+	// …and the deterministic floor still answers (the corollary).
+	let counts = facet_counts(&box_, &cookie);
 	assert!(
 		counts.values().any(|c| *c > 0),
 		"with the model budgeted to nothing the deterministic facets still work: {counts:?}"
@@ -1568,7 +1477,11 @@ fn a_budget_of_zero_means_zero_calls() {
 /// other order would pick.
 #[test]
 fn a_nudged_group_is_judged_first() {
-	let box_ = Spawn::new("blind_filing", "nudge").start();
+	let stub = stub_upstream(file_judgment());
+	// The cadence stays long (`blind_box`'s default): the boot round runs
+	// before the ingest and sees nothing, one round is explicitly asked for
+	// below, and after that only the nudge moves the loop.
+	let box_ = blind_box("nudge", Some((&stub, 1)), &[]);
 	let cookie = node::super_cookie(&box_);
 
 	// Six big ambiguous dirs and one small one.
@@ -1598,21 +1511,19 @@ fn a_nudged_group_is_judged_first() {
 	}
 	ingest(&box_, &cookie, "oldbox", &corpus);
 
-	let stub = stub_upstream(file_judgment());
-	// SWEEP_SECS long: the boot passes run, then only nudges move it.
-	let l = librarian(&box_, &judging(&box_, &stub, 1));
-	wait_uniques(&l, &cookie, 75);
-	wait_pass(&l, &cookie);
+	// Ask for the one round this cell counts — a drop is not a nudge.
+	derive(&box_, &cookie);
+	wait_uniques(&box_, &cookie, 75);
+	wait_pass(&box_, &cookie);
 	let before = settled(&stub);
 
 	// tiny's OWN judgment: its members named, the big dirs' not.
 	let tiny_own = |b: &str| b.contains("thing0") && !b.contains("item00");
 
-	// Nobody touched tiny: the boot's passes spent their 1 each elsewhere.
+	// Nobody touched tiny: the one asked round spent its 1 elsewhere.
 	assert!(
 		(1..8).contains(&before),
-		"budget 1 per pass and a handful of boot passes: a few judgments, not all eight groups; \
-		 saw {before}:\n{:?}",
+		"budget 1 per round: a few judgments, not all eight groups; saw {before}:\n{:?}",
 		groups_judged(&stub)
 	);
 	assert!(
@@ -1622,11 +1533,11 @@ fn a_nudged_group_is_judged_first() {
 	);
 
 	// A human opens the tiny dir: it must be judged next — the nudged
-	// group goes to the FRONT of the queue. One pass may already be in
-	// flight when the nudge lands (the wire dribbles pings; a pass takes
-	// the nudge queue as it starts), so at most ONE judgment may slip in
-	// ahead — a harness reality like the boot's two passes, not a promise.
-	ws_nudge(&l, &cookie, Some(j!({ "path": "hosts/oldbox/disk/tiny" })));
+	// group goes to the FRONT of the queue. One round may already be in
+	// flight when the nudge lands (the loop takes the nudge queue as it
+	// starts), so at most ONE judgment may slip in ahead — a harness
+	// reality, not a promise.
+	ws_nudge(&box_, &cookie, Some(j!({ "path": "hosts/oldbox/disk/tiny" })));
 	let ok = node::until(WAIT, || {
 		stub.chats().iter().skip(before).any(|b| tiny_own(b))
 	});
@@ -1635,7 +1546,7 @@ fn a_nudged_group_is_judged_first() {
 		"a nudge brings a pass and the nudged group is judged — the door is fire-and-forget \
 		 but not fire-and-nothing (docs/lanli.md, the nudge re-judges); judged: {:?}\n{}",
 		groups_judged(&stub),
-		llog(&l)
+		box_.output()
 	);
 	let since: Vec<String> = stub.chats().into_iter().skip(before).collect();
 	let place = since.iter().position(|b| tiny_own(b)).unwrap();
@@ -1653,7 +1564,7 @@ fn a_nudged_group_is_judged_first() {
 /// as a leaf in BOTH facets — overlapping facets are views, not moves.
 #[test]
 fn facet_edges_overlap_and_emptiness_answer_honestly() {
-	let box_ = Spawn::new("blind_filing", "facet_edges").start();
+	let box_ = blind_box("facet_edges", None, &[("DERIVE_SECS", "2".into())]);
 	let cookie = node::super_cookie(&box_);
 	let body = format!("{SENTINEL} a dated photo");
 	let b3 = blake3::hash(body.as_bytes()).to_hex().to_string();
@@ -1663,23 +1574,22 @@ fn facet_edges_overlap_and_emptiness_answer_honestly() {
 		TS_2022_01_01,
 	)]);
 
-	let l = librarian(&box_, &[]);
-	wait_uniques(&l, &cookie, 1);
+	wait_uniques(&box_, &cookie, 1);
 
 	// Overlap: the same content is a leaf under by-date AND under by-kind.
-	let in_date = facet_leaf_b3s(&l, &cookie, "date").contains(&b3);
-	let in_kind = facet_leaf_b3s(&l, &cookie, "kind").contains(&b3);
+	let in_date = facet_leaf_b3s(&box_, &cookie, "date").contains(&b3);
+	let in_kind = facet_leaf_b3s(&box_, &cookie, "kind").contains(&b3);
 	assert!(
 		in_date && in_kind,
 		"organization renders as directories without BEING directories — one content appears in \
 		 every facet its facts earn (docs/lanli.md, Facets); in date: {in_date}, in kind: {in_kind}\n{}",
-		llog(&l)
+		box_.output()
 	);
 
 	// Emptiness: a key nothing matches never fabricates leaves. (The doc
 	// promises the view shape for keys that exist; a missing key may err —
 	// ENOENT is honest — so the assertion is only "nothing made up".)
-	let empty = ws_view_result(&l, &cookie, "facets/date/1999");
+	let empty = ws_view_result(&box_, &cookie, "facets/date/1999");
 	if let Ok(view) = &empty {
 		let files = view
 			.get("files")
@@ -1704,7 +1614,14 @@ fn facet_edges_overlap_and_emptiness_answer_honestly() {
 /// model" means now, `common::models::ask`.)
 #[test]
 fn a_small_model_alone_never_judges() {
-	let box_ = Spawn::new("blind_filing", "small_only").start();
+	let box_ = blind_box(
+		"small_only",
+		None,
+		&[
+			("DERIVE_SECS", "3".into()),
+			("JUDGMENTS_PER_TASK", "8".into()),
+		],
+	);
 	let cookie = node::super_cookie(&box_);
 	let mut corpus = ambiguous_corpus(2, 3);
 	corpus.push(file(
@@ -1717,17 +1634,15 @@ fn a_small_model_alone_never_judges() {
 	let stub = stub_upstream(file_judgment());
 	// The quick row is real, and answers the reads; the judge job is bound
 	// to nothing, so whatever the budget says there is no one to judge with.
+	// The Models list is read fresh every round, so writing it after boot is
+	// the same keeper's act as writing it before.
 	let url = format!("http://127.0.0.1:{}", stub.port);
 	node::models(&box_.dir, &[("models.quick", "blind-small", &url)]);
-	let l = librarian(&box_, &[
-		("JUDGE_BUDGET", "8".into()),
-		("SWEEP_SECS", "3".into()),
-	]);
-	wait_uniques(&l, &cookie, 7);
-	wait_pass(&l, &cookie);
-	wait_more_sweeps(&l, &cookie, 2);
+	wait_uniques(&box_, &cookie, 7);
+	wait_pass(&box_, &cookie);
+	wait_more_sweeps(&box_, &cookie, 2);
 
-	let pass = last_pass(&l, &cookie);
+	let pass = last_pass(&box_, &cookie);
 	assert_eq!(
 		pass.get("judge_calls").and_then(Value::as_u64),
 		Some(0),
@@ -1757,17 +1672,14 @@ fn a_small_model_alone_never_judges() {
 /// every other cell in this file.)
 #[test]
 fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
-	let box_ = Spawn::new("blind_filing", "nudge_rereads").start();
+	let stub = stub_upstream(file_judgment());
+	let box_ = blind_box("nudge_rereads", Some((&stub, 64)), &[("DERIVE_SECS", "1".into())]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 30));
 
-	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&box_, &stub, 64);
-	env.push(("SWEEP_SECS", "1".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 30);
+	wait_uniques(&box_, &cookie, 30);
 	let ok = node::until(WAIT, || stub.chats().iter().any(|b| b.contains("aa.dat")));
-	assert!(ok, "misc-a is judged (positive control)\n{}", llog(&l));
+	assert!(ok, "misc-a is judged (positive control)\n{}", box_.output());
 	let asked = settled_with(&stub, Duration::from_millis(600));
 
 	// One more file: under the growth rule, the standing judgment covers
@@ -1777,20 +1689,20 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 		&format!("{SENTINEL} one more"),
 		TS_2021_03_02,
 	)]);
-	wait_uniques(&l, &cookie, 31);
-	wait_more_sweeps(&l, &cookie, 2);
+	wait_uniques(&box_, &cookie, 31);
+	wait_more_sweeps(&box_, &cookie, 2);
 	assert_eq!(
 		stub.judged(),
 		asked,
 		"one new file is covered by the standing judgment (docs/lanli.md, Judgment); judged: {:?}\n{}",
 		groups_judged(&stub),
-		llog(&l)
+		box_.output()
 	);
 
 	// A person looks at it: the nudge steps around the rule and re-reads
 	// the group as it stands — the changed listing costs one call.
 	ws_nudge(
-		&l,
+		&box_,
 		&cookie,
 		Some(j!({ "path": "hosts/oldbox/disk/misc-a" })),
 	);
@@ -1800,7 +1712,7 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 		"a nudge re-reads a standing group (docs/lanli.md, Judgment: 'A nudge steps around the \
 		 rule and re-reads the group as it stands'); still {asked} judgments; judged: {:?}\n{}",
 		groups_judged(&stub),
-		llog(&l)
+		box_.output()
 	);
 	let rejudged: Vec<String> = stub.chats().into_iter().skip(asked).collect();
 	assert!(
@@ -1812,18 +1724,18 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 
 	// Nudged again with nothing changed: the cache is by input — free.
 	ws_nudge(
-		&l,
+		&box_,
 		&cookie,
 		Some(j!({ "path": "hosts/oldbox/disk/misc-a" })),
 	);
-	wait_more_sweeps(&l, &cookie, 1);
+	wait_more_sweeps(&box_, &cookie, 1);
 	assert_eq!(
 		stub.judged(),
 		spent,
 		"an unchanged group answers free — the cache is by input (docs/lanli.md, Judgment); \
 		 judged since:\n{:?}\n{}",
 		heads(&stub.chats()[spent.min(stub.judged())..], 400),
-		llog(&l)
+		box_.output()
 	);
 }
 
@@ -1833,17 +1745,14 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 /// seam 2's gate: "a new file in a described directory spends nothing".
 #[test]
 fn a_new_file_in_a_judged_directory_spends_nothing() {
-	let box_ = Spawn::new("blind_filing", "standing").start();
+	let stub = stub_upstream(file_judgment());
+	let box_ = blind_box("standing", Some((&stub, 64)), &[("DERIVE_SECS", "1".into())]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 30));
 
-	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&box_, &stub, 64);
-	env.push(("SWEEP_SECS", "1".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 30);
+	wait_uniques(&box_, &cookie, 30);
 	let ok = node::until(WAIT, || stub.chats().iter().any(|b| b.contains("aa.dat")));
-	assert!(ok, "misc-a is judged (positive control)\n{}", llog(&l));
+	assert!(ok, "misc-a is judged (positive control)\n{}", box_.output());
 	let spent = settled_with(&stub, Duration::from_millis(600));
 
 	// One more file: covered by the standing judgment, nothing spent.
@@ -1852,17 +1761,17 @@ fn a_new_file_in_a_judged_directory_spends_nothing() {
 		&format!("{SENTINEL} one more"),
 		TS_2021_03_02,
 	)]);
-	wait_uniques(&l, &cookie, 31);
-	wait_more_sweeps(&l, &cookie, 2);
+	wait_uniques(&box_, &cookie, 31);
+	wait_more_sweeps(&box_, &cookie, 2);
 	assert_eq!(
 		stub.judged(),
 		spent,
 		"a new file in a judged directory spends nothing — the standing judgment covers it \
 		 (docs/lanli.md, Judgment); judged since:\n{:?}\n{}",
 		heads(&stub.chats()[spent.min(stub.judged())..], 400),
-		llog(&l)
+		box_.output()
 	);
-	let covered = facet_leaf_b3s(&l, &cookie, "label/blind/stub-label").len();
+	let covered = facet_leaf_b3s(&box_, &cookie, "label/blind/stub-label").len();
 	assert!(
 		covered >= 31,
 		"the standing label describes the newcomer too — the facet covers all 31: {covered}"
@@ -1879,14 +1788,14 @@ fn a_new_file_in_a_judged_directory_spends_nothing() {
 		})
 		.collect();
 	ingest(&box_, &cookie, "oldbox", &more);
-	wait_uniques(&l, &cookie, 41);
+	wait_uniques(&box_, &cookie, 41);
 	let ok = node::until(WAIT, || stub.judged() > spent);
 	assert!(
 		ok,
 		"ten new files since the judgment re-judge the group (docs/lanli.md, Judgment); the stub \
 		 still saw {spent} judgments; judged: {:?}\n{}",
 		groups_judged(&stub),
-		llog(&l)
+		box_.output()
 	);
 }
 
@@ -1897,7 +1806,23 @@ fn a_new_file_in_a_judged_directory_spends_nothing() {
 /// judgment ever sees all three as one pile.
 #[test]
 fn a_stampless_drop_a_minute_apart_is_two_groups() {
-	let box_ = Spawn::new("blind_filing", "chain").start();
+	let stub = stub_upstream(file_judgment());
+	let box_ = blind_box(
+		"chain",
+		Some((&stub, 8)),
+		&[
+			("DERIVE_SECS", "3".into()),
+			("GROUP_GAP_SECS", "2".into()),
+			// `drop_one` posts real bytes through kurji's own drop door, so
+			// its mtime is kurji's own probe time (now) — not `picture`'s
+			// `mtime_secs` argument, which only reaches the synthetic
+			// `ingest()` path. Zero the watch-discipline window
+			// (`docs/kurji.md`, seam 7) so this test stays about chain
+			// grouping, not settling; that gate has its own coverage in
+			// `pass.rs`'s unit tests.
+			("SETTLE_SECS", "0".into()),
+		],
+	);
 	let cookie = node::super_cookie(&box_);
 
 	// The gap shrunk to 2 s so the minute fits a test.
@@ -1909,20 +1834,8 @@ fn a_stampless_drop_a_minute_apart_is_two_groups() {
 	std::thread::sleep(Duration::from_millis(3500));
 	drop_one(&box_, &cookie, "pic-c.jpg", &c.bytes, None);
 
-	let stub = stub_upstream(file_judgment());
-	let mut env = judging(&box_, &stub, 8);
-	env.push(("SWEEP_SECS", "3".into()));
-	env.push(("GROUP_GAP_SECS", "2".into()));
-	// `drop_one` posts real bytes through kurji's own drop door, so its
-	// mtime is kurji's own probe time (now) — not `picture`'s `mtime_secs`
-	// argument, which only reaches the synthetic `ingest()` path. Zero the
-	// watch-discipline window (`docs/kurji.md`, seam 7) so this test stays
-	// about chain grouping, not settling; that gate has its own coverage
-	// in `pass.rs`'s unit tests.
-	env.push(("LANLI_SETTLE_SECS", "0".into()));
-	let l = librarian(&box_, &env);
-	wait_uniques(&l, &cookie, 3);
-	wait_pass(&l, &cookie);
+	wait_uniques(&box_, &cookie, 3);
+	wait_pass(&box_, &cookie);
 
 	let pics = ["pic-a.jpg", "pic-b.jpg", "pic-c.jpg"];
 	let piles = |stub: &Stub| -> Vec<Vec<&str>> {
@@ -1935,7 +1848,7 @@ fn a_stampless_drop_a_minute_apart_is_two_groups() {
 		stub.judged(),
 		piles(&stub),
 		groups_judged(&stub),
-		llog(&l)
+		box_.output()
 	);
 	settled(&stub);
 

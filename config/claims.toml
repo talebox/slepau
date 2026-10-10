@@ -113,7 +113,6 @@ resting = "none"
 sentence = "A service account's bread and butter. On a person these are rare — a grant opens one door and nothing else."
 options = [
 	{ name = "status:read", sentence = "Sees the safety screen." },
-	{ name = "lanli:read", sentence = "Reads the librarian's facts." },
 ]
 
 # ── theirs ──────────────────────────────────────────────────────────────────

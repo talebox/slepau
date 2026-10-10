@@ -130,21 +130,16 @@ def stack_family [
 # to one list (docs/dedup_2026-08-30.md 2.8). The universe the one binary
 # carries is a different thing: routes.toml's `node` marker (`node_slepau`).
 #
-# lanli is deliberately **not** here, though `[front]` routes `/lanli/*` on
-# every box: it is `optional = true` in routes.toml, and the 502 a box
-# without it answers is documented as the honest one ("not here") — every
-# caller already degrades to it. `test e2e` and `test app` never dial the
-# librarian, so a default that carried it would make those lanes heavier (a
-# build and a process they pay for and never use) and would quietly change
-# the box they describe. A lane that *does* dial it asks, once, with
-# `--services` — the pixels lane does (`web/e2e/pixels/`).
+# lanli is not here because it is not a service at all any more
+# (`docs/lanli_plan.md` §5.3): the loop is a kurji task, its routes are
+# kurji's and `config/routes.toml` has no lanli row to raise.
 const STACK_SERVICES = [auth chunk kurji]
 
 # What `--services` may name: the slepau this per-service stack knows how to
 # raise, env and all. The rest of routes.toml's table is still reachable —
 # `--one-binary` raises the whole family in one process — but the per-service
 # road has no env wired for vreji's records yet.
-const STACK_RAISABLE = [auth chunk kurji lanli tavla]
+const STACK_RAISABLE = [auth chunk kurji tavla]
 
 # The per-service set for one `stack up`: the lane's own trio unless
 # `--services` names its own. Validated here, so a typo (or a service this
@@ -156,7 +151,7 @@ export def stack_names [services: string]: nothing -> list<string> {
 		$services | split row "," | each {|s| $s | str trim } | where {|s| $s != "" }
 	)
 	if ($names | is-empty) {
-		error make {msg: "--services named nothing: it wants a comma-separated list, e.g. auth,chunk,kurji,lanli"}
+		error make {msg: "--services named nothing: it wants a comma-separated list, e.g. auth,chunk,kurji"}
 	}
 	let unknown = ($names | where {|n| $n not-in $STACK_RAISABLE })
 	if not ($unknown | is-empty) {
@@ -503,14 +498,11 @@ export def "stack up" [
 	} else {
 		for name in $names {
 			# Per-service extras, the one thing no `{NAME}_{VAR}` convention can
-			# guess: the librarian's address. The per-service lane has no `*_URL`
-			# table (`node_service_env` is the one binary's), and a lanli with no
-			# `KURJI_URL` idles ("no facts to read") instead of erroring: the
-			# island would still be empty and nothing would say why. A tavla with
+			# guess: where kurji is. The per-service lane has no `*_URL`
+			# table (`node_service_env` is the one binary's), and a tavla with
 			# no address for kurji cannot hand it the conversations' media
 			# references (`claims.rs`).
 			let extra = match $name {
-				"lanli" => { {KURJI_URL: $"http://localhost:($ports.kurji)"} }
 				"tavla" => { {KURJI_URL: $"http://localhost:($ports.kurji)"} }
 				_ => { {} }
 			}
@@ -621,7 +613,7 @@ export def "stack down" [--dir: string] {
 	print "[stack] cleaning up…"
 	# **What the lane raised, not a list we hope matches.** `--one-binary` and
 	# `--services` both change the set, and a `down` that killed a fixed trio
-	# would leave a lanli holding its port (a later `up` then refuses to
+	# would leave a box holding its port (a later `up` then refuses to
 	# start): the lane's own logs directory is the register — every service
 	# writes `<logs>/<name>.pid` on the way up. nginx goes last, after the
 	# boxes it fronts, so nothing answers a door that is already closed.

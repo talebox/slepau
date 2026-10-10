@@ -1,8 +1,9 @@
 //! The listen — the librarian's ears (`docs/lanli.md`, "The look, told
 //! facts and search"): every audio file, and every video's soundtrack,
-//! sent once to a transcriber as the first minute media renders for it
-//! (`/librarian/hear/{b3}?secs=…`, the same service gate as the thumb),
-//! for its words. A song comes back as its lyrics, a hearing as its
+//! sent once to a transcriber as the first minute the box renders for it
+//! (a 16 kHz mono WAV, read in process since stage 3 — the
+//! `/librarian/hear/{b3}?secs=…` door retired with the listener), for its
+//! words. A song comes back as its lyrics, a hearing as its
 //! opening lines — the one evidence that tells two tracks with strange
 //! names apart before anyone plays them.
 //!
@@ -14,7 +15,7 @@
 //!   the key names the capability, never the row behind it: which row
 //!   answers `models.hear` today is a mutable binding, and a swap must
 //!   not re-key the house.
-//! - **budgeted** — `librarian.listens_per_sweep` listens per
+//! - **budgeted** — `kurji.hearings_per_task` listens per
 //!   sweep, spoken-about first, the gallery before the attic, newest
 //!   first; metered as `lanli_hear`.
 //! - **refusals are named** — nothing to hear ([`NO_SOUND`]: the door

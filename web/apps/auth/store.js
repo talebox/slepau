@@ -224,8 +224,8 @@ export const SPANS = [
  */
 export const KNOB_PRESETS = {
 	"signin.lasts": LOGIN_AGES,
-	// **A chat's budget is in tokens, not in sweeps.** The count ladder above is
-	// what a librarian's per-sweep budget wants; a tap of `64` here would wall
+	// **A chat's budget is in tokens, not in tasks.** The count ladder above is
+	// what a librarian's per-task budget wants; a tap of `64` here would wall
 	// every chat at 64 tokens, so this knob asks for its own.
 	"assistant.context": [
 		[0, "no wall"],
@@ -233,7 +233,7 @@ export const KNOB_PRESETS = {
 		[32_000, "32k"],
 		[150_000, "150k"],
 	],
-	"librarian.sweep_every": [
+	"kurji.derive_every": [
 		[60, "1m"],
 		[60 * 5, "5m"],
 		[60 * 15, "15m"],

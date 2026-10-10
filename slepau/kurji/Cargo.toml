@@ -34,6 +34,11 @@ axum-extra.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# **The loop's model calls** (`docs/lanli_plan.md` §5.3): the pass talks
+# HTTP to the household's own servers — whisper.cpp, the llama rows — and
+# nothing else. Every byte the loop reads (a thumb, an excerpt, a head) is
+# read in-process; a fetch of our own has no door and no client.
+reqwest.workspace = true
 log.workspace = true
 env_logger.workspace = true
 hyper.workspace = true

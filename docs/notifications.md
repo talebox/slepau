@@ -63,7 +63,7 @@ seed: a device that has never met a room announces it like any other
 
 One row is **withdrawn**, not quiet: *a question from the librarian* — the
 settled design (`docs/kurji.md`, `docs/lanli.md`) refuses questions outright, and
-the librarian's whole voice is one settle line per arrival off `GET /lanli/stats`.
+the librarian's whole voice is one settle line per arrival off `GET /kurji/librarian`.
 Its pings stay unaddressed cache nudges.
 
 **Restore drill due**: the bin writes the `node_drill` record at the end of a

@@ -4,13 +4,14 @@
  *
  * **The reads are kurji's since `docs/lanli_plan.md` §5.2** — `/about`,
  * `/members`, `/colours`, `/kurji/search`, `/kurji/vocabulary`, the marks —
- * and kurji carries no per-IP governor of its own, so the bucket below is
- * this side's own politeness for them. The numbers are lanli's, still
- * true of the doors that stayed: lanli answers one view per 5 s with a
- * burst of 30 (`slepau/lanli/src/serve.rs`,
- * the relaxed tier; `RATE_LIMIT_FACTOR` scales both) — and **every** view of
- * the service draws on that one per-IP bucket: `/about` from a walk,
- * `/members` from a typed word, `/colours` from the rail's tones, `/stats`
+ * and the model doors (`/kurji/when`, `/kurji/correct`, `/kurji/librarian`)
+ * are kurji's too since §5.3. kurji carries no per-IP governor of its own,
+ * so the bucket below is this side's own politeness; its numbers are
+ * lanli's, kept from the listener stage 3 deleted: lanli answered one view
+ * per 5 s with a burst of 30 (`slepau/lanli/src/serve.rs`,
+ * the relaxed tier; `RATE_LIMIT_FACTOR` scaled both) — and **every** view of
+ * that service drew on the one per-IP bucket: `/about` from a walk,
+ * `/members` from a typed word, `/colours` from the rail's tones, `/librarian`
  * behind the busy line, `/told`, the vocabulary. A client that keeps
  * asking into an empty bucket is how a few presses of → became 240 asks
  * with 122 refusals (nginx log, 2026-09-21), and how the poll behind the
@@ -27,30 +28,31 @@
  *
  * **The poll yields to every other ask** (2026-09-23, FEEL-9). The filing
  * poll is the one asker here that is a *courtesy*: the room paints without
- * it, and its answer is a line, not a picture. The door refills one view
- * every five seconds (`serve.rs:168` — `governor(5, 30)`, the relaxed
- * tier), so a poll that asks inside that window spends the token a typed
- * word — or a walk's `/about` — is about to need: the owner's log holds
- * 231 refusals on `/lanli/stats` alone, and the audit's incident is a
+ * it, and its answer is a line, not a picture. The door stage 3 deleted
+ * refilled one view every five seconds (`slepau/lanli/src/serve.rs:168` —
+ * `governor(5, 30)`, the relaxed tier), so a poll that asks inside that
+ * window spends the token a typed word — or a walk's `/about` — is about
+ * to need: the owner's log holds
+ * 231 refusals on `/kurji/librarian` alone, and the audit's incident is a
  * walk's ask refused 8 s after a typed one. `Bucket.spend` is the beat,
  * `may_poll` reads it (`POLL_YIELD_MS`).
  *
  * Pure, and one module on purpose: `Details.svelte`'s walks,
  * `Index.svelte`'s poll, `snapshot.js`'s typed words and `anchors.js`'s
- * rail tones share the singleton, because the service's bucket is shared
- * too.
+ * rail tones share the singleton, because the old service's bucket was
+ * shared too.
  */
 
 /** A 429 with no hint still means "not now": the least this side waits. */
 export const REFUSED_FLOOR_MS = 1000
 
 /** How long after any ask the filing poll keeps still, in ms. The door
- * refills one view every five seconds (`slepau/lanli/src/serve.rs:168`,
- * `governor(5, 30)`), so a poll that asks inside that window is what
- * spends the token the person's hand is about to need. It is the poll's
- * floor and the poll's yield in one number: after any ask — its own
- * included — it waits this long, which is also what keeps its own retries
- * after a refusal from becoming the refusal (`lanli.test.js`). */
+ * stage 3 deleted refilled one view every five seconds
+ * (`slepau/lanli/src/serve.rs:168`, `governor(5, 30)`), so a poll that asks
+ * inside that window is what spends the token the person's hand is about
+ * to need. It is the poll's floor and the poll's yield in one number: after
+ * any ask — its own included — it waits this long, which is also what keeps
+ * its own retries after a refusal from becoming the refusal (`lanli.test.js`). */
 export const POLL_YIELD_MS = 5000
 
 /** The door's own hint, in ms — `retry-after`, else `x-ratelimit-after` */

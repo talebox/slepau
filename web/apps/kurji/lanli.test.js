@@ -97,8 +97,8 @@ test("a door that answers is asked; one that is simply gone is not a hold", asyn
 	assert.equal(await door("x"), "answer x")
 	assert.equal(b.open(), true)
 
-	const quiet = paced(b, () => Promise.reject("Couldn't reach /lanli/stats: gone"))
-	await rejects(quiet("y"), (e) => assert.equal(String(e), "Couldn't reach /lanli/stats: gone"))
+	const quiet = paced(b, () => Promise.reject("Couldn't reach /kurji/librarian: gone"))
+	await rejects(quiet("y"), (e) => assert.equal(String(e), "Couldn't reach /kurji/librarian: gone"))
 	assert.equal(b.open(), true)
 	assert.deepEqual(answered, ["x"])
 })
@@ -118,11 +118,12 @@ test("the busy line's poll yields to the lightbox and to a refusal", () => {
 	assert.equal(may_poll(b, false), true)
 })
 
-// FEEL-9 — the person's ask outranks the poll. The door refills one view
-// every 5 s (`serve.rs`'s relaxed tier), and a poll that asks inside that
-// window is what spends the token a typed word (or a walk) is about to
-// need: 231 refusals on `/lanli/stats` alone, and the audit's own log has
-// the walk's ask refused 8 s after a typed one.
+// FEEL-9 — the person's ask outranks the poll. The door stage 3 deleted
+// refilled one view every 5 s (`slepau/lanli/src/serve.rs`'s relaxed tier),
+// and a poll that asks inside that window is what spends the token a typed
+// word (or a walk) is about to need: 231 refusals on `/kurji/librarian`
+// alone, and the audit's own log has the walk's ask refused 8 s after a
+// typed one.
 
 test("an ask that leaves holds the poll off for the door's own window", () => {
 	let t = 0

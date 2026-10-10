@@ -693,7 +693,7 @@ fn local_ips() -> Vec<std::net::IpAddr> {
 /// This is the other half of `serve::Carried`: that is what the binary
 /// *builds* (its `#[cfg]`s, chosen by the crate's features), this is every
 /// name a build *could* build — and the two could disagree. A release found
-/// out how: `scripts/build.nu` carries lanli and progra, neither had a row
+/// out how: `scripts/build.nu` carried lanli and progra, neither had a row
 /// anywhere, and both fell back to `Conf`'s own defaults (one socket for
 /// five services) so a person who did exactly what the Run page said
 /// (`chmod +x talebox && ./talebox`) watched the founding ceremony succeed
@@ -712,7 +712,7 @@ fn local_ips() -> Vec<std::net::IpAddr> {
 /// [^order]: the order is `carried`'s — auth, chunk, kurji, tavla, vreji, then
 /// the optional four by the feature that carries them.
 const SERVICE_DEFAULTS: &[&str] = &[
-	"auth", "chunk", "kurji", "tavla", "vreji", "samn", "zarci", "lanli", "progra",
+	"auth", "chunk", "kurji", "tavla", "vreji", "samn", "zarci", "progra",
 ];
 
 /// **The table has to answer `serve::carried`** — every service this build

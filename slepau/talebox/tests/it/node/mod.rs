@@ -120,7 +120,6 @@ pub struct Ports {
 	pub kurji: u16,
 	pub tavla: u16,
 	pub vreji: u16,
-	pub lanli: u16,
 	pub progra: u16,
 	pub web: u16,
 }
@@ -133,7 +132,6 @@ impl Ports {
 			kurji: free_port(),
 			tavla: free_port(),
 			vreji: free_port(),
-			lanli: free_port(),
 			progra: free_port(),
 			web: free_port(),
 		}
@@ -163,11 +161,10 @@ impl Ports {
 /// the binary: point it at this run's folder so it doesn't accumulate next to
 /// the shared `target/debug/talebox` that every test shares.
 ///
-/// `LANLI_*`/`PROGRA_*` are here for the other lane: a box built with
-/// `--features lanli,progra` carries two more services, and without a socket
-/// apiece they would take `Conf`'s own `:4000` and `check_collisions` would
-/// refuse the boot. The bare lane reads none of them — which is exactly why
-/// nobody noticed.
+/// `PROGRA_*` is here for the other lane: a box built with `--features
+/// progra` carries one more service, and without a socket it would take
+/// `Conf`'s own `:4000` and `check_collisions` would refuse the boot. The
+/// bare lane reads it not at all — which is exactly why nobody noticed.
 ///
 /// `TALEBOX_FIRST_BOOT` defaults to "0" because every consumer skips the
 /// gate; [`Spawn::start`] overrides it when a ceremony is the point.
@@ -184,7 +181,6 @@ pub fn env_for(dir: &Path, ports: &Ports) -> Vec<(String, String)> {
 		("KURJI_SOCKET", s(ports.kurji)),
 		("TAVLA_SOCKET", s(ports.tavla)),
 		("VREJI_SOCKET", s(ports.vreji)),
-		("LANLI_SOCKET", s(ports.lanli)),
 		("PROGRA_SOCKET", s(ports.progra)),
 		("TALEBOX_WEB_SOCKET", s(ports.web)),
 		("TALEBOX_WEB_DIST", p("dist")),
@@ -526,7 +522,6 @@ impl Spawn {
 				kurji: node.ports.kurji,
 				tavla: node.ports.tavla,
 				vreji: node.ports.vreji,
-				lanli: node.ports.lanli,
 				progra: node.ports.progra,
 				web: node.ports.web,
 			},

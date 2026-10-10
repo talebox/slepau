@@ -1,9 +1,11 @@
 //! The look — the librarian's eyes (`docs/lanli.md`, "The look, told
 //! facts and search"): every photo shown once to the household's small
-//! multimodal model, as the JPEG thumb media renders for it
-//! (`/librarian/thumb/{b3}?max=…`, the same service gate as the byte
-//! lease), for a caption, tags, the people count, any readable text, a
-//! when-guess and what sort of picture it is.
+//! multimodal model, as the JPEG thumb the box renders for it (the
+//! `max=<px>_2&strict=1&type=image/jpeg` version key; read
+//! in process since stage 3 — the `/librarian/thumb/{b3}?max=…` door that
+//! used to hand it over retired with the listener), for a caption, tags,
+//! the people count, any readable text, a when-guess and what sort of
+//! picture it is.
 //!
 //! **Two contracts live here, and they are versioned apart.** A *look*
 //! is at a picture ([`LOOK_VERSION`]); a *read* is at a file's words —

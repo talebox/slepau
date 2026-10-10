@@ -60,7 +60,7 @@ fn dacru_child() {
 
 /// One `dacru ingest <dir>` in flight: a real child process, its output
 /// drained continuously like a [`Node`]'s. Shared with `lanli`, which
-/// ingests a fixture for the librarian to judge.
+/// ingests a fixture for the box's own loop to derive from.
 pub(crate) struct Dacru {
 	child: Child,
 	out: Arc<Mutex<String>>,

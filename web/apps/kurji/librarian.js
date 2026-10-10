@@ -165,7 +165,7 @@ export const when_of = (text) => {
  * season with a year, a year-month-day, a bare year — and chrono's casual
  * reading ("two weeks ago", "yesterday") for the rest. `{date, words}`, or
  * `null` when the sentence names no time the page can read; that's when
- * the librarian is asked (`POST /lanli/when`).
+ * the librarian is asked (`POST /kurji/when`).
  */
 export const when_in = (text) => {
 	const t = String(text ?? "").trim()
@@ -323,7 +323,7 @@ const count = (n) => Number(n ?? 0).toLocaleString()
  * door that answered without one, no baseline) or the difference isn't a
  * filing — nothing added, or a sweep pruned more than this run put back.
  *
- * `GET /lanli/stats`'s `facts` is `db.facts.len()`
+ * `GET /kurji/librarian`'s `facts` is `db.facts.len()`
  * (`slepau/lanli/src/db/data.rs`): the box's cumulative count of contents
  * the librarian holds facts for. Searchable means a facts row — search is
  * a token match over the name, the caption, tags, read text, labels and
@@ -400,9 +400,9 @@ export const ago = (secs) => {
  *   caller's own clock) — a sweep is not an ending; a count that stays put
  *   is. Without this the line would close on the first sweep of a folder
  *   still arriving, and a conversion's own pings would hold it open for as
- *   long as thumbs render — lanli's watcher sweeps on any stream text
- *   (`slepau/lanli/src/sweep.rs`, `watch_service`), so that would be the
- *   converter's clock again, one hop away.
+ *   long as thumbs render — the librarian's watcher sweeps on any stream
+ *   ping (`slepau/kurji/src/derive/sweep.rs`, `nudge`), so that would be the
+ *   converter's clock again.
  */
 const read_at = (stats, { now, since, moved = since }) => {
 	const sweep = stats?.last_sweep?.when
@@ -495,7 +495,7 @@ export class Filing {
 		this.since = this.since == null ? since : Math.min(this.since, since)
 		this.moved = Math.max(this.moved ?? 0, since)
 	}
-	/** Fold one `/lanli/stats` answer in: the line to say, or null. */
+	/** Fold one `/kurji/librarian` answer in: the line to say, or null. */
 	answer(stats, now) {
 		if (typeof stats?.facts === "number" && stats.facts !== this.seen) {
 			this.seen = stats.facts

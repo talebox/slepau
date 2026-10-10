@@ -1,70 +1,42 @@
-//! The wire, interim (`docs/lanli.md`, "The wire — how lanli hears"): a
-//! client socket on kurji's `/stream` reacting to resource pings, and a
-//! periodic full sweep besides. The self-healing shape is chunk's claims
-//! reconciler's: a burst of pings debounces into one pass, a failed pass
-//! retries, and the periodic sweep catches anything a lagged subscription
-//! dropped — correctness by construction, not by care.
+//! **The deterministic sweep, in process** (`docs/lanli_plan.md` §5.3):
+//! one pass derives every record's facts against the tree kurji already
+//! holds. It used to read both off kurji's librarian doors over loopback —
+//! the facts feed (`/facts`, hash-keyed record meta incl. probe + EXIF
+//! date) and the hosts tree (`/tree/…`, names, ancestors, mtimes) — under
+//! lanli's own service token; the loop lives here now, so the feed is
+//! `DB::facts_page` and the walk is `Tree::readdir`.
 //!
-//! What a sweep reads, all through kurji's librarian door (its service
-//! token, `lanli:read`): the facts feed (`/facts`, hash-keyed record meta
-//! incl. probe + EXIF date) and the hosts tree (`/tree/…`, names,
-//! ancestors, mtimes). What it never reads: a byte of content — the
-//! `blob_bytes` column in the stats is the promise made countable.
+//! What it still never reads: a byte of content — the `blob_bytes` column
+//! in the stats is the promise made countable. The bytes the model is
+//! shown belong to the semantic pass ([`super::bytes`]), not the sweep.
+//!
+//! The cadence and the debounce are [`super::service`]'s now; what is left
+//! here is the queue a nudge lands in ([`nudge`]) and one round's worth of
+//! work ([`sweep_once`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use common::{
 	knobs,
-	socket::ResourceSender,
 	utils::{LockRecover, LockedAtomic, get_secs},
-	vreji::log_node,
 };
 use lazy_static::lazy_static;
-use log::{info, warn};
+use log::warn;
 use serde::Deserialize;
 use smuni::rules;
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 
-use crate::{
-	db::{B3, DB, DirInfo, Facts, SweepStats, read_db, write_db},
-	kurji_url,
-	pass::{self, Nudges, PassEnv},
-};
+use crate::derive::pass::{self, Nudges, PassEnv};
+use crate::db::tree::Tree;
+use lanli::db::{B3, DB, DirInfo, Facts, SweepStats, read_db, write_db};
 
-/// A burst of pings (or nudges) is one pass.
-const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
-/// How long a failed pass waits — short enough that the boot race (lanli
-/// can wake before media has bound) heals in one beat.
-const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
-/// The watcher's first reconnect. kurji restarting under a self-update
-/// is the common case and it is back in a second, so the first try is
-/// quick.
-const RECONNECT_MIN: std::time::Duration = std::time::Duration::from_secs(1);
-/// …and the longest it waits. A door that has been gone a minute is not
-/// coming back in five seconds, and the watcher only makes the sweep
-/// *prompt* — the cadence covers every gap it leaves — so the wait
-/// doubles up to here instead of knocking on the same beat forever.
-const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(120);
-/// Rows per page on the doors lanli reads.
+/// Rows per page of the facts feed — one read guard's worth.
 const PAGE: usize = 5_000;
-/// How many times one page is asked before the sweep gives up on it. A
-/// page that stumbles costs a page: without this, a box flaky at dir
-/// #4000 re-walked those 4000 dirs every [`RETRY`] seconds — thousands
-/// of sequential GETs a round, a freshly minted token on every one.
-const PAGE_TRIES: usize = 3;
-/// The wait before asking the same page again, doubled per try (0.25s,
-/// then 0.5s). Short on purpose: a half-walked tree is sitting in memory
-/// while the sweep waits.
-const PAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 /// The most pages one facts feed gets to answer with — 5M records at
 /// [`PAGE`], orders past a household, and the memory a walk commits to
 /// before it lands anything. A door that still says "more" here is a
 /// door that never says it's done.
 const FACTS_PAGES: usize = 1_000;
-/// The same for the whole tree walk, every directory counted together: a
-/// listing that lists its own ancestor is a cycle, and a cycle has no
-/// last page. Generous — a 300k-file household walks a few thousand.
-const TREE_PAGES: usize = 50_000;
 /// How many named nudges wait for the next pass, paths and hashes each.
 /// The nudge door is open to anyone with a socket (`socket.rs`), so the
 /// queue is bounded like anything else a stranger fills — and it is
@@ -129,7 +101,7 @@ struct NudgeQueue {
 }
 
 /// The queue, recovered from a poisoned lock the way the db's guards are
-/// ([`crate::db::read_db`]): one panic near a nudge must not make every
+/// ([`lanli::db::read_db`]): one panic near a nudge must not make every
 /// later nudge panic too — least of all over a queue whose whole job is
 /// to reorder work that would happen anyway.
 fn nudged() -> std::sync::MutexGuard<'static, NudgeQueue> {
@@ -142,6 +114,13 @@ fn nudged() -> std::sync::MutexGuard<'static, NudgeQueue> {
 /// opened an unjudged view. Cheap, coalescing, sync — the socket's
 /// fire-and-forget `nudge` door and the media watcher both land here.
 pub fn nudge() { NUDGE.notify_one(); }
+
+/// **Wait for the next nudge** — the service's own arm
+/// ([`crate::derive::service`]). Before stage 3 this was a client socket
+/// on kurji's own `/stream`, which is what a process that had to hear
+/// about pings from the outside needed; the service is the process now,
+/// so the socket's `nudge` door rings this directly.
+pub async fn wait_nudge() { NUDGE.notified().await; }
 
 /// A named nudge: this tree path's dirs jump the judgment queue.
 pub fn nudge_path(path: &str) {
@@ -174,7 +153,7 @@ pub fn nudge_b3(b3: &str) {
 ///
 /// Silent on purpose — a requeue must never [`nudge`]. A name nobody can
 /// afford would otherwise wake the loop the instant the pass that
-/// couldn't afford it ends, and the box would sweep every [`DEBOUNCE`]
+/// couldn't afford it ends, and the box would sweep every [`super::DEBOUNCE`]
 /// for as long as the budget stayed short. The next sweep serves them:
 /// the cadence's, or the next person's.
 ///
@@ -198,7 +177,7 @@ pub fn requeue_b3s(b3s: impl IntoIterator<Item = B3>) {
 
 /// The pass takes the whole queue; what it can't afford comes back
 /// through [`requeue_paths`] and [`requeue_b3s`].
-fn take_nudges() -> Nudges {
+pub fn take_nudges() -> Nudges {
 	let taken = std::mem::take(&mut *nudged());
 	Nudges {
 		paths: taken.paths.order.into_iter().collect(),
@@ -207,13 +186,12 @@ fn take_nudges() -> Nudges {
 }
 
 /// The knob the cadence sits on.
-const SWEEP_EVERY: &str = "librarian.sweep_every";
+const SWEEP_EVERY: &str = "kurji.derive_every";
 
-/// The periodic full sweep's cadence — the honest half of the loop (pings
-/// make it prompt), asked **every tick**, so a keeper who slows the
-/// librarian down is heard on the next one rather than at the next
-/// restart.
-fn period() -> std::time::Duration { every(knobs::secs(SWEEP_EVERY)) }
+/// The periodic derivation's cadence — the honest half of the loop (pings
+/// make it prompt), asked **every round**, so a keeper who slows the
+/// loop down is heard on the next one rather than at the next restart.
+pub fn period() -> std::time::Duration { every(knobs::secs(SWEEP_EVERY)) }
 
 /// [`period`]'s rule over a number of seconds, so the zero case is pinned
 /// without a test having to touch the process's environment.
@@ -360,23 +338,6 @@ struct FactsPageIn {
 	more: bool,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct TreeRowIn {
-	name: String,
-	id: String,
-	kind: String,
-	mtime: u64,
-	blake3: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct TreePageIn {
-	entries: Vec<TreeRowIn>,
-	more: bool,
-}
-
 /// One place a hash sits in the tree — the display candidate.
 struct Spot {
 	/// The whole path, the deterministic tiebreak: smallest wins.
@@ -413,115 +374,24 @@ impl Walked {
 	fn dirs_of(&self, spot: &Spot) -> &[String] { &self.chains[spot.chain as usize] }
 }
 
-/// Why a page didn't answer — and whether asking again could help.
-///
-/// The asymmetry is the one the semantic pass spends by: a 4xx is the
-/// door saying *this ask* is wrong (the token, the path, the query), and
-/// repeating it unchanged is the definition of a stall; a 5xx, a timeout
-/// or a dropped connection is the door saying it is unwell, which heals.
-/// A 429 and a 408 wear a 4xx's number and mean "later" — they wait with
-/// the 5xxes.
-enum PageErr {
-	/// This ask is wrong; asking again buys nothing.
-	Wrong(String),
-	/// The door is unwell or absent; the same ask is worth repeating.
-	Again(String),
-}
-
-impl PageErr {
-	fn why(self) -> String {
-		match self {
-			Self::Wrong(why) | Self::Again(why) => why,
-		}
-	}
-}
-
-async fn get_json<T: serde::de::DeserializeOwned>(
-	client: &reqwest::Client,
-	url: &str,
-	query: &[(&str, String)],
-) -> Result<T, PageErr> {
-	let res = client
-		.get(url)
-		.query(query)
-		.header(
-			reqwest::header::AUTHORIZATION,
-			format!("Bearer {}", auth::service::mint("lanli")),
-		)
-		// Services take their client ip from this header when the chain is
-		// local (`common::client_ip`); a service speaking for itself says so.
-		.header("x-real-ip", "127.0.0.1")
-		.send()
-		.await
-		.map_err(|err| PageErr::Again(err.to_string()))?;
-	let status = res.status();
-	if !status.is_success() {
-		let why = format!("{url}: {status}");
-		let mine = status.is_client_error()
-			&& status != reqwest::StatusCode::TOO_MANY_REQUESTS
-			&& status != reqwest::StatusCode::REQUEST_TIMEOUT;
-		return Err(match mine {
-			true => PageErr::Wrong(why),
-			false => PageErr::Again(why),
-		});
-	}
-	// A body that won't parse is the door's trouble, not the ask's — an
-	// answer cut off mid-stream reads exactly like this, and that is the
-	// case another ask fixes.
-	res
-		.json()
-		.await
-		.map_err(|err| PageErr::Again(err.to_string()))
-}
-
-/// One page, asked again when the door is the one at fault: a stumble
-/// costs a page and a quarter-second, never the walk behind it.
-///
-/// Nothing partial is ever kept — half a facts feed diffs in as the
-/// other half deleted — so when the tries run out the sweep still gives
-/// up whole, and the cadence brings it back. What the retry buys is that
-/// the giving up is rare: one bad page out of thousands used to cost
-/// every page before it, over and over.
-async fn get_page<T: serde::de::DeserializeOwned>(
-	client: &reqwest::Client,
-	url: &str,
-	query: &[(&str, String)],
-) -> Result<T, String> {
-	let mut wait = PAGE_WAIT;
-	for _ in 1..PAGE_TRIES {
-		match get_json(client, url, query).await {
-			Ok(page) => return Ok(page),
-			Err(PageErr::Wrong(why)) => return Err(why),
-			Err(PageErr::Again(why)) => {
-				info!("{why}; asking again in {}ms.", wait.as_millis());
-				tokio::time::sleep(wait).await;
-				wait *= 2;
-			},
-		}
-	}
-	get_json(client, url, query).await.map_err(PageErr::why)
-}
-
-/// Every record's facts, paged by hash.
+/// Every record's facts, paged by hash — **in process** since stage 3
+/// (`docs/lanli_plan.md` §5.3). It used to be kurji's `GET /facts` over
+/// loopback; the loop runs here now, so the feed is
+/// [`DB::facts_page`](lanli::db::DB::facts_page) and the rows are the
+/// store's own.
 ///
 /// The feed is keyed by hash and resumes *past* the cursor, so each page
-/// ends on a strictly larger one. A door that says "more" and hands back
+/// ends on a strictly larger one. A page that says "more" and hands back
 /// the cursor it was given is asking for the same page forever — a loop
 /// with a walk of every dir behind it. So the cursor must move, and a
 /// cursor that doesn't is an error somebody can read.
-async fn facts_pages(
-	client: &reqwest::Client,
-	base: &str,
+fn facts_pages(
+	media: &crate::db::DB,
 	mut page_landed: impl FnMut(Vec<FactsRowIn>),
 ) -> Result<(), String> {
-	let url = format!("{base}/facts");
 	let mut after = String::new();
 	for _ in 0..FACTS_PAGES {
-		let page: FactsPageIn = get_page(client, &url, &[
-			("after", after.clone()),
-			("limit", PAGE.to_string()),
-		])
-		.await?;
+		let page: FactsPageIn = feed_of(media.facts_page(&after, PAGE));
 		let next = page.rows.last().map(|r| r.b3.clone()).unwrap_or_default();
 		let more = page.more && !page.rows.is_empty();
 		page_landed(page.rows);
@@ -529,26 +399,34 @@ async fn facts_pages(
 			return Ok(());
 		}
 		if next <= after {
-			return Err(format!("{url}: the pages stopped moving at '{after}'"));
+			return Err(format!("the facts feed stopped moving at '{after}'"));
 		}
 		after = next;
 	}
 	Err(format!(
-		"{url}: over {FACTS_PAGES} pages and still more to come"
+		"the facts feed is over {FACTS_PAGES} pages and still more to come"
 	))
 }
 
-/// The whole feed in one `Vec` — the shape the sweep used to work in, and
-/// the one the paging tests still assert against. The sweep itself never
-/// holds it: it derives a page at a time ([`derive_pages`]).
-#[cfg(test)]
-async fn fetch_facts(
-	client: &reqwest::Client,
-	base: &str,
-) -> Result<Vec<FactsRowIn>, String> {
-	let mut rows = Vec::new();
-	facts_pages(client, base, |page| rows.extend(page)).await?;
-	Ok(rows)
+/// kurji's own feed row, seen through the *wire's* shape.
+///
+/// [`FactsRowIn`] and its siblings are the JSON the door used to answer
+/// with, and every rule below was written against exactly those fields —
+/// including the ones the shape says and the struct doesn't (a row that
+/// never names a `tier` is a `curated` one). The door is gone; the shape
+/// stays, built from the row in hand rather than parsed out of a body, so
+/// the sweep reads the same fields it always did.
+fn feed_of(page: crate::db::facts::FactsPage) -> FactsPageIn {
+	let rows = page
+		.rows
+		.iter()
+		.filter_map(|row| serde_json::to_value(row).ok())
+		.filter_map(|v| serde_json::from_value(v).ok())
+		.collect();
+	FactsPageIn {
+		rows,
+		more: page.more,
+	}
 }
 
 /// Walks the whole tree, keeping one deterministic [`Spot`] per hash
@@ -566,111 +444,78 @@ async fn fetch_facts(
 /// at all" (an app upload — that one is organized). Only that exact
 /// corner: a user who ingests a dot-named folder of their own wants it
 /// filed like anything else.
-async fn walk_tree(client: &reqwest::Client, base: &str) -> Result<Walked, String> {
+/// **In process since stage 3** (`docs/lanli_plan.md` §5.3). It used to be
+/// kurji's `/tree/{id}/list` over loopback, one HTTP page at a time; the
+/// loop runs here now, so it is one range scan per directory over the
+/// tree kurji already holds ([`Tree::readdir_after`]) — and with no door
+/// there is no cycle to bound: the tree is a search tree, not a wire.
+fn walk_tree(media: &crate::db::DB) -> Result<Walked, String> {
 	let mut spots: HashMap<B3, Spot> = HashMap::new();
 	let mut chains: Vec<Vec<String>> = Vec::new();
 	let mut dirs: BTreeMap<String, DirInfo> = BTreeMap::new();
 	let mut files = 0u64;
 	let mut hidden: HashSet<B3> = HashSet::new();
-	// Tree rows whose `blake3` wasn't one — a broken door, named once.
-	let mut unreadable = 0u64;
-	let mut stack: Vec<(String, Vec<String>, bool)> =
-		vec![("root".into(), Vec::new(), false)];
-	// One budget for the whole walk, every dir counted together: the tree
-	// is a door lanli doesn't own, and a listing that hands back an
-	// ancestor is a cycle — pages with no last page, dirs with no bottom.
-	let mut pages = 0usize;
+	let tree = media.tree();
+	let mut stack: Vec<(crate::db::tree::EntryId, Vec<String>, bool)> =
+		vec![(Tree::root(), Vec::new(), false)];
 	while let Some((id, chain, dark)) = stack.pop() {
 		let dir_path = chain.join("/");
 		// One entry per walked directory, shared by every file in it
 		let chain_idx = chains.len() as u32;
 		chains.push(chain.clone());
 		let mut info = DirInfo::default();
-		let mut after = String::new();
-		let url = format!("{base}/tree/{id}/list");
-		loop {
-			pages += 1;
-			if pages > TREE_PAGES {
-				return Err(format!(
-					"{base}/tree: over {TREE_PAGES} pages — that isn't a household's tree"
-				));
-			}
-			let page: TreePageIn = get_page(client, &url, &[
-				("after", after.clone()),
-				("limit", PAGE.to_string()),
-			])
-			.await?;
-			for row in &page.entries {
-				let dark =
-					dark || (row.name == ".receipts" && chain.len() == 2 && chain[0] == "hosts");
-				match row.kind.as_str() {
-					"dir" => {
-						let mut chain = chain.clone();
-						chain.push(row.name.clone());
-						stack.push((row.id.clone(), chain, dark));
-						if dark {
-							continue;
+		for (name, entry) in tree.readdir(id) {
+			let dark = dark || (name == ".receipts" && chain.len() == 2 && chain[0] == "hosts");
+			match entry.kind {
+				crate::db::tree::EntryKind::Dir => {
+					let mut chain = chain.clone();
+					chain.push(name.to_string());
+					stack.push((entry.id, chain, dark));
+					if dark {
+						continue;
+					}
+					info.subdirs += 1;
+				},
+				crate::db::tree::EntryKind::File => {
+					// The address is the tree's own blob pointer; an entry
+					// that names bytes this box doesn't hold is still a spot
+					// for the *name* and the mtime, which is all the floor
+					// rules read — a file with no address is simply not a
+					// member of the near-dup ladder.
+					let b3 = entry
+						.blob
+						.as_ref()
+						.and_then(|blob| B3::parse(&blob.hex()).ok());
+					if dark {
+						if let Some(b3) = b3 {
+							hidden.insert(b3);
 						}
-						info.subdirs += 1;
-					},
-					"file" => {
-						// The hash is parsed here and nowhere else: kurji's doors
-						// spell it in hex, the datasets hold the thirty-two bytes,
-						// and a row whose hash is neither could never be looked up
-						// again anyway. Counted rather than dropped in silence.
-						let b3 = row.blake3.as_deref().map(str::parse::<B3>);
-						if matches!(b3, Some(Err(_))) {
-							unreadable += 1;
-						}
-						let b3 = b3.and_then(Result::ok);
-						if dark {
-							if let Some(b3) = b3 {
-								hidden.insert(b3);
-							}
-							continue;
-						}
-						files += 1;
-						info.total_files += 1;
-						let Some(b3) = b3 else { continue };
-						info.files.insert(b3);
-						let path = format!("{dir_path}/{}", row.name);
-						let better = spots.get(&b3).is_none_or(|spot| path < spot.path);
-						if better {
-							spots.insert(b3, Spot {
-								path,
-								chain: chain_idx,
-								name: row.name.clone(),
-								mtime: row.mtime,
-								entry: row.id.clone(),
-							});
-						}
-					},
-					_ => {},
-				}
+						continue;
+					}
+					files += 1;
+					info.total_files += 1;
+					let Some(b3) = b3 else { continue };
+					info.files.insert(b3);
+					let path = format!("{dir_path}/{name}");
+					let better = spots.get(&b3).is_none_or(|spot| path < spot.path);
+					if better {
+						spots.insert(b3, Spot {
+							path,
+							chain: chain_idx,
+							name: name.to_string(),
+							mtime: entry.mtime,
+							entry: entry.id.to_string(),
+						});
+					}
+				},
+				// A symlink is provenance, never a place content sits.
+				crate::db::tree::EntryKind::Symlink => {},
 			}
-			let next = page
-				.entries
-				.last()
-				.map(|r| r.name.clone())
-				.unwrap_or_default();
-			if !page.more || next.is_empty() {
-				break;
-			}
-			// Sorted by name, resumed past the last one — same rule as the
-			// facts feed ([`fetch_facts`]): the cursor moves or the walk
-			// stops with something a person can read.
-			if next <= after {
-				return Err(format!("{url}: the pages stopped moving at '{after}'"));
-			}
-			after = next;
 		}
 		if dark {
 			continue;
 		}
 		dirs.insert(dir_path, info);
-	}
-	if unreadable > 0 {
-		warn!("{unreadable} files came back without a readable content hash; skipped.");
 	}
 	Ok(Walked {
 		spots,
@@ -813,21 +658,18 @@ fn derive(rows: &[FactsRowIn], walked: &Walked) -> BTreeMap<B3, Facts> {
 /// without them would call every row changed — and both reads want the
 /// same guard. Nothing writes through it, so no door waits on the sweep
 /// until it lands ([`DB::land_sweep`]).
-async fn derive_pages(
-	client: &reqwest::Client,
-	base: &str,
+fn derive_pages(
 	db: &LockedAtomic<DB>,
+	media: &crate::db::DB,
 	walked: &Walked,
 ) -> Result<(BTreeMap<B3, Facts>, BTreeSet<B3>), String> {
 	let mut changed: BTreeMap<B3, Facts> = BTreeMap::new();
 	let mut seen: BTreeSet<B3> = BTreeSet::new();
-	let mut unreadable = 0u64;
-	facts_pages(client, base, |rows| {
+	facts_pages(media, |rows| {
 		let db = read_db(db);
 		for row in &rows {
 			// The facts feed's own edge — same rule as the tree walk's
 			let Ok(b3) = row.b3.parse::<B3>() else {
-				unreadable += 1;
 				continue;
 			};
 			let Some(mut facts) = derive_row(b3, row, walked) else {
@@ -839,29 +681,30 @@ async fn derive_pages(
 				changed.insert(b3, facts);
 			}
 		}
-	})
-	.await?;
-	if unreadable > 0 {
-		warn!("{unreadable} records came back without a readable content hash; skipped.");
-	}
+	})?;
 	Ok((changed, seen))
 }
 
 /// One full pass: walk the tree, derive the feed against it page by
 /// page, land what moved, reindex.
-async fn sweep_once(
-	client: &reqwest::Client,
-	base: &str,
+pub async fn sweep_once(
 	db: &LockedAtomic<DB>,
+	media: &LockedAtomic<crate::db::DB>,
 	env: &PassEnv,
 ) -> Result<(SweepStats, u64, bool), String> {
 	let start = std::time::Instant::now();
 	// The tree first, then the feed: the feed's rows are derived against
 	// the walk as each page lands, so nothing here ever holds the whole
 	// feed or a whole replacement `facts` map (docs/ram.md, L2).
-	let walked = walk_tree(client, base).await?;
+	let walked = {
+		let media = media.rlock();
+		walk_tree(&media)?
+	};
 	let files = walked.files;
-	let (new, seen) = derive_pages(client, base, db, &walked).await?;
+	let (new, seen) = {
+		let media = media.rlock();
+		derive_pages(db, &media, &walked)?
+	};
 	// Only the listings land; nothing below reads the walk itself. Letting
 	// the spots and the interned chains go here keeps them out of the
 	// sweep's peak, which is the write guard just below.
@@ -923,400 +766,10 @@ async fn sweep_once(
 	Ok((stats, vectored, folded))
 }
 
-/// What the sweep remembers about the store between ticks — where it stood
-/// when lanli last read it, and, when the boot found no door at all, when
-/// that door was last knocked on ([`refresh`]).
-#[derive(Default)]
-struct Reading {
-	/// The store's op-log end, as last read. `None` until something has read
-	/// it: every write is invisible until then.
-	seen: Option<u64>,
-	/// When the missing door was last knocked on — `None` while the store is
-	/// here, which is every tick but a boot race's first few.
-	knocked: Option<std::time::Instant>,
-}
-
-/// What one tick's look at the store did — [`refresh`]'s answer, one arm per
-/// sentence the loop says about it.
-enum Moved {
-	/// Nothing to do: no door to ask, or a seq that hasn't moved.
-	Nothing,
-	/// The store moved under lanli: the whole state was pulled from the door
-	/// and the in-memory DB rebased onto it.
-	Reloaded,
-	/// A box that booted with no store found one, and took it whole.
-	Adopted,
-}
-
-/// **Has the store moved since lanli last read it?** `Moved::Nothing` is
-/// nothing to do: a `Local` handle (the store is right here, and its writes
-/// already landed in this DB) or a seq that hasn't moved. `Reloaded` means
-/// the whole state was pulled from the door and the in-memory DB rebased onto
-/// it, exactly as a union's own rebase does. `Adopted` is a box that booted
-/// with no store at all finding one — see [`reboot`].
-///
-/// The door calls block (`reqwest::blocking`), which stage 1 accepts for
-/// every write lanli makes: they are loopback asks to the sibling service
-/// on this box, and nothing else is waiting on this task while it asks.
-fn refresh(
-	db: &LockedAtomic<DB>,
-	reading: &mut Reading,
-	base: &str,
-) -> Result<Moved, String> {
-	// Two bindings, on purpose: the read guard is dropped at the end of the
-	// first statement, so nothing below takes the write lock while holding it.
-	let spine = db.rlock().spine();
-	let Some(spine) = spine else {
-		return Ok(reboot(db, reading, base));
-	};
-	// The door is here: whatever a boot race left behind is behind us.
-	reading.knocked = None;
-	let Some(door) = spine.remote() else {
-		return Ok(Moved::Nothing);
-	};
-	let seq = door.seq()?;
-	if reading.seen == Some(seq) {
-		return Ok(Moved::Nothing);
-	}
-	let data = door.state()?;
-	reading.seen = Some(seq);
-	db.wlock().rebase_from(data);
-	Ok(Moved::Reloaded)
-}
-
-/// **[`refresh`]'s missing-handle half.** `db::spine::boot` answers a
-/// *spineless* `DB::default()` whenever the door didn't answer at boot — and
-/// in the one binary kurji and lanli wake in the same pid, so lanli's boot
-/// regularly runs before kurji's listener is bound. Nothing else ever tried
-/// again: such a box stayed spineless for ever, every commit a no-op and the
-/// store never refilled by the loop, however long the door stood there
-/// afterwards. So the boot is tried again here, on the sweep's own beat.
-///
-/// **One knock per [`RETRY`], and one line with it**: a tick is a nudge as
-/// often as it is the cadence, and a door still not there must not cost a
-/// boot (and its own two error lines) per person who touches the box.
-///
-/// A store that answers is taken **whole** — the same load a boot lands, with
-/// `seen` set to where its log ends, so the next tick's seq ask has nothing
-/// to pull. The door round trip is outside every guard, so a slow or absent
-/// door never holds the box's locks while it fails.
-fn reboot(db: &LockedAtomic<DB>, reading: &mut Reading, base: &str) -> Moved {
-	let now = std::time::Instant::now();
-	if reading
-		.knocked
-		.is_some_and(|at| now.duration_since(at) < RETRY)
-	{
-		return Moved::Nothing;
-	}
-	reading.knocked = Some(now);
-	let fresh = crate::db::spine::boot_from(base);
-	let Some(spine) = fresh.spine() else {
-		return Moved::Nothing;
-	};
-	reading.seen = Some(spine.oplog_end());
-	// Which models are in force is **this process's** knowledge, not the
-	// store's, so it rides over the swap — the same set a reload keeps
-	// (`DB::rebase_from`), and for the same reason: the guard that decides
-	// whose row is an answer must not be deafened by taking a store.
-	let in_force = db.rlock().in_force.clone();
-	let mut db = db.wlock();
-	*db = fresh;
-	db.set_in_force(in_force);
-	Moved::Adopted
-}
-
-/// The reconciler: wake on [`nudge`], debounce, sweep; open with a boot
-/// sweep; keep a periodic one going regardless.
-pub async fn sweep_service(
-	db: LockedAtomic<DB>,
-	resource_tx: ResourceSender,
-	mut shutdown_rx: watch::Receiver<()>,
-) {
-	let Some(base) = kurji_url() else {
-		warn!(
-			"No KURJI_URL/KURJI_SOCKET; there are no facts to read, so nothing gets judged."
-		);
-		return;
-	};
-
-	// Patient, not infinite: a household model answers one request at a
-	// time, so a call queued behind a person's own question can take
-	// minutes — and one that never answers must not hold the next sweep,
-	// the told facts or a shutdown hostage. A timeout is a transport
-	// error: nothing cached, asked again next sweep.
-	let client = reqwest::Client::builder()
-		.connect_timeout(std::time::Duration::from_secs(pass::CONNECT_SECS))
-		.timeout(std::time::Duration::from_secs(pass::REQUEST_SECS))
-		.build()
-		.expect("a plain http client builds");
-	// When the next pass is due; the boot sweep is immediate.
-	let mut due = Some(tokio::time::Instant::now());
-	// Failures repeat on the retry cadence; say so once, not once per try.
-	let mut failing = false;
-	// Where the store stood when lanli last read it, and whether a missing
-	// door has been knocked on since. The boot load asked the same question
-	// ([`crate::db::spine::load`]) — `Local` here is a plain read, `Remote` one
-	// cheap door call — and every tick below compares.
-	let mut reading = Reading {
-		seen: db.rlock().spine().map(|spine| spine.oplog_end()),
-		knocked: None,
-	};
-	// The door being down repeats on every tick; say so once, not once per
-	// tick.
-	let mut door_down = false;
-
-	loop {
-		let deadline = due.unwrap_or_else(|| {
-			tokio::time::Instant::now() + std::time::Duration::from_secs(3600)
-		});
-		tokio::select! {
-			_ = shutdown_rx.changed() => break,
-			_ = NUDGE.notified() => {
-				let prompt = tokio::time::Instant::now() + DEBOUNCE;
-				due = Some(due.map_or(prompt, |d| d.min(prompt)));
-			},
-			_ = tokio::time::sleep_until(deadline), if due.is_some() => {
-				// **The store may have moved under this process**
-				// (`docs/lanli_plan.md` §5.1): facts a peer unioned into kurji,
-				// or a row another writer landed, reach a running lanli here
-				// and nowhere else. One cheap ask per tick — the store's
-				// op-log seq, `GET /librarian/seq` — and the whole state is
-				// pulled only when that number moved. A `Local` handle asks
-				// nothing: the store is right there, and its writes already
-				// landed in this DB.
-				match refresh(&db, &mut reading, &base) {
-					Ok(Moved::Reloaded) => {
-						info!("The store moved under lanli; reloaded its state.")
-					},
-					Ok(Moved::Adopted) => info!(
-						"The store answered at last; lanli's state is loaded from it."
-					),
-					Ok(Moved::Nothing) => door_down = false,
-					Err(why) => {
-						if !door_down {
-							warn!(
-								"Couldn't ask the store where it stands ({why}); \
-								 carrying on."
-							);
-							door_down = true;
-						}
-					},
-				}
-				// A round runs *inside* this arm, so nothing below is watching
-				// the shutdown any more — and a call to a busy household model
-				// is allowed 300s (`pass::REQUEST_SECS`) to answer. The lane
-				// gives a service 5s to go before SIGKILL, so a plain `.await`
-				// here is exactly the hostage the client's comment above swears
-				// off: TERM arrives, `Slepau::run` joins this task, and the
-				// process is killed mid-seal with `finish()` never run. Race
-				// both long awaits instead. Nothing earned is lost by losing
-				// the race: every judgment is `remember`ed into the db as it
-				// lands, and the in-flight call was already a transport
-				// failure's worth of work — asked again next boot.
-
-				// Tiers 2–3's settings, asked fresh every sweep: a keeper who
-				// points the big model somewhere else from a phone is heard on
-				// the next one, with nothing to restart. The sweep reads them
-				// too, for the free rungs it derives with the facts.
-				//
-				// **And the same sweep lays down which models are in force**
-				// (`db::InForce`): one resolution per sweep, where the loop
-				// already resolves them, so a cache read never has to ask the
-				// knobs — and a model the keeper swapped is what makes an
-				// answer written by the old one stop counting.
-				write_db(&db).set_in_force(crate::db::InForce::of_env());
-				let pass_env = PassEnv::from_env();
-				let swept = tokio::select! {
-					_ = shutdown_rx.changed() => break,
-					r = sweep_once(&client, &base, &db, &pass_env) => r,
-				};
-				match swept {
-					Ok((stats, _vectored, folded)) => {
-						if stats.changed > 0 || folded {
-							// Facets moved — open views re-request off this
-							resource_tx.send("facets".into()).ok();
-						}
-						if stats.changed > 0 {
-							info!(
-								"Swept {} files: {} judged contents, {} changed, 0 bytes fetched.",
-								stats.files, stats.uniques, stats.changed
-							);
-							// The sweep's account for the honesty widget:
-							// files seen, uniques, changed, blob bytes, ms
-							log_node("lanli_sweep", [
-								stats.files,
-								stats.uniques,
-								stats.changed,
-								stats.blob_bytes,
-								stats.ms,
-							]);
-						}
-						// The semantic pass — evidence and judgment, budgeted,
-						// nudged dirs and hashes first. Idles without
-						// upstreams; the free cluster rung and the
-						// deterministic floor stand regardless.
-						let nudges = take_nudges();
-						let token = auth::service::mint("lanli");
-						let (p, moved) = tokio::select! {
-							_ = shutdown_rx.changed() => break,
-							r = pass::pass_once(&pass_env, &token, &client, &db, &nudges) => r,
-						};
-						// Nothing to write down here: the pass's judgments, leases
-						// and box-local tables all ride the spine, which commits
-						// each of them before the call that took it returns
-						if moved {
-							resource_tx.send("facets".into()).ok();
-						}
-						if p.judge_calls + p.judge_hits + p.judge_refusals > 0 {
-							// The judgment's meter — the landlord clause,
-							// watched: calls, cache hits, refusals, budget
-							log_node("lanli_judge", [
-								p.judge_calls,
-								p.judge_hits,
-								p.judge_refusals,
-								p.judge_budget,
-								0,
-							]);
-						}
-						if p.look_calls + p.look_hits + p.look_refusals > 0 {
-							// The look's meter: photos shown, cache hits,
-							// refusals, budget
-							log_node("lanli_look", [
-								p.look_calls,
-								p.look_hits,
-								p.look_refusals,
-								p.look_budget,
-								0,
-							]);
-						}
-						if p.hear_calls + p.hear_hits + p.hear_refusals > 0 {
-							// The listen's meter: excerpts sent, cache hits,
-							// refusals, budget
-							log_node("lanli_hear", [
-								p.hear_calls,
-								p.hear_hits,
-								p.hear_refusals,
-								p.hear_budget,
-								0,
-							]);
-						}
-						if p.embedded + p.embed_skipped > 0 {
-							// embedded, skipped (too big), lease bytes, groups
-							log_node("lanli_tier3", [
-								p.embedded,
-								p.embed_skipped,
-								p.blob_bytes,
-								p.clusters,
-								p.ms,
-							]);
-						}
-						failing = false;
-						due = Some(tokio::time::Instant::now() + period());
-					},
-					Err(err) => {
-						if !failing {
-							warn!(
-								"Couldn't read kurji's facts ({err}); retrying every {}s.",
-								RETRY.as_secs()
-							);
-							failing = true;
-						}
-						due = Some(tokio::time::Instant::now() + RETRY);
-					},
-				}
-			}
-		}
-	}
-}
-
-/// The prompt half: a client socket on kurji's `/stream` (the service
-/// token opens it — kurji's `librarian::stream_auth`). Any resource ping
-/// is a nudge; the sweep decides what actually moved. Reconnects forever;
-/// the periodic sweep covers the gaps.
-pub async fn watch_service(mut shutdown_rx: watch::Receiver<()>) {
-	use futures_util::StreamExt;
-	use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-
-	let Some(base) = kurji_url() else { return };
-	let url = format!("{}/stream", base.replacen("http", "ws", 1));
-	let mut failing = false;
-	let mut wait = RECONNECT_MIN;
-
-	loop {
-		let request = url.as_str().into_client_request().ok().and_then(|mut req| {
-			let token = format!("Bearer {}", auth::service::mint("lanli"))
-				.parse()
-				.ok()?;
-			req
-				.headers_mut()
-				.insert(reqwest::header::AUTHORIZATION, token);
-			Some(req)
-		});
-		let Some(request) = request else {
-			warn!("'{url}' isn't a socket address; the watcher is off (the sweep still runs).");
-			return;
-		};
-
-		tokio::select! {
-			_ = shutdown_rx.changed() => return,
-			connected = tokio_tungstenite::connect_async(request) => {
-				match connected {
-					Ok((mut stream, _)) => {
-						info!("Listening to kurji's stream.");
-						failing = false;
-						// A stream that said something was a real one, and the
-						// curve starts over for it. One that opens and drops
-						// without a word — a door still coming up, a proxy
-						// answering in its place — keeps the curve going, or
-						// "connected" alone would reconnect forever on the
-						// shortest beat.
-						let mut heard = false;
-						// Anything said is a reason to look; the sweep
-						// re-derives, so over-nudging costs a debounce.
-						loop {
-							tokio::select! {
-								_ = shutdown_rx.changed() => return,
-								m = stream.next() => match m {
-									Some(Ok(m)) => {
-										heard = true;
-										if m.is_text() {
-											nudge();
-										}
-									},
-									_ => break,
-								},
-							}
-						}
-						if heard {
-							wait = RECONNECT_MIN;
-						}
-					},
-					Err(err) => {
-						if !failing {
-							warn!(
-								"Couldn't listen to kurji's stream ({err}); \
-								 trying again, then less and less often."
-							);
-							failing = true;
-						}
-					},
-				}
-			},
-		}
-		tokio::select! {
-			_ = shutdown_rx.changed() => return,
-			_ = tokio::time::sleep(wait) => {},
-		}
-		wait = (wait * 2).min(RECONNECT_MAX);
-	}
-}
-
 #[cfg(test)]
 mod tests {
-	use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-
 	use super::*;
-	use crate::db::b3;
+	use crate::test_env::b3;
 
 	/// Zero seconds is not a hot loop. It is the resting value of every
 	/// count the box hands out, and for a cadence it can only mean
@@ -1337,11 +790,11 @@ mod tests {
 		assert_eq!(origin, knobs::Origin::Default);
 		// The installer's spelling still reaches it.
 		let (value, origin) = knobs::resolve_from(SWEEP_EVERY, &BTreeMap::new(), |asked| {
-			(asked == "LANLI_SWEEP_SECS").then(|| "900".to_string())
+			(asked == "KURJI_DERIVE_SECS").then(|| "900".to_string())
 		});
 		assert_eq!(value, serde_json::json!(900));
 		assert_eq!(origin, knobs::Origin::Env {
-			name: "LANLI_SWEEP_SECS".into(),
+			name: "KURJI_DERIVE_SECS".into(),
 		});
 		assert_eq!(every(900), std::time::Duration::from_secs(900));
 	}
@@ -1396,141 +849,54 @@ mod tests {
 
 	const JULY4: u64 = 1_562_198_400;
 
-	/// A kurji that answers the two doors a sweep reads: the facts page,
-	/// and a tree with nothing in it (a row with no spot is still a fact —
-	/// `derive` falls back to the row's own name).
-	async fn fake_kurji(rows: Vec<serde_json::Value>) -> String {
-		use axum::{Json, Router, routing::get};
-		let rows = std::sync::Arc::new(serde_json::json!({
-			"rows": rows, "more": false
-		}));
-		let app = Router::new()
-			.route(
-				"/facts",
-				get(move || {
-					let rows = rows.clone();
-					async move { Json((*rows).clone()) }
-				}),
-			)
-			.route(
-				"/tree/{id}/list",
-				get(|| async { Json(serde_json::json!({ "entries": [], "more": false })) }),
-			);
-		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-		let addr = listener.local_addr().unwrap();
-		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-		format!("http://{addr}")
-	}
-
-	/// A store that answers the two doors a boot reads — `/librarian/state`
-	/// and `/librarian/seq` — over a real loopback listener: the far side of
-	/// `db::door`, with the two verbs and nothing else on it.
-	async fn fake_store(state: crate::db::DBData) -> String {
-		use axum::{Json, Router, routing::get};
-		let state = std::sync::Arc::new(serde_json::to_value(&state).unwrap());
-		let app = Router::new()
-			.route(
-				"/librarian/state",
-				get(move || {
-					let state = state.clone();
-					async move { Json((*state).clone()) }
-				}),
-			)
-			.route(
-				"/librarian/seq",
-				get(|| async { Json(serde_json::json!({ "seq": 7 })) }),
-			);
-		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-		let addr = listener.local_addr().unwrap();
-		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-		format!("http://{addr}")
-	}
-
-	/// **A librarian whose door was late must find it.**
+	/// One record in a test's media store — the fields the derivation reads
+	/// off the feed, spelled as the record they are.
 	///
-	/// `db::spine::boot` answers a *spineless* `DB::default()` whenever the
-	/// door didn't answer at boot — and in the one binary kurji and lanli wake
-	/// in the same pid, so lanli's boot regularly runs before kurji's listener
-	/// is bound. Nothing else ever tried again, so such a box stayed spineless
-	/// for ever: every commit a no-op, the store never refilled by the loop,
-	/// however long the door stood there afterwards. The tick that finds one
-	/// takes it whole.
-	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-	async fn a_door_that_was_late_is_found_by_a_later_tick() {
-		crate::test_keys();
-		// The store, with one fact in it — what a box whose boot found nobody
-		// holds none of.
-		let mut store = DB::default();
-		store.absorb_sweep(
-			BTreeMap::from([(b3("aa"), Facts {
-				kind: "image".into(),
-				name: "IMG_0001.jpg".into(),
-				..Default::default()
-			})]),
-			BTreeMap::new(),
-		);
-		assert_eq!(store.facts_len(), 1);
-		let base = fake_store(crate::db::DBData::from(&store)).await;
-
-		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
-		assert!(db.rlock().spine().is_none(), "the boot found no door");
-		let mut reading = Reading::default();
-		assert!(matches!(
-			refresh(&db, &mut reading, &base),
-			Ok(Moved::Adopted)
-		));
-		assert_eq!(read_db(&db).facts_len(), 1, "the store's state is here now");
-		let spine = db.rlock().spine().expect("…and a handle to it");
-		assert!(
-			spine.remote().is_some(),
-			"through the door, not a file of its own"
-		);
-		assert_eq!(
-			reading.seen,
-			Some(spine.oplog_end()),
-			"the tick knows where the store stands"
-		);
-		// The next tick asks the seq, and finds it hasn't moved.
-		assert!(matches!(
-			refresh(&db, &mut reading, &base),
-			Ok(Moved::Nothing)
-		));
+	/// Stage 3 made the feed the store's own rows (`DB::facts_page`), so a
+	/// test builds a record rather than a JSON body: what the two
+	/// `sweep_once` cells below assert is the join over what kurji really
+	/// holds.
+	struct Record {
+		b3: B3,
+		name: String,
+		mime: &'static str,
+		size: u64,
+		created: u64,
+		taken: Option<u64>,
+		phash: Option<u64>,
 	}
 
-	/// **A missing door is knocked on once a [`RETRY`], not once a tick.** A
-	/// tick is a nudge as often as it is the cadence, and a door that is still
-	/// not there must not cost a boot per knock — least of all its two error
-	/// lines.
-	#[test]
-	fn a_missing_door_is_knocked_on_once_a_retry() {
-		crate::test_keys();
-		// Nothing listens on port 1, so the re-boot finds nobody — fast.
-		let base = "http://127.0.0.1:1";
-		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
-		let mut reading = Reading::default();
-		assert!(matches!(
-			refresh(&db, &mut reading, base),
-			Ok(Moved::Nothing)
-		));
-		let first = reading.knocked.expect("the first tick knocked");
-		assert!(db.rlock().spine().is_none(), "nobody answered");
-		// Inside the beat the next tick doesn't knock — but it does still
-		// look, so a door that came back is found the moment it is due.
-		assert!(matches!(
-			refresh(&db, &mut reading, base),
-			Ok(Moved::Nothing)
-		));
-		assert_eq!(reading.knocked, Some(first));
-		// Past the beat, it knocks again.
-		reading.knocked = std::time::Instant::now().checked_sub(RETRY * 2);
-		assert!(matches!(
-			refresh(&db, &mut reading, base),
-			Ok(Moved::Nothing)
-		));
-		assert!(
-			reading.knocked.is_some_and(|at| at > first),
-			"a second knock, once the beat has passed"
-		);
+	/// A media store holding one record per [`Record`], in process.
+	fn media_of(records: &[Record]) -> LockedAtomic<crate::db::DB> {
+		let mut db = crate::db::DB::default();
+		for r in records {
+			let bytes = r.b3.to_string().into_bytes();
+			let mut meta = crate::db::meta::FileMeta::from(&bytes);
+			// The hash is pinned to the fixture stem, so a test can name the
+			// record it means instead of hashing whatever bytes it made up.
+			meta.set_b3(r.b3.to_string().parse().expect("a fixture hash"));
+			meta.size = r.size;
+			meta._type = r.mime.into();
+			meta.probe = Some(Box::new(crate::db::probe::Probe {
+				kind: crate::db::probe::SourceKind::from_mime(r.mime),
+				taken: r.taken,
+				phash: r.phash,
+				..Default::default()
+			}));
+			let id = db.new_id().expect("a fresh store mints ids");
+			db.add(
+				crate::db::Media {
+					id,
+					name: r.name.clone(),
+					counted: true,
+					meta,
+					created: r.created,
+					..Default::default()
+				},
+				"anna".into(),
+			);
+		}
+		std::sync::Arc::new(std::sync::RwLock::new(db))
 	}
 
 	/// **The folds land with the sweep's account, never behind it.**
@@ -1548,25 +914,22 @@ mod tests {
 	/// and no budget, so they run with the facts they render over.
 	#[tokio::test]
 	async fn the_sweeps_account_and_its_folds_land_together() {
-		crate::test_keys();
+		lanli::test_keys();
 		// A burst: three shots, one owner, one dHash — the free rung, no
 		// name, size or model in common to have caught them.
-		let rows: Vec<serde_json::Value> = (1..=3)
-			.map(|i| {
-				serde_json::json!({
-					"b3": b3(&format!("{i:02}")),
-					"id": format!("id{i}"),
-					"name": format!("IMG_000{i}.jpg"),
-					"type": "image/jpeg",
-					"size": 4_000_000,
-					"created": JULY4,
-					"owners": ["anna"],
-					"phash": 42,
-					"probe": { "kind": "photo", "taken": JULY4 },
+		let media = media_of(
+			&(1..=3)
+				.map(|i| Record {
+					b3: b3(&format!("{i:02}")),
+					name: format!("IMG_000{i}.jpg"),
+					mime: "image/jpeg",
+					size: 4_000_000,
+					created: JULY4,
+					taken: Some(JULY4),
+					phash: Some(42),
 				})
-			})
-			.collect();
-		let base = fake_kurji(rows).await;
+				.collect::<Vec<_>>(),
+		);
 		let dir =
 			std::env::temp_dir().join(format!("lanli_sweep_folds_{}", std::process::id()));
 		std::fs::remove_dir_all(&dir).ok();
@@ -1577,8 +940,7 @@ mod tests {
 		};
 
 		let db: LockedAtomic<DB> = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
-		let client = reqwest::Client::new();
-		let (stats, vectored, folded) = sweep_once(&client, &base, &db, &env).await.unwrap();
+		let (stats, vectored, folded) = sweep_once(&db, &media, &env).await.unwrap();
 		assert_eq!(stats.uniques, 3);
 		assert_eq!(vectored, 3, "rung 1 embedded inside the sweep");
 		assert!(folded, "…and the ladder folded the burst");
@@ -1605,55 +967,6 @@ mod tests {
 			"{images}"
 		);
 		std::fs::remove_dir_all(&dir).ok();
-	}
-
-	/// **A shutdown is not a hostage.**
-	///
-	/// The sweep's client is patient on purpose — a household model answers
-	/// one request at a time, so `pass::REQUEST_SECS` gives it 300s. The
-	/// lane gives a service 5s to go before SIGKILL, and in the one binary
-	/// `talebox`'s `serve::run` waits for *every* carried service to join
-	/// before it writes anything or re-execs. So a round that runs to
-	/// completion inside its select arm holds the whole box down: `finish()`
-	/// never writes lanli's DB and cache, and a staged self-update never
-	/// takes its re-exec.
-	#[tokio::test]
-	async fn a_shutdown_doesnt_wait_for_a_door_that_never_answers() {
-		crate::test_keys();
-		// A door that accepts and then says nothing, ever. The sweep's first
-		// request stays pending until the client's own timeout, minutes off.
-		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-		let addr = listener.local_addr().unwrap();
-		let door = tokio::spawn(async move {
-			let mut open = Vec::new();
-			while let Ok((conn, _)) = listener.accept().await {
-				open.push(conn);
-			}
-		});
-		unsafe { std::env::set_var("LANLI_KURJI_URL", format!("http://{addr}")) };
-
-		let db = std::sync::Arc::new(std::sync::RwLock::new(DB::default()));
-		let (resource_tx, _resource_rx) = tokio::sync::broadcast::channel(16);
-		let (shutdown_tx, shutdown_rx) = watch::channel(());
-		let sweeper = tokio::spawn(sweep_service(db, resource_tx, shutdown_rx));
-
-		// Long enough for the boot sweep to be hanging on that door — and
-		// checked, because a sweeper that fell over early would make the
-		// assertion below pass without ever proving anything.
-		tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-		assert!(
-			!sweeper.is_finished(),
-			"the sweep was supposed to be stuck on the silent door"
-		);
-
-		shutdown_tx.send(()).ok();
-		tokio::time::timeout(std::time::Duration::from_secs(5), sweeper)
-			.await
-			.expect("the sweep held the shutdown hostage")
-			.expect("the sweep panicked on the way down");
-
-		door.abort();
-		unsafe { std::env::remove_var("LANLI_KURJI_URL") };
 	}
 
 	#[test]
@@ -1720,7 +1033,7 @@ mod tests {
 		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, 0, "nothing reported an mtime for it");
 		assert!(
-			crate::pass::settled(d, now, crate::arrivals::settle_secs()),
+			crate::derive::pass::settled(d, now, lanli::arrivals::settle_secs()),
 			"a drop waits for nothing — it looks, listens and judges at once"
 		);
 		// …and it is still dated the day it arrived, not the epoch
@@ -1737,7 +1050,7 @@ mod tests {
 		let d = &facts[&b3("dd")];
 		assert_eq!(d.mtime, now * 1_000_000_000);
 		assert!(
-			!crate::pass::settled(d, now, crate::arrivals::settle_secs()),
+			!crate::derive::pass::settled(d, now, lanli::arrivals::settle_secs()),
 			"just written, still landing"
 		);
 	}
@@ -1791,7 +1104,7 @@ mod tests {
 			"which is what files it under date/<year>/<month>"
 		);
 		assert!(
-			crate::db::confident(t),
+			lanli::db::confident(t),
 			"a person's word is better than mtime, so the judgment has nothing to add"
 		);
 
@@ -1921,107 +1234,6 @@ mod tests {
 		assert_eq!(derive(&[paste], &seen(&[]))[&b3("ee")].name, "id_ee");
 	}
 
-	/// A facts feed that answers whatever the test tells it to, and
-	/// counts what it was asked — the flaky door, the loud one and the
-	/// one that never finishes are all this door with a different rule.
-	async fn facts_door<F>(answer: F) -> (String, std::sync::Arc<AtomicUsize>)
-	where
-		F: Fn(usize) -> (axum::http::StatusCode, serde_json::Value)
-			+ Clone
-			+ Send
-			+ Sync
-			+ 'static,
-	{
-		use axum::{Json, Router, routing::get};
-		let asked = std::sync::Arc::new(AtomicUsize::new(0));
-		let counter = asked.clone();
-		let app = Router::new().route(
-			"/facts",
-			get(move || {
-				let (answer, counter) = (answer.clone(), counter.clone());
-				async move {
-					let (status, body) = answer(counter.fetch_add(1, SeqCst) + 1);
-					(status, Json(body))
-				}
-			}),
-		);
-		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-		let addr = listener.local_addr().unwrap();
-		tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-		(format!("http://{addr}"), asked)
-	}
-
-	/// One page of a feed that says there's more.
-	fn one_page(b3: &str, more: bool) -> serde_json::Value {
-		serde_json::json!({
-			"rows": [{
-				"b3": b3, "id": "id1", "name": "a.txt", "type": "text/plain",
-				"size": 9, "created": 1_600_000_000, "owners": ["anna"],
-			}],
-			"more": more,
-		})
-	}
-
-	/// **A door that never finishes is an error, not a forever.**
-	///
-	/// Both feeds lanli reads are keyed and resume *past* the cursor, so
-	/// a page that ends where the last one ended is the same page again —
-	/// and "more" on top of it is an ask with no end. The sweep held a
-	/// whole walk in memory while that ran.
-	#[tokio::test]
-	async fn a_feed_whose_pages_stop_moving_is_an_error_not_a_loop() {
-		crate::test_keys();
-		let (base, asked) =
-			facts_door(|_| (axum::http::StatusCode::OK, one_page("aa", true))).await;
-		let Err(err) = fetch_facts(&reqwest::Client::new(), &base).await else {
-			panic!("a cursor that never moves must not be walked forever")
-		};
-		assert!(err.contains("stopped moving"), "{err}");
-		assert_eq!(
-			asked.load(SeqCst),
-			2,
-			"one page to set the cursor, one to see it stand still"
-		);
-	}
-
-	/// **A page that stumbles costs a page.** One bad answer at dir #4000
-	/// used to abort the sweep, and the retry re-walked all 4000 from the
-	/// top every [`RETRY`] seconds — thousands of GETs a round, a fresh
-	/// token on each. The door is asked again where it stumbled.
-	#[tokio::test]
-	async fn a_page_that_stumbles_is_asked_again_not_the_walk_behind_it() {
-		crate::test_keys();
-		let (base, asked) = facts_door(|asked| match asked {
-			1 => (
-				axum::http::StatusCode::SERVICE_UNAVAILABLE,
-				serde_json::json!({}),
-			),
-			_ => (axum::http::StatusCode::OK, one_page("aa", false)),
-		})
-		.await;
-		let rows = fetch_facts(&reqwest::Client::new(), &base)
-			.await
-			.expect("a door that stumbles once still answers");
-		assert_eq!(rows.len(), 1);
-		assert_eq!(asked.load(SeqCst), 2, "asked again, once");
-	}
-
-	/// **…and a door's "no" is not asked again.** A 4xx is kurji saying
-	/// *this ask* is wrong — the token, the path, the query. Repeating it
-	/// unchanged is the definition of a stall, so the sweep gives up on
-	/// the spot and the cadence brings it back with a fresh token.
-	#[tokio::test]
-	async fn a_door_that_says_no_is_taken_at_its_word() {
-		crate::test_keys();
-		let (base, asked) =
-			facts_door(|_| (axum::http::StatusCode::BAD_REQUEST, serde_json::json!({}))).await;
-		let Err(err) = fetch_facts(&reqwest::Client::new(), &base).await else {
-			panic!("400 is not an answer to page over")
-		};
-		assert!(err.contains("400"), "{err}");
-		assert_eq!(asked.load(SeqCst), 1, "no is no; asking again buys nothing");
-	}
-
 	/// **The nudge queue forgets, and it forgets the oldest.**
 	///
 	/// Anyone with a socket can name a path (`socket.rs`'s `nudge`), and
@@ -2031,7 +1243,7 @@ mod tests {
 	/// what to reach for first.
 	#[test]
 	fn the_nudge_queue_forgets_the_oldest_name_and_takes_the_unserved_back() {
-		crate::test_keys();
+		lanli::test_keys();
 		take_nudges();
 		for i in 0..NUDGE_CAP + 10 {
 			nudge_path(&format!("/hosts/laptop/{i:04}/"));
@@ -2084,49 +1296,43 @@ mod tests {
 	/// waited for it.
 	#[tokio::test]
 	async fn a_sweep_lands_facts_and_dirs_with_one_regrouping() {
-		crate::test_keys();
+		lanli::test_keys();
 		// One record, so the near-dup ladder has no cut to make and what
-		// the counters see is the landing itself.
+		// the counters see is the landing itself — in `hosts/a.txt`, the
+		// dirs the landing must carry with the facts.
 		let b3 = b3("aa");
-		let rows = vec![serde_json::json!({
-			"b3": b3, "id": "id1", "name": "a.txt", "type": "text/plain",
-			"size": 9, "created": 1_600_000_000, "owners": ["anna"],
-		})];
-		let listings = serde_json::json!({
-			"root": { "entries": [
-				{ "name": "hosts", "id": "h", "kind": "dir" }
-			], "more": false },
-			"h": { "entries": [
-				{ "name": "a.txt", "id": "e1", "kind": "file", "size": 9,
-					"mtime": 1_600_000_000_000_000_000u64, "blake3": b3 }
-			], "more": false },
-		});
-		let base = {
-			use axum::{Json, Router, extract::Path, routing::get};
-			let rows = std::sync::Arc::new(serde_json::json!({
-				"rows": rows, "more": false
-			}));
-			let listings = std::sync::Arc::new(listings);
-			let app = Router::new()
-				.route(
-					"/facts",
-					get(move || {
-						let rows = rows.clone();
-						async move { Json((*rows).clone()) }
-					}),
+		let media = media_of(&[Record {
+			b3,
+			name: "a.txt".into(),
+			mime: "text/plain",
+			size: 9,
+			created: 1_600_000_000,
+			taken: None,
+			phash: None,
+		}]);
+		{
+			use crate::db::tree::{EntryKind, Stat};
+			let mut media = media.wlock();
+			let hosts = media
+				.tree_mut()
+				.ensure_dir(Tree::root(), "hosts", "anna")
+				.unwrap();
+			media
+				.tree_mut()
+				.upsert(
+					hosts,
+					"a.txt",
+					Stat {
+						kind: EntryKind::File,
+						blob: Some(b3.to_string().parse().unwrap()),
+						size: 9,
+						mtime: 1_600_000_000_000_000_000,
+						pool: None,
+					},
+					"anna",
 				)
-				.route(
-					"/tree/{id}/list",
-					get(move |Path(id): Path<String>| {
-						let listings = listings.clone();
-						async move { Json(listings[&id].clone()) }
-					}),
-				);
-			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-			let addr = listener.local_addr().unwrap();
-			tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-			format!("http://{addr}")
-		};
+				.unwrap();
+		}
 
 		let dir =
 			std::env::temp_dir().join(format!("lanli_sweep_once_{}", std::process::id()));
@@ -2142,10 +1348,7 @@ mod tests {
 			(db.rebuilds(), db.regroups())
 		};
 
-		let (stats, _vectored, _folded) =
-			sweep_once(&reqwest::Client::new(), &base, &db, &env)
-				.await
-				.unwrap();
+		let (stats, _vectored, _folded) = sweep_once(&db, &media, &env).await.unwrap();
 
 		let db = read_db(&db);
 		assert_eq!(db.regroups() - regrouped, 1, "the groups derive once");

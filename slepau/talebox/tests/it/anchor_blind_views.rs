@@ -14,9 +14,11 @@
 //! be talked down by weakening the assertion.
 //!
 //! The doors under test are kurji's view doors (`/views*`, `/kurji`) at
-//! the box's own media port and, where a cell needs
-//! meaning, a real `lanli` child beside the box (`crate::lanli::lanli_at`,
-//! the same re-exec trick `ingest` uses for dacru).
+//! the box's own media port. **Since `docs/lanli_plan.md` §5.3 there is no
+//! lanli child beside the box**: the loop that derives and the store the
+//! meaning half resolves from are kurji's own, so a cell that needs any
+//! meaning boots a box whose derive cadence is wound down and asks kurji's
+//! own doors. Nothing here re-execs a librarian.
 
 #![allow(dead_code)]
 
@@ -31,7 +33,7 @@ use serde_json::{Value, json as j};
 
 use crate::{
 	ingest::{dacru_at, put, sign_in},
-	lanli::{PNG, lanli_at, magic},
+	lanli::{PNG, magic},
 	node::{self, GRANDMA, Node, Spawn, json, poll, request, until},
 	tmp::TmpDir,
 };
@@ -81,8 +83,17 @@ const FAR_OUT: u64 = DAY_TO + 60 * 86_400;
 // ── the doors, as a suite speaks them ───────────────────────────────────
 
 /// A box with its super signed in.
+///
+/// The derive cadence is wound down to seconds: since
+/// `docs/lanli_plan.md` §5.3 the loop is kurji's own task and a fresh
+/// upload is not a nudge, so a record is only in the store once a round has
+/// run. Every cell in this suite that asks `/about`, `/correct` or a
+/// meaning filter needs that inside [`SOON`]; the cells that don't are no
+/// worse off for a cheap sweep.
 fn box_with_super(test: &str) -> (Node, String) {
-	let box_ = Spawn::new("blind_views", test).start();
+	let box_ = Spawn::new("blind_views", test)
+		.env("DERIVE_SECS", "2")
+		.start();
 	box_.waits_up();
 	let cookie = node::super_cookie(&box_);
 	(box_, cookie)
@@ -739,24 +750,28 @@ fn an_undated_drop_into_a_date_range_view_refuses_and_a_real_date_lands_it() {
 /// (**`null`, never 0, when a meaning filter can't resolve**); and the view
 /// contract's "What must not happen": *"A view that cannot resolve its
 /// meaning half says so … it never renders a plausible subset silently."*
-/// A box with no librarian answering is exactly that case.
+///
+/// **Re-anchored 2026-10 (`docs/lanli_plan.md` §5.2/§5.3), and not
+/// weakened.** The old premise — "a box with no librarian answering" — is
+/// gone: meaning is answered from the box's own store, so a clause the box
+/// *can* read always resolves, if only to nothing (`count: 0`, which is
+/// honest, and is what the old cell actually got on the stage-2 tree: it
+/// was red before this rewrite). What the doc's `null` is really about is a
+/// clause this build **cannot read at all** — a newer box's `type`,
+/// `Filter::Unknown`, which [`Filter::unreadable`] says out loud and
+/// `DB::resolve_membership` checks before a single record is looked at.
+/// Every assertion is the same one; only the clause that triggers it
+/// changed.
 #[test]
 fn a_view_whose_meaning_half_cannot_resolve_counts_null_and_never_a_subset() {
 	let (box_, admin) = box_with_super("honest_absent");
 	let one = upload(&box_, &admin, "one.png", PIXEL);
 	let two = upload(&box_, &admin, "two.png", &magic(PNG, "two"));
 
-	// Nothing but a label: media owns no half of this.
-	let labelled = make_view(
-		&box_,
-		&admin,
-		"wedding",
-		membership(
-			j!([{ "type": "label", "value": "wedding" }]),
-			j!([]),
-			j!([]),
-		),
-	);
+	// A clause from a box this one can't read: `Filter::Unknown`, the first
+	// thing `unreadable()` names. Nothing here is a lanli that is missing.
+	let newer = || j!([{ "type": "hologram", "value": 7 }]);
+	let labelled = make_view(&box_, &admin, "wedding", membership(newer(), j!([]), j!([])));
 	let view = view_of(&box_, &admin, &labelled);
 	assert!(
 		view["count"].is_null(),
@@ -778,7 +793,7 @@ fn a_view_whose_meaning_half_cannot_resolve_counts_null_and_never_a_subset() {
 		membership(
 			j!([
 				{ "type": "kind", "value": "image" },
-				{ "type": "label", "value": "wedding" },
+				{ "type": "hologram", "value": 7 },
 			]),
 			j!([]),
 			j!([]),
@@ -1098,51 +1113,46 @@ fn cache_of(box_: &Node) -> Vec<String> {
 	cached
 }
 
-// ── the librarian, with a real one answering ────────────────────────────
+// ── the meaning half, answered by the box itself ────────────────────────
 
-/// A real lanli beside the box, on a port the box's front door also knows.
-fn librarian(box_: &Node, dir: &Path) -> (crate::lanli::Lanli, u16) {
-	let port = node::free_port();
-	let lanli = lanli_at(box_, dir, port, &[]);
-	(lanli, port)
-}
-
-/// A box **wired to a librarian** — the shape the view contract describes:
+/// A box that can answer meaning — the shape the view contract describes:
 /// *"media then intersects/unions per the group … meaning filters are
-/// resolved"*, and since `docs/lanli_plan.md` §5.2 the box (kurji) resolves
-/// them **in-process**, out of the store lanli's sweep filled — no hop, so
-/// the forwarded cookie below is what the box's own doors read.
-fn box_with_a_librarian(
-	test: &str,
-	dir: &Path,
-) -> (Node, String, crate::lanli::Lanli, u16) {
-	let port = node::free_port();
-	let box_ = Spawn::new("blind_views", test)
-		.env("LANLI_SOCKET", format!("127.0.0.1:{port}"))
-		.env("LANLI_URL", format!("http://127.0.0.1:{port}"))
-		.env("KURJI_LANLI_URL", format!("http://127.0.0.1:{port}"))
-		.start();
-	box_.waits_up();
-	let cookie = node::super_cookie(&box_);
-	let lanli = lanli_at(&box_, dir, port, &[]);
-	(box_, cookie, lanli, port)
-}
+/// resolved"*, and since `docs/lanli_plan.md` §5.2/§5.3 the box (kurji)
+/// resolves them **in-process**, out of the store its own derive loop fills
+/// — no hop, no sibling, no forwarded cookie. The cadence is wound down so
+/// the loop has swept a fresh upload inside [`SOON`]; no model is bound,
+/// which is the ordinary *no model, no problem*: the look and the judgments
+/// idle, and what this suite asks meaning of is what a person **told**
+/// (`/correct`, a `label`) or what a filter says outright.
+fn box_with_meaning(test: &str) -> (Node, String) { box_with_super(test) }
 
-/// Waits until the librarian has met `b3` at all.
-fn librarian_knows(port: u16, cookie: &str, b3: &str) -> bool {
+/// Waits until the box's own store has met `b3` at all.
+fn librarian_knows(box_: &Node, cookie: &str, b3: &str) -> bool {
 	until(SOON, || {
-		let (status, _) = lanli_get(port, cookie, &format!("/about?b3={b3}"));
+		let (status, _) = lanli_get(box_, cookie, &format!("/about?b3={b3}"));
 		(200..300).contains(&status)
 	})
 }
 
-fn lanli_get(port: u16, cookie: &str, path: &str) -> (u16, Value) {
-	let (status, res) = request(port, "GET", path, None, Some(cookie));
+fn lanli_get(box_: &Node, cookie: &str, path: &str) -> (u16, Value) {
+	let (status, res) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji{path}"),
+		None,
+		Some(cookie),
+	);
 	(status, json(&res))
 }
 
-fn lanli_post(port: u16, cookie: &str, path: &str, body: Value) -> (u16, Value) {
-	let (status, res) = request(port, "POST", path, Some(&body.to_string()), Some(cookie));
+fn lanli_post(box_: &Node, cookie: &str, path: &str, body: Value) -> (u16, Value) {
+	let (status, res) = request(
+		box_.ports.kurji,
+		"POST",
+		&format!("/kurji{path}"),
+		Some(&body.to_string()),
+		Some(cookie),
+	);
 	(status, json(&res))
 }
 
@@ -1155,23 +1165,21 @@ fn lanli_post(port: u16, cookie: &str, path: &str, body: Value) -> (u16, Value) 
 #[test]
 fn the_librarian_holds_no_pen_over_a_dated_correction() {
 	let (box_, admin) = box_with_super("no_pen");
-	let dir = TmpDir::new("blind_views_lanli", "no_pen");
-	let (_lanli, port) = librarian(&box_, &dir);
 
 	let id = upload(&box_, &admin, "scan.png", PIXEL);
 	let b3 = blake3::hash(PIXEL).to_hex().to_string();
 
-	// Wait for the librarian to have met the content at all.
+	// Wait for the box's own store to have met the content at all.
 	assert!(
 		until(SOON, || {
-			let (status, _) = lanli_get(port, &admin, &format!("/about?b3={b3}"));
+			let (status, _) = lanli_get(&box_, &admin, &format!("/about?b3={b3}"));
 			(200..300).contains(&status)
 		}),
-		"the librarian never saw the upload"
+		"the box never met the upload"
 	);
 
 	let (status, answer) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/correct",
 		j!({ "b3s": [b3], "text": "summer 1999 at the lake" }),
@@ -1201,23 +1209,22 @@ fn the_librarian_holds_no_pen_over_a_dated_correction() {
 /// The view contract, §Who resolves what: *"Meaning filters (label, person,
 /// event, text) are **resolved by lanli** … and come back as a set of ids
 /// scoped to the asker. media then intersects/unions per the group and
-/// applies the fence."* With a librarian answering, a view over words a
-/// person actually said must resolve — a `count: null` is the honest answer
-/// only while nobody can answer at all.
+/// applies the fence."* With the loop deriving and the store in the box, a
+/// view over words a person actually said must resolve — a `count: null` is
+/// the honest answer only while nobody can answer at all.
 #[test]
 fn a_view_with_a_meaning_filter_resolves_when_the_librarian_is_up() {
-	let dir = TmpDir::new("blind_views_lanli", "meaning_up");
-	let (box_, admin, _lanli, port) = box_with_a_librarian("meaning_up", &dir);
+	let (box_, admin) = box_with_meaning("meaning_up");
 
 	let id = upload(&box_, &admin, "scan.png", PIXEL);
 	let b3 = blake3::hash(PIXEL).to_hex().to_string();
 	assert!(
-		librarian_knows(port, &admin, &b3),
+		librarian_knows(&box_, &admin, &b3),
 		"the librarian never saw it"
 	);
 
 	let (status, told) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/correct",
 		j!({ "b3s": [b3], "text": "the lake house lease" }),
@@ -1229,7 +1236,7 @@ fn a_view_with_a_meaning_filter_resolves_when_the_librarian_is_up() {
 	// The librarian's own door agrees, so anything media answers below is
 	// kurji's half of the deal, not a missing told.
 	let (status, resolved) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/resolve",
 		j!({ "filters": [{ "text": "lake house" }] }),
@@ -1271,15 +1278,11 @@ fn a_view_with_a_meaning_filter_resolves_when_the_librarian_is_up() {
 /// makes it true."*
 #[test]
 fn a_label_drop_in_is_always_invertible() {
-	let dir = TmpDir::new("blind_views_lanli", "label_drop");
-	let (box_, admin, _lanli, port) = box_with_a_librarian("label_drop", &dir);
+	let (box_, admin) = box_with_meaning("label_drop");
 
 	let id = upload(&box_, &admin, "scan.png", PIXEL);
 	let b3 = blake3::hash(PIXEL).to_hex().to_string();
-	assert!(
-		librarian_knows(port, &admin, &b3),
-		"the librarian never saw it"
-	);
+	assert!(librarian_knows(&box_, &admin, &b3), "the box never met it");
 
 	let wedding = make_view(
 		&box_,
@@ -1314,7 +1317,7 @@ fn a_label_drop_in_is_always_invertible() {
 
 	// "…and the told is what carries the meaning everywhere else."
 	let (status, resolved) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/resolve",
 		j!({ "filters": [{ "label": "wedding" }] }),
@@ -1326,35 +1329,30 @@ fn a_label_drop_in_is_always_invertible() {
 	);
 }
 
-/// One box, one librarian, one word said about one picture — the setup the
-/// two told cells share. Answers `(port, b3, told id)`.
-fn one_word_said(
-	box_: &Node,
-	admin: &str,
-	dir: &Path,
-) -> (crate::lanli::Lanli, u16, String, String) {
-	let (lanli, port) = librarian(box_, dir);
+/// One box and one word said about one picture — the setup the two told
+/// cells share. Answers `(b3, told id)`.
+fn one_word_said(box_: &Node, admin: &str, _dir: &Path) -> (String, String) {
 	upload(box_, admin, "scan.png", PIXEL);
 	let b3 = blake3::hash(PIXEL).to_hex().to_string();
 	assert!(
-		librarian_knows(port, admin, &b3),
-		"the librarian never saw it"
+		librarian_knows(box_, admin, &b3),
+		"the box never met it"
 	);
 	let (status, told) = lanli_post(
-		port,
+		box_,
 		admin,
 		"/correct",
 		j!({ "b3s": [b3], "text": "the lake house lease" }),
 	);
 	assert!(
 		(200..300).contains(&status),
-		"telling the librarian: {status}\n{told}"
+		"telling the box: {status}\n{told}"
 	);
 	let id = told["id"]
 		.as_str()
 		.expect("a told answers its id")
 		.to_owned();
-	(lanli, port, b3, id)
+	(b3, id)
 }
 
 /// `docs/lanli.md`, §Memory: *"**Told** stays the one dataset nobody can
@@ -1366,9 +1364,9 @@ fn one_word_said(
 fn the_told_table_answers_the_author_their_own_words() {
 	let (box_, admin) = box_with_super("told_table");
 	let dir = TmpDir::new("blind_views_lanli", "told_table");
-	let (_lanli, port, b3, _told_id) = one_word_said(&box_, &admin, &dir);
+	let (b3, _told_id) = one_word_said(&box_, &admin, &dir);
 
-	let (status, table) = lanli_get(port, &admin, "/told");
+	let (status, table) = lanli_get(&box_, &admin, "/told");
 	assert!(
 		(200..300).contains(&status),
 		"the told table is a door: {status}\n{table}"
@@ -1378,7 +1376,7 @@ fn the_told_table_answers_the_author_their_own_words() {
 		"the told table must answer the author their own words.\n\
 		 GET /told          -> {table}\n\
 		 GET /told?b3=<b3>  -> {:?}",
-		lanli_get(port, &admin, &format!("/told?b3={b3}"))
+		lanli_get(&box_, &admin, &format!("/told?b3={b3}"))
 	);
 }
 
@@ -1388,11 +1386,11 @@ fn the_told_table_answers_the_author_their_own_words() {
 fn taking_a_told_back_makes_the_next_render_forget_it() {
 	let (box_, admin) = box_with_super("told_delete");
 	let dir = TmpDir::new("blind_views_lanli", "told_delete");
-	let (_lanli, port, _b3, told_id) = one_word_said(&box_, &admin, &dir);
+	let (_b3, told_id) = one_word_said(&box_, &admin, &dir);
 
 	// It is there to begin with, or the forgetting proves nothing.
 	let (_, before) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/resolve",
 		j!({ "filters": [{ "text": "lake house" }] }),
@@ -1407,9 +1405,9 @@ fn taking_a_told_back_makes_the_next_render_forget_it() {
 	);
 
 	let (status, gone) = request(
-		port,
+		box_.ports.kurji,
 		"DELETE",
-		&format!("/told/{told_id}"),
+		&format!("/kurji/told/{told_id}"),
 		None,
 		Some(&admin),
 	);
@@ -1418,7 +1416,7 @@ fn taking_a_told_back_makes_the_next_render_forget_it() {
 		"the author takes their own word back: {status}\n{gone}"
 	);
 	let (_, resolved) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/resolve",
 		j!({ "filters": [{ "text": "lake house" }] }),
@@ -1439,12 +1437,12 @@ fn a_told_is_only_the_authors_to_take_back() {
 	let (box_, admin) = box_with_super("told_author");
 	let hers = second_member(&box_, &admin);
 	let dir = TmpDir::new("blind_views_lanli", "told_author");
-	let (_lanli, port, _b3, told_id) = one_word_said(&box_, &admin, &dir);
+	let (_b3, told_id) = one_word_said(&box_, &admin, &dir);
 
 	let (status, tried) = request(
-		port,
+		box_.ports.kurji,
 		"DELETE",
-		&format!("/told/{told_id}"),
+		&format!("/kurji/told/{told_id}"),
 		None,
 		Some(&hers),
 	);
@@ -1453,7 +1451,7 @@ fn a_told_is_only_the_authors_to_take_back() {
 		"a second member took back a word she never said: {status}\n{tried}"
 	);
 	let (_, still) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/resolve",
 		j!({ "filters": [{ "text": "lake house" }] }),
@@ -1476,32 +1474,30 @@ fn a_told_is_only_the_authors_to_take_back() {
 fn a_second_member_gets_nothing_of_the_firsts_from_the_librarians_new_doors() {
 	let (box_, admin) = box_with_super("lanli_scope");
 	let hers = second_member(&box_, &admin);
-	let dir = TmpDir::new("blind_views_lanli", "lanli_scope");
-	let (_lanli, port) = librarian(&box_, &dir);
 
 	upload(&box_, &admin, "his_secret_lease.png", PIXEL);
 	let b3 = blake3::hash(PIXEL).to_hex().to_string();
 	assert!(
 		until(SOON, || {
-			let (status, _) = lanli_get(port, &admin, &format!("/about?b3={b3}"));
+			let (status, _) = lanli_get(&box_, &admin, &format!("/about?b3={b3}"));
 			(200..300).contains(&status)
 		}),
-		"the librarian never saw the upload"
+		"the box never met the upload"
 	);
 
 	// A word of his own, and a word about himself.
 	let (status, told) = lanli_post(
-		port,
+		&box_,
 		&admin,
 		"/correct",
 		j!({ "b3s": [b3], "text": "the lake house lease", "label": "finances" }),
 	);
 	assert!(
 		(200..300).contains(&status),
-		"the first member tells the librarian something: {status}\n{told}"
+		"the first member tells the box something: {status}\n{told}"
 	);
 	let (status, profile) =
-		lanli_post(port, &admin, "/profile", j!({ "text": "I file by year" }));
+		lanli_post(&box_, &admin, "/profile", j!({ "text": "I file by year" }));
 	assert!(
 		(200..300).contains(&status),
 		"a person may say something about themselves: {status}\n{profile}"
@@ -1510,7 +1506,7 @@ fn a_second_member_gets_nothing_of_the_firsts_from_the_librarians_new_doors() {
 	// The positive control: the first member *can* see his own word through
 	// the door the second member is about to be refused at. Without this the
 	// absences below would pass on a box that answers nobody anything.
-	let (status, his) = lanli_get(port, &admin, &format!("/about?b3={b3}"));
+	let (status, his) = lanli_get(&box_, &admin, &format!("/about?b3={b3}"));
 	assert!(
 		(200..300).contains(&status) && his.to_string().contains("lease"),
 		"the first member must see his own word, or the scoping assertions \
@@ -1526,7 +1522,7 @@ fn a_second_member_gets_nothing_of_the_firsts_from_the_librarians_new_doors() {
 		"/told",
 		"/profile",
 	] {
-		let (status, body) = lanli_get(port, &hers, door);
+		let (status, body) = lanli_get(&box_, &hers, door);
 		let text = body.to_string();
 		assert!(
 			!text.contains("lease")
@@ -1538,7 +1534,7 @@ fn a_second_member_gets_nothing_of_the_firsts_from_the_librarians_new_doors() {
 	}
 
 	let (status, resolved) = lanli_post(
-		port,
+		&box_,
 		&hers,
 		"/resolve",
 		j!({ "filters": [{ "label": "finances" }] }),
@@ -1555,7 +1551,7 @@ fn a_second_member_gets_nothing_of_the_firsts_from_the_librarians_new_doors() {
 		"resolve handed a second member ids she may not read:\n{resolved}"
 	);
 
-	let (status, guesses) = lanli_post(port, &hers, "/guesses", j!({ "b3s": [b3] }));
+	let (status, guesses) = lanli_post(&box_, &hers, "/guesses", j!({ "b3s": [b3] }));
 	assert!(
 		(200..300).contains(&status),
 		"`POST /guesses`: absent is no guess, never an error — got \

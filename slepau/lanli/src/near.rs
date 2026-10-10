@@ -597,15 +597,7 @@ impl DB {
 	/// The sidecar this box's recipe writes into, mapped for one question:
 	/// the folder a caller names — [`crate::vectors_dir`] is what the doors
 	/// pass, `<home>/cache/lanli`.
-	///
-	/// Under `cfg(test)` a box that was handed rows by
-	/// [`DB::hold_vectors`] answers those instead — the door's own path,
-	/// with the door's own scan walking it.
 	pub fn vectors(&self, dir: &Path) -> Vectors {
-		#[cfg(test)]
-		if let Some(held) = self.held_vectors() {
-			return Vectors::held(held.clone());
-		}
 		Vectors::open(dir, self.vec_index(SIDECAR))
 	}
 

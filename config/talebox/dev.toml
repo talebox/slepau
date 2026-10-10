@@ -42,18 +42,11 @@ SAMN_URL="http://localhost:4005"
 ZARCI_SOCKET="0.0.0.0:4007"
 ZARCI_URL="http://localhost:4007"
 
-# Optional too, but front-routed (config/routes.toml [front].slepau): the
-# built-in door proxies /lanli/* and /progra/* to these sockets, so they
-# must be set even when the feature is off — unset, Conf's default is
-# :4000, which is the door itself. Both find kurji through the bare
-# KURJI_SOCKET above, like tavla.
-LANLI_SOCKET="0.0.0.0:4009"
-# The librarian's models are the same keeper's list: the look asks
-# `models.quick`, the judgments `models.judge`, the listens `models.hear`, the
-# vectors `models.embed` — a binding with nothing behind it means that job
-# idles, and the old `LANLI_UPSTREAM_URL`-shaped spellings are read by nothing
-# (config/lanli/dev.toml, docs/lanli.md, "The models").
-
+# Optional, but front-routed (config/routes.toml [front].slepau): the
+# built-in door proxies /progra/* to this socket, so it must be set even
+# when the feature is off — unset, Conf's default is :4000, which is the
+# door itself. It finds kurji through the bare KURJI_SOCKET above, like
+# tavla.
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_URL="http://localhost:4010"
 

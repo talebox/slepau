@@ -10,18 +10,25 @@
 //! is one `if` per syscall) — and a leaf faulting its bytes in through
 //! the shared blob cache off kurji's real blob door.
 //!
-//! The other half of the gate is the graceful path: **killing the
-//! deriver does not take its rooms with it.** Since
-//! `docs/lanli_plan.md` §5.2 the facet rooms are kurji's, answered off
-//! the store lanli's sweep filled, so the librarian is killed mid-test
-//! and a fresh session walks the very same leaves — no error, no model,
-//! nothing un-derived — while the hosts room beside it keeps reading the
-//! very same attic, and
+//! The other half of the gate is the graceful path: **the rooms answer off
+//! the box's own store, and there is no lanli process to take them with
+//! it.** Since `docs/lanli_plan.md` §5.2/§5.3 the facet rooms are kurji's,
+//! answered off the store the loop filled — the loop itself being a kurji
+//! task — so a fresh session walks the very same leaves with no error, no
+//! model and nothing un-derived, while the hosts room beside it keeps
+//! reading the very same attic, and
 //! — the honesty rule at the filesystem layer (`docs/kurji.md`,
 //! "Honesty") — a kurji view built on kurji's own facts (kind, arrival,
-//! date) needs no librarian at all: it renders on, lanli or no lanli,
+//! date) needs no librarian at all: it renders on, model or no model,
 //! because kurji keeps the records and only a meaning filter (label,
 //! person, event, text) would ever need a placard.
+//!
+//! **Rewritten 2026-10 (`docs/lanli_plan.md` §5.3).** There is no lanli
+//! child beside the box any more — no `lanli::serve`, no `LANLI_SOCKET`,
+//! and no `/lanli/*` route — so the second half no longer kills one: the
+//! claim is the literal one, a box with no lanli anywhere renders its
+//! rooms. (The name was `the_rooms_render_the_librarys_views_and_outlive_
+//! lanli`; nothing outlives what never lived, so it says what it means.)
 
 use std::{
 	fs,
@@ -30,7 +37,6 @@ use std::{
 };
 
 use client::blobs::BlobCache;
-use common::utils::MutexRecover;
 use dacru::{
 	facets::{FacetRooms, NodeFacets},
 	hosts::{HOSTS_ROOT_INO, HostsRoom},
@@ -40,7 +46,7 @@ use serde_json::json;
 
 use crate::{
 	ingest::{dacru_at, hostname, put, sign_in},
-	lanli::{ask, lanli_at, tiff_with_taken},
+	lanli::{ask, tiff_with_taken},
 	mount_hosts::door_config,
 	node::{self, Node, Spawn, poll, request},
 	tmp::TmpDir,
@@ -87,14 +93,14 @@ fn media_room_at(
 }
 
 #[test]
-fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
-	let lanli_port = node::free_port();
+fn the_rooms_render_the_librarys_views_with_no_lanli_anywhere() {
 	let box_ = Spawn::new("mount_facets", "rooms")
-		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
+		// The loop is kurji's own task; wind its cadence down to seconds so
+		// the derivation lands inside this cell.
+		.env("DERIVE_SECS", "2")
 		.start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("mount_facets", "rooms_home");
-	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), lanli_port, &[]);
 
 	// One EXIF-dated photo and one text note — a by-date leaf only the
 	// probe pass can have filed, and two kinds for by-kind
@@ -111,9 +117,9 @@ fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
 
 	// A real kurji view — membership + layout, the doc's own unit of
 	// organization — over kurji's own real door. `kind: image` is
-	// `Filter::is_local`: media judges it off the probe alone, no lanli
-	// round trip, so this view's own rendering below never depends on the
-	// librarian being alive at all.
+	// `Filter::is_local`: media judges it off the probe alone, no meaning
+	// round trip at all, so this view's own rendering below never depends
+	// on a model, a placard, or any second process.
 	let (status, created) = request(
 		box_.ports.kurji,
 		"POST",
@@ -134,14 +140,14 @@ fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
 	assert_eq!(status, 200, "the view is created: {created}");
 	let view_name = node::json(&created)["name"].as_str().unwrap().to_string();
 
-	// Let lanli settle first (through its own socket), so the rooms below
-	// assert rendering, not timing
+	// Let the loop derive first (through kurji's own socket), so the rooms
+	// below assert rendering, not timing
 	let rt = tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
 		.build()
 		.unwrap();
 	let settled = poll(SETTLE, Duration::from_millis(500), || {
-		let july = ask(&rt, librarian.port, &cookie, "facets/date/2019/07").ok()?;
+		let july = ask(&rt, box_.ports.kurji, &cookie, "facets/date/2019/07").ok()?;
 		july["files"]
 			.as_array()?
 			.iter()
@@ -149,18 +155,13 @@ fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
 			.then_some(())
 	});
 	if settled.is_none() {
-		librarian.child.kill().ok();
-		panic!(
-			"lanli never settled.\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.mlock(),
-			box_.output()
-		);
+		panic!("the loop never derived.\n— the box said —\n{}", box_.output());
 	}
 
 	// The rooms under `kurji/` (docs/kurji.md seam 4 moved them off the
 	// mount root; `FacetRooms` itself doesn't know or care where `fs.rs`
 	// nests it — that's exactly the point of driving it kernel-free here),
-	// straight off lanli's probe
+	// straight off the box's own store
 	let cache = Arc::new(Mutex::new(
 		BlobCache::open(scratch.join("blobcache"), 64 * 1024 * 1024)
 			.expect("a blob cache dir"),
@@ -259,19 +260,17 @@ fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
 	);
 	media_room.release(leaf.ino).ok();
 
-	// The graceful path — and, since `docs/lanli_plan.md` §5.2, the move's
-	// own witness. The box stops carrying lanli (the child dies; the front
-	// door now answers 502 for `/lanli/*`), and **the rooms do not
-	// vanish**: they are kurji's now, answered off the store lanli's sweep
-	// filled, so a fresh session walks the very same leaves with no error
-	// and no model. The deriver dying does not un-derive what is filed.
-	drop(librarian);
+	// The graceful path — and the new shape's own statement of it. There is
+	// no lanli child to kill any more: the rooms are kurji's, answered off
+	// the store its own loop filled, so a **fresh session** walks the very
+	// same leaves with no error and no model. Nothing un-derives what is
+	// filed, and nothing beside the box ever held it.
 	let mut fresh = rooms_at(&box_, &cookie, cache.clone());
 	let fresh_names: Vec<String> = fresh.rooms().into_iter().map(|e| e.name).collect();
 	assert!(
 		fresh_names.contains(&"by-date".to_string())
 			&& fresh_names.contains(&"by-kind".to_string()),
-		"no lanli, still the rooms — kurji answers them: {fresh_names:?}"
+		"with no lanli anywhere, still the rooms — kurji answers them: {fresh_names:?}"
 	);
 	let fresh_by_date = fresh.lookup_room("by-date").expect("by-date still stats");
 	let fresh_y2019 = fresh
@@ -299,7 +298,7 @@ fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
 	let still_root = poll(SETTLE, Duration::from_millis(300), || {
 		still.root_view_lookup(&view_name).ok()
 	})
-	.expect("a local-only view survives the librarian's death");
+	.expect("a local-only view needs nothing derived");
 	let still_names: Vec<String> = poll(SETTLE, Duration::from_millis(300), || {
 		still.readdir(still_root.ino).ok()
 	})
@@ -331,6 +330,6 @@ fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
 	assert_eq!(
 		meta.size,
 		tif.len() as u64,
-		"the mount is otherwise fine — the attic reads on without its librarian"
+		"the mount is otherwise fine — the attic reads on with no lanli anywhere"
 	);
 }

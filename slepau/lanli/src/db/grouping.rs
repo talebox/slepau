@@ -136,10 +136,7 @@ impl DB {
 	/// and re-inverts the told index with them, because a word said about
 	/// a pile covers whatever the pile holds now.
 	pub fn regroup(&mut self) {
-		#[cfg(test)]
-		{
-			self.regroups += 1;
-		}
+		self.regroups += 1;
 		let was = std::mem::take(&mut self.groups);
 		self.groups = groups::groups(self);
 		self.follow_regrouping(&was);
@@ -323,7 +320,7 @@ impl DB {
 
 	/// Every walked directory, by path — how `crate::groups` derives the
 	/// grouping.
-	pub(crate) fn dirs(&self) -> &BTreeMap<String, DirInfo> { &self.dirs }
+	pub fn dirs(&self) -> &BTreeMap<String, DirInfo> { &self.dirs }
 
 	/// The judgment a group stands on: the one it was last judged under
 	/// (`judged`), when that row was written under the current
@@ -388,7 +385,7 @@ impl DB {
 	/// out, not a copy of the map. Two readers on a cold memo both derive
 	/// and both store — nothing can write the DB while either holds the
 	/// read guard, so what they store is the stamp they derived under.
-	pub(crate) fn shelved(&self) -> Arc<BTreeMap<B3, (Shelf, f32)>> {
+	pub fn shelved(&self) -> Arc<BTreeMap<B3, (Shelf, f32)>> {
 		let mark = self.shelves_mark;
 		if let Some(rows) = self.shelved_memo().rows(mark) {
 			return rows;

@@ -7,7 +7,7 @@
 //!
 //! - **every judgment cached by input hash** — a second pass (or a second
 //!   machine with the same groups) re-derives nothing; a live group is
-//!   re-asked by [`crate::judge::wants_rejudge`]'s rule, never by every
+//!   re-asked by [`lanli::judge::wants_rejudge`]'s rule, never by every
 //!   new file, and a [`judge::JUDGE_VERSION`] bump re-asks — an answer
 //!   under an older key is not read;
 //! - **budgeted** — [`PassEnv::look_budget`] looks and reads,
@@ -49,12 +49,15 @@ use smuni::{
 	vectors::Sidecar,
 };
 
-use crate::{
-	db::{B3, Card, DB, Gen, Lease, PassStats, read_db, write_db},
+use crate::derive::bytes::{Fetch, Media};
+use crate::derive::witness;
+use lanli::{
+	db::{B3, DB, Gen, Lease, PassStats, read_db, write_db},
 	groups::Group,
 	hear,
 	judge::{self, Placard, Shelf},
-	look, near, witness,
+	labels::render_labels,
+	look, near,
 };
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
@@ -95,7 +98,7 @@ fn lease_key(b3: &B3, max: u64) -> B3 {
 /// A mean-pooled static embedding saturates fast, and the head of a
 /// document is the best single statement of what it is; the rest would
 /// cost the savefile a megabyte per thousand files to move a cosine by
-/// hundredths. [`crate::near::LEASE_CAP`] is what actually reaches the
+/// hundredths. [`lanli::near::LEASE_CAP`] is what actually reaches the
 /// recipe, and this is what is kept so the recipe can be re-derived
 /// without asking kurji again.
 pub const LEASE_HEAD: usize = 1024;
@@ -124,7 +127,7 @@ pub const PROBE_SECS: u64 = 5;
 /// judgment to spend on it (`docs/kurji.md`, "The watched home — churn
 /// discipline"): every save mints a new blake3, and no meaning pass
 /// spends on one younger than `SETTLE_SECS` — the very knob
-/// [`crate::arrivals::settle_secs`] gates the settle line on, shared
+/// [`lanli::arrivals::settle_secs`] gates the settle line on, shared
 /// rather than duplicated (one window, two consumers).
 ///
 /// Gated on the file's own **mtime**, never `created`: `created` is when
@@ -147,13 +150,13 @@ pub const PROBE_SECS: u64 = 5;
 /// such file would hold its whole directory's judgment (`judge_pass`
 /// asks this of every member) for as many years as the stamp is wrong.
 ///
-/// The window is [`crate::arrivals::settle_secs`], read **once per pass**
+/// The window is [`lanli::arrivals::settle_secs`], read **once per pass**
 /// and handed down, never per fact: reading it per row cost a `var` plus a
 /// `parse` per member under the read guard. It stays a read and never a
 /// `static`/`OnceLock` — the integration lanes set `LANLI_SETTLE_SECS` per
 /// process and unit tests change it in-process, so one pass's reading is
 /// the only honest cache.
-pub(crate) fn settled(f: &crate::db::Facts, now: u64, window: u64) -> bool {
+pub(crate) fn settled(f: &lanli::db::Facts, now: u64, window: u64) -> bool {
 	let mtime = f.mtime / 1_000_000_000;
 	f.mtime == 0 || mtime > now || now.saturating_sub(mtime) >= window
 }
@@ -551,10 +554,6 @@ impl Dial {
 /// upstreams without an environment.
 #[derive(Clone, Default)]
 pub struct PassEnv {
-	/// Where media listens — the byte lease's and the thumb's base, and
-	/// the receipt pass's doors. Plumbing, not a setting: it is *where the
-	/// box's own service is*, and it stays on the environment.
-	pub media: Option<String>,
 	/// The quick job's chat upstream — the row `models.quick` asks
 	/// (`common::models::ask`), OpenAI-shaped, multimodal: the looks and the
 	/// reads. Nothing bound means nobody, and the looks idle.
@@ -577,9 +576,9 @@ pub struct PassEnv {
 	pub embed_url: Option<String>,
 	/// The judge row's name — what to ask it by.
 	pub big_model: String,
-	/// `librarian.judgments_per_sweep` — group judgments per sweep.
+	/// `kurji.judgments_per_task` — group judgments per sweep.
 	pub judge_budget: u64,
-	/// `librarian.looks_per_sweep` — looks and reads per sweep.
+	/// `kurji.looks_per_task` — looks and reads per sweep.
 	pub look_budget: u64,
 	/// The hearing row's door (`models.hear`), the whole URL —
 	/// whisper.cpp's `/inference` or an OpenAI-shaped
@@ -589,13 +588,13 @@ pub struct PassEnv {
 	pub hear_model: Option<String>,
 	/// The hearing row's bearer token, when the door wants one.
 	pub hear_key: Option<String>,
-	/// `librarian.listens_per_sweep` — listens per sweep.
+	/// `kurji.hearings_per_task` — listens per sweep.
 	pub hear_budget: u64,
 	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes. A tuning constant,
 	/// not a setting: it stays on the environment.
 	pub blob_max: u64,
 	/// The folder lanli's vector sidecars live in — `<home>/cache/lanli`
-	/// ([`crate::vectors_dir`]). Derived bytes in the box's one cache, so
+	/// ([`lanli::vectors_dir`]). Derived bytes in the box's one cache, so
 	/// nothing here derives a path out of another file's name.
 	pub vectors: PathBuf,
 }
@@ -643,7 +642,6 @@ impl PassEnv {
 		// address: the door's form simply leaves the field out.
 		let said = |v: String| Some(v).filter(|v| !v.is_empty());
 		Self {
-			media: crate::kurji_url(),
 			chat: quick.as_ref().map(|row| row.url.clone()),
 			upstream: judge.as_ref().map(|row| row.url.clone()),
 			small_model: quick.map(|row| row.name).unwrap_or_default(),
@@ -653,16 +651,16 @@ impl PassEnv {
 				.unwrap_or_default(),
 			embed_url: embed.map(|row| row.url.clone()),
 			big_model: judge.map(|row| row.name).unwrap_or_default(),
-			judge_budget: knobs::count("librarian.judgments_per_sweep"),
-			look_budget: knobs::count("librarian.looks_per_sweep"),
+			judge_budget: knobs::count("kurji.judgments_per_task"),
+			look_budget: knobs::count("kurji.looks_per_task"),
 			hear: hear.as_ref().map(|row| row.url.clone()),
 			hear_model: hear.as_ref().and_then(|row| said(row.name.clone())),
 			hear_key: hear.as_ref().and_then(|row| said(row.key.clone())),
-			hear_budget: knobs::count("librarian.listens_per_sweep"),
+			hear_budget: knobs::count("kurji.hearings_per_task"),
 			blob_max: crate::var("BLOB_MAX")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(DEFAULT_BLOB_MAX),
-			vectors: crate::vectors_dir(),
+			vectors: lanli::vectors_dir(),
 		}
 	}
 }
@@ -676,7 +674,7 @@ pub struct Nudges {
 	pub b3s: Vec<B3>,
 	//
 	// A nudge only ever *reorders* spend, so what a pass cannot afford
-	// goes back through `crate::sweep::requeue_paths`/`requeue_b3s`
+	// goes back through `crate::derive::sweep::requeue_paths`/`requeue_b3s`
 	// instead of being dropped — the queue empties into one pass, and
 	// nothing used to put the unserved half back (R13).
 }
@@ -717,7 +715,7 @@ fn under(path: &str, root: &str) -> bool {
 /// (`docs/lanli.md`, seam 4).
 pub async fn pass_once(
 	env: &PassEnv,
-	token: &str,
+	source: &dyn Media,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
@@ -746,25 +744,25 @@ pub async fn pass_once(
 
 	// The settle window: **one** reading of the environment for the whole
 	// pass, handed to every gate that asks ([`settled`]'s own note).
-	let settle = crate::arrivals::settle_secs();
+	let settle = lanli::arrivals::settle_secs();
 
-	if let (Some(chat), Some(media)) = (&env.chat, &env.media) {
+	if let Some(chat) = &env.chat {
 		moved |= look_pass(
-			env, media, chat, token, client, db, &nudged, &group_of, settle, &mut stats,
+			env, source, chat, client, db, &nudged, &group_of, settle, &mut stats,
 		)
 		.await;
 	}
-	if let (Some(hear), Some(media)) = (&env.hear, &env.media) {
+	if let Some(hear) = &env.hear {
 		moved |= hear_pass(
-			env, media, hear, token, client, db, &nudged, &group_of, settle, &mut stats,
+			env, source, hear, client, db, &nudged, &group_of, settle, &mut stats,
 		)
 		.await;
 	}
-	// The byte lease: kurji's own door, not a model's — it has no business
-	// waiting behind whether a household box is awake, which is where it
-	// used to sit
-	if let Some(media) = &env.media {
-		lease_pass(env, media, token, client, db, nudges, &mut stats).await;
+	// The head of a text's own bytes: the box's own store, not a model's
+	// — it has no business waiting behind whether a household box is
+	// awake, which is where it used to sit
+	{
+		lease_pass(env, source, db, nudges, &mut stats).await;
 	}
 	// The embeddings, on **their own row's address**: the job a keeper binds
 	// under Embedding, which used to ride the big model's wakefulness and
@@ -950,7 +948,7 @@ struct Candidate {
 /// shallowest first. Sorting on churn before depth put a busy parent
 /// behind its own quiet children, and a `shelf: system` that lands after
 /// the children were already spent has saved nothing — the whole point of
-/// [`crate::db::LeftPlaces`] is that a covered subtree is never separately
+/// [`lanli::db::LeftPlaces`] is that a covered subtree is never separately
 /// described, and it can only cover what has not been asked yet.
 ///
 /// What depth-first does **not** buy is the parent's *words* reaching the
@@ -1241,7 +1239,7 @@ async fn judge_pass(
 
 	// Labels and events out, from every judgment that stands — none inside
 	// a left place
-	crate::sweep::requeue_paths(unserved);
+	crate::derive::sweep::requeue_paths(unserved);
 	let (labels, events) = { render_labels(&read_db(db)) };
 	// One swap and one index rebuild for both maps: landing them one after
 	// the other built a whole index in between that nobody ever read, under
@@ -1249,127 +1247,6 @@ async fn judge_pass(
 	write_db(db).set_labels_events(labels, events) || landed
 }
 
-/// How much a label weakens per directory it falls down (`docs/kurji.md`,
-/// item 8: a placard's guess is "weaker the further up the tree it was
-/// inherited from"). One factor per hop, so two directories down is
-/// `0.85²` of the ancestor's own confidence — and around the third hop it
-/// slips under [`crate::judge::LABEL_FLOOR`] and stops answering the default
-/// question, which is the honest end of a guess that was never about this
-/// folder.
-pub const UP_DECAY: f32 = 0.85;
-
-/// A score into a scored facet map, best-wins: two sources may say the
-/// same label about the same content, and what the box believes is the
-/// stronger of them.
-fn file(map: &mut BTreeMap<String, BTreeMap<B3, f32>>, key: &str, b3: &B3, score: f32) {
-	let slot = map
-		.entry(key.to_string())
-		.or_default()
-		.entry(*b3)
-		.or_insert(score);
-	*slot = slot.max(score);
-}
-
-/// The topic and event facets, from the description's own placard fields
-/// (`docs/lanli.md` §4; `docs/kurji.md`'s settlement — the vocabulary
-/// kurji's views filter by): the group's own `label`/`event` cover its
-/// direct members (and a part's its members); `tuck` shelves members under
-/// `tucked`. A child with no judgment of its own inherits its parent's
-/// label (never its event — an occasion isn't a child directory's to
-/// inherit).
-///
-/// **Everything renders, and everything carries a score** (`docs/kurji.md`,
-/// item 8). The old confidence gate lived here, so a placard that was 0.55
-/// sure was thrown away before any view could ask for it and the third
-/// detent had nothing to find. Now the number rides the member instead:
-/// a judgment's own word scores its confidence, an inherited one decays by
-/// [`UP_DECAY`] per directory, and the *reader's* `min` decides what
-/// answers (`crate::resolve`; absent, it is the very same 0.6 gate).
-// The two tables are the vocabulary here: labels by place, events by name.
-#[allow(
-	clippy::type_complexity,
-	reason = "the two returned tables are what the caller reads by name"
-)]
-pub fn render_labels(
-	db: &DB,
-) -> (
-	BTreeMap<String, BTreeMap<B3, f32>>,
-	BTreeMap<String, BTreeMap<B3, f32>>,
-) {
-	let left = db.left_places();
-	let mut labels: BTreeMap<String, BTreeMap<B3, f32>> = BTreeMap::new();
-	let mut events: BTreeMap<String, BTreeMap<B3, f32>> = BTreeMap::new();
-	// group id → the label it stands under and how strongly, for its
-	// children to inherit
-	let mut inherited: BTreeMap<String, (String, f32)> = BTreeMap::new();
-	// Parents before children: BTreeMap order puts `a` before `a/b`
-	for (id, g) in db.groups() {
-		if left.beneath(id) {
-			continue;
-		}
-		let own = db.group_judgment(g);
-		// How sure the model was about this pile — the one number every
-		// facet it renders is worth. A judgment with no confidence field
-		// said nothing about how sure it is, so it claims nothing.
-		let sure = own
-			.and_then(|j| j.confidence())
-			.map(|c| (c as f32).clamp(0.0, 1.0))
-			.unwrap_or(0.0);
-		// Members a part names carry that part's own placard instead of
-		// the group's; the group's own label/event never doubles up on
-		// them. The parts run **first** for exactly that reason — the
-		// group's event used to be filed on every member before `named`
-		// was populated, so a part-named member ended up under both
-		// occasions while the label loop, filtering the same set, gave it
-		// only one (C7).
-		let mut named: BTreeSet<B3> = BTreeSet::new();
-		if let Some(j) = &own {
-			if !j.parts().is_empty() {
-				for part in j.parts() {
-					let part_label = match part.shelf {
-						Shelf::Tuck => Some("tucked".to_string()),
-						_ if !part.label.is_empty() => Some(part.label.clone()),
-						_ => None,
-					};
-					for b3 in judge::claimed(g, &part) {
-						named.insert(b3);
-						// A part carries no confidence of its own — it is one
-						// clause of the judgment that named it, worth the same
-						if let Some(part_label) = &part_label {
-							file(&mut labels, part_label, &b3, sure);
-						}
-						if !part.event.is_empty() {
-							file(&mut events, &part.event, &b3, sure);
-						}
-					}
-				}
-			}
-			if let Some(event) = j.event() {
-				for b3 in g.members.iter().filter(|b3| !named.contains(*b3)) {
-					file(&mut events, event, b3, sure);
-				}
-			}
-		}
-		let label: Option<(String, f32)> = match &own {
-			Some(j) => match j.shelf() {
-				Some(Shelf::Tuck) => Some(("tucked".into(), sure)),
-				_ => j.topic().map(|t| (t.to_string(), sure)),
-			},
-			None => g.parent.as_ref().and_then(|p| {
-				inherited
-					.get(p)
-					.map(|(label, score)| (label.clone(), score * UP_DECAY))
-			}),
-		};
-		if let Some((label, score)) = label {
-			for b3 in g.members.iter().filter(|b3| !named.contains(*b3)) {
-				file(&mut labels, &label, b3, score);
-			}
-			inherited.insert(id.clone(), (label, score));
-		}
-	}
-	(labels, events)
-}
 
 pub fn answer_text(reply: &Value) -> Option<String> {
 	let message = &reply["choices"][0]["message"];
@@ -1468,9 +1345,6 @@ enum Asked<R> {
 	/// ([`ChatErr`]) — [`stall_of`] decides whether that is about this
 	/// candidate or about the door.
 	Failed(ChatErr),
-	/// The kind's own fetch failed and it already warned: the queue waits,
-	/// and the dial — the *model's* address, not kurji's — is untouched.
-	Stopped,
 	/// The door spoke and its answer broke off; the kind warned already.
 	/// The dial keeps the answer the door gave.
 	Broke,
@@ -1665,9 +1539,8 @@ trait SpendKind {
 	#[allow(clippy::too_many_arguments)]
 	async fn ask(
 		env: &PassEnv,
-		media: &str,
+		source: &dyn Media,
 		base: &str,
-		token: &str,
 		client: &reqwest::Client,
 		db: &LockedAtomic<DB>,
 		b3: &B3,
@@ -1691,9 +1564,8 @@ trait SpendKind {
 #[allow(clippy::too_many_arguments)]
 async fn spend_pass<K: SpendKind>(
 	env: &PassEnv,
-	media: &str,
+	source: &dyn Media,
 	base: &str,
-	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudged: &std::collections::HashSet<B3>,
@@ -1763,12 +1635,11 @@ async fn spend_pass<K: SpendKind>(
 			fetches += 1;
 		}
 		match K::ask(
-			env, media, base, token, client, db, &b3, &snapshot, &mut meter,
+			env, source, base, client, db, &b3, &snapshot, &mut meter,
 		)
 		.await
 		{
 			Asked::Pass => continue,
-			Asked::Stopped => break, // the kind warned; the rest waits
 			Asked::Broke => {
 				// The door spoke and its answer broke off, below the cap
 				// that would have named it: what landed already still lands.
@@ -1813,7 +1684,7 @@ async fn spend_pass<K: SpendKind>(
 			},
 		}
 	}
-	crate::sweep::requeue_b3s(unserved);
+	crate::derive::sweep::requeue_b3s(unserved);
 	// What landed shows now, not next sweep — including the ones that
 	// landed before the model or the byte door went quiet mid-pass. Every
 	// giving up above `break`s here rather than returning, because what a
@@ -1935,9 +1806,8 @@ impl SpendKind for LookSpend {
 
 	async fn ask(
 		env: &PassEnv,
-		media: &str,
+		source: &dyn Media,
 		chat: &str,
-		token: &str,
 		client: &reqwest::Client,
 		db: &LockedAtomic<DB>,
 		b3: &B3,
@@ -1955,23 +1825,11 @@ impl SpendKind for LookSpend {
 			return chat_asked(client, chat, &body, meter).await;
 		}
 		if looked.kind == "text" {
-			// A read: the head of the bytes through the lease
-			let res = client
-				.get(format!("{media}/librarian/blob/{b3}"))
-				.query(&[("max", env.blob_max.to_string())])
-				.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-				.header("x-real-ip", "127.0.0.1")
-				.send()
-				.await;
-			let res = match res {
-				Err(err) => {
-					warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
-					return Asked::Stopped;
-				},
-				Ok(res) => res,
-			};
-			match res.status() {
-				reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
+			// A read: the head of the bytes, in process — the lease's own
+			// cap, and the same named skip when it doesn't fit
+			let bytes = match source.bytes(b3, env.blob_max).await {
+				Fetch::Got { bytes, .. } => bytes,
+				Fetch::TooBig => {
 					// The same named skip `lease_pass` caches, so the same
 					// bytes are never asked for twice
 					write_db(db).remember_lease(*b3, Lease {
@@ -1982,28 +1840,11 @@ impl SpendKind for LookSpend {
 					meter.say(look::READ_TOO_BIG);
 					return Asked::Pass;
 				},
-				reqwest::StatusCode::NOT_FOUND => {
+				Fetch::Missing => {
 					meter.say(NO_BYTES);
 					return Asked::Pass;
 				},
-				s if !s.is_success() => return Asked::Pass,
-				_ => {},
-			}
-			// The cap before the buffer, not after it: a door that answers
-			// more than the lease asked for is refused by name rather than
-			// held whole and then measured
-			let bytes = match body_within(res, env.blob_max).await {
-				Ok(bytes) => bytes,
-				Err(BodyErr::TooBig) => {
-					write_db(db).remember_lease(*b3, Lease {
-						max: env.blob_max,
-						why: LEASE_TOO_BIG.into(),
-						..Default::default()
-					});
-					meter.say(look::READ_TOO_BIG);
-					return Asked::Pass;
-				},
-				Err(BodyErr::Broke(_)) => return Asked::Pass,
+				Fetch::Wrong => return Asked::Pass,
 			};
 			meter.stats().blob_bytes += bytes.len() as u64;
 			let head =
@@ -2018,57 +1859,29 @@ impl SpendKind for LookSpend {
 			let body = look::request_body_text(&env.small_model, &looked.name, &head);
 			return chat_asked(client, chat, &body, meter).await;
 		}
-		// A picture: kurji's thumb
-		let res = client
-			.get(format!("{media}/librarian/thumb/{b3}"))
-			.query(&[("max", look::THUMB_MAX.to_string())])
-			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.send()
-			.await;
-		let res = match res {
-			Err(err) => {
-				warn!("Couldn't reach kurji's thumbs ({err}); the rest waits.");
-				return Asked::Stopped;
-			},
-			Ok(res) => res,
-		};
-		match res.status() {
-			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+		// A picture: the box's own thumb, built on demand through the
+		// planner exactly as the gallery's is
+		let (bytes, mime) = match source.thumb(b3, look::THUMB_MAX).await {
+			Fetch::Got { bytes, mime } => (bytes, mime),
+			Fetch::Wrong => {
 				meter.say(look::NO_PICTURE);
 				return Asked::Pass;
 			},
-			reqwest::StatusCode::NOT_FOUND => {
+			Fetch::Missing => {
 				meter.say(look::NO_THUMB);
 				return Asked::Pass;
 			},
-			s if !s.is_success() => return Asked::Pass, // transient: next sweep
-			_ => {},
-		}
-		let mime = res
-			.headers()
-			.get(reqwest::header::CONTENT_TYPE)
-			.and_then(|v| v.to_str().ok())
-			.unwrap_or("image/jpeg")
-			.to_string();
+			Fetch::TooBig => {
+				meter.say(look::TOO_BIG);
+				return Asked::Pass;
+			},
+		};
 		if !look::readable(&mime) {
 			// JPEG or PNG, the formats the model reads honestly — anything
 			// else is refused rather than hallucinated over
 			meter.say(look::NOT_A_PICTURE);
 			return Asked::Pass;
 		}
-		// [`look::THUMB_BYTES_MAX`] enforced on the way in — the cap used
-		// to be checked *after* the whole thumb was in memory, which is
-		// no cap at all against a door that answers a gigabyte
-		let bytes = match body_within(res, look::THUMB_BYTES_MAX as u64).await {
-			Ok(bytes) => bytes,
-			Err(BodyErr::TooBig) => {
-				meter.say(look::TOO_BIG);
-				return Asked::Pass;
-			},
-			Err(BodyErr::Broke(_)) => return Asked::Pass,
-		};
-		meter.stats().blob_bytes += bytes.len() as u64;
 		let body = look::request_body(&env.small_model, &mime, &bytes);
 		chat_asked(client, chat, &body, meter).await
 	}
@@ -2095,9 +1908,8 @@ impl SpendKind for LookSpend {
 #[allow(clippy::too_many_arguments)]
 async fn look_pass(
 	env: &PassEnv,
-	media: &str,
+	source: &dyn Media,
 	chat: &str,
-	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudged: &std::collections::HashSet<B3>,
@@ -2106,7 +1918,7 @@ async fn look_pass(
 	stats: &mut PassStats,
 ) -> bool {
 	spend_pass::<LookSpend>(
-		env, media, chat, token, client, db, nudged, group_of, settle, stats,
+		env, source, chat, client, db, nudged, group_of, settle, stats,
 	)
 	.await
 }
@@ -2172,50 +1984,28 @@ impl SpendKind for HearSpend {
 
 	async fn ask(
 		env: &PassEnv,
-		media: &str,
+		source: &dyn Media,
 		door: &str,
-		token: &str,
 		client: &reqwest::Client,
 		_db: &LockedAtomic<DB>,
 		b3: &B3,
 		_snapshot: &(),
 		meter: &mut Meter<'_>,
 	) -> Asked<String> {
-		let res = client
-			.get(format!("{media}/librarian/hear/{b3}"))
-			.query(&[("secs", hear::EXCERPT_SECS.to_string())])
-			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.send()
-			.await;
-		let res = match res {
-			Err(err) => {
-				warn!("Couldn't reach kurji's excerpts ({err}); the rest waits.");
-				return Asked::Stopped;
-			},
-			Ok(res) => res,
-		};
-		match res.status() {
-			reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+		let bytes = match source.hear(b3, hear::EXCERPT_SECS).await {
+			Fetch::Got { bytes, .. } => bytes,
+			Fetch::Wrong => {
 				meter.say(hear::NO_SOUND);
 				return Asked::Pass;
 			},
-			reqwest::StatusCode::NOT_FOUND => {
+			Fetch::Missing => {
 				meter.say(hear::NO_EXCERPT);
 				return Asked::Pass;
 			},
-			s if !s.is_success() => return Asked::Pass, // transient: next sweep
-			_ => {},
-		}
-		// Same discipline as the thumb: the cap decides before the bytes
-		// are held, never after
-		let bytes = match body_within(res, hear::EXCERPT_BYTES_MAX as u64).await {
-			Ok(bytes) => bytes,
-			Err(BodyErr::TooBig) => {
+			Fetch::TooBig => {
 				meter.say(hear::TOO_BIG);
 				return Asked::Pass;
 			},
-			Err(BodyErr::Broke(_)) => return Asked::Pass,
 		};
 		meter.stats().blob_bytes += bytes.len() as u64;
 
@@ -2282,9 +2072,8 @@ impl SpendKind for HearSpend {
 #[allow(clippy::too_many_arguments)]
 async fn hear_pass(
 	env: &PassEnv,
-	media: &str,
+	source: &dyn Media,
 	door: &str,
-	token: &str,
 	client: &reqwest::Client,
 	db: &LockedAtomic<DB>,
 	nudged: &std::collections::HashSet<B3>,
@@ -2293,7 +2082,7 @@ async fn hear_pass(
 	stats: &mut PassStats,
 ) -> bool {
 	spend_pass::<HearSpend>(
-		env, media, door, token, client, db, nudged, group_of, settle, stats,
+		env, source, door, client, db, nudged, group_of, settle, stats,
 	)
 	.await
 }
@@ -2318,7 +2107,7 @@ pub fn leased_head_ref<'a>(db: &'a DB, b3: &B3, max: u64) -> Option<&'a str> {
 /// size-capped lease, once, and remember it by content hash.
 ///
 /// The one narrow exception to "never holds a byte", and the reason it is
-/// narrow: [`LEASE_HEAD`] characters, in a [`crate::db::Lease`] row keyed
+/// narrow: [`LEASE_HEAD`] characters, in a [`lanli::db::Lease`] row keyed
 /// by the content hash and the cap it was asked at, so bytes that can't
 /// change under their hash are never asked for twice. Over-cap contents
 /// get a row too, carrying the named reason instead of a head; transport
@@ -2329,9 +2118,7 @@ pub fn leased_head_ref<'a>(db: &'a DB, b3: &B3, max: u64) -> Option<&'a str> {
 /// document at all. It answers to kurji alone now.
 async fn lease_pass(
 	env: &PassEnv,
-	media: &str,
-	token: &str,
-	client: &reqwest::Client,
+	source: &dyn Media,
 	db: &LockedAtomic<DB>,
 	nudges: &Nudges,
 	stats: &mut PassStats,
@@ -2367,21 +2154,8 @@ async fn lease_pass(
 				judgment::refusal("kurji", LEASE_NO_BYTES, now),
 			);
 		};
-		let res = client
-			.get(format!("{media}/librarian/blob/{b3}"))
-			.query(&[("max", env.blob_max.to_string())])
-			.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-			.header("x-real-ip", "127.0.0.1")
-			.send()
-			.await;
-		let res = match res {
-			Err(err) => {
-				warn!("Couldn't reach kurji's byte lease ({err}); the rest waits.");
-				return;
-			},
-			Ok(res) => res,
-		};
-		if res.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+		let res = source.bytes(&b3, env.blob_max).await;
+		if matches!(res, Fetch::TooBig) {
 			// The lease said too big: a named skip, cached — not a silent
 			// hole, and never a retry loop
 			stats.embed_skipped += 1;
@@ -2392,30 +2166,15 @@ async fn lease_pass(
 			});
 			continue;
 		}
-		if !res.status().is_success() {
-			// A record mid-GC, a race, a door that has no bytes for this
-			// one: cool it off for the TTL and let the queue behind it move
-			cool(db);
-			continue;
-		}
-		let bytes = match body_within(res, env.blob_max).await {
-			Ok(bytes) => bytes,
-			Err(BodyErr::TooBig) => {
-				// The door answered past the cap it was handed: the same
-				// named skip a 413 earns, so the same bytes are never asked
-				// for twice
-				stats.embed_skipped += 1;
-				write_db(db).remember_lease(b3, Lease {
-					max: env.blob_max,
-					why: LEASE_TOO_BIG.into(),
-					..Default::default()
-				});
-				continue;
-			},
-			Err(BodyErr::Broke(_)) => {
+		let bytes = match res {
+			Fetch::Got { bytes, .. } => bytes,
+			Fetch::Missing | Fetch::Wrong => {
 				cool(db);
 				continue;
 			},
+			// Handled above, and unreachable here: the same row rides the
+			// branch that names it.
+			Fetch::TooBig => continue,
 		};
 		stats.blob_bytes += bytes.len() as u64;
 		stats.leased += 1;
@@ -2430,7 +2189,7 @@ async fn lease_pass(
 
 /// **Tier 3, rung 1 — the built-in embedder** (`docs/smuni.md`, "What
 /// wakes in lanli"). Every record whose vector is missing or stale gets
-/// one, from the recipe [`crate::near::record_text`] composes.
+/// one, from the recipe [`lanli::near::record_text`] composes.
 ///
 /// **It has no budget, on purpose.** Every other pass here is budgeted
 /// because every other pass spends something a household can run out of:
@@ -2550,7 +2309,7 @@ async fn tier3_pass(
 				// The room is the big model's patience ([`give_room`]), which
 				// is what actually waits: this rung stops and the next pass
 				// tries it again. "tiers 3–4 wait" was never true — nothing
-				// gates tier 3 on [`Patience::big_until`](crate::db::Patience).
+				// gates tier 3 on [`Patience::big_until`](lanli::db::Patience).
 				warn!("The embeddings upstream said no ({err}); the judgments wait {room}s.");
 				break;
 			},
@@ -2665,7 +2424,7 @@ const COMPACT_DEAD_MIN: u64 = 1024 * 1024;
 /// from, which stays whole until the last reader lets go.
 ///
 /// **The rename and the offsets land under one write guard.**
-/// [`crate::near::Vectors::open`] takes the map and the offset map
+/// [`lanli::near::Vectors::open`] takes the map and the offset map
 /// together and they have to be one generation: a door that mapped the
 /// new file and addressed it with the old file's offsets would read
 /// every record as some other record — in bounds, so nothing would
@@ -2709,7 +2468,7 @@ fn compact_sidecar(env: &PassEnv, db: &LockedAtomic<DB>, model: &str) -> bool {
 	}
 	// Only the rows the file actually holds are live bytes — an offset
 	// reaching past the end names nothing, and counting it as live would
-	// make a short sidecar look full ([`crate::db::VecIndex::wants`]).
+	// make a short sidecar look full ([`lanli::db::VecIndex::wants`]).
 	let mut live: Vec<(&B3, u64)> = index
 		.offsets
 		.iter()
@@ -2891,7 +2650,7 @@ fn tidy_the_files(env: &PassEnv, db: &LockedAtomic<DB>) -> bool {
 /// The ladder's pick, and the sidecar it stands on: a household door's
 /// model where its sidecar holds anything, the built-in model otherwise —
 /// 0.92 was tuned against MiniLM and means something else in a static
-/// embedding's space (`crate::near::NEAR_DUP_COSINE`, measured) — plus
+/// embedding's space (`lanli::near::NEAR_DUP_COSINE`, measured) — plus
 /// how far the picked model's floats reach on disk right now. Everything
 /// [`recluster`] derives its folds from besides the facts, in one answer,
 /// so [`derive_free`]'s skip can ask whether any of it moved.
@@ -2941,7 +2700,7 @@ fn recluster(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) -> boo
 	// per record — at a full corpus that difference is the whole reason
 	// this projection exists.
 	type Row = (
-		crate::db::Hex,
+		lanli::db::Hex,
 		String,
 		String,
 		u64,
@@ -3057,7 +2816,7 @@ mod tests {
 
 	#[test]
 	fn room_doubles_and_one_answer_clears_it() {
-		let db = std::sync::Arc::new(std::sync::RwLock::new(crate::db::DB::default()));
+		let db = std::sync::Arc::new(std::sync::RwLock::new(lanli::db::DB::default()));
 		assert_eq!(give_room(&db, 1000), ROOM_MIN_SECS);
 		assert_eq!(db.rlock().patience.big_until, 1000 + ROOM_MIN_SECS);
 		assert_eq!(give_room(&db, 2000), ROOM_MIN_SECS * 2);
@@ -3066,7 +2825,7 @@ mod tests {
 		}
 		assert_eq!(db.rlock().patience.big_backoff_secs, ROOM_MAX_SECS);
 		room_taken(&db);
-		assert_eq!(db.rlock().patience, crate::db::Patience::default());
+		assert_eq!(db.rlock().patience, lanli::db::Patience::default());
 	}
 
 	/// The journal's rule reads the *same* cooldown `cached` does, so a
@@ -3138,9 +2897,9 @@ mod tests {
 			assert_eq!(knob.kind, common::knobs::Kind::Binding, "{name}");
 		}
 		for name in [
-			"librarian.judgments_per_sweep",
-			"librarian.looks_per_sweep",
-			"librarian.listens_per_sweep",
+			"kurji.judgments_per_task",
+			"kurji.looks_per_task",
+			"kurji.hearings_per_task",
 		] {
 			assert!(schema.of(name).is_some(), "{name} isn't a setting");
 		}
@@ -3232,9 +2991,13 @@ mod tests {
 	use serde_json::json;
 
 	use super::*;
-	use crate::db::{
-		DBData, DirInfo, Facts, b3,
-		spine::{Spine, load},
+	use crate::test_env::b3;
+	use lanli::{
+		db::{
+			Card, DBData, DirInfo, Facts,
+			spine::{Spine, load},
+		},
+		labels::UP_DECAY,
 	};
 
 	/// What the fake upstreams count and say — the wire, observable.
@@ -3422,7 +3185,6 @@ mod tests {
 
 	fn env_at(base: &str, dir: &std::path::Path) -> PassEnv {
 		PassEnv {
-			media: Some(base.to_string()),
 			chat: Some(base.to_string()),
 			upstream: Some(base.to_string()),
 			small_model: "fake-small".into(),
@@ -3443,6 +3205,86 @@ mod tests {
 			blob_max: DEFAULT_BLOB_MAX,
 			vectors: dir.to_path_buf(),
 		}
+	}
+
+	/// **The mind's own input, from the fake box's own store.** Before
+	/// stage 3 the pass fetched these over HTTP from kurji's
+	/// librarian-only doors — `/librarian/{blob,thumb,hear}` — and these
+	/// cells drove a stub server for them. The doors retired with the
+	/// listener; the same bytes live in [`Upstream`]'s maps, and this is
+	/// them, with the same four answers the doors gave.
+	struct FakeMedia(Arc<Upstream>);
+
+	impl crate::derive::bytes::Media for FakeMedia {
+		fn bytes<'a>(
+			&'a self,
+			b3: &'a B3,
+			_max: u64,
+		) -> crate::derive::bytes::Fetching<'a> {
+			let hex = b3.to_string();
+			// The lease door's own counter, kept where the door moved to: the
+			// cells below read "how many times was the byte asked for" off
+			// it, and the ask is this call now.
+			self.0.lease_calls.fetch_add(1, Ordering::SeqCst);
+			Box::pin(async move {
+				if self.0.blobs_gone.rlock().contains(&hex) {
+					return Fetch::Missing;
+				}
+				match self.0.blobs.rlock().get(&hex) {
+					Some(bytes) => Fetch::Got {
+						bytes: bytes.clone(),
+						mime: "application/octet-stream".into(),
+					},
+					// The stub's map is the answer to "is this over the
+					// cap": an absent hash is the 413 the lease gave.
+					None => Fetch::TooBig,
+				}
+			})
+		}
+
+		fn thumb<'a>(
+			&'a self,
+			b3: &'a B3,
+			_max: u32,
+		) -> crate::derive::bytes::Fetching<'a> {
+			let hex = b3.to_string();
+			Box::pin(async move {
+				match self.0.thumbs.rlock().get(&hex) {
+					// The cap the door used to hold for us: past it there is no
+					// picture to hand a model, and the kind names that refusal
+					// ([`look::TOO_BIG`] — not "no picture", which is a
+					// different fact about the content).
+					Some(bytes) if bytes.len() > look::THUMB_BYTES_MAX => Fetch::TooBig,
+					Some(bytes) => Fetch::Got {
+						bytes: bytes.clone(),
+						mime: "image/jpeg".into(),
+					},
+					None => Fetch::Wrong,
+				}
+			})
+		}
+
+		fn hear<'a>(
+			&'a self,
+			b3: &'a B3,
+			_secs: u32,
+		) -> crate::derive::bytes::Fetching<'a> {
+			let hex = b3.to_string();
+			Box::pin(async move {
+				match self.0.sounds.rlock().get(&hex) {
+					Some(bytes) => Fetch::Got {
+						bytes: bytes.clone(),
+						mime: "audio/wav".into(),
+					},
+					None => Fetch::Wrong,
+				}
+			})
+		}
+	}
+
+	/// [`FakeMedia`], ready to hand a pass.
+	fn fake_media(up: &Arc<Upstream>) -> Arc<dyn crate::derive::bytes::Media> {
+		Arc::new(FakeMedia(up.clone()))
 	}
 
 	const LOOKED: &str = r#"{"caption": "A paddle boat floats on a lake in front of a bridge in a park.", "tags": ["lake","bridge","paddle boat","park","trees","people","water","nature"], "people": 30, "text": null, "when": "1990s", "kind": "photo"}"#;
@@ -3538,6 +3380,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("budget");
 		let mut env = env_at(&base, &dir);
 		env.chat = None; // the judgments alone
@@ -3549,7 +3392,7 @@ mod tests {
 		]);
 		let client = reqwest::Client::new();
 
-		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 2, "the budget is the wall: {p:?}");
 		assert_eq!(p.judge_budget, 2, "…and status shows it");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 2);
@@ -3558,7 +3401,7 @@ mod tests {
 
 		// The next sweep's pass: the third dir gets its call, the first
 		// two stand on what they were judged — zero tokens
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.judge_hits),
 			(1, 2),
@@ -3568,7 +3411,7 @@ mod tests {
 		assert_eq!(db.rlock().judgments_len(), 3);
 
 		// A third pass re-derives nothing at all
-		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_hits), (0, 3));
 		assert!(!moved, "same judgments, same facets");
 
@@ -3589,12 +3432,13 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("rule");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
 		let db = db_with(vec![("hosts/a/taxes", 10)]);
 		let client = reqwest::Client::new();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1);
 
 		// One more file lands in the dir: the label covers it, no call
@@ -3614,7 +3458,7 @@ mod tests {
 			db.set_dirs(dirs);
 		};
 		grow(&db, 1);
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.judge_hits),
 			(0, 1),
@@ -3630,7 +3474,7 @@ mod tests {
 		);
 		// A fifth more: re-asked
 		grow(&db, 2);
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "a fifth more re-asks: {p:?}");
 		// Someone said something: re-asked
 		{
@@ -3639,9 +3483,9 @@ mod tests {
 			db.tell("anna", &[b3], "these are the apartment papers", 5)
 				.unwrap();
 		}
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "a told text re-asks: {p:?}");
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.judge_hits),
 			(0, 1),
@@ -3657,13 +3501,14 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("refusal");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
 		let db = db_with(vec![("hosts/a/mess", 3)]);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (1, 1));
 		{
 			let db = db.rlock();
@@ -3676,7 +3521,7 @@ mod tests {
 		}
 
 		// The next sweep doesn't re-ask — the refusal is fresh
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (0, 0));
 		assert_eq!(
 			up.chat_calls.load(Ordering::SeqCst),
@@ -3694,7 +3539,7 @@ mod tests {
 			db.remember(key, stale);
 			*up.chat_reply.wlock() = GOOD.into();
 		}
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.judge_calls, 1,
 			"stale refusals become questions again: {p:?}"
@@ -3721,6 +3566,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("queue_order");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -3745,7 +3591,7 @@ mod tests {
 		db.wlock().mark_churn(get_secs());
 
 		let client = reqwest::Client::new();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 4, "{p:?}");
 		let heads = |up: &Upstream| -> Vec<String> {
 			up.asked
@@ -3782,7 +3628,7 @@ mod tests {
 			paths: vec!["hosts/a/proj/src".into()],
 			..Default::default()
 		};
-		let (p, ..) = pass_once(&env, "t", &client, &db, &looking).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &looking).await;
 		assert_eq!(p.judge_calls, 0, "every answer is cached: {p:?}");
 		assert!(up.asked.rlock().is_empty());
 		std::fs::remove_dir_all(&dir).ok();
@@ -3803,6 +3649,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("judge_400");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -3810,7 +3657,7 @@ mod tests {
 		let db = db_with(vec![("hosts/a/huge", 8), ("hosts/a/small", 3)]);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.judge_refusals),
 			(2, 1),
@@ -3836,7 +3683,7 @@ mod tests {
 		}
 
 		// The refusal is fresh, so the next sweep asks neither of them
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (0, 0), "{p:?}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -3852,13 +3699,14 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("judge_500");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
 		let db = db_with(vec![("hosts/a/huge", 8), ("hosts/a/small", 3)]);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.judge_refusals),
 			(1, 0),
@@ -3887,6 +3735,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("judge_500_stall");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -3895,7 +3744,7 @@ mod tests {
 		let client = reqwest::Client::new();
 
 		for pass in 1..=2 {
-			let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+			let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 			assert_eq!(
 				(p.judge_calls, p.judge_refusals),
 				(1, 0),
@@ -3911,7 +3760,7 @@ mod tests {
 			db.wlock().patience.big_until = 0;
 		}
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.judge_refusals),
 			(2, 1),
@@ -3950,6 +3799,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("judge_garbled_stall");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -3958,7 +3808,7 @@ mod tests {
 		let client = reqwest::Client::new();
 
 		for pass in 1..=2 {
-			let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+			let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 			assert_eq!(
 				(p.judge_calls, p.judge_refusals),
 				(1, 0),
@@ -3971,7 +3821,7 @@ mod tests {
 			);
 		}
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.judge_refusals),
 			(2, 1),
@@ -4006,13 +3856,14 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("refusal_render");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
 		let db = db_with(vec![("hosts/a/taxes", 3)]);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "{p:?}");
 		let good = db.rlock().judged()["hosts/a/taxes"].key.clone();
 		assert!(db.rlock().facet("anna", "label/home/taxes").is_ok());
@@ -4021,7 +3872,7 @@ mod tests {
 		// answers it with prose
 		db.wlock()
 			.told_mut()
-			.insert("t1".into(), crate::told::Told {
+			.insert("t1".into(), lanli::told::Told {
 				id: "t1".into(),
 				group: Some("hosts/a/taxes".into()),
 				text: "these are the 2019 letters".into(),
@@ -4030,7 +3881,7 @@ mod tests {
 				..Default::default()
 			});
 		*up.chat_reply.wlock() = "Sure! Here you go.".into();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (1, 1), "{p:?}");
 		{
 			let db = db.rlock();
@@ -4060,7 +3911,7 @@ mod tests {
 		}
 
 		// Fresh refusal: the question waits, and the placard keeps standing
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_refusals), (0, 0), "{p:?}");
 		assert!(db.rlock().facet("anna", "label/home/taxes").is_ok());
 		std::fs::remove_dir_all(&dir).ok();
@@ -4079,11 +3930,12 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("told_cap");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
 		let db = db_with(vec![("hosts/a/mess", 3)]);
-		let word = |id: &str, when: u64, text: &str| crate::told::Told {
+		let word = |id: &str, when: u64, text: &str| lanli::told::Told {
 			id: id.into(),
 			group: Some("hosts/a/mess".into()),
 			text: text.into(),
@@ -4098,7 +3950,7 @@ mod tests {
 		}
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "{p:?}");
 		let (five, mark) = {
 			let db = db.rlock();
@@ -4112,7 +3964,7 @@ mod tests {
 		assert_ne!(mark, 0, "the mark rode the judgment");
 
 		// Nothing said: the same question, answered from the cache
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_hits), (0, 1), "{p:?}");
 
 		// The sixth word — newest, so it displaces the oldest of the five.
@@ -4128,7 +3980,7 @@ mod tests {
 			assert_eq!(texts.len(), judge::TOLD_CAP, "still five");
 			assert_ne!(texts, five, "and a different five");
 		}
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.judge_calls, 1,
 			"the person's words reach the librarian past the cap: {p:?}"
@@ -4153,6 +4005,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("v2_stands");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -4177,7 +4030,7 @@ mod tests {
 		});
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.judge_calls, 1,
 			"the old key does not answer; the group is asked: {p:?}"
@@ -4219,6 +4072,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("system_shelf");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -4227,7 +4081,7 @@ mod tests {
 		let db = db_with(vec![("hosts/a", 3), ("hosts/a/code/proj", 3)]);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.judge_calls, 1,
 			"the root's system shelf covers the checkout too, same pass: {p:?}"
@@ -4246,7 +4100,7 @@ mod tests {
 
 		// The next pass re-asks nothing: a system shelf is a cached,
 		// named judgment, standing until the rule says otherwise
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.judge_calls, p.judge_hits), (0, 1), "{p:?}");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 1);
 		std::fs::remove_dir_all(&dir).ok();
@@ -4262,6 +4116,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("drop");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -4283,7 +4138,7 @@ mod tests {
 		no_embeddings(&db);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 2, "one call per drop: {p:?}");
 		{
 			let db = db.rlock();
@@ -4318,12 +4173,12 @@ mod tests {
 			paths: vec!["drop/drop_two".into()],
 			b3s: vec![],
 		};
-		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &nudges).await;
 		assert_eq!(p.judge_calls, 0, "a nudge alone re-asks nothing: {p:?}");
 		db.wlock()
 			.tell("anna", &[b3("bb")], "two different things", 9)
 			.unwrap();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &nudges).await;
 		assert_eq!(
 			p.judge_calls, 1,
 			"a told text re-asks the second drop: {p:?}"
@@ -4359,6 +4214,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("part_row");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -4373,7 +4229,7 @@ mod tests {
 		no_embeddings(&db);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "the one group is asked once: {p:?}");
 		let db = db.rlock();
 		let (first, second) = (b3("1a"), b3("2b"));
@@ -4411,6 +4267,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("v5_stands");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -4447,7 +4304,7 @@ mod tests {
 		};
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1, "the v5 key does not answer: {p:?}");
 		assert_eq!(
 			up.chat_calls.load(Ordering::SeqCst),
@@ -4488,6 +4345,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("judged_version");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -4517,7 +4375,7 @@ mod tests {
 			.insert("hosts/a/taxes".into(), row.1);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.judge_calls, 1,
 			"the old row does not skip the question: {p:?}"
@@ -4538,6 +4396,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("nudge");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -4551,7 +4410,7 @@ mod tests {
 			b3s: vec![],
 		};
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &nudges).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &nudges).await;
 		assert_eq!(p.judge_calls, 1);
 		let db_r = db.rlock();
 		assert!(
@@ -4566,6 +4425,7 @@ mod tests {
 	async fn the_lease_413_is_a_named_skip_never_a_retry_loop() {
 		let up = Arc::new(Upstream::default()); // no blobs: every lease answers 413
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("lease413");
 		let mut env = env_at(&base, &dir);
 		env.chat = None; // tier 3 alone
@@ -4573,7 +4433,7 @@ mod tests {
 		db.wlock().patience.no_embeddings = false;
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.embedded, p.embed_skipped), (0, 1));
 		assert_eq!(p.blob_bytes, 0, "a 413 carries no content");
 		{
@@ -4587,7 +4447,7 @@ mod tests {
 		}
 		// The next pass doesn't fetch again — content can't change under
 		// its hash, so the skip is final at this cap
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.embedded, p.embed_skipped), (0, 0));
 		assert_eq!(
 			up.lease_calls.load(Ordering::SeqCst),
@@ -4597,7 +4457,7 @@ mod tests {
 
 		// …but a raised cap is a new question
 		env.blob_max *= 2;
-		pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 2);
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -4612,13 +4472,14 @@ mod tests {
 	async fn a_read_the_lease_refused_is_re_asked_when_the_blob_max_rises() {
 		let up = Arc::new(Upstream::default()); // no blobs: every lease answers 413
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("read413");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None; // the look's read alone
 		let db = db_with(vec![("hosts/a/notes", 1)]);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals), (0, 1), "{p:?}");
 		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 1, "the read fetched");
 		let (key, why) = {
@@ -4641,7 +4502,7 @@ mod tests {
 		);
 
 		// The next pass at the same cap doesn't fetch again…
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals), (0, 0), "{p:?}");
 		assert_eq!(
 			up.lease_calls.load(Ordering::SeqCst),
@@ -4651,7 +4512,7 @@ mod tests {
 
 		// …but a raised cap is a new question
 		env.blob_max *= 2;
-		pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 2);
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -4664,6 +4525,7 @@ mod tests {
 	async fn the_built_in_model_needs_no_door() {
 		let up = Arc::new(Upstream::default());
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("builtin");
 		let mut env = env_at(&base, &dir);
 		(env.chat, env.upstream, env.hear) = (None, None, None);
@@ -4675,7 +4537,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.vectored, p.embedded), (2, 0), "rung 1 alone: {p:?}");
 		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 0, "nothing was asked");
 		assert_eq!(
@@ -4685,14 +4547,14 @@ mod tests {
 
 		// A second pass re-embeds nothing: the recipe's stamp says the
 		// vectors on disk are still true of the evidence behind them
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 0, "an unchanged corpus embeds nothing");
 
 		// …and a person's own word is new evidence, for exactly one record
 		db.wlock()
 			.tell("anna", &[b3("aa")], "the beach at Vourvourou", 7)
 			.unwrap();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 1, "the one whose evidence changed: {p:?}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -4752,6 +4614,7 @@ mod tests {
 	async fn the_ladder_folds_once_a_cycle_and_not_again_for_nothing() {
 		let up = Arc::new(Upstream::default());
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("one_fold");
 		let mut env = env_at(&base, &dir);
 		(env.chat, env.upstream, env.hear) = (None, None, None);
@@ -4764,7 +4627,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2, "{p:?}");
 
 		// A cut nothing derived, planted where a re-fold would sweep it away
@@ -4773,7 +4636,7 @@ mod tests {
 
 		// Nothing embedded, no facts swapped: the standing fold is the
 		// answer, and the pass says so rather than deriving it again
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.vectored, p.clusters),
 			(0, 1),
@@ -4793,7 +4656,7 @@ mod tests {
 			again.insert(b3("cc"), fact("image", "kitchen.png", 900));
 			db_w.replace_facts(again);
 		}
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 1, "{p:?}");
 		assert!(
 			db.rlock().dups_of(&a).next().is_none(),
@@ -4811,6 +4674,7 @@ mod tests {
 	async fn a_sidecar_that_went_missing_is_embedded_again() {
 		let up = Arc::new(Upstream::default());
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("lostvec");
 		let mut env = env_at(&base, &dir);
 		(env.chat, env.upstream, env.hear) = (None, None, None);
@@ -4826,7 +4690,7 @@ mod tests {
 			.path()
 			.to_path_buf();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2);
 		let whole = std::fs::metadata(&sidecar).unwrap().len();
 
@@ -4838,12 +4702,12 @@ mod tests {
 			.unwrap()
 			.set_len(whole - 1)
 			.unwrap();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 1, "the one row the file no longer holds: {p:?}");
 
 		// …and a savefile that arrived without its sidecar at all
 		std::fs::remove_file(&sidecar).unwrap();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2, "both, from nothing: {p:?}");
 		let db_r = db.rlock();
 		let index = db_r.vec_index(near::SIDECAR).unwrap();
@@ -4871,6 +4735,7 @@ mod tests {
 	async fn a_row_that_names_another_file_is_embedded_again() {
 		let up = Arc::new(Upstream::default());
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("stale_generation");
 		let mut env = env_at(&base, &dir);
 		(env.chat, env.upstream, env.hear) = (None, None, None);
@@ -4882,7 +4747,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2, "{p:?}");
 		let file = smuni::vectors::VectorFile::in_dir(&env.vectors, near::SIDECAR).path;
 		let ino = Gen::of(&file, 0).ino;
@@ -4897,7 +4762,7 @@ mod tests {
 		std::fs::write(&other, b"the file the offsets were written against").unwrap();
 		let len = std::fs::metadata(&file).map(|meta| meta.len()).unwrap_or(0);
 		write_db(&db).set_gen(near::SIDECAR, Gen::of(&other, len));
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.vectored, 2, "the whole index, from nothing: {p:?}");
 		assert_eq!(
 			write_db(&db)
@@ -5299,6 +5164,7 @@ mod tests {
 	async fn embeddings_flow_into_clusters_and_the_dups_view() {
 		let up = Arc::new(Upstream::default());
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("clusters");
 		let mut env = env_at(&base, &dir);
 		env.chat = None;
@@ -5323,7 +5189,7 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 
-		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			p.embedded, 3,
 			"all three fetched through the lease and embedded"
@@ -5382,7 +5248,6 @@ mod tests {
 	async fn no_upstream_means_zero_calls_and_the_free_rung_still_runs() {
 		let dir = scratch("idle");
 		let env = PassEnv {
-			media: Some("http://127.0.0.1:1".into()), // never dialed
 			vectors: dir.clone(),
 			..Default::default()
 		};
@@ -5398,8 +5263,11 @@ mod tests {
 		db.replace_facts(facts);
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
+		// No model bound and nothing to look at: the store is never asked
+		// for a byte either, which is the point of the cell.
+		let source = fake_media(&Arc::new(Upstream::default()));
 
-		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.judge_calls, p.look_calls, p.embedded, p.blob_bytes),
 			(0, 0, 0, 0),
@@ -5426,6 +5294,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("hear");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5446,7 +5315,7 @@ mod tests {
 			.insert(b_talk.to_string(), b"RIFF....WAVEfmt ".to_vec());
 		let client = reqwest::Client::new();
 
-		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals, p.hear_hits), (1, 1, 0));
 		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
 		assert!(moved, "the words landed on a facet leaf");
@@ -5471,7 +5340,7 @@ mod tests {
 
 		// Again: heard once is no candidate again, the final refusal stays
 		// quiet — no call
-		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, _) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals, p.hear_hits), (0, 0, 0));
 		assert_eq!(up.hear_calls.load(Ordering::SeqCst), 1);
 
@@ -5479,7 +5348,7 @@ mod tests {
 		// its transcript, one call, cached like any look
 		env.chat = Some(base.clone());
 		*up.chat_reply.wlock() = r#"{"caption": "A court hearing, Google versus Singular Computing.", "tags": ["hearing","patent","google"], "kind": "other"}"#.into();
-		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, _) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.hear_calls), (1, 0));
 		assert_eq!(
 			up.chat_calls.load(Ordering::SeqCst),
@@ -5515,7 +5384,7 @@ mod tests {
 			.wlock()
 			.insert(b_hum.to_string(), b"RIFF....WAVEfmt ".to_vec());
 		*up.hear_reply.wlock() = r#"{"text":"[BLANK_AUDIO]"}"#.into();
-		let (p, _) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, _) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1));
 		assert_eq!(
 			db.rlock()
@@ -5539,6 +5408,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("hear_reply_big");
 		let mut env = env_at(&base, &dir);
 		(env.upstream, env.chat) = (None, None);
@@ -5553,7 +5423,7 @@ mod tests {
 			.insert(b_talk.to_string(), b"RIFF....WAVEfmt ".to_vec());
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1), "{p:?}");
 		let why = db
 			.rlock()
@@ -5586,6 +5456,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("hear_400");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5610,7 +5481,7 @@ mod tests {
 			..Default::default()
 		};
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &first).await;
 		assert_eq!(
 			(p.hear_calls, p.hear_refusals),
 			(2, 1),
@@ -5647,6 +5518,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("hear_500");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5665,7 +5537,7 @@ mod tests {
 		}
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 0), "{p:?}");
 		assert_eq!(
 			db.rlock().judgments_len(),
@@ -5691,6 +5563,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("hear_500_stall");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5716,7 +5589,7 @@ mod tests {
 		};
 
 		for pass in 1..=2 {
-			let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+			let (p, ..) = pass_once(&env, &*source, &client, &db, &first).await;
 			assert_eq!(
 				(p.hear_calls, p.hear_refusals),
 				(1, 0),
@@ -5729,7 +5602,7 @@ mod tests {
 			);
 		}
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &first).await;
 		assert_eq!(
 			(p.hear_calls, p.hear_refusals),
 			(2, 1),
@@ -5761,6 +5634,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("look");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5791,7 +5665,7 @@ mod tests {
 		let client = reqwest::Client::new();
 
 		// Budget one: the curated newest goes first, kept last
-		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_budget), (1, 1));
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
 		assert!(moved, "a caption landed on a facet leaf");
@@ -5810,7 +5684,7 @@ mod tests {
 
 		// Next sweep: the older curated one has no picture — a named,
 		// final refusal, no call spent — so the kept one gets the call
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals), (1, 1));
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 2);
 		{
@@ -5821,7 +5695,7 @@ mod tests {
 		}
 
 		// A third pass spends nothing: seen once, cached forever
-		let (p, moved) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, moved) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals, p.look_hits), (0, 0, 0));
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 2);
 		assert!(!moved);
@@ -5859,6 +5733,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("look_refuse");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5871,7 +5746,7 @@ mod tests {
 		up.thumbs.wlock().insert(b3.to_string(), b"jpeg".to_vec());
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals), (1, 1));
 		{
 			let db = db.rlock();
@@ -5880,7 +5755,7 @@ mod tests {
 			assert!(db.get(&b3).unwrap().caption.is_empty(), "never made up");
 		}
 		// Fresh: not re-asked
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!((p.look_calls, p.look_refusals), (0, 0));
 		// Stale, and the model has learned manners: asked again, captioned
 		{
@@ -5891,7 +5766,7 @@ mod tests {
 			db.remember(key, stale);
 			*up.look_reply.wlock() = LOOKED.into();
 		}
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1);
 		assert!(!db.rlock().get(&b3).unwrap().caption.is_empty());
 		std::fs::remove_dir_all(&dir).ok();
@@ -5912,6 +5787,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("no_bytes");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5926,7 +5802,7 @@ mod tests {
 		up.blobs_gone.wlock().extend(gone.iter().map(B3::to_string));
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert!(p.leased == 0 && p.look_calls == 0, "{p:?}");
 		{
 			let db = db.rlock();
@@ -5943,7 +5819,7 @@ mod tests {
 
 		// Again: nothing is asked twice — the read's refusal is cooling and
 		// so is the lease's, so the batch is free for whatever is behind it
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.leased, p.look_calls, p.look_refusals),
 			(0, 0, 0),
@@ -5970,6 +5846,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("look_fetch_cap");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -5985,7 +5862,7 @@ mod tests {
 		let db = Arc::new(RwLock::new(db));
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.look_calls, p.look_refusals),
 			(0, env.look_budget * FETCH_BUDGET_FACTOR),
@@ -6011,6 +5888,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("look_toobig");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -6025,7 +5903,7 @@ mod tests {
 		up.thumbs.wlock().insert(b3.to_string(), whopper);
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(
 			(p.look_calls, p.look_refusals, p.blob_bytes),
 			(0, 1, 0),
@@ -6057,6 +5935,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("look_415");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -6080,7 +5959,7 @@ mod tests {
 			..Default::default()
 		};
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &first).await;
 		assert_eq!(
 			(p.look_calls, p.look_refusals),
 			(2, 1),
@@ -6103,7 +5982,7 @@ mod tests {
 		}
 
 		// The refusal cools off like any other: no second try this soon
-		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &first).await;
 		assert_eq!((p.look_calls, p.look_refusals), (0, 0), "{p:?}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
@@ -6123,6 +6002,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("look_garbled");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -6147,7 +6027,7 @@ mod tests {
 		};
 
 		for pass in 1..=2 {
-			let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+			let (p, ..) = pass_once(&env, &*source, &client, &db, &first).await;
 			assert_eq!(
 				(p.look_calls, p.look_refusals),
 				(1, 0),
@@ -6159,7 +6039,7 @@ mod tests {
 			);
 		}
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &first).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &first).await;
 		assert_eq!(
 			(p.look_calls, p.look_refusals),
 			(2, 1),
@@ -6195,6 +6075,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("read");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -6209,7 +6090,7 @@ mod tests {
 			.insert(b3.to_string(), b"Mietvertrag, Hauptstr. 5".to_vec());
 		let client = reqwest::Client::new();
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1, "{p:?}");
 		assert_eq!(up.lease_calls.load(Ordering::SeqCst), 1);
 		assert_eq!(
@@ -6239,7 +6120,7 @@ mod tests {
 			mtime: secs * 1_000_000_000,
 			..Default::default()
 		};
-		let window = crate::arrivals::settle_secs();
+		let window = lanli::arrivals::settle_secs();
 		assert!(
 			settled(&at(now + 10 * 365 * 24 * 3600), now, window),
 			"a 2050 camera"
@@ -6275,6 +6156,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("settle_look");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None; // the look alone
@@ -6298,7 +6180,7 @@ mod tests {
 			.wlock()
 			.insert(b3.to_string(), b"\xFF\xD8\xFFjpeg".to_vec());
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 0, "too young to spend a look on: {p:?}");
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 0);
 
@@ -6310,11 +6192,11 @@ mod tests {
 			name: "shot.jpg".into(),
 			media: "id_a".into(),
 			owners: ["anna".to_string()].into(),
-			mtime: (now.saturating_sub(crate::arrivals::settle_secs() + 10)) * 1_000_000_000,
+			mtime: (now.saturating_sub(lanli::arrivals::settle_secs() + 10)) * 1_000_000_000,
 			..Default::default()
 		});
 		db.wlock().replace_facts(facts);
-		let (p2, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p2, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p2.look_calls, 1, "{p2:?}");
 		assert_eq!(up.look_calls.load(Ordering::SeqCst), 1);
 	}
@@ -6329,6 +6211,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("settle_no_mtime");
 		let mut env = env_at(&base, &dir);
 		env.upstream = None;
@@ -6344,7 +6227,7 @@ mod tests {
 			.wlock()
 			.insert(b3.to_string(), b"\xFF\xD8\xFFjpeg".to_vec());
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.look_calls, 1, "no mtime, no gate: {p:?}");
 	}
 
@@ -6359,6 +6242,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("settle_judge");
 		let mut env = env_at(&base, &dir);
 		env.chat = None; // the judgment alone
@@ -6368,7 +6252,7 @@ mod tests {
 		let age_all_but_one = |db: &LockedAtomic<DB>, young: bool| {
 			let mut db = db.wlock();
 			let now = get_secs();
-			let old = now.saturating_sub(crate::arrivals::settle_secs() + 10) * 1_000_000_000;
+			let old = now.saturating_sub(lanli::arrivals::settle_secs() + 10) * 1_000_000_000;
 			let mut facts: BTreeMap<B3, Facts> =
 				db.facts_iter().map(|(b, f)| (*b, f.clone())).collect();
 			for (i, f) in facts.values_mut().enumerate() {
@@ -6382,11 +6266,11 @@ mod tests {
 		};
 		age_all_but_one(&db, true);
 
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 0, "one young member holds the pile: {p:?}");
 
 		age_all_but_one(&db, false);
-		let (p2, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p2, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p2.judge_calls, 1, "{p2:?}");
 	}
 
@@ -6400,6 +6284,7 @@ mod tests {
 			..Default::default()
 		});
 		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
 		let dir = scratch("churn");
 		let mut env = env_at(&base, &dir);
 		env.chat = None; // the judgment alone
@@ -6426,7 +6311,7 @@ mod tests {
 		db.wlock().mark_churn(get_secs()); // same day: bumps "big" to 2
 
 		let client = reqwest::Client::new();
-		let (p, ..) = pass_once(&env, "t", &client, &db, &Nudges::default()).await;
+		let (p, ..) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
 		assert_eq!(p.judge_calls, 1);
 		let db_r = db.rlock();
 		assert!(
@@ -6496,7 +6381,7 @@ mod tests {
 		// The default question stops where the guess does — and the widest
 		// detent still finds it, because the index kept it
 		let mut db_w = db.wlock();
-		db_w.set_labels(labels.clone());
+		db_w.set_labels_events(labels.clone(), BTreeMap::new());
 		let facet = db_w.facet("anna", "label/code").unwrap();
 		assert_eq!(
 			facet["files"].as_array().unwrap().len(),
@@ -6507,12 +6392,12 @@ mod tests {
 			db_w
 				.resolve(
 					"anna",
-					&[crate::resolve::Filter {
+					&[lanli::resolve::Filter {
 						label: Some("code".into()),
 						min: Some(0.01),
 						..Default::default()
 					}],
-					&crate::near::Vectors::default()
+					&lanli::near::Vectors::default()
 				)
 				.0
 				.len(),
@@ -6636,7 +6521,7 @@ mod tests {
 		);
 
 		// The models that answered are the ones in force: free answers.
-		db.set_in_force(crate::db::InForce {
+		db.set_in_force(lanli::db::InForce {
 			quick: "small-a".into(),
 			hear: "ears-a".into(),
 			..Default::default()
@@ -6651,7 +6536,7 @@ mod tests {
 		));
 
 		// Swapped: the same keys, and no answer behind either.
-		db.set_in_force(crate::db::InForce {
+		db.set_in_force(lanli::db::InForce {
 			quick: "small-b".into(),
 			hear: "ears-b".into(),
 			..Default::default()
@@ -6673,7 +6558,7 @@ mod tests {
 
 		// Bound back to what answered, the very same rows stand again — and
 		// the keys never moved with the binding.
-		db.set_in_force(crate::db::InForce {
+		db.set_in_force(lanli::db::InForce {
 			quick: "small-a".into(),
 			hear: "ears-a".into(),
 			..Default::default()

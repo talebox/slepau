@@ -66,7 +66,7 @@
 	 * *conversions* it had nothing to do with (docs/ui/plan.md §Owed,
 	 * L1 — the owner's "weirding me out").
 	 *
-	 * The librarian's state is its own: `GET /lanli/stats` carries `facts`,
+	 * The librarian's state is its own: `GET /kurji/librarian` carries `facts`,
 	 * `last_sweep.when` and `last_pass.when` (`slepau/lanli/src/db/data.rs`).
 	 * A run opens on the one ingest this page can witness — a drop
 	 * (`drop()`, `post_many`) — and closes on lanli's own clock: a sweep
@@ -97,7 +97,7 @@
 	 *  short so closing the lightbox resumes the read on the next beat. */
 	const HOLD_MS = 3000;
 
-	const stats_ask = paced(lanli, () => fetchE("/lanli/stats").then((r) => r.json()));
+	const stats_ask = paced(lanli, () => fetchE("/kurji/librarian").then((r) => r.json()));
 
 	/** Seconds since the epoch — the clock every lanli field uses. */
 	const now_secs = () => Math.floor(Date.now() / 1000);

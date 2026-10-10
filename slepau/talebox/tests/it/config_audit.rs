@@ -301,8 +301,8 @@ fn the_node_markers_the_build_features_and_carried_agree() {
 	// What the shipped node carries: the always-core `carried` builds, plus
 	// every optional slepau whose feature `NODE_FEATURES` names. The optional
 	// services `carried` builds *here* come off NODE_FEATURES, not off this
-	// test build — a bare `cargo nextest -p talebox` compiles lanli and progra
-	// out, and the release compiles them in.
+	// test build — a bare `cargo nextest -p talebox` compiles progra out,
+	// and the release compiles it in.
 	let core: BTreeSet<&str> = always_carried().into_iter().collect();
 	let shipped: BTreeSet<&str> = core
 		.iter()
@@ -364,9 +364,9 @@ fn the_node_markers_the_build_features_and_carried_agree() {
 /// Widened per docs/dedup_2026-08-30.md 1.9: every per-service TOML in
 /// every lane (prod was unguarded), `URL` beside `SOCKET`, and the
 /// cross-service pointers (`KURJI_SOCKET` across the lanes, chunk's
-/// `KURJI_URL`) plus the one binary's own `LANLI_SOCKET` bind — any key
-/// whose stem names a slepau is a claim about that slepau's port, wherever
-/// it appears.
+/// `KURJI_URL`) — any key whose stem names a slepau is a claim about that
+/// slepau's port, wherever it appears. (The one binary's own `LANLI_SOCKET`
+/// bind used to be the exception here; there is no lanli to bind.)
 #[test]
 fn every_shipped_config_binds_the_routing_tables_port() {
 	let routes = routes();
@@ -534,7 +534,6 @@ fn the_harness_env_table_tracks_the_shipped_config() {
 		kurji: 3,
 		tavla: 4,
 		vreji: 5,
-		lanli: 6,
 		progra: 7,
 		web: 8,
 	};
@@ -1394,7 +1393,7 @@ const READ_HELPERS: [&str; 6] = ["var", "var_os", "number", "parse", "num", "env
 /// system's, or a name a unit test invents. The list is the point — each entry
 /// writes down *why* the absence is a decision, so the next reader doesn't have
 /// to guess whether it was a leak.
-const NOT_CONFIGURATION: [(&str, &str); 31] = [
+const NOT_CONFIGURATION: [(&str, &str); 29] = [
 	// A harness's own, set and read by test code alone.
 	(
 		"BLIND_PROGRA_SIDECAR",
@@ -1405,12 +1404,7 @@ const NOT_CONFIGURATION: [(&str, &str); 31] = [
 	("IT_ADOPT_UNDO", "an IT_* name, the adopt suite's own"),
 	("IT_DACRU_DATA", "an IT_* name, the ingest suite's own"),
 	("IT_DACRU_DIR", "an IT_* name, the ingest suite's own"),
-	("IT_LANLI", "an IT_* name, the lanli suite's own"),
 	("IT_PROGRA", "an IT_* name, the progra suite's own"),
-	(
-		"LANLI_BLIND_SERVE",
-		"the blind-anchor filing suite's own sidecar",
-	),
 	("MATRIX_SEED", "a MATRIX_* name, the federation soak's own"),
 	("MATRIX_SOAK", "a MATRIX_* name, the federation soak's own"),
 	(

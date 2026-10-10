@@ -3716,6 +3716,7 @@ impl DBBuild {
 			run_states,
 			run_states_flushed: 0,
 			task_queue: Default::default(),
+			derive_in_flight: false,
 			queued: Default::default(),
 			task_wake: Default::default(),
 			hits: Default::default(),

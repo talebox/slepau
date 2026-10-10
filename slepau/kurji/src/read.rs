@@ -42,8 +42,8 @@ use common::{
 };
 use hyper::StatusCode;
 use lanli::{
+	caps::{MAX_B3S, MAX_COLOUR_IDS, MAX_COLOUR_WORDS, MAX_FILTERS, at_most},
 	db::{B3, DB as Library},
-	ends::{MAX_B3S, MAX_COLOUR_IDS, MAX_COLOUR_WORDS, MAX_FILTERS, at_most},
 	near, resolve, search, told,
 };
 use serde::Deserialize;

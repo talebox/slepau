@@ -115,7 +115,7 @@ test("a transcript's excerpt ends at a word and the whole fits when short", () =
 	assert.equal(heard_rows("x".repeat(6000)), 14)
 })
 
-/** A `/lanli/stats` answer, the way `slepau/lanli/src/db/data.rs` writes
+/** A `/kurji/librarian` answer, the way `slepau/lanli/src/db/data.rs` writes
  * one: the shelf's `facts` and the two read rows, `when` in seconds. */
 const stats = (facts, sweep, pass = sweep) => ({
 	facts,

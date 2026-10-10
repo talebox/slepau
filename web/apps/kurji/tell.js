@@ -2,9 +2,9 @@
  * The tell — what the Inspector's "Add a word" actually posts.
  *
  * One act, two doors, two kinds of memory. A drop-in on a saved view goes
- * browser → kurji's fence → `POST /lanli/correct {b3s, text, label?,
+ * browser → kurji's fence → `POST /kurji/correct {b3s, text, label?,
  * person?, event?}` (`slepau/kurji/src/db/views.rs:1573-1620`,
- * `slepau/lanli/src/ends.rs:220-248`), so the words become structure
+ * `slepau/kurji/src/library_ends.rs:162-192`), so the words become structure
  * `POST /kurji/resolve {person}` finds again. The inspector's field used
  * to post `POST /kurji/told {b3s, text}` — a body with no structured
  * fields at all — so "Rosa is in this one", typed, was searchable text
@@ -37,7 +37,7 @@
  */
 
 /** The three kinds a tell can name outright — `CorrectBody`'s structured
- * fields, in the wire's own order (`slepau/lanli/src/ends.rs:234-242`). */
+ * fields, in the wire's own order (`slepau/kurji/src/library_ends.rs:174-182`). */
 const KINDS = ["label", "person", "event"]
 
 /** Case-blind, and blind to which apostrophe a keyboard or a phone typed
@@ -166,7 +166,7 @@ export function tell_body(text, words) {
 }
 
 /** Whether a body names anything outright — the test that chooses the
- * door: `/lanli/correct` when it does, `/kurji/told` (a note) when it
+ * door: `/kurji/correct` when it does, `/kurji/told` (a note) when it
  * doesn't. */
 export const is_structured = (body) => KINDS.some((kind) => !!body?.[kind])
 

@@ -100,7 +100,7 @@
 	// Telling the librarian in your words, behind a word — the field opens
 	// when you mean it. Where the words name something the box already
 	// knows (a person, an event, a label in the snapshot's marks), they go
-	// through `POST /lanli/correct`'s structured fields — the same door a
+	// through `POST /kurji/correct`'s structured fields — the same door a
 	// drop-in on a view uses (`slepau/kurji/src/db/views.rs`) — so
 	// `/resolve {person}` finds them in every room; anything else is a
 	// plain `POST /kurji/told` — a note search still finds, never a mark
@@ -141,7 +141,7 @@
 			let date = found?.date ?? null
 			let note = tell_note(text)
 			if (!found) {
-				const r = await fetchJson("/lanli/when", { body: { text } })
+				const r = await fetchJson("/kurji/when", { body: { text } })
 					.then((v) => v.json())
 					.catch(() => null)
 				date = r?.date ?? null
@@ -152,7 +152,7 @@
 			// as the told's `text` either way. Two call sites, not a picked
 			// string: the atlas reads the door off each one (`web/atlas`).
 			const told = { b3s: [b3], ...tell_body(note, known) }
-			if (is_structured(told)) await fetchJson("/lanli/correct", { body: told })
+			if (is_structured(told)) await fetchJson("/kurji/correct", { body: told })
 			else await fetchJson("/kurji/told", { body: told })
 			close_tell()
 			offer = date

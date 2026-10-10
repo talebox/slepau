@@ -1,7 +1,13 @@
 //! **The librarian's gate** (docs/lanli.md, L0 + L1): boot a real box
-//! (auth + media in the one binary), a real lanli beside it, ingest a
-//! fixture home dir through the real dacru pipeline — then ask lanli's
-//! socket what the attic looks like.
+//! (auth + media in the one binary) with **no lanli anywhere**, ingest a
+//! fixture home dir through the real dacru pipeline — then ask kurji's
+//! own doors what the attic looks like.
+//!
+//! Since `docs/lanli_plan.md` §5.3 there is no lanli process and no lanli
+//! binary: the sweep and the semantic pass are a task kurji spawns
+//! (`kurji::derive::service`), their input bytes come off kurji's own
+//! store, and which model answers which job is the box's own Models list.
+//! Nothing here re-execs anything; the loop derives by itself.
 //!
 //! What must hold:
 //!
@@ -12,32 +18,32 @@
 //!   is *now*, so only the header media probed can have filed it in 2019;
 //! - `by-kind/` groups match;
 //! - zero blob bytes were fetched to judge — the sweep's own account says
-//!   0, and kurji's blob door refuses the librarian by design (pinned in
-//!   kurji's unit tests);
+//!   0 (the loop reads the bytes it needs off its own store, and the
+//!   deterministic floor fetches none);
 //! - facet answers are scoped at query time: a second member sees none of
 //!   the ingester's leaves.
-//!
-//! lanli runs as a **real process**, [`dacru_child`](crate::ingest)'s
-//! trick: this very test binary re-execed with the librarian as its whole
-//! life, wearing the box's keys so its service token verifies at media.
 //!
 //! The second gate here is **tiers 2–4 live** (docs/lanli.md, L5): the
 //! same real pipeline with the household model faked — an in-process
 //! OpenAI-shaped stub (canned strict-JSON labels, fixture embeddings) the
-//! librarian reaches through the box's own Models list ([`node::models`]:
-//! a catalogue row per model, a binding per job). The byte lease is kurji's
-//! real door; only the model is canned.
+//! loop reaches through the box's own Models list ([`node::models`]: a
+//! catalogue row per model, a binding per job). Every byte the model is
+//! shown is read in-process off the box's store; only the model is canned.
 //!
 //! The third is **the look, told facts and search** (docs/lanli.md, the
 //! section of that name): one real picture through the real pipeline,
 //! kurji's real JPEG thumb door, the multimodal model canned — the
 //! caption lands on the leaf, search finds it in the model's words and
 //! then in the person's own, and the second sweep spends nothing.
+//!
+//! **A dropped file is not a nudge.** The loop wakes at boot, on its own
+//! `kurji.derive_every` cadence, on `POST /kurji/derive` and on the
+//! socket's `nudge` — not on the resource ping an ingest emits. So every
+//! cell here winds `DERIVE_SECS` down to seconds: it is the shipped loop,
+//! on the shipped knob.
 
 use std::{
 	fs,
-	path::Path,
-	process::{Child, Stdio},
 	sync::{
 		Arc, Mutex,
 		atomic::{AtomicUsize, Ordering},
@@ -50,112 +56,38 @@ use serde_json::{Value, json};
 
 use crate::{
 	ingest::{dacru_at, put, set_mtime, sign_in},
-	node::{self, Node, Spawn, drain, poll, request},
+	node::{self, Node, Spawn, poll, request},
 	tmp::TmpDir,
 };
 
 /// How long the whole pipeline may take to settle: ingest, probe pass
-/// (paced at 100ms a file), a sweep or two.
+/// (paced at 100ms a file), a derivation or two.
 const SETTLE: Duration = Duration::from_secs(120);
 
-// ── the lanli process ───────────────────────────────────────────────────
+/// The loop's cadence for this lane, seconds — the shipped default is five
+/// minutes and every cell here is about a derivation *landing*, not about
+/// waiting out a household's quiet hour.
+const DERIVE: &str = "2";
 
-/// **Not a test** — the librarian the suite spawns. [`lanli_at`] re-execs
-/// this binary filtered down to exactly this function with the env set;
-/// without the env (an ordinary suite run) it passes doing nothing.
-#[test]
-fn lanli_child() {
-	if std::env::var_os("IT_LANLI").is_none() {
-		return;
-	}
-	tokio::runtime::Builder::new_multi_thread()
-		.enable_all()
-		.build()
-		.unwrap()
-		.block_on(common::node::solo(
-			lanli::serve::GREETING,
-			lanli::serve::build,
-		));
-	std::process::exit(0);
+// ── the box ─────────────────────────────────────────────────────────────
+
+/// The box this lane drives: the harness's one binary with the derive
+/// cadence wound down. There is no lanli process to point it at — the loop
+/// is kurji's own task and its models are the box's own Models list
+/// (`node::models`), so a cell that needs a model writes the list into
+/// [`Spawn::dir`] before [`Spawn::start`].
+fn box_deriving(test: &str) -> Spawn {
+	Spawn::new("lanli", test).env("DERIVE_SECS", DERIVE)
 }
 
-/// A running librarian: a real child process pointed at `box_`'s media,
-/// wearing the box's keys. Killed on drop — its savefile is derived state,
-/// so a SIGKILL loses nothing a re-sweep won't rebuild. Shared with
-/// `filing` and `mount_facets`, which stand their gates on a real lanli.
-pub(crate) struct Lanli {
-	pub(crate) child: Child,
-	pub(crate) out: Arc<Mutex<String>>,
-	pub(crate) port: u16,
-}
+// ── speaking kurji's socket, the way an app does ────────────────────────
 
-impl Drop for Lanli {
-	fn drop(&mut self) {
-		self.child.kill().ok();
-		self.child.wait().ok();
-	}
-}
-
-/// `port` comes from the caller: a suite that wants the box's front door
-/// to route `/lanli/*` here hands the same number to `Spawn::env
-/// ("LANLI_SOCKET", …)`. `extra` is per-suite env — budgets, cadences and
-/// the like. **Which model answers which job is not env**
-/// (`common::models::ask`): it is the `knobs.json` beside this process's
-/// pool, so `dir` is the librarian's home (its `TALEBOX_DATA`) and a
-/// suite points the models at its stub with [`node::models`] before
-/// calling here.
-pub(crate) fn lanli_at(
-	box_: &Node,
-	dir: &Path,
-	port: u16,
-	extra: &[(&str, String)],
-) -> Lanli {
-	// The re-exec, via the harness (docs/dedup_2026-08-30.md 2.19).
-	let mut cmd = node::sidecar("lanli::lanli_child", &[("IT_LANLI", "1".into())]);
-	cmd
-		.env("LOG_LEVEL", "info")
-		// The librarian's own home: its pool, its log, its vector sidecars
-		// and its savefile all come off this one name (`common::home`), so
-		// nothing here can leave a path behind in the box's own folder.
-		.env("TALEBOX_DATA", dir)
-		.env("LANLI_SOCKET", format!("127.0.0.1:{port}"))
-		.env("LANLI_URL", format!("http://127.0.0.1:{port}"))
-		.env(
-			"LANLI_KURJI_URL",
-			format!("http://127.0.0.1:{}", box_.ports.kurji),
-		)
-		// A brisk cadence for the test — a knob on the shipped loop, not a
-		// different code path (the pings are what make it prompt anyway)
-		.env("LANLI_SWEEP_SECS", "2")
-		// lanli's doors carry the same per-ip limiter chunk and auth do
-		// (`lanli::serve`, R8), and this suite drives them far harder than
-		// a household ever will: three socket asks every 250 ms while it
-		// waits for a sweep to settle. Same lift `node::env` gives the box
-		// and `scripts/stack.nu` gives the stack — the limit is real
-		// everywhere else, including dev.
-		.env("RATE_LIMIT_FACTOR", "1000")
-		.envs(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
-	// The box's identity — its PASETO pair, its watermark and the record in
-	// force — linked into the librarian's home, so the box's cookies verify
-	// here and this service's token verifies at kurji's librarian door.
-	node::share_the_box_with(&mut cmd, box_, dir);
-	let mut child = cmd
-		.stdin(Stdio::null())
-		.stdout(Stdio::piped())
-		.stderr(Stdio::piped())
-		.spawn()
-		.expect("lanli to start");
-	let out = Arc::new(Mutex::new(String::new()));
-	child.stdout.take().map(|pipe| drain(pipe, out.clone()));
-	child.stderr.take().map(|pipe| drain(pipe, out.clone()));
-	Lanli { child, out, port }
-}
-
-// ── speaking lanli's socket, the way an app does ────────────────────────
-
-/// One request/reply over lanli's `/stream`: connect with the member's
+/// One request/reply over kurji's `/stream`: connect with the member's
 /// cookie, ask for `resource`, parse the reply's value. Broadcasts riding
-/// the same socket are skipped, like every app's store does.
+/// the same socket are skipped, like every app's store does. The resources
+/// this lane asks (`facets…`, `status`, `nudge`) were lanli's own socket
+/// until `docs/lanli_plan.md` §5.2/§5.3; they answer on kurji's now, off
+/// the store kurji holds.
 pub(crate) fn ask(
 	rt: &tokio::runtime::Runtime,
 	port: u16,
@@ -275,14 +207,11 @@ const LOOKED: &str = r#"{"caption": "A paddle boat floats on a lake in front of 
 
 #[test]
 fn the_attic_reads_organized_without_a_byte_fetched() {
-	let box_ = Spawn::new("lanli", "facets").start();
+	let box_ = box_deriving("facets").start();
 	let cookie = node::super_cookie(&box_);
 
-	// The librarian, beside the box
-	let scratch = TmpDir::new("lanli", "facets_home");
-	let mut librarian = lanli_at(&box_, &scratch.join("librarian"), node::free_port(), &[]);
-
 	// The messy home dir the doc's rules were written for
+	let scratch = TmpDir::new("lanli", "facets_home");
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
 	// EXIF says 2019-07-04; the on-disk mtime says today — only the
@@ -333,11 +262,11 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 		.build()
 		.unwrap();
 
-	// Every ingested file judged: probes land paced, sweeps debounce —
+	// Every ingested file judged: probes land paced, derivations debounce —
 	// so the whole claim is an eventually, like everything here
 	let settled = poll(SETTLE, Duration::from_millis(500), || {
-		let status = ask(&rt, librarian.port, &cookie, "status").ok()?;
-		let kinds = ask(&rt, librarian.port, &cookie, "facets/kind").ok()?;
+		let status = ask(&rt, box_.ports.kurji, &cookie, "status").ok()?;
+		let kinds = ask(&rt, box_.ports.kurji, &cookie, "facets/kind").ok()?;
 		let by_kind: u64 = kinds["dirs"]
 			.as_array()?
 			.iter()
@@ -345,7 +274,7 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 			.sum();
 		// …and the EXIF date must have arrived (the probe pass is paced):
 		// judged-by-mtime first is legal, healed on the next ping
-		let july = ask(&rt, librarian.port, &cookie, "facets/date/2019/07").ok()?;
+		let july = ask(&rt, box_.ports.kurji, &cookie, "facets/date/2019/07").ok()?;
 		let exif_landed = july["files"]
 			.as_array()?
 			.iter()
@@ -354,10 +283,8 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 			.then_some(status)
 	});
 	let Some(status) = settled else {
-		librarian.child.kill().ok();
 		panic!(
-			"lanli never settled on {uniques} judged contents.\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.mlock(),
+			"the loop never settled on {uniques} judged contents.\n— the box said —\n{}",
 			box_.output()
 		);
 	};
@@ -374,7 +301,7 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 
 	// by-date: EXIF and names file, each proven by a file that only that
 	// source can have filed there — and an mtime files nothing
-	let july = ask(&rt, librarian.port, &cookie, "facets/date/2019/07").unwrap();
+	let july = ask(&rt, box_.ports.kurji, &cookie, "facets/date/2019/07").unwrap();
 	let files = july["files"].as_array().unwrap();
 	let shot = files
 		.iter()
@@ -390,7 +317,7 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 		"…and carry the media id, the route to the bytes: {shot}"
 	);
 
-	let june = ask(&rt, librarian.port, &cookie, "facets/date/2021/06").unwrap();
+	let june = ask(&rt, box_.ports.kurji, &cookie, "facets/date/2021/06").unwrap();
 	let names: Vec<&str> = june["files"]
 		.as_array()
 		.unwrap()
@@ -408,12 +335,12 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 	// by-date is fed by EXIF, names and told words, never a clock a copy
 	// reset. The undated camera shot sits in no by-date at all.
 	assert!(
-		ask(&rt, librarian.port, &cookie, "facets/date/2020/05").is_err(),
+		ask(&rt, box_.ports.kurji, &cookie, "facets/date/2020/05").is_err(),
 		"an mtime never files anything under by-date (docs/lanli.md, refusals)"
 	);
 
 	// by-kind: the groups match, the dup is one leaf under its first name
-	let kinds = ask(&rt, librarian.port, &cookie, "facets/kind").unwrap();
+	let kinds = ask(&rt, box_.ports.kurji, &cookie, "facets/kind").unwrap();
 	assert_eq!(
 		kinds["dirs"],
 		json!([
@@ -421,7 +348,7 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 			{ "name": "text", "count": 2 },
 		])
 	);
-	let text = ask(&rt, librarian.port, &cookie, "facets/kind/text").unwrap();
+	let text = ask(&rt, box_.ports.kurji, &cookie, "facets/kind/text").unwrap();
 	let text_names: Vec<&str> = text["files"]
 		.as_array()
 		.unwrap()
@@ -439,14 +366,14 @@ fn the_attic_reads_organized_without_a_byte_fetched() {
 	node::new_member(&box_, &cookie, "nadia1", "nadia1");
 	let nadia = node::login(&box_, "nadia1", "nadia1");
 	assert_eq!(
-		ask(&rt, librarian.port, &nadia, "facets").unwrap(),
+		ask(&rt, box_.ports.kurji, &nadia, "facets").unwrap(),
 		json!([
 			{ "facet": "date", "count": 0 },
 			{ "facet": "kind", "count": 0 },
 		])
 	);
 	assert_eq!(
-		ask(&rt, librarian.port, &nadia, "facets/date").unwrap()["dirs"],
+		ask(&rt, box_.ports.kurji, &nadia, "facets/date").unwrap()["dirs"],
 		json!([])
 	);
 }
@@ -473,6 +400,24 @@ struct Stub {
 	/// the small model read.
 	big_saw: Mutex<String>,
 	small_saw: Mutex<String>,
+	/// The stub's own listener task, so a cell can take the mind away
+	/// ([`Stub::stop`]) — the *model* is the only mind there is now that
+	/// the loop lives in the box.
+	serve: Mutex<Option<tokio::task::JoinHandle<()>>>,
+	/// The port the stub answers on, so a cell can prove the mind is
+	/// unreachable once it is stopped.
+	port: u16,
+}
+
+impl Stub {
+	/// Take the mind away: the stub's listener stops answering, so a
+	/// further model call is a transport error. What "the mind
+	/// unreachable" means now that the deriver is kurji's own task.
+	fn stop(&self) {
+		if let Some(task) = self.serve.mlock().take() {
+			task.abort();
+		}
+	}
 }
 
 const READ: &str =
@@ -555,16 +500,20 @@ async fn stub_embeddings(
 /// (docs/dedup_2026-08-30.md 3.8): sharing one copy needs a `test-util`
 /// feature on lanli; until the stub grows, keep the two aligned by hand.
 fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
-	let stub = Arc::new(Stub::default());
-	let app = axum::Router::new()
-		.route("/v1/chat/completions", axum::routing::post(stub_chat))
-		.route("/v1/embeddings", axum::routing::post(stub_embeddings))
-		.with_state(stub.clone());
 	let listener = rt
 		.block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
 		.unwrap();
 	let addr = listener.local_addr().unwrap();
-	rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+	let stub = Arc::new(Stub {
+		port: addr.port(),
+		..Default::default()
+	});
+	let app = axum::Router::new()
+		.route("/v1/chat/completions", axum::routing::post(stub_chat))
+		.route("/v1/embeddings", axum::routing::post(stub_embeddings))
+		.with_state(stub.clone());
+	let task = rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+	stub.serve.mlock().replace(task);
 	(stub, format!("http://{addr}"))
 }
 
@@ -593,32 +542,33 @@ fn groups_are_judged_live_within_the_budget() {
 		.unwrap();
 	let (stub, upstream) = stub_upstream(&rt);
 
-	let box_ = Spawn::new("lanli", "judge").start();
-	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "judge_home");
-	let home = scratch.join("librarian");
-	let blob_max: usize = 256 * 1024; // lanli's default lease cap, restated
+	let spawn = box_deriving("judge");
+	let blob_max: usize = 256 * 1024; // the loop's default lease cap, restated
 	// Three rows at the one stub, named as `config/knobs.toml` used to
 	// default them: the judgment's big one, the read's small one, and the
 	// embedding one the vectors are keyed by — the stub tells the big one's
-	// judgments from the small one's reads by name.
-	node::models(&home, &[
+	// judgments from the small one's reads by name. The Models list is the
+	// box's own home (`node::models`), which is where the loop reads it.
+	node::models(spawn.dir(), &[
 		("models.judge", "household-big", &upstream),
 		("models.quick", "household-small", &upstream),
 		("models.embed", "household-embed", &upstream),
 	]);
-	let mut librarian = lanli_at(&box_, &home, node::free_port(), &[
-		// Six groups against a budget of two: the wall has to show, and
-		// the next sweeps have to finish the job
-		("LANLI_JUDGE_BUDGET", "2".into()),
+	// Six groups against a budget of two: the wall has to show, and the
+	// next derivations have to finish the job (`JUDGMENTS_PER_TASK` is
+	// `kurji.judgments_per_task`'s shipped env spelling).
+	let box_ = spawn
+		.env("JUDGMENTS_PER_TASK", "2")
 		// This suite's fixture files are written fresh, so their mtime is
 		// "now" — the watch discipline gate (`docs/kurji.md`, seam 7) would
 		// otherwise hold every judgment back for a real `SETTLE_SECS`. Zero
 		// here keeps this test about the budget wall, not settling; the
 		// gate itself is pinned in `pass.rs`'s own unit tests against a
 		// controlled clock.
-		("LANLI_SETTLE_SECS", "0".into()),
-	]);
+		.env("SETTLE_SECS", "0")
+		.start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "judge_home");
 
 	// The fixture: three undated photo piles, a residue dir holding one
 	// readable text and one over-cap one, and a source dir nobody files
@@ -666,17 +616,17 @@ fn groups_are_judged_live_within_the_budget() {
 	// observed on the way must respect the budget wall
 	let mut passes_over_budget = 0u32;
 	let settled = poll(SETTLE, Duration::from_millis(250), || {
-		let status = ask(&rt, librarian.port, &cookie, "status").ok()?;
+		let status = ask(&rt, box_.ports.kurji, &cookie, "status").ok()?;
 		if status["last_pass"]["judge_calls"].as_u64() > Some(2) {
 			passes_over_budget += 1;
 		}
 		let labeled =
-			ask(&rt, librarian.port, &cookie, "facets/label/home/taxes").ok()?["files"]
+			ask(&rt, box_.ports.kurji, &cookie, "facets/label/home/taxes").ok()?["files"]
 				.as_array()?
 				.len();
 		let receipts = ask(
 			&rt,
-			librarian.port,
+			box_.ports.kurji,
 			&cookie,
 			"facets/label/paperwork/receipts",
 		)
@@ -686,10 +636,8 @@ fn groups_are_judged_live_within_the_budget() {
 		(labeled == 9 && receipts == 2).then_some(status)
 	});
 	let Some(status) = settled else {
-		librarian.child.kill().ok();
 		panic!(
-			"the judgments never settled.\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.mlock(),
+			"the judgments never settled.\n— the box said —\n{}",
 			box_.output()
 		);
 	};
@@ -755,15 +703,15 @@ fn groups_are_judged_live_within_the_budget() {
 
 // ── the look, told facts and search ───────────────────────────────
 
-/// One authenticated call at the librarian's own door.
-fn door(
-	librarian: &Lanli,
-	method: &str,
-	path: &str,
-	body: Option<&str>,
-	cookie: &str,
-) -> (u16, Value) {
-	let (status, text) = request(librarian.port, method, path, body, Some(cookie));
+/// One authenticated call at the box's own kurji door.
+fn door(box_: &Node, method: &str, path: &str, body: Option<&str>, cookie: &str) -> (u16, Value) {
+	let (status, text) = request(
+		box_.ports.kurji,
+		method,
+		&format!("/kurji{path}"),
+		body,
+		Some(cookie),
+	);
 	(status, node::json(&text))
 }
 
@@ -787,20 +735,19 @@ fn the_look_remembers_and_answers_in_your_words() {
 		.unwrap();
 	let (stub, upstream) = stub_upstream(&rt);
 
-	let box_ = Spawn::new("lanli", "look").start();
-	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "look_home");
-	let home = scratch.join("librarian");
+	let spawn = box_deriving("look");
 	// The look is the quick row's job, and this cell judges nothing: the
 	// quick row is the only one bound.
-	node::models(&home, &[("models.quick", "household-small", &upstream)]);
-	let mut librarian = lanli_at(&box_, &home, node::free_port(), &[
+	node::models(spawn.dir(), &[("models.quick", "household-small", &upstream)]);
+	let box_ = spawn
 		// A fresh fixture file's mtime is "now" — zero the watch-discipline
 		// window (`docs/kurji.md`, seam 7) so this stays a test about the
 		// look landing, not about settling; that gate has its own coverage
 		// in `pass.rs`'s unit tests.
-		("LANLI_SETTLE_SECS", "0".into()),
-	]);
+		.env("SETTLE_SECS", "0")
+		.start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "look_home");
 
 	// One real picture, ingested exactly as a human would
 	let root = scratch.join("home");
@@ -812,24 +759,22 @@ fn the_look_remembers_and_answers_in_your_words() {
 	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
 	assert!(ok, "the ingest finishes clean:\n{out}");
 
-	// The look lands on the leaf — an eventually: probe, thumb, a sweep
+	// The look lands on the leaf — an eventually: probe, thumb, a derivation
 	let settled = poll(SETTLE, Duration::from_millis(500), || {
-		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		let images = ask(&rt, box_.ports.kurji, &cookie, "facets/kind/image").ok()?;
 		let leaf = images["files"]
 			.as_array()?
 			.iter()
 			.find(|f| f["b3"] == json!(b3))?
 			.clone();
 		leaf["caption"].as_str()?;
-		let status = ask(&rt, librarian.port, &cookie, "status").ok()?;
+		let status = ask(&rt, box_.ports.kurji, &cookie, "status").ok()?;
 		Some((leaf, status))
 	});
 	let Some((leaf, status)) = settled else {
-		let status = ask(&rt, librarian.port, &cookie, "status").unwrap_or_default();
-		librarian.child.kill().ok();
+		let status = ask(&rt, box_.ports.kurji, &cookie, "status").unwrap_or_default();
 		panic!(
-			"the look never landed (is kurji's /librarian/thumb door there?).\n— status —\n{status}\n— lanli said —\n{}\n— the box said —\n{}",
-			librarian.out.mlock(),
+			"the look never landed.\n— status —\n{status}\n— the box said —\n{}",
 			box_.output()
 		);
 	};
@@ -851,15 +796,15 @@ fn the_look_remembers_and_answers_in_your_words() {
 	let seen_at = status["last_pass"]["when"].as_u64().unwrap();
 
 	// Search, in the model's words
-	let (code, rows) = door(&librarian, "GET", "/search?q=paddle", None, &cookie);
+	let (code, rows) = door(&box_, "GET", "/search?q=paddle", None, &cookie);
 	assert_eq!(code, 200, "{rows}");
 	assert_eq!(rows[0]["b3"], json!(b3), "{rows}");
 	assert_eq!(rows[0]["name"], "one.png");
 	assert!(rows[0]["caption"].as_str().unwrap().contains("paddle boat"));
 	let by_caption = rows[0]["score"].as_u64().unwrap();
-	let (code, _) = door(&librarian, "GET", "/search?q=", None, &cookie);
+	let (code, _) = door(&box_, "GET", "/search?q=", None, &cookie);
 	assert_eq!(code, 400, "nothing asked is a refusal, not an empty list");
-	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &cookie);
+	let (_, rows) = door(&box_, "GET", "/search?q=grandma", None, &cookie);
 	assert_eq!(rows, json!([]), "nobody has said grandma yet");
 
 	// Tell it something, in your own words — a hash you don't own rides
@@ -869,7 +814,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 		"text": "grandma's lake trip, the summer we all went",
 	});
 	let (code, told) = door(
-		&librarian,
+		&box_,
 		"POST",
 		"/told",
 		Some(&body.to_string()),
@@ -882,17 +827,17 @@ fn the_look_remembers_and_answers_in_your_words() {
 	assert!(told_id.contains('_'), "a quint id: {told_id}");
 
 	// …and search answers in those words, ranked above the model's
-	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &cookie);
+	let (_, rows) = door(&box_, "GET", "/search?q=grandma", None, &cookie);
 	assert_eq!(rows[0]["b3"], json!(b3), "{rows}");
 	assert!(
 		rows[0]["score"].as_u64().unwrap() > by_caption,
 		"your words outrank the model's: {rows}"
 	);
 	// The row reads back, and rides the leaf
-	let (_, rows) = door(&librarian, "GET", &format!("/told?b3={b3}"), None, &cookie);
+	let (_, rows) = door(&box_, "GET", &format!("/told?b3={b3}"), None, &cookie);
 	assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
 	assert_eq!(rows[0]["id"], json!(told_id));
-	let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").unwrap();
+	let images = ask(&rt, box_.ports.kurji, &cookie, "facets/kind/image").unwrap();
 	let leaf = images["files"]
 		.as_array()
 		.unwrap()
@@ -905,7 +850,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 	);
 	// Nothing you don't own can be told about
 	let (code, why) = door(
-		&librarian,
+		&box_,
 		"POST",
 		"/told",
 		Some(&json!({ "b3s": ["ff".repeat(32)], "text": "nope" }).to_string()),
@@ -917,12 +862,12 @@ fn the_look_remembers_and_answers_in_your_words() {
 	// search hit, not the told row — and can't take it back
 	node::new_member(&box_, &cookie, "nadia1", "nadia1");
 	let nadia = node::login(&box_, "nadia1", "nadia1");
-	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &nadia);
+	let (_, rows) = door(&box_, "GET", "/search?q=grandma", None, &nadia);
 	assert_eq!(rows, json!([]));
-	let (_, rows) = door(&librarian, "GET", &format!("/told?b3={b3}"), None, &nadia);
+	let (_, rows) = door(&box_, "GET", &format!("/told?b3={b3}"), None, &nadia);
 	assert_eq!(rows, json!([]));
 	let (code, _) = door(
-		&librarian,
+		&box_,
 		"DELETE",
 		&format!("/told/{told_id}"),
 		None,
@@ -932,7 +877,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 
 	// A second sweep spends nothing: seen once, cached forever
 	let later = poll(SETTLE, Duration::from_millis(250), || {
-		let status = ask(&rt, librarian.port, &cookie, "status").ok()?;
+		let status = ask(&rt, box_.ports.kurji, &cookie, "status").ok()?;
 		(status["last_pass"]["when"].as_u64()? >= seen_at + 3).then_some(status)
 	})
 	.expect("another sweep");
@@ -946,17 +891,17 @@ fn the_look_remembers_and_answers_in_your_words() {
 
 	// The author takes it back; the words are gone from search
 	let (code, _) = door(
-		&librarian,
+		&box_,
 		"DELETE",
 		&format!("/told/{told_id}"),
 		None,
 		&cookie,
 	);
 	assert_eq!(code, 200);
-	let (_, rows) = door(&librarian, "GET", "/search?q=grandma", None, &cookie);
+	let (_, rows) = door(&box_, "GET", "/search?q=grandma", None, &cookie);
 	assert_eq!(rows, json!([]));
 	let (code, _) = door(
-		&librarian,
+		&box_,
 		"DELETE",
 		&format!("/told/{told_id}"),
 		None,
@@ -1011,13 +956,12 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 		.unwrap();
 	let upstream = stub_when_upstream(&rt);
 
-	let box_ = Spawn::new("lanli", "correct").start();
+	let spawn = box_deriving("correct");
+	// The reader behind `/when` and `/correct` is the judge row's job.
+	node::models(spawn.dir(), &[("models.judge", "household-big", &upstream)]);
+	let box_ = spawn.start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "correct_home");
-	let home = scratch.join("librarian");
-	// The reader behind `/when` and `/correct` is the judge row's job.
-	node::models(&home, &[("models.judge", "household-big", &upstream)]);
-	let librarian = lanli_at(&box_, &home, node::free_port(), &[]);
 
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
@@ -1030,7 +974,7 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 
 	// The floor lands with no model call at all
 	let media_id = poll(SETTLE, Duration::from_millis(250), || {
-		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		let images = ask(&rt, box_.ports.kurji, &cookie, "facets/kind/image").ok()?;
 		images["files"]
 			.as_array()?
 			.iter()
@@ -1046,7 +990,7 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	// as the person), never applied here
 	let body = json!({ "b3s": [b3], "text": "summer 1999 at the lake" });
 	let (code, corrected) = door(
-		&librarian,
+		&box_,
 		"POST",
 		"/correct",
 		Some(&body.to_string()),
@@ -1062,14 +1006,14 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	);
 	let told_id = corrected["id"].as_str().unwrap().to_string();
 
-	let (_, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
+	let (_, about) = door(&box_, "GET", &format!("/about?b3={b3}"), None, &cookie);
 	assert_eq!(about["told"][0]["date"], "1999", "{about}");
 
 	// /resolve — the door kurji's views ask meaning through — finds it by
 	// the word, from the index alone
 	let resolve = |cookie: &str| {
 		door(
-			&librarian,
+			&box_,
 			"POST",
 			"/resolve",
 			Some(&json!({ "filters": [{ "text": "lake" }] }).to_string()),
@@ -1081,7 +1025,7 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 
 	// Nothing you don't own can be corrected
 	let (code, why) = door(
-		&librarian,
+		&box_,
 		"POST",
 		"/correct",
 		Some(&json!({ "b3s": ["ff".repeat(32)], "text": "nope" }).to_string()),
@@ -1098,14 +1042,14 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	// DELETE takes it back completely — the next render forgets, both in
 	// /about and in /resolve
 	let (code, _) = door(
-		&librarian,
+		&box_,
 		"DELETE",
 		&format!("/told/{told_id}"),
 		None,
 		&cookie,
 	);
 	assert_eq!(code, 200);
-	let (_, about) = door(&librarian, "GET", &format!("/about?b3={b3}"), None, &cookie);
+	let (_, about) = door(&box_, "GET", &format!("/about?b3={b3}"), None, &cookie);
 	assert!(about.get("told").is_none(), "{about}");
 	let (_, resolved) = resolve(&cookie);
 	assert_eq!(resolved["ids"], json!([]), "forgotten: {resolved}");
@@ -1147,14 +1091,13 @@ fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
 /// **The new join** (`docs/kurji.md`: "lanli writes the placards; the
 /// user's hands do all the placing" — and the placard still has to
 /// *reach* a view somehow): a label a person told through `POST
-/// /lanli/correct` resolves into a real kurji view's own membership
+/// /kurji/correct` resolves into a real kurji view's own membership
 /// (`GET /kurji/views/{id}`, kurji's `Filter::Label`) — **in-process,
-/// since `docs/lanli_plan.md` §5.2**, not through `POST /lanli/resolve`
-/// as it once did. Media needs its own `LANLI_SOCKET` only for the
-/// `/lanli/correct` that writes the placard — the box carries it exactly
-/// the way `mount_facets.rs`'s rooms already prove works — and no model
-/// call rides the path once the correction landed: kurji answers off the
-/// index and `told` alone.
+/// since `docs/lanli_plan.md` §5.2/§5.3**, not through `POST
+/// /lanli/resolve` as it once did, and with no lanli process anywhere:
+/// the door and the loop are both kurji's own. No model call rides the
+/// read once the correction landed: kurji answers off the index and
+/// `told` alone.
 ///
 /// This cell was written red and left red on purpose: the first time a
 /// meaning filter actually reached lanli over the wire, `GET
@@ -1172,16 +1115,12 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 		.unwrap();
 	let upstream = stub_when_place_upstream(&rt);
 
-	let lanli_port = node::free_port();
-	let box_ = Spawn::new("lanli", "join")
-		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
-		.start();
+	let spawn = box_deriving("join");
+	// The reader behind `/correct` is the judge row's job.
+	node::models(spawn.dir(), &[("models.judge", "household-big", &upstream)]);
+	let box_ = spawn.start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "join_home");
-	let home = scratch.join("librarian");
-	// The reader behind `/correct` is the judge row's job.
-	node::models(&home, &[("models.judge", "household-big", &upstream)]);
-	let librarian = lanli_at(&box_, &home, lanli_port, &[]);
 
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
@@ -1194,7 +1133,7 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 
 	// The floor lands with no model call at all
 	let media_id = poll(SETTLE, Duration::from_millis(250), || {
-		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		let images = ask(&rt, box_.ports.kurji, &cookie, "facets/kind/image").ok()?;
 		images["files"]
 			.as_array()?
 			.iter()
@@ -1208,7 +1147,7 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 	// "put it in wedding" — read into a label, the same door seam 3 gates
 	let body = json!({ "b3s": [b3], "text": "put it in wedding" });
 	let (code, corrected) = door(
-		&librarian,
+		&box_,
 		"POST",
 		"/correct",
 		Some(&body.to_string()),
@@ -1282,7 +1221,7 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 	// Taking the word back forgets it retroactively — the view's own
 	// membership, never re-saved, answers empty on the very next ask
 	let (code, _) = door(
-		&librarian,
+		&box_,
 		"DELETE",
 		&format!("/told/{told_id}"),
 		None,
@@ -1304,38 +1243,44 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 const CAPTION: &str = "A paddle boat floats on a lake in front of a bridge in a park.";
 
 /// **Stage 1's witness** (`docs/lanli_plan.md` §5.1: *the derived facts
-/// answer from kurji's spine with the mind's URL pointed at nothing*).
+/// answer from kurji's spine*).
 ///
-/// One real picture through the real pipeline with the look canned, one
-/// sentence told at the librarian's own door — and then **the librarian
-/// process is killed before the question is asked**. Its socket refuses a
-/// knock; only kurji answers. `GET /about?b3=` comes back out of the box's
-/// own store: the caption and the columns the model derived, the told row
-/// the person wrote, scoped to whoever owns the bytes.
+/// One real picture through the real pipeline with the look canned — the
+/// derivation is kurji's own task, its model the box's own Models list —
+/// and one sentence told at kurji's own `/told` door. Then **the mind is
+/// taken away**: the stub's listener stops, so no further call could
+/// reach a model even if the loop wanted one. The ask, `GET /about?b3=`,
+/// still comes back out of the box's own store: the caption and the
+/// columns the model derived, the told row the person wrote, scoped to
+/// whoever owns the bytes.
 ///
-/// Why this is the stage's witness: the hop and the second spine are
-/// exactly what stage 1 removes. The ask that used to need a librarian
-/// process standing behind it — and a second copy of every fact it knew —
-/// is answered here with that process gone, by the box that already holds
-/// the bytes.
+/// **Rewritten 2026-10 for `docs/lanli_plan.md` §5.3, and the name is
+/// kept on purpose.** What it used to kill is gone — there is no lanli
+/// process, so there is nothing to kill — but the assertion still means
+/// something: the mind that is unreachable now is the *model*, and the
+/// point survives its author, the derived row answers from the store with
+/// the mind that made it out of the picture. What the cell no longer
+/// proves is "kurji answers with a sibling down": there is no sibling,
+/// and no second copy of the facts to be stale.
 #[test]
 fn the_store_answers_with_the_mind_unreachable() {
 	let rt = tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
 		.build()
 		.unwrap();
-	let (_stub, upstream) = stub_upstream(&rt);
+	let (stub, upstream) = stub_upstream(&rt);
 
-	let box_ = Spawn::new("lanli", "store").start();
+	let spawn = box_deriving("store");
+	// The look is the quick row's job, and this cell judges nothing.
+	node::models(spawn.dir(), &[("models.quick", "household-small", &upstream)]);
+	let box_ = spawn
+		// A fresh fixture file's mtime is "now" — zero the watch-discipline
+		// window (`docs/kurji.md`, seam 7) so this stays about the look
+		// landing, not about settling.
+		.env("SETTLE_SECS", "0")
+		.start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "store_home");
-	let home = scratch.join("librarian");
-	// The look is the quick row's job, and this cell judges nothing
-	node::models(&home, &[("models.quick", "household-small", &upstream)]);
-	let mut librarian = lanli_at(&box_, &home, node::free_port(), &[(
-		"LANLI_SETTLE_SECS",
-		"0".into(),
-	)]);
 
 	// One real picture, ingested exactly as a human would
 	let root = scratch.join("home");
@@ -1347,9 +1292,9 @@ fn the_store_answers_with_the_mind_unreachable() {
 	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
 	assert!(ok, "the ingest finishes clean:\n{out}");
 
-	// The look lands on the leaf — an eventually: probe, thumb, a sweep
+	// The look lands on the leaf — an eventually: probe, thumb, a derivation
 	let settled = poll(SETTLE, Duration::from_millis(500), || {
-		let images = ask(&rt, librarian.port, &cookie, "facets/kind/image").ok()?;
+		let images = ask(&rt, box_.ports.kurji, &cookie, "facets/kind/image").ok()?;
 		let leaf = images["files"]
 			.as_array()?
 			.iter()
@@ -1359,18 +1304,15 @@ fn the_store_answers_with_the_mind_unreachable() {
 		Some(leaf)
 	});
 	let Some(leaf) = settled else {
-		panic!(
-			"the look never landed.\n— lanli said —\n{}",
-			librarian.out.mlock()
-		);
+		panic!("the look never landed.\n— the box said —\n{}", box_.output());
 	};
 	assert_eq!(leaf["caption"], json!(CAPTION), "the model's words: {leaf}");
 
-	// The person's own words, at the librarian's own door — the register
-	// the store has to hold too
+	// The person's own words, at the box's own register door — the store
+	// has to hold both halves
 	let said = "grandma's lake trip, the summer we all went";
 	let (code, told) = door(
-		&librarian,
+		&box_,
 		"POST",
 		"/told",
 		Some(&json!({ "b3s": [b3], "text": said }).to_string()),
@@ -1380,11 +1322,11 @@ fn the_store_answers_with_the_mind_unreachable() {
 	let told_id = told["id"].as_str().unwrap().to_string();
 	assert_eq!(told["by"], json!("john12"));
 
-	// …and it reached the store before the mind died: the librarian's own
+	// …and it reached the store before the mind went: the box's own
 	// `/about` already answers with both halves
 	let live = poll(SETTLE, Duration::from_millis(250), || {
 		let (status, text) = request(
-			librarian.port,
+			box_.ports.kurji,
 			"GET",
 			&format!("/about?b3={b3}"),
 			None,
@@ -1398,21 +1340,26 @@ fn the_store_answers_with_the_mind_unreachable() {
 	});
 	let Some(live) = live else {
 		panic!(
-			"the told row never reached the store.\n— lanli said —\n{}",
-			librarian.out.mlock()
+			"the told row never reached the store.\n— the box said —\n{}",
+			box_.output()
 		);
 	};
 	assert_eq!(live["told"][0]["text"], json!(said), "{live}");
 
-	// Kill the mind. From here on, only kurji answers.
-	librarian.child.kill().expect("killing the librarian");
-	librarian.child.wait().expect("reaping the librarian");
-	let addr: std::net::SocketAddr =
-		format!("127.0.0.1:{}", librarian.port).parse().unwrap();
+	// **Take the mind away.** The stub's listener stops — every further
+	// model call is a transport error — and the port it answered on refuses
+	// a knock. From here on the box answers out of its own store with
+	// nothing behind it.
+	stub.stop();
+	let addr: std::net::SocketAddr = format!("127.0.0.1:{}", stub.port).parse().unwrap();
 	assert!(
-		std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err(),
-		"the librarian's socket still answers on {}",
-		librarian.port
+		node::until(Duration::from_secs(5), || std::net::TcpStream::connect_timeout(
+			&addr,
+			Duration::from_millis(500)
+		)
+		.is_err()),
+		"the model's stub still answers on {}",
+		stub.port
 	);
 
 	// The ask, of the box that holds the store — nothing behind it
@@ -1425,7 +1372,7 @@ fn the_store_answers_with_the_mind_unreachable() {
 	);
 	assert_eq!(status, 200, "{text}");
 	let about = node::json(&text);
-	// 1. the model's words, verbatim, out of a process that is gone
+	// 1. the model's words, verbatim, out of the store the model filled
 	assert_eq!(about["caption"], json!(CAPTION), "{about}");
 	// 2. the columns the canned look carried — and no `seen_text`: the
 	//    reply's `text` was null, and an empty column is skipped
@@ -1486,23 +1433,26 @@ fn the_store_answers_with_the_mind_unreachable() {
 /// search and the neighbours answer from kurji's rows, with no lanli
 /// listening.*
 ///
-/// A real box is booted knowing a lanli's address (`LANLI_SOCKET`, the
-/// front door's own route) and a real librarian runs the pipeline once —
-/// the look, the embeddings, the register — so kurji's store holds the
-/// facts. Then the librarian is **killed**: its socket refuses a knock.
-/// Every question after that is asked of kurji, and every one is answered
-/// out of its own rows:
+/// **Rewritten 2026-10 for `docs/lanli_plan.md` §5.3, and the name is now
+/// literal.** A real box is booted with no lanli anywhere — no child, no
+/// `LANLI_SOCKET`, nothing for the front door to route `/lanli/*` to, since
+/// the section is gone from `config/routes.toml`. The loop that derived the
+/// look and the vectors is kurji's own task; every question is asked of
+/// kurji and every one is answered out of its own rows:
 ///
 /// - a **meaning filter** (`Filter::Label`, the member of the meaning
 ///   quartet a view's membership can carry) resolves through `GET
 ///   /kurji/views/{id}` — one query, no hop;
 /// - **search** answers in the model's words and the person's own;
 /// - the **neighbours** answer: a `near` clause resolves off the vector
-///   sidecar the sweep filled, through `POST /kurji/resolve`.
+///   sidecar the loop filled, through `POST /kurji/resolve`.
 ///
-/// A hop on the read path cannot satisfy this: with the librarian dead the
-/// old ask is honestly absent, the view's `count` comes back `null`, and
-/// search and near answer nothing at all.
+/// A hop on the read path cannot satisfy this: with lanli gone the old ask
+/// is honestly absent, the view's `count` comes back `null`, and search and
+/// near answer nothing at all. (The cell once proved this by **killing** a
+/// librarian; there is nothing to kill now, so the witness is the box with
+/// no lanli in it at all. That the loop itself is kurji's and not a
+/// sibling's is what `the_loop_derives_with_lanli_gone` pins.)
 #[test]
 fn the_read_half_answers_with_lanli_gone() {
 	let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1515,30 +1465,19 @@ fn the_read_half_answers_with_lanli_gone() {
 	let (_stub, upstream) = stub_upstream(&rt);
 	let place = stub_when_place_upstream(&rt);
 
-	let lanli_port = node::free_port();
-	let box_ = Spawn::new("lanli", "reads")
-		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
-		.start();
-	let cookie = node::super_cookie(&box_);
-	let scratch = TmpDir::new("lanli", "reads_home");
-	let home = scratch.join("librarian");
-	// **One folder the two processes must agree on.** A real box has one
-	// home, so kurji and lanli both see `<home>/cache/lanli` and the vector
-	// sidecar is read where it is written. This suite gives the librarian
-	// its own home for isolation (`docs/lanli_plan.md` §3: the artifact
-	// files follow the rows in stage 3), so link the one folder the reads
-	// need into the box's cache — exactly the production layout, for the
-	// one path that matters here.
-	fs::create_dir_all(home.join("cache")).unwrap();
-	fs::create_dir_all(box_.dir.join("cache/lanli")).unwrap();
-	std::os::unix::fs::symlink(box_.dir.join("cache/lanli"), home.join("cache/lanli"))
-		.expect("the vector sidecar's folder, shared as a real box's home shares it");
-	node::models(&home, &[
+	let spawn = box_deriving("reads");
+	node::models(spawn.dir(), &[
 		("models.quick", "household-small", &upstream),
 		("models.embed", "household-embed", &upstream),
 		("models.judge", "household-big", &place),
 	]);
-	let mut librarian = lanli_at(&box_, &home, lanli_port, &[("LANLI_SETTLE_SECS", "0".into())]);
+	let box_ = spawn
+		// A fresh fixture file's mtime is "now" — zero the watch-discipline
+		// window (`docs/kurji.md`, seam 7), as every cell here does.
+		.env("SETTLE_SECS", "0")
+		.start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "reads_home");
 
 	// One real picture, ingested exactly as a human would
 	let root = scratch.join("home");
@@ -1566,8 +1505,8 @@ fn the_read_half_answers_with_lanli_gone() {
 	});
 	let Some(media_id) = media_id else {
 		panic!(
-			"the look never reached kurji's rows.\n— lanli said —\n{}",
-			librarian.out.mlock()
+			"the look never reached kurji's rows.\n— the box said —\n{}",
+			box_.output()
 		);
 	};
 
@@ -1583,10 +1522,10 @@ fn the_read_half_answers_with_lanli_gone() {
 	);
 	assert_eq!(code, 200, "{told}");
 
-	// A label the view's question will name — told through the librarian's
-	// own correction door while it still runs (the reader is its job)
+	// A label the view's question will name — told through the box's own
+	// correction door (the reader is the judge row's job)
 	let (code, corrected) = door(
-		&librarian,
+		&box_,
 		"POST",
 		"/correct",
 		Some(&json!({ "b3s": [b3], "text": "put it in wedding" }).to_string()),
@@ -1616,9 +1555,9 @@ fn the_read_half_answers_with_lanli_gone() {
 	assert_eq!(status, 200, "the view is created: {created}");
 	let view_id = node::json(&created)["id"].as_str().unwrap().to_string();
 
-	// The neighbours must have a vector to answer from, so let the sweep
-	// fill the sidecar *before* the mind is killed — an eventually of the
-	// loop (stage 3), never of the read
+	// The neighbours must have a vector to answer from, so let the loop
+	// fill the sidecar before the read asks — an eventually of the loop,
+	// never of the read
 	let near_ask = format!(
 		"{{\"filters\":[{{\"near\":{{\"seed\":{{\"type\":\"item\",\"value\":\"{media_id}\"}}}}}}]}}"
 	);
@@ -1639,17 +1578,8 @@ fn the_read_half_answers_with_lanli_gone() {
 	});
 	assert!(
 		embedded.is_some(),
-		"the sweep never embedded the picture.\n— lanli said —\n{}",
-		librarian.out.mlock()
-	);
-
-	// Kill the mind. From here on, only kurji answers.
-	librarian.child.kill().expect("killing the librarian");
-	librarian.child.wait().expect("reaping the librarian");
-	let addr: std::net::SocketAddr = format!("127.0.0.1:{lanli_port}").parse().unwrap();
-	assert!(
-		std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err(),
-		"the librarian's socket still answers on {lanli_port}"
+		"the loop never embedded the picture.\n— the box said —\n{}",
+		box_.output()
 	);
 
 	// 1. A meaning filter, resolved in-process: the view's own count and
@@ -1734,4 +1664,164 @@ fn the_read_half_answers_with_lanli_gone() {
 		Some(&nadia),
 	);
 	assert_eq!(status, 404, "nadia owns none of those bytes");
+}
+
+// ── stage 3's witness: the loop derives with lanli gone ────────────────
+
+/// **Stage 3's witness** (`docs/lanli_plan.md` §5.3: *the it-suite walking
+/// ingest → derivation → view, with `lanli` absent from
+/// `config/routes.toml`*).
+///
+/// The whole walk in one cell, on a real box: a real [`Spawn`], a real
+/// dacru ingest, a model call pointed at the in-process stub
+/// ([`node::models`]), the loop running as kurji's own task — and the
+/// derived row then answered by **a view**: `POST /kurji/views` with a
+/// meaning filter, then `GET /kurji/views/{id}` whose `count` and `members`
+/// include the record.
+///
+/// **It fails if the loop were still the librarian's.** There is no lanli
+/// process to run it, no lanli binary to build one from, and no `/lanli/*`
+/// route to forward to: the routing table is read here and asserted to
+/// carry no lanli. The label the view filters on is one only a *judgment*
+/// could have written — the deterministic floor never makes a `label/…`
+/// facet — so a box that derived nothing answers `count: null`/empty. And
+/// the loop's own account (`GET /kurji/librarian`, the store's `DBStats`)
+/// is asserted alongside, so the record simply being there cannot pass for
+/// a derivation.
+#[test]
+fn the_loop_derives_with_lanli_gone() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	// The box's own routing table carries no lanli — the plan's own words
+	// for this witness. Parsed, not grepped: a commented mention is not a
+	// route, and a `[slepau.lanli]` table is what a route looks like.
+	let routes: toml::Table = crate::audit::read("config/routes.toml")
+		.parse()
+		.expect("config/routes.toml should be valid TOML");
+	assert!(
+		routes["slepau"]
+			.as_table()
+			.is_some_and(|services| !services.contains_key("lanli")),
+		"config/routes.toml still routes a lanli service: {}",
+		routes["slepau"]
+	);
+
+	let spawn = box_deriving("loop");
+	// The judgment is the judge row's job: only a judgment writes a
+	// `label/…` facet, and that label is the meaning the view below filters
+	// by. The quick row is bound too, for the evidence a judgment reads.
+	node::models(spawn.dir(), &[
+		("models.judge", "household-big", &upstream),
+		("models.quick", "household-small", &upstream),
+	]);
+	let box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "loop_home");
+
+	// A real ingest: one ambiguous dir of rule-proof names — the kind of
+	// pile only a judgment can name.
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	for i in 0..3 {
+		put(
+			&root,
+			&format!("paperwork/letter_{i}.dat"),
+			format!("a letter nobody would keep, number {i}\n").as_bytes(),
+		);
+	}
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The derivation lands as an eventually: the stub names the pile
+	// `home/taxes`, and only the loop can have written that label.
+	let labeled = poll(SETTLE, Duration::from_millis(500), || {
+		let view = ask(&rt, box_.ports.kurji, &cookie, "facets/label/home/taxes").ok()?;
+		let files = view["files"].as_array()?.clone();
+		(files.len() == 3).then_some(files)
+	});
+	let Some(files) = labeled else {
+		panic!(
+			"the loop never derived the label the view filters on.\n— the box said —\n{}",
+			box_.output()
+		);
+	};
+	// The record ids the derived label covers — what the view below must
+	// answer with.
+	let members: Vec<String> = files
+		.iter()
+		.filter_map(|f| f["media"].as_str().map(str::to_string))
+		.collect();
+	assert_eq!(members.len(), 3, "every leaf carries its media id: {files:?}");
+
+	// The loop's own account, at its own door: the store the derivation
+	// wrote to, answered by the box that wrote it.
+	let (status, librarian) = request(
+		box_.ports.kurji,
+		"GET",
+		"/kurji/librarian",
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "the loop's own account answers: {librarian}");
+	let librarian = node::json(&librarian);
+	assert!(
+		librarian["facts"].as_u64() >= Some(3),
+		"the loop's account shows the ingested contents: {librarian}"
+	);
+	assert!(
+		librarian["judgments"].as_u64() >= Some(1),
+		"…and the judgment that named them: {librarian}"
+	);
+
+	// **The view.** A meaning filter over the label the loop derived — not
+	// a told, so nothing but a derivation can make it true — asked the way
+	// an app does: create, then read the whole view back.
+	let (status, created) = request(
+		box_.ports.kurji,
+		"POST",
+		"/kurji/views",
+		Some(
+			&json!({
+				"name": "tax letters",
+				"membership": {
+					"all_of": [{ "type": "label", "value": "home/taxes" }],
+					"any_of": [], "none_of": [], "folders": [],
+				},
+				"layout": { "shape": "flat", "name": "given" },
+			})
+			.to_string(),
+		),
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "the view is created: {created}");
+	let view_id = node::json(&created)["id"].as_str().unwrap().to_string();
+
+	let (status, view) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/views/{view_id}"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{view}");
+	let view = node::json(&view);
+	assert_eq!(
+		view["count"],
+		json!(3),
+		"the view answers the derived label — count, not null: {view}"
+	);
+	for id in &members {
+		assert!(
+			view["members"]
+				.as_array()
+				.is_some_and(|m| m.iter().any(|v| v == &json!(id))),
+			"the view's members include {id}: {view}"
+		);
+	}
 }

@@ -106,8 +106,8 @@ export const person_css = (h, s = 60, l = 55) => `hsl(${h} ${s}% ${l}%)`
  * kurji's read doors carry no per-IP governor of their own
  * (`docs/lanli_plan.md` §5.2), so the bucket is this side's own
  * politeness — a strip's word tones still must not outrun a walk's
- * `/kurji/about`, and the asks that remain lanli's (`/lanli/stats`)
- * still carry the 429's own wait, which is what the bucket holds for.
+ * `/kurji/about`, and a `429` from any door still names its own wait,
+ * which is what the bucket holds for.
  */
 export const ask_colours = paced(lanli, async (body) => {
 	const { fetchJson } = await import("@utils/network")
@@ -137,7 +137,7 @@ export const place_colours = async (paths = []) => {
 }
 
 /** How many words one ask may colour — the door's own cap
- * (`MAX_COLOUR_WORDS`, `slepau/lanli/src/ends.rs`). */
+ * (`MAX_COLOUR_WORDS`, `slepau/lanli/src/caps.rs`). */
 export const MAX_COLOUR_WORDS = 128
 
 /** Every word this page has ever asked about, and what came back —

@@ -570,6 +570,56 @@ fn paged_query(value: Option<&str>) -> Result<CursorQuery, String> {
 	Ok(query)
 }
 
+/// The longest `path` a nudge may name — `PATH_MAX`, where the paths
+/// kurji can have walked stop. A longer one names no directory, so it
+/// could only cost one of the queue's slots and evict a name that means
+/// something.
+const MAX_NUDGE_PATH: usize = 4096;
+
+/// The most a whole nudge value may weigh: a path, a hash, and the JSON
+/// around them. Weighed before it is parsed — anyone with a socket can
+/// send one, and a megabyte of JSON costs the same whether or not it
+/// turns out to name anything.
+const MAX_NUDGE_VALUE: usize = MAX_NUDGE_PATH + 256;
+
+/// What a `nudge` may name. Both are optional — a bare `{}` is just the
+/// bare nudge — and anything else in the object is ignored, so a newer
+/// client's extra hint never costs it the nudge it came for.
+#[derive(serde::Deserialize)]
+struct Nudge {
+	path: Option<String>,
+	b3: Option<String>,
+}
+
+/// The nudge door's guard (R13): weigh the value, insist on the two words
+/// this door knows, and hand the queue only what could match something.
+/// The queue itself is bounded and forgets the oldest
+/// ([`crate::derive::sweep`]) — this is what keeps it full of real names.
+fn read_nudge(value: &str) -> Result<Nudge, String> {
+	if value.len() > MAX_NUDGE_VALUE {
+		return Err("That's a lot of nudge for one path and a hash.".into());
+	}
+	let named: Nudge = serde_json::from_str(value)
+		.map_err(|_| "A nudge names a path, a b3, or nothing at all.".to_string())?;
+	// The reasons never quote what came in: they land in this box's log.
+	if let Some(path) = &named.path
+		&& path.len() > MAX_NUDGE_PATH
+	{
+		return Err("That path is too long to nudge.".into());
+	}
+	if let Some(b3) = &named.b3
+		&& !is_b3(b3)
+	{
+		return Err("That's not a content hash.".into());
+	}
+	Ok(named)
+}
+
+/// A content hash as every door in the house spells one: 64 hex
+/// characters. A nudged hash is only ever matched against a record's
+/// own, so one that could never be a record's can only take a slot.
+fn is_b3(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
+
 /// Resource dispatch: turns a request into a reply, or an error reason
 fn dispatch(
 	m: SocketMessage,
@@ -713,6 +763,34 @@ fn dispatch(
 		return Ok(Some((&library.rlock().facet(user, path)?).into()));
 	}
 
+	// **`status` and `nudge` are kurji's since stage 3**
+	// (`docs/lanli_plan.md` §5.3): `status` is the store's own account and
+	// the loop's, and `nudge` queues work only this process's derivation
+	// reads — the loop moved in, so this is the box that can answer both.
+	// Before this the two stayed lanli's by name, and the comment here said
+	// so; there is no lanli to leave them to any more.
+	if m.resource == "status" {
+		return Ok(Some(
+			(&lanli::db::DBStats::from(&*library.rlock())).into(),
+		));
+	}
+	if m.resource == "nudge" {
+		// Fire-and-forget. A named path or hash jumps the queue; a bare
+		// nudge just brings the next derivation sooner. A value the door
+		// can't read queues nothing at all — not even the bare nudge, so a
+		// client that's saying nonsense hears about it once.
+		if let Some(value) = m.value.as_deref() {
+			let named = read_nudge(value)?;
+			if let Some(path) = &named.path {
+				crate::derive::sweep::nudge_path(path);
+			}
+			if let Some(b3) = &named.b3 {
+				crate::derive::sweep::nudge_b3(b3);
+			}
+		}
+		crate::derive::sweep::nudge();
+		return Ok(None);
+	}
 	if piece == Some("tasks") {
 		if !res.is_empty() {
 			return unknown();

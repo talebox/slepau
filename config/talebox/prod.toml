@@ -16,14 +16,9 @@ KURJI_SOCKET="0.0.0.0:4003"
 VREJI_SOCKET="0.0.0.0:4004"
 
 # Optional but front-routed (config/routes.toml [front].slepau): the door
-# proxies /lanli/* and /progra/* to these sockets, so they must be set
-# even on a box that doesn't carry them — unset, Conf's default is :4000,
-# which is the door itself. Both find kurji through the bare KURJI_SOCKET.
-LANLI_SOCKET="0.0.0.0:4009"
-# The librarian's models are the keeper's Models list, not this file: the look
-# asks `models.quick`, the judgments `models.judge`, the listens `models.hear`,
-# the vectors `models.embed` (config/lanli/dev.toml has the notes).
-
+# proxies /progra/* to this socket, so it must be set even on a box that
+# doesn't carry it — unset, Conf's default is :4000, which is the door
+# itself. It finds kurji through the bare KURJI_SOCKET.
 PROGRA_SOCKET="0.0.0.0:4010"
 
 TAVLA_SOCKET="0.0.0.0:4008"

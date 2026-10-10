@@ -1,7 +1,7 @@
 //! What a pass says in the journal — the lines that did not exist.
 //!
 //! The librarian's failures used to be invisible from outside the box: a
-//! refusal was a row under the candidate's key ([`crate::pass`]'s
+//! refusal was a row under the candidate's key ([`crate::derive::pass`]'s
 //! `Meter::say`) and a counter, and the pass ended without a word. A loop
 //! that refused the same content every sweep read exactly like a sweep
 //! that did nothing at all, and nothing named the content, so a hundred
@@ -13,12 +13,12 @@
 //! **Never a flood.** A (candidate, reason) pair is named once, and named
 //! again only when the code itself has asked it a second time — see
 //! [`Ledger`]. The queues are deterministic, so a content a door won't
-//! take leads them every sweep ([`crate::pass`]'s `Spend`), and a line per
+//! take leads them every sweep ([`crate::derive::pass`]'s `Spend`), and a line per
 //! pass would be the same line for hours.
 
 use std::collections::HashMap;
 
-use crate::db::{B3, PassStats};
+use lanli::db::{B3, PassStats};
 
 /// What the journal already said about one (candidate, reason).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,8 +48,8 @@ pub enum Word {
 ///
 /// `said` is what this process already said about the pair, `cooldown` is
 /// how long the kind's own refusal rule holds a reason back before asking
-/// again — `None` when it never will ([`crate::look::final_refusal`],
-/// [`crate::hear::final_refusal`]) — and `now` is the second the refusal
+/// again — `None` when it never will ([`lanli::look::final_refusal`],
+/// [`lanli::hear::final_refusal`]) — and `now` is the second the refusal
 /// was written.
 ///
 /// **A cooling refusal is a note; the second sighting is the warning.**
@@ -149,7 +149,7 @@ pub fn pass_line(stats: &PassStats, moved: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::db::b3;
+	use crate::test_env::b3;
 
 	/// **Revert proof.** With `word`'s `None => Word::Cooling` arm reverted
 	/// to `Word::Quiet` — the first sighting treated as already said — the

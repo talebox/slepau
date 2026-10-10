@@ -112,20 +112,18 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 			&kurji::db::spine::path(Conf::of("kurji")),
 			args.verb,
 		),
-		// The librarian's spine is a redb like the others — its `cat <b3>`, its
-		// `export` and its `oplog` are exactly what a stopped box is asked
-		// about when an image has no caption (`lanli::db::spine`,
-		// `docs/lanli.md` §"The datasets"). The feature is the node's own:
-		// a bare build carries no librarian to ask (`Cargo.toml`).
-		#[cfg(feature = "lanli")]
-		"lanli" => verb::<lanli::db::spine::LanliSchema>(
-			&lanli::db::spine::path(Conf::of("lanli")),
+		// **The librarian's store, read where it lives.** Its rows are a redb
+		// like the others — `cat <b3>`, `export` and `oplog` are exactly what
+		// a stopped box is asked when an image has no caption
+		// (`lanli::db::spine`). The store is kurji's
+		// (`<home>/library.spine.redb`, `docs/lanli_plan.md` §5.1): the
+		// dataset renamed with the box that holds it, and the schema is still
+		// the library's own row vocabulary. No feature gates it since stage 3
+		// — every build carries the library, because kurji does.
+		"lanli" | "library" => verb::<lanli::db::spine::LanliSchema>(
+			&common::home::spine("library"),
 			args.verb,
 		),
-		#[cfg(not(feature = "lanli"))]
-		"lanli" => {
-			Err("This build doesn't carry lanli — rebuild with --features lanli.".into())
-		},
 		"tavla" => tavla_arm(args.verb),
 		#[cfg(feature = "zarci")]
 		"zarci" => verb::<zarci::store::spine::ZarciSchema>(
@@ -551,7 +549,7 @@ mod tests {
 			verb: Verb::Ls,
 		})
 		.unwrap_err();
-		assert!(err.contains("auth, chunk, kurji, tavla or zarci"), "{err}");
+		assert!(err.contains("auth, chunk, kurji, lanli, tavla or zarci"), "{err}");
 
 		#[cfg(not(feature = "zarci"))]
 		{

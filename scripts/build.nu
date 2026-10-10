@@ -12,22 +12,27 @@ export def cargo_profile [release: bool]: nothing -> record {
 }
 
 # The slepau the one binary carries beyond the plain core, plus the search a
-# person expects in its tool list. `lanli` and `progra` are Cargo-optional
-# (the core needs neither) but **front-routed**: the web UI dials `/lanli/*`
-# and dacru dials `/progra/repos/bundle`, so a node built without them 502s
-# its own pages. `web-search` is tavla's 50-engine metasearch
-# (`slepau/tavla/Cargo.toml`), which a node's user expects to find in the
-# tool list. All three are the shipped default — `build node` (what `release
-# publish` seals) and the dev lanes carry them; the cargo default stays bare,
-# so a bare `cargo build --workspace` (every cold agent build) skips
-# `searxng-rs`'s second HTTP/TLS stack. Pass `--features ''` for that build.
+# person expects in its tool list. `progra` is Cargo-optional (the core does
+# not need it) but **front-routed**: dacru dials `/progra/repos/bundle`, so a
+# node built without it 502s its own pages. `web-search` is tavla's 50-engine
+# metasearch (`slepau/tavla/Cargo.toml`), which a node's user expects to find
+# in the tool list. Both are the shipped default — `build node` (what
+# `release publish` seals) and the dev lanes carry them; the cargo default
+# stays bare, so a bare `cargo build --workspace` (every cold agent build)
+# skips `searxng-rs`'s second HTTP/TLS stack. Pass `--features ''` for that
+# build.
+#
+# **`lanli` left this list with the listener** (`docs/lanli_plan.md` §5.3):
+# the loop is a kurji task now, so there is no lanli service to carry and no
+# `lanli` cargo feature on talebox at all — `--features lanli` is a build
+# error, not a narrower box.
 #
 # `samn` and `zarci` are the next step of the same bargain and are **not**
 # here (routes.toml marks them `optional`): a family node has no radio and
 # no store, so `build node` skips them — and `--features samn` forwards to
 # samn's own `samn/radio` (`slepau/samn/Cargo.toml`), making the build that
 # asks for the antenna the only one that compiles `linux-embedded-hal`.
-export const NODE_FEATURES = "lanli,progra,web-search"
+export const NODE_FEATURES = "progra,web-search"
 
 # Where `build node` / `build dacru` leave their artifact dirs, keyed on the
 # bare/host build having no suffix (docs/dedup_2026-08-30.md 1.6). release.nu

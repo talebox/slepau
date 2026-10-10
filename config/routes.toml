@@ -30,8 +30,8 @@
 #                  which leaves it out of a bare box's DEFAULT_PORTS (the
 #                  sockets first boot points at). It does not filter the
 #                  front door — `[front].slepau` is that list, by hand — so
-#                  an optional service routed there (lanli, progra) answers
-#                  the honest 502 "not here" when its feature is off, and
+#                  an optional service routed there (progra) answers the
+#                  honest 502 "not here" when its feature is off, and
 #                  every caller degrades to it (scripts/stack.nu).
 #   relay          lasna's wildcard proquint server (server flavor only)
 
@@ -110,21 +110,6 @@ pages = { "= /" = "tavla/index.html" }
 # know it streams.
 stream = true
 
-[slepau.lanli]
-port = 4009
-node = true
-stream = true
-# The librarian (docs/lanli.md): derivable meaning over the household's
-# bytes. Still `optional` (a cargo feature), but front-routed: what is
-# left here is the model half — `/lanli/when`, `/lanli/correct` (and its
-# reader), `/lanli/profile`, `/lanli/stats`, `/lanli/arrivals` — plus the
-# loop and the listener, which `docs/lanli_plan.md` §5 stage 3 deletes.
-# The reads that used to ride this route are kurji's since stage 2: the
-# kurji island asks `/kurji/search`, `/kurji/told`, `/kurji/about` and
-# their kin, kurji's views resolve their meaning filters in-process, and
-# dacru's rooms read `/kurji/stream`.
-optional = true
-
 [slepau.progra]
 port = 4010
 node = true
@@ -141,15 +126,13 @@ max_body = "200M"
 root = "talebox"
 # Which slepau are routed by path here. samn and zarci are deliberately
 # absent: a route to a service the build doesn't carry is a 502, and
-# nothing always-shipped dials them. lanli and progra are the exception
-# that proves the rule: their callers ship on every box (the kurji
-# island's filing room dials /lanli/*, dacru's ingest dials
+# nothing always-shipped dials them. progra is the exception that proves
+# the rule: its caller ships on every box (dacru's ingest dials
 # /progra/repos/bundle at whatever front door login saved), so on a box
-# that doesn't carry them a 502 is the honest answer ("not here") where
-# a 404 would lie ("no such door") — and every caller already degrades:
-# the filing room shows its error line, dacru's shelf falls back to the
-# receipt with one warm line, the facet rooms just don't appear.
-slepau = ["auth", "chunk", "kurji", "vreji", "tavla", "lanli", "progra"]
+# that doesn't carry it a 502 is the honest answer ("not here") where
+# a 404 would lie ("no such door") — and the caller already degrades:
+# dacru's shelf falls back to the receipt with one warm line.
+slepau = ["auth", "chunk", "kurji", "vreji", "tavla", "progra"]
 # `/play` is the sandbox the design docs are settled in — the palette, the
 # chrome's motion, and the islands' motion, all under one roof. A gate, not a
 # destination: when the knobs stop moving the values land in the code and the

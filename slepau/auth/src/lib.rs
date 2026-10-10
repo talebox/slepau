@@ -40,18 +40,6 @@ pub fn token_max_age(site_max_age: usize) -> usize { site_max_age.min(TOKEN_MAX_
 /// every toggle on the screen lie about what it does.
 pub const CAP_STATUS_READ: &str = "status:read";
 
-/// Read-only access to kurji's facts — the tree walk and the records'
-/// meta — for the librarian (`docs/lanli.md`, ask #1).
-///
-/// Held by lanli, which builds its index with this and **never** gets a
-/// write: facts flow kurji → lanli, judgments flow back as lanli's own
-/// views, and every facet answer is re-scoped at query time to what the
-/// asker's own token can read. In the interim lanli proves itself with a
-/// service token ([`service::mint`]`("lanli")`), which kurji reads as
-/// carrying exactly this cap; a user granted `lanli:read` in their claims
-/// gets the same doors.
-pub const CAP_LANLI_READ: &str = "lanli:read";
-
 /// Reads a `caps` claim value into a set.
 ///
 /// User claims are hand-edited JSON in auth's admin, so both
@@ -223,9 +211,11 @@ impl UserClaims {
 	/// Decision 2). The owner of the box holds every grant — anything a
 	/// grant opens, a shell on the machine opens anyway — while an admin
 	/// holds their role's doors plus exactly the grants somebody wrote down.
-	/// The two that changed hands here are `status:read` (the safety screen)
-	/// and `lanli:read` (media's librarian): both are the box's business, not
-	/// the roster's.
+	/// The one that changed hands here is `status:read` (the safety screen):
+	/// the box's business, not the roster's. (`lanli:read`, the librarian's
+	/// read-everything grant, retired with the listener — the loop is a
+	/// kurji task and reads its own store in process, `docs/lanli_plan.md`
+	/// §5.3.)
 	pub fn can(&self, cap: &str) -> bool { self.role.is_super() || self.caps.contains(cap) }
 }
 

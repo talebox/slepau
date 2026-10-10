@@ -8,9 +8,12 @@
 //!
 //! The honesty rules, the look's:
 //!
-//! - **cached by content hash** — blake3([`HEAR_VERSION`] ‖ b3): the
-//!   input *is* the sound, and it can't change under its hash. One
-//!   listen forever, on any machine.
+//! - **cached by a capability and a content hash** — blake3([`models::HEAR`]
+//!   ‖ NUL ‖ [`HEAR_VERSION`] ‖ NUL ‖ b3): the input *is* the sound, and it
+//!   can't change under its hash. One listen forever, on any machine — and
+//!   the key names the capability, never the row behind it: which row
+//!   answers `models.hear` today is a mutable binding, and a swap must
+//!   not re-key the house.
 //! - **budgeted** — `librarian.listens_per_sweep` listens per
 //!   sweep, spoken-about first, the gallery before the attic, newest
 //!   first; metered as `lanli_hear`.
@@ -30,6 +33,7 @@
 //! Everything here is pure (hashing, parsing, finality); the HTTP half
 //! lives in [`crate::pass`], where the budget is spent.
 
+use common::models;
 use serde_json::{Value, json};
 use smuni::judgment::Judgment;
 
@@ -78,9 +82,16 @@ pub fn final_refusal(reason: &str) -> bool {
 	matches!(reason, NO_SOUND | NOTHING_HEARD | TOO_BIG)
 }
 
-/// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
+/// The judgment cache's key: blake3([`models::HEAR`] ‖ NUL ‖
+/// [`HEAR_VERSION`] ‖ NUL ‖ content hash), hex. The capability rides it as
+/// the knob's spelling, never the row it is bound to — a bound name is a
+/// mutable binding (see [`smuni::judgment::key_for`]).
 pub fn input_hash(b3: &B3) -> B3 {
-	B3::of_key(smuni::judgment::key(HEAR_VERSION, &b3.hex()))
+	B3::of_key(smuni::judgment::key_for(
+		models::HEAR,
+		HEAR_VERSION,
+		&b3.hex(),
+	))
 }
 
 /// What a well-behaved reply parses into: the words, one line.

@@ -9,6 +9,15 @@ edition.workspace = true
 [dependencies]
 auth = { path = "../auth" }
 common.workspace = true
+# **The library** (`docs/lanli_plan.md` §5.1): kurji holds the librarian's
+# store — the register, the derived columns, the told rows — so it holds
+# `lanli::db::spine::LanliSchema`, its fold and its row vocabulary too. The
+# one departure the plan's staging takes, and deliberately: the merge rule
+# and the fact vocabulary are the schema's, and the union verb's facts face
+# is typed on a real `common::spine::Spine<Self::Schema>` — a second copy of
+# the fold here would be a fork waiting to disagree. `talebox` keeps its own
+# `lanli` cargo feature, which now gates the listener and the router only.
+lanli = { path = "../lanli" }
 # The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
 # carries: the facts face `relay.rs` registers speaks `client`'s
 # vocabulary.

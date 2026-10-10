@@ -15,9 +15,11 @@
 //!
 //! The honesty rules, same as the tiers before it:
 //!
-//! - **cached by content hash** — blake3([`LOOK_VERSION`] ‖ b3): the
-//!   input *is* the picture, and a picture can't change under its hash.
-//!   One look forever, on any machine.
+//! - **cached by a capability and a content hash** —
+//!   blake3([`models::QUICK`] ‖ NUL ‖ [`LOOK_VERSION`] ‖ b3): the input
+//!   *is* the picture, and a picture can't change under its hash. One
+//!   look forever, on any machine — and the key names the capability,
+//!   never the row behind it, which is a mutable binding.
 //! - **budgeted** — `librarian.looks_per_sweep` looks per sweep,
 //!   curated before kept, newest first; metered as `lanli_look`.
 //! - **refusals are named** — no picture to look at ([`NO_PICTURE`]: the
@@ -35,6 +37,7 @@
 //! half lives in [`crate::pass`], where the budget is spent.
 
 use base64::Engine as _;
+use common::models;
 use serde_json::{Value, json};
 use smuni::judgment::Judgment;
 
@@ -227,12 +230,15 @@ pub fn tool() -> Value {
 /// Is this cached refusal forever, or just cooling off?
 pub fn final_refusal(reason: &str) -> bool { reason == TOO_BIG }
 
-/// The judgment cache's key: blake3(version ‖ NUL ‖ content hash), hex.
+/// The judgment cache's key: blake3([`models::QUICK`] ‖ NUL ‖ version ‖
+/// NUL ‖ content hash), hex. The capability rides the key as the knob's
+/// spelling — the look is the quick job's — and never the row bound to it,
+/// which is a mutable binding (`smuni::judgment::key_for`).
 pub fn input_hash(b3: &B3) -> B3 { input_hash_versioned(LOOK_VERSION, b3) }
 
 /// [`input_hash`] with the version explicit.
 pub fn input_hash_versioned(version: &str, b3: &B3) -> B3 {
-	B3::of_key(smuni::judgment::key(version, &b3.hex()))
+	B3::of_key(smuni::judgment::key_for(models::QUICK, version, &b3.hex()))
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0, the

@@ -1,19 +1,29 @@
-//! **lanli's end of the union verb** — where another box's facts become
-//! this box's log (`docs/replication.md`, "Facts and union", the facts face).
+//! **The library's facts face** — the union verb's end in the box that
+//! holds the store (`docs/lanli_plan.md` §5.1; `docs/replication.md`,
+//! "Facts and union").
 //!
-//! This is [`common::node::Intake`] for lanli: the node's door offers this
-//! box's log ([`Relay::facts_held`]), hands each wanted fact on as JSON
-//! ([`Relay::facts_cargo`]), and lands a cargo through
-//! [`Relay::adopt_facts`] — parse, verify the proving box, adopt, fold and
-//! materialize in one transaction, then swap the in-memory DB for what the
-//! rows now say. A malformed or forged fact refuses the whole cargo; the
-//! carrier keeps every one of them, the loud direction promise 2 wants.
+//! This is lanli's own `relay.rs`, moved here with the store it speaks for,
+//! and the reason is one sentence: **whoever holds the fact log holds the
+//! face.** [`FactsFace::spine`] must hand out the real
+//! [`common::spine::Spine`], and lanli's process now holds a client handle,
+//! which cannot answer one — a box whose facts face answered `None` would
+//! silently stop folding the register. The union lane finds the log here
+//! now, under lanli's service name, exactly as it found it in lanli's own
+//! process before.
+//!
+//! The node's door offers this box's log ([`Relay::facts_held`]), hands
+//! each wanted fact on as JSON ([`Relay::facts_cargo`]), and lands a cargo
+//! through [`Relay::adopt_facts`] — parse, verify the proving box, adopt,
+//! fold and materialize in one transaction, then swap the in-memory DB for
+//! what the rows now say. A malformed or forged fact refuses the whole
+//! cargo; the carrier keeps every one of them, the loud direction promise 2
+//! wants.
 //!
 //! There is no entry-shaped door here. A carried [`Entry`] is a client
-//! journal's write, and no client journals lanli — everything crosses on
-//! the fact lane, told included (`crate::told`'s writes mint `ToldSet`
+//! journal's write, and no client journals the library — everything crosses
+//! on the fact lane, told included (`lanli::told`'s writes mint `ToldSet`
 //! facts). So [`Relay::take`] refuses, out loud, rather than pretending a
-//! shape this service has never had.
+//! shape this dataset has never had.
 
 use std::sync::Arc;
 
@@ -27,10 +37,9 @@ use common::{
 	spine::Fact,
 	utils::{LockRecover, LockedAtomic},
 };
-
-use crate::db::{
+use lanli::db::{
 	self,
-	spine::{LanliSchema, Spine, Stamped},
+	spine::{LanliSchema, Stamped},
 };
 
 /// The registers' facts face, holding exactly what an adoption needs: the
@@ -50,7 +59,13 @@ impl Relay {
 impl FactsFace for Relay {
 	type Schema = LanliSchema;
 
-	fn spine(&self) -> Option<Arc<Spine>> { self.db.rlock().spine() }
+	/// **The real spine**, which is only here because the store is
+	/// (`lanli::db::spine::Spine::direct`). A handle at the door answers
+	/// `None`, which is exactly why the face left lanli's process with the
+	/// store.
+	fn spine(&self) -> Option<Arc<common::spine::Spine<LanliSchema>>> {
+		self.db.rlock().spine()?.direct()
+	}
 
 	fn landed(&self, facts: &[Fact<Stamped>]) -> Result<usize, String> {
 		self.db.wlock().absorb_facts(facts)
@@ -68,12 +83,12 @@ impl Intake for Relay {
 	/// answers in bulk.
 	fn seen(&self, user: &str, op: &str) -> bool { FactsFace::has_fact(self, user, op) }
 
-	/// **Not a shape lanli has.** A carried entry is a client journal's
-	/// write; lanli's doors are HTTP, and every one of its writes is a fact.
-	/// A mailbox-lane cargo for this dataset would have to be something this
-	/// box cannot name, and no record makes that nameable — `Invalid`, not
-	/// `Refused`: this will refuse identically on every round
-	/// (`Intake::take`'s own split).
+	/// **Not a shape this dataset has.** A carried entry is a client
+	/// journal's write; the library's doors are HTTP, and every one of its
+	/// writes is a fact. A mailbox-lane cargo for this dataset would have to
+	/// be something this box cannot name, and no record makes that
+	/// nameable — `Invalid`, not `Refused`: this will refuse identically on
+	/// every round (`Intake::take`'s own split).
 	fn take(
 		&self,
 		from: &str,
@@ -82,13 +97,13 @@ impl Intake for Relay {
 	) -> Result<Took, common::error::Error> {
 		let _ = entry;
 		Err(common::error::Error::invalid(format!(
-			"{from} carried {user}'s write to lanli, but lanli folds facts — it \
-			 takes no carried entries."
+			"{from} carried {user}'s write to the library, but the library folds \
+			 facts — it takes no carried entries."
 		)))
 	}
 
 	/// The facts half is [`common::node::FactsFace`]'s, forwarded whole —
-	/// only the entry lane is lanli's own.
+	/// only the entry lane is this dataset's own.
 	fn facts_held(&self) -> Option<Vec<Held>> { FactsFace::held(self) }
 
 	fn facts_cargo(&self, want: &[Held]) -> Option<Vec<serde_json::Value>> {
@@ -111,18 +126,23 @@ mod tests {
 		sync::{Arc, RwLock},
 	};
 
-	use common::{socket::ResourceMessage, test_env::TmpDir};
+	use common::socket::ResourceMessage;
+	use lanli::db::{
+		B3, DB, DBData, Facts,
+		spine::{Op, Spine, Stamped, load},
+	};
 	use tokio::sync::broadcast;
 
 	use super::*;
-	use crate::db::{
-		DB, Facts, b3,
-		spine::{Op, Spine, load},
-	};
+	use crate::test_env::TmpDir;
 
-	fn tmp(test: &str) -> TmpDir { TmpDir::new("lanli_relay", test) }
+	fn tmp(test: &str) -> TmpDir { TmpDir::new("kurji_library", test) }
 
 	fn spine_at(dir: &Path) -> Spine { Spine::open(&dir.join("lanli.spine.redb")).unwrap() }
+
+	/// A fixture hash from a stem — the shared one (`crate::test_env::b3`),
+	/// which is lanli's own fixture spelling restated.
+	fn b3(stem: &str) -> B3 { crate::test_env::b3(stem) }
 
 	/// A DB with a spine attached, its facts face registered on the channel
 	/// under test — the shape a boot builds. The spine is keyless by
@@ -132,7 +152,7 @@ mod tests {
 	fn boxed(test: &str) -> (TmpDir, Relay, broadcast::Receiver<ResourceMessage>) {
 		let dir = tmp(test);
 		let spine = spine_at(&dir);
-		spine.import(&crate::db::DBData::default()).unwrap();
+		spine.import(&DBData::default()).unwrap();
 		let db = load(spine);
 		let (tx, rx) = broadcast::channel(8);
 		let relay = Relay::new(Arc::new(RwLock::new(db)), tx);
@@ -211,8 +231,8 @@ mod tests {
 		assert!(rx_b.try_recv().is_err(), "and pings nobody");
 	}
 
-	/// `take` refuses the entry lane out loud — lanli has never had one —
-	/// with the kind a carrier can branch on: the shape will refuse
+	/// `take` refuses the entry lane out loud — the library has never had
+	/// one — with the kind a carrier can branch on: the shape will refuse
 	/// identically forever, so it is `Invalid`, not a state that could turn.
 	#[test]
 	fn a_carried_entry_is_refused_by_name() {

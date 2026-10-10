@@ -6,9 +6,14 @@
 //! everything about caching one, and holds the honesty rules that make a
 //! cached answer worth trusting:
 //!
-//! - **keyed by input** — [`key`] is blake3(version ‖ NUL ‖ input). Same
-//!   question, same answer, zero tokens, on any machine. A judgment is
-//!   invalidated by its input changing, never by time.
+//! - **keyed by a capability and an input** — [`key_for`] is
+//!   blake3(capability ‖ NUL ‖ version ‖ NUL ‖ input). Same question, same
+//!   answer, zero tokens, on any machine. A judgment is invalidated by its
+//!   input changing, never by time — and **the key names the capability,
+//!   never the vendor**: a bound row's name is a mutable binding, so which
+//!   row answers a capability must not move the key. That is a second
+//!   question, and [`in_force`] is where a read asks it: the row another
+//!   model wrote is not an answer.
 //! - **an old answer is borrowed, never mixed** — bumping the version
 //!   asks everything again, but an answer cached under an older version
 //!   keeps *standing* until the fresh one lands ([`standing`]): what a
@@ -82,6 +87,10 @@ pub fn refusal(model: &str, reason: &str, when: u64) -> Judgment {
 /// the key, so a contract bump asks everything again instead of quietly
 /// mixing vintages — and the NUL keeps a version's tail from reading as
 /// an input's head.
+///
+/// **For a row that is not a capability's derived fact** — the byte lease's
+/// answers, which are kurji's word about a fetch rather than a model's
+/// about a question. Everything a model derived goes through [`key_for`].
 pub fn key(version: &str, input: &str) -> String {
 	blake3::Hasher::new()
 		.update(version.as_bytes())
@@ -90,6 +99,47 @@ pub fn key(version: &str, input: &str) -> String {
 		.finalize()
 		.to_hex()
 		.to_string()
+}
+
+/// **The key of a derived fact**: blake3(capability ‖ NUL ‖ version ‖ NUL ‖
+/// input), hex.
+///
+/// `capability` is the `models.*` knob's spelling — `models.quick`, never
+/// the row the keeper bound it to. **A row's name is a mutable binding**
+/// (the plan's own words: *it can be empty*), so naming it in the key would
+/// re-key the whole corpus the day somebody picked a different model, and
+/// two boxes that bound the same capability differently would stop sharing
+/// a byte of what they derived. The key names *what was asked*; which row
+/// answered is [`in_force`]'s question, and it is asked on the read.
+///
+/// The two NULs are load-bearing, and they hold: a knob spelling and a
+/// version are both this code's own strings, and neither can contain one.
+pub fn key_for(capability: &str, version: &str, input: &str) -> String {
+	blake3::Hasher::new()
+		.update(capability.as_bytes())
+		.update(b"\x00")
+		.update(version.as_bytes())
+		.update(b"\x00")
+		.update(input.as_bytes())
+		.finalize()
+		.to_hex()
+		.to_string()
+}
+
+/// **Is this row this box's answer, under the model a capability is bound
+/// to now?** The key cannot say — it names the capability, never the vendor
+/// ([`key_for`]) — so every read of a cached derivation asks here.
+///
+/// A row another model wrote is **not an answer**: the question is asked
+/// again rather than the old words being served, so a swapped model
+/// invalidates and never inherits.
+///
+/// `model` is the **name of the row in force**, and an empty one is
+/// *nothing is in force* — no binding and no fallback row. Then the guard
+/// does not bite: a box with no mind for a capability is not inheriting
+/// anything, and what it derived while a mind was there still stands.
+pub fn in_force(j: &Judgment, model: &str) -> bool {
+	model.is_empty() || j.model == model
 }
 
 /// The keys an old answer may still stand under — `previous` versions,
@@ -142,6 +192,79 @@ mod tests {
 			tokens: 12,
 			when,
 		}
+	}
+
+	#[test]
+	fn a_key_names_the_capability_and_never_the_row() {
+		let input = "dir: a\nfiles: 1\n";
+		// The capability's spellings, as `common::models` writes them — this
+		// crate has no dependency on it, so they are literals here and
+		// `lanli::db::cache`'s pin holds the constants to these words.
+		let caps = [
+			"models.quick",
+			"models.hear",
+			"models.judge",
+			"models.embed",
+		];
+		for (i, a) in caps.iter().enumerate() {
+			assert_eq!(
+				key_for(a, V2, input),
+				key_for(a, V2, input),
+				"same in, same key"
+			);
+			for b in &caps[i + 1..] {
+				assert_ne!(
+					key_for(a, V2, input),
+					key_for(b, V2, input),
+					"'{a}' and '{b}' are two different questions"
+				);
+			}
+		}
+		// **A bumped contract is a new question**, capability or not — the
+		// rule every contract's own version pin rests on.
+		assert_ne!(
+			key_for("models.quick", V1, input),
+			key_for("models.quick", V2, input)
+		);
+		// **The vendor never rides a key.** A bound row's name is a mutable
+		// binding, not a capability: naming one here is simply a different
+		// key, which is why no call site may pass one.
+		for row in ["household-small", "household-big", ""] {
+			assert_ne!(key_for(row, V2, input), key_for("models.quick", V2, input));
+		}
+		// The two NULs hold the three fields apart.
+		assert_ne!(key_for("ab", V2, "c"), key_for("a", V2, "bc"));
+		assert_ne!(key_for("a", "b", "c"), key_for("a", "b\u{0}c", ""));
+		// …and the key is a pure function of the three: the same question is
+		// the same address in **any process, any build**. The literal is that
+		// claim, kept honest by the compiler rather than by a second hash.
+		assert_eq!(
+			key_for("models.quick", V2, input),
+			"3d73f999628ff91e79906959c57129482725c279c5f1cc1cb1284b126c6b04f8"
+		);
+	}
+
+	/// **An unbound capability inherits nothing.** The guard is the row's
+	/// model against the name in force, and *nothing in force* is the empty
+	/// name: a box with no mind for a capability still stands on what it
+	/// derived while a mind was there.
+	#[test]
+	fn a_row_is_in_force_under_its_own_model_or_nobody() {
+		let j = answer(100);
+		assert!(in_force(&j, "small"), "the model that answered it");
+		assert!(
+			!in_force(&j, "big"),
+			"another model's words are not an answer"
+		);
+		assert!(in_force(&j, ""), "nothing in force bites nobody");
+		assert!(in_force(
+			&refusal("small", "the reply wasn't JSON", 5),
+			"small"
+		));
+		assert!(!in_force(
+			&refusal("small", "the reply wasn't JSON", 5),
+			"big"
+		));
 	}
 
 	#[test]

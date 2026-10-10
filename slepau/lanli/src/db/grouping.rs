@@ -13,6 +13,7 @@ use std::{
 	sync::{Arc, MutexGuard},
 };
 
+use common::models;
 use smuni::judgment::Judgment;
 
 use super::{B3, Card, Churn, DB, DirInfo, Told, spine};
@@ -327,14 +328,17 @@ impl DB {
 	/// The judgment a group stands on: the one it was last judged under
 	/// (`judged`), when that row was written under the current
 	/// [`crate::judge::JUDGE_VERSION`] — a row another contract wrote (or
-	/// none) is not memory, and the group has no standing answer until the
-	/// pass asks again. `None` until a fresh description lands — the old
-	/// directory prompt's answer no longer stands, because the prompt is
-	/// retired and no box under the clean-install rule holds a row under
-	/// its keys.
+	/// none) is not memory — **and by the model now in force**: another
+	/// judge's words are not this box's answer either (`DB::answer`), and
+	/// such a group has no standing answer until the pass asks again.
+	/// `None` until a fresh description lands — the old directory prompt's
+	/// answer no longer stands, because the prompt is retired and no box
+	/// under the clean-install rule holds a row under its keys.
 	pub fn group_judgment(&self, g: &crate::groups::Group) -> Option<&Judgment> {
 		let then = self.judged.get(&g.id).filter(|then| then.current())?;
-		let j = then.answered().and_then(|key| self.judgments.get(&key))?;
+		let j = then
+			.answered()
+			.and_then(|key| self.answer(models::JUDGE, &key))?;
 		j.refused().is_none().then_some(j)
 	}
 
@@ -513,7 +517,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		db::{
-			DBData, Facts, b3,
+			DBData, Facts, InForce, b3,
 			fold::fold_lanli,
 			spine::{self, Spine, load},
 		},
@@ -540,6 +544,63 @@ mod tests {
 		ids[0].clone()
 	}
 
+	/// **A group another judge answered is not a standing answer.** The key
+	/// names the capability and never the row behind it, so a group judged by
+	/// a model the box no longer asks has a `Judged` memory pointing at a row
+	/// that has stopped being one: `group_judgment` says so, and the pass asks
+	/// the question again rather than showing the old words.
+	#[test]
+	fn a_group_judgment_another_model_answered_is_not_read() {
+		let mut db = DB::default();
+		db.replace_facts([(b3("aa"), loose("a.jpg", 1_700_000_000, "anna"))].into());
+		let id = one_group(&db);
+		let g = db.groups()[&id].clone();
+		let key = crate::judge::input_hash("group: a lake trip\n");
+		db.remember(
+			key,
+			crate::judge::judgment_of(
+				"big-a",
+				&crate::judge::JudgeOut {
+					what: "a lake trip".into(),
+					..Default::default()
+				},
+				1,
+				7,
+			),
+		);
+		db.judged_mut().insert(id.clone(), crate::judge::Judged {
+			key: key.to_string(),
+			version: crate::judge::JUDGE_VERSION.into(),
+			..Default::default()
+		});
+
+		// Nothing in force: the standing answer stands.
+		assert!(db.group_judgment(&g).is_some());
+		db.set_in_force(InForce {
+			judge: "big-a".into(),
+			..Default::default()
+		});
+		assert!(
+			db.group_judgment(&g).is_some(),
+			"its own judge's words are the answer"
+		);
+		db.set_in_force(InForce {
+			judge: "big-b".into(),
+			..Default::default()
+		});
+		assert!(
+			db.group_judgment(&g).is_none(),
+			"another judge's words are not an answer"
+		);
+		db.set_in_force(InForce {
+			judge: "big-a".into(),
+			..Default::default()
+		});
+		assert!(
+			db.group_judgment(&g).is_some(),
+			"bound back, the very same row stands again"
+		);
+	}
 	/// **D5's told half.** The re-key migration followed `judged` and left
 	/// every told row's `group` behind under an id nothing derives — and
 	/// every reader resolves that target live, so a correction aimed at a

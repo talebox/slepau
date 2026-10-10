@@ -29,7 +29,7 @@ use pool::{MarkSource, Pool, PoolError, PoolResult, seal::Address};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, canon, db, ends, ingest, librarian, relay, socket, views};
+use crate::{attic, canon, db, ends, ingest, librarian, library, relay, socket, views};
 
 pub const SERVICE: &str = "kurji";
 pub const GREETING: &str = "\
@@ -67,6 +67,14 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 pub struct AppState {
 	/// The corpus, and every index derived from it.
 	pub db: LockedAtomic<db::DB>,
+	/// **The librarian's store** (`docs/lanli_plan.md` §5.1): the register
+	/// (told, profiles), the derived columns and the judgments — kurji's own
+	/// `<home>/library.spine.redb`, named for what it holds rather than for
+	/// the crate that used to hold it. The `/librarian/*` doors write and
+	/// read it, and `/about` answers a person's own content straight out of
+	/// it. Nothing is carried over from lanli's old file: an empty store
+	/// refills itself by re-deriving.
+	pub library: LockedAtomic<lanli::db::DB>,
 	/// The fanout a door's ping rides out on (`common::socket`).
 	pub resource_tx: ResourceSender,
 	/// The pool this node seals into, when it has one. A door that seals a
@@ -93,6 +101,10 @@ impl AppState {
 	pub fn for_test(db: LockedAtomic<db::DB>, resource_tx: ResourceSender) -> Self {
 		Self {
 			db,
+			// An empty library with no spine: a door that reaches for the
+			// store is a door whose test should hand it one (see
+			// `librarian`'s own cells).
+			library: Arc::new(RwLock::new(lanli::db::DB::default())),
 			resource_tx,
 			pool: None,
 			task_tx: mpsc::channel(1).0,
@@ -236,6 +248,22 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let db = db::spine::boot(conf);
 	let db = Arc::new(RwLock::new(db));
 
+	// **The librarian's store, now kurji's** (`docs/lanli_plan.md` §5.1):
+	// a fresh `<home>/library.spine.redb`, named for what it holds rather
+	// than for the crate that used to hold it. **Nothing is carried over.**
+	// lanli's old `<home>/lanli.spine.redb` sits untouched until stage 3
+	// retires the service, and no code on this path reads it, falls back to
+	// it or backfills from it: a box that ports over starts with an empty
+	// librarian store and rebuilds it by re-deriving.
+	//
+	// What that costs is a box's warmth, never its knowledge: every derived
+	// column comes back from a sweep (the free rungs at once, the model's
+	// own by asking again), and the one register nobody can speak again is
+	// what people *said* to the librarian — `told` and profiles.
+	let library = Arc::new(RwLock::new(lanli::db::spine::boot_at(
+		&common::home::spine("library"),
+	)));
+
 	// Where a cargo of facts that arrived from another box becomes this
 	// box's log. Registered on the plane, unconditionally — who may write
 	// this dataset is the record's runtime answer, and the fence is what
@@ -244,6 +272,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		plane.register_intake(
 			SERVICE,
 			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
+		);
+		// …and the library's facts face, under lanli's own service name:
+		// whoever holds the fact log holds the face (`crate::library`, and
+		// the reason it moved here with the store).
+		plane.register_intake(
+			lanli::serve::SERVICE,
+			Arc::new(library::Relay::new(library.clone(), resource_tx.clone())),
 		);
 	}
 	// The live originals no head reaches: GC and export must know about
@@ -351,6 +386,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let app = router(
 		AppState {
 			db: db.clone(),
+			library: library.clone(),
 			resource_tx: resource_tx.clone(),
 			pool: common::init::pool(),
 			task_tx,
@@ -382,10 +418,32 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let spine = db.rlock().spine().expect("boot attached the spine");
 	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
 
+	// …and the librarian's seal lane, moved with its store: one more
+	// `spine_backup_service` over the library's spine, under lanli's own
+	// conf and dataset name — exactly the loop lanli ran in its own process.
+	// The store is a local handle here (`boot_at`), which is the only shape
+	// that has a spine to seal.
+	let library_spine = library
+		.rlock()
+		.spine()
+		.and_then(|spine| spine.direct())
+		.expect("boot_at attached the librarian's spine");
+	let library_backup = tokio::spawn(spine_backup_service(
+		lanli::serve::conf(),
+		library_spine,
+		shutdown_rx.clone(),
+	));
+
 	Slepau::bind(
 		conf,
 		app,
-		vec![conversion_service, maintenance_handle, backup, hit_flusher],
+		vec![
+			conversion_service,
+			maintenance_handle,
+			backup,
+			hit_flusher,
+			library_backup,
+		],
 		Box::new(move || {
 			// No savefile on the way out (M0b): every accepted write is
 			// already committed to the spine — one durable barrier makes
@@ -751,6 +809,37 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/librarian/thumb/{{hash}}"),
 			get(librarian::thumb_lease).layer(media_timeout()),
 		)
+		// **The library's store, and the household reader over it**
+		// (`docs/lanli_plan.md` §5.1). The four doors are the librarian's —
+		// service token or the cap, gated inside like the facts feed — and
+		// they are what a running lanli boots from, writes through and polls.
+		.route(
+			&format!("{prefix}/librarian/state"),
+			get(librarian::state).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/librarian/seq"),
+			get(librarian::seq).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/librarian/rows"),
+			post(librarian::rows).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/librarian/union"),
+			post(librarian::union).layer(short_timeout()),
+		)
+		// …and `/about`: one content's derived columns and told rows, for
+		// whoever owns it — an ordinary member's door, answered straight out
+		// of the store with no librarian process in the loop. A static
+		// segment, so it cannot collide with `/{id}` (like `/stats`).
+		.route(
+			&format!("{prefix}/about"),
+			get(librarian::about).layer((
+				from_fn(auth::validate::flow::auth_required),
+				short_timeout(),
+			)),
+		)
 }
 /// The socket options kurji's `/stream` runs with — plain text, and this
 /// service's own durability.
@@ -978,6 +1067,14 @@ mod test {
 			("GET", "/tree/babab_babab/versions", ""),
 			("POST", "/tree/restore", r#"{"id":"babab_babab"}"#),
 			("GET", "/blob/00", ""),
+			// The library's doors and the household reader over them
+			// (`docs/lanli_plan.md` §5.1): the librarian's four, and `/about`
+			// for an ordinary member.
+			("GET", "/librarian/state", ""),
+			("GET", "/librarian/seq", ""),
+			("POST", "/librarian/rows", r#"{"rows":{}}"#),
+			("POST", "/librarian/union", r#"{"facts":[]}"#),
+			("GET", "/about?b3=00", ""),
 		] {
 			for uri in [uri.to_string(), format!("/kurji{uri}")] {
 				let got =

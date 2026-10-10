@@ -15,17 +15,16 @@ use axum::{
 };
 use common::{
 	conf::Conf,
-	init::backup::spine_backup_service,
 	node::Slepau,
 	socket::{ResourceMessage, ResourceSender, SocketOpts},
-	utils::{LockRecover, LockedAtomic, governor},
+	utils::{LockedAtomic, governor},
 };
 use hyper::StatusCode;
 use tokio::sync::{broadcast, watch};
 use tower_governor::GovernorLayer;
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{db, ends, relay, socket, sweep};
+use crate::{db, ends, socket, sweep};
 
 pub const SERVICE: &str = "lanli";
 pub const GREETING: &str = "\
@@ -78,10 +77,19 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let conf = conf();
 	let (resource_tx, _resource_rx) = broadcast::channel::<ResourceMessage>(16);
 
-	// The spine is lanli's truth (`docs/family_services.md`, lanli): the old
-	// format-7 savefile is never read (the plan's cut), and every write below
-	// commits through redb before its door answers.
-	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
+	// **The store lives in kurji now** (`docs/lanli_plan.md` §5.1): this
+	// process opens no redb file of its own. `boot` loads the state through
+	// the box that holds it (`LANLI_KURJI_URL`/`KURJI_URL`/`KURJI_SOCKET`,
+	// `GET /librarian/state`) and every write below rides the same door; a
+	// box whose store is unreachable serves empty rather than crashing, and
+	// the sweep's next tick reloads it when the door comes back.
+	let mut store = db::spine::boot(conf);
+	// **Which models are in force, from the very first read.** The sweep
+	// re-resolves this every time round ([`db::InForce`]) — but a door must
+	// not answer with words another model wrote in the moment between the
+	// boot and the first sweep either.
+	store.set_in_force(db::InForce::of_env());
+	let db = Arc::new(RwLock::new(store));
 
 	// The librarian's two loops (docs/lanli.md, "The wire"): the sweep
 	// derives, the watcher makes it prompt. Both idle politely when no
@@ -93,23 +101,10 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	));
 	let watcher = tokio::spawn(sweep::watch_service(shutdown_rx.clone()));
 
-	// The seal lane: checkpoint + ops-since into the pool, debounced on
-	// `notify_saved`. No plaintext dumps — the spine is write-through, so
-	// there is nothing to save on a timer anymore.
-	let spine = db.rlock().spine().expect("boot attached the spine");
-	let backup = tokio::spawn(spine_backup_service(conf, spine, shutdown_rx.clone()));
-
-	// The facts face (`docs/replication.md`, "Facts and union"): the union lane finds
-	// lanli's spine here and lands cargoes through it. Unconditionally, not
-	// only on a box that owns the dataset — the record's answer is the
-	// runtime lane's, and an intake registered off a doc read at build time
-	// would stop folding the moment a flip made this box a member.
-	if let Some(plane) = common::node::Plane::current() {
-		plane.register_intake(
-			SERVICE,
-			Arc::new(relay::Relay::new(db.clone(), resource_tx.clone())),
-		);
-	}
+	// The seal lane moved with the store
+	// (`slepau/kurji/src/serve.rs`, `spine_backup_service`): the box that
+	// holds redb is the box that seals it. Nothing to hand over here — an
+	// unreachable door already means there is no spine to back up.
 
 	let app = router(AppState {
 		db: db.clone(),
@@ -120,7 +115,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	Slepau::bind(
 		conf,
 		app,
-		vec![sweeper, watcher, backup],
+		vec![sweeper, watcher],
 		Box::new(move || {
 			// Nothing to do on the way out: every accepted write was already
 			// committed durably, the tick's mark is a spine config row

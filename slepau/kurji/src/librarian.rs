@@ -32,6 +32,24 @@
 //! - `/stream` — the librarian holds a client socket for resource pings
 //!   (the wire's first fanout customer), beside logged-in members.
 //!
+//! And, since the store moved here (`docs/lanli_plan.md` §5.1), the doors
+//! the running librarian itself speaks — all four librarian-gated, exactly
+//! as the lease doors are, and the protocol frozen in the plan
+//! (`lanli::db::door` is this side's client):
+//!
+//! - `POST /librarian/rows` — a commit's rows and its **unstamped** ops
+//!   ([`rows`]); the counters are minted here, from the store's own op-log,
+//!   which is why a write crosses the wire at all.
+//! - `GET /librarian/state` — the store whole, in the export shape
+//!   ([`state`]): what a librarian boots from and rebases onto.
+//! - `GET /librarian/seq` — where the op-log ends ([`seq`]): the one cheap
+//!   ask lanli's sweep makes per tick to notice the store moved.
+//! - `POST /librarian/union` — the union verb's remote arm ([`union`]).
+//! - `GET /about?b3=` — **the household reader** ([`about`]), for a member's
+//!   own content: the derived columns and the told rows, answered straight
+//!   out of [`crate::library`]'s store with no librarian process in the
+//!   loop.
+//!
 //! And no write at all: the librarian's hand — the `lanli:file` cap,
 //! `X-For`, the one scoped write on the tree doors and the record patch —
 //! is **retired** (`docs/lanli.md`, seam 4). The cap is gone from
@@ -49,10 +67,15 @@ use axum::{
 use axum_extra::{TypedHeader, headers};
 use common::{
 	client_ip::ClientIp,
+	spine::Fact,
 	utils::{DbError, LockRecover, LockedAtomic},
 	vreji::log_actor_id_bytes,
 };
 use hyper::StatusCode;
+use lanli::db::{
+	B3, DB as Library, DBData,
+	spine::{Op, Rows, Stamped},
+};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -458,6 +481,159 @@ pub async fn thumb_lease(
 		log_actor_id_bytes("lanli_bytes", ip.0, LIBRARIAN, media_id.inner(), bytes)
 	})
 	.await
+}
+
+// ── the library's doors ──────────────────────────────────────────────────
+//
+// **The store moved here** (`docs/lanli_plan.md` §5.1), so its doors did:
+// lanli's process keeps its `/lanli/*` views and writes every durable row
+// through these. The protocol is frozen in the plan (LANLI-side spelling:
+// `lanli::db::door`) and this side implements exactly it — every call
+// carries lanli's service token, and the same `librarian_only` gate the
+// facts feed and the leases already carry.
+
+/// `POST /librarian/rows`'s body: a commit's rows and its **unstamped** ops.
+/// The counters are minted here, from the store's own op-log
+/// ([`lanli::db::DB::commit`]) — which is the whole reason a write crosses
+/// the wire instead of being numbered over there.
+#[derive(Deserialize)]
+pub struct RowsBody {
+	/// Who the counters belong to. Lanli's own commits say `lanli`.
+	#[serde(default)]
+	pub author: String,
+	pub rows: Rows,
+	#[serde(default)]
+	pub ops: Vec<Op>,
+}
+
+/// `POST /librarian/rows` — one durable commit, acknowledged or refused.
+/// The `sync` field the protocol carries is not read: every commit here is
+/// durable (`lanli::db::DB::commit`).
+///
+/// **The rows land in the store *and* in this box's memory.** The writer is
+/// another process (the running librarian), and this box's own answers read
+/// memory — `/about` above all — so nothing but this call would ever put
+/// them there (`DB::absorb_rows`).
+pub async fn rows(
+	headers: HeaderMap,
+	State(library): State<LockedAtomic<Library>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<RowsBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+	librarian_only(&user_claims, &headers)?;
+	let author = match body.author.is_empty() {
+		true => LIBRARIAN,
+		false => body.author.as_str(),
+	};
+	let mut library = library.wlock();
+	if library.spine().is_none() {
+		return Err(no_store());
+	}
+	library
+		.commit(body.rows.clone(), body.ops, author)
+		.map_err(|why| (StatusCode::INTERNAL_SERVER_ERROR, why))?;
+	library.absorb_rows(body.rows);
+	Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// `GET /librarian/state` — the store, whole, in the export shape
+/// (`lanli::db::DBData`): the spine's own `export()`, which is what a
+/// librarian's boot and its union rebase both read.
+pub async fn state(
+	headers: HeaderMap,
+	State(library): State<LockedAtomic<Library>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<DBData>, (StatusCode, String)> {
+	librarian_only(&user_claims, &headers)?;
+	let spine = library.rlock().spine().ok_or_else(no_store)?;
+	let data = spine
+		.export()
+		.map_err(|why| (StatusCode::INTERNAL_SERVER_ERROR, why))?;
+	Ok(Json(data))
+}
+
+/// `GET /librarian/seq` — where the store's op-log ends: one number, the
+/// ask lanli's sweep makes once per tick to notice the store moved under
+/// it.
+pub async fn seq(
+	headers: HeaderMap,
+	State(library): State<LockedAtomic<Library>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+	librarian_only(&user_claims, &headers)?;
+	let end = library
+		.rlock()
+		.spine()
+		.map(|spine| spine.oplog_end())
+		.unwrap_or(0);
+	Ok(Json(serde_json::json!({ "seq": end })))
+}
+
+/// `POST /librarian/union`'s body: a peer's cargo, parsed facts and all.
+#[derive(Deserialize)]
+pub struct UnionBody {
+	pub facts: Vec<Fact<Stamped>>,
+}
+
+/// `POST /librarian/union` — `DB::absorb_facts`'s remote arm: adopt the
+/// cargo, fold the whole log and make the rows say what the fold says, then
+/// answer with how many facts were new and the state as the rows now stand.
+pub async fn union(
+	headers: HeaderMap,
+	State(library): State<LockedAtomic<Library>>,
+	Extension(user_claims): Extension<UserClaims>,
+	Json(body): Json<UnionBody>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+	librarian_only(&user_claims, &headers)?;
+	let mut db = library.wlock();
+	let landed = db
+		.absorb_facts(&body.facts)
+		.map_err(|why| (StatusCode::INTERNAL_SERVER_ERROR, why))?;
+	let spine = db.spine().ok_or_else(no_store)?;
+	let data = spine
+		.export()
+		.map_err(|why| (StatusCode::INTERNAL_SERVER_ERROR, why))?;
+	Ok(Json(serde_json::json!({ "landed": landed, "data": data })))
+}
+
+/// The one answer for a box that holds no librarian's store at all — a
+/// fresh `AppState::for_test`, or a box whose `boot_at` never ran.
+fn no_store() -> (StatusCode, String) {
+	(
+		StatusCode::SERVICE_UNAVAILABLE,
+		"This box holds no librarian's store.".into(),
+	)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct AboutQuery {
+	b3: String,
+}
+
+/// `GET /about?b3=` — **the household reader**: one content as the library
+/// sees it, for whoever owns it (`lanli::about::DB::about` — the derived
+/// columns and the told rows, newest first).
+///
+/// No lanli process stands behind this. The store is kurji's own
+/// (`AppState::library`), so the meaning filters, the caption and the
+/// register answer from the box that holds the bytes — the stage's whole
+/// witness (`docs/lanli_plan.md` §5.1). Not yours, or never heard of, is a
+/// 404 in the same words lanli's own door used.
+pub async fn about(
+	Query(query): Query<AboutQuery>,
+	State(library): State<LockedAtomic<Library>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+	// What isn't a hash is nothing this box has heard of — the same
+	// answer an unknown hash gets, in the same words
+	let nothing = || (StatusCode::NOT_FOUND, "Nothing there.".to_string());
+	let b3: B3 = query.b3.parse().map_err(|_| nothing())?;
+	library
+		.rlock()
+		.about(&user_claims.user, &b3)
+		.map(Json)
+		.ok_or_else(nothing)
 }
 
 /// `/stream`'s gate: a logged-in member (the app), or the librarian.

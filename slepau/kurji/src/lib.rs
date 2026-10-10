@@ -14,6 +14,7 @@ pub mod db;
 pub mod ends;
 pub mod ingest;
 pub mod librarian;
+pub mod library;
 pub mod relay;
 pub mod serve;
 pub mod socket;

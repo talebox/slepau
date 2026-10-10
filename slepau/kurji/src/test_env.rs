@@ -63,6 +63,24 @@ pub fn mkfifo(path: &Path) {
 /// inline so a test can read back what it just did.
 pub fn own_home() { common::test_env::own_home(); }
 
+/// A fixture hash from a stem — the spelling lanli's own fixtures read by
+/// (`lanli::db`'s `b3`, which is `cfg(test)` in its crate). Hex-encoding a
+/// stem's bytes keeps the stems' own order, which is what the fixtures sort
+/// by: the hash-smallest member is who keeps the clean file name. Here in
+/// the shared test fixture because the library's tests live in two modules
+/// now (`crate::library` and `crate::librarian`).
+pub fn b3(stem: &str) -> lanli::db::B3 {
+	assert!(!stem.is_empty(), "a fixture hash needs a stem");
+	let mut hex = String::with_capacity(64);
+	while hex.len() < 64 {
+		for byte in stem.bytes() {
+			hex.push_str(&format!("{byte:02x}"));
+		}
+	}
+	hex.truncate(64);
+	lanli::db::B3::parse(&hex).expect("a 64-character hex string is a hash")
+}
+
 /// The cold-derive profile's corpus ([`crate::db::task::convert`]'s
 /// `profile_a_cold_derive`, [`crate::ends`]'s `profile_a_fresh_drop`):
 /// `PROFILE_PHOTO` when the caller names a real photo, else one drawn here.

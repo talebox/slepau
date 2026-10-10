@@ -5,8 +5,8 @@
  * browser → kurji's fence → `POST /lanli/correct {b3s, text, label?,
  * person?, event?}` (`slepau/kurji/src/db/views.rs:1573-1620`,
  * `slepau/lanli/src/ends.rs:220-248`), so the words become structure
- * `POST /lanli/resolve {person}` finds again. The inspector's field used
- * to post `POST /lanli/told {b3s, text}` — a body with no structured
+ * `POST /kurji/resolve {person}` finds again. The inspector's field used
+ * to post `POST /kurji/told {b3s, text}` — a body with no structured
  * fields at all — so "Rosa is in this one", typed, was searchable text
  * and nothing else (`docs/ui/plan.md` §Owed, L5).
  *
@@ -15,7 +15,7 @@
  * deliberately narrow — **structure only what the person's own words
  * plainly name, and only in the box's own vocabulary** (a label, person
  * or event in the snapshot's marks, `snapshot.js`'s `snap.marks` — the
- * words `GET /lanli/marks` carries, which is exactly the set `/resolve`
+ * words `GET /kurji/marks` carries, which is exactly the set `/resolve`
  * and the rail's strips already answer for). Everything else stays a
  * note: it still posts as `text`, search finds the sentence, and no mark
  * is claimed the person did not make.
@@ -166,7 +166,7 @@ export function tell_body(text, words) {
 }
 
 /** Whether a body names anything outright — the test that chooses the
- * door: `/lanli/correct` when it does, `/lanli/told` (a note) when it
+ * door: `/lanli/correct` when it does, `/kurji/told` (a note) when it
  * doesn't. */
 export const is_structured = (body) => KINDS.some((kind) => !!body?.[kind])
 

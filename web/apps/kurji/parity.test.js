@@ -7,7 +7,7 @@
  *
  * A case's records are folded into a snapshot the way `snapshot.js` folds
  * the box's own pages (`facts`, `places`, and the librarian's `marks` or a
- * `/lanli/members` set), the case's `now` pins the sweep's clock, and
+ * `/kurji/members` set), the case's `now` pins the sweep's clock, and
  * `sweep`/`sweep_cold` must answer exactly what the case expects — or, for
  * a case that declines, must report settling and produce no number.
  *
@@ -52,7 +52,7 @@ const sorted = (ids) => [...ids].map(String).sort()
  * rows, and the case's `answers` as the librarian's own reads.
  *
  * **A clause with no answer is a refusal, never an empty set.** A `text` or
- * `near` clause has no `/lanli/members` set (the engine settles it); a
+ * `near` clause has no `/kurji/members` set (the engine settles it); a
  * label/person/event/shelf clause means the marks door itself did not
  * answer — the client has no half-answer for one word — so `marks` is
  * `failed` and the engine says so. Both are the corpus's own doc.

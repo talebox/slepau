@@ -3,17 +3,20 @@
 //! `docs/kurji.md`'s own unit of organization — rendered kernel-free
 //! through `dacru::kurji::KurjiRoom`'s views tier, the way `kurji/`'s own
 //! fallback chain reaches it (`dacru/src/fs.rs`: a real record's name
-//! wins, then a facet room's, then a view's). lanli's older derived
+//! wins, then a facet room's, then a view's). The library's derived
 //! views (`by-date`, `by-kind`, `docs/lanli.md`'s "the doors keep their
 //! names for now") render beside it off `dacru::facets::FacetRooms`, the
 //! same split every mount suite uses (the fuser glue above this surface
 //! is one `if` per syscall) — and a leaf faulting its bytes in through
 //! the shared blob cache off kurji's real blob door.
 //!
-//! The other half of the gate is the graceful path: **lanli absent means
-//! its rooms are absent and nothing else changes.** The librarian is
-//! killed mid-test and a fresh session finds no facet rooms, no error —
-//! while the hosts room beside it keeps reading the very same attic, and
+//! The other half of the gate is the graceful path: **killing the
+//! deriver does not take its rooms with it.** Since
+//! `docs/lanli_plan.md` §5.2 the facet rooms are kurji's, answered off
+//! the store lanli's sweep filled, so the librarian is killed mid-test
+//! and a fresh session walks the very same leaves — no error, no model,
+//! nothing un-derived — while the hosts room beside it keeps reading the
+//! very same attic, and
 //! — the honesty rule at the filesystem layer (`docs/kurji.md`,
 //! "Honesty") — a kurji view built on kurji's own facts (kind, arrival,
 //! date) needs no librarian at all: it renders on, lanli or no lanli,
@@ -47,7 +50,7 @@ use crate::{
 const SETTLE: Duration = Duration::from_secs(120);
 
 /// Facet rooms over the shared cache, like `mount()` assembles them.
-/// lanli's wire is the **front door's** URL with [`client::facets::STREAM`]
+/// The library's wire is the **front door's** URL with [`client::facets::STREAM`]
 /// (the way `dacru/src/main.rs` builds it) — the routing decision,
 /// exercised where it lives; the constructor is `node::door_config`, which
 /// retired the local `lanli_config` copy (docs/dedup_2026-08-30.md 2.17).
@@ -84,7 +87,7 @@ fn media_room_at(
 }
 
 #[test]
-fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
+fn the_rooms_render_the_librarys_views_and_outlive_lanli() {
 	let lanli_port = node::free_port();
 	let box_ = Spawn::new("mount_facets", "rooms")
 		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
@@ -256,17 +259,36 @@ fn the_rooms_render_lanlis_views_and_vanish_gracefully_without_it() {
 	);
 	media_room.release(leaf.ino).ok();
 
-	// The graceful path: the box stops carrying lanli (the child dies; the
-	// front door now answers 502 for /lanli/*). A fresh session finds no
-	// facet rooms and no error — and the attic beside them reads on
-	// unbothered.
+	// The graceful path — and, since `docs/lanli_plan.md` §5.2, the move's
+	// own witness. The box stops carrying lanli (the child dies; the front
+	// door now answers 502 for `/lanli/*`), and **the rooms do not
+	// vanish**: they are kurji's now, answered off the store lanli's sweep
+	// filled, so a fresh session walks the very same leaves with no error
+	// and no model. The deriver dying does not un-derive what is filed.
 	drop(librarian);
 	let mut fresh = rooms_at(&box_, &cookie, cache.clone());
+	let fresh_names: Vec<String> = fresh.rooms().into_iter().map(|e| e.name).collect();
 	assert!(
-		fresh.rooms().is_empty(),
-		"no lanli, no rooms — one debug line, never an error"
+		fresh_names.contains(&"by-date".to_string())
+			&& fresh_names.contains(&"by-kind".to_string()),
+		"no lanli, still the rooms — kurji answers them: {fresh_names:?}"
 	);
-	assert!(fresh.lookup_room("by-date").is_none());
+	let fresh_by_date = fresh.lookup_room("by-date").expect("by-date still stats");
+	let fresh_y2019 = fresh
+		.lookup(fresh_by_date.ino, "2019")
+		.expect("the year still renders");
+	let fresh_july = fresh
+		.lookup(fresh_y2019.ino, "07")
+		.expect("the month still renders");
+	let fresh_shot = fresh
+		.lookup(fresh_july.ino, "shot.tif")
+		.expect("the leaf still renders");
+	assert!(!fresh_shot.is_dir);
+	assert_eq!(
+		fresh_shot.size,
+		tif.len() as u64,
+		"the leaf still wears its st_size, off the store the deriver filled"
+	);
 
 	// **The honesty rule at the filesystem layer** (`docs/kurji.md`,
 	// "Honesty"): kurji's own view never needed a librarian to begin

@@ -18,7 +18,7 @@ test("the live view is adopted, so a walk's own ask isn't made twice", () => {
 	// A subscription says the same record again as a fresh object. The
 	// lightbox's refresh reads identity to decide "the record moved", so a
 	// bundle that kept the door's object would ask the librarian a second
-	// time for the view the gather just got (two identical `/lanli/about`
+	// time for the view the gather just got (two identical `/kurji/about`
 	// per walk, and half of them 429 on the dev door).
 	const b = { id: "a", media: view, look: { b3: "b3a", caption: "a pond" }, spots: [], whole: true }
 	const live = { ...view }
@@ -161,7 +161,7 @@ async function walked(w, id, live = fresh(id)) {
 }
 
 test("one walk = one ask per item, prefetch and live refresh included", async () => {
-	// The count this test exists for: the walk asked `/lanli/about` twice per
+	// The count this test exists for: the walk asked `/kurji/about` twice per
 	// item (240 asks, 122 refused, nginx log 2026-09-21), because the
 	// subscription's fresh object for the same record read as a change. One
 	// gather per item, one ask per door, and a store that re-sets the object
@@ -208,7 +208,7 @@ test("a refusal is a fact on the bundle; a door that never answered is a hole", 
 	assert.equal(b.whole, true)
 	// A door that never answered is silence, and silence is not a refusal
 	const hole = doors()
-	hole.about = () => Promise.reject("Couldn't reach /lanli/about: gone")
+	hole.about = () => Promise.reject("Couldn't reach /kurji/about: gone")
 	assert.equal((await gather("a", hole, 500)).refused, 0)
 })
 

@@ -184,13 +184,13 @@
 	 * flag away. */
 	const SHOW_VOCAB = false;
 
-	/** The basis's word tones (`POST /lanli/colours`, session-cached in
+	/** The basis's word tones (`POST /kurji/colours`, session-cached in
 	 * `anchors.js`) — asked once per new word, painted from the cache
 	 * ever after. A word the box said nothing about keeps the strip's
 	 * own colour rather than a guessed one. The ask rides the island's
 	 * one bucket (`anchors.js` → `lanli.js`): while the door is refusing
 	 * it never leaves the client, so a slab's tone cannot spend what a
-	 * walk's `/lanli/about` needs. */
+	 * walk's `/kurji/about` needs. */
 	let tints = new Map();
 	let tint_timer;
 	$: place_words = [

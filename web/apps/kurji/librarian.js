@@ -256,7 +256,7 @@ export const era_bands = (entries = []) => {
 
 /**
  * Which blake3 hashes among `entries` still need an era guess asked for
- * (`POST /lanli/guesses`, `store.js`'s `ask_guesses`) — present, not
+ * (`POST /kurji/guesses`, `store.js`'s `ask_guesses`) — present, not
  * already carrying a guess, and not already asked this session (`asked`,
  * a `Set` the caller keeps across pages). Without `asked`, a hash the
  * door answered with silence — unowned, unknown, or just not guessable —

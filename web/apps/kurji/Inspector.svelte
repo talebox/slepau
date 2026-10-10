@@ -103,13 +103,13 @@
 	// through `POST /lanli/correct`'s structured fields — the same door a
 	// drop-in on a view uses (`slepau/kurji/src/db/views.rs`) — so
 	// `/resolve {person}` finds them in every room; anything else is a
-	// plain `POST /lanli/told` — a note search still finds, never a mark
+	// plain `POST /kurji/told` — a note search still finds, never a mark
 	// the person didn't make. `tell.js` decides, and `tell_hint` says
 	// which, under the field, before you send. A when in the words? The
 	// page reads it, the librarian only when the page can't; the note kept
 	// is the what — the sentence without its time words — and the date is
 	// an offer, one tap away. A word comes back with `DELETE
-	// /lanli/told/{id}` — your own only; the server says so if not.
+	// /kurji/told/{id}` — your own only; the server says so if not.
 
 	// The box's own words, for `tell.js` — the snapshot's marks, the
 	// vocabulary the rail's strips and `/resolve` already answer for.
@@ -153,7 +153,7 @@
 			// string: the atlas reads the door off each one (`web/atlas`).
 			const told = { b3s: [b3], ...tell_body(note, known) }
 			if (is_structured(told)) await fetchJson("/lanli/correct", { body: told })
-			else await fetchJson("/lanli/told", { body: told })
+			else await fetchJson("/kurji/told", { body: told })
 			close_tell()
 			offer = date
 			await relook()
@@ -163,7 +163,7 @@
 		telling = false
 	}
 	function untell(told_id) {
-		fetchJson(`/lanli/told/${told_id}`, { method: "DELETE" })
+		fetchJson(`/kurji/told/${told_id}`, { method: "DELETE" })
 			.then(() => relook())
 			.catch((e) => notifications.addError(`Couldn't take that back: ${e}`))
 	}

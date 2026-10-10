@@ -120,10 +120,11 @@ pub static TOOLS: &[ToolSpec] = &[
 		definition: system_info::definition,
 		runner: Runner::Blocking(system_info::run),
 	},
-	// The librarian answers with the user's own token, so these only ever
-	// see (and say things about) what the user owns. The cards tool
-	// (`review_filing`) never ships (docs/lanli.md, seam 4) — the
-	// librarian holds no pen to review a filing with any more.
+	// The library's reads answer with the user's own token (kurji's doors
+	// since `docs/lanli_plan.md` §5.2), so these only ever see (and say
+	// things about) what the user owns. The cards tool (`review_filing`)
+	// never ships (docs/lanli.md, seam 4) — the librarian holds no pen to
+	// review a filing with any more.
 	ToolSpec {
 		name: "find_photos",
 		definition: find_photos::definition,
@@ -151,7 +152,7 @@ pub static TOOLS: &[ToolSpec] = &[
 	// The model's own read of a record: the same default read the resolver
 	// gives a message's attachments (`crate::read`), and its explicit asks
 	// beyond it. Members-only like its neighbours — it needs the asker's own
-	// token, since kurji's and lanli's doors decide what that token may read.
+	// token, since kurji's doors decide what that token may read.
 	ToolSpec {
 		name: "read",
 		definition: read::definition,

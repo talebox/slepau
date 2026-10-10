@@ -696,7 +696,7 @@ async fn a_turns_own_thinking_goes_back_upstream() {
 			.all(|m| m.get("reasoning_content").is_none())
 	);
 
-	// The tool ran (there is no librarian here, so it answers with its
+	// The tool ran (there is no kurji here, so it answers with its
 	// refusal) and the turn asked again — with the step it is continuing.
 	let second = tokio::time::timeout(Duration::from_secs(10), seen.recv())
 		.await
@@ -825,7 +825,7 @@ async fn a_new_turn_is_the_last_prompt_plus_the_reply_plus_one_message() {
 	);
 
 	// The second turn asks the librarian: it thinks, declares the call, reads
-	// the result (there is no librarian on this box, so the tool refuses), and
+	// the result (there is no kurji on this box, so the tool refuses), and
 	// only then says the date. Two dials, and the first is the promise again.
 	let asked = "and the beach one? — ask the librarian";
 	let question = format!("{USER}: {asked}");

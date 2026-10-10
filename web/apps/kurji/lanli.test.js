@@ -27,7 +27,7 @@ test("a refusal is the door's own 'not now' — a 429, or a named wait", () => {
 	assert.equal(is_refusal(refusal(503, { "retry-after": "3" })), true)
 	// A door that never answered is silence, not a refusal: lanli is
 	// optional, and a missing one must not grow a line about itself
-	assert.equal(is_refusal("Couldn't reach /lanli/about: fetch failed"), false)
+	assert.equal(is_refusal("Couldn't reach /kurji/about: fetch failed"), false)
 	assert.equal(is_refusal(new Error("nope")), false)
 	assert.equal(is_refusal(undefined), false)
 })
@@ -174,7 +174,7 @@ test("a real 429 paces the real door: one request, silence for the hint, then on
 		res.end("slow down")
 	})
 	await new Promise((r) => server.listen(0, "127.0.0.1", r))
-	const url = `http://127.0.0.1:${server.address().port}/lanli/about`
+	const url = `http://127.0.0.1:${server.address().port}/kurji/about`
 	let t = 0
 	const bucket = new Bucket(() => t)
 	const door = paced(bucket, (b3) => fetchE(url, { query: { b3 } }).then((r) => r.json()))
@@ -184,17 +184,17 @@ test("a real 429 paces the real door: one request, silence for the hint, then on
 			assert.equal(e.status, 429)
 			assert.equal(wait_ms_of(e), 2000)
 		})
-		assert.deepEqual(seen, ["/lanli/about?b3=b3a"])
+		assert.deepEqual(seen, ["/kurji/about?b3=b3a"])
 		// Held for the server's own two seconds: the next asks never leave,
 		// and the wait they carry is what is left of it
 		await rejects(door("b3b"), (e) => assert.equal(wait_ms_of(e), 2000))
 		t += 1999
 		await rejects(door("b3b"), (e) => assert.equal(wait_ms_of(e), 1))
-		assert.deepEqual(seen, ["/lanli/about?b3=b3a"])
+		assert.deepEqual(seen, ["/kurji/about?b3=b3a"])
 		// The hint is out: the door is asked again, and refused again
 		t += 1
 		await rejects(door("b3c"), () => {})
-		assert.deepEqual(seen, ["/lanli/about?b3=b3a", "/lanli/about?b3=b3c"])
+		assert.deepEqual(seen, ["/kurji/about?b3=b3a", "/kurji/about?b3=b3c"])
 	} finally {
 		// `fetch` holds the connection open; a plain `close()` would wait for
 		// it and wedge the test process

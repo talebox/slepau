@@ -53,7 +53,7 @@
  *   `meaning_of` (~1052) gathers them.
  *
  * What the snapshot can't answer is **settling, never guessed**
- * (`docs/room.md` §2): a chosen text/near before its `/lanli/members`
+ * (`docs/room.md` §2): a chosen text/near before its `/kurji/members`
  * set lands, machine/mtime/folders before `facts/places`, a marks-judged
  * clause before the librarian's own read, and any clause nobody here can
  * read at all. A settling dimension **excludes nothing and says so** —
@@ -231,7 +231,7 @@ const clock_ts = (snap, rec, clock) => {
 	return t != null && t.ts >= 0 ? t.ts : null
 }
 
-/** A `/lanli/members` answer read either way: a `Map<id, score>` (what
+/** A `/kurji/members` answer read either way: a `Map<id, score>` (what
  * `snapshot.js` folds) answers its score, a plain `Set<id>` answers 1 —
  * and an in-flight `null` or a refused `{refused}` answers nothing. */
 const set_score = (set, id) =>
@@ -324,7 +324,7 @@ export function conf_of(snap, id, filter) {
 
 /**
  * The rail's offer, read straight off the snapshot: the corpus's own
- * words as `GET /lanli/vocabulary`-shaped rows (`{filter, count}`,
+ * words as `GET /kurji/vocabulary`-shaped rows (`{filter, count}`,
  * biggest first — `rail.js`'s `vocabulary_of` sorts the same way), the
  * machines the tree names (empty until `facts/places` lands — the strip
  * keeps its slots blank rather than vanishing), and the people, in one

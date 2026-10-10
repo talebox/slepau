@@ -308,7 +308,7 @@ export const when_line = (filter, zone) => {
  * one — play `:820–834`, the regression this rebuild retires.
  *
  * `snap` is the snapshot itself, read for the two things a sweep cannot
- * carry: the landed `/lanli/members` sets (the Words strip's bar,
+ * carry: the landed `/kurji/members` sets (the Words strip's bar,
  * `correlation_of`) and the names the bar reads a lifted hit by. `null`
  * is "no snapshot yet" and draws the bar empty rather than guessing.
  *

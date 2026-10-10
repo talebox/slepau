@@ -5,7 +5,7 @@
  * (`slepau/lanli/src/near.rs`'s `ANCHORS`), embedded by the model that
  * rides along — so `embed("music, songs, albums…")` is the same floats on
  * every box, forever, and a legend printed once stays true. A box that
- * has looked at your files answers `POST /lanli/colours` with
+ * has looked at your files answers `POST /kurji/colours` with
  * `[<value>, <anchor key>, <purity>]` for a **record**, a **folder** or a
  * bare **word**; **that is the only source of a tint here.** Nothing in
  * this module embeds, clusters or projects anything — a colour the box
@@ -59,7 +59,7 @@ export const MIXED_CSS = "hsl(0 0% 55%)"
  * A name's own hue — for the People bar's slabs, where the job is to
  * tell one person from another and nothing more. Stable everywhere (the
  * same name is the same hue on every box), and deliberately **not** the
- * anchor basis, even though `POST /lanli/colours` would now place a bare
+ * anchor basis, even though `POST /kurji/colours` would now place a bare
  * word: **a person is not a topic.** Every name in a household lands on
  * or near `family`, so the basis would paint the People bar one colour
  * and lose the only thing it is for — telling Mum from Rosa at a glance.
@@ -92,25 +92,26 @@ export const person_hues = (names = []) => {
 export const person_css = (h, s = 60, l = 55) => `hsl(${h} ${s}% ${l}%)`
 
 /**
- * `POST /lanli/colours {ids?, places?, words?}` — where records, folders
+ * `POST /kurji/colours {ids?, places?, words?}` — where records, folders
  * and bare words sit against the fixed basis. Answers three arrays of
  * `[<value>, <anchor key>, <purity>]`, in request order; a thing the box
  * has nothing for is **absent from its array** rather than tinted, which
  * is "not looked at" and never "no colour". Silence on a box whose
  * librarian isn't answering.
  *
- * The web calls lanli directly here, the way `/lanli/vocabulary` and
- * `/lanli/stats` already do — `config/routes.toml` front-routes
- * `/lanli/*` for this island on purpose — and through the island's one
- * bucket (`lanli.js`): every view of the service draws on one per-IP
- * bucket in the server too (`slepau/lanli/src/serve.rs`, the relaxed
- * tier), so a strip's word tones must not spend what a walk's
- * `/lanli/about` needs. While the bucket is closed the ask never leaves
- * the client; a 429 holds every lanli ask for the wait the server named.
+ * The web calls kurji directly here, the way `/kurji/vocabulary` and
+ * `/kurji/devices` already do — `config/routes.toml` front-routes
+ * `/kurji/*` for this island on purpose — and through the island's one
+ * bucket (`lanli.js`, a name kept from when these reads were lanli's):
+ * kurji's read doors carry no per-IP governor of their own
+ * (`docs/lanli_plan.md` §5.2), so the bucket is this side's own
+ * politeness — a strip's word tones still must not outrun a walk's
+ * `/kurji/about`, and the asks that remain lanli's (`/lanli/stats`)
+ * still carry the 429's own wait, which is what the bucket holds for.
  */
 export const ask_colours = paced(lanli, async (body) => {
 	const { fetchJson } = await import("@utils/network")
-	return fetchJson("/lanli/colours", { quiet: true, body }).then((v) => v.json())
+	return fetchJson("/kurji/colours", { quiet: true, body }).then((v) => v.json())
 })
 
 /** A door knocked on quietly: silence (no librarian) or its "not now" is
@@ -200,13 +201,13 @@ export const folder_tone = (paths = [], colours) => {
 }
 
 /**
- * `GET /lanli/anchors` — the basis itself, `[{key, phrase}]`, for the
+ * `GET /kurji/anchors` — the basis itself, `[{key, phrase}]`, for the
  * legend. Ten strings that are the same everywhere; asked once and never
  * again.
  */
 export const anchors_list = async () => {
 	const { fetchE } = await import("@utils/network")
-	return fetchE("/lanli/anchors", { quiet: true })
+	return fetchE("/kurji/anchors", { quiet: true })
 		.then((v) => v.json())
 		.then((rows) => (Array.isArray(rows) ? rows : []))
 		.catch(() => [])

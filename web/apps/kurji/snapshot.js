@@ -20,7 +20,7 @@
  *   no facts pages, no places walk, no marks. An ingest pings; the card
  *   asks this and nothing else. A box too old to have the door 404s, and
  *   the room simply has no run card.
- * - `GET /lanli/marks` — the librarian's own scores, word-major, floored
+ * - `GET /kurji/marks` — the librarian's own scores, word-major, floored
  *   at 0.01. **Succeeding and failing are two different snapshots**
  *   (`docs/room.md` §2): a failed read is *unanswered*, never an empty
  *   vocabulary, so every reader of `snap.marks` (the engine's judge, the
@@ -33,7 +33,7 @@
  *   looked at), never off the last row. Until it lands wholly
  *   `snap.places` answers nothing: a failure or an early end is a *state*
  *   (`sources.places`), never a zero count and never a silent "0 places".
- * - `POST /lanli/members` — the settling path for semantic text and
+ * - `POST /kurji/members` — the settling path for semantic text and
  *   `near`. Asked at the widest floor (0.01) and cached by `filter_key`,
  *   which ignores the detent — one ask serves every floor, the engine
  *   cuts locally exactly as the server's `answered` does. `null` in
@@ -48,7 +48,7 @@
  *   It rides the island's one bucket (`lanli.js`): while the door is
  *   refusing the ask never leaves, and its refusal holds every lanli ask
  *   for the wait the server named — a typed word must not spend what a
- *   walk's `/lanli/about` needs (the dev log, 22/Sep: 9 typed asks in
+ *   walk's `/kurji/about` needs (the dev log, 22/Sep: 9 typed asks in
  *   4 s, the 9th refused, then the walk's ask refused 8 s later).
  *
  * **One answer state per source** (`snap.sources`, `docs/room.md` §2):
@@ -93,7 +93,7 @@ const empty_snap = () => ({
 	// door that answered an empty view.
 	runs: null,
 	sets: new Map(),
-	// The `/lanli/members` bookkeeping (`docs/room.md` §2): key →
+	// The `/kurji/members` bookkeeping (`docs/room.md` §2): key →
 	// `{at, tries}`, the deadline a wait is bounded by (`expire_asks`) and
 	// the ask count the one re-ask rides (`owed_sets`). Never a wire shape
 	// — the client's own clock, kept beside the sets so identity stays the
@@ -135,7 +135,7 @@ export const mark_source = (snap, name, state, why = "") => ({
 	sources: { ...(snap?.sources ?? {}), [name]: { state, why } },
 })
 
-/** The landed `/lanli/members` answer for one filter key, or `null` — a
+/** The landed `/kurji/members` answer for one filter key, or `null` — a
  * refusal and an ask still in flight both answer `null`; `set_refusal`
  * is what tells them apart. */
 export const set_answer = (snap, key) => {
@@ -351,15 +351,15 @@ const runs_door = async () => {
 	return fetchE("/kurji/ingest/runs", { quiet: true }).then((v) => v.json())
 }
 
-/** `GET /lanli/marks` — the librarian's own scores, the one door
+/** `GET /kurji/marks` — the librarian's own scores, the one door
  * `load_snapshot` and the drop-in's freshness seam read. */
 const marks_door = async () => {
 	const { fetchE } = await net()
-	return fetchE("/lanli/marks", { quiet: true }).then((v) => v.json())
+	return fetchE("/kurji/marks", { quiet: true }).then((v) => v.json())
 }
 
 /**
- * Reads `/lanli/marks` and folds it onto the cached snap — the drop-in's
+ * Reads `/kurji/marks` and folds it onto the cached snap — the drop-in's
  * freshness seam (`Room.svelte`'s `drop`/`land_drops` and `do_fence` called
  * it after a fence `in`). A drop-in is a told (`docs/kurji.md`, "the
  * fence"): the view holds the record through the question's own evidence,
@@ -380,7 +380,7 @@ const marks_door = async () => {
  * --test` can hold the seam without a wire — `walk_places`' `get_page`
  * precedent. Answers the new snap, also adopted as the module cache.
  *
- * **A fresh marks read is a new corpus**: every `/lanli/members` answer
+ * **A fresh marks read is a new corpus**: every `/kurji/members` answer
  * asked before it may be stale by exactly the told it now holds, so the
  * sets go and the settling loop re-asks what the question still asks
  * (`docs/room.md` §2, `same_corpus`). A failed read is **not** a new
@@ -612,7 +612,7 @@ export async function load_places(snap) {
 }
 
 /**
- * Which filters want a `/lanli/members` ask right now: every chosen
+ * Which filters want a `/kurji/members` ask right now: every chosen
  * semantic text and `near` the question holds, plus the live tail when
  * non-empty — minus everything already landed, already in flight
  * (`sets` holds `null` while an ask is out, inside its deadline), or
@@ -685,8 +685,9 @@ export function owed_sets(snap, question) {
 }
 
 /**
- * How long one `/lanli/members` ask may stay in flight before the room
- * stops calling it a wait. The door answers from lanli's own index, a
+ * How long one `/kurji/members` ask may stay in flight before the room
+ * stops calling it a wait. The door answers out of kurji's own store,
+ * in-process since `docs/lanli_plan.md` §5.2, a
  * handful of seconds on a full box; twenty seconds of silence is not slow,
  * it is gone — past it the answer is the deadline's sentence
  * (`ASK_TIMEOUT_LINE`) and one re-ask, never an endless `…`.
@@ -698,7 +699,7 @@ export const ASK_DEADLINE_MS = 20_000
  */
 export const ASK_TRIES = 2
 
-/** What a `/lanli/members` ask past its deadline says — the deadline's own
+/** What a `/kurji/members` ask past its deadline says — the deadline's own
  * sentence, in the room's voice, distinct from the door's refusal words. */
 export const ASK_TIMEOUT_LINE = "The librarian didn't answer in time."
 
@@ -785,13 +786,14 @@ const lanli_clause = (f) => {
 }
 
 /**
- * `POST /lanli/members`, through the island's one bucket (`lanli.js`):
- * every view of the service draws on one per-IP bucket in the server too
- * (`slepau/lanli/src/serve.rs`, the relaxed tier), so the settling asks a
- * typed question makes must not spend what a walk's `/lanli/about`
- * needs. While the bucket is closed this door refuses on the spot — the
- * ask never leaves the client — and a 429 holds every lanli ask for the
- * wait the server named.
+ * `POST /kurji/members`, through the island's one bucket (`lanli.js`):
+ * kurji's read doors carry no per-IP governor of their own
+ * (`docs/lanli_plan.md` §5.2), so the bucket is this side's own
+ * politeness — the settling asks a typed question makes still must not
+ * outrun a walk's `/kurji/about`.
+ * While the bucket is closed this door refuses on the spot — the
+ * ask never leaves the client — and a 429 the model doors still name
+ * holds the next ask for the wait the server named.
  *
  * `ask_sets` takes the ask as its third argument (defaulting to this
  * door), so `node --test` can count asks without a wire —
@@ -799,7 +801,7 @@ const lanli_clause = (f) => {
  */
 export const ask_members = paced(lanli, async (body) => {
 	const { fetchJson } = await net()
-	return fetchJson("/lanli/members", { quiet: true, body }).then((v) => v.json())
+	return fetchJson("/kurji/members", { quiet: true, body }).then((v) => v.json())
 })
 
 /**

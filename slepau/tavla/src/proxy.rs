@@ -2425,7 +2425,6 @@ async fn execute_tool_batch(
 		image_gen_url: crate::config::model_images(),
 		upstream_small_url: crate::config::model_small(),
 		kurji_url: state.app.config.kurji_url.clone(),
-		lanli_url: state.app.config.lanli_url.clone(),
 		search_engines: crate::config::search_engines(),
 		probe_host: state.app.config.probe_host(),
 		user: state.user.clone(),

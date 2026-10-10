@@ -2,10 +2,10 @@
 //! (docs/lanli.md: "Told facts", the one dataset nobody can re-derive
 //! from bytes).
 //!
-//! Two doors, both with the asking user's own token, both scoped to what
-//! that token owns:
+//! Two doors, both kurji's since `docs/lanli_plan.md` §5.2, both with
+//! the asking user's own token, both scoped to what that token owns:
 //!
-//! - **text** → lanli's `POST /told` `{b3s, text}`; the row comes back
+//! - **text** → kurji's `POST /told` `{b3s, text}`; the row comes back
 //!   and rides the search ranking from then on;
 //! - **date** → kurji's `PATCH /{id}` `{"taken": {"ts"}}`, one record at
 //!   a time — the hand-set rung of the date ladder, above the camera
@@ -56,8 +56,8 @@ pub fn definition() -> Value {
 }
 
 pub fn run(args: Value, ctx: &ToolContext) -> Value {
-	let Some(lanli) = ctx.lanli_url.as_deref() else {
-		return json!({"error": "No librarian on this box — nobody to tell."});
+	let Some(kurji) = ctx.kurji_url.as_deref() else {
+		return json!({"error": "No kurji on this box — nobody to tell."});
 	};
 	let Some(cookie) = ctx.auth_cookie.as_deref() else {
 		return json!({"error": "No session to tell with."});
@@ -66,13 +66,13 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 		Ok(a) => a,
 		Err(e) => return json!({"error": e}),
 	};
-	let lanli = lanli.trim_end_matches('/');
+	let kurji = kurji.trim_end_matches('/');
 	let mut errors: Vec<String> = ask.errors;
 
 	let told = match &ask.text {
 		Some(text) => {
 			match post_json(
-				&format!("{lanli}/told"),
+				&format!("{kurji}/told"),
 				cookie,
 				&json!({"b3s": ask.b3s, "text": text}),
 			) {
@@ -88,21 +88,15 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 
 	let mut dated: Vec<String> = Vec::new();
 	if let Some(ts) = ask.ts {
-		match ctx.kurji_url.as_deref() {
-			None => errors.push("No kurji on this box — nothing to date.".into()),
-			Some(media) => {
-				let media = media.trim_end_matches('/');
-				for id in &ask.ids {
-					match patch_json(
-						&format!("{media}/{id}"),
-						cookie,
-						&json!({"taken": {"ts": ts}}),
-					) {
-						Ok(_) => dated.push(id.clone()),
-						Err(e) => errors.push(format!("Couldn't date {id}: {e}")),
-					}
-				}
-			},
+		for id in &ask.ids {
+			match patch_json(
+				&format!("{kurji}/{id}"),
+				cookie,
+				&json!({"taken": {"ts": ts}}),
+			) {
+				Ok(_) => dated.push(id.clone()),
+				Err(e) => errors.push(format!("Couldn't date {id}: {e}")),
+			}
 		}
 	}
 
@@ -270,15 +264,15 @@ mod tests {
 		assert!(ask.errors[0].contains("nope"));
 	}
 
-	/// The fake box: a lanli that echoes what it was told, a kurji that
-	/// records every patch (and its cookie).
+	/// The fake box: one kurji that echoes what it was told and records
+	/// every patch (and its cookie) — both doors are kurji's (§5.2).
 	#[derive(Default)]
 	struct Box_ {
 		/// (id, body, cookie) per kurji patch, in order.
 		patches: Mutex<Vec<(String, Value, String)>>,
 	}
 
-	async fn lanli_told(axum::Json(body): axum::Json<Value>) -> impl IntoResponse {
+	async fn kurji_told(axum::Json(body): axum::Json<Value>) -> impl IntoResponse {
 		axum::Json(json!({
 			"id": "told_1",
 			"b3s": body["b3s"],
@@ -305,7 +299,7 @@ mod tests {
 
 	async fn fake_box(b: Arc<Box_>) -> String {
 		let app = Router::new()
-			.route("/told", post(lanli_told))
+			.route("/told", post(kurji_told))
 			.route("/{id}", patch(media_patch))
 			.with_state(b);
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -316,7 +310,6 @@ mod tests {
 
 	fn ctx_at(base: &str) -> ToolContext {
 		ToolContext {
-			lanli_url: Some(base.to_string()),
 			kurji_url: Some(base.to_string()),
 			auth_cookie: Some("v4.public.usertoken".into()),
 			user: "anna".into(),
@@ -383,16 +376,15 @@ mod tests {
 		let out = run_tool(json!({"b3s": [B3]}), ctx_at(&base)).await;
 		assert!(out["error"].as_str().unwrap().contains("text"));
 
-		// No librarian / no session
+		// No kurji / no session
 		let out = run_tool(json!({"b3s": [B3], "text": "x"}), ToolContext {
-			kurji_url: Some(base.clone()),
 			auth_cookie: Some("t".into()),
 			..Default::default()
 		})
 		.await;
-		assert!(out["error"].as_str().unwrap().contains("librarian"));
+		assert!(out["error"].as_str().unwrap().contains("kurji"));
 		let out = run_tool(json!({"b3s": [B3], "text": "x"}), ToolContext {
-			lanli_url: Some(base.clone()),
+			kurji_url: Some(base.clone()),
 			..Default::default()
 		})
 		.await;

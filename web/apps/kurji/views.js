@@ -15,7 +15,7 @@
  * **One read of a filter** (2026-09-23): `FILTER_KINDS` is the per-kind
  * table and `read_filter` is the one door — the grammar's own fields, how
  * a payload normalizes, which part of the snapshot judges it, whether a
- * `/lanli/members` ask is owed — and every key (`filter_key` for a chip,
+ * `/kurji/members` ask is owed — and every key (`filter_key` for a chip,
  * `filter_sig` for the question) and every cache rides it. A kind or a
  * word this build can't read is unreadable, with the box's own sentence
  * (`UNREADABLE_LINE`), never false and never vacuously true.
@@ -310,7 +310,7 @@ export const word_of = (f) =>
 // A filter arrives in several spellings (`docs/kurji.md`'s wire: a bare
 // word or `{name, min}`, absent keys or empty ones, a bool or the string
 // it was typed as), and every consumer used to read it its own way: the
-// chip key, the question key, the `/lanli/members` cache and the engine's
+// chip key, the question key, the `/kurji/members` cache and the engine's
 // judgement each decoded the payload by hand. Two spellings of one
 // question got two keys, and — worse — two questions got one: a `near`
 // word seed carrying `x:y` and a seed kind named `word:x` carrying `y`
@@ -320,7 +320,7 @@ export const word_of = (f) =>
 // `FILTER_KINDS`): one row per kind the wire carries
 // (`slepau/kurji/src/db/views.rs`'s `Filter`), naming its fields, how the
 // payload normalizes, which part of the snapshot judges it, whether it
-// needs a `/lanli/members` ask, and whether it is a chip's *identity*
+// needs a `/kurji/members` ask, and whether it is a chip's *identity*
 // (the detent aside) or the question's (the detent included). A kind or a
 // word this build can't read is **unreadable, never false and never
 // vacuously true** — the box's own refusal sentence, so the room can say
@@ -516,8 +516,8 @@ export const canon_folder = (p) => String(p ?? "").split("/").filter(Boolean).jo
  * - `normalize(value)` — the canonical payload, or `{unreadable}`;
  * - `judges` — which part of the snapshot answers it: `facts` (the
  *   record's own row), `marks` (the librarian's own scores), `ask` (the
- *   `/lanli/members` set), `tree` (`facts/places`);
- * - `needs_ask` — whether a `/lanli/members` ask has to land before it
+ *   `/kurji/members` set), `tree` (`facts/places`);
+ * - `needs_ask` — whether a `/kurji/members` ask has to land before it
  *   can be judged (the settling dimension `snapshot.js`'s `need_sets`
  *   feeds).
  */
@@ -666,7 +666,7 @@ const encode = (read, fields) => {
 
 /**
  * A stable key for one filter — chip identity, `{#each}` keying, the
- * `/lanli/members` cache key and the "is this one already in the
+ * `/kurji/members` cache key and the "is this one already in the
  * question" test. The detent is **not** part of it (tuning a chip must
  * not move it out from under the finger that tuned it), and neither is a
  * `near` cut — the ask is one per word, the cut slides locally. Two
@@ -1128,7 +1128,7 @@ export const kind_word = (k) => KIND_PLURAL[k] ?? k
  * invoices"). `kind`/`arrival` rows are probed one at a time against the
  * record under edit (media resolves both alone, no lanli round trip);
  * `label`/`person`/`event` rows ride in pre-counted off `GET
- * /lanli/vocabulary` (`ViewBuilder.svelte`'s `load_inventory`) — same
+ * /kurji/vocabulary` (`ViewBuilder.svelte`'s `load_inventory`) — same
  * `{filter, count}` shape, same rendering, one fewer round trip each.
  */
 export const inventory_line = (filter, count) => {
@@ -1392,7 +1392,7 @@ export const debounce_trailing = (fn, ms) => {
 export const UNGROUPED = "ungrouped"
 
 /** `likely` (`Detent::floor`, the same 0.6 `engine.js`'s `FLOORS` pins).
- * `GET /lanli/marks` ships every guess it has down to 0.01, so a section
+ * `GET /kurji/marks` ships every guess it has down to 0.01, so a section
  * header — which is a *claim* about what a thing is — reads at the
  * view's own default detent instead of at the widest one. */
 const LIKELY_FLOOR = 0.6
@@ -1710,7 +1710,7 @@ export const edge_of = async (id) => {
 }
 
 /**
- * `GET /lanli/vocabulary` — the corpus's own label/person/event words,
+ * `GET /kurji/vocabulary` — the corpus's own label/person/event words,
  * each with a whole-corpus count: `[{filter: {type, value}, count}]`.
  * The rail's *offer*; what each one is worth given the rest of the
  * question comes from the counts door. Absent or failing means today's
@@ -1718,21 +1718,21 @@ export const edge_of = async (id) => {
  */
 export const vocabulary = async () => {
 	const { fetchE } = await net()
-	return fetchE("/lanli/vocabulary", { quiet: true })
+	return fetchE("/kurji/vocabulary", { quiet: true })
 		.then((v) => v.json())
 		.then((rows) => (Array.isArray(rows) ? rows : []))
 		.catch(() => [])
 }
 
 /**
- * `GET /lanli/devices` — every machine whose tree this person owns any
+ * `GET /kurji/devices` — every machine whose tree this person owns any
  * of. "All my downloads from every machine" needs the machines named,
  * and `hosts/<machine>/…` is what the tree already keys everything by
  * (item 3). Silence on a box with no librarian.
  */
 export const machines = async () => {
 	const { fetchE } = await net()
-	return fetchE("/lanli/devices", { quiet: true })
+	return fetchE("/kurji/devices", { quiet: true })
 		.then((v) => v.json())
 		.then((rows) =>
 			(Array.isArray(rows) ? rows : []).map((r) => r?.machine).filter(Boolean),

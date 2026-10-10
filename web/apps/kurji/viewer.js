@@ -86,7 +86,7 @@ export class Kept {
  * bundle left holding the door's object while the store holds another for
  * the same record reads as "the record moved" and asks the librarian a
  * second time for an answer that just arrived: two identical
- * `/lanli/about` per walk, against a door that answers one view per 5 s.
+ * `/kurji/about` per walk, against a door that answers one view per 5 s.
  * Adopting the live object is what makes one walk one ask; a view that
  * arrives *after* this one is a real change and still re-asks.
  */
@@ -166,7 +166,7 @@ export function gather(id, doors, settle = SETTLE_MS) {
  * `Details.svelte` owns the stage — the frame, its landing, the hold — and
  * hands this the doors and the subscription's view. Everything about
  * *asking* lives here, so `node --test` can count the asks one walk makes
- * (`viewer.test.js`): two identical `/lanli/about` per walk is what turned a
+ * (`viewer.test.js`): two identical `/kurji/about` per walk is what turned a
  * few presses of → into 240 asks and 122 refusals (nginx log, 2026-09-21),
  * and a count is the only test that catches that class.
  */
@@ -228,7 +228,7 @@ export class Walker {
 		// The subscription's view of this item is the state the walk's own
 		// gather just asked the librarian with — a fresh object, not a change.
 		// `live` below reads identity, so adopting the live view here is what
-		// keeps one walk to one `/lanli/about`; the door answers one view per
+		// keeps one walk to one `/kurji/about`; the door answers one view per
 		// 5 s, and a second identical ask per walk is how a few presses of →
 		// became 429s (nginx log, 2026-09-21: 240 asks, 122 refused).
 		this.shown = with_live(this.bundle, this.live_view)

@@ -33,13 +33,10 @@ pub struct ToolContext {
 	/// The quick model for auxiliary tasks (the prompt rewrite), the same
 	/// shape — no model is simply no rewrite.
 	pub upstream_small_url: Asked,
-	/// Where kurji listens; generated images land there. `None` = no kurji
-	/// on this box, `gen_image` refuses.
+	/// Where kurji listens; generated images land there, the library's
+	/// reads answer there (`find_photos`/`tell_librarian`/`about`).
+	/// `None` = no kurji on this box, those tools refuse.
 	pub kurji_url: Option<String>,
-	/// Where lanli listens; `find_photos`/`tell_librarian` read and tell it
-	/// things with the asking user's own token. `None` = no librarian, the
-	/// tools refuse.
-	pub lanli_url: Option<String>,
 	/// Engines the embedded metasearch queries (searxng-rs engine names).
 	pub search_engines: Vec<String>,
 	/// Host whose reachability `system_info` reports.
@@ -66,7 +63,6 @@ impl std::fmt::Debug for ToolContext {
 			.field("image_gen_url", &self.image_gen_url)
 			.field("upstream_small_url", &self.upstream_small_url)
 			.field("kurji_url", &self.kurji_url)
-			.field("lanli_url", &self.lanli_url)
 			.field("search_engines", &self.search_engines)
 			.field("probe_host", &self.probe_host)
 			.field("user", &self.user)

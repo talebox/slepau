@@ -1147,15 +1147,14 @@ fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
 /// **The new join** (`docs/kurji.md`: "lanli writes the placards; the
 /// user's hands do all the placing" — and the placard still has to
 /// *reach* a view somehow): a label a person told through `POST
-/// /lanli/correct` resolves through `POST /lanli/resolve` into a real
-/// kurji view's own membership (`GET /kurji/views/{id}`, kurji's
-/// `Filter::Label` — the one meaning quartet member every other filter
-/// in `docs/kurji.md`'s table is `is_local` and never dials lanli at
-/// all). Media needs its own `LANLI_SOCKET` for this — the box carries
-/// it exactly the way `mount_facets.rs`'s rooms already prove works —
-/// and no model call rides the path once the correction landed: `POST
-/// /resolve` and `resolve_membership` both answer off the index and
-/// `told` alone.
+/// /lanli/correct` resolves into a real kurji view's own membership
+/// (`GET /kurji/views/{id}`, kurji's `Filter::Label`) — **in-process,
+/// since `docs/lanli_plan.md` §5.2**, not through `POST /lanli/resolve`
+/// as it once did. Media needs its own `LANLI_SOCKET` only for the
+/// `/lanli/correct` that writes the placard — the box carries it exactly
+/// the way `mount_facets.rs`'s rooms already prove works — and no model
+/// call rides the path once the correction landed: kurji answers off the
+/// index and `told` alone.
 ///
 /// This cell was written red and left red on purpose: the first time a
 /// meaning filter actually reached lanli over the wire, `GET

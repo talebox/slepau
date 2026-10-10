@@ -6,7 +6,11 @@
  * cells pin the numbers the endpoint advertises (24 kHz, 1920 samples and
  * 3840 bytes per 80 ms frame, 750 frames to the 60 s cap, the 6000-sample
  * chunk splice), the bodies built from the fields (speech and create), the
- * roster's rows as a picker with the alias table, the refusal notes, the WAV
+ * roster's rows as a picker with the alias table, a row's search over the
+ * character fields it now reads, the compact character line and the prose the
+ * panel carries, the audition body a preview falls back to and the reference
+ * seam that answers `null` today, the stage card read with the constants as
+ * its fallback, the refusal notes, the WAV
  * container raw PCM needs, the SSE frames the stream hands back, the clip a
  * refused run must not become, and the one
  * reference-clip header both a clone and a roster create carry.
@@ -17,9 +21,15 @@ import assert from "node:assert/strict"
 import {
 	ALIASES,
 	ALIAS_NAMES,
+	AUDITION_LINE,
+	audition_body,
 	body_of,
+	card_facts_of,
+	card_of,
+	character_of,
 	create_body,
 	DEFAULT_BASE,
+	DEFAULT_MODEL,
 	DEFAULT_VOICE,
 	facts_of,
 	FALLBACK_VOICES,
@@ -32,8 +42,11 @@ import {
 	is_deletable,
 	MAX_FRAMES,
 	MAX_SECONDS,
+	models_url,
 	pcm_floats,
+	preview_of,
 	ref_check,
+	reference_url,
 	refusal_note,
 	refusal_of,
 	roster_of,
@@ -51,6 +64,7 @@ import {
 	splice_samples,
 	sse_frame,
 	sse_parse,
+	stage_line,
 	stream_clip,
 	streams_for,
 	to_base64,
@@ -129,6 +143,27 @@ test("the picker is the roster, the ten speakers, and the eleven aliases", () =>
 	])
 })
 
+test("the character is how the roster is searched too", () => {
+	// One row of each character the server publishes, so a search by any one
+	// field finds its voice — the hundred described rows are the point.
+	const rows = [
+		{ id: "afonso", name: "Afonso", kind: "builtin", language_code: "pt", gender: "male", age: "young", description: "light clear tenor" },
+		{ id: "aline", name: "Aline", kind: "builtin", language_code: "fr", gender: "female", age: "middle_aged", tone: ["bright", "energetic"] },
+		{ id: "jade-3f2a", name: "Jade", kind: "user", language_code: "en", gender: "neutral", age: "old", accent: "british" },
+	]
+	assert.deepEqual(roster_search(rows, "pt", 10).rows.map((r) => r.id), ["afonso"])
+	assert.deepEqual(roster_search(rows, "FEMALE", 10).rows.map((r) => r.id), ["aline"])
+	assert.deepEqual(roster_search(rows, "middle_aged", 10).rows.map((r) => r.id), ["aline"])
+	assert.deepEqual(roster_search(rows, "british", 10).rows.map((r) => r.id), ["jade-3f2a"])
+	assert.deepEqual(roster_search(rows, "energetic", 10).rows.map((r) => r.id), ["aline"])
+	assert.deepEqual(roster_search(rows, "tenor", 10).rows.map((r) => r.id), ["afonso"])
+	// The contract is unchanged: the roster's order, the cap, a true total.
+	// (`male` is a substring of `female` too, so two rows match and one is shown.)
+	assert.deepEqual(roster_search(rows, "male", 1), { rows: rows.slice(0, 1), total: 2 })
+	// A term no character field carries is still no match.
+	assert.equal(roster_search(rows, "zzz", 10).total, 0)
+})
+
 test("the roster through a search box is a bounded, filtered list", () => {
 	const rows = ROSTER.data
 	// A blank query is the head of the roster, capped — never the whole sheet.
@@ -159,6 +194,104 @@ test("a roster row's measured facts stay one compact line", () => {
 	)
 	assert.equal(facts_of({ id: "afonso", kind: "builtin" }), "", "no measurement, no claim")
 	assert.equal(facts_of(null), "")
+})
+
+test("a roster row's character is the compact line beside its facts", () => {
+	// The row above: a young Portuguese man, three tones.
+	assert.equal(
+		character_of({
+			language_code: "pt",
+			gender: "male",
+			age: "young",
+			accent: "american",
+			tone: ["friendly", "bright", "articulate"],
+			description: "a prose line that does not belong on the row",
+		}),
+		"pt · male · young · american · friendly/bright/articulate",
+	)
+	// A field the row has not got is left out, not spelled as a dash: only 94
+	// of the hundred rows carry a tone, 28 an accent.
+	assert.equal(character_of({ language_code: "fr", gender: "female", age: "middle_aged" }), "fr · female · middle_aged")
+	assert.equal(character_of({ tone: "warm" }), "warm", "a bare tone is still a tone")
+	assert.equal(character_of({ tone: [] }), "")
+	assert.equal(character_of({ id: "afonso", kind: "builtin" }), "", "identity is not character")
+	assert.equal(character_of(null), "")
+	// One line each, the two of them: the row lives in a pane that must not grow.
+	const lines = [
+		facts_of({ duration_s: 8.48, frames: 106, peak_dbfs: -0.85, rms_dbfs: -18.49 }),
+		character_of({ language_code: "pt", gender: "male", age: "young", accent: "american", tone: ["friendly", "bright", "articulate"] }),
+	]
+	for (const line of lines) {
+		assert.ok(line && !/\n/.test(line), "a row's line never carries a newline")
+		assert.ok(line.length < 80, `a row's line stays a line: ${line}`)
+	}
+})
+
+test("a preview auditions the voice, on the seam or on synthesis", () => {
+	// The seam: the server will answer a speaker's own reference clip, but the
+	// route is not published yet, so it answers null and the preview synthesizes.
+	assert.equal(reference_url(DEFAULT_BASE, "afonso"), null)
+	assert.equal(reference_url("http://elsewhere:9/", "jade-3f2a"), null)
+
+	// The whole audition: the room's own fixed line, the row's id, one wav body.
+	assert.equal(AUDITION_LINE, "Hello — this is how I sound. Hear more.")
+	// About two seconds: measured on the live stage, ~2.3 s for a built-in.
+	assert.ok(AUDITION_LINE.length < 64, "about two seconds, so the audition stays cheap")
+	assert.deepEqual(audition_body("afonso"), {
+		input: AUDITION_LINE,
+		voice: "afonso",
+		response_format: "wav",
+	})
+	// A roster id is sent as it is — not resolved to a speaker here.
+	assert.equal(audition_body("jade-3f2a").voice, "jade-3f2a")
+
+	// Today's road, and the one the seam will open: one object, no fetch when
+	// the URL is already an audio body.
+	assert.deepEqual(preview_of(DEFAULT_BASE, "afonso"), {
+		kind: "synthesis",
+		url: speech_url(DEFAULT_BASE),
+		body: audition_body("afonso"),
+	})
+	assert.equal(preview_of("http://elsewhere:9/", "afonso").url, "http://elsewhere:9/v1/audio/speech")
+})
+
+test("the stage card is read, and the constants are its fallback", () => {
+	// `GET /v1/models`'s tiny-voice card, as `tarak:4040` advertises it.
+	const MODEL = {
+		object: "list",
+		data: [
+			{ id: "tiny-v41", meta: { n_ctx: 500576 } },
+			{ id: DEFAULT_MODEL, meta: { sample_rate: 24000, channels: 1, frame_ms: 80, frame_samples: 1920, speakers: ["S0", "S1", "S9"], max_frames: 750, max_seconds: 60 } },
+		],
+	}
+	const card = card_of(MODEL)
+	assert.deepEqual(card, {
+		sample_rate: 24000,
+		channels: 1,
+		frame_ms: 80,
+		frame_samples: 1920,
+		speakers: ["S0", "S1", "S9"],
+		max_frames: 750,
+		max_seconds: 60,
+	})
+	assert.equal(card_facts_of(card), "24000 Hz · 80 ms/frame · 750 frames · 60 s · S0 S1 S9")
+	// The room's line is the card's, or its own constants when there is none.
+	assert.equal(stage_line(card), card_facts_of(card))
+	assert.equal(stage_line(null), "24000 Hz · 80 ms/frame · 750 frames · 60 s · S0 S1 S2 S3 S4 S5 S6 S7 S8 S9")
+	// No call, no card: the room says so instead of inventing one.
+	assert.equal(card_of(null), null)
+	assert.equal(card_of({ data: [{ id: "tiny-v41", meta: {} }] }), null)
+	assert.equal(card_facts_of(null), "")
+	// The card's own speakers are what the picker offers when it has one, and
+	// the ten published speakers are the fallback it has not.
+	assert.deepEqual(
+		voice_options(ROSTER, card).groups.find((g) => g.label === "speakers").options.map((o) => o.value),
+		["S0", "S1", "S9"],
+	)
+	assert.deepEqual(
+		voice_options(ROSTER).groups.find((g) => g.label === "speakers").options.map((o) => o.value),
+		FALLBACK_VOICES,
+	)
 })
 
 test("the alias table is the server's own mapping onto the ten speakers", () => {
@@ -306,6 +439,9 @@ test("a refusal code is a result to read, not always a bug", () => {
 	assert.match(refusal_note("voice_is_builtin"), /floor|not removable/)
 	assert.match(refusal_note("device_memory"), /chunk/)
 	assert.match(refusal_note("unknown_voice"), /roster/)
+	// The one note that is the room's own, not the endpoint's: a browser that
+	// will not start the sound by itself has not lost the audio.
+	assert.match(refusal_note("autoplay"), /already there/)
 	assert.equal(refusal_note("something_new"), "", "the endpoint's own codes get no invented note")
 })
 
@@ -517,6 +653,8 @@ test("the URLs come off the base, a trailing slash forgiven", () => {
 	assert.equal(speech_url(), "http://tarak:4040/v1/audio/speech")
 	assert.equal(speech_url("http://elsewhere:9/"), "http://elsewhere:9/v1/audio/speech")
 	assert.equal(roster_url(), "http://tarak:4040/v1/audio/voices")
+	assert.equal(models_url(), "http://tarak:4040/v1/models")
+	assert.equal(models_url("http://elsewhere:9/"), "http://elsewhere:9/v1/models")
 	assert.equal(roster_url(" tarak:4040 "), "tarak:4040/v1/audio/voices")
 	assert.equal(voice_url(DEFAULT_BASE, "jade-3f2a"), "http://tarak:4040/v1/audio/voices/jade-3f2a")
 	assert.equal(

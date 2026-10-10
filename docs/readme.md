@@ -41,6 +41,7 @@ Kinds used below:
 | `docs/kurji.md` | record | the caretaker: the four-door mount, views, the honesty rule, churn and watch discipline. §Hardening carries the 2026-09-09 audit's id ledger. |
 | `docs/kurji_planner.md` | record | the media conversion planner: probe → plan → execute, transforms, extractors, the serving edge. |
 | `docs/lanli.md` | record | the librarian: the floor, groups, evidence, judgment, the budgets — plus §The bench (open). |
+| `docs/lanli_plan.md` | plan | the librarian becomes a **library**: all state to kurji, the mind a crate. Decided, nothing built; the first payload is a transcript that lives with its source. |
 | `docs/smuni.md` | record | derivable meaning, portable: the floor rules, the near-dup ladder, vectors, the embedded model. Seam 5 (search's semantic rank) is deliberately parked. |
 | `docs/dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`. |
 | `docs/ingest_status.md` | plan | the live ingest card — one notification per run, the run view, the watcher's rolling receipt. §7's live-box checks and open questions are what remain. |

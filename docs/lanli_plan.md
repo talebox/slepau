@@ -1,0 +1,203 @@
+# lanli, as a library — the state moves to kurji
+
+> **Status: plan — decided 2026-10-10, nothing built. Swept at `8900810f`.**
+> This file owns the change. `docs/lanli.md` is the record of what the
+> librarian is *today*; it is rewritten (or folded into `docs/kurji.md`) in the
+> commit that lands this, and this file is deleted in that same commit. Where
+> this plan and the records disagree, this one is newer and says so here.
+
+The owner's ask (2026-10-10): *"move all state/derived data to kurji and leave
+lanli as a thing to ask for if we need something derived that depends on a
+model … lanli is the messy thing that deals with how do I turn X into Y."*
+
+**The shape, one sentence.** *kurji owns what is known and what is asked; lanli
+is the library that knows how to turn X into Y.* Every read is kurji's, and the
+mind holds no state, no clock and no door.
+
+## 0. Why a library and not a service
+
+A `node = true` slepau is not a process. `slepau/talebox` carries every node
+service in one binary, and `config/routes.toml` gives kurji 4003 and lanli 4009
+— two routers in one pid on the household box. So the boundary between them
+today is a localhost HTTP call a process makes to itself, and what stands
+behind it is a governor, a second spine, a second fold, a second dataset and
+the degradation paths every caller keeps for a service that might not be there.
+
+It buys none of what a process boundary buys: not a failure domain, not a
+restart unit, not a resource boundary — the GPU and the disk are shared either
+way. It costs a hop on the read path and two copies of every fact about a
+record.
+
+A boundary that does earn its place survives here: the code keeps one — the
+mind becomes a crate — and build-time removability keeps one, because
+`optional` is a cargo feature.
+
+## 1. What lanli owns today, and where each half goes
+
+| today | what it is | becomes |
+|---|---|---|
+| the **ask** | cap→row resolution (`models.*`), the look/hear/judge/embed prompt contracts, the reply parse, the refusal taxonomy, a deadline per call | the `lanli` **library** |
+| the **loop** | the sweep, the pass, the per-sweep budgets, "what still needs deriving" | kurji's **task queue** — weighed, cancellable, `202`-shaped |
+| the **read half** | `resolve`, `near`, `search`, `about`, `grouping`, `when`, `render` | kurji's **views**: queries over rows kurji already owns |
+| the **store** | facts, judgments, vectors and their offsets, `told`, profiles, the arrival and rhythm groupings | kurji's **spine** and **cache** |
+| the **math** | the floor rules, the near-dup ladder, the f16 sidecar format, the embedded model | `smuni` — already a library, unchanged |
+| the **shell** | `serve`, `ends`, `socket`, `relay`, the governor, the `/lanli/*` routes | **deleted** |
+
+The split is not "meaning versus bytes" — that line stays exactly where
+`docs/lanli.md` draws it. It is **who remembers**: meaning is derived, and what
+is derived is remembered with the bytes it came from.
+
+## 2. The library's face
+
+- **`lanli`, the crate**, beside `smuni`, `notci`, `pool` and `client`. The
+  name survives the listener, so the record's own sentence stays literally true
+  — *kurji links lanli to derive meaning from facts* — where today it needs the
+  reader to know that "states" means "serves over HTTP".
+- **It takes X and returns Y.** X is the thing itself: bytes, a slice, words.
+  Never a `b3`, never a fetch. The mind does not know kurji's doors, holds no
+  token, and scopes nothing by owner — which retires the librarian-only class
+  of door (the thumb and the listen excerpt are gated that way *only* so the
+  mind could fetch its own input), and leaves the visibility rule in one place,
+  where the bytes are.
+- **It holds nothing.** No spine, no cache of its own, no clock. A judgment it
+  computed is a row kurji writes; the next ask finds it there or asks again.
+  Losing the mind costs warmth, never knowledge.
+- **`models.*` is the switch.** Unset already means *no mind for this
+  capability*; after this it is the whole of the removability story.
+
+## 3. What kurji takes on
+
+- **A record's derived columns** — the head of what is known: caption, tags,
+  the text seen in a picture, the head of what was heard, the people, the date
+  guess, the kind of look. **The row carries the head; the artifact carries the
+  body.**
+- **The register** — `told` and profiles, the one thing in the librarian nobody
+  can re-derive. Its scoping join ("whose content is this") already reads
+  kurji's facts, which is why moving it shortens a seam instead of adding one.
+- **The artifacts** — the f16 vector sidecar keyed by the embedded model's own
+  identity, with the offsets in the row; a recording's transcript. Both are
+  versions: counted, evicted, and **removed with the record**, which the cache
+  dir's boot sweep and a record delete do not do for a loose file.
+- **The scheduler** — the sweep as a task, its budgets as knobs.
+- **The one visibility rule** — a derived artifact is as visible as the bytes it
+  came from, under the asker's own token.
+
+## 4. What this costs — the honest ledger
+
+- **One failure domain.** A wedged model call must be a deadline in a task, not
+  a stall in the media door.
+- **Restart cadence.** kurji becomes the binary that changes fastest: a prompt
+  or a budget change restarts the door that serves the family's photos.
+- **A queue that must not starve.** Derivation is weighed against conversions
+  and ingest, and kurji's queue is already the busiest thing on a box.
+- **`optional` changes meaning.** From "this box carries no librarian" to "no
+  mind is bound". The web's careful *silence versus refusal* distinction
+  (`docs/ui/plan.md`) collapses into *off versus failed* — simpler, and it must
+  be said there in the same commit.
+- **Two docs change their stances**, not just their wording: `docs/smuni.md`
+  ("the look, the listen and the judgment stay in lanli") and
+  `docs/family_services.md`'s lanli section ("told is a register, meaning is a
+  cache") — the register moves into kurji's facts, and the cache becomes
+  columns.
+
+## 5. Staging — the box is never half-moved
+
+1. **State moves.** kurji gains the derived columns and the register; the mind
+   still runs its loop and writes through one narrow door. *Witness:* the facts
+   answer from kurji's spine with the mind's URL pointed at nothing.
+2. **The read path moves.** kurji's views answer the meaning filters, search
+   and the neighbours from its own rows. *This step alone retires the hop and
+   the whole cost of the split* — including the walk that re-asks one record's
+   words many times over and the single refusal that silences every item in it
+   (measured 2026-10-10 on the household box: 540 asks for 66 records).
+   *Witness:* kurji's view tests, run with no lanli route in
+   `config/routes.toml`.
+3. **The loop moves, the listener goes.** The sweep becomes a kurji task, the
+   contracts become the library, and the slepau's shell, routes, knobs row and
+   it-lane go with it. *Witness:* the it-suite walking ingest → derivation →
+   view, with `lanli` absent from `config/routes.toml`.
+4. **The docs catch up**, in the commit that lands it: `docs/lanli.md`
+   rewritten as the library's record or folded into `docs/kurji.md`,
+   `docs/smuni.md` and `docs/family_services.md` moved with it, this file
+   deleted.
+
+## 6. The first payload: a transcript that lives with its source
+
+What we do today, and it is narrower than the UI implies: an audio file or a
+video's soundtrack is heard as its **first 60 seconds** (`HEAR_SECS` in kurji,
+`EXCERPT_SECS` in the librarian), the words kept are **≤1500 characters**
+(`TEXT_MAX`), one listen per record forever, cached by content hash — and a
+video's *look* is a single frame, its poster. So a two-hour hearing is
+described by its first minute, and its first minute's silence is a final
+refusal about the whole file.
+
+**The measurement that reframes it** (2026-10-10, the household box, whisper
+large-v3-turbo on the 3080): **≈0.56 s of wall clock per minute of speech** —
+an hour is about 34 seconds. The truncation was never a cost decision, and the
+pipeline has never actually run on that box. So:
+
+- **One model step, the fullest form; every other shape is a projection of
+  it.** Never a second model call for a format.
+- **The canonical artifact is WebVTT with cues** — the fullest shape that is
+  also a serving format, so captions work the day it exists, and plain text,
+  markdown and subtitle shapes are lossy projections of it. (Whether the
+  household's server answers `vtt`/`verbose_json` rather than today's `{text}`
+  is unpinned in the tree: one curl settles it.)
+- **A projection is a cheap version whose key *inherits* the base's
+  capability constraint** — otherwise a later ask under a different capability
+  is answered with the older one's words. A key is canonical; nothing is served
+  under a key that lies about what it holds. The precedent for a build whose
+  input is another artifact already exists (`Plan::ServeExisting`, executed as
+  a hard link under the new key), and generating projections on the read path
+  is refused: no immutable url, no range, and megabytes re-projected per read.
+- **Once means once per (record, capability, box)** — a replica re-derives, as
+  the vector sidecar does; naming the capability and never the vendor keeps a
+  swapped model from being served the old words, and changing `models.hear`
+  must invalidate rather than inherit.
+- **The row carries the head, the artifact carries the words**, so search,
+  near-dup and the group prompt keep reading a bounded head while `read`, the
+  Inspector and the player reach the artifact. (Everything the librarian does
+  with the words today wants a *head* — search's token match, the near-dup
+  input, the group prompt's budget, the caption of a song.)
+- **`read` grows a window, not just a slice**: `around=<mm:ss>` is what cue
+  timings buy and a text blob cannot. And the tool description should say
+  outright that the model **has no ears** — no chat row carries `audio>text`,
+  so only words can be handed over.
+- **The player's caption seam already exists** (`web/apps/kurji/Player.svelte`
+  renders an empty `<track kind="captions">`); `web/apps/play` has none and is
+  not this work.
+- **The look of a video is the other half**: kurji can already build a
+  storyboard sheet (`sprite`, a canonical artifact covering the whole media,
+  one vision call) where today the librarian sees one poster. It is a worse
+  look than a good poster for a short clip and a far better one for a long
+  recording, which is the trade to take deliberately rather than by default.
+
+## 7. Deliberately not in this plan
+
+- `smuni`'s math and its embedded model (weights in the binary, no server) —
+  untouched, and still the reason embeddings cost no call at all.
+- **The model servers stay separate processes.** whisper.cpp and the llama rows
+  are where the GPU lives; a library that talks HTTP to them is not where the
+  crash risk is.
+- The *semantics* of search, neighbours and clustering: this plan moves them,
+  it does not redesign them.
+- Cross-household, blind-tier and guest questions beyond the one rule above.
+- The picture half of tavla's `read` (handing a picture back to the model) —
+  its own change, with its own cost in the prompt.
+
+## 8. Open, with the shape of the answer
+
+- **`told`'s scoping join** — the one cross-table seam the move makes harder.
+  The join lives where "whose content this is" lives, so it lands in kurji, and
+  the test that pins it is the two-spine one already written.
+- **The judgment cache's key** — kurji's, keyed like a version
+  (`b3 ‖ contract version`), so a bumped prompt re-asks and an old answer is
+  not read.
+- **The sidecar's offsets** — a row per (b3, model identity) in kurji's spine,
+  the f16 file a cache artifact behind it.
+- **What a box with no mind renders** — one sentence in `docs/ui/plan.md`,
+  replacing silence-versus-refusal.
+- **The scheduler's knobs** — today's look/listen/judge budgets become kurji's
+  task weights and rates; naming them is part of stage 3.
+- **Whether the canonical needs per-word timings** — nothing consumes them
+  today; the door's own answer decides whether they are free.

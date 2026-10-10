@@ -1,6 +1,8 @@
-//! `read_record`'s cells: the default read for each kind, the explicit asks
-//! beyond it, and that every door it reaches is spoken with the asker's own
-//! token — a fake kurji and a fake lanli, like the neighbouring tools'.
+//! `read`'s cells: the default read for each kind, the explicit asks beyond
+//! it, an ask that names several records at once — in order, one bad id never
+//! silencing the good ones, and the ask's total text bounded — and that every
+//! door it reaches is spoken with the asker's own token: a fake kurji and a
+//! fake lanli, like the neighbouring tools'.
 
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +23,8 @@ const NOTE_ID: &str = "hobab_dabab_kizuz_bofab";
 const BOOK_ID: &str = "hobab_dabab_kizuz_bodat";
 const PIC_ID: &str = "hobab_dabab_kizuz_bogab";
 const DOC_ID: &str = "hobab_dabab_kizuz_bodab";
+/// A record nobody holds: a well-formed id the reader's door answers 404 for.
+const GONE_ID: &str = "hobab_dabab_kizuz_bofad";
 const B3: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// A record long enough that the default read is a head and an outline: 300
@@ -165,14 +169,22 @@ async fn run_tool(args: Value, ctx: ToolContext) -> Value {
 		.unwrap()
 }
 
+/// The one record an ask with a single id answered.
+fn only(out: &Value) -> &Value {
+	let records = out["records"].as_array().expect("an ask answers records");
+	assert_eq!(records.len(), 1, "{out}");
+	&records[0]
+}
+
 #[tokio::test]
 async fn a_note_reads_whole_and_the_askers_own_token_spoke_every_door() {
 	let (base, asked) = fake().await;
-	let out = run_tool(json!({"id": NOTE_ID}), ctx_at(&base, "anna-token")).await;
-	assert_eq!(out["kind"], "text");
-	assert_eq!(out["mime"], "text/plain");
-	assert_eq!(out["size"], NOTE.len());
-	assert_eq!(out["text"], NOTE, "a short note is read whole");
+	let out = run_tool(json!({"ids": [NOTE_ID]}), ctx_at(&base, "anna-token")).await;
+	let rec = only(&out);
+	assert_eq!(rec["kind"], "text");
+	assert_eq!(rec["mime"], "text/plain");
+	assert_eq!(rec["size"], NOTE.len());
+	assert_eq!(rec["text"], NOTE, "a short note is read whole");
 
 	let log = asked.kurji.mlock().clone();
 	assert_eq!(
@@ -189,19 +201,26 @@ async fn a_note_reads_whole_and_the_askers_own_token_spoke_every_door() {
 #[tokio::test]
 async fn a_long_record_reads_its_head_and_an_outline_of_the_rest() {
 	let (base, _asked) = fake().await;
-	let out = run_tool(json!({"id": BOOK_ID}), ctx_at(&base, "anna-token")).await;
+	let out = run_tool(json!({"ids": [BOOK_ID]}), ctx_at(&base, "anna-token")).await;
 	let book = book();
 	// The rule, byte for byte, for the same bytes and the same size the door
 	// handed over.
 	let expected =
 		crate::read::default_read(book.as_bytes(), false, Some(book.len() as u64));
-	assert_eq!(out["text"], expected, "the tool and the rule are one");
+	assert_eq!(
+		only(&out)["text"],
+		expected,
+		"the tool and the rule are one"
+	);
 	assert!(
-		out["text"].as_str().unwrap().contains("(default read:"),
+		only(&out)["text"]
+			.as_str()
+			.unwrap()
+			.contains("(default read:"),
 		"{out}"
 	);
 	assert!(
-		out["text"]
+		only(&out)["text"]
 			.as_str()
 			.unwrap()
 			.contains(&format!("from_line={}", crate::read::HEAD_LINES + 1)),
@@ -210,12 +229,15 @@ async fn a_long_record_reads_its_head_and_an_outline_of_the_rest() {
 
 	// …and the model can come back for the rest
 	let rest = run_tool(
-		json!({"id": BOOK_ID, "from_line": crate::read::HEAD_LINES + 1, "lines": 3}),
+		json!({"ids": [BOOK_ID], "from_line": crate::read::HEAD_LINES + 1, "lines": 3}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
 	assert!(
-		rest["text"].as_str().unwrap().starts_with("line 080"),
+		only(&rest)["text"]
+			.as_str()
+			.unwrap()
+			.starts_with("line 080"),
 		"{rest}"
 	);
 }
@@ -224,12 +246,13 @@ async fn a_long_record_reads_its_head_and_an_outline_of_the_rest() {
 async fn a_picture_answers_with_what_the_household_knows_and_never_its_bytes() {
 	let (base, asked) = fake().await;
 	let out = run_tool(json!({"b3": B3}), ctx_at(&base, "anna-token")).await;
-	assert_eq!(out["id"], PIC_ID, "the librarian named the record");
-	assert_eq!(out["kind"], "image");
-	assert_eq!(out["size"], 4096);
-	assert_eq!(out["reads"]["caption"], "A paddle boat on the lake.");
-	assert_eq!(out["reads"]["seen_text"], "CAMP 2019");
-	assert!(out.get("text").is_none(), "no bytes of a picture: {out}");
+	let rec = only(&out);
+	assert_eq!(rec["id"], PIC_ID, "the librarian named the record");
+	assert_eq!(rec["kind"], "image");
+	assert_eq!(rec["size"], 4096);
+	assert_eq!(rec["reads"]["caption"], "A paddle boat on the lake.");
+	assert_eq!(rec["reads"]["seen_text"], "CAMP 2019");
+	assert!(rec.get("text").is_none(), "no bytes of a picture: {out}");
 
 	// …and the only thing fetched was a HEAD: a picture's body never crossed
 	let log = asked.kurji.mlock().clone();
@@ -243,61 +266,62 @@ async fn a_picture_answers_with_what_the_household_knows_and_never_its_bytes() {
 async fn a_slice_asks_for_more_than_the_default_read() {
 	let (base, _asked) = fake().await;
 	let lines = run_tool(
-		json!({"id": NOTE_ID, "from_line": 2, "lines": 1}),
+		json!({"ids": [NOTE_ID], "from_line": 2, "lines": 1}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert_eq!(lines["text"], "the second line says more");
+	assert_eq!(only(&lines)["text"], "the second line says more");
 
 	let bytes = run_tool(
-		json!({"id": NOTE_ID, "from_byte": 0, "bytes": 3}),
+		json!({"ids": [NOTE_ID], "from_byte": 0, "bytes": 3}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert_eq!(bytes["text"], "the");
+	assert_eq!(only(&bytes)["text"], "the");
 
 	let all = run_tool(
-		json!({"id": NOTE_ID, "all": true}),
+		json!({"ids": [NOTE_ID], "all": true}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert_eq!(all["text"], NOTE, "the whole of a short record");
+	assert_eq!(only(&all)["text"], NOTE, "the whole of a short record");
 
 	// A slice past the end is nothing, not an error
 	let past = run_tool(
-		json!({"id": NOTE_ID, "from_line": 900}),
+		json!({"ids": [NOTE_ID], "from_line": 900}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert_eq!(past["text"], "");
+	assert_eq!(only(&past)["text"], "");
 }
 
 #[tokio::test]
 async fn a_document_answers_a_page_and_says_what_it_is() {
 	let (base, _asked) = fake().await;
-	let out = run_tool(json!({"id": DOC_ID}), ctx_at(&base, "anna-token")).await;
-	assert_eq!(out["kind"], "document");
-	assert_eq!(out["pages"], 3);
+	let out = run_tool(json!({"ids": [DOC_ID]}), ctx_at(&base, "anna-token")).await;
+	let rec = only(&out);
+	assert_eq!(rec["kind"], "document");
+	assert_eq!(rec["pages"], 3);
 	assert_eq!(
-		out["text"],
+		rec["text"],
 		extraction(),
 		"a short extraction is read whole"
 	);
 
 	let page = run_tool(
-		json!({"id": DOC_ID, "page": 2}),
+		json!({"ids": [DOC_ID], "page": 2}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert_eq!(page["text"], "page two words");
+	assert_eq!(only(&page)["text"], "page two words");
 
 	let past = run_tool(
-		json!({"id": DOC_ID, "page": 9}),
+		json!({"ids": [DOC_ID], "page": 9}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
 	assert!(
-		past["text"].as_str().unwrap().contains("no page 9"),
+		only(&past)["text"].as_str().unwrap().contains("no page 9"),
 		"{past}"
 	);
 }
@@ -310,42 +334,53 @@ async fn a_field_is_one_known_thing_wherever_it_lives() {
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert_eq!(size["field"], "size");
-	assert_eq!(size["value"], 4096);
+	assert_eq!(only(&size)["field"], "size");
+	assert_eq!(only(&size)["value"], 4096);
 
 	let caption = run_tool(
 		json!({"b3": B3, "field": "caption"}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert_eq!(caption["value"], "A paddle boat on the lake.");
+	assert_eq!(only(&caption)["value"], "A paddle boat on the lake.");
 
 	// A librarian field with no b3: named, not guessed
 	let bare = run_tool(
-		json!({"id": PIC_ID, "field": "caption"}),
+		json!({"ids": [PIC_ID], "field": "caption"}),
 		ctx_at(&base, "anna-token"),
 	)
 	.await;
-	assert!(bare["error"].as_str().unwrap().contains("b3"), "{bare}");
+	assert!(
+		only(&bare)["error"].as_str().unwrap().contains("b3"),
+		"{bare}"
+	);
 }
 
 #[tokio::test]
 async fn garbage_and_silence_are_refused_before_any_wire_call() {
 	let (base, asked) = fake().await;
+	// A malformed ask is the whole ask's error…
 	for args in [
 		json!({}),
-		json!({"id": "not-an-id"}),
-		json!({"id": "../../stats"}),
 		json!({"b3": "short"}),
+		json!({"ids": "not-an-array"}),
 	] {
 		let out = run_tool(args, ctx_at(&base, "anna-token")).await;
 		assert!(out["error"].is_string(), "{out}");
+	}
+	// …and an id that names nothing is its own entry's, never a neighbour's.
+	for args in [
+		json!({"ids": ["not-an-id"]}),
+		json!({"ids": ["../../stats"]}),
+	] {
+		let out = run_tool(args, ctx_at(&base, "anna-token")).await;
+		assert!(only(&out)["error"].is_string(), "{out}");
 	}
 	assert!(asked.kurji.mlock().is_empty(), "no wire was touched");
 	assert!(asked.lanli.mlock().is_empty());
 
 	// No session: a sentence, and no door asked
-	let out = run_tool(json!({"id": NOTE_ID}), ToolContext {
+	let out = run_tool(json!({"ids": [NOTE_ID]}), ToolContext {
 		kurji_url: Some(base.clone()),
 		..Default::default()
 	})
@@ -358,8 +393,107 @@ async fn a_second_members_token_sees_nothing_of_the_firsts() {
 	let (base, _asked) = fake().await;
 	let out = run_tool(json!({"b3": B3}), ctx_at(&base, "bob-token")).await;
 	assert!(
-		out["reads"]["error"].is_string(),
+		only(&out)["reads"]["error"].is_string(),
 		"the librarian's own no: {out}"
 	);
 	assert!(out.get("caption").is_none());
+}
+
+/// **Many ids, one ask, in the order asked.** A picture between two notes
+/// answers what is known of it without a byte of its body, and each record
+/// keeps its own entry at its own place.
+#[tokio::test]
+async fn several_ids_come_back_in_the_order_asked() {
+	let (base, _asked) = fake().await;
+	let out = run_tool(
+		json!({"ids": [NOTE_ID, PIC_ID, BOOK_ID]}),
+		ctx_at(&base, "anna-token"),
+	)
+	.await;
+	let records = out["records"].as_array().unwrap();
+	assert_eq!(records.len(), 3, "{out}");
+	assert_eq!(records[0]["id"], NOTE_ID);
+	assert_eq!(records[1]["id"], PIC_ID);
+	assert_eq!(records[2]["id"], BOOK_ID);
+	assert_eq!(records[0]["text"], NOTE);
+	assert_eq!(records[1]["kind"], "image");
+	assert!(records[1].get("text").is_none());
+	assert!(
+		records[2]["text"]
+			.as_str()
+			.unwrap()
+			.contains("(default read:"),
+		"{out}"
+	);
+}
+
+/// **One bad id spoils nothing.** The malformed id and the vanished record
+/// each answer with their own error, and the records beside them read.
+#[tokio::test]
+async fn one_bad_id_answers_its_own_error_and_not_its_neighbours() {
+	let (base, _asked) = fake().await;
+	let out = run_tool(
+		json!({"ids": [NOTE_ID, "not-an-id", PIC_ID, GONE_ID]}),
+		ctx_at(&base, "anna-token"),
+	)
+	.await;
+	let records = out["records"].as_array().unwrap();
+	assert_eq!(records.len(), 4, "{out}");
+	assert_eq!(records[0]["text"], NOTE, "the good note still reads");
+	assert!(
+		records[1]["error"].as_str().unwrap().contains("media id"),
+		"{out}"
+	);
+	assert_eq!(
+		records[2]["kind"], "image",
+		"the good picture still answers"
+	);
+	assert!(records[2].get("error").is_none(), "{out}");
+	assert!(
+		records[3]["error"].as_str().unwrap().contains("404"),
+		"the gone record's own no: {out}"
+	);
+}
+
+/// **An ask's total text is bounded.** Four books read at once with `all` cost
+/// more than one ask carries: the records before the bound read whole, and the
+/// one it reaches is named rather than silently dropped.
+#[tokio::test]
+async fn an_asks_total_text_is_bounded_and_names_what_it_left() {
+	let (base, _asked) = fake().await;
+	let out = run_tool(
+		json!({"ids": [BOOK_ID, BOOK_ID, BOOK_ID, BOOK_ID], "all": true}),
+		ctx_at(&base, "anna-token"),
+	)
+	.await;
+	let book = book();
+	let records = out["records"].as_array().unwrap();
+	assert_eq!(records.len(), 4, "{out}");
+	for rec in &records[..3] {
+		assert_eq!(rec["text"], book, "a record inside the bound reads whole");
+	}
+	let left = records[3]["left_out"]
+		.as_str()
+		.unwrap_or_else(|| panic!("the fourth record is named: {out}"));
+	assert!(left.contains(&TOTAL_TEXT.to_string()), "{left}");
+	assert!(records[3].get("text").is_none(), "no silent drop: {out}");
+}
+
+/// **An ask names at most [`MAX_IDS`] records** — the rest are told so in
+/// their own entries, in their own place.
+#[tokio::test]
+async fn an_ask_names_at_most_the_most_records() {
+	let (base, _asked) = fake().await;
+	let ids: Vec<&str> = std::iter::repeat_n(NOTE_ID, MAX_IDS + 1).collect();
+	let out = run_tool(json!({"ids": ids}), ctx_at(&base, "anna-token")).await;
+	let records = out["records"].as_array().unwrap();
+	assert_eq!(records.len(), MAX_IDS + 1, "{out}");
+	assert_eq!(records[0]["text"], NOTE);
+	assert!(
+		records[MAX_IDS]["error"]
+			.as_str()
+			.unwrap()
+			.contains(&format!("at most {MAX_IDS}")),
+		"{out}"
+	);
 }

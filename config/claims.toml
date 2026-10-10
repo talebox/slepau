@@ -75,7 +75,7 @@ options = [
 	{ name = "tell_librarian", sentence = "Tells the librarian something worth keeping." },
 	{ name = "about", sentence = "Explains what Talebox is." },
 	{ name = "views", sentence = "Builds a view of the library." },
-	{ name = "read_record", sentence = "Reads a record it names." },
+	{ name = "read", sentence = "Reads the records it names." },
 ]
 
 [[claim]]

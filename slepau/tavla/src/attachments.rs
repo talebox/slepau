@@ -24,7 +24,7 @@
 //!   model's *default read* of it ([`crate::read::default_read`]) — the first
 //!   80 lines or 8 KiB, whichever comes first, and an outline of what was
 //!   left. A short note rides whole; a long log rides its head and one line of
-//!   arithmetic, and the model asks the `read_record` tool for the rest. Never
+//!   arithmetic, and the model asks the `read` tool for the rest. Never
 //!   an uncapped body, and a message's files share no budget but the record's
 //!   own bound. Bytes that aren't UTF-8 are not words, and are named instead.
 //! - **A document** (a pdf): its *words* — read out of it by the box

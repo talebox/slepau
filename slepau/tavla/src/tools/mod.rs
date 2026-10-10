@@ -24,7 +24,7 @@ pub mod gen_image;
 // a chart are the same POST (`docs/kurji.md`, `crate::claims`).
 pub mod kurji;
 pub mod lanli_client;
-pub mod read_record;
+pub mod read;
 pub mod system_info;
 pub mod tell_librarian;
 pub mod views;
@@ -153,9 +153,9 @@ pub static TOOLS: &[ToolSpec] = &[
 	// beyond it. Members-only like its neighbours — it needs the asker's own
 	// token, since kurji's and lanli's doors decide what that token may read.
 	ToolSpec {
-		name: "read_record",
-		definition: read_record::definition,
-		runner: Runner::Blocking(read_record::run),
+		name: "read",
+		definition: read::definition,
+		runner: Runner::Blocking(read::run),
 	},
 ];
 

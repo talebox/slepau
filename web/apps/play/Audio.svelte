@@ -12,26 +12,43 @@
 	 * and its own panes scroll, never the page: the act — type text, pick a
 	 * voice, Speak, hear it — sits in the left column and every secondary
 	 * surface lives in the right column's tab, each a fixed-height pane. The
-	 * roster is a hundred rows; it is a bounded list with a search box
-	 * (`speech.js::roster_search`) and its measured facts one compact line
-	 * (`speech.js::facts_of`), so it can never add a page of height.
+	 * roster is a hundred rows; it is a bounded list with a search box over
+	 * the identity **and the character** (`speech.js::roster_search`), one
+	 * compact measured line (`speech.js::facts_of`) and one compact character
+	 * line (`speech.js::character_of`) apiece, so it can never add a page of
+	 * height.
 	 *
 	 * **The act, in the composer.** The text, a native `<datalist>` picker
-	 * over the roster's ids plus the ten speakers and the eleven aliases
+	 * over the roster's ids plus the stage's speakers (the `tiny-voice` card's
+	 * own, or the ten published) and the eleven aliases
 	 * (searchable in every browser's own way, one line tall), Speak/Stop, the
 	 * player and the download, and the refusal strip — a refusal is a result,
 	 * not a crash: the status, the code, the endpoint's own words and what
-	 * the code means (`speech.js::refusal_note`).
+	 * the code means (`speech.js::refusal_note`). **Speak ends in sound**: the
+	 * `sse` path plays frames as they land, and a one-body answer starts
+	 * playing the moment it lands — on the same click's chain — with the
+	 * browser's own refusal, if it makes one, said on the page rather than
+	 * left looking dead.
 	 *
 	 * **Behind the tabs.** *Voices* is the roster itself — search, the
-	 * bounded list, fetch one by id (a deleted one answers with
-	 * `deleted_at`), and delete (a tombstone; a built-in answers `403
-	 * voice_is_builtin`). *Clone* is the one reference clip both doors share
-	 * (judged by its own header, `speech.js::ref_check`): cloning the text
-	 * above, and storing a voice through `POST /v1/audio/voices`. *Advanced*
+	 * bounded list, a row opened for its profile **from the row in hand**
+	 * (the list already carries everything
+	 * `GET /v1/audio/voices/{id}` would answer, so the panel asks nothing),
+	 * fetch one by id for the one case that earns a request (a deleted voice,
+	 * which the list omits and the record still answers with `deleted_at`
+	 * set), delete (a tombstone; a built-in answers `403 voice_is_builtin`),
+	 * and the **▶** at a row's right — an audition of that voice, one at a
+	 * time, without touching the prompt above (`speech.js::preview_of`; the
+	 * reference seam answers `null` today, so an audition is a short
+	 * synthesis, `speech.js::audition_body`). *Clone* is the one reference clip
+	 * both doors share (judged by its own header, `speech.js::ref_check`):
+	 * cloning the text above, and storing a voice through
+	 * `POST /v1/audio/voices`. *Advanced*
 	 * is the wire's least-touched knobs — `response_format`, `stream_format`,
-	 * `chunk`, `instructions`, `cfg_scale`, `seed` — and the base URL is one
-	 * line in the header, not a section of its own.
+	 * `chunk`, `instructions`, `cfg_scale`, `seed` — and the line the
+	 * `tiny-voice` card of `GET /v1/models` advertises
+	 * (`speech.js::card_of`); the base URL is one line in the header, not a
+	 * section of its own.
 	 *
 	 * **What was dropped, not hidden.** `model` has no control: the stage
 	 * records any string and resolves one checkpoint ("one stage, one
@@ -44,9 +61,11 @@
 	 * reference clip both a clone and a create carry — are `speech.js`'s,
 	 * celled in `speech.test.js`.
 	 */
-	import { onDestroy, onMount } from "svelte";
+	import { onDestroy, onMount, tick } from "svelte";
 	import {
 		body_of,
+		card_of,
+		character_of,
 		create_body,
 		DEFAULT_BASE,
 		DEFAULT_VOICE,
@@ -55,7 +74,9 @@
 		FRAME_BYTES,
 		frames_of,
 		is_deletable,
+		models_url,
 		pcm_floats,
+		preview_of,
 		ref_check,
 		refusal_note,
 		refusal_of,
@@ -69,6 +90,7 @@
 		splice_from_wire,
 		sse_frame,
 		sse_parse,
+		stage_line,
 		stream_clip,
 		streams_for,
 		to_base64,
@@ -86,6 +108,7 @@
 	let rows = [];
 	let q = "";
 	let tab = "voices";
+	let card = null;
 
 	let instructions = "";
 	let seed = "42";
@@ -112,10 +135,19 @@
 	let create_note = "";
 
 	let fetch_id = "";
-	let fetched = null;
-	let fetch_note = "";
+	let profile = null;
+	let profile_from = "";
+	let profile_note = "";
 	let lib_note = "";
 	let tombstone = null;
+
+	let preview_id = "";
+	let preview_state = "";
+	let preview_error = null;
+	let preview_el = null;
+	let preview_url = "";
+	let preview_ctrl = null;
+	let preview_seq = 0;
 
 	let busy = false;
 	let live = false;
@@ -165,7 +197,16 @@
 		} catch (e) {
 			roster_note = e?.message ?? "could not reach the stage";
 		}
-		const got = voice_options(payload);
+		// The stage card, read here so the picker's speakers and the Advanced
+		// line are the box's own (`speech.js::card_of`); a failure leaves the
+		// room on its constants, which the line says.
+		let models = null;
+		try {
+			const res = await fetch(models_url(base));
+			if (res.ok) models = await res.json();
+		} catch {}
+		card = card_of(models);
+		const got = voice_options(payload, card);
 		groups = got.groups;
 		roster_from = got.from;
 		rows = roster_of(payload).rows;
@@ -240,6 +281,7 @@
 
 	async function speak() {
 		release();
+		stop_preview();
 		busy = true;
 		const cloning = !!ref_b64;
 		const body = body_of({
@@ -311,6 +353,26 @@
 			got_frames = Math.round(frames_of(Math.max(0, raw.byteLength - 44)));
 			url = URL.createObjectURL(new Blob([raw], { type: "audio/wav" }));
 			name = "speech.wav";
+		}
+		await play_answer();
+	}
+
+	/** The click ends in sound: the answer's bytes are already the player's
+	 * `src`, so one `play()` after the DOM catches up is the whole second step.
+	 * A browser that still refuses the autoplay is a result to read
+	 * (`speech.js::refusal_note`), not a button that looks dead. */
+	async function play_answer() {
+		if (!audio_el) return;
+		await tick();
+		try {
+			await audio_el.play();
+		} catch (e) {
+			error = refusal_of(0, {
+				error: {
+					code: "autoplay",
+					message: `${e?.name ?? "the browser"} would not start playback — ${e?.message ?? "no reason given"}`,
+				},
+			});
 		}
 	}
 
@@ -408,6 +470,116 @@
 		}
 	}
 
+	/** One audition at a time: starting a row's ▶ (or asking for the answer)
+	 * stops the last and lets go of its bytes. It never touches the prompt,
+	 * the picker or the answer's own player. */
+	function stop_preview() {
+		preview_seq += 1;
+		preview_ctrl?.abort();
+		preview_ctrl = null;
+		if (preview_url) URL.revokeObjectURL(preview_url);
+		preview_url = "";
+		if (preview_el) {
+			preview_el.pause();
+			preview_el.removeAttribute("src");
+			preview_el.load();
+		}
+		preview_id = "";
+		preview_state = "";
+	}
+
+	/** A row's ▶: `speech.js::preview_of` names the road — the speaker's own
+	 * reference clip when the seam answers one, a short synthesis of
+	 * `AUDITION_LINE` today. The row shows its own state while it works
+	 * (`…`, then `■`), and a refusal or an unreachable stage is said beside
+	 * the list rather than left looking dead. A preview that is stopped (or
+	 * overtaken by the next one) touches nothing on its way out: every write
+	 * below is held by the sequence `stop_preview` bumps. */
+	async function preview(row) {
+		const id = row.id;
+		if (preview_id === id && preview_state) {
+			stop_preview();
+			return;
+		}
+		stop_preview();
+		const seq = preview_seq;
+		preview_error = null;
+		preview_id = id;
+		preview_state = "load";
+		const road = preview_of(base, id);
+		let src = road.url;
+		if (road.kind === "synthesis") {
+			preview_ctrl = new AbortController();
+			try {
+				const res = await fetch(road.url, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(road.body),
+					signal: preview_ctrl.signal,
+				});
+				if (seq !== preview_seq) return;
+				if (!res.ok) {
+					preview_error = refusal_of(res.status, await read_json(res));
+					preview_id = "";
+					preview_state = "";
+					return;
+				}
+				preview_url = URL.createObjectURL(
+					new Blob([new Uint8Array(await res.arrayBuffer())], { type: "audio/wav" }),
+				);
+				src = preview_url;
+			} catch (e) {
+				if (seq !== preview_seq) return;
+				if (e?.name !== "AbortError")
+					preview_error = {
+						status: 0,
+						code: "unreachable",
+						message: `${road.url} — ${e?.message ?? e}`,
+					};
+				preview_id = "";
+				preview_state = "";
+				return;
+			} finally {
+				if (seq === preview_seq) preview_ctrl = null;
+			}
+		}
+		if (seq !== preview_seq || !preview_el) return;
+		preview_el.src = src;
+		preview_state = "play";
+		try {
+			await preview_el.play();
+		} catch (e) {
+			if (seq !== preview_seq) return;
+			preview_error = refusal_of(0, {
+				error: { code: "autoplay", message: `${src} — ${e?.message ?? e}` },
+			});
+			preview_id = "";
+			preview_state = "";
+		}
+	}
+
+	/** The element's own refusal — a 404 from the seam's URL, a clip it will
+	 * not decode — said beside the list rather than left silent. */
+	function preview_broke() {
+		if (!preview_id) return;
+		preview_error = refusal_of(0, {
+			error: {
+				code: "preview_failed",
+				message: `${preview_of(base, preview_id).url} — the audio element would not play it`,
+			},
+		});
+		stop_preview();
+	}
+
+	/** The detail panel from the row in hand: the list already carries
+	 * byte-for-byte what `GET /v1/audio/voices/{id}` answers, so opening a row
+	 * costs no request. */
+	function show_row(row) {
+		profile = row;
+		profile_from = "from the list — no request";
+		profile_note = "";
+	}
+
 	/** Create a voice through `POST /v1/audio/voices` from the clip and its
 	 * transcript already on the page, plus any character fields. This is the
 	 * one path that encodes a reference here, so it loads the stage — say so
@@ -454,8 +626,9 @@
 	 * answered with its `deleted_at` set rather than a `404`, because the
 	 * record still genuinely exists. */
 	async function fetch_voice() {
-		fetched = null;
-		fetch_note = "";
+		profile = null;
+		profile_from = "";
+		profile_note = "";
 		error = null;
 		try {
 			const res = await fetch(voice_url(base, fetch_id.trim()));
@@ -463,8 +636,9 @@
 				error = refusal_of(res.status, await read_json(res));
 				return;
 			}
-			fetched = await res.json();
-			if (fetched.deleted_at) fetch_note = "a tombstone — deleted, and still answered";
+			profile = await res.json();
+			profile_from = "answered by id";
+			if (profile.deleted_at) profile_note = "a tombstone — deleted, and still answered";
 		} catch (e) {
 			error = { status: 0, code: "unreachable", message: `${voice_url(base, fetch_id)} — ${e?.message ?? e}` };
 		}
@@ -496,7 +670,10 @@
 		return secs ? new Date(secs * 1000).toISOString().replace("T", " ").slice(0, 16) : "—";
 	}
 
-	onDestroy(release);
+	onDestroy(() => {
+		stop_preview();
+		release();
+	});
 </script>
 
 <div class="room">
@@ -642,7 +819,11 @@
 			<div class="panel">
 				{#if tab === "voices"}
 					<label class="find">
-						<input bind:value={q} spellcheck="false" placeholder="search id, name or kind" />
+						<input
+							bind:value={q}
+							spellcheck="false"
+							placeholder="id, name, kind — or a character: language, gender, age, accent, tone, description"
+						/>
 					</label>
 					{#if roster_note}<p class="bad">{roster_note}</p>{/if}
 					<p class="note">
@@ -652,16 +833,21 @@
 							— showing {roster.rows.length}
 						{/if}
 						· a built-in is the floor (not deletable); yours
-						tombstone here — and still answer by id.
+						tombstone here — and still answer by id. Open a row for its
+						profile straight from the row; ▶ auditions it.
 					</p>
 					{#if roster.rows.length}
 						<ul class="roster">
 							{#each roster.rows as r (r.id)}
-								<li>
-									<span class="nm">{r.name || r.id}</span>
+								<li class:on={profile?.id === r.id}>
+									<button
+										class="nm pickrow"
+										on:click={() => show_row(r)}
+										title="show this profile — the list already carries it, so the page asks nothing"
+									>{r.name || r.id}</button
+									>
 									<code class="id">{r.id}</code>
 									<span class="kind" class:mine={is_deletable(r)}>{r.kind}</span>
-									{#if facts_of(r)}<span class="note facts">{facts_of(r)}</span>{/if}
 									{#if is_deletable(r)}
 										<button
 											class="tiny"
@@ -669,11 +855,54 @@
 											title="tombstone this voice">delete</button
 										>
 									{/if}
+									{#if facts_of(r)}<span class="note facts">{facts_of(r)}</span>{/if}
+									{#if character_of(r)}<span class="note char">{character_of(r)}</span>{/if}
+									<button
+										class="tiny play"
+										on:click={() => preview(r)}
+										title={preview_id === r.id
+											? "stop this audition"
+											: "audition this voice — it does not touch your prompt"}
+										aria-label="audition {r.name || r.id}"
+									>
+										{preview_id === r.id ? (preview_state === "load" ? "…" : "■") : "▶"}
+									</button>
 								</li>
 							{/each}
 						</ul>
 					{:else}
 						<p class="note">No voice matches.</p>
+					{/if}
+					{#if preview_error}
+						<div class="refusal">
+							<p>
+								<b>{preview_error.status === 0 ? "audition" : preview_error.status}</b>
+								{#if preview_error.code}<code>{preview_error.code}</code>{/if}
+								{preview_error.message}
+							</p>
+							{#if refusal_note(preview_error.code)}
+								<p class="note">{refusal_note(preview_error.code)}</p>
+							{/if}
+						</div>
+					{/if}
+					{#if profile}
+						<div class="profile">
+							<p class="note">
+								<code>{profile.id}</code> · {profile.name} · {profile.kind} ·
+								<code>source: {profile.source}</code> ·
+								<code>deleted_at: {profile.deleted_at ?? "null"}</code>
+								{#if profile_from}· {profile_from}{/if}
+							</p>
+							<p class="note">
+								{#if facts_of(profile)}{facts_of(profile)} · {/if}seed {profile.seed} ·
+								made {when(profile.created_at)}
+								{#if character_of(profile)}· {character_of(profile)}{/if}
+							</p>
+							{#if profile.description}
+								<p class="prose">{profile.description}</p>
+							{/if}
+							{#if profile_note}<p class="note">{profile_note}</p>{/if}
+						</div>
 					{/if}
 					{#if lib_note}<p class="note">{lib_note}</p>{/if}
 					{#if tombstone}
@@ -684,28 +913,17 @@
 						</p>
 					{/if}
 					<details>
-						<summary>fetch one by id</summary>
+						<summary>fetch one by id — a deleted voice's record</summary>
+						<p class="note">
+							Every row the list carries is already in hand, so the page
+							asks nothing for one; this is for the case the request earns
+							— an id the list omits, a tombstone, still answered with
+							<code>deleted_at</code> set rather than a 404.
+						</p>
 						<div class="row">
 							<input bind:value={fetch_id} spellcheck="false" placeholder="afonso" />
 							<button on:click={fetch_voice} disabled={!fetch_id.trim()}>Fetch</button>
 						</div>
-						{#if fetch_note}<p class="note">{fetch_note}</p>{/if}
-						{#if fetched}
-							<p class="note">
-								<code>{fetched.id}</code> · {fetched.name} · {fetched.kind} ·
-								<code>source: {fetched.source}</code> ·
-								<code>deleted_at: {fetched.deleted_at ?? "null"}</code><br />
-								{facts_of(fetched)} · seed {fetched.seed} · made
-								{when(fetched.created_at)}
-								{#if fetched.language_code}· {fetched.language_code}{/if}
-								{#if fetched.gender}· {fetched.gender}{/if}
-								{#if fetched.age}· {fetched.age}{/if}
-								{#if fetched.accent}· {fetched.accent}{/if}
-								{#if fetched.tone}
-									· {Array.isArray(fetched.tone) ? fetched.tone.join("/") : fetched.tone}
-								{/if}
-							</p>
-						{/if}
 					</details>
 				{:else if tab === "clone"}
 					<p class="note">
@@ -847,6 +1065,13 @@
 						</label>
 					</div>
 					<p class="note">
+						the stage, as <code>GET /v1/models</code>'s <code>tiny-voice</code>
+						card advertises it: {stage_line(card)} — {card
+							? "read from the card"
+							: "no card answered, so these are the room's own constants"}.
+						The picker's speakers come from the card too.
+					</p>
+					<p class="note">
 						The two spellings are sent as <code>stream_format</code>: the
 						chat-shaped <code>stream</code> alias has no control. No
 						<code>speed</code> knob either — the stage takes it absent or
@@ -857,6 +1082,9 @@
 			</div>
 		</section>
 	</main>
+	<!-- The audition's own player, out of the panes so switching tabs never
+	     tears a preview down mid-sentence; it is hidden, the ▶ shows. -->
+	<audio bind:this={preview_el} class="sr" on:ended={stop_preview} on:error={preview_broke}></audio>
 </div>
 
 <style>
@@ -1103,6 +1331,40 @@
 		font-size: 0.8em;
 		white-space: nowrap;
 	}
+	ul.roster li.on {
+		background: color-mix(in srgb, currentColor 7%, transparent);
+	}
+	ul.roster .pickrow {
+		font: inherit;
+		background: none;
+		border: 0;
+		padding: 0;
+		cursor: pointer;
+		text-align: left;
+	}
+	ul.roster .pickrow:hover {
+		text-decoration: underline;
+	}
+	ul.roster .char {
+		font-size: 0.8em;
+		opacity: 0.8;
+		white-space: nowrap;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	ul.roster .play {
+		flex: 0 0 auto;
+	}
+	.profile {
+		border-top: 1px solid var(--border, #ccc);
+		margin-top: 0.5em;
+		padding-top: 0.3em;
+	}
+	.profile .prose {
+		margin: 0.2em 0 0.4em;
+		font-size: 0.9em;
+	}
 	button.tiny {
 		font-size: 0.85em;
 		padding: 0.1em 0.4em;
@@ -1116,6 +1378,11 @@
 		button.tiny {
 			min-height: 2.4em;
 			padding: 0.2em 0.6em;
+		}
+		/* The row's name is inline text, not a control: it keeps the line. */
+		button.pickrow {
+			min-height: 0;
+			padding: 0;
 		}
 	}
 	/* The phone: one column. The composer takes what it needs (and shrinks

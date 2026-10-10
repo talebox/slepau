@@ -27,6 +27,27 @@
  * (`unsupported_combination`), so `body_of` drops whichever stream spelling
  * would make it; a contradictory `stream`/`stream_format` pair is dropped
  * the same way, `stream_format` winning.
+ *
+ * **The character is the picker's navigation.** A roster row carries the
+ * client's own character beside its measurements — `language_code`,
+ * `gender`, `age`, `accent`, `tone` and a prose `description` — so
+ * `roster_search` reads those fields too, `character_of` prints the compact
+ * line beside `facts_of`'s measured one, and `description`, the one field
+ * the detail panel used to drop, is the panel's own prose.
+ *
+ * **The preview's seam.** A row's `▶` plays that voice without touching the
+ * prompt. The server *will* grow a route that answers a speaker's own
+ * reference clip, so an audition stops costing a synthesis call; its path
+ * and shape are not published yet, so `reference_url` answers `null` today
+ * and the preview takes the synthesis road (`preview_of`) with one fixed
+ * audition line of about two seconds (`audition_body`). When the route lands,
+ * `reference_url` returns its URL and the preview plays that instead — one
+ * line in this file, one cell in `speech.test.js`.
+ *
+ * `GET /v1/models`'s `tiny-voice` card advertises the stage's own numbers and
+ * its speaker list; `card_of` reads the card and `card_facts_of` prints it,
+ * and the picker's speakers come from the card with the module's constants as
+ * the fallback.
  */
 
 /** Where the room dials unless the operator points it elsewhere. */
@@ -53,6 +74,14 @@ export const FALLBACK_VOICES = Array.from({ length: 10 }, (_, i) => `S${i}`)
 export const DEFAULT_VOICE = "S0"
 /** The stage's own id (`GET /v1/models` advertises `tiny-voice`). */
 export const DEFAULT_MODEL = "tiny-voice"
+
+/**
+ * The room's own audition line, for the preview at a row's right: one fixed
+ * sentence of about two seconds, so an audition is a known cost and every
+ * voice is asked the same thing. It is ours, not the stage's — the stage has
+ * no audition line of its own.
+ */
+export const AUDITION_LINE = "Hello — this is how I sound. Hear more."
 
 /**
  * The client-compatibility aliases: OpenAI's voice *names*, mapped by the
@@ -88,6 +117,25 @@ export const speech_url = (base = DEFAULT_BASE) => url_of(base, "/v1/audio/speec
 export const roster_url = (base = DEFAULT_BASE) => url_of(base, "/v1/audio/voices")
 /** One voice's profile: `GET` reads it, `DELETE` tombstones it. */
 export const voice_url = (base, id) => url_of(base, `/v1/audio/voices/${encodeURIComponent(id)}`)
+/** The stage cards: `GET /v1/models` advertises `tiny-voice` among them. */
+export const models_url = (base = DEFAULT_BASE) => url_of(base, "/v1/models")
+
+/**
+ * The seam a preview hangs on: a speaker's own reference clip.
+ *
+ * **The route is not published yet.** The server will grow one that answers
+ * the canonical `voice.wav` a profile was built from, so an audition stops
+ * costing a synthesis call; its path and shape are not pinned, so this
+ * answers `null` today and the preview falls back to synthesis
+ * (`preview_of`). When the route lands, the body of this function becomes
+ * `return url_of(base, `/v1/audio/voices/${encodeURIComponent(id)}/reference`)`
+ * — that one line, and the preview plays the reference instead.
+ */
+export function reference_url(base, id) {
+	void base
+	void id
+	return null
+}
 
 /**
  * A voice name as the ten speakers spell it: a speaker (`s3` → `S3`,
@@ -121,13 +169,15 @@ export function roster_of(payload) {
 /**
  * The voice picker: the roster's ids (with the kind that matters — a
  * `builtin` is the product's floor and cannot be deleted, a `user` is
- * yours), the ten speakers, and the eleven aliases with the speaker each
- * maps onto, so the mapping is visible. When the roster call fails the
- * roster group is gone and the ten speakers are what is offered. No option
- * shadows another: a roster id can never be a speaker or an alias (the
- * server gives such a slug a hash suffix).
+ * yours), the stage's speakers, and the eleven aliases with the speaker each
+ * maps onto, so the mapping is visible. The speakers are the `tiny-voice`
+ * card's own when the caller read one (`card_of`), and this module's ten
+ * `FALLBACK_VOICES` when it did not. When the roster call fails the roster
+ * group is gone and the speakers are what is offered. No option shadows
+ * another: a roster id can never be a speaker or an alias (the server gives
+ * such a slug a hash suffix).
  */
-export function voice_options(payload) {
+export function voice_options(payload, card = null) {
 	const { rows, from } = roster_of(payload)
 	const groups = []
 	if (from === "endpoint")
@@ -139,9 +189,10 @@ export function voice_options(payload) {
 				kind: r.kind === "builtin" ? "builtin" : "user",
 			})),
 		})
+	const speakers = card?.speakers?.length ? card.speakers : FALLBACK_VOICES
 	groups.push({
 		label: "speakers",
-		options: FALLBACK_VOICES.map((s) => ({ value: s, name: s, kind: "speaker" })),
+		options: speakers.map((s) => ({ value: s, name: s, kind: "speaker" })),
 	})
 	if (from === "endpoint")
 		groups.push({
@@ -161,23 +212,40 @@ export const is_deletable = (row) => row?.kind === "user"
 
 /**
  * The roster through a search box, as a **bounded** surface: a
- * case-insensitive substring of the id, the name or the kind, kept in the
- * order the roster gave, and never more than `limit` rows back — the page
- * draws this list inside a fixed-height pane and a hundred rows do not fit a
- * screen. A blank query is the head of the roster rather than a filter, and
- * `total` is how many matched, so the page can say "40 of 100" without
- * inventing a count. Anything that is not a list to search is an empty
- * result, not a throw.
+ * case-insensitive substring of what the row carries — the id, the name,
+ * the kind, and the character (`language_code`, `gender`, `age`, `accent`,
+ * every `tone` entry, `description`) — kept in the order the roster gave,
+ * and never more than `limit` rows back, because the page draws this list
+ * inside a fixed-height pane and a hundred rows do not fit a screen. A blank
+ * query is the head of the roster rather than a filter, and `total` is how
+ * many matched, so the page can say "40 of 100" without inventing a count.
+ * Anything that is not a list to search is an empty result, not a throw.
  */
 export function roster_search(rows, query = "", limit = 40) {
 	const list = Array.isArray(rows) ? rows : []
 	const q = String(query ?? "").trim().toLowerCase()
-	const hit = q
-		? list.filter((r) =>
-				[r.id, r.name, r.kind].some((v) => String(v ?? "").toLowerCase().includes(q))
-			)
-		: list
+	const hit = q ? list.filter((r) => searchable(r).some((v) => v.includes(q))) : list
 	return { rows: hit.slice(0, Math.max(0, Number(limit) || 0)), total: hit.length }
+}
+
+/** Every string a row can be found by, lowercased: the identity and the
+ * character — one `tone` entry per element, an unset value as nothing. */
+function searchable(row) {
+	const tone = row?.tone
+	const tones = Array.isArray(tone) ? tone : tone == null ? [] : [tone]
+	return [
+		row?.id,
+		row?.name,
+		row?.kind,
+		row?.language_code,
+		row?.gender,
+		row?.age,
+		row?.accent,
+		row?.description,
+		...tones,
+	]
+		.map((v) => String(v ?? "").toLowerCase())
+		.filter(Boolean)
 }
 
 /**
@@ -192,6 +260,27 @@ export function facts_of(row) {
 	if (row?.frames != null) parts.push(`${row.frames} frames`)
 	if (row?.peak_dbfs != null || row?.rms_dbfs != null)
 		parts.push(`peak ${row?.peak_dbfs ?? "—"} / rms ${row?.rms_dbfs ?? "—"} dBFS`)
+	return parts.join(" · ")
+}
+
+/**
+ * A roster row's character in one compact line — language · gender · age ·
+ * accent · tone — the words a person picks a voice by, mirroring what
+ * `roster_search` reads. A field the row has not got is left out rather than
+ * spelled as a dash (only 94 of the hundred rows carry a tone, 28 an
+ * accent); `description` is the prose and is not folded in here. One line,
+ * by construction: the row it goes in lives in a fixed-height pane.
+ */
+export function character_of(row) {
+	const at = (v) => String(v ?? "").trim()
+	const parts = []
+	for (const key of ["language_code", "gender", "age", "accent"]) {
+		const value = at(row?.[key])
+		if (value) parts.push(value)
+	}
+	const tone = row?.tone
+	const tones = (Array.isArray(tone) ? tone : tone == null ? [] : [tone]).map(at).filter(Boolean)
+	if (tones.length) parts.push(tones.join("/"))
 	return parts.join(" · ")
 }
 
@@ -256,6 +345,30 @@ export function body_of(fields = {}) {
 		if (n === 1) body.speed = n
 	}
 	return body
+}
+
+/**
+ * The audition body: the room's one fixed line (`AUDITION_LINE`), spoken by
+ * the roster id the ▶ belongs to, as one `wav` body — the shape the endpoint
+ * documents (`POST /v1/audio/speech`, `response_format` the default `wav`),
+ * built through `body_of` so it obeys the same rules as any other request.
+ * About two seconds of speech, so an audition is cheap and comparable.
+ */
+export function audition_body(voice) {
+	return body_of({ input: AUDITION_LINE, voice, response_format: "wav" })
+}
+
+/**
+ * How a row's preview is played: the reference clip when the server answers
+ * one (`reference_url`), and the synthesis road otherwise — the speech route
+ * with `audition_body`. `kind` is which road the caller is on; the page only
+ * fetches when it is `"synthesis"`. Today the seam answers `null`, so every
+ * preview is a synthesis; the day the route lands, this switches itself.
+ */
+export function preview_of(base, id) {
+	const url = reference_url(base, id)
+	if (url) return { kind: "reference", url, body: null }
+	return { kind: "synthesis", url: speech_url(base), body: audition_body(id) }
 }
 
 /**
@@ -340,6 +453,8 @@ export function refusal_note(code) {
 			return "The request is well-formed; the codec encoder refused the audio itself."
 		case "no_speech_stage":
 			return "This server was started without --voice: the route is present, the stage is not."
+		case "autoplay":
+			return "The browser refused to start playback on its own; press play on the player (or the row's ▶) — the audio is already there."
 		default:
 			return ""
 	}
@@ -359,6 +474,55 @@ export function in_band_error(payload) {
 		message:
 			err?.message || (typeof payload === "string" && payload.trim()) || "the stream failed",
 	}
+}
+
+/**
+ * The `tiny-voice` card out of a `GET /v1/models` body: the stage's own
+ * arithmetic and its speaker list, or `null` when the call failed or this
+ * build advertises no voice card. Nothing is invented from the module's
+ * constants here — the caller decides what to do without one.
+ */
+export function card_of(payload) {
+	const list = Array.isArray(payload?.data) ? payload.data : []
+	const meta = list.find((m) => m?.id === DEFAULT_MODEL)?.meta
+	if (!meta || typeof meta !== "object") return null
+	return {
+		sample_rate: meta.sample_rate ?? null,
+		channels: meta.channels ?? null,
+		frame_ms: meta.frame_ms ?? null,
+		frame_samples: meta.frame_samples ?? null,
+		speakers: Array.isArray(meta.speakers)
+			? meta.speakers.filter((s) => typeof s === "string" && s.trim())
+			: [],
+		max_frames: meta.max_frames ?? null,
+		max_seconds: meta.max_seconds ?? null,
+	}
+}
+
+/** The card as the room's one line: what the stage advertises, `""` when
+ * there is no card to read. A figure the card has not got is left out, not
+ * zeroed. */
+export function card_facts_of(card) {
+	if (!card) return ""
+	const parts = []
+	if (card.sample_rate) parts.push(`${card.sample_rate} Hz`)
+	if (card.frame_ms) parts.push(`${card.frame_ms} ms/frame`)
+	if (card.max_frames) parts.push(`${card.max_frames} frames`)
+	if (card.max_seconds) parts.push(`${card.max_seconds} s`)
+	if (card.speakers?.length) parts.push(card.speakers.join(" "))
+	return parts.join(" · ")
+}
+
+/**
+ * The stage line the room shows: the card's own numbers when there is a card
+ * (`card_facts_of`), and this module's constants when there is not — the
+ * fallback is said, never silently dressed as the box's answer. The
+ * arithmetic itself (the frame sizes, the 60 s ceiling) stays the constants
+ * this file pins; only the label is the card's.
+ */
+export function stage_line(card) {
+	if (card) return card_facts_of(card)
+	return `${SAMPLE_RATE} Hz · ${FRAME_MS} ms/frame · ${MAX_FRAMES} frames · ${MAX_SECONDS} s · ${FALLBACK_VOICES.join(" ")}`
 }
 
 /**

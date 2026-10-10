@@ -163,6 +163,20 @@ export function sample_png(w = 96, h = 64) {
 	return png(w, h, dots(200))
 }
 
+/**
+ * **A message's worth of pictures** — `n` PNGs, one per width, so no two are
+ * the same bytes. The box keys a record by the hash of its content
+ * (`slepau/kurji/src/ends.rs::media_post`, `id_for_hash`), so ten copies of
+ * one PNG would join one record and draw one tile: the ten-picture band the
+ * pixels lane needs (`tavla.mjs`, the `tavla-chat` walk) would be a picture of
+ * a message that never held ten. The width is the whole trick; the lane that
+ * writes them gives them their own names, because the stage's bar names the
+ * record on screen and that name is the checkpoint's number.
+ */
+export function many_pngs(n = 10) {
+	return Array.from({ length: n }, (_, i) => sample_png(96 + i * 8, 64))
+}
+
 const mime_of = (name) =>
 	name.endsWith(".png")
 		? "image/png"

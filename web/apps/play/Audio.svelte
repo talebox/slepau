@@ -105,8 +105,10 @@
 	} from "./speech.js";
 
 	let base = DEFAULT_BASE;
-	let text = "Hello from the play page — the Breeze stage reads this out.";
-	let voice = DEFAULT_VOICE;
+	/** The origin's own name for what the room says first, and the voice it
+	 *  says it in: a roster id the stage answers from its cached codes. */
+	let text = "Hi, this is Lyra running on Tarak. How can I help you today?";
+	let voice = "jade";
 	let groups = voice_options(null).groups;
 	let roster_from = "";
 	let roster_note = "";
@@ -466,11 +468,24 @@
 
 	/** The click ends in sound: the answer's bytes are already the player's
 	 * `src`, so one `play()` after the DOM catches up is the whole second step.
-	 * A browser that still refuses the autoplay is a result to read
-	 * (`speech.js::refusal_note`), not a button that looks dead. */
+	 * **The DOM catches up here, in this function** — `{#if url}` is what puts
+	 * the element on the page, so the binding is still null when the bytes
+	 * land, and a check before the tick returns silently and never plays
+	 * (measured 2026-10-10 in a real browser: the element present, `readyState`
+	 * 4, paused at 0, and no refusal to read). A browser that refuses the
+	 * autoplay is a result to read (`speech.js::refusal_note`), not a button
+	 * that looks dead — and so is a page with nowhere to play it. */
 	async function play_answer() {
-		if (!audio_el) return;
 		await tick();
+		if (!audio_el) {
+			error = refusal_of(0, {
+				error: {
+					code: "no_player",
+					message: "the answer arrived but its player is not on the page — nothing to start",
+				},
+			});
+			return;
+		}
 		try {
 			await audio_el.play();
 		} catch (e) {

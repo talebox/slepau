@@ -83,7 +83,13 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	// `GET /librarian/state`) and every write below rides the same door; a
 	// box whose store is unreachable serves empty rather than crashing, and
 	// the sweep's next tick reloads it when the door comes back.
-	let db = Arc::new(RwLock::new(db::spine::boot(conf)));
+	let mut store = db::spine::boot(conf);
+	// **Which models are in force, from the very first read.** The sweep
+	// re-resolves this every time round ([`db::InForce`]) — but a door must
+	// not answer with words another model wrote in the moment between the
+	// boot and the first sweep either.
+	store.set_in_force(db::InForce::of_env());
+	let db = Arc::new(RwLock::new(store));
 
 	// The librarian's two loops (docs/lanli.md, "The wire"): the sweep
 	// derives, the watcher makes it prompt. Both idle politely when no

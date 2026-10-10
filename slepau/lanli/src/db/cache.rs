@@ -8,8 +8,9 @@
 
 use std::collections::BTreeMap;
 
+use common::models;
 use serde_json::Value;
-use smuni::judgment::Judgment;
+use smuni::judgment::{self, Judgment};
 
 use super::{B3, DB, Facts, spine};
 use crate::{
@@ -49,6 +50,23 @@ impl DB {
 
 	pub fn judgment(&self, key: &B3) -> Option<&Judgment> { self.judgments.get(key) }
 
+	/// The row under `key`, when it is **this box's answer** for the
+	/// capability `knob` — the model now in force answered it, or nothing is
+	/// bound for that capability at all ([`InForce`],
+	/// `smuni::judgment::in_force`).
+	///
+	/// **The one gate every read of a model's own row goes through.** A key
+	/// names the capability, the contract and the input and never the vendor
+	/// ([`smuni::judgment::key_for`]), so a box that swaps the row behind a
+	/// capability finds the old answer under the very same key — and this is
+	/// what refuses it: the question is asked again rather than the old words
+	/// served.
+	pub(crate) fn answer(&self, knob: &str, key: &B3) -> Option<&Judgment> {
+		self
+			.judgment(key)
+			.filter(|j| judgment::in_force(j, self.in_force.of(knob)))
+	}
+
 	/// Caches one judgment (or refusal) under its input hash. A spined DB
 	/// mints the `JudgmentCached` fact in the same transaction — the model's
 	/// answer cross-boxes like everything else — while the spineless unit
@@ -79,9 +97,14 @@ impl DB {
 	/// the pass writes under has a kind in it — and this read has to ask
 	/// under the same one, or a text's caption goes looking in the
 	/// picture look's namespace and finds nothing at all (C5).
+	///
+	/// **And the model chooses the answer.** The key names the capability,
+	/// never the row behind it, so a look the quick model used to answer is
+	/// found under the same key after a swap — and is not read: the row is
+	/// a miss, and the picture is looked at again ([`Self::answer`]).
 	pub fn look_of(&self, kind: &str, b3: &B3) -> Option<Look> {
 		if let Some(look) = self
-			.judgment(&look::key_of(kind, b3))
+			.answer(models::QUICK, &look::key_of(kind, b3))
 			.and_then(|j| j.look())
 		{
 			return Some(look);
@@ -155,18 +178,19 @@ impl DB {
 				if !owners.is_subset(&lender.owners) {
 					return None;
 				}
-				let j = self.judgment(&look::input_hash(rep))?;
+				let j = self.answer(models::QUICK, &look::input_hash(rep))?;
 				j.look().is_some().then_some((bits, cut, rep, j))
 			})
 			.min_by_key(|(bits, cut, rep, _)| (*bits, *cut, *rep))
 			.map(|(_, _, _, j)| j)
 	}
 
-	/// The words a transcriber heard in this content, from the cache.
+	/// The words a transcriber heard in this content, from the cache — under
+	/// the capability's own key, and only when the row is the one the
+	/// transcriber now in force wrote.
 	pub fn heard_of(&self, b3: &B3) -> Option<String> {
 		self
-			.judgments
-			.get(&hear::input_hash(b3))
+			.answer(models::HEAR, &hear::input_hash(b3))
 			.and_then(|j| j.heard())
 			.map(|h| h.text)
 	}
@@ -248,5 +272,154 @@ impl DB {
 		}
 		self.facts_landed(landed);
 		changed
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{
+		db::{InForce, b3},
+		hear, judge,
+		look::{self, Look},
+	};
+
+	/// **A derived key names the capability, never the vendor.** The three
+	/// keys a box mints for one content — its look, its listen and its
+	/// judgment — are three keys even with the input in common, and the
+	/// capability each site passes is a `models.*` knob's **spelling**:
+	/// `common::models`' own constants, held to the words here so a renamed
+	/// knob cannot quietly mint a second namespace.
+	#[test]
+	fn every_capability_mints_its_own_key() {
+		assert_eq!(
+			[models::QUICK, models::HEAR, models::JUDGE, models::EMBED],
+			[
+				"models.quick",
+				"models.hear",
+				"models.judge",
+				"models.embed"
+			]
+		);
+		let content = b3("ab");
+		let hex = content.hex();
+		let keys = [
+			look::input_hash(&content),
+			hear::input_hash(&content),
+			judge::input_hash(&hex),
+		];
+		for (i, a) in keys.iter().enumerate() {
+			for b in &keys[i + 1..] {
+				assert_ne!(a, b, "two capabilities over one input are two questions");
+			}
+		}
+		// The same capability, the same contract and the same input are the
+		// same key — every time, in every process (the literal half of that
+		// claim is `smuni::judgment`'s own).
+		assert_eq!(look::input_hash(&content), look::input_hash(&content));
+	}
+
+	/// The capability → model map, one arm per knob. A read asks by the
+	/// knob's spelling, so a mis-wired arm would guard the wrong capability —
+	/// and `models.embed` is deliberately not a judgment capability at all
+	/// (the sidecar is keyed by the embedded model's own identity).
+	#[test]
+	fn of_names_the_model_in_force_by_the_knobs_spelling() {
+		let in_force = InForce {
+			quick: "q".into(),
+			hear: "h".into(),
+			judge: "j".into(),
+		};
+		assert_eq!(in_force.of(models::QUICK), "q");
+		assert_eq!(in_force.of(models::HEAR), "h");
+		assert_eq!(in_force.of(models::JUDGE), "j");
+		assert_eq!(in_force.of(models::EMBED), "");
+		assert_eq!(InForce::default().of(models::QUICK), "", "nothing in force");
+	}
+
+	/// **A changed model invalidates, never inherits.** The key names the
+	/// capability and never the row behind it, so a box that swaps the row
+	/// finds the old answer under the very same key — and the read is what
+	/// refuses it: not an answer, so the question is asked again rather than
+	/// the old words served.
+	#[test]
+	fn a_row_another_model_answered_is_not_read() {
+		let mut db = DB::default();
+		let content = b3("aa");
+		let key = look::key_of("image", &content);
+		db.remember(key, look::judgment_of("small-a", &Look::default(), 1, 7));
+
+		// **Nothing in force bites nobody**: a box with no mind for a
+		// capability is not inheriting anything, and the whole unit-test
+		// corpus reads its own rows back this way.
+		assert!(db.answer(models::QUICK, &key).is_some());
+		assert!(db.look_of("image", &content).is_some());
+
+		db.set_in_force(InForce {
+			quick: "small-a".into(),
+			..Default::default()
+		});
+		assert!(
+			db.look_of("image", &content).is_some(),
+			"its own model's words are the answer"
+		);
+
+		db.set_in_force(InForce {
+			quick: "small-b".into(),
+			..Default::default()
+		});
+		assert!(
+			db.look_of("image", &content).is_none(),
+			"another model's words are not served"
+		);
+		assert!(
+			db.judgment(&key).is_some(),
+			"…and the key did not move with the binding: the vendor never rides it"
+		);
+
+		db.set_in_force(InForce {
+			quick: "small-a".into(),
+			..Default::default()
+		});
+		assert!(
+			db.look_of("image", &content).is_some(),
+			"bound back, the same row is read again"
+		);
+	}
+
+	/// **A refusal keeps its own TTL semantics** — the guard decides whose
+	/// row it is, and nothing else. Under the model that refused, the row is
+	/// still there, still cooling; another model's refusal is no answer.
+	#[test]
+	fn a_refusal_is_guarded_like_an_answer_and_cools_like_a_refusal() {
+		let mut db = DB::default();
+		let content = b3("cd");
+		let key = hear::input_hash(&content);
+		db.remember(key, judgment::refusal("ears-a", hear::NOTHING_HEARD, 100));
+
+		db.set_in_force(InForce {
+			hear: "ears-a".into(),
+			..Default::default()
+		});
+		let row = db
+			.answer(models::HEAR, &key)
+			.expect("its own transcriber's row");
+		assert_eq!(row.refused(), Some(hear::NOTHING_HEARD));
+		assert!(
+			row.cooling(120, judgment::REFUSAL_TTL_SECS),
+			"a refusal still cools off as it always did"
+		);
+		// A refusal is no answer either (`heard_of` wants words), and the
+		// guard does not change that.
+		assert!(db.heard_of(&content).is_none());
+
+		db.set_in_force(InForce {
+			hear: "ears-b".into(),
+			..Default::default()
+		});
+		assert!(
+			db.answer(models::HEAR, &key).is_none(),
+			"another transcriber's refusal is not this box's row"
+		);
 	}
 }

@@ -83,11 +83,11 @@ impl B3 {
 
 	/// A judgment-cache key, back in 32-byte form.
 	///
-	/// Every key in that namespace is minted by [`smuni::judgment::key`],
-	/// which is a blake3's own `to_hex` — so this can only fail if that
-	/// contract broke under us, which is a bug here and not a door's bad
-	/// input. Named rather than inlined so there is one place to look when
-	/// it ever does.
+	/// Every key in that namespace is minted by [`smuni::judgment::key`] or
+	/// [`smuni::judgment::key_for`], which is a blake3's own `to_hex` — so
+	/// this can only fail if that contract broke under us, which is a bug
+	/// here and not a door's bad input. Named rather than inlined so there is
+	/// one place to look when it ever does.
 	pub fn of_key(hex: String) -> Self {
 		Self::parse(&hex).expect("a judgment key is a blake3's hex")
 	}

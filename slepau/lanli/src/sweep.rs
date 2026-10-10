@@ -1014,7 +1014,14 @@ fn reboot(db: &LockedAtomic<DB>, reading: &mut Reading, base: &str) -> Moved {
 		return Moved::Nothing;
 	};
 	reading.seen = Some(spine.oplog_end());
-	*db.wlock() = fresh;
+	// Which models are in force is **this process's** knowledge, not the
+	// store's, so it rides over the swap — the same set a reload keeps
+	// (`DB::rebase_from`), and for the same reason: the guard that decides
+	// whose row is an answer must not be deafened by taking a store.
+	let in_force = db.rlock().in_force.clone();
+	let mut db = db.wlock();
+	*db = fresh;
+	db.set_in_force(in_force);
 	Moved::Adopted
 }
 
@@ -1111,6 +1118,13 @@ pub async fn sweep_service(
 				// points the big model somewhere else from a phone is heard on
 				// the next one, with nothing to restart. The sweep reads them
 				// too, for the free rungs it derives with the facts.
+				//
+				// **And the same sweep lays down which models are in force**
+				// (`db::InForce`): one resolution per sweep, where the loop
+				// already resolves them, so a cache read never has to ask the
+				// knobs — and a model the keeper swapped is what makes an
+				// answer written by the old one stop counting.
+				write_db(&db).set_in_force(crate::db::InForce::of_env());
 				let pass_env = PassEnv::from_env();
 				let swept = tokio::select! {
 					_ = shutdown_rx.changed() => break,

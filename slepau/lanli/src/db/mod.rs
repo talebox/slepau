@@ -47,7 +47,10 @@ use std::{
 	sync::{Mutex, RwLockReadGuard, RwLockWriteGuard},
 };
 
-use common::utils::{LockRecover, LockedAtomic};
+use common::{
+	models,
+	utils::{LockRecover, LockedAtomic},
+};
 use serde::{Deserialize, Serialize};
 use smuni::judgment::Judgment;
 use spine::Rows;
@@ -175,10 +178,72 @@ pub struct Patience {
 	pub big_until: u64,
 }
 
+/// **The models in force**, by capability — the `models.*` knobs as
+/// [`common::models::chosen`] reads them, resolved where the loop already
+/// resolves them (once per sweep, once at boot) so that no *read* of the
+/// cache has to ask the knobs again: `chosen` clones the whole knob map off
+/// an mtime cache, and a read happens a row at a time.
+///
+/// The capability is the knob's **spelling** and never the bound row's name
+/// — a name is a mutable binding, and the key names the capability for
+/// exactly that reason (`smuni::judgment::key_for`). Which row is in force
+/// is this struct's question, and the read-side answer is
+/// [`smuni::judgment::in_force`]: a row another model wrote is not an
+/// answer, so a swapped model re-asks rather than inherits.
+///
+/// **Empty is *nothing in force*** — no binding and no fallback row — and
+/// then the guard does not bite: a box with no mind for a capability is not
+/// inheriting anything.
+///
+/// `models.embed` is deliberately absent: the vector sidecar is keyed by the
+/// **embedded model's own identity**, the opposite rule on purpose
+/// (`db::vectors`, `smuni::vectors`) — a vector *is* one model's own, so
+/// nothing may be handed over in another's name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InForce {
+	/// `models.quick` — the looks and the reads.
+	pub quick: String,
+	/// `models.hear` — the listens.
+	pub hear: String,
+	/// `models.judge` — the group judgments.
+	pub judge: String,
+}
+
+impl InForce {
+	/// The knobs as the box reads them, right now — the loop's own
+	/// resolution, once per sweep.
+	pub fn of_env() -> Self {
+		Self {
+			quick: models::chosen(models::QUICK),
+			hear: models::chosen(models::HEAR),
+			judge: models::chosen(models::JUDGE),
+		}
+	}
+
+	/// The model in force for one capability, named by its knob — empty for
+	/// a knob that is not one of the three ([`Self::of_env`]'s set).
+	pub fn of(&self, knob: &str) -> &str {
+		match knob {
+			models::QUICK => &self.quick,
+			models::HEAR => &self.hear,
+			models::JUDGE => &self.judge,
+			_ => "",
+		}
+	}
+}
+
 #[derive(Default, Debug)]
 pub struct DB {
 	/// The big model's mood — see [`Patience`]. Derived, never persisted.
 	pub patience: Patience,
+	/// **The models in force**, by capability, as the loop last resolved them
+	/// ([`InForce::of_env`]) — what every read of a cached derivation
+	/// consults to decide whether the row is *this box's* answer
+	/// (`smuni::judgment::in_force`, `DB::answer`). Runtime-only like
+	/// [`Patience`]: never persisted, and empty until something resolves it,
+	/// which is every unit test — a DB with nothing in force reads back the
+	/// rows it wrote under whatever model it named.
+	pub(crate) in_force: InForce,
 	/// The spine, once [`spine::boot_at`] or [`spine::boot`] attached it: redb
 	/// is the truth (in this process, or behind the door), the tables below
 	/// are its cache, and every write commits through it. The unit tests
@@ -316,6 +381,21 @@ pub struct DB {
 	/// `cfg(test)` keeps the field out of a running box entirely.
 	#[cfg(test)]
 	held_vectors: BTreeMap<B3, Vec<f32>>,
+}
+
+impl DB {
+	/// Lays down the models in force for every read below — the loop's own
+	/// resolution ([`InForce::of_env`]), once per sweep and once at boot.
+	///
+	/// **Moves the shelf memo's stamp when it changes**: a shelf verdict is
+	/// read off the group judgments, and which of those still stand is
+	/// exactly what this decides.
+	pub fn set_in_force(&mut self, in_force: InForce) {
+		if self.in_force != in_force {
+			self.in_force = in_force;
+			self.shelves_moved();
+		}
+	}
 }
 
 #[cfg(test)]
@@ -629,6 +709,11 @@ impl DB {
 	/// them, so nothing here is ever a look worth asking for (seam 8's
 	/// budget saving). Cloned on purpose: the caller looks over the
 	/// network and must not sit on the lock.
+	///
+	/// **And the model now in force is part of "hasn't seen"**: the key names
+	/// the capability and never the row behind it, so a look another model
+	/// wrote is no look ([`Self::answer`]) — the picture goes back in the
+	/// queue and is looked at again.
 	pub fn look_candidates(&self) -> Vec<B3> {
 		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
 		let mut out: Vec<(&B3, &Facts)> = self
@@ -638,8 +723,7 @@ impl DB {
 				(look::looks_at(&f.kind) || look::reads_sound(&f.kind, &f.heard))
 					&& !f.owners.is_empty()
 					&& self
-						.judgments
-						.get(&look::key_of(&f.kind, b3))
+						.answer(models::QUICK, &look::key_of(&f.kind, b3))
 						.and_then(|j| j.look())
 						.is_none()
 					&& !self.borrows_a_look(b3)

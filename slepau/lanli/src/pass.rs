@@ -1017,17 +1017,20 @@ async fn judge_pass(
 			if !nudged && let Some(then) = db.judged().get(&g.id) {
 				let standing = then
 					.answered()
-					.and_then(|key| db.judgment(&key))
+					.and_then(|key| db.answer(models::JUDGE, &key))
 					.filter(|j| j.refused().is_none());
 				if standing.is_some() && then.current() && !judge::wants_rejudge(then, &marks) {
 					stats.judge_hits += 1;
 					continue;
 				}
 				// A refusal on this group, still cooling off — and only one
-				// this build wrote. It rides beside the standing key rather
-				// than in place of it (C3), so only the *asking* waits —
-				// the description a person can already see is untouched.
-				if then.current() && judge::refusal_cooling(then, now, |k| db.judgment(k)) {
+				// this build wrote, under the model now in force. It rides
+				// beside the standing key rather than in place of it (C3), so
+				// only the *asking* waits — the description a person can
+				// already see is untouched.
+				if then.current()
+					&& judge::refusal_cooling(then, now, |k| db.answer(models::JUDGE, k))
+				{
 					continue;
 				}
 			}
@@ -1040,7 +1043,7 @@ async fn judge_pass(
 				.and_then(|p| db.group_judgment(p));
 			let input = judge::canonical_input(&db, g, parent);
 			let key = judge::input_hash(&input);
-			match db.judgment(&key) {
+			match db.answer(models::JUDGE, &key) {
 				Some(j) if j.refused().is_none() => {
 					// The same input, described before (another machine, a
 					// re-derive): borrow it, and remember what it covers.
@@ -1123,7 +1126,10 @@ async fn judge_pass(
 			.get(&c.group.id)
 			.filter(|then| then.current())
 			.and_then(|then| then.answered())
-			.filter(|key| db.judgment(key).is_some_and(|j| j.refused().is_none()));
+			.filter(|key| {
+				db.answer(models::JUDGE, key)
+					.is_some_and(|j| j.refused().is_none())
+			});
 		let row = c
 			.marks
 			.refused(standing.as_ref().unwrap_or(&c.key), &c.key, now);
@@ -1134,7 +1140,7 @@ async fn judge_pass(
 			continue; // a leave landed above it this very pass
 		}
 		let now = get_secs();
-		let cached = { read_db(db).judgment(&c.key).cloned() };
+		let cached = { read_db(db).answer(models::JUDGE, &c.key).cloned() };
 		let judgment = match cached {
 			Some(j) if j.refused().is_none() => Some(j),
 			_ => {
@@ -1896,7 +1902,10 @@ impl SpendKind for LookSpend {
 	}
 
 	fn cached(env: &PassEnv, db: &DB, b3: &B3, key: &B3, now: u64) -> Cached {
-		let Some(j) = db.judgment(key) else {
+		// The row must be the one the quick model now in force wrote: the
+		// key names the capability, so a swapped model finds this answer
+		// under the very same key and it is not one (`DB::answer`).
+		let Some(j) = db.answer(models::QUICK, key) else {
 			return Cached::Ask;
 		};
 		let Some(reason) = j.refused() else {
@@ -2144,7 +2153,9 @@ impl SpendKind for HearSpend {
 	}
 
 	fn cached(_env: &PassEnv, db: &DB, _b3: &B3, key: &B3, now: u64) -> Cached {
-		match db.judgment(key) {
+		// Another transcriber's words are not this one's (`DB::answer`): a
+		// swapped `models.hear` re-asks rather than inheriting them.
+		match db.answer(models::HEAR, key) {
 			None => Cached::Ask,
 			Some(j) => match j.refused() {
 				None => Cached::Hit,
@@ -6586,5 +6597,116 @@ mod tests {
 			labels["finances"].values().all(|s| *s == 0.45),
 			"a part carries no confidence of its own: {labels:?}"
 		);
+	}
+
+	/// **A model the keeper swapped invalidates, never inherits.** The two
+	/// spends whose cache row *is* the derivation's own input — the look and
+	/// the listen — ask under a key that names the capability and never the
+	/// row behind it, so the old answer is found under the very same key
+	/// after a swap: not an answer, and the spend asks again rather than
+	/// serving words another model wrote.
+	#[test]
+	fn a_look_and_a_listen_another_model_answered_are_asked_again() {
+		let mut db = DB::default();
+		let env = PassEnv::default();
+		let content = b3("aa");
+		let look_key = look::key_of("image", &content);
+		db.remember(
+			look_key,
+			look::judgment_of(
+				"small-a",
+				&look::Look {
+					caption: "a lake".into(),
+					..Default::default()
+				},
+				1,
+				7,
+			),
+		);
+		let heard_key = hear::input_hash(&content);
+		db.remember(
+			heard_key,
+			hear::judgment_of(
+				"ears-a",
+				&hear::Heard {
+					text: "may it please the court".into(),
+				},
+				7,
+			),
+		);
+
+		// The models that answered are the ones in force: free answers.
+		db.set_in_force(crate::db::InForce {
+			quick: "small-a".into(),
+			hear: "ears-a".into(),
+			..Default::default()
+		});
+		assert!(matches!(
+			LookSpend::cached(&env, &db, &content, &look_key, 8),
+			Cached::Hit
+		));
+		assert!(matches!(
+			HearSpend::cached(&env, &db, &content, &heard_key, 8),
+			Cached::Hit
+		));
+
+		// Swapped: the same keys, and no answer behind either.
+		db.set_in_force(crate::db::InForce {
+			quick: "small-b".into(),
+			hear: "ears-b".into(),
+			..Default::default()
+		});
+		assert!(
+			matches!(
+				LookSpend::cached(&env, &db, &content, &look_key, 8),
+				Cached::Ask
+			),
+			"a swapped look model re-asks"
+		);
+		assert!(
+			matches!(
+				HearSpend::cached(&env, &db, &content, &heard_key, 8),
+				Cached::Ask
+			),
+			"a swapped transcriber re-asks"
+		);
+
+		// Bound back to what answered, the very same rows stand again — and
+		// the keys never moved with the binding.
+		db.set_in_force(crate::db::InForce {
+			quick: "small-a".into(),
+			hear: "ears-a".into(),
+			..Default::default()
+		});
+		assert!(matches!(
+			LookSpend::cached(&env, &db, &content, &look_key, 8),
+			Cached::Hit
+		));
+		assert!(matches!(
+			HearSpend::cached(&env, &db, &content, &heard_key, 8),
+			Cached::Hit
+		));
+
+		// **A refusal keeps its own TTL semantics.** The guard decides whose
+		// row it is; the cooling decides when the question may be asked, and
+		// that is unchanged.
+		db.remember(
+			heard_key,
+			judgment::refusal("ears-a", "the reply wasn't the shape", 100),
+		);
+		assert!(matches!(
+			HearSpend::cached(&env, &db, &content, &heard_key, 120),
+			Cached::Held
+		));
+		assert!(matches!(
+			HearSpend::cached(
+				&env,
+				&db,
+				&content,
+				&heard_key,
+				100 + judgment::REFUSAL_TTL_SECS
+			),
+			Cached::Ask
+		));
 	}
 }

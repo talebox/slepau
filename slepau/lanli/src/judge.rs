@@ -16,6 +16,7 @@
 //! a judgment is re-asked by [`wants_rejudge`]'s rule, not by every new
 //! file. Everything here is pure; the HTTP half lives in [`crate::pass`].
 
+use common::models;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use smuni::{
@@ -428,24 +429,27 @@ fn cap(s: &str, max: usize) -> String {
 	}
 }
 
-/// The judgment cache's key: blake3(version ‖ NUL ‖ input), hex.
+/// The judgment cache's key: blake3([`models::JUDGE`] ‖ NUL ‖
+/// [`JUDGE_VERSION`] ‖ NUL ‖ input), hex.
 ///
-/// **The model's name is deliberately not in it.** Two boxes running
-/// different big models, or one box that swaps its own, answer the same
-/// question from the same cache: same question, same answer, on any
-/// machine — which is what makes a judgment portable at all, and what
-/// lets a household adopt a neighbour's cached answers for free. The
-/// [`Judgment`] row still records *who* answered ([`Judgment::model`]),
-/// so a person can always see it; the key just doesn't ask. The price is
-/// named too: a better model does not re-describe the corpus on its own.
-/// Re-asking is [`JUDGE_VERSION`]'s job, and a version bump is a
-/// deliberate act, not a side effect of changing a config line.
+/// **The capability is in it; the row that answers it is not.** A bound
+/// row's name is a mutable binding — the keeper may point `models.judge`
+/// somewhere else tomorrow, or leave it empty — so naming it would re-key
+/// the whole corpus the day they did, and two boxes that bound the same
+/// capability differently would stop sharing a byte of what they judged.
+///
+/// Which row answered is still recorded ([`Judgment::model`]), and it is
+/// still asked: a cached row whose model is not the one now in force is
+/// not an answer, and the group is asked again rather than inheriting the
+/// old words (`smuni::judgment::in_force`). Re-asking is [`JUDGE_VERSION`]'s
+/// job too, and a version bump is a deliberate act, not a side effect of
+/// changing a config line.
 pub fn input_hash(input: &str) -> B3 { input_hash_versioned(JUDGE_VERSION, input) }
 
 /// [`input_hash`] with the version explicit — what makes "a prompt bump
 /// re-asks" testable instead of asserted.
 pub fn input_hash_versioned(version: &str, input: &str) -> B3 {
-	B3::of_key(smuni::judgment::key(version, input))
+	B3::of_key(smuni::judgment::key_for(models::JUDGE, version, input))
 }
 
 /// The request body — OpenAI-compatible, non-streaming, temperature 0,

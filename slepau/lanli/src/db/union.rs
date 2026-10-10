@@ -84,11 +84,12 @@ impl DB {
 	/// the door's arm has the data in hand and no second call to make.
 	pub(crate) fn rebase_from(&mut self, data: DBData) {
 		let spine = self.spine.clone();
-		let (patience, last_sweep, last_pass, clusters_from) = (
+		let (patience, last_sweep, last_pass, clusters_from, in_force) = (
 			self.patience,
 			self.last_sweep,
 			self.last_pass,
 			self.clusters_from.clone(),
+			self.in_force.clone(),
 		);
 		*self = DB::from(data);
 		self.spine = spine;
@@ -96,6 +97,7 @@ impl DB {
 		self.last_sweep = last_sweep;
 		self.last_pass = last_pass;
 		self.clusters_from = clusters_from;
+		self.in_force = in_force;
 	}
 }
 

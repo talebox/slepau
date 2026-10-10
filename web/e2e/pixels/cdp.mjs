@@ -58,6 +58,13 @@ export async function launch({ profile, timeout = 20000, hover = false }) {
 			"--disable-dev-shm-usage",
 			"--no-first-run",
 			"--no-default-browser-check",
+			// **No OS keyring.** On a headless box whose Secret Service is not
+			// unlocked, chromium's cookie store blocks on a D-Bus lookup: every
+			// `Network.setCookie` — the lane's login cookie, before the first
+			// navigation — never answers and the run hangs with no error. The
+			// basic store keeps the cookie in the profile, which is all a scratch
+			// profile needs (measured 2026-10-10, chromium 153, `--headless=new`).
+			"--password-store=basic",
 			"--force-color-profile=srgb",
 			"--remote-debugging-port=0",
 			`--user-data-dir=${profile}`,

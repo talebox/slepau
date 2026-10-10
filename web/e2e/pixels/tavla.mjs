@@ -1074,12 +1074,16 @@ async function point_of(page, expression, where = "center") {
 		// **A finger's long press has to land where the app says a press is not
 		// prose** (docs/ui/plan.md, The chat's own silence — the human's "lets do
 		// ii"): the message's own head row — a time, her mark, her numbers, and a
-		// name where a room owes one — is the one part of it that never is.
-		// `.head` is the box's own answer (its clock and her work's strip, the
-		// owner's ask of 2026-09-28), `.who` a room's speaker. A corner is a guess:
-		// 6px above a full-width answer's bottom edge is the last line of its own
-		// words, and the app is then right to leave that press to the platform
-		// (which is what the room's mention-answer checkpoint found).
+		// name where a room owes one — is the one part of it that never is. (No
+		// backtick may quote a name in this comment: it stands inside the template
+		// literal below, and one used to close the string — the rest then parsed
+		// as a tagged template and threw "head is not a function" the moment a
+		// walk asked a message for its press point.) That row is the box's own
+		// answer (its clock and her work's strip, the owner's ask of 2026-09-28),
+		// or the speaker's name, in a room. A corner is a guess: 6px above a
+		// full-width answer's bottom edge is the last line of its own words, and
+		// the app is then right to leave that press to the platform (which is what
+		// the room's mention-answer checkpoint found).
 		if (where === "padding") {
 			const head = el.querySelector(".head, .who")
 			const hr = head?.getBoundingClientRect()
@@ -1525,6 +1529,45 @@ async function rows_fit(page) {
 	)
 }
 
+/** **The opened ledger stays inside the pane that holds it** (the owner's
+ *  report, 2026-10-09: *in a chat on a narrow screen, expanding the reasoning
+ *  makes the reasoning block overflow to the right instead of wrapping inside
+ *  the pane*). The numbers are the harness's own — `shoot` hands back what it
+ *  just wrote — and the pane is the `.chat-area` the ledger stands in: her
+ *  ledger and the `<pre>` of her thinking must each end inside it.
+ *
+ *  `owed` is the honesty switch: at a checkpoint that *waited for* the ledger
+ *  (`thinking`, the `!!document.querySelector(".ledger .thought")` above), a
+ *  missing box is the finding. At a fold's two taps the ledger's absence is
+ *  just the closed state — there is no box to overshoot — so it is said, not
+ *  failed. What is never a pass is a box that is *there* and past the pane.
+ *
+ *  **The fact is the narrow screen's** (the owner's report is a phone's): a
+ *  desk's column is capped and centred with room to spare, and its ledger
+ *  keeps to the column, so the walk asks this at `size.phone` alone. */
+function ledger_fits(size, m, where, bad, owed) {
+	if (!size.phone) return
+	const pane = m?.named[".chat-area"]
+	if (!pane) {
+		bad.push(`${where} (${size.name}): no .chat-area was measured — the ledger's pane is not there`)
+		return
+	}
+	for (const [what, sel] of [
+		["the ledger", ".msg.assistant .head .ledger"],
+		["her thinking inside it", ".ledger .thought"],
+	]) {
+		const box = m.named[sel]
+		if (!box) {
+			if (owed) bad.push(`${where} (${size.name}): the opened ledger's ${what} is not on the page`)
+			continue
+		}
+		if (box.right > pane.right + 0.5)
+			bad.push(
+				`${where} (${size.name}): ${what} runs past the pane — ` +
+					`right ${box.right} vs .chat-area right ${pane.right}`
+			)
+	}
+}
 
 // ── the drop of a middle message ────────────────────────────────────────
 //
@@ -1838,6 +1881,10 @@ async function drop_middle(page, size, shoot, { text, evidence }) {
 // ── 1. the assistant's own chat ─────────────────────────────────────────
 
 async function drive_chat(page, size, shoot, { base, files, evidence }) {
+	// **What this walk owes a layout fact for** (the opened ledger, below): the
+	// failures are collected where the ledger is drawn and thrown before the
+	// next checkpoint, so a broken box ends the run naming itself.
+	const ledger_bad = []
 	await page.goto(base + TAVLA)
 	await wait_for(page, alive, "the island")
 	await fresh_chat(page, size)
@@ -1913,7 +1960,7 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 		"her thinking, in the ledger she was asked for"
 	)
 	await page.settle()
-	await shoot("thinking", size)
+	ledger_fits(size, await shoot("thinking", size), "thinking", ledger_bad, true)
 
 	await wait_for(
 		page,
@@ -1936,12 +1983,29 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	// picture). These two clicks are the fold and the unfold, each named for the
 	// state it is of — a name that says the opposite is a walk that lies about
 	// its own evidence.
+	// **The ledger's own layout fact, measured wherever it is drawn** (the
+	// owner's report, 2026-10-09, `ledger_fits`): the streaming ledger above
+	// owed a box; these two taps are its fold and its unfold, and whichever of
+	// them holds the open ledger is measured here — a closed one has no box to
+	// overshoot. (`work-open` holds none on this tree: the settle rekeys the
+	// answer's node and the open state is keyed by that node
+	// (`App.svelte::work_keys`), so the first tap opens and the second closes —
+	// the walk's two names say the opposite of what they picture. The finding is
+	// the report's; what this check refuses is a box that *is* drawn and runs
+	// past the pane.) A broken box fails here, before the walk spends the rest
+	// of its evidence.
 	await click_last(page, ".work-strip")
 	await page.settle()
-	await shoot("work-folded", size)
+	ledger_fits(size, await shoot("work-folded", size), "work-folded", ledger_bad, false)
 	await click_last(page, ".work-strip")
 	await page.settle()
-	await shoot("work-open", size)
+	ledger_fits(size, await shoot("work-open", size), "work-open", ledger_bad, false)
+	if (ledger_bad.length)
+		throw new Error(
+			`the opened ledger does not fit its pane (tavla-chat, ${size.name}):\n  - ` +
+				ledger_bad.join("\n  - ")
+		)
+	if (size.phone) console.log(`[pixels] ledger — tavla-chat, ${size.name}: inside the pane`)
 
 	// ── **The facts in the message** ─────────────────────────────────────
 	// What replaced the line under every message: the time inside a person's

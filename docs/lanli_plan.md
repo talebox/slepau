@@ -1,16 +1,24 @@
 # lanli, as a library — the state moves to kurji
 
 > **Status: stage 1 landed 2026-10-10 — `f7a1d7cc` (this plan), `d52ea765`
-> (the store becomes a door), `4cfa885f` (kurji holds it). Stages 2–4
-> unbuilt. Swept at `8900810f`.**
+> (the store becomes a door), `4cfa885f` (kurji holds it), `da860d95` (the
+> witness, and the two wires it found dead), `b8f360bb` + `f4b28e53` (the
+> version keys and a door found after a late boot). Stages 2–4 unbuilt.
+> Swept at `8900810f`.**
 >
 > What stage 1 moved: kurji owns a fresh `<home>/library.spine.redb` and
 > serves the derived columns and the register (`GET /about`, the four
 > librarian-gated `/librarian/*` doors lanli writes through); lanli's
 > process loads its state from kurji at boot and commits every durable row
-> back through it. What did *not* move is everything below stage 1: the read
-> path, the loop and the listener are still lanli's, and the hop is still
-> there.
+> back through it. **Every derived key names the capability**
+> (`smuni::judgment::key_for` over `models.{quick,hear,judge}`), never the
+> bound row's name — which is a mutable binding and no identity — and a
+> cached row whose `model` is not the one now in force for that capability is
+> **not an answer**: the read is a miss and the question is asked again
+> (`smuni::judgment::in_force`, `DB::answer`). The vector sidecar keeps the
+> opposite rule on purpose (§3): it is keyed by the embedded model's own
+> identity. What did *not* move is everything below stage 1: the read path,
+> the loop and the listener are still lanli's, and the hop is still there.
 >
 > This file owns the change. `docs/lanli.md` is the record of what the
 > librarian is *today*; it is rewritten (or folded into `docs/kurji.md`) in the
@@ -121,7 +129,8 @@ profiles).
 
 ## 5. Staging — the box is never half-moved
 
-1. **State moves — landed 2026-10-10** (`d52ea765` + `4cfa885f`). kurji gains
+1. **State moves — landed 2026-10-10** (`d52ea765` + `4cfa885f` + `da860d95`;
+   the version keys with it, `b8f360bb` + `f4b28e53`). kurji gains
    the derived columns and the register; the mind still runs its loop and
    writes through one narrow door. *Witness:* the facts answer from kurji's
    spine with the mind's URL pointed at nothing —
@@ -217,9 +226,13 @@ pipeline has never actually run on that box. So:
 - **`told`'s scoping join** — the one cross-table seam the move makes harder.
   The join lives where "whose content this is" lives, so it lands in kurji, and
   the test that pins it is the two-spine one already written.
-- **The judgment cache's key** — kurji's, keyed like a version
-  (`b3 ‖ contract version`), so a bumped prompt re-asks and an old answer is
-  not read.
+- **The judgment cache's key** — *half landed.* Stage 1 made the key name
+  the **capability** over the contract version and the input
+  (`key_for(capability, version, input)`, `b8f360bb` + `f4b28e53`), so a bumped
+  prompt re-asks and a swapped model re-asks rather than inheriting
+  (`in_force` reads `Judgment::model` against the model in force). What is
+  still open is whose hand mints it: the mind mints its own keys today, and
+  after stage 2/3 the store's rows are the only keys there are.
 - **The sidecar's offsets** — a row per (b3, model identity) in kurji's spine,
   the f16 file a cache artifact behind it.
 - **What a box with no mind renders** — one sentence in `docs/ui/plan.md`,

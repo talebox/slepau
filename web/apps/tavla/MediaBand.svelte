@@ -23,9 +23,17 @@
 	import { OUTLINE } from "../kurji/file_icons.js"
 	import { bytes_to_pretty } from "@utils/utils"
 	import { duration_pretty, poster_q, VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "@utils/media"
-	import { band_url, media_url, raw_url, thumb_url } from "./lib/media.js"
+	import { band_url, media_url, raw_url, record_id, thumb_url } from "./lib/media.js"
 	import { kinds, dims_of } from "./lib/kinds.js"
-	import { animates, band_of, card_line, card_of, collage_of, shape_of } from "./lib/media_band.js"
+	import {
+		album_ids,
+		animates,
+		band_of,
+		card_line,
+		card_of,
+		collage_of,
+		shape_of,
+	} from "./lib/media_band.js"
 	import { remember, reserve_style, size_of, width_style } from "./lib/sizes.js"
 
 	/** A message's files — the box's view shape (`{id, name, url}`), or the
@@ -50,6 +58,15 @@
 	// rather than three cards.
 	$: sized = (file) => size_of(file.id) !== null
 	$: band = band_of(files || [], $kinds$, sized)
+
+	/** **The album this band declares to the walk** (`lib/media_band.js::album_ids`):
+	 *  every picture the message sent, in its own order, whether or not the
+	 *  collage below had room to draw it. `lib/open_pictures.js` reads it back at
+	 *  a tap, so a `+N` is no longer where the walk ends (the owner's ask,
+	 *  2026-10-09: *I should be able to scroll through all of them, even if
+	 *  they're hidden behind a +6*). The tiles themselves are a *view* of this
+	 *  list, not the list. */
+	$: album = album_ids(band.tiles)
 
 	// A poster the box couldn't serve drops the picture and keeps the name
 	// (`FileChips`' own guarantee, kept where the pictures went): the record is
@@ -159,7 +176,7 @@
 </script>
 
 {#if files?.length}
-	<div class="media">
+	<div class="media" data-album={album}>
 		{#if collage.top}
 			{#if !collage.rest.length}
 				<!-- One picture is the message: its own aspect, fitted to the band. -->
@@ -202,8 +219,11 @@
 							{#if tile.shape === "video"}<span class="play" />{/if}
 							{#if i === collage.rest.length - 1 && collage.more > 0}
 								<!-- What didn't fit is not a row: it is a number on the last
-								     tile, and the walk behind it holds the rest. -->
-								<span class="more">+{collage.more}</span>
+								     tile, and the walk behind it holds the rest. Its own record
+								     is the *first* hidden picture, so a tap on the `+N` opens the
+								     walk where the collage stopped rather than on the fourth
+								     picture the overlay happens to cover. -->
+								<span class="more" data-record={record_id(collage.hidden.file.url)}>+{collage.more}</span>
 							{/if}
 						</button>
 					{/each}

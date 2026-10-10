@@ -17,6 +17,17 @@
  * (`AssistantMessage.svelte`), a ledger unfolded by a tap are all just there
  * when the hand lands. One listener on the message, no observer.
  *
+ * **A band declares its own album.** A collage draws four tiles and hides the
+ * rest behind a `+N`, so reading the album off the `<img>`s a band happens to
+ * draw would make the `+N` a dead end (the owner's report, 2026-10-09: *I should
+ * be able to scroll through all of them, even if they're hidden behind a +6*).
+ * `MediaBand.svelte` instead names the message's picture records on the
+ * container it renders (`.media[data-album]`, `lib/media_band.js::album_ids`) —
+ * every picture, in the message's order — and [`album_of`] expands that
+ * declaration **in place**, between the band and whatever the message draws
+ * after it. The tiles the band drew are that album's first four, not four more
+ * pictures.
+ *
  * `lib/media.js::record_id` is the rule for *which* pictures the walk holds: the
  * records kurji serves. A foreign hotlink is not one, and neither is a chart the
  * box rendered into `/tavla/charts/…` before charts were records, so a tap on
@@ -40,6 +51,11 @@ import { record_id } from "./media.js"
  *  message's edit box and are links to the record, not the message's media). */
 function picture_under(target) {
 	if (target.closest(".file")) return null
+	// The `+N` tile is the album past the four that were drawn: its own record
+	// is the *first* hidden one, so a tap there opens the walk where the collage
+	// stopped — not the fourth picture the overlay sits on.
+	const more = target.closest(".more[data-record]")
+	if (more) return more
 	const own = target.closest("img, svg[data-record]")
 	if (own) return own
 	const wrap = target.closest(".tile, .pictures button")
@@ -52,9 +68,32 @@ const src_of = (img) => img.getAttribute("src") || img.src
  *  `lib/inline_charts.js`), or the one its src names (`lib/media.js`). */
 const record_of = (el) => el.dataset?.record ?? record_id(src_of(el))
 
-/** Every record this message draws, in the order it draws them. */
-const album_of = (node) =>
-	[...node.querySelectorAll("img, svg[data-record]")].map(record_of).filter(Boolean)
+/** Every record this message draws, in the order it draws them.
+ *
+ * A `.media[data-album]` is **expanded in place** to the band's declared list —
+ * every picture the message sent, hidden ones included — and the tiles it drew
+ * are that list's first few, not a second helping of it. Every other `img` or
+ * `svg[data-record]` (her words, a call's pictures in the ledger) contributes
+ * exactly as before. Order is the whole point: a declaration stands where the
+ * band stands, so the six behind a `+6` come before whatever the message draws
+ * after it. */
+const album_of = (node) => {
+	const out = []
+	const declared = new Set()
+	for (const el of node.querySelectorAll("img, svg[data-record], .media[data-album]")) {
+		const band = el.closest(".media[data-album]")
+		if (band) {
+			if (declared.has(band)) continue
+			declared.add(band)
+			const ids = band.getAttribute("data-album")
+			if (ids) out.push(...ids.split(" ").filter(Boolean))
+			continue
+		}
+		const id = record_of(el)
+		if (id) out.push(id)
+	}
+	return out
+}
 
 export function open_pictures(node) {
 	const on_click = (e) => {

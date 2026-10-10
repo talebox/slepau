@@ -18,6 +18,7 @@
  * here is a `node --test` cell.
  */
 import { kind_of } from "../../../common/utils/media.js"
+import { record_id } from "./media.js"
 import { FAMILIES, family_of, label_of } from "../../kurji/file_icons.js"
 
 /**
@@ -146,15 +147,38 @@ export function band_of(files = [], kinds = {}, sized = () => false) {
 export const COLLAGE_MAX = 4
 
 /**
+ * **A band's own album**, as it declares it to the walk: the records behind
+ * its tiles, in the message's own order — *every* picture the message sent,
+ * not only the four the collage had room to draw.
+ *
+ * This is what `MediaBand.svelte` writes on the container it renders
+ * (`data-album`), and `lib/open_pictures.js` reads back at a tap: the collage
+ * is a *view* of an album, and the `+N` is how the view says so. The rule for
+ * *which* tile is a record is the walk's own (`lib/media.js::record_id`), so a
+ * foreign hotlink — a tile no stage could open — is no part of the album
+ * either. (The owner's ask, 2026-10-09: *I should be able to scroll through
+ * all of them, even if they're hidden behind a +6*.)
+ */
+export function album_ids(tiles = []) {
+	return tiles
+		.map((file) => record_id(file?.url))
+		.filter(Boolean)
+		.join(" ")
+}
+
+/**
  * WhatsApp's own collapse: the first tile wide on top, the rest under it —
  * four at most, and what didn't fit rides the last tile as `+N`. The whole
  * point is that an album is *one* band however many pictures it holds, so
- * this never grows a row.
+ * this never grows a row. `hidden` is the first of what didn't fit: the tile
+ * the `+N` stands for, and where a tap on it opens the walk — the album past
+ * the four that were drawn, not the fourth picture the overlay sits on.
  */
 export function collage_of(tiles = []) {
 	return {
 		top: tiles[0],
 		rest: tiles.slice(1, COLLAGE_MAX),
+		hidden: tiles[COLLAGE_MAX],
 		more: Math.max(0, tiles.length - COLLAGE_MAX),
 	}
 }

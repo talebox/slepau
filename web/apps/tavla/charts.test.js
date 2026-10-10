@@ -185,8 +185,8 @@ test("an inlined chart opens kurji's stage like every other picture", () => {
 	assert.match(pictures, /el\.dataset\?\.record \?\? record_id\(src_of\(el\)\)/)
 	assert.match(
 		pictures,
-		/querySelectorAll\("img, svg\[data-record\]"\)/,
-		"the album is the message's own pictures, the drawings among them"
+		/querySelectorAll\("img, svg\[data-record\], \.media\[data-album\]"\)/,
+		"the album is the message's own pictures, the drawings among them — and a band's declaration, expanded in place"
 	)
 	// The hand knows before the tap — and only where the drawing *is* a record: a
 	// chart on tavla's own route keeps the plain cursor, like a foreign hotlink.

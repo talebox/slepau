@@ -309,6 +309,10 @@ const measure_js = `(() => {
 			scrollH: el.scrollHeight,
 			clientH: el.clientHeight,
 			overflowX: cs.overflowX,
+			// **the box the padding sits in** — the one number the ledger's flex
+			// basis bug is about (2026-10-09): under content-box a 0.75rem side
+			// is air *outside* the row that holds it.
+			boxSizing: cs.boxSizing,
 			// does this thing take the hand? A control that says none is a
 			// control nobody can press (a class collision did exactly that to
 			// the ask row's bar-side words)
@@ -1264,6 +1268,10 @@ try {
 						`menu [${t.menu.join(" | ")}]`
 					: "")
 		)
+		// **The numbers are handed back** — a walk that owes an assertion about
+		// what this checkpoint drew (the ledger's right edge, say) judges the same
+		// measurement the file already keeps, never a probe of its own.
+		return m
 	}
 
 	for (const size of opts.sizes_parsed) {

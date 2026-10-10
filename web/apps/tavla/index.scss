@@ -1492,7 +1492,21 @@ textarea:focus {
 }
 
 // **The ledger** — her work in her own order, under the strip that opened it.
+//
+// **`border-box`, so the ledger's own air is spent inside the row that holds
+// it** (the owner's report, 2026-10-09: *in a chat on a narrow screen, expanding
+// the reasoning makes the reasoning block overflow to the right instead of
+// wrapping inside the pane*). The head row above places it `flex: 1 0 100%`,
+// and a flex basis sizes the box itself: under content-box the `0.75rem` sides
+// land *outside* the row, 1.5rem wider than it — the box's right edge 402.8
+// against a 390px pane at 390x844, against 377.3 with this rule. **This sheet
+// carries no border-box of its own**: the shell's `@styles/index.css` supplies
+// one (which is why the number the harness writes today already reads 377.3,
+// inside), while the island's own page links only `water.css` — this rule is
+// the ledger's own guarantee on either page, and `tavla.mjs::ledger_fits`
+// measures its right edge against the `.chat-area` pane's wherever it is drawn.
 .ledger {
+	box-sizing: border-box;
 	display: flex;
 	flex-direction: column;
 	gap: 0.35rem;

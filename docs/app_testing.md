@@ -84,7 +84,12 @@ measurements are the record. The tavla flows' `drop-middle` checkpoint
 (`tavla.mjs`) is the exception: a Delete through the UI must leave the dropped
 message gone, the messages after it under the node keys they had, no message
 POST or chat completion behind it and no element re-mounted — or the run
-fails, naming which half broke. From the repo root:
+fails, naming which half broke. `tavla-chat`'s opened ledger is the second
+(the walk's own `ledger_fits`): at every size that draws it, her `.ledger` and
+the `<pre>` of her thinking must end inside the `.chat-area` pane — a box that
+runs past it fails the run by name (the owner's report, 2026-10-09: *in a chat
+on a narrow screen, expanding the reasoning makes the reasoning block overflow
+to the right instead of wrapping inside the pane*). From the repo root:
 
     node web/e2e/pixels/shoot.mjs
 

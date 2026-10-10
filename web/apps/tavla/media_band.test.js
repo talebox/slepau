@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 
 import {
 	ANIMATED,
+	album_ids,
 	animates,
 	band_of,
 	card_line,
@@ -158,13 +159,38 @@ test("four tiles are a collage; the fifth is a +N", () => {
 	const plan = collage_of(tiles)
 	assert.equal(plan.top, tiles[0])
 	assert.deepEqual(plan.rest, tiles.slice(1, 4))
+	assert.equal(plan.hidden, tiles[4], "the first of what the +N stands for")
 	assert.equal(plan.more, 3, "three over the four shown")
 
 	assert.equal(collage_of([]).top, undefined)
+	assert.equal(collage_of([]).hidden, undefined)
 	assert.equal(collage_of([tiles[0]]).rest.length, 0)
 	assert.equal(collage_of([tiles[0]]).more, 0)
 	assert.equal(collage_of(tiles.slice(0, 4)).more, 0)
+	assert.equal(collage_of(tiles.slice(0, 4)).hidden, undefined, "nothing is hidden at four")
 	assert.equal(collage_of(tiles.slice(0, 5)).more, 1)
+})
+
+// ── the album the band declares ─────────────────────────────────────
+// The collage is a *view* of an album; `MediaBand.svelte` names the album
+// itself on its container so a tap whose walk reads the DOM can still reach
+// the pictures the `+N` hides (`lib/open_pictures.js`, the owner's ask,
+// 2026-10-09: *I should be able to scroll through all of them, even if they're
+// hidden behind a +6*).
+test("a band declares its own album: the tiles' records, in order", () => {
+	assert.equal(album_ids([]), "")
+	assert.equal(album_ids([PIC, GIF, MOV]), `${PIC.id} ${GIF.id} ${MOV.id}`)
+
+	// Only records: a foreign hotlink and a chart the box rendered into
+	// `/tavla/charts/` are tiles no stage could open, so they are no part of the
+	// walk and none of the declaration either (`lib/media.js::record_id`).
+	assert.equal(
+		album_ids([PIC, { url: "https://example.com/cat.png" }, { url: "/tavla/charts/old.svg" }]),
+		PIC.id
+	)
+	// A tile is drawn with a *version* of the bytes; the record is what the
+	// declaration names, exactly as the walk reads it off an `<img>`.
+	assert.equal(album_ids([{ url: `${PIC.url}?type=image/webp&max=500_2` }]), PIC.id)
 })
 
 test("a card wears its family's icon and the facts the record answered", () => {

@@ -131,8 +131,10 @@ test("every message is tappable, and a call's pictures are not links", () => {
 	// record, and nothing else in a message is a second verb over a picture.
 	assert.match(action, /closest\("\.file"\)/)
 	// The album is the message's own pictures, in the order it draws them — the
-	// drawings among them, which say which record they are themselves.
-	assert.match(action, /querySelectorAll\("img, svg\[data-record\]"\)/)
+	// drawings among them, which say which record they are themselves, and a
+	// band's own declaration (`.media[data-album]`) expanded in place, so the
+	// pictures a `+N` hides are on the walk too (`open_pictures.test.js`).
+	assert.match(action, /querySelectorAll\("img, svg\[data-record\], \.media\[data-album\]"\)/)
 	assert.match(action, /record_id\(src_of\(el\)\)/)
 
 	// A call's picture: a button the action catches, not a new tab (the owner's

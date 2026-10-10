@@ -2,7 +2,7 @@
 
 > **Status: designed 2026-09-08; seams 1–4 built 2026-09-09, seam 5
 > (search's semantic rank) deliberately parked — swept 2026-09-26 at
-> `c79826f0`.** Parent: `docs/lanli.md` (the librarian, whose portable half
+> `c79826f0`.** Parent: `docs/lanli.md` (the library, whose portable half
 > this is). It settles two questions asked together: *which parts of lanli
 > generalize beyond the household*, and *how a binary can embed text the moment
 > it starts, no matter what or when it's launched*.
@@ -26,7 +26,9 @@ binary itself. lanli is its first consumer.
   opening a `Sidecar` *creates* the file and a read must never bring a file into
   being.
 - **Not a model server, and not a model client.** No whisper, no llama, no ONNX
-  runtime, no HTTP. The look, the listen and the judgment stay in lanli, behind
+  runtime, no HTTP. The look, the listen and the judgment stay in the
+  **library** (`slepau/lanli/`, the contracts), and the loop that runs them is
+  kurji's task — behind
   the household's own model rows (`common::models::ask`) — big, optional,
   allowed to be absent. smuni's one model is small enough to be *unconditional*,
   so it is compiled in.
@@ -38,7 +40,7 @@ binary itself. lanli is its first consumer.
 
 ## What moves — and what stays
 
-From `slepau/lanli/src/`, whole and with their tests: `rules.rs` (tiers 0–1:
+Out of the librarian's crate, whole and with their tests: `rules.rs` (tiers 0–1:
 kind, dates with provenance, the label rules, Hinnant civil-date math),
 `clusters.rs` (the near-dup ladder: Hamming over 64-bit dHash, stem
 normalization, cosine + union-find in a size band), `vectors.rs` (the f16 codec
@@ -47,10 +49,11 @@ model, output, tokens, when }`, `blake3(VERSION ‖ input)` keying, the
 standing-versions rule — an old answer is borrowed, never mixed — and named
 refusals with a TTL vs final).
 
-What stays in lanli, because it *is* the household: `sweep`, `groups`,
-`arrivals`, `told`, `resolve`, `search`, `pass` (the budgets and the HTTP
-halves), `profile`/`rhythm`, and every prompt contract — those key their caches
-through smuni's judgment module, nothing more.
+What stays in the library, because it *is* the household: `groups`,
+`arrivals`, `told`, `resolve`, `search`, `profile`/`rhythm`, the store's tables
+and walks, and every prompt contract — those key their caches through smuni's
+judgment module, nothing more. The loop that drives them (`sweep`, `pass`, the
+budgets and the HTTP halves) is kurji's task (`slepau/kurji/src/derive/`).
 
 ## The embedder — Model2Vec, vendored
 
@@ -150,7 +153,7 @@ sidecar-key discipline demands (`near::SIDECAR` is the model half plus
 new key while the old sidecar file stops being read. Nothing is ever invalidated
 by time. `IDENTITY` is frozen.
 
-## What wakes in lanli
+## What wakes in the library
 
 Tier 3 was parked ("no embeddings yet") because embeddings depended on a
 household box serving `/v1/embeddings`. The built-in embedder ends the
@@ -195,7 +198,7 @@ the visible error. Search's shape does not change: the door already said "tier
    module was extracted new, and lanli's imports updated at every call site, no
    re-export shim. Two things stayed behind deliberately: the sidecar key's own
    version (`near::RECIPE_VERSION`) and the lease's content+cap skip
-   (`pass::LEASE_TOO_BIG`). Zero behavior change — every byte of every cache key
+   (`derive::pass::LEASE_TOO_BIG`). Zero behavior change — every byte of every cache key
    is what it was.
 2. **The tokenizer — built 2026-09-09.** `smuni/src/tokenizer.rs` over
    `smuni/src/unicode.rs`'s generated tables. Gate: the 57 goldens and the
@@ -205,9 +208,9 @@ the visible error. Search's shape does not change: the door already said "tier
    conversion example reproduces all three committed artifacts byte for byte.
    Gate: cosine ≥ 0.999 on all 57, and a build with the network cable pulled
    embeds on first launch.
-4. **Tier 3 wakes — built 2026-09-09.** lanli's pass embeds its text evidence
+4. **Tier 3 wakes — built 2026-09-09.** the loop embeds its text evidence
    with the built-in model on every box, no door, no budget, no configuration
-   (`lanli::pass::embed_pass`): **33,498 recipes a second** in release, so a
+   (`kurji::derive::pass::embed_pass`): **33,498 recipes a second** in release, so a
    50,000-record library is 1.5 seconds of one core — a budget would buy nothing
    while costing a record `near` then cannot find. Vectors land in a
    `potion-base-8M-f16+r1` sidecar keyed by model **and recipe**, with a blake3
@@ -230,7 +233,7 @@ the visible error. Search's shape does not change: the door already said "tier
    sidecar. Built 2026-09-23, and it is **not** the unparking: kurji's view editor
    draws a word's correlation itself — the Words strip's `bar` mode is a `near`
    word clause whose `threshold` is a draggable cut
-   (`web/apps/kurji/correlation.js`), one `/lanli/members` ask at `threshold: 0`.
+   (`web/apps/kurji/correlation.js`), one `/kurji/members` ask at `threshold: 0`.
    `search.rs` still has no semantic term and the candidate widening does not
    exist.
 

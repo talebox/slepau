@@ -330,7 +330,7 @@ request/response shapes.
 **The cost under the card is paid** (2026-09-26). The ingest lane no longer
 asks the room for a snapshot: `ingest/blobs` asks the runs door, and
 `ingest/tree`, the naming leg, refreshes the facts alone — no places walk, no
-`/lanli/marks` — because naming a record is the only thing an ingest does that
+`/kurji/marks` — because naming a record is the only thing an ingest does that
 the room can see.
 
 - **The door.** `GET {prefix}/ingest/runs` (both spellings, `short_timeout`,
@@ -379,7 +379,7 @@ causes and which walks each ask takes, the runs door's one `owned()` walk, and
 checks still owed:
 
 - The same 5k ingest against a real box, before/after: requests and bytes per
-  ingest with the room open, `facts/mine` page count, `/lanli/marks` count
+  ingest with the room open, `facts/mine` page count, `/kurji/marks` count
   (zero off the lane now), places pages (zero), and whether the card's count
   still moves legibly — it should step per batch, not flicker.
 - The drop's fire-and-forget end call against a real door (`media.ts` is a

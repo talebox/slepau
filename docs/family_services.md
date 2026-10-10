@@ -460,11 +460,14 @@ different bases pick one deterministic winner and name the loser; a
 re-push of the standing bundle is `Unchanged`. No matrix cell: two
 registers. **Retires:** nothing with a pen; the savefile ladder.
 
-## lanli — told is a register, meaning is a cache
+## the library — told is a register, meaning is derived columns
 
 **Vocabulary.** `FactSet { b3, facts }` (the deterministic tier's row),
 `JudgmentCached { key, judgment }`, `ToldSet { told }` / `ToldUnset { id }`,
-`ProfileSet { key, note }`. Authors: the sweep is the box's (its own
+`ProfileSet { key, note }`. The lane answers under `lanli::SERVICE`'s name, but
+the store and the intake are kurji's now: `<home>/library.spine.redb`, opened
+at kurji's boot (`slepau/kurji/src/serve.rs`), carrying the same table shape
+(`LanliSchema`). Authors: the loop is the box's (its own
 derivation, box-key proof); told and profiles are people's (session and
 envelope proof). `op_id`/counter ride every fact; a judgment key already
 names the input, so a re-judgment of an unchanged input is one fact.
@@ -475,10 +478,10 @@ deterministically by counter — **except that an answer always outranks a
 refusal**: answers race answers and refusals race refusals, so a box that
 couldn't ask can never overwrite another box's description), told/profile per
 their own ids.
-`ToldUnset` is a tombstone (the author's `DELETE /told/{id}`); a later
+`ToldUnset` is a tombstone (the author's `DELETE /kurji/told/{id}`); a later
 `ToldSet` under the same id revives. Vectors are **never facts**: f16
 sidecars are derived, stay where the bytes are, and a replica re-embeds
-or reads numbers; leases are runtime state. No `blobs` policy: lanli
+or reads numbers; leases are runtime state. No `blobs` policy: the library
 places no bytes.
 
 **Materialize. Migrate.** A spine in the home carrying the same
@@ -486,7 +489,9 @@ table shape (`LanliSchema`), one transaction per materialize; the index
 and facets rebuild from the rows as they already do. A `JudgmentCached`
 whose fact set has since moved is still a row — the cache is a cache.
 Format 7 is a pre-`family.md` spelling: the savefile is not read, and
-`.tmp/lanli` wiped. A re-sweep rebuilds facts and judgments for
+lanli's old `<home>/lanli.spine.redb` is not read, not fallen back to and not
+backfilled from — the clean cut stage 1 made; `.tmp/lanli` wiped. A re-sweep
+rebuilds facts and judgments for
 whatever bytes are in kurji; **told, answers and profiles are gone** with
 the old world — the one irrecoverable loss of this cut, and the
 clean-install rule owns it.

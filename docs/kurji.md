@@ -94,10 +94,12 @@ that hand out records do (D1):
   entry, or bytes they hold a record for (`attic.rs`,
   `listings_name_the_record_behind_the_bytes`).
 
-**The librarian is exempt, deliberately.** lanli's sweep authenticates as the
-service and needs every hash it can see — the hash is how it tells a file's
-spots from its record. It costs nothing: the blob door stays owners-only, and
-lanli reads what bytes are *called*, never the bytes.
+**The loop is exempt, deliberately.** It reads the tree in process
+(`slepau/kurji/src/derive/`, `DB::facts_page`, `Tree::readdir`) and needs every
+hash it can see — the hash is how it tells a file's spots from its record. It
+costs nothing: the blob door stays owners-only, and the loop reads what bytes
+are *called*, never the bytes. The service account that used to be handed that
+read (`lanli:read`, `librarian::is_librarian`) retired with the listener.
 
 **One residual, named.** The sliced door's resume state is keyed by hash alone
 (`ingest_<hex>.part`): somebody who knows the exact remaining bytes can finish
@@ -253,8 +255,8 @@ works** — every kind's negative told is legal, always, because a view the user
 can't take something out of is a view that lies — and **a refusal names the
 door that works**, never "unsupported filter": show that sentence as it is
 given. `POST /kurji/views/{id}/fence {in, out, unin, unout}` is the door: a
-drop-in runs the table per filter, writes the told it needs through lanli's
-`POST /correct` **as the person** (their own token, never kurji's service
+drop-in runs the table per filter, writes the told it needs through kurji's
+`POST /kurji/correct` **as the person** (their own token, never kurji's service
 identity), and only then joins `fence.in_`. The told is a fact of record
 *before* that commit, so the very next resolve already holds the file. A label
 rides across as a *label* (`POST /correct {b3s, text, label}`), not only as a
@@ -333,13 +335,14 @@ and a stale `at` is refused **whole** — one gesture is one plan. Gates:
 | `POST /kurji/views/counts` | retired 2026-09-26 (item 6) |
 
 **§Who resolves what.** Meaning filters — `label`, `person`, `event`, `text`,
-`shelf`, `near` — are **resolved by lanli** and come back as ids scoped to the
-asker; kurji intersects/unions per the group and applies the fence. `kind`,
+`shelf`, `near` — are **resolved by the library's tables, in process**
+(`db::views::lanli_resolve` is a call into `lanli::db::DB`) and come back as
+ids scoped to the asker; kurji intersects/unions per the group and applies the
+fence. `kind`,
 date range, `arrival`, `batch` and `machine` are kurji's own, and
 `Filter::is_local` is a positive list: a filter this build can't read never
-falls through to lanli. Every meaning ask rides the asker's own auth cookie,
-forwarded verbatim — **Scoped to the asker's token, like `/search` and
-`/about`**.
+falls through. Each answer is **scoped to the asker's token**, like
+`/kurji/search` and `/kurji/about`.
 
 **What must not happen.** A view that cannot resolve its meaning half says so
 — `count: null`, never 0, `complete: false` with the reason — **never a
@@ -408,8 +411,8 @@ interrupts, never counts at anyone. There is no separate review room. `GET
 /kurji/views/{id}/edge` answers `{in, close, near, reason}` (`DB::view_edge`).
 **One band out, per filter kind:** a date range's is real days past either
 bound (a week), purely local; a label, event or person's is a plain text hit
-on the same word through lanli's weaker `Text` filter (one extra `ask_lanli`
-call, no new door); kind, arrival and batch carry none — a file either is a
+on the same word through the library's weaker `Text` filter (one extra
+in-process walk, no new door); kind, arrival and batch carry none — a file either is a
 photo or it isn't; free text has none beyond itself. `/edge` is REST and the
 mount never dials it: a view's `.status` file carries the other half — how
 many are in, and, when the answer came back short or unranked, why — so a
@@ -511,7 +514,7 @@ render keeps everything, and the *reader's* floor decides: **certain · likely
 Absent means `likely`, exactly today's gate; two things that must both hold
 are worth the weaker of them: min of max. Events and parts' labels, once filed
 with **no confidence check at all**, now obey it. And **Per-record *strength*
-is still never invented** — it is read, not derived: `GET /lanli/marks` ships
+is still never invented** — it is read, not derived: `GET /kurji/marks` ships
 the librarian's own scores to the room (`docs/room.md` §2), floored exactly
 where the server floors them; no such number rides a paged answer.
 
@@ -523,8 +526,9 @@ min-of-max and this field touches none of it, and with nothing to be close to
 the mode is disabled rather than silently equal to `newest`.
 
 **10. "Like this".** `Filter::Near { seed, threshold }` — seed an item, a
-word, or a whole place — resolves through lanli's scored `POST /members`; the
-answer carries `near_capped` beside the sets, true when the librarian's
+word, or a whole place — resolves through the library's scored members walk
+(`POST /kurji/members` is the door); the
+answer carries `near_capped` beside the sets, true when the
 per-request scan cap cut the walk (kurji reads the ids and drops the flag
 today); a word is **embedded, never looked up**. One number cannot serve all
 three seeds, so the default follows the seed kind and `threshold` overrides; a
@@ -544,22 +548,21 @@ Membership is `resolve::gate_scores` (min of max), rank is
 `resolve::rank_scores` (the weighted mean) — two named functions with a test
 that makes them disagree about who comes second; same inputs, two reducers,
 and only the rank may move the grid — a literal hit is a floor, never a clamp.
-`POST /closest` loosens every clause to the widest detent and answers a
+`DB::closest` loosens every clause to the widest detent and answers a
 **union rank, never a gate** — the floor is coarse recall and the rank is the
 real answer (*guitar* needs above 0.170, *grandma* at or below 0.131).
-`Order::Closest` gets its number from `POST /lanli/closest` — answered
-`{closest, near_capped}`, a true flag meaning the rank is over what the cap
-reached (kurji applies the rank and drops the flag) — asked once per page with
-no lock held and applied as a **stable** sort over the membership already
+`Order::Closest` gets its number in process from `DB::closest` — `{closest,
+near_capped}`, a true flag meaning the rank is over what the cap reached —
+computed once per page with no lock held and applied as a **stable** sort over the membership already
 decided: a member lanli says nothing about is *unranked, not last*,
-and with nothing to be close to, or no librarian, the page falls back to
+and with nothing to be close to, or no vector to rank by, the page falls back to
 newest **and says so in the answer**. `/members` answers an empty set both for
 "nothing is like this" and for "I never found the thing you pointed at": a
 seed naming a file this box doesn't have is `complete: false` with a reason,
 never a zero.
 
 **The correlation slider's ground (2026-09-22 recon, used 2026-09-23).** A
-`near` word clause already is a per-word score list: one `POST /lanli/members`
+`near` word clause already is a per-word score list: one `POST /kurji/members`
 with a word seed answers `[[media id, cosine], …]` for the asker
 (`snapshot.js`'s `lanli_clause`). The island asks `near` at `threshold: 0` —
 the widest cut — so the view editor's Words strip slides the cut locally with
@@ -571,8 +574,8 @@ that names the family and the missing.
 ## What lanli is, under this design
 
 lanli's engine survives whole — the floor, groups by provenance, evidence, one
-judgment per group, told, the scoping invariant, every budget and cache rule
-(`docs/lanli.md`). What changes is where its output lands: **lanli writes
+judgment per group, told, the scoping invariant, every cache rule
+(`docs/lanli.md`) — and kurji's loop runs it. What changes is where its output lands: **lanli writes
 placards, not shelves** — the division that keeps lanli a placard-writer. Its
 meaning — kinds, dates, people, events, labels, captions, transcripts,
 `when_guess` bands — becomes the vocabulary kurji's views filter by. The
@@ -590,8 +593,8 @@ librarian still never asks, never moves, never notifies; now it also never
   (`judge::canonical_input`'s `told:`).
 - **The person profile.** Told facts about the *person* — how they want things
   filed, named, dated — brief every judgment, and tavla reads the same profile
-  into its context; lanli owns it (told data: non-regenerable, savefile-whole,
-  author-deletable), tavla consumes. `POST /profile {text}` / `GET /profile` /
+  into its context; the register is kurji's now (told data: non-regenerable, a
+  row in the library store, author-deletable), tavla consumes. `POST /profile {text}` / `GET /profile` /
   `DELETE /profile/{id}` (`lanli/src/profile.rs`, `ProfileNote`).
   `judge::canonical_input` carries a `profile:` line per distinct thing an
   owner has said, newest first, capped like `told:` — evidence, never an
@@ -608,7 +611,7 @@ librarian still never asks, never moves, never notifies; now it also never
 
 `dacru watch ~` makes the corpus a living thing, and two guards keep it from
 flooding meaning-spend (dacru's skip ladder already guards the byte-spend at
-the door), both in `slepau/lanli/src/pass.rs`:
+the door), both in the loop (`slepau/kurji/src/derive/pass.rs`, `sweep.rs`):
 
 - **Evidence waits for stillness.** Every save is a new blake3; no look, read
   or listen is spent on a hash younger than `SETTLE_SECS` — one knob, shared
@@ -626,9 +629,9 @@ the door), both in `slepau/lanli/src/pass.rs`:
   midnight UTC — runtime-only, like `Patience`: a restart forgets today's
   count.
 
-Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
-`pass::tests::a_group_with_one_young_member_waits_to_be_judged`,
-`pass::tests::a_churny_group_queues_behind_a_quiet_one_even_though_it_would_win_on_size`.
+Gates: `derive::pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
+`derive::pass::tests::a_group_with_one_young_member_waits_to_be_judged`,
+`derive::pass::tests::a_churny_group_queues_behind_a_quiet_one_even_though_it_would_win_on_size`.
 
 ## Seams — each pays alone
 
@@ -659,9 +662,9 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
    honesty line. `DB::resolve_view` answers `DB::resolve_membership` minus
    `fence.out`, so a mount and a web listing can never disagree;
    `DB::fence_plan`/`DB::fence_commit` are the verbs (`DB::fence_view` the
-   wrapper), `DB::view_edge` the honesty line. Every meaning filter is asked
-   of lanli *before* a DB lock is taken and over an async client
-   (`views::lanli_resolve`), and a drop-in's told is said between plan and
+   wrapper), `DB::view_edge` the honesty line. Every meaning filter is resolved
+   in process *before* a DB lock is taken
+   (`views::lanli_resolve`, a call into `lanli::db::DB`), and a drop-in's told is said between plan and
    commit with no lock held. Gates:
    `a_drag_out_always_works_and_survives_a_resweep`,
    `an_undated_drop_into_a_date_range_view_refuses_politely`. Rebuilt per S2,
@@ -703,7 +706,7 @@ Gates: `pass::tests::a_look_waits_for_a_young_mtime_to_settle`,
    `profile::tests::the_device_profile_names_the_machine_with_tax_stuff_scoped_to_its_owner`
    — a machine's judgment mentioning tax paperwork answers for its owner and
    nobody else; tavla's own reading of the door is agent D2's seam.
-7. **Watch discipline.** `SETTLE_SECS` on evidence (`pass::settled`, gated on
+7. **Watch discipline.** `SETTLE_SECS` on evidence (`derive::pass::settled`, gated on
    `Facts::mtime` not `created`) and churn-last ordering
    (`DB::mark_churn`/`churn_of`, `slepau/lanli/src/db/grouping.rs`); the gates
    are named under "The watched home".
@@ -886,17 +889,20 @@ measured, 300 cold `max=125` rungs asked six ways: first-ask p50 1929 ms → 1
 ms.
 
 **A refusal is a fact, and the asks pace themselves (2026-09-21/22).** The
-lightbox asked `GET /lanli/about` twice per item a `→` opened, and a few
+lightbox asked `GET /kurji/about` twice per item a `→` opened, and a few
 seconds of walking emptied the door's shared bucket (one view per 5 s, burst
 30). Fixed by adopting the live view at the turn (`viewer.js`'s `Walker.turn`,
 `viewer.test.js`); then by making a refusal readable and contagious — `fetchE`
 keeps the response's status and the door's `retry-after`
-(`web/common/utils/network.ts`), and `web/apps/kurji/lanli.js` is the client's
-half of the bucket: a refusal closes it for exactly the wait the server named,
-one bucket is shared by every view of the service. The typed asks ride it too
-(`snapshot.js`'s `POST /lanli/members`, `anchors.js`'s `POST /lanli/colours`).
-A *missing* lanli is silence; a *refusing* one owes one quiet line where its
-words would have been — never a banner, never red.
+(`web/common/utils/network.ts`), and `web/apps/kurji/lanli.js` keeps this
+side's own politeness bucket now — kurji carries no per-IP governor — closing
+it for exactly the wait a refusal named, one bucket shared by every read of the
+library. The typed asks ride it too
+(`snapshot.js`'s `POST /kurji/members`, `anchors.js`'s `POST /kurji/colours`).
+A box with no mind bound (`models.*` unset) is *off*: the deterministic floor
+stands, its words are simply absent, and no refusal is owed. A bound mind that
+fails is *failed*: one quiet line where its words would have been — never a
+banner, never red.
 
 **The filing line (2026-09-22, the librarian audit's L1).** `Librarian: 532
 filed. Everything's searchable.` read the box's cumulative `facts` count, so

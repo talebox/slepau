@@ -1,37 +1,43 @@
-# lanli — the librarian
+# lanli — the library
 
-> **Status: seams 2, 3, 4, 7, 8 and 9 built 2026-09-08, seams 10 and 11 on
-> 2026-09-09; the render layer (seams 1, 5, 6) superseded the same day by
-> `docs/kurji.md` — swept 2026-09-26 at `c79826f0`.** The engine below (the
-> floor, groups, evidence, judgment, told, the budgets and caches) stands;
-> what changed is where its output lands: shelves as lanli-shaped
-> organization never ship — kurji's user-made views take that job — *lanli
-> writes placards, not shelves* — and the mount contract shrinks to four
-> doors. The judgment now describes (`describe_group`, seam 2), the inbox is
-> gone whole (seam 4: no `/proposals*`, no receipts, no cards tool), and
-> `told` gained structure (seam 3: `POST /correct`, `POST /resolve`, `b3s |
-> group` corrections — §Corrections). Read `docs/kurji.md` first for the
-> render layer, views, profiles and the watch discipline; read on here for
-> the engine. Code: `slepau/lanli/src/` plus `db/`; the floor rules, the
-> near-dup ladder, the vector sidecar and the judgment-cache discipline moved
-> out to `smuni/` (`docs/smuni.md`); port 4009, `node = true`, front-routed
-> (`config/routes.toml`); gated by `slepau/talebox/tests/it/`. Companions:
+> **Status: the library, 2026-10-10 — the listener is gone.** The store, the
+> read half and the loop are kurji's now (stages 1–3 of the change that
+> carried this record), and stage 4 rewrote it as the library's. The engine
+> below (the floor, groups, evidence, judgment, told, the keys) stands — it is
+> what this
+> crate is. What changed is what runs where: kurji owns the store
+> (`<home>/library.spine.redb`) and runs the loop as its own task
+> (`slepau/kurji/src/derive/`), and the read half answers from kurji's rows.
+> This crate is a **library**: no server, no client, no HTTP, no tokio, no
+> `async` in its `src/` at all; it takes X (bytes, a slice, words) and returns
+> Y, holds nothing, and `models.*` is the whole of the removability story.
+> The judgment describes (`describe_group`, seam 2), the inbox is gone whole
+> (seam 4: no `/proposals*`, no receipts, no cards tool), and `told` gained
+> structure (seam 3: `/correct`, `/resolve`, `b3s | group` corrections —
+> §Corrections). Read `docs/kurji.md` first for the render layer, views,
+> profiles and the watch discipline; read on here for the engine. Code:
+> `slepau/lanli/src/` plus `db/` (the contracts and the store's tables); the
+> floor rules, the near-dup ladder, the vector sidecar and the
+> judgment-cache discipline live in `smuni/` (`docs/smuni.md`); the loop and
+> the doors are `slepau/kurji/src/` (`derive/`, `read.rs`,
+> `library_ends.rs`); gated by `slepau/talebox/tests/it/`. Companions:
 > `docs/faces.md`, `docs/anchor.md`, `docs/dacru.md`, `docs/kurji.md`,
 > `docs/smuni.md`.
 
 The anchor plan (`docs/anchor.md`) ends with a corpus that is safe, deduped
-and mounted — and still a mess. lanli is the funnel's owner: the service that
-makes the library *feel* organized, on household hardware, zero landlord.
+and mounted — and still a mess. lanli is the funnel's owner: the library that
+makes the corpus *feel* organized, on household hardware, zero landlord.
 Parents: `docs/anchor.md`, `docs/talebox_plan.md` §lanli, `docs/dacru.md`.
 
 > **kurji states facts about bytes; lanli derives meaning from facts.** The
-> librarian never asks, never moves, never notifies. It maintains views.
+> library never asks, never moves, never notifies, and holds nothing: it
+> derives, and kurji remembers.
 
-kurji holds the bytes, so it reads them. lanli never holds a byte: it reads
-facts through views, gathers evidence, judges, and serves the result back as
-annotations. It has no door of its own — a quality of every other room, not a
-room. The one thing it holds that nobody can re-derive is what people *told*
-it.
+kurji holds the bytes, so it reads them. The library never holds a byte: it
+is handed bytes, a slice or words and returns the meaning derived from them.
+It has no door of its own — a quality of every other room, not a room. The
+one thing it derives that nobody can re-derive is a person's own word, and
+that word is a row kurji keeps.
 
 The two designs before this one left one lesson each: kinds are the wrong
 gate (**few gates about what is true, one good judgment with the whole
@@ -46,7 +52,7 @@ someone chose not to sort is homework wearing an inbox's clothes.
 1. **Annotate, never relocate.** Everything lanli produces is metadata; every
    organization a person sees is a *render* of metadata. `tree/` is one
    hundred percent human: read as the strongest signal, never written. No
-   `lanli:file` cap — the read-everything service holds no pen.
+   `lanli:file` cap — the library holds no pen.
 2. **Wrong is cheap by construction.** A bad judgment is a weird shelf, not a
    lost file; the next render fixes it, and a better model re-renders
    everything it ever judged. No undo story, no trust ramp — those solved
@@ -68,7 +74,7 @@ someone chose not to sort is homework wearing an inbox's clothes.
 - **Never writes.** Not the tree, not a date, not anyone's dataset. A
   correction that changes a fact is run by the *client as the person* — the
   page or dacru PATCHes kurji with the person's own token, provenance honest.
-  lanli only remembers the word.
+  The library only parses the word; kurji remembers it.
 - **Never invents a date.** A model's guess is a `when_guess` with a
   confidence, rendered as an approximate shelf, never written anywhere. Only
   a person's word, EXIF, or a name dates a thing.
@@ -77,9 +83,9 @@ someone chose not to sort is homework wearing an inbox's clothes.
   memories push.
 - **Never notifies.** At most one settle line per arrival, then silence — the
   librarian's row in `docs/notifications.md` is withdrawn.
-- **Not the inference gateway.** lanli sends its own requests to configured
-  URLs (the landlord clause: a per-household choice, watched through the vreji
-  meter).
+- **Not the inference gateway.** The library builds a request and never
+  sends one; kurji's loop dials the household's configured model rows (the
+  landlord clause: a per-household choice, watched through the vreji meter).
 
 **A lanli with no model configured is still useful**: the floor is
 deterministic, and the models are an enhancement layer, never load-bearing for
@@ -101,7 +107,7 @@ with no name and no place — crossing, and no view, count or page of kurji's
 holds it. The sweep reads kurji's own predicate
 (`slepau/kurji/src/db/mod.rs::Media::still_arriving`) and holds those
 records out of the shelves, so a media id never stands where a filename
-belongs.
+belongs. (The sweep is kurji's task now; the predicate is its own.)
 
 ### 2. Groups — the unit of judgment
 
@@ -213,7 +219,7 @@ asker's token can read, all the way down:
   listing holds.
 - **A cut is named `<stem>_<quint>`** off its own hash-smallest member, and the
   name is **not stable across sweeps**: a smaller hash arriving, leaving or
-  being renamed renames the facet. Accepted — clusters never ride the savefile
+  being renamed renames the facet. Accepted — clusters never ride the store
   and nothing persistent references a cluster name.
 - **A caption is lent downhill only, and only by a near-dup.** A representative
   lends its look to a member only where its owners cover the member's *and* its
@@ -221,11 +227,11 @@ asker's token can read, all the way down:
   the loan must not reach through it. The nearest eligible cut wins; refused,
   the member pays for its own look.
 - **A headline is what its own cells add up to**; **an arrival is your own
-  arrival** (`GET /arrivals` answers the asker's own chain); **an aggregate is
-  an answer like any other** (`GET /devices`' rhythm, `POST /colours`' hue). A
-  machine's *placard* is not scoped. **One named exception: `GET /stats` and
-  the socket's `status` are household-wide** — how much and how far, never
-  whose and never what.
+  arrival** (`GET /kurji/arrivals` answers the asker's own chain); **an
+  aggregate is an answer like any other** (`GET /kurji/devices`' rhythm,
+  `POST /kurji/colours`' hue). A machine's *placard* is not scoped. **One
+  named exception: `GET /kurji/librarian` and the socket's `status` are
+  household-wide** — how much and how far, never whose and never what.
 - **Every shelf explains itself**: a head carries `{what, why, confidence,
   judged}`. Leaves are contents, not entries; bytes come from kurji.
 
@@ -239,10 +245,11 @@ told: ToldId → { b3s | group, text?, date?, label?, person?,
                  event?, shelf?, hand?: path, by, when }
 ```
 
-- **Told** is the one dataset nobody can re-derive, sealed with the savefile
-  whole; scoped to what you own; `DELETE /told/{id}` (the author only) takes a
-  word back and the next render forgets it. `GET /told` with no `b3` answers
-  **your own words, newest first**; `GET /told?b3=` is the per-content lookup.
+- **Told** is the one dataset nobody can re-derive, a register in kurji's own
+  store; scoped to what you own; `DELETE /kurji/told/{id}` (the author only)
+  takes a word back and the next render forgets it. `GET /kurji/told` with no
+  `b3` answers **your own words, newest first**; `GET /kurji/told?b3=` is the
+  per-content lookup.
 - **A hand move is the strongest word**: a move into `tree/<path>` is
   remembered against the file's group as `filed by hand → <path>` and rides
   into the next judgment. The tree itself is the taxonomy.
@@ -250,19 +257,22 @@ told: ToldId → { b3s | group, text?, date?, label?, person?,
   graduation; old answer *texts* fold into told.
 - **Search** ranks over everything evidence and memory hold — name, caption,
   tags, seen text, told text, labels — scoped to the asker. A hit in what a
-  person said outranks a hit in a name. `GET /search?q=` and `GET /about?b3=`
+  person said outranks a hit in a name. `GET /kurji/search?q=` and
+  `GET /kurji/about?b3=`
   remain the escape hatch of last resort; the chrome's overlay asks this door
   first (`web/apps/kurji/store.js`).
 
 ## Corrections — every room, its own verbs
 
-**Built 2026-09-08 (seam 3).** `POST /correct`, the reader behind it (reused,
-not forked, from `/when`), `DELETE /told/{id}` taking a structured correction
-back whole, and `POST /resolve` — the door kurji's views ask meaning through —
-live in `slepau/lanli/src/`.
+**Built 2026-09-08 (seam 3).** `/correct`, the reader behind it (reused,
+not forked, from `/kurji/when`), `DELETE /kurji/told/{id}` taking a structured correction
+back whole, and `/resolve` — the door kurji's views ask meaning through — are
+kurji's doors now (`slepau/kurji/src/library_ends.rs`, `read.rs`); the reader,
+the parsers and the told table are the library's (`slepau/lanli/src/told.rs`,
+`resolve.rs`).
 
 ```
-POST /correct { b3s | group, text, label? }  → told with structure
+POST /kurji/correct { b3s | group, text, label? }  → told with structure
 ```
 
 `label` is the topic named outright by a caller that already knows it (kurji's
@@ -277,17 +287,18 @@ carries it. **And a word reaches the members its author owns** (Ruling 3 / S2):
 a pile belongs to everyone with a file in it, so a shared machine's directory
 holds housemates' content — a correction is a person's word about their own
 things, not a label stuck on the pile for the whole house. The same fence holds
-wherever the word is read back — `/about`, the facet leaf, `/resolve`,
-`/search`, the shelf walk, the evidence a vector composes from — so no two can
+wherever the word is read back — `/kurji/about`, the facet leaf, `/kurji/resolve`,
+`/kurji/search`, the shelf walk, the evidence a vector composes from — so no two can
 disagree; hashes named outright need no narrowing. The reply carries
 `members`: the b3s and media ids it covers right now. A date lands through
 kurji's `taken` door at told confidence, **run by the client as the person** —
-one PATCH per member — and lanli remembers the word, so `about()`'s `when_guess`
+one PATCH per member — and kurji remembers the word, so `about()`'s `when_guess`
 drops out before any sweep and comes back if the told is taken back. A `Told`
 has no field for a fact kurji owns (kind, arrival), by construction.
 
-`POST /resolve` answers a view's meaning filters — `label`, `person`, `event`,
-`text`, `shelf` — from the index and `told` alone, scoped like `/search`, never
+`/kurji/resolve` answers a view's meaning filters — `label`, `person`, `event`,
+`text`, `shelf` — from the index and `told` alone, scoped like `/kurji/search`,
+never
 a model call. Filters in one request AND together; an `any_of` group asks once
 per filter and unions. Answers media ids, matching kurji's `CursorQuery::ids`,
 plus `near_capped` — true when the request's near scan hit `NEAR_SCAN_CAP` and
@@ -298,9 +309,9 @@ Inspector's "Add a word" field posted `/told` for every sentence while a drop
 into a person or label view went through kurji's fence to `/correct` — one act,
 two kinds of memory. It now posts `/correct`, as the person, for the fields the
 sentence **plainly names** and only those the box already knows
-(`web/apps/kurji/tell.js` reads the vocabulary off `GET /lanli/marks`); the
+(`web/apps/kurji/tell.js` reads the vocabulary off `GET /kurji/marks`); the
 field says which of the two it will be before Send (`tell_hint`). A structured
-tell never calls the reader (`land_then_read`, `ends.rs`), so a word the box
+tell never calls the reader (`land_then_read`, `library_ends.rs`), so a word the box
 knows costs no model call.
 
 **In the island:** the shelf head's one field (a date, a place, a word), the
@@ -309,12 +320,15 @@ Inspector's tell field and the stage's date field. In the mount, superseded by
 render, and **the sorting table is superseded too** (2026-09-08): review lives
 in the view builder.
 
-## The wire — hearing, attention, settling
+## Where the loop runs
 
-lanli holds a websocket to kurji's `/stream` as a client (its service token),
-reacts to resource pings by re-requesting affected views, and runs a periodic
-sweep besides — chunk's reconciler shape: debounce a burst into one pass, retry
-on failure, let the sweep catch what a lagged subscription dropped.
+The loop is not here. It is **kurji's own task** (`slepau/kurji/src/derive/`):
+one round per wake, debounced, retried, cancellable at shutdown, weighed
+against conversions through `DB::derive_in_flight`, and `202`-shaped at
+`POST /kurji/derive`. There is no listener, no `/lanli/*` route and no
+`[slepau.lanli]` row: the sweep reads the store it lives in (`DB::facts_page`,
+`Tree::readdir`) and hands the bytes a contract needs to this crate in
+process (`derive::bytes::Store`).
 
 **Attention is the scheduler.** The nudge door (`nudge {path | b3}`,
 fire-and-forget) is the engine of the seamless feel: the kurji island nudges on
@@ -326,7 +340,7 @@ only moves their own place in a queue the box was going to spend anyway.
 
 **Settling.** While an arrival (a drop, an ingest run, a chain's day) still
 receives files the shelves sharpen quietly; when it settles — no new member for
-`SETTLE_SECS` — the arrival is *in*: `GET /arrivals` flips it and the home
+`SETTLE_SECS` — the arrival is *in*: `GET /kurji/arrivals` flips it and the home
 screen may say its one line. Every arrival buckets a second time by calendar
 day, so a batch reused forever gets one row per day it carried something.
 Gated on `Facts::mtime` instead of `created`, the same knob answers "is this
@@ -334,16 +348,16 @@ Gated on `Facts::mtime` instead of `created`, the same knob answers "is this
 under a running build spends nothing on a hash that keeps being rewritten.
 Churn queues last, never blocks (`docs/kurji.md`, "The watched home").
 
-**Honesty about pace.** `GET /arrivals` carries `reading: n_of_m` and the mount
+**Honesty about pace.** `GET /kurji/arrivals` carries `reading: n_of_m` and the mount
 renders one quiet line: "still reading — 34,102 of 48,213." **One word for the
 act: reading** — the kurji island's line speaks it aloud
-(`web/apps/kurji/librarian.js`), built on `GET /lanli/stats`.
+(`web/apps/kurji/librarian.js`), built on `GET /kurji/librarian`.
 
 ## People — pull-only, in the companion
 
 Faces keep their own doc (`docs/faces.md`) and their division of labor: **kurji
-detects and embeds** (the optional sidecar), **lanli clusters and remembers
-names** (clusters derived, names told). The cluster *card* never ships; naming
+detects and embeds** (the optional sidecar), **lanli clusters and names are told**
+(clusters derived, the names kurji's rows). The cluster *card* never ships; naming
 is a rename in the mount, a field on the shelf head, or an entry on the sorting
 table — whenever, or never. Off by default; on when the sidecar is present and
 the household turns it on; embeddings never leave the box; a face can be told
@@ -367,7 +381,8 @@ people:     PersonId  → { name, by, when, forgotten? }          (docs/faces.md
 vectors:    per model: flat f16 file, mmap'd; (BlobHash, n) → offset
 ```
 
-Persistence is the spine — redb (`lanli.spine.redb`; ~300k `facts` rows ≈ 40 MB,
+Persistence is kurji's spine — redb (`<home>/library.spine.redb`, opened by
+kurji at boot; ~300k `facts` rows ≈ 40 MB,
 settle under a second). `judgments` is the one table whose loss costs real
 recompute; `told`, `profile` and `people` the ones whose loss costs a person's
 words. Shelves are never stored — losing them costs one sweep.
@@ -375,8 +390,9 @@ words. Shelves are never stored — losing them costs one sweep.
 ## The models — one row each, by job
 
 A model is a row in the box's catalogue, and a job asks one through its
-**binding** (`common::models::ask`, `config/knobs.toml`); the librarian reads
-its four fresh every sweep and never dials an endpoint nobody picked.
+**binding** (`common::models::ask`, `config/knobs.toml`); kurji's loop reads
+its four fresh every round and never dials an endpoint nobody picked. The
+library builds the request and parses the reply; the call itself is the loop's.
 
 | job | binding | why |
 |---|---|---|
@@ -392,26 +408,32 @@ row nobody wrote, or one that can't do the job, and it is recorded under the
 binding's name (`knobs::record`) so the settings page says why beside the
 dropdown that caused it.
 
-## The shape
+## The shape — a crate, not a service
 
-A standard slepau: axum, `ends.rs`/`db/`/`socket.rs`, savefile via
-`common::init`, PASETO through the front door. Service account `lanli` holding
-`lanli:read` and nothing else — kurji serves its views read-only to it, and the
-pen stays with people. **The scoping invariant:** the index is built with the
-read-everything account; every answer is scoped at query time to what the
-asker's own token can read.
+`lanli` is a workspace library beside `smuni`, `notci`, `pool` and `client`:
+synchronous, holding nothing, fetching nothing. No server, no client, no HTTP
+and no tokio in its `src/`; it takes X (bytes, a slice, words) and returns Y,
+never a `b3`, never a fetch. It does not know kurji's doors, holds no token and
+scopes nothing by owner — the visibility rule lives where the bytes are, and
+kurji's views scope every answer to the asker's own token. What it carries: the
+prompt contracts (`look`, `hear`, `judge`) and the embedding side, the reply
+parsers and the refusal names, the cap→row resolution (`common::models::ask`),
+the judgment keys, and the store's own tables and walks (`db/`).
 
-Config (`config/lanli/`, `LANLI_*` in the one binary): the **models are not
-here** — which row answers which job is the keeper's Models list
-(`common::models::ask`: `models.quick`, `models.judge`, `models.hear`,
-`models.embed`), while the budgets and the plumbing still are:
-`LOOK_BUDGET`/`JUDGE_BUDGET`/`HEAR_BUDGET` (the librarian's own knobs living
-on as installer aliases), `LISTING_CAP` for the prompt's member listing,
-`NEAR_SCAN_CAP` for one `near` request's record budget (20 000 — the vector
-and literal walks share it), `GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains,
-`SETTLE_SECS` for arrivals, `FACES` (off | on) with `FACE_CLUSTER_COS` for
-people, `BLOB_MAX` for the byte lease. A `JUDGE_BUDGET` of zero is the
-household's word whole: the judge's box is never touched.
+**`models.*` is the switch.** Unset already means *no mind for this
+capability*; it is the whole of the removability story — the `lanli` cargo
+feature is gone with the router it gated.
+
+What is left of the environment is plumbing, read through `Conf`
+(`LANLI_<NAME>`, else `<NAME>`): `LISTING_CAP` for the prompt's member listing,
+`NEAR_SCAN_CAP` for one `near` request's record budget (20 000 — the vector and
+literal walks share it), `GROUP_GAP_SECS`/`SINGLE_GAP_SECS` for the chains,
+`SETTLE_SECS` for arrivals. The **budgets and cadence are kurji's settings**
+(`config/knobs.toml`'s "librarian" group: `kurji.looks_per_task`,
+`kurji.judgments_per_task`, `kurji.hearings_per_task`, `kurji.derive_secs`), and
+the per-call deadline is the loop's (`kurji::derive::pass::REQUEST_SECS`),
+because a door's own failures are the door owner's business. A budget of zero
+is the household's word whole: that job's box is never touched.
 
 ## Cost and scale — the honest table
 
@@ -429,14 +451,14 @@ property placement can never have.
 | # | status | what, and the witness |
 |---|---|---|
 | 1 | superseded 2026-09-08 | lanli-shaped shelf directories never render; a `shelf: system` group is invisible to `label`/`event` facets but never to `kind`/`date` or search. `GET /left` retired at 4 |
-| 2 | built 2026-09-08 | `describe_group` replaces the verdicts; `JUDGE_VERSION` bumped (old answers standing, since retired); the root-leave guard retired — `pass::a_system_shelf_covers_its_whole_subtree_with_nobody_asked` |
-| 3 | built 2026-09-08 | `/correct`, `/resolve`, `DELETE /told/{id}`; the reader reused (`ends::read_sentence`); structure added additively — `told::a_told_row_missing_one_field_still_reads` |
+| 2 | built 2026-09-08 | `describe_group` replaces the verdicts; `JUDGE_VERSION` bumped (old answers standing, since retired); the root-leave guard retired — `derive::pass::tests::a_system_shelf_covers_its_whole_subtree_with_nobody_asked` |
+| 3 | built 2026-09-08 | `/kurji/correct`, `/kurji/resolve`, `DELETE /kurji/told/{id}`; the reader reused (`library_ends::read_sentence`); structure added additively — `told::a_told_row_missing_one_field_still_reads` |
 | 4 | built 2026-09-08 | the inbox dies: no `/proposals*`, no receipts, no cards tool, no `lanli:file`; tavla's `review_filing` deleted; `docs/notifications.md` lost its librarian row |
 | 5, 6 | superseded 2026-09-08 | the sorting table and the mount's verb matrix — kurji's view builder and mount contract own them |
-| 7 | built 2026-09-08 | the settle line: `GET /arrivals` answers every arrival the asker owns any of, most recent day first, `{id, when, source, files, dated, reading, settled}` — `arrivals::tests::a_never_ending_ingest_gets_one_row_per_day_it_actually_carried_something` |
-| 8 | built 2026-09-08; loan direct 2026-09-25 | the Hamming rung (`clusters::HAMMING_BITS`, keyed per owner) joins the stem/cosine ladder in one union-find over kurji's `phash`; a cluster folds to one timeline row while every member keeps its `kind/…`, `dups/<cluster>/` and `/about?b3=` — `db::tests::a_chained_cut_lends_no_further_than_its_own_budget` |
+| 7 | built 2026-09-08 | the settle line: `GET /kurji/arrivals` answers every arrival the asker owns any of, most recent day first, `{id, when, source, files, dated, reading, settled}` — `arrivals::tests::a_never_ending_ingest_gets_one_row_per_day_it_actually_carried_something` |
+| 8 | built 2026-09-08; loan direct 2026-09-25 | the Hamming rung (`clusters::HAMMING_BITS`, keyed per owner) joins the stem/cosine ladder in one union-find over kurji's `phash`; a cluster folds to one timeline row while every member keeps its `kind/…`, `dups/<cluster>/` and `/kurji/about?b3=` — `db::tests::a_chained_cut_lends_no_further_than_its_own_budget` |
 | 9 | built 2026-09-08 | tavla's tools (`find_photos`, `about.rs`, `views.rs`) are plain GETs with the asker's own cookie, never tavla's identity — `tools::about::tests::a_second_member_sees_nothing_of_the_firsts` |
-| 10 | built 2026-09-09 | tier 3 wakes (`docs/smuni.md` seam 4): the librarian embeds on its own, on every box, no door and no budget; the byte lease answers to kurji alone — `the_built_in_model_needs_no_door` |
+| 10 | built 2026-09-09 | tier 3 wakes (`docs/smuni.md` seam 4): the loop embeds on its own, on every box, no door and no budget; the byte lease answers to kurji alone — `the_built_in_model_needs_no_door` |
 | 11 | built 2026-09-09 | `smuni::rules::DateSource` gained `Told`: precedence **told > EXIF > name > mtime**, `R_TOLD_DATE` |
 | 12 | open | people, pull-only: the sidecar and `faces` on kurji (ask #6), the cluster pass, `by-person/`, naming by rename or field |
 
@@ -444,7 +466,7 @@ Asks on other services: **kurji #3/#5/#7** landed (the converter's absolute
 output path; `phash` on the probe, a 64-bit dHash gated by `phash_read`; tree
 moves carrying the mover, scoped to household names that already own a record);
 **kurji #4** withdrawn; **kurji #6** the face sidecar, `faces` versioned by
-`FACE_MODEL`, the crop door; **dacru #1** landed (the ingest run id, the
+`FACE_MODEL`, the chip read in process; **dacru #1** landed (the ingest run id, the
 arrival's spine), **dacru #2–#4** the verb matrix, `.librarian`/status files,
 `user.talebox.*` xattrs; **web #1/#2** dropping a folder walks it
 (`webkitGetAsEntry`), the approximate band's visual language; **tavla #1**
@@ -461,20 +483,20 @@ the told table are pure and unit-testable in-crate; the door is gated by
 was deleted, and its ledger numbers (4.4–4.7, 4.9) are kept here, so a citation
 to them still resolves.
 
-**Why it exists.** Coverage is not the problem: `pass.rs` drives the real
-`pass_once` against a full in-process fake box, `sweep.rs` drives `sweep_once`
-against a fake kurji, smuni adds its goldens. The problem is **tuning**:
+**Why it exists.** Coverage is not the problem: `derive::pass` drives the real
+`pass_once` against a full in-process fake box, `derive::sweep` drives
+`sweep_once` against a fake store, smuni adds its goldens. The problem is **tuning**:
 `near.rs` carries the crate's only labelled fixture corpus and is the only place
 a threshold is defensible. `UP_DECAY`, `LABEL_CONFIDENCE`, `REJUDGE_GROWTH`,
 `HAMMING_BITS`, the six search weights, the group gaps, `PURITY_TEMP` and every
 budget are asserted *as mechanism*, never measured *as quality*; nothing says
-"these six files should group" or "this judgment should not fire". And there is
-no `test lanli` lane at all.
+"these six files should group" or "this judgment should not fire". And no lane
+runs it at all.
 
-**Two layers.** Layer 1 is `slepau/lanli/src/bench/mod.rs`, `#[cfg(test)]`,
-inside the crate — forced by privacy (`sweep_once`, `derive`, `walk_tree`,
-`fetch_facts`, `FactsRowIn`, `Spot`), so `cargo test -p lanli` stays the one
-command. Layer 2 is a `test lanli` lane running it `--nocapture`,
+**Two layers, and where they sit.** The loop is kurji's task, so the bench
+would be too: Layer 1 `#[cfg(test)]` inside `slepau/kurji/src/derive/` — forced
+by privacy (`pass_once`, `sweep_once`, `walk_tree`) — so `cargo test -p kurji`
+stays the one command. Layer 2 a `test kurji` lane running it `--nocapture`,
 `--test-threads 1` (the knobs are process-global).
 
 **Three seams it needs first**, each landing alone: `pub(crate)` on the sweep's
@@ -483,11 +505,10 @@ private surface; **an injectable clock** (lift `vreji::pulse::Clock`, an
 through `PassEnv` — `get_secs()` is bare `SystemTime::now()` and test-paused
 time moves `sleep_until`, not it, so ~40 % of the cells — TTLs, backoff, the
 churn rollover, multi-day arrivals — can only be approximated); and **a `Tuning`
-struct** for the `LANLI_*` knobs, defaulting to today's env resolution.
+struct** for the tuning constants, defaulting to today's env resolution.
 
-**The fixture** is `slepau/lanli/fixtures/corpus.json`, `include_str!`'d: the
-kurji side of the wire verbatim — `FactsRow`s plus a tree keyed by directory
-id. ~120 records, each slice aimed at a decision: a phone camera roll with
+**The fixture is owed:** a corpus of `FactsRow`s plus a tree keyed by directory
+id, `include_str!`'d. ~120 records, each slice aimed at a decision: a phone camera roll with
 bursts (`HAMMING_BITS`, the look-budget saving, folding); a WhatsApp dump
 (`R_WHATSAPP`, `NAME_DATE_*`, chain grouping); screenshots in two shapes (an
 **expected-red** cell for the known `rules.rs::screenshot` miss);
@@ -547,13 +568,13 @@ a committed baseline.
 - **4.7 — dead and vestigial things.** `FILTER_KINDS` is now the one table a kind
   is keyed off. What stands: five files cite a `CONTRACT-views.md` / "the phase 7
   brief" that are not in the tree.
-- **4.9 — no way to run the librarian from a script.** `docs/testing.md`'s layer
-  table has no lanli row and `commands` has no lanli lane; the librarian is the
-  only substantial service that cannot be exercised from a script.
+- **4.9 — no way to run the loop from a script.** `docs/testing.md`'s layer
+  table has no derive row and `commands` has no lane; the loop is the only
+  substantial job that cannot be exercised from a script.
 
 ## Open questions — parked, not lost
 
-- **N1 — the two services still disagree about a date, in the day alone.** Both
+- **N1 — the two sides still disagree about a date, in the day alone.** Both
   crates share `name_date_plausible` (1990-01-01 ..< 2050-01-01) and the name
   rung, but kurji's `db/probe.rs` `civil_secs` still takes day 31 in any month,
   so `2019-02-31.jpg` is undated by smuni and dated 2019-03-03 by kurji. Also
@@ -581,7 +602,8 @@ a committed baseline.
   *descriptions* is the only honest way to know a `JUDGE_VERSION` bump improved
   anything; it needs a real model and real money per run, and 1.0 must not gate
   on model quality.
-- **Quiet hours — post-1.0.** `JUDGE_BUDGET` caps count, not when. Watch
+- **Quiet hours — post-1.0.** `kurji.judgments_per_task` caps count, not when.
+  Watch
   discipline took the case that mattered: nothing is spent on a file still being
   written.
 - **Nudge from observation — a named refusal, for now.** Implicit nudging from

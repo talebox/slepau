@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { known_words, tell_body, tell_hint, is_structured } from "./tell.js"
 
-/** Mark words, the shape `snapshot.js` folds `/lanli/marks` into. */
+/** Mark words, the shape `snapshot.js` folds `/kurji/marks` into. */
 const marks = (pairs) =>
 	new Map(pairs.map(([kind, word]) => [`${kind}:${word}`, { kind, word, marks: new Map() }]))
 

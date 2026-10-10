@@ -301,7 +301,7 @@ test("inventory_line speaks the corpus's own words for kind and arrival", () => 
 	assert.equal(inventory_line(make_filter("arrival", "drop"), 9), "9 added by hand")
 })
 
-// `GET /lanli/vocabulary`'s own rows (`docs/kurji.md`, "Where views are
+// `GET /kurji/vocabulary`'s own rows (`docs/kurji.md`, "Where views are
 // born": "3 people named, 14 events guessed, 61 things that look like
 // invoices") are already `{filter, count}` — the exact shape
 // `inventory_line` renders, so the builder's wire is additive: no new
@@ -990,7 +990,7 @@ test("a date range's key carries the window and the clock", () => {
 
 // ── one key per question: the measured collisions (docs/room.md §3) ───────
 // Three independent key derivations used to read the same payload and
-// disagree: a chip key, the engine's question key, the `/lanli/members`
+// disagree: a chip key, the engine's question key, the `/kurji/members`
 // cache path. Each pair below shared one key on the unfixed source — so
 // one filter's answer could be handed to another — and each is a
 // red-before pin.

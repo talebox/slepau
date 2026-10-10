@@ -1,8 +1,13 @@
 /**
- * The librarian's door, from this side: what its refusal says, and the one
- * bucket every ask of it shares.
+ * The library's doors, from this side: what a refusal says, and the one
+ * bucket every ask of them shares.
  *
- * lanli answers one view per 5 s with a burst of 30 (`slepau/lanli/src/serve.rs`,
+ * **The reads are kurji's since `docs/lanli_plan.md` §5.2** — `/about`,
+ * `/members`, `/colours`, `/kurji/search`, `/kurji/vocabulary`, the marks —
+ * and kurji carries no per-IP governor of its own, so the bucket below is
+ * this side's own politeness for them. The numbers are lanli's, still
+ * true of the doors that stayed: lanli answers one view per 5 s with a
+ * burst of 30 (`slepau/lanli/src/serve.rs`,
  * the relaxed tier; `RATE_LIMIT_FACTOR` scales both) — and **every** view of
  * the service draws on that one per-IP bucket: `/about` from a walk,
  * `/members` from a typed word, `/colours` from the rail's tones, `/stats`
@@ -10,9 +15,9 @@
  * asking into an empty bucket is how a few presses of → became 240 asks
  * with 122 refusals (nginx log, 2026-09-21), and how the poll behind the
  * busy line alone could empty the bucket a walk needed. The typed asks
- * were the last hole (log, 2026-09-22): nine `/lanli/members` asks in
+ * were the last hole (log, 2026-09-22): nine `/kurji/members` asks in
  * four seconds while typing, the ninth refused, then the lightbox's
- * `/lanli/about` refused eight seconds later.
+ * `/kurji/about` refused eight seconds later.
  *
  * tower_governor's 429 carries the door's own number, in seconds
  * (`retry-after` and `x-ratelimit-after`), so that is the wait this side

@@ -1,13 +1,13 @@
 //! The facet view client (docs/anchor.md M4, "the mount") — how a mount
-//! renders lanli's derived rooms (`by-date/`, `by-kind/`, `dups/`)
-//! without lanli ever being required.
+//! renders the library's derived rooms (`by-date/`, `by-kind/`, `dups/`)
+//! without the librarian ever being required.
 //!
-//! lanli serves its views over its socket (`/lanli/stream`), not HTTP
+//! kurji serves its views over its socket (`/kurji/stream`), not HTTP
 //! GETs, so this client is one-shot request/reply over that socket:
 //! connect, ask one resource, take the answer, hang up. A listing is
 //! regenerable and cached briefly by the caller, so a connection per
-//! fetch is honest at household scale. The shapes are lanli's
-//! (`slepau/lanli/src/socket.rs`):
+//! fetch is honest at household scale. The shapes are kurji's
+//! (`slepau/kurji/src/socket.rs`):
 //!
 //! - `facets` → `[ { facet, count } ]` — which rooms exist at all.
 //! - `facets/<path>` → `{ dirs: [ { name, count } ], files: [ { name,
@@ -17,11 +17,12 @@
 
 use serde::Deserialize;
 
-/// Where lanli's stream is on a monolithic node, like [`crate::hosts`]'s
-/// doors.
-pub const STREAM: &str = "/lanli/stream";
+/// Where kurji's stream is on a monolithic node, like [`crate::hosts`]'s
+/// doors. The two facet resources (`facets`, `facets/<path>`) moved here
+/// with the read path (`docs/lanli_plan.md` §5.2).
+pub const STREAM: &str = "/kurji/stream";
 
-/// One facet lanli holds for the asker, and how much of it.
+/// One facet the library holds for the asker, and how much of it.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct Facet {
 	pub facet: String,
@@ -52,7 +53,7 @@ pub struct Leaf {
 	pub mtime: u64,
 }
 
-/// One view: the next level of directories, or the leaves — lanli never
+/// One view: the next level of directories, or the leaves — kurji never
 /// answers both, but the shape doesn't insist.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct View {

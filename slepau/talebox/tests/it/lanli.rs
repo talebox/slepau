@@ -1147,15 +1147,14 @@ fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
 /// **The new join** (`docs/kurji.md`: "lanli writes the placards; the
 /// user's hands do all the placing" — and the placard still has to
 /// *reach* a view somehow): a label a person told through `POST
-/// /lanli/correct` resolves through `POST /lanli/resolve` into a real
-/// kurji view's own membership (`GET /kurji/views/{id}`, kurji's
-/// `Filter::Label` — the one meaning quartet member every other filter
-/// in `docs/kurji.md`'s table is `is_local` and never dials lanli at
-/// all). Media needs its own `LANLI_SOCKET` for this — the box carries
-/// it exactly the way `mount_facets.rs`'s rooms already prove works —
-/// and no model call rides the path once the correction landed: `POST
-/// /resolve` and `resolve_membership` both answer off the index and
-/// `told` alone.
+/// /lanli/correct` resolves into a real kurji view's own membership
+/// (`GET /kurji/views/{id}`, kurji's `Filter::Label`) — **in-process,
+/// since `docs/lanli_plan.md` §5.2**, not through `POST /lanli/resolve`
+/// as it once did. Media needs its own `LANLI_SOCKET` only for the
+/// `/lanli/correct` that writes the placard — the box carries it exactly
+/// the way `mount_facets.rs`'s rooms already prove works — and no model
+/// call rides the path once the correction landed: kurji answers off the
+/// index and `told` alone.
 ///
 /// This cell was written red and left red on purpose: the first time a
 /// meaning filter actually reached lanli over the wire, `GET
@@ -1479,4 +1478,260 @@ fn the_store_answers_with_the_mind_unreachable() {
 	assert_eq!(status, 404, "a b3 this box never derived");
 	let (status, _) = request(box_.ports.kurji, "GET", "/about", None, Some(&cookie));
 	assert_eq!(status, 404, "an ask with no b3 at all");
+}
+
+// ── stage 2's witness: the read half answers with lanli gone ────────────
+
+/// **Stage 2's witness** (`docs/lanli_plan.md` §5.2): *meaning filters,
+/// search and the neighbours answer from kurji's rows, with no lanli
+/// listening.*
+///
+/// A real box is booted knowing a lanli's address (`LANLI_SOCKET`, the
+/// front door's own route) and a real librarian runs the pipeline once —
+/// the look, the embeddings, the register — so kurji's store holds the
+/// facts. Then the librarian is **killed**: its socket refuses a knock.
+/// Every question after that is asked of kurji, and every one is answered
+/// out of its own rows:
+///
+/// - a **meaning filter** (`Filter::Label`, the member of the meaning
+///   quartet a view's membership can carry) resolves through `GET
+///   /kurji/views/{id}` — one query, no hop;
+/// - **search** answers in the model's words and the person's own;
+/// - the **neighbours** answer: a `near` clause resolves off the vector
+///   sidecar the sweep filled, through `POST /kurji/resolve`.
+///
+/// A hop on the read path cannot satisfy this: with the librarian dead the
+/// old ask is honestly absent, the view's `count` comes back `null`, and
+/// search and near answer nothing at all.
+#[test]
+fn the_read_half_answers_with_lanli_gone() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	// The look, the judgment and the embeddings, one stub; the reader
+	// behind `/correct` a second, because handing a `place` back is the
+	// label the view's question names.
+	let (_stub, upstream) = stub_upstream(&rt);
+	let place = stub_when_place_upstream(&rt);
+
+	let lanli_port = node::free_port();
+	let box_ = Spawn::new("lanli", "reads")
+		.env("LANLI_SOCKET", format!("127.0.0.1:{lanli_port}"))
+		.start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "reads_home");
+	let home = scratch.join("librarian");
+	// **One folder the two processes must agree on.** A real box has one
+	// home, so kurji and lanli both see `<home>/cache/lanli` and the vector
+	// sidecar is read where it is written. This suite gives the librarian
+	// its own home for isolation (`docs/lanli_plan.md` §3: the artifact
+	// files follow the rows in stage 3), so link the one folder the reads
+	// need into the box's cache — exactly the production layout, for the
+	// one path that matters here.
+	fs::create_dir_all(home.join("cache")).unwrap();
+	fs::create_dir_all(box_.dir.join("cache/lanli")).unwrap();
+	std::os::unix::fs::symlink(box_.dir.join("cache/lanli"), home.join("cache/lanli"))
+		.expect("the vector sidecar's folder, shared as a real box's home shares it");
+	node::models(&home, &[
+		("models.quick", "household-small", &upstream),
+		("models.embed", "household-embed", &upstream),
+		("models.judge", "household-big", &place),
+	]);
+	let mut librarian = lanli_at(&box_, &home, lanli_port, &[("LANLI_SETTLE_SECS", "0".into())]);
+
+	// One real picture, ingested exactly as a human would
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	put(&root, "photos/one.png", PIXEL);
+	let b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The look lands **on kurji's own rows** — the derived columns are
+	// stage 1's store, read back at kurji's own door
+	let media_id = poll(SETTLE, Duration::from_millis(500), || {
+		let (status, text) = request(
+			box_.ports.kurji,
+			"GET",
+			&format!("/about?b3={b3}"),
+			None,
+			Some(&cookie),
+		);
+		let about = node::json(&text);
+		(status == 200 && about["caption"] == json!(CAPTION))
+			.then(|| about["media"].as_str().unwrap_or_default().to_string())
+	});
+	let Some(media_id) = media_id else {
+		panic!(
+			"the look never reached kurji's rows.\n— lanli said —\n{}",
+			librarian.out.mlock()
+		);
+	};
+
+	// The person's own words, at **kurji's** own door — the register stage
+	// 1 moved here
+	let said = "grandma's lake trip, the summer we all went";
+	let (code, told) = request(
+		box_.ports.kurji,
+		"POST",
+		"/told",
+		Some(&json!({ "b3s": [b3], "text": said }).to_string()),
+		Some(&cookie),
+	);
+	assert_eq!(code, 200, "{told}");
+
+	// A label the view's question will name — told through the librarian's
+	// own correction door while it still runs (the reader is its job)
+	let (code, corrected) = door(
+		&librarian,
+		"POST",
+		"/correct",
+		Some(&json!({ "b3s": [b3], "text": "put it in wedding" }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "{corrected}");
+	assert_eq!(corrected["label"], json!("wedding"), "{corrected}");
+
+	// A real kurji view whose membership is a meaning filter
+	let (status, created) = request(
+		box_.ports.kurji,
+		"POST",
+		"/views",
+		Some(
+			&json!({
+				"name": "wedding photos",
+				"membership": {
+					"all_of": [{ "type": "label", "value": "wedding" }],
+					"any_of": [], "none_of": [], "folders": [],
+				},
+				"layout": { "shape": "flat", "name": "given" },
+			})
+			.to_string(),
+		),
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "the view is created: {created}");
+	let view_id = node::json(&created)["id"].as_str().unwrap().to_string();
+
+	// The neighbours must have a vector to answer from, so let the sweep
+	// fill the sidecar *before* the mind is killed — an eventually of the
+	// loop (stage 3), never of the read
+	let near_ask = format!(
+		"{{\"filters\":[{{\"near\":{{\"seed\":{{\"type\":\"item\",\"value\":\"{media_id}\"}}}}}}]}}"
+	);
+	let embedded = poll(SETTLE, Duration::from_millis(500), || {
+		let (status, ids) = request(
+			box_.ports.kurji,
+			"POST",
+			"/resolve",
+			Some(&near_ask),
+			Some(&cookie),
+		);
+		let ids = node::json(&ids);
+		(status == 200
+			&& ids["ids"]
+				.as_array()
+				.is_some_and(|a| a.iter().any(|id| id == &json!(media_id))))
+		.then_some(())
+	});
+	assert!(
+		embedded.is_some(),
+		"the sweep never embedded the picture.\n— lanli said —\n{}",
+		librarian.out.mlock()
+	);
+
+	// Kill the mind. From here on, only kurji answers.
+	librarian.child.kill().expect("killing the librarian");
+	librarian.child.wait().expect("reaping the librarian");
+	let addr: std::net::SocketAddr = format!("127.0.0.1:{lanli_port}").parse().unwrap();
+	assert!(
+		std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err(),
+		"the librarian's socket still answers on {lanli_port}"
+	);
+
+	// 1. A meaning filter, resolved in-process: the view's own count and
+	//    members — `null` if the read still needed a librarian
+	let get_view = || {
+		let (_, v) = request(
+			box_.ports.kurji,
+			"GET",
+			&format!("/views/{view_id}"),
+			None,
+			Some(&cookie),
+		);
+		node::json(&v)
+	};
+	let view = get_view();
+	assert_eq!(view["count"], json!(1), "the meaning filter with no librarian: {view}");
+	assert_eq!(view["members"], json!([media_id]), "{view}");
+
+	// 2. Search — the model's words and the person's, out of kurji's rows
+	for (q, what) in [("lake", "the model's words"), ("grandma", "the person's own")] {
+		let (status, rows) = request(
+			box_.ports.kurji,
+			"GET",
+			&format!("/search?q={q}&limit=20"),
+			None,
+			Some(&cookie),
+		);
+		assert_eq!(status, 200, "{what}: {rows}");
+		let rows = node::json(&rows);
+		assert!(
+			rows
+				.as_array()
+				.is_some_and(|r| r.iter().any(|row| row["b3"] == json!(b3))),
+			"search in {what} with no librarian: {rows}"
+		);
+	}
+
+	// 3. The neighbours — a `near` clause off the vector sidecar, answered
+	//    with no librarian in the loop
+	let (status, ids) = request(
+		box_.ports.kurji,
+		"POST",
+		"/resolve",
+		Some(&near_ask),
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{ids}");
+	let ids = node::json(&ids);
+	assert!(
+		ids["ids"]
+			.as_array()
+			.is_some_and(|a| a.iter().any(|id| id == &json!(media_id))),
+		"the neighbours with no librarian: {ids}"
+	);
+
+	// 4. `/about` — the derived columns and the register, still kurji's
+	let (status, about) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={b3}"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{about}");
+	let about = node::json(&about);
+	assert_eq!(about["caption"], json!(CAPTION), "{about}");
+	assert!(
+		about["told"]
+			.as_array()
+			.is_some_and(|t| t.iter().any(|r| r["text"] == json!(said))),
+		"the person's own words, out of the register: {about}"
+	);
+
+	// 5. Scoped as ever: a second member owns none of it
+	node::new_member(&box_, &cookie, "nadia5", "nadia5");
+	let nadia = node::login(&box_, "nadia5", "nadia5");
+	let (status, _) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={b3}"),
+		None,
+		Some(&nadia),
+	);
+	assert_eq!(status, 404, "nadia owns none of those bytes");
 }

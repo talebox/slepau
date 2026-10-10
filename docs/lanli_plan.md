@@ -3,8 +3,8 @@
 > **Status: stage 1 landed 2026-10-10 — `f7a1d7cc` (this plan), `d52ea765`
 > (the store becomes a door), `4cfa885f` (kurji holds it), `da860d95` (the
 > witness, and the two wires it found dead), `b8f360bb` + `f4b28e53` (the
-> version keys and a door found after a late boot). Stages 2–4 unbuilt.
-> Swept at `8900810f`.**
+> version keys and a door found after a late boot). **Stage 2 landed
+> 2026-10-10.** Stages 3–4 unbuilt. Swept at `8900810f`.**
 >
 > What stage 1 moved: kurji owns a fresh `<home>/library.spine.redb` and
 > serves the derived columns and the register (`GET /about`, the four
@@ -19,6 +19,24 @@
 > opposite rule on purpose (§3): it is keyed by the embedded model's own
 > identity. What did *not* move is everything below stage 1: the read path,
 > the loop and the listener are still lanli's, and the hop is still there.
+>
+> **What stage 2 moved** (§5.2): the read path is kurji's, and the hop it
+> cost is gone. kurji's views answer the meaning filters and the order
+> in-process, out of the store it already held (`db::views::lanli_resolve`,
+> `lanli_closest`, `lanli_say` and `lanli_unsay` are calls into
+> `lanli::db::DB`, and the `reqwest` client, `lanli_url` and the
+> `POST /resolve` fallback went with them); kurji serves the read doors the
+> shipped callers use (`read.rs`: search, told, members, resolve, guesses,
+> vocabulary, devices, marks, colours, anchors) at the paths lanli serves
+> them under today, and the two facet-view socket resources as well.
+> The callers moved with the doors: tavla's tools dial `ctx.kurji_url` (its
+> `lanli_url` knob is gone), `client::facets::STREAM` is `/kurji/stream`, and
+> the kurji island's reads are `/kurji/*`. lanli's crate, its routes, its
+> loop and the listener are untouched — that is stage 3. *Witness:*
+> `slepau/talebox/tests/it/lanli.rs::the_read_half_answers_with_lanli_gone`
+> — a real box, one picture through the real pipeline, then the librarian
+> **killed**: a meaning filter, search, a `near` clause and `/about` all
+> answer out of kurji's own rows.
 >
 > This file owns the change. `docs/lanli.md` is the record of what the
 > librarian is *today*; it is rewritten (or folded into `docs/kurji.md`) in the
@@ -141,13 +159,41 @@ profiles).
    The store is fresh (`<home>/library.spine.redb`) and kurji-owned: the box
    rebuilds rather than migrates, and a box that had a `told` register in
    lanli's old file loses it with the file.
-2. **The read path moves.** kurji's views answer the meaning filters, search
-   and the neighbours from its own rows. *This step alone retires the hop and
-   the whole cost of the split* — including the walk that re-asks one record's
-   words many times over and the single refusal that silences every item in it
-   (measured 2026-10-10 on the household box: 540 asks for 66 records).
-   *Witness:* kurji's view tests, run with no lanli route in
-   `config/routes.toml`.
+2. **The read path moves — landed 2026-10-10.** kurji's views answer the
+   meaning filters, search and the neighbours from its own rows, and the
+   read doors the shipped callers use are kurji's. *This step alone retires
+   the hop and the whole cost of the split* — including the walk that
+   re-asks one record's words many times over (the room asks kurji now, a
+   local query with no lanli governor behind it) and the single refusal that
+   silences every item in it (the moved doors carry no per-IP bucket at all).
+   *Witness:*
+   `slepau/talebox/tests/it/lanli.rs::the_read_half_answers_with_lanli_gone`
+   — a real box, one picture through the real dacru pipeline with the look
+   canned, then **the librarian is killed** (its socket refuses a knock): a
+   kurji view's meaning filter (`Filter::Label`) resolves to a count of 1,
+   search answers in the model's words and the person's own, a `near` clause
+   answers off the vector sidecar, and `/about` still carries the derived
+   columns and the register. **It is unsatisfiable while the hop is on the
+   read path**: with the librarian dead the old ask is honestly absent and
+   the view's count comes back `null`. The callers moved with the doors:
+   tavla's tools dial kurji (their `lanli_url` knob is gone),
+   `client::facets::STREAM` is `/kurji/stream` (kurji's socket serves
+   `facets`/`facets/<path>`), and the kurji island's reads are `/kurji/*`;
+   `config/routes.toml`'s lanli row is kept for the model doors and the loop
+   until stage 3.
+
+   **As built, where this draft was wrong about the code** (the standard
+   stage 1 set): the read doors do not physically move — the `impl DB`
+   methods stay with the `lanli::db::DB` type the crate owns, and kurji
+   *calls* them, which is what actually retires the hop; the `POST` read
+   doors cannot sit under `fence_writes` (a POST reads as a write there), so
+   they ride beside `/refs` in `serve::reads_as_posts`; `lanli`'s own
+   `/correct`, `/when`, `/profile`, `/stats`, `/arrivals` and the
+   `status`/`nudge` socket resources still need a model or the loop and stay
+   lanli's; and the vector sidecar is still a file in `<home>/cache/lanli/`,
+   so on a box whose two processes split their homes (every it-lane) the
+   near witness links that one folder — a real box has one home and needs no
+   such step.
 3. **The loop moves, the listener goes.** The sweep becomes a kurji task, the
    contracts become the library, and the slepau's shell, routes, knobs row and
    it-lane go with it. *Witness:* the it-suite walking ingest → derivation →
@@ -238,7 +284,11 @@ pipeline has never actually run on that box. So:
   prompt re-asks and a swapped model re-asks rather than inheriting
   (`in_force` reads `Judgment::model` against the model in force). What is
   still open is whose hand mints it: the mind mints its own keys today, and
-  after stage 2/3 the store's rows are the only keys there are.
+  after stage 2/3 the store's rows are the only keys there are. **Stage 2
+  narrowed it**: the moved read half mints nothing — `resolve`, `search`,
+  `near`, `about` and the facets read rendered rows and the sidecar, never a
+  judgment — so the mint is wholly the loop's now, which is stage 3's to
+  move.
 - **The sidecar's offsets** — a row per (b3, model identity) in kurji's spine,
   the f16 file a cache artifact behind it.
 - **What a box with no mind renders** — one sentence in `docs/ui/plan.md`,

@@ -105,7 +105,7 @@
 	const doors = {
 		view: (id) => db.send_promise({ resource: `media/${id}` }).then(([v]) => v),
 		about: paced(lanli, (b3) =>
-			fetchE("/lanli/about", { query: { b3 } }).then((r) => r.json())
+			fetchE("/kurji/about", { query: { b3 } }).then((r) => r.json())
 		),
 		spots: actions.media.spots_of,
 		refs: actions.media.refs_of,
@@ -142,7 +142,7 @@
 	// place (a rename, a date, a share flip), and the librarian is asked
 	// again so a told word lands without a reload. In place — never a turn.
 	// The same object arriving again is not a change (`Walker.live` reads
-	// identity), which is what keeps one walk to one `/lanli/about`.
+	// identity), which is what keeps one walk to one `/kurji/about`.
 	const live = (v) => walker.live(v)
 	// The inspector's retry — and what a walked-to item's own asks use
 	const relook = () => walker.relook()

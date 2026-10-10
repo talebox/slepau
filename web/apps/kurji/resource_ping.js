@@ -25,7 +25,7 @@
  * `ingest/tree` when the journal names one):
  *
  * - `snapshot` — the **whole re-pull** (`snapshot.js`'s `load_snapshot`):
- *   the facts pages, `/lanli/marks` and the whole places walk. Only a
+ *   the facts pages, `/kurji/marks` and the whole places walk. Only a
  *   record's own change (`media`) or a canonical tree move (`tree`)
  *   justifies that; **an ingest is never a snapshot trigger any more**
  *   (`docs/ingest_status.md` §6 — a `dacru` ingest used to cost the room a

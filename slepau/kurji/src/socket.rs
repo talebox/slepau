@@ -14,6 +14,7 @@ use common::{
 	socket::{ResourceMessage, ResourceSender, SocketMessage, upgrade_socket},
 	utils::{LockRecover, LockedAtomic, get_secs},
 };
+use lanli::db::DB as Library;
 use serde_json::json;
 use tokio::sync::{broadcast, watch};
 
@@ -164,11 +165,14 @@ struct CachedView {
 /// the connection.
 ///
 /// **The ping is the fast signal, never the only one.** Pings retire what
-/// this socket remembers, but a judgment written straight to lanli — the
-/// Inspector's own `/lanli/correct` — never reaches kurji's views, so on
-/// a settled library ("pings not at all and it remembers everything") the
-/// mount could serve the old membership for the life of the connection,
-/// while the web's own re-ask showed the new one. A resolution older than
+/// this socket remembers, but a judgment written through **lanli's own**
+/// doors — the Inspector's `/lanli/correct` — reaches kurji's store
+/// without reaching this socket's ear: the row commits into the library
+/// kurji holds (`docs/lanli_plan.md` §5.1, so a later resolve *sees* it)
+/// and the ping rides lanli's own fanout, never this one. So on a settled
+/// library ("pings not at all and it remembers everything") the mount
+/// could serve the old membership for the life of the connection, while
+/// the web's own re-ask showed the new one. A resolution older than
 /// [`VIEW_TTL_SECS`] is therefore a miss: the answer's age is bounded
 /// whatever the ping stream does.
 #[derive(Default)]
@@ -214,16 +218,16 @@ impl ViewPages {
 	///
 	/// Answers the page's ids, the order it is actually in, and the
 	/// reason it isn't the one asked for. `Err` is the honesty line: a
-	/// meaning filter needed lanli and it couldn't answer, or the cursor
-	/// the page was to resume from left the order between two pages
+	/// meaning filter needed the library and it couldn't answer, or the
+	/// cursor the page was to resume from left the order between two pages
 	/// ([`CURSOR_LEFT`]) — either way the page about to be answered is
 	/// short of the whole listing, and says so rather than answering an
 	/// empty one as the end.
 	fn page(
 		&mut self,
 		db: &LockedAtomic<DB>,
+		library: &LockedAtomic<Library>,
 		user: &str,
-		auth_token: &str,
 		view: &View,
 		query: &CursorQuery,
 		now: u64,
@@ -257,7 +261,7 @@ impl ViewPages {
 				&mut self.views[0]
 			},
 			None => {
-				let resolved = resolve_fresh(db, user, auth_token, view, &sieve, now)?;
+				let resolved = resolve_fresh(db, library, user, view, &sieve, now)?;
 				self.views.insert(0, resolved);
 				self.views.truncate(REMEMBERED_VIEWS);
 				&mut self.views[0]
@@ -276,36 +280,37 @@ impl ViewPages {
 	}
 }
 
-/// One view, resolved from scratch: lanli first with no lock in hand,
-/// then the membership, then the first cut of it.
+/// One view, resolved from scratch: the membership's meaning half first
+/// (`lanli_resolve_now` — **in-process since `docs/lanli_plan.md` §5.2**,
+/// and still asked with no kurji lock in hand, which is the ordering the
+/// seam has always kept), then the membership itself, then the first cut
+/// of it.
 ///
-/// **lanli is asked before any lock is taken** (`views::lanli_resolve_now`'s
-/// own doc: a network hop under `db.read()` is how the meaning half used
-/// to hang the door). Both asks it makes — the membership's and
+/// Both asks the meaning half needs — the membership's scored sets and
 /// `closest`'s rank — happen here, once per resolution rather than once
 /// per page.
 fn resolve_fresh(
 	db: &LockedAtomic<DB>,
+	library: &LockedAtomic<Library>,
 	user: &str,
-	auth_token: &str,
 	view: &View,
 	sieve: &Sieve,
 	now: u64,
 ) -> Result<CachedView, String> {
 	let meaning = views::meaning_of(&view.membership);
-	let answers = views::lanli_resolve_now(auth_token, &meaning)?;
+	let answers = views::lanli_resolve_now(library, user, &meaning)?;
 	let ids = db
 		.rlock()
 		.resolve_view(user, view, &views::answered(&answers))?;
 	// The view's own order (item 9), which is part of the *question* and
-	// not the layout — asked with no lock held, like everything else lanli
-	// answers. `Closest` is a rank over the membership already decided
-	// above, never a second gate, and an order lanli can't answer degrades
-	// to newest rather than refusing the page: a render falls back, a
-	// question does not.
+	// not the layout — asked with no kurji lock held, like everything else
+	// the library answers. `Closest` is a rank over the membership already
+	// decided above, never a second gate, and an order the library can't
+	// answer degrades to newest rather than refusing the page: a render
+	// falls back, a question does not.
 	let asked = view.effective_order();
 	let answered = if asked == Order::Closest {
-		views::lanli_closest_now(auth_token, &meaning)
+		views::lanli_closest_now(library, user, &meaning)
 	} else {
 		Ok(Default::default())
 	};
@@ -509,20 +514,15 @@ pub(crate) fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
 
 pub async fn websocket_handler(
 	ws: WebSocketUpgrade,
-	headers: axum::http::HeaderMap,
 	Extension(user): Extension<UserClaims>,
 	State(db): State<LockedAtomic<DB>>,
+	State(library): State<LockedAtomic<Library>>,
 	State(tx_resource): State<ResourceSender>,
 	State(rx_shutdown): State<watch::Receiver<()>>,
 	ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
 	let opts = socket_opts(&user);
 	let dispatch_user = user.user.clone();
-	// The asker's own token, forwarded to lanli when a view's paged read
-	// needs a meaning filter resolved (`docs/kurji.md`: "scoped to the
-	// asker's token") — read once, off the upgrade request's own cookie,
-	// since `UserClaims` doesn't carry it back out.
-	let auth_token = views::auth_cookie(&headers).unwrap_or_default();
 	// This connection's own memory of the view pages it has resolved,
 	// listening on the very broadcast that tells its client to re-ask
 	// ([`ViewPages`]). Subscribed before `tx_resource` is handed on, and
@@ -536,7 +536,7 @@ pub async fn websocket_handler(
 		tx_resource,
 		rx_shutdown,
 		opts,
-		move |m, _ctx| dispatch(m, &db, &dispatch_user, &auth_token, &mut pages.borrow_mut()),
+		move |m, _ctx| dispatch(m, &db, &library, &dispatch_user, &mut pages.borrow_mut()),
 	)
 }
 
@@ -574,8 +574,8 @@ fn paged_query(value: Option<&str>) -> Result<CursorQuery, String> {
 fn dispatch(
 	m: SocketMessage,
 	db: &LockedAtomic<DB>,
+	library: &LockedAtomic<Library>,
 	user: &str,
-	auth_token: &str,
 	pages: &mut ViewPages,
 ) -> Result<Option<SocketMessage>, String> {
 	// A view's own page: resolved through the one definition every door
@@ -609,12 +609,12 @@ fn dispatch(
 	// The resolution itself is **remembered for this socket**
 	// ([`ViewPages`]) and retired by the resource pings that already tell
 	// the client to re-ask, so a scroll pays for the membership once
-	// rather than once per step. lanli is still asked before any lock is
-	// taken — that ordering is the seam, and the cache sits behind it,
-	// never in front of it.
+	// rather than once per step. The library is still asked with no kurji
+	// lock in hand — that ordering is the seam, and the cache sits behind
+	// it, never in front of it.
 	let get_view_paged = |view: &View, query: CursorQuery, pages: &mut ViewPages| {
 		let (ids, ordered, order_reason) =
-			match pages.page(db, user, auth_token, view, &query, get_secs()) {
+			match pages.page(db, library, user, view, &query, get_secs()) {
 				Ok(page) => page,
 				Err(reason) => {
 					return json!({
@@ -690,6 +690,29 @@ fn dispatch(
 		Err(format!("Resource '{}' not recognized", m.resource))
 	};
 
+	// **The facet views**, the two resources `client/src/facets.rs` asks
+	// for (`slepau/lanli/src/socket.rs::dispatch` was their home until
+	// `docs/lanli_plan.md` §5.2): the library's own derived rooms,
+	// answered straight out of the store kurji holds.
+	//
+	// `facets` is `[ {facet, count} ]` — which rooms exist at all; a
+	// `facets/<path>` is `{dirs: [{name, count}], files: [{name, b3,
+	// media, size, mtime}]}` — leaves are contents, not entries. The JSON
+	// is `DB::facets`/`DB::facet` serialized, value for value what lanli's
+	// socket answered, so the mount renders the same thing with only the
+	// stream's URL to change.
+	//
+	// `status` and `nudge` stay lanli's, deliberately: `status` is
+	// `DBStats`, the sweep's own account (the loop moves in stage 3), and
+	// `nudge` queues work only lanli's sweep loop reads — a kurji that
+	// answered either would be describing a loop it doesn't run.
+	if m.resource == "facets" {
+		return Ok(Some((&library.rlock().facets(user)).into()));
+	}
+	if let Some(path) = m.resource.strip_prefix("facets/") {
+		return Ok(Some((&library.rlock().facet(user, path)?).into()));
+	}
+
 	if piece == Some("tasks") {
 		if !res.is_empty() {
 			return unknown();
@@ -753,7 +776,10 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests {
-	use std::sync::{Arc, RwLock};
+	use std::{
+		collections::BTreeMap,
+		sync::{Arc, RwLock},
+	};
 
 	use serde_json::Value;
 
@@ -771,19 +797,24 @@ mod tests {
 	fn test_db() -> LockedAtomic<DB> { Arc::new(RwLock::new(DB::default())) }
 
 	/// Shadows `super::dispatch` for every test below: production dispatch
-	/// also takes the asker's own token (`views/{id}/paged`'s lanli ask,
-	/// kurji seam 2) and this socket's own page memory ([`ViewPages`]) —
-	/// nothing here needs either, so this shim keeps every existing 3-arg
-	/// call site as it was. A fresh, ping-less [`ViewPages`] per call is
-	/// a cold cache every time, i.e. exactly the resolve-every-page
-	/// behavior these tests were written against.
+	/// also takes the library kurji holds (the meaning half of a view, and
+	/// the facet views) and this socket's own page memory ([`ViewPages`])
+	/// — nothing here needs the store, so this shim keeps every existing
+	/// 3-arg call site as it was, handing in a library with **no store
+	/// attached**: the honest-absent line, which is what every one of
+	/// these cells was written against. A fresh, ping-less [`ViewPages`]
+	/// per call is a cold cache every time, i.e. exactly the
+	/// resolve-every-page behavior these tests were written against.
 	fn dispatch(
 		m: SocketMessage,
 		db: &LockedAtomic<DB>,
 		user: &str,
 	) -> Result<Option<SocketMessage>, String> {
-		super::dispatch(m, db, user, "", &mut ViewPages::default())
+		super::dispatch(m, db, &no_library(), user, &mut ViewPages::default())
 	}
+
+	/// The empty library a boot-less box holds — `AppState::for_test`'s own.
+	fn no_library() -> LockedAtomic<Library> { Arc::new(RwLock::new(Library::default())) }
 
 	/// …and the same door with a socket's memory carried across calls,
 	/// for the two tests that are about that memory.
@@ -793,7 +824,7 @@ mod tests {
 		user: &str,
 		pages: &mut ViewPages,
 	) -> Result<Option<SocketMessage>, String> {
-		super::dispatch(m, db, user, "", pages)
+		super::dispatch(m, db, &no_library(), user, pages)
 	}
 
 	fn msg(resource: &str) -> SocketMessage {
@@ -1558,6 +1589,72 @@ mod tests {
 		);
 	}
 
+	/// The library the facet cells read: one dated photo anna owns
+	/// (`slepau/lanli/src/socket.rs`'s own fixture).
+	fn facet_library() -> LockedAtomic<Library> {
+		let mut db = Library::default();
+		db.replace_facts(BTreeMap::from([(
+			crate::test_env::b3("aa"),
+			lanli::db::Facts {
+				kind: "image".into(),
+				date: 1_562_198_400, // 2019-07-04
+				// A real source — an mtime dates nothing, so a Default
+				// (Mtime) row would sit in no by-date at all.
+				source: smuni::rules::DateSource::Name,
+				name: "lake.jpg".into(),
+				media: "id_a".into(),
+				size: 10,
+				mtime: 1,
+				owners: ["anna".to_string()].into(),
+				..Default::default()
+			},
+		)]));
+		Arc::new(RwLock::new(db))
+	}
+
+	/// **The facet views** (`client/src/facets.rs`'s two resources): the
+	/// library's own derived rooms, answered straight out of the store
+	/// kurji holds — `facets` is the list of rooms, `facets/<path>` the next
+	/// level of directories or the leaves themselves. lanli's socket was
+	/// their home until stage 2 (`docs/lanli_plan.md` §5.2), and the answer
+	/// is the same value serialized, so the mount renders the same thing
+	/// with only its stream URL changed.
+	#[test]
+	fn the_facet_views_answer_from_the_store_we_hold() {
+		let db = test_db();
+		let library = facet_library();
+		let ask = |resource: &str, user: &str| {
+			super::dispatch(
+				msg(resource),
+				&db,
+				&library,
+				user,
+				&mut ViewPages::default(),
+			)
+		};
+
+		let listed = ask("facets", "anna").unwrap().unwrap();
+		assert_eq!(
+			value_json(&listed),
+			json!([
+				{ "facet": "date", "count": 1 },
+				{ "facet": "kind", "count": 1 },
+			])
+		);
+		let level = ask("facets/date", "anna").unwrap().unwrap();
+		assert_eq!(value_json(&level)["dirs"][0]["name"], "2019");
+		let leaves = ask("facets/date/2019/07", "anna").unwrap().unwrap();
+		assert_eq!(value_json(&leaves)["files"][0]["name"], "lake.jpg");
+
+		// Somebody else sees an empty facet, never anna's leaves.
+		let theirs = ask("facets/date", "bob").unwrap().unwrap();
+		assert_eq!(value_json(&theirs)["dirs"], json!([]));
+
+		// A facet the library doesn't know is its own refusal, said as an
+		// error rather than answered as an empty room.
+		assert!(ask("facets/nope", "anna").is_err());
+	}
+
 	/// The bare `views` resource: the asker's own views, whole — minting
 	/// the home view and the starter set on first ask (kurji seam 2's
 	/// socket door).
@@ -2054,10 +2151,11 @@ mod tests {
 	}
 
 	/// **The resolution's age is bounded with no ping at all.** A judgment
-	/// written straight to lanli (the Inspector's own `/lanli/correct`)
-	/// never reaches kurji's views, so a settled mount could serve the old
-	/// membership for the life of the connection. The clock is handed in —
-	/// vreji's `safety::cached` idiom — so the bound is tested without a
+	/// written through lanli's own doors (the Inspector's
+	/// `/lanli/correct`) lands in kurji's store but pings lanli's socket,
+	/// never this one, so a settled mount could serve the old membership
+	/// for the life of the connection. The clock is handed in — vreji's
+	/// `safety::cached` idiom — so the bound is tested without a
 	/// wall-clock wait.
 	#[test]
 	fn a_resolution_older_than_the_ttl_is_resolved_again() {
@@ -2073,9 +2171,10 @@ mod tests {
 		);
 		// No ping stream: this is the bound alone doing the work.
 		let mut pages = ViewPages::default();
+		let library = no_library();
 		let ids = |pages: &mut ViewPages, now: u64| -> Vec<MediaId> {
 			pages
-				.page(&db, "john", "", &view, &CursorQuery::default(), now)
+				.page(&db, &library, "john", &view, &CursorQuery::default(), now)
 				.unwrap()
 				.0
 		};
@@ -2359,14 +2458,13 @@ mod tests {
 	/// (`resolve_membership` plus the fence, seam 3) through the exact
 	/// same `View` record; this pins that they agree. The meaning half
 	/// crosses in [`the_socket_and_the_rest_door_agree_on_a_meaning_view_too`]
-	/// (the hardening plan's S4), which stands a librarian in at the
-	/// transport instead of doing without one.
+	/// (the hardening plan's S4), which stands a librarian in at the ask
+	/// instead of doing without one.
 	#[tokio::test]
 	async fn the_socket_and_the_rest_door_agree_on_one_views_definition() {
 		use axum::{
 			Json,
 			extract::{Path, Query},
-			http::HeaderMap,
 			response::IntoResponse,
 		};
 
@@ -2453,7 +2551,7 @@ mod tests {
 				user: "john".into(),
 				..Default::default()
 			}),
-			HeaderMap::new(),
+			State(no_library()),
 			Query(crate::views::ViewGetQuery::default()),
 		)
 		.await
@@ -2500,7 +2598,7 @@ mod tests {
 	/// web builder renders from, on one definition, the way the folder
 	/// view already does (the hardening plan's S4).
 	///
-	/// The librarian is stood in for at the transport it speaks over
+	/// The librarian is stood in for at the ask itself
 	/// ([`views::fake_lanli`], this thread only), which is the whole of
 	/// the pretence: the filter's own floor, the asker's corpus, the
 	/// fence and the page are all the real thing on both sides. What it
@@ -2513,7 +2611,6 @@ mod tests {
 		use axum::{
 			Json,
 			extract::{Path, Query},
-			http::HeaderMap,
 			response::IntoResponse,
 		};
 
@@ -2582,7 +2679,7 @@ mod tests {
 				user: "john".into(),
 				..Default::default()
 			}),
-			HeaderMap::new(),
+			State(no_library()),
 			Query(crate::views::ViewGetQuery::default()),
 		)
 		.await

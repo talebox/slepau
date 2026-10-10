@@ -13,7 +13,7 @@ import { removed_line } from "./remove_line"
 import { rows_for } from "./search_rows"
 // The one bucket every lanli ask in this island shares (`lanli.js`): the
 // overlay's search is one more asker of the same door, so it is paced like
-// the rest rather than spending what a walk's `/lanli/about` needs.
+// the rest rather than spending what a walk's `/kurji/about` needs.
 import { lanli, paced } from "./lanli.js"
 // The one thing kurji asks a note: its name. A title is a field on chunk's
 // view, so this is chunk's socket and chunk's store — deliberately the same
@@ -162,7 +162,7 @@ export async function pull_snapshot() {
 		snap$.set(prime(fresh))
 		const placed = await load_places(fresh)
 		if (n !== pull_n) return
-		// The places walk is a long await: a `/lanli/members` answer may
+		// The places walk is a long await: a `/kurji/members` answer may
 		// have landed on this very corpus while it ran, and `placed` shares
 		// the same `facts`/`marks` maps — so its landed sets ride along
 		// (`docs/room.md` §2), and so do the in-flight stamps those sets
@@ -523,16 +523,17 @@ export const actions = {
  * (`@utils/search`'s `PER_GROUP`), and a view's page caps a page at 100. */
 const SEARCH_LIMIT = 20
 
-/** `GET /lanli/search?q=&limit=` — the librarian's own words for a record
+/** `GET /kurji/search?q=&limit=` — the librarian's own words for a record
  * (`slepau/lanli/src/search.rs`): the weighted walk over told, caption,
  * tags, seen text, labels and name, scoped to the asker. Through the
- * island's one bucket (`lanli.js`), because every view of the service draws
- * on one per-IP budget in the server too (`slepau/lanli/src/serve.rs`):
- * while the bucket is closed the ask never leaves the client, and a 429
- * holds it for the wait the door named. `rows_for` reads any refusal as an
+ * island's one bucket (`lanli.js`): kurji's read doors carry no per-IP
+ * governor of their own (`docs/lanli_plan.md` §5.2), so the bucket is
+ * this side's own politeness — while it is closed the ask never leaves
+ * the client, and a 429 the model doors still name holds the next ask for
+ * the wait the door named. `rows_for` reads any refusal as an
  * absent librarian and falls back to the name ask. */
 const lanli_search = paced(lanli, (query) =>
-	fetchE("/lanli/search", { query: { q: query, limit: SEARCH_LIMIT }, quiet: true }).then((v) =>
+	fetchE("/kurji/search", { query: { q: query, limit: SEARCH_LIMIT }, quiet: true }).then((v) =>
 		v.json()
 	)
 )
@@ -572,7 +573,7 @@ const paged_search = (query, ids) =>
  * `island.js`): `[{id, title}]` — the librarian's hits and the name hits in
  * one page.
  *
- * **Two legs, and the page is the second one.** `GET /lanli/search` names
+ * **Two legs, and the page is the second one.** `GET /kurji/search` names
  * the records the question reached — a caption, a tag, a word someone told
  * the box, not just a filename — and the ids that land ride into the view's
  * own page as `CursorQuery.ids`, which unions a *named, owned* record into

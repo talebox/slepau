@@ -528,7 +528,7 @@ test("the owed re-ask rides the bucket, and a marked map is not the wait's own",
 	assert.equal(ask_wake_ms(refused, q, 5_000), null)
 })
 
-// ── what wants a /lanli/members ask ───────────────────────────────────────
+// ── what wants a /kurji/members ask ───────────────────────────────────────
 
 test("need_sets asks for chosen semantic text and near, and nothing local", () => {
 	const membership = M({
@@ -612,9 +612,9 @@ test("the clause asks at the widest floor: text at 0.01, near at a cut of 0", as
 // ── the asks ride the island's one bucket (`lanli.js`) ────────────────────
 //
 // The dev box's own log (`.tmp/dev/nginx/logs/access.log`) is the shape
-// these pin, 22/Sep: nine typed `/lanli/members` asks in four seconds
+// these pin, 22/Sep: nine typed `/kurji/members` asks in four seconds
 // (08:40:49–08:40:52), the ninth refused at 08:40:52 — and the walk's own
-// `/lanli/about` refused at 08:41:00. The typed asks spent the bucket the
+// `/kurji/about` refused at 08:41:00. The typed asks spent the bucket the
 // lightbox needed and saw neither the bucket nor the refusal.
 
 /** The shape `fetchE` rejects with: the sentence, plus status and headers */
@@ -652,7 +652,7 @@ test("a held bucket means the settling ask never leaves the client", async () =>
 	assert.ok(cached().sets.get(text_key("held")) instanceof Map)
 })
 
-test("the shipped /lanli/members door rides the island's one bucket", async () => {
+test("the shipped /kurji/members door rides the island's one bucket", async () => {
 	// The singleton bucket, held: the default door must refuse here rather
 	// than reach for the network. Unpaced it would try `@utils/network`,
 	// which plain `node --test` cannot resolve — a plain Error, not a 429.

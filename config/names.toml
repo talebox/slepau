@@ -162,16 +162,6 @@ scope = "service"
 about = "the same, as an address to dress as a loopback URL"
 
 [[name]]
-name = "LANLI_URL"
-scope = "service"
-about = "where lanli is, for the services that ask it things"
-
-[[name]]
-name = "LANLI_SOCKET"
-scope = "service"
-about = "the same, as an address to dress as a loopback URL"
-
-[[name]]
 name = "LOCAL_ADDR"
 scope = "service"
 about = "what lasna's device leg forwards to"

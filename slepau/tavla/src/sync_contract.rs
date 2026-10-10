@@ -78,7 +78,7 @@ pub(super) async fn next_body(State(bodies): State<Bodies>) -> Response {
 		.into_response()
 }
 
-/// The mock librarian: holds every `/told` until the test opens the gate,
+/// The mock library door: holds every `/told` until the test opens the gate,
 /// so "mid-tool" is a place the test can stand still in.
 async fn told(State(gate): State<Arc<Semaphore>>) -> Json<Value> {
 	gate.acquire().await.unwrap().forget();
@@ -116,11 +116,11 @@ async fn rig(bodies: Bodies, gate: Arc<Semaphore>) -> AppState {
 			.with_state(bodies),
 	)
 	.await;
-	let lanli =
+	let kurji =
 		serve_router(Router::new().route("/told", post(told)).with_state(gate)).await;
 	let config = AppConfig {
 		upstream_url: upstream,
-		lanli_url: Some(lanli),
+		kurji_url: Some(kurji),
 		max_iterations: 4,
 		..Default::default()
 	};

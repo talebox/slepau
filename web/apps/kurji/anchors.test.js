@@ -156,7 +156,7 @@ test("a held bucket means the strip's words never ask", async () => {
 	assert.equal(tints.size, 0, "and no word was placed")
 })
 
-test("the shipped /lanli/colours door rides the island's one bucket", async () => {
+test("the shipped /kurji/colours door rides the island's one bucket", async () => {
 	// The singleton bucket, held: the default door must refuse here rather
 	// than reach for the network. Unpaced it would try `@utils/network`,
 	// which plain `node --test` cannot resolve — a plain Error, not a 429.

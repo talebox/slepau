@@ -1,12 +1,12 @@
 //! `find_photos` — the user's own photos, found in their own words
 //! (docs/lanli.md: "The look, told facts and search").
 //!
-//! One GET to lanli's `/search` with the asking user's token — lanli
-//! ranks over what it saw in the pictures, what people told it and the
-//! names, and only ever over content that token owns. The reply is a
-//! bare array so the chat renders it as a strip of pictures (the same
-//! shape `gen_image` answers with); the `id`/`b3` per row are what
-//! `tell_librarian` takes next.
+//! One GET to kurji's `/search` with the asking user's token — kurji
+//! ranks over what the librarian saw in the pictures, what people told
+//! it and the names, and only ever over content that token owns. The
+//! reply is a bare array so the chat renders it as a strip of pictures
+//! (the same shape `gen_image` answers with); the `id`/`b3` per row are
+//! what `tell_librarian` takes next.
 //!
 //! **A row's `url` draws the row** — and a video's is its first frame,
 //! never the mp4 (see [`VIDEO_STILL`]): the model embeds what it is
@@ -47,8 +47,8 @@ pub fn definition() -> Value {
 }
 
 pub fn run(args: Value, ctx: &ToolContext) -> Value {
-	let Some(lanli) = ctx.lanli_url.as_deref() else {
-		return json!({"error": "No librarian on this box — nobody's looked at the photos."});
+	let Some(kurji) = ctx.kurji_url.as_deref() else {
+		return json!({"error": "No kurji on this box — nobody's looked at the photos."});
 	};
 	let Some(cookie) = ctx.auth_cookie.as_deref() else {
 		return json!({"error": "No session to search with."});
@@ -56,7 +56,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 	let Some((query, limit)) = parse_args(&args) else {
 		return json!({"error": "Say what to look for."});
 	};
-	match get_json(&search_url(lanli, &query, limit), cookie) {
+	match get_json(&search_url(kurji, &query, limit), cookie) {
 		Ok(rows) => shape(&rows),
 		Err(e) => json!({"error": e}),
 	}
@@ -75,10 +75,10 @@ fn parse_args(args: &Value) -> Option<(String, u64)> {
 	Some((query.to_owned(), limit))
 }
 
-/// lanli's search door, the words url-encoded.
-fn search_url(lanli: &str, query: &str, limit: u64) -> String {
+/// kurji's search door, the words url-encoded.
+fn search_url(kurji: &str, query: &str, limit: u64) -> String {
 	let q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-	format!("{}/search?q={q}&limit={limit}", lanli.trim_end_matches('/'))
+	format!("{}/search?q={q}&limit={limit}", kurji.trim_end_matches('/'))
 }
 
 /// **A video's still, the route the embed's own poster takes.** The stage's
@@ -89,7 +89,7 @@ fn search_url(lanli: &str, query: &str, limit: u64) -> String {
 /// `(video/<id>)`, whose poster these bytes are).
 const VIDEO_STILL: &str = "type=image/webp&max=1000_2&ss=1";
 
-/// lanli's rows as the chat's picture strip: an array, always, of
+/// kurji's rows as the chat's picture strip: an array, always, of
 /// `{id, b3, name, caption, kind, url}` — `kind` the record's own
 /// (`docs/tavla.md`: *the kind is the record's, not the name's*) and `url`
 /// what draws the row.
@@ -155,14 +155,14 @@ mod tests {
 			"http://l/search?q=dad+%26+mum&limit=12"
 		);
 		assert_eq!(
-			search_url("http://l/lanli", "lake", 40),
-			"http://l/lanli/search?q=lake&limit=40"
+			search_url("http://l/kurji", "lake", 40),
+			"http://l/kurji/search?q=lake&limit=40"
 		);
 	}
 
 	#[test]
 	fn the_reply_is_a_strip_the_chat_can_render() {
-		// lanli's rows → `{id, b3, name, caption, kind, url}`, an array even when
+		// the rows → `{id, b3, name, caption, kind, url}`, an array even when
 		// empty — and a video's url is its first frame, not the mp4.
 		let rows = json!([
 			{"media": "babab_dabab", "b3": "aa", "name": "IMG_1.jpg", "caption": "Dad laughing.", "kind": "image", "score": 9.5},

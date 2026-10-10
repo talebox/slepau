@@ -16,12 +16,6 @@ URL="http://localhost:4008"
 # config/kurji/dev.toml is how tavla finds it on this lane.
 KURJI_SOCKET="0.0.0.0:4003"
 
-# Where lanli listens — find_photos and tell_librarian speak to it with
-# the asking user's own token. Unset means those tools refuse.
-# (review_filing retired with the inbox: docs/lanli.md seam 4 — the cards
-# tool never ships, and there are no cards left to review.)
-LANLI_SOCKET="0.0.0.0:4009"
-
 # Tools the model sees. Unset means every tool except `execute` — a remote
 # shell has to be named here AND asked for by an admin's token to exist.
 #TOOL_WHITELIST="get_current_time,calculate_expression,weather,web_search,gen_image,gen_chart,find_photos"

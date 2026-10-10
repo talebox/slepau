@@ -13,7 +13,7 @@ use axum::{
 	Extension, Router,
 	extract::{DefaultBodyLimit, FromRef},
 	middleware::from_fn,
-	routing::{get, post},
+	routing::{delete, get, post},
 };
 use common::{
 	conf::Conf,
@@ -29,7 +29,9 @@ use pool::{MarkSource, Pool, PoolError, PoolResult, seal::Address};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::{attic, canon, db, ends, ingest, librarian, library, relay, socket, views};
+use crate::{
+	attic, canon, db, ends, ingest, librarian, library, read, relay, socket, views,
+};
 
 pub const SERVICE: &str = "kurji";
 pub const GREETING: &str = "\
@@ -565,6 +567,85 @@ fn reads_as_posts(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/refs"),
 			post(ends::media_refs_batch).layer(short_timeout()),
 		)
+		// …and the library's own reads that arrive as POSTs
+		// (`docs/lanli_plan.md` §5.2): a filter question carries a list of
+		// clauses, a guesses ask a list of hashes and a colours ask three
+		// lists — none of them writes a byte, and `fence_writes` reads a
+		// POST as a write, so they sit here beside `/refs` rather than
+		// under the fence. [`read_routes`] holds the GETs of the same
+		// family.
+		.route(
+			&format!("{prefix}/resolve"),
+			post(read::resolve).layer((
+				from_fn(auth::validate::flow::auth_required),
+				short_timeout(),
+			)),
+		)
+		.route(
+			&format!("{prefix}/members"),
+			post(read::members).layer((
+				from_fn(auth::validate::flow::auth_required),
+				short_timeout(),
+			)),
+		)
+		.route(
+			&format!("{prefix}/guesses"),
+			post(read::guesses).layer((
+				from_fn(auth::validate::flow::auth_required),
+				short_timeout(),
+			)),
+		)
+		.route(
+			&format!("{prefix}/colours"),
+			post(read::colours).layer((
+				from_fn(auth::validate::flow::auth_required),
+				short_timeout(),
+			)),
+		)
+}
+
+/// **The library's read doors** (`docs/lanli_plan.md` §5.2) — the ones
+/// that answer a plain GET, plus the two `told` doors that really do
+/// write: `search`, the register, the corpus's own vocabulary and
+/// machines, the anchors and the marks snapshot.
+///
+/// One login gate over all of them, the way [`view_routes`] keeps its
+/// own: a person's own corpus is the whole scope of every answer, and
+/// `public` owns nothing. Merged into [`user_routes`], so they answer
+/// under both spellings.
+fn read_routes(prefix: &str) -> Router<AppState> {
+	Router::new()
+		.route(
+			&format!("{prefix}/search"),
+			get(read::search).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/told"),
+			get(read::told_get)
+				.post(read::told_post)
+				.layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/told/{{id}}"),
+			delete(read::told_delete).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/vocabulary"),
+			get(read::vocabulary).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/devices"),
+			get(read::devices).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/marks"),
+			get(read::marks).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/anchors"),
+			get(read::anchors).layer(short_timeout()),
+		)
+		.layer(from_fn(auth::validate::flow::auth_required))
 }
 
 /// The view doors and the snapshot doors beside them: every one of them
@@ -670,6 +751,11 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		// The view doors and the snapshot doors beside them: one login gate
 		// over all of them, in [`view_routes`].
 		.merge(view_routes(prefix))
+		// …and the library's own read doors (`docs/lanli_plan.md` §5.2):
+		// search, the told register, the vocabulary, the machines, the
+		// anchors and the marks snapshot — the reads that used to be a hop
+		// to a sibling, answered from the store this box already holds.
+		.merge(read_routes(prefix))
 		// The ingest doors (docs/anchor.md M1): the have-protocol, batched
 		// blob landing, the hosts/ tree journal. Logged-in users, like the
 		// uploads — dacru speaks them with its owner's token.
@@ -1075,6 +1161,23 @@ mod test {
 			("POST", "/librarian/rows", r#"{"rows":{}}"#),
 			("POST", "/librarian/union", r#"{"facts":[]}"#),
 			("GET", "/about?b3=00", ""),
+			// …and the library's **read doors** (`docs/lanli_plan.md`
+			// §5.2): one line per door, so a forgotten mount is a failing
+			// test rather than a 404 the first client finds. The four
+			// POSTs among them are reads, mounted outside the fence
+			// (`reads_as_posts`); the two `told` doors really write.
+			("GET", "/search?q=lake", ""),
+			("GET", "/told", ""),
+			("POST", "/told", r#"{"b3s":[],"text":"the lake"}"#),
+			("DELETE", "/told/nope", ""),
+			("GET", "/vocabulary", ""),
+			("GET", "/devices", ""),
+			("GET", "/marks", ""),
+			("GET", "/anchors", ""),
+			("POST", "/resolve", r#"{"filters":[]}"#),
+			("POST", "/members", r#"{"filters":[]}"#),
+			("POST", "/guesses", r#"{"b3s":[]}"#),
+			("POST", "/colours", r#"{"ids":[],"places":[],"words":[]}"#),
 		] {
 			for uri in [uri.to_string(), format!("/kurji{uri}")] {
 				let got =

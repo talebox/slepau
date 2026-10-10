@@ -39,11 +39,13 @@ test("remove_many wears the batch's own length, and keeps its goodbye", () => {
 	assert.match(STORE, /Removed \$\{results\.length\} items successfully!/)
 })
 
-test("the overlay's search asks the librarian first, then the view's own page with its ids", () => {
-	// lanli's own door, through the island's one bucket (`lanli.js`), so a
-	// walk's `/lanli/about` and this ask draw on the same per-IP budget.
+test("the overlay's search asks the library first, then the view's own page with its ids", () => {
+	// kurji's own door (`/kurji/search`, the reads moved there —
+	// `docs/lanli_plan.md` §5.2), through the island's one bucket
+	// (`lanli.js`), so a walk's `/kurji/about` and this ask draw on the
+	// same per-IP budget.
 	assert.match(STORE, /paced\(lanli, \(query\) =>/)
-	assert.match(STORE, /\/lanli\/search/)
+	assert.match(STORE, /\/kurji\/search/)
 	assert.match(STORE, /q: query, limit: SEARCH_LIMIT/)
 	// …and the page's ask carries those ids to a view's own door — the room's
 	// loaded view, else the home view (`home_of`) — with the same one-screenful

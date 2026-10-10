@@ -2,8 +2,8 @@
 //!
 //! Two kinds of thing live here, and the split is the whole point.
 //!
-//! **Plumbing** — where things are: the data folder, media's and lanli's
-//! addresses, the deadlines, the tool budget. Env config in the
+//! **Plumbing** — where things are: the data folder, media's and the
+//! library's addresses, the deadlines, the tool budget. Env config in the
 //! `common::conf` shape: every name resolves as `TAVLA_{NAME}` first and
 //! `{NAME}` second, so the one binary and the per-service dev lane read the
 //! very same values out of `config/tavla/*.toml` / `config/talebox/*.toml`.
@@ -144,9 +144,6 @@ pub struct AppConfig {
 	/// Where kurji listens — generated images land there as the user's own
 	/// records, never in tavla's data dir. See [`kurji_url`].
 	pub kurji_url: Option<String>,
-	/// Where lanli listens — `find_photos`/`tell_librarian` read and tell
-	/// it things there with the asking user's own token. See [`lanli_url`].
-	pub lanli_url: Option<String>,
 	/// Maximum number of tool-execution round-trips per turn.
 	pub max_iterations: u8,
 	/// Host whose reachability `system_info` probes (defaults to the
@@ -161,13 +158,12 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
 	/// What a box that names nothing gets: nothing pinned — so the knobs
-	/// answer for every model — media and lanli absent, the deadlines above.
+	/// answer for every model — media absent, the deadlines above.
 	fn default() -> Self {
 		Self {
 			upstream_url: String::new(),
 			vision: None,
 			kurji_url: None,
-			lanli_url: None,
 			max_iterations: 12,
 			probe_host: None,
 			upstream_connect: Duration::from_secs(UPSTREAM_CONNECT_SECS),
@@ -178,21 +174,14 @@ impl Default for AppConfig {
 
 /// Where kurji listens, if this box knows: `TAVLA_KURJI_URL`, `KURJI_URL`
 /// (the one binary's config and the stack set it), else `KURJI_SOCKET`
-/// dressed as a loopback URL. `None` disables `gen_image` and the claims
-/// reconciler — a box with no kurji has nowhere to put an image.
+/// dressed as a loopback URL. `None` disables `gen_image`, the claims
+/// reconciler and every tool that reads the library (`find_photos`,
+/// `tell_librarian`, `about`, `read`'s b3 half) — the library's reads are
+/// kurji's since `docs/lanli_plan.md` §5.2, so a box with no kurji has
+/// nowhere to put an image and nothing to search or tell.
 pub fn kurji_url() -> Option<String> {
 	var("KURJI_URL").or_else(|| {
 		var("KURJI_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
-	})
-}
-
-/// Where lanli listens, the same rule: `TAVLA_LANLI_URL`, `LANLI_URL`,
-/// else `LANLI_SOCKET` dressed as a loopback URL. `None` disables
-/// `find_photos`/`tell_librarian` — a box with no librarian has nothing
-/// to find or tell.
-pub fn lanli_url() -> Option<String> {
-	var("LANLI_URL").or_else(|| {
-		var("LANLI_SOCKET").map(|v| format!("http://{}", v.replace("0.0.0.0", "127.0.0.1")))
 	})
 }
 
@@ -205,7 +194,6 @@ impl AppConfig {
 			upstream_url: String::new(),
 			vision: None,
 			kurji_url: kurji_url(),
-			lanli_url: lanli_url(),
 			max_iterations: var("MAX_ITERATIONS")
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(12),

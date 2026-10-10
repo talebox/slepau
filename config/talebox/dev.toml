@@ -48,7 +48,6 @@ ZARCI_URL="http://localhost:4007"
 # :4000, which is the door itself. Both find kurji through the bare
 # KURJI_SOCKET above, like tavla.
 LANLI_SOCKET="0.0.0.0:4009"
-LANLI_URL="http://localhost:4009"
 # The librarian's models are the same keeper's list: the look asks
 # `models.quick`, the judgments `models.judge`, the listens `models.hear`, the
 # vectors `models.embed` — a binding with nothing behind it means that job

@@ -119,7 +119,7 @@ test("a refusal keeps its sentence and the answer's own status and headers", asy
 
 	let e
 	try {
-		await fetchE("/lanli/about", { query: { b3: "x" } })
+		await fetchE("/kurji/about", { query: { b3: "x" } })
 	} catch (err) {
 		e = err
 	}

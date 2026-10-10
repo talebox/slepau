@@ -1,8 +1,8 @@
 //! `read`'s cells: the default read for each kind, the explicit asks beyond
 //! it, an ask that names several records at once — in order, one bad id never
 //! silencing the good ones, and the ask's total text bounded — and that every
-//! door it reaches is spoken with the asker's own token: a fake kurji and a
-//! fake lanli, like the neighbouring tools'.
+//! door it reaches is spoken with the asker's own token: a fake kurji, like
+//! the neighbouring tools'.
 
 use std::sync::{Arc, Mutex};
 
@@ -48,7 +48,7 @@ fn extraction() -> String {
 #[derive(Default)]
 struct Asked {
 	kurji: Mutex<Vec<(String, String, String)>>,
-	lanli: Mutex<Vec<String>>,
+	about: Mutex<Vec<String>>,
 }
 
 async fn kurji_door(
@@ -108,7 +108,7 @@ async fn kurji_door(
 	([(header::CONTENT_TYPE, mime)], body).into_response()
 }
 
-async fn lanli_door(
+async fn about_door(
 	State(asked): State<Arc<Asked>>,
 	headers: HeaderMap,
 	axum::extract::Query(q): axum::extract::Query<
@@ -120,7 +120,7 @@ async fn lanli_door(
 		.and_then(|v| v.to_str().ok())
 		.unwrap_or_default()
 		.to_string();
-	asked.lanli.mlock().push(cookie.clone());
+	asked.about.mlock().push(cookie.clone());
 	let owner = if cookie.contains("anna") {
 		"anna"
 	} else {
@@ -145,7 +145,7 @@ async fn fake() -> (String, Arc<Asked>) {
 	let asked = Arc::new(Asked::default());
 	let app = Router::new()
 		.route("/kurji/{id}", get(kurji_door))
-		.route("/about", get(lanli_door))
+		.route("/about", get(about_door))
 		.with_state(asked.clone());
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let addr = listener.local_addr().unwrap();
@@ -156,7 +156,6 @@ async fn fake() -> (String, Arc<Asked>) {
 fn ctx_at(base: &str, cookie: &str) -> ToolContext {
 	ToolContext {
 		kurji_url: Some(base.to_string()),
-		lanli_url: Some(base.to_string()),
 		auth_cookie: Some(cookie.to_string()),
 		user: cookie.to_string(),
 		..Default::default()
@@ -258,8 +257,8 @@ async fn a_picture_answers_with_what_the_household_knows_and_never_its_bytes() {
 	let log = asked.kurji.mlock().clone();
 	assert_eq!(log.len(), 1, "{log:?}");
 	assert_eq!(log[0].0, "HEAD");
-	assert_eq!(asked.lanli.mlock().len(), 1, "the librarian, asked once");
-	assert_eq!(asked.lanli.mlock()[0], "auth=anna-token");
+	assert_eq!(asked.about.mlock().len(), 1, "kurji's about, asked once");
+	assert_eq!(asked.about.mlock()[0], "auth=anna-token");
 }
 
 #[tokio::test]
@@ -377,7 +376,7 @@ async fn garbage_and_silence_are_refused_before_any_wire_call() {
 		assert!(only(&out)["error"].is_string(), "{out}");
 	}
 	assert!(asked.kurji.mlock().is_empty(), "no wire was touched");
-	assert!(asked.lanli.mlock().is_empty());
+	assert!(asked.about.mlock().is_empty());
 
 	// No session: a sentence, and no door asked
 	let out = run_tool(json!({"ids": [NOTE_ID]}), ToolContext {

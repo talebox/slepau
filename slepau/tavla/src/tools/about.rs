@@ -3,9 +3,9 @@
 //! second of the trio, `shelves` superseded by kurji's `views`,
 //! `docs/timeline.md` phase 7).
 //!
-//! One GET to lanli's `/about?b3=` with the asking user's own token —
+//! One GET to kurji's `/about?b3=` with the asking user's own token —
 //! scoped exactly like `find_photos`: not theirs, or never heard of,
-//! comes back as lanli's own "Nothing there." The reply is lanli's
+//! comes back as kurji's own "Nothing there." The reply is that door's
 //! `about()` object verbatim (`b3`, `media`, `caption`, `tags`,
 //! `seen_text`, `people`, `when_guess`, `look_kind`, `told`) — everything
 //! a person has said about it, newest word first.
@@ -36,8 +36,8 @@ pub fn definition() -> Value {
 }
 
 pub fn run(args: Value, ctx: &ToolContext) -> Value {
-	let Some(lanli) = ctx.lanli_url.as_deref() else {
-		return json!({"error": "No librarian on this box — nobody's looked at the photos."});
+	let Some(kurji) = ctx.kurji_url.as_deref() else {
+		return json!({"error": "No kurji on this box — nobody's looked at the photos."});
 	};
 	let Some(cookie) = ctx.auth_cookie.as_deref() else {
 		return json!({"error": "No session to ask with."});
@@ -45,7 +45,7 @@ pub fn run(args: Value, ctx: &ToolContext) -> Value {
 	let Some(b3) = parse_b3(&args) else {
 		return json!({"error": "Say which photo — its b3 hash from find_photos."});
 	};
-	match get_json(&about_url(lanli, &b3), cookie) {
+	match get_json(&about_url(kurji, &b3), cookie) {
 		Ok(v) => v,
 		Err(e) => json!({"error": e}),
 	}
@@ -61,11 +61,11 @@ fn parse_b3(args: &Value) -> Option<String> {
 	Some(b3.to_owned())
 }
 
-/// lanli's about door, the hash url-encoded (it never needs it, but a
+/// kurji's about door, the hash url-encoded (it never needs it, but a
 /// stray character in `q` shouldn't break the query string).
-fn about_url(lanli: &str, b3: &str) -> String {
+fn about_url(kurji: &str, b3: &str) -> String {
 	let q: String = url::form_urlencoded::byte_serialize(b3.as_bytes()).collect();
-	format!("{}/about?b3={q}", lanli.trim_end_matches('/'))
+	format!("{}/about?b3={q}", kurji.trim_end_matches('/'))
 }
 
 #[cfg(test)]
@@ -101,22 +101,22 @@ mod tests {
 			format!("http://l/about?b3={B3_ANNA}")
 		);
 		assert_eq!(
-			about_url("http://l/lanli", B3_ANNA),
-			format!("http://l/lanli/about?b3={B3_ANNA}")
+			about_url("http://l/kurji", B3_ANNA),
+			format!("http://l/kurji/about?b3={B3_ANNA}")
 		);
 	}
 
-	/// The fake librarian: owns `B3_ANNA` for anna alone, answers 404 for
+	/// The fake kurji: owns `B3_ANNA` for anna alone, answers 404 for
 	/// anything a cookie doesn't own or never heard of — the same shape
-	/// `slepau/lanli/src/ends.rs::about` answers with.
+	/// `slepau/kurji/src/librarian.rs::about` answers with.
 	#[derive(Default)]
-	struct FakeLanli {
+	struct FakeKurji {
 		/// cookies seen, in order — proves the asker's own token rode along.
 		cookies: Mutex<Vec<String>>,
 	}
 
 	async fn about_door(
-		State(b): State<Arc<FakeLanli>>,
+		State(b): State<Arc<FakeKurji>>,
 		headers: HeaderMap,
 		axum::extract::Query(q): axum::extract::Query<
 			std::collections::HashMap<String, String>,
@@ -144,7 +144,7 @@ mod tests {
 		}
 	}
 
-	async fn fake_lanli(b: Arc<FakeLanli>) -> String {
+	async fn fake_kurji(b: Arc<FakeKurji>) -> String {
 		let app = Router::new().route("/about", get(about_door)).with_state(b);
 		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let addr = listener.local_addr().unwrap();
@@ -154,7 +154,7 @@ mod tests {
 
 	fn ctx_at(base: &str, cookie: &str) -> ToolContext {
 		ToolContext {
-			lanli_url: Some(base.to_string()),
+			kurji_url: Some(base.to_string()),
 			auth_cookie: Some(cookie.to_string()),
 			user: cookie.to_string(),
 			..Default::default()
@@ -169,8 +169,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn the_askers_own_token_rides_along_and_answers_only_their_own() {
-		let b = Arc::new(FakeLanli::default());
-		let base = fake_lanli(b.clone()).await;
+		let b = Arc::new(FakeKurji::default());
+		let base = fake_kurji(b.clone()).await;
 
 		let anna = run_tool(json!({"b3": B3_ANNA}), ctx_at(&base, "anna-token")).await;
 		assert_eq!(anna["caption"], "Dad laughing.");
@@ -180,12 +180,12 @@ mod tests {
 	}
 
 	/// The gate: a second member's own token, asked about the first
-	/// member's content, sees nothing of it — lanli's own "not yours"
+	/// member's content, sees nothing of it — kurji's own "not yours"
 	/// answer, not a leaked caption.
 	#[tokio::test]
 	async fn a_second_member_sees_nothing_of_the_firsts() {
-		let b = Arc::new(FakeLanli::default());
-		let base = fake_lanli(b.clone()).await;
+		let b = Arc::new(FakeKurji::default());
+		let base = fake_kurji(b.clone()).await;
 
 		let bob = run_tool(json!({"b3": B3_ANNA}), ctx_at(&base, "bob-token")).await;
 		assert!(bob["error"].as_str().unwrap().contains("Nothing there"));
@@ -193,16 +193,16 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn missing_librarian_session_or_hash_refuses_without_a_wire_call() {
+	async fn missing_kurji_session_or_hash_refuses_without_a_wire_call() {
 		let out = run_tool(json!({"b3": B3_ANNA}), ToolContext {
 			auth_cookie: Some("t".into()),
 			..Default::default()
 		})
 		.await;
-		assert!(out["error"].as_str().unwrap().contains("librarian"));
+		assert!(out["error"].as_str().unwrap().contains("kurji"));
 
 		let out = run_tool(json!({"b3": B3_ANNA}), ToolContext {
-			lanli_url: Some("http://127.0.0.1:1".into()),
+			kurji_url: Some("http://127.0.0.1:1".into()),
 			..Default::default()
 		})
 		.await;

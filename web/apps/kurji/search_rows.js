@@ -5,7 +5,7 @@
  * without a store, a socket or Svelte (`store.js` reaches for all three) —
  * the split `remove_line.js` gave the delete toast.
  *
- * **Two sources, one page.** `GET /lanli/search` answers
+ * **Two sources, one page.** `GET /kurji/search` answers
  * `[{media, b3, name, caption, score}]`, weighted over everything a record
  * *is* — told, caption, tags, seen text, labels, then name
  * (`slepau/lanli/src/search.rs`, the six weights) — scoped to the asker.
@@ -95,7 +95,7 @@ export const merge_rows = (media_rows, lanli_rows, query) => {
  * librarian, because a partial answer beats none. A blank query is nothing
  * to search for: `[]`, and neither door is knocked on.
  *
- * `ask.lanli(query)` → `/lanli/search`'s rows; `ask.media(query, ids)` →
+ * `ask.lanli(query)` → `/kurji/search`'s rows; `ask.media(query, ids)` →
  * the paged view's `data`. The page's own failure still rejects — it is the
  * one leg that holds the record and its name, and the overlay already
  * renders a failed source as an empty group — while the librarian's never

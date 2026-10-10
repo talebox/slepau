@@ -2,7 +2,7 @@
  * The correlation bar — the scored half of the word strip
  * (`docs/room.md` §4), pure so `node --test` can hold it without a DOM.
  *
- * The ground it stands on: a landed `/lanli/members` set is already a
+ * The ground it stands on: a landed `/kurji/members` set is already a
  * `Map<id, score>` (`snapshot.js`'s `ask_sets`), asked at the widest
  * floor so one ask serves every cut ("the engine floors locally, like
  * the server's `answered`" — `snapshot.js:22`, `engine.js`). So the
@@ -172,7 +172,7 @@ export const is_lifted = (score, word, name) =>
  * is one pass over the hits with no string work and no set built, and a
  * cut that comes back to where it was answers from the memo. The scores
  * map's identity is the set's identity too: `snapshot.js` folds every
- * `/lanli/members` answer into a **new** `Map`, so a landed set can never
+ * `/kurji/members` answer into a **new** `Map`, so a landed set can never
  * be served from the one it replaced. The returned bar is shared — read
  * it, never write it. The memo holds the last few cuts per map, which is
  * a drag's working set, not its history.

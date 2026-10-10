@@ -363,9 +363,10 @@ fn the_node_markers_the_build_features_and_carried_agree() {
 ///
 /// Widened per docs/dedup_2026-08-30.md 1.9: every per-service TOML in
 /// every lane (prod was unguarded), `URL` beside `SOCKET`, and the
-/// cross-service pointers (`KURJI_SOCKET` in five files, chunk's
-/// `KURJI_URL`, tavla's `LANLI_SOCKET`) — any key whose stem names a
-/// slepau is a claim about that slepau's port, wherever it appears.
+/// cross-service pointers (`KURJI_SOCKET` across the lanes, chunk's
+/// `KURJI_URL`) plus the one binary's own `LANLI_SOCKET` bind — any key
+/// whose stem names a slepau is a claim about that slepau's port, wherever
+/// it appears.
 #[test]
 fn every_shipped_config_binds_the_routing_tables_port() {
 	let routes = routes();

@@ -1,8 +1,8 @@
-//! The plain HTTP helpers `find_photos` and `tell_librarian` share to
-//! reach lanli/kurji with the asking user's own cookie — split out of
-//! the retired `review_filing` (docs/lanli.md, seam 4: the cards tool
-//! never ships, but the parlor still finds and tells the librarian
-//! things with the user's own rights).
+//! The plain HTTP helpers the library's tools share to reach kurji's
+//! read doors (`/search`, `/about`, `/told`) with the asking user's own
+//! cookie — split out of the retired `review_filing` (docs/lanli.md,
+//! seam 4: the cards tool never ships, but the parlor still finds and
+//! tells the librarian things with the user's own rights).
 
 use serde_json::Value;
 

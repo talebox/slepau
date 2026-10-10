@@ -1109,8 +1109,9 @@ fn librarian(box_: &Node, dir: &Path) -> (crate::lanli::Lanli, u16) {
 
 /// A box **wired to a librarian** — the shape the view contract describes:
 /// *"media then intersects/unions per the group … meaning filters are
-/// resolved by lanli"*, media asking `POST /lanli/resolve` with the asker's
-/// own forwarded cookie. Without this a box has no meaning half at all.
+/// resolved"*, and since `docs/lanli_plan.md` §5.2 the box (kurji) resolves
+/// them **in-process**, out of the store lanli's sweep filled — no hop, so
+/// the forwarded cookie below is what the box's own doors read.
 fn box_with_a_librarian(
 	test: &str,
 	dir: &Path,

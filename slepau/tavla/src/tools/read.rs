@@ -27,7 +27,7 @@
 //! - **kurji's record route** (`HEAD /kurji/{id}`, and `GET …?raw=true` /
 //!   `?type=text/plain` for the bytes) says the type, the size and a
 //!   document's page count — the same three the resolver reads.
-//! - **lanli's `/about?b3=`** says what the household knows by looking and
+//! - **kurji's `/about?b3=`** says what the household knows by looking and
 //!   listening: the caption, the tags, the text seen in a picture, the heard
 //!   minute, and what people told it. It answers by b3 (the hash
 //!   `find_photos` hands beside the id), which is why a read by b3 also names
@@ -44,7 +44,7 @@ use serde_json::{Map, Value, json};
 use super::{http_client, lanli_client::get_json};
 use crate::{engine::context::ToolContext, read, types::media_id};
 
-/// The fields the record's own route answers, before the librarian is asked.
+/// The fields the record's own route answers, before `about` is asked.
 const OWN_FIELDS: [&str; 4] = ["kind", "mime", "size", "pages"];
 
 /// The most one fetch of a record's bytes takes — [`read::MAX_FETCH`]'s own
@@ -435,13 +435,13 @@ fn media_of(raw: &str) -> Option<String> {
 /// `about` spell).
 fn is_b3(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
 
-/// The librarian's `/about` for one hash, with the asking user's own token.
+/// kurji's `/about` for one hash, with the asking user's own token.
 fn about(ctx: &ToolContext, cookie: &str, b3: &str) -> Result<Value, String> {
-	let Some(lanli) = ctx.lanli_url.as_deref() else {
-		return Err("No librarian on this box — nobody's looked at it.".into());
+	let Some(kurji) = ctx.kurji_url.as_deref() else {
+		return Err("No kurji on this box — nobody's looked at it.".into());
 	};
 	get_json(
-		&format!("{}/about?b3={b3}", lanli.trim_end_matches('/')),
+		&format!("{}/about?b3={b3}", kurji.trim_end_matches('/')),
 		cookie,
 	)
 }

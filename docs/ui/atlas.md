@@ -116,12 +116,12 @@ Always on (root + everything every screen drags in):
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - comps/FieldEditor.svelte — http: `GET /auth/fed`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{cid}`
-- anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
+- anchors.js — http: `POST /kurji/colours`, `GET /kurji/anchors`
 - lens.js — links: `BASEmonth`, `BASEyear`
 - librarian.js — links: `BASEyear`, `BASEmonth`, `BASEday`
-- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
-- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
+- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /kurji/marks`, `GET /kurji/facts/places`, `POST /kurji/members`
+- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /kurji/search`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /kurji/vocabulary`, `GET /kurji/devices`
 - comps/MediaPicker.svelte — socket: `views/{asked}/paged`
 
 Shared by several screens:
@@ -169,15 +169,15 @@ Routes:
 
 Always on (root + everything every screen drags in):
 - store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
-- Details.svelte — socket: `media/{_id}` · http: `GET /lanli/about`
-- Index.svelte — gate: logged_in · http: `GET /lanli/stats`
-- Inspector.svelte — http: `POST /lanli/when`, `POST /lanli/correct`, `POST /lanli/told`, `DELETE /lanli/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
-- anchors.js — http: `POST /lanli/colours`, `GET /lanli/anchors`
+- Details.svelte — socket: `media/{_id}` · http: `GET /kurji/about`
+- Index.svelte — gate: logged_in · http: `GET /kurji/librarian`
+- Inspector.svelte — http: `POST /kurji/when`, `POST /kurji/correct`, `POST /kurji/told`, `DELETE /kurji/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
+- anchors.js — http: `POST /kurji/colours`, `GET /kurji/anchors`
 - lens.js — links: `BASEmonth`, `BASEyear`
 - librarian.js — links: `BASEyear`, `BASEmonth`, `BASEday`
-- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
-- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
+- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /kurji/marks`, `GET /kurji/facts/places`, `POST /kurji/members`
+- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /kurji/search`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /kurji/vocabulary`, `GET /kurji/devices`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @comps/Identity.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /kurji/kurji`
@@ -229,9 +229,9 @@ Always on (root + everything every screen drags in):
 
 **Pieces** — `BASE/pieces`
 - store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
-- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /lanli/marks`, `GET /kurji/facts/places`, `POST /lanli/members`
-- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /lanli/search`
-- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /lanli/vocabulary`, `GET /lanli/devices`
+- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /kurji/marks`, `GET /kurji/facts/places`, `POST /kurji/members`
+- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /kurji/search`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /kurji/vocabulary`, `GET /kurji/devices`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `{resource}`, `user` · http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`

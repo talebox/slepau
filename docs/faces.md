@@ -47,7 +47,7 @@ Every step is cached by content hash and `FACE_MODEL` version, like a look: comp
 
 A long-lived sidecar (ours, in the workspace: Rust, ONNX models fetched as blobs) that kurji finds on the `PATH` at boot exactly as it finds `pdftoppm`, and speaks to over JSONL — not one exec per file, since model load dominates; absent → the feature is absent.
 
-The probe carries `faces: Vec<Face>`, versioned by `FACE_MODEL`: `bbox` in display-space, five `landmarks`, a `quality` (detector score × relative size — small, blurred and profile faces score low and are kept, not clustered), and a 512-d L2-normalized `vec` of f16. Detection runs on the **full-resolution** raster, not the 800px thumb: a face in a group photo on the thumb is ~40 px, too small to embed. A **crop door**, `GET {kurji}/librarian/face/{b3}/{n}`, serves the aligned chip — lanli never holds a byte.
+The probe carries `faces: Vec<Face>`, versioned by `FACE_MODEL`: `bbox` in display-space, five `landmarks`, a `quality` (detector score × relative size — small, blurred and profile faces score low and are kept, not clustered), and a 512-d L2-normalized `vec` of f16. Detection runs on the **full-resolution** raster, not the 800px thumb: a face in a group photo on the thumb is ~40 px, too small to embed. The aligned chip is read **in process**: the mind that clusters is kurji's own task (`slepau/kurji/src/derive/`), so it reads the record's bytes the way the pass does and hands them to the library — never a `b3`, never a fetch. (The `GET {kurji}/librarian/face/{b3}/{n}` door this design once named existed only so a separate mind process could fetch its own input; with the mind in process it is not reopened.)
 
 ### lanli's half — clusters and names
 
@@ -68,7 +68,7 @@ The probe carries `faces: Vec<Face>`, versioned by `FACE_MODEL`: `bbox` in displ
 
 ## Naming — pull-only, three verbs
 
-The cluster card never ships: "these 40 faces look like one person — who?" is the same question whether it wears a card or a badge, and the librarian never asks. Prepared ground replaces it — **`by-person/`** (named people and `_unknown/<n>/` sorted by size, so `mv by-person/_unknown_3 by-person/rosa` names forty faces in one rename; dacru's mount ask, `docs/lanli.md`), **the shelf head's one field** in the island, and **the sorting table** of the biggest unnamed clusters, five chips each through the crop door.
+The cluster card never ships: "these 40 faces look like one person — who?" is the same question whether it wears a card or a badge, and the librarian never asks. Prepared ground replaces it — **`by-person/`** (named people and `_unknown/<n>/` sorted by size, so `mv by-person/_unknown_3 by-person/rosa` names forty faces in one rename; dacru's mount ask, `docs/lanli.md`), **the shelf head's one field** in the island, and **the sorting table** of the biggest unnamed clusters, five chips each through the chip read in process.
 
 Names go through the reader like any other told: "Rosa" said about a photo with three faces and two known clusters names the third by exclusion, and two clusters told the same name share one `PersonId`.
 
@@ -105,7 +105,7 @@ Each pays alone, gated in-crate and by `slepau/talebox/tests/it/lanli.rs` agains
    the expected count, boxes and a stable vector across runs.
 2. **`faces` on the probe** (kurji ask #6) — found on the `PATH` at boot,
    called after the probe on rasters and posters, recorded once, healed on
-   `FACE_MODEL` change like a contradicted probe; the crop door. Gate: a photo
+   `FACE_MODEL` change like a contradicted probe; the chip read in process. Gate: a photo
    probed twice calls the sidecar once; removing the sidecar adds no faces.
 3. **Clusters and `people`** — the incremental pass, `people` sealed,
    `by-person/` served over the socket, `people` names in the group listing.

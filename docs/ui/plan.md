@@ -483,7 +483,11 @@ everything back at the foot.
   approvals first, expiring invites second, the roster last. The queue is the
   headline, the inventory the archive (`docs/ui/auth.md` owns it). lanli is
   not a room but a quality of every other room; no island gains a librarian
-  door, an inbox, or a badge of its wants.
+  door, an inbox, or a badge of its wants. A box with no mind bound
+  (`models.*` unset) renders the deterministic floor it always had — timeline,
+  kinds, names, told — and says nothing about a meaning it never derived:
+  there is no silence-versus-refusal distinction, only *off* (no mind bound)
+  and *failed* (a bound model that refused).
 
 ### The motion layer — atoms and gears
 

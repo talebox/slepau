@@ -40,8 +40,7 @@ Kinds used below:
 | `docs/anchor.md` | record | the storage doctrine, kurji's tiers, the reference registry, the spine's shape. |
 | `docs/kurji.md` | record | the caretaker: the four-door mount, views, the honesty rule, churn and watch discipline. §Hardening carries the 2026-09-09 audit's id ledger. |
 | `docs/kurji_planner.md` | record | the media conversion planner: probe → plan → execute, transforms, extractors, the serving edge. |
-| `docs/lanli.md` | record | the librarian: the floor, groups, evidence, judgment, the budgets — plus §The bench (open). |
-| `docs/lanli_plan.md` | plan | the librarian becomes a **library**: all state to kurji, the mind a crate. Stage 1 (the store moves) landed 2026-10-10; stages 2–4 unbuilt. The first payload is a transcript that lives with its source. |
+| `docs/lanli.md` | record | the library: the ask's contracts, the cap→row resolution, the parsers and refusal names, the judgment keys, the floor, groups, evidence, judgment and told — plus §The bench (open). |
 | `docs/smuni.md` | record | derivable meaning, portable: the floor rules, the near-dup ladder, vectors, the embedded model. Seam 5 (search's semantic rank) is deliberately parked. |
 | `docs/dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`. |
 | `docs/ingest_status.md` | plan | the live ingest card — one notification per run, the run view, the watcher's rolling receipt. §7's live-box checks and open questions are what remain. |
@@ -71,7 +70,7 @@ Kinds used below:
 | `docs/room.md` | record | the kurji island's contract: the IA, the snapshot doors, the engine, the rail. |
 | `docs/robustness_2026-09-06.md` | ledger | the whole-stack review, kept as its finding index: `POOL-*`…`WEB-*` with their rulings, and §5's ratified decisions. |
 | `docs/dedup_2026-08-30.md` | ledger | the executed dedup fix plan, kept as its item index (1.1–3.9) because code and scripts cite item numbers. |
-| `docs/readme.md` | — | this file: the map — every doc, its kind and its status, swept 2026-10-04. |
+| `docs/readme.md` | — | this file: the map — every doc, its kind and its status, swept 2026-10-10. |
 
 ## The surface — `docs/ui/` and the room
 
@@ -94,6 +93,12 @@ the tale wins and the code follows it. Leave them alone.
 Docs whose work landed, folded into their owners and removed. They are
 recoverable from git history, and named here so an old citation is not a
 dead end.
+
+**2026-10-10 — the librarian becomes a library:**
+
+| gone | folded into |
+|---|---|
+| `lanli_plan.md` | `docs/lanli.md` (the library's record), `docs/kurji.md` (the store, the read half and the loop), `docs/smuni.md` and `docs/family_services.md` (their stances), `docs/ui/plan.md` (no mind bound) |
 
 **2026-09-26 — the consolidation:**
 

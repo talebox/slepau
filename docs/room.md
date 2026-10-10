@@ -157,7 +157,7 @@ ask the runs door and refresh the facts alone on the naming leg,
 | `GET /kurji/facts/mine?after&limit` | every owned record's local facts, bar the ones still crossing | rows `{id, b3, name, kind, size, created, taken?{ts,confidence}, arrival?{how,batch?,path?}, counted, w?, h?, dur?}`, paged ~10k, `more`, and — **first page only** — `arriving?` (records still crossing) and `now?` (the box's clock, unix seconds) |
 | `GET /kurji/ingest/runs` | the runs the asker's own records belong to (`docs/ingest_status.md` §6) — the run card's own ask: one request, one `owned()` walk, no facts pages and no places walk | `{runs: [{run, files, crossing, bytes, first, last, plan_files?, plan_bytes?, verdict, seen?, receipt?{host,path,hash,size}}], now}` — newest first, at most 8, owner-scoped |
 | `GET /kurji/facts/places?after&limit` | where those records sit, pulled lazily (tree layout, machine strip, mtime clock, the resolve readout) | rows `{id, paths:[..], mtime?}`, `more`, `next?` |
-| `GET /lanli/marks` | the librarian's own scores, word-major | `{words: [{word, kind: label\|person\|event\|shelf, marks: [[id, score, told]]}], colours: [[id, anchor, purity]]}` — owner-scoped, floored at 0.01, scores 2 dp |
+| `GET /kurji/marks` | the librarian's own scores, word-major | `{words: [{word, kind: label\|person\|event\|shelf, marks: [[id, score, told]]}], colours: [[id, anchor, purity]]}` — owner-scoped, floored at 0.01, scores 2 dp |
 
 **A pull is one of four states, and a spinner is never the last word.**
 `snapshot.js`'s pure `pull_state({snap, started, err})` reads `idle` (nobody
@@ -209,10 +209,10 @@ never guessed**:
 
 - **Semantic text / near**: the live grid gates on the literal claim first
   (substring over name + the record's own mark-words, score 1.0 — "literal
-  beats near"), and the box's scored set folds in when `POST /lanli/members`
+  beats near"), and the box's scored set folds in when `POST /kurji/members`
   answers (debounced ~300 ms, cached per word). The ask rides the island's one
   lanli bucket (`snapshot.js`'s `ask_sets`), so the Words tail and the rail's
-  tones never spend the bucket a lightbox walk's `/lanli/about` needs.
+  tones never spend the bucket a lightbox walk's `/kurji/about` needs.
 - **The word strip's cut is the nearest thing to a floor on `near`, and it is
   a person's hand.** A `near` word clause whose `threshold` is the cut is
   already a field on the wire, so a saved view remembers it with no new field;
@@ -244,7 +244,7 @@ never guessed**:
   or detent word this build doesn't speak — or a payload in a shape the wire
   never had — is the box's own sentence (`views.rs`'s `Filter::unreadable`,
   verbatim), never false and never vacuously true.
-- **One source of truth for asks.** A `/lanli/members` answer is about a
+- **One source of truth for asks.** A `/kurji/members` answer is about a
   **corpus** (`snapshot.js`'s `same_corpus`); it lands only while that corpus
   is live, and a fresh facts page or marks read retires every answer asked
   before it: no re-pull keeps a stale set, no landing rewinds a fresh page,
@@ -310,7 +310,7 @@ exclude  = fence.out    // the view's own subtraction
   that are not a wait.
 - **One read of a filter**: `views.js`'s `read_filter` (the `FILTER_KINDS`
   table, one row per kind: its fields, payload normalization, which part of
-  the snapshot judges it, whether it needs a `/lanli/members` ask) is the one
+  the snapshot judges it, whether it needs a `/kurji/members` ask) is the one
   door every key and cache goes through — `filter_key` (chip identity),
   `filter_sig` (`question_key`'s part), the members cache key and `need_sets`'
   skip.
@@ -434,9 +434,9 @@ the owner's own id index, shapes as §2: `places` reads the tree's blob index pe
 (`Tree::entries_of`) and folds the same `mtime` clock the filter answers by — the box's own
 reading, every machine's entry and receipts included — while listing only the records some entry of
 the asker's names: the clock is never asker-scoped, the *row* is. Neither door walks the tree or
-the corpus. `GET /lanli/marks` (lanli) is the `vocabulary()` walk floored at 0.01,
+the corpus. `GET /kurji/marks` (lanli) is the `vocabulary()` walk floored at 0.01,
 answering `(id, score, told)` per word plus the colours block; person is told-only, shelf derives in
-the same walk. Unchanged: `POST /lanli/members`, `views` CRUD, `views/{id}/paged` (dacru, compat).
+the same walk. Unchanged: `POST /kurji/members`, `views` CRUD, `views/{id}/paged` (dacru, compat).
 The counts door is retired, and **no per-record score rides the paged
 answer** — the open question resolves client-side via marks.
 
@@ -451,7 +451,7 @@ are each pinned by a case whose held set moves when that number moves.
 **How a missing answer is read is part of the corpus, not a code detail.** A clause with no
 `answers` row models the door above it not answering: a `label`/`person`/`event`/`shelf` clause
 is the marks read not answering (the client marks that source failed, the stub is honestly
-absent), a `text`/`near` one a `/lanli/members` set that never landed. Both settle; neither
+absent), a `text`/`near` one a `/kurji/members` set that never landed. Both settle; neither
 answers an empty set that would read as "this view is empty" —
 `a_meaning_clause_the_stub_cannot_answer_declines` is that decision on the record.
 

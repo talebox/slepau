@@ -100,11 +100,11 @@ is listed with an owner and a count that only falls.
 
 - A function over ~150 lines needs a reason to grow; past ~300, split before
   you add. Witnesses (sizes at 2026-09-26): `kurji::ends::media_get` (535; one
-  `MediaGet` extractor since 2026-09-12), `lanli::pass::judge_pass` (297).
+  `MediaGet` extractor since 2026-09-12), `kurji::derive::pass::judge_pass` (297).
 - More than five or six parameters is a struct (`Session` is the witness); a
   behavior-carrying file past ~1,500 lines splits by seam the next time you
   touch it. Don't rewrite for size alone; the largest are grandfathered:
-  `kurji/db/views.rs`, `lanli/pass.rs`, `kurji/db/def.rs`. Giant units are
+  `kurji/db/views.rs`, `kurji/derive/pass.rs`, `kurji/db/def.rs`. Giant units are
   where review goes shallow and bugs hide — split when the seam is obvious.
 
 ## 6. Bytes: stream, or don't allocate

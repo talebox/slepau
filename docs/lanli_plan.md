@@ -140,9 +140,15 @@ pipeline has never actually run on that box. So:
   it.** Never a second model call for a format.
 - **The canonical artifact is WebVTT with cues** — the fullest shape that is
   also a serving format, so captions work the day it exists, and plain text,
-  markdown and subtitle shapes are lossy projections of it. (Whether the
-  household's server answers `vtt`/`verbose_json` rather than today's `{text}`
-  is unpinned in the tree: one curl settles it.)
+  markdown and subtitle shapes are lossy projections of it. (Settled
+  2026-10-10 on the household box: that server answers **both** — `vtt` with
+  cue timings and `verbose_json` with per-word `words[]` — so nothing has to
+  choose, and per-word timings are free on the same one call.)
+- **A cue is the server's window, not a sentence.** The same probe, on a
+  one-second silence, came back `00:00:00.000 --> 00:00:29.980` saying *"
+  Thank you."* — whisper invents words on silence and its segment end is the
+  30 s window. So an empty excerpt must be read as *no words*, never as a
+  refusal about a file, and `around=<mm:ss>` must not trust a cue boundary.
 - **A projection is a cheap version whose key *inherits* the base's
   capability constraint** — otherwise a later ask under a different capability
   is answered with the older one's words. A key is canonical; nothing is served
@@ -199,5 +205,7 @@ pipeline has never actually run on that box. So:
   replacing silence-versus-refusal.
 - **The scheduler's knobs** — today's look/listen/judge budgets become kurji's
   task weights and rates; naming them is part of stage 3.
-- **Whether the canonical needs per-word timings** — nothing consumes them
-  today; the door's own answer decides whether they are free.
+- ~~Whether the canonical needs per-word timings~~ — **answered 2026-10-10**:
+  they are free (`verbose_json` carries `words[]` on the same call) and
+  nothing consumes them, so they are not in the canonical VTT. Kept here as
+  the road back if a player ever wants word-level captions.

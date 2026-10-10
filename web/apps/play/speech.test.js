@@ -12,8 +12,8 @@
  * seam that answers `null` today, the stage card read with the constants as
  * its fallback, the refusal notes, the WAV
  * container raw PCM needs, the SSE frames the stream hands back, the clip a
- * refused run must not become, and the one
- * reference-clip header both a clone and a roster create carry.
+ * refused run must not become, and the one reference-clip header a roster
+ * create carries — the composer's own speech body never holds one.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -24,6 +24,7 @@ import {
 	AUDITION_LINE,
 	audition_body,
 	body_of,
+	BYTES_PER_SAMPLE,
 	card_facts_of,
 	card_of,
 	character_of,
@@ -42,8 +43,10 @@ import {
 	is_deletable,
 	MAX_FRAMES,
 	MAX_SECONDS,
+	mic_refusal,
 	models_url,
 	pcm_floats,
+	pcm_of_floats,
 	preview_of,
 	ref_check,
 	reference_url,
@@ -52,6 +55,7 @@ import {
 	roster_of,
 	roster_search,
 	roster_url,
+	SAMPLE_RATE,
 	seconds_of,
 	SPLICE_BYTES,
 	SPLICE_FRAMES,
@@ -475,16 +479,75 @@ test("create_body names the clip and its transcript, and takes tone both ways", 
 	assert.deepEqual(create_body({ name: "  ", ref_text: "" }), {})
 })
 
-test("the clone pair travels together", () => {
+test("the speech body never carries a reference clip", () => {
+	// The composer speaks the picked voice, always: a clip loaded in the Clone
+	// tab is that tab's to store, so Speak never quietly becomes a clone.
 	const ref = to_base64(new Uint8Array([1, 2, 3, 4]))
-	assert.deepEqual(body_of({ input: "Hi.", ref_audio: ref, ref_text: "one two three" }), {
-		input: "Hi.",
-		ref_audio: ref,
-		ref_text: "one two three",
+	assert.deepEqual(
+		body_of({ input: "Hi.", voice: "S3", ref_audio: ref, ref_text: "one two three" }),
+		{ input: "Hi.", voice: "S3" },
+	)
+	// Even handed alone, there is nowhere for a reference half to go.
+	assert.deepEqual(body_of({ input: "Hi.", ref_audio: ref }), { input: "Hi." })
+	assert.deepEqual(body_of({ input: "Hi.", ref_text: "one two three" }), { input: "Hi." })
+})
+
+test("the create pair travels together, and neither half leaves alone", () => {
+	const both = create_body({ name: "Jade", ref_audio: "AAE=", ref_text: "the words" })
+	assert.deepEqual(both, { name: "Jade", ref_audio: "AAE=", ref_text: "the words" })
+	// A clip with no transcript is not sent to be refused (`ref_text_required`),
+	// and a transcript with no clip is not a reference either.
+	assert.deepEqual(create_body({ name: "Jade", ref_audio: "AAE=" }), { name: "Jade" })
+	assert.deepEqual(create_body({ name: "Jade", ref_text: "the words" }), { name: "Jade" })
+	assert.deepEqual(create_body({ name: "Jade", ref_audio: "  ", ref_text: "  " }), { name: "Jade" })
+})
+
+test("the recorded road makes a clip the room's own check accepts", () => {
+	// A second of 24 kHz mono floats, as `OfflineAudioContext.startRendering`
+	// hands them back, through `pcm_of_floats` and `wrap_wav` — the two pure
+	// steps between a decoded recording and `ref_check`.
+	const floats = Float32Array.from({ length: SAMPLE_RATE }, (_, i) => Math.sin(i / 20) * 0.5)
+	const wav = wrap_wav(pcm_of_floats(floats), { sample_rate: SAMPLE_RATE, channels: 1 })
+	// `wrap_wav`'s own output fed straight back through the room's own check.
+	assert.deepEqual(ref_check(wav), { ok: true, reason: null, sample_rate: 24000, channels: 1 })
+	// The container the stage asks for: 24 kHz mono s16le, exactly the default.
+	assert.deepEqual(ref_check(wrap_wav(pcm_of_floats(floats))), {
+		ok: true,
+		reason: null,
+		sample_rate: 24000,
+		channels: 1,
 	})
-	// One without the other is kept as given: the endpoint's own
-	// `missing_reference` is the result the playground wants to show.
-	assert.deepEqual(body_of({ input: "Hi.", ref_audio: ref }), { input: "Hi.", ref_audio: ref })
+	const view = new DataView(wav.buffer)
+	assert.equal(view.getUint32(24, true), 24000, "24 kHz")
+	assert.equal(view.getUint16(22, true), 1, "mono")
+	assert.equal(view.getUint16(34, true), 16, "16-bit")
+	assert.equal(wav.byteLength, 44 + SAMPLE_RATE * BYTES_PER_SAMPLE, "one second of samples + header")
+	assert.equal(seconds_of(wav.byteLength - 44), 1, "and it reads back as one second")
+	// `pcm_of_floats` is `pcm_floats`'s inverse where the grid allows it, and
+	// clamps an out-of-range sample rather than wrapping it.
+	assert.deepEqual([...pcm_of_floats([-1, 0, 1])], [0x00, 0x80, 0x00, 0x00, 0xff, 0x7f])
+	assert.deepEqual([...pcm_of_floats([-2, 2])], [0x00, 0x80, 0xff, 0x7f])
+	assert.deepEqual([...pcm_of_floats([])], [])
+})
+
+test("a microphone failure is a refusal the page can explain", () => {
+	// `getUserMedia`'s DOMException names map to codes with a note, so a
+	// refused mic or a plain-http page says why rather than looking dead.
+	assert.deepEqual(mic_refusal({ name: "NotAllowedError", message: "denied" }), {
+		status: 0,
+		code: "mic_denied",
+		message: "NotAllowedError — denied",
+	})
+	assert.equal(mic_refusal({ name: "SecurityError", message: "plain http" }).code, "mic_insecure")
+	assert.equal(mic_refusal({ name: "NotFoundError", message: "none" }).code, "mic_missing")
+	assert.equal(mic_refusal({ name: "NotSupportedError", message: "noluck" }).code, "mic_unsupported")
+	assert.equal(mic_refusal(null).code, "mic_failed")
+	assert.match(mic_refusal(null).message, /getUserMedia — no reason given/)
+	// Every code it can raise has a sentence, and the insecure context names
+	// the road back (https, or localhost).
+	for (const code of ["mic_insecure", "mic_denied", "mic_missing", "mic_unsupported", "mic_failed", "record_failed"])
+		assert.ok(refusal_note(code), `${code} must say why`)
+	assert.match(refusal_note("mic_insecure"), /https|localhost/)
 })
 
 test("wrap_wav is a RIFF container a reader can walk back", () => {
@@ -503,7 +566,7 @@ test("wrap_wav is a RIFF container a reader can walk back", () => {
 	assert.equal(view.getUint32(24, true), 24000)
 	assert.equal(view.getUint32(28, true), 48000, "byte rate")
 	assert.equal(view.getUint32(40, true), FRAME_BYTES)
-	// …and the room's own clone check accepts what its wrap makes.
+	// …and the room's own clip check accepts what its wrap makes.
 	assert.deepEqual(ref_check(wav), { ok: true, reason: null, sample_rate: 24000, channels: 1 })
 })
 
@@ -517,7 +580,7 @@ test("pcm_floats decodes s16le to the -1..1 the AudioContext takes", () => {
 	assert.equal(f[2], 0)
 })
 
-test("a clone clip is judged by its own header, in the page's words", () => {
+test("a reference clip is judged by its own header, in the page's words", () => {
 	assert.deepEqual(ref_check(new Uint8Array(64)), {
 		ok: false,
 		reason: "not a RIFF/WAVE",

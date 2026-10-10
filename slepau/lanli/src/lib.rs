@@ -45,15 +45,13 @@ pub mod look;
 pub mod near;
 pub mod pass;
 pub mod profile;
-pub mod relay;
 pub mod resolve;
 pub mod rhythm;
 pub mod search;
 pub mod serve;
 pub mod socket;
 pub mod sweep;
-#[cfg(test)]
-pub(crate) mod test_env;
+pub mod test_env;
 pub mod told;
 pub mod when;
 pub mod witness;
@@ -69,11 +67,17 @@ pub(crate) fn var(name: &str) -> Option<String> { Conf::var(serve::SERVICE, name
 /// keeps them company: the rename it ends with never crosses a filesystem.
 pub(crate) fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli") }
 
-/// Key files for the tokens the tests mint — [`auth::validate::KP`] panics
-/// without them, and a fresh clone has none. tavla grows its own for the
-/// same reason (`tavla::lifecycle`): auth's `test_env` is `pub(crate)`
+/// Key files for the tokens a sibling's doors take — [`auth::validate::KP`]
+/// panics without them, and a fresh clone has none. tavla grows its own for
+/// the same reason (`tavla::lifecycle`): auth's `test_env` is `pub(crate)`
 /// over there. Sessions are not minted with this pair any more: the box
 /// key and record behind a member's cookie live in [`test_env`].
+///
+/// **`pub`, not `cfg(test)`**, since the store moved
+/// (`docs/lanli_plan.md` §5.1): the doors that mint a member's cookie are
+/// kurji's now, and kurji's `cfg(test)` lanes reach this fixture through
+/// the dependency rather than growing a second copy of it. Nothing in a
+/// running box calls either function.
 ///
 /// **One pair per test process, in that process's own home.** A shared
 /// folder had every process of a nextest run (one process per test,
@@ -84,18 +88,11 @@ pub(crate) fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli")
 /// verifies against nothing and every door reads the asker as `public`.
 /// [`common::test_env::own_home`] is what makes the home this process's own,
 /// and it runs first so both files land inside it.
-#[cfg(test)]
-pub(crate) fn test_keys() {
+pub fn test_keys() {
 	static ONCE: std::sync::Once = std::sync::Once::new();
 	ONCE.call_once(|| {
-		use pasetors::{
-			keys::{AsymmetricKeyPair, Generate},
-			version4::V4,
-		};
 		common::test_env::own_home();
-		let kp = AsymmetricKeyPair::<V4>::generate().unwrap();
-		std::fs::write(common::home::file("public.k"), kp.public.as_bytes()).unwrap();
-		std::fs::write(common::home::file("secret.k"), kp.secret.as_bytes()).unwrap();
+		auth::keys::generate(true).expect("the process's own home takes a key pair");
 	});
 }
 

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use common::{
 	knobs,
 	socket::ResourceSender,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, get_secs},
 	vreji::log_node,
 };
 use lazy_static::lazy_static;
@@ -923,6 +923,33 @@ async fn sweep_once(
 	Ok((stats, vectored, folded))
 }
 
+/// **Has the store moved since lanli last read it?** `Ok(false)` is nothing
+/// to do: a `Local` handle (the store is right here, and its writes already
+/// landed in this DB) or a seq that hasn't moved. `Ok(true)` means the whole
+/// state was pulled from the door and the in-memory DB rebased onto it,
+/// exactly as a union's own rebase does.
+///
+/// The door calls block (`reqwest::blocking`), which stage 1 accepts for
+/// every write lanli makes: they are loopback asks to the sibling service
+/// on this box, and nothing else is waiting on this task while it asks.
+fn refresh(db: &LockedAtomic<DB>, seen: &mut Option<u64>) -> Result<bool, String> {
+	// Two bindings, on purpose: the read guard is dropped at the end of the
+	// first statement, so nothing below takes the write lock while holding it.
+	let spine = db.rlock().spine();
+	let Some(spine) = spine else { return Ok(false) };
+	let Some(door) = spine.remote() else {
+		return Ok(false);
+	};
+	let seq = door.seq()?;
+	if *seen == Some(seq) {
+		return Ok(false);
+	}
+	let data = door.state()?;
+	*seen = Some(seq);
+	db.wlock().rebase_from(data);
+	Ok(true)
+}
+
 /// The reconciler: wake on [`nudge`], debounce, sweep; open with a boot
 /// sweep; keep a periodic one going regardless.
 pub async fn sweep_service(
@@ -936,6 +963,7 @@ pub async fn sweep_service(
 		);
 		return;
 	};
+
 	// Patient, not infinite: a household model answers one request at a
 	// time, so a call queued behind a person's own question can take
 	// minutes — and one that never answers must not hold the next sweep,
@@ -950,6 +978,13 @@ pub async fn sweep_service(
 	let mut due = Some(tokio::time::Instant::now());
 	// Failures repeat on the retry cadence; say so once, not once per try.
 	let mut failing = false;
+	// Where the store stood when lanli last read it. The boot load asked the
+	// same question ([`crate::db::spine::load`]) — `Local` here is a plain
+	// read, `Remote` one cheap door call — and every tick below compares.
+	let mut seen = db.rlock().spine().map(|spine| spine.oplog_end());
+	// The door being down repeats on every tick; say so once, not once per
+	// tick.
+	let mut door_down = false;
 
 	loop {
 		let deadline = due.unwrap_or_else(|| {
@@ -962,6 +997,27 @@ pub async fn sweep_service(
 				due = Some(due.map_or(prompt, |d| d.min(prompt)));
 			},
 			_ = tokio::time::sleep_until(deadline), if due.is_some() => {
+				// **The store may have moved under this process**
+				// (`docs/lanli_plan.md` §5.1): facts a peer unioned into kurji,
+				// or a row another writer landed, reach a running lanli here
+				// and nowhere else. One cheap ask per tick — the store's
+				// op-log seq, `GET /librarian/seq` — and the whole state is
+				// pulled only when that number moved. A `Local` handle asks
+				// nothing: the store is right there, and its writes already
+				// landed in this DB.
+				match refresh(&db, &mut seen) {
+					Ok(true) => info!("The store moved under lanli; reloaded its state."),
+					Ok(false) => door_down = false,
+					Err(why) => {
+						if !door_down {
+							warn!(
+								"Couldn't ask the store where it stands ({why}); \
+								 carrying on."
+							);
+							door_down = true;
+						}
+					},
+				}
 				// A round runs *inside* this arm, so nothing below is watching
 				// the shutdown any more — and a call to a busy household model
 				// is allowed 300s (`pass::REQUEST_SECS`) to answer. The lane

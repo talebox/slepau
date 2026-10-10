@@ -10,6 +10,14 @@
 //! ([`Spine::union_facts_with`], through [`adopt_facts`]), and the
 //! in-memory DB then becomes what the rows now say.
 //!
+//! **Which side of the wire the three happen on is the handle's answer.**
+//! A `Local` spine does them here, exactly as it always did; a `Remote` one
+//! is kurji's, so the whole verb rides the door and comes back as the state
+//! the rows now say (`db::door`, `POST /librarian/union`). Nothing in
+//! lanli's own process calls the remote arm after the facts face moved
+//! (`slepau/kurji/src/library.rs`) — it stays honest because a handle may
+//! be remote, and the local arm is what the tests pin.
+//!
 //! The box-local tables — the re-judgment memory, the leases, the vector
 //! offsets — are never in that diff: no fact can reach them, which is what
 //! "vectors are never facts" means at this layer.
@@ -19,8 +27,8 @@ use std::sync::Arc;
 use common::spine::Fact;
 
 use super::{
-	DB,
-	spine::{Spine, Stamped, adopt_facts, reload},
+	DB, DBData,
+	spine::{Spine, Stamped, adopt_facts},
 };
 
 impl DB {
@@ -44,6 +52,19 @@ impl DB {
 				"This DB has no spine, so there is nowhere to union facts into.".into(),
 			);
 		};
+		// The store is kurji's: adopt, fold and materialize all happen
+		// there, and what comes back is the state the rows now say. The
+		// rebase below is the local arm's own. Nothing in this process
+		// calls this any more (the facts face moved with the store); it
+		// stays because the handle may be a door and the arm would be a
+		// lie otherwise.
+		if let Some(door) = spine.remote() {
+			let united = door.union(facts)?;
+			if united.landed > 0 {
+				self.rebase_from(united.data);
+			}
+			return Ok(united.landed);
+		}
 		let (landed, _) = adopt_facts(&spine, facts)?;
 		if landed > 0 {
 			self.rebase(&spine)?;
@@ -54,18 +75,27 @@ impl DB {
 	/// The in-memory half of an adoption: the rows now on disk, with this
 	/// box's runtime state put back on top.
 	fn rebase(&mut self, spine: &Arc<Spine>) -> Result<(), String> {
+		let data = spine.export()?;
+		self.rebase_from(data);
+		Ok(())
+	}
+
+	/// [`DB::rebase`] over the state itself, whichever handle answered it —
+	/// the door's arm has the data in hand and no second call to make.
+	pub(crate) fn rebase_from(&mut self, data: DBData) {
+		let spine = self.spine.clone();
 		let (patience, last_sweep, last_pass, clusters_from) = (
 			self.patience,
 			self.last_sweep,
 			self.last_pass,
 			self.clusters_from.clone(),
 		);
-		*self = reload(spine)?;
+		*self = DB::from(data);
+		self.spine = spine;
 		self.patience = patience;
 		self.last_sweep = last_sweep;
 		self.last_pass = last_pass;
 		self.clusters_from = clusters_from;
-		Ok(())
 	}
 }
 
@@ -389,6 +419,52 @@ mod tests {
 		assert_eq!(b.absorb_facts(&facts).unwrap(), 0, "nothing was new");
 		assert_eq!(b.spine().unwrap().facts().len(), log, "the log stands");
 		assert_eq!(canonical(&b), before, "and so does the state");
+	}
+
+	/// **Rows another process landed land in this box's memory** — the
+	/// door's arm (`DB::absorb_rows`, `docs/lanli_plan.md` §5.1). A write
+	/// made through `/librarian/rows` reaches the box that holds the store as
+	/// rows on disk and as nothing else: this is what puts them where its own
+	/// answers read from — a fact row, the register, and a row taken back.
+	#[test]
+	fn anothers_rows_land_in_this_boxs_memory() {
+		let (_dir, mut db) = box_at("absorb_rows");
+		assert!(db.spine().is_some(), "a store that committed none of this");
+		let id = b3("a1");
+		let told = crate::told::Told {
+			id: "t1".into(),
+			b3s: vec![id],
+			text: "the lake".into(),
+			by: "anna".into(),
+			when: 7,
+			..Default::default()
+		};
+
+		db.absorb_rows(crate::db::spine::Rows {
+			facts_put: vec![(id, photo("anna", "lake.jpg", "id_a"))],
+			told_put: vec![told],
+			profile_put: vec![("anna".into(), crate::profile::ProfileNote {
+				id: "p1".into(),
+				..Default::default()
+			})],
+			..Default::default()
+		});
+		assert_eq!(db.facts_len(), 1, "the fact row is here, not only on disk");
+		assert_eq!(db.told_for("anna", &id).len(), 1, "the word reaches it");
+		assert_eq!(
+			db.about("anna", &id).unwrap()["told"][0]["text"],
+			"the lake",
+			"and the reader answers it"
+		);
+		assert!(db.profile().contains_key("anna"));
+
+		// A deletion lands the same way.
+		db.absorb_rows(crate::db::spine::Rows {
+			facts_del: vec![id],
+			..Default::default()
+		});
+		assert_eq!(db.facts_len(), 0, "gone from memory too");
+		assert!(db.about("anna", &id).is_none());
 	}
 
 	/// A box with no spine folds nothing, and says so instead of pretending.

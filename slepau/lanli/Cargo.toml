@@ -57,9 +57,3 @@ tower_governor.workspace = true
 lazy_static.workspace = true
 log.workspace = true
 env_logger.workspace = true
-
-[dev-dependencies]
-# The sweep's shutdown test mints a service token on its way to the door,
-# and `auth::validate::KP` panics without key files. Same reason tavla
-# grows its own `keys()`: auth's `test_env` is `pub(crate)` over there.
-pasetors.workspace = true

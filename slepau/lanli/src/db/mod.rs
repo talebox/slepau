@@ -50,6 +50,7 @@ use std::{
 use common::utils::{LockRecover, LockedAtomic};
 use serde::{Deserialize, Serialize};
 use smuni::judgment::Judgment;
+use spine::Rows;
 
 use crate::{
 	groups::Group,
@@ -62,6 +63,11 @@ use crate::{
 mod b3;
 mod cache;
 mod data;
+/// **The door** (`docs/lanli_plan.md` §5.1): the four calls a box that does
+/// not hold the store makes into the box that does. Public because
+/// [`spine::Spine::remote`] answers one, and the sweep and the union arm
+/// both speak through it.
+pub mod door;
 mod facts;
 mod fold;
 mod grouping;
@@ -173,10 +179,11 @@ pub struct Patience {
 pub struct DB {
 	/// The big model's mood — see [`Patience`]. Derived, never persisted.
 	pub patience: Patience,
-	/// The spine, once [`spine::boot`] attached it: redb is the truth, the
-	/// tables below are its cache, and every write commits through it. The
-	/// unit tests build spined and spineless DBs alike; `None` is exactly
-	/// what a savefile-era DB was.
+	/// The spine, once [`spine::boot_at`] or [`spine::boot`] attached it: redb
+	/// is the truth (in this process, or behind the door), the tables below
+	/// are its cache, and every write commits through it. The unit tests
+	/// build spined and spineless DBs alike; `None` is exactly what a
+	/// savefile-era DB was.
 	pub(crate) spine: Option<std::sync::Arc<spine::Spine>>,
 	facts: BTreeMap<B3, Facts>,
 	judgments: BTreeMap<B3, Judgment>,
@@ -478,6 +485,94 @@ impl DB {
 		// can ever derive again. A fact row is re-derivable either way.
 		self.facts_landed(landed);
 		changed
+	}
+
+	/// **Rows another process landed in this store, into this box's
+	/// memory** — the librarian's rows door (`docs/lanli_plan.md` §5.1).
+	///
+	/// On a `Local` handle the caller applies its own rows before it commits:
+	/// a sweep extends `facts` and regroups, `tell` lands its row through
+	/// `told_mut`. The door's writes arrive from a *different* process, so
+	/// nothing here would ever see them — and the box that holds the store is
+	/// the one answering `/about`, off memory and not off disk. Applying what
+	/// landed is what keeps the two ends of the wire saying one thing.
+	///
+	/// It applies rows, never fold decisions: the writer had already made
+	/// them (`DB::commit`'s rows are the fold's cache, written as given),
+	/// and the box-local three are the writing process's own working memory,
+	/// taken whole. The row *marks* ([`LocalMoved`]) stay untouched for the
+	/// same reason — this handle has no unpersisted change of its own to
+	/// declare.
+	pub fn absorb_rows(&mut self, rows: Rows) {
+		// The destructuring pattern is the point, and it has no `..`: a row
+		// kind added to [`Rows`] stops this compiling until it is answered
+		// for here too (the same discipline [`Rows::is_empty`] keeps).
+		let Rows {
+			facts_put,
+			facts_del,
+			judgments_put,
+			judgments_del,
+			told_put,
+			told_del,
+			profile_put,
+			profile_del,
+			local,
+		} = rows;
+		let facts_moved = !facts_put.is_empty() || !facts_del.is_empty();
+		let told_moved = !told_put.is_empty() || !told_del.is_empty();
+		let judged_moved = !judgments_put.is_empty() || !judgments_del.is_empty();
+
+		for b3 in facts_del {
+			self.facts.remove(&b3);
+		}
+		for (b3, row) in facts_put {
+			self.facts.insert(b3, row);
+		}
+		for key in judgments_del {
+			self.judgments.remove(&key);
+		}
+		for (key, row) in judgments_put {
+			self.judgments.insert(key, row);
+		}
+		for id in told_del {
+			self.told.remove(&id);
+		}
+		for row in told_put {
+			self.told.insert(row.id.clone(), row);
+		}
+		for key in profile_del {
+			self.profile.remove(&key);
+		}
+		for (key, note) in profile_put {
+			self.profile.insert(key, note);
+		}
+		if let Some(local) = local {
+			if let Some(judged) = local.judged {
+				self.judged = judged;
+			}
+			if let Some(leases) = local.leases {
+				self.leases = leases;
+			}
+			if let Some(vectors) = local.vectors {
+				self.vectors = vectors;
+			}
+		}
+
+		if facts_moved {
+			self.retain_live();
+			self.rebuild_index();
+		}
+		if facts_moved || told_moved {
+			// Groups derive from the facts *and* the dirs, and a word said
+			// about a pile covers whatever the pile holds now — `regroup`'s own
+			// two hooks. It re-inverts the told table and bumps the shelf mark
+			// itself, so the whole batch pays one pass rather than one per row.
+			self.regroup();
+		} else if judged_moved {
+			// A judgment moves no table a group derives from; the shelf memo
+			// rests on it, though (`remember`'s own hook).
+			self.shelves_moved();
+		}
 	}
 
 	/// The sweep's rows and the facts they are the cache of, in one

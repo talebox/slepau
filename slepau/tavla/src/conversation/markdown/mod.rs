@@ -213,7 +213,13 @@ pub fn to_markdown(tree: &ConversationTree) -> Result<String, String> {
 		out.push('\n');
 	}
 
-	Ok(out.trim_end().to_string() + "\n")
+	// The file ends with one newline: the blank line between sections is
+	// dropped, and only newlines are — `trim_end` would also eat the writer's
+	// own trailing space when the last line's body is empty (`…]: `), a byte
+	// [`format_message`] wrote and [`from_markdown`] reads back, and the pair
+	// no longer round-trips byte for byte without it
+	// (`tests::an_empty_body_round_trips_byte_for_byte`).
+	Ok(out.trim_end_matches('\n').to_string() + "\n")
 }
 
 struct Branch {
@@ -1160,10 +1166,26 @@ fn parse_message_line(line: &str) -> Option<ParsedNode> {
 	let bracket_start = line.find('[')?;
 	let role: Role = line[..bracket_start].trim().parse().ok()?;
 
-	let bracket_end = line.find("]: ")?;
+	// Where the header ends and the body begins. `format_message` writes the
+	// separator as `]: ` and the body right after it, so an empty body leaves
+	// the separator's own space as the line's last byte — and a caller that
+	// trims the line first (`parse_branch_messages`, `unreadable_reason`) hands
+	// over a line ending at the `]:` itself. Both are the writer's line with
+	// nothing after the header, and both read here as the empty body.
+	// **The rule is the line's shape, not the role** (`tests::
+	// an_empty_body_reads_on_any_role_s_line`): the writer spells every role's
+	// line `role      [timestamp key …]: <body>` alike, so an empty body is
+	// that one shape on all of them — a tool's answer that said nothing, a step
+	// the box took without words, a person's ask with nothing in it. Reading it
+	// by role would be a rule per role for bytes the writer emits once.
+	let (bracket_end, content_start) = match line.find("]: ") {
+		Some(at) => (at, at + 3),
+		// No separator with its space: the line is the writer's only when the
+		// header ends it, with no body after the `]:`.
+		None => (line.strip_suffix("]:").map(str::len)?, line.len()),
+	};
 	let bracket_content = &line[bracket_start + 1..bracket_end];
 
-	let content_start = bracket_end + 3;
 	let content = &line[content_start..];
 
 	let fields: Vec<&str> = bracket_content.split_whitespace().collect();

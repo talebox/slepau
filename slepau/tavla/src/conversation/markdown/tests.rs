@@ -1254,6 +1254,9 @@ fn every_line_the_writer_emits_the_reader_reads_back() {
 			Message::tool("bafoj", "cat.png".to_string()),
 			"lyra",
 		),
+		// The body is empty: the line is the header and the separator's own
+		// space, and the reader reads that emptiness back as no body.
+		("empty_step", Message::assistant(None), ""),
 	];
 	for (name, message, author) in shapes {
 		let node = test_node(key, message.clone(), author);
@@ -1292,6 +1295,100 @@ fn every_line_the_writer_emits_the_reader_reads_back() {
 			format_message(&node, None).is_err(),
 			"{name}: no line this build reads back, so no line is written"
 		);
+	}
+}
+
+/// The field's shape, small enough to read: line 34 of the audit's
+/// `dilap_dokin` is a tool result whose call answered with nothing — the
+/// writer wrote the header, `]: `, and no body, so the single space at the end
+/// of that line *is* the body. Three cells below read this same text: the
+/// reader takes it, writer and reader round-trip it, and [`unreadable_reason`]
+/// — which asks the same [`parse_message_line`] — names no line in it.
+const EMPTY_RESULT_TRANSCRIPT: &str = concat!(
+	"# Conversation dilap_dokin\n",
+	"\n",
+	"created: 1791610000\n",
+	"updated: 1791610090\n",
+	"turns: 1\n",
+	"branches: 1\n",
+	"seq: 1\n",
+	"\n",
+	"## Main\n",
+	"tool      [1791610086 tarad_takom_rabaj_narun rokol sagog]: \n",
+);
+
+/// **A line whose body is empty is a line the writer wrote.** `format_message`
+/// spells a tool result `<header]: <result>`, so a call that answered with
+/// nothing leaves the separator's own space as the line's last byte — and the
+/// reader trimmed that space away before [`parse_message_line`] looked for the
+/// `]: ` boundary, found none, and refused the whole conversation (the field's
+/// `dilap_dokin`, line 34). The empty body reads as *no* body: `None`, the way
+/// the writer holds a result that answered with nothing — not `Some("")`,
+/// which leaves the file as the same bytes.
+#[test]
+fn a_tool_result_that_answered_with_nothing_reads_as_no_body() {
+	let tree = from_markdown(EMPTY_RESULT_TRANSCRIPT)
+		.expect("the reader takes the line the writer writes");
+	assert_eq!(tree.nodes.len(), 1);
+	let node = &tree.nodes[0];
+	assert_eq!(node.message.role, Role::Tool);
+	assert_eq!(node.message.tool_call_id.as_deref(), Some("sagog"));
+	assert_eq!(node.key, "tarad_takom_rabaj_narun");
+	assert_eq!(node.author, "rokol");
+	assert_eq!(node.timestamp, 1791610086);
+	assert_eq!(
+		node.message.content, None,
+		"an empty body is no body, not `Some(\"\")`"
+	);
+}
+
+/// **The bytes the writer wrote survive the round trip.** The pair is one
+/// shape seen twice: parse the field's file and write it back, and every byte
+/// of the empty result's line — the separator's space included — is the byte
+/// it was read from.
+#[test]
+fn an_empty_body_round_trips_byte_for_byte() {
+	let tree =
+		from_markdown(EMPTY_RESULT_TRANSCRIPT).expect("the reader takes the writer's line");
+	assert_eq!(
+		to_markdown(&tree).expect("the writer writes it back"),
+		EMPTY_RESULT_TRANSCRIPT
+	);
+}
+
+/// **The same text names no line as unreadable.** [`unreadable_reason`] walks
+/// the body with the reader's own [`parse_message_line`], so the sentence and
+/// the refusal cannot disagree: a file the reader now takes is a file the
+/// operator's door has no line to name.
+#[test]
+fn an_empty_body_is_not_what_names_a_file_unreadable() {
+	let why = unreadable_reason(EMPTY_RESULT_TRANSCRIPT);
+	assert!(
+		!why.contains("is not a line this build reads"),
+		"no line refuses this file: {why}"
+	);
+}
+
+/// **The empty body is the line's shape, not the role.** The writer spells
+/// every role's line `role      [header]: <body>` alike, so an empty body is
+/// that one shape on all of them — a tool's answer that said nothing, a step
+/// the box took without words, a person's ask with nothing in it. Reading it
+/// by role would be a rule per role for bytes the writer emits once.
+#[test]
+fn an_empty_body_reads_on_any_role_s_line() {
+	for (role, line) in [
+		(
+			Role::Tool,
+			"tool      [1 tarad_takom_rabaj_narun rokol sagog]:",
+		),
+		(Role::Assistant, "assistant [2 babac]:"),
+		(Role::User, "user      [3 babab anna]:"),
+		(Role::System, "system    [4 babad]:"),
+	] {
+		let parsed = parse_message_line(line)
+			.unwrap_or_else(|| panic!("{role}: an empty body is the writer's line"));
+		assert_eq!(parsed.message.role, role);
+		assert_eq!(parsed.message.content, None, "{role}: no body, no content");
 	}
 }
 

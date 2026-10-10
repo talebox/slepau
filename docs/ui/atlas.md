@@ -115,6 +115,7 @@ Always on (root + everything every screen drags in):
 **Edit** — `BASE/edit/:id`
 - comps/ChunkDetails.svelte — socket: `chunks/{id}`
 - comps/FieldEditor.svelte — http: `GET /auth/fed`
+- comps/MediaPicker.svelte — socket: `views/{asked}/paged`
 - pages/Edit.svelte — socket: `chunks/{_id}/value`, `chunks/{_id}/value/diff`, `chunks/{_id}` · links: `BASE/edit/{cid}`
 - anchors.js — http: `POST /kurji/colours`, `GET /kurji/anchors`
 - lens.js — links: `BASEmonth`, `BASEyear`
@@ -122,7 +123,6 @@ Always on (root + everything every screen drags in):
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /kurji/marks`, `GET /kurji/facts/places`, `POST /kurji/members`
 - store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /kurji/search`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /kurji/vocabulary`, `GET /kurji/devices`
-- comps/MediaPicker.svelte — socket: `views/{asked}/paged`
 
 Shared by several screens:
 - comps/ChunkCard.svelte — links: `BASE/conflicts`
@@ -219,6 +219,7 @@ Routes:
 - `BASE/marks` → Marks
 - `BASE/pieces` → Pieces
 - `BASE/strips` → Strips
+- `BASE/audio` → Audio
 - `BASE` → Door
 
 Always on (root + everything every screen drags in):
@@ -238,6 +239,9 @@ Always on (root + everything every screen drags in):
 
 **Strips** — `BASE/strips`
 - Strips.svelte — links: `/play`
+
+**Audio** — `BASE/audio`
+- Audio.svelte — links: `/play`
 
 Shared by several screens:
 - @comps/gears/Rim.svelte — links: `#rim-top`
@@ -328,10 +332,10 @@ Always on (root + everything every screen drags in):
 - store/effort.js — http: `PATCH {API}/user`
 - store/errors.js — http: `PATCH {API}/conversations/{id}`
 - store/room.js — http: `GET /auth/fed`, `POST {API}/conversations/{id}/seen`, `PATCH {API}/conversations/{id}`, `DELETE {API}/conversations/{id}`
-- store/tray.js — http: `POST /kurji/kurji`
 - store/turns.js — http: `DELETE {API}/conversations/{id}/turn`, `PATCH {API}/conversations/{id}`
 - store/views.js — socket: `conversations`, `user`, `conversations/{$id}` · http: `GET /auth/user`, `POST /tavla/conversations/{body.conversation}/messages`, `POST /tavla/v1/chat/completions`, `GET /tavla/conversations/{id}/export`
 - @comps/Gate.svelte — links: `/app/auth/account`
+- @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `{resource}`, `user` · http: `GET /auth/user`
 - @stores/user.ts — http: `GET /auth/user`
 - @utils/utils.js — http: `GET /auth/logout`

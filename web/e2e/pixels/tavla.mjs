@@ -145,7 +145,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { quint } from "../../apps/tavla/lib/ids.js"
-import { login, sample_png, upload } from "./seed.mjs"
+import { login, many_pngs, sample_png, upload } from "./seed.mjs"
 
 /** The island's route in the shell (`island_prefix`, @utils/base). */
 export const TAVLA = "/app/tavla"
@@ -1569,6 +1569,60 @@ function ledger_fits(size, m, where, bad, owed) {
 	}
 }
 
+// ── the album a tap opens ───────────────────────────────────────────────
+
+/**
+ * **A tap on a message's pictures opens the message's *whole* album** — every
+ * picture it sent, not the four tiles the collage had room to draw (the
+ * owner's report, 2026-10-09: *I should be able to scroll through all of them,
+ * even if they're hidden behind a +6*). `MediaBand.svelte` draws at most
+ * `COLLAGE_MAX` tiles and hides the rest behind a `+N`; the fix is
+ * `lib/open_pictures.js::album_of` reading the band's own declaration
+ * (`data-album`) and expanding it in place, so the `+N` is where the walk goes
+ * next, not where it ends.
+ *
+ * The facts are the harness's own (`shoot` hands back what it just wrote), so
+ * the finding is *measured*, never re-probed: the `+N` badge's own text on the
+ * band, the steps the walk took and the record name the bar stopped on (the
+ * stage's own reading, never an index), the last arrow's own end, and the name
+ * the badge opened. A checkpoint that sent ten pictures and drew no `+N` is
+ * the finding; so is a walk that stops at the fourth.
+ *
+ * Phone-only, the size the report is about and the one the collage's tiles are
+ * tightest on (the ledger's own gate, `ledger_fits`): the desk proves the same
+ * thing and asks nothing new.
+ */
+function album_walks_all(size, where, bad, { ten, badge, reached, last, hidden }) {
+	if (!size.phone) return
+	const want = ten.length - 1
+	if (!badge) bad.push(`${where} (${size.name}): the ten-picture band drew no +N badge`)
+	else if (badge.more !== `+${ten.length - 4}`)
+		bad.push(
+			`${where} (${size.name}): the +N badge reads “${badge.more}”, not “+${ten.length - 4}” ` +
+				`(${ten.length} pictures, four drawn)`
+		)
+	if (reached !== want)
+		bad.push(
+			`${where} (${size.name}): the walk took ${reached} step(s), not ${want} — the album a tap ` +
+				`opened ends on “${last?.name ?? "(nothing)"}”`
+		)
+	if (last?.name !== ten[want])
+		bad.push(
+			`${where} (${size.name}): the walk stopped at “${last?.name ?? "(nothing)"}”, not the ` +
+				`tenth picture (${ten[want]})`
+		)
+	else if (last.next_disabled !== true)
+		bad.push(`${where} (${size.name}): the walk still offers → at the tenth picture`)
+	if (reached === want) {
+		if (!hidden) bad.push(`${where} (${size.name}): the +N badge opened nothing`)
+		else if (hidden.name !== ten[4])
+			bad.push(
+				`${where} (${size.name}): the +N opened “${hidden.name}”, not the first hidden ` +
+					`picture (${ten[4]})`
+			)
+	}
+}
+
 // ── the drop of a middle message ────────────────────────────────────────
 //
 // **The human's live bug**, quoted where it happened: "Delete still doesn't
@@ -2092,9 +2146,15 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	// so it is a card, and the band is what a message's files are now; the chip
 	// is the *composer's* tray, and only the composer's).
 	await page.set_files("footer input[type=file]", [files.notes])
+	// **A linked chip is a landed one** (`lib/attach.js`: a file still crossing is
+	// a plain, unlinked name, and the send button is dark while it does). Asking
+	// for a chip at all passed the moment the tray drew one — the send below then
+	// went nowhere and the wait after it timed out on a race the machine's load
+	// decided.
 	await wait_for(
 		page,
-		`!!document.querySelector("footer .files .file") && !document.querySelector("footer .files .spinner")`,
+		`!!document.querySelector("footer .files .file:not(.plain)") &&
+		 !document.querySelector("footer .files .spinner")`,
 		"the upload to land"
 	)
 	await page.settle()
@@ -2139,21 +2199,30 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 
 	// **The same menu's first item: the chat's own settings screen.** This is the
 	// box's own thread, and her threads are yours alone — `lib/rooms.js::renamable`
-	// says yes to a name here — so the field stands; and the box herself is the
-	// roster's last row, ticked, because she is in this chat (the row a person
-	// taps to take her out).
+	// says yes to a name here — so the field stands; and **her place is the
+	// checkmark that says what it does, not a row among the people** (the owner's
+	// ruling, 2026-10-04: `ChatSettings.svelte` hands `Members` `box={false}`,
+	// `Lyra answers` — one control at the screen's foot — is where her place is
+	// asked, and the roster carries the people alone). This walk used to ask for
+	// the ticked row she no longer wears; the code is the newer truth, and the
+	// assertion follows it.
 	await open_chat_settings(page)
 	await wait_for(page, `!!document.querySelector(".settings .field input")`, "the name field")
-	const box_row = await page.eval(`(() => {
-		const row = [...document.querySelectorAll(".settings .person")].at(-1)
+	const box_place = await page.eval(`(() => {
+		const answers = document.querySelector(".settings .answers")
 		return {
-			name: row?.querySelector(".name")?.textContent?.trim() ?? "",
-			chosen: !!row?.classList.contains("chosen"),
-			ticked: !!row?.querySelector(".tick"),
+			words: answers?.querySelector(".words")?.textContent?.trim() ?? "",
+			on: !!answers?.classList.contains("on"),
+			mark: answers?.querySelector(".mark")?.textContent?.trim() ?? "",
+			rows: [...document.querySelectorAll(".settings .person .name")].map((n) =>
+				(n.textContent || "").trim()
+			),
 		}
 	})()`)
-	if (!box_row.name || !box_row.chosen || !box_row.ticked)
-		throw new Error(`the box's own row is not the ticked one: ${JSON.stringify(box_row)}`)
+	if (!box_place.words.endsWith("answers") || !box_place.on || box_place.mark !== "✓")
+		throw new Error(`the box's own place is not the lit checkmark that answers: ${JSON.stringify(box_place)}`)
+	if (box_place.rows.includes(box_place.words.replace(/ answers$/, "")))
+		throw new Error(`the box is still a row among the people: ${JSON.stringify(box_place)}`)
 	await page.settle()
 	await shoot("settings", size)
 	// Escape puts the screen away and the chat stands again (the App's ladder: the
@@ -2185,6 +2254,118 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 		text: "What time is it? Use the tool.",
 		evidence,
 	})
+
+	// ── **The whole album, not the four the collage draws** ─────────────
+	//
+	// **The owner's report** (2026-10-09), and the fix `8900810f` landed with no
+	// browser proof: *I should be able to scroll through all of them, even if
+	// they're hidden behind a +6.* Ten pictures in one message — `COLLAGE_MAX`
+	// is four, so the band draws a four-tile collage and a `+N` — and a tap on
+	// the band, then on the badge, must open the *message's* album every time.
+	// Before the fix `lib/open_pictures.js` read the album off the DOM at the
+	// tap: the four `<img>`s the collage happened to hold, so the walk ended on
+	// the fourth picture and the badge opened nothing at all.
+	const ten = files.pictures.map((p) => p.split("/").pop())
+	await page.set_files("footer input[type=file]", files.pictures)
+	// **A chip is only a message once its record landed** (`lib/attach.js::sendable`
+	// — a file still crossing is a plain, unlinked name, and the send button is
+	// dark until it isn't). So the wait is on ten linked names, and a refusal
+	// ends it early rather than timing out.
+	await wait_for(
+		page,
+		`document.querySelectorAll("footer .files .file:not(.plain)").length === ${ten.length} ||
+		 !![...document.querySelectorAll("footer .files .file.error")].length`,
+		"the ten pictures to land in the tray",
+		60000
+	)
+	const refused = await page.eval(
+		`[...document.querySelectorAll("footer .files .file.error")].map((f) => f.title)`
+	)
+	if (refused.length) throw new Error(`the ten pictures would not land: ${refused.join(", ")}`)
+	const ten_answers = await count(page, ".msg.assistant")
+	await submit(page, size)
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.user .media .more").length > 0`,
+		"the ten-picture message's collage and its +N badge"
+	)
+	await wait_for(
+		page,
+		`document.querySelectorAll(".msg.assistant").length > ${ten_answers} &&
+		 !document.querySelector(".work-strip.live")`,
+		"the ten-picture message's answer"
+	)
+	await scroll_log(page, "bottom")
+	await page.settle(400)
+	// The band's own numbers: the four tiles the collage had room for, and the
+	// `+N` on the last of them (`m.media.bands` is where the badge's box is
+	// measured).
+	const many = await shoot("media-many", size)
+	// A tap on the collage: the stage opens on the first picture, and its walk
+	// must hold the whole message.
+	await page.click(".msg.user .media .collage .tile.top")
+	await wait_for(page, `!!document.querySelector(".lightbox")`, "the album's lightbox", 60000)
+	await wait_for(page, walk_name(ten[0]), `the walk on the first picture (${ten[0]})`, 60000)
+	await wait_for(page, LIGHTBOX_LANDED, "the stage's picture to land", 60000)
+	await page.settle(300)
+	// **Walk it to its own end** — press → until the stage stops taking it, and
+	// count the steps: nine is the whole message, and the record the bar names
+	// after each step is the message's own order (`walk_name`, never an index).
+	let steps = 0
+	for (; steps < ten.length - 1; steps++) {
+		const on = await page.eval(
+			`(() => { const n = document.querySelector(".lightbox .walk.next"); return !!n && !n.disabled })()`
+		)
+		if (!on) break
+		await page.key("ArrowRight", { keyCode: 39 })
+		await wait_for(
+			page,
+			walk_name(ten[steps + 1]),
+			`the walk to picture ${steps + 2} (${ten[steps + 1]})`,
+			60000
+		)
+		await page.settle(150)
+	}
+	const last = await shoot("viewer-many-last", size)
+	await page.key("Escape", { keyCode: 27 })
+	await wait_for(page, `!document.querySelector(".lightbox")`, "the lightbox to close")
+	// The `+N`: a tap there opens the *first* picture the collage hid, not the
+	// fourth the overlay sits on. Asked only once the walk holds the whole
+	// album — a badge tap after a four-long walk is a second finding, not a
+	// second chance.
+	let hidden = null
+	if (steps === ten.length - 1) {
+		await scroll_log(page, "bottom")
+		await page.settle(200)
+		await page.click(".msg.user .media .more")
+		const opened = await page
+			.waitFor(walk_name(ten[4]), `the +N to open the first hidden picture (${ten[4]})`, 30000)
+			.then(
+				() => true,
+				() => false
+			)
+		if (opened) {
+			await wait_for(page, LIGHTBOX_LANDED, "the stage's picture to land", 60000)
+			await page.settle(300)
+			hidden = await shoot("viewer-many-hidden", size)
+			await page.key("Escape", { keyCode: 27 })
+			await wait_for(page, `!document.querySelector(".lightbox")`, "the lightbox to close again")
+		}
+	}
+	const many_bad = []
+	album_walks_all(size, "media-many", many_bad, {
+		ten,
+		badge: many.media.bands.find((b) => b.more) ?? null,
+		reached: steps,
+		last: last.media.viewer,
+		hidden: hidden?.media.viewer ?? null,
+	})
+	if (many_bad.length)
+		throw new Error(
+			`the album a tap opens is not the message's (tavla-chat, ${size.name}):\n  - ` +
+				many_bad.join("\n  - ")
+		)
+	if (size.phone) console.log(`[pixels] many — tavla-chat, ${size.name}: the walk holds all ten`)
 }
 
 // ── 2. a room with people ───────────────────────────────────────────────
@@ -2569,9 +2750,15 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 
 	// A file in the composer at 390.
 	await page.set_files("footer input[type=file]", [files.notes])
+	// **A linked chip is a landed one** (`lib/attach.js`: a file still crossing is
+	// a plain, unlinked name, and the send button is dark while it does). Asking
+	// for a chip at all passed the moment the tray drew one — the send below then
+	// went nowhere and the wait after it timed out on a race the machine's load
+	// decided.
 	await wait_for(
 		page,
-		`!!document.querySelector("footer .files .file") && !document.querySelector("footer .files .spinner")`,
+		`!!document.querySelector("footer .files .file:not(.plain)") &&
+		 !document.querySelector("footer .files .spinner")`,
 		"the upload to land"
 	)
 	await page.settle()
@@ -3460,10 +3647,12 @@ async function drive_media(page, size, shoot, { base, corpus }) {
 // ── the files the walks carry ───────────────────────────────────────────
 
 /**
- * Write the two small files a walk attaches (a text file and a picture), and
- * answer their paths. Written where the pictures go, so the evidence and its
- * input sit together. Both are tiny: one paragraph of markdown, and a 96×64
- * wash from `seed.mjs`'s own encoder.
+ * Write the small files a walk attaches (a text file, a picture, and a
+ * message's worth of pictures), and answer their paths. Written where the
+ * pictures go, so the evidence and its input sit together. The notes and the
+ * photo are tiny: one paragraph of markdown, and a 96×64 wash from `seed.mjs`'s
+ * own encoder. The ten are `many_pngs` — one width each, so each is its own
+ * record (`tavla-chat`'s band sends all ten as one message).
  */
 export function write_uploads(dir) {
 	const at = join(dir, "tavla-files")
@@ -3475,7 +3664,15 @@ export function write_uploads(dir) {
 	)
 	const photo = join(at, "pedalboard.png")
 	writeFileSync(photo, sample_png())
-	return { notes, photo, dir: at }
+	// **Ten pictures for one message**: named in the order the message sends
+	// them, because the stage's own bar names the record the walk is *on* and
+	// that name — not an index — is the checkpoint's number.
+	const pictures = many_pngs().map((bytes, i) => {
+		const path = join(at, `walk-many-${String(i + 1).padStart(2, "0")}.png`)
+		writeFileSync(path, bytes)
+		return path
+	})
+	return { notes, photo, pictures, dir: at }
 }
 
 // ── 6. the message's own facts, and the acts behind the hand ─────────────

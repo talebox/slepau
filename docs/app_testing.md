@@ -89,7 +89,19 @@ fails, naming which half broke. `tavla-chat`'s opened ledger is the second
 the `<pre>` of her thinking must end inside the `.chat-area` pane — a box that
 runs past it fails the run by name (the owner's report, 2026-10-09: *in a chat
 on a narrow screen, expanding the reasoning makes the reasoning block overflow
-to the right instead of wrapping inside the pane*). From the repo root:
+to the right instead of wrapping inside the pane*). The third is the same
+walk's ten-picture album (`album_walks_all`, and the `tavla-chat` seed's own
+ten pictures — `seed.mjs`'s `many_pngs`, one width each so the box's
+content-hash keying mints ten records): a message of ten pictures draws a
+four-tile collage and a `+N` (`MediaBand.svelte`'s `COLLAGE_MAX`), and on a
+phone a tap on that band must open the *message's* whole album — the walk
+reaches the tenth picture, the stage's own bar naming the record it is on at
+each step, and the `+N` opens the first picture the collage hid — or the run
+fails naming what the walk stopped on (the owner's report, 2026-10-09: *I
+should be able to scroll through all of them, even if they're hidden behind a
++6*; the fix, landed unproven in `8900810f`, is
+`lib/open_pictures.js::album_of` reading the band's declared `data-album`
+instead of the `<img>`s the DOM happened to hold). From the repo root:
 
     node web/e2e/pixels/shoot.mjs
 

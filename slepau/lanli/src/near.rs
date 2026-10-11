@@ -541,7 +541,7 @@ pub fn lift(floor: f32, closeness: f32) -> f32 {
 /// the box has embedded (an mmap slice, an f16 decode and a cosine
 /// apiece), plus a walk of every fact for a `word` seed's literal name
 /// hits. At a hundred thousand records one structured ask with
-/// [`crate::ends::MAX_FILTERS`] clauses is seconds of one core inside the
+/// [`crate::caps::MAX_FILTERS`] clauses is seconds of one core inside the
 /// handler. This is the ceiling instead.
 ///
 /// **The vector walk and the literal walk share one budget**, and every
@@ -776,7 +776,7 @@ impl DB {
 	/// for.
 	///
 	/// `/resolve`, `/members` and `/closest` each accept up to
-	/// [`crate::ends::MAX_FILTERS`] clauses, and every `near` among them
+	/// [`crate::caps::MAX_FILTERS`] clauses, and every `near` among them
 	/// used to decode every vectored record again (an mmap slice, an f16
 	/// decode and a 256-d cosine apiece) and walk every fact again for a
 	/// `word` seed's literal name hits — all of it synchronous, inside the
@@ -975,8 +975,8 @@ impl DB {
 	/// and told words) are paid for.
 	///
 	/// `leased` answers the head of a document's own bytes for a hash, if
-	/// the lease ever got them — [`crate::pass::leased_head`] is the one
-	/// the pass passes in.
+	/// the lease ever got them — `slepau/kurji/src/derive/pass.rs`'s
+	/// `leased_head` is the one the pass passes in.
 	///
 	/// **The whole corpus at once, which is the cost nobody needed**: the
 	/// map it answers holds a kilobyte or two per record, all of it live
@@ -2107,8 +2107,8 @@ mod tests {
 	/// head — some 1,300 characters a record, far more than a bare
 	/// sentence): **33,498 a second in release, 1,992 in debug**, so a
 	/// 50,000-record library embeds in about 1.5 seconds. That is the
-	/// number [`embed_pass`](crate::pass) has no budget on the strength
-	/// of.
+	/// number `slepau/kurji/src/derive/pass.rs`'s `embed_pass` has no budget
+	/// on the strength of.
 	#[test]
 	fn a_whole_corpus_embeds_in_one_go() {
 		let n = 2_000;
@@ -2819,7 +2819,7 @@ mod tests {
 	}
 
 	/// **The batch's gate.** `/resolve`, `/members` and `/closest` accept
-	/// up to [`crate::ends::MAX_FILTERS`] clauses, and every `near` among
+	/// up to [`crate::caps::MAX_FILTERS`] clauses, and every `near` among
 	/// them used to walk every embedded record again — a decode and a
 	/// cosine apiece — and every fact again for a word seed's name hits,
 	/// all of it synchronous under the read guard. One pass answers them

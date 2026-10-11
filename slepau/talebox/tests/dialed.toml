@@ -150,7 +150,7 @@ mounted = "/search"
 answers = "kurji"
 caller = "web/apps/kurji/store.js"
 why = """the search overlay asks kurji what the library knows, and a view's \
-meaning filters resolve in-process there (`docs/lanli_plan.md` §5.2 — the read \
+meaning filters resolve in-process there (`docs/kurji.md` — the read \
 path moved off lanli). kurji is carried on every box, so this is an ordinary \
 door rather than a front-routed optional one. (This entry named \
 `/lanli/search` until the reads moved, and `/lanli/proposals` before that — \

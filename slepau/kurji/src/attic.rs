@@ -3,7 +3,7 @@
 //! All GET, all logged-in like the ingest doors they mirror, and every row
 //! scoped to whoever is asking — the librarian's read-everything account
 //! retired with the listener, so the walk serves members only
-//! (`docs/lanli_plan.md` §5.3) — registered
+//! (`docs/kurji.md`) — registered
 //! bare and `/kurji`-prefixed like everything else:
 //!
 //! - `GET /tree/{id}` — one entry, statted. `{id}` is a quint, or `root`
@@ -87,7 +87,7 @@ const MAX_PAGE: usize = 10_000;
 /// The tree walk's gate: whoever is logged in. The librarian that used to
 /// read every tree here (its read-everything account, `lanli:read`) is
 /// gone with the listener — the loop is a kurji task and reads the tree
-/// in process (`docs/lanli_plan.md` §5.3) — so the walk has one rule
+/// in process (`docs/kurji.md`) — so the walk has one rule
 /// again.
 ///
 /// Answers who is asking, for the rows' sake ([`Asker`]).

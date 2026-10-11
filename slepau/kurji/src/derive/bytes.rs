@@ -1,4 +1,4 @@
-//! **Where the mind's input bytes come from** (`docs/lanli_plan.md` §2:
+//! **Where the mind's input bytes come from** (`docs/lanli.md`:
 //! *it takes X — bytes, a slice, words — never a `b3`, never a fetch*).
 //!
 //! Before stage 3 the pass fetched its own input over loopback from

@@ -1,4 +1,4 @@
-//! lanli — **the library**, not the listener (`docs/lanli_plan.md` §2).
+//! lanli — **the library**, not the listener (`docs/lanli.md`).
 //!
 //! The founding division of labor, unchanged:
 //!
@@ -84,9 +84,8 @@ pub(crate) fn var(name: &str) -> Option<String> { Conf::var(SERVICE, name) }
 /// **Stage 3 leaves this path where it is, and says so.** The sidecar is
 /// still one file per model with the offsets in the rows; making each of
 /// them a *version* of its record — counted by the cache budget, evicted
-/// and removed with the record (`docs/lanli_plan.md` §3's artifacts
-/// bullet) — is named here as still owed, because it is a change to what
-/// the offsets point at, not a change of folder.
+/// and removed with the record — is named here as still owed, because it is
+/// a change to what the offsets point at, not a change of folder.
 pub fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli") }
 
 /// Key files for the tokens a sibling's doors take — [`auth::validate::KP`]
@@ -96,7 +95,7 @@ pub fn vectors_dir() -> std::path::PathBuf { common::home::cache("lanli") }
 /// key and record behind a member's cookie live in `kurji::test_env`.
 ///
 /// **`pub`, not `cfg(test)`**, since the store moved
-/// (`docs/lanli_plan.md` §5.1): the doors that mint a member's cookie are
+/// (`docs/lanli.md`): the doors that mint a member's cookie are
 /// kurji's now, and kurji's `cfg(test)` lanes reach this fixture through
 /// the dependency rather than growing a second copy of it. Nothing in a
 /// running box calls either function.

@@ -131,7 +131,7 @@ def stack_family [
 # carries is a different thing: routes.toml's `node` marker (`node_slepau`).
 #
 # lanli is not here because it is not a service at all any more
-# (`docs/lanli_plan.md` §5.3): the loop is a kurji task, its routes are
+# (`docs/lanli.md`): the loop is a kurji task, its routes are
 # kurji's and `config/routes.toml` has no lanli row to raise.
 const STACK_SERVICES = [auth chunk kurji]
 

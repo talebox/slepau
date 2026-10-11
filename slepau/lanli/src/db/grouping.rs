@@ -61,14 +61,15 @@ impl LeftPlaces {
 }
 
 impl DB {
-	// ── churn (`crate::pass`'s watch discipline, "churn queues last") ────
+	// ── churn (the loop's watch discipline, "churn queues last") ────
 
 	/// Marks today's churn for every current group: a cheap fingerprint of
 	/// each group's own member set, compared to the last one seen. The
 	/// same set again costs nothing; a changed one bumps the day's count.
 	/// Meant to be called once per pass, before any candidate queue is
-	/// built (`crate::pass::pass_once`) — idempotent, so more than one
-	/// pass calling it in the same sweep never double-counts. Cost: one
+	/// built (`slepau/kurji/src/derive/pass.rs`'s `pass_once`) — idempotent,
+	/// so more than one pass calling it in the same sweep never
+	/// double-counts. Cost: one
 	/// blake3 over each group's member hashes, once a pass — the same
 	/// shape [`crate::judge::names_mark`] already pays per judged group,
 	/// paid here for every group instead.

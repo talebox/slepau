@@ -32,7 +32,7 @@
 //!   (`common::models::ask`, `models.hear`).
 //!
 //! Everything here is pure (hashing, parsing, finality); the HTTP half
-//! lives in [`crate::pass`], where the budget is spent.
+//! lives in `slepau/kurji/src/derive/pass.rs`, where the budget is spent.
 
 use common::models;
 use serde_json::{Value, json};
@@ -66,7 +66,8 @@ pub const NOTHING_HEARD: &str = "no words in the first minute";
 pub const TOO_BIG: &str = "the excerpt is too big to send";
 
 /// The cooling-off refusal: the transcriber answered a minute of sound
-/// with a body past [`crate::pass::REPLY_BYTES_MAX`] — a door misbehaving
+/// with a body past `slepau/kurji/src/derive/pass.rs`'s `REPLY_BYTES_MAX`
+/// — a door misbehaving
 /// about *this* answer, not a fact about the sound, so it cools off and is
 /// asked again rather than wearing the excerpt cap's final sentence.
 pub const REPLY_TOO_BIG: &str = "the transcriber's answer was too big to keep";

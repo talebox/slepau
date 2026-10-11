@@ -1,6 +1,6 @@
 //! **The placards as facets** — the one rendering of judgments a reader
 //! filters by (`docs/kurji.md`'s settlement). It moved out of the pass when
-//! the loop left the crate (`docs/lanli_plan.md` §5.3): the read half still
+//! the loop left the crate (`docs/lanli.md`): the read half still
 //! renders it, and a crate cannot call back into the loop that drives it.
 //! Pure over the store: no budget, no door, no clock.
 

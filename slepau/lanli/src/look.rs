@@ -36,7 +36,7 @@
 //!   and a reply with another content type is refused ([`NOT_A_PICTURE`]).
 //!
 //! Everything here is pure (prompt, hashing, parsing, finality); the HTTP
-//! half lives in [`crate::pass`], where the budget is spent.
+//! half lives in `slepau/kurji/src/derive/pass.rs`, where the budget is spent.
 
 use base64::Engine as _;
 use common::models;
@@ -66,7 +66,8 @@ pub const KINDS: [&str; 6] = ["photo", "screenshot", "document", "scan", "art", 
 
 /// The cooling-off refusal: media has no picture for this content (415)
 /// — today. A converter can arrive, a document door can grow, so it's
-/// asked again after [`crate::pass::NO_PICTURE_TTL_SECS`].
+/// asked again after `NO_PICTURE_TTL_SECS`
+/// (`slepau/kurji/src/derive/pass.rs`).
 pub const NO_PICTURE: &str = "not a picture — nothing to look at";
 
 /// The final refusal: the thumb outweighs [`THUMB_BYTES_MAX`].
@@ -75,7 +76,8 @@ pub const TOO_BIG: &str = "the picture is too big to look at";
 /// The refusal for a **read** the byte lease wouldn't hand over at its
 /// cap: final at that cap, and a raised cap is a new question — the lease
 /// row that carries the answer rides the cap it was asked at
-/// ([`crate::pass::LEASE_TOO_BIG`]), so the read is asked again above it.
+/// (`slepau/kurji/src/derive/pass.rs`'s `LEASE_TOO_BIG`), so the read is
+/// asked again above it.
 /// Its own sentence, because what was refused is a text's head, not a
 /// picture.
 pub const READ_TOO_BIG: &str = "the head of this file is too big to read";
@@ -121,8 +123,8 @@ pub fn refills(kind: &str) -> bool { looks_at(kind) || kind == "audio" }
 /// input *is* the picture, and a picture cannot change under its hash. A
 /// read's input is not: [`HEARD_PROMPT`] shows the file's name and the
 /// track's own tags beside the transcript, [`READ_PROMPT`] shows the
-/// name beside the head, and `crate::pass::READ_HEAD_BYTES` decides how
-/// much head there is. None of the three is in the key. So a rename
+/// name beside the head, and `slepau/kurji/src/derive/pass.rs`'s
+/// `READ_HEAD_BYTES` decides how much head there is. None of the three is in the key. So a rename
 /// never re-reads, a corrected ID3 tag never re-reads, and neither does
 /// a larger head.
 ///

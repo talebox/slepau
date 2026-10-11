@@ -41,7 +41,7 @@ test("remove_many wears the batch's own length, and keeps its goodbye", () => {
 
 test("the overlay's search asks the library first, then the view's own page with its ids", () => {
 	// kurji's own door (`/kurji/search`, the reads moved there —
-	// `docs/lanli_plan.md` §5.2), through the island's one bucket
+	// `docs/kurji.md`), through the island's one bucket
 	// (`lanli.js`), so a walk's `/kurji/about` and this ask draw on the
 	// same per-IP budget.
 	assert.match(STORE, /paced\(lanli, \(query\) =>/)

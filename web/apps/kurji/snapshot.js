@@ -687,7 +687,7 @@ export function owed_sets(snap, question) {
 /**
  * How long one `/kurji/members` ask may stay in flight before the room
  * stops calling it a wait. The door answers out of kurji's own store,
- * in-process since `docs/lanli_plan.md` §5.2, a
+ * in-process now (`docs/kurji.md`), a
  * handful of seconds on a full box; twenty seconds of silence is not slow,
  * it is gone — past it the answer is the deadline's sentence
  * (`ASK_TIMEOUT_LINE`) and one re-ask, never an endless `…`.
@@ -788,7 +788,7 @@ const lanli_clause = (f) => {
 /**
  * `POST /kurji/members`, through the island's one bucket (`lanli.js`):
  * kurji's read doors carry no per-IP governor of their own
- * (`docs/lanli_plan.md` §5.2), so the bucket is this side's own
+ * (`docs/kurji.md`), so the bucket is this side's own
  * politeness — the settling asks a typed question makes still must not
  * outrun a walk's `/kurji/about`.
  * While the bucket is closed this door refuses on the spot — the

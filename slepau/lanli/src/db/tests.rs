@@ -971,8 +971,9 @@ fn an_offset_past_what_the_row_wrote_down_is_not_a_vector() {
 
 /// **A row no mark can prove is re-embedded, not believed.** Two rows are
 /// unprovable and both go: a mark naming a different file (a compaction
-/// whose durable write never landed — `pass::tests` drives that one end to
-/// end) and a row carrying offsets with no mark at all; nothing in it can
+/// whose durable write never landed —
+/// `slepau/kurji/src/derive/pass.rs`'s tests drive that one end to end) and
+/// a row carrying offsets with no mark at all; nothing in it can
 /// be told from a row a rewrite left behind. What is left is the file that
 /// is here, and the next pass embeds it from nothing.
 #[test]

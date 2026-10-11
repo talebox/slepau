@@ -14,8 +14,8 @@
 //! be talked down by weakening the assertion.
 //!
 //! The doors under test are kurji's view doors (`/views*`, `/kurji`) at
-//! the box's own media port. **Since `docs/lanli_plan.md` §5.3 there is no
-//! lanli child beside the box**: the loop that derives and the store the
+//! the box's own media port. **There is no lanli child beside the box**
+//! now (`docs/kurji.md`): the loop that derives and the store the
 //! meaning half resolves from are kurji's own, so a cell that needs any
 //! meaning boots a box whose derive cadence is wound down and asks kurji's
 //! own doors. Nothing here re-execs a librarian.
@@ -84,8 +84,8 @@ const FAR_OUT: u64 = DAY_TO + 60 * 86_400;
 
 /// A box with its super signed in.
 ///
-/// The derive cadence is wound down to seconds: since
-/// `docs/lanli_plan.md` §5.3 the loop is kurji's own task and a fresh
+/// The derive cadence is wound down to seconds: the loop is kurji's own
+/// task now (`docs/kurji.md`) and a fresh
 /// upload is not a nudge, so a record is only in the store once a round has
 /// run. Every cell in this suite that asks `/about`, `/correct` or a
 /// meaning filter needs that inside [`SOON`]; the cells that don't are no
@@ -751,7 +751,7 @@ fn an_undated_drop_into_a_date_range_view_refuses_and_a_real_date_lands_it() {
 /// contract's "What must not happen": *"A view that cannot resolve its
 /// meaning half says so … it never renders a plausible subset silently."*
 ///
-/// **Re-anchored 2026-10 (`docs/lanli_plan.md` §5.2/§5.3), and not
+/// **Re-anchored 2026-10 (`docs/kurji.md`), and not
 /// weakened.** The old premise — "a box with no librarian answering" — is
 /// gone: meaning is answered from the box's own store, so a clause the box
 /// *can* read always resolves, if only to nothing (`count: 0`, which is
@@ -1117,8 +1117,8 @@ fn cache_of(box_: &Node) -> Vec<String> {
 
 /// A box that can answer meaning — the shape the view contract describes:
 /// *"media then intersects/unions per the group … meaning filters are
-/// resolved"*, and since `docs/lanli_plan.md` §5.2/§5.3 the box (kurji)
-/// resolves them **in-process**, out of the store its own derive loop fills
+/// resolved"*, and the box (kurji) resolves them **in-process** now
+/// (`docs/kurji.md`), out of the store its own derive loop fills
 /// — no hop, no sibling, no forwarded cookie. The cadence is wound down so
 /// the loop has swept a fresh upload inside [`SOON`]; no model is bound,
 /// which is the ordinary *no model, no problem*: the look and the judgments

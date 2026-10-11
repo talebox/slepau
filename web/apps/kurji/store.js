@@ -527,7 +527,7 @@ const SEARCH_LIMIT = 20
  * (`slepau/lanli/src/search.rs`): the weighted walk over told, caption,
  * tags, seen text, labels and name, scoped to the asker. Through the
  * island's one bucket (`lanli.js`): kurji's read doors carry no per-IP
- * governor of their own (`docs/lanli_plan.md` §5.2), so the bucket is
+ * governor of their own (`docs/kurji.md`), so the bucket is
  * this side's own politeness — while it is closed the ask never leaves
  * the client, and a 429 the model doors still name holds the next ask for
  * the wait the door named. `rows_for` reads any refusal as an

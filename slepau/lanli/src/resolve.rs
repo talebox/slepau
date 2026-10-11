@@ -2104,8 +2104,9 @@ mod tests {
 	/// owned record in one pass: a vector places against the fixed basis,
 	/// a record with none is absent ("not swept", never "no colour"), and
 	/// a housemate's record never rides along. The words half lives with
-	/// the door's own tests (`crate::ends`); this one holds the vector
-	/// path, which the handler can only reach through a sidecar file.
+	/// the door's own tests (`slepau/kurji/src/read.rs`); this one holds
+	/// the vector path, which the handler can only reach through a sidecar
+	/// file.
 	#[test]
 	fn marks_carry_a_colour_for_every_owned_vectored_record() {
 		let db = seeded();

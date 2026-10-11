@@ -30,7 +30,7 @@ smuni.workspace = true
 # was a service: axum, tower, tower-http, tower_governor, reqwest,
 # tokio-tungstenite, futures-util, tokio and env_logger were its doors, its
 # governor and its watcher on kurji's `/stream`. All of that went with the
-# listener (`docs/lanli_plan.md` §5.3), and what is left is a *library*:
+# listener (`docs/lanli.md`), and what is left is a *library*:
 # synchronous, holding nothing, fetching nothing — a caller hands it bytes,
 # a slice or words and takes an answer. `hyper` stays for the one
 # `StatusCode` the cap helpers hand a door back.

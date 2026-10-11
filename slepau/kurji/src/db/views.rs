@@ -4,7 +4,7 @@
 //! fence — kurji resolves the filters it owns (kind, date, arrival,
 //! batch, folder) over its own facts; meaning filters (label, person,
 //! event, text) are the library's, resolved **in-process** against the
-//! store kurji itself holds (`docs/lanli_plan.md` §5.2 — the hop and its
+//! store kurji itself holds (`docs/kurji.md` — the hop and its
 //! whole cost are gone) and folded in by set arithmetic. **Seam 2**
 //! built membership + layout +
 //! the starter set, read-only. **Seam 3** gives the fence its two verbs
@@ -1439,8 +1439,7 @@ fn meaning_filter(f: &Filter) -> Result<MeaningFilter, String> {
 /// The sidecars [`DB::members`], [`DB::closest`] and the read doors hand
 /// their `near` clauses — `<home>/cache/lanli/`, one path off
 /// [`lanli::vectors_dir`] rather than a second copy of it. They stay
-/// lanli's folder until the artifacts follow the store
-/// (`docs/lanli_plan.md` §3, stage 3).
+/// lanli's folder until the artifacts follow the store.
 fn vectors(db: &Library) -> lanli::near::Vectors { db.vectors(&lanli::vectors_dir()) }
 
 /// The sentence a box with no library's store answers a meaning ask with
@@ -1508,7 +1507,7 @@ fn faked_lanli() -> Option<MeaningAnswers> { FAKE_LANLI.with(|f| f.borrow().clon
 /// fallback to the older `POST /resolve` (a plain id list at lanli's own
 /// fixed 0.6 gate, one request per filter, and honestly absent for a
 /// filter naming a floor the old door couldn't honour).
-/// `docs/lanli_plan.md` §5.2 retires both: the store is kurji's own
+/// The move retires both: the store is kurji's own
 /// ([`crate::serve::AppState::library`]) and the crate is linked in, so
 /// the filter crosses as a value — the same [`Filter::meaning_wire`]
 /// contract, read back by the library's own [`MeaningFilter`], which is
@@ -1581,7 +1580,7 @@ pub fn lanli_resolve(
 /// weighted mean across every clause of the question, at the widest
 /// detent.
 ///
-/// This was `POST {lanli}/closest`; `docs/lanli_plan.md` §5.2 makes it a
+/// This was `POST {lanli}/closest`; it is now a
 /// call into the library kurji already holds, the same way
 /// [`lanli_resolve`] is. Everything about the *meaning* is the library's
 /// and unchanged — only the road is shorter.
@@ -1625,8 +1624,8 @@ pub fn lanli_closest(
 /// [`lanli_resolve`] — the socket's own entry, and now nothing but the
 /// call itself.
 ///
-/// It used to be the async ask waited for by hand ([`ask_now`]'s
-/// `block_in_place`, or a runtime of its own), because
+/// It used to be the async ask waited for by hand (a `block_in_place`, or
+/// a runtime of its own), because
 /// `common::socket`'s dispatch is a plain `Fn` with no `.await` to spend.
 /// The read happens in this process on the caller's own thread now, so
 /// there is nothing to wait for and nothing to hand over.
@@ -1749,11 +1748,11 @@ pub type TellLanli<'a> = dyn Fn(&[String], &Told) -> Result<(), String> + 'a;
 /// told", never an empty string.
 ///
 /// This was `POST {lanli}/correct`, and it is the case
-/// `docs/lanli_plan.md` §5.2 makes plainest: a **drop-in's sentence is
+/// the move makes plainest: a **drop-in's sentence is
 /// machine-composed** ([`invert_filter`]) and always names its field, so
 /// the door needs no reader and no model — exactly the half that was
-/// always answerable inside this box. (The reader stays lanli's until
-/// stage 3: it needs a model.)
+/// always answerable inside this box. (The reader is the loop's own: it
+/// needs a model.)
 ///
 /// **Synchronous, and no kurji lock is held by the caller**: the
 /// library's own write guard is taken here, for the write's duration.
@@ -1793,7 +1792,7 @@ pub fn lanli_say(
 }
 
 /// [`lanli_say`]'s inverse: [`Library::untell`] — the author's own
-/// take-back door (`slepau/lanli/src/ends.rs`'s `told_delete`), reached
+/// take-back door ([`crate::read::told_delete`]), reached
 /// as the person because the told was written in the person's own voice
 /// and nobody else may pull it. The `bool` beside the refusal — "it's
 /// there, but it isn't yours" — is the door's `403`/`404` split
@@ -3169,7 +3168,7 @@ impl DB {
 	/// caller can then **drop** — the tolds are said as the person, and
 	/// nothing may hold a lock across that (the blind hunt's first red; a
 	/// network hop when this shape was built, an `await` now that the
-	/// library is linked in, `docs/lanli_plan.md` §5.2). An `Err` is still
+	/// library is linked in, `docs/kurji.md`). An `Err` is still
 	/// the view itself being unreachable; a per-id refusal is an `Err`
 	/// inside the list.
 	///
@@ -5623,7 +5622,7 @@ mod tests {
 		// `lanli_say` builds `lanli::told::Said` field for field from the
 		// `Told` above, so the fields asserted here *are* the ask — there is
 		// no JSON body left on this side of the seam to check against
-		// (`docs/lanli_plan.md` §5.2).
+		// (`docs/kurji.md`).
 	}
 
 	/// An `any_of` group is the person's own "either of these" — so a

@@ -70,10 +70,10 @@ pub fn conf() -> &'static Conf { Conf::of(SERVICE) }
 pub struct AppState {
 	/// The corpus, and every index derived from it.
 	pub db: LockedAtomic<db::DB>,
-	/// **The librarian's store** (`docs/lanli_plan.md` §5.1): the register
+	/// **The librarian's store** (`docs/kurji.md`): the register
 	/// (told, profiles), the derived columns and the judgments — kurji's own
 	/// `<home>/library.spine.redb`, named for what it holds rather than for
-	/// the crate that used to hold it. The `/librarian/*` doors write and
+	/// the crate that used to hold it. The library's own doors write and
 	/// read it, and `/about` answers a person's own content straight out of
 	/// it. Nothing is carried over from lanli's old file: an empty store
 	/// refills itself by re-deriving.
@@ -88,7 +88,7 @@ pub struct AppState {
 	/// Where a door asks for the conversion it needs right now;
 	/// [`db::task::conversion_service`] drains the other end.
 	pub task_tx: mpsc::Sender<db::task::Task>,
-	/// **Where a door asks for a derivation** (`docs/lanli_plan.md` §5.3):
+	/// **Where a door asks for a derivation** (`docs/kurji.md`):
 	/// the loop is a kurji task now, and asking for one is a `202`.
 	pub derive: crate::derive::Handle,
 	/// So an open socket lets go when the box stops.
@@ -145,7 +145,7 @@ pub fn router(state: AppState, fence: Fence) -> Router {
 			"/stream",
 			// Members only, like every other read: the librarian that used to
 			// hold a client socket here for pings retired with the listener
-			// (`docs/lanli_plan.md` §5.3), so a service token opens nothing.
+			// (`docs/kurji.md`), so a service token opens nothing.
 			get(socket::websocket_handler)
 				.layer::<_, std::convert::Infallible>(from_fn(
 					auth::validate::flow::auth_required,
@@ -258,7 +258,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 	let db = db::spine::boot(conf);
 	let db = Arc::new(RwLock::new(db));
 
-	// **The librarian's store, now kurji's** (`docs/lanli_plan.md` §5.1):
+	// **The librarian's store, now kurji's** (`docs/kurji.md`):
 	// a fresh `<home>/library.spine.redb`, named for what it holds rather
 	// than for the crate that used to hold it. **Nothing is carried over.**
 	// lanli's old `<home>/lanli.spine.redb` is not read, not fallen back to
@@ -393,7 +393,7 @@ pub async fn build(shutdown_rx: watch::Receiver<()>) -> Slepau {
 		});
 	}
 
-	// **The loop, as a kurji task** (`docs/lanli_plan.md` §5.3): lanli's
+	// **The loop, as a kurji task** (`docs/kurji.md`): lanli's
 	// sweep and pass, running where the store and the bytes are. Its input
 	// bytes come off this box's own store ([`derive::bytes::Store`]) — the
 	// librarian-only doors that used to hand them over retired with it.
@@ -597,7 +597,7 @@ fn reads_as_posts(prefix: &str) -> Router<AppState> {
 			post(ends::media_refs_batch).layer(short_timeout()),
 		)
 		// …and the library's own reads that arrive as POSTs
-		// (`docs/lanli_plan.md` §5.2): a filter question carries a list of
+		// (`docs/kurji.md`): a filter question carries a list of
 		// clauses, a guesses ask a list of hashes and a colours ask three
 		// lists — none of them writes a byte, and `fence_writes` reads a
 		// POST as a write, so they sit here beside `/refs` rather than
@@ -605,7 +605,7 @@ fn reads_as_posts(prefix: &str) -> Router<AppState> {
 		// family.
 		//
 		// **`/when` and `/derive` ride here for the same reason**
-		// (`docs/lanli_plan.md` §5.3): the reader answers a suggestion and
+		// (`docs/kurji.md`): the reader answers a suggestion and
 		// applies nothing, and asking for a derivation queues work and
 		// writes nothing a caller can name.
 		.route(
@@ -652,7 +652,7 @@ fn reads_as_posts(prefix: &str) -> Router<AppState> {
 		)
 }
 
-/// **The library's read doors** (`docs/lanli_plan.md` §5.2) — the ones
+/// **The library's read doors** (`docs/kurji.md`) — the ones
 /// that answer a plain GET, plus the two `told` doors that really do
 /// write: `search`, the register, the corpus's own vocabulary and
 /// machines, the anchors and the marks snapshot.
@@ -799,13 +799,13 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		// The view doors and the snapshot doors beside them: one login gate
 		// over all of them, in [`view_routes`].
 		.merge(view_routes(prefix))
-		// …and the library's own read doors (`docs/lanli_plan.md` §5.2):
+		// …and the library's own read doors (`docs/kurji.md`):
 		// search, the told register, the vocabulary, the machines, the
 		// anchors and the marks snapshot — the reads that used to be a hop
 		// to a sibling, answered from the store this box already holds.
 		.merge(read_routes(prefix))
 		// **The doors that needed a model or the loop**
-		// (`docs/lanli_plan.md` §5.3): the reader behind the page's Save,
+		// (`docs/kurji.md`): the reader behind the page's Save,
 		// the correction that writes a person's word and lets the reader
 		// sharpen it, the drop strip, the store's own account and the
 		// person profile. They were lanli's while lanli had a process; the
@@ -948,7 +948,7 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 		)
 		// The librarian's facts feed retired with the listener: nothing but
 		// the loop read it, and the loop is a kurji task now
-		// (`docs/lanli_plan.md` §5.3), reading `DB::facts_page` in process.
+		// (`docs/kurji.md`), reading `DB::facts_page` in process.
 		// …and `/about`: one content's derived columns and told rows, for
 		// whoever owns it — an ordinary member's door, answered straight out
 		// of the store with no librarian process in the loop. A static
@@ -1188,11 +1188,11 @@ mod test {
 			("POST", "/tree/restore", r#"{"id":"babab_babab"}"#),
 			("GET", "/blob/00", ""),
 			// The household reader over the library's store
-			// (`docs/lanli_plan.md` §5.1) — the librarian-only doors above it
-			// retired with the listener (§5.3)
+			// (`docs/kurji.md`) — the librarian-only doors above it
+			// retired with the listener
 			("GET", "/about?b3=00", ""),
-			// …and the library's **read doors** (`docs/lanli_plan.md`
-			// §5.2): one line per door, so a forgotten mount is a failing
+			// …and the library's **read doors** (`docs/kurji.md`): one line
+			// per door, so a forgotten mount is a failing
 			// test rather than a 404 the first client finds. The four
 			// POSTs among them are reads, mounted outside the fence
 			// (`reads_as_posts`); the two `told` doors really write.

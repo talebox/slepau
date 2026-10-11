@@ -12,7 +12,7 @@
 //!
 //! The other half of the gate is the graceful path: **the rooms answer off
 //! the box's own store, and there is no lanli process to take them with
-//! it.** Since `docs/lanli_plan.md` §5.2/§5.3 the facet rooms are kurji's,
+//! it.** The facet rooms are kurji's now (`docs/kurji.md`),
 //! answered off the store the loop filled — the loop itself being a kurji
 //! task — so a fresh session walks the very same leaves with no error, no
 //! model and nothing un-derived, while the hosts room beside it keeps
@@ -23,7 +23,7 @@
 //! because kurji keeps the records and only a meaning filter (label,
 //! person, event, text) would ever need a placard.
 //!
-//! **Rewritten 2026-10 (`docs/lanli_plan.md` §5.3).** There is no lanli
+//! **Rewritten 2026-10 (`docs/kurji.md`).** There is no lanli
 //! child beside the box any more — no `lanli::serve`, no `LANLI_SOCKET`,
 //! and no `/lanli/*` route — so the second half no longer kills one: the
 //! claim is the literal one, a box with no lanli anywhere renders its

@@ -144,8 +144,9 @@ impl DB {
 		// once per query; both are small next to facts.
 		let told = self.told_texts();
 		// Labels rank at the facets' own floor: a rendered label the box is
-		// half sure of is real enough to *keep* (`crate::pass`), and not
-		// real enough to outrank a name a person actually wrote. The
+		// half sure of is real enough to *keep*
+		// (`slepau/kurji/src/derive/pass.rs`), and not real enough to outrank
+		// a name a person actually wrote. The
 		// rules' own labels stand beside them — `screenshot` is a word to
 		// search by, and on a box with no model it is the only one.
 		//

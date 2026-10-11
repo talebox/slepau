@@ -16,25 +16,21 @@
 //! the cache of ([`Spine::commit`], the swallowing door — a sweep
 //! re-derives, so a transient disk error must not go deaf).
 //!
-//! **Boot.** [`boot`] connects to the box that holds the store (kurji,
-//! `docs/lanli_plan.md` §5.1) and loads the state through the door; a box
-//! whose store is unreachable serves and answers empty, it does not crash.
-//! [`boot_at`] is the other side of the same boot — **kurji's own** — and
-//! opens **a store of its own**, `<home>/library.spine.redb`, fresh. **No
-//! store is migrated**: lanli's old `<home>/lanli.spine.redb` is nobody's
-//! input — no fallback, no import, no backfill — and an empty store refills
-//! itself, because everything in it is derived except what people said
-//! (`told`, profiles). A spine that holds no world ([`Spine::has_world`])
-//! is a fresh one, imported empty in one transaction. The old format-7
-//! savefile is never read either: the plan's cut deleted it, and a stray
-//! `lanli.db.json` is nobody's input now.
+//! **Boot.** [`boot_at`] opens the store, `<home>/library.spine.redb` —
+//! **kurji's own, and fresh**; a box with no store attached serves and
+//! answers empty, it does not crash. **No store is migrated**: lanli's old
+//! `<home>/lanli.spine.redb` is nobody's input — no fallback, no import, no
+//! backfill — and an empty store refills itself, because everything in it
+//! is derived except what people said (`told`, profiles). A spine that
+//! holds no world ([`Spine::has_world`]) is a fresh one, imported empty in
+//! one transaction. The old format-7 savefile is never read either: the
+//! store's move deleted it, and a stray `lanli.db.json` is nobody's input
+//! now.
 //!
-//! **The handle.** [`Spine`] is one shape over two places the store can be:
-//! `Local`, the store in this very process — kurji's own view of it, and
-//! what every `cfg(test)` lane builds — and `Remote`, the door
-//! (`db::door`), held by the box that owns it. Every method below keeps the
-//! name the rest of the crate already called, so the call sites never
-//! learned which handle they had.
+//! **The handle.** [`Spine`] is a handle over the store in this very
+//! process — kurji's own view of it, and what every `cfg(test)` lane
+//! builds. Every method below keeps the name the rest of the crate already
+//! called, so the call sites never learned what changed under them.
 //!
 //! **The facts face** (`docs/replication.md`, "Facts and union"): [`adopt_facts`] lands
 //! a cargo, folds the whole log and writes the row diff in **one**
@@ -66,9 +62,9 @@ use serde::{Deserialize, Serialize};
 use super::{B3, DB, DBData, Facts, Judged, Judgment, Lease, LocalMoved, Told, VecIndex};
 
 /// **lanli's spine.** It used to be a handle over local-or-remote — the
-/// store in this process, or a door into the process that held it
-/// (`docs/lanli_plan.md` §5.1). Stage 3 retired the door: the loop runs
-/// where the store is, so there is one arm left and this is it.
+/// store in this process, or a door into the process that held it. The
+/// door is retired and the loop runs where the store is, so there is one
+/// arm left and this is it.
 pub struct Spine(Arc<common::spine::Spine<LanliSchema>>);
 
 /// Where the store is, never the store: a [`DB`] is printed in tests and
@@ -92,12 +88,9 @@ const PROFILE: TableDefinition<&str, &[u8]> = TableDefinition::new("profile");
 const LOCAL: TableDefinition<&str, &[u8]> = TableDefinition::new("local");
 
 /// **Where lanli's own spine lived** — [`common::home::spine`], i.e.
-/// `<home>/lanli.spine.redb`, flat in the box's home. The librarian's live
-/// store is kurji's `<home>/library.spine.redb` now
-/// (`docs/lanli_plan.md` §5.1), and nothing reads this one: it is left in
-/// place, untouched, until stage 3 retires the service. What still asks is
-/// the break-glass CLI (`talebox spine lanli export`), which reads a file
-/// rather than a service.
+/// `<home>/lanli.spine.redb`, flat in the box's home. The live store is
+/// kurji's `<home>/library.spine.redb` (`docs/lanli.md`), which is the file
+/// the break-glass CLI reads (`talebox spine lanli export`).
 pub fn path(conf: &Conf) -> PathBuf { conf.spine_path.clone() }
 
 /// The registers a cargo's fresh facts name, deduped — the only rows a
@@ -145,12 +138,11 @@ pub struct Local {
 /// table; `local` is a wholesale rewrite when present, and an adoption
 /// leaves it `None` so no fact can ever touch a box-local row.
 ///
-/// **`Serialize`/`Deserialize` because the door carries it**: a commit made
-/// on a box that does not hold the store rides the wire in exactly this
-/// shape (`db::door`, `POST /librarian/rows`), and the box that takes it
-/// applies it to its own memory ([`DB::absorb_rows`]) as well as to the
-/// store. `serde(default)` so a door's body may name the rows it has and
-/// leave the rest out.
+/// **`Serialize`/`Deserialize` because the wire carried it**: a commit made
+/// on a box that does not hold the store rode the wire in exactly this
+/// shape, and the box that took it applied it to its own memory
+/// ([`DB::absorb_rows`]) as well as to the store. `serde(default)` so a
+/// body may name the rows it has and leave the rest out.
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rows {
@@ -668,8 +660,8 @@ pub fn adopt_facts(
 /// hold. The swap itself is `DB::rebase_from`, which reads the state off
 /// whichever handle answered.
 impl DB {
-	/// The spine, once [`boot_at`] (or [`boot`], through the door) attached
-	/// it — what the seal lane rides and what the facts face reads.
+	/// The spine, once [`boot_at`] attached it — what the seal lane rides
+	/// and what the facts face reads.
 	pub fn spine(&self) -> Option<Arc<Spine>> { self.spine.clone() }
 
 	/// **One durable write of rows plus the ops they are the cache of.**
@@ -681,7 +673,7 @@ impl DB {
 	/// caller owes a rollback on `Err`: this is the door-acknowledged
 	/// shape ([`Spine::try_commit`]).
 	///
-	/// **`pub` since the store moved** (`docs/lanli_plan.md` §5.1): the box
+	/// **`pub` since the store moved** (`docs/lanli.md`): the box
 	/// that holds the spine (kurji) is the one a commit now passes through,
 	/// from the librarian doors that used to be lanli's own — a caller in
 	/// another crate, where this was `pub(crate)`.
@@ -723,7 +715,7 @@ impl DB {
 	/// land. Callers that ignore it get the swallowing behaviour the box
 	/// always had; the one that does not is the compaction, which has just
 	/// moved a file out from under the row and has to know whether the row
-	/// followed (`crate::pass::compact_sidecar`).
+	/// followed (`slepau/kurji/src/derive/pass.rs`'s `compact_sidecar`).
 	pub fn persist_local(&mut self) -> bool {
 		if self.spine.is_none() || self.local_moved.clean() {
 			return true;
@@ -963,7 +955,7 @@ mod tests {
 	}
 
 	/// **An empty store refills itself** — the property stage 1 rests on
-	/// (`docs/lanli_plan.md` §5.1): a record whose derived column is absent
+	/// (`docs/lanli.md`): a record whose derived column is absent
 	/// must be weighable again by the loop, because nothing is carried over
 	/// and everything but a person's own words is derived.
 	///
@@ -971,7 +963,8 @@ mod tests {
 	/// next derivation lands the row in it, wearing the look the cache
 	/// already holds. The facets half is
 	/// `db::tests::regeneration_is_idempotent_savefile_or_not`, the caption
-	/// refill's `pass::tests::the_look_captions_within_the_budget_and_never_twice`;
+	/// refill's `the_look_captions_within_the_budget_and_never_twice`
+	/// (`slepau/kurji/src/derive/pass.rs`);
 	/// this is the store's own half — the file a ported-over box starts
 	/// from.
 	#[test]

@@ -2,7 +2,7 @@
 //! (docs/lanli.md: "Told facts", the one dataset nobody can re-derive
 //! from bytes).
 //!
-//! Two doors, both kurji's since `docs/lanli_plan.md` §5.2, both with
+//! Two doors, both kurji's now (`docs/kurji.md`), both with
 //! the asking user's own token, both scoped to what that token owns:
 //!
 //! - **text** → kurji's `POST /told` `{b3s, text}`; the row comes back
@@ -265,7 +265,7 @@ mod tests {
 	}
 
 	/// The fake box: one kurji that echoes what it was told and records
-	/// every patch (and its cookie) — both doors are kurji's (§5.2).
+	/// every patch (and its cookie) — both doors are kurji's (`docs/kurji.md`).
 	#[derive(Default)]
 	struct Box_ {
 		/// (id, body, cookie) per kurji patch, in order.

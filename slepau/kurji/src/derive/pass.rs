@@ -17,9 +17,7 @@
 //! - **the nudge jumps the queue** — a nudged path's groups are judged
 //!   first, a nudged hash is looked at and embedded first;
 //! - **content stays size-capped** — the only byte paths are kurji's
-//!   lease (`/librarian/blob/{hash}?max=…`), its thumb
-//!   (`/librarian/thumb/{hash}?max=…`) and its excerpt
-//!   (`/librarian/hear/{hash}?secs=…`), all the same gate; an over-cap
+//!   own lease, thumb and excerpt ([`crate::derive::bytes`]); an over-cap
 //!   answer is a *named, cached* skip, never a retry loop;
 //! - **no model, no problem** — each job asks its own binding
 //!   (`common::models::ask`), and a binding with nothing behind it means
@@ -590,7 +588,8 @@ pub struct PassEnv {
 	pub hear_key: Option<String>,
 	/// `kurji.hearings_per_task` — listens per sweep.
 	pub hear_budget: u64,
-	/// `LANLI_BLOB_MAX` — the lease's size cap, bytes. A tuning constant,
+	/// `BLOB_MAX` (or `KURJI_BLOB_MAX`) — the lease's size cap, bytes. A tuning
+	/// constant,
 	/// not a setting: it stays on the environment.
 	pub blob_max: u64,
 	/// The folder lanli's vector sidecars live in — `<home>/cache/lanli`
@@ -1791,7 +1790,7 @@ impl SpendKind for LookSpend {
 				.is_some_and(|l| l.why == LEASE_TOO_BIG)
 		{
 			// Final at the cap that produced it, and only while the lease
-			// row at today's cap still says so: a raised `LANLI_BLOB_MAX`
+			// row at today's cap still says so: a raised `BLOB_MAX`
 			// is a new question (the row's `max` is part of the answer)
 			return Cached::Held;
 		}
@@ -4465,7 +4464,7 @@ mod tests {
 	/// **A raised read cap is a new question.** The look's read of a text
 	/// goes through the byte lease, and its refusal is final only at the
 	/// cap that produced it: the lease row that says "too big" rides the
-	/// cap it was asked at, so raising `LANLI_BLOB_MAX` re-asks the read
+	/// cap it was asked at, so raising `BLOB_MAX` re-asks the read
 	/// instead of leaving the text unread for ever — and the sentence the
 	/// person reads is the read's own, never the picture look's.
 	#[tokio::test]

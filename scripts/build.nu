@@ -22,7 +22,7 @@ export def cargo_profile [release: bool]: nothing -> record {
 # skips `searxng-rs`'s second HTTP/TLS stack. Pass `--features ''` for that
 # build.
 #
-# **`lanli` left this list with the listener** (`docs/lanli_plan.md` §5.3):
+# **`lanli` left this list with the listener** (`docs/lanli.md`):
 # the loop is a kurji task now, so there is no lanli service to carry and no
 # `lanli` cargo feature on talebox at all — `--features lanli` is a build
 # error, not a narrower box.

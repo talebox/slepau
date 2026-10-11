@@ -1,5 +1,5 @@
-//! **The doors that needed a model or the loop** (`docs/lanli_plan.md`
-//! §5.3) — the last of lanli's HTTP face, moved to the box that holds the
+//! **The doors that needed a model or the loop** (`docs/kurji.md`) — the
+//! last of lanli's HTTP face, moved to the box that holds the
 //! store and, from this stage, runs the loop.
 //!
 //! They are the ones stage 2 left behind because they are not reads over
@@ -44,7 +44,7 @@ use crate::serve::AppState;
 
 /// `POST /derive` — **ask for a derivation now**, and be answered `202`.
 ///
-/// The loop is a kurji task (`docs/lanli_plan.md` §5.3): asking for one
+/// The loop is a kurji task (`docs/kurji.md`): asking for one
 /// joins the same queue the cadence fills, so two asks while a round runs
 /// are one more round, never two in flight. The body says whether a round
 /// is running, the same small answer the conversion lane's tasks give.

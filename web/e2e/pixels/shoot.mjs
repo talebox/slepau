@@ -31,12 +31,13 @@
  * chromium's own per-run lock.
  *
  * **The stack carries the librarian.** The kurji island dials `/lanli/marks`,
- * `/lanli/members` and `/lanli/stats`, so a stack without lanli answers 502
- * and the room is honest but empty (the words strip reads `…`, the bar `0 of
- * 0`). `--services auth,chunk,kurji,lanli` asks `stack up` for it; see
- * `scripts/stack.nu`'s `--services` for why the default stack stays the
- * always-shipped trio. The lane's own records land through kurji's real
- * upload door, not a database edit — `seed.mjs`, `docs/app_testing.md` §Lane 3.
+ * `/lanli/members` and `/lanli/stats`; those routes are **kurji's own** now
+ * (`docs/lanli.md` — its loop is a kurji task and `config/routes.toml` has no
+ * lanli row to raise), so the lane's trio serves them and
+ * `--services auth,chunk,kurji` is what `stack up` is asked for (see
+ * `scripts/stack.nu`'s `--services`). The lane's own records land through
+ * kurji's real upload door, not a database edit — `seed.mjs`,
+ * `docs/app_testing.md` §Lane 3.
  *
  * beside a `measurements.json` holding the numbers the shots are about — the
  * document's `scrollWidth` vs `clientWidth`, the bounding rect of every
@@ -154,6 +155,19 @@
  *                  the acts that fix it (a door paused mid-send, then the
  *                  drain's own refusal).
  *
+ * ── The play room's own flow (`--flow play-audio`) ──────────────────────
+ *
+ * The play room (`web/apps/play/Audio.svelte`, `/play/audio`) dials a Breeze
+ * TTS stage **straight from the browser**, at a base URL its own header takes
+ * — and that stage is not in this repo. So this flow brings its own: a
+ * dependency-free stub (`stage.mjs`, the `model.mjs` precedent) whose roster
+ * is six fixed rows and whose every clip is one quiet 440 Hz sine, raised
+ * before the browser opens and closed in the `finally`. Its five checkpoints
+ * (per size; the last is optional) are the room's roster, the clone tab, the
+ * advanced knobs, one Speak's whole WAV answer, and `pcm` + `sse` heard as it
+ * lands — four of them assert (`play.mjs`'s head), and no kurji corpus is
+ * seeded: the stage's url is this flow's ground.
+ *
  * The corpus is `tavla_seed` (bob joins by invitation, the room's first lines
  * go through the plain message door, fresh proquint ids every run), and the
  * browser is launched `hover: true`: headless chromium with no pointer reports
@@ -168,6 +182,7 @@ import { fileURLToPath } from "node:url"
 import { launch, open_page, png_size } from "./cdp.mjs"
 import { WORD, login, seed } from "./seed.mjs"
 import { start_model } from "./model.mjs"
+import { PLAY_FLOWS, PLAY_NAMED, drive_play, start_stage } from "./play.mjs"
 import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -285,6 +300,8 @@ const NAMED = [
 	// …and the chat island's own (`tavla.mjs`). The kurji selectors are
 	// skipped where they are not on the page and vice versa: one list.
 	...TAVLA_NAMED,
+	// …and the play room's own (`play.mjs`), which shares the list.
+	...PLAY_NAMED,
 ]
 
 const measure_js = `(() => {
@@ -950,11 +967,13 @@ async function wait_for(page, expression, what) {
 // ── the stack, and the login ────────────────────────────────────────────
 
 /**
- * What `stack up` is asked to raise, beyond nginx: the always-shipped trio
- * every lane boots, plus the librarian the kurji island dials (`--services`
- * in `scripts/stack.nu`).
+ * What `stack up` is asked to raise, beyond nginx: every lane boots the
+ * always-shipped trio the per-service stack knows (`scripts/stack.nu`'s
+ * `STACK_SERVICES` — `lanli` is not a service any more, `docs/lanli.md`: its
+ * loop is a kurji task and its routes are kurji's, so naming it here refused
+ * the whole `up`).
  */
-const SERVICES = ["auth", "chunk", "kurji", "lanli"]
+const SERVICES = ["auth", "chunk", "kurji"]
 
 /** The stack's door, for the walks that need it dark (`tavla-acts`'s queued
  *  send: a door that does not answer at all is the one failure a queue can
@@ -1055,7 +1074,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|play-audio|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1065,6 +1084,7 @@ function args(argv) {
 	if (!out.out) out.out = join(MAIN, ".tmp/pixels")
 	if (out.touch === undefined) out.touch = true
 	out.tavla = TAVLA_FLOWS.includes(out.flow)
+	out.play = PLAY_FLOWS.includes(out.flow)
 	out.sizes_parsed = out.sizes.split(",").map((s) => {
 		const m = /^(\d+)x(\d+)$/.exec(s.trim())
 		if (!m) throw new Error(`--sizes wants WxH pairs, got '${s}'`)
@@ -1085,6 +1105,7 @@ let BASE = opts.base
 let stack = null
 let browser = null
 let model = null
+let stage = null
 const measurements = { flow: opts.flow, base: null, started: new Date().toISOString(), shots: {}, evidence: {} }
 let wrote_numbers = false
 let shot_dir = null
@@ -1117,6 +1138,15 @@ try {
 		BASE = stack.node
 		console.log(`[pixels] stack up at ${BASE} (shift dir ${stack.dir})`)
 	}
+	// **The play room's own server.** The stage a play flow dials is not in this
+	// repo and not on the stack (the room fetches it straight from the browser),
+	// so this lane is its stage: a stub with a fixed roster and one quiet sine
+	// (`stage.mjs`). It belongs to the *walk*, not to the box, so it is raised
+	// whatever the base is — and closed in the `finally` below.
+	if (opts.play) {
+		stage = await start_stage({ log: (m) => console.log(`[pixels] ${m}`) })
+		console.log(`[pixels] stub stage at ${stage.url}`)
+	}
 	measurements.base = BASE
 
 	const token = await login(BASE, LOGIN_USER, LOGIN_PASS)
@@ -1130,7 +1160,12 @@ try {
 		console.log(`[pixels] the thinking row is the stub at ${model.url}`)
 	}
 
-	if (opts.tavla) {
+	if (opts.play) {
+		// The play room's ground is a **stage**, not records: nothing is written
+		// to the stack and there is no corpus to land — the walk points the room
+		// at the stub's own url, and that url is what this run's numbers carry.
+		measurements.corpus = { stage: stage.url }
+	} else if (opts.tavla) {
 		// The chat's ground is people and history, landed through the real
 		// doors (`tavla.mjs`): bob joins by invitation, the room's first lines
 		// go through the plain message door, and alice's dot is the box's own
@@ -1275,7 +1310,13 @@ try {
 	}
 
 	for (const size of opts.sizes_parsed) {
-		if (opts.tavla)
+		if (opts.play)
+			await drive_play(opts.flow, page, size, shoot, {
+				base: BASE,
+				stage: stage?.url,
+				evidence: (n, v) => (measurements.evidence[n] = v),
+			})
+		else if (opts.tavla)
 			await drive_tavla(opts.flow, page, size, shoot, {
 				base: BASE,
 				files,
@@ -1324,6 +1365,7 @@ try {
 	throw e
 } finally {
 	if (model) await model.close()
+	if (stage) await stage.close()
 	if (browser) await browser.close()
 	if (stack && !opts.keep) {
 		console.log("[pixels] stack down")

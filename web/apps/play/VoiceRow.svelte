@@ -50,14 +50,15 @@
 	</button>
 
 	<span class="facts" data-play="facts">
-		<code>{row.id}</code>
-		<span class="kind" class:mine={is_deletable(row)}>{row.kind}</span>
-		{#if facts_of(row)}· {facts_of(row)}{/if}
+		<span class="meta">
+			<code>{row.id}</code>
+			<span class="kind" class:mine={is_deletable(row)}>{row.kind}</span>
+			{#if facts_of(row)}· {facts_of(row)}{/if}
+		</span>
+		{#if is_deletable(row)}
+			<button class="delete" on:click={() => on_delete(row.id)} title="tombstone this voice">delete</button>
+		{/if}
 	</span>
-
-	{#if is_deletable(row)}
-		<button class="delete" on:click={() => on_delete(row.id)} title="tombstone this voice">delete</button>
-	{/if}
 </li>
 
 <style>
@@ -69,6 +70,16 @@
 		column-gap: 0.6em;
 		padding: 0.35em 0.45em;
 		border-bottom: 1px solid var(--line, var(--border));
+	}
+	/* **This row's controls take no margin.** water.css gives every `button` a
+	   6px bottom margin (a stacked form's rhythm) and the three here are grid
+	   items, so the *margin box* is what the track sizes to and what `center`
+	   centres: the row came out 6px taller than its own two lines and the ▶
+	   sat 3px above the row's centre — a control belonging to nothing, which
+	   is the thing this row was rebuilt to end (measured by the pixels lane's
+	   `row_control_inside`, 2026-10-10: the row's mid 342.4, the ▶'s 338.9). */
+	.voice button {
+		margin: 0;
 	}
 	/* The name is a button and the row's whole first line is its target; a
 	   finger gets the height from the two lines, not from shrinking the type. */
@@ -112,12 +123,21 @@
 	.facts {
 		grid-column: 1;
 		grid-row: 2;
+		/* the facts line and the delete are one row: the id/kind/figures
+		   truncate, the control keeps its target */
+		display: flex;
+		align-items: center;
+		gap: 0.4em;
 		font-size: var(--t-xs, 0.75em);
-		opacity: 0.65;
+		min-width: 0;
+	}
+	.meta {
+		flex: 1 1 auto;
 		min-width: 0;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+		opacity: 0.65;
 	}
 	.facts code {
 		opacity: 0.9;
@@ -132,9 +152,7 @@
 		opacity: 0.95;
 	}
 	.delete {
-		grid-column: 2;
-		grid-row: 2;
-		justify-self: end;
+		flex: 0 0 auto;
 		font-size: var(--t-xs, 0.75em);
 		padding: 0.1em 0.4em;
 	}
@@ -151,6 +169,10 @@
 		.audition {
 			width: 2.6em;
 			height: 2.6em;
+		}
+		.delete {
+			min-height: 2.2em;
+			padding: 0.2em 0.5em;
 		}
 	}
 </style>

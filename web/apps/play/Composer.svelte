@@ -154,6 +154,19 @@
 	.act .go {
 		font-weight: 600;
 	}
+	/* A control under a finger gets a real target; the audition is the one
+	   button here water.css leaves small. */
+	@media (pointer: coarse) {
+		.audition {
+			width: 2.6em;
+			height: 2.6em;
+		}
+	}
+	/* water.css's 6px button margin would push the ▶ above the picker it
+	   belongs to; this lays out with flex and grid, so margins are the layout's. */
+	button {
+		margin: 0;
+	}
 	.quiet {
 		opacity: 0.7;
 	}

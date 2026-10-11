@@ -67,7 +67,7 @@
 		<span>instructions</span>
 		<input
 			bind:value={instructions}
-			placeholder="design/direction — a cfg_scale other than 1.0 needs one"
+			placeholder="design/direction"
 		/>
 	</label>
 

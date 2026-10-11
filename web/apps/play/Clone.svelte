@@ -396,6 +396,9 @@
 	.quiet {
 		opacity: 0.7;
 	}
+	button {
+		margin: 0;
+	}
 	.bad {
 		color: var(--tone-bad, #b00);
 	}

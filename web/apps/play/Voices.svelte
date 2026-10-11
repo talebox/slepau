@@ -119,7 +119,7 @@
 			bind:value={q}
 			spellcheck="false"
 			aria-label="Search the roster"
-			placeholder="id, name, kind — or a character: language, gender, age, accent, tone"
+			placeholder="search id, name, kind, or a character"
 		/>
 	</label>
 
@@ -225,6 +225,9 @@
 	}
 	.quiet {
 		opacity: 0.7;
+	}
+	button {
+		margin: 0;
 	}
 	.bad {
 		color: var(--tone-bad, #b00);

@@ -1,0 +1,412 @@
+/**
+ * Pixels: the **stage** the play room dials — a deterministic, OpenAI-shaped
+ * Breeze TTS endpoint, in-process and dependency-free.
+ *
+ * The play room (`web/apps/play/Audio.svelte`, the URL `/play/audio`) is the
+ * one island whose server is **not in this repo**: an operator's Breeze model
+ * server, dialled straight from the browser at a base URL the room's own
+ * `stage` field takes (`speech.js`'s `DEFAULT_BASE` is `http://tarak:4040`,
+ * which is not there). A camera pointed at the room therefore has to raise
+ * the thing the room talks to — exactly what `model.mjs` is for tavla's box.
+ *
+ * **Deterministic on purpose.** A real stage answers a different clip every
+ * run and its roster is whatever was recorded on it, so "before" and "after"
+ * pictures stop being comparable. Here every clip is the same quiet 440 Hz
+ * sine (12 frames of `sse`, or a second of `wav`), the roster is six rows
+ * written below, and no run waits on a GPU.
+ *
+ * **The four doors the room knocks on** (`speech.js`'s route table):
+ *
+ *   GET    /v1/models               the `tiny-voice` card `card_of` reads —
+ *                                   the sample rate, the frame shape, the
+ *                                   speakers the picker offers as itself
+ *   GET    /v1/audio/voices         the roster: six rows, `jade` (the room's
+ *                                   own default voice) among them
+ *   POST   /v1/audio/voices         a created voice's record
+ *   GET    /v1/audio/voices/{id}    one row by id, or the refusal
+ *   DELETE /v1/audio/voices/{id}    a tombstone (`deleted_at`), not a 404
+ *   POST   /v1/audio/speech         the speech: `sse` a frame per 80 ms, any
+ *                                   other body one RIFF/WAVE second
+ *
+ * Every response carries `Access-Control-Allow-Origin: *` — the page fetches
+ * this from another origin, and a `POST` with a JSON content type is not a
+ * simple request, so the preflight is answered too. A `speech` body that names
+ * no voice is the one request refused (`400 voice_is_named`, in the shape
+ * `speech.js::refusal_of` reads); nothing else fails, so a red run is about
+ * the room rather than about this file.
+ *
+ * `start_stage()` is the in-process form `shoot.mjs` uses; the CLI at the foot
+ * is the by-hand one, for pointing a browser at a stage you raised yourself.
+ */
+import { createServer } from "node:http"
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** What the room's own constants say the stage is (speech.js, top). */
+const RATE = 24000
+const FRAME_SAMPLES = 1920 // 80 ms at 24 kHz
+const FRAMES = 12
+const HZ = 440
+const AMP = 0.22 // quiet: a camera never hears it, a person does not wince
+
+/** The `tiny-voice` card: the shape `speech.js::card_of` reads, and the ten
+ *  speakers the composer's picker offers under `speakers`. */
+const CARD = {
+	sample_rate: RATE,
+	channels: 1,
+	frame_ms: 80,
+	frame_samples: FRAME_SAMPLES,
+	speakers: ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"],
+	max_frames: 750,
+	max_seconds: 60,
+}
+
+/**
+ * The roster: six rows, one of each shape the list has to survive — the
+ * room's own default voice (a `user` row, so its row wears a `delete`), a
+ * built-in, a row whose name and description are long enough to be an
+ * overflow test, a `tone` array beside a `tone` string, and a row with no
+ * accent at all (`character_of` drops what a row has not got). Ids are
+ * `jade`, `aaliyah`, `harbourmaster`, `milo`, `noor`, `tomas`.
+ */
+const ROWS = [
+	{
+		id: "jade",
+		name: "Jade",
+		kind: "user",
+		language_code: "en",
+		gender: "female",
+		age: "young",
+		accent: "american",
+		tone: "warm",
+		description: "a quiet, unhurried reading — the voice this room was built around",
+		duration_s: 8.4,
+		frames: 105,
+		peak_dbfs: -2.9,
+		rms_dbfs: -19.12,
+		seed: 7,
+		created_at: "2026-09-30T09:12:04Z",
+		source: "jade-kitchen.wav",
+	},
+	{
+		id: "aaliyah",
+		name: "Aaliyah",
+		kind: "builtin",
+		language_code: "en",
+		gender: "female",
+		age: "young",
+		accent: "american",
+		tone: "bright",
+		duration_s: 9.2,
+		frames: 115,
+		peak_dbfs: -2.46,
+		rms_dbfs: -18.39,
+		seed: 1,
+		created_at: "2026-04-18T11:02:00Z",
+		source: "builtin/aaliyah.wav",
+	},
+	{
+		id: "harbourmaster",
+		name:
+			"Harbourmaster — the low, slow one they recorded at the lock-keeper's " +
+			"shed in November",
+		kind: "builtin",
+		language_code: "en",
+		gender: "male",
+		age: "old",
+		accent: "british",
+		tone: ["dry", "low", "unhurried"],
+		description:
+			"read aloud from the tide tables until the recorder's battery ran " +
+			"out, which is why the last line is the weather rather than the water",
+		duration_s: 12.6,
+		frames: 157,
+		peak_dbfs: -1.98,
+		rms_dbfs: -16.4,
+		seed: 3,
+		created_at: "2026-08-02T07:40:00Z",
+		source: "lock-keeper-november.wav",
+	},
+	{
+		id: "milo",
+		name: "Milo",
+		kind: "user",
+		language_code: "nl",
+		gender: "male",
+		age: "child",
+		accent: "dutch",
+		tone: "bright",
+		description: "nine years old, reading his own book out loud",
+		duration_s: 6.1,
+		frames: 76,
+		peak_dbfs: -3.4,
+		rms_dbfs: -21.7,
+		seed: 5,
+		created_at: "2026-10-02T16:21:00Z",
+		source: "milo-reading.wav",
+	},
+	{
+		id: "noor",
+		name: "Noor",
+		kind: "builtin",
+		language_code: "ar",
+		gender: "female",
+		age: "middle",
+		accent: "levantine",
+		tone: ["measured", "low"],
+		duration_s: 10.4,
+		frames: 130,
+		peak_dbfs: -2.1,
+		rms_dbfs: -17.8,
+		seed: 2,
+		created_at: "2026-05-06T08:15:00Z",
+		source: "builtin/noor.wav",
+	},
+	{
+		id: "tomas",
+		name: "Tomas",
+		kind: "builtin",
+		language_code: "cs",
+		gender: "male",
+		age: "middle",
+		accent: "",
+		tone: "even",
+		duration_s: 11.0,
+		frames: 138,
+		peak_dbfs: -2.7,
+		rms_dbfs: -18.9,
+		seed: 4,
+		created_at: "2026-06-21T19:48:00Z",
+		source: "builtin/tomas.wav",
+	},
+]
+
+/** `samples` of the stub's one sound — a quiet 440 Hz sine at 24 kHz, mono,
+ *  s16le — starting at sample `at`, so consecutive frames join without a
+ *  click (`at` is the running sample count, not a frame index). */
+function sine(samples, at = 0) {
+	const bytes = new Uint8Array(samples * 2)
+	const view = new DataView(bytes.buffer)
+	for (let i = 0; i < samples; i++) {
+		const t = (at + i) / RATE
+		view.setInt16(i * 2, Math.round(Math.sin(2 * Math.PI * HZ * t) * AMP * 0x7fff), true)
+	}
+	return bytes
+}
+
+/** Raw s16le as the RIFF/WAVE the room plays and downloads — the same 44-byte
+ *  container `speech.js::wrap_wav` writes, so `ref_check` would accept it. */
+function wrap_wav(pcm, { sample_rate = RATE, channels = 1 } = {}) {
+	const bytes = new Uint8Array(44 + pcm.byteLength)
+	const view = new DataView(bytes.buffer)
+	const ascii = (at, s) => {
+		for (let i = 0; i < s.length; i++) bytes[at + i] = s.charCodeAt(i)
+	}
+	ascii(0, "RIFF")
+	view.setUint32(4, 36 + pcm.byteLength, true)
+	ascii(8, "WAVEfmt ")
+	view.setUint32(16, 16, true)
+	view.setUint16(20, 1, true) // PCM
+	view.setUint16(22, channels, true)
+	view.setUint32(24, sample_rate, true)
+	view.setUint32(28, sample_rate * channels * 2, true)
+	view.setUint16(32, channels * 2, true)
+	view.setUint16(34, 16, true)
+	ascii(36, "data")
+	view.setUint32(40, pcm.byteLength, true)
+	bytes.set(pcm, 44)
+	return bytes
+}
+
+/** The one refusal this stage has, in the shape `speech.js::refusal_of` reads
+ *  (`error.code` names it, `error.message` says it). */
+const no_voice = (said) => ({
+	error: { code: "unknown_voice", message: said ?? "the body named no voice to speak with" },
+})
+
+// ── the server ──────────────────────────────────────────────────────────
+
+/** The page fetches this from another origin, and a JSON `POST` is not a
+ *  simple request: every answer carries the origin, and the preflight is
+ *  answered rather than 404'd. */
+const CORS = {
+	"access-control-allow-origin": "*",
+	"access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+	"access-control-allow-headers": "content-type",
+	// A page on a `*.localhost` origin asking a `127.0.0.1` stage is the one
+	// cross-origin shape chromium's private-network rules can preflight; the
+	// answer is here so the request never dies on a policy rather than a bug.
+	"access-control-allow-private-network": "true",
+	"access-control-max-age": "600",
+}
+
+function json(res, status, payload) {
+	const body = Buffer.from(JSON.stringify(payload))
+	res.writeHead(status, {
+		...CORS,
+		"content-type": "application/json",
+		"content-length": body.byteLength,
+	})
+	res.end(body)
+}
+
+/**
+ * Start the stage on `port` (0 = whatever is free) and answer with
+ * `{url, requests, close}`. `requests` is the evidence: every body the room
+ * sent, in order, so a picture can say which request it came from.
+ */
+export async function start_stage({ port = 0, log = null, pace = 70 } = {}) {
+	const requests = []
+	const server = createServer((req, res) => {
+		const chunks = []
+		req.on("data", (c) => chunks.push(c))
+		req.on("end", async () => {
+			const raw = Buffer.concat(chunks).toString("utf8")
+			const path = String(req.url ?? "/").split("?")[0]
+			let body = null
+			try {
+				body = raw ? JSON.parse(raw) : null
+			} catch {}
+			if (req.method !== "OPTIONS")
+				requests.push({ method: req.method, url: req.url, body })
+			log?.(`[stage] ${req.method} ${path}`)
+
+			if (req.method === "OPTIONS") {
+				res.writeHead(204, CORS)
+				res.end()
+				return
+			}
+			if (req.method === "GET" && path === "/v1/models") {
+				json(res, 200, { object: "list", data: [{ id: "tiny-voice", object: "model", meta: CARD }] })
+				return
+			}
+			if (path === "/v1/audio/voices") {
+				if (req.method === "GET") {
+					json(res, 200, { object: "list", data: ROWS })
+					return
+				}
+				if (req.method === "POST") {
+					// The room's own Clone tab stores one; the record it gets
+					// back is the shape `Clone.svelte` reads.
+					const name = String(body?.name ?? "").trim() || "Stub Voice"
+					json(res, 200, {
+						id: "stub-voice",
+						object: "voice",
+						name,
+						kind: "user",
+						language_code: body?.language_code ?? null,
+						gender: body?.gender ?? null,
+						age: body?.age ?? null,
+						accent: body?.accent ?? null,
+						tone: body?.tone ?? null,
+						duration_s: 8.0,
+						frames: 100,
+						peak_dbfs: -2.5,
+						rms_dbfs: -18.0,
+						seed: 1,
+						created_at: "2026-10-10T00:00:00Z",
+						source: "the reference clip this request carried",
+					})
+					return
+				}
+			}
+			const one = /^\/v1\/audio\/voices\/(.+)$/.exec(path)
+			if (one) {
+				const id = decodeURIComponent(one[1])
+				const row = ROWS.find((r) => r.id === id)
+				if (req.method === "GET") {
+					if (!row) return json(res, 404, no_voice(`no voice ${id} on this stage`))
+					json(res, 200, row)
+					return
+				}
+				if (req.method === "DELETE") {
+					// A tombstone is answered, not 404'd (`Voices.svelte`'s fetch
+					// door tells the two apart by `deleted_at`). A built-in is
+					// the floor and refuses by name.
+					if (row?.kind === "builtin")
+						return json(res, 403, {
+							error: { code: "voice_is_builtin", message: `${id} is a built-in voice` },
+						})
+					json(res, 200, {
+						object: "voice.deleted",
+						id,
+						deleted_at: "2026-10-10T00:00:00Z",
+					})
+					return
+				}
+			}
+			if (req.method === "POST" && path === "/v1/audio/speech") {
+				if (!String(body?.voice ?? "").trim()) {
+					json(res, 400, no_voice("the request named no voice"))
+					return
+				}
+				if (body?.stream_format === "sse" || body?.stream === true) {
+					res.writeHead(200, {
+						...CORS,
+						"content-type": "text/event-stream",
+						"cache-control": "no-cache",
+						connection: "keep-alive",
+					})
+					for (let i = 0; i < FRAMES; i++) {
+						if (res.writableEnded || res.destroyed) return
+						const frame = sine(FRAME_SAMPLES, i * FRAME_SAMPLES)
+						res.write(
+							`data: ${JSON.stringify({
+								type: "speech.audio.delta",
+								audio: Buffer.from(frame).toString("base64"),
+							})}\n\n`
+						)
+						await sleep(pace)
+					}
+					if (res.writableEnded || res.destroyed) return
+					res.write(
+						`data: ${JSON.stringify({
+							type: "speech.audio.done",
+							frames: FRAMES,
+							samples: FRAMES * FRAME_SAMPLES,
+							chunks: 1,
+						})}\n\n`
+					)
+					res.end()
+					return
+				}
+				// One whole body: a second of the same sine, so `<audio>` gets a
+				// real duration and the room's facts line has real numbers.
+				const bytes = wrap_wav(sine(RATE))
+				res.writeHead(200, {
+					...CORS,
+					"content-type": "audio/wav",
+					"content-length": bytes.byteLength,
+				})
+				res.end(Buffer.from(bytes))
+				return
+			}
+			json(res, 404, {
+				error: { code: "not_found", message: `${req.method} ${path} is not a door this stage has` },
+			})
+		})
+	})
+	return new Promise((resolve, reject) => {
+		server.on("error", reject)
+		server.listen(port, "127.0.0.1", () => {
+			const at = server.address()
+			resolve({
+				url: `http://127.0.0.1:${at.port}`,
+				requests,
+				close: () => new Promise((done) => server.close(done)),
+			})
+		})
+	})
+}
+
+// ── by hand ─────────────────────────────────────────────────────────────
+// `node web/e2e/pixels/stage.mjs --port 4040`, then open `/play/audio` on a
+// stack and type that base URL into the room's own `stage` field.
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+	const args = {}
+	for (let i = 2; i < process.argv.length; i += 2)
+		args[process.argv[i].replace(/^--/, "")] = process.argv[i + 1]
+	const stage = await start_stage({ port: Number(args.port ?? 4040), log: console.log })
+	console.log(`[stage] listening at ${stage.url} — the play room's own base URL field takes it`)
+}

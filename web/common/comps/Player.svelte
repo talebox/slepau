@@ -90,12 +90,13 @@
 	}
 
 	/** The click ends in sound: the bytes are already the element's `src`, so
-	 *  one `play()` after the DOM catches up is the whole second step. A
-	 *  browser that refuses is a result to read (`on_error`), never a button
-	 *  that looks dead. */
+	 *  one `play()` after the DOM catches up is the whole second step. The tick
+	 *  comes **first** — a prop assigned this turn has not reached the fragment
+	 *  yet, so a check on `src` before it answers "nothing to play" and the room
+	 *  looks dead. A browser that refuses is a result to read (`on_error`). */
 	export async function play() {
-		if (!el || !src) return;
 		await tick();
+		if (!el || !src) return;
 		try {
 			await el.play();
 		} catch (e) {
@@ -305,8 +306,10 @@
 		font-size: 0.85em;
 		opacity: 0.8;
 	}
-	.quiet {
-		opacity: 0.7;
+	/* water.css's 6px button margin is a stacked form's rhythm; the transport
+	   is one row, so its button centres on the strip. */
+	button {
+		margin: 0;
 	}
 	.live i {
 		width: 0.5em;

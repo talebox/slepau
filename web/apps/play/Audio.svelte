@@ -436,7 +436,6 @@
 		<details class="stage">
 			<summary title="the stage this room dials">stage</summary>
 			<label class="stagefield">
-				<span class="sr">Base URL</span>
 				<input bind:value={base} spellcheck="false" aria-label="stage base URL" />
 			</label>
 		</details>
@@ -556,12 +555,11 @@
 		--t-sm: 0.85em;
 		--t-xs: 0.75em;
 	}
-	.sr {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip: rect(0 0 0 0);
+	/* water.css gives every `button` a 6px margin (a stacked form's rhythm);
+	   this room lays out with flex and grid, so a control centres on its line
+	   rather than sitting above it (`VoiceRow.svelte` measured it). */
+	button {
+		margin: 0;
 	}
 	.bar {
 		flex: 0 0 auto;
@@ -595,6 +593,15 @@
 	}
 	.refresh {
 		margin-left: auto;
+		background: none;
+		border: 0;
+		padding: 0.2em 0.4em;
+		font-size: var(--t-md);
+		opacity: 0.55;
+		cursor: pointer;
+	}
+	.refresh:hover {
+		opacity: 1;
 	}
 	.stage {
 		font-size: var(--t-xs);

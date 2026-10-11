@@ -105,7 +105,7 @@ instead of the `<img>`s the DOM happened to hold). From the repo root:
 
     node web/e2e/pixels/shoot.mjs
 
-It builds `web/dist`, raises its own `stack up --services auth,chunk,kurji,lanli`
+It builds `web/dist`, raises its own `stack up --services auth,chunk,kurji`
 on the stack lane's ports and takes it down even when the run fails, logs in as
 the lane's seeded user, seeds the room through kurji's upload door
 (`web/e2e/pixels/seed.mjs` — twelve small generated PNG/text records, nothing
@@ -119,6 +119,20 @@ wears, and the correlation bar's own shape — so "`clear` is inside the rail's
 box" is a number, not an opinion. `--out` defaults to the **main checkout's**
 `.tmp/pixels`, so evidence outlives the worktree that ran it
 (`git rev-parse --git-common-dir`).
+
+`--flow play-audio` is the **play room** (`/play/audio`, `web/apps/play/`),
+whose server is the one thing in this lane that is not in this repo: the room
+dials a Breeze TTS stage straight from the browser, so the flow raises its own
+stub (`web/e2e/pixels/stage.mjs` — dependency-free, in process, six fixed
+roster rows and one quiet 440 Hz sine for every clip), points the room's own
+`stage` field at it, and seeds nothing into the stack. Its checkpoints are
+`voices`, `clone`, `advanced` and `answer` at both sizes (`streaming`, a `pcm`
++ `sse` run, is shot where the live window is caught), and four of them assert:
+`row_control_inside` (a roster row's ▶ is inside that row's box and centred on
+it), `voice_is_a_control` (the composer's voice is a `<select>`),
+`answer_inside` (the answer stays inside the column that holds it) and
+`no_overflow` (the document never scrolls sideways) — the failures are
+collected and thrown once, so a red run still has every picture of that size.
 
 **What lane 3 still owes**, in the order it lands: layout-fact assertions that
 fail the run (element visible, bounding boxes don't intersect, the machine's

@@ -165,11 +165,11 @@ struct CachedView {
 /// the connection.
 ///
 /// **The ping is the fast signal, never the only one.** Pings retire what
-/// this socket remembers, but a judgment written through **lanli's own**
-/// doors — the Inspector's `/lanli/correct` — reaches kurji's store
+/// this socket remembers, but a judgment written through **kurji's own**
+/// doors — the Inspector's `/kurji/correct` — reaches the store
 /// without reaching this socket's ear: the row commits into the library
-/// kurji holds (`docs/lanli_plan.md` §5.1, so a later resolve *sees* it)
-/// and the ping rides lanli's own fanout, never this one. So on a settled
+/// kurji holds (`docs/kurji.md`, so a later resolve *sees* it)
+/// and the ping rides the library's own fanout, never this one. So on a settled
 /// library ("pings not at all and it remembers everything") the mount
 /// could serve the old membership for the life of the connection, while
 /// the web's own re-ask showed the new one. A resolution older than
@@ -281,7 +281,7 @@ impl ViewPages {
 }
 
 /// One view, resolved from scratch: the membership's meaning half first
-/// (`lanli_resolve_now` — **in-process since `docs/lanli_plan.md` §5.2**,
+/// (`lanli_resolve_now` — **in-process now** (`docs/kurji.md`),
 /// and still asked with no kurji lock in hand, which is the ordering the
 /// seam has always kept), then the membership itself, then the first cut
 /// of it.
@@ -741,8 +741,8 @@ fn dispatch(
 	};
 
 	// **The facet views**, the two resources `client/src/facets.rs` asks
-	// for (`slepau/lanli/src/socket.rs::dispatch` was their home until
-	// `docs/lanli_plan.md` §5.2): the library's own derived rooms,
+	// for (the reads moved here with `docs/kurji.md`): the library's own
+	// derived rooms,
 	// answered straight out of the store kurji holds.
 	//
 	// `facets` is `[ {facet, count} ]` — which rooms exist at all; a
@@ -764,7 +764,7 @@ fn dispatch(
 	}
 
 	// **`status` and `nudge` are kurji's since stage 3**
-	// (`docs/lanli_plan.md` §5.3): `status` is the store's own account and
+	// (`docs/kurji.md`): `status` is the store's own account and
 	// the loop's, and `nudge` queues work only this process's derivation
 	// reads — the loop moved in, so this is the box that can answer both.
 	// Before this the two stayed lanli's by name, and the comment here said
@@ -1667,8 +1667,7 @@ mod tests {
 		);
 	}
 
-	/// The library the facet cells read: one dated photo anna owns
-	/// (`slepau/lanli/src/socket.rs`'s own fixture).
+	/// The library the facet cells read: one dated photo anna owns.
 	fn facet_library() -> LockedAtomic<Library> {
 		let mut db = Library::default();
 		db.replace_facts(BTreeMap::from([(
@@ -1694,7 +1693,7 @@ mod tests {
 	/// library's own derived rooms, answered straight out of the store
 	/// kurji holds — `facets` is the list of rooms, `facets/<path>` the next
 	/// level of directories or the leaves themselves. lanli's socket was
-	/// their home until stage 2 (`docs/lanli_plan.md` §5.2), and the answer
+	/// their home until stage 2 (`docs/kurji.md`), and the answer
 	/// is the same value serialized, so the mount renders the same thing
 	/// with only its stream URL changed.
 	#[test]

@@ -728,12 +728,12 @@ pub struct DB {
 	run_states_flushed: u64,
 
 	task_queue: VecDeque<task::Task>,
-	/// **A derivation is running** (`docs/lanli_plan.md` §5.3): the loop's
+	/// **A derivation is running** (`docs/kurji.md`): the loop's
 	/// own task weighs one conversion slot while it is in flight, and the
 	/// fill loop below subtracts it from the same budget it prices
 	/// conversions against — so a corpus-wide pass and a family's photo
 	/// conversions share one box instead of fighting for it, and neither
-	/// starves the other (the plan's §4 "a queue that must not starve").
+	/// starves the other.
 	pub derive_in_flight: bool,
 	/// What `task_queue` holds, by reference — the merge test, in O(1).
 	/// A batch ingest queues thousands of these and every one of them used

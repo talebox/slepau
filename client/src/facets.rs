@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 /// Where kurji's stream is on a monolithic node, like [`crate::hosts`]'s
 /// doors. The two facet resources (`facets`, `facets/<path>`) moved here
-/// with the read path (`docs/lanli_plan.md` §5.2).
+/// with the read path (`docs/kurji.md`).
 pub const STREAM: &str = "/kurji/stream";
 
 /// One facet the library holds for the asker, and how much of it.

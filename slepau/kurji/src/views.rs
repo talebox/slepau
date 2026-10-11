@@ -160,7 +160,7 @@ pub struct ViewAnswer {
 /// re-reads the view to show its name and membership back. Resolving a
 /// view means walking the corpus and, for a meaning membership, the
 /// library's own scored sets ([`lanli_resolve`] — in-process since
-/// `docs/lanli_plan.md` §5.2, no hop and no token); `count=0` skips all
+/// `docs/kurji.md`, no hop and no token); `count=0` skips all
 /// of it, and `count`/`members` are then **absent from the answer**
 /// rather than `null`. Anything else, or no `count` at all, behaves
 /// exactly as before.
@@ -533,7 +533,7 @@ trait Pen {
 /// back of it are theirs.
 ///
 /// This used to be the person's own `auth` cookie handed to lanli's doors
-/// over HTTP; `docs/lanli_plan.md` §5.2 makes the store a call and the
+/// over HTTP; the move makes the store a call and the
 /// scoping a resolved username.
 struct Lanli {
 	library: LockedAtomic<Library>,
@@ -705,7 +705,7 @@ impl Drop for Escrow {
 /// a write lock — a drop-in's told used to be a network hop, and the door
 /// that made it underneath `db.write()` blocked every other writer on the
 /// box for as long as lanli took to answer. The hop is gone
-/// (`docs/lanli_plan.md` §5.2) and the shape stayed: the real pen's `say`
+/// (`docs/kurji.md`) and the shape stayed: the real pen's `say`
 /// is still a future the flow awaits, and this crate's test pens hang on
 /// theirs.
 ///

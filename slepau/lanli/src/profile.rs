@@ -382,8 +382,9 @@ mod tests {
 		};
 		db.remember(key, crate::judge::judgment_of("big", &out, 10, 1));
 		// `group_judgment` reads the `Judged` memory, not the cache table
-		// directly — the same bookkeeping `pass::judge_pass` writes after a
-		// real call.
+		// directly — the same bookkeeping
+		// `slepau/kurji/src/derive/pass.rs`'s `judge_pass` writes after a real
+		// call.
 		db.judged_mut()
 			.insert("hosts/oldlaptop".into(), crate::judge::Judged {
 				key: key.to_string(),

@@ -1,6 +1,5 @@
 //! **The library's read doors, over kurji's own store** — the member-facing
-//! half of the read path that left lanli's process (`docs/lanli_plan.md`
-//! §5.2, stage 2).
+//! half of the read path that left lanli's process (`docs/kurji.md`).
 //!
 //! Kurji holds the librarian's store (`crate::serve::AppState::library`,
 //! `<home>/library.spine.redb`), so the reads that used to be a hop to a
@@ -9,17 +8,17 @@
 //! `marks`, `colours` and the ten anchors (`/about` was already here —
 //! [`crate::librarian::about`]).
 //!
-//! **Every door here mirrors its lanli counterpart value for value**
-//! (`slepau/lanli/src/ends.rs`), because the callers are shipped and the
-//! move is meant to cost them a URL and nothing else: the same query
+//! **Every door here mirrors what lanli served, value for value**, because
+//! the callers are shipped and the move is meant to cost them a URL and
+//! nothing else: the same query
 //! strings, the same bodies, the same JSON, the same refusals in the same
-//! words, and the same ceilings ([`lanli::ends`]'s own caps). Where a door
+//! words, and the same ceilings ([`lanli::caps`]'s own caps). Where a door
 //! needs a model it is **not** here and stays lanli's until stage 3 —
 //! `/when`, `/correct`'s reader, `/profile`, `/stats` and `/arrivals` —
 //! and neither is `/closest`, which nothing outside this box ever asked
 //! over HTTP (the socket ranks in-process).
 //!
-//! **Honest-absent, said the way `/librarian/*` already says it.** A box
+//! **Honest-absent, said the way the store's own doors say it.** A box
 //! whose boot never attached the spine answers
 //! `503 SERVICE_UNAVAILABLE` ([`crate::librarian::no_store`]), never an
 //! empty listing that would read as "there is nothing to find".
@@ -66,7 +65,7 @@ fn store(library: &LockedAtomic<Library>) -> Result<(), (StatusCode, String)> {
 
 /// The sidecars a `near` clause reads, off the one path that owns them
 /// ([`lanli::vectors_dir`]) — they stay lanli's folder until the
-/// artifacts follow the store (`docs/lanli_plan.md` §3, stage 3).
+/// artifacts follow the store.
 fn vectors(db: &Library) -> near::Vectors { db.vectors(&lanli::vectors_dir()) }
 
 /// One door's read on a blocking worker.
@@ -80,7 +79,8 @@ fn vectors(db: &Library) -> near::Vectors { db.vectors(&lanli::vectors_dir()) }
 /// to a blocking worker; **the read guard is taken inside**, where the
 /// tables are read, because the scan is what holds it. A worker that died
 /// is a named refusal of this door's own, never an unwrap inside a
-/// request. `slepau/lanli/src/ends.rs`'s `off_the_workers`, verbatim.
+/// request. The shape is the door's own `off_the_workers`, kept verbatim
+/// in the move.
 async fn off_the_workers<T: Send + 'static>(
 	library: LockedAtomic<Library>,
 	work: impl FnOnce(&Library) -> T + Send + 'static,
@@ -517,7 +517,7 @@ mod tests {
 		tokio::sync::broadcast::channel(8)
 	}
 
-	/// **Honest-absent, said the way `/librarian/*` says it.** A box whose
+	/// **Honest-absent, said the way the store's own doors say it.** A box
 	/// boot never attached the spine answers `503`, never an empty listing
 	/// that reads as "there is nothing to find" — the rule the store's own
 	/// doors keep, kept by the reads that now share the store.

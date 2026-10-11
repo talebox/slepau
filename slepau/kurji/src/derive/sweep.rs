@@ -1,4 +1,4 @@
-//! **The deterministic sweep, in process** (`docs/lanli_plan.md` §5.3):
+//! **The deterministic sweep, in process** (`docs/kurji.md`):
 //! one pass derives every record's facts against the tree kurji already
 //! holds. It used to read both off kurji's librarian doors over loopback —
 //! the facts feed (`/facts`, hash-keyed record meta incl. probe + EXIF
@@ -375,7 +375,7 @@ impl Walked {
 }
 
 /// Every record's facts, paged by hash — **in process** since stage 3
-/// (`docs/lanli_plan.md` §5.3). It used to be kurji's `GET /facts` over
+/// (`docs/kurji.md`). It used to be kurji's `GET /facts` over
 /// loopback; the loop runs here now, so the feed is
 /// [`DB::facts_page`](lanli::db::DB::facts_page) and the rows are the
 /// store's own.
@@ -444,7 +444,7 @@ fn feed_of(page: crate::db::facts::FactsPage) -> FactsPageIn {
 /// at all" (an app upload — that one is organized). Only that exact
 /// corner: a user who ingests a dot-named folder of their own wants it
 /// filed like anything else.
-/// **In process since stage 3** (`docs/lanli_plan.md` §5.3). It used to be
+/// **In process since stage 3** (`docs/kurji.md`). It used to be
 /// kurji's `/tree/{id}/list` over loopback, one HTTP page at a time; the
 /// loop runs here now, so it is one range scan per directory over the
 /// tree kurji already holds ([`Tree::readdir_after`]) — and with no door

@@ -177,7 +177,7 @@ impl Default for AppConfig {
 /// dressed as a loopback URL. `None` disables `gen_image`, the claims
 /// reconciler and every tool that reads the library (`find_photos`,
 /// `tell_librarian`, `about`, `read`'s b3 half) — the library's reads are
-/// kurji's since `docs/lanli_plan.md` §5.2, so a box with no kurji has
+/// kurji's now (`docs/kurji.md`), so a box with no kurji has
 /// nowhere to put an image and nothing to search or tell.
 pub fn kurji_url() -> Option<String> {
 	var("KURJI_URL").or_else(|| {

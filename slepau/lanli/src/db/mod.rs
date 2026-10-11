@@ -11,7 +11,8 @@
 //!   a group's description under [`crate::judge::input_hash`], a look
 //!   under [`crate::look::key_of`], a listen under
 //!   [`crate::hear::input_hash`], the byte lease's cooling refusals under
-//!   `crate::pass::lease_key`. Same input, same judgment, zero tokens, on
+//!   `slepau/kurji/src/derive/pass.rs`'s `lease_key`. Same input, same
+//!   judgment, zero tokens, on
 //!   any machine. Refusals are rows too — named, so a malformed reply is
 //!   never re-asked every sweep and never a made-up label.
 //! - **`vectors`** — the offset maps only. The floats live in the flat
@@ -162,7 +163,7 @@ pub struct PassStats {
 /// a box that answered 404 to embeddings doesn't embed, and one that
 /// timed out or was busy gets room — a doubling wait before the next try,
 /// so the librarian never queues behind a person's own question every
-/// sweep (`pass::give_room`).
+/// sweep (`slepau/kurji/src/derive/pass.rs`'s `give_room`).
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct Patience {
 	/// `/v1/embeddings` answered 404: tier 3 is off until a restart.
@@ -239,8 +240,8 @@ pub struct DB {
 	/// which is every unit test — a DB with nothing in force reads back the
 	/// rows it wrote under whatever model it named.
 	pub(crate) in_force: InForce,
-	/// The spine, once [`spine::boot_at`] or [`spine::boot`] attached it: redb
-	/// is the truth (in this process, or behind the door), the tables below
+	/// The spine, once [`spine::boot_at`] attached it: redb is the truth
+	/// (in this process), the tables below
 	/// are its cache, and every write commits through it. The unit tests
 	/// build spined and spineless DBs alike; `None` is exactly what a
 	/// savefile-era DB was.
@@ -264,7 +265,7 @@ pub struct DB {
 	/// The score is how sure the box is that this content wears this
 	/// label (`docs/kurji.md`'s item 8): a judgment's own confidence, and
 	/// weaker the further down a tree it was inherited
-	/// (`crate::pass::UP_DECAY`). Everything the pass renders is kept,
+	/// ([`crate::labels::UP_DECAY`]). Everything the pass renders is kept,
 	/// whatever the score; a filter's `min` decides what it answers with
 	/// ([`crate::resolve`]).
 	labels: BTreeMap<String, BTreeMap<B3, f32>>,
@@ -320,7 +321,8 @@ pub struct DB {
 	shelved: Mutex<grouping::ShelvedMemo>,
 	/// What the standing clusters were derived from besides the facts —
 	/// the ladder's model, its threshold and how far that sidecar's floats
-	/// reached (`crate::pass`'s recluster). Runtime-only like [`Patience`]:
+	/// reached (`slepau/kurji/src/derive/pass.rs`'s recluster). Runtime-only
+	/// like [`Patience`]:
 	/// a restart forgets it, so the first sweep after a load always
 	/// re-derives the folds — clusters are derived, never persisted.
 	pub clusters_from: Option<(String, f32, u64)>,
@@ -352,7 +354,7 @@ pub struct DB {
 	profile: BTreeMap<String, crate::profile::ProfileNote>,
 	pub last_sweep: Option<SweepStats>,
 	pub last_pass: Option<PassStats>,
-	/// Today's churn per group (`crate::pass`'s watch discipline, "churn
+	/// Today's churn per group (the loop's watch discipline, "churn
 	/// queues last") — a member-set fingerprint and how many times it's
 	/// changed since midnight UTC. Derived, and runtime-only like
 	/// [`Patience`]: a restart forgets today's count, which only ever
@@ -551,8 +553,8 @@ impl DB {
 		changed
 	}
 
-	/// **Rows another process landed in this store, into this box's
-	/// memory** — the librarian's rows door (`docs/lanli_plan.md` §5.1).
+	/// **Rows another box landed in this store, into this box's
+	/// memory** — the facts face's own arm (`docs/lanli.md`).
 	///
 	/// On a `Local` handle the caller applies its own rows before it commits:
 	/// a sweep extends `facts` and regroups, `tell` lands its row through

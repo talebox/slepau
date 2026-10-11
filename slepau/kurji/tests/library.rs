@@ -1,5 +1,5 @@
 //! **The library's doors, end to end** — in the store's own process
-//! (`docs/lanli_plan.md` §5.1).
+//! (`docs/kurji.md`).
 //!
 //! These cells need the household's *identity*: the one-box session fixture
 //! (a box key, the record in force, and the cookie minted from them) and the
@@ -98,7 +98,7 @@ async fn ask(app: &Router, user: &str, uri: &str) -> (StatusCode, String) {
 	(status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// **The stage's witness, at unit level** (`docs/lanli_plan.md` §5.1): the
+/// **The stage's witness, at unit level** (`docs/kurji.md`): the
 /// derived columns and the register answer **through kurji's own router**,
 /// out of kurji's own store, with no librarian process in the test at all.
 ///
@@ -164,7 +164,7 @@ async fn the_household_reader_answers_from_kurjis_own_store() {
 }
 
 /// **The librarian-only doors are not mounted any more**
-/// (`docs/lanli_plan.md` §5.3). They existed so a separate lanli process
+/// (`docs/kurji.md`). They existed so a separate lanli process
 /// could read this box over loopback; the loop is a kurji task and reads
 /// its own store in process, so the doors — and the `lanli:read` grant
 /// they were gated on — retired with the listener.

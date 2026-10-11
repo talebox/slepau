@@ -116,7 +116,7 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 		// like the others — `cat <b3>`, `export` and `oplog` are exactly what
 		// a stopped box is asked when an image has no caption
 		// (`lanli::db::spine`). The store is kurji's
-		// (`<home>/library.spine.redb`, `docs/lanli_plan.md` §5.1): the
+		// (`<home>/library.spine.redb`, `docs/lanli.md`): the
 		// dataset renamed with the box that holds it, and the schema is still
 		// the library's own row vocabulary. No feature gates it since stage 3
 		// — every build carries the library, because kurji does.

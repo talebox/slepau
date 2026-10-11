@@ -1,5 +1,5 @@
 //! **The library's facts face** — the union verb's end in the box that
-//! holds the store (`docs/lanli_plan.md` §5.1; `docs/replication.md`,
+//! holds the store (`docs/replication.md`,
 //! "Facts and union").
 //!
 //! This is lanli's own `relay.rs`, moved here with the store it speaks for,

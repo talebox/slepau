@@ -14,7 +14,8 @@
 //! that isn't the shape is a **named** refusal, never a
 //! made-up description; `when_guess` is a guess and is never applied; and
 //! a judgment is re-asked by [`wants_rejudge`]'s rule, not by every new
-//! file. Everything here is pure; the HTTP half lives in [`crate::pass`].
+//! file. Everything here is pure; the HTTP half lives in
+//! `slepau/kurji/src/derive/pass.rs`.
 
 use common::models;
 use serde::{Deserialize, Serialize};

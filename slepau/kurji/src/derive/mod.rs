@@ -1,4 +1,4 @@
-//! **The loop, as kurji's task** (`docs/lanli_plan.md` §5.3).
+//! **The loop, as kurji's task** (`docs/kurji.md`).
 //!
 //! The sweep and the semantic pass used to run in lanli's own process,
 //! against kurji's doors over loopback, on lanli's own cadence. The

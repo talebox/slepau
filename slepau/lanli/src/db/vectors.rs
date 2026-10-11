@@ -18,9 +18,10 @@ use super::{B3, DB};
 /// written against.
 ///
 /// The durable row and the floats are two files written separately, and
-/// only one order survives a power cut ([`crate::pass`]'s
-/// `compact_sidecar`): the row names the file its offsets are true of,
-/// then the file moves, then the row names the new one. A crash in
+/// only one order survives a power cut
+/// (`slepau/kurji/src/derive/pass.rs`'s `compact_sidecar`): the row names
+/// the file its offsets are true of, then the file moves, then the row
+/// names the new one. A crash in
 /// between leaves a row naming a file that is no longer at the path —
 /// and an offset into a *rewritten* file lands in range as often as not,
 /// so nothing about the offset itself can say it is stale. This can: a
@@ -200,8 +201,9 @@ impl VecIndex {
 }
 
 /// What kurji's size-capped byte lease answered for one content, at one
-/// cap (`crate::pass::lease_pass`). Content can't change under its hash,
-/// so an answer here is final until the cap is raised — and a raised cap
+/// cap (`slepau/kurji/src/derive/pass.rs`'s `lease_pass`). Content can't
+/// change under its hash, so an answer here is final until the cap is
+/// raised — and a raised cap
 /// is a new question, which is why `max` rides the row.
 ///
 /// It is deliberately **not** a judgment: no model saw it, it costs no
@@ -209,7 +211,8 @@ impl VecIndex {
 /// be reporting reads as thinking. The look's own read caches its head
 /// here too, so the two never lease the same bytes twice.
 ///
-/// Raising [`crate::pass::LEASE_HEAD`] does **not** re-ask: an older row
+/// Raising `slepau/kurji/src/derive/pass.rs`'s `LEASE_HEAD` does **not**
+/// re-ask: an older row
 /// simply carries a shorter head, and the recipe embeds a little less of
 /// that document. Re-leasing a whole library to gain a few hundred
 /// characters apiece is not a trade worth making.
@@ -218,7 +221,8 @@ impl VecIndex {
 pub struct Lease {
 	/// The cap it was asked at.
 	pub max: u64,
-	/// The head of the bytes, capped at [`crate::pass::LEASE_HEAD`].
+	/// The head of the bytes, capped at
+	/// `slepau/kurji/src/derive/pass.rs`'s `LEASE_HEAD`.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub head: String,
 	/// Why there is no head — a named skip, never a silent hole.
@@ -233,7 +237,7 @@ impl DB {
 
 	/// Every model this box holds offsets for — the flat files that are
 	/// still addressed, and so the ones the pass's tidying must not unlink
-	/// (`crate::pass::forget_stale_sidecars`).
+	/// (`slepau/kurji/src/derive/pass.rs`'s `forget_stale_sidecars`).
 	///
 	/// **An index with no offsets in it names nothing.** The row stays —
 	/// it remembers the model's dimension, which is what refuses a
@@ -285,7 +289,7 @@ impl DB {
 
 	/// Lands a compaction: one model's offsets, wholesale, for a sidecar
 	/// that has just been rewritten without the rows nothing pointed at
-	/// (`crate::pass::compact_sidecar`).
+	/// (`slepau/kurji/src/derive/pass.rs`'s `compact_sidecar`).
 	///
 	/// The stamps follow the offsets down. A row the old file could not
 	/// hand back does not reach the new one, and a stamp left behind for
@@ -317,8 +321,8 @@ impl DB {
 	}
 
 	/// Records which file the row addresses, without touching the
-	/// offsets — the write [`crate::pass`]'s compaction makes *before* it
-	/// swaps the file in (`Gen` says why).
+	/// offsets — the write `slepau/kurji/src/derive/pass.rs`'s compaction
+	/// makes *before* it swaps the file in (`Gen` says why).
 	pub fn set_gen(&mut self, model: &str, mark: Gen) {
 		if let Some(index) = self.vectors.get_mut(model) {
 			index.generation = Some(mark);

@@ -3,8 +3,8 @@
 //! fixture home dir through the real dacru pipeline — then ask kurji's
 //! own doors what the attic looks like.
 //!
-//! Since `docs/lanli_plan.md` §5.3 there is no lanli process and no lanli
-//! binary: the sweep and the semantic pass are a task kurji spawns
+//! There is no lanli process and no lanli
+//! binary (`docs/kurji.md`): the sweep and the semantic pass are a task kurji spawns
 //! (`kurji::derive::service`), their input bytes come off kurji's own
 //! store, and which model answers which job is the box's own Models list.
 //! Nothing here re-execs anything; the loop derives by itself.
@@ -86,7 +86,7 @@ fn box_deriving(test: &str) -> Spawn {
 /// cookie, ask for `resource`, parse the reply's value. Broadcasts riding
 /// the same socket are skipped, like every app's store does. The resources
 /// this lane asks (`facets…`, `status`, `nudge`) were lanli's own socket
-/// until `docs/lanli_plan.md` §5.2/§5.3; they answer on kurji's now, off
+/// until the reads moved; they answer on kurji's now (`docs/kurji.md`), off
 /// the store kurji holds.
 pub(crate) fn ask(
 	rt: &tokio::runtime::Runtime,
@@ -496,7 +496,7 @@ async fn stub_embeddings(
 /// One OpenAI-shaped upstream on an ephemeral port — chat and embeddings,
 /// the two doors lanli's semantic pass dials.
 ///
-/// Same OpenAI-shaped stub as `lanli/src/pass.rs`'s `fake_box`
+/// Same OpenAI-shaped stub as `slepau/kurji/src/derive/pass.rs`'s `fake_box`
 /// (docs/dedup_2026-08-30.md 3.8): sharing one copy needs a `test-util`
 /// feature on lanli; until the stub grows, keep the two aligned by hand.
 fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
@@ -563,8 +563,8 @@ fn groups_are_judged_live_within_the_budget() {
 		// "now" — the watch discipline gate (`docs/kurji.md`, seam 7) would
 		// otherwise hold every judgment back for a real `SETTLE_SECS`. Zero
 		// here keeps this test about the budget wall, not settling; the
-		// gate itself is pinned in `pass.rs`'s own unit tests against a
-		// controlled clock.
+		// gate itself is pinned in `slepau/kurji/src/derive/pass.rs`'s own
+		// unit tests against a controlled clock.
 		.env("SETTLE_SECS", "0")
 		.start();
 	let cookie = node::super_cookie(&box_);
@@ -743,7 +743,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 		// A fresh fixture file's mtime is "now" — zero the watch-discipline
 		// window (`docs/kurji.md`, seam 7) so this stays a test about the
 		// look landing, not about settling; that gate has its own coverage
-		// in `pass.rs`'s unit tests.
+		// in `slepau/kurji/src/derive/pass.rs`'s unit tests.
 		.env("SETTLE_SECS", "0")
 		.start();
 	let cookie = node::super_cookie(&box_);
@@ -1093,7 +1093,7 @@ fn stub_when_place_upstream(rt: &tokio::runtime::Runtime) -> String {
 /// *reach* a view somehow): a label a person told through `POST
 /// /kurji/correct` resolves into a real kurji view's own membership
 /// (`GET /kurji/views/{id}`, kurji's `Filter::Label`) — **in-process,
-/// since `docs/lanli_plan.md` §5.2/§5.3**, not through `POST
+/// now (`docs/kurji.md`)**, not through `POST
 /// /lanli/resolve` as it once did, and with no lanli process anywhere:
 /// the door and the loop are both kurji's own. No model call rides the
 /// read once the correction landed: kurji answers off the index and
@@ -1242,7 +1242,7 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 /// reads back out of kurji's own store ([`stub_chat`]'s `LOOKED`).
 const CAPTION: &str = "A paddle boat floats on a lake in front of a bridge in a park.";
 
-/// **Stage 1's witness** (`docs/lanli_plan.md` §5.1: *the derived facts
+/// **Stage 1's witness** (`docs/kurji.md`: *the derived facts
 /// answer from kurji's spine*).
 ///
 /// One real picture through the real pipeline with the look canned — the
@@ -1254,7 +1254,7 @@ const CAPTION: &str = "A paddle boat floats on a lake in front of a bridge in a 
 /// columns the model derived, the told row the person wrote, scoped to
 /// whoever owns the bytes.
 ///
-/// **Rewritten 2026-10 for `docs/lanli_plan.md` §5.3, and the name is
+/// **Rewritten 2026-10 (`docs/kurji.md`), and the name is
 /// kept on purpose.** What it used to kill is gone — there is no lanli
 /// process, so there is nothing to kill — but the assertion still means
 /// something: the mind that is unreachable now is the *model*, and the
@@ -1429,11 +1429,11 @@ fn the_store_answers_with_the_mind_unreachable() {
 
 // ── stage 2's witness: the read half answers with lanli gone ────────────
 
-/// **Stage 2's witness** (`docs/lanli_plan.md` §5.2): *meaning filters,
+/// **Stage 2's witness** (`docs/kurji.md`): *meaning filters,
 /// search and the neighbours answer from kurji's rows, with no lanli
 /// listening.*
 ///
-/// **Rewritten 2026-10 for `docs/lanli_plan.md` §5.3, and the name is now
+/// **Rewritten 2026-10 (`docs/kurji.md`), and the name is now
 /// literal.** A real box is booted with no lanli anywhere — no child, no
 /// `LANLI_SOCKET`, nothing for the front door to route `/lanli/*` to, since
 /// the section is gone from `config/routes.toml`. The loop that derived the
@@ -1668,7 +1668,7 @@ fn the_read_half_answers_with_lanli_gone() {
 
 // ── stage 3's witness: the loop derives with lanli gone ────────────────
 
-/// **Stage 3's witness** (`docs/lanli_plan.md` §5.3: *the it-suite walking
+/// **Stage 3's witness** (`docs/kurji.md`: *the it-suite walking
 /// ingest → derivation → view, with `lanli` absent from
 /// `config/routes.toml`*).
 ///
@@ -1696,8 +1696,8 @@ fn the_loop_derives_with_lanli_gone() {
 		.unwrap();
 	let (_stub, upstream) = stub_upstream(&rt);
 
-	// The box's own routing table carries no lanli — the plan's own words
-	// for this witness. Parsed, not grepped: a commented mention is not a
+	// The box's own routing table carries no lanli — `docs/kurji.md`'s own
+	// words for this witness. Parsed, not grepped: a commented mention is not a
 	// route, and a `[slepau.lanli]` table is what a route looks like.
 	let routes: toml::Table = crate::audit::read("config/routes.toml")
 		.parse()

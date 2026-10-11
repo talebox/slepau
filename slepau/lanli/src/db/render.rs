@@ -185,7 +185,7 @@ impl DB {
 
 	/// How many near-dup cuts the ladder is holding right now — what a
 	/// pass reports when it skipped re-folding because nothing moved
-	/// (`crate::pass`, D7).
+	/// (`slepau/kurji/src/derive/pass.rs`, D7).
 	pub fn clusters_len(&self) -> usize { self.clusters.len() }
 
 	/// Replaces the near-dup clusters wholesale, naming each group

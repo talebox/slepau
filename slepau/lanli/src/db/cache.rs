@@ -226,7 +226,7 @@ impl DB {
 	/// A memory-only adopt is invisible to the sweep's own diff — that
 	/// compares a fresh derivation against the memory this just moved — so
 	/// the derived columns would never reach a spine anywhere but here, and
-	/// a box whose store is kurji's (`docs/lanli_plan.md` §5.1) would answer
+	/// a box whose store is kurji's (`docs/lanli.md`) would answer
 	/// `/about` with no caption at all the moment its own process went away.
 	/// The row carries the head; the head is written where the store is.
 	pub fn adopt_looks(&mut self) -> bool {

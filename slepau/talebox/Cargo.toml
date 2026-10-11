@@ -38,7 +38,7 @@ zarci = ["dep:zarci"]
 # it: scripts/build.nu's `NODE_FEATURES`, the one spelling. `--features ''`
 # is the bare build.
 #
-# **`lanli` is not here, and that is stage 3** (`docs/lanli_plan.md` §5.3):
+# **`lanli` is not here, and that is stage 3** (`docs/lanli.md`):
 # the listener went, and what is left is a library kurji links. There is no
 # router to gate, so `optional` is not a cargo feature any more — a box with
 # no mind is a box with no `models.*` row, which is the whole of the

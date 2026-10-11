@@ -2,14 +2,14 @@
  * The library's doors, from this side: what a refusal says, and the one
  * bucket every ask of them shares.
  *
- * **The reads are kurji's since `docs/lanli_plan.md` §5.2** — `/about`,
+ * **The reads are kurji's (`docs/kurji.md`)** — `/about`,
  * `/members`, `/colours`, `/kurji/search`, `/kurji/vocabulary`, the marks —
  * and the model doors (`/kurji/when`, `/kurji/correct`, `/kurji/librarian`)
- * are kurji's too since §5.3. kurji carries no per-IP governor of its own,
- * so the bucket below is this side's own politeness; its numbers are
+ * are kurji's too (`docs/kurji.md`). kurji carries no per-IP governor of its
+ * own, so the bucket below is this side's own politeness; its numbers are
  * lanli's, kept from the listener stage 3 deleted: lanli answered one view
- * per 5 s with a burst of 30 (`slepau/lanli/src/serve.rs`,
- * the relaxed tier; `RATE_LIMIT_FACTOR` scaled both) — and **every** view of
+ * per 5 s with a burst of 30 (its relaxed tier, `governor(5, 30)`) — and
+ * **every** view of
  * that service drew on the one per-IP bucket: `/about` from a walk,
  * `/members` from a typed word, `/colours` from the rail's tones, `/librarian`
  * behind the busy line, `/told`, the vocabulary. A client that keeps
@@ -28,10 +28,9 @@
  *
  * **The poll yields to every other ask** (2026-09-23, FEEL-9). The filing
  * poll is the one asker here that is a *courtesy*: the room paints without
- * it, and its answer is a line, not a picture. The door stage 3 deleted
- * refilled one view every five seconds (`slepau/lanli/src/serve.rs:168` —
- * `governor(5, 30)`, the relaxed tier), so a poll that asks inside that
- * window spends the token a typed word — or a walk's `/about` — is about
+ * it, and its answer is a line, not a picture. The deleted listener's door
+ * refilled one view every five seconds (`governor(5, 30)`, the relaxed
+ * tier), so a poll that asks inside that window spends the token a typed word — or a walk's `/about` — is about
  * to need: the owner's log holds
  * 231 refusals on `/kurji/librarian` alone, and the audit's incident is a
  * walk's ask refused 8 s after a typed one. `Bucket.spend` is the beat,
@@ -46,10 +45,9 @@
 /** A 429 with no hint still means "not now": the least this side waits. */
 export const REFUSED_FLOOR_MS = 1000
 
-/** How long after any ask the filing poll keeps still, in ms. The door
- * stage 3 deleted refilled one view every five seconds
- * (`slepau/lanli/src/serve.rs:168`, `governor(5, 30)`), so a poll that asks
- * inside that window is what spends the token the person's hand is about
+/** How long after any ask the filing poll keeps still, in ms. The deleted
+ * listener's door refilled one view every five seconds — `governor(5, 30)`,
+ * the relaxed tier — so a poll that asks inside that window is what spends the token the person's hand is about
  * to need. It is the poll's floor and the poll's yield in one number: after
  * any ask — its own included — it waits this long, which is also what keeps
  * its own retries after a refusal from becoming the refusal (`lanli.test.js`). */

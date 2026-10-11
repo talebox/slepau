@@ -214,8 +214,7 @@ impl UserClaims {
 	/// The one that changed hands here is `status:read` (the safety screen):
 	/// the box's business, not the roster's. (`lanli:read`, the librarian's
 	/// read-everything grant, retired with the listener — the loop is a
-	/// kurji task and reads its own store in process, `docs/lanli_plan.md`
-	/// §5.3.)
+	/// kurji task and reads its own store in process, `docs/lanli.md`.)
 	pub fn can(&self, cap: &str) -> bool { self.role.is_super() || self.caps.contains(cap) }
 }
 

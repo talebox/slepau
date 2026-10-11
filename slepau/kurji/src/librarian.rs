@@ -1,5 +1,5 @@
 //! **The household reader, and the grammar the bytes are fetched under**
-//! (`docs/lanli_plan.md` §5.1–§5.3).
+//! (`docs/kurji.md`).
 //!
 //! One door here is a *person's*:
 //!
@@ -9,7 +9,7 @@
 //!   kurji's own ([`crate::library`]), so the answer comes from the box
 //!   that holds the bytes, which is the stage's whole witness.
 //!
-//! **The librarian-only doors retired with the listener** (§5.3). They
+//! **The librarian-only doors retired with the listener**. They
 //! existed so a separate lanli process could read this box over loopback:
 //! the facts feed (`/facts`), the byte lease (`/librarian/blob`), the look
 //! (`/librarian/thumb`), the listen (`/librarian/hear`), and the four it
@@ -62,7 +62,7 @@ pub struct AboutQuery {
 /// No lanli process stands behind this. The store is kurji's own
 /// (`AppState::library`), so the meaning filters, the caption and the
 /// register answer from the box that holds the bytes — the stage's whole
-/// witness (`docs/lanli_plan.md` §5.1). Not yours, or never heard of, is a
+/// witness (`docs/kurji.md`). Not yours, or never heard of, is a
 /// 404 in the same words lanli's own door used.
 pub async fn about(
 	Query(query): Query<AboutQuery>,

@@ -104,7 +104,7 @@ export const person_css = (h, s = 60, l = 55) => `hsl(${h} ${s}% ${l}%)`
  * `/kurji/*` for this island on purpose — and through the island's one
  * bucket (`lanli.js`, a name kept from when these reads were lanli's):
  * kurji's read doors carry no per-IP governor of their own
- * (`docs/lanli_plan.md` §5.2), so the bucket is this side's own
+ * (`docs/kurji.md`), so the bucket is this side's own
  * politeness — a strip's word tones still must not outrun a walk's
  * `/kurji/about`, and a `429` from any door still names its own wait,
  * which is what the bucket holds for.

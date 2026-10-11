@@ -51,7 +51,7 @@
 //! `file_judgment`'s reply is `describe_group`'s shape (`shelf`, not
 //! `verdict`); every stub still answers `describe_group` as its one tool.
 //!
-//! **The loop is kurji's own task** (`docs/lanli_plan.md` §5.3). There is
+//! **The loop is kurji's own task** (`docs/kurji.md`). There is
 //! no lanli process and no `lanli::serve` any more: what used to be re-exec'd
 //! from this binary as a child is the sweep + pass kurji spawns in
 //! `serve::build`, its input bytes read in-process off the box's own store,
@@ -112,7 +112,7 @@ const TS_2022_01_01: u64 = 1_640_995_200;
 ///
 /// **`DERIVE_SECS` defaults long** — the boot round, plus whatever a cell
 /// explicitly asks for with [`derive`]. A drop or an ingest is not a nudge
-/// (`docs/lanli_plan.md` §5.3: the loop wakes at boot, on this cadence, on
+/// (`docs/kurji.md`: the loop wakes at boot, on this cadence, on
 /// `POST /kurji/derive` and on the socket's `nudge`), so a cell that counts
 /// passes says so with its own short cadence rather than inheriting one.
 fn blind_box(what: &str, stub: Option<(&Stub, u32)>, extra: &[(&str, String)]) -> Node {
@@ -545,8 +545,8 @@ fn request_headed(
 // ── views over lanli's socket ───────────────────────────────────────────
 
 /// The nudge door: fire-and-forget (no `id`), exactly the protocol's
-/// existing shape (docs/lanli.md, "The wire — how the loop hears"). Since
-/// `docs/lanli_plan.md` §5.3 it answers on **kurji's** `/stream`, and its
+/// existing shape (docs/lanli.md, "The wire — how the loop hears"). It
+/// answers on **kurji's** `/stream` (`docs/kurji.md`), and its
 /// member cookie is the only way in — there is no service token and no
 /// lanli listener left to hold one.
 fn ws_nudge(box_: &Node, cookie: &str, value: Option<Value>) {
@@ -683,7 +683,7 @@ fn find_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 
 /// The store's own account — the `status` resource on **kurji's** socket
 /// (`DBStats`: facts, judgments, `last_sweep`, `last_pass`). It was
-/// lanli's `/stats` until `docs/lanli_plan.md` §5.3; the JSON is the same,
+/// lanli's `/stats`; it is kurji's now (`docs/kurji.md`), the JSON is the same,
 /// answered by the box that runs the loop.
 fn stats(box_: &Node, cookie: &str) -> Value { ws_view(box_, cookie, "status") }
 
@@ -1040,8 +1040,8 @@ fn a_lost_savefile_rebuilds_identical_facets() {
 	// `cache/lanli/`. The second is the whole of what this promise is about
 	// now, so it goes; and the box is shut all the way down and booted again
 	// over the same home, so nothing that derived survives in memory either.
-	// (The old cell killed a *lanli child* here; since
-	// `docs/lanli_plan.md` §5.3 there is no child — the loop is inside this
+	// (The old cell killed a *lanli child* here; there is no child now,
+	// `docs/kurji.md` — the loop is inside this
 	// very process — so the reboot is what the death now means.)
 	box_.shut_down();
 	std::fs::remove_dir_all(box_.file("cache/lanli")).ok();
@@ -1819,7 +1819,7 @@ fn a_stampless_drop_a_minute_apart_is_two_groups() {
 			// `ingest()` path. Zero the watch-discipline window
 			// (`docs/kurji.md`, seam 7) so this test stays about chain
 			// grouping, not settling; that gate has its own coverage in
-			// `pass.rs`'s unit tests.
+			// `slepau/kurji/src/derive/pass.rs`'s unit tests.
 			("SETTLE_SECS", "0".into()),
 		],
 	);

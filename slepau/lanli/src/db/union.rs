@@ -10,13 +10,9 @@
 //! ([`Spine::union_facts_with`], through [`adopt_facts`]), and the
 //! in-memory DB then becomes what the rows now say.
 //!
-//! **Which side of the wire the three happen on is the handle's answer.**
-//! A `Local` spine does them here, exactly as it always did; a `Remote` one
-//! is kurji's, so the whole verb rides the door and comes back as the state
-//! the rows now say (`db::door`, `POST /librarian/union`). Nothing in
-//! lanli's own process calls the remote arm after the facts face moved
-//! (`slepau/kurji/src/library.rs`) — it stays honest because a handle may
-//! be remote, and the local arm is what the tests pin.
+//! **The three happen against the spine the box holds** — one arm now:
+//! kurji's facts face (`slepau/kurji/src/library.rs`) is that box's own end
+//! of it, and the in-memory DB becomes what the rows now say.
 //!
 //! The box-local tables — the re-judgment memory, the leases, the vector
 //! offsets — are never in that diff: no fact can reach them, which is what
@@ -413,11 +409,11 @@ mod tests {
 		assert_eq!(canonical(&b), before, "and so does the state");
 	}
 
-	/// **Rows another process landed land in this box's memory** — the
-	/// door's arm (`DB::absorb_rows`, `docs/lanli_plan.md` §5.1). A write
-	/// made through `/librarian/rows` reaches the box that holds the store as
-	/// rows on disk and as nothing else: this is what puts them where its own
-	/// answers read from — a fact row, the register, and a row taken back.
+	/// **Rows another box landed land in this box's memory** — the facts
+	/// face's own arm (`DB::absorb_rows`). A write lands in the box that
+	/// holds the store as rows on disk and as nothing else: this is what puts
+	/// them where its own answers read from — a fact row, the register, and a
+	/// row taken back.
 	#[test]
 	fn anothers_rows_land_in_this_boxs_memory() {
 		let (_dir, mut db) = box_at("absorb_rows");

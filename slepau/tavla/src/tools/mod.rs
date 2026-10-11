@@ -121,7 +121,7 @@ pub static TOOLS: &[ToolSpec] = &[
 		runner: Runner::Blocking(system_info::run),
 	},
 	// The library's reads answer with the user's own token (kurji's doors
-	// since `docs/lanli_plan.md` §5.2), so these only ever see (and say
+	// now (`docs/kurji.md`)), so these only ever see (and say
 	// things about) what the user owns. The cards tool (`review_filing`)
 	// never ships (docs/lanli.md, seam 4) — the librarian holds no pen to
 	// review a filing with any more.

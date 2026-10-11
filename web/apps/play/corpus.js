@@ -33,7 +33,8 @@
  * - `mtime` — what the source machine reported, **nanoseconds**, on the
  *   *tree entry*, not the record. A web drop, a phone upload, a tavla
  *   attachment has no tree entry and therefore no mtime at all
- *   (`slepau/lanli/src/sweep.rs:400` — "a fact with no mtime is honestly 0").
+ *   (`slepau/kurji/src/derive/sweep.rs` — "a fact with no mtime is
+ *   honestly 0").
  *
  * lanli resolves those into the one date it will admit to
  * (`rules::date_of`): EXIF > name > mtime, `Facts.source` naming the rung,

@@ -100,7 +100,8 @@
 			the stage, as <code>GET /v1/models</code>'s <code>tiny-voice</code>
 			card advertises it: {stage_line(card)}
 			{card ? "— read from the card" : "— no card answered, so these are the room's own constants"}.
-			The picker's speakers come from the card too.
+			The roster the room picks from is <code>GET /v1/audio/voices</code>, not the
+			card's speaker list.
 		</p>
 		<p class="quiet">
 			The two spellings are sent as <code>stream_format</code>: the chat-shaped

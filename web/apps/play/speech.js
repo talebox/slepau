@@ -2,25 +2,31 @@
  * Text-to-speech and the voice roster, as the `/play/audio` room dials them.
  *
  * The endpoints are routes on the operator's model server (`tarak:4040`):
- * `POST /v1/audio/speech` and the roster's four (`GET`/`POST
- * /v1/audio/voices`, `GET`/`DELETE /v1/audio/voices/{id}`), OpenAI's shape
- * and no key — the room hits them straight from the browser. Everything here
- * is pure and celled (`speech.test.js`), so the room owns only the DOM, the
- * fetch and the audio: this file owns the request bodies, the WAV container
- * raw PCM needs, the SSE frames the stream hands back, the roster's rows as
- * a picker, and the one clip requirement a `POST /v1/audio/voices` reference
- * carries — the speech route's own body never reaches for a reference clip
- * (`body_of`), so the composer always speaks the picked voice.
+ * `POST /v1/audio/speech`, the roster's four (`GET`/`POST /v1/audio/voices`,
+ * `GET`/`DELETE /v1/audio/voices/{id}`), and the reference clip's own `GET
+ * /v1/audio/voices/{id}/audio` — OpenAI's shape and no key, so the room hits
+ * them straight from the browser. Everything here is pure and celled
+ * (`speech.test.js`), so the room owns only the DOM, the fetch and the audio:
+ * this file owns the request bodies, the WAV container raw PCM needs, the SSE
+ * frames the stream hands back, the roster as the server answers it, and the
+ * one clip a `POST /v1/audio/voices` reference carries — the speech route's
+ * own body never reaches for a reference clip (`body_of`), so the composer
+ * always speaks the picked voice.
  *
  * The stage's arithmetic, pinned here and in the cells: 24 kHz mono s16le,
  * 80 ms per frame — 1920 samples, 3840 bytes apiece — and a long text is
  * **chunked** (default on) with exactly 0.25 s of silence — 6000 samples,
  * 12000 bytes, 3.125 frames — between chunks, written as raw samples, so the
- * splice is deliberately not frame-aligned. `GET /v1/audio/voices`
- * (`server/roster.rs`) is the voice list's own answer, the ten released
- * speakers `S0`–`S9` are the fallback when that call fails, and the eleven
- * client-compatibility aliases are the server's *own* mapping onto those ten
- * — not OpenAI's voices.
+ * splice is deliberately not frame-aligned.
+ *
+ * **The roster is the server's answer, not a sheet filtered here.** A
+ * thousand built-in voices is past what a page can hold, so the room asks
+ * `GET /v1/audio/voices` with the search box's `q`, the facet controls'
+ * `gender`/`age`/`accent`/`language_code`/`voice_type`/`category`, and
+ * `detail=summary&facets=1`, then renders the page it gets (`roster_url`,
+ * `roster_of`, `facets_of`). Every row carries its own `audio_url` for the
+ * reference clip, and the composer's voice control names the chosen voice
+ * rather than listing a thousand options.
  *
  * `speed` is sent only when it is exactly `1.0` (which is the absent field,
  * byte for byte); every other value is refused by name there and dropped
@@ -29,31 +35,27 @@
  * would make it; a contradictory `stream`/`stream_format` pair is dropped
  * the same way, `stream_format` winning.
  *
- * **One reference, one home.** A clip and its exact transcript are a pair the
- * roster create carries (`create_body`) and nothing else does: a speech body
- * never holds either half, and a create body drops a lone half rather than
- * sending it to be refused by name.
+ * **A clip alone is enough.** `create_body` carries the clip, and the exact
+ * transcript when the user typed one; when it carries none the server derives
+ * it by ASR. It takes any container or codec for the clip, so the room posts
+ * the recorded WebM/Opus blob exactly as it came — no decode, no downmix, no
+ * container of its own (`Clone.svelte`). A speech body never holds a
+ * reference half.
  *
- * **The character is the picker's navigation.** A roster row carries the
+ * **The character is the row's navigation.** A roster row carries the
  * client's own character beside its measurements — `language_code`,
  * `gender`, `age`, `accent`, `tone` and a prose `description` — so
- * `roster_search` reads those fields too, `character_of` prints the compact
- * line beside `facts_of`'s measured one, and `description`, the one field
- * the detail panel used to drop, is the panel's own prose.
+ * `character_of` prints the compact line beside `facts_of`'s measured one,
+ * and `description`, the one field the detail panel used to drop, is the
+ * panel's own prose.
  *
- * **The preview's seam.** A row's `▶` plays that voice without touching the
- * prompt. The server *will* grow a route that answers a speaker's own
- * reference clip, so an audition stops costing a synthesis call; its path
- * and shape are not published yet, so `reference_url` answers `null` today
- * and the preview takes the synthesis road (`preview_of`) with one fixed
- * audition line of about two seconds (`audition_body`). When the route lands,
- * `reference_url` returns its URL and the preview plays that instead — one
- * line in this file, one cell in `speech.test.js`.
+ * **The audition is the reference clip.** `preview_of` names the URL a row's
+ * `▶` plays: the row's own `audio_url` when the caller has the row, and the
+ * clip's own route by id otherwise (`audio_url`). No synthesis, no GPU — the
+ * stage's recording, streamed as the file it is.
  *
  * `GET /v1/models`'s `tiny-voice` card advertises the stage's own numbers and
- * its speaker list; `card_of` reads the card and `card_facts_of` prints it,
- * and the picker's speakers come from the card with the module's constants as
- * the fallback.
+ * its speaker list; `card_of` reads the card and `card_facts_of` prints it.
  */
 
 /** Where the room dials unless the operator points it elsewhere. */
@@ -75,40 +77,11 @@ export const SPLICE_SECONDS = SPLICE_SAMPLES / SAMPLE_RATE // 0.25
 /** 6000 / 1920 — 3.125, not a whole frame, and never rounded to one. */
 export const SPLICE_FRAMES = SPLICE_SAMPLES / FRAME_SAMPLES
 
-/** The ten released speakers, the fallback when the roster cannot answer. */
+/** The ten released speakers, the stage's own fallback vocabulary when no
+ *  card answers (`stage_line`). The roster is tarak's own surface now. */
 export const FALLBACK_VOICES = Array.from({ length: 10 }, (_, i) => `S${i}`)
-export const DEFAULT_VOICE = "S0"
 /** The stage's own id (`GET /v1/models` advertises `tiny-voice`). */
 export const DEFAULT_MODEL = "tiny-voice"
-
-/**
- * The room's own audition line, for the preview at a row's right: one fixed
- * sentence of about two seconds, so an audition is a known cost and every
- * voice is asked the same thing. It is ours, not the stage's — the stage has
- * no audition line of its own.
- */
-export const AUDITION_LINE = "Hello — this is how I sound. Hear more."
-
-/**
- * The client-compatibility aliases: OpenAI's voice *names*, mapped by the
- * server onto its own ten speakers, in this fixed order. Eleven names, ten
- * speakers — `sage` and `verse` both land on `S9`, because the alternative
- * is refusing a name a client already sends.
- */
-export const ALIASES = {
-	alloy: "S0",
-	echo: "S1",
-	fable: "S2",
-	onyx: "S3",
-	nova: "S4",
-	shimmer: "S5",
-	ash: "S6",
-	ballad: "S7",
-	coral: "S8",
-	sage: "S9",
-	verse: "S9",
-}
-export const ALIAS_NAMES = Object.keys(ALIASES)
 
 /** The response formats, in the order the picker offers them. */
 export const FORMATS = ["wav", "flac", "pcm"]
@@ -119,140 +92,103 @@ const url_of = (base, path) =>
 
 /** The speech route. */
 export const speech_url = (base = DEFAULT_BASE) => url_of(base, "/v1/audio/speech")
-/** The roster: `GET` lists it, `POST` creates a voice. */
-export const roster_url = (base = DEFAULT_BASE) => url_of(base, "/v1/audio/voices")
+/** The facets a roster page filters by, in the order they are sent. */
+export const ROSTER_FILTERS = [
+	"language_code",
+	"gender",
+	"age",
+	"accent",
+	"voice_type",
+	"category",
+]
+
+/**
+ * The roster's own query string, from what the page's controls hold: every
+ * facet that is set, the search box's `q`, and the `detail=summary&facets=1`
+ * a page wants back. An unset or blank field is left out, not sent empty, so
+ * a bare call asks for the head of the roster and its facets.
+ */
+export function roster_query(pick = {}) {
+	const at = (v) => String(v ?? "").trim()
+	const parts = []
+	for (const key of ROSTER_FILTERS) {
+		const value = at(pick?.[key])
+		if (value) parts.push(`${key}=${encodeURIComponent(value)}`)
+	}
+	const q = at(pick?.q)
+	if (q) parts.push(`q=${encodeURIComponent(q)}`)
+	parts.push("detail=summary", "facets=1")
+	return parts.join("&")
+}
+
+/** The roster: `GET` lists it (filtered, when a pick is given), `POST`
+ *  creates a voice. */
+export const roster_url = (base = DEFAULT_BASE, pick = null) =>
+	pick ? url_of(base, `/v1/audio/voices?${roster_query(pick)}`) : url_of(base, "/v1/audio/voices")
 /** One voice's profile: `GET` reads it, `DELETE` tombstones it. */
 export const voice_url = (base, id) => url_of(base, `/v1/audio/voices/${encodeURIComponent(id)}`)
 /** The stage cards: `GET /v1/models` advertises `tiny-voice` among them. */
 export const models_url = (base = DEFAULT_BASE) => url_of(base, "/v1/models")
 
 /**
- * The seam a preview hangs on: a speaker's own reference clip.
- *
- * **The route is not published yet.** The server will grow one that answers
- * the canonical `voice.wav` a profile was built from, so an audition stops
- * costing a synthesis call; its path and shape are not pinned, so this
- * answers `null` today and the preview falls back to synthesis
- * (`preview_of`). When the route lands, the body of this function becomes
- * `return url_of(base, `/v1/audio/voices/${encodeURIComponent(id)}/reference`)`
- * — that one line, and the preview plays the reference instead.
+ * One voice's reference clip: `GET /v1/audio/voices/{id}/audio`, the clip as
+ * `audio/wav` bytes with `Range`/`206`, refused `voice_deleted` once the id
+ * is tombstoned. Every roster row already carries this URL as its own
+ * `audio_url`; the builder is for an id the caller holds without the row.
  */
-export function reference_url(base, id) {
-	void base
-	void id
-	return null
-}
+export const audio_url = (base, id) =>
+	url_of(base, `/v1/audio/voices/${encodeURIComponent(id)}/audio`)
 
 /**
- * A voice name as the ten speakers spell it: a speaker (`s3` → `S3`,
- * case-insensitive) or one of the eleven aliases (`nova` → `S4`), and `null`
- * for anything else — a roster id is not a speaker, so the server checks
- * those first and the roster after (`speech` row in the route table).
- */
-export function speaker_of(voice) {
-	const key = String(voice ?? "").trim().toLowerCase()
-	if (/^s[0-9]$/.test(key)) return key.toUpperCase()
-	return ALIASES[key] ?? null
-}
-
-/**
- * The roster as the picker offers it, plus where it came from. `payload` is
- * the parsed `GET /v1/audio/voices` body, or null when that call failed: the
- * rows are the endpoint's, and the ten published speakers are the fallback —
- * and the room says which it got (`from`), the `voices_of` pattern.
- * Deleted voices are absent from this list (a tombstone is answered only by
- * `GET /v1/audio/voices/{id}`), so there is nothing to filter here.
+ * The roster page as `GET /v1/audio/voices` answers it, plus where it came
+ * from: the endpoint's rows and its own `total`, or an empty list from the
+ * `fallback` when the call failed — the room says which it got. Deleted
+ * voices are absent from this list (a tombstone is answered only by `GET
+ * /v1/audio/voices/{id}`), so there is nothing to filter here.
  */
 export function roster_of(payload) {
-	if (payload && Array.isArray(payload.data))
-		return {
-			rows: payload.data.filter((r) => r && typeof r.id === "string"),
-			from: "endpoint",
-		}
-	return { rows: [], from: "fallback" }
+	if (payload && Array.isArray(payload.data)) {
+		const rows = payload.data.filter((r) => r && typeof r.id === "string")
+		const total = Number(payload.total)
+		return { rows, from: "endpoint", total: Number.isFinite(total) ? total : rows.length }
+	}
+	return { rows: [], from: "fallback", total: 0 }
 }
 
 /**
- * The voice picker: the roster's ids (with the kind that matters — a
- * `builtin` is the product's floor and cannot be deleted, a `user` is
- * yours), the stage's speakers, and the eleven aliases with the speaker each
- * maps onto, so the mapping is visible. The speakers are the `tiny-voice`
- * card's own when the caller read one (`card_of`), and this module's ten
- * `FALLBACK_VOICES` when it did not. When the roster call fails the roster
- * group is gone and the speakers are what is offered. No option shadows
- * another: a roster id can never be a speaker or an alias (the server gives
- * such a slug a hash suffix).
+ * The facets a roster page offers, as the filter controls want them: one
+ * entry per field — `{ field: [{ value, count }] }` — in `ROSTER_FILTERS`'
+ * order, a field the server did not answer left out. The server's shape may
+ * be either a value→count map (`{ gender: { female: 612 } }`) or a list of
+ * `{ value, count }` entries, so both are read; a value with no count is
+ * kept as a value rather than invented a zero.
  */
-export function voice_options(payload, card = null) {
-	const { rows, from } = roster_of(payload)
-	const groups = []
-	if (from === "endpoint")
-		groups.push({
-			label: "roster",
-			options: rows.map((r) => ({
-				value: r.id,
-				name: r.name || r.id,
-				kind: r.kind === "builtin" ? "builtin" : "user",
-			})),
-		})
-	const speakers = card?.speakers?.length ? card.speakers : FALLBACK_VOICES
-	groups.push({
-		label: "speakers",
-		options: speakers.map((s) => ({ value: s, name: s, kind: "speaker" })),
-	})
-	if (from === "endpoint")
-		groups.push({
-			label: "aliases",
-			options: ALIAS_NAMES.map((a) => ({
-				value: a,
-				name: a,
-				kind: "alias",
-				maps_to: ALIASES[a],
-			})),
-		})
-	return { groups, from }
+export function facets_of(payload) {
+	const raw = payload?.facets
+	if (!raw || typeof raw !== "object") return {}
+	const out = {}
+	for (const field of ROSTER_FILTERS) {
+		const values = facet_values(raw[field])
+		if (values.length) out[field] = values
+	}
+	return out
+}
+
+function facet_values(v) {
+	let list = []
+	if (Array.isArray(v)) list = v.map((e) => (e && typeof e === "object" ? e : { value: e }))
+	else if (v && typeof v === "object")
+		list = Object.entries(v).map(([value, count]) => ({ value, count }))
+	return list
+		.map((e) => ({
+			value: String(e?.value ?? e?.name ?? "").trim(),
+			count: Number.isFinite(Number(e?.count)) ? Number(e.count) : null,
+		}))
+		.filter((e) => e.value)
 }
 
 /** A roster row a client created (and so can delete) versus a built-in. */
 export const is_deletable = (row) => row?.kind === "user"
-
-/**
- * The roster through a search box, as a **bounded** surface: a
- * case-insensitive substring of what the row carries — the id, the name,
- * the kind, and the character (`language_code`, `gender`, `age`, `accent`,
- * every `tone` entry, `description`) — kept in the order the roster gave,
- * and never more than `limit` rows back, because the page draws this list
- * inside a fixed-height pane and a hundred rows do not fit a screen. A blank
- * query is the head of the roster rather than a filter, and `total` is how
- * many matched, so the page can say "40 of 100" without inventing a count.
- * Anything that is not a list to search is an empty result, not a throw.
- */
-export function roster_search(rows, query = "", limit = 40) {
-	const list = Array.isArray(rows) ? rows : []
-	const q = String(query ?? "").trim().toLowerCase()
-	const hit = q ? list.filter((r) => searchable(r).some((v) => v.includes(q))) : list
-	return { rows: hit.slice(0, Math.max(0, Number(limit) || 0)), total: hit.length }
-}
-
-/** Every string a row can be found by, lowercased: the identity and the
- * character — one `tone` entry per element, an unset value as nothing. */
-function searchable(row) {
-	const tone = row?.tone
-	const tones = Array.isArray(tone) ? tone : tone == null ? [] : [tone]
-	return [
-		row?.id,
-		row?.name,
-		row?.kind,
-		row?.language_code,
-		row?.gender,
-		row?.age,
-		row?.accent,
-		row?.description,
-		...tones,
-	]
-		.map((v) => String(v ?? "").toLowerCase())
-		.filter(Boolean)
-}
 
 /**
  * A roster row's measured facts in one compact line: the seconds, the
@@ -271,11 +207,11 @@ export function facts_of(row) {
 
 /**
  * A roster row's character in one compact line — language · gender · age ·
- * accent · tone — the words a person picks a voice by, mirroring what
- * `roster_search` reads. A field the row has not got is left out rather than
- * spelled as a dash (only 94 of the hundred rows carry a tone, 28 an
- * accent); `description` is the prose and is not folded in here. One line,
- * by construction: the row it goes in lives in a fixed-height pane.
+ * accent · tone — the words a person picks a voice by. A field the row has
+ * not got is left out rather than spelled as a dash (only 94 of the hundred
+ * rows carry a tone, 28 an accent); `description` is the prose and is not
+ * folded in here. One line, by construction: the row it goes in lives in a
+ * fixed-height pane.
  */
 export function character_of(row) {
 	const at = (v) => String(v ?? "").trim()
@@ -308,7 +244,7 @@ export const streams_for = (format) => (format === "wav" || format === "flac" ? 
  *
  * No `ref_audio`/`ref_text`: the composer always speaks the picked `voice`, so
  * a clip loaded in the Clone tab can never turn an utterance into a clone.
- * The reference pair travels only on `create_body`.
+ * The one reference clip travels only on `create_body`.
  */
 export function body_of(fields = {}) {
 	const body = {}
@@ -356,37 +292,26 @@ export function body_of(fields = {}) {
 }
 
 /**
- * The audition body: the room's one fixed line (`AUDITION_LINE`), spoken by
- * the roster id the ▶ belongs to, as one `wav` body — the shape the endpoint
- * documents (`POST /v1/audio/speech`, `response_format` the default `wav`),
- * built through `body_of` so it obeys the same rules as any other request.
- * About two seconds of speech, so an audition is cheap and comparable.
+ * What a row's `▶` plays: the reference clip's own URL. The row carries it
+ * (`audio_url`, on every roster row), so an audition is a fetch of bytes the
+ * stage already has — no synthesis, no GPU. A caller holding only an id
+ * (`"jade"`) gets the clip's route instead; `target` is either the row or
+ * the id.
  */
-export function audition_body(voice) {
-	return body_of({ input: AUDITION_LINE, voice, response_format: "wav" })
+export function preview_of(base, target) {
+	const row = target && typeof target === "object" ? target : null
+	const id = row ? row.id : target
+	return row?.audio_url || audio_url(base, id)
 }
 
 /**
- * How a row's preview is played: the reference clip when the server answers
- * one (`reference_url`), and the synthesis road otherwise — the speech route
- * with `audition_body`. `kind` is which road the caller is on; the page only
- * fetches when it is `"synthesis"`. Today the seam answers `null`, so every
- * preview is a synthesis; the day the route lands, this switches itself.
- */
-export function preview_of(base, id) {
-	const url = reference_url(base, id)
-	if (url) return { kind: "reference", url, body: null }
-	return { kind: "synthesis", url: speech_url(base), body: audition_body(id) }
-}
-
-/**
- * A `POST /v1/audio/voices` body: the name, the reference clip and its exact
- * transcript — the pair, or neither half — and the optional character fields.
- * Empty or absent fields are left out; `tone` takes the string or the array of
- * strings the harvest uses (anything else is left for the endpoint to refuse
- * by name). A sole `ref_audio` (a clip with no transcript) is not sent to be
- * refused `ref_text_required`, and a sole `ref_text` is not a reference: the
- * pair invariant is enforced here, before a round trip.
+ * A `POST /v1/audio/voices` body: the name, the reference clip, the optional
+ * transcript and the character fields. **A clip alone is enough** — tarak
+ * derives the transcript by ASR when `ref_text` is absent — so the clip
+ * travels whether or not a transcript was typed, and a transcript with no
+ * clip is not a reference at all and is dropped. Empty or absent fields are
+ * left out; `tone` takes the string or the array of strings the harvest uses
+ * (anything else is left for the endpoint to refuse by name).
  */
 export function create_body(fields = {}) {
 	const body = {}
@@ -397,9 +322,9 @@ export function create_body(fields = {}) {
 	}
 	put("name", fields.name)
 	const has = (v) => v !== undefined && v !== null && String(v).trim() !== ""
-	if (has(fields.ref_audio) && has(fields.ref_text)) {
+	if (has(fields.ref_audio)) {
 		body.ref_audio = fields.ref_audio
-		body.ref_text = fields.ref_text
+		if (has(fields.ref_text)) body.ref_text = fields.ref_text
 	}
 	for (const key of ["language_code", "gender", "age", "accent", "description"])
 		put(key, fields[key])
@@ -486,9 +411,9 @@ export function refusal_note(code) {
 		case "reference_too_long":
 			return "The clip's frames plus its transcript's ids are past the operator's prompt budget; the message carries the numbers."
 		case "missing_reference":
-			return "The stage's reference requirement: a clip and its exact transcript travel together — the room's roster create carries the pair, and sends neither half alone."
+			return "The create carried no clip at all. A clip alone is enough — the server derives its transcript by ASR when ref_text is absent — so this is a request with neither half."
 		case "invalid_audio":
-			return "The reference is not a 24 kHz mono RIFF/WAVE — the same requirement a roster create's clip carries."
+			return "The clip could not be decoded — tarak takes any container or codec (WAV/RF64/AIFF/CAF/FLAC/MP3/Ogg/WebM-Opus/MP4-AAC/ALAC, any channel count) and resamples to 24 kHz itself, so this is bytes the decoders refused."
 		case "reference_will_not_encode":
 			return "The request is well-formed; the codec encoder refused the audio itself."
 		case "no_speech_stage":
@@ -506,7 +431,7 @@ export function refusal_note(code) {
 		case "mic_failed":
 			return "The browser could not start the capture; try again, or drop a clip file instead."
 		case "record_failed":
-			return "The recording could not be decoded into a clip; record again, or drop a clip file instead."
+			return "The recording could not be read into a clip to send; record again, or drop a clip file instead."
 		default:
 			return ""
 	}
@@ -667,24 +592,6 @@ export function pcm_floats(bytes) {
 }
 
 /**
- * Floats in [-1, 1] as s16le bytes — the step between what an
- * `OfflineAudioContext` renders (24 kHz mono, the microphone road) and the
- * RIFF container that clip becomes (`wrap_wav`). The inverse of `pcm_floats`
- * where the s16 grid allows it; a sample out of range is clamped, not wrapped,
- * so full scale stays full scale.
- */
-export function pcm_of_floats(floats) {
-	const list = floats ?? []
-	const bytes = new Uint8Array(list.length * BYTES_PER_SAMPLE)
-	const view = new DataView(bytes.buffer)
-	for (let i = 0; i < list.length; i++) {
-		const n = Math.max(-1, Math.min(1, Number(list[i]) || 0))
-		view.setInt16(i * BYTES_PER_SAMPLE, Math.round(n < 0 ? n * 0x8000 : n * 0x7fff), true)
-	}
-	return bytes
-}
-
-/**
  * Raw s16le PCM put inside a RIFF/WAVE container, so bytes the browser will
  * not play as a file play and download as one. The header is 44 bytes of
  * canonical PCM `fmt ` (`wrap_wav` is the whole container — no extensible
@@ -712,36 +619,6 @@ export function wrap_wav(pcm, { sample_rate = SAMPLE_RATE, channels = CHANNELS }
 	view.setUint32(40, pcm.byteLength, true)
 	bytes.set(pcm, 44)
 	return bytes
-}
-
-/**
- * A reference clip's own header, read rather than trusted: the page refuses
- * in its own words what the stage would refuse anyway (`invalid_audio`) —
- * not a RIFF/WAVE, not 24 kHz, not mono. It is **one** rule for **one**
- * requirement: a `POST /v1/audio/voices` reference and a speech `ref_audio`
- * clone reference want the same 24 kHz mono RIFF/WAVE, so both are judged
- * here. The numbers it did find come back with the verdict.
- */
-export function ref_check(bytes) {
-	const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? [])
-	const ascii = (at, n) => String.fromCharCode(...u8.subarray(at, at + n))
-	if (u8.byteLength < 44 || ascii(0, 4) !== "RIFF" || ascii(8, 4) !== "WAVE")
-		return { ok: false, reason: "not a RIFF/WAVE", sample_rate: null, channels: null }
-	const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
-	let at = 12
-	while (at + 8 <= u8.byteLength) {
-		const size = view.getUint32(at + 4, true)
-		if (ascii(at, 4) === "fmt " && at + 8 + 16 <= u8.byteLength) {
-			const channels = view.getUint16(at + 10, true)
-			const sample_rate = view.getUint32(at + 12, true)
-			if (sample_rate !== SAMPLE_RATE)
-				return { ok: false, reason: "not 24 kHz", sample_rate, channels }
-			if (channels !== CHANNELS) return { ok: false, reason: "not mono", sample_rate, channels }
-			return { ok: true, reason: null, sample_rate, channels }
-		}
-		at += 8 + size + (size % 2) // chunks sit on even bounds
-	}
-	return { ok: false, reason: "not a RIFF/WAVE", sample_rate: null, channels: null }
 }
 
 /** Bytes as base64, in chunks a `String.fromCharCode` call will take. */

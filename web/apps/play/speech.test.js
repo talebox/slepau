@@ -6,34 +6,27 @@
  * cells pin the numbers the endpoint advertises (24 kHz, 1920 samples and
  * 3840 bytes per 80 ms frame, 750 frames to the 60 s cap, the 6000-sample
  * chunk splice), the bodies built from the fields (speech and create), the
- * roster's rows as a picker with the alias table, a row's search over the
- * character fields it now reads, the compact character line and the prose the
- * panel carries, the audition body a preview falls back to and the reference
- * seam that answers `null` today, the stage card read with the constants as
- * its fallback, the refusal notes, the WAV
- * container raw PCM needs, the SSE frames the stream hands back, the clip a
- * refused run must not become, and the one reference-clip header a roster
- * create carries — the composer's own speech body never holds one.
+ * roster as the server's own filtered page and the facets it answers back,
+ * the compact character line and the prose the panel carries, the reference
+ * clip an audition plays, the stage card read with the constants as its
+ * fallback, the refusal notes, the WAV container raw PCM needs, the SSE
+ * frames the stream hands back, and the clip a refused run must not become —
+ * the composer's own speech body never holds a reference half.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import {
-	ALIASES,
-	ALIAS_NAMES,
-	AUDITION_LINE,
-	audition_body,
+	audio_url,
 	body_of,
-	BYTES_PER_SAMPLE,
 	card_facts_of,
 	card_of,
 	character_of,
 	create_body,
 	DEFAULT_BASE,
 	DEFAULT_MODEL,
-	DEFAULT_VOICE,
 	facts_of,
-	FALLBACK_VOICES,
+	facets_of,
 	FORMATS,
 	FRAME_BYTES,
 	FRAME_SAMPLES,
@@ -46,22 +39,18 @@ import {
 	mic_refusal,
 	models_url,
 	pcm_floats,
-	pcm_of_floats,
 	preview_of,
-	ref_check,
-	reference_url,
 	refusal_note,
 	refusal_of,
+	ROSTER_FILTERS,
 	roster_of,
-	roster_search,
+	roster_query,
 	roster_url,
-	SAMPLE_RATE,
 	seconds_of,
 	SPLICE_BYTES,
 	SPLICE_FRAMES,
 	SPLICE_SAMPLES,
 	SPLICE_SECONDS,
-	speaker_of,
 	speech_url,
 	splice_bytes,
 	splice_from_wire,
@@ -72,7 +61,6 @@ import {
 	stream_clip,
 	streams_for,
 	to_base64,
-	voice_options,
 	voice_url,
 	wrap_wav,
 } from "./speech.js"
@@ -80,10 +68,21 @@ import {
 /** A roster page, as `GET /v1/audio/voices` answers it (`tarak:4040`). */
 const ROSTER = {
 	object: "list",
+	total: 2,
 	data: [
 		{ id: "afonso", object: "voice", name: "Afonso", kind: "builtin", source: "external-reference", frames: 106, duration_s: 8.48, peak_dbfs: -0.85, rms_dbfs: -18.49, created_at: 1791499978, deleted_at: null },
 		{ id: "jade-3f2a", object: "voice", name: "Jade", kind: "user", source: "upload", frames: 60, duration_s: 4.8, peak_dbfs: -1.2, rms_dbfs: -19.0, created_at: 1791500000, deleted_at: null },
 	],
+	// The facets, both shapes the server may use: a value→count map and a list
+	// of `{ value, count }`.
+	facets: {
+		language_code: { pt: 1, en: 1 },
+		gender: { male: 1, female: 1 },
+		age: [
+			{ value: "young", count: 1 },
+			{ value: "middle_aged", count: 1 },
+		],
+	},
 }
 
 test("the frame arithmetic is the stage's own", () => {
@@ -96,99 +95,67 @@ test("the frame arithmetic is the stage's own", () => {
 	assert.equal(seconds_of(MAX_FRAMES * FRAME_BYTES), MAX_SECONDS)
 })
 
-test("the roster is the endpoint's rows, with the published ten as fallback", () => {
+test("the roster is the server's page, and its own total", () => {
 	const got = roster_of(ROSTER)
 	assert.equal(got.from, "endpoint")
 	assert.deepEqual(got.rows.map((r) => r.id), ["afonso", "jade-3f2a"])
+	assert.equal(got.total, 2)
 	// An empty roster is an empty list, not a failure.
-	assert.deepEqual(roster_of({ object: "list", data: [] }), { rows: [], from: "endpoint" })
+	assert.deepEqual(roster_of({ object: "list", data: [] }), { rows: [], from: "endpoint", total: 0 })
+	// A page that carried fewer rows than match says so — that is what
+	// "showing 40" is built on; no total means the rows are the count.
+	assert.equal(roster_of({ data: [ROSTER.data[0]], total: 1000 }).total, 1000)
+	assert.equal(roster_of({ data: [ROSTER.data[0]] }).total, 1)
 	const none = roster_of(null)
 	assert.equal(none.from, "fallback", "the room must be able to say which it got")
 	assert.deepEqual(none.rows, [])
+	assert.equal(none.total, 0)
 	// A row with no id is not a voice to offer.
 	assert.deepEqual(roster_of({ data: [{ name: "x" }] }).rows, [])
 })
 
-test("the picker is the roster, the ten speakers, and the eleven aliases", () => {
-	const from_stage = voice_options(ROSTER)
-	assert.equal(from_stage.from, "endpoint")
-	const [roster, speakers, aliases] = from_stage.groups
-	assert.equal(roster.label, "roster")
-	assert.deepEqual(
-		roster.options.map((o) => [o.value, o.name, o.kind]),
-		[
-			["afonso", "Afonso", "builtin"],
-			["jade-3f2a", "Jade", "user"],
-		],
-		"a built-in vs. yours is what the kind is for",
+test("the roster's query is the server's own filter", () => {
+	assert.deepEqual(ROSTER_FILTERS, ["language_code", "gender", "age", "accent", "voice_type", "category"])
+	// A page wants the summary and the facets, always; nothing else is invented.
+	assert.equal(roster_query(), "detail=summary&facets=1")
+	assert.equal(roster_query({}), "detail=summary&facets=1")
+	// A set field travels; a blank or unset one is left out, not sent empty.
+	assert.equal(
+		roster_query({ q: "jade", gender: "female", language_code: "en", age: "", accent: null }),
+		"language_code=en&gender=female&q=jade&detail=summary&facets=1"
 	)
-	assert.deepEqual(speakers.options.map((o) => o.value), FALLBACK_VOICES)
-	assert.equal(aliases.options.length, 11)
-	assert.deepEqual(
-		aliases.options.map((o) => [o.value, o.maps_to]),
-		ALIAS_NAMES.map((a) => [a, ALIASES[a]]),
+	// A value with a space stays one value.
+	assert.equal(roster_query({ q: "a b" }), "q=a%20b&detail=summary&facets=1")
+	// The list URL is bare (the create rides it too); the filter rides the pick.
+	assert.equal(roster_url(), "http://tarak:4040/v1/audio/voices")
+	assert.equal(
+		roster_url("http://elsewhere:9/", { q: "jade" }),
+		"http://elsewhere:9/v1/audio/voices?q=jade&detail=summary&facets=1"
 	)
-	// No option shadows another: a roster id is checked after the speakers and
-	// the aliases, and the alias values are all distinct from the speaker ids.
-	const values = from_stage.groups.flatMap((g) => g.options.map((o) => o.value))
-	assert.equal(new Set(values).size, values.length)
+})
 
-	// When the roster call fails, the ten speakers are what is offered.
-	const no_stage = voice_options(null)
-	assert.equal(no_stage.from, "fallback")
-	assert.deepEqual(no_stage.groups.map((g) => g.label), ["speakers"])
-	assert.deepEqual(no_stage.groups[0].options.map((o) => o.value), FALLBACK_VOICES)
-
-	// An empty roster still gets the speakers and the aliases.
-	assert.deepEqual(voice_options({ data: [] }).groups.map((g) => g.label), [
-		"roster",
-		"speakers",
-		"aliases",
+test("the server's facets are the filter controls", () => {
+	const f = facets_of(ROSTER)
+	assert.deepEqual(
+		Object.keys(f),
+		["language_code", "gender", "age"],
+		"in the filters' own order, a field the server left out is left out"
+	)
+	assert.deepEqual(f.gender, [
+		{ value: "male", count: 1 },
+		{ value: "female", count: 1 },
+	], "a value→count map")
+	assert.deepEqual(f.age, [
+		{ value: "young", count: 1 },
+		{ value: "middle_aged", count: 1 },
+	], "a { value, count } list")
+	assert.deepEqual(facets_of(null), {})
+	assert.deepEqual(facets_of({ data: [] }), {}, "a page with no facets offers no controls")
+	// A bare value list is kept; a value with no count is not invented a zero.
+	assert.deepEqual(facets_of({ facets: { accent: ["british", "american"] } }).accent, [
+		{ value: "british", count: null },
+		{ value: "american", count: null },
 	])
-})
-
-test("the character is how the roster is searched too", () => {
-	// One row of each character the server publishes, so a search by any one
-	// field finds its voice — the hundred described rows are the point.
-	const rows = [
-		{ id: "afonso", name: "Afonso", kind: "builtin", language_code: "pt", gender: "male", age: "young", description: "light clear tenor" },
-		{ id: "aline", name: "Aline", kind: "builtin", language_code: "fr", gender: "female", age: "middle_aged", tone: ["bright", "energetic"] },
-		{ id: "jade-3f2a", name: "Jade", kind: "user", language_code: "en", gender: "neutral", age: "old", accent: "british" },
-	]
-	assert.deepEqual(roster_search(rows, "pt", 10).rows.map((r) => r.id), ["afonso"])
-	assert.deepEqual(roster_search(rows, "FEMALE", 10).rows.map((r) => r.id), ["aline"])
-	assert.deepEqual(roster_search(rows, "middle_aged", 10).rows.map((r) => r.id), ["aline"])
-	assert.deepEqual(roster_search(rows, "british", 10).rows.map((r) => r.id), ["jade-3f2a"])
-	assert.deepEqual(roster_search(rows, "energetic", 10).rows.map((r) => r.id), ["aline"])
-	assert.deepEqual(roster_search(rows, "tenor", 10).rows.map((r) => r.id), ["afonso"])
-	// The contract is unchanged: the roster's order, the cap, a true total.
-	// (`male` is a substring of `female` too, so two rows match and one is shown.)
-	assert.deepEqual(roster_search(rows, "male", 1), { rows: rows.slice(0, 1), total: 2 })
-	// A term no character field carries is still no match.
-	assert.equal(roster_search(rows, "zzz", 10).total, 0)
-})
-
-test("the roster through a search box is a bounded, filtered list", () => {
-	const rows = ROSTER.data
-	// A blank query is the head of the roster, capped — never the whole sheet.
-	assert.deepEqual(roster_search(rows, "", 1).rows.map((r) => r.id), ["afonso"])
-	assert.equal(roster_search(rows, "", 1).total, 2, "the total still tells the truth")
-	// Substring, case-insensitive, over the id, the name and the kind.
-	assert.deepEqual(roster_search(rows, "JADE", 10).rows.map((r) => r.id), ["jade-3f2a"])
-	assert.deepEqual(roster_search(rows, "afon", 10).rows.map((r) => r.id), ["afonso"])
-	assert.deepEqual(roster_search(rows, "user", 10).rows.map((r) => r.id), ["jade-3f2a"])
-	assert.equal(roster_search(rows, "  zzz  ", 10).total, 0, "a trimmed query, no match")
-	// The cap bounds the surface; the total counts every match.
-	const many = Array.from({ length: 100 }, (_, i) => ({
-		id: `v${i}`,
-		name: `V${i}`,
-		kind: "builtin",
-	}))
-	assert.equal(roster_search(many, "", 40).rows.length, 40)
-	assert.equal(roster_search(many, "", 40).total, 100)
-	assert.equal(roster_search(many, "", 0).rows.length, 0)
-	// Nothing to search is an empty result, not a throw.
-	assert.deepEqual(roster_search(null, "x"), { rows: [], total: 0 })
 })
 
 test("a roster row's measured facts stay one compact line", () => {
@@ -231,32 +198,22 @@ test("a roster row's character is the compact line beside its facts", () => {
 	}
 })
 
-test("a preview auditions the voice, on the seam or on synthesis", () => {
-	// The seam: the server will answer a speaker's own reference clip, but the
-	// route is not published yet, so it answers null and the preview synthesizes.
-	assert.equal(reference_url(DEFAULT_BASE, "afonso"), null)
-	assert.equal(reference_url("http://elsewhere:9/", "jade-3f2a"), null)
-
-	// The whole audition: the room's own fixed line, the row's id, one wav body.
-	assert.equal(AUDITION_LINE, "Hello — this is how I sound. Hear more.")
-	// About two seconds: measured on the live stage, ~2.3 s for a built-in.
-	assert.ok(AUDITION_LINE.length < 64, "about two seconds, so the audition stays cheap")
-	assert.deepEqual(audition_body("afonso"), {
-		input: AUDITION_LINE,
-		voice: "afonso",
-		response_format: "wav",
-	})
-	// A roster id is sent as it is — not resolved to a speaker here.
-	assert.equal(audition_body("jade-3f2a").voice, "jade-3f2a")
-
-	// Today's road, and the one the seam will open: one object, no fetch when
-	// the URL is already an audio body.
-	assert.deepEqual(preview_of(DEFAULT_BASE, "afonso"), {
-		kind: "synthesis",
-		url: speech_url(DEFAULT_BASE),
-		body: audition_body("afonso"),
-	})
-	assert.equal(preview_of("http://elsewhere:9/", "afonso").url, "http://elsewhere:9/v1/audio/speech")
+test("an audition is the voice's own reference clip", () => {
+	// The clip's route, as every roster row carries it (`audio_url`).
+	assert.equal(audio_url(DEFAULT_BASE, "jade-3f2a"), "http://tarak:4040/v1/audio/voices/jade-3f2a/audio")
+	assert.equal(
+		audio_url("http://elsewhere:9/", "a b"),
+		"http://elsewhere:9/v1/audio/voices/a%20b/audio",
+		"an id with a space stays one path segment"
+	)
+	// The row's own `audio_url` wins: the audition plays the file the stage
+	// already holds — no synthesis, no GPU.
+	const row = { id: "jade-3f2a", audio_url: "http://tarak:4040/v1/audio/voices/jade-3f2a/audio" }
+	assert.equal(preview_of(DEFAULT_BASE, row), row.audio_url)
+	assert.equal(preview_of("http://elsewhere:9/", row), row.audio_url, "the row's URL is absolute")
+	// An id with no row gets the clip's route.
+	assert.equal(preview_of(DEFAULT_BASE, "afonso"), "http://tarak:4040/v1/audio/voices/afonso/audio")
+	assert.equal(preview_of(DEFAULT_BASE, { id: "afonso" }), "http://tarak:4040/v1/audio/voices/afonso/audio")
 })
 
 test("the stage card is read, and the constants are its fallback", () => {
@@ -286,35 +243,6 @@ test("the stage card is read, and the constants are its fallback", () => {
 	assert.equal(card_of(null), null)
 	assert.equal(card_of({ data: [{ id: "tiny-v41", meta: {} }] }), null)
 	assert.equal(card_facts_of(null), "")
-	// The card's own speakers are what the picker offers when it has one, and
-	// the ten published speakers are the fallback it has not.
-	assert.deepEqual(
-		voice_options(ROSTER, card).groups.find((g) => g.label === "speakers").options.map((o) => o.value),
-		["S0", "S1", "S9"],
-	)
-	assert.deepEqual(
-		voice_options(ROSTER).groups.find((g) => g.label === "speakers").options.map((o) => o.value),
-		FALLBACK_VOICES,
-	)
-})
-
-test("the alias table is the server's own mapping onto the ten speakers", () => {
-	assert.equal(ALIAS_NAMES.length, 11)
-	assert.equal(DEFAULT_VOICE, "S0")
-	assert.equal(ALIASES.alloy, DEFAULT_VOICE, "alloy is who speaks when nothing is named")
-	assert.equal(ALIASES.nova, "S4")
-	assert.equal(ALIASES.sage, "S9")
-	assert.equal(ALIASES.verse, "S9", "eleven names, ten speakers — sage and verse share S9")
-	for (const [name, speaker] of Object.entries(ALIASES))
-		assert.ok(FALLBACK_VOICES.includes(speaker), `${name} maps onto a released speaker`)
-	// Case-insensitive, and a roster id is not a speaker.
-	assert.equal(speaker_of("s9"), "S9")
-	assert.equal(speaker_of("NOVA"), "S4")
-	assert.equal(speaker_of("Verse"), "S9")
-	assert.equal(speaker_of("S10"), null)
-	assert.equal(speaker_of("afonso"), null)
-	assert.equal(speaker_of("jade-3f2a"), null)
-	assert.equal(speaker_of(""), null)
 })
 
 test("a built-in is the floor and cannot be deleted; a user voice can", () => {
@@ -449,7 +377,7 @@ test("a refusal code is a result to read, not always a bug", () => {
 	assert.equal(refusal_note("something_new"), "", "the endpoint's own codes get no invented note")
 })
 
-test("create_body names the clip and its transcript, and takes tone both ways", () => {
+test("create_body carries the clip, its transcript when typed, and tone both ways", () => {
 	assert.deepEqual(create_body({}), {})
 	assert.deepEqual(
 		create_body({
@@ -492,42 +420,18 @@ test("the speech body never carries a reference clip", () => {
 	assert.deepEqual(body_of({ input: "Hi.", ref_text: "one two three" }), { input: "Hi." })
 })
 
-test("the create pair travels together, and neither half leaves alone", () => {
-	const both = create_body({ name: "Jade", ref_audio: "AAE=", ref_text: "the words" })
-	assert.deepEqual(both, { name: "Jade", ref_audio: "AAE=", ref_text: "the words" })
-	// A clip with no transcript is not sent to be refused (`ref_text_required`),
-	// and a transcript with no clip is not a reference either.
-	assert.deepEqual(create_body({ name: "Jade", ref_audio: "AAE=" }), { name: "Jade" })
+test("a clip alone is enough, and a transcript alone is no reference", () => {
+	// The new rule: the clip travels whether or not its transcript was typed —
+	// the server derives the words by ASR when `ref_text` is absent.
+	assert.deepEqual(create_body({ name: "Jade", ref_audio: "AAE=" }), { name: "Jade", ref_audio: "AAE=" })
+	assert.deepEqual(create_body({ name: "Jade", ref_audio: "AAE=", ref_text: "the words" }), {
+		name: "Jade",
+		ref_audio: "AAE=",
+		ref_text: "the words",
+	})
+	// A transcript with no clip is not a reference at all.
 	assert.deepEqual(create_body({ name: "Jade", ref_text: "the words" }), { name: "Jade" })
 	assert.deepEqual(create_body({ name: "Jade", ref_audio: "  ", ref_text: "  " }), { name: "Jade" })
-})
-
-test("the recorded road makes a clip the room's own check accepts", () => {
-	// A second of 24 kHz mono floats, as `OfflineAudioContext.startRendering`
-	// hands them back, through `pcm_of_floats` and `wrap_wav` — the two pure
-	// steps between a decoded recording and `ref_check`.
-	const floats = Float32Array.from({ length: SAMPLE_RATE }, (_, i) => Math.sin(i / 20) * 0.5)
-	const wav = wrap_wav(pcm_of_floats(floats), { sample_rate: SAMPLE_RATE, channels: 1 })
-	// `wrap_wav`'s own output fed straight back through the room's own check.
-	assert.deepEqual(ref_check(wav), { ok: true, reason: null, sample_rate: 24000, channels: 1 })
-	// The container the stage asks for: 24 kHz mono s16le, exactly the default.
-	assert.deepEqual(ref_check(wrap_wav(pcm_of_floats(floats))), {
-		ok: true,
-		reason: null,
-		sample_rate: 24000,
-		channels: 1,
-	})
-	const view = new DataView(wav.buffer)
-	assert.equal(view.getUint32(24, true), 24000, "24 kHz")
-	assert.equal(view.getUint16(22, true), 1, "mono")
-	assert.equal(view.getUint16(34, true), 16, "16-bit")
-	assert.equal(wav.byteLength, 44 + SAMPLE_RATE * BYTES_PER_SAMPLE, "one second of samples + header")
-	assert.equal(seconds_of(wav.byteLength - 44), 1, "and it reads back as one second")
-	// `pcm_of_floats` is `pcm_floats`'s inverse where the grid allows it, and
-	// clamps an out-of-range sample rather than wrapping it.
-	assert.deepEqual([...pcm_of_floats([-1, 0, 1])], [0x00, 0x80, 0x00, 0x00, 0xff, 0x7f])
-	assert.deepEqual([...pcm_of_floats([-2, 2])], [0x00, 0x80, 0xff, 0x7f])
-	assert.deepEqual([...pcm_of_floats([])], [])
 })
 
 test("a microphone failure is a refusal the page can explain", () => {
@@ -566,8 +470,6 @@ test("wrap_wav is a RIFF container a reader can walk back", () => {
 	assert.equal(view.getUint32(24, true), 24000)
 	assert.equal(view.getUint32(28, true), 48000, "byte rate")
 	assert.equal(view.getUint32(40, true), FRAME_BYTES)
-	// …and the room's own clip check accepts what its wrap makes.
-	assert.deepEqual(ref_check(wav), { ok: true, reason: null, sample_rate: 24000, channels: 1 })
 })
 
 test("pcm_floats decodes s16le to the -1..1 the AudioContext takes", () => {
@@ -578,22 +480,6 @@ test("pcm_floats decodes s16le to the -1..1 the AudioContext takes", () => {
 	assert.ok(f[0] > 0.999 && f[0] < 1)
 	assert.equal(f[1], -1)
 	assert.equal(f[2], 0)
-})
-
-test("a reference clip is judged by its own header, in the page's words", () => {
-	assert.deepEqual(ref_check(new Uint8Array(64)), {
-		ok: false,
-		reason: "not a RIFF/WAVE",
-		sample_rate: null,
-		channels: null,
-	})
-	assert.equal(ref_check(new TextEncoder().encode("RIFFxxxxWAVE")).reason, "not a RIFF/WAVE")
-	assert.equal(ref_check(wrap_wav(new Uint8Array(4), { sample_rate: 44100 })).reason, "not 24 kHz")
-	assert.equal(ref_check(wrap_wav(new Uint8Array(4), { channels: 2 })).reason, "not mono")
-	// The numbers it did find come back with the verdict.
-	const wrong = ref_check(wrap_wav(new Uint8Array(4), { sample_rate: 16000 }))
-	assert.equal(wrong.sample_rate, 16000)
-	assert.equal(wrong.channels, 1)
 })
 
 test("sse_parse holds whole frames and gives the tail back", () => {

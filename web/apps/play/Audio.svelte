@@ -15,12 +15,12 @@
 	 * frames are scheduled into an `AudioContext` as they land.
 	 *
 	 * **The stage is not ours.** `speech.js`'s header: the operator's model
-	 * server (`POST /v1/audio/speech` and the roster's four), dialled straight
+	 * server (`POST /v1/audio/speech` and the roster's routes), dialled straight
 	 * from the browser. The room owns the DOM, the fetch and the audio; the
 	 * rules — the bodies, the WAV container raw PCM needs, the SSE frames, the
-	 * roster as a picker and as a bounded search, the one reference clip a
-	 * roster create carries, and the s16le a rendering turns into — stay in
-	 * `speech.js`, celled in `speech.test.js`.
+	 * roster as the server's filtered page and the facets it answers back, the
+	 * reference clip a roster create carries, and the s16le a rendering turns
+	 * into — stay in `speech.js`, celled in `speech.test.js`.
 	 *
 	 * **One screen.** The room is full-bleed (`position: fixed; inset: 0`) and
 	 * its own panes scroll. The act sits in the left column — type, pick a
@@ -28,14 +28,15 @@
 	 * right column's tabs. The roster is a bounded list with a search over the
 	 * identity and the character; on a phone the two columns become one
 	 * column with one scroll and the tabs stuck to its top, which is a layout
-	 * of its own rather than the desk's squeezed.
+	 * of its own rather than the desk's squeezed. The roster is a page the
+	 * server filters and facet-counts; the composer names the voice it chose.
 	 */
 	import { onDestroy, onMount } from "svelte";
 	import {
 		body_of,
 		card_of,
 		DEFAULT_BASE,
-		DEFAULT_VOICE,
+		facets_of,
 		frames_of,
 		models_url,
 		pcm_floats,
@@ -50,7 +51,6 @@
 		sse_parse,
 		stream_clip,
 		streams_for,
-		voice_options,
 		wrap_wav,
 	} from "./speech.js";
 	import Answer from "./Answer.svelte";
@@ -64,10 +64,16 @@
 	 *  says it in: a roster id the stage answers from its cached codes. */
 	let text = "Hi, this is Lyra running on Tarak. How can I help you today?";
 	let voice = "jade";
-	let groups = voice_options(null).groups;
+	/** The active server filter: the search box's `q` and the facet chips. */
+	let pick = {};
 	let roster_from = "";
 	let roster_note = "";
 	let rows = [];
+	/** The server's own page count and facet counts. */
+	let total = 0;
+	let facets = {};
+	/** The chosen row, when the room still holds it: the name it speaks as. */
+	let chosen = null;
 	let tab = "voices";
 	let card = null;
 
@@ -97,8 +103,7 @@
 	let preview_id = "";
 	let preview_state = "";
 	let preview_error = null;
-	let preview_url = "";
-	let preview_ctrl = null;
+	let preview_src = "";
 	let preview_seq = 0;
 	let preview_el = null;
 
@@ -106,36 +111,53 @@
 	$: got_seconds = seconds_of(Math.max(0, got_bytes - 44));
 	$: splice = got_chunks > 1 ? splice_from_wire(got_frames, received / 2) : 0;
 
-	/** The roster, and — said either way — where it came from
-	 * (`speech.js::roster_of`): the endpoint's rows, or the ten published
-	 * speakers when the call fails. The same answer fills the composer's
-	 * picker and the list. */
+	/** The roster page, and — said either way — where it came from
+	 * (`speech.js::roster_of`): the server's page for the current filter, or an
+	 * empty list when the call fails. The room renders the page it is handed
+	 * and the facets beside it (`facets_of`); it filters nothing here. */
 	async function ask_stage() {
 		roster_note = "";
 		let payload = null;
 		try {
-			const res = await fetch(roster_url(base));
+			const res = await fetch(roster_url(base, pick));
 			roster_note = res.ok ? "" : `the roster answered ${res.status}`;
 			if (res.ok) payload = await res.json();
 		} catch (e) {
 			roster_note = e?.message ?? "could not reach the stage";
 		}
-		// The stage card, read here so the picker's speakers and the Advanced
-		// line are the box's own (`speech.js::card_of`); a failure leaves the
-		// room on its constants, which the line says.
+		// The stage card, read here so the Advanced line is the box's own
+		// (`speech.js::card_of`); a failure leaves the room on its constants.
 		let models = null;
 		try {
 			const res = await fetch(models_url(base));
 			if (res.ok) models = await res.json();
 		} catch {}
 		card = card_of(models);
-		const got = voice_options(payload, card);
-		groups = got.groups;
+		const got = roster_of(payload);
+		rows = got.rows;
 		roster_from = got.from;
-		rows = roster_of(payload).rows;
-		if (!groups.some((g) => g.options.some((o) => o.value === voice))) voice = DEFAULT_VOICE;
+		total = got.total;
+		facets = facets_of(payload);
+		// The composer names the chosen voice from the row when this page
+		// carries it; a filter that hides it keeps the last row in hand, so the
+		// name never blanks just because the page changed.
+		chosen = rows.find((r) => r.id === voice) ?? chosen;
 	}
 	onMount(ask_stage);
+
+	/** The search box or a facet chip changed: re-ask the server with the new
+	 *  filter and render the page it answers. */
+	function search(next) {
+		pick = next;
+		ask_stage();
+	}
+
+	/** A row was opened: it is the composer's voice from now on, and the room
+	 *  keeps the whole row so the composer can name it without another fetch. */
+	function choose(row) {
+		voice = row.id;
+		chosen = row;
+	}
 
 	/** Let go of the last answer — its object URL and the player's live road —
 	 * before asking for a new one. */
@@ -305,30 +327,29 @@
 	}
 
 	/** One audition at a time: starting a row's ▶ (or the composer's) stops the
-	 *  last and lets go of its bytes. It never touches the prompt, the picker
-	 *  or the answer's own player. */
+	 *  last. It never touches the prompt, the picker or the answer's own
+	 *  player. */
 	function stop_preview() {
 		preview_seq += 1;
-		preview_ctrl?.abort();
-		preview_ctrl = null;
-		if (preview_url) URL.revokeObjectURL(preview_url);
-		preview_url = "";
 		if (preview_el) {
 			preview_el.pause();
 			preview_el.removeAttribute("src");
 			preview_el.load();
 		}
+		preview_src = "";
 		preview_id = "";
 		preview_state = "";
 	}
 
-	/** A row's ▶ (or the composer's): `speech.js::preview_of` names the road —
-	 * the speaker's own reference clip when the seam answers one, a short
-	 * synthesis of `AUDITION_LINE` today. The row shows its own state while it
-	 * works (`…`, then `■`), and a refusal or an unreachable stage is said
-	 * beside the list rather than left looking dead. A preview that is stopped
-	 * (or overtaken by the next one) touches nothing on its way out: every
-	 * write below is held by the sequence `stop_preview` bumps. */
+	/** A row's ▶ (or the composer's): `speech.js::preview_of` names the row's
+	 * own reference clip (`audio_url`), or the clip's route when only the id is
+	 * in hand. There is nothing to fetch first — the element streams the
+	 * stage's own bytes, no GPU, no synthesis — so the whole audition is the
+	 * `src` and the `play()`. The row shows its own state while it works (`…`,
+	 * then `■`), and a refusal or an unreachable stage is said beside the list
+	 * rather than left looking dead. A preview that is stopped (or overtaken by
+	 * the next one) touches nothing on its way out: every write below is held
+	 * by the sequence `stop_preview` bumps. */
 	async function preview(target) {
 		const id = typeof target === "string" ? target : target?.id;
 		if (!id) return;
@@ -341,44 +362,13 @@
 		preview_error = null;
 		preview_id = id;
 		preview_state = "load";
-		const road = preview_of(base, id);
-		let src = road.url;
-		if (road.kind === "synthesis") {
-			preview_ctrl = new AbortController();
-			try {
-				const res = await fetch(road.url, {
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify(road.body),
-					signal: preview_ctrl.signal,
-				});
-				if (seq !== preview_seq) return;
-				if (!res.ok) {
-					preview_error = refusal_of(res.status, await read_json(res));
-					preview_id = "";
-					preview_state = "";
-					return;
-				}
-				preview_url = URL.createObjectURL(
-					new Blob([new Uint8Array(await res.arrayBuffer())], { type: "audio/wav" }),
-				);
-				src = preview_url;
-			} catch (e) {
-				if (seq !== preview_seq) return;
-				if (e?.name !== "AbortError")
-					preview_error = {
-						status: 0,
-						code: "unreachable",
-						message: `${road.url} — ${e?.message ?? e}`,
-					};
-				preview_id = "";
-				preview_state = "";
-				return;
-			} finally {
-				if (seq === preview_seq) preview_ctrl = null;
-			}
+		if (!preview_el) {
+			preview_id = "";
+			preview_state = "";
+			return;
 		}
-		if (seq !== preview_seq || !preview_el) return;
+		const src = preview_of(base, target);
+		preview_src = src;
 		preview_el.src = src;
 		preview_state = "play";
 		try {
@@ -393,14 +383,15 @@
 		}
 	}
 
-	/** The element's own refusal — a 404 from the seam's URL, a clip it will
-	 * not decode — said beside the list rather than left silent. */
+	/** The element's own refusal — a 404 from the clip's route, a tombstoned
+	 * voice, a clip it will not decode — said beside the list rather than left
+	 * silent. */
 	function preview_broke() {
 		if (!preview_id) return;
 		preview_error = refusal_of(0, {
 			error: {
 				code: "preview_failed",
-				message: `${preview_of(base, preview_id).url} — the audio element would not play it`,
+				message: `${preview_src || preview_of(base, preview_id)} — the audio element would not play it`,
 			},
 		});
 		stop_preview();
@@ -425,9 +416,7 @@
 			{#if roster_note}
 				roster !
 			{:else if roster_from === "endpoint"}
-				{rows.length} voices
-			{:else if roster_from === "fallback"}
-				ten speakers
+				{total} {total === 1 ? "voice" : "voices"}
 			{:else}
 				…
 			{/if}
@@ -446,8 +435,7 @@
 			<Composer
 				bind:text
 				bind:voice
-				{groups}
-				{rows}
+				row={chosen}
 				{busy}
 				{live}
 				{preview_id}
@@ -455,6 +443,7 @@
 				on_speak={speak}
 				on_stop={stop}
 				on_audition={preview}
+				on_choose={() => (tab = "voices")}
 			/>
 			<Answer
 				bind:this={answer}
@@ -507,12 +496,17 @@
 					<Voices
 						{base}
 						{rows}
+						{total}
+						{facets}
+						filter={pick}
 						{roster_note}
-						bind:voice
+						{voice}
 						{preview_id}
 						{preview_state}
 						{preview_error}
 						on_preview={preview}
+						on_pick={choose}
+						on_search={search}
 						on_changed={ask_stage}
 					/>
 				{:else if tab === "clone"}
@@ -533,8 +527,16 @@
 	</main>
 
 	<!-- The audition's own element, out of the panes so switching tabs never
-	     tears a preview down mid-sentence; it is hidden, the ▶ shows. -->
-	<audio bind:this={preview_el} hidden preload="none" on:ended={stop_preview} on:error={preview_broke}></audio>
+	     tears a preview down mid-sentence; it is hidden, the ▶ shows. Its own
+	     `data-play` hook tells it from the answer's player. -->
+	<audio
+		data-play="audition-clip"
+		bind:this={preview_el}
+		hidden
+		preload="none"
+		on:ended={stop_preview}
+		on:error={preview_broke}
+	></audio>
 </div>
 
 <style>

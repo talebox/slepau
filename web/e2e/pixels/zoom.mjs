@@ -62,7 +62,7 @@
  * The flow holds no state between sizes beyond the uploaded record's id: the
  * phone is a second walk over the same picture, not a second upload.
  */
-import { ceiling, fit_scale } from "../../apps/kurji/zoom.js"
+import { ceiling, fit_scale, pan_view } from "../../apps/kurji/zoom.js"
 import { sample_png, upload } from "./seed.mjs"
 
 /** The shell's own route for the kurji island (`island_prefix`, @utils/base),
@@ -284,6 +284,47 @@ async function wheel_at(page, at, { deltaY, ctrl = false }) {
 		deltaY,
 		modifiers: ctrl ? 2 : 0,
 	})
+}
+
+/**
+ * **A real one-pointer drag** — the road a mouse's press-and-move takes, and
+ * (touch emulation converts these into the finger's own, so on the phone size
+ * it is a thumb's). `mouseMoved` with the left button held is what
+ * `setPointerCapture` keeps a grip on: the last frames are driven to a point
+ * *outside* the surface, where a drag without a capture would stop being
+ * delivered at all — and the difference is arithmetic, not a hope.
+ */
+async function drag_at(page, at, { dx, dy, steps = 5 }) {
+	await page.cmd("Input.dispatchMouseEvent", {
+		type: "mousePressed",
+		x: at.x,
+		y: at.y,
+		button: "left",
+		buttons: 1,
+		clickCount: 1,
+	})
+	for (let i = 1; i <= steps; i++) {
+		await page.cmd("Input.dispatchMouseEvent", {
+			type: "mouseMoved",
+			x: at.x + (dx * i) / steps,
+			y: at.y + (dy * i) / steps,
+			button: "left",
+			buttons: 1,
+		})
+		await sleep(15)
+	}
+	// Released past the surface: the click the engine puts behind the pair lands
+	// on the lightbox itself (the press's and the release's nearest common
+	// ancestor), where nothing is listening — never on a control
+	await page.cmd("Input.dispatchMouseEvent", {
+		type: "mouseReleased",
+		x: at.x + dx,
+		y: at.y + dy,
+		button: "left",
+		buttons: 1,
+		clickCount: 1,
+	})
+	await sleep(60)
 }
 
 /** A real finger tap: down, a beat, up. */
@@ -553,7 +594,67 @@ export async function drive_zoom(page, size, shoot, ctx) {
 	stayed(view, plain, "the plain wheel")
 	view = plain
 
-	// ── d. two fingers ──────────────────────────────────────────────────
+	// ── d. one pointer pans — and keeps its grip past the surface ───────
+	// The picture first: a drag of a fit picture has nowhere to go, so this
+	// starts from the ceiling, where both directions have room.
+	const raised = await act(() => wheel_at(page, stage_at, { deltaY: -4000 }))
+	at_ceiling(raised, "the wheel up before the drag")
+	view = raised
+	// **Where the pointer leaves the surface.** It goes down 40px inside the
+	// edge it will cross and is driven 100px past it: the crossing is what a
+	// drag *without* `setPointerCapture` cannot survive (its moves stop being
+	// delivered at the edge, so the view would stop 60px short), and the
+	// direction is the one with room left in the viewport — to the right of the
+	// stage, where the inspector's column stands, else below its foot, under
+	// which the sheet's peek shows (a phone's stage is the viewport's own width).
+	const vp = view.viewport ?? { w: size.width, h: size.height }
+	const gap = 40
+	const out = 100
+	const [dx, dy] = vp.w - (view.box.x + view.box.w) >= out + 10 ? [out, 0] : [0, out]
+	const edge = dx ? "the stage's right edge" : "the stage's foot"
+	// The start point keeps clear of the walk arrows (`Details.svelte`'s 44px
+	// circles, 12px in from either side, at the stage's middle): a press there
+	// belongs to the button, not to the picture.
+	const from = {
+		x: view.box.x + (dx ? view.box.w - gap : view.box.w / 2),
+		y: view.box.y + (dx ? view.box.h * 0.25 : view.box.h - gap),
+	}
+	const dragged = await act(() => drag_at(page, from, { dx, dy }), 200)
+	await say(
+		"pan",
+		`a real one-pointer drag of (${dx}, ${dy}) from ${gap}px inside ${edge}, out past it`,
+		view,
+		dragged
+	)
+	if (Math.abs(dragged.view.scale - view.view.scale) > EPS)
+		throw new Error(`a drag zoomed the picture: scale ${view.view.scale} → ${dragged.view.scale}`)
+	const want = pan_view(view.view, box_of(view), view.natural, dx, dy)
+	if (Math.abs(dragged.view.x - want.x) > EPS || Math.abs(dragged.view.y - want.y) > EPS)
+		throw new Error(
+			`the drag did not land where zoom.js::pan_view says: (${dragged.view.x}, ${dragged.view.y}) ` +
+				`where (${want.x}, ${want.y}) was asked`
+		)
+	if (
+		Math.abs(dragged.painted.x - (view.painted.x + (want.x - view.view.x))) > 0.5 ||
+		Math.abs(dragged.painted.y - (view.painted.y + (want.y - view.view.y))) > 0.5
+	)
+		throw new Error(
+			`the picture's own box did not follow the pan: ` +
+				`${r1(view.painted.x)}, ${r1(view.painted.y)} → ${r1(dragged.painted.x)}, ${r1(dragged.painted.y)}`
+		)
+	// The grip itself: the pointer was driven `out` past the surface, and the
+	// view moved by the whole of it — the clamp's answer is the told half.
+	const whole = Math.abs(want.x - (view.view.x + dx)) < EPS && Math.abs(want.y - (view.view.y + dy)) < EPS
+	console.log(
+		`[pixels]     the pointer left ${edge} and the view followed it to ${
+			whole
+				? "all of the drag — `setPointerCapture`'s grip, where a lost pointer would have stalled at the edge"
+				: "the clamp: this rung left less pan than the drag asked for, so the travel past the surface is not separately proven here"
+		}`
+	)
+	view = dragged
+
+	// ── e. two fingers ──────────────────────────────────────────────────
 	// The pinch needs a touch device. The lane's sizes go desk-first
 	// (`shoot.mjs`'s DEFAULT_SIZES) and `cdp.mjs`'s desk browser has touch
 	// off, so *this* size turns emulation on for the step and says so — a
@@ -599,7 +700,7 @@ export async function drive_zoom(page, size, shoot, ctx) {
 	at_ceiling(maxed, "a pinch driven past the ceiling")
 	view = maxed
 
-	// ── e. the keys, and the double tap ─────────────────────────────────
+	// ── f. the keys, and the double tap ─────────────────────────────────
 	// Nothing is clicked or focused first: the handler is the window's
 	// (`Details.svelte`'s `<svelte:window on:keydown>`), and this is where a
 	// walk that focused a field would be caught — the lightbox's own name

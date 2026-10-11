@@ -418,6 +418,19 @@
 		set_zoom(toggle_view(zoom, box_of(), natural_of(), at))
 	}
 
+	/**
+	 * **A press on a picture is the picture's, not the browser's.** An `<img>`
+	 * is draggable by default, and a mouse press that moves ~5px starts the
+	 * engine's own native drag: the pointer road then hears nothing more (the
+	 * pointer is cancelled out from under it) and a pan stalls a few pixels in
+	 * — measured, not guessed: the pixels lane's `kurji-zoom` drag moved the
+	 * picture 20px of the 100 it drove. Cancelling the drag is the one road
+	 * every engine answers.
+	 */
+	function on_drag(e) {
+		e.preventDefault()
+	}
+
 	/** **The wheel.** Non-passive, so the page never scrolls under a zoom, and
 	 *  `preventDefault` is what makes that true. A plain wheel is a notch at a
 	 *  time; a trackpad's own pinch arrives here as `ctrlKey: true` on a Mac or
@@ -525,6 +538,7 @@
 				on:lostpointercapture={on_pointer_cancel}
 				on:wheel|nonpassive={on_wheel}
 				on:touchmove|nonpassive={on_touch_move}
+				on:dragstart={on_drag}
 			>
 				<!-- The picture's own layer: `zoom.js`'s view as one transform about
 				     the middle. The picture *and* whatever sits on it — the badges, a

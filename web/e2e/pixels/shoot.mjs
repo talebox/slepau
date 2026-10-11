@@ -207,6 +207,7 @@ import { start_model } from "./model.mjs"
 import { PLAY_FLOWS, PLAY_NAMED, drive_play, start_stage } from "./play.mjs"
 import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
 import { drive_zoom } from "./zoom.mjs"
+import { AUDIO_FLOWS, AUDIO_NAMED, drive_audio } from "./audio.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -325,6 +326,8 @@ const NAMED = [
 	...TAVLA_NAMED,
 	// …and the play room's own (`play.mjs`), which shares the list.
 	...PLAY_NAMED,
+	// …and the family player's two audio adoptions (`audio.mjs`).
+	...AUDIO_NAMED,
 ]
 
 const measure_js = `(() => {
@@ -1098,7 +1101,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|kurji-zoom|play-audio|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|kurji-zoom|kurji-audio|play-audio|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1199,7 +1202,7 @@ try {
 		measurements.corpus = await tavla_seed({
 			base: BASE,
 			token,
-			media: opts.flow === "tavla-media",
+			media: opts.flow === "tavla-media" || opts.flow === "tavla-audio",
 			media_dir: join(opts.out, ".uploads"),
 			// The day labels and the sticky need a conversation with more than
 			// one day in it: the `tavla-days` walk's own corpus, staged in the
@@ -1339,6 +1342,12 @@ try {
 				base: BASE,
 				stage: stage?.url,
 				evidence: (n, v) => (measurements.evidence[n] = v),
+			})
+		else if (AUDIO_FLOWS.includes(opts.flow))
+			await drive_audio(opts.flow, page, size, shoot, {
+				base: BASE,
+				token,
+				corpus: measurements.corpus,
 			})
 		else if (opts.tavla)
 			await drive_tavla(opts.flow, page, size, shoot, {

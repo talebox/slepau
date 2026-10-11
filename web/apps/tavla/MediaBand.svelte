@@ -21,6 +21,7 @@
 	 * browser, not us.
 	 */
 	import { OUTLINE } from "../kurji/file_icons.js"
+	import Player from "@comps/Player.svelte"
 	import { bytes_to_pretty } from "@utils/utils"
 	import { duration_pretty, poster_q, VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "@utils/media"
 	import { band_url, media_url, raw_url, record_id, thumb_url } from "./lib/media.js"
@@ -141,14 +142,12 @@
 		})
 	)
 
-	// An audio's length, off the element already loading the bytes: the probe
-	// holds the same number, and asking the box for a second copy of it to put
-	// a few characters on screen is not worth a door.
+	// An audio's length, off the *player's* own bound `total` — not the element
+	// and not the box: the probe holds the same number, and asking for a second
+	// copy of it to put a few characters on screen is not worth a door. One
+	// entry per record, written by the player's own `loadedmetadata` (bound up
+	// from the strip below).
 	let lengths = {}
-	const measured = (id) => (e) => {
-		const d = e.currentTarget.duration
-		if (d > 0) lengths = { ...lengths, [id]: d }
-	}
 
 	/** What a tile's picture asks for: the record's own animation, a video's
 	 *  pre-warmed still, or a rung on the picture ladder — never the raw bytes
@@ -233,6 +232,11 @@
 
 		{#each rows as row (row.key)}
 			{#if row.shape === "audio"}
+				<!-- The strip: the family's player (`@comps/Player.svelte`) with the
+				     name above it and the length off its own bound `total`. The row wraps,
+				     so a narrow band drops the transport under the name instead of
+				     squeezing both. `preload="metadata"`: the length is the point, the
+				     body is not. -->
 				<div class="audio">
 					<div class="strip">
 						<span class="strip-name">{row.file.name}</span>
@@ -240,12 +244,12 @@
 							<span class="strip-time">{duration_pretty(lengths[row.file.id])}</span>
 						{/if}
 					</div>
-					<audio
-						controls
-						preload="metadata"
+					<Player
 						src={row.file.url}
-						title={row.file.name}
-						on:loadedmetadata={measured(row.file.id)}
+						name={row.file.name}
+						label={row.file.name}
+						preload="metadata"
+						bind:total={lengths[row.file.id]}
 					/>
 				</div>
 			{:else}
@@ -388,11 +392,14 @@
 		line-height: 1;
 	}
 
-	/* Audio: the player and the name (and the length once the bytes arrived). */
+	/* Audio: the name and the player (and the length once the bytes arrived).
+	   One **wrapping** row: a wide band shares it, a narrow one drops the
+	   transport under the name instead of squeezing both. */
 	.audio {
 		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.25rem 0.6rem;
 		min-width: 0;
 		padding: 0.4rem 0.5rem;
 		border: 1px solid var(--border, #526980);
@@ -404,6 +411,7 @@
 		align-items: baseline;
 		gap: 0.5rem;
 		min-width: 0;
+		flex: 1 1 10rem;
 		font-size: 0.85rem;
 	}
 	.strip-name {
@@ -416,10 +424,9 @@
 		opacity: 0.65;
 		font-variant-numeric: tabular-nums;
 	}
-	.audio audio {
-		display: block;
-		width: 100%;
-		height: 2rem;
+	.audio :global(.player) {
+		flex: 1 1 14rem;
+		min-width: 0;
 	}
 
 	/* A card: the family's icon, the name, the facts. What the chip would have

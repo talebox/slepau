@@ -607,6 +607,21 @@ librarian still never asks, never moves, never notifies; now it also never
   {type, value}, count}` row per name, the shape `web/apps/kurji/views.js`
   renders (`inventory_line`). Never a model call.
 
+## The loop is kurji's — what that costs
+
+The librarian's loop is a kurji task (`slepau/kurji/src/derive/`), and three
+costs came with the move, taken deliberately rather than discovered later:
+
+- **kurji is the fastest-changing binary.** A prompt or a budget change
+  restarts the door that serves the family's photos. That is cheaper than a
+  second process whose only job was to be restarted on its own.
+- **The queue must not starve.** A derivation round takes exactly one
+  conversion slot (`DB::derive_in_flight`), so a box busy converting keeps
+  serving; the budgets are `kurji.{looks,judgments,hearings}_per_task`.
+- **One failure domain.** A wedged model call is the task's own deadline
+  (`derive/pass.rs::REQUEST_SECS`), never a stall behind a media door: the
+  bytes a task reads are local, so there is no door left holding open.
+
 ## The watched home — churn discipline
 
 `dacru watch ~` makes the corpus a living thing, and two guards keep it from

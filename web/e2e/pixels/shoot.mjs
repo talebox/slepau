@@ -30,13 +30,15 @@
  * evidence: the stack dir is wiped by the next `stack up`, the profile is
  * chromium's own per-run lock.
  *
- * **The stack carries the librarian.** The kurji island dials `/lanli/marks`,
- * `/lanli/members` and `/lanli/stats`, so a stack without lanli answers 502
- * and the room is honest but empty (the words strip reads `…`, the bar `0 of
- * 0`). `--services auth,chunk,kurji,lanli` asks `stack up` for it; see
- * `scripts/stack.nu`'s `--services` for why the default stack stays the
- * always-shipped trio. The lane's own records land through kurji's real
- * upload door, not a database edit — `seed.mjs`, `docs/app_testing.md` §Lane 3.
+ * **The stack carries the librarian.** The service that was `lanli` is a
+ * kurji task now (`docs/lanli.md`): its doors answer under kurji's own prefix
+ * — `/kurji/librarian` where `/lanli/stats` was, `/kurji/members`,
+ * `/kurji/marks` — so the always-shipped trio carries the words strip and the
+ * bar with it and `scripts/stack.nu`'s `STACK_RAISABLE` no longer knows the
+ * name. A stack raised without kurji answers 502 and the room is honest but
+ * empty (the words strip reads `…`, the bar `0 of 0`). The lane's own records
+ * land through kurji's real upload door, not a database edit — `seed.mjs`,
+ * `docs/app_testing.md` §Lane 3.
  *
  * beside a `measurements.json` holding the numbers the shots are about — the
  * document's `scrollWidth` vs `clientWidth`, the bounding rect of every
@@ -86,6 +88,27 @@
  *   view-refused   the same id with the door dead: it may still be there
  *   pull-refused   the library itself: the sentence and the retry
  *   shelf-refused  the shelf: the same, over dash counts instead of `…`
+ *
+ * `--flow kurji-zoom` is the lane's first **gesture** walk, and its first with
+ * a **red proof**: one 2000×4000 picture landed through kurji's own upload
+ * door, and then the lightbox over it (`web/apps/kurji/Details.svelte`,
+ * `zoom.js`) driven with the platform's own events — a real `ctrl+wheel` (the
+ * road a Mac's or a Windows precision touchpad's two-finger pinch arrives on),
+ * a plain wheel and a wheel of `deltaY: +4000` that must land back on
+ * *exactly* fit, a real two-finger pinch over `Input.dispatchTouchEvent`
+ * (touch is already on at the phone size; the desk size turns emulation on for
+ * that step and says so in its own line), the keys with nothing clicked first
+ * (`0` is fit, `ArrowRight` pans a zoomed picture instead of walking), and the
+ * double tap / double click, which is fit ↔ the ceiling. The lightbox opens on
+ * a real click on the record's own cell in the library: `GET
+ * /app/kurji/v/<id>` renders the *room* on that view, never the lightbox.
+ * Every zooming checkpoint runs one assertion — the picture is zoomed, the
+ * 1:1 ceiling was never broken, the view landed where the gesture asked (or on
+ * the ceiling, where the geometry capped it), and the *painted* picture's own
+ * box grew by exactly what the transform says — and the `fit` checkpoint runs
+ * that same function against the un-zoomed page, where it must throw. A run
+ * where it does not is a run whose green lines are vacuous, and it fails by
+ * name. `zoom.mjs` holds the flow and the arithmetic it borrows from the app.
  *
  * ── The chat's own flows (`--flow tavla-…`) ─────────────────────────────
  *
@@ -169,6 +192,7 @@ import { launch, open_page, png_size } from "./cdp.mjs"
 import { WORD, login, seed } from "./seed.mjs"
 import { start_model } from "./model.mjs"
 import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
+import { drive_zoom } from "./zoom.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -761,7 +785,7 @@ async function drive(page, size, shoot) {
 	await page.waitFor(`!!document.querySelector(".rail .corr .axis:not(.off)")`, "the bar side")
 	// The distribution and the cut, not a settling `…`: the line's two
 	// numbers are the bar's own count (`kept of hits`), and they land with
-	// the `/lanli/members` answer.
+	// the `/kurji/members` answer.
 	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
 	await page.settle(600) // let the ~300 ms settling ask land
 	await shoot("bar", size)
@@ -951,10 +975,13 @@ async function wait_for(page, expression, what) {
 
 /**
  * What `stack up` is asked to raise, beyond nginx: the always-shipped trio
- * every lane boots, plus the librarian the kurji island dials (`--services`
- * in `scripts/stack.nu`).
+ * every lane boots. **The librarian rides kurji now** — the service that was
+ * `lanli` is a kurji task and its doors answer under kurji's own prefix
+ * (`/kurji/librarian`, `/kurji/members`, `docs/lanli.md`), so the trio
+ * carries the words strip and the bar with it, and `scripts/stack.nu`'s
+ * `STACK_RAISABLE` no longer knows the name at all.
  */
-const SERVICES = ["auth", "chunk", "kurji", "lanli"]
+const SERVICES = ["auth", "chunk", "kurji"]
 
 /** The stack's door, for the walks that need it dark (`tavla-acts`'s queued
  *  send: a door that does not answer at all is the one failure a queue can
@@ -1055,7 +1082,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|kurji-zoom|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1298,6 +1325,22 @@ try {
 				},
 			})
 		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
+		else if (opts.flow === "kurji-zoom")
+			await drive_zoom(page, size, shoot, {
+				base: BASE,
+				// The lane's own token, held inside the `try` above — the flow's
+				// picture lands through kurji's upload door, which is the door a
+				// person's drop takes.
+				token,
+				// **What a picture cannot carry.** An asserting walk hands its
+				// numbers here and `measurements.json` — written even when the run
+				// fails — is then a report of what the gesture did, not only of what
+				// the screen looked like: the view's scale and pan off the transform,
+				// the painted box, and the ceiling `zoom.js`'s own maths computed.
+				evidence: (name, value) => {
+					measurements.evidence[name] = value
+				},
+			})
 		else await drive(page, size, shoot)
 	}
 

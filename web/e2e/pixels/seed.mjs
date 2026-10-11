@@ -31,15 +31,18 @@
  * or plainly unrelated, so the bar shows both families and a corpus wider
  * than the word.
  *
- * **lanli must be in the stack** (`stack up --services auth,chunk,kurji,lanli`,
- * what `shoot.mjs` asks for): `/lanli/marks` and `/lanli/members` answer 502
- * without it, and the bar is the whole point. This file is where that is felt:
- * it waits for the librarian's sweep to judge and vectorise the corpus
- * (`GET /lanli/stats`: `facts`, `vectors`, `last_sweep.when`), and refuses to
+ * **The librarian rides kurji** (`docs/lanli.md`): the doors this file waits
+ * on are kurji's own — `GET /kurji/librarian` where `/lanli/stats` was, and
+ * `POST /kurji/members` — so the always-shipped trio
+ * (`stack up --services auth,chunk,kurji`, what `shoot.mjs` asks for) carries
+ * them. The bar is the whole point, and this file is where that is felt: it
+ * waits for the librarian's sweep to judge and vectorise the corpus
+ * (`/kurji/librarian`: `facts`, `vectors`, `last_sweep.when`), and refuses to
  * hand back a corpus whose word has no scored members — a shoot over that
  * would be a picture of nothing, which is exactly the failure this file
- * exists to end. lanli needs no household model for any of it: its built-in
- * static rung (`smuni/src/embed.rs`, potion-base-8M) embeds every sweep.
+ * exists to end. The librarian needs no household model for any of it: its
+ * built-in static rung (`smuni/src/embed.rs`, potion-base-8M) embeds every
+ * sweep.
  */
 import { crc32, deflateSync } from "node:zlib"
 
@@ -244,10 +247,10 @@ async function wait_for_sweep(base, token, since, records, log, timeout = 60_000
 	const until = Date.now() + timeout
 	let stats = null
 	for (;;) {
-		stats = await json_at(base, token, "/lanli/stats").catch((e) => {
+		stats = await json_at(base, token, "/kurji/librarian").catch((e) => {
 			throw new Error(
 				`the stack has no working librarian (${e.message}). ` +
-					`Raise it with: stack up --services auth,chunk,kurji,lanli`
+					`Raise it with: stack up --services auth,chunk,kurji`
 			)
 		})
 		const swept = (stats?.last_sweep?.when ?? 0) >= since
@@ -290,7 +293,7 @@ export async function seed({ base, token, word = WORD, log = console.log }) {
 	// and the run that first showed this asked once and read 10 where the
 	// island's later ask found 11.
 	const ask = () =>
-		json_at(base, token, "/lanli/members", {
+		json_at(base, token, "/kurji/members", {
 			method: "POST",
 			body: {
 				filters: [{ near: { seed: { type: "word", value: word }, threshold: 0 } }],

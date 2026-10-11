@@ -19,10 +19,18 @@
  *
  *   GET    /v1/models               the `tiny-voice` card `card_of` reads —
  *                                   the sample rate, the frame shape, the
- *                                   speakers the picker offers as itself
+ *                                   speakers the card advertises
  *   GET    /v1/audio/voices         the roster: six rows, `jade` (the room's
- *                                   own default voice) among them
- *   POST   /v1/audio/voices         a created voice's record
+ *                                   own default voice) among them, filtered
+ *                                   by `?q=` and the facet params, with
+ *                                   `total` and `facets` back. Every row
+ *                                   carries its clip's `audio_url`
+ *   GET    /v1/audio/voices/{id}/audio
+ *                                   the reference clip — WAV bytes, with
+ *                                   `Range`/`206` and `voice_deleted`
+ *   POST   /v1/audio/voices         a created voice's record; the clip is
+ *                                   `ref_audio` in any container and its
+ *                                   `ref_text` is derived when absent
  *   GET    /v1/audio/voices/{id}    one row by id, or the refusal
  *   DELETE /v1/audio/voices/{id}    a tombstone (`deleted_at`), not a 404
  *   POST   /v1/audio/speech         the speech: `sse` a frame per 80 ms, any
@@ -224,6 +232,69 @@ const no_voice = (said) => ({
 	error: { code: "unknown_voice", message: said ?? "the body named no voice to speak with" },
 })
 
+/** The origin the server actually bound, so a row's `audio_url` is absolute —
+ *  the room hands it straight to `<audio>.src`, which resolves a relative URL
+ *  against the page, not the stage. Set when the server listens. */
+let origin = ""
+
+/** Ids tombstoned in this run: their clip is refused `voice_deleted`, the way
+ *  tarak refuses one. */
+const deleted = new Set()
+
+/** The rows as the roster answers them: each carries the `audio_url` of its
+ *  own reference clip, which is what the room's audition reads directly. */
+function rows_now() {
+	return ROWS.map((r) => ({ ...r, audio_url: `${origin}/v1/audio/voices/${r.id}/audio` }))
+}
+
+/** The roster page `GET /v1/audio/voices` answers: the `q` and facet params
+ *  filter it, `total` counts the matches, and `facets` counts them over the
+ *  whole roster for the controls (`detail=summary&facets=1` is what the room
+ *  sends). `voice_type` is the row's own `kind`. */
+function roster_page(url) {
+	const at = (k) => (url.searchParams.get(k) ?? "").trim().toLowerCase()
+	const q = at("q")
+	const hit = rows_now().filter((r) => {
+		if (q && !searchable(r).some((v) => v.includes(q))) return false
+		for (const key of ["gender", "age", "accent", "language_code"])
+			if (at(key) && String(r[key] ?? "").toLowerCase() !== at(key)) return false
+		if (at("voice_type") && String(r.kind ?? "").toLowerCase() !== at("voice_type")) return false
+		return true
+	})
+	return { object: "list", total: hit.length, data: hit, facets: facets() }
+}
+
+/** Every string a row can be found by, lowercased — the identity and the
+ *  character, the same fields tarak's `q` reads. */
+function searchable(r) {
+	const tone = r.tone
+	const tones = Array.isArray(tone) ? tone : tone == null ? [] : [tone]
+	return [r.id, r.name, r.kind, r.description, r.language_code, r.gender, r.age, r.accent, ...tones]
+		.map((v) => String(v ?? "").toLowerCase())
+		.filter(Boolean)
+}
+
+/** The facet counts over the whole roster, the shape `speech.js::facets_of`
+ *  reads (a value→count map per field; `voice_type` is the row's `kind`). */
+function facets() {
+	const out = {}
+	for (const [field, key] of [
+		["language_code", "language_code"],
+		["gender", "gender"],
+		["age", "age"],
+		["accent", "accent"],
+		["voice_type", "kind"],
+	]) {
+		const counts = {}
+		for (const r of ROWS) {
+			const v = String(r[key] ?? "").trim()
+			if (v) counts[v] = (counts[v] ?? 0) + 1
+		}
+		if (Object.keys(counts).length) out[field] = counts
+	}
+	return out
+}
+
 // ── the server ──────────────────────────────────────────────────────────
 
 /** The page fetches this from another origin, and a JSON `POST` is not a
@@ -280,14 +351,20 @@ export async function start_stage({ port = 0, log = null, pace = 70 } = {}) {
 				json(res, 200, { object: "list", data: [{ id: "tiny-voice", object: "model", meta: CARD }] })
 				return
 			}
+			const url = new URL(req.url ?? "/", "http://stage")
 			if (path === "/v1/audio/voices") {
 				if (req.method === "GET") {
-					json(res, 200, { object: "list", data: ROWS })
+					json(res, 200, roster_page(url))
 					return
 				}
 				if (req.method === "POST") {
-					// The room's own Clone tab stores one; the record it gets
-					// back is the shape `Clone.svelte` reads.
+					// The room's own Clone tab stores one; the clip arrives as
+					// `ref_audio` in whatever container it was recorded in, and the
+					// transcript is derived when the request carried none.
+					if (!body?.ref_audio)
+						return json(res, 400, {
+							error: { code: "missing_reference", message: "a create needs a reference clip" },
+						})
 					const name = String(body?.name ?? "").trim() || "Stub Voice"
 					json(res, 200, {
 						id: "stub-voice",
@@ -306,11 +383,56 @@ export async function start_stage({ port = 0, log = null, pace = 70 } = {}) {
 						seed: 1,
 						created_at: "2026-10-10T00:00:00Z",
 						source: "the reference clip this request carried",
+						// The server's own ASR: the request's words when it typed any,
+						// otherwise what it heard.
+						ref_text: String(body?.ref_text ?? "").trim() || "the words the server heard in the clip",
 					})
 					return
 				}
 			}
-			const one = /^\/v1\/audio\/voices\/(.+)$/.exec(path)
+			// The reference clip itself: WAV bytes with `Range`/`206`, the length
+			// of the row's own `duration_s`, refused `voice_deleted` once the id
+			// is tombstoned.
+			const clip = /^\/v1\/audio\/voices\/([^/]+)\/audio$/.exec(path)
+			if (clip && req.method === "GET") {
+				const id = decodeURIComponent(clip[1])
+				const row = ROWS.find((r) => r.id === id)
+				if (deleted.has(id))
+					return json(res, 403, { error: { code: "voice_deleted", message: `${id} was tombstoned` } })
+				if (!row) return json(res, 404, no_voice(`no voice ${id} on this stage`))
+				const bytes = wrap_wav(sine(Math.round((row.duration_s ?? 2) * RATE)))
+				const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? "").trim())
+				if (range) {
+					const start = range[1] ? Number(range[1]) : 0
+					const end = range[2]
+						? Math.min(Number(range[2]), bytes.byteLength - 1)
+						: bytes.byteLength - 1
+					if (start > end || start >= bytes.byteLength) {
+						res.writeHead(416, { ...CORS, "content-range": `bytes */${bytes.byteLength}` })
+						res.end()
+						return
+					}
+					const slice = bytes.subarray(start, end + 1)
+					res.writeHead(206, {
+						...CORS,
+						"content-type": "audio/wav",
+						"accept-ranges": "bytes",
+						"content-range": `bytes ${start}-${end}/${bytes.byteLength}`,
+						"content-length": slice.byteLength,
+					})
+					res.end(Buffer.from(slice))
+					return
+				}
+				res.writeHead(200, {
+					...CORS,
+					"content-type": "audio/wav",
+					"accept-ranges": "bytes",
+					"content-length": bytes.byteLength,
+				})
+				res.end(Buffer.from(bytes))
+				return
+			}
+			const one = /^\/v1\/audio\/voices\/([^/]+)$/.exec(path)
 			if (one) {
 				const id = decodeURIComponent(one[1])
 				const row = ROWS.find((r) => r.id === id)
@@ -321,12 +443,13 @@ export async function start_stage({ port = 0, log = null, pace = 70 } = {}) {
 				}
 				if (req.method === "DELETE") {
 					// A tombstone is answered, not 404'd (`Voices.svelte`'s fetch
-					// door tells the two apart by `deleted_at`). A built-in is
-					// the floor and refuses by name.
+					// door tells the two apart by `deleted_at`); its clip is refused
+					// from now on. A built-in is the floor and refuses by name.
 					if (row?.kind === "builtin")
 						return json(res, 403, {
 							error: { code: "voice_is_builtin", message: `${id} is a built-in voice` },
 						})
+					deleted.add(id)
 					json(res, 200, {
 						object: "voice.deleted",
 						id,
@@ -390,8 +513,9 @@ export async function start_stage({ port = 0, log = null, pace = 70 } = {}) {
 		server.on("error", reject)
 		server.listen(port, "127.0.0.1", () => {
 			const at = server.address()
+			origin = `http://127.0.0.1:${at.port}`
 			resolve({
-				url: `http://127.0.0.1:${at.port}`,
+				url: origin,
 				requests,
 				close: () => new Promise((done) => server.close(done)),
 			})

@@ -40,6 +40,7 @@ Kinds used below:
 | `docs/anchor.md` | record | the storage doctrine, kurji's tiers, the reference registry, the spine's shape. |
 | `docs/kurji.md` | record | the caretaker: the four-door mount, views, the honesty rule, churn and watch discipline. §Hardening carries the 2026-09-09 audit's id ledger. |
 | `docs/kurji_planner.md` | record | the media conversion planner: probe → plan → execute, transforms, extractors, the serving edge. |
+| `docs/transcription.md` | record | the transcription payload: one listen, the canonical WebVTT with cues, the projections owed off it, and the artifact's home under `cache/derived/`. §What is not built names every remaining piece. |
 | `docs/lanli.md` | record | the library: the ask's contracts, the cap→row resolution, the parsers and refusal names, the judgment keys, the floor, groups, evidence, judgment and told — plus §The bench (open). |
 | `docs/smuni.md` | record | derivable meaning, portable: the floor rules, the near-dup ladder, vectors, the embedded model. Seam 5 (search's semantic rank) is deliberately parked. |
 | `docs/dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`. |
@@ -98,7 +99,7 @@ dead end.
 
 | gone | folded into |
 |---|---|
-| `lanli_plan.md` | `docs/lanli.md` (the library's record), `docs/kurji.md` (the store, the read half and the loop), `docs/smuni.md` and `docs/family_services.md` (their stances), `docs/ui/plan.md` (no mind bound) |
+| `lanli_plan.md` | `docs/lanli.md` (the library's record), `docs/kurji.md` (the store, the read half and the loop), `docs/smuni.md` and `docs/family_services.md` (their stances), `docs/ui/plan.md` (no mind bound), `docs/transcription.md` (the payload: one listen, the canonical VTT and its projections) |
 
 **2026-09-26 — the consolidation:**
 

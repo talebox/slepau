@@ -784,6 +784,9 @@ fn default_config() {
 		data_dir(),
 		common::home::local("kurji"),
 		common::home::cache("kurji"),
+		// The derived-artifact home: a box whose first derive lands an
+		// excerpt before any f16 row still needs it to exist.
+		common::home::cache("derived"),
 		common::sonnerie::log_dir(),
 	] {
 		std::fs::create_dir_all(dir).ok();

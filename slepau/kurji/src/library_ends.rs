@@ -26,7 +26,7 @@ use axum::{
 };
 use common::{
 	client_ip::ClientIp,
-	utils::{LockedAtomic, get_secs},
+	utils::{LockRecover, LockedAtomic, get_secs},
 	vreji::log_actor,
 };
 use hyper::StatusCode;
@@ -39,6 +39,7 @@ use lazy_static::lazy_static;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::db::{meta::BlobHash, probe::SourceKind};
 use crate::derive::pass::{self, PassEnv};
 use crate::serve::AppState;
 
@@ -48,19 +49,105 @@ use crate::serve::AppState;
 /// joins the same queue the cadence fills, so two asks while a round runs
 /// are one more round, never two in flight. The body says whether a round
 /// is running, the same small answer the conversion lane's tasks give.
+///
+/// **A body naming a record asks for that record to be heard whole**
+/// (`docs/transcription.md`): the automatic listen hears ten minutes, and
+/// this is a person's own ask for all of it. It is idempotent — asking
+/// twice leaves the progress standing and queues one more round, never a
+/// second full listen — and a record already heard whole answers that it
+/// is. The weighting is the queue's own: the ask cannot starve
+/// conversions.
 pub async fn derive(
 	State(state): State<AppState>,
+	Extension(user_claims): Extension<UserClaims>,
+	body: axum::body::Bytes,
 ) -> (StatusCode, Json<Value>) {
+	// Read the ask by hand, never through `Json`: the door has always taken
+	// an empty body (a bare `POST /derive`), and `Json`'s extractor would
+	// refuse one that carries a content type but no body.
+	let ask: Option<DeriveBody> = (!body.is_empty())
+		.then(|| serde_json::from_slice(&body).ok())
+		.flatten();
+	if let Some(ask) = ask
+		&& let Some(b3) = &ask.b3
+	{
+		return full_listen(&state, &user_claims, b3).await;
+	}
 	let running = state.derive.running();
 	if state.derive.ask().await {
-		(
-			StatusCode::ACCEPTED,
-			Json(json!({ "running": running })),
-		)
+		(StatusCode::ACCEPTED, Json(json!({ "running": running })))
 	} else {
 		(
 			StatusCode::SERVICE_UNAVAILABLE,
 			Json(json!({ "error": "this box's loop isn't listening" })),
+		)
+	}
+}
+
+/// The explicit ask: `{"b3": "…"}` — hear this recording in full.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DeriveBody {
+	/// The content to hear whole.
+	b3: Option<String>,
+}
+
+/// The whole-recording ask: a named record, its owner's.
+async fn full_listen(
+	state: &AppState,
+	user_claims: &UserClaims,
+	hex: &str,
+) -> (StatusCode, Json<Value>) {
+	let refuse = |code: StatusCode, why: &str| (code, Json(json!({ "error": why })));
+	let Ok(b3) = B3::parse(hex) else {
+		return refuse(StatusCode::BAD_REQUEST, "that isn't a content hash");
+	};
+	let Ok(hash) = b3.hex().parse::<BlobHash>() else {
+		return refuse(StatusCode::BAD_REQUEST, "that isn't a content hash");
+	};
+	// A record this asker owns, and one with a soundtrack to hear.
+	let found = {
+		let db = state.db.rlock();
+		db.get_by_hash(&hash).map(|media| {
+			let m = media.rlock();
+			let kind = m
+				.meta
+				.probe
+				.as_ref()
+				.map(|p| p.kind)
+				.unwrap_or_else(|| SourceKind::from_mime(&m.meta._type));
+			let has_audio = m
+				.meta
+				.probe
+				.as_ref()
+				.is_none_or(|p| p.has_audio || p.kind == SourceKind::Audio);
+			(m.id, kind, has_audio)
+		})
+	};
+	let Some((id, kind, has_audio)) = found else {
+		return refuse(StatusCode::NOT_FOUND, "Nothing there.");
+	};
+	if !state.db.rlock().is_owner(id, &user_claims.user) {
+		return refuse(StatusCode::NOT_FOUND, "Nothing there.");
+	}
+	if !matches!(kind, SourceKind::Audio | SourceKind::Video) || !has_audio {
+		return refuse(StatusCode::BAD_REQUEST, "there is nothing to hear in that");
+	}
+	let key = pass::transcript_key(true);
+	let complete = state.db.wlock().request_full_listen(id, &key);
+	if complete {
+		return (StatusCode::OK, Json(json!({ "complete": true })));
+	}
+	let running = state.derive.running();
+	if state.derive.ask().await {
+		(
+			StatusCode::ACCEPTED,
+			Json(json!({ "queued": true, "running": running })),
+		)
+	} else {
+		refuse(
+			StatusCode::SERVICE_UNAVAILABLE,
+			"this box's loop isn't listening",
 		)
 	}
 }

@@ -6,7 +6,7 @@ use std::{
 use axum::http::StatusCode;
 use common::{
 	proquint::Proquint,
-	utils::{LockRecover, LockedAtomic},
+	utils::{LockRecover, LockedAtomic, get_secs},
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
@@ -480,6 +480,18 @@ pub struct VersionInfo {
 	/// to avoid.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub(crate) policy: bool,
+	/// **A long listen's progress**: how many spans of the recording have
+	/// landed in this artifact. `None` for every version that is not a
+	/// span-wise listen. The artifact is the VTT; this is the one number
+	/// that lets a failure at span 40 of 60 resume instead of starting
+	/// over.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) spans: Option<u32>,
+	/// Whether the span-wise listen above is **whole**. A row with `spans`
+	/// and not this is a listen in progress; the door answers `complete`
+	/// only when this is set.
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub(crate) complete: bool,
 }
 
 /// `#[serde(skip_serializing_if)]`'s predicate for a plain `bool`.
@@ -496,6 +508,24 @@ impl VersionInfo {
 		let mut info = Self::default();
 		info.meta.size = size;
 		info.meta._type = _type.into();
+		// **Just made.** Both eviction sorts order ascending on
+		// `(count | last_hit, Reverse(size))`, so a fresh row born
+		// `last_hit: 0` is the *first* victim — largest first. An 8 MB
+		// excerpt or a transcript that cost a model call must be able to
+		// say it was just derived.
+		info.last_hit = get_secs();
+		info
+	}
+
+	/// **A span-wise listen's row**: the artifact is written, and `spans`
+	/// records how many spans of the recording it holds; `complete` says
+	/// whether the walk reached the end. A row with this and not `complete`
+	/// is the durable marker a person's ask left behind
+	/// ([`DB::request_full_listen`]).
+	pub fn hear_spans(size: u64, _type: &str, spans: u32, complete: bool) -> Self {
+		let mut info = Self::derived(size, _type);
+		info.spans = Some(spans);
+		info.complete = complete;
 		info
 	}
 }

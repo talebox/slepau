@@ -397,6 +397,10 @@ struct Stub {
 	embed_max: AtomicUsize,
 	/// `/inference` calls — the listens (the transcript's one question).
 	hear_calls: AtomicUsize,
+	/// A call number (1-based) the transcriber answers 500 to, once — how a
+	/// cell forces a mid-walk failure and watches the listen resume.
+	/// `0` is never.
+	hear_fail_at: AtomicUsize,
 	/// Everything the big model was ever shown, concatenated — proof that
 	/// no content crosses to it (names and evidence do); and everything
 	/// the small model read.
@@ -499,14 +503,99 @@ async fn stub_embeddings(
 /// find the transcript artifact by its bytes.
 const HEARD_WORDS: &str = "a receipt for three pears and one ladder";
 
-/// whisper.cpp's `/inference` and OpenAI's `/v1/audio/transcriptions` are
-/// one shape (`{text}`); the excerpt's own bytes are ignored, like every
-/// canned model here.
+/// The stub transcriber answers **WebVTT with cues**, like the door the
+/// listen really dials: one cue per 30 seconds of the excerpt it was sent,
+/// its text the canned words. The excerpt's *bytes* carry the duration —
+/// the WAV's own `data` chunk — so a cell can assert how much of the
+/// recording was heard by where the last cue ends.
 async fn stub_transcribe(
 	axum::extract::State(stub): axum::extract::State<Arc<Stub>>,
-) -> axum::Json<Value> {
-	stub.hear_calls.fetch_add(1, Ordering::SeqCst);
-	axum::Json(json!({ "text": HEARD_WORDS }))
+	body: axum::body::Bytes,
+) -> axum::response::Response {
+	use axum::response::IntoResponse as _;
+	let n = stub.hear_calls.fetch_add(1, Ordering::SeqCst) + 1;
+	if stub.hear_fail_at.load(Ordering::SeqCst) == n {
+		// One bad span, then the door is well again: the listen must keep
+		// the spans it already paid for.
+		return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no").into_response();
+	}
+	(
+		[(axum::http::header::CONTENT_TYPE, "text/vtt")],
+		vtt_for(wav_secs(&body)),
+	)
+		.into_response()
+}
+
+/// The seconds of audio in a WAV the stub was sent: its `data` chunk's own
+/// size, 16 kHz mono 16-bit — the ratio `render_excerpt` always writes.
+///
+/// Searched **inside the WAV itself** (from its `RIFF` header): the
+/// multipart around it carries `form-data` in every part header, whose
+/// `data` would otherwise be the last one found.
+fn wav_secs(body: &[u8]) -> f32 {
+	let start = body
+		.windows(4)
+		.position(|w| w == b"RIFF")
+		.expect("a WAV in the multipart");
+	let wav = &body[start..];
+	let pos = wav
+		.windows(4)
+		.position(|w| w == b"data")
+		.expect("a WAV with a data chunk");
+	let size = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().unwrap());
+	size as f32 / 32_000.0
+}
+
+/// A WebVTT body with one cue per 30 seconds, the canned words in each —
+/// what the canned model heard across `secs` of sound.
+fn vtt_for(secs: f32) -> String {
+	let total = secs.max(0.001);
+	let mut out = String::from("WEBVTT\n\n");
+	let mut t = 0.0f32;
+	while t < total {
+		let end = (t + 30.0).min(total);
+		out.push_str(&format!(
+			"{} --> {}\n{HEARD_WORDS}\n\n",
+			ts(t),
+			ts(end)
+		));
+		t += 30.0;
+	}
+	out
+}
+
+/// `HH:MM:SS.mmm` for a stub cue line.
+fn ts(secs: f32) -> String {
+	let ms = (secs * 1000.0).round() as u64;
+	format!(
+		"{:02}:{:02}:{:02}.{:03}",
+		ms / 3_600_000,
+		(ms / 60_000) % 60,
+		(ms / 1000) % 60,
+		ms % 1000
+	)
+}
+
+/// The last cue's end, seconds — where a listen's artifact ran out. `None`
+/// where no cue was found.
+fn last_cue(vtt: &str) -> Option<f32> {
+	let mut last = None;
+	for line in vtt.lines() {
+		if let Some((_, rest)) = line.split_once("-->") {
+			let end = rest.split_whitespace().next()?;
+			let parts: Vec<&str> = end.split(':').collect();
+			let (h, m, s) = match parts.as_slice() {
+				[h, m, s] => (
+					h.parse::<f32>().ok()?,
+					m.parse::<f32>().ok()?,
+					s.parse::<f32>().ok()?,
+				),
+				_ => return None,
+			};
+			last = Some(h * 3600.0 + m * 60.0 + s);
+		}
+	}
+	last
 }
 
 /// One OpenAI-shaped upstream on an ephemeral port — chat and embeddings,
@@ -527,7 +616,13 @@ fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
 	let app = axum::Router::new()
 		.route("/v1/chat/completions", axum::routing::post(stub_chat))
 		.route("/v1/embeddings", axum::routing::post(stub_embeddings))
-		.route("/inference", axum::routing::post(stub_transcribe))
+		// A ten-minute 16 kHz mono WAV is under 20 MB, and a span of a long
+		// listen is a few — axum's 2 MB default would 413 the excerpt.
+		.route(
+			"/inference",
+			axum::routing::post(stub_transcribe)
+				.layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+		)
 		.with_state(stub.clone());
 	let task = rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
 	stub.serve.mlock().replace(task);
@@ -1872,6 +1967,28 @@ fn wav_bytes(samples: usize) -> Vec<u8> {
 	out
 }
 
+/// `secs` seconds of silence as a WAV at `rate` Hz mono 16-bit — a fixture
+/// whose *length* is the point: the excerpt reads it, the span walk counts
+/// it, and the canned transcriber reports it back as cues.
+fn silent_wav(secs: u32, rate: u32) -> Vec<u8> {
+	let data = secs * rate * 2;
+	let mut out = Vec::with_capacity(44 + data as usize);
+	out.extend_from_slice(b"RIFF");
+	out.extend_from_slice(&(36 + data).to_le_bytes());
+	out.extend_from_slice(b"WAVEfmt ");
+	out.extend_from_slice(&16u32.to_le_bytes());
+	out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+	out.extend_from_slice(&1u16.to_le_bytes()); // mono
+	out.extend_from_slice(&rate.to_le_bytes());
+	out.extend_from_slice(&(rate * 2).to_le_bytes()); // byte rate
+	out.extend_from_slice(&2u16.to_le_bytes()); // block align
+	out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+	out.extend_from_slice(b"data");
+	out.extend_from_slice(&data.to_le_bytes());
+	out.extend(std::iter::repeat_n(0u8, data as usize));
+	out
+}
+
 /// Every file kurji's *derived-artifact* cache holds right now, name and
 /// bytes — where a derived version lands, so where a test looks for one.
 /// (`cache/kurji` is the conversions' own cache; a derived artifact is not
@@ -1889,20 +2006,61 @@ fn cache_files(box_: &Node) -> Vec<(String, Vec<u8>)> {
 	out
 }
 
-/// The artifacts a listen produces, counted by shape: the transcript's own
-/// words, the built-in embedder's 512-byte f16 row (256 f16 = 512 B), and
-/// the excerpt WAV (`RIFF`). **`.part`s are not versions** — a half-write
-/// is named incomplete and counted by nothing.
+/// The artifacts a listen produces, counted by shape: the canonical
+/// transcript (a WebVTT body carrying the words), the built-in embedder's
+/// 512-byte f16 row (256 f16 = 512 B), and the excerpt WAV (`RIFF`).
+/// **`.part`s are not versions** — a half-write is named incomplete and
+/// counted by nothing.
 fn artifact_shapes(files: &[(String, Vec<u8>)]) -> (usize, usize, usize) {
 	let versions: Vec<&(String, Vec<u8>)> = files
 		.iter()
 		.filter(|(n, _)| !n.ends_with(".part"))
 		.collect();
-	let words = HEARD_WORDS.as_bytes();
-	let transcript = versions.iter().filter(|(_, b)| b.as_slice() == words).count();
+	let transcript = versions
+		.iter()
+		.filter(|(_, b)| {
+			let s = String::from_utf8_lossy(b);
+			s.starts_with("WEBVTT") && s.contains(HEARD_WORDS)
+		})
+		.count();
 	let embed = versions.iter().filter(|(_, b)| b.len() == 512).count();
 	let excerpt = versions.iter().filter(|(_, b)| b.starts_with(b"RIFF")).count();
 	(transcript, embed, excerpt)
+}
+
+/// The version whose bytes are a listen's canonical **WebVTT** — the one
+/// carrying cues — if it landed.
+fn transcript_of(files: &[(String, Vec<u8>)]) -> Option<String> {
+	transcripts(files).into_iter().next()
+}
+
+/// Every canonical transcript in the cache — the automatic excerpt and the
+/// whole recording are two versions, so a cell can tell them apart.
+fn transcripts(files: &[(String, Vec<u8>)]) -> Vec<String> {
+	let mut out: Vec<String> = files
+		.iter()
+		.filter(|(n, b)| !n.ends_with(".part") && b.starts_with(b"WEBVTT"))
+		.map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+		.collect();
+	out.sort_by(|a, b| {
+		last_cue(a)
+			.partial_cmp(&last_cue(b))
+			.unwrap_or(std::cmp::Ordering::Equal)
+	});
+	out
+}
+
+/// The plain-text **projection** of a listen: a version carrying the words
+/// with no WebVTT header. Lossy only in the timings the design names.
+fn projection_of(files: &[(String, Vec<u8>)]) -> Option<String> {
+	files
+		.iter()
+		.find(|(n, b)| {
+			!n.ends_with(".part")
+				&& !b.starts_with(b"WEBVTT")
+				&& String::from_utf8_lossy(b).contains(HEARD_WORDS)
+		})
+		.map(|(_, b)| String::from_utf8_lossy(b).into_owned())
 }
 
 /// **A record delete takes its artifacts.** The privacy half: the words a
@@ -2061,6 +2219,467 @@ fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
 	assert!(
 		!names.contains(&"nobody"),
 		"a file no version references goes: {names:?}"
+	);
+	box_.shut_down();
+}
+
+/// **A recording under the cap is heard whole, into a WebVTT artifact with
+/// cues.** The old listen asked for the first minute, so a 90-second
+/// recording was described by its first 60; this cell reads the canonical
+/// artifact and asserts the last cue reaches the end of the sound, and that
+/// the plain-text projection beside it carries the same words.
+#[test]
+fn a_recording_under_the_cap_is_heard_whole_with_cues() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("hear_whole");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "hear_whole_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let sound = silent_wav(90, 8_000);
+	put(&root, "sound/hearing.wav", &sound);
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	let landed = poll(SETTLE, Duration::from_millis(500), || {
+		transcript_of(&cache_files(&box_))
+	});
+	let Some(vtt) = landed else {
+		panic!(
+			"no transcript landed: {:?}\n— the box said —\n{}",
+			artifact_shapes(&cache_files(&box_)),
+			box_.output()
+		);
+	};
+	let end = last_cue(&vtt).expect("the transcript has cues");
+	assert!(
+		(89.0..=90.5).contains(&end),
+		"a 90-second recording is heard to its end, not its first minute: last cue at {end}s"
+	);
+	assert!(vtt.contains(HEARD_WORDS), "the cue carries the words");
+
+	// The projection is a version of its own, saying what the canonical says
+	// — lossy only in the timings the design names.
+	let txt = projection_of(&cache_files(&box_)).expect("the txt projection landed");
+	assert!(txt.contains(HEARD_WORDS));
+	assert!(!txt.starts_with("WEBVTT"));
+	box_.shut_down();
+}
+
+/// **A recording past the cap is heard ten minutes automatically, and the
+/// whole of it only when a person asks.** The ask queues the same job the
+/// cadence does, is idempotent (asking twice runs it once), and a record
+/// already whole answers that it is.
+#[test]
+fn a_long_recording_is_heard_ten_minutes_and_whole_only_when_asked() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("hear_full");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "hear_full_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	// 601 seconds: past the ten-minute cap, six 120-second spans whole.
+	let sound = silent_wav(601, 8_000);
+	put(&root, "sound/hearing.wav", &sound);
+	let b3 = blake3::hash(&sound).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The automatic listen: ten minutes of the file, not the whole thing.
+	let excerpt = poll(SETTLE, Duration::from_millis(500), || {
+		let all = transcripts(&cache_files(&box_));
+		all.into_iter()
+			.find(|v| last_cue(v).is_some_and(|e| e > 590.0 && e <= 600.5))
+	});
+	let Some(excerpt) = excerpt else {
+		panic!(
+			"no ten-minute excerpt landed: {:?}\n— the box said —\n{}",
+			transcripts(&cache_files(&box_))
+				.iter()
+				.map(|v| last_cue(v))
+				.collect::<Vec<_>>(),
+			box_.output()
+		);
+	};
+	assert!(
+		(599.0..=600.5).contains(&last_cue(&excerpt).unwrap()),
+		"the automatic listen hears ten minutes"
+	);
+	assert_eq!(
+		transcripts(&cache_files(&box_)).len(),
+		1,
+		"the whole recording waits for the ask"
+	);
+	let before = stub.hear_calls.load(Ordering::SeqCst);
+
+	// The ask: the whole recording, by its owner.
+	let (code, body) = door(
+		&box_,
+		"POST",
+		"/derive",
+		Some(&json!({ "b3": b3 }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 202, "the ask queues: {body}");
+
+	let whole = poll(SETTLE, Duration::from_millis(500), || {
+		transcripts(&cache_files(&box_))
+			.into_iter()
+			.find(|v| last_cue(v).is_some_and(|e| e > 600.5))
+	});
+	let Some(whole) = whole else {
+		panic!(
+			"the whole recording never landed: {:?}\n— the box said —\n{}",
+			transcripts(&cache_files(&box_))
+				.iter()
+				.map(|v| last_cue(v))
+				.collect::<Vec<_>>(),
+			box_.output()
+		);
+	};
+	let end = last_cue(&whole).unwrap();
+	assert!(
+		(600.5..=602.5).contains(&end),
+		"the full listen reaches the recording's own end: {end}s"
+	);
+	assert!(
+		whole.matches(HEARD_WORDS).count() > excerpt.matches(HEARD_WORDS).count(),
+		"the whole recording carries more of the words than the excerpt"
+	);
+	let after_full = stub.hear_calls.load(Ordering::SeqCst);
+	assert!(
+		after_full > before,
+		"the ask spent calls ({before} -> {after_full})"
+	);
+
+	// Asking twice runs it once: the record is already whole, and says so.
+	let (code, body) = door(
+		&box_,
+		"POST",
+		"/derive",
+		Some(&json!({ "b3": b3 }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 200, "already whole: {body}");
+	assert_eq!(body["complete"], json!(true));
+	std::thread::sleep(Duration::from_secs(6));
+	assert_eq!(
+		stub.hear_calls.load(Ordering::SeqCst),
+		after_full,
+		"asking twice does not run the whole listen twice"
+	);
+	assert_eq!(
+		transcripts(&cache_files(&box_)).len(),
+		2,
+		"the excerpt and the whole recording are the only two"
+	);
+	box_.shut_down();
+}
+
+/// **A failure at span N resumes at N.** A 601-second recording is heard in
+/// six spans; the stub answers the third call with a 500, so the walk stops
+/// with one span landed. The artifact the version row names holds it, and the
+/// next sweep appends the rest — no span is heard twice, which the cue count
+/// proves (six spans of four cues, never eight).
+#[test]
+fn a_failed_span_resumes_where_it_stopped() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (stub, upstream) = stub_upstream(&rt);
+	// Call #1 is the automatic excerpt, #2 span 0, #3 span 1 — which fails.
+	stub.hear_fail_at.store(3, Ordering::SeqCst);
+
+	let spawn = box_deriving("hear_resume");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "hear_resume_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let sound = silent_wav(601, 8_000);
+	put(&root, "sound/hearing.wav", &sound);
+	let b3 = blake3::hash(&sound).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The excerpt lands first (call #1).
+	let excerpt = poll(SETTLE, Duration::from_millis(500), || {
+		transcripts(&cache_files(&box_))
+			.into_iter()
+			.find(|v| last_cue(v).is_some_and(|e| e > 590.0 && e <= 600.5))
+	});
+	assert!(excerpt.is_some(), "the excerpt landed: {}", box_.output());
+	let before = stub.hear_calls.load(Ordering::SeqCst);
+
+	// The ask. The walk stops at span 1's 500, one span landed.
+	let (code, body) = door(
+		&box_,
+		"POST",
+		"/derive",
+		Some(&json!({ "b3": b3 }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 202, "the ask queues: {body}");
+
+	let partial = poll(SETTLE, Duration::from_millis(250), || {
+		transcripts(&cache_files(&box_))
+			.into_iter()
+			.find(|v| last_cue(v).is_some_and(|e| (119.0..=120.5).contains(&e)))
+	});
+	assert!(
+		partial.is_some(),
+		"one span landed before the failure: {:?}\n{}",
+		transcripts(&cache_files(&box_))
+			.iter()
+			.map(|v| last_cue(v))
+			.collect::<Vec<_>>(),
+		box_.output()
+	);
+	let stopped = stub.hear_calls.load(Ordering::SeqCst);
+	assert!(
+		stopped > before,
+		"span 0 was heard and span 1 failed ({before} -> {stopped})"
+	);
+
+	// The next sweep resumes and the whole recording lands — once.
+	let whole = poll(SETTLE, Duration::from_millis(250), || {
+		transcripts(&cache_files(&box_))
+			.into_iter()
+			.find(|v| last_cue(v).is_some_and(|e| e > 600.5))
+	});
+	let Some(whole) = whole else {
+		panic!(
+			"the resumed walk never finished: {:?}\n— the box said —\n{}",
+			transcripts(&cache_files(&box_))
+				.iter()
+				.map(|v| last_cue(v))
+				.collect::<Vec<_>>(),
+			box_.output()
+		);
+	};
+	assert!(
+		(600.5..=602.5).contains(&last_cue(&whole).unwrap()),
+		"the whole recording is 601s"
+	);
+	assert_eq!(
+		whole.matches("-->").count(),
+		21,
+		"five 120s spans of four cues and a 1s tail — never a re-heard span"
+	);
+	assert_eq!(
+		whole.matches("00:00:00.000 -->").count(),
+		1,
+		"the first span was not heard twice"
+	);
+	box_.shut_down();
+}
+
+/// **Both shapes download off the artifact's own URL, and a delete takes
+/// every version.** The canonical's `.vtt` and the projection's `.txt`
+/// under the record's own id and the version key, with the row's content
+/// type and a filename; the delete then unlinks all of them.
+#[test]
+fn the_downloads_are_versions_and_a_delete_takes_them() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("hear_download");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "hear_download_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let sound = silent_wav(20, 8_000);
+	put(&root, "sound/note.wav", &sound);
+	let b3 = blake3::hash(&sound).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	let landed = poll(SETTLE, Duration::from_millis(500), || {
+		transcript_of(&cache_files(&box_))
+	});
+	assert!(landed.is_some(), "a transcript landed: {}", box_.output());
+
+	let (status, about) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={b3}"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{about}");
+	let media_id = node::json(&about)["media"].as_str().unwrap().to_string();
+
+	// The canonical: WebVTT, a `.vtt` filename.
+	let vtt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/artifact?key=@hear:lanli-hear-v2"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(vtt.status, 200, "{}", vtt.text());
+	assert_eq!(vtt.header("content-type"), Some("text/vtt"));
+	assert!(
+		vtt.header("content-disposition")
+			.is_some_and(|d| d.contains(".vtt")),
+		"named .vtt: {:?}",
+		vtt.header("content-disposition")
+	);
+	assert!(vtt.text().starts_with("WEBVTT"));
+	assert!(vtt.text().contains(HEARD_WORDS));
+
+	// The projection: text, a `.txt` filename.
+	let txt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/artifact?key=@hear-text:lanli-hear-v2"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(txt.status, 200, "{}", txt.text());
+	assert_eq!(txt.header("content-type"), Some("text/plain"));
+	assert!(
+		txt.header("content-disposition")
+			.is_some_and(|d| d.contains(".txt")),
+		"named .txt: {:?}",
+		txt.header("content-disposition")
+	);
+	assert!(txt.text().contains(HEARD_WORDS));
+
+	// The delete takes every version: the VTT, the projection, the excerpt,
+	// the embedder's row.
+	let (code, body) = door(&box_, "DELETE", &format!("/{media_id}"), None, &cookie);
+	assert_eq!(code, 200, "the record is gone: {body}");
+	assert_eq!(body["removed"], json!(true));
+	let left: Vec<String> = cache_files(&box_)
+		.into_iter()
+		.map(|(n, _)| n)
+		.filter(|n| !n.ends_with(".part"))
+		.collect();
+	assert!(
+		left.is_empty(),
+		"a delete takes the transcript and its projection: {left:?}"
+	);
+	box_.shut_down();
+}
+
+/// **A swapped transcriber re-asks.** The key names the capability and the
+/// contract, never the row behind it, so the words stand under the same key
+/// — but a row *another model* wrote is not this one's answer, and the same
+/// recording is heard again rather than served the old words.
+#[test]
+fn a_swapped_transcriber_hears_the_same_recording_again() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("hear_swap");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "hear_swap_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let sound = silent_wav(10, 8_000);
+	put(&root, "sound/note.wav", &sound);
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	let landed = poll(SETTLE, Duration::from_millis(500), || {
+		transcript_of(&cache_files(&box_))
+	});
+	assert!(landed.is_some(), "a transcript landed: {}", box_.output());
+	let first = stub.hear_calls.load(Ordering::SeqCst);
+	assert!(first >= 1);
+
+	// The keeper points the listen at another row: the same address, a new
+	// name. The old words are not the new transcriber's.
+	node::models(&box_.dir, &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear-2",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let (code, body) = door(&box_, "POST", "/derive", None, &cookie);
+	assert_eq!(code, 202, "a nudge: {body}");
+
+	let again = poll(SETTLE, Duration::from_millis(500), || {
+		(stub.hear_calls.load(Ordering::SeqCst) > first).then_some(())
+	});
+	assert!(
+		again.is_some(),
+		"a swapped model re-asks; the box made {} calls",
+		stub.hear_calls.load(Ordering::SeqCst)
 	);
 	box_.shut_down();
 }

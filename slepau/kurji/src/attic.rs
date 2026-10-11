@@ -599,7 +599,7 @@ pub(crate) fn mime_of_name(name: &str) -> &'static str {
 
 /// `inline; filename=…` for the given (sanitized) name — RFC 5987's
 /// `filename*` form when the name isn't plain ASCII.
-fn content_disposition(name: &str) -> HeaderValue {
+pub(crate) fn content_disposition(name: &str) -> HeaderValue {
 	let name = crate::ends::sanitize_filename(name);
 	if name.is_ascii()
 		&& !name.contains(['"', '\\'])

@@ -916,13 +916,16 @@ async fn remove_media_files(
 	media: &Media,
 	pool: Option<&'static Pool>,
 ) -> Result<bool, DbError> {
-	let cache = cache_folder();
 	let removes = media
 		.versions
 		.iter()
 		.map(|version| {
+			// `path_out`, not the conversions' folder by hand: a **derived
+			// artifact** (a transcript, an f16 row, a listen excerpt) lives
+			// in its own cache, and the delete must take it exactly as it
+			// takes a thumbnail (`docs/lanli_plan.md` §3).
 			tokio::fs::remove_file(
-				cache.join(VersionReference::from((media.id, version.0.clone())).filename_out()),
+				VersionReference::from((media.id, version.0.clone())).path_out(),
 			)
 		})
 		.collect::<Vec<_>>();

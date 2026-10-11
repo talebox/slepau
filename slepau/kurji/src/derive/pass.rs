@@ -35,7 +35,7 @@ use std::{
 
 use common::{
 	knobs, models,
-	utils::{LockedAtomic, MutexRecover, get_secs},
+	utils::{LockRecover, LockedAtomic, MutexRecover, get_secs},
 };
 use lazy_static::lazy_static;
 use log::warn;
@@ -48,7 +48,13 @@ use smuni::{
 };
 
 use crate::derive::bytes::{Fetch, Media};
-use crate::derive::witness;
+use crate::{
+	db::{
+		MediaId,
+		version::{VersionReference, VersionString},
+	},
+	derive::witness,
+};
 use lanli::{
 	db::{B3, DB, Gen, Lease, PassStats, read_db, write_db},
 	groups::Group,
@@ -596,6 +602,13 @@ pub struct PassEnv {
 	/// ([`lanli::vectors_dir`]). Derived bytes in the box's one cache, so
 	/// nothing here derives a path out of another file's name.
 	pub vectors: PathBuf,
+	/// The **media record store** — kurji's own, handed in by the round
+	/// (`derive::one_round`) so a derived artifact can be landed *as a
+	/// version of its record* (the transcript keeps its words there, and
+	/// [`embed_pass`] the record's f16 row). `None` where only the library
+	/// is held (a unit test, a sleeve): the artifact waits, and the next
+	/// round that has the store lands it.
+	pub media: Option<LockedAtomic<crate::db::DB>>,
 }
 
 impl PassEnv {
@@ -660,6 +673,7 @@ impl PassEnv {
 				.and_then(|v| v.parse().ok())
 				.unwrap_or(DEFAULT_BLOB_MAX),
 			vectors: lanli::vectors_dir(),
+			media: None,
 		}
 	}
 }
@@ -1550,6 +1564,11 @@ trait SpendKind {
 	/// why it wasn't one ([`look::parse_reply`], [`hear::parse_reply`]).
 	/// An `Err` is refused by name like any other.
 	fn land(model: &str, reply: Self::Reply, now: u64) -> Result<Judgment, String>;
+	/// **The artifact a landed judgment keeps.** The listen's is the
+	/// transcript, a version of its recording (`docs/lanli_plan.md` §3):
+	/// the row keeps the head, this writes the words beside it. Default:
+	/// nothing — a look has no artifact of its own.
+	fn keep(_env: &PassEnv, _db: &DB, _b3: &B3, _judgment: &Judgment) {}
 }
 
 /// The loop every budgeted spend runs: candidates in queue order, the
@@ -1650,7 +1669,11 @@ async fn spend_pass<K: SpendKind>(
 				steadied(&key);
 				match K::land(&model, reply, now) {
 					Ok(judgment) => {
-						write_db(db).remember(key, judgment);
+						write_db(db).remember(key, judgment.clone());
+						{
+							let fact = read_db(db);
+							K::keep(env, &fact, &b3, &judgment);
+						}
 						landed = true;
 					},
 					Err(reason) => meter.say(&reason),
@@ -2059,6 +2082,99 @@ impl SpendKind for HearSpend {
 	fn land(model: &str, text: String, now: u64) -> Result<Judgment, String> {
 		hear::parse_reply(&text).map(|heard| hear::judgment_of(model, &heard, now))
 	}
+
+	/// The transcript: the words land as a version of the recording, beside
+	/// the head the row keeps. Empty words (a refusal) leave no artifact —
+	/// there is nothing to hear is not a transcript.
+	fn keep(env: &PassEnv, db: &DB, b3: &B3, judgment: &Judgment) {
+		let Some(text) = judgment.output.get("heard").and_then(Value::as_str) else {
+			return;
+		};
+		if text.is_empty() {
+			return;
+		}
+		let (Some(media), Some(id)) = (&env.media, recording_id(db, b3)) else {
+			return;
+		};
+		land_artifact(media, id, transcript_key(), text.as_bytes(), "text/vtt");
+	}
+}
+
+// ── the artifacts a derivation owns (`docs/lanli_plan.md` §3) ────────────
+
+/// A recording's transcript, as a **version of the recording**: the row
+/// keeps the head ([`lanli::db::Facts::heard`]), and the words live in
+/// the cache behind a key that names the **capability and its contract**
+/// — never a `models.*` row, which is a mutable binding, and one that can
+/// be empty. Deleting the recording takes the words with it, and the
+/// transcript counts against the cache budget like any other version.
+fn transcript_key() -> VersionString { VersionString::derived("hear", hear::HEAR_VERSION) }
+
+/// The built-in embedder's artifact, keyed by **the embedded model's own
+/// identity** (`smuni::embed::IDENTITY`) plus the recipe's version, which
+/// constrains the floats too — never a `models.*` row name.
+fn embed_key() -> VersionString {
+	VersionString::derived(
+		"embed",
+		&format!("{}+{}", smuni::embed::IDENTITY, near::RECIPE_VERSION),
+	)
+}
+
+/// The media record a content hash belongs to — the **base artifact** a
+/// derived version hangs off. `None` where no fact names one: the loop
+/// saw bytes this box holds no record for, and there is no record to
+/// version against.
+fn recording_id(db: &DB, b3: &B3) -> Option<MediaId> {
+	let facts = db.get(b3)?;
+	MediaId::from_quint(&facts.media).ok()
+}
+
+/// Lands a derived artifact where a version lives: write, sync, rename,
+/// **then** the row. The `.part` name is the only thing that exists if
+/// this dies mid-write — the boot sweep reaps it and nothing serves it,
+/// because the version row lands only once the bytes are in place, and a
+/// row is what every reader trusts (`docs/lanli.md`: never a made-up
+/// answer).
+fn land_artifact(
+	media: &LockedAtomic<crate::db::DB>,
+	id: MediaId,
+	key: VersionString,
+	bytes: &[u8],
+	mime: &str,
+) {
+	let path = VersionReference::from((id, key.clone())).path_out();
+	if let Some(parent) = path.parent()
+		&& let Err(err) = std::fs::create_dir_all(parent)
+	{
+		warn!("Couldn't make the cache folder for an artifact of {id} ({err}).");
+		return;
+	}
+	let part = path.with_extension("part");
+	let write = std::fs::write(&part, bytes)
+		.and_then(|()| {
+			std::fs::OpenOptions::new()
+				.write(true)
+				.open(&part)
+				.and_then(|f| f.sync_all())
+		})
+		.and_then(|()| std::fs::rename(&part, &path));
+	if let Err(err) = write {
+		warn!("Couldn't land the artifact for {id} ({err}); it waits for the next pass.");
+		std::fs::remove_file(&part).ok();
+		return;
+	}
+	let evicted = media
+		.rlock()
+		.record_derived(id, key, bytes.len() as u64, mime);
+	for gone in evicted {
+		std::fs::remove_file(gone).ok();
+	}
+	// The record left while the bytes were being written (a delete raced
+	// the pass): they are nobody's now, and a file no version names is an
+	// orphan the boot sweep would only find later.
+	if media.rlock().get(id).is_none() {
+		std::fs::remove_file(&path).ok();
+	}
 }
 
 /// Send unheard sound to the transcriber: kurji's first-minute WAV for
@@ -2246,6 +2362,24 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 		if let Err(err) = added {
 			warn!("{err} — embedding stops until the mismatch is looked at.");
 			break;
+		}
+		// The artifact the record owns: its own f16 row, a version of the
+		// record. The shared sidecar above is the read index; this is what
+		// the cache counts, keeps across a boot, and removes with the
+		// record.
+		if let Some(media) = &env.media
+			&& let Some(id) = {
+				let db = read_db(db);
+				recording_id(&db, &b3)
+			}
+		{
+			land_artifact(
+				media,
+				id,
+				embed_key(),
+				&smuni::vectors::encode(&vector),
+				"application/octet-stream",
+			);
 		}
 		stats.vectored += 1;
 	}
@@ -3203,6 +3337,7 @@ mod tests {
 			hear_budget: 32,
 			blob_max: DEFAULT_BLOB_MAX,
 			vectors: dir.to_path_buf(),
+			media: None,
 		}
 	}
 

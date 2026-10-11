@@ -485,6 +485,21 @@ pub struct VersionInfo {
 /// `#[serde(skip_serializing_if)]`'s predicate for a plain `bool`.
 fn is_false(b: &bool) -> bool { !*b }
 
+impl VersionInfo {
+	/// A **derived artifact's** row: the file is already written
+	/// ([`version::VersionReference::path_out`]), and this is what makes
+	/// it a version of the record — counted by the cache budget, kept by
+	/// the boot sweep, and removed with the record. Evictable by default:
+	/// unlike a default thumbnail it costs a derivation, never a person's
+	/// view, and losing it is a rebuild ([`DB::record_derived`]).
+	pub fn derived(size: u64, _type: &str) -> Self {
+		let mut info = Self::default();
+		info.meta.size = size;
+		info.meta._type = _type.into();
+		info
+	}
+}
+
 impl From<(MediaId, &PathBuf)> for Media {
 	fn from((id, path): (MediaId, &PathBuf)) -> Self {
 		Self {

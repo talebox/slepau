@@ -219,7 +219,11 @@ async fn one_round(
 	resource_tx: &ResourceSender,
 ) -> Result<(), String> {
 	write_db(library).set_in_force(InForce::of_env());
-	let env = pass::PassEnv::from_env();
+	let mut env = pass::PassEnv::from_env();
+	// The round is where both stores meet, so a derived artifact can be
+	// **landed as a version of its record** (`pass::land_artifact`): the
+	// pass holds the library and the sweep holds the media records.
+	env.media = Some(media.clone());
 	let (stats, _vectored, folded) = sweep::sweep_once(library, media, &env).await?;
 	if stats.changed > 0 || folded {
 		resource_tx.send("facets".into()).ok();

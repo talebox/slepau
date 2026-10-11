@@ -24,29 +24,29 @@ fn rows(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
 /// was underneath rather than freezing today's answer.
 #[test]
 fn the_phone_wins_over_the_installer_and_the_installer_over_the_default() {
-	let installed = |key: &str| (key == "LOOK_BUDGET").then(|| "12".to_owned());
+	let installed = |key: &str| (key == "LOOKS_PER_TASK").then(|| "12".to_owned());
 
-	let (v, from) = resolve_from("librarian.looks_per_sweep", &BTreeMap::new(), no_env);
+	let (v, from) = resolve_from("kurji.looks_per_task", &BTreeMap::new(), no_env);
 	assert_eq!(v, json!(64), "nobody has said");
 	assert_eq!(from, Origin::Default);
 
-	let (v, from) = resolve_from("librarian.looks_per_sweep", &BTreeMap::new(), installed);
+	let (v, from) = resolve_from("kurji.looks_per_task", &BTreeMap::new(), installed);
 	assert_eq!(v, json!(12));
 	assert_eq!(from, Origin::Env {
-		name: "LOOK_BUDGET".into()
+		name: "LOOKS_PER_TASK".into()
 	});
 
-	let turned = rows(&[("librarian.looks_per_sweep", json!(7))]);
-	let (v, from) = resolve_from("librarian.looks_per_sweep", &turned, installed);
+	let turned = rows(&[("kurji.looks_per_task", json!(7))]);
+	let (v, from) = resolve_from("kurji.looks_per_task", &turned, installed);
 	assert_eq!(v, json!(7), "the phone wins");
 	assert_eq!(from, Origin::Set);
 
 	// Back to default drops the row — and the installer's value is what is
 	// left, not the number that happened to be in force this morning.
-	let (v, from) = resolve_from("librarian.looks_per_sweep", &BTreeMap::new(), installed);
+	let (v, from) = resolve_from("kurji.looks_per_task", &BTreeMap::new(), installed);
 	assert_eq!(v, json!(12));
 	assert_eq!(from, Origin::Env {
-		name: "LOOK_BUDGET".into()
+		name: "LOOKS_PER_TASK".into()
 	});
 }
 
@@ -56,25 +56,25 @@ fn the_phone_wins_over_the_installer_and_the_installer_over_the_default() {
 #[test]
 fn the_env_spellings_are_tried_in_order() {
 	let both = |key: &str| match key {
-		"LANLI_LOOK_BUDGET" => Some("11".to_owned()),
-		"LOOK_BUDGET" => Some("12".to_owned()),
+		"KURJI_LOOKS_PER_TASK" => Some("11".to_owned()),
+		"LOOKS_PER_TASK" => Some("12".to_owned()),
 		_ => None,
 	};
-	let (v, from) = resolve_from("librarian.looks_per_sweep", &BTreeMap::new(), both);
+	let (v, from) = resolve_from("kurji.looks_per_task", &BTreeMap::new(), both);
 	assert_eq!(v, json!(11));
 	assert_eq!(from, Origin::Env {
-		name: "LANLI_LOOK_BUDGET".into()
+		name: "KURJI_LOOKS_PER_TASK".into()
 	});
 
 	// …and an empty one is not an answer: an installer that exported the
 	// variable and left it blank has said nothing.
 	let blank = |key: &str| match key {
-		"LANLI_LOOK_BUDGET" => Some(String::new()),
-		"LOOK_BUDGET" => Some("12".to_owned()),
+		"KURJI_LOOKS_PER_TASK" => Some(String::new()),
+		"LOOKS_PER_TASK" => Some("12".to_owned()),
 		_ => None,
 	};
 	assert_eq!(
-		resolve_from("librarian.looks_per_sweep", &BTreeMap::new(), blank).0,
+		resolve_from("kurji.looks_per_task", &BTreeMap::new(), blank).0,
 		json!(12)
 	);
 }

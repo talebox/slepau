@@ -106,7 +106,9 @@ instead of the `<img>`s the DOM happened to hold). From the repo root:
     node web/e2e/pixels/shoot.mjs
 
 It builds `web/dist`, raises its own `stack up --services auth,chunk,kurji`
-on the stack lane's ports and takes it down even when the run fails, logs in as
+(the librarian is a kurji task now, `docs/lanli.md`: `/kurji/librarian`,
+`/kurji/members`) on the stack lane's ports and takes it down even when the run
+fails, logs in as
 the lane's seeded user, seeds the room through kurji's upload door
 (`web/e2e/pixels/seed.mjs` — twelve small generated PNG/text records, nothing
 committed, nothing written to a database or spine), and writes, per checkpoint
@@ -133,6 +135,48 @@ it), `voice_is_a_control` (the composer's voice is a `<select>`),
 `answer_inside` (the answer stays inside the column that holds it) and
 `no_overflow` (the document never scrolls sideways) — the failures are
 collected and thrown once, so a red run still has every picture of that size.
+
+**What lane 3 still owes**, in the order it lands: layout-fact assertions that
+fail the run (element visible, bounding boxes don't intersect, the machine's
+`--flow kurji-zoom` is the lane's first **gesture** walk: one 3200×2000 picture
+landed through kurji's upload door (once per run), and then kurji's lightbox
+(`web/apps/kurji/Details.svelte`, over `zoom.js`'s pure view maths) opened the
+way a person opens it — by clicking the record's own cell in the library, since
+`GET /app/kurji/v/<id>` renders the room *on* that view and never the lightbox
+— and driven with the platform's own events: a real `ctrl+wheel` (the road a
+Mac's or a Windows precision touchpad's two-finger pinch arrives on), a plain
+wheel and a wheel of `deltaY: +4000` that must come back to *exactly* fit, a
+real two-finger pinch through `Input.dispatchTouchEvent` (touch emulation is
+already on at the phone size; the desk size turns it on for that step and says
+so in the log), a real one-pointer drag put down 40px inside the surface's
+edge and driven 100px *past* it — the stage's right edge into the inspector's
+column at a desk, its foot into the sheet's peek on a phone — where the view
+must follow the whole drag, which is `setPointerCapture`'s grip proven rather
+than asserted (a lost pointer stalls at the edge; this step caught the
+engine's own native image drag eating the road, a real bug, on its first run),
+the keys with nothing clicked first (`0` is fit, `ArrowRight`
+pans a zoomed picture instead of walking the album, and the double tap / double
+click is fit ↔ the ceiling). At every zooming checkpoint one assertion runs:
+the picture is zoomed at all, the ceiling `zoom.js` computes — its 1:1, or
+`MAX_SCALE` where the fit already enlarges the picture — was never broken, the
+view landed where the gesture asked it to, or on the ceiling where the
+geometry capped it (a `×1.231` notch must land on `×1.231`; a `×6` pinch past a
+`×2.529` stage must land on `×2.529`), and the *painted* picture's own box (the
+contain-fit `viewer.js::off_picture` reads, the width and height a person sees)
+grew by exactly what the transform's scale says. The ceiling is computed at
+every step from the stage's box and the natural size the page *landed* — never
+from the upload, because the door's rung answers vary (a stand-in original
+under a rung's descriptor reports a quite different natural size from the
+artifact's, and so does a legacy artifact answering the ask) and the ceiling
+moves with them. Its **red proof** is that same
+function run against the un-zoomed page, where it must throw; a run where it
+does not fails by name, because every green line above it would be vacuous.
+Checkpoints per size — `fit`, `ctrl-wheel`, `wheel-back`, `wheel`, `pan`,
+`pinch`, `pinch-ceiling`, `keys-fit`, `keys-ceiling`, `keys-pan` — land as
+`.tmp/pixels/kurji-zoom/<checkpoint>-<w>x<h>.png` beside the run's
+`measurements.json`, which carries each step's scale, pan, painted box, the
+landed natural size and its URL, and the ceiling the app's own maths
+computed.
 
 **What lane 3 still owes**, in the order it lands: layout-fact assertions that
 fail the run (element visible, bounding boxes don't intersect, the machine's

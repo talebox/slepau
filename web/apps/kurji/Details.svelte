@@ -30,6 +30,20 @@
 	import { editing_id$, db, actions, view_list$ } from "./store"
 	import { Walker, off_picture } from "./viewer"
 	import { lanli, paced } from "./lanli"
+	import {
+		DOUBLE_MS,
+		FIT,
+		TAP_SLOP,
+		clamp_view,
+		key_view,
+		pan_view,
+		pinch_at,
+		same,
+		spread,
+		toggle_view,
+		wheel_view,
+		zoom_at,
+	} from "./zoom"
 
 	/**
 	 * **The berth this surface names** (`@comps/Takeover`, `docs/ui/chrome.md`):
@@ -127,6 +141,10 @@
 		// The transform is the inspector's; a walk starts clean
 		query = ""
 		pending = false
+		// …and so does the zoom: the view belongs to the picture on the stage,
+		// and the next one arrives at fit
+		zoom = FIT
+		let_go()
 		walker.walk(id)
 	}
 	function on_land(e) {
@@ -179,6 +197,15 @@
 	 * document's cover is a button of its own (`Media.svelte`).
 	 */
 	function on_stage(e) {
+		// A click that follows a gesture is the gesture's own — a pan, a pinch, a
+		// double tap — and never a press on the frame. A click on anything else
+		// (the walk arrows, the bar) is still that control's own: the swallow is
+		// consumed here either way, so a stale one can never eat a real press.
+		if (swallow) {
+			const on_picture = !!e.target.closest?.(".stage-media")
+			swallow = false
+			if (on_picture) return
+		}
 		if (e.target === e.currentTarget) return close()
 		if (!(e.target instanceof HTMLImageElement)) return
 		const box = e.target.getBoundingClientRect()
@@ -191,9 +218,22 @@
 			e.stopPropagation()
 			return
 		}
-		// Arrows keep their meaning inside a field or a player's controls
+		// Arrows keep their meaning inside a field or a player's controls — and
+		// a field is where a `+`, a `-` and a `0` are being *typed*
 		const tag = document.activeElement?.tagName
 		if (tag === "INPUT" || tag === "TEXTAREA" || tag === "VIDEO" || tag === "AUDIO") return
+		// The picture takes a key before the walk does: `+`/`-` step, `0` is
+		// fit, and an arrow *pans* a picture that is zoomed in. A key that
+		// changes nothing is not claimed, so ←/→ at fit still turn the page.
+		if (surface && can_zoom()) {
+			const next = key_view(zoom, box_of(), natural_of(), e.key)
+			if (next && !same(next, zoom)) {
+				zoom = next
+				e.preventDefault()
+				e.stopPropagation()
+				return
+			}
+		}
 		if (!can_walk) return
 		if (e.key === "ArrowLeft") go(-1)
 		else if (e.key === "ArrowRight") go(1)
@@ -213,13 +253,227 @@
 	function on_touch_end(e) {
 		const from = touch
 		touch = undefined
-		if (!from || !can_walk) return
+		// Zoomed in, a finger drag is a pan (the pointer road below), so it is
+		// not a walk: the two gestures would otherwise both answer one drag
+		if (!from || !can_walk || zoom.scale > 1) return
 		const t = e.changedTouches[0]
 		const dx = t.clientX - from.x
 		const dy = t.clientY - from.y
 		if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return
 		go(dx < 0 ? 1 : -1)
 	}
+
+	// ── the zoom ──────────────────────────────────────────────────────────
+	// One state, owned here, with all of its arithmetic in `zoom.js`: a view
+	// is `{scale, x, y}` where `scale: 1` is *fit* — the contain-fit
+	// `off_picture` reads — and `x`/`y` is the picture's centre offset from
+	// the stage's own centre in screen pixels. The element's whole transform is
+	// therefore `translate(x, y) scale(scale)` about its middle, and every road
+	// below (a point's zoom, a pinch, a wheel, a double tap, a key) is one call
+	// into the module. Nothing else in this file knows the maths.
+	let zoom = FIT
+	/** The box the picture is painted into — the surface every gesture is
+	 *  anchored on and clamped to (`box_of`, a `getBoundingClientRect`) */
+	let surface
+	const box_of = () => surface?.getBoundingClientRect()
+	const natural_of = () => {
+		const im = surface?.querySelector("img")
+		return [im?.naturalWidth ?? 0, im?.naturalHeight ?? 0]
+	}
+	/** Only a *picture* zooms: a player's controls and a reader's cover belong
+	 *  to their own hands, and a record whose bytes have not landed has no
+	 *  geometry to zoom into at all. */
+	const can_zoom = () => {
+		const [w, h] = natural_of()
+		return !!(w && h)
+	}
+	const r3 = (n) => Math.round(n * 1000) / 1000
+	const set_zoom = (next) => {
+		if (next && !same(next, zoom)) zoom = next
+	}
+	$: zoom_style =
+		zoom.scale === 1 && zoom.x === 0 && zoom.y === 0
+			? undefined
+			: `transform: translate(${r3(zoom.x)}px, ${r3(zoom.y)}px) scale(${r3(zoom.scale)})`
+
+	// **The pointers on the surface, and the two gestures they make.** One
+	// pointer pans (`drag` remembers where it was let in and in which view),
+	// two pinch (`pinch` remembers where the fingers were at the last frame —
+	// the ratio is this frame's distance over that one's). The grip is
+	// `setPointerCapture`, so a drag that leaves the surface keeps its pointer
+	// instead of dropping it at the edge; `pointercancel`/`lostpointercapture`
+	// end the gesture cleanly rather than leaving one stuck to the next lift.
+	let pointers = new Map()
+	let drag
+	let pinch
+	/** This gesture has *done* something — it is not a tap */
+	let pulled = false
+	/** The click that follows a gesture is the gesture's own: `on_stage` reads
+	 *  this before it decides the frame was clicked to close */
+	let swallow = false
+	/** The last tap, for the double tap (`zoom.js`'s `DOUBLE_MS`) */
+	let tap
+	const fingers = () => spread(...[...pointers.values()])
+	const let_go = () => {
+		pointers.clear()
+		drag = pinch = tap = undefined
+		pulled = swallow = false
+	}
+
+	function on_pointer_down(e) {
+		// A right-click is a context menu's, and a control inside the picture
+		// keeps its own hand (a player's bar, a document's cover button)
+		if (e.pointerType === "mouse" && e.button !== 0) return
+		if (e.target.closest?.("button, a, input, select, textarea, video, audio")) return
+		if (!can_zoom()) return
+		swallow = false
+		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+		try {
+			surface.setPointerCapture(e.pointerId)
+		} catch {}
+		if (pointers.size === 1) {
+			pulled = false
+			drag = { view: zoom, x: e.clientX, y: e.clientY }
+			pinch = undefined
+		} else if (pointers.size === 2) {
+			// The second finger: this is a pinch from here, and its first
+			// frame is where the two of them are now
+			pinch = fingers()
+			drag = undefined
+		}
+	}
+
+	function on_pointer_move(e) {
+		if (!pointers.has(e.pointerId)) return
+		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+		const box = box_of()
+		const natural = natural_of()
+		if (pointers.size > 1) {
+			const now = fingers()
+			if (!pinch) return void (pinch = now)
+			set_zoom(pinch_at(zoom, box, natural, pinch, now))
+			pinch = now
+			pulled = true
+			swallow = true
+			e.preventDefault()
+			return
+		}
+		if (!drag) return
+		const far = Math.hypot(e.clientX - drag.x, e.clientY - drag.y)
+		// A hand that has not wandered is still a tap, and a tap is a double
+		// tap's first half — the pan starts only once it means it
+		if (far <= TAP_SLOP && !pulled) return
+		pulled = true
+		swallow = true
+		e.preventDefault()
+		set_zoom(pan_view(drag.view, box, natural, e.clientX - drag.x, e.clientY - drag.y))
+	}
+
+	/** This pointer is gone — a lift, a `pointercancel`, a lost grip. The
+	 *  gesture ends, or the finger left keeps its grip as a pan from here. */
+	function drop_pointer(id) {
+		pointers.delete(id)
+		if (!pointers.size) {
+			drag = pinch = undefined
+			return pulled
+		}
+		pinch = undefined
+		const [only] = pointers.keys()
+		const p = pointers.get(only)
+		drag = { view: zoom, x: p.x, y: p.y }
+		return true
+	}
+
+	function on_pointer_up(e) {
+		if (!pointers.has(e.pointerId)) return
+		const gesture = drop_pointer(e.pointerId)
+		if (gesture) return void (swallow = true)
+		if (!swallow) on_tap(e)
+	}
+
+	/** A cancelled gesture is never a press: it ends, and the click the engine
+	 *  may still send behind it is swallowed. */
+	function on_pointer_cancel(e) {
+		if (!pointers.has(e.pointerId)) return
+		if (drop_pointer(e.pointerId)) swallow = true
+	}
+
+	/** Two taps in the same place: fit ↔ the ceiling, anchored where the finger
+	 *  went down (`zoom.js`). Two *clicks* are the same two taps — a mouse's
+	 *  double-click and a thumb's double-tap are one road, judged by timing. */
+	function on_tap(e) {
+		const at = { x: e.clientX, y: e.clientY }
+		const now = e.timeStamp || Date.now()
+		const near = tap && now - tap.t <= DOUBLE_MS && Math.hypot(at.x - tap.x, at.y - tap.y) <= 2 * TAP_SLOP
+		if (!near) {
+			tap = { ...at, t: now }
+			return
+		}
+		tap = undefined
+		// The toggle moves the picture under the point: the click that follows
+		// belongs to the double tap, never to the frame
+		swallow = true
+		set_zoom(toggle_view(zoom, box_of(), natural_of(), at))
+	}
+
+	/** **The wheel.** Non-passive, so the page never scrolls under a zoom, and
+	 *  `preventDefault` is what makes that true. A plain wheel is a notch at a
+	 *  time; a trackpad's own pinch arrives here as `ctrlKey: true` on a Mac or
+	 *  a Windows precision touchpad and is finer (`zoom.js`). */
+	function on_wheel(e) {
+		if (!can_zoom()) return
+		e.preventDefault()
+		set_zoom(wheel_view(zoom, box_of(), natural_of(), e))
+	}
+
+	/** **The belt to `touch-action`'s braces.** iOS Safari (and engines older
+	 *  than `touch-action`) will take a two-finger gesture for the *page* — its
+	 *  own pinch zoom — unless a `touchmove` says otherwise, and a listener
+	 *  that must say so has to be registered **non-passive** to be allowed to.
+	 *  One finger only matters once the picture is zoomed in, where the drag
+	 *  is the pan and not the lightbox's scroll. */
+	function on_touch_move(e) {
+		if (e.touches.length > 1 || zoom.scale > 1) e.preventDefault()
+	}
+
+	onMount(() => {
+		// A stage that changes size under a zoom — a window dragged, a phone
+		// turned, the lightbox closing — re-clamps: `zoom.js` decides what is
+		// legal, and a resize is one more road into a view nobody proposed.
+		const on_resize = () => set_zoom(clamp_view(zoom, box_of(), natural_of()))
+		addEventListener("resize", on_resize)
+		return () => removeEventListener("resize", on_resize)
+	})
+
+	onMount(() => {
+		// **Safari desktop's own pinch**: `gesturestart`/`gesturechange`/
+		// `gestureend`, non-standard and fired by no other engine (some
+		// trackpads speak these and never a `ctrl+wheel`). Feature-detected, so
+		// a browser that does not know them pays nothing and a handler that
+		// never fires reads as no handler. `gesturechange`'s `scale` is
+		// cumulative from the gesture's start, so the view it multiplies is the
+		// one saved at `gesturestart`.
+		if (!("ongesturestart" in globalThis)) return
+		let from
+		const start = (e) => {
+			if (!can_zoom()) return
+			from = { view: zoom, x: e.clientX, y: e.clientY }
+		}
+		const change = (e) => {
+			if (!from) return
+			e.preventDefault()
+			set_zoom(zoom_at(from.view, box_of(), natural_of(), { x: e.clientX, y: e.clientY }, e.scale))
+		}
+		const end = () => (from = undefined)
+		addEventListener("gesturestart", start)
+		addEventListener("gesturechange", change)
+		addEventListener("gestureend", end)
+		return () => {
+			removeEventListener("gesturestart", start)
+			removeEventListener("gesturechange", change)
+			removeEventListener("gestureend", end)
+		}
+	})
 
 	// The name is typed in place. The input isn't bound: while you type, it
 	// is the truth — the debounced patch's own reply would otherwise snap the
@@ -257,21 +511,37 @@
 			on:touchend={on_touch_end}
 			on:touchcancel={() => (touch = undefined)}
 		>
-			<div class="stage-media">
-				<!-- Scrub previews only here: minting a storyboard sheet is a
-				     transform, so it needs an account — the owner builds it by
-				     watching, exactly like a crop. `sizes` mirrors the layout
-				     (the inspector takes 340px past 900px): it's what lets the
-				     browser take the 1000 rung off the stage's srcset when that's
-				     all this screen actually needs. -->
-				<Media
-					{media}
-					{query}
-					sizes="(min-width: 900px) calc(100vw - 340px), 100vw"
-					scrub
-					grid={kind === "unknown"}
-					on:land={on_land}
-				/>
+			<div
+				class="stage-media"
+				bind:this={surface}
+				on:pointerdown={on_pointer_down}
+				on:pointermove={on_pointer_move}
+				on:pointerup={on_pointer_up}
+				on:pointercancel={on_pointer_cancel}
+				on:lostpointercapture={on_pointer_cancel}
+				on:wheel|nonpassive={on_wheel}
+				on:touchmove|nonpassive={on_touch_move}
+			>
+				<!-- The picture's own layer: `zoom.js`'s view as one transform about
+				     the middle. The picture *and* whatever sits on it — the badges, a
+				     document's cover button — scale together, which is what an eye
+				     expects of a frame looked at closely. -->
+				<div class="zoom" style={zoom_style}>
+					<!-- Scrub previews only here: minting a storyboard sheet is a
+					     transform, so it needs an account — the owner builds it by
+					     watching, exactly like a crop. `sizes` mirrors the layout
+					     (the inspector takes 340px past 900px): it's what lets the
+					     browser take the 1000 rung off the stage's srcset when that's
+					     all this screen actually needs. -->
+					<Media
+						{media}
+						{query}
+						sizes="(min-width: 900px) calc(100vw - 340px), 100vw"
+						scrub
+						grid={kind === "unknown"}
+						on:land={on_land}
+					/>
+				</div>
 			</div>
 			{#if can_walk}
 				<button class="walk prev" title="Previous (←)" disabled={idx <= 0} on:click={() => go(-1)}>
@@ -373,6 +643,24 @@
 		/* The stage is black; a placeholder here keys off that, not the page */
 		--place-bg: #000;
 		--place-fg: #9a9a9a;
+		/* **The gesture surface.** `touch-action: none` is what keeps a phone's
+		   own browser from taking the gesture for itself — iOS Safari's page
+		   zoom, Chrome's double-tap zoom — and what lets the pointer road below
+		   see moves instead of a `pointercancel` at the first drag. It is the
+		   whole surface on purpose: a finger on the picture is a finger on the
+		   picture. The lightbox's own scroll (the inspector sheet riding up
+		   over it on a phone) is still reached from the sheet's `--peek`
+		   beneath, which is not this element. */
+		touch-action: none;
+	}
+	/* The picture's own layer: `zoom.js`'s view as one transform about the
+	   middle — `translate` then `scale`, so the centre moves by exactly x/y
+	   screen pixels, which is the geometry the module's maths is written in. */
+	.zoom {
+		position: absolute;
+		inset: 0;
+		transform-origin: 50% 50%;
+		will-change: transform;
 	}
 
 	/* Under: the room scrolls, the stage sticks, the sheet after it rides

@@ -57,10 +57,28 @@ speech, and the window only when there is not. Two consequences:
 per minute end to end** on the long probe above (4.27 s for 4.77 minutes,
 including a 13.7 MB upload and the 24 kHz → 16 kHz resample) — so an hour is
 somewhere under a minute, and the per-request overhead is what separates the two
-numbers rather than the decoding. **A long body is not a problem for this
-server**: the whole probe went in one request and came back whole. The pipeline
-has never actually run on that box, and the truncation we ship was never a cost
-decision: a listen asks for the
+numbers rather than the decoding. **A long body is not a problem**: the whole
+probe went in one request and came back whole.
+
+**The door is the house's own ASR (decided 2026-10-10).** The listen dials
+**`tiny-asr`** on the household's model server (`POST /v1/audio/transcriptions`,
+the row `models.hear` binds) rather than the whisper box above: it is
+implementing faster decoding and **cue-forced alignment**, so parity with those
+numbers is expected rather than hoped. Measured on the same 4.77-minute file:
+**20.7 s warm** (4.4 s per audio-minute, 24.0 s cold), answering `vtt`,
+`verbose_json`, `srt`, `json` and `text` — but its cues are the model's **28-second
+windows** (10 of them over the file), and `verbose_json` carries `duration` and
+`segments` with **no per-word timings**, so the sentence edges a caption and
+`around=<mm:ss>` want are exactly the alignment work to come. The whisper
+measurement stays what it is: the comparison, not the door.
+
+**Only the alignment changes how a cue is read.** Until it lands, a cue from
+this door is a window ("Part one: …" four sentences deep), so the row's head is
+built from the text and never from a cue's span, and `around=<mm:ss>` places its
+window by arithmetic rather than by trusting an edge.
+
+**The pipeline has never actually run on that box**, and the truncation we ship
+was never a cost decision: a listen asks for the
 first **60 seconds** (`slepau/lanli/src/hear.rs::EXCERPT_SECS`, spent at
 `slepau/kurji/src/derive/pass.rs`) and the row keeps at most **1500 characters**
 (`hear::TEXT_MAX`) in `Facts.heard` (`slepau/lanli/src/db/facts.rs`). A two-hour

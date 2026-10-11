@@ -1355,7 +1355,8 @@ try {
 	console.log(`[pixels] numbers: ${join(shot_dir, "measurements.json")}`)
 	console.log(
 		"[pixels] done — the pictures and the numbers are the deliverable; the flows " +
-			"that assert were asserted (tavla-chat's drop-middle)."
+			"that assert were asserted (tavla-chat's drop-middle and ledger, the album walk, " +
+			"and `--flow kurji-zoom`'s pinch, wheel, keys and its own red proof)."
 	)
 } catch (e) {
 	// **A red run is still a report.** The lanes' first assertions land in an

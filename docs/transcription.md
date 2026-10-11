@@ -34,22 +34,33 @@ call — so nothing has to choose, and per-word timings are free wherever a
 player wants them. They are not carried in the canonical: nothing consumes
 them, `vtt` alone already has the cues, and `verbose_json` stays the road back.
 
-## A cue is the server's window, not a sentence
+## A cue is the transcriber's, and silence lies
 
-The same probe, on a one-second **silence**, came back
-`00:00:00.000 --> 00:00:29.980` saying `" Thank you."`. Whisper invents words on
-silence and its segment end is the 30-second window, so a cue's boundary is the
-transcriber's own and not the speaker's. Two consequences:
+Two probes, and they disagree in the way that matters. On a one-second
+**silence**: `00:00:00.000 --> 00:00:29.980` saying `" Thank you."` — whisper
+invents words on silence and stamps them with the 30-second window. On **4.77
+minutes of real speech** (a synthesised utterance, 13.7 MB of 24 kHz mono, one
+request): **67 cues, sentence-sized** (`00:00:00.000 --> 00:00:04.500`, then
+`00:00:05.140 --> 00:00:10.100`), covering the file to `00:04:50.740` with no
+truncation, in **4.27 s** — so a cue is the speaker's sentence when there is
+speech, and the window only when there is not. Two consequences:
 
 - an **empty excerpt is *no words*** — `slepau/lanli/src/hear.rs::NOTHING_HEARD`
   — and never a refusal about the file; and
-- **`around=<mm:ss>` must not trust a cue boundary** to place a window.
+- **`around=<mm:ss>` finds its window by the cues**, which is what they are
+  for, but a cue that spans a whole 30-second window is the mark of transcribed
+  silence, and the row's head must not be built from one.
 
 ## What it costs — the measurement that reframed it
 
-**≈0.56 s of wall clock per minute of speech** (whisper large-v3-turbo, one RTX
-3080) — an hour is about 34 seconds. The pipeline has never actually run on that
-box, and the truncation we ship was never a cost decision: a listen asks for the
+**≈0.56 s of wall clock per minute of speech** on a short clip, and **≈0.90 s
+per minute end to end** on the long probe above (4.27 s for 4.77 minutes,
+including a 13.7 MB upload and the 24 kHz → 16 kHz resample) — so an hour is
+somewhere under a minute, and the per-request overhead is what separates the two
+numbers rather than the decoding. **A long body is not a problem for this
+server**: the whole probe went in one request and came back whole. The pipeline
+has never actually run on that box, and the truncation we ship was never a cost
+decision: a listen asks for the
 first **60 seconds** (`slepau/lanli/src/hear.rs::EXCERPT_SECS`, spent at
 `slepau/kurji/src/derive/pass.rs`) and the row keeps at most **1500 characters**
 (`hear::TEXT_MAX`) in `Facts.heard` (`slepau/lanli/src/db/facts.rs`). A two-hour

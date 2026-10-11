@@ -273,9 +273,11 @@
 	// into the module. Nothing else in this file knows the maths.
 	let zoom = FIT
 	/** The box the picture is painted into — the surface every gesture is
-	 *  anchored on and clamped to (`box_of`, a `getBoundingClientRect`) */
+	 *  anchored on and clamped to (`box_of`, a `getBoundingClientRect`). An
+	 *  empty one when there is no surface: every road into `zoom.js` is then a
+	 *  no-op (`clamp_view` answers fit) instead of a throw in an event handler. */
 	let surface
-	const box_of = () => surface?.getBoundingClientRect()
+	const box_of = () => surface?.getBoundingClientRect() ?? { x: 0, y: 0, width: 0, height: 0 }
 	const natural_of = () => {
 		const im = surface?.querySelector("img")
 		return [im?.naturalWidth ?? 0, im?.naturalHeight ?? 0]
@@ -460,7 +462,9 @@
 			from = { view: zoom, x: e.clientX, y: e.clientY }
 		}
 		const change = (e) => {
-			if (!from) return
+			// A gesture whose surface went away under it (the lightbox closed
+			// mid-pinch) has nothing to zoom: it ends rather than throwing
+			if (!from || !can_zoom()) return
 			e.preventDefault()
 			set_zoom(zoom_at(from.view, box_of(), natural_of(), { x: e.clientX, y: e.clientY }, e.scale))
 		}

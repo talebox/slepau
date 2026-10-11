@@ -766,6 +766,7 @@ pub async fn pass_once(
 		.await;
 	}
 	if let Some(hear) = &env.hear {
+		moved |= full_hear_pass(env, source, hear, client, db, &mut stats).await;
 		moved |= hear_pass(
 			env, source, hear, client, db, &nudged, &group_of, settle, &mut stats,
 		)
@@ -1563,12 +1564,23 @@ trait SpendKind {
 	/// The kind's own reading of a reply: parse it into a judgment, or say
 	/// why it wasn't one ([`look::parse_reply`], [`hear::parse_reply`]).
 	/// An `Err` is refused by name like any other.
-	fn land(model: &str, reply: Self::Reply, now: u64) -> Result<Judgment, String>;
+	fn land(model: &str, reply: &Self::Reply, now: u64) -> Result<Judgment, String>;
 	/// **The artifact a landed judgment keeps.** The listen's is the
 	/// transcript, a version of its recording (`docs/lanli_plan.md` §3):
-	/// the row keeps the head, this writes the words beside it. Default:
-	/// nothing — a look has no artifact of its own.
-	fn keep(_env: &PassEnv, _db: &DB, _b3: &B3, _judgment: &Judgment) {}
+	/// the row keeps the head, this writes the words beside it — canonical
+	/// VTT and its plain-text projection. It gets the reply it was landed
+	/// from, because the cues are not in the bounded head. It is handed the
+	/// **handle**, not a read guard: the module's rule is that no DB lock
+	/// lives across file I/O or a spine write, and landing an artifact is
+	/// both. Default: nothing — a look has no artifact of its own.
+	fn keep(
+		_env: &PassEnv,
+		_db: &LockedAtomic<DB>,
+		_b3: &B3,
+		_judgment: &Judgment,
+		_reply: &Self::Reply,
+	) {
+	}
 }
 
 /// The loop every budgeted spend runs: candidates in queue order, the
@@ -1667,13 +1679,10 @@ async fn spend_pass<K: SpendKind>(
 			Asked::Reply(reply) => {
 				dial.answered();
 				steadied(&key);
-				match K::land(&model, reply, now) {
+				match K::land(&model, &reply, now) {
 					Ok(judgment) => {
 						write_db(db).remember(key, judgment.clone());
-						{
-							let fact = read_db(db);
-							K::keep(env, &fact, &b3, &judgment);
-						}
+						K::keep(env, db, &b3, &judgment, &reply);
 						landed = true;
 					},
 					Err(reason) => meter.say(&reason),
@@ -1867,6 +1876,9 @@ impl SpendKind for LookSpend {
 					return Asked::Pass;
 				},
 				Fetch::Wrong => return Asked::Pass,
+				// `bytes` never renders, so this is unreachable — but the
+				// vocabulary is shared and exhaustiveness is the point.
+				Fetch::Failed(_) => return Asked::Pass,
 			};
 			meter.stats().blob_bytes += bytes.len() as u64;
 			let head =
@@ -1897,6 +1909,7 @@ impl SpendKind for LookSpend {
 				meter.say(look::TOO_BIG);
 				return Asked::Pass;
 			},
+			Fetch::Failed(_) => return Asked::Pass,
 		};
 		if !look::readable(&mime) {
 			// JPEG or PNG, the formats the model reads honestly — anything
@@ -1908,8 +1921,8 @@ impl SpendKind for LookSpend {
 		chat_asked(client, chat, &body, meter).await
 	}
 
-	fn land(model: &str, reply: Value, now: u64) -> Result<Judgment, String> {
-		let content = answer_text(&reply);
+	fn land(model: &str, reply: &Value, now: u64) -> Result<Judgment, String> {
+		let content = answer_text(reply);
 		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 		content
 			.ok_or("the reply had no content".to_string())
@@ -1957,7 +1970,7 @@ struct HearSpend;
 
 impl SpendKind for HearSpend {
 	type Snapshot = ();
-	type Reply = String;
+	type Reply = hear::Heard;
 	const KNOB: &'static str = models::HEAR;
 	const WHO: &'static str = "the transcriber";
 
@@ -1974,11 +1987,11 @@ impl SpendKind for HearSpend {
 	fn calls(stats: &PassStats) -> u64 { stats.hear_calls }
 	fn candidates(db: &DB) -> Vec<B3> { db.hear_candidates() }
 
-	fn snapshot(_db: &DB, b3: &B3) -> (B3, ()) { (hear::input_hash(b3), ()) }
+	fn snapshot(_db: &DB, b3: &B3) -> (B3, ()) { (hear::input_hash(b3, false), ()) }
 
 	fn cooldown(reason: &str) -> Option<u64> {
 		if hear::final_refusal(reason) {
-			// nothing to hear, no words in the minute, or past the excerpt
+			// nothing to hear, no words in the excerpt, or past the excerpt
 			// cap: held for good, so nothing asks again
 			None
 		} else {
@@ -2013,8 +2026,8 @@ impl SpendKind for HearSpend {
 		b3: &B3,
 		_snapshot: &(),
 		meter: &mut Meter<'_>,
-	) -> Asked<String> {
-		let bytes = match source.hear(b3, hear::EXCERPT_SECS).await {
+	) -> Asked<hear::Heard> {
+		let bytes = match source.hear(b3, 0, hear::EXCERPT_SECS).await {
 			Fetch::Got { bytes, .. } => bytes,
 			Fetch::Wrong => {
 				meter.say(hear::NO_SOUND);
@@ -2028,75 +2041,131 @@ impl SpendKind for HearSpend {
 				meter.say(hear::TOO_BIG);
 				return Asked::Pass;
 			},
+			// The box tried and the render failed: a cooling refusal that
+			// names it (ffmpeg's own sentence), asked again — never the
+			// final "nothing to hear", which would write the recording off.
+			Fetch::Failed(why) => {
+				warn!("The excerpt couldn't be made ({why}); it waits.");
+				meter.say(&why);
+				return Asked::Pass;
+			},
 		};
 		meter.stats().blob_bytes += bytes.len() as u64;
-
-		// The transcriber's own multipart: whisper.cpp and OpenAI's door
-		// read the same fields and answer the same `{text}`
-		let part = reqwest::multipart::Part::bytes(bytes)
-			.file_name(format!("{b3}.wav"))
-			.mime_str("audio/wav")
-			.expect("a fixed mime parses");
-		let mut form = reqwest::multipart::Form::new()
-			.part("file", part)
-			.text("response_format", "json");
-		if let Some(m) = &env.hear_model {
-			form = form.text("model", m.clone());
-		}
-		let mut req = client.post(door).multipart(form);
-		if let Some(k) = &env.hear_key {
-			req = req.bearer_auth(k);
-		}
 		meter.call();
-		let res = match req.send().await {
-			Err(err) => return Asked::Failed(ChatErr::Silence(why(&err))),
-			Ok(res) => res,
-		};
-		let status = res.status();
-		if !status.is_success() {
-			// It took the minute of sound and wouldn't have it: a named
+		let text = match post_hear(env, door, client, b3, bytes).await {
+			Ok(text) => text,
+			Err(Ear::Silence(why)) => return Asked::Failed(ChatErr::Silence(why)),
+			// It took the excerpt of sound and wouldn't have it: a named
 			// refusal on this content, and the listen carries on. The hear
 			// queue is as deterministic as the look's, so without this one
 			// bad file sits at its head and blocks all listening (R3).
-			return Asked::Failed(ChatErr::Status(door.into(), status));
-		}
-		let text = match body_within(res, REPLY_BYTES_MAX).await {
-			Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-			Err(BodyErr::TooBig) => {
-				// Words, not a stream: a minute of speech that arrives as
-				// megabytes is a door misbehaving, and it is about *this*
-				// answer, so it is named and cached like any other refusal
-				// — in its own sentence, and cooling off, never the
-				// excerpt cap's final one
+			Err(Ear::Status(url, status)) => return Asked::Failed(ChatErr::Status(url, status)),
+			Err(Ear::TooBig) => {
+				// Words, not a stream: an excerpt that arrives as megabytes of
+				// prose is a door misbehaving about *this* answer, so it is
+				// named and cached like any other refusal — in its own
+				// sentence, and cooling off, never the excerpt cap's final one
 				meter.say(hear::REPLY_TOO_BIG);
 				return Asked::Pass;
 			},
-			Err(BodyErr::Broke(why)) => {
+			Err(Ear::Broke(why)) => {
 				warn!("The transcriber's answer broke off ({why}); the rest waits.");
 				return Asked::Broke;
 			},
 		};
-		Asked::Reply(text)
+		// The door's own reading: a VTT body with cues, or the `{text}`
+		// shape a whisper.cpp `/inference` answers. A body that is neither
+		// is refused by name, never read as words.
+		match hear::parse_reply(&text) {
+			Ok(heard) => Asked::Reply(heard),
+			Err(reason) => {
+				meter.say(&reason);
+				Asked::Pass
+			},
+		}
 	}
 
-	fn land(model: &str, text: String, now: u64) -> Result<Judgment, String> {
-		hear::parse_reply(&text).map(|heard| hear::judgment_of(model, &heard, now))
+	fn land(model: &str, heard: &hear::Heard, now: u64) -> Result<Judgment, String> {
+		Ok(hear::judgment_of(model, heard, now))
 	}
 
-	/// The transcript: the words land as a version of the recording, beside
-	/// the head the row keeps. Empty words (a refusal) leave no artifact —
-	/// there is nothing to hear is not a transcript.
-	fn keep(env: &PassEnv, db: &DB, b3: &B3, judgment: &Judgment) {
+	/// The transcript and its plain-text projection land as versions of the
+	/// recording, beside the head the row keeps. Empty words (a refusal)
+	/// leave no artifact — there is nothing to hear is not a transcript.
+	fn keep(
+		env: &PassEnv,
+		db: &LockedAtomic<DB>,
+		b3: &B3,
+		judgment: &Judgment,
+		reply: &hear::Heard,
+	) {
 		let Some(text) = judgment.output.get("heard").and_then(Value::as_str) else {
 			return;
 		};
 		if text.is_empty() {
 			return;
 		}
-		let (Some(media), Some(id)) = (&env.media, recording_id(db, b3)) else {
+		// Read what is needed under a short guard, then drop it: landing an
+		// artifact is file I/O and a spine write, and neither belongs under
+		// the library's lock.
+		let id = {
+			let db = read_db(db);
+			recording_id(&db, b3)
+		};
+		let (Some(media), Some(id)) = (&env.media, id) else {
 			return;
 		};
-		land_artifact(media, id, transcript_key(), text.as_bytes(), "text/vtt");
+		land_listen(media, id, false, reply, 0, hear::EXCERPT_SECS, None);
+	}
+}
+
+/// One transcriber call, as the fields its door reads, answering the raw
+/// body. Shared by the excerpt's single call and every span of a whole
+/// listen — whisper.cpp's `/inference` and OpenAI's `/v1/audio/transcriptions`
+/// take the same multipart.
+enum Ear {
+	/// Nothing spoke: a refused connection, a timeout.
+	Silence(String),
+	/// It spoke, and this is its word on this request.
+	Status(String, reqwest::StatusCode),
+	/// The body was past [`REPLY_BYTES_MAX`].
+	TooBig,
+	/// The body broke off below the cap.
+	Broke(String),
+}
+
+async fn post_hear(
+	env: &PassEnv,
+	door: &str,
+	client: &reqwest::Client,
+	b3: &B3,
+	bytes: Vec<u8>,
+) -> Result<String, Ear> {
+	let part = reqwest::multipart::Part::bytes(bytes)
+		.file_name(format!("{b3}.wav"))
+		.mime_str("audio/wav")
+		.expect("a fixed mime parses");
+	// `vtt`, not `json`: the canonical artifact is WebVTT with cues, and
+	// the door in force answers it.
+	let mut form = reqwest::multipart::Form::new()
+		.part("file", part)
+		.text("response_format", "vtt");
+	if let Some(m) = &env.hear_model {
+		form = form.text("model", m.clone());
+	}
+	let mut req = client.post(door).multipart(form);
+	if let Some(k) = &env.hear_key {
+		req = req.bearer_auth(k);
+	}
+	let res = req.send().await.map_err(|err| Ear::Silence(why(&err)))?;
+	let status = res.status();
+	if !status.is_success() {
+		return Err(Ear::Status(door.into(), status));
+	}
+	match body_within(res, REPLY_BYTES_MAX).await {
+		Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+		Err(BodyErr::TooBig) => Err(Ear::TooBig),
+		Err(BodyErr::Broke(why)) => Err(Ear::Broke(why)),
 	}
 }
 
@@ -2106,9 +2175,21 @@ impl SpendKind for HearSpend {
 /// keeps the head ([`lanli::db::Facts::heard`]), and the words live in
 /// the cache behind a key that names the **capability and its contract**
 /// — never a `models.*` row, which is a mutable binding, and one that can
-/// be empty. Deleting the recording takes the words with it, and the
+/// be empty. The contract says **which listen** it is ([`hear::version_of`]),
+/// so the automatic ten-minute excerpt is never read as the whole
+/// recording. Deleting the recording takes the words with it, and the
 /// transcript counts against the cache budget like any other version.
-fn transcript_key() -> VersionString { VersionString::derived("hear", hear::HEAR_VERSION) }
+pub(crate) fn transcript_key(full: bool) -> VersionString {
+	VersionString::derived("hear", &hear::version_of(full))
+}
+
+/// The **plain-text projection** of a transcript: a version whose key
+/// **inherits the base's contract** (`docs/transcription.md`), so it
+/// carries no capability of its own and never parses as a media version.
+/// Built once, off the read path — a read never re-projects.
+fn text_key(full: bool) -> VersionString {
+	VersionString::derived("hear-text", &hear::version_of(full))
+}
 
 /// The built-in embedder's artifact, keyed by **the embedded model's own
 /// identity** (`smuni::embed::IDENTITY`) plus the recipe's version, which
@@ -2141,6 +2222,7 @@ fn land_artifact(
 	key: VersionString,
 	bytes: &[u8],
 	mime: &str,
+	spans: Option<(u32, bool)>,
 ) {
 	let path = VersionReference::from((id, key.clone())).path_out();
 	if let Some(parent) = path.parent()
@@ -2163,9 +2245,18 @@ fn land_artifact(
 		std::fs::remove_file(&part).ok();
 		return;
 	}
-	let evicted = media
-		.rlock()
-		.record_derived(id, key, bytes.len() as u64, mime);
+	let evicted = match spans {
+		Some((spans, complete)) => media.rlock().record_hear_span(
+			id,
+			key,
+			bytes.len() as u64,
+			spans,
+			complete,
+		),
+		None => media
+			.rlock()
+			.record_derived(id, key, bytes.len() as u64, mime),
+	};
 	for gone in evicted {
 		std::fs::remove_file(gone).ok();
 	}
@@ -2177,12 +2268,162 @@ fn land_artifact(
 	}
 }
 
-/// Send unheard sound to the transcriber: kurji's first-minute WAV for
+/// The cues to land for one span: the door's own, placed at `offset_secs`
+/// — or, when the door gave none (a json `{text}` body), one cue standing
+/// over the span it answers for.
+fn placed(heard: &hear::Heard, offset_secs: u32, secs: u32) -> Vec<hear::Cue> {
+	let off = offset_secs as u64 * 1000;
+	if heard.cues.is_empty() {
+		vec![hear::Cue {
+			start_ms: off,
+			end_ms: off + secs as u64 * 1000,
+			text: heard.text.clone(),
+		}]
+	} else {
+		heard.cues.iter().map(|c| c.shifted(off)).collect()
+	}
+}
+
+/// The words of a run of cues, one line — what the row's own head is
+/// [`hear::head`]`ne` off, and what the recording's words are when the
+/// listen is whole.
+fn joined(cues: &[hear::Cue]) -> String {
+	cues
+		.iter()
+		.map(|c| c.text.as_str())
+		.collect::<Vec<_>>()
+		.join(" ")
+}
+
+/// **Land one listen**: the canonical WebVTT artifact and its plain-text
+/// projection, as versions of the recording. `spans` is `Some` only for a
+/// span-wise whole listen, where the row's own progress rides with the
+/// bytes ([`land_artifact`]).
+fn land_listen(
+	media: &LockedAtomic<crate::db::DB>,
+	id: MediaId,
+	full: bool,
+	heard: &hear::Heard,
+	offset_secs: u32,
+	secs: u32,
+	spans: Option<(u32, bool)>,
+) {
+	let cues = placed(heard, offset_secs, secs);
+	land_artifact(
+		media,
+		id,
+		transcript_key(full),
+		hear::vtt(&cues).as_bytes(),
+		"text/vtt",
+		spans,
+	);
+	land_artifact(
+		media,
+		id,
+		text_key(full),
+		hear::text_of(&cues).as_bytes(),
+		"text/plain",
+		None,
+	);
+}
+
+/// The cues already landed in a whole listen's artifact, read back so a
+/// resume appends instead of starting over. Empty when nothing landed yet.
+fn landed_cues(id: MediaId, key: &VersionString) -> Vec<hear::Cue> {
+	let path = VersionReference::from((id, key.clone())).path_out();
+	match std::fs::read_to_string(&path) {
+		Ok(body) => hear::parse_reply(&body).map(|h| h.cues).unwrap_or_default(),
+		Err(_) => Vec::new(),
+	}
+}
+
+/// **The whole recording, when a person asked for it.** A recording longer
+/// than one request's worth is walked in spans — one model call each,
+/// appended into one WebVTT artifact with running offsets. The **span
+/// count lives in the version row** ([`crate::db::DB::record_hear_span`]),
+/// so a failure at span 40 of 60 resumes at 40 instead of starting over:
+/// the artifact the row names holds the spans already paid for.
+///
+/// Runs **before** the excerpt's own pass, so a person's ask never waits at
+/// the back of the automatic queue. Any span failure ends this record's
+/// walk for the sweep and leaves its progress standing — the next sweep
+/// asks again from where it stopped. One span is one call against
+/// `kurji.hearings_per_task`.
+#[allow(clippy::too_many_arguments)]
+async fn full_hear_pass(
+	env: &PassEnv,
+	source: &dyn Media,
+	door: &str,
+	client: &reqwest::Client,
+	db: &LockedAtomic<DB>,
+	stats: &mut PassStats,
+) -> bool {
+	let Some(media) = &env.media else {
+		return false;
+	};
+	let key = transcript_key(true);
+	let requests = media.rlock().full_hear_requests(&key);
+	let model = env
+		.hear_model
+		.clone()
+		.unwrap_or_else(|| "transcriber".into());
+	let mut landed = false;
+	for req in requests {
+		if stats.hear_calls >= env.hear_budget {
+			break;
+		}
+		let Ok(b3) = B3::parse(&req.hash.hex()) else {
+			continue;
+		};
+		let total = req.duration.map(hear::span_count).unwrap_or(1);
+		let mut cues = landed_cues(req.id, &key);
+		let mut done = req.done.min(total);
+		while done < total && stats.hear_calls < env.hear_budget {
+			let offset = hear::span_offset(done);
+			let bytes = match source.hear(&b3, offset, hear::SPAN_SECS).await {
+				Fetch::Got { bytes, .. } => bytes,
+				// The excerpt isn't there: nothing about the sound, so the
+				// next sweep asks again from this span.
+				_ => break,
+			};
+			stats.blob_bytes += bytes.len() as u64;
+			stats.hear_calls += 1;
+			let heard = match post_hear(env, door, client, &b3, bytes).await {
+				Ok(text) => match hear::parse_reply(&text) {
+					Ok(heard) => heard,
+					Err(_) => break,
+				},
+				Err(_) => break,
+			};
+			cues.extend(placed(&heard, offset, hear::SPAN_SECS));
+			done += 1;
+			let complete = done >= total;
+			let whole = hear::Heard {
+				text: joined(&cues),
+				cues: cues.clone(),
+			};
+			land_listen(media, req.id, true, &whole, 0, 0, Some((done, complete)));
+			// The row's head widens with the listen — the same judgment the
+			// excerpt writes, under the whole recording's key.
+			write_db(db).remember(
+				hear::input_hash(&b3, true),
+				hear::judgment_of(&model, &whole, get_secs()),
+			);
+			landed = true;
+			if complete {
+				break;
+			}
+		}
+	}
+	landed && write_db(db).adopt_looks()
+}
+
+/// Send unheard sound to the transcriber: kurji's ten-minute WAV for
 /// anything with a soundtrack — the words out, cached by content hash
 /// forever. The order is the candidates' (nudged, spoken about, the
-/// gallery, the newest); a kind the door won't excerpt (415) and a minute
-/// with no words stand as refusals for good; an excerpt not there yet
-/// (404) or a reply that isn't the shape cools off and is asked again.
+/// gallery, the newest); a kind the door won't excerpt (415) and an
+/// excerpt with no words stand as refusals for good; an excerpt not there
+/// yet (404) or a reply that isn't the shape cools off and is asked again.
 /// Never sits on the DB lock across a call.
 #[allow(clippy::too_many_arguments)]
 async fn hear_pass(
@@ -2283,7 +2524,7 @@ async fn lease_pass(
 		}
 		let bytes = match res {
 			Fetch::Got { bytes, .. } => bytes,
-			Fetch::Missing | Fetch::Wrong => {
+			Fetch::Missing | Fetch::Wrong | Fetch::Failed(_) => {
 				cool(db);
 				continue;
 			},
@@ -2379,6 +2620,7 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 				embed_key(),
 				&smuni::vectors::encode(&vector),
 				"application/octet-stream",
+				None,
 			);
 		}
 		stats.vectored += 1;
@@ -2991,6 +3233,31 @@ mod tests {
 		);
 	}
 
+	/// **A listen's keys say which listen and which shape.** The automatic
+	/// excerpt and the whole recording are two artifacts under two keys, and
+	/// the projection inherits the base's contract. The v2 bump is the
+	/// contract change: an old `lanli-hear-v1` key is not this one, so a
+	/// 60-second artifact is re-asked rather than read as a ten-minute one.
+	#[test]
+	fn a_listens_keys_say_which_listen_and_which_shape() {
+		assert_eq!(transcript_key(false).to_string(), "@hear:lanli-hear-v2");
+		assert_eq!(transcript_key(true).to_string(), "@hear:lanli-hear-v2:full");
+		assert_eq!(text_key(false).to_string(), "@hear-text:lanli-hear-v2");
+		assert_eq!(text_key(true).to_string(), "@hear-text:lanli-hear-v2:full");
+		assert_ne!(transcript_key(false), transcript_key(true));
+		assert_ne!(
+			transcript_key(false),
+			VersionString::derived("hear", "lanli-hear-v1"),
+			"the ten-minute contract is not the one-minute one"
+		);
+		// The excerpt WAV's key names the renderer's own recipe.
+		assert!(
+			VersionString::derived("hear", &format!("excerpt:{}:0:600", hear::EXCERPT_VERSION))
+				.to_string()
+				.contains(hear::EXCERPT_VERSION)
+		);
+	}
+
 	/// The count above the spend table is about *this input*, and only
 	/// while it keeps failing. Two bad passes with a good answer between
 	/// them are two bad moments, so the third failure is still owed the
@@ -3401,6 +3668,7 @@ mod tests {
 		fn hear<'a>(
 			&'a self,
 			b3: &'a B3,
+			_offset: u32,
 			_secs: u32,
 		) -> crate::derive::bytes::Fetching<'a> {
 			let hex = b3.to_string();
@@ -5461,7 +5729,7 @@ mod tests {
 			);
 			assert_eq!(db.get(&b_mute).unwrap().heard, "");
 			assert_eq!(
-				db.judgment(&hear::input_hash(&b_mute)).unwrap().refused(),
+				db.judgment(&hear::input_hash(&b_mute, false)).unwrap().refused(),
 				Some(hear::NO_SOUND)
 			);
 			assert_eq!(
@@ -5522,7 +5790,7 @@ mod tests {
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1));
 		assert_eq!(
 			db.rlock()
-				.judgment(&hear::input_hash(&b_hum))
+				.judgment(&hear::input_hash(&b_hum, false))
 				.unwrap()
 				.refused(),
 			Some(hear::NOTHING_HEARD)
@@ -5561,7 +5829,7 @@ mod tests {
 		assert_eq!((p.hear_calls, p.hear_refusals), (1, 1), "{p:?}");
 		let why = db
 			.rlock()
-			.judgment(&hear::input_hash(&b_talk))
+			.judgment(&hear::input_hash(&b_talk, false))
 			.unwrap()
 			.refused()
 			.map(str::to_string);
@@ -5624,7 +5892,7 @@ mod tests {
 		{
 			let db = db.rlock();
 			assert_eq!(
-				db.judgment(&hear::input_hash(&b_bad)).unwrap().refused(),
+				db.judgment(&hear::input_hash(&b_bad, false)).unwrap().refused(),
 				Some("the transcriber wouldn't take this one (400 Bad Request)"),
 			);
 			assert_eq!(db.get(&b_bad).unwrap().heard, "", "never made up");
@@ -5745,7 +6013,7 @@ mod tests {
 		{
 			let db = db.rlock();
 			assert_eq!(
-				db.judgment(&hear::input_hash(&b_stuck)).unwrap().refused(),
+				db.judgment(&hear::input_hash(&b_stuck, false)).unwrap().refused(),
 				Some("the transcriber kept failing on this one (500 Internal Server Error)"),
 				"named, and a person can read which status it kept saying"
 			);
@@ -6642,13 +6910,14 @@ mod tests {
 				7,
 			),
 		);
-		let heard_key = hear::input_hash(&content);
+		let heard_key = hear::input_hash(&content, false);
 		db.remember(
 			heard_key,
 			hear::judgment_of(
 				"ears-a",
 				&hear::Heard {
 					text: "may it please the court".into(),
+					cues: vec![],
 				},
 				7,
 			),

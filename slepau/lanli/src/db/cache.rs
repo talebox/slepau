@@ -188,11 +188,17 @@ impl DB {
 	/// The words a transcriber heard in this content, from the cache — under
 	/// the capability's own key, and only when the row is the one the
 	/// transcriber now in force wrote.
+	///
+	/// **The whole recording's words win over the excerpt's**: a person who
+	/// asked for a full listen wants the row's head to widen with it, and
+	/// the excerpt's own key still stands beneath.
 	pub fn heard_of(&self, b3: &B3) -> Option<String> {
-		self
-			.answer(models::HEAR, &hear::input_hash(b3))
-			.and_then(|j| j.heard())
-			.map(|h| h.text)
+		[true, false].into_iter().find_map(|full| {
+			self
+				.answer(models::HEAR, &hear::input_hash(b3, full))
+				.and_then(|j| j.heard())
+				.map(|h| h.text)
+		}) 
 	}
 
 	/// Fills a derivation's look and listen fields from the cache —
@@ -305,7 +311,7 @@ mod tests {
 		let hex = content.hex();
 		let keys = [
 			look::input_hash(&content),
-			hear::input_hash(&content),
+			hear::input_hash(&content, false),
 			judge::input_hash(&hex),
 		];
 		for (i, a) in keys.iter().enumerate() {
@@ -317,6 +323,11 @@ mod tests {
 		// same key — every time, in every process (the literal half of that
 		// claim is `smuni::judgment`'s own).
 		assert_eq!(look::input_hash(&content), look::input_hash(&content));
+		assert_ne!(
+			hear::input_hash(&content, false),
+			hear::input_hash(&content, true),
+			"an excerpt and a whole recording are two questions"
+		);
 	}
 
 	/// The capability → model map, one arm per knob. A read asks by the
@@ -394,7 +405,7 @@ mod tests {
 	fn a_refusal_is_guarded_like_an_answer_and_cools_like_a_refusal() {
 		let mut db = DB::default();
 		let content = b3("cd");
-		let key = hear::input_hash(&content);
+		let key = hear::input_hash(&content, false);
 		db.remember(key, judgment::refusal("ears-a", hear::NOTHING_HEARD, 100));
 
 		db.set_in_force(InForce {

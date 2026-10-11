@@ -36,6 +36,10 @@ pub enum Fetch {
 	/// This content has no such thing: no picture to make, nothing to
 	/// hear — the 415, and a refusal the kind's own contract names.
 	Wrong,
+	/// The box *tried* and the work failed — ffmpeg's own sentence. About
+	/// this try, not about the content: a cooling refusal that names it,
+	/// never the kind's final "nothing to hear".
+	Failed(String),
 }
 
 /// A boxed future, because [`Media`] is handed around as a trait object
@@ -51,9 +55,11 @@ pub trait Media: Send + Sync {
 	/// A picture the model can read — jpeg, or the png a tiny source
 	/// stands for itself as — bounded by `max` on its longest side.
 	fn thumb<'a>(&'a self, b3: &'a B3, max: u32) -> Fetching<'a>;
-	/// The first `secs` of what a recording sounds like, as 16 kHz mono
-	/// WAV.
-	fn hear<'a>(&'a self, b3: &'a B3, secs: u32) -> Fetching<'a>;
+	/// The `secs` seconds of what a recording sounds like starting at
+	/// `offset` seconds in, as 16 kHz mono WAV. The excerpt is
+	/// `offset = 0`; a span of a whole-recording listen is the same render,
+	/// further in.
+	fn hear<'a>(&'a self, b3: &'a B3, offset: u32, secs: u32) -> Fetching<'a>;
 }
 
 /// **The running box's own store** — the real [`Media`], and the only one
@@ -181,7 +187,7 @@ impl Media for Store {
 		})
 	}
 
-	fn hear<'a>(&'a self, b3: &'a B3, secs: u32) -> Fetching<'a> {
+	fn hear<'a>(&'a self, b3: &'a B3, offset: u32, secs: u32) -> Fetching<'a> {
 		Box::pin(async move {
 			let Some((media_id, kind, mime)) = self.record(b3) else {
 				return Fetch::Missing;
@@ -205,15 +211,25 @@ impl Media for Store {
 				log::debug!("Nothing to hear in {mime}.");
 				return Fetch::Wrong;
 			}
-			let secs = secs.clamp(1, 180);
+			let secs = secs.clamp(1, hear::EXCERPT_SECS);
 			// **A derived artifact**, keyed like the transcript beside it:
 			// the excerpt is the listen's input, and it belongs to the
 			// recording the same way the words do. Before this it was a
 			// loose file at a version path — the boot sweep reaped it
 			// (nothing referenced it) and a record delete left it behind.
+			// A span names its own offset, so two spans of one recording
+			// are two excerpts. The key names the renderer's own recipe
+			// ([`hear::EXCERPT_VERSION`]): changing how an excerpt is
+			// rendered re-renders rather than serving the old bytes.
 			let _ref = VersionReference {
 				id: media_id,
-				version: VersionString::derived("hear", &format!("excerpt:{secs}")),
+				version: VersionString::derived(
+					"hear",
+					&format!(
+						"excerpt:{}:{offset}:{secs}",
+						hear::EXCERPT_VERSION
+					),
+				),
 			};
 			let path = _ref.path_out();
 			if !path.exists() {
@@ -225,14 +241,27 @@ impl Media for Store {
 					let m = media.rlock();
 					m.original_path()
 				};
+				// A box whose first derive never landed an f16 row has no
+				// `cache/derived` yet, and ffmpeg cannot open its output:
+				// the folder is the listen's to make, not the row's.
+				if let Some(parent) = path.parent()
+					&& let Err(err) = std::fs::create_dir_all(parent)
+				{
+					return Fetch::Failed(format!(
+						"couldn't make the excerpt folder ({err})"
+					));
+				}
 				let (src, out) = (original, path.clone());
 				let rendered = tokio::task::spawn_blocking(move || {
-					crate::librarian::render_excerpt(&src, &out, secs)
+					crate::librarian::render_excerpt(&src, &out, offset, secs)
 				})
 				.await
 				.unwrap_or_else(|_| Err("the render didn't finish".into()));
-				if rendered.is_err() {
-					return Fetch::Wrong;
+				// A render failure is the box's, not the content's: say so,
+				// cool off, and ask again — never the final "nothing to
+				// hear", which would write a recording off for good.
+				if let Err(why) = rendered {
+					return Fetch::Failed(format!("couldn't render the excerpt ({why})"));
 				}
 			}
 			if let Ok(meta) = std::fs::metadata(&path) {

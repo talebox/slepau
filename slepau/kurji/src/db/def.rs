@@ -29,6 +29,16 @@ use super::{
 	views,
 };
 
+/// One recording a person asked to hear whole, as the media store knows it:
+/// the content hash the door fetches by, the duration the probe measured,
+/// and how many spans have already landed ([`DB::full_hear_requests`]).
+pub(crate) struct FullListen {
+	pub id: MediaId,
+	pub hash: super::meta::BlobHash,
+	pub duration: Option<f32>,
+	pub done: u32,
+}
+
 /// What a door says when the write it already decided on didn't reach the
 /// disk (the hardening plan's R7).
 ///
@@ -1800,6 +1810,84 @@ impl DB {
 		_type: &str,
 	) -> Vec<PathBuf> {
 		self.record_version(id, key, VersionInfo::derived(size, _type))
+	}
+
+	/// **A span of a whole-recording listen landed.** The artifact at
+	/// [`VersionReference::path_out`] is written whole by the caller; this
+	/// records how many spans of the recording it now holds, and whether the
+	/// walk reached the end. This number *is* the progress marker: a failure
+	/// at span 40 of 60 resumes here instead of starting over.
+	pub(crate) fn record_hear_span(
+		&self,
+		id: MediaId,
+		key: VersionString,
+		size: u64,
+		spans: u32,
+		complete: bool,
+	) -> Vec<PathBuf> {
+		self.record_version(
+			id,
+			key,
+			VersionInfo::hear_spans(size, "text/vtt", spans, complete),
+		)
+	}
+
+	/// **A person asked for the whole recording.** The durable mark is the
+	/// version row itself — `spans = 0`, not complete — created here if it
+	/// isn't there. Idempotent: an ask against a row already standing leaves
+	/// its progress alone. Answers whether the listen was already whole, so
+	/// the door can say "it is" rather than queue again.
+	pub(crate) fn request_full_listen(&self, id: MediaId, key: &VersionString) -> bool {
+		let Some(media) = self.get(id) else {
+			return false;
+		};
+		if let Some(row) = media.rlock().versions.get(key) {
+			return row.complete;
+		}
+		self.record_version(
+			id,
+			key.clone(),
+			VersionInfo::hear_spans(0, "text/vtt", 0, false),
+		);
+		false
+	}
+
+	/// **The recordings a whole listen is owed for**: rows under `key` that
+	/// are not yet complete, each with the content hash the door fetches by,
+	/// the duration the probe measured, and the spans already landed. Walked
+	/// in record order — the queue's weighting is the pass's, not this
+	/// walk's.
+	pub(crate) fn full_hear_requests(&self, key: &VersionString) -> Vec<FullListen> {
+		let mut out = Vec::new();
+		let _ = self.for_each_record(|media| {
+			let Some(row) = media.versions.get(key) else {
+				return;
+			};
+			if row.complete {
+				return;
+			}
+			let Some(hash) = media.meta.b3() else { return };
+			out.push(FullListen {
+				id: media.id,
+				hash,
+				duration: media.meta.probe.as_ref().and_then(|p| p.duration),
+				done: row.spans.unwrap_or(0),
+			});
+		});
+		out
+	}
+
+	/// One version's own metadata — the mime a serving door answers with,
+	/// and what the planner's resolve would hand back. `None` for a key the
+	/// record doesn't carry.
+	pub(crate) fn version_meta(
+		&self,
+		id: MediaId,
+		key: &VersionString,
+	) -> Option<super::meta::FileMeta> {
+		let media = self.get(id)?;
+		let media = media.rlock();
+		media.versions.get(key).map(|row| row.meta.clone())
 	}
 
 	/// The running conversion-byte total, moved by `added - freed`.

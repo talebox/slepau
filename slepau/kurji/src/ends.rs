@@ -43,7 +43,7 @@ use crate::db::{
 	meta::{BlobHash, Exif, FileMeta},
 	probe, taken,
 	task::Task,
-	version::{ReadResolved, Version, VersionReference},
+	version::{ReadResolved, Version, VersionReference, VersionString},
 	wait::{self, Unbuilt, Waited},
 };
 
@@ -1824,6 +1824,95 @@ pub async fn media_post(
 	);
 
 	Ok(Json(media))
+}
+
+/// `GET /{id}/artifact?key=` — **a derived artifact's own immutable URL**.
+///
+/// A derivation lands versions beside the record ([`crate::derive::pass`]):
+/// the canonical transcript's WebVTT, its plain-text projection, the
+/// embedder's row. This door serves any of them under the record's own id
+/// and the version key, with the **row's own content type** and a filename
+/// carrying the right extension — so a client downloads the `.vtt` or the
+/// `.txt`, and a projection is served by the same rule as any version.
+///
+/// The bytes never change under a key (the contract is in the key), so the
+/// answer is immutable. Owner-scoped, like every read of the record.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ArtifactQuery {
+	/// The version key, e.g. `@hear:lanli-hear-v2` or
+	/// `@hear-text:lanli-hear-v2:full`.
+	key: String,
+}
+
+pub async fn artifact(
+	Path(id): Path<MediaId>,
+	Query(query): Query<ArtifactQuery>,
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, (StatusCode, String)> {
+	logged_in(&user_claims, "read this file")?;
+	// The key's own grammar: a derived version's key is meant to be
+	// unparseable as a media version (`@<kind>:<of>`), so it is taken
+	// verbatim — and only one that *is* derived resolves here, because a
+	// conversion is the planner's business, not this door's. The path is a
+	// hash of the key ([`VersionReference::filename_out`]), so a key can
+	// never name a file outside the cache.
+	if !query.key.starts_with('@') {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"that isn't a derived artifact's key.".to_string(),
+		));
+	}
+	let key = VersionString(query.key.clone());
+	let (meta, name) = {
+		let db = db.rlock();
+		if !db.is_owner(id, &user_claims.user) {
+			return Err(crate::attic::nothing());
+		}
+		let name = db.get(id).map(|media| media.rlock().name.clone());
+		(db.version_meta(id, &key), name)
+	};
+	let Some(meta) = meta else {
+		return Err(crate::attic::nothing());
+	};
+	let path = VersionReference::from((id, key)).path_out();
+	let (file, size) = crate::attic::open_sized(&path, crate::attic::nothing).await?;
+	let mime = if meta._type.is_empty() {
+		"application/octet-stream".to_string()
+	} else {
+		meta._type.to_string()
+	};
+	let name = artifact_name(name.as_deref(), id, &mime);
+	let mut headers = HeaderMap::new();
+	headers.insert(
+		header::CONTENT_TYPE,
+		HeaderValue::from_str(&mime).unwrap_or_else(|_| {
+			HeaderValue::from_static("application/octet-stream")
+		}),
+	);
+	headers.insert(
+		header::CONTENT_DISPOSITION,
+		crate::attic::content_disposition(&name),
+	);
+	crate::attic::stream_blob(file, size, None, headers, None, |_| {}).await
+}
+
+/// The name a downloaded artifact wears: the record's own stem where it has
+/// one, with the extension the mime asks for — `.vtt` for a transcript,
+/// `.txt` for the projection.
+fn artifact_name(record: Option<&str>, id: MediaId, mime: &str) -> String {
+	let ext = match mime {
+		"text/vtt" => "vtt",
+		"text/plain" | "text/plain; charset=utf-8" => "txt",
+		_ => "bin",
+	};
+	let stem = record
+		.filter(|n| !n.is_empty())
+		.map(|n| n.rsplit_once('.').map_or(n, |(stem, _)| stem))
+		.map(str::to_string)
+		.unwrap_or_else(|| id.to_string());
+	format!("{stem}.{ext}")
 }
 
 pub async fn stats(

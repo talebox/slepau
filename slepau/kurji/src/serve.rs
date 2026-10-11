@@ -784,6 +784,12 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/{{id}}/refs"),
 			get(ends::media_refs).layer(short_timeout()),
 		)
+		// A derived artifact's own immutable URL (`docs/transcription.md`):
+		// the transcript's VTT, its text projection, by version key.
+		.route(
+			&format!("{prefix}/{{id}}/artifact"),
+			get(ends::artifact).layer(short_timeout()),
+		)
 		// Where a record's bytes sit in your machines' trees — the
 		// lightbox's provenance line. Owner-scoped inside, like the refs read.
 		.route(

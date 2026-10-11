@@ -115,21 +115,25 @@ pub(crate) fn thumb_key(kind: SourceKind, max: Option<u32>) -> Option<VersionStr
 	}
 }
 
-/// ffmpeg, from the top: `secs` seconds, mono, 16 kHz, 16-bit PCM in a
+/// ffmpeg, from `offset`: `secs` seconds, mono, 16 kHz, 16-bit PCM in a
 /// WAV — into a `.part` beside the target, renamed whole.
 ///
 /// The `/librarian/hear` door's own renderer, and now the pass's
 /// ([`crate::derive::bytes`]): the listen is the same excerpt whether a
-/// model asks through a door or from inside the box.
+/// model asks through a door or from inside the box, and a span of a long
+/// recording is the same render `offset` seconds further in.
 pub(crate) fn render_excerpt(
 	src: &std::path::Path,
 	out: &std::path::Path,
+	offset: u32,
 	secs: u32,
 ) -> Result<(), String> {
 	let part = out.with_extension("part");
 	let mut command = crate::db::tool::niced("ffmpeg");
 	command
-		.args(["-y", "-nostdin", "-v", "error", "-i"])
+		.args(["-y", "-nostdin", "-v", "error"])
+		// `-ss` before `-i`: a seek, not a decode-and-throw-away.
+		.args(["-ss", &offset.to_string(), "-i"])
 		.arg(src)
 		.args(["-t", &secs.to_string(), "-vn", "-ac", "1", "-ar", "16000"])
 		.args(["-c:a", "pcm_s16le", "-f", "wav"])

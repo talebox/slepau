@@ -397,7 +397,7 @@ library builds the request and parses the reply; the call itself is the loop's.
 | job | binding | why |
 |---|---|---|
 | looks and reads (per file) | `models.quick` — a small multimodal row, ~1 s a photo | many, cheap, cacheable forever: search capital |
-| listens (per file) | `models.hear` — a whisper.cpp server or an OpenAI-shaped row; the row's name rides the form and its key the bearer | many, cheap, cacheable forever |
+| listens (per file) | `models.hear` — a whisper.cpp server or an OpenAI-shaped row; the row's name rides the form and its key the bearer | many, cheap, cacheable forever; **ten minutes automatically, the whole recording on a person's ask** (`docs/transcription.md`) |
 | descriptions and the reader (per group, per sentence) | `models.judge` — the big row, ~20 s, one request at a time | few, and the whole context must fit in one head |
 | embeddings | **built into the binary** (`smuni::embed`, potion-base-8M at f16) — and `models.embed`'s own address for `/v1/embeddings` as an optional upgrade where a household serves one | tier 3, on every box |
 

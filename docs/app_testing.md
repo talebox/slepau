@@ -132,7 +132,13 @@ Mac's or a Windows precision touchpad's two-finger pinch arrives on), a plain
 wheel and a wheel of `deltaY: +4000` that must come back to *exactly* fit, a
 real two-finger pinch through `Input.dispatchTouchEvent` (touch emulation is
 already on at the phone size; the desk size turns it on for that step and says
-so in the log), the keys with nothing clicked first (`0` is fit, `ArrowRight`
+so in the log), a real one-pointer drag put down 40px inside the surface's
+edge and driven 100px *past* it — the stage's right edge into the inspector's
+column at a desk, its foot into the sheet's peek on a phone — where the view
+must follow the whole drag, which is `setPointerCapture`'s grip proven rather
+than asserted (a lost pointer stalls at the edge; this step caught the
+engine's own native image drag eating the road, a real bug, on its first run),
+the keys with nothing clicked first (`0` is fit, `ArrowRight`
 pans a zoomed picture instead of walking the album, and the double tap / double
 click is fit ↔ the ceiling). At every zooming checkpoint one assertion runs:
 the picture is zoomed at all, the ceiling `zoom.js` computes — its 1:1, or
@@ -149,8 +155,8 @@ artifact's, and so does a legacy artifact answering the ask) and the ceiling
 moves with them. Its **red proof** is that same
 function run against the un-zoomed page, where it must throw; a run where it
 does not fails by name, because every green line above it would be vacuous.
-Checkpoints per size — `fit`, `ctrl-wheel`, `wheel-back`, `wheel`, `pinch`,
-`pinch-ceiling`, `keys-fit`, `keys-ceiling`, `keys-pan` — land as
+Checkpoints per size — `fit`, `ctrl-wheel`, `wheel-back`, `wheel`, `pan`,
+`pinch`, `pinch-ceiling`, `keys-fit`, `keys-ceiling`, `keys-pan` — land as
 `.tmp/pixels/kurji-zoom/<checkpoint>-<w>x<h>.png` beside the run's
 `measurements.json`, which carries each step's scale, pan, painted box, the
 landed natural size and its URL, and the ceiling the app's own maths

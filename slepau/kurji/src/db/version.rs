@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fmt::Display, path::PathBuf, str::FromStr};
 
 use common::utils::DbError;
-use kurji::cache_folder;
+use kurji::{cache_folder, derived_folder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -455,6 +455,25 @@ impl Version {
 /// Encodes a version as a string.
 ///
 /// The encoding should be normalized so if two versions have the same data, they are the same.
+///
+/// # Derived artifacts
+///
+/// A record's versions are mostly *media conversions* — the planner's
+/// artifact space, keyed by the constraints a request named. Beside them
+/// a record may hold **derived artifacts**: a version whose input is
+/// another artifact of the record, produced by a capability rather than
+/// asked for by a client ([`VersionString::derived`]). The f16 vector
+/// row and a recording's transcript are the two.
+///
+/// A derived key is spelled `@<kind>:<of>`, and `of` **inherits the base
+/// artifact's own constraint** — the capability and its contract version,
+/// never a `models.*` row name (a mutable binding, and one that can be
+/// empty). A key is canonical, and nothing is served under a key that
+/// lies about what it holds: a later ask under a different capability is
+/// a different key, so it is never answered with the older one's words.
+/// The `@` prefix keeps the key out of the media planner's space:
+/// [`VersionString::to_version`] refuses it, `find_satisfying` skips it,
+/// and no HTTP request can name one — `plan` never sees a derived key.
 #[derive(Default, Serialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VersionString(pub String);
 // pub type VersionString = String;
@@ -475,7 +494,18 @@ impl VersionReference {
 	// The original's path is the *record's* to answer now, not the id's:
 	// blobs are content-addressed (`db::blobs`), so resolving it takes the
 	// media's full hash — see `Media::original_path`/`DB::original_path`.
-	pub fn path_out(&self) -> PathBuf { cache_folder().join(self.filename_out()) }
+	/// Where this version's file lives: a conversion under
+	/// [`cache_folder`], a **derived artifact** under [`derived_folder`] —
+	/// its own folder, so the conversion cache and the derived one are
+	/// swept, counted and removed by one rule but never confusable.
+	pub fn path_out(&self) -> PathBuf {
+		let folder = if self.version.is_derived() {
+			derived_folder()
+		} else {
+			cache_folder()
+		};
+		folder.join(self.filename_out())
+	}
 	/// Stable across compiler versions, so cache files survive upgrades
 	pub fn filename_out(&self) -> String {
 		hash_stable(format!("{}:{}", self.id, self.version).as_bytes()).to_quint()
@@ -571,6 +601,18 @@ impl From<&str> for VersionString {
 	fn from(value: &str) -> Self { Self::new(value).unwrap() }
 }
 impl VersionString {
+	/// A **derived artifact's** version key — see the type's own note.
+	///
+	/// `kind` names what the artifact is (`embed`, `hear`); `of` is the
+	/// constraint it inherits from its base — the capability and contract
+	/// version that produced it. Both are this code's own strings, and a
+	/// derived key never parses as a media [`Version`].
+	pub fn derived(kind: &str, of: &str) -> Self { Self(format!("@{kind}:{of}")) }
+
+	/// Is this a derived artifact's key, and so outside the media
+	/// planner's space? See the type's own note.
+	pub fn is_derived(&self) -> bool { self.0.starts_with('@') }
+
 	pub fn new(value: &str) -> Result<Self, DbError> {
 		// &str -> VersionString
 		let s = Self(value.into());
@@ -623,6 +665,13 @@ impl<'de> Deserialize<'de> for VersionString {
 		D: serde::Deserializer<'de>,
 	{
 		let raw = String::deserialize(deserializer)?;
+		// A derived artifact's key is *meant* to be unparseable as a
+		// media version — that is what keeps it out of the planner's
+		// space — so it loads verbatim without the warning a malformed
+		// conversion key earns.
+		if raw.starts_with('@') {
+			return Ok(Self(raw));
+		}
 		Ok(Self::new(&raw).unwrap_or_else(|e| {
 			log::warn!("Version key '{raw}' doesn't parse ({e:?}) — kept as written");
 			Self(raw)
@@ -635,6 +684,31 @@ mod test {
 	use serde_json::json;
 
 	use super::{Crop, Cut, Max, Ss, Version, VersionString};
+
+	/// A derived artifact's key names an artifact, not a media request:
+	/// it round-trips arbitrarily, refuses to parse as a [`Version`] (so
+	/// the planner's search skips it), and loads off a row verbatim rather
+	/// than earning the malformed-key warning.
+	#[test]
+	fn a_derived_key_is_outside_the_planners_space() {
+		let key = VersionString::derived("embed", "potion-base-8M-f16+r1");
+		assert_eq!(key.0, "@embed:potion-base-8M-f16+r1");
+		assert!(key.is_derived());
+		assert!(!VersionString::from("type=image/webp").is_derived());
+		assert!(key.to_version().is_err(), "never a media request");
+		// A base and its projection are different keys, so a later ask
+		// under another capability is never the older one's answer.
+		assert_ne!(key, VersionString::derived("embed", "other-model"));
+		assert_ne!(
+			VersionString::derived("hear", "lanli-hear-v1"),
+			VersionString::derived("embed", "lanli-hear-v1")
+		);
+		// It survives the spine's forgiving loader without a warning and
+		// without being rewritten.
+		let back: VersionString =
+			serde_json::from_str(&serde_json::to_string(&key).unwrap()).unwrap();
+		assert_eq!(back, key);
+	}
 
 	#[test]
 	fn version_string() {

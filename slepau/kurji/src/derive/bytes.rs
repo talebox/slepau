@@ -206,9 +206,14 @@ impl Media for Store {
 				return Fetch::Wrong;
 			}
 			let secs = secs.clamp(1, 180);
+			// **A derived artifact**, keyed like the transcript beside it:
+			// the excerpt is the listen's input, and it belongs to the
+			// recording the same way the words do. Before this it was a
+			// loose file at a version path — the boot sweep reaped it
+			// (nothing referenced it) and a record delete left it behind.
 			let _ref = VersionReference {
 				id: media_id,
-				version: VersionString(format!("hear={secs}")),
+				version: VersionString::derived("hear", &format!("excerpt:{secs}")),
 			};
 			let path = _ref.path_out();
 			if !path.exists() {
@@ -228,6 +233,16 @@ impl Media for Store {
 				.unwrap_or_else(|_| Err("the render didn't finish".into()));
 				if rendered.is_err() {
 					return Fetch::Wrong;
+				}
+			}
+			if let Ok(meta) = std::fs::metadata(&path) {
+				for gone in self.media.rlock().record_derived(
+					media_id,
+					_ref.version.clone(),
+					meta.len(),
+					"audio/wav",
+				) {
+					std::fs::remove_file(gone).ok();
 				}
 			}
 			let mut got = Self::capped(&path, hear::EXCERPT_BYTES_MAX as u64).await;

@@ -1781,6 +1781,27 @@ impl DB {
 		evicted
 	}
 
+	/// Lands a **derived artifact** as a version of `id`: the file is
+	/// already written at [`VersionReference::path_out`], and this records
+	/// the row that makes the cache count it, keep it across a boot, and
+	/// remove it with the record.
+	///
+	/// `size` is the artifact's own byte length (what the budget evicts
+	/// against) and `_type` the mime it holds. The row is evictable — a
+	/// derived artifact costs a derivation, never a person's view — so the
+	/// per-media cap and the cache budget can take it, exactly as they take
+	/// a thumbnail. Answers the paths evicted to make room, for the caller
+	/// to unlink.
+	pub fn record_derived(
+		&self,
+		id: MediaId,
+		key: VersionString,
+		size: u64,
+		_type: &str,
+	) -> Vec<PathBuf> {
+		self.record_version(id, key, VersionInfo::derived(size, _type))
+	}
+
 	/// The running conversion-byte total, moved by `added - freed`.
 	/// Saturating both ways: a drifted total must never wrap into
 	/// "eighteen exabytes over budget" and start evicting the world.
@@ -3195,8 +3216,15 @@ pub fn clean_parts_in(folder: &Path, since: SystemTime) {
 /// Removes cache files that no media version references anymore
 /// (orphans left by crashes, hash changes, ...) — the ones written
 /// before `since`; a younger one is a conversion finishing right now.
+///
+/// **Both caches**: the conversions under [`cache_folder`] and the derived
+/// artifacts under [`derived_folder`] (a record's f16 row, its transcript,
+/// its listen excerpt). A loose file there is at this sweep's mercy by
+/// design — a `.part` a crash left is nobody's version — so every durable
+/// artifact must be *a version of its record*, which is what keeps it.
 pub fn cache_sweep(db: &DB, since: SystemTime) {
-	cache_sweep_in(&cache_folder(), db, since)
+	cache_sweep_in(&cache_folder(), db, since);
+	cache_sweep_in(&kurji::derived_folder(), db, since);
 }
 pub fn cache_sweep_in(cache: &Path, db: &DB, since: SystemTime) {
 	// Every filename any record still points at. A walk that broke
@@ -3987,6 +4015,47 @@ mod test {
 			"the refused patch renamed the record anyway"
 		);
 		assert!(!held.rlock().shared);
+	}
+
+	/// **A derived artifact is a version like any other**: the cache
+	/// counts its bytes and its budget can take it. This is the half that
+	/// made a fresh large transcript the first victim of nothing — nothing
+	/// in the accounting could see a loose file.
+	#[test]
+	fn a_derived_artifact_is_counted_and_evicted() {
+		test_env::init();
+		let mut db = DB::default();
+		let id = db
+			.add(test_media(7, &vec![7u8, 7, 7]), "alice".into())
+			.rlock()
+			.id;
+		let key = VersionString::derived("embed", "a-model");
+		assert!(
+			db.record_derived(id, key.clone(), 512, "application/octet-stream")
+				.is_empty(),
+			"adding one row evicts nothing"
+		);
+		assert_eq!(db.conversion_bytes(), 512, "the artifact's bytes count");
+		assert_eq!(
+			db.get(id).unwrap().rlock().versions.len(),
+			1,
+			"the row is a version of the record"
+		);
+
+		// A one-byte budget cannot keep it: the row goes and the caller is
+		// handed its file to unlink.
+		let evicted = db.evict_over_budget(1);
+		assert_eq!(
+			evicted,
+			vec![VersionReference::from((id, key.clone())).path_out()],
+			"the artifact is the eviction's own answer"
+		);
+		assert!(
+			!db.get(id).unwrap().rlock().versions.contains_key(&key),
+			"the row is gone"
+		);
+		assert_eq!(db.conversion_bytes(), 0, "and so are its bytes");
+		assert_eq!(db.conversion_bytes(), db.conversion_bytes_recount());
 	}
 
 	/// **An orphan takes everything it accounted for with it** (docs/

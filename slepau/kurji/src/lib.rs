@@ -47,6 +47,15 @@ pub fn media_folder() -> PathBuf { common::home::local("kurji") }
 /// that says so (the one folder a full disk may clear).
 pub fn cache_folder() -> PathBuf { common::home::cache("kurji") }
 
+/// Where **derived artifacts** land — the f16 vector rows, a recording's
+/// excerpt and its transcript (`docs/lanli_plan.md` §3). A folder of its
+/// own, beside the conversions, because a derived artifact is not a media
+/// version: it is a version *of a record*, keyed by the capability that
+/// made it ([`db::version::VersionString::derived`]), and it is swept,
+/// counted and removed on the same rules. `db::def::cache_sweep` covers
+/// it at boot exactly as it covers [`cache_folder`].
+pub fn derived_folder() -> PathBuf { common::home::cache("derived") }
+
 lazy_static! {
 	/// The history window, in seconds (default 90 days): op-log entries
 	/// older than this are trimmed at boot (`db::spine`). The anchor's

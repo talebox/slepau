@@ -395,6 +395,8 @@ struct Stub {
 	/// cap, observed from the model's side of the wire.
 	embed_calls: AtomicUsize,
 	embed_max: AtomicUsize,
+	/// `/inference` calls — the listens (the transcript's one question).
+	hear_calls: AtomicUsize,
 	/// Everything the big model was ever shown, concatenated — proof that
 	/// no content crosses to it (names and evidence do); and everything
 	/// the small model read.
@@ -493,6 +495,20 @@ async fn stub_embeddings(
 	axum::Json(json!({ "data": [ { "embedding": [1.0, 0.0, 0.0], "index": 0 } ] }))
 }
 
+/// What the canned transcriber hears. One sentence, stable, so a test can
+/// find the transcript artifact by its bytes.
+const HEARD_WORDS: &str = "a receipt for three pears and one ladder";
+
+/// whisper.cpp's `/inference` and OpenAI's `/v1/audio/transcriptions` are
+/// one shape (`{text}`); the excerpt's own bytes are ignored, like every
+/// canned model here.
+async fn stub_transcribe(
+	axum::extract::State(stub): axum::extract::State<Arc<Stub>>,
+) -> axum::Json<Value> {
+	stub.hear_calls.fetch_add(1, Ordering::SeqCst);
+	axum::Json(json!({ "text": HEARD_WORDS }))
+}
+
 /// One OpenAI-shaped upstream on an ephemeral port — chat and embeddings,
 /// the two doors lanli's semantic pass dials.
 ///
@@ -511,6 +527,7 @@ fn stub_upstream(rt: &tokio::runtime::Runtime) -> (Arc<Stub>, String) {
 	let app = axum::Router::new()
 		.route("/v1/chat/completions", axum::routing::post(stub_chat))
 		.route("/v1/embeddings", axum::routing::post(stub_embeddings))
+		.route("/inference", axum::routing::post(stub_transcribe))
 		.with_state(stub.clone());
 	let task = rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
 	stub.serve.mlock().replace(task);
@@ -1825,3 +1842,292 @@ fn the_loop_derives_with_lanli_gone() {
 		);
 	}
 }
+
+// ── the artifacts are versions (`docs/lanli_plan.md` §3) ─────────────────
+//
+// The f16 sidecar and a recording's transcript were loose files: eviction
+// could not see them, the boot sweep was at their mercy, and a delete left
+// them behind. They are versions now — `VersionString::derived` keys on the
+// record, files at `VersionReference::path_out()`, so the same cache that
+// counts, keeps and removes a thumbnail counts, keeps and removes these.
+
+/// A minimal 16-bit mono PCM WAV — valid, small, and enough for ffmpeg to
+/// render the listen's excerpt from it.
+fn wav_bytes(samples: usize) -> Vec<u8> {
+	let data = (samples * 2) as u32;
+	let mut out = Vec::with_capacity(44 + data as usize);
+	out.extend_from_slice(b"RIFF");
+	out.extend_from_slice(&(36 + data).to_le_bytes());
+	out.extend_from_slice(b"WAVEfmt ");
+	out.extend_from_slice(&16u32.to_le_bytes());
+	out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+	out.extend_from_slice(&1u16.to_le_bytes()); // mono
+	out.extend_from_slice(&16_000u32.to_le_bytes()); // sample rate
+	out.extend_from_slice(&32_000u32.to_le_bytes()); // byte rate
+	out.extend_from_slice(&2u16.to_le_bytes()); // block align
+	out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+	out.extend_from_slice(b"data");
+	out.extend_from_slice(&data.to_le_bytes());
+	out.extend(std::iter::repeat_n(0u8, data as usize));
+	out
+}
+
+/// Every file kurji's *derived-artifact* cache holds right now, name and
+/// bytes — where a derived version lands, so where a test looks for one.
+/// (`cache/kurji` is the conversions' own cache; a derived artifact is not
+/// a conversion, `docs/lanli_plan.md` §3.)
+fn cache_files(box_: &Node) -> Vec<(String, Vec<u8>)> {
+	let mut out = Vec::new();
+	if let Ok(entries) = fs::read_dir(box_.file("cache/derived")) {
+		for entry in entries.flatten() {
+			if let Ok(bytes) = fs::read(entry.path()) {
+				out.push((entry.file_name().to_string_lossy().into_owned(), bytes));
+			}
+		}
+	}
+	out.sort();
+	out
+}
+
+/// The artifacts a listen produces, counted by shape: the transcript's own
+/// words, the built-in embedder's 512-byte f16 row (256 f16 = 512 B), and
+/// the excerpt WAV (`RIFF`). **`.part`s are not versions** — a half-write
+/// is named incomplete and counted by nothing.
+fn artifact_shapes(files: &[(String, Vec<u8>)]) -> (usize, usize, usize) {
+	let versions: Vec<&(String, Vec<u8>)> = files
+		.iter()
+		.filter(|(n, _)| !n.ends_with(".part"))
+		.collect();
+	let words = HEARD_WORDS.as_bytes();
+	let transcript = versions.iter().filter(|(_, b)| b.as_slice() == words).count();
+	let embed = versions.iter().filter(|(_, b)| b.len() == 512).count();
+	let excerpt = versions.iter().filter(|(_, b)| b.starts_with(b"RIFF")).count();
+	(transcript, embed, excerpt)
+}
+
+/// **A record delete takes its artifacts.** The privacy half: the words a
+/// listen heard, the vector it made, and the excerpt they came from are all
+/// versions of the recording, so `DELETE /kurji/{id}` unlinks every one —
+/// which a loose file was not.
+#[test]
+fn a_record_delete_takes_its_artifacts() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("artifacts_del");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "artifacts_del_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let sound = wav_bytes(16_000);
+	put(&root, "sound/note.wav", &sound);
+	let b3 = blake3::hash(&sound).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The listen lands the words, the box embeds them, and all three
+	// artifacts are versions in the cache
+	let landed = poll(SETTLE, Duration::from_millis(500), || {
+		let shapes = artifact_shapes(&cache_files(&box_));
+		(shapes == (1, 1, 1)).then_some(shapes)
+	});
+	if landed.is_none() {
+		let seen: Vec<(String, usize)> = cache_files(&box_)
+			.into_iter()
+			.map(|(n, b)| (n, b.len()))
+			.collect();
+		panic!("the artifacts never landed: {seen:?}\n— the box said —\n{}", box_.output());
+	}
+
+	// The record's own id, at the door a person's app reads
+	let (status, about) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={b3}"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{about}");
+	let media_id = node::json(&about)["media"]
+		.as_str()
+		.expect("the fact carries its media id")
+		.to_string();
+
+	// Delete it: the words, the vector and the excerpt go with it. A
+	// `.part` a write left mid-flight is not a version — the boot sweep
+	// reaps it — so the delete's own answer is about the versions.
+	let (code, body) = door(&box_, "DELETE", &format!("/{media_id}"), None, &cookie);
+	assert_eq!(code, 200, "the record is gone: {body}");
+	assert_eq!(body["removed"], json!(true), "no owner left: {body}");
+	let left: Vec<String> = cache_files(&box_)
+		.into_iter()
+		.map(|(n, _)| n)
+		.filter(|n| !n.ends_with(".part"))
+		.collect();
+	assert!(
+		left.is_empty(),
+		"a record delete takes its artifacts — a loose file stayed: {left:?}"
+	);
+	box_.shut_down();
+}
+
+/// **A boot does not reap a live artifact, and still clears a `.part`.**
+/// The cache dir's boot sweep removes what no version references, so a
+/// *durable* artifact written there used to be deleted at every boot — and
+/// a half-written one is exactly what `.part` names, so the rule keeps the
+/// version and reaps the wreck.
+#[test]
+fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("artifacts_boot");
+	node::models(spawn.dir(), &[("models.embed", "household-embed", &upstream)]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "artifacts_boot_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	// A text file: no thumbnail, so the embedder's row is the only version
+	put(&root, "notes/one.txt", b"a receipt for three pears\n");
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	let landed = poll(SETTLE, Duration::from_millis(500), || {
+		let (_, embed, _) = artifact_shapes(&cache_files(&box_));
+		(embed >= 1).then_some(())
+	});
+	if landed.is_none() {
+		panic!(
+			"the embedding artifact never landed: {}\n— the box said —\n{}",
+			box_.output(),
+			box_.output()
+		);
+	}
+
+	// A half-write and a durable-looking stranger, beside the live version
+	let cache = box_.file("cache/derived");
+	fs::write(cache.join("leftover.part"), b"half a write").unwrap();
+	fs::write(cache.join("nobody"), b"a durable-looking file").unwrap();
+	box_.shut_down();
+
+	// The same box, rebooted: the sweep reaps the strangers, keeps the version.
+	// The boot's sweeps run on a maintenance task beside the doors, so this is
+	// an eventually — the version is kept the whole time, the strangers go.
+	let mut box_ = Spawn::again(&box_).start();
+	let cleared = poll(Duration::from_secs(60), Duration::from_millis(250), || {
+		let files = cache_files(&box_);
+		let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+		let strangers = names.iter().any(|n| n.ends_with(".part")) || names.contains(&"nobody");
+		(!strangers).then_some(files)
+	});
+	let Some(files) = cleared else {
+		panic!(
+			"the boot sweep never cleared the strangers: {:?}",
+			cache_files(&box_)
+		);
+	};
+	let (_, embed, _) = artifact_shapes(&files);
+	assert_eq!(
+		embed,
+		1,
+		"the live artifact survived the boot: {:?}",
+		files.iter().map(|(n, b)| (n.as_str(), b.len())).collect::<Vec<_>>()
+	);
+	let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+	assert!(
+		!names.iter().any(|n| n.ends_with(".part")),
+		"a `.part` is nobody's version and goes: {names:?}"
+	);
+	assert!(
+		!names.contains(&"nobody"),
+		"a file no version references goes: {names:?}"
+	);
+	box_.shut_down();
+}
+
+/// **Eviction counts a derived artifact.** A one-byte cache budget: the
+/// embedding's row is the only version a text file has, and it is counted —
+/// so eviction takes it. Before it was a version, nothing in the cache
+/// budget's own accounting could see it, and a fresh large transcript was
+/// the first victim of nothing.
+#[test]
+fn eviction_counts_a_derived_artifact() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("artifacts_evict");
+	node::models(spawn.dir(), &[("models.embed", "household-embed", &upstream)]);
+	let mut box_ = spawn
+		.env("SETTLE_SECS", "0")
+		.env("MEDIA_CACHE_MAX_BYTES", "1")
+		.start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "artifacts_evict_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	// A text file whose bytes outweigh the lease cap (256 KiB): the lease
+	// refuses it, so the recipe carries no head and does not change when
+	// the lease lands — one embed, one artifact, no re-embed behind the
+	// eviction.
+	let big = vec![b'x'; 300 * 1024];
+	put(&root, "notes/big.txt", &big);
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// The box did embed it — the shared sidecar grew (this rung asks no
+	// model at all, so the sidecar is the proof the derivation ran)…
+	let embedded = poll(SETTLE, Duration::from_millis(500), || {
+		let sidecar = box_.file("cache/lanli/potion_base_8M_f16_r1.vec");
+		(std::fs::metadata(&sidecar).map(|m| m.len()).unwrap_or(0) > 0).then_some(())
+	});
+	if embedded.is_none() {
+		panic!("the box never embedded: {}", box_.output());
+	}
+
+	// …and the budget, which now counts the row, evicted it: the artifact
+	// does not stand, where a box without the thin budget keeps it (the
+	// boot cell above).
+	let evicted = poll(SETTLE, Duration::from_millis(250), || {
+		cache_files(&box_)
+			.iter()
+			.all(|(n, _)| n.ends_with(".part"))
+			.then_some(())
+	});
+	if evicted.is_none() {
+		let left: Vec<(String, usize)> = cache_files(&box_)
+			.into_iter()
+			.map(|(n, b)| (n, b.len()))
+			.collect();
+		panic!(
+			"a derived artifact is evictable, not invisible — over a 1-byte budget these stand: {left:?}\n— the box said —\n{}",
+			box_.output()
+		);
+	}
+	box_.shut_down();
+}
+

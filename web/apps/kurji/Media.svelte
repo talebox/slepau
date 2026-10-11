@@ -56,7 +56,11 @@
 	import { FAMILIES, OUTLINE, family_of, label_of } from "./file_icons";
 	import { as_of, tile_wait } from "./lens";
 	import { make_query, query_from_uri } from "./store";
+	// Two players, two names: `./Player.svelte` is the *video* chrome (drawn in
+	// the house's ink, `Scrub.svelte` its timeline); `@comps/Player.svelte` is
+	// the family's audio player, which the audio tile below adopts.
 	import Player from "./Player.svelte";
+	import AudioPlayer from "@comps/Player.svelte";
 
 	export let {
 		media,
@@ -453,6 +457,13 @@
 	 * still put their own element down (`shown`).
 	 */
 	async function on_error(event) {
+		// **Two refusal vocabularies, one road.** An `<img>`/`<source>` hands an
+		// Event whose target made the ask; the family player hands its own
+		// refusal (`{status, code, message}`, `@comps/Player.svelte`) with no
+		// target, so the tile's own `src` is the ask to take to the door. A
+		// `play()` the browser refused is no fetch to retry — the bytes are
+		// already here — so that code stops at the seam.
+		if (event?.code === "autoplay") return;
 		const asked = event?.target?.currentSrc || event?.target?.src || src;
 		if (as === "image") loaded = false;
 		const wait = attempt < 20 ? await retry_after(asked) : undefined;
@@ -503,12 +514,15 @@
 {:else if as === "audio"}
 	{#key `${key}#${retry_n}`}
 		<!-- What `<video>` gets from a poster, `<audio>` has to be given: the
-		     waveform (or the file's own cover art) sits behind the controls. -->
+		     waveform (or the file's own cover art) is the tile's backdrop, with
+		     the *family's* player (`@comps/Player.svelte`) as its transport. The
+		     wrapper is the seam the waveform is drawn behind — no player prop for
+		     a backdrop — and `preload="none"` because this tile's body may be a
+		     large file nobody has asked for yet. -->
 		<div class="audio">
-			<!-- The player is the tile's own state; the waveform is its
-			     backdrop, `shown` its own bytes-up latch — a failed poster
-			     hides itself rather than painting the browser's torn mark
-			     over the tile. -->
+			<!-- The waveform is the tile's own state; `shown` its bytes-up latch —
+			     a failed poster hides itself rather than painting the browser's torn
+			     mark over the tile. -->
 			<img
 				class="fade"
 				class:shown
@@ -521,8 +535,13 @@
 					on_error(event);
 				}}
 			/>
-			<audio controls preload="none" title={m?.name ?? ""} src={src} on:error={on_error}>
-			</audio>
+			<AudioPlayer
+				src={src}
+				name={m?.name ?? ""}
+				label={m?.name ?? ""}
+				preload="none"
+				on_error={on_error}
+			/>
 		</div>
 	{/key}
 {:else if as === "document"}
@@ -674,7 +693,8 @@
 
 <style>
 	/* The video is not here any more: `Player.svelte` owns the element and its
-	   own box, so this list is the pictures and the reader. */
+	   own box, so this list is the pictures, the reader, and the audio's
+	   waveform (the family player's element is never drawn). */
 	img,
 	object {
 		object-fit: contain;
@@ -691,7 +711,9 @@
 	.audio img {
 		min-height: 0;
 	}
-	.audio audio {
+	/* the transport row: the player's own `.player` box, full width under the
+	   waveform. The element itself is never drawn (`@comps/Player.svelte`). */
+	.audio :global(.player) {
 		width: 100%;
 	}
 	.doc-open {

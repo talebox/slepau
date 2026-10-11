@@ -749,8 +749,10 @@ The edges: who pushes the bytes, which format the client gets, and what a cold b
 - **Probe → frontend** ✅ — the probe was already on the wire (`meta.probe`);
   the UI finally reads it (`web/common/utils/media.js`, dependency-free and
   unit-tested). **Kind-aware rendering**: `<video>` with its poster, `<audio>`
-  with the waveform behind it, `<object>` for a pdf (browsers render those
-  natively — which is why the service has no viewing default for one), `<img>`
+  with the waveform above it and the family's own player
+  (`@comps/Player.svelte`) as its transport, `<object>` for a pdf (browsers
+  render those natively — which is why the service has no viewing default for
+  one), `<img>`
   otherwise; a *request* for an image is always an `<img>`, which is how
   posters, pages and waveforms all land in the same grid. **Real `srcset`**:
   `max=500_2` is an *area* bound, so the width an artifact comes out at
@@ -777,8 +779,10 @@ The edges: who pushes the bytes, which format the client gets, and what a cold b
   platform roads are told apart — our own wrapper on a desk, so the chrome we
   drew goes with the picture; `webkitEnterFullscreen` on the video where
   Apple's player takes over). A coarse pointer gets a 44px row and no volume
-  slider (the hardware has it). `<audio>` still runs on the browser's own
-  controls — the same row over a waveform is the obvious follow-on.
+  slider (the hardware has it). **`<audio>` is the same player now** — the
+  adopted follow-on: the tile's waveform is its backdrop and
+  `@comps/Player.svelte` (the family's one audio player) is its transport,
+  `preload="none"` still, so a large body nobody asked for is never fetched.
 - **Scrub previews** ✅ — `Scrub.svelte` reads the storyboard sheet. The
   **sheet describes its own geometry** (`naturalWidth/10`), so the only thing
   the UI has to agree with the executor about is the 10×10 grid; the interval

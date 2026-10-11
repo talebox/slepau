@@ -158,6 +158,7 @@ export const TAVLA_FLOWS = [
 	"tavla-trouble",
 	"tavla-drawer",
 	"tavla-media",
+	"tavla-audio",
 	"tavla-acts",
 	"tavla-days",
 ]

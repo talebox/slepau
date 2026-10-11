@@ -2,12 +2,13 @@
 	**Player** — the family's own audio player, for a body that arrives whole
 	*and* for one still arriving.
 
-	Three islands hand-roll their own `<audio>` today (`kurji/Media.svelte`,
-	`kurji/Attic.svelte`, `tavla/MediaBand.svelte`) and the play room needs the
-	hard case of all: a `wav`/`flac`/`pcm` body that lands in one piece, and a
-	stage `sse` stream whose 80 ms frames are scheduled into an `AudioContext`
-	the moment they land, so the speech plays while later frames are still in
-	flight. This is that, once.
+	Two islands hand-rolled their own `<audio>` (`kurji/Media.svelte`,
+	`tavla/MediaBand.svelte`) and the play room needs the hard case of all: a
+	`wav`/`flac`/`pcm` body that lands in one piece, and a stage `sse` stream
+	whose 80 ms frames are scheduled into an `AudioContext` the moment they
+	land, so the speech plays while later frames are still in flight. This is
+	that, once — and both islands now call it (`kurji/Attic.svelte`'s
+	`<audio>` is dead code and is not a caller).
 
 	**The API, whole.**
 
@@ -16,6 +17,9 @@
 	    `name`     the download's filename; `""` draws no download
 	    `label`    the element's own name (a voice, a file)
 	    `rate`     the sample rate a live frame carries (default 24000)
+	    `preload`  what the element may fetch before a hand asks — `"auto"`
+	               (the default), `"metadata"` where the length is the point, or
+	               `"none"` for a body nobody may want yet (kurji's tile)
 	    `compact`  transport only — no timeline, no clock, no download
 	    `on_error` `(refusal) => void`, `{status, code, message}`: a `src` the
 	               element will not decode, and a `play()` the browser refused,
@@ -61,6 +65,8 @@
 	export let label = "";
 	/** The sample rate a live frame carries. */
 	export let rate = 24000;
+	/** What the element may fetch before a hand asks (`<audio preload>`). */
+	export let preload = "auto";
 	/** Transport only: no timeline, no clock, no download. */
 	export let compact = false;
 	/** `(refusal) => void` — see the header. */
@@ -231,7 +237,7 @@
 <audio
 	bind:this={el}
 	src={src || undefined}
-	preload="auto"
+	preload={preload}
 	on:play={() => (playing = true)}
 	on:pause={() => (playing = false)}
 	on:ended={() => {

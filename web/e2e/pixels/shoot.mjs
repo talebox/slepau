@@ -30,10 +30,10 @@
  * evidence: the stack dir is wiped by the next `stack up`, the profile is
  * chromium's own per-run lock.
  *
- * **The stack carries the librarian.** The kurji island dials `/lanli/marks`,
- * `/lanli/members` and `/lanli/stats`; those routes are **kurji's own** now
- * (`docs/lanli.md` — its loop is a kurji task and `config/routes.toml` has no
- * lanli row to raise), so the lane's trio serves them and
+ * **The stack carries the librarian.** The service that was `lanli` is a
+ * kurji task now (`docs/lanli.md`): its doors answer under kurji's own prefix
+ * — `/kurji/librarian` where `/lanli/stats` was, `/kurji/members`,
+ * `/kurji/marks` — so the always-shipped trio serves them and
  * `--services auth,chunk,kurji` is what `stack up` is asked for (see
  * `scripts/stack.nu`'s `--services`). The lane's own records land through
  * kurji's real upload door, not a database edit — `seed.mjs`,
@@ -184,6 +184,7 @@ import { WORD, login, seed } from "./seed.mjs"
 import { start_model } from "./model.mjs"
 import { PLAY_FLOWS, PLAY_NAMED, drive_play, start_stage } from "./play.mjs"
 import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
+import { AUDIO_FLOWS, AUDIO_NAMED, drive_audio } from "./audio.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -302,6 +303,8 @@ const NAMED = [
 	...TAVLA_NAMED,
 	// …and the play room's own (`play.mjs`), which shares the list.
 	...PLAY_NAMED,
+	// …and the family player's two audio adoptions (`audio.mjs`).
+	...AUDIO_NAMED,
 ]
 
 const measure_js = `(() => {
@@ -778,7 +781,7 @@ async function drive(page, size, shoot) {
 	await page.waitFor(`!!document.querySelector(".rail .corr .axis:not(.off)")`, "the bar side")
 	// The distribution and the cut, not a settling `…`: the line's two
 	// numbers are the bar's own count (`kept of hits`), and they land with
-	// the `/lanli/members` answer.
+	// the `/kurji/members` answer.
 	await page.waitFor(`/\\d+ of \\d+/.test(document.querySelector(".rail .corr .line")?.textContent ?? "") && !!document.querySelector(".rail .corr .cut")`, "the bar's cut and count")
 	await page.settle(600) // let the ~300 ms settling ask land
 	await shoot("bar", size)
@@ -1074,7 +1077,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|play-audio|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-acts|tavla-days]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|kurji-audio|play-audio|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1175,7 +1178,7 @@ try {
 		measurements.corpus = await tavla_seed({
 			base: BASE,
 			token,
-			media: opts.flow === "tavla-media",
+			media: opts.flow === "tavla-media" || opts.flow === "tavla-audio",
 			media_dir: join(opts.out, ".uploads"),
 			// The day labels and the sticky need a conversation with more than
 			// one day in it: the `tavla-days` walk's own corpus, staged in the
@@ -1315,6 +1318,12 @@ try {
 				base: BASE,
 				stage: stage?.url,
 				evidence: (n, v) => (measurements.evidence[n] = v),
+			})
+		else if (AUDIO_FLOWS.includes(opts.flow))
+			await drive_audio(opts.flow, page, size, shoot, {
+				base: BASE,
+				token,
+				corpus: measurements.corpus,
 			})
 		else if (opts.tavla)
 			await drive_tavla(opts.flow, page, size, shoot, {

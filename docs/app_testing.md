@@ -134,6 +134,19 @@ it), `voice_is_a_control` (the composer's voice is a `<select>`),
 `no_overflow` (the document never scrolls sideways) — the failures are
 collected and thrown once, so a red run still has every picture of that size.
 
+`--flow kurji-audio` and `--flow tavla-audio` are the **family player's two
+adoptions** (`web/common/comps/Player.svelte`, `web/e2e/pixels/audio.mjs`).
+`kurji-audio` lands its own four-second WAV through kurji's upload door, opens
+the record's lightbox, presses the player and shoots the waveform-with-
+transport tile; `tavla-audio` reuses the media corpus' `walk-theme.wav`, takes
+its length off the player's bound `total`, presses the strip and shoots it.
+Both assert the same four facts per size — `player_present` (a real
+`[data-play=player]` over a real `<audio src>`, not the browser's own
+controls), `transport_works` (a press leaves the element unpaused with a
+moving `currentTime`), `clock_reading` (`m:ss / m:ss` off a length that
+arrived) and `no_overflow` — the failures collected and thrown once, so a red
+run still has the pictures of that size.
+
 **What lane 3 still owes**, in the order it lands: layout-fact assertions that
 fail the run (element visible, bounding boxes don't intersect, the machine's
 hue/CSS state present, the image decoded, no overlay over the gear's corner),

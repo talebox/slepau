@@ -345,6 +345,12 @@ collapses to `ServeOriginal` untouched), an explicit `max` always wins, and a
 - **Total**: every request maps to exactly one plan.
 - **Round-trip**: every field survives `Version → VersionString → Version`
   unchanged, so a key always describes its artifact exactly.
+- **Derived artifacts are outside this vocabulary**: a key of the form
+  `@<kind>:<of>` (`db/version.rs::derived`) names an artifact built from
+  another artifact of the same record — a record's f16 row, a transcript, a
+  listen's excerpt — so it inherits the base's constraint instead of carrying
+  one of its own, and it deliberately never parses as a `Version`:
+  `find_satisfying` skips it and no request can name one.
 
 ## Pillar 3 — The executor
 

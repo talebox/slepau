@@ -3,32 +3,25 @@
 	 * Clone — the reference clip's one home, and the voice it becomes.
 	 *
 	 * A dropped file and a finished microphone recording land in the same place
-	 * (`land_ref`): judged by its own header before it is ever base64'd
-	 * (`speech.js::ref_check` says "not a RIFF/WAVE", "not 24 kHz", "not mono"
-	 * in the room's own words), then stored as a voice through `POST
-	 * /v1/audio/voices` and picked from the roster like any other. It never
-	 * changes what Speak sends — that is always the composer's picked voice.
+	 * (`land_ref`) **exactly as they came**: tarak takes any container or codec
+	 * for `ref_audio` and resamples server-side, so there is nothing to decode,
+	 * downmix, resample or re-container here — the recorded WebM/Opus blob and
+	 * the dropped file are base64'd and posted (`POST /v1/audio/voices`). The
+	 * only things the page still owes are an empty clip and a name; the server
+	 * owns the rest (its `reference_too_long`, its decoders).
 	 *
-	 * The component owns the capture, the fetch and the DOM: the dropped file,
-	 * the `MediaRecorder` road (`getUserMedia` → `OfflineAudioContext` downmix
-	 * and resample → s16le → `wrap_wav`), the transcript, the character fields,
-	 * and the create. The room only hears that one landed (`on_created`), so it
-	 * can ask the roster again.
+	 * A clip alone is enough. The transcript is optional — the server derives
+	 * it by ASR when `ref_text` is absent (`speech.js::create_body`) — so the
+	 * Store button wants the clip and nothing else, and the created record's
+	 * own `ref_text` (the derived words) is what the room shows back.
+	 *
+	 * It never changes what Speak sends — that is always the composer's picked
+	 * voice. The component owns the capture, the fetch and the DOM; the room
+	 * only hears that one landed (`on_created`), so it can ask the roster
+	 * again.
 	 */
 	import { onDestroy } from "svelte";
-	import {
-		create_body,
-		facts_of,
-		mic_refusal,
-		pcm_of_floats,
-		ref_check,
-		refusal_of,
-		roster_url,
-		SAMPLE_RATE,
-		seconds_of,
-		to_base64,
-		wrap_wav,
-	} from "./speech.js";
+	import { create_body, facts_of, mic_refusal, refusal_of, roster_url, to_base64 } from "./speech.js";
 	import Refusal from "./Refusal.svelte";
 
 	export let base = "";
@@ -69,19 +62,18 @@
 	}
 
 	/** A clip lands here whatever road it took — a dropped file or a finished
-	 *  recording — so the check, the base64 and the info line are one place. */
-	function land_ref(name, bytes) {
+	 *  recording — exactly as recorded; the page only refuses the empty one. */
+	function land_ref(name, bytes, type = "") {
 		ref_name = name;
-		const check = ref_check(bytes);
-		if (!check.ok) {
+		if (!bytes?.byteLength) {
 			ref_b64 = "";
 			ref_info = "";
-			ref_reason = check.reason;
+			ref_reason = "empty — nothing to send";
 			return;
 		}
 		ref_b64 = to_base64(bytes);
 		ref_reason = "";
-		ref_info = `${check.sample_rate / 1000} kHz ${check.channels === 1 ? "mono" : "stereo"} · ${seconds_of(Math.max(0, bytes.byteLength - 44)).toFixed(1)} s`;
+		ref_info = `${(bytes.byteLength / 1024).toFixed(0)} KB · ${type || "audio"} — posted as recorded`;
 		if (!create_name) create_name = name.replace(/\.[^.]+$/, "");
 	}
 
@@ -89,36 +81,14 @@
 	async function pick_ref(event) {
 		const file = event.target.files?.[0];
 		if (!file) return;
-		land_ref(file.name, new Uint8Array(await file.arrayBuffer()));
+		land_ref(file.name, new Uint8Array(await file.arrayBuffer()), file.type);
 	}
 
-	/** The microphone road's one non-DOM step: a decoded recording, downmixed
-	 *  to mono and resampled to the stage's 24 kHz by an `OfflineAudioContext`,
-	 *  rendered to floats, turned into s16le (`speech.js::pcm_of_floats`) and
-	 *  wrapped as the RIFF/WAVE `ref_check` accepts (`speech.js::wrap_wav`).
-	 *  `MediaRecorder` answers Opus/WebM (MP4 on Safari), never WAV, so this is
-	 *  where the format the stage wants is made. */
-	async function to_wav(array_buffer) {
-		const Ctor = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-		const probe = new Ctor(1, 1, SAMPLE_RATE);
-		const buf = await probe.decodeAudioData(array_buffer);
-		const frames = Math.max(1, Math.round((buf.duration || 0) * SAMPLE_RATE));
-		const off = new Ctor(1, frames, SAMPLE_RATE);
-		const src = off.createBufferSource();
-		src.buffer = buf;
-		src.connect(off.destination);
-		src.start();
-		const rendered = await off.startRendering();
-		return wrap_wav(pcm_of_floats(rendered.getChannelData(0)), {
-			sample_rate: SAMPLE_RATE,
-			channels: 1,
-		});
-	}
-
-	/** Record → stop → the clip is in hand. The mic needs a secure context:
-	 *  over plain http from another host the browser offers no `mediaDevices` at
-	 *  all, so the control says why (`speech.js::mic_refusal`) instead of
-	 *  looking dead — as it does for a refused permission or a decode failure. */
+	/** Record → stop → the clip is in hand, the blob as `MediaRecorder` made
+	 *  it (Opus in WebM, MP4 on Safari) — no decode step at all. The mic needs
+	 *  a secure context: over plain http from another host the browser offers
+	 *  no `mediaDevices`, so the control says why (`speech.js::mic_refusal`)
+	 *  instead of looking dead — as it does for a refused permission. */
 	async function start_recording() {
 		record_error = null;
 		if (recording) return;
@@ -160,8 +130,8 @@
 		rec_stream = null;
 	}
 
-	/** The recording's bytes, decoded and wrapped, land exactly where a dropped
-	 *  file does — the same `land_ref`, so `ref_check` → `ref_b64` → create. */
+	/** The recording's bytes land exactly where a dropped file does — the same
+	 *  `land_ref`, posted as the blob `MediaRecorder` produced. */
 	async function land_recording() {
 		recording = false;
 		const chunks = rec_chunks;
@@ -169,14 +139,16 @@
 		recorder = null;
 		stop_stream();
 		if (!chunks.length) return;
-		const blob = new Blob(chunks, { type: chunks[0].type || "audio/webm" });
+		const type = chunks[0].type || "audio/webm";
+		const blob = new Blob(chunks, { type });
 		try {
-			land_ref("microphone.wav", await to_wav(await blob.arrayBuffer()));
+			const name = `microphone.${/mp4|m4a/.test(type) ? "m4a" : "webm"}`;
+			land_ref(name, new Uint8Array(await blob.arrayBuffer()), type);
 		} catch (e) {
 			record_error = {
 				status: 0,
 				code: "record_failed",
-				message: `${e?.name ?? "the browser"} would not decode the recording — ${e?.message ?? "no reason given"}`,
+				message: `${e?.name ?? "the browser"} would not read the recording — ${e?.message ?? "no reason given"}`,
 			};
 		}
 	}
@@ -190,10 +162,11 @@
 		record_error = null;
 	}
 
-	/** Create a voice through `POST /v1/audio/voices` from the clip and its
-	 *  transcript already on the page, plus any character fields. This is the
-	 *  one path that encodes a reference here, so it loads the stage — say so
-	 *  while it works. */
+	/** Create a voice through `POST /v1/audio/voices` from the clip already on
+	 *  the page, the transcript when one was typed, and any character fields.
+	 *  With no transcript the server derives one by ASR, so the clip is the
+	 *  only requirement. This is the one path that encodes a reference here, so
+	 *  it loads the stage — say so while it works. */
 	async function create_voice() {
 		create_busy = true;
 		created = null;
@@ -227,7 +200,9 @@
 				return;
 			}
 			created = await res.json();
-			create_note = `created ${created.id} — it is in the roster`;
+			create_note =
+				`created ${created.id} — it is in the roster` +
+				(ref_text.trim() ? "" : " — its transcript was derived by ASR");
 			await on_created();
 		} catch (e) {
 			create_error = {
@@ -250,20 +225,20 @@
 
 <section class="clone" data-play="clone">
 	<p class="quiet lead">
-		A clip of you and its exact words — stored as a voice you then pick from
-		the roster like any other. Drop one or record one; either lands in the
-		same place. It never changes what Speak sends.
+		A clip of you, stored as a voice you then pick from the roster like any
+		other. Drop one or record one; either lands as it came — tarak takes any
+		container or codec and resamples itself. It never changes what Speak sends.
 	</p>
 
 	<div class="row">
 		<label class="field grow">
-			<span>Reference clip — 24 kHz mono RIFF/WAVE</span>
-			<input type="file" accept=".wav,audio/wav,audio/*" on:change={pick_ref} />
+			<span>Reference clip — any container (WebM, WAV, MP3, FLAC…)</span>
+			<input type="file" accept="audio/*,.wav,.webm,.mp3,.flac,.m4a,.ogg" on:change={pick_ref} />
 		</label>
 		<button
 			class="tiny"
 			on:click={recording ? stop_recording : start_recording}
-			title="record a clip — the browser's audio is downmixed to 24 kHz mono and wrapped as a RIFF/WAVE here"
+			title="record a clip — the browser's own WebM/Opus is posted as recorded"
 			>{recording ? "■ stop" : "● record"}</button
 		>
 	</div>
@@ -278,23 +253,13 @@
 		</p>
 	{/if}
 	{#if ref_reason}
-		<p class="bad" data-play="ref-reason">
-			That clip is {ref_reason} — the stage wants a 24 kHz mono RIFF/WAVE.
-			Nothing will be sent.
-		</p>
+		<p class="bad" data-play="ref-reason">That clip is {ref_reason}. Nothing will be sent.</p>
 	{/if}
 
 	<label class="field">
-		<span>Reference transcript — exactly what the clip says</span>
-		<textarea bind:value={ref_text} rows="2" placeholder="Exactly what the clip says"></textarea>
+		<span>Reference transcript — optional; exactly what the clip says</span>
+		<textarea bind:value={ref_text} rows="2" placeholder="Leave it empty and the server derives it"></textarea>
 	</label>
-	{#if ref_b64 && !ref_text.trim()}
-		<p class="quiet" data-play="ref-wait">
-			A voice is in-context continuation: the clip and its exact transcript
-			travel together. Without one the endpoint answers
-			<code>ref_text_required</code>, so the room sends neither.
-		</p>
-	{/if}
 
 	<div class="row store">
 		<label class="field grow">
@@ -305,7 +270,7 @@
 			class="go"
 			data-play="store"
 			on:click={create_voice}
-			disabled={create_busy || !ref_b64 || !ref_text.trim()}>Store this voice</button
+			disabled={create_busy || !ref_b64}>Store this voice</button
 		>
 	</div>
 	<p class="quiet">The id comes from the name — <code>Jade</code> → <code>jade</code>.</p>
@@ -339,6 +304,11 @@
 			{facts_of(created)} · seed {created.seed} ·
 			peak {created.peak_dbfs} dBFS · rms {created.rms_dbfs} dBFS
 		</p>
+		{#if created.ref_text}
+			<p class="quiet" data-play="created-text">
+				transcript: “{created.ref_text}” — <span class="quiet">derived by the server</span>
+			</p>
+		{/if}
 	{/if}
 </section>
 

@@ -2,29 +2,25 @@
 	/**
 	 * The composer — the act: the words, the voice, Speak.
 	 *
-	 * **The voice is a control, not a field.** It used to be a bare input the
-	 * user had to know a roster id for, with the real picker a datalist; now it
-	 * is a native `<select>` over the same vocabulary the roster answered
-	 * (`speech.js::voice_options`: the roster by name, the stage's speakers, and
-	 * the compatibility aliases with where they land), plus the chosen voice's
-	 * own character line and an **audition** beside it, so "who am I about to
-	 * speak as" is answered on the spot. A row in the Voices list is the other
-	 * end of the same picker: it sets this select (`bind:voice`).
+	 * **The voice is named, not listed.** A thousand built-in voices is not a
+	 * `<select>`: the roster list (`Voices.svelte`) *is* the picker, and this
+	 * is the quiet control that says who is about to speak — the chosen
+	 * voice's name and its character (`speech.js::character_of`), with the ▶
+	 * beside it to audition the clip. Clicking the name takes you to the list,
+	 * which is where you change it (`on_choose` is the room's tab).
 	 *
 	 * The composer owns only its DOM: the text and the voice are bound up to
-	 * the room, and Speak/Stop are the room's (`on_speak`/`on_stop`) because the
-	 * answer they start is drawn beside this in the same column.
+	 * the room, and Speak/Stop are the room's (`on_speak`/`on_stop`) because
+	 * the answer they start is drawn beside this in the same column.
 	 */
-	import { character_of, speaker_of } from "./speech.js";
+	import { character_of } from "./speech.js";
 
 	/** The words to speak. */
 	export let text = "";
-	/** The chosen voice — a roster id, a speaker, or an alias. */
+	/** The chosen voice — a roster id. */
 	export let voice = "";
-	/** `voice_options`'s groups, the picker's whole vocabulary. */
-	export let groups = [];
-	/** The roster's rows, to read the chosen voice's character. */
-	export let rows = [];
+	/** The chosen row, when the room still holds it: its name and character. */
+	export let row = null;
 	export let busy = false;
 	export let live = false;
 	/** The audition in flight (an id) and its state (`""`, `"load"`, `"play"`). */
@@ -33,19 +29,10 @@
 	export let on_speak = () => {};
 	export let on_stop = () => {};
 	export let on_audition = () => {};
+	export let on_choose = () => {};
 
-	/** The picker's own label for one offered voice: the aliases show where
-	 *  they land, and a roster row says whether it is the floor or yours. */
-	function option_label(o) {
-		if (o.kind === "alias") return `${o.name} → ${o.maps_to}`;
-		if (o.kind === "builtin") return `${o.name} (${o.value}) · built-in`;
-		if (o.kind === "user") return `${o.name} (${o.value}) · yours`;
-		return o.value;
-	}
-
-	$: chosen = rows.find((r) => r.id === voice) ?? null;
-	$: character = chosen ? character_of(chosen) : "";
-	$: lands_on = speaker_of(voice);
+	$: character = row ? character_of(row) : "";
+	$: label = row?.name || voice;
 </script>
 
 <form class="composer" data-play="composer" on:submit|preventDefault={on_speak}>
@@ -59,17 +46,17 @@
 	</label>
 
 	<div class="voice">
-		<label class="who">
-			<select bind:value={voice} data-play="voice" aria-label="Voice">
-				{#each groups as g}
-					<optgroup label={g.label}>
-						{#each g.options as o}
-							<option value={o.value}>{option_label(o)}</option>
-						{/each}
-					</optgroup>
-				{/each}
-			</select>
-		</label>
+		<button
+			class="who"
+			type="button"
+			data-play="voice"
+			on:click={on_choose}
+			title="change the voice in the roster list"
+			aria-label="voice {label} — change it in the roster list"
+		>
+			<span class="name">{label}</span>
+			{#if character}<span class="character" data-play="character">{character}</span>{/if}
+		</button>
 		<button
 			class="audition"
 			type="button"
@@ -85,10 +72,6 @@
 		>
 			{preview_id === voice && preview_state ? (preview_state === "load" ? "…" : "■") : "▶"}
 		</button>
-		<span class="character" data-play="character">
-			{#if chosen}{chosen.name || chosen.id}{:else if lands_on}speaks as {lands_on}{:else}{voice}{/if}
-			{#if character}<span class="quiet">· {character}</span>{/if}
-		</span>
 	</div>
 
 	<div class="act">
@@ -113,7 +96,8 @@
 		resize: vertical;
 		font: inherit;
 	}
-	/* The voice is one line: the picker, the audition, and who that is. */
+	/* The voice is one line: the control that names it, the audition, and who
+	   that is. The name opens the list rather than a menu. */
 	.voice {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
@@ -122,11 +106,23 @@
 	}
 	.who {
 		min-width: 0;
-	}
-	.who select {
-		display: block;
-		width: 100%;
+		display: flex;
+		align-items: baseline;
+		gap: 0.45em;
+		flex-wrap: wrap;
+		background: none;
+		border: 1px solid var(--line, var(--border));
+		border-radius: 6px;
+		padding: 0.25em 0.6em;
 		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.who:hover .name {
+		text-decoration: underline;
+	}
+	.who .name {
+		font-weight: 600;
 	}
 	.audition {
 		flex: 0 0 auto;
@@ -138,7 +134,6 @@
 		border-radius: 50%;
 	}
 	.character {
-		grid-column: 1 / -1;
 		font-size: var(--t-sm, 0.85em);
 		opacity: 0.8;
 		min-width: 0;
@@ -162,7 +157,7 @@
 			height: 2.6em;
 		}
 	}
-	/* water.css's 6px button margin would push the ▶ above the picker it
+	/* water.css's 6px button margin would push the ▶ above the control it
 	   belongs to; this lays out with flex and grid, so margins are the layout's. */
 	button {
 		margin: 0;

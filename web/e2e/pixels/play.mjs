@@ -29,16 +29,27 @@
  *   streaming  (optional, last) `pcm` + `sse`: the frames heard as they land,
  *              the live line, and Stop
  *
- * **Its four assertions**, failing the run by name (the pictures and the
- * numbers are written either way, `shoot.mjs`):
+ * **Its assertions**, failing the run by name (the pictures and the numbers
+ * are written either way, `shoot.mjs`):
  *
  *   row_control_inside  at `voices`: a roster row's ▶ must be a control *of
  *                       that row* — inside its box horizontally, centred on
  *                       it vertically (it is the one thing a finger reaches
  *                       for; a ▶ floating at the margin is the bug the row
  *                       was rebuilt to end, `VoiceRow.svelte`)
- *   voice_is_a_control  at `voices`: the composer's voice is a `<select>`,
- *                       not a field you have to know an id for
+ *   voice_names_the_pick  at `voices`: the composer's voice is a button that
+ *                       names the chosen voice — with a thousand rows the
+ *                       list is the picker, not a `<select>`
+ *   facets_are_the_controls  at `voices`: the server's own facet counts are
+ *                       drawn as the filter chips
+ *   search_rides_the_server  at `voices`: typing in the box asks
+ *                       `/v1/audio/voices?q=…&detail=summary&facets=1`
+ *   audition_is_the_reference_clip  at `voices`: a row's ▶ hands the row's
+ *                       own `audio_url` to the audio element — no synthesis
+ *   clip_posted_as_recorded  at `clone`: a dropped WebM/Opus file travels
+ *                       base64'd into `ref_audio`, with no `ref_text`
+ *   derived_transcript_shown  at `clone`: the created record's own ASR
+ *                       transcript is what the room shows back
  *   answer_inside       at `answer`: the answer's box must stay inside the
  *                       column that holds it (`.say`) — a player that pushes
  *                       the room wider than its pane
@@ -48,8 +59,12 @@
  *                       page sideways)
  *
  * Every failure is collected and thrown at the end of the size's walk, so a
- * red run still has all five pictures of that size.
+ * red run still has every picture of that size.
  */
+import { tmpdir } from "node:os"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+
 export { start_stage } from "./stage.mjs"
 
 /** The room's own route (`Index.svelte`'s router, basepath `/play`). */
@@ -82,6 +97,7 @@ export const PLAY_NAMED = [
 	"[data-play=voice]",
 	"[data-play=character]",
 	".composer [data-play=audition]",
+	"[data-play=audition-clip]",
 	"[data-play=speak]",
 	// the answer and its parts
 	"[data-play=answer]",
@@ -99,6 +115,7 @@ export const PLAY_NAMED = [
 	"[data-play=panel]",
 	"[data-play=voices]",
 	"[data-play=count]",
+	"[data-play=facets]",
 	"[data-play=voice-row]",
 	"[data-play=pick]",
 	"[data-play=voice-row] [data-play=audition]",
@@ -252,11 +269,77 @@ export async function drive_play(flow, page, size, shoot, ctx = {}) {
 		)
 	}
 
-	const tag = await page.eval(`document.querySelector("[data-play=voice]")?.tagName ?? null`)
+	// **The list is the picker, the composer names it** (change d): with a
+	// thousand rows the composer's voice is not a `<select>` — it is a quiet
+	// control that names the chosen voice, and clicking it opens the list.
+	const named = await page.eval(`(() => {
+		const el = document.querySelector("[data-play=voice]")
+		return el ? { tag: el.tagName, text: el.textContent.replace(/\\s+/g, " ").trim() } : null
+	})()`)
 	add(
-		"voice_is_a_control",
-		tag === "SELECT",
-		`[data-play=voice] is ${tag ?? "absent"}, not a SELECT`
+		"voice_names_the_pick",
+		named?.tag === "BUTTON" && /jade/i.test(named.text),
+		`[data-play=voice] is ${named ? `a ${named.tag} saying "${named.text}"` : "absent"} — ` +
+			`it must name the chosen voice, not list the roster`
+	)
+
+	// **The server's facets are the filter controls** (change d).
+	const facet_fields = await page.eval(
+		`[...document.querySelectorAll("[data-play=facets] [data-facet]")].map((e) => e.dataset.facet)`
+	)
+	add(
+		"facets_are_the_controls",
+		facet_fields.includes("gender") && facet_fields.includes("language_code"),
+		`facets drawn: ${facet_fields.length ? facet_fields.join(", ") : "(none)"} — ` +
+			`the server's own facet counts must be the filter controls`
+	)
+
+	// **The audition is the reference clip** (change a): a row's ▶ hands the
+	// row's own `audio_url` to the room's audio element — no synthesis call.
+	await page.click("[data-play=voice-row] [data-play=audition]")
+	await page.settle(400)
+	const audition_src = await page.eval(`document.querySelector("[data-play=audition-clip]")?.src ?? null`)
+	add(
+		"audition_is_the_reference_clip",
+		!!audition_src && /\/v1\/audio\/voices\/.+\/audio$/.test(audition_src),
+		`the audition element's src is ${audition_src ?? "(none)"} — an audition must play the row's audio_url`
+	)
+	// Stop it again so the later checkpoints show the room at rest (the ▶ is
+	// the same toggle).
+	await page.click("[data-play=voice-row] [data-play=audition]")
+	await page.settle(200)
+
+	// **The search is the server's own `q`** (change d): typing asks
+	// `/v1/audio/voices?q=…&detail=summary&facets=1`, and the page is what comes
+	// back rather than a sheet filtered here.
+	const before_search = Date.now()
+	await page.eval(`(() => {
+		const input = document.querySelector("[data-play=voices] input")
+		if (!input) return
+		input.value = "jade"
+		input.dispatchEvent(new Event("input", { bubbles: true }))
+	})()`)
+	await page
+		.waitFor(
+			`document.querySelector("[data-play=count]")?.textContent.trim().startsWith("1 ")`,
+			"the filtered page",
+			5000
+		)
+		.catch(() => {})
+	await page.settle(200)
+	const asks = await page.request_log({
+		from: before_search,
+		match: (r) => r.url.includes("/v1/audio/voices?"),
+	})
+	const last_ask = asks[asks.length - 1]
+	const count_line = await page.eval(
+		`document.querySelector("[data-play=count]")?.textContent.replace(/\\s+/g, " ").trim() ?? null`
+	)
+	add(
+		"search_rides_the_server",
+		!!last_ask && /[?&]q=jade(&|$)/.test(last_ask.url) && /facets=1/.test(last_ask.url),
+		`the last roster ask was ${last_ask ? last_ask.url : "(none)"}, the count line ${count_line} — ` +
+			`the search must ride the server's own q, with its facets`
 	)
 
 	// ── clone: the reference clip's one home ──
@@ -264,6 +347,46 @@ export async function drive_play(flow, page, size, shoot, ctx = {}) {
 	await wait_for(page, `!!document.querySelector("[data-play=clone]")`, "the clone tab")
 	await page.settle()
 	no_overflow("clone", await shoot("clone", size))
+
+	// **A raw clip alone is enough** (changes b, c): a WebM/Opus file dropped on
+	// the input travels as it came — base64'd into `ref_audio`, with no
+	// `ref_text` — and the created record's own derived transcript is what the
+	// room shows back.
+	const webm = Buffer.from([
+		0x1a, 0x45, 0xdf, 0xa3, 0x81, 0x00, 0x01, 0x42, 0x86, 0x81, 0x01, 0x00,
+	])
+	const clip_path = join(tmpdir(), `play-mic-${size.name}.webm`)
+	writeFileSync(clip_path, webm)
+	const before_create = Date.now()
+	await page.set_files("[data-play=clone] input[type=file]", [clip_path])
+	await page.settle(200)
+	await page.click("[data-play=store]")
+	await wait_for(page, `!!document.querySelector("[data-play=created]")`, "the created voice", 10000)
+	await page.settle()
+	const posts = await page.request_log({
+		from: before_create,
+		match: (r) => r.method === "POST" && r.url.includes("/v1/audio/voices"),
+	})
+	const made = posts[posts.length - 1]
+	let posted = null
+	try {
+		posted = JSON.parse(made?.post ?? "")
+	} catch {}
+	const same_clip = posted?.ref_audio ? Buffer.from(posted.ref_audio, "base64").equals(webm) : false
+	add(
+		"clip_posted_as_recorded",
+		same_clip && !("ref_text" in (posted ?? {})),
+		`the create posted ${made ? (posted?.ref_audio ? `ref_audio (${posted.ref_audio.length} b64 chars)` : "no ref_audio") : "(no POST)"}` +
+			`${"ref_text" in (posted ?? {}) ? ", and a ref_text" : ""} — the raw clip must travel alone, as recorded`
+	)
+	const derived = await page.eval(
+		`document.querySelector("[data-play=created-text]")?.textContent.replace(/\\s+/g, " ").trim() ?? null`
+	)
+	add(
+		"derived_transcript_shown",
+		!!derived && derived.includes("derived"),
+		`the created record showed ${derived ?? "(no transcript line)"} — the server's derived words must be shown back`
+	)
 
 	// ── advanced: the wire's knobs ──
 	await page.click("[data-play=tab][data-tab=advanced]")

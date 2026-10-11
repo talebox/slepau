@@ -127,14 +127,25 @@ whose server is the one thing in this lane that is not in this repo: the room
 dials a Breeze TTS stage straight from the browser, so the flow raises its own
 stub (`web/e2e/pixels/stage.mjs` — dependency-free, in process, six fixed
 roster rows and one quiet 440 Hz sine for every clip), points the room's own
-`stage` field at it, and seeds nothing into the stack. Its checkpoints are
-`voices`, `clone`, `advanced` and `answer` at both sizes (`streaming`, a `pcm`
-+ `sse` run, is shot where the live window is caught), and four of them assert:
-`row_control_inside` (a roster row's ▶ is inside that row's box and centred on
-it), `voice_is_a_control` (the composer's voice is a `<select>`),
-`answer_inside` (the answer stays inside the column that holds it) and
-`no_overflow` (the document never scrolls sideways) — the failures are
-collected and thrown once, so a red run still has every picture of that size.
+`stage` field at it, and seeds nothing into the stack. The stub carries the
+stage's real roads: every row has its clip's `audio_url`, a filtered roster
+(`?q=` and the facet params, with `total` and `facets` back),
+`GET /v1/audio/voices/{id}/audio` (WAV bytes, `Range`/`206`, `voice_deleted`),
+and a create whose `ref_audio` is any container and whose `ref_text` the
+server derives when absent. Its checkpoints are `voices`, `clone`, `advanced`
+and `answer` at both sizes (`streaming`, a `pcm` + `sse` run, is shot where
+the live window is caught), and the walk asserts: `row_control_inside` (a
+roster row's ▶ is inside that row's box and centred on it),
+`voice_names_the_pick` (the composer's voice is a button naming the chosen
+voice, not a `<select>` of a thousand rows), `facets_are_the_controls` (the
+server's facets are drawn as chips), `search_rides_the_server` (typing asks
+`/v1/audio/voices?q=…&facets=1`), `audition_is_the_reference_clip` (a row's ▶
+plays its own `audio_url`), `clip_posted_as_recorded` (a dropped WebM/Opus
+file travels base64'd, with no `ref_text`), `derived_transcript_shown` (the
+created record's ASR words are shown back), `answer_inside` (the answer stays
+inside the column that holds it) and `no_overflow` (the document never
+scrolls sideways) — the failures are collected and thrown once, so a red run
+still has every picture of that size.
 
 **What lane 3 still owes**, in the order it lands: layout-fact assertions that
 fail the run (element visible, bounding boxes don't intersect, the machine's

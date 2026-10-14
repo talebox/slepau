@@ -232,9 +232,8 @@ const no_voice = (said) => ({
 	error: { code: "unknown_voice", message: said ?? "the body named no voice to speak with" },
 })
 
-/** The origin the server actually bound, so a row's `audio_url` is absolute —
- *  the room hands it straight to `<audio>.src`, which resolves a relative URL
- *  against the page, not the stage. Set when the server listens. */
+/** The origin the server actually bound — the stage's own address, which the
+ *  server hands back as its `url`. Set when the server listens. */
 let origin = ""
 
 /** Ids tombstoned in this run: their clip is refused `voice_deleted`, the way
@@ -242,9 +241,12 @@ let origin = ""
 const deleted = new Set()
 
 /** The rows as the roster answers them: each carries the `audio_url` of its
- *  own reference clip, which is what the room's audition reads directly. */
+ *  own reference clip, which is what the room's audition reads directly. It is
+ *  a **path**, exactly as `tarak` answers it (`/v1/audio/voices/jade/audio`) —
+ *  a stub that answered an absolute URL here would hide the room's own bug,
+ *  which is that a relative one belongs to the *box*, not to the page. */
 function rows_now() {
-	return ROWS.map((r) => ({ ...r, audio_url: `${origin}/v1/audio/voices/${r.id}/audio` }))
+	return ROWS.map((r) => ({ ...r, audio_url: `/v1/audio/voices/${r.id}/audio` }))
 }
 
 /** The roster page `GET /v1/audio/voices` answers: the `q` and facet params

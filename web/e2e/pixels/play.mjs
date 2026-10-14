@@ -296,13 +296,19 @@ export async function drive_play(flow, page, size, shoot, ctx = {}) {
 
 	// **The audition is the reference clip** (change a): a row's ▶ hands the
 	// row's own `audio_url` to the room's audio element — no synthesis call.
+	// The row's URL is a *path*, so it must arrive at the **stage's** own
+	// origin: a src on the page's host is the bug the owner found, and a check
+	// that only read the path's tail would pass with it.
 	await page.click("[data-play=voice-row] [data-play=audition]")
 	await page.settle(400)
 	const audition_src = await page.eval(`document.querySelector("[data-play=audition-clip]")?.src ?? null`)
 	add(
 		"audition_is_the_reference_clip",
-		!!audition_src && /\/v1\/audio\/voices\/.+\/audio$/.test(audition_src),
-		`the audition element's src is ${audition_src ?? "(none)"} — an audition must play the row's audio_url`
+		!!audition_src &&
+			audition_src.startsWith(`${stage}/v1/audio/voices/`) &&
+			/\/audio$/.test(audition_src),
+		`the audition element's src is ${audition_src ?? "(none)"} — it must be the stage's own clip ` +
+			`route (${stage}/v1/audio/voices/<id>/audio), never the page's origin`
 	)
 	// Stop it again so the later checkpoints show the room at rest (the ▶ is
 	// the same toggle).

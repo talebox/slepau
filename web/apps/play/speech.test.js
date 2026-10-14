@@ -116,21 +116,23 @@ test("the roster is the server's page, and its own total", () => {
 
 test("the roster's query is the server's own filter", () => {
 	assert.deepEqual(ROSTER_FILTERS, ["language_code", "gender", "age", "accent", "voice_type", "category"])
-	// A page wants the summary and the facets, always; nothing else is invented.
-	assert.equal(roster_query(), "detail=summary&facets=1")
-	assert.equal(roster_query({}), "detail=summary&facets=1")
+	// A page wants **the full row** and the facets, always; nothing else is
+	// invented. Full and not `summary`, because a summary row carries no
+	// `description` — the sentence the roster row shows (2026-10-14).
+	assert.equal(roster_query(), "detail=full&facets=1")
+	assert.equal(roster_query({}), "detail=full&facets=1")
 	// A set field travels; a blank or unset one is left out, not sent empty.
 	assert.equal(
 		roster_query({ q: "jade", gender: "female", language_code: "en", age: "", accent: null }),
-		"language_code=en&gender=female&q=jade&detail=summary&facets=1"
+		"language_code=en&gender=female&q=jade&detail=full&facets=1"
 	)
 	// A value with a space stays one value.
-	assert.equal(roster_query({ q: "a b" }), "q=a%20b&detail=summary&facets=1")
+	assert.equal(roster_query({ q: "a b" }), "q=a%20b&detail=full&facets=1")
 	// The list URL is bare (the create rides it too); the filter rides the pick.
 	assert.equal(roster_url(), "http://tarak:4040/v1/audio/voices")
 	assert.equal(
 		roster_url("http://elsewhere:9/", { q: "jade" }),
-		"http://elsewhere:9/v1/audio/voices?q=jade&detail=summary&facets=1"
+		"http://elsewhere:9/v1/audio/voices?q=jade&detail=full&facets=1"
 	)
 })
 
@@ -156,6 +158,18 @@ test("the server's facets are the filter controls", () => {
 		{ value: "british", count: null },
 		{ value: "american", count: null },
 	])
+	// **The category filter is counted under another name.** The wire sends
+	// `?category=` and the block counts `primary_category_code`; read by
+	// filter name the whole group was dropped without a word (the server's
+	// own facets: 85 ads-brand, 96 gaming, 75 animation…).
+	const counted = facets_of({
+		facets: { primary_category_code: { gaming: 96, animation: 75 } },
+	})
+	assert.deepEqual(counted.category, [
+		{ value: "gaming", count: 96 },
+		{ value: "animation", count: 75 },
+	], "the category facet arrives under the filter it feeds")
+	assert.equal(counted.primary_category_code, undefined, "and under no key of its own")
 })
 
 test("a roster row's measured facts stay one compact line", () => {
@@ -207,10 +221,31 @@ test("an audition is the voice's own reference clip", () => {
 		"an id with a space stays one path segment"
 	)
 	// The row's own `audio_url` wins: the audition plays the file the stage
-	// already holds — no synthesis, no GPU.
-	const row = { id: "jade-3f2a", audio_url: "http://tarak:4040/v1/audio/voices/jade-3f2a/audio" }
-	assert.equal(preview_of(DEFAULT_BASE, row), row.audio_url)
-	assert.equal(preview_of("http://elsewhere:9/", row), row.audio_url, "the row's URL is absolute")
+	// already holds — no synthesis, no GPU. It is a **path** (`tarak` answers
+	// `/v1/audio/voices/jade/audio`), so it is resolved against the box that
+	// answered the roster: handed to the page raw, the browser would look for
+	// the clip on the room's own origin (the owner's report, 2026-10-10).
+	const row = { id: "jade-3f2a", audio_url: "/v1/audio/voices/jade-3f2a/audio" }
+	assert.equal(
+		preview_of(DEFAULT_BASE, row),
+		"http://tarak:4040/v1/audio/voices/jade-3f2a/audio",
+		"the row's path resolves against the box that answered"
+	)
+	assert.equal(
+		preview_of("http://elsewhere:9/", row),
+		"http://elsewhere:9/v1/audio/voices/jade-3f2a/audio",
+		"and it follows the box, not the page"
+	)
+	assert.equal(
+		preview_of(DEFAULT_BASE, { id: "jade-3f2a", audio_url: "http://other:1/x/audio" }),
+		"http://other:1/x/audio",
+		"an absolute URL is honoured as it stands"
+	)
+	assert.equal(
+		preview_of(DEFAULT_BASE, { id: "jade-3f2a", audio_url: "v1/audio/voices/jade-3f2a/audio" }),
+		"http://tarak:4040/v1/audio/voices/jade-3f2a/audio",
+		"a path without its leading slash is still a path"
+	)
 	// An id with no row gets the clip's route.
 	assert.equal(preview_of(DEFAULT_BASE, "afonso"), "http://tarak:4040/v1/audio/voices/afonso/audio")
 	assert.equal(preview_of(DEFAULT_BASE, { id: "afonso" }), "http://tarak:4040/v1/audio/voices/afonso/audio")

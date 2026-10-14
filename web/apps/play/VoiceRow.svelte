@@ -9,12 +9,17 @@
 	 *
 	 *   row 1  who it is: the name, then its character, one button that picks
 	 *          it (and opens its profile — the row already carries both)
-	 *   row 2  the facts, demoted to a quiet line with the id and the kind
+	 *   row 2  what it sounds like: the voice's own `description`, in prose,
+	 *          ellipsised at the line's end when it does not fit
 	 *   end    the audition, a real control centred with the row, not floating
 	 *
-	 * The measured facts are the least useful thing on the row and used to be
-	 * the most prominent; here they are the quiet half, below the fold of the
-	 * eye, and the one thing a finger reaches for is the audition.
+	 * The second line used to be the id, the kind and the measured facts
+	 * (`aaliyah  builtin · 9.2 s`) — the least useful thing on the row, and the
+	 * one thing that says nothing about how a voice sounds (the owner's report,
+	 * 2026-10-10). The description is the stage's own sentence about the voice
+	 * (`Luxury spa voice, soft, serene, and luxurious`); the facts are still
+	 * one hover away in the row's profile, and they remain the fallback line for
+	 * a voice with no description of its own (a fresh clone), so no row is mute.
 	 */
 	import { character_of, facts_of, is_deletable } from "./speech.js";
 
@@ -50,11 +55,15 @@
 	</button>
 
 	<span class="facts" data-play="facts">
-		<span class="meta">
-			<code>{row.id}</code>
-			<span class="kind" class:mine={is_deletable(row)}>{row.kind}</span>
-			{#if facts_of(row)}· {facts_of(row)}{/if}
-		</span>
+		{#if row.description}
+			<span class="meta description" data-play="description">{row.description}</span>
+		{:else}
+			<span class="meta">
+				<code>{row.id}</code>
+				<span class="kind" class:mine={is_deletable(row)}>{row.kind}</span>
+				{#if facts_of(row)}· {facts_of(row)}{/if}
+			</span>
+		{/if}
 		{#if is_deletable(row)}
 			<button class="delete" on:click={() => on_delete(row.id)} title="tombstone this voice">delete</button>
 		{/if}
@@ -135,9 +144,15 @@
 		flex: 1 1 auto;
 		min-width: 0;
 		white-space: nowrap;
+		/* A long description is cut at the line's end with a mark that says so,
+		   rather than wrapped into a row whose height the pane would have to
+		   absorb (`Profile.svelte` is where the whole sentence lives). */
 		overflow: hidden;
 		text-overflow: ellipsis;
 		opacity: 0.65;
+	}
+	.description {
+		font-style: italic;
 	}
 	.facts code {
 		opacity: 0.9;

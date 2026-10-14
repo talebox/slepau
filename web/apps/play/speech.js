@@ -90,6 +90,9 @@ export const FORMATS = ["wav", "flac", "pcm"]
 const url_of = (base, path) =>
 	`${String(base || DEFAULT_BASE).trim().replace(/\/+$/, "")}${path}`
 
+/** A URL that already carries a scheme is not the stage's path to resolve. */
+const ABSOLUTE = /^[a-z][a-z0-9+.-]*:\/\//i
+
 /** The speech route. */
 export const speech_url = (base = DEFAULT_BASE) => url_of(base, "/v1/audio/speech")
 /** The facets a roster page filters by, in the order they are sent. */
@@ -103,10 +106,20 @@ export const ROSTER_FILTERS = [
 ]
 
 /**
+ * What the facet block calls a filter, where the two spellings differ: the
+ * wire filters `?category=` and counts it under `primary_category_code`.
+ */
+const FACET_KEY = { category: "primary_category_code" }
+
+/**
  * The roster's own query string, from what the page's controls hold: every
- * facet that is set, the search box's `q`, and the `detail=summary&facets=1`
- * a page wants back. An unset or blank field is left out, not sent empty, so
- * a bare call asks for the head of the roster and its facets.
+ * facet that is set, the search box's `q`, and the `detail=full&facets=1` a
+ * page wants back. **`full`, not `summary`**: a summary row carries the id,
+ * the name, the character fields and the clip's `audio_url`, but *not* the
+ * voice's own `description` — the sentence the roster row now shows, which is
+ * the thing a person picks a voice by (the owner, 2026-10-10). An unset or
+ * blank field is left out, not sent empty, so a bare call asks for the head of
+ * the roster and its facets.
  */
 export function roster_query(pick = {}) {
 	const at = (v) => String(v ?? "").trim()
@@ -117,7 +130,7 @@ export function roster_query(pick = {}) {
 	}
 	const q = at(pick?.q)
 	if (q) parts.push(`q=${encodeURIComponent(q)}`)
-	parts.push("detail=summary", "facets=1")
+	parts.push("detail=full", "facets=1")
 	return parts.join("&")
 }
 
@@ -168,7 +181,13 @@ export function facets_of(payload) {
 	if (!raw || typeof raw !== "object") return {}
 	const out = {}
 	for (const field of ROSTER_FILTERS) {
-		const values = facet_values(raw[field])
+		// **The facet block spells the category differently from the filter.**
+		// The wire filters it as `?category=` and counts it under
+		// `primary_category_code` (`/v1/audio/voices`'s own notes), so reading
+		// the block by filter name dropped the whole category group in
+		// silence — 85 ads-brand, 96 gaming, 75 animation and the rest never
+		// reached a chip (found 2026-10-14, comparing the two spellings).
+		const values = facet_values(raw[FACET_KEY[field] ?? field])
 		if (values.length) out[field] = values
 	}
 	return out
@@ -300,8 +319,16 @@ export function body_of(fields = {}) {
  */
 export function preview_of(base, target) {
 	const row = target && typeof target === "object" ? target : null
-	const id = row ? row.id : target
-	return row?.audio_url || audio_url(base, id)
+	const at = String(row?.audio_url ?? "").trim()
+	if (!at) return audio_url(base, row ? row.id : target)
+	// **A row's `audio_url` is a path, not an address.** The stage answers
+	// `/v1/audio/voices/jade/audio`, and a browser handed that resolves it
+	// against the *page's* origin — the room's own host, where no clip lives
+	// (the owner's report, 2026-10-10: the audition asked localhost). The row
+	// came from the box we asked, so the clip is that box's too; an absolute
+	// URL, if a box ever answers one, is honoured as it stands.
+	if (ABSOLUTE.test(at)) return at
+	return url_of(base, at.startsWith("/") ? at : `/${at}`)
 }
 
 /**

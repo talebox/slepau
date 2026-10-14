@@ -86,8 +86,9 @@ export const DEFAULT_MODEL = "tiny-voice"
 /** The response formats, in the order the picker offers them. */
 export const FORMATS = ["wav", "flac", "pcm"]
 
-/** One URL off the base, with a stray trailing slash forgiven. */
-const url_of = (base, path) =>
+/** One URL off the base, with a stray trailing slash forgiven. Shared with
+ *  the song route's own builder (`music.js`). */
+export const url_of = (base, path) =>
 	`${String(base || DEFAULT_BASE).trim().replace(/\/+$/, "")}${path}`
 
 /** The speech route. */
@@ -418,6 +419,12 @@ export function refusal_note(code) {
 			return "The request is well-formed; the codec encoder refused the audio itself."
 		case "no_speech_stage":
 			return "This server was started without --voice: the route is present, the stage is not."
+		case "no_yue2_stage":
+			return "This server was started without the song weights: the music route is present, the stage is not."
+		case "yue2_stage_unavailable":
+			return "The song stage's lazy load refused; the message carries both numbers — what it needs and what is free."
+		case "yue2_failed":
+			return "The song stage failed after the request was admitted — often the request's own KV cache and scratch do not fit the card. The message names both numbers."
 		case "autoplay":
 			return "The browser refused to start playback on its own; press play on the player (or the row's ▶) — the audio is already there."
 		case "mic_insecure":

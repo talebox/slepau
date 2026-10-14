@@ -112,11 +112,18 @@ pub const LEASE_HEAD: usize = 1024;
 /// The built-in embedder needs no such cap ([`embed_pass`]).
 pub const EMBED_BATCH: usize = 256;
 
-/// How long one model call may take. Generous on purpose: a household box
-/// answers one request at a time, and the librarian's call may sit behind
-/// a person's own question for minutes. Past this it's a transport error —
-/// nothing cached, asked again next sweep.
-pub const REQUEST_SECS: u64 = 300;
+/// How long one model call may take. Generous on purpose, and **the box
+/// waits for the model, it does not trim it**: a household box answers one
+/// request at a time, the call may sit behind a person's own question for
+/// minutes, and a look at a text-dense picture is a *transcription* —
+/// thousands of characters out of one screenshot, which is minutes of
+/// generation and no fault at all (the owner, 2026-10-14: the last pass
+/// exists to capture everything about the content, never to store a
+/// trimmed answer). A five-minute leash made that call a transport error
+/// every sweep, so the picture was never looked at and blocked the queue.
+/// Past this it is a transport error — nothing cached, asked again next
+/// sweep.
+pub const REQUEST_SECS: u64 = 1800;
 
 /// How long a connection may take to open.
 pub const CONNECT_SECS: u64 = 10;

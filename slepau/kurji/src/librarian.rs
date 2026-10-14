@@ -93,6 +93,17 @@ const THUMB_CAP: u32 = 1600;
 /// poppler or mupdf, whichever the box has). `None` is "this kind has no
 /// picture".
 ///
+/// **The pixels that come back are not the ones this number names.**
+/// `max=800_2` is a 640,000-pixel bound, and the planner's `quantize`
+/// snaps every bound *up* to the ladder ([`crate::db::plan::DIM_LADDER`]:
+/// 125, 250, 500, 1000, 2000, 4000), so 800 becomes 1000 and the artifact
+/// is built at 1,000,000 pixels — 1.56× the ask, measured on a real look
+/// (2026-10-14: `max=800_2&strict=1&type=image/jpeg` served a 1265×791
+/// jpeg of a 1920×1200 screenshot). There is **no 640,000 rung**; the
+/// reachable areas are the squares of the ladder. Snapping up is right for
+/// a display bound (a browser downscales the extra away invisibly) and
+/// costs real prefill for a model, which downscales nothing.
+///
 /// It was the `/librarian/thumb` door's key and is now the pass's own
 /// ([`crate::derive::bytes`]): the door retired, the grammar — the part a
 /// model's eyes depend on — did not.

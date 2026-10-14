@@ -47,10 +47,15 @@ whole.
 
 A recording longer than one request's worth is walked in **spans** of
 `hear::SPAN_SECS` = 120 seconds (`slepau/kurji/src/derive/pass.rs::full_hear_pass`,
-`span_count`). The **deadline** sets the size, not the body: the loop's
-per-call deadline is a few minutes (`pass::REQUEST_SECS` = 300), the door
-measures a few seconds per audio-minute, and two minutes of sound per call
-leaves room to spare. Each span is one model call; its cues are shifted by
+`span_count`). The **span** is what makes a long job resumable: the door
+measures a few seconds per audio-minute, so a two-minute span lands in well
+under a minute and a failure costs that span, not the recording. The loop's
+per-call deadline is deliberately generous — **half an hour**
+(`pass::REQUEST_SECS` = 1800, raised from five minutes on 2026-10-14, because
+a look at a text-dense screenshot is *minutes of generation* and the shorter
+leash turned it into a transport error every sweep, so the picture was never
+looked at and held the front of the queue). Each span is one model call;
+its cues are shifted by
 the span's own offset (`Cue::shifted`) and appended into **one** VTT
 artifact.
 

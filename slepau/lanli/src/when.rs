@@ -53,7 +53,11 @@ pub fn tool() -> Value {
 }
 
 /// The request — OpenAI-compatible, non-streaming, temperature 0, today
-/// in the words so "last weekend" has a from.
+/// in the words so "last weekend" has a from, and **the reply capped** the
+/// way the look's and the judge's are: a date, a place and the person's own
+/// sentence are a few dozen tokens, so this is eight times the honest reply
+/// and still far inside the leash ([`crate::look::LOOK_MAX_TOKENS`] carries
+/// the measurement that made every chat-shaped body here bounded).
 pub fn request_body(model: &str, today: &str, text: &str) -> Value {
 	json!({
 		"model": model,
@@ -64,9 +68,13 @@ pub fn request_body(model: &str, today: &str, text: &str) -> Value {
 		"tools": [tool()],
 		"tool_choice": "required",
 		"temperature": 0,
+		"max_tokens": WHEN_MAX_TOKENS,
 		"stream": false,
 	})
 }
+
+/// A date, a place and the sentence itself — see [`request_body`].
+pub const WHEN_MAX_TOKENS: u64 = 512;
 
 /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, on the civil calendar, 1000..=2999.
 pub fn is_date(s: &str) -> bool {

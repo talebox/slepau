@@ -185,6 +185,35 @@ pub const SYSTEM_PROMPT: &str =
 
 pub const USER_PROMPT: &str = "Look at this photo and record what you see.";
 
+/// **The cap on every reply one of these three bodies asks for.** The judge
+/// has one ([`crate::judge::REPLY_MAX_TOKENS`]) and its doc says why; the look
+/// was never given one, and on 2026-10-14 that cost a GPU half an hour.
+///
+/// The measured shape of the failure: the same picture, the same body —
+/// `prompt_tokens: 1076`, a 1 Mpx screenshot of a terminal full of log text —
+/// answered **321 tokens in 37 s** with a clean tool call when the request
+/// carried a cap, and ran **35,361 tokens in 1800 s** (the client's own leash,
+/// `finish=cancelled`, nothing cached) when it did not. Greedy decoding at
+/// temperature 0 is not deterministic across a changed prompt cache, so the
+/// same question sometimes reads the picture and sometimes repeats it; the cap
+/// is what makes the bad arm a bounded reply instead of a lost half hour.
+///
+/// 3072 is deliberate: an honest reply is a sentence, up to eight tags and the
+/// picture's text — the one above came back at 321 tokens with a summarised
+/// 439-character `text`, and a *full* transcription of that same screenshot
+/// (nine thousand characters) is about 2,500 — so this leaves room to capture
+/// everything a picture holds and still stops a ramble well inside the leash.
+/// A reply that hits it is a **named refusal**, never a trimmed answer
+/// (`LookSpend::land`).
+pub const LOOK_MAX_TOKENS: u64 = 3072;
+
+/// Is this reply one the cap stopped, rather than one the model finished?
+/// `choices[0].finish_reason == "length"` is the door's own word for it, and a
+/// body cut mid-JSON parses as nothing — so the box says which it was.
+pub fn cut_off(reply: &Value) -> bool {
+	reply["choices"][0]["finish_reason"].as_str() == Some("length")
+}
+
 /// The one tool the look hands the model — the reply's shape, typed by the
 /// box rather than fished out of prose. Part of the contract
 /// [`LOOK_VERSION`] versions.
@@ -265,6 +294,7 @@ pub fn request_body(model: &str, mime: &str, picture: &[u8]) -> Value {
 		"tools": [tool()],
 		"tool_choice": "required",
 		"temperature": 0,
+		"max_tokens": LOOK_MAX_TOKENS,
 		"stream": false,
 	})
 }
@@ -297,6 +327,7 @@ pub fn request_body_heard(model: &str, name: &str, tagged: &str, heard: &str) ->
 		"tools": [tool()],
 		"tool_choice": "required",
 		"temperature": 0,
+		"max_tokens": LOOK_MAX_TOKENS,
 		"stream": false,
 	})
 }
@@ -313,6 +344,7 @@ pub fn request_body_text(model: &str, name: &str, head: &str) -> Value {
 		"tools": [tool()],
 		"tool_choice": "required",
 		"temperature": 0,
+		"max_tokens": LOOK_MAX_TOKENS,
 		"stream": false,
 	})
 }
@@ -692,5 +724,31 @@ mod tests {
 		let url = parts[1]["image_url"]["url"].as_str().unwrap();
 		assert!(url.starts_with("data:image/jpeg;base64,"), "{url}");
 		assert!(url.ends_with("/9j/"), "{url}");
+	}
+
+	/// **Every body here asks for a bounded reply.** Unbounded, the same
+	/// request that answers in 321 tokens can also repeat itself for 35,361
+	/// (measured, 2026-10-14: thirty minutes of a household GPU, cancelled by
+	/// the client's leash, nothing cached, the queue's head asked again next
+	/// sweep). A reply the cap stops is named, not trimmed
+	/// (`LookSpend::land`).
+	#[test]
+	fn every_body_the_look_asks_caps_the_reply() {
+		let picture = request_body("small", "image/jpeg", b"\xFF\xD8");
+		let text = request_body_text("small", "notes.txt", "the head of it");
+		let heard = request_body_heard("small", "track.mp3", "", "the words heard");
+		for body in [&picture, &text, &heard] {
+			assert_eq!(
+				body["max_tokens"].as_u64(),
+				Some(LOOK_MAX_TOKENS),
+				"a look waits for the model, but never for an unbounded one: {body}"
+			);
+		}
+		// The door's own word for a body it stopped, not one the model ended.
+		let finished = json!({ "choices": [{ "finish_reason": "tool_calls" }] });
+		let cut = json!({ "choices": [{ "finish_reason": "length" }] });
+		assert!(!cut_off(&finished));
+		assert!(cut_off(&cut));
+		assert!(!cut_off(&json!({})), "a body with no choices is not a claim about the cap");
 	}
 }

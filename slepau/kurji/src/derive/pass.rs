@@ -1929,8 +1929,19 @@ impl SpendKind for LookSpend {
 	}
 
 	fn land(model: &str, reply: &Value, now: u64) -> Result<Judgment, String> {
-		let content = answer_text(reply);
 		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
+		// **A reply the cap stopped is not an answer, and it says so.** The
+		// body is cut mid-JSON, so `parse_reply` would fail with a sentence
+		// about JSON — which hides the one fact that matters to whoever reads
+		// the refusal: it was *the cap*, not the model's shape, and the same
+		// question may answer itself next time (2026-10-14).
+		if look::cut_off(reply) {
+			return Err(format!(
+				"the reply was cut off at the cap ({tokens} tokens, {} asked)",
+				look::LOOK_MAX_TOKENS
+			));
+		}
+		let content = answer_text(reply);
 		content
 			.ok_or("the reply had no content".to_string())
 			.and_then(|c| look::parse_reply(&c))

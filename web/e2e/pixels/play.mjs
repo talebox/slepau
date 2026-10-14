@@ -28,6 +28,13 @@
  *              the player and its download
  *   streaming  (optional, last) `pcm` + `sse`: the frames heard as they land,
  *              the live line, and Stop
+ *   music      the room's other page: the header's Speech/Music switch centred
+ *              in the bar, then the song page's own shape — style, lyrics,
+ *              sections, Song
+ *   music-working  a Song under way: the working line counting seconds
+ *   music-song     the whole WAV body: the player, its download, the licence
+ *   music-score    `json`: the ABC score, the timing rows, the whole record
+ *   music-refusal  a stage started without the song weights (`no_yue2_stage`)
  *
  * **Its assertions**, failing the run by name (the pictures and the numbers
  * are written either way, `shoot.mjs`):
@@ -53,6 +60,28 @@
  *   answer_inside       at `answer`: the answer's box must stay inside the
  *                       column that holds it (`.say`) — a player that pushes
  *                       the room wider than its pane
+ *   mode_switch_centred  at the speech state: the Speech/Music switch is a
+ *                       pair centred in the bar (`[data-play=mode]`), not two
+ *                       buttons left where the lead happens to end
+ *   switch_switches     the switch switches: `[data-play=music]` is drawn, no
+ *                       `[data-play=tab]` survives, and the style field, the
+ *                       lyrics editor, the section readout and Song are all
+ *                       *inside* that root
+ *   music_working_state  at `music-working`: the working line counts seconds
+ *                       and names the cot mode — a song takes tens of seconds,
+ *                       so a dead button is the bug this catches
+ *   music_player        at `music-song`: a real `[data-play=player]` over an
+ *                       `<audio src>` with its download — not just bytes
+ *   music_licence       at `music-song`: the record's own licence sentence
+ *                       (`CC-BY-NC-4.0`) is shown
+ *   music_score_shown   at `music-score`: the ABC score's several lines, the
+ *                       timing's stages each wearing a `data-stage`, the whole
+ *                       record's download — and no base64 blob anywhere in
+ *                       the page (the reader drops the latents' megabytes)
+ *   music_refusal       at `music-refusal`: a stage without the song weights
+ *                       names `no_yue2_stage`
+ *   switch_back         the switch comes back: `[data-play=composer]` returns
+ *                       and `[data-play=music]` is gone
  *   no_overflow         at **every** checkpoint: the document's own
  *                       `scrollWidth` must not exceed its `clientWidth` (the
  *                       room is `position: fixed`, so nothing may push the
@@ -123,6 +152,43 @@ export const PLAY_NAMED = [
 	"[data-play=profile]",
 	"[data-play=clone]",
 	"[data-play=advanced]",
+	// the room's two pages: the switch, and the song page's own hooks
+	"[data-play=mode]",
+	"[data-mode=speech]",
+	"[data-mode=music]",
+	"[data-play=music]",
+	"[data-play=style]",
+	"[data-play=lyrics-editor]",
+	"[data-play=markers]",
+	"[data-play=marker]",
+	"[data-play=lyrics]",
+	"[data-play=sections]",
+	"[data-play=sing]",
+	"[data-play=stop]",
+	"[data-play=cot]",
+	"[data-play=cot] [data-cot=full]",
+	"[data-play=working]",
+	"[data-play=music-facts]",
+	"[data-play=licence]",
+	"[data-play=music-empty]",
+	"[data-play=replay]",
+	"[data-play=replay-facts]",
+	"[data-play=score]",
+	"[data-play=timing]",
+	"[data-play=timing] li",
+	"[data-play=truncated]",
+	"[data-play=record-download]",
+	"[data-play=knobs]",
+	"[data-play=knobs] input[value=json]",
+	"[data-play=abc]",
+	"[data-play=seed]",
+	"[data-play=cfg]",
+	"[data-play=max-tokens]",
+	"[data-play=max-seconds]",
+	"[data-play=abc-max-tokens]",
+	"[data-play=steps]",
+	"[data-play=core-frames]",
+	"[data-play=halo-frames]",
 ]
 
 /**
@@ -203,6 +269,18 @@ export async function drive_play(flow, page, size, shoot, ctx = {}) {
 			`${checkpoint} at ${size.name}: documentElement scrollWidth ${m.doc.scrollW} ` +
 				`vs clientWidth ${m.doc.clientW} (overflow ${m.doc.overflowX})`
 		)
+	// **A wait that reports rather than throws.** Every music step below is a
+	// named assertion: a road that answers nothing, or refuses, must leave the
+	// size's other pictures and a failure that says which step missed — not a
+	// thrown wait that takes the walk's tail with it.
+	const ok = async (expression, what, timeout = 30000) => {
+		try {
+			await wait_for(page, expression, what, timeout)
+			return true
+		} catch {
+			return false
+		}
+	}
 
 	// The one thing every walk owes the harness first: this size's viewport.
 	await page.set_viewport(size)
@@ -461,6 +539,196 @@ export async function drive_play(flow, page, size, shoot, ctx = {}) {
 		return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
 	})()`)
 	if (stop) await page.click_at(stop.x, stop.y)
+
+	// ── music: the room's other page — the switch, a song, its score ──
+	// The two pages are one pair in the header; the walk judges the *centre*,
+	// measured while the speech page is still the one showing.
+	const centred = await page.eval(`(() => {
+${BOX_IN_PAGE}
+		const cen = (sel) => {
+			const b = box(document.querySelector(sel))
+			return b ? px(b.left + b.width / 2) : null
+		}
+		return { mode: cen("[data-play=mode]"), bar: cen("[data-play=bar]") }
+	})()`)
+	const off = centred.mode != null && centred.bar != null ? centred.mode - centred.bar : null
+	add(
+		"mode_switch_centred",
+		off != null && Math.abs(off) <= 6,
+		`[data-play=mode] centre ${centred.mode ?? "(absent)"} vs [data-play=bar] centre ` +
+			`${centred.bar ?? "(absent)"}` +
+			(off == null ? "" : ` — ${off.toFixed(1)} off, the ceiling is 6`)
+	)
+
+	await page.click("[data-mode=music]")
+	const arrived = await ok(`!!document.querySelector("[data-play=music]")`, "the music page", 8000)
+	const shape = await page.eval(`(() => {
+		const root = document.querySelector("[data-play=music]")
+		const inroot = (sel) => {
+			const el = document.querySelector(sel)
+			return !!el && !!root && root.contains(el)
+		}
+		return {
+			music: !!root,
+			tab: !!document.querySelector("[data-play=tab]"),
+			style: inroot("[data-play=style]"),
+			lyrics: inroot("[data-play=lyrics-editor]"),
+			sections: inroot("[data-play=sections]"),
+			sing: inroot("[data-play=sing]"),
+		}
+	})()`)
+	add(
+		"switch_switches",
+		arrived &&
+			shape.music &&
+			!shape.tab &&
+			shape.style &&
+			shape.lyrics &&
+			shape.sections &&
+			shape.sing,
+		`the music page ${shape.music ? "is drawn" : "never landed"}, [data-play=tab] ` +
+			`${shape.tab ? "is still there" : "is gone"}; inside it: style ${shape.style}, ` +
+			`lyrics editor ${shape.lyrics}, sections ${shape.sections}, sing ${shape.sing}`
+	)
+	no_overflow("music", await shoot("music", size))
+
+	// The answer needs the page to exist at all; without it the clicks below
+	// have no target and the walk has nothing to say about a song.
+	if (shape.music) {
+		// **The defaults are a valid brief**: the page's own style line, lyrics
+		// with their markers, cot `full` and `wav` — one click, one song.
+		await page.click("[data-play=sing]")
+		const working = await ok(`!!document.querySelector("[data-play=working]")`, "the working line", 8000)
+		const working_text = await page.eval(
+			`document.querySelector("[data-play=working]")?.textContent.replace(/\\s+/g, " ").trim() ?? null`
+		)
+		add(
+			"music_working_state",
+			working && /\d+\s*s/.test(working_text ?? "") && /cot full/.test(working_text ?? ""),
+			`the working line said ${working_text ? `“${working_text}”` : "(nothing)"} — ` +
+				`it must count seconds and name the cot mode`
+		)
+		no_overflow("music-working", await shoot("music-working", size))
+
+		// The whole WAV body: the family's player over the blob, its download,
+		// and the record's licence — the three things a person is handed.
+		const sung = await ok(
+			`!!document.querySelector("[data-play=music] [data-play=download]")`,
+			"the song",
+			15000
+		)
+		const player = await page.eval(`(() => {
+			const root = document.querySelector("[data-play=music]")
+			const p = root?.querySelector("[data-play=player]")
+			// The element is the player's engine, not its chrome: it is the
+			// container's own sibling (Player.svelte), not a child of it.
+			const a = root?.querySelector("audio") ?? null
+			return {
+				player: !!p,
+				audio: !!a,
+				src: a?.getAttribute("src") ?? null,
+				download: !!p?.querySelector("[data-play=download]"),
+				licence:
+					document.querySelector("[data-play=music] [data-play=licence]")?.textContent
+						.replace(/\\s+/g, " ")
+						.trim() ??
+					null,
+			}
+		})()`)
+		add(
+			"music_player",
+			sung && player.player && player.audio && !!player.src && player.download,
+			`the player ${player.player ? "is drawn" : "is absent"}, its <audio> ` +
+				`${player.audio ? `carries ${player.src}` : "is absent"}, the download ` +
+				`${player.download ? "is there" : "is missing"}`
+		)
+		add(
+			"music_licence",
+			(player.licence ?? "").includes("CC-BY-NC-4.0"),
+			`the licence line said ${player.licence ? `“${player.licence}”` : "(nothing)"} — ` +
+				`the record's own licence must be shown`
+		)
+		no_overflow("music-song", await shoot("music-song", size))
+
+		// **`json` is the record, not the audio**: the ABC score the box wrote and
+		// the per-stage timing — and the latents the reader deliberately drops.
+		await page.click("[data-play=knobs] input[value=json]")
+		await page.click("[data-play=sing]")
+		const scored = await ok(`!!document.querySelector("[data-play=score]")`, "the score", 15000)
+		const score = await page.eval(`(() => {
+			const pre = document.querySelector("[data-play=score]")
+			const lis = [...document.querySelectorAll("[data-play=timing] li")]
+			return {
+				lines: (pre?.textContent ?? "").split("\\n").filter((l) => l.trim()).length,
+				stages: lis.map((li) => li.dataset.stage ?? null),
+				record: !!document.querySelector("[data-play=record-download]"),
+				// The record's latents are megabytes of base64 float32; the reader
+				// must leave them behind. A 40-char run is the blob's own shape —
+				// strict where a word the prose might carry is not.
+				blob: /[A-Za-z0-9+/]{40,}={0,2}/.test(
+					document.querySelector("[data-play=music]")?.textContent ?? ""
+				),
+			}
+		})()`)
+		add(
+			"music_score_shown",
+			scored &&
+				score.lines >= 3 &&
+				score.stages.length >= 5 &&
+				score.stages.every((s) => !!s) &&
+				score.record &&
+				!score.blob,
+			`the score ${score.lines} lines, ${score.stages.length} timing rows ` +
+				`[${score.stages.join(", ")}], the whole record's download ` +
+				`${score.record ? "is there" : "is missing"}` +
+				(score.blob ? ", and a base64 blob leaked into the page" : "")
+		)
+		no_overflow("music-score", await shoot("music-score", size))
+
+		// **The refusal the route has and the walk can reach**: a stage started
+		// without the song weights, asked for by name through the style line.
+		await page.eval(`(() => {
+			const input = document.querySelector("[data-play=style]")
+			if (!input) return
+			input.value = "no-stage"
+			input.dispatchEvent(new Event("input", { bubbles: true }))
+		})()`)
+		await page.click("[data-play=sing]")
+		const refused = await ok(
+			`!!document.querySelector("[data-play=music] [data-play=refusal]")`,
+			"the refusal",
+			15000
+		)
+		const refusal_text = await page.eval(
+			`document.querySelector("[data-play=music] [data-play=refusal]")?.textContent.replace(/\\s+/g, " ").trim() ?? null`
+		)
+		add(
+			"music_refusal",
+			refused && /no_yue2_stage/.test(refusal_text ?? ""),
+			`the refusal said ${refusal_text ? `“${refusal_text}”` : "(nothing)"} — ` +
+				`a stage without the song weights must name no_yue2_stage`
+		)
+		no_overflow("music-refusal", await shoot("music-refusal", size))
+
+		evidence?.(`play-${size.name}-music`, {
+			switch_centre: centred,
+			working: working_text,
+			licence: player.licence,
+			score_lines: score.lines,
+			timing_stages: score.stages,
+			refusal: refusal_text,
+		})
+	}
+
+	await page.click("[data-mode=speech]")
+	const back = await ok(`!!document.querySelector("[data-play=composer]")`, "the speech page back", 8000)
+	const still = await page.eval(`!!document.querySelector("[data-play=music]")`)
+	add(
+		"switch_back",
+		back && !still,
+		`[data-play=composer] ${back ? "is back" : "never returned"}, [data-play=music] ` +
+			`${still ? "is still drawn" : "is gone"}`
+	)
 
 	if (bad.length)
 		throw new Error(`play-audio, ${size.name}:\n  - ${bad.join("\n  - ")}`)

@@ -58,6 +58,12 @@
 	import Voices from "./Voices.svelte";
 	import Clone from "./Clone.svelte";
 	import Advanced from "./Advanced.svelte";
+	import Music from "./Music.svelte";
+
+	/** The room's two pages: the speech page it has always been, and the song
+	 *  page beside it. Speech is the default; the header's switch is the only
+	 *  way between them, and the choice is not in the URL. */
+	let mode = "speech";
 
 	let base = DEFAULT_BASE;
 	/** The origin's own name for what the room says first, and the voice it
@@ -405,31 +411,58 @@
 
 <div class="room" data-play="room">
 	<header class="bar" data-play="bar">
-		<a class="back" href="/play" title="back to the playground">← Play</a>
-		<h1>Audio</h1>
-		<span
-			class="from quiet"
-			class:bad={!!roster_note}
-			title={roster_note || "the roster answered"}
-			data-play="status"
-		>
-			{#if roster_note}
-				roster !
-			{:else if roster_from === "endpoint"}
-				{total} {total === 1 ? "voice" : "voices"}
-			{:else}
-				…
-			{/if}
-		</span>
-		<button class="tiny refresh" on:click={ask_stage} title="ask the roster again">↻</button>
-		<details class="stage">
-			<summary title="the stage this room dials">stage</summary>
-			<label class="stagefield">
-				<input bind:value={base} spellcheck="false" aria-label="stage base URL" />
-			</label>
-		</details>
+		<div class="lead">
+			<a class="back" href="/play" title="back to the playground">← Play</a>
+			<h1>Audio</h1>
+		</div>
+		<!-- The room's two pages as one deliberate pair, centred in the bar:
+		     a segmented control, not two stray buttons. -->
+		<div class="modes" role="tablist" aria-label="mode" data-play="mode">
+			<button
+				role="tab"
+				data-mode="speech"
+				aria-selected={mode === "speech"}
+				class:on={mode === "speech"}
+				title="text out loud — the speech page"
+				on:click={() => (mode = "speech")}>Speech</button
+			>
+			<button
+				role="tab"
+				data-mode="music"
+				aria-selected={mode === "music"}
+				class:on={mode === "music"}
+				title="a song — the music page"
+				on:click={() => (mode = "music")}>Music</button
+			>
+		</div>
+		<div class="tail">
+			<span
+				class="from quiet"
+				class:bad={!!roster_note}
+				title={roster_note || "the roster answered"}
+				data-play="status"
+			>
+				{#if roster_note}
+					roster !
+				{:else if roster_from === "endpoint"}
+					{total} {total === 1 ? "voice" : "voices"}
+				{:else}
+					…
+				{/if}
+			</span>
+			<button class="tiny refresh" on:click={ask_stage} title="ask the roster again">↻</button>
+			<details class="stage">
+				<summary title="the stage this room dials">stage</summary>
+				<label class="stagefield">
+					<input bind:value={base} spellcheck="false" aria-label="stage base URL" />
+				</label>
+			</details>
+		</div>
 	</header>
 
+	{#if mode === "music"}
+		<Music {base} />
+	{:else}
 	<main>
 		<section class="say">
 			<Composer
@@ -525,6 +558,7 @@
 			</div>
 		</section>
 	</main>
+	{/if}
 
 	<!-- The audition's own element, out of the panes so switching tabs never
 	     tears a preview down mid-sentence; it is hidden, the ▶ shows. Its own
@@ -565,27 +599,64 @@
 	}
 	.bar {
 		flex: 0 0 auto;
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 		align-items: center;
 		gap: 0.5em;
 		padding: 0.4em var(--pad);
 		border-bottom: 1px solid var(--line);
 		white-space: nowrap;
-		flex-wrap: wrap;
+	}
+	.lead,
+	.tail {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		min-width: 0;
+	}
+	.tail {
+		justify-content: flex-end;
 	}
 	.bar h1 {
 		font-size: var(--t-xl);
 		margin: 0;
-		order: -1;
 	}
 	.back {
 		text-decoration: none;
 		opacity: 0.75;
-		order: -2;
+	}
+	/* The two pages as one segmented control: a pill, its halves split by the
+	   same rule as its border, the live half bright. Grid centres it in the
+	   bar whatever the lead and tail weigh. */
+	.modes {
+		display: inline-flex;
+		justify-self: center;
+		border: 1px solid var(--line);
+		border-radius: 999px;
+		overflow: hidden;
+	}
+	.modes button {
+		font: inherit;
+		font-size: var(--t-sm);
+		background: none;
+		border: 0;
+		padding: 0.25em 0.9em;
+		opacity: 0.65;
+		cursor: pointer;
+	}
+	.modes button.on {
+		opacity: 1;
+		font-weight: 600;
+		background: color-mix(in srgb, var(--links, #2b6) 14%, transparent);
+	}
+	.modes button + button {
+		border-left: 1px solid var(--line);
 	}
 	/* The status and the address are the room's quietest line: work leads. */
 	.from {
 		font-size: var(--t-xs);
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.bad {
 		color: var(--tone-bad, #b00);
@@ -594,7 +665,6 @@
 		opacity: 0.7;
 	}
 	.refresh {
-		margin-left: auto;
 		background: none;
 		border: 0;
 		padding: 0.2em 0.4em;
@@ -688,8 +758,29 @@
 	   composer and the answer read as the room's work; the panel follows them
 	   down one scroll instead of scrolling inside a shrunken box. */
 	@media (max-width: 44em) {
-		.bar h1 {
-			order: -1;
+		/* One row of chrome, then the switch on a line of its own, centred —
+		   the phone's own header, not the desk's squeezed. */
+		.bar {
+			display: flex;
+			flex-wrap: wrap;
+			justify-content: space-between;
+			row-gap: 0.4em;
+		}
+		.lead {
+			order: 1;
+		}
+		.tail {
+			order: 2;
+		}
+		.modes {
+			order: 3;
+			flex: 1 1 100%;
+		}
+		/* Two equal halves fill the row: a segmented control the thumb can hit,
+		   not a wide pill with two small words lost in its middle. */
+		.modes button {
+			flex: 1 1 0;
+			text-align: center;
 		}
 		main {
 			display: block;

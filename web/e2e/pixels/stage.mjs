@@ -35,6 +35,12 @@
  *   DELETE /v1/audio/voices/{id}    a tombstone (`deleted_at`), not a 404
  *   POST   /v1/audio/speech         the speech: `sse` a frame per 80 ms, any
  *                                   other body one RIFF/WAVE second
+ *   POST   /v1/audio/music          the song: `json` the replay record (the
+ *                                   resolved request, the score, the timing,
+ *                                   the latents blob the page must drop), any
+ *                                   other body one 48 kHz **stereo** WAV second
+ *                                   — after a ~2 s dawdle, and `503
+ *                                   no_yue2_stage` for a style naming `no-stage`
  *
  * Every response carries `Access-Control-Allow-Origin: *` — the page fetches
  * this from another origin, and a `POST` with a JSON content type is not a
@@ -56,6 +62,13 @@ const FRAME_SAMPLES = 1920 // 80 ms at 24 kHz
 const FRAMES = 12
 const HZ = 440
 const AMP = 0.22 // quiet: a camera never hears it, a person does not wince
+
+/** The song road's own shape and its own dawdle (`music.js::SONG_RATE`):
+ *  a song takes tens of seconds, so the page's working line needs a window the
+ *  sse `pace` — per frame, tens of ms — cannot give it. */
+const SONG_RATE = 48000
+const SONG_HZ = 440
+const SONG_DELAY = 2000
 
 /** The `tiny-voice` card: the shape `speech.js::card_of` reads, and the ten
  *  speakers the composer's picker offers under `speakers`. */
@@ -226,11 +239,81 @@ function wrap_wav(pcm, { sample_rate = RATE, channels = 1 } = {}) {
 	return bytes
 }
 
+/** `frames` of the stub's sound as s16le **stereo** at 48 kHz — the song
+ *  road's own shape (`music.js`), both channels the same so a person hears one
+ *  sine rather than a pan, and `wrap_wav` gets the four-byte sample it wants. */
+function stereo_sine(frames, at = 0) {
+	const bytes = new Uint8Array(frames * 4)
+	const view = new DataView(bytes.buffer)
+	for (let i = 0; i < frames; i++) {
+		const v = Math.round(
+			Math.sin(2 * Math.PI * SONG_HZ * ((at + i) / SONG_RATE)) * AMP * 0x7fff
+		)
+		view.setInt16(i * 4, v, true)
+		view.setInt16(i * 4 + 2, v, true)
+	}
+	return bytes
+}
+
+/** The ABC score a `json` song answers: short, several lines, and shaped like
+ *  the reference's own (a header, then bars) — the page draws it as text. */
+const SONG_ABC = [
+	"X:1",
+	"T:the stub's one song",
+	"M:4/4",
+	"L:1/4",
+	"K:C",
+	"C D E F | G A B c |",
+	"c B A G | F E D C |",
+].join("\n")
+
+/** The replay record a `json` song answers, which `music.js::replay_of` reads
+ *  and trims: the resolved request, the score, the token plans, the timing, and
+ *  a base64 latents blob the page must never draw. */
+function song_record(body) {
+	return {
+		spec: { ...(body ?? {}), abc: body?.abc ?? null },
+		abc: SONG_ABC,
+		abc_ids: [101, 102, 103, 104, 105],
+		prefix: [11, 12, 13, 14],
+		semantic: [21, 22, 23, 24, 25],
+		latents_f32_b64: "QAAAAAAAADwAAAA8AAAAPAAAADwAAAA8AAAAPAAAADwAAAA8AAAAPAAAADw=",
+		frames: 25,
+		sample_rate: SONG_RATE,
+		channels: 2,
+		audio_seconds: 1.0,
+		timing: {
+			abc_seconds: 2.4,
+			abc_tokens: 128,
+			semantic_seconds: 6.1,
+			semantic_tokens: 25,
+			nar_seconds: 1.8,
+			vae_seconds: 0.6,
+			e2e_seconds: 11.0,
+			output_tps: 2.27,
+			truncated_abc: false,
+			truncated_semantic: false,
+		},
+		object: "audio.music",
+		model: "tiny-song",
+		licence: "CC-BY-NC-4.0 (non-commercial, research use only)",
+	}
+}
+
 /** The one refusal this stage has, in the shape `speech.js::refusal_of` reads
  *  (`error.code` names it, `error.message` says it). */
 const no_voice = (said) => ({
 	error: { code: "unknown_voice", message: said ?? "the body named no voice to speak with" },
 })
+
+/** The song road's one refusal — the route is present, the stage is not — in
+ *  the shape `speech.js::refusal_of` reads, and the walk's own way in. */
+const no_song_stage = {
+	error: {
+		code: "no_yue2_stage",
+		message: "this stage was started without the song weights",
+	},
+}
 
 /** The origin the server actually bound — the stage's own address, which the
  *  server hands back as its `url`. Set when the server listens. */
@@ -328,7 +411,7 @@ function json(res, status, payload) {
  * `{url, requests, close}`. `requests` is the evidence: every body the room
  * sent, in order, so a picture can say which request it came from.
  */
-export async function start_stage({ port = 0, log = null, pace = 70 } = {}) {
+export async function start_stage({ port = 0, log = null, pace = 70, song_delay = SONG_DELAY } = {}) {
 	const requests = []
 	const server = createServer((req, res) => {
 		const chunks = []
@@ -498,6 +581,33 @@ export async function start_stage({ port = 0, log = null, pace = 70 } = {}) {
 				// One whole body: a second of the same sine, so `<audio>` gets a
 				// real duration and the room's facts line has real numbers.
 				const bytes = wrap_wav(sine(RATE))
+				res.writeHead(200, {
+					...CORS,
+					"content-type": "audio/wav",
+					"content-length": bytes.byteLength,
+				})
+				res.end(Buffer.from(bytes))
+				return
+			}
+			// **The song road** (`music.js`): a style line and lyrics in, 48 kHz
+			// stereo out — or the replay record for `json`. It dawdles first, because
+			// a song takes tens of seconds and the page's working line is the point;
+			// a style naming `no-stage` is how the walk reaches the refusal.
+			if (req.method === "POST" && path === "/v1/audio/music") {
+				if (/no-stage/i.test(String(body?.style ?? ""))) {
+					json(res, 503, no_song_stage)
+					return
+				}
+				await sleep(song_delay)
+				if (res.writableEnded || res.destroyed) return
+				if (body?.response_format === "json") {
+					json(res, 200, song_record(body))
+					return
+				}
+				const bytes = wrap_wav(stereo_sine(SONG_RATE), {
+					sample_rate: SONG_RATE,
+					channels: 2,
+				})
 				res.writeHead(200, {
 					...CORS,
 					"content-type": "audio/wav",

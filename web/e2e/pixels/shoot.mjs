@@ -184,11 +184,14 @@
  * — and that stage is not in this repo. So this flow brings its own: a
  * dependency-free stub (`stage.mjs`, the `model.mjs` precedent) whose roster
  * is six fixed rows and whose every clip is one quiet 440 Hz sine, raised
- * before the browser opens and closed in the `finally`. Its five checkpoints
- * (per size; the last is optional) are the room's roster, the clone tab, the
- * advanced knobs, one Speak's whole WAV answer, and `pcm` + `sse` heard as it
- * lands — four of them assert (`play.mjs`'s head), and no kurji corpus is
- * seeded: the stage's url is this flow's ground.
+ * before the browser opens and closed in the `finally`. Its checkpoints (per
+ * size; `streaming` is optional) are the room's roster, the clone tab, the
+ * advanced knobs, one Speak's whole WAV answer, `pcm` + `sse` heard as it
+ * lands, and then the room's **other page**: the header's Speech/Music switch
+ * centred in the bar, and the song page's own `music`, `music-working`,
+ * `music-song`, `music-score` and `music-refusal` — most of them assert
+ * (`play.mjs`'s head), and no kurji corpus is seeded: the stage's url is this
+ * flow's ground.
  *
  * The corpus is `tavla_seed` (bob joins by invitation, the room's first lines
  * go through the plain message door, fresh proquint ids every run), and the

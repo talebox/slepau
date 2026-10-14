@@ -131,10 +131,17 @@ roster rows and one quiet 440 Hz sine for every clip), points the room's own
 stage's real roads: every row has its clip's `audio_url`, a filtered roster
 (`?q=` and the facet params, with `total` and `facets` back),
 `GET /v1/audio/voices/{id}/audio` (WAV bytes, `Range`/`206`, `voice_deleted`),
-and a create whose `ref_audio` is any container and whose `ref_text` the
-server derives when absent. Its checkpoints are `voices`, `clone`, `advanced`
-and `answer` at both sizes (`streaming`, a `pcm` + `sse` run, is shot where
-the live window is caught), and the walk asserts: `row_control_inside` (a
+a create whose `ref_audio` is any container and whose `ref_text` the server
+derives when absent, and `POST /v1/audio/music` — the song route the room's
+Music page dials, which dawdles ~2 s so its working line is catchable, answers
+a 48 kHz stereo WAV or, for `response_format: "json"`, the replay record (the
+resolved request, a short ABC score, the token plans, the timing, and the
+latents blob the page's reader deliberately drops), and refuses `503
+no_yue2_stage` for a style naming `no-stage`. Its checkpoints are `voices`,
+`clone`, `advanced`, `answer`, and the music page's `music`, `music-working`,
+`music-song`, `music-score` and `music-refusal`, at both sizes (`streaming`, a
+`pcm` + `sse` run, is shot where the live window is caught), and the walk
+asserts: `row_control_inside` (a
 roster row's ▶ is inside that row's box and centred on it),
 `voice_names_the_pick` (the composer's voice is a button naming the chosen
 voice, not a `<select>` of a thousand rows), `facets_are_the_controls` (the
@@ -143,8 +150,24 @@ server's facets are drawn as chips), `search_rides_the_server` (typing asks
 plays its own `audio_url`), `clip_posted_as_recorded` (a dropped WebM/Opus
 file travels base64'd, with no `ref_text`), `derived_transcript_shown` (the
 created record's ASR words are shown back), `answer_inside` (the answer stays
-inside the column that holds it) and `no_overflow` (the document never
-scrolls sideways) — the failures are collected and thrown once, so a red run
+inside the column that holds it) — plus the room's two pages:
+`mode_switch_centred` (the header's Speech/Music switch is a pair centred in
+the bar, its centre within 6 px of the bar's, measured while Speech is still
+the page showing), `switch_switches` (clicking Music draws `[data-play=music]`,
+leaves no `[data-play=tab]`, and the style field, the lyrics editor, the
+section readout and Song all sit inside that root), `music_working_state` (a
+Song under way: the working line counts seconds and names the cot mode),
+`music_player` and `music_licence` (the whole WAV body: a real
+`[data-play=player]` over an `<audio src>` with its download, and the record's
+own `CC-BY-NC-4.0` sentence), `music_score_shown` (switching
+`response_format` to `json` and singing again gives the replay record: the ABC
+score's several lines, ≥ 5 timing rows each wearing a `data-stage`, the whole
+record's download — and no base64 blob (the latents the reader must drop)
+anywhere in the page), `music_refusal`
+(a `style` of `no-stage` makes the stub answer `503 no_yue2_stage`, which the
+page must name back), and `switch_back` (Speech returns and the music page is
+gone) — and `no_overflow` (the document never scrolls sideways) at every one
+of them. The failures are collected and thrown once per size, so a red run
 still has every picture of that size.
 
 **What lane 3 still owes**, in the order it lands: layout-fact assertions that

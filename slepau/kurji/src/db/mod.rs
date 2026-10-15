@@ -644,7 +644,17 @@ lazy_static! {
 			// kind has a *thumb* — `attic::thumb_version` answers `None` for both
 			// (a waveform and a first page stay glyphs in the attic), so the thumb
 			// door's own 125 is deliberately absent here.
-			"audio": [{"version": "type=image/webp&max=500_2"}],
+			//
+			// Beside the waveform, **the audio default's own version**: for a
+			// container no browser decodes, an audio player's URL is the aac/mp4
+			// transcode (`DEFAULT_VERSION`), so it is built at the door and a
+			// first listen is never the cold build an element must hold for. A
+			// container whose own default is the original builds this as a cheap
+			// spare — and a note that named the key still finds it warm.
+			"audio": [
+				{"version": "type=image/webp&max=500_2"},
+				{"version": "c_a=aac&b_a=256k"}
+			],
 			"application/pdf": [{"version": "type=image/webp&max=500_2"}]
 		}))
 		.unwrap();
@@ -659,13 +669,32 @@ lazy_static! {
 		serde_json::from_value(json!({
 			"video": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k",
 			"image": "type=image/webp&max=2000_2",
-			// flac/wav/ogg get a web-safe version; aac ≤256k collapses to the
-			// original. 256k and not 128k because re-encoding a 256k m4a down is
-			// quality loss plus CPU for marginal bytes — audio is small.
-			"audio": "c_a=aac&b_a=256k",
-			// mp3 plays everywhere; mp3→aac is lossy→lossy for zero gain.
-			// Relies on longest-criteria matching to beat the "audio" entry.
-			"audio/mpeg": ""
+			// **Audio containers a browser decodes on its own serve the
+			// original**: wav, flac, ogg/opus, m4a/mp4-aac and mp3 are the
+			// person's own bytes, and nothing is built — so a `.wav` plays as
+			// itself instead of an aac transcode of itself. This is the mp3
+			// line's own precedent (mp3→aac is lossy→lossy for zero gain),
+			// spelled once per container. Both spellings of the ones that
+			// differ are named because a criteria matches the string the record
+			// carries, and that string is whichever read the file: the tree's
+			// extension table (`attic::mime_of_name`: `audio/wav`) or the magic
+			// bytes (`infer`: `audio/x-wav`).
+			"audio/mpeg": "",
+			"audio/x-wav": "",
+			"audio/wav": "",
+			"audio/x-flac": "",
+			"audio/flac": "",
+			"audio/ogg": "",
+			"audio/opus": "",
+			"audio/m4a": "",
+			"audio/mp4": "",
+			// Everything else audio — a container no browser decodes (midi,
+			// amr, ape) or one we can't vouch for — gets the web-safe aac/mp4
+			// version. 256k and not 128k because re-encoding a 256k m4a down is
+			// quality loss plus CPU for marginal bytes — audio is small. The
+			// longest-criteria lookup below picks a container's own line over
+			// this one.
+			"audio": "c_a=aac&b_a=256k"
 		}))
 		.unwrap();
 }

@@ -38,19 +38,22 @@ test("a mermaid fence is left for the client to draw, escaped", () => {
 })
 
 /**
- * **An audio embed is a player, not a download link.** The url is kurji's own
- * audio default (`db::DEFAULT_VERSION`), spelled the way `plan::build` fills
- * it in. Buried in `formatting.js` is why the bare `/kurji/kurji/<id>` won't
- * do here, and this exact string is the one `format.rs`'s
+ * **An audio embed is a player, not a download link.** The url is the **bare**
+ * `/kurji/kurji/<id>` — the record's own default, which for a container a
+ * browser decodes is the original itself (`db::DEFAULT_VERSION`), so there is
+ * no build to hold for and no *definite* key (which the door never answers
+ * with another file's bytes, but must hold or `202` until its own artifact
+ * lands — a dead end for a `<audio>` with no upgrade latch). `formatting.js`
+ * carries the full why, and this exact string is the one `format.rs`'s
  * `embedded_media_uses_canonical_keys` asserts — the twins pinned by one
  * sentence on both sides of the wire.
  */
 test("an audio embed becomes a player", () => {
 	const id = "babab_babab_babab_babab"
-	const url = `/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k`
+	const url = `/kurji/kurji/${id}`
 	assert.equal(
 		bodyTransform(`(audio/${id})`),
-		`<audio controls> <source src="${url}" type="audio/mp4" /> ` +
+		`<audio controls> <source src="${url}" /> ` +
 			`Your browser doesn't support HTML audio. Click to download ` +
 			`<a href="${url}">${id}</a> instead. </audio>`
 	)

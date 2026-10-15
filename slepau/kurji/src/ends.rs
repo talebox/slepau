@@ -373,23 +373,20 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 				path = _path;
 				row_meta = Some(meta);
 			},
-			// The ladder's promise: a display URL never answers with nothing.
-			// A rung of the same family already exists — serve it *now*, and
-			// queue the asked-for build behind it (see the bare URL above for
-			// why the queueing isn't optional).
-			ReadResolved::StandIn(_path, eta, _ref) => {
-				db.wlock().queue_build(10, _ref);
-				path = _path;
-				is_final = false;
-				upgrade_eta = Some(eta as f32);
-			},
 			// The why *is* the answer here: "No converter for
 			// 'application/pdf' on this server." and "page 9 of a 1-page
 			// document" are deterministic 400s about the URL, and a bare 404
 			// would lose the only half a person can act on. The read-only
 			// resolve carries the sentence out, so nothing re-resolves for it.
 			ReadResolved::Failed(e) => return Err(version_error(e)),
-			ReadResolved::NeedsBuild(_ref) => {
+			// **A definite key is only ever its own artifact.** Nothing stands
+			// in for one — the planner's read produces no `StandIn` here
+			// ([`DB::resolve_version_read`]), because a `<source>`/`<img>` on a
+			// spelled-out URL has no `x-upgrade-eta` latch and a body that
+			// changed under it is a media element's `NET_PARTIAL_TRANSFER`. The
+			// pattern keeps the shape honest: a stand-in that ever did arrive
+			// would hold, not be served.
+			ReadResolved::NeedsBuild(_ref) | ReadResolved::StandIn(_, _, _ref) => {
 				// The one wait, shared with the thumb door ([`wait`]), and the
 				// *ask's* own (the thumb door's rule, applied here): a grid rung
 				// — the gallery's `500_2` and below, what every poster and tile

@@ -2425,6 +2425,50 @@ mod tests {
 		);
 	}
 
+	/// **The audio default's version is a policy rung too** — the audio cell
+	/// of `ends.rs`'s `an_upload_queues_its_own_policy_rungs`, mirroring the
+	/// video test above.
+	///
+	/// An audio record's URL is its own default (`db::DEFAULT_VERSION`): the
+	/// original for a container a browser decodes, the aac/mp4 version for one
+	/// it doesn't. That version is the key a player of the latter asks by name,
+	/// so it is pre-warmed at the door beside the waveform the gallery's poster
+	/// key builds — a first listen never waits out a cold build. Pinned by key,
+	/// because a client's ask and the pre-warm table drifting apart is exactly
+	/// the cold wait this closes.
+	#[test]
+	fn an_audios_policy_prewarms_its_waveform_and_version() {
+		crate::test_env::init();
+		let db = test_db();
+		let id = add_media(&db, 9_401, "song.wav", "john", 1);
+		edit_meta(&db, id, |m| {
+			m._type = "audio/x-wav".into();
+			m.probe = Some(Box::new(Probe {
+				duration: Some(180.0),
+				has_audio: true,
+				kind: SourceKind::Audio,
+				..Default::default()
+			}));
+		});
+
+		// The version `plan::build` fills the default in as (an aac stream in
+		// an mp4) is a key the record's policy names…
+		let version: VersionString = "type=audio/mp4&c_a=aac&b_a=256k".into();
+		assert!(
+			db.rlock().wants(id, &version),
+			"the audio default's own version has to be a policy key"
+		);
+
+		// …and the door queues it — beside the waveform the gallery's poster
+		// key asks (the same 500 rung every other kind's poster lives at).
+		prewarm_page(&db, &[id]);
+		assert_eq!(
+			db.rlock().tasks_len(),
+			2,
+			"an audio record's waveform and its default version, queued at the door"
+		);
+	}
+
 	/// **The thumb door's own rung is a policy rung too** — the *attic* twin of
 	/// the tile test above, and the key the owner's field cells ask.
 	///

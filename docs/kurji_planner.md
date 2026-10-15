@@ -565,11 +565,11 @@ Quota note: hard-linked versions record `size = 0` (correct — a hard link is n
 |---|---|---|
 | `image` | `type=image/webp&max=2000_2` | Bare `/kurji/{id}` is a *viewing* link (the gallery passes its own query): 2000 is the ladder value at full-screen viewing, and small/webp uploads collapse to original. A legacy 1600_2 quantizes to 2000 anyway — store the canonical. |
 | `video` | `type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k` | Matches what phones upload: h264/aac-mp4 collapses to original, iPhone MOV remuxes, ProRes/VP9 transcodes under a ceiling. The `b_v=2M` ceiling tightens away on a 1.5Mbps phone clip but bites a 50Mbps camera file — one default that is both passthrough and compressor, decided per-file; bitrate–resolution pairing completes it. SVT-AV1 stays available on request, but as a *default* it's the priciest encode for the worst hw-decode support. |
-| `audio` | `c_a=aac&b_a=256k` | flac/wav/ogg get web-safe versions (Safari can't do ogg) and aac ≤256k collapses to original. 256k not 128k: re-encoding a 256k m4a down is quality loss + CPU for marginal bytes. |
-| `audio/mpeg` | `""` (serve original) | mp3 plays everywhere; mp3→aac is a lossy→lossy transcode with zero compatibility gain. Depends on the longest-match lookup below. |
+| `audio` | `c_a=aac&b_a=256k` | The fallback for an audio container no browser decodes (midi, amr, ape, …): a web-safe aac/mp4 version. 256k not 128k: re-encoding a 256k m4a down is quality loss + CPU for marginal bytes — audio is small. The longest-match lookup below picks a container's own line over this one. |
+| `audio/mpeg`, `audio/wav`(+`x-wav`), `audio/flac`(+`x-flac`), `audio/ogg`, `audio/opus`, `audio/m4a`, `audio/mp4` | `""` (serve original) | Browsers decode these containers as-is, so the original **is** the viewing answer — the mp3 line's own precedent, one line per container. An mp3 (no lossy→lossy aac for zero gain), and a wav/flac/ogg a browser plays as itself instead of an aac transcode of itself. Both spellings of the sniffed ones are named because a criteria matches the string the record carries: `infer` gives `audio/x-wav`, `attic::mime_of_name` the canonical `audio/wav`. Depends on the longest-match lookup below to beat the `audio` fallback. |
 | `application/pdf` | *(none)* | Browsers render pdfs natively, so bare `/kurji/{id}` serving the original **is** the right viewing experience; only the gallery poster is built (pre-warm below). |
 
-**Lookup**: `default_version` picks the **longest matching criteria** (`TaskCriteria::specificity`) — with both `audio` and `audio/mpeg` present, a `HashMap` + `find_map` winner would be nondeterministic. `initial_versions` needs no such fix: it unions every matching entry rather than choosing one.
+**Lookup**: `default_version` picks the **longest matching criteria** (`TaskCriteria::specificity`) — with both the family `audio` and a container's own line present, a `HashMap` + `find_map` winner would be nondeterministic. `initial_versions` needs no such fix: it unions every matching entry rather than choosing one.
 
 **Policy is code, not data.** `default_version`/`initial_versions` used to
 live in the spine's config table, which froze the initializing binary's
@@ -598,15 +598,20 @@ spine's config table is where the setting goes when kurji gets the same pass.
   0), `125_2&ss=1` (a counted cell's), `1000_2&ss=1` (the stage's poster) and
   the video default. The plain `500_2` is deliberately absent: nothing asks
   for it.
-- `audio` and `application/pdf` have no viewing default of their own and still
-  appear in the gallery, which asks **every** media for
-  `type=image/webp&max=500_2` — so that exact key is pre-warmed: an audio
-  waveform, a pdf's first page. Matching the gallery's key rather than
-  inventing a poster size is the entire reason those uploads become
-  first-class gallery items with **zero frontend change** (a pdf and an mp3
-  used to render as a broken `<img>` with a retry button). Neither has a
-  *thumb* — `attic::thumb_version` answers `None` for both, so the thumb
-  door's own `125` is deliberately absent from their entries.
+- `audio` gets the waveform the gallery asks every media for
+  (`type=image/webp&max=500_2`), and **its default version**
+  (`c_a=aac&b_a=256k`): for a container no browser decodes that version *is*
+  the bare URL's answer, so it is built at the door and a first listen is
+  never a cold build. A container whose own default is the original builds it
+  as a cheap spare. `application/pdf` has no viewing default of its own and
+  still appears in the gallery, which asks **every** media for
+  `type=image/webp&max=500_2` — so that exact key is pre-warmed: a pdf's
+  first page. Matching the gallery's key rather than inventing a poster size
+  is the entire reason those uploads become first-class gallery items with
+  **zero frontend change** (a pdf and an mp3 used to render as a broken
+  `<img>` with a retry button). Neither has a *thumb* — `attic::thumb_version`
+  answers `None` for both, so the thumb door's own `125` is deliberately
+  absent from their entries.
 - The poster rungs are exactly the four in `IMAGE_LADDER`
   (`web/common/utils/media.js`); the `250` between them is the attic thumb
   door's on-demand rung, deliberately never pre-warmed, and no poster ask

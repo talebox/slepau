@@ -67,6 +67,10 @@
 	/** The library picker is up (`MediaPicker.svelte`) — the attach clip's
 	 *  ordinary door, whose Upload button is the file picker. */
 	let picker_open = false
+	/** The composer row's own width in px — the space the words have left, and
+	 *  the emoji door's question (`lib/emoji.js`: a *space* question reads
+	 *  width, not pointer). `0` until the row is measured is the narrow one. */
+	let row_w = 0
 
 	/** **The message this draft answers, as a reference** (`lib/reply.js`): a
 	 *  node key, an author and one line of the words — never a copy, so the
@@ -272,13 +276,13 @@
 			Sent without {tray_note.join(", ")} — {tray_note.length > 1 ? "they didn't" : "it didn't"} upload.
 		</p>
 	{/if}
-	<div class="composer-row">
+	<div class="composer-row" bind:clientWidth={row_w}>
 		<!-- **The clip is the row's first slot, and on a narrow screen its hold
 		     is the emoji door** (`Attach.svelte`: one slot, two verbs;
 		     `lib/emoji.js` says why width and not pointer). Tapped it opens the
 		     attach surface, whose own Upload is the file picker — and the hold's
 		     swallowed click cannot open it too. -->
-		<Attach on_click={() => (picker_open = true)} on_emoji={insert_emoji} />
+		<Attach on_click={() => (picker_open = true)} on_emoji={insert_emoji} width={row_w} />
 		<textarea
 			rows="1"
 			placeholder="Message…"

@@ -15,39 +15,27 @@
 	 * click**, so the click the browser lands after a hold cannot also fire
 	 * the clip's ordinary door: a hold opens one surface, never two.
 	 *
-	 * The width is measured here from the viewport (a `matchMedia` on the row's
-	 * own line), never by a `<svelte:window>` hook: the app has exactly one of
-	 * those, and it is the App's own (`acts.test.js`).
+	 * The width is the row's own (`bind:clientWidth` on `.composer-row`), handed
+	 * in as a prop — never a `<svelte:window>` hook (the app has exactly one of
+	 * those, and it is the App's own, `acts.test.js`) — so this stays a
+	 * prop-driven component a cell can mount.
 	 */
-	import { onMount } from "svelte"
-
 	import Emojis from "@comps/Emojis.svelte"
 
-	import { EMOJI_BUTTON_AT, emoji_door } from "./lib/emoji.js"
+	import { emoji_door } from "./lib/emoji.js"
 	import { long_press } from "./lib/press.js"
 
 	/** The clip's ordinary verb — the composer opens its attach surface. */
 	export let on_click = () => {}
 	/** A picked emoji, for the composer to put in the body at the caret. */
 	export let on_emoji = () => {}
-
-	/** The row's width in px (`lib/emoji.js::emoji_door`), read from the
-	 *  viewport: `innerWidth` at init, and re-read when the row crosses its own
-	 *  line — the only moment the door can change. */
-	let width = typeof window === "undefined" ? 0 : window.innerWidth
-	$: own_button = emoji_door(width) === "button"
-
-	onMount(() => {
-		if (typeof window === "undefined") return
-		const mq = window.matchMedia?.(`(min-width: ${EMOJI_BUTTON_AT}px)`)
-		if (!mq) return
-		const on = () => (width = window.innerWidth)
-		mq.addEventListener?.("change", on)
-		return () => mq.removeEventListener?.("change", on)
-	})
+	/** The row's width in px (`lib/emoji.js::emoji_door`): the space the
+	 *  words have left. `0` until the row has been measured is the narrow one. */
+	export let width = 0
 
 	/** The emoji surface is up (`@comps/Emojis.svelte`). */
 	let open = false
+	$: own_button = emoji_door(width) === "button"
 
 	function pick(emoji) {
 		open = false

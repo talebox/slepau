@@ -5,14 +5,17 @@
  *
  * **The door is a *space* question, so it reads width** (owner, 2026-10-09).
  * The composer row is four boxes and the words need what is left; on a narrow
- * screen a fifth box crowds them, so the emoji door is a **long-press on the
- * attach clip** — the same slot, a second verb — and on a wide screen there
- * is room for a mark of its own beside it. This is deliberately **not** the
- * history panel's rule: that one poses by *pointer* (`apps/chunk/store.js`'s
- * `is_touch$`, the owner's 2026-10-06 ruling) because it asks *how a hand
- * lands*, where a row of buttons asks *how much room the words have*. The two
- * axes are different questions and must not be confused — a wide phone
- * landscape gets the button, a narrow desk window gets the long-press.
+ * row a fifth box crowds them, so the emoji door is a **long-press on the
+ * attach clip** — the same slot, a second verb — and on a wide row there is
+ * room for a mark of its own beside it. The width is the row's own
+ * (`bind:clientWidth`), not the viewport's.
+ *
+ * This is deliberately **not** the history panel's rule: that one poses by
+ * *pointer* (`apps/chunk/store.js`'s `is_touch$`, the owner's 2026-10-06
+ * ruling) because it asks *how a hand lands*, where a row of buttons asks
+ * *how much room the words have*. The two axes are different questions and
+ * must not be confused — a wide phone landscape gets the button, a narrow
+ * desk window gets the long-press.
  */
 
 /** The row's own line, in px: 40rem, the width tavla's own styles already

@@ -147,16 +147,14 @@ const fake_document = () => {
 
 const { default: Attach } = await import("./Attach.svelte?dom")
 
-/** Mount the real slot over that document at a viewport width, and hand
- *  back what a hand reads. `window` is the one global a component's
- *  `onMount` reaches for; `matchMedia` is absent, so the width is the mount's
- *  own (`Attach.svelte` re-measures only when a media query's answer flips). */
+/** Mount the real slot over that document at a row width, and hand back what
+ *  a hand reads. The width is a prop (the composer's `bind:clientWidth` on the
+ *  row), so a cell asks its question directly. */
 const mount = (width, props = {}) => {
 	const document = fake_document()
 	globalThis.document = document
-	globalThis.window = { innerWidth: width }
 	const target = new Fake_node(document, "body")
-	const component = new Attach({ target, props })
+	const component = new Attach({ target, props: { width, ...props } })
 	const nodes = () => target.nodes()
 	return {
 		component,

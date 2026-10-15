@@ -577,12 +577,23 @@ async fn deliver(rows: Vec<Registration>, audience: &Audience) -> usize {
 /// here is what lets the socket leg carry every member while the wake stays
 /// the smaller audience it always was.
 ///
+/// **And a ping that marks itself `wake: false` resolves to nobody.** A turn
+/// still answering pings the room's sockets as each intermediate step lands —
+/// a tool call, a step's thinking, a partial burst — and a phone rung there
+/// would buzz before the answer exists; the answer's own wake is the ping the
+/// turn's end makes (`conversation::save_conversation_quiet`, the owner's
+/// report). The socket leg is unchanged: the members it names still fetch and
+/// settle ([`crate::socket::ResourceMessage::wake`]).
+///
 /// Public so a service's emit boundary can pin it: chunk's
 /// `socket::tests::a_persons_write_names_its_author` drives this over the
 /// very [`crate::socket::ResourceMessage`] its door puts on the wire, so the
 /// author carrying the writer is asserted where the ping is born, not only
 /// here.
 pub fn news(message: &crate::socket::ResourceMessage) -> Option<Audience> {
+	if !message.wake {
+		return None;
+	}
 	let mut users = message.users.clone()?;
 	if let Some(author) = message.author.as_deref() {
 		users.remove(author);
@@ -1175,6 +1186,34 @@ mod tests {
 			),
 			other => panic!("somebody behind is news: {other:?}"),
 		}
+	}
+
+	/// **A ping marked `wake: false` arms nothing.** A turn still answering makes
+	/// one of these as each intermediate step lands — a tool call, a step's
+	/// thinking — so the room's sockets are told and **no phone is rung until the
+	/// answer stands** (`crate::socket::ResourceMessage::wake`, the owner's
+	/// report). The same ping with its wake left armed is the answer's own news.
+	#[test]
+	fn a_socket_only_ping_wakes_nobody() {
+		let room: HashSet<String> = ["anna"].map(str::to_string).into();
+		let mut landing = crate::socket::ResourceMessage::from(("conversations", room));
+		landing.author = Some("Lyra".into());
+		landing.wake = false;
+		assert!(
+			news(&landing).is_none(),
+			"a socket-only ping resolves to nobody, whatever it names"
+		);
+
+		// The answer's own landing, one state later: the wake is armed.
+		let mut answer = crate::socket::ResourceMessage::from((
+			"conversations",
+			HashSet::from(["anna".to_string()]),
+		));
+		answer.author = Some("Lyra".into());
+		assert!(
+			news(&answer).is_some(),
+			"the answer's landing is news for the person"
+		);
 	}
 
 	/// **The box's answer is the wake this feature exists for.** Its author is

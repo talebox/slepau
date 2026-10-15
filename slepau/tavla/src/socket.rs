@@ -119,6 +119,37 @@ pub fn ping_users<'a>(
 	author: Option<&str>,
 	caught_up: impl IntoIterator<Item = &'a str>,
 ) {
+	ping_users_wake(users, resource, author, caught_up, true)
+}
+
+/// [`ping_users`] for a ping that reaches **live sockets only** — it names the
+/// members on the wire exactly as its twin does, and arms **no wake**
+/// ([`common::socket::ResourceMessage::wake`]): the pusher resolves nobody, so a
+/// phone asleep is not rung. It is what a **turn in flight** says as each
+/// intermediate step lands — a tool call, a step's thinking — where a refetch is
+/// owed and a buzz is not (`conversation::save_conversation_quiet`,
+/// `proxy::TurnState::save_step`; the owner's report: the notification arrived
+/// while Lyra was still calling tools). The answer's wake is the turn's own
+/// ending ping, which goes through [`ping_users`].
+pub fn ping_users_quiet<'a>(
+	users: impl IntoIterator<Item = &'a str>,
+	resource: &str,
+	author: Option<&str>,
+	caught_up: impl IntoIterator<Item = &'a str>,
+) {
+	ping_users_wake(users, resource, author, caught_up, false)
+}
+
+/// The one body both [`ping_users`] and [`ping_users_quiet`] write: the message
+/// is the same save's, and only [`common::socket::ResourceMessage::wake`] — who
+/// the pusher may ring — differs.
+fn ping_users_wake<'a>(
+	users: impl IntoIterator<Item = &'a str>,
+	resource: &str,
+	author: Option<&str>,
+	caught_up: impl IntoIterator<Item = &'a str>,
+	wake: bool,
+) {
 	if let Some(tx) = SENDER.get() {
 		let users: HashSet<String> = users.into_iter().map(str::to_string).collect();
 		if users.is_empty() {
@@ -127,6 +158,7 @@ pub fn ping_users<'a>(
 		let mut message = ResourceMessage::from((resource, users));
 		message.author = author.map(str::to_string);
 		message.caught_up = caught_up.into_iter().map(str::to_string).collect();
+		message.wake = wake;
 		tx.send(message).ok();
 	}
 }

@@ -256,15 +256,44 @@ pub fn preview_of(message: &Message, max: usize) -> String {
 const PICTURE: &str = "a picture";
 
 /// **What a person reads in a line of markdown** — the words a preview is cut
-/// from: an image embed says its own alt words (`![a cat](url)` → `a cat`, and
-/// [`PICTURE`] when it wrote none), a link says its text (`[docs](url)` →
-/// `docs`), and anything else is left exactly as it was written.
+/// from, with **every marker gone and every word kept**: an image embed says
+/// its own alt words (`![a cat](url)` → `a cat`, and [`PICTURE`] when it wrote
+/// none), a link says its text (`[docs](url)` → `docs`), a heading, a list item
+/// or a blockquote loses its block marker (`# h`, `- h`, `> h` → `h`), emphasis
+/// and code lose their ticks (`**bold**` → `bold`, `` `code` `` → `code`), and
+/// runs of whitespace collapse to one space, so the whole of a message reads as
+/// the one line a preview is. Nothing is invented.
 ///
 /// The models write pictures as markdown — `gen_image`'s answer *is*
 /// `![title](url)` — so a preview that took the line whole showed a URL and cut
 /// it mid-path (the owner's report, 2026-10-04: a reply bar quoting
 /// `![young woman …](/kurji/ragil_hurur_sojif_ju…`).
+///
+/// **One rule, two readers.** The notification and the chat list row both read
+/// the box's own `preview` ([`preview_of`]), and a phone's shade and bubble take
+/// a plain string — no markdown — so the strip is the box's job and these are
+/// the words it hands over (the owner's report: the notification and the drawer
+/// row showed `**`). The browser's twin is
+/// `web/apps/tavla/lib/reply.js::readable_markdown`, which carries the same
+/// rules for the reference a tap builds.
 fn readable_markdown(line: &str) -> String {
+	// The link and image rule first, over the whole line: a URL is never read
+	// back as a word, and a marker inside a label is still a marker.
+	let linked = link_words(line);
+	let mut lines: Vec<String> = Vec::new();
+	for raw in linked.lines() {
+		let body = strip_ticks(strip_block(raw));
+		let words: Vec<&str> = body.split_whitespace().collect();
+		if !words.is_empty() {
+			lines.push(words.join(" "));
+		}
+	}
+	lines.join(" ")
+}
+
+/// The link and image half of [`readable_markdown`]: an embed's own words, its
+/// label or [`PICTURE`], never its URL.
+fn link_words(line: &str) -> String {
 	let chars: Vec<char> = line.chars().collect();
 	let mut out = String::new();
 	let mut at = 0;
@@ -299,6 +328,69 @@ fn readable_markdown(line: &str) -> String {
 			}
 		}
 		out.push(chars[at]);
+		at += 1;
+	}
+	out
+}
+
+/// The block markers [`readable_markdown`] drops from the front of a line: a
+/// blockquote's `>` (however deeply nested), a heading's `#`s, a list's bullet
+/// (`- `, `* `, `+ `) or number (`1. `, `1) `). A `#` or `-` with no word
+/// boundary behind it is nobody's marker — `#talebox` is a tag and `-5` a
+/// number, so they stay.
+fn strip_block(line: &str) -> &str {
+	let mut s = line.trim_start();
+	while let Some(rest) = s.strip_prefix('>') {
+		s = rest.trim_start();
+	}
+	let hashes = s.len() - s.trim_start_matches('#').len();
+	if hashes > 0 && s[hashes..].chars().next().is_some_and(char::is_whitespace) {
+		s = s[hashes..].trim_start();
+	}
+	if s.starts_with(['-', '*', '+'])
+		&& s[1..].chars().next().is_some_and(char::is_whitespace)
+	{
+		return s[1..].trim_start();
+	}
+	let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+	if let Some(rest) = s.get(digits..)
+		&& let Some(rest) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))
+		&& rest.chars().next().is_none_or(char::is_whitespace)
+	{
+		return rest.trim_start();
+	}
+	s
+}
+
+/// The inline half of [`readable_markdown`]: code ticks, and the emphasis
+/// markers a word wears (`**bold**`, `_italic_`, `` `code` ``). A run of `*` or
+/// `_` is a marker only where it opens or closes a word — a `_` inside
+/// `snake_case` is a letter of it, and a `*` between spaces is nobody's.
+fn strip_ticks(line: &str) -> String {
+	let chars: Vec<char> = line.chars().collect();
+	let mut out = String::new();
+	let mut at = 0;
+	while at < chars.len() {
+		let c = chars[at];
+		if c == '`' {
+			while at < chars.len() && chars[at] == '`' {
+				at += 1;
+			}
+			continue;
+		}
+		if c == '*' || c == '_' {
+			let mut end = at;
+			while end < chars.len() && chars[end] == c {
+				end += 1;
+			}
+			let before = at == 0 || chars[at - 1].is_whitespace();
+			let after = end == chars.len() || chars[end].is_whitespace();
+			if end - at <= 3 && (before != after) {
+				at = end;
+				continue;
+			}
+		}
+		out.push(c);
 		at += 1;
 	}
 	out
@@ -2030,9 +2122,11 @@ mod tests {
 
 	/// **A preview says what a person reads**, not the markdown that drew it:
 	/// a picture says its own alt words, an alt-less one says `a picture`, a
-	/// link says its text, and words that were only words are left alone (the
-	/// owner's report, 2026-10-04: a reply bar quoting an image embed showed
-	/// `![young woman …](/kurji/ragil_hurur_sojif_ju…`).
+	/// link says its text, every other marker is gone and its words kept, and
+	/// words that were only words are left alone (the owner's reports,
+	/// 2026-10-04: a reply bar quoting an image embed showed
+	/// `![young woman …](/kurji/ragil_hurur_sojif_ju…`; and the notification and
+	/// the chat list row showed `**`).
 	#[test]
 	fn a_preview_reads_a_picture_as_its_own_words() {
 		let of = |content: &str| preview_of(&Message::user(content), PREVIEW_CHARS);
@@ -2047,6 +2141,23 @@ mod tests {
 			of("look at this ![a bare tree](/kurji/abc)"),
 			"look at this a bare tree"
 		);
+		// Every other marker is gone, its words kept.
+		assert_eq!(of("**bold** and *em*"), "bold and em");
+		assert_eq!(of("__bold__ and _em_"), "bold and em");
+		assert_eq!(of("a `code` word"), "a code word");
+		assert_eq!(of("# a heading"), "a heading");
+		assert_eq!(of("## deeper"), "deeper");
+		assert_eq!(of("- a bullet"), "a bullet");
+		assert_eq!(of("1. a number"), "a number");
+		assert_eq!(of("> a quote"), "a quote");
+		assert_eq!(of("**bold** in [a link](/x)"), "bold in a link");
+		// Whitespace collapses — the whole of a message reads as one line.
+		assert_eq!(of("one   two\n\nthree"), "one two three");
+		// Nothing invented: a marker with no word boundary behind it is prose.
+		assert_eq!(of("#talebox shipped"), "#talebox shipped");
+		assert_eq!(of("snake_case stays"), "snake_case stays");
+		assert_eq!(of("2 * 3 * 4"), "2 * 3 * 4");
+		assert_eq!(of("a -5 deficit"), "a -5 deficit");
 		// A message that said nothing still names its file.
 		let file_only = Message::user("").with_attachments(vec![file("cat.png")]);
 		assert_eq!(preview_of(&file_only, PREVIEW_CHARS), "cat.png");

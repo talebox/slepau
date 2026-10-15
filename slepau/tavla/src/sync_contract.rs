@@ -348,6 +348,29 @@ async fn ping_for(rx: &mut broadcast::Receiver<ResourceMessage>, resource: &str)
 
 fn drain(rx: &mut broadcast::Receiver<ResourceMessage>) { while rx.try_recv().is_ok() {} }
 
+/// Wait for the next ping naming `resource` **from a hand that is not the
+/// test's own** — the box's save, whose `author` is the assistant's name and
+/// not [`USER`]. The turn machinery's own pings (`Turn::ping_send`: a token, a
+/// boundary, a tool result) are authored by the asker, so this skips them and
+/// hands back the landing the rules are about.
+async fn next_box_ping(
+	rx: &mut broadcast::Receiver<ResourceMessage>,
+	resource: &str,
+) -> ResourceMessage {
+	for _ in 0..1000 {
+		while let Ok(m) = rx.try_recv() {
+			if m.message.resource == resource
+				&& m.message.value.is_none()
+				&& m.author.as_deref() != Some(USER)
+			{
+				return m;
+			}
+		}
+		tokio::time::sleep(Duration::from_millis(5)).await;
+	}
+	panic!("no box ping for {resource}");
+}
+
 // ============================================================================
 // The gate
 // ============================================================================
@@ -557,6 +580,88 @@ async fn a_scripted_turn_reads_whole_at_every_point() {
 		ends::stop_turn(State(app.clone()), Extension(claims()), Path(id.clone())).await;
 	assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 	drop(tx3);
+}
+
+/// **A turn in flight arms no wake** — the notification bug this cell is for.
+///
+/// Every step of a tool run is saved as it lands (`TurnState::save_step`), and
+/// that save pings the room's sockets so a live desk refetches. But the room is
+/// still answering: a phone rung for the tool call, or for a burst of thinking,
+/// is rung **before the answer exists** (the owner's report: an early
+/// notification while Lyra was still calling tools, or at the end of a
+/// reasoning block). The intermediate ping is **quiet**
+/// (`common::push::news` sees `wake: false` and resolves nobody) while the wire
+/// still names the member; the wake is the answer's — the ping the turn's own
+/// end makes. Red before the cure: the tool batch's save armed the person's
+/// wake (`save_conversation`'s armed ping) and the phone buzzed mid-turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_in_flight_pings_the_socket_and_arms_no_wake() {
+	let mut ping_rx = pings();
+	let id = conversation::u32_to_proquint(0x5EED_0012);
+	conversation::delete_conversation(None, USER, &id).ok();
+
+	// One scripted body per round: the tool round and the answer's. The batch
+	// parks on the gate, so "the step saved" is a place the test can stand in.
+	let (tx1, rx1) = mpsc::unbounded_channel::<Bytes>();
+	let (tx2, rx2) = mpsc::unbounded_channel::<Bytes>();
+	let bodies: Bodies = Arc::new(Mutex::new(VecDeque::from([rx1, rx2])));
+	let gate = Arc::new(Semaphore::new(0));
+	let app = rig(bodies, gate.clone()).await;
+	let mut seq = 0u64;
+
+	let (status, _receipt) = send(&app, &id, "ask the librarian").await;
+	assert_eq!(status, StatusCode::ACCEPTED);
+	view_when(&app.turns, &id, &mut seq, "the turn in flight", |v| {
+		!v["pending"].is_null()
+	})
+	.await;
+	drain(&mut ping_rx);
+
+	// The step thinks, then calls; the batch parks on the still-closed gate.
+	tx1.send(think_delta("let me check")).unwrap();
+	tx1.send(librarian_call()).unwrap();
+	tx1.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx1);
+	view_when(&app.turns, &id, &mut seq, "the chip", |v| {
+		tools_part(&v["pending"]).is_some_and(|p| p["tools"][0]["done"] == false)
+	})
+	.await;
+	drain(&mut ping_rx);
+
+	// THE LANDING — the librarian answers, the batch's nodes are saved, and the
+	// save pings the room before the answer is even asked for.
+	gate.add_permits(1);
+	view_when(&app.turns, &id, &mut seq, "the batch's save", |v| {
+		v["seq"] == 2
+	})
+	.await;
+	let landing = next_box_ping(&mut ping_rx, &format!("conversations/{id}")).await;
+	assert!(
+		landing
+			.users
+			.as_ref()
+			.is_some_and(|users| users.contains(USER)),
+		"the live socket still hears the landing: the wire names the member"
+	);
+	assert!(
+		common::push::news(&landing).is_none(),
+		"and no wake is armed while the room is still answering"
+	);
+
+	// THE ANSWER — the turn settles, and its ping is the news for the person.
+	tx2.send(text_delta("It's noted.")).unwrap();
+	tx2.send(Bytes::from_static(DONE)).unwrap();
+	drop(tx2);
+	view_when(&app.turns, &id, &mut seq, "the settled answer", |v| {
+		v["pending"].is_null() && v["messages"].as_array().unwrap().len() == 2
+	})
+	.await;
+	let answer = next_box_ping(&mut ping_rx, &format!("conversations/{id}")).await;
+	assert!(
+		common::push::news(&answer).is_some(),
+		"the answer's own landing arms the person's wake"
+	);
+	conversation::delete_conversation(None, USER, &id).ok();
 }
 
 /// **The words right before a tool call are told to a device.** A step's end

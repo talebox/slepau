@@ -99,8 +99,10 @@ test("the preview is one line of the target, never trimmed", () => {
 })
 
 test("a preview says what a person reads, not the markdown that drew it", () => {
-	// The owner's report, 2026-10-04: a reply bar quoting an image embed showed
-	// `![young woman …](/kurji/ragil_hurur_sojif_ju…` — a URL cut mid-path.
+	// The owner's reports: a reply bar quoting an image embed showed
+	// `![young woman …](/kurji/ragil_hurur_sojif_ju…` — a URL cut mid-path — and
+	// the notification and the chat list row showed `**`. The table below is the
+	// box's own (`conversation/view.rs::readable_markdown`'s cell), said again.
 	assert.equal(
 		preview_of("![a young woman leaning back in a chair](/kurji/ragil_hurur_sojif_ju)"),
 		"a young woman leaning back in a chair",
@@ -113,6 +115,23 @@ test("a preview says what a person reads, not the markdown that drew it", () => 
 		"look at this a bare tree",
 		"markdown beside the words keeps them",
 	)
+	// Every other marker is gone, its words kept.
+	assert.equal(preview_of("**bold** and *em*"), "bold and em")
+	assert.equal(preview_of("__bold__ and _em_"), "bold and em")
+	assert.equal(preview_of("a `code` word"), "a code word")
+	assert.equal(preview_of("# a heading"), "a heading")
+	assert.equal(preview_of("## deeper"), "deeper")
+	assert.equal(preview_of("- a bullet"), "a bullet")
+	assert.equal(preview_of("1. a number"), "a number")
+	assert.equal(preview_of("> a quote"), "a quote")
+	assert.equal(preview_of("**bold** in [a link](/x)"), "bold in a link")
+	assert.equal(preview_of("one   two   three"), "one two three", "whitespace collapses")
+	assert.equal(readable_markdown("one   two\n\nthree"), "one two three", "the whole reads as one line")
+	// Nothing invented: a marker with no word boundary behind it is prose.
+	assert.equal(preview_of("#talebox shipped"), "#talebox shipped")
+	assert.equal(preview_of("snake_case stays"), "snake_case stays")
+	assert.equal(preview_of("2 * 3 * 4"), "2 * 3 * 4")
+	assert.equal(preview_of("a -5 deficit"), "a -5 deficit")
 	// The same rule reads the box's own preview and the reference a tap builds.
 	const tapped = ref_of({ node: "n", role: "user", name: "sara", content: "![](/kurji/a)" })
 	assert.equal(tapped.preview, PICTURE)

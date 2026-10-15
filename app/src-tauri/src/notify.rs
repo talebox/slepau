@@ -58,11 +58,14 @@ use tauri::{AppHandle, Manager, Runtime};
 use crate::core::Shell;
 use crate::marks::Mark;
 
-/// A click on a notice: `{path}`, one of the shell's own. `bridge.js` turns
-/// it into a click on an `<a href>` so the shell's delegator runs
-/// `navigate()` **and** `show()` — a bare `navigate()` moves the URL and
-/// leaves the old island mounted, which is this codebase's one routing
-/// footgun (AGENTS.md, "Shell & island navigation").
+/// A click on a notice: `{seq, path}` ([`Opened`]) — the path one of the
+/// shell's own, the stamp which tap it was. `bridge.js` turns it into a click
+/// on an `<a href>` so the shell's delegator runs `navigate()` **and**
+/// `show()` — a bare `navigate()` moves the URL and leaves the old island
+/// mounted, which is this codebase's one routing footgun (AGENTS.md, "Shell &
+/// island navigation") — and the same stamp is what lets a **cold** start's
+/// queued read ([`open_current`]) and a warm emit of the one tap apply exactly
+/// once between them.
 pub const EV_OPEN: &str = "talebox://open";
 
 /// How long a kind holds its tongue before speaking, so a burst of shares

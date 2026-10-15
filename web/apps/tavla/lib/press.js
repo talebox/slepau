@@ -19,6 +19,13 @@
  *
  * The menu's own state lives in `App.svelte`, keyed by the message's place in
  * the log — this file only says *when* a hand asked.
+ *
+ * **A long press on a button that has a second verb** is the other hand this
+ * file reads (`long_press`, the composer's attach clip): tapped it opens the
+ * clip's ordinary door, held it opens the emoji surface on a screen too
+ * narrow for a mark of its own (`lib/emoji.js`). Same idiom as `press` — one
+ * `use:` action over the surface — and the same instinct: the action decides,
+ * so a hold's click cannot also fire the tap's verb.
  */
 
 /** Where a press is prose: the text carriers of a bubble and a markdown
@@ -119,6 +126,83 @@ export function press(node, params) {
 			node.removeEventListener("click", click, true)
 			node.removeEventListener("contextmenu", menu)
 			node.removeEventListener("pointerdown", down)
+		},
+	}
+}
+
+/** How long a hand may rest before a tap becomes a hold — long enough that a
+ *  normal tap never reaches it, short enough that a finger does not wait. */
+export const LONG_PRESS_MS = 450
+
+/**
+ * **A long press on a button that has a second verb.** The composer's attach
+ * clip is its one home: tapped it opens the clip's ordinary door, held it
+ * opens the emoji surface on a screen too narrow for a mark of its own
+ * (`lib/emoji.js`).
+ *
+ * A tap and a hold must not both fire, so **this action owns the click**: it
+ * calls `on_click` for a tap, `on_press` for a hold that outlasts `delay`
+ * (default [`LONG_PRESS_MS`]), and a hold **swallows** the click the browser
+ * lands on release — which is the whole reason it is not a second `on:click`
+ * beside the first. A hand that lifts, slides off or is cancelled before the
+ * delay is a tap that never became a hold: the timer is dropped and the
+ * ordinary click is the clip's own.
+ *
+ * `params`: `{ on_press, on_click, delay }`.
+ */
+export function long_press(node, params = {}) {
+	let timer = null
+	let fired = false
+
+	const stop = () => {
+		if (timer) clearTimeout(timer)
+		timer = null
+	}
+	const down = (e) => {
+		// A right- or middle-click is a menu's, never a hold.
+		if (e?.pointerType === "mouse" && e.button != null && e.button !== 0) return
+		fired = false
+		stop()
+		timer = setTimeout(() => {
+			timer = null
+			fired = true
+			params.on_press?.()
+		}, params.delay ?? LONG_PRESS_MS)
+	}
+	const up = () => stop()
+	// The platform's own long-press menu/callout is not the answer once the
+	// hold was ours — an opened surface is.
+	const menu = (e) => {
+		if (fired) e.preventDefault?.()
+	}
+	const click = (e) => {
+		if (fired) {
+			fired = false
+			e.preventDefault?.()
+			e.stopPropagation?.()
+			return
+		}
+		params.on_click?.(e)
+	}
+
+	node.addEventListener("pointerdown", down)
+	node.addEventListener("pointerup", up)
+	node.addEventListener("pointerleave", up)
+	node.addEventListener("pointercancel", up)
+	node.addEventListener("contextmenu", menu)
+	node.addEventListener("click", click)
+	return {
+		update(next) {
+			params = next ?? {}
+		},
+		destroy() {
+			stop()
+			node.removeEventListener("pointerdown", down)
+			node.removeEventListener("pointerup", up)
+			node.removeEventListener("pointerleave", up)
+			node.removeEventListener("pointercancel", up)
+			node.removeEventListener("contextmenu", menu)
+			node.removeEventListener("click", click)
 		},
 	}
 }

@@ -10,7 +10,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { anchor_below, clamp_menu, over_prose, press } from "./lib/press.js"
+import { anchor_below, clamp_menu, long_press, over_prose, press } from "./lib/press.js"
 
 test("a menu opened by a button stands under it, at its own left edge", () => {
 	const el = { getBoundingClientRect: () => ({ left: 120, bottom: 64 }) }
@@ -111,4 +111,62 @@ test("a tap in selection mode picks; a hand that moved is still a drag", () => {
 	node.fire("pointerdown", pointer({ clientX: 100, clientY: 100 }))
 	node.fire("click", pointer({ clientX: 130, clientY: 100 }))
 	assert.equal(picks.length, 1, "a hand that moved is selecting words, not tapping")
+})
+
+// ── the long press (the composer's attach clip, `long_press`) ─────────────
+
+const settle = () => new Promise((resume) => setTimeout(resume, 0))
+
+test("a held clip opens the second verb, and the click that follows is swallowed", async () => {
+	const node = fake_node()
+	const clicks = []
+	const presses = []
+	const action = long_press(node, {
+		delay: 0,
+		on_click: () => clicks.push(1),
+		on_press: () => presses.push(1),
+	})
+
+	node.fire("pointerdown", pointer({ pointerType: "touch" }))
+	await settle()
+	assert.deepEqual(presses, [1], "a hold that outlasts the delay is the press")
+
+	// The browser lands a click on release even after a long press; it must not
+	// also fire the tap's verb (the composer's clip would open its file door on
+	// top of the emoji surface).
+	const after = node.fire("click", pointer())
+	assert.ok(after.defaultPrevented, "the trailing click is swallowed")
+	assert.deepEqual(clicks, [], "…and is not a second verb")
+
+	// A hand that lifts at once is a tap: the click is the clip's own.
+	node.fire("pointerdown", pointer({ pointerType: "touch" }))
+	node.fire("pointerup", pointer())
+	await settle()
+	node.fire("click", pointer())
+	assert.deepEqual(clicks, [1], "a tap opens the clip's ordinary door")
+	assert.deepEqual(presses, [1], "…and never the hold's")
+
+	action.destroy()
+	assert.equal(node.held(), 0, "the action takes its listeners with it")
+})
+
+test("a hold that slides off, lifts early or is cancelled never fires", async () => {
+	const presses = []
+	const node = fake_node()
+	long_press(node, { delay: 0, on_press: () => presses.push(1) })
+
+	node.fire("pointerdown", pointer())
+	node.fire("pointerleave", pointer())
+	await settle()
+	assert.deepEqual(presses, [], "a hand that left never held")
+
+	node.fire("pointerdown", pointer())
+	node.fire("pointercancel", pointer())
+	await settle()
+	assert.deepEqual(presses, [], "a cancelled pointer never held")
+
+	// A right-click is a menu's, never a hold.
+	node.fire("pointerdown", pointer({ pointerType: "mouse", button: 2 }))
+	await settle()
+	assert.deepEqual(presses, [])
 })

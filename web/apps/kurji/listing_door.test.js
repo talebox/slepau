@@ -1,13 +1,19 @@
 /**
  * **One listing road.** A listing is a view's own answer
  * (`slepau/kurji/src/socket.rs`'s `views/{id}/paged`): the room's grid
- * renders the home view locally (`engine.js`), the picker
- * (`apps/chunk/comps/MediaPicker.svelte`, whose rules are
- * `apps/chunk/comps/picker.js`) reads a view's own page — the home view's,
- * or whichever of the person's own views its row is on — and
- * the chrome's media search (`store.js`) reads the room's loaded view, else
- * the home. The counter-only resource the socket used to answer is gone,
- * and no surface may ask it again.
+ * renders the home view locally (`engine.js`), the pickers read a view's own
+ * page — the home view's, or whichever of the person's own views their row is
+ * on — and the chrome's media search (`store.js`) reads the room's loaded
+ * view, else the home. The counter-only resource the socket used to answer is
+ * gone, and no surface may ask it again.
+ *
+ * **Two pickers, one door, shared rules** (owner, 2026-10-09): chunk's
+ * (`apps/chunk/comps/MediaPicker.svelte`) and tavla's
+ * (`apps/tavla/MediaPicker.svelte`) both ask this door and both read the
+ * listing rules from their shared home (`common/comps/picker.js`, pure), while
+ * each keeps its own surface and its own store — tavla opens the door through
+ * its own small socket (`apps/tavla/lib/library.js`), not through kurji's
+ * store.
  *
  * A source scan, the shape `socket_use.test.js` and `bindings.test.js` set:
  * these files reach for Svelte, a socket and the DOM, so plain `node --test`
@@ -54,12 +60,21 @@ test("the picker and the overlay read a view's own page", () => {
 	assert.match(picker, /views\/\$\{asked\}\/paged/)
 	assert.match(picker, /request_on: "subscription"/)
 	// A page that carries a search is *this* picker's only when it is the ask
-	// the field made: the rule lives in the picker's own module
-	// (`picker.js::accepts`), pinned by `picker.test.js` — the component asks
-	// it, rather than cutting the answer inline.
-	const rules = readFileSync(new URL("apps/chunk/comps/picker.js", web), "utf8")
+	// the field made: the rule lives in the shared listing module
+	// (`common/comps/picker.js::accepts`, pinned by `picker.test.js`) — the
+	// component asks it, rather than cutting the answer inline.
+	const rules = readFileSync(new URL("common/comps/picker.js", web), "utf8")
 	assert.match(rules, /export const accepts = \(page, query\)/)
 	assert.match(picker, /if \(!accepts\(page, query\)\) return;/)
+
+	// **Tavla's own surface asks the same door with the same rules** — and
+	// opens it through its own socket (`lib/library.js`), never kurji's store
+	// (the owner's ruling on the split).
+	const tavla = readFileSync(new URL("apps/tavla/MediaPicker.svelte", web), "utf8")
+	assert.match(tavla, /from "@comps\/picker.js"/, "tavla reads the shared rules")
+	assert.match(tavla, /views\/\$\{asked\}\/paged/, "tavla asks the same listing door")
+	assert.match(tavla, /from "\.\/lib\/library.js"/, "…through its own small client")
+	assert.ok(!/kurji\/store/.test(tavla), "never kurji's store")
 
 	const store = readFileSync(new URL("apps/kurji/store.js", web), "utf8")
 	assert.match(store, /resource: `views\/\$\{view\}\/paged`/)

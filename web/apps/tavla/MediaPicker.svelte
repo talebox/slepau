@@ -34,8 +34,8 @@
 	import { poster_url } from "@utils/media"
 	import { debounce, debounce_clear } from "@utils/timeout"
 
-	import { FAMILIES, OUTLINE, family_of } from "../../kurji/file_icons.js"
-	import { pin_home } from "../../kurji/views.js"
+	import { FAMILIES, OUTLINE, family_of } from "../kurji/file_icons.js"
+	import { pin_home } from "../kurji/views.js"
 	import { db, home_id$, views$ } from "./lib/library.js"
 
 	/** The chosen records, whole and in the order they were tapped — what the

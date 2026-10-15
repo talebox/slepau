@@ -1,7 +1,16 @@
 /**
  * **The media picker's listing** — its rules, pure: no DOM, no store, no
- * socket, so `picker.test.js` holds them under plain `node --test`
- * (`docs/testing.md`). The component that asks them is `MediaPicker.svelte`.
+ * socket, so `picker.test.js` (beside this file) holds them under plain
+ * `node --test` (`docs/testing.md`).
+ *
+ * **Shared rules, each island its own surface** (owner, 2026-10-09). These
+ * are the *rules* of asking a view's listing and reading its answer; the
+ * components that ask them are their islands' own — `apps/chunk/comps/
+ * MediaPicker.svelte` (kurji's listing view, kurji's `Media`) and
+ * `apps/tavla/MediaPicker.svelte` (the same door, tavla's own `Modal` and
+ * tiles). This file stays pure on purpose: a store or a DOM read here would
+ * ride into every island that depends on it, which is exactly the coupling
+ * the split removes.
  *
  * A listing is a view's own page — `views/{id}/paged`, kurji's **one**
  * listing door (`slepau/kurji/src/socket.rs`, pinned by

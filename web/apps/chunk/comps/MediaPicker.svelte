@@ -58,7 +58,7 @@
 		land,
 		next_ask,
 		toggle,
-	} from "./picker.js";
+	} from "@comps/picker.js";
 
 	/** The chosen records, whole and in the order they were tapped — what the
 	 *  editor inserts (`Edit.svelte::add_media_from_selected`). */

@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, watch};
 
 use crate::{
 	db::{
-		DB, INITIAL_VERSIONS, Media, MediaId,
+		DB, INITIAL_VERSIONS, Media, MediaId, default_version_of,
 		version::{VersionPath, VersionReference},
 		view::{Cursor, CursorQuery, KindFacet, MediaVec, SortType},
 		views::{self, Order, Shape, View, ViewId},
@@ -488,6 +488,16 @@ pub(crate) fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
 					.iter()
 					.filter(|(criteria, _)| criteria.matches(&m))
 					.flat_map(|(_, queries)| queries.iter().map(|q| q.version.clone()))
+					// **And the record's own default** — the version a bare URL
+					// would serve (`default_version_of`, `DEFAULT_VERSION`'s
+					// longest-criteria rule). For audio it is the whole of the
+					// rule: a container a browser decodes says `""` (nothing to
+					// build, only the waveform queues), while one no browser
+					// decodes says the aac/mp4 version — and that is what gets
+					// built here, so a first listen is never cold. Reading the
+					// default rather than restating the playable list in this
+					// table is deliberate: two copies of one policy drift.
+					.chain(default_version_of(&m))
 					.collect()
 			};
 			for version in wanted {
@@ -2425,23 +2435,28 @@ mod tests {
 		);
 	}
 
-	/// **The audio default's version is a policy rung too** — the audio cell
-	/// of `ends.rs`'s `an_upload_queues_its_own_policy_rungs`, mirroring the
-	/// video test above.
+	/// **An audio record pre-warms the default it will actually serve** — the
+	/// audio cell of `ends.rs`'s `an_upload_queues_its_own_policy_rungs`,
+	/// mirroring the video test above.
 	///
-	/// An audio record's URL is its own default (`db::DEFAULT_VERSION`): the
-	/// original for a container a browser decodes, the aac/mp4 version for one
-	/// it doesn't. That version is the key a player of the latter asks by name,
-	/// so it is pre-warmed at the door beside the waveform the gallery's poster
-	/// key builds — a first listen never waits out a cold build. Pinned by key,
-	/// because a client's ask and the pre-warm table drifting apart is exactly
-	/// the cold wait this closes.
+	/// `db::DEFAULT_VERSION` gives a container a browser decodes `""` (the
+	/// original) and a container no browser decodes the aac/mp4 version. The
+	/// pre-warm names *that* default — read through `default_version_of`, the
+	/// same longest-criteria rule, not restated in a second table — so a
+	/// playable container builds nothing but the waveform the gallery's poster
+	/// key asks, and only a container that will serve the aac version builds
+	/// it, keeping a first listen off a cold build without transcoding every
+	/// mp3 and flac for nothing.
 	#[test]
 	fn an_audios_policy_prewarms_its_waveform_and_version() {
 		crate::test_env::init();
 		let db = test_db();
-		let id = add_media(&db, 9_401, "song.wav", "john", 1);
-		edit_meta(&db, id, |m| {
+		let version: VersionString = "type=audio/mp4&c_a=aac&b_a=256k".into();
+
+		// A wav plays as itself: its policy never serves the aac version, so
+		// that key is not protected and only the waveform is queued — 1.
+		let wav = add_media(&db, 9_401, "song.wav", "john", 1);
+		edit_meta(&db, wav, |m| {
 			m._type = "audio/x-wav".into();
 			m.probe = Some(Box::new(Probe {
 				duration: Some(180.0),
@@ -2450,22 +2465,39 @@ mod tests {
 				..Default::default()
 			}));
 		});
-
-		// The version `plan::build` fills the default in as (an aac stream in
-		// an mp4) is a key the record's policy names…
-		let version: VersionString = "type=audio/mp4&c_a=aac&b_a=256k".into();
 		assert!(
-			db.rlock().wants(id, &version),
-			"the audio default's own version has to be a policy key"
+			!db.rlock().wants(wav, &version),
+			"a playable container's policy never serves the aac version"
+		);
+		prewarm_page(&db, &[wav]);
+		let after_wav = db.rlock().tasks_len();
+		assert_eq!(
+			after_wav, 1,
+			"a playable container queues its waveform only"
 		);
 
-		// …and the door queues it — beside the waveform the gallery's poster
-		// key asks (the same 500 rung every other kind's poster lives at).
-		prewarm_page(&db, &[id]);
+		// A container no browser decodes falls to the family default — the
+		// aac/mp4 version — so *that* is what the door queues beside the
+		// waveform: 2 more, and the key is policy.
+		let midi = add_media(&db, 9_402, "song.mid", "john", 1);
+		edit_meta(&db, midi, |m| {
+			m._type = "audio/midi".into();
+			m.probe = Some(Box::new(Probe {
+				duration: Some(180.0),
+				has_audio: true,
+				kind: SourceKind::Audio,
+				..Default::default()
+			}));
+		});
+		assert!(
+			db.rlock().wants(midi, &version),
+			"a container whose default is the aac version protects that key"
+		);
+		prewarm_page(&db, &[midi]);
 		assert_eq!(
-			db.rlock().tasks_len(),
+			db.rlock().tasks_len() - after_wav,
 			2,
-			"an audio record's waveform and its default version, queued at the door"
+			"…and it queues 2: the waveform and the version"
 		);
 	}
 

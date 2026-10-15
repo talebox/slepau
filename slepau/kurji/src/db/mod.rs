@@ -45,6 +45,9 @@ pub mod view;
 pub mod views;
 pub mod wait;
 
+/// Re-exported for `socket::prewarm_page`: the pre-warm asks the record's own
+/// default through the exact lookup `DEFAULT_VERSION` uses.
+pub(crate) use def::default_version_of;
 pub use version::ReadResolved;
 
 /// MediaId uses u64 for a max of 2^64 combinations for less collisions.
@@ -645,16 +648,13 @@ lazy_static! {
 			// (a waveform and a first page stay glyphs in the attic), so the thumb
 			// door's own 125 is deliberately absent here.
 			//
-			// Beside the waveform, **the audio default's own version**: for a
-			// container no browser decodes, an audio player's URL is the aac/mp4
-			// transcode (`DEFAULT_VERSION`), so it is built at the door and a
-			// first listen is never the cold build an element must hold for. A
-			// container whose own default is the original builds this as a cheap
-			// spare — and a note that named the key still finds it warm.
-			"audio": [
-				{"version": "type=image/webp&max=500_2"},
-				{"version": "c_a=aac&b_a=256k"}
-			],
+			// The waveform is audio's **only** rung. A container whose default is
+			// the aac/mp4 version (`DEFAULT_VERSION`'s family `audio` line) has it
+			// pre-warmed too — but from the default itself, by `prewarm_page`,
+			// not restated here: the playable containers' own lines say `""`, and
+			// copying which is which into a second table is the drift the
+			// code-not-data rule exists to prevent.
+			"audio": [{"version": "type=image/webp&max=500_2"}],
 			"application/pdf": [{"version": "type=image/webp&max=500_2"}]
 		}))
 		.unwrap();

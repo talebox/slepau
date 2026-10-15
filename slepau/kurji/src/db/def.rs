@@ -340,7 +340,7 @@ impl DB {
 			return (ReadResolved::Failed(DbError::NotFound), true);
 		};
 		// Nothing to build for this kind: the original *is* the answer
-		let Some(default) = self.default_version_of(&media.rlock()) else {
+		let Some(default) = default_version_of(&media.rlock()) else {
 			let m = media.rlock();
 			return (ReadResolved::Serve(m.original_path(), m.meta.clone()), true);
 		};
@@ -455,19 +455,6 @@ impl DB {
 			.unwrap_or_default()
 	}
 
-	/// The version an empty request resolves to for this media, if any.
-	///
-	/// Most specific criteria wins: with both `audio` and `audio/mpeg`
-	/// present, a `find_map` over the HashMap would pick
-	/// nondeterministically.
-	fn default_version_of(&self, media: &Media) -> Option<VersionString> {
-		DEFAULT_VERSION
-			.iter()
-			.filter(|(criteria, _)| criteria.matches(media))
-			.max_by_key(|(criteria, _)| criteria.specificity())
-			.map(|(_, version)| version.to_owned())
-	}
-
 	/// Is this media published as a share link?
 	///
 	/// `shared` is a custody fact of its own now (`docs/kurji.md`): any
@@ -493,13 +480,23 @@ impl DB {
 	/// `false` flag says the answer is provisional so no cache pins it for
 	/// a year.
 	///
-	/// The consequence is that the public tier's answer only ever improves:
-	/// the moment the owner (or the upload's own pre-warm) builds a
-	/// version, visitors get it. Nothing they do makes one exist.
+	/// **The refusal is the *other* half, and it is the bare query's own.**
+	/// A URL with no version is "this record, at its default" — one body, the
+	/// original, and forever, which is what keeps a share link's audio stable.
+	/// A **definite key** names content: this tier answers its own built
+	/// artifact if it exists, and otherwise a plain `NotFound` rather than the
+	/// original standing in. The old fallback was an existence-shaped lie — a
+	/// body (and its `Content-Length`) that changed under one URL as builds
+	/// landed, which is a media element's `NET_PARTIAL_TRANSFER`, and it made
+	/// a guest URL a *version* URL the tier can never honour. A door renders
+	/// the `NotFound` as the honest `404` (see `ends::media_get`). The
+	/// consequence is that the public tier's answer only ever improves: the
+	/// moment the owner (or the upload's own pre-warm) builds a version,
+	/// visitors get it. Nothing they do makes one exist.
 	///
 	/// `Err` is reserved for requests that can never be satisfied — an
-	/// unknown media, an impossible version — which are deterministic
-	/// answers about the URL, not "come back later".
+	/// unknown media, an impossible version, an unbuilt definite key — which
+	/// are deterministic answers about the URL, not "come back later".
 	///
 	/// The [`FileMeta`](super::meta::FileMeta) is the row's own, exactly as
 	/// [`ReadResolved::Serve`] carries it for the logged-in door: the type
@@ -521,10 +518,12 @@ impl DB {
 			(m.original_path(), m.meta.clone())
 		};
 
-		let wanted = if version.0.is_empty() {
-			// An empty request means "whatever this media's default is";
-			// with no default there is nothing but the original
-			match self.default_version_of(&media.rlock()) {
+		// Is this the bare URL ("whatever this record's default is") or a
+		// definite key? The one decides whether a rung may stand in.
+		let bare = version.0.is_empty();
+		let wanted = if bare {
+			// With no default there is nothing but the original
+			match default_version_of(&media.rlock()) {
 				Some(v) => v,
 				None => return Ok((original, true, Some(original_meta))),
 			}
@@ -536,23 +535,21 @@ impl DB {
 		match self.resolve(&ask) {
 			ReadResolved::Serve(path, meta) => Ok((path, true, Some(meta))),
 			ReadResolved::Failed(e) => Err(e),
-			// The one branch that matters: not built, and we won't build it.
-			// A rung that already exists still beats the heavyweight original
-			// (`resolve` never stands in for a build — the same answer if it
-			// ever did). The stand-in answers the *ask*, so a strict request
-			// still gets its own format even though `resolve` keyed it away.
-			ReadResolved::NeedsBuild(_) | ReadResolved::StandIn(..) => {
+			// Only the **bare** query stands in: a rung that already exists
+			// beats a blank stage, and its own row types it, so the X-Accel
+			// offload never reopens the file to sniff (the plan's P15). A
+			// definite key that isn't built is refused, below.
+			ReadResolved::NeedsBuild(_) | ReadResolved::StandIn(..) if bare => {
 				Ok(match self.standin_path(&ask) {
-					// Whatever the ladder handed back is typed by the row that
-					// answered for it — the record's own when the original stands
-					// in for its own conversion, the artifact's when it is some
-					// other key's file. The share-link tier is exactly the traffic
-					// the X-Accel offload exists for, and this is the last case
-					// that used to make it reopen and sniff (the plan's P15).
 					Some((path, meta)) => (path, false, Some(meta)),
 					None => (original, false, Some(original_meta)),
 				})
 			},
+			// **A definite key answers only its own artifact.** Nothing stands
+			// in for it — not a sibling rung, not the original. The visitor
+			// may come back once somebody who *can* build (the owner's own
+			// pre-warm does, at upload) has.
+			ReadResolved::NeedsBuild(_) | ReadResolved::StandIn(..) => Err(DbError::NotFound),
 		}
 	}
 
@@ -3882,10 +3879,31 @@ impl From<DBData> for DB {
 	}
 }
 
+/// The version an empty request resolves to for this media, if any —
+/// [`DEFAULT_VERSION`]'s own longest-criteria lookup.
+///
+/// Most specific criteria wins: with both the family `audio` and a
+/// container's own line present, a `find_map` over the HashMap would pick
+/// nondeterministically. A free function, not a `DB` method, because the
+/// pure policy helpers ([`policy_keys`], `socket::prewarm_page`) ask it
+/// without a door's worth of state behind them.
+pub(crate) fn default_version_of(media: &Media) -> Option<VersionString> {
+	DEFAULT_VERSION
+		.iter()
+		.filter(|(criteria, _)| criteria.matches(media))
+		.max_by_key(|(criteria, _)| criteria.specificity())
+		.map(|(_, version)| version.to_owned())
+}
+
 /// The version keys this media's *own* policy resolves to — its default
 /// and its pre-warm rungs ([`DEFAULT_VERSION`], [`INITIAL_VERSIONS`]),
 /// run through the planner because a stored default (`c_v=h264&…`) and
 /// the key it actually builds (fully specified) aren't the same string.
+///
+/// The default is the *longest-criteria* one ([`default_version_of`]), not
+/// every matching family row: an mp3's `""` beats the family `audio`
+/// transcode it would otherwise protect — a build that record's own policy
+/// never serves, and would keep alive against eviction for nothing.
 ///
 /// The 2–4 `plan::plan` round trips in here are the ones the hardening
 /// plan's P1 took out of eviction's inner loop: this is asked **once per
@@ -3894,10 +3912,8 @@ impl From<DBData> for DB {
 fn policy_keys(media: &Media) -> HashSet<VersionString> {
 	#[cfg(test)]
 	test_counters::bump(&test_counters::PLANNER);
-	DEFAULT_VERSION
-		.iter()
-		.filter(|(criteria, _)| criteria.matches(media))
-		.map(|(_, version)| version.to_owned())
+	default_version_of(media)
+		.into_iter()
 		.chain(
 			INITIAL_VERSIONS
 				.iter()
@@ -6477,12 +6493,15 @@ mod test {
 		assert_eq!(meta.map(|m| m._type), Some("image/png".into()));
 		assert_eq!(db.tasks_len(), queued, "public traffic queues nothing");
 
-		// A specific version that isn't built: the original, same rule
+		// A **definite** key that isn't built: refused, not stood in for —
+		// the original's bytes must never answer a URL that named a version,
+		// or the body (and its length) changes under that URL as builds land
 		let key = VersionString::from("type=image/webp");
-		let (path, is_final, meta) = db.public_version_path(id, &key).unwrap();
-		assert_eq!((path, is_final), (original.clone(), false));
-		assert_eq!(meta.map(|m| m._type), Some("image/png".into()));
-		assert_eq!(db.tasks_len(), queued);
+		assert!(matches!(
+			db.public_version_path(id, &key),
+			Err(DbError::NotFound)
+		));
+		assert_eq!(db.tasks_len(), queued, "and nothing queued");
 
 		// Once the artifact exists (the owner previewed it, or the upload
 		// pre-warmed it), the public gets the real thing
@@ -6528,6 +6547,11 @@ mod test {
 	/// it: the ladder answers with some other key's file, so the row this
 	/// call already read is the wrong one and the door reopened the file
 	/// to sniff it. The rung answers for itself now (the plan's P15).
+	///
+	/// The stand-in is the **bare** query's alone — a definite key is
+	/// answered with its own artifact or refused
+	/// ([`DB::public_version_path`]). The empty query resolves to the
+	/// record's own default, which is the ask the rung stands in for.
 	#[test]
 	fn a_public_stand_in_carries_the_row_that_answered_for_it() {
 		test_env::init();
@@ -6571,9 +6595,9 @@ mod test {
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 		std::fs::write(&path, b"rung").unwrap();
 
-		let asked = VersionString::from("max=2000_2&type=image/webp");
+		let asked = VersionString::default();
 		let (served, is_final, meta) = db.public_version_path(id, &asked).unwrap();
-		assert_eq!(served, path, "the built rung stands in for the ask");
+		assert_eq!(served, path, "the built rung stands in for the default ask");
 		assert!(!is_final, "a stand-in is never the last word");
 		assert_eq!(
 			meta.map(|m| m._type),

@@ -599,11 +599,12 @@ spine's config table is where the setting goes when kurji gets the same pass.
   the video default. The plain `500_2` is deliberately absent: nothing asks
   for it.
 - `audio` gets the waveform the gallery asks every media for
-  (`type=image/webp&max=500_2`), and **its default version**
-  (`c_a=aac&b_a=256k`): for a container no browser decodes that version *is*
-  the bare URL's answer, so it is built at the door and a first listen is
-  never a cold build. A container whose own default is the original builds it
-  as a cheap spare. `application/pdf` has no viewing default of its own and
+  (`type=image/webp&max=500_2`), and **its own default** — read through
+  `default_version_of` (`DEFAULT_VERSION`'s longest-criteria rule) rather than
+  restated here, so the two can't drift: a container a browser decodes says
+  `""` (the original, nothing to build) and queues only the waveform, while
+  one no browser decodes says the aac/mp4 version, built at the door so a first
+  listen is never cold. `application/pdf` has no viewing default of its own and
   still appears in the gallery, which asks **every** media for
   `type=image/webp&max=500_2` — so that exact key is pre-warmed: a pdf's
   first page. Matching the gallery's key rather than inventing a poster size

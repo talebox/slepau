@@ -357,6 +357,33 @@ test("a read nobody is listening to is not re-asked on the way back", (t) => {
 	)
 })
 
+test("a room left and re-entered asks again: a remount is not a way to skip the wire", (t) => {
+	// The owner's other half — *even going to another chat and coming back to
+	// it doesn't render what she said*. A room's subscription is the socket's
+	// (`subscribeTo` hands the same one back for the same resource), and the
+	// rule that makes a remount a read rather than a re-render is that the
+	// last listener leaving is `listening: false` and the next one is a 0 → 1
+	// again: the start callback runs, and it asks. What a remount cannot do is
+	// make the *answer* fresh — that is the wire's business, and only the
+	// day the wire is back (`wire_back.test.js`).
+	const [db, socket] = makeCarried(t)
+	const value = JSON.stringify({ limit: 40 })
+	const entered = () =>
+		db.subscribeTo("conversations/1", { value, init_with: null }).subscribe(() => {})
+	const left = entered()
+	socket.sent.length = 0
+	left() // the chat switch: the derived store's own cleanup
+	assert.equal(db.subs["conversations/1"].listening, false, "nobody is holding it")
+
+	const back = entered()
+	t.after(back)
+	assert.deepEqual(
+		socket.sent.map((s) => JSON.parse(s)),
+		[{ resource: "conversations/1", value }],
+		"the same read again — not a redraw of what was held"
+	)
+})
+
 test("refresh on a socket that let go asks nothing and dials nothing", (t) => {
 	const [db, socket] = makeCarried(t)
 	const stop = db.subscribeTo("chunks").subscribe(() => {})

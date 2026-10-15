@@ -6,6 +6,7 @@ import { get, writable } from "svelte/store"
 import type { Writable } from "svelte/store"
 import { setStatus, set_signed_out } from "./status.ts"
 import { remote } from "./chrome.js"
+import { on_wire_back } from "./bridge.ts"
 import { fetchE } from "../utils/network.ts"
 import decompress from 'brotli/decompress.js';
 
@@ -73,6 +74,20 @@ const on_back = () => {
 }
 globalThis.document?.addEventListener?.("visibilitychange", on_back)
 globalThis.addEventListener?.("focus", on_back)
+
+// **And the other half of coming back: the core's wire, once it is really
+// there.** The resume edge above fires when the *page* is back, which on a
+// phone is before the core has a connection again: a read sent then races the
+// dial, is answered from the core's last-known view, and — because a carried
+// socket never sees a reconnect and a turn that has ended pings nobody again
+// — the page keeps that answer until the app is restarted. The wire's own
+// state is the edge that means what a reconnect means to a **carried** socket
+// (`refresh`): ask every open read again, now that somebody can answer. A real
+// socket needs nothing here — its own close → dial → `on_open` already
+// re-requests, and it is not carried.
+on_wire_back(() => {
+	for (const s of sockets) if (s.carried) s.wake()
+})
 
 /** What a socket says when home refused the session (see `probe`) */
 const SIGNED_OUT = "Signed out — log in again"

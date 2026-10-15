@@ -234,8 +234,11 @@ cells); a phone owes these exact taps:
     sheet hands back already refreshes on close (in which case there was
     nothing to fix) and whether the scan is the road that moves it.
     `adb shell content query --uri content://media/external/file --projection
-    _display_name,_size --where "_display_name='<the file>'"` reads 0 before
-    and the real size after — that is the reading this row wants.
+    _display_name,_size --where "_display_name='<the file>'"` reads the real
+    size with the scan in place; the same save with the scan disabled (comment
+    `commands::download`'s `rescan` out) reads 0 if the provider was not
+    refreshing on close and the real size if it already was — which is the
+    honest answer to whether there was anything to fix at all.
   - Battery over a week of family-normal traffic.
   - The Kotlin plugin moved 1.9.25 → 2.2.20 because every connector 3.x
     wants a kotlin-stdlib ≥ 2.0. That is the riskiest line in the feature — it

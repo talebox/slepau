@@ -286,7 +286,9 @@ pub struct Media(pub tauri::plugin::PluginHandle<tauri::Wry>);
 /// The scan belongs *after* the drop — it reads the file — and the three
 /// roads it can take are Kotlin's to choose, not Rust's. A refusal is logged
 /// and never fails the save: the file is on disk either way, and a rescan is
-/// the system's to refuse.
+/// the system's to refuse. Success is said at `info`, beside the `Saved`
+/// line, because both are the witness of a phone reading
+/// (`adb logcat -s Talebox`) and a device runs no logger below it.
 #[cfg(target_os = "android")]
 async fn rescan<R: Runtime>(app: &AppHandle<R>, uri: &str) {
 	use tauri::Manager;
@@ -301,7 +303,7 @@ async fn rescan<R: Runtime>(app: &AppHandle<R>, uri: &str) {
 		.run_mobile_plugin_async::<()>("scan_file", ScanFile { uri })
 		.await
 	{
-		Ok(()) => debug!("Asked the system to rescan {uri}."),
+		Ok(()) => info!("Asked the system to rescan {uri}."),
 		Err(err) => warn!("Saved the file, but couldn't ask for a rescan: {err}"),
 	}
 }

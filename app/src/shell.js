@@ -200,7 +200,17 @@
 		let path = HOME
 		try {
 			const last = localStorage.getItem("talebox:last_path")
-			if (last && last.startsWith(HOME)) path = last
+			if (last && last.startsWith(HOME)) {
+				// **A room is where the member was, not where opening lands them.**
+				// A notification's tap stores a chat's URL (`bridge.js`'s `remember`),
+				// but `back means back` lands on the conversation list — and if the
+				// WebView's own Back ever runs past tavla onto this page, honouring
+				// the `?c=` would drop the member straight back into the very chat
+				// they just left. So the path is honoured, its room is not.
+				const at = new URL(last, location.href)
+				at.searchParams.delete("c")
+				path = at.pathname + at.search + at.hash
+			}
 		} catch {}
 		location.href = path
 	}

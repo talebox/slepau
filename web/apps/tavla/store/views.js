@@ -336,7 +336,12 @@ function keep_room(id) {
 		const want = room_path(location.pathname, id, BASE)
 		if (!want || want === location.pathname + location.search) return
 		history.replaceState(history.state, "", want)
-	} catch {}
+	} catch (err) {
+		// The bar says what is in front of you; a refusal that goes unseen is a
+		// bar that lies about the room on screen (`app/src/bridge.js` logs its
+		// own the same way).
+		console.error("tavla: history.replaceState was refused — the bar does not name the room:", err)
+	}
 }
 
 /**

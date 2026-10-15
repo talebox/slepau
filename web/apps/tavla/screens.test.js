@@ -66,6 +66,21 @@ test("a room's link lands on the room; the list is what a phone otherwise is", (
 	assert.equal(landing_screen(`?c=${ROOM}`, false), "list", "a desk draws the room beside the drawer")
 })
 
+test("a phone's link landing leaves the list under the chat", () => {
+	// The owner's ask, 2026-10-09 (the follow-up to the link landing below):
+	// *back should go to the conversation list*. A link lands on the entry the
+	// shell navigated to — a **list** screen — and the chat's entry must be
+	// **stacked** on it, exactly as a row's tap stacks it, so Back returns to the
+	// list. The old rule *marked* that entry as the chat, which left nothing
+	// beneath: Back ran past tavla, and the shell's `open_notes` read the stored
+	// room URL back and returned the member to the same chat.
+	const ROOM = "babab_dabab"
+	const landed = { key: "1700000000000" } // the shell's own push — never a chat
+	assert.equal(screen_in(landed), "list", "what a link lands on is a list screen")
+	assert.equal(landing_screen(`?c=${ROOM}`, true), "chat", "…and the link enters the room")
+	assert.equal(screen_in(chat_entry(landed)), "chat", "the chat stands *on* it, not in its place")
+})
+
 test("a held room is not an open one while the list is the screen", () => {
 	// The second face of the same report: *even though I'm in the sidebar the
 	// app still thinks I'm inside the room* — its dot cleared and it marked the
@@ -154,12 +169,16 @@ test("phone: the list is home and the chat stands down, not over", () => {
 test("a tap enters the chat; both backs land on the list", () => {
 	// A pick on a phone leaves the list: the chat takes the screen.
 	assert.match(drawer, /if \(\$phone\) enter_chat\(\)/, "a row enters the chat")
-	// The store's two ends: one entry written on entering (pushed by a row's
-	// tap, marked where the shell already moved the URL — `land`), popped by
+	// The store's two ends: one entry written on entering — **pushed**, so the
+	// entry a link landed on (a list screen) stays beneath the chat — popped by
 	// the mark.
 	assert.match(room, /export const sidebar_open = writable\(true\)/, "it stands at boot")
-	assert.match(room, /history\.pushState\(at, "", location\.href\)/)
-	assert.match(room, /history\.replaceState\(at, "", location\.href\)/, "a pushed link is marked, not stacked")
+	assert.match(
+		room,
+		/history\.pushState\(chat_entry\(history\.state\), "", location\.href\)/,
+		"the chat stacks on the list, link and tap alike"
+	)
+	assert.ok(!/replaceState/.test(room), "a link-landed chat is stacked, never marked in place")
 	assert.match(room, /if \(get\(phone\) && screen_in\(history\.state\) === "chat"\) \{/)
 	assert.match(room, /history\.back\(\)/, "the mark takes the browser's own road")
 	// …and the browser's own back reads the same entry (`App.svelte`).

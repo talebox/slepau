@@ -303,6 +303,17 @@ export class Page {
 		await this.cmd("Page.navigate", { url })
 		await loaded
 	}
+	/** The **browser's own Back** — a real history traversal, not the
+	 *  `history.back()` an app writes (`store/room.js::show_list` is that road).
+	 *  CDP's navigation history lands on the entry before the current one,
+	 *  firing the same `popstate` the app's own back mark does, so a step can
+	 *  drive the system Back the pixels walk otherwise never touches. A page
+	 *  standing on its first entry has nowhere to go, so this throws. */
+	async goBack() {
+		const { currentIndex, entries } = await this.cmd("Page.getNavigationHistory")
+		if (currentIndex <= 0) throw new Error("the page has no history entry to go back to")
+		await this.cmd("Page.navigateToHistoryEntry", { entryId: entries[currentIndex - 1].id })
+	}
 	/** A real click at the element's own centre: it hit-tests, so a control
 	 * under an overlay is clicked as a person would click it — and does
 	 * nothing, visibly, which is the honest answer for that bug class. */

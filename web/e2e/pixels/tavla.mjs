@@ -2776,6 +2776,52 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	await page.settle()
 	await shoot("back", size)
 
+	// **An outside landing keeps its ancestors** (the owner's ask: *back should
+	// go to the conversation list*, and only then out of the app). A notice's tap
+	// is the shell's own navigation — `app/src/bridge.js` clicks a **marked**
+	// `<a href>` — so the shell pushes the island's own front (`/app/tavla`) under
+	// the target before the island enters the chat. Here the member stands on the
+	// held room's **list** (the bar still reads `?c=<room>` from the last visit,
+	// `store/views.js::keep_room`), and the notice lands on that same room: the
+	// landing must push anyway — the list is not the room, and a landing that
+	// *skipped* because the URL matched would give Back nothing to reach.
+	const room = await page.eval(`new URLSearchParams(location.search).get("c")`)
+	if (!room) throw new Error("no room in the bar to land a link on")
+	const land_a_link = () =>
+		page.eval(`(() => {
+			const a = document.createElement("a")
+			a.href = ${JSON.stringify(TAVLA)} + "?c=" + ${JSON.stringify(room)}
+			a.dataset.landing = "outside"
+			document.body.appendChild(a)
+			a.click()
+			a.remove()
+			return true
+		})()`)
+	await land_a_link()
+	await wait_for(page, `!document.querySelector(".sidebar")`, "the chat the notice entered")
+	await page.settle()
+	await shoot("link-landed", size)
+
+	// The chain is real, not just the one Back: the island's own front
+	// (`/app/tavla`) stands beneath the surface in the browser's own history, so
+	// Back has the list to land on before the app is ever left.
+	const hist = await page.cmd("Page.getNavigationHistory")
+	const under = hist.entries.slice(0, hist.currentIndex).map((e) => new URL(e.url).pathname)
+	if (!under.includes(TAVLA))
+		throw new Error(`no island front under the landing: ${JSON.stringify(hist.entries.map((e) => new URL(e.url).pathname + new URL(e.url).search))}`)
+
+	// The **system** Back, the road the header's mark and the browser share: a
+	// real history traversal (`Page.goBack`, `cdp.mjs`), not the `history.back()`
+	// the app writes. It must land on the list the chat stands on.
+	await page.goBack()
+	await wait_for(
+		page,
+		`!!document.querySelector("main.tavla.list-front")`,
+		"the list under the link-landed chat"
+	)
+	await page.settle()
+	await shoot("after-system-back", size)
+
 	// **A row enters an existing chat the same way**: the thread this walk made
 	// is the newest row among hers (the list is newest first), and it opens on
 	// the words it holds.
@@ -2788,6 +2834,55 @@ async function drive_narrow(page, size, shoot, { base, files }) {
 	)
 	await page.settle()
 	await shoot("re-entered", size)
+
+	// **The soft keyboard is a layout change, not a hand** (the owner's bug: the
+	// scroll pin is a coin flip when the keyboard opens). Android pads the
+	// activity by the IME inset (`MainActivity.kt`, `adjustResize`), so the pane
+	// and the `.log` shrink under the reader; the browser's own
+	// bring-the-field-into-view then raises a scroll. The log is parked at its
+	// tail after the row's tap entered this chat, and a viewport that shrinks
+	// must leave it there — `lib/autoscroll.js` records that the reader was
+	// pinned and re-pins them (`keep_tail`), where the near-the-bottom net alone
+	// read the keyboard's own height as having scrolled away.
+	const tail_gap = () =>
+		page.eval(`(() => {
+			const l = document.querySelector(".log")
+			return l ? Math.round(l.scrollHeight - l.scrollTop - l.clientHeight) : null
+		})()`)
+	const before = await tail_gap()
+	if (before === null) throw new Error("no .log to keep the tail of")
+	if (before > 8) throw new Error(`the log was not at its tail to begin with: ${before}px from it`)
+	const shrank = { width: size.width, height: Math.max(300, size.height - 320), touch: true }
+	await page.set_viewport(shrank)
+	await page.settle()
+	const after = await tail_gap()
+	if (after > 8)
+		throw new Error(`the log lost its tail when the viewport shrank: ${after}px from it`)
+	await shoot("keyboard-shrunk", shrank)
+	await page.set_viewport(size)
+
+	// **The warm same-chat tap does nothing** (the owner's suppression): the app
+	// already stands on the room's surface, so the landing must not stack a front
+	// and a target for nothing — and Back still reaches the list, because every
+	// other road in obeyed the invariant (*no surface entry without its ancestors
+	// beneath it*).
+	const before_len = (await page.cmd("Page.getNavigationHistory")).entries.length
+	await land_a_link()
+	await page.settle()
+	const after_len = (await page.cmd("Page.getNavigationHistory")).entries.length
+	if (after_len !== before_len)
+		throw new Error(`the warm same-chat tap moved the history: ${before_len} → ${after_len}`)
+	if (await page.eval(`!!document.querySelector(".sidebar")`))
+		throw new Error("the warm same-chat tap left the chat")
+	await shoot("same-chat-tap", size)
+	await page.goBack()
+	await wait_for(
+		page,
+		`!!document.querySelector("main.tavla.list-front")`,
+		"the list under the warm same-chat tap"
+	)
+	await page.settle()
+	await shoot("after-warm-back", size)
 }
 
 // ── 4. the drawer's own question ────────────────────────────────────────

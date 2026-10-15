@@ -610,6 +610,12 @@
 		if (!doc?.body) return
 		const a = doc.createElement("a")
 		a.href = path
+		// **An outside landing**, marked for the shell: the page the person is on
+		// (or a cold start's first URL) is not the target's ancestor, so the shell
+		// keeps the island's own front beneath it (`apps/talebox/shell.js`,
+		// `land_outside`) before the target. A click that is not marked is the
+		// shell's own internal navigation and owes nothing.
+		a.dataset.landing = "outside"
 		doc.body.appendChild(a)
 		// Synchronous: the delegator sees the anchor before it's gone
 		a.click()

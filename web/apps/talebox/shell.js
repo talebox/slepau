@@ -172,6 +172,55 @@ addEventListener("shell:navigate", (e) => {
 addEventListener("shell:cross", (e) => cross(e.detail));
 
 /**
+ * **An outside landing keeps its ancestors, and the invariant is the whole
+ * scheme: no surface entry without its ancestors beneath it.** A notice, a deep
+ * link, a shared link arrive with no history of their own (the bridge marks its
+ * own anchor, `app/src/bridge.js`), so the island's **front** is pushed first —
+ * its `prefix` in the registry, the URL it really renders (`/app/tavla` the
+ * list, `/app/chunk` the well), read here rather than invented — and then the
+ * target on top, so Back walks home → front → surface and only leaves the app
+ * after the chain.
+ *
+ * **`hold` for the front, `cross` for the target**: the pair is two entries but
+ * one swap, so the island is not torn down and rebuilt for a front only the
+ * history needs. It is pushed **unconditionally** — even when the bar already
+ * reads the target's URL (a held room's list), pushing the same URL is legal and
+ * adds a real entry Back can reach.
+ *
+ * **One suppression.** When the app already stands *on the target's surface* —
+ * the URL is the target's and the registry entry's own screen mark is in
+ * `history.state` (`entry.screen`, `apps/tavla/lib/screens.js`) — the landing
+ * does nothing: you are there, and Back is correct precisely because every other
+ * road in obeyed the invariant. Without it, a warm tap on the chat being read
+ * would stack a front and a target for nothing.
+ *
+ * **Internal navigation is untouched**: a row's tap, a drawer link, a `<Link>`
+ * already stand on the entry they need, and the mark on the anchor is the whole
+ * difference between the two roads.
+ */
+async function land_outside(to) {
+	const url = new URL(to, location.href);
+	const entry = match_route(url.pathname);
+	const target = url.pathname + url.search + url.hash;
+	const here = location.pathname + location.search + location.hash;
+	const front = entry?.prefix ?? url.pathname;
+	// **Already on the target's place**: the island's own marked surface when it
+	// has one (`entry.screen`, tavla's chat), or the island's front when the
+	// target *is* that front. You are there, and the ancestors are already beneath
+	// (the invariant above) — so nothing moves and no pair is stacked for a warm
+	// tap on what is already on screen. A surface URL the app only *holds* (a
+	// phone's list, the bar still reading `?c=<room>`) is **not** this place, and
+	// the landing pushes its front under it.
+	const on_place = entry?.screen ? history.state?.[entry.screen] != null : target === front;
+	if (target === here && on_place) return;
+	// The front is an *ancestor* only when it differs from the target; landing on
+	// the front itself is its own one push (`cross` below), never two of the same
+	// URL.
+	if (target !== front) hold(() => navigate(front, { state: history.state }));
+	await cross(target);
+}
+
+/**
  * Crossing islands is navigation, not a page load.
  *
  * Without this every in-shell link reloads the world: nginx serves shell.html
@@ -222,5 +271,10 @@ addEventListener("click", (e) => {
 	// own gear reloads the world and reopens its socket to land on a view
 	// already on screen. `cross` asks whether this is a crossing only to decide
 	// whether it is worth covering; it navigates either way.
-	cross(url.pathname + url.search + url.hash);
+	const to = url.pathname + url.search + url.hash;
+	// **An outside landing** carries its ancestors (the marked anchor is the
+	// bridge's — a notice, a deep link, a shared link); every other link is
+	// internal navigation and takes the one move.
+	if (a.dataset.landing) return void land_outside(to);
+	cross(to);
 });

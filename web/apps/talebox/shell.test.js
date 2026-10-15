@@ -179,6 +179,47 @@ test("chrome.md states the pitch @utils/chrome implements (SHELL-12)", () => {
 		assert.equal(n, KNOBS.pitch, "chrome.md says pitch " + n + ", @utils/chrome says " + KNOBS.pitch);
 });
 
+test("an outside landing keeps the island's front beneath it", () => {
+	// A notice's tap, a deep link and a shared link arrive with no history of
+	// their own — the bridge marks the anchor it clicks (`app/src/bridge.js`,
+	// `talebox://open`), and the shell pushes the island's **front** (the
+	// registry's `prefix`, the URL it really renders) under the target, so Back
+	// walks home → front → surface and only leaves the app after the chain. The
+	// delegator's two roads are the whole distinction: the marked anchor is an
+	// outside landing, every other link is internal navigation and takes the one
+	// move (a row's tap already has the list beneath it).
+	assert.match(shelljs, /if \(a\.dataset\.landing\) return void land_outside\(to\);/);
+	assert.match(shelljs, /const to = url\.pathname \+ url\.search \+ url\.hash;/);
+	assert.match(shelljs, /\bcross\(to\);/);
+	// The front is the registry's own answer, never a path invented here…
+	assert.match(shelljs, /const front = entry\?\.prefix \?\? url\.pathname;/);
+	// …pushed under `hold` (one swap, not two) with the target on top, and never
+	// replaced — a replace is exactly what makes Back leave the app.
+	assert.match(shelljs, /hold\(\(\) => navigate\(front, \{ state: history\.state \}\)\);/);
+	assert.match(shelljs, /await cross\(target\);/);
+	assert.ok(!/replaceState/.test(shelljs), "a landing never replaces an entry");
+	// **The one suppression**: the app already on the target's *place* — the
+	// registry entry's own screen mark in `history.state`, or the front the target
+	// itself is — does nothing, and the invariant it rests on is written beside
+	// the landing.
+	assert.match(
+		shelljs,
+		/const on_place = entry\?\.screen \? history\.state\?\.\[entry\.screen\] != null : target === front;/
+	);
+	assert.match(shelljs, /if \(target === here && on_place\) return;/);
+	// …and the registry's surface key is tavla's own screen key, not a drift.
+	const registry = code("../../common/stores/registry.js");
+	const screens = code("../tavla/lib/screens.js");
+	assert.equal(
+		registry.match(/screen: "([^"]+)"/)?.[1],
+		screens.match(/export const SCREEN = "([^"]+)"/)?.[1],
+		"the shell reads the screen key tavla writes"
+	);
+	// …and the invariant it rests on is written down beside the landing (a
+	// comment, so the raw file, not the stripped source).
+	assert.match(raw("./shell.js"), /no surface entry without its ancestors beneath it/);
+});
+
 test("the parked corner is the island's, and the vocabulary follows it", () => {
 	// The decree names the corner the registry asks for (docs/ui/chrome.md,
 	// "the notch discipline"). The machine reads its entry and stands the

@@ -86,6 +86,14 @@ export const REGISTRY = [
 		teeth: 22,
 		corner: "right",
 		prefix: island_prefix("tavla"),
+		// **The `history.state` key this island marks its own screen with**
+		// (`apps/tavla/lib/screens.js::SCREEN`): the shell reads it to know an
+		// outside landing already stands *on the surface* it was going to
+		// (`apps/talebox/shell.js::land_outside`), so a warm notice for the chat
+		// on screen is a no-op rather than a stack of the same URL twice. The
+		// string is written here because the registry is loader-free (guest doors
+		// import it); `screens.js` is the one place it means a screen.
+		screen: "tavla_screen",
 		// Tavla's source is its own box, asked over the socket the island
 		// already holds: the caller's conversations, never anyone else's
 		// (`slepau/tavla/src/conversation/view.rs::search`).

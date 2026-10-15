@@ -29,9 +29,10 @@ feature, or time.
 Swipe-away vs `RunEvent::Exit` race (expected: flush never runs — the
 Suspended-flush covers it), live dark-mode toggle, predictive-back
 animation with the back callback, real half-open window length on
-cellular, the SAF save sheet on a real download, an external link
-opening the system browser, a pasted invite link landing on the invite
-page, `readelf -l` showing `Align 0x4000` on the release `.so`,
+cellular, the SAF save sheet on a real download **and the size the file then
+reads** (the rescan `Media.kt` calls after the write is closed — see below),
+an external link opening the system browser, a pasted invite link landing on
+the invite page, `readelf -l` showing `Align 0x4000` on the release `.so`,
 the stripped APK's actual size (C4's ndkVersion pin), video playback
 through the capped media range window (§3.2 — first play should start
 promptly and re-request 206 windows), and #7's redirect delivery.
@@ -218,7 +219,23 @@ cells); a phone owes these exact taps:
     watch the phone's bubble come down (the read rings this device through
     `common::push::settle`) — the withdrawal a desk cannot show.
   - A click landing on the inbox — and on a **cold** start, where the tap is
-    what launched the app and the webview may not be listening yet.
+    what launched the app and the webview may not be listening yet. The cold
+    half is no longer a lost emit: `notify::open` stores the path beside a seq
+    and `bridge.js` takes it once at load (`open_current`, the pair door's own
+    shape), pinned by a cell in `notify.rs` and by `app/src/open.test.js`.
+    What a phone still owes is that the tap and the screen agree — the queue
+    is read from a desk, the page it lands on is not.
+  - A download's **size** after the sheet saves it. Android reads a SAF
+    document's size off the provider's own row, and a file a second process
+    wrote and closed does not make the provider look again — so Files,
+    Downloads, the gallery and Recents could read 0 while the bytes are
+    right. `commands::download` now drops the file and asks `Media.kt` to
+    rescan the document; what no desk can settle is whether the provider the
+    sheet hands back already refreshes on close (in which case there was
+    nothing to fix) and whether the scan is the road that moves it.
+    `adb shell content query --uri content://media/external/file --projection
+    _display_name,_size --where "_display_name='<the file>'"` reads 0 before
+    and the real size after — that is the reading this row wants.
   - Battery over a week of family-normal traffic.
   - The Kotlin plugin moved 1.9.25 → 2.2.20 because every connector 3.x
     wants a kotlin-stdlib ≥ 2.0. That is the riskiest line in the feature — it

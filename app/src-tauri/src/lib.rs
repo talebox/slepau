@@ -246,6 +246,9 @@ The webview renders; the core owns the network.\n\n"
 			commands::shell_state,
 			commands::scan,
 			deeplink::deep_link_current,
+			// A cold start's tap: the path a notice click left behind before the
+			// webview had a listener to hear it (`notify::open`).
+			notify::open_current,
 		])
 		.setup(|app| {
 			// The journal, the cache and the one token all live here
@@ -333,12 +336,15 @@ The webview renders; the core owns the network.\n\n"
 			// `navigate()` is this codebase's one routing footgun.
 			let open: notify::Open = {
 				let handle = handle.clone();
-				Arc::new(move |path: &str| {
+				Arc::new(move |opened: &notify::Opened| {
 					// The window may be hidden or gone; a notice you can click
 					// but not read is a joke.
 					#[cfg(desktop)]
 					tray::raise(&handle);
-					core::emit(&handle, notify::EV_OPEN, serde_json::json!({"path": path}));
+					// The whole path goes, seq and all, so a live listener can tell
+					// this emit from the cold-start read of the same tap
+					// (`notify::open` stored it; `bridge.js` applies it once).
+					core::emit(&handle, notify::EV_OPEN, opened);
 				})
 			};
 			// Android taps arrive through the JNI door, on a thread that has
@@ -350,7 +356,7 @@ The webview renders; the core owns the network.\n\n"
 			// speaks for it, on the far side of the same door. Either way the
 			// webview gets no new IPC — the ACL stays `core:default`.
 			#[cfg(desktop)]
-			let deliver: Box<dyn notify::Deliver> = Box::new(notify::Native::new(open));
+			let deliver: Box<dyn notify::Deliver> = Box::new(notify::Native::new());
 			#[cfg(not(desktop))]
 			let deliver: Box<dyn notify::Deliver> = Box::new(notify::Quiet);
 			let notify = Arc::new(notify::Notify::new(deliver));

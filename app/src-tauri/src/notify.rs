@@ -686,7 +686,18 @@ impl Notice {
 
 /// What a click does: hand the shell a path to open. Every deliverer gets
 /// one, so none of them has to know what a webview is.
-pub type Open = Arc<dyn Fn(&str) + Send + Sync>;
+pub type Open = Arc<dyn Fn(&Opened) + Send + Sync>;
+
+/// One path, and which tap it was.
+///
+/// The `seq` is what lets a **warm** emit and the cold-start read of the
+/// same tap apply exactly once between them (`bridge.js`): both carry it,
+/// and the shell skips anything it has already acted on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Opened {
+	pub seq: u64,
+	pub path: String,
+}
 
 /// The one way back into the shell from a thread that holds no `AppHandle`.
 ///
@@ -696,28 +707,50 @@ pub type Open = Arc<dyn Fn(&str) + Send + Sync>;
 /// once — at setup — what "open this path" means, and the door calls it.
 static OPENER: Mutex<Option<Open>> = Mutex::new(None);
 
-/// A path that arrived before there was anything to open it with. On a cold
-/// start the tap *is* what launched the app, so it lands before setup runs;
-/// it waits here and is spent the moment there's a shell to spend it on.
-static WAITING: Mutex<Option<String>> = Mutex::new(None);
+/// The last path a tap asked for, beside a stamp — the shape
+/// `deeplink::Links` keeps a cold start's URL in, for the same reason. A tap
+/// that **launched** the app lands in `MainActivity.onCreate`, before the
+/// webview has loaded a page, and Tauri does not replay an event to a
+/// listener that was not registered yet: the emit falls into the void and the
+/// shell lands on the place it remembered instead. So [`open`] **stores as
+/// well as emits**, and the shell takes the store once at load
+/// ([`open_current`]).
+static OPENED: Mutex<(u64, Option<Opened>)> = Mutex::new((0, None));
 
-/// Says what opening a path means, once, from `setup`.
+/// Says what opening a path means, once, from `setup`. Whatever arrived
+/// before there was an opener goes out now — and stays stored, because the
+/// listener it goes out to may not exist yet and the webview's own read is
+/// what catches a cold start.
 pub fn opens_with(open: Open) {
 	*OPENER.mlock() = Some(open.clone());
-	let waiting = WAITING.mlock().take();
-	if let Some(path) = waiting {
-		open(&path);
+	if let Some(opened) = OPENED.mlock().1.clone() {
+		open(&opened);
 	}
 }
 
-/// Open one of the shell's own paths, from anywhere.
+/// Open one of the shell's own paths, from anywhere: **store it and emit it**.
+/// The store is a cold start's only door; the emit is what a live page hears.
 pub fn open(path: &str) {
-	let opener = OPENER.mlock().clone();
-	match opener {
-		Some(open) => open(path),
-		None => *WAITING.mlock() = Some(path.to_owned()),
+	let opened = {
+		let mut guard = OPENED.mlock();
+		guard.0 += 1;
+		let opened = Opened {
+			seq: guard.0,
+			path: path.to_owned(),
+		};
+		guard.1 = Some(opened.clone());
+		opened
+	};
+	if let Some(open) = OPENER.mlock().clone() {
+		open(&opened);
 	}
 }
+
+/// The cold-start read: what the webview asks for once its listener is up.
+/// Takes (never peeks), so a page reload does not re-open a tap already acted
+/// on.
+#[tauri::command]
+pub fn open_current() -> Option<Opened> { OPENED.mlock().1.take() }
 
 /// How a composed notice reaches a person. Three of them, because three
 /// places need one and none can do the others' job.
@@ -730,7 +763,6 @@ pub trait Deliver: Send + Sync {
 /// a way to raise notifications — the ACL stays `core:default`.
 #[cfg(desktop)]
 pub struct Native {
-	open: Open,
 	/// The bubble each id last put up, by the id the service gave it.
 	/// Handing it back is what makes the second one *replace* the first
 	/// instead of stacking behind it — the ids are the server's own, so
@@ -741,9 +773,8 @@ pub struct Native {
 
 #[cfg(desktop)]
 impl Native {
-	pub fn new(open: Open) -> Self {
+	pub fn new() -> Self {
 		Self {
-			open,
 			standing: Mutex::new(HashMap::new()),
 		}
 	}
@@ -784,11 +815,14 @@ impl Deliver for Native {
 			match bubble.action("default", "Open").show() {
 				Ok(handle) => {
 					self.standing.mlock().insert(notice.id.clone(), handle.id());
-					let open = self.open.clone();
 					let path = notice.path.clone();
 					std::thread::spawn(move || {
 						handle.wait_for_action(|action| {
 							if action == "default" {
+								// Through [`open`], not straight at the opener: a click
+								// here is a tap like any other, and it is stamped and
+								// stored so the shell can tell a warm emit from a
+								// queued read.
 								open(&path);
 							}
 						});
@@ -2213,6 +2247,46 @@ mod tests {
 		// chunk's own `edit/:id` route (web/apps/chunk/Index.svelte), which
 		// is what every other island links a note by.
 		assert_eq!(note_path("babab_dabab"), "/app/chunk/edit/babab_dabab");
+	}
+
+	/// **A cold start's tap is not a lost emit.** A tap that launched the app
+	/// lands before the webview has a listener, and Tauri does not replay an
+	/// event to a listener that was not registered yet — so the path is stored
+	/// as well as emitted and the page takes it once at load (`open_current`).
+	/// This is `deeplink`'s cold-start cell, one door over: a link queued before
+	/// `shell.js` runs is `deep_link_current`'s to take, and this is
+	/// `open_current`'s.
+	#[test]
+	fn a_path_opened_before_there_is_a_listener_is_kept_and_taken_once() {
+		// The store is the process's, so start from an empty one — no other
+		// cell in this binary opens a path, and this one owns it either way.
+		let _ = open_current();
+		// The tap lands before anything has said what opening means (the cold
+		// start's own order: `MainActivity.onCreate` → `Wake.open` → setup).
+		open("/app/chunk/edit/babab_dabab");
+		let (tx, rx) = std::sync::mpsc::channel();
+		opens_with(Arc::new(move |opened| {
+			tx.send(opened.path.clone()).ok();
+		}));
+		assert_eq!(
+			rx.recv().unwrap(),
+			"/app/chunk/edit/babab_dabab",
+			"the waiting path goes out the moment there is an opener"
+		);
+		// …and the store still holds it: that emit went to a listener that is
+		// not up yet, and this read is the one that reaches the page.
+		let taken = open_current().expect("the cold start's path waits for the shell");
+		assert_eq!(taken.path, "/app/chunk/edit/babab_dabab");
+		assert!(taken.seq > 0, "a tap is stamped");
+		assert!(
+			open_current().is_none(),
+			"taken means taken — a reload re-opens nothing"
+		);
+		// A second tap carries a newer stamp, never the first one twice: that
+		// is the number `bridge.js` compares, so a warm emit and the queued
+		// read of the same tap apply once between them.
+		open("/app/tavla?c=babab_dabab");
+		assert_eq!(open_current().unwrap().seq, taken.seq + 1);
 	}
 
 	#[test]

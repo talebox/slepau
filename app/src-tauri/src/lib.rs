@@ -199,6 +199,22 @@ The webview renders; the core owns the network.\n\n"
 			.build(),
 	);
 
+	// The phone's media scanner: one call, straight after a download is
+	// written, so Files, Downloads, the gallery and Recents read the bytes
+	// rather than the 0 the provider recorded when it made the row
+	// (`Media.kt`, `commands::download`). Android only, Rust-only — the webview
+	// never reaches it, so the ACL stays `core:default`.
+	#[cfg(target_os = "android")]
+	let builder = builder.plugin(
+		tauri::plugin::Builder::<tauri::Wry, ()>::new("media")
+			.setup(|app, api| {
+				let media = api.register_android_plugin("dev.talebox.app", "Media")?;
+				app.manage(commands::Media(media));
+				Ok(())
+			})
+			.build(),
+	);
+
 	let app = builder
 		// The `talebox://` door. Registered after single-instance on
 		// purpose: that plugin's `deep-link` feature forwards a second

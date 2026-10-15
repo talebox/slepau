@@ -24,7 +24,10 @@ const MANIFEST = read("../src-tauri/gen/android/app/src/main/AndroidManifest.xml
 const MAIN = read(`${KOTLIN}MainActivity.kt`)
 const NOTICES = read(`${KOTLIN}Notices.kt`)
 const WAKE = read(`${KOTLIN}Wake.kt`)
+const MEDIA = read(`${KOTLIN}Media.kt`)
 const WAKE_RS = read("../src-tauri/src/wake.rs")
+const LIB = read("../src-tauri/src/lib.rs")
+const COMMANDS = read("../src-tauri/src/commands.rs")
 const PROGUARD = read("../src-tauri/gen/android/app/proguard-rules.pro")
 const BUBBLES = read(`${KOTLIN}Bubbles.kt`)
 const STRINGS = read(
@@ -507,6 +510,39 @@ test("the JNI doors are one list, and Wake.kt is where it is written", () => {
 		PROGUARD.includes("dev.talebox.app.Wake"),
 		"proguard keeps dev.talebox.app.Wake",
 	)
+})
+
+test("a saved download is dropped before the system is asked to rescan it", () => {
+	// **Android reads a SAF document's size off the provider's own row**, and a
+	// descriptor written and closed by another process makes no provider look
+	// again: Files, Downloads, the gallery and Recents would keep the 0 the row
+	// was born with while the bytes are right. So `commands::download` drops the
+	// file and *then* asks the app's own Kotlin (`Media.kt`) to rescan the
+	// document — the order is the whole point, because the scan reads the file.
+	const drop = COMMANDS.indexOf("drop(file)")
+	const scan = COMMANDS.indexOf('"scan_file"')
+	assert.ok(drop !== -1, "the written file is dropped")
+	assert.ok(scan !== -1, "and a rescan is asked for")
+	assert.ok(drop < scan, "in that order: closed first, then scanned")
+	// The Android half is the app's own plugin, the way `Scanner` is —
+	// Rust-only, so the ACL stays `core:default`.
+	assert.ok(
+		COMMANDS.includes("run_mobile_plugin_async") &&
+			LIB.includes('register_android_plugin("dev.talebox.app", "Media")'),
+		"the Media plugin is registered and called",
+	)
+	// The Kotlin's own roads, one per provider the sheet can hand back: the
+	// provider's own `scan_file` call, and the public media scanner for a
+	// document whose id is a volume and a path (`primary:Download/x.zip`).
+	assert.ok(MEDIA.includes("ContentResolver.call"), "the provider's own scan")
+	assert.ok(MEDIA.includes("MediaScannerConnection.scanFile"), "the public scanner")
+	assert.ok(
+		MEDIA.includes("DocumentsContract.getDocumentId"),
+		"off the document's own id",
+	)
+	// The command name is one string on both sides of the plugin door: a drift
+	// here is a download saved and never scanned, silent everywhere.
+	assert.ok(MEDIA.includes("fun scan_file("), "Kotlin's command is scan_file")
 })
 
 test("a reason from the door still takes down what it names", () => {

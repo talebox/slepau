@@ -31,6 +31,17 @@ never the message. No device is special: asking and watching run the same path.*
   record's own type decides what the model is handed,
   `slepau/tavla/src/attachments.rs`). The bytes never ride a view, a save or a
   fact.
+- **A message carries its own one line**: `preview`, the words as a person
+  reads them (`conversation::view::readable_markdown`) — markers gone and every
+  word kept, a file's own name when it said none, bounded to `PREVIEW_CHARS`
+  (80, the same bound a row's last line takes). It is what a phone's shade and
+  bubble can show: Android takes a plain `CharSequence` and renders no
+  markdown, so a device never strips `content` itself, and the row's
+  `last.preview` and each bubble line come from the one rule
+  (`app/src-tauri/src/notify.rs::tail_lines`). `content` stays the words the
+  web renders; `preview` is absent when the message said nothing a one-liner
+  can show. `pending` carries one too, read from the words said so far
+  (`turns::Turn::pending`).
 - The box never shows the same node twice: while a turn is on the record,
   `messages` cut at its anchor and the turn's own answer rides `pending`;
   the fetch that follows the finishing save finds the answer in `messages`

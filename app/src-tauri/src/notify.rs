@@ -1723,9 +1723,14 @@ fn tail_of(item: &mut Item, transcript: &str) {
 /// The lines a bubble shows, off `conversations/<id>`'s tail transcript: the
 /// newest [`TAIL_MESSAGES`] displayed messages, oldest first.
 ///
-/// A message's words are its `content` (`ViewMessage`); one that carried a file
-/// but said nothing shows the file's own name — the rule the sidebar's preview
-/// already follows (`view::preview_of`). A message with neither is not a line.
+/// **A message's words are its `preview`** (`ViewMessage`), the box's own one
+/// line — markers gone and words kept (`view::readable_markdown`), bounded like
+/// a row's last line — because a phone's shade renders no markdown and the raw
+/// `content` would show `**` and `#` as written (the owner's report). An older
+/// box that carries no `preview` **falls back to `content`**, so the line is
+/// never lost, only unstripped; a message that carried a file but said nothing
+/// shows the file's own name, which the box's `preview` already is — and one
+/// that said neither is not a line.
 pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 	let Ok(view) = serde_json::from_str::<Value>(transcript) else {
 		return Vec::new();
@@ -1746,8 +1751,10 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 				.trim()
 				.to_owned();
 			let words = message
-				.get("content")
+				.get("preview")
 				.and_then(Value::as_str)
+				.filter(|words| !words.trim().is_empty())
+				.or_else(|| message.get("content").and_then(Value::as_str))
 				.unwrap_or("")
 				.trim();
 			let file = message
@@ -3236,6 +3243,31 @@ mod tests {
 		assert!(tail[0].image.is_none(), "the image is looked up later");
 		// A message with neither words nor a file is nothing said.
 		assert!(tail_lines(r#"{"messages":[{"name":"x","content":" "}]}"#).is_empty());
+	}
+
+	/// **A bubble's line is the box's preview, not the markdown it drew.** An
+	/// answer that said `**bold**` reaches the shade as `bold`: [`tail_lines`]
+	/// reads `ViewMessage::preview` (`view::readable_markdown`'s one line), and
+	/// the raw `content` — what the web renders as markdown — is only the
+	/// fallback for a box too old to carry a preview.
+	#[test]
+	fn a_tail_line_reads_the_boxes_preview_not_the_markdown() {
+		let transcript = serde_json::json!({
+			"messages": [
+				{"name": "Lyra", "content": "**bold** and `code`", "preview": "bold and code", "at": 1},
+				{"name": "Lyra", "content": "# a heading", "at": 2},
+			]
+		})
+		.to_string();
+		let tail = tail_lines(&transcript);
+		assert_eq!(
+			tail[0].text, "bold and code",
+			"the box's own words, not the markers that drew them"
+		);
+		assert_eq!(
+			tail[1].text, "# a heading",
+			"with no preview the raw content stands, so an old box loses nothing"
+		);
 	}
 
 	/// **A room with a read mark asks only for what is new** (`notify::tails`,

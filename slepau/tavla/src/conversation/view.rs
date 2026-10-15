@@ -156,6 +156,16 @@ pub struct ViewMessage {
 	/// All the text of the message. For an assistant turn, the text parts
 	/// concatenated — what copy takes and what a follow-up echoes.
 	pub content: String,
+	/// **The message as the one line a person reads** — [`readable_markdown`]'s
+	/// words, markers gone and every word kept, or a file's own name when it said
+	/// none, bounded to [`PREVIEW_CHARS`] the way a row's last line is. What a
+	/// phone's shade can show: Android's bubble and title take a plain
+	/// `CharSequence` and render no markdown, so the box hands the words rather
+	/// than the `content` that drew them
+	/// (`app/src-tauri/src/notify.rs::tail_lines`). Absent when the message said
+	/// nothing a one-liner can show — the same emptiness the row's preview has.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub preview: String,
 	/// Key of the last tree node in this message: the anchor a fork names,
 	/// and what `drop` takes to remove the message.
 	pub node: String,
@@ -231,25 +241,36 @@ pub struct ReplyView {
 	pub preview: Option<String>,
 }
 
+/// **One line of a message's words** — [`readable_markdown`]'s words, or a
+/// file's own name when it said none, bounded to `max`. The one rule
+/// [`preview_of`] (a drawer's last line, a reply bar) and
+/// [`ViewMessage::preview`] (a phone's bubble) both read, so a room's preview
+/// and its bubble can never disagree.
+fn preview_line(content: Option<&str>, first_file: Option<&str>, max: usize) -> String {
+	match content.map(str::trim).filter(|c| !c.is_empty()) {
+		Some(words) => truncate_preview(readable_markdown(words).trim(), max),
+		None => first_file.map_or(String::new(), |name| truncate_preview(name.trim(), max)),
+	}
+}
+
+/// [`preview_of`] with the message already reduced to its words: the one line
+/// a turn still being written shows ([`crate::turns::Turn::pending`]), read
+/// now so a device never sees a stale one.
+pub fn preview_now(content: &str) -> String {
+	preview_line(Some(content), None, PREVIEW_CHARS)
+}
+
 /// **One line of a message**, as a preview: its words as a person reads them
 /// ([`readable_markdown`]), or the name of its first file when it said none.
 /// The rule a drawer's last line, a reply bar (`reply_view`) and the prompt's
 /// reply quote (`proxy::quote_line`) all read, with `max` for how much of it
 /// fits the place it is going.
 pub fn preview_of(message: &Message, max: usize) -> String {
-	message
-		.content
-		.as_deref()
-		.map(str::trim)
-		.filter(|c| !c.is_empty())
-		.map(|c| truncate_preview(readable_markdown(c).trim(), max))
-		.or_else(|| {
-			message
-				.attachments
-				.first()
-				.map(|file| truncate_preview(file.name.trim(), max))
-		})
-		.unwrap_or_default()
+	preview_line(
+		message.content.as_deref(),
+		message.attachments.first().map(|f| f.name.as_str()),
+		max,
+	)
 }
 
 /// A picture that wrote no alt text, in a preview ([`readable_markdown`]).
@@ -806,6 +827,8 @@ fn fold_span(
 					author: node.author.clone(),
 					name: named(assistant, msg.role, &node.author),
 					content: msg.content.clone().unwrap_or_default(),
+					// The one rule, over the message's own words ([`preview_line`]).
+					preview: String::new(),
 					node: node.key.clone(),
 					at: node.timestamp,
 					parts: Vec::new(),
@@ -822,6 +845,8 @@ fn fold_span(
 					author: node.author.clone(),
 					name: named(assistant, msg.role, &node.author),
 					content: String::new(),
+					// Filled from the run's own words when it is folded ([`fold_span`]).
+					preview: String::new(),
 					node: node.key.clone(),
 					at: node.timestamp,
 					parts: Vec::new(),
@@ -911,6 +936,13 @@ fn fold_span(
 			}
 		}
 	}
+	// The one line, from the words the message folded to — [`preview_of`]'s rule
+	// with the message already in hand.
+	m.preview = preview_line(
+		Some(&m.content),
+		m.attachments.first().map(|f| f.name.as_str()),
+		PREVIEW_CHARS,
+	);
 	Some(m)
 }
 
@@ -1901,13 +1933,18 @@ mod tests {
 		let wire = serde_json::to_string(a).unwrap();
 		assert_eq!(
 			wire.matches("Found it").count(),
-			2,
-			"once in the part, once in `content` — no third copy: {wire}"
+			3,
+			"the part, `content`, and the box's own one-line `preview`: {wire}"
 		);
+		// **The words ride three times, and each copy is a reader's**: the part
+		// (what the web draws), `content` (what copy takes and the prompt
+		// echoes), and `preview` — the box's own one line, markers stripped and
+		// bounded, because a phone's shade renders no markdown
+		// ([`ViewMessage::preview`]). No fourth copy.
 		// The cost this message's own JSON pays for the two dead fields, for the
 		// record: `,\"full\":\"…\",\"segs\":[]` is 20 bytes of key and
 		// punctuation around every text part's words — this message was 362 bytes
-		// before the cut and is 301 now.
+		// before the cut and is 301 now, the box's one-line preview aside.
 	}
 
 	/// **The cut is `Text`'s two dead fields, nothing else** (`Part::Text`): a
@@ -1989,6 +2026,7 @@ mod tests {
 			author: "box".into(),
 			name: assistant_name(),
 			content: text.to_string(),
+			preview: preview_now(text),
 			node: node.to_string(),
 			at: 0,
 			parts: vec![Part::Text {
@@ -2161,6 +2199,50 @@ mod tests {
 		// A message that said nothing still names its file.
 		let file_only = Message::user("").with_attachments(vec![file("cat.png")]);
 		assert_eq!(preview_of(&file_only, PREVIEW_CHARS), "cat.png");
+	}
+
+	/// **A message reaches the transcript view as words, not the markdown that
+	/// drew it.** `ViewMessage::preview` is the one line a phone's bubble can
+	/// show — Android takes a plain `CharSequence` and renders no markdown — so
+	/// the box strips it at the source: `**bold**`, `` `code` `` and `# heading`
+	/// arrive as their words, bounded to [`PREVIEW_CHARS`] the way a row's own
+	/// line is, while `content` keeps the markdown the web draws.
+	#[test]
+	fn a_view_message_previews_as_words_not_the_markdown_that_drew_it() {
+		let mut t = ConversationTree::new("view_preview".into(), ClientMetrics::default());
+		t.add_node(None, Message::user("# heading\n**bold** and `code`"));
+		let t = spoken(t);
+		let v = &project(&t, None)[0];
+		assert_eq!(v.preview, "heading bold and code");
+		assert_eq!(
+			v.content, "# heading\n**bold** and `code`",
+			"content is still the markdown the web renders"
+		);
+
+		// Bounded like a row's own line: a bubble gets one line, not a paragraph.
+		let long = "word ".repeat(PREVIEW_CHARS);
+		let mut t =
+			ConversationTree::new("view_preview_long".into(), ClientMetrics::default());
+		t.add_node(None, Message::user(&long));
+		let t = spoken(t);
+		let v = &project(&t, None)[0];
+		assert!(
+			v.preview.chars().count() <= PREVIEW_CHARS + 3,
+			"a preview is cut to the bound, with its ellipsis: {} chars",
+			v.preview.chars().count()
+		);
+
+		// A message that said nothing but carried a file says its name — the
+		// same rule the row's own last line takes.
+		let mut t =
+			ConversationTree::new("view_preview_file".into(), ClientMetrics::default());
+		t.add_node(
+			None,
+			Message::user("").with_attachments(vec![file("cat.png")]),
+		);
+		let t = spoken(t);
+		let v = &project(&t, None)[0];
+		assert_eq!(v.preview, "cat.png");
 	}
 
 	/// **The newest word** a row previews: the newest message on the head path —

@@ -377,8 +377,13 @@ uses only its sentence — the richness below is the phone's.
   last few messages,
   oldest first, each with its speaker, its words and its stamp — `MessagingStyle`
   on the phone. `who` is the last speaker, the bubble's own person. Every word
-  in the tail is the view's; a line that carried a file but said nothing shows
-  the file's name (`conversation::view::preview_of`'s rule). A room whose tail
+  in the tail is the view's **own one line**: a message's `preview`
+  (`ViewMessage::preview`, `conversation::view::readable_markdown`'s words,
+  markers gone) is what a line says, not the raw `content` the web renders as
+  markdown — Android's shade takes a plain `CharSequence` and can render none —
+  and a line that carried a file but said nothing shows the file's name, which
+  the box's `preview` already is (`conversation::view::preview_of`'s rule). A
+  room whose tail
   was not fetched still has one line: `chat_item` seeds the tail from the row's
   own `last`, so **a later message in a spell changes what the bubble says**
   even though `alert` is false and nothing buzzes a second time — the owner's

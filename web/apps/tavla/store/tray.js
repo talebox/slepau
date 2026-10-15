@@ -38,6 +38,14 @@ export function unattach(key) {
 	tray.remove(key)
 }
 
+/** **A library record becomes an attachment** (`lib/attach.js::record_chip`):
+ *  a record the media picker chose is already in kurji, so nothing crosses —
+ *  the chip is ready at once and the send carries its id. The same tray and
+ *  the same `take` as a file's own landing; no second tray, no second send. */
+export function attach_records(records) {
+	return tray.hold(records)
+}
+
 /** Blank the tray — the draft leaving with the chat it was filled in: the
  *  composer's own `drop()` and the room's switches (`store/room.js` asks this
  *  one door) both blank it, so a file picked in one chat rides no next send. */

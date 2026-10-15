@@ -78,7 +78,7 @@ export {
 	user_settings,
 } from "./store/effort.js"
 
-export { attach, attachments, clear_attachments, unattach, uploading } from "./store/tray.js"
+export { attach, attach_records, attachments, clear_attachments, unattach, uploading } from "./store/tray.js"
 
 export {
 	delete_message,

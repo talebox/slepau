@@ -44,6 +44,7 @@
 	import { read_path } from "@stores/bridge"
 	import notifications from "@stores/notifications"
 	import { autogrow } from "./lib/autogrow.js"
+	import { KEYBOARD } from "./lib/autoscroll.js"
 	import { sends_on_enter } from "./lib/env.js"
 	import { face_of } from "./lib/rooms.js"
 	import { REPLY_DROP, ref_of, reply_said } from "./lib/reply.js"
@@ -269,6 +270,8 @@
 			use:autogrow
 			on:keydown={on_keydown}
 			on:paste={on_paste}
+			on:focus={() => dispatchEvent(new CustomEvent(KEYBOARD))}
+			on:blur={() => dispatchEvent(new CustomEvent(KEYBOARD))}
 		/>
 		{#if $answering}
 			<!-- Stop, drawn: a square. The words are the title and the

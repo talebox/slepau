@@ -18,6 +18,8 @@ let deliver
 const listeners = new Map()
 /** The hrefs the bridge clicked — how a notice reaches the shell */
 const clicked = []
+/** Every anchor the bridge made — so the outside-landing mark can be read */
+const created = []
 
 /** What the *real* fetch was handed — i.e. what the bridge declined to carry */
 const passed = []
@@ -53,13 +55,18 @@ const on_document = new Map()
 globalThis.document = {
 	addEventListener: (event, cb) => on_document.set(event, cb),
 	body: { appendChild: () => {} },
-	createElement: () => ({
-		href: "",
-		click() {
-			clicked.push(this.href)
-		},
-		remove() {},
-	}),
+	createElement: () => {
+		const a = {
+			href: "",
+			dataset: {},
+			click() {
+				clicked.push(this.href)
+			},
+			remove() {},
+		}
+		created.push(a)
+		return a
+	},
 }
 /** The next `http_fetch` answer, when a test needs a specific one */
 let next_reply
@@ -561,8 +568,12 @@ test("a clicked notice becomes an <a> click, not a pushState", async () => {
 	const open = listeners.get("talebox://open")
 	assert.equal(typeof open, "function", "the bridge listens for it")
 	clicked.length = 0
+	created.length = 0
 	open({ payload: { path: "/app/chunk/edit/babab_dabab" } })
 	assert.deepEqual(clicked, ["/app/chunk/edit/babab_dabab"])
+	// …and the anchor says it is an **outside landing**, so the shell keeps the
+	// island's front beneath the target (a notice has no ancestors of its own).
+	assert.equal(created.at(-1)?.dataset?.landing, "outside", "the shell is told it is an outside landing")
 	// Anything that isn't one of ours is not a place to go
 	for (const path of ["//evil.example/app", "https://evil.example", "", null])
 		open({ payload: { path } })

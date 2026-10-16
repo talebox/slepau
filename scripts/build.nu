@@ -3,6 +3,90 @@
 # Release artifacts. The web dist first, then the one binary that bakes it in.
 
 use env.nu *
+use optics.nu *
+
+# ── the generated inputs a fresh checkout (or worktree) has none of ────
+#
+# Every one is gitignored — correctly, it is output — so a clean worktree
+# used to mean eight agents hand-copying the same four things out of the
+# developer's main checkout. Each lane that reads one calls its `ensure_*`
+# first instead, and a generator that fails *ends the command*: a missing
+# input is a red lane, never a note.
+
+# Runs an *external* generator, keeping its transcript for a failure only,
+# and stops the command on a non-zero exit. `what` is the whole sentence the
+# failure gets — it names the step and where its output belongs. An internal
+# command (`optics render`) is called directly instead: `complete` cannot
+# wrap one, and its own `error make` already ends the command.
+def generate [what: string, run: closure] {
+	print $"($what)…"
+	let r = (do $run out+err>| complete)
+	if ($r.stdout | is-not-empty) { print --no-newline $r.stdout }
+	if $r.exit_code != 0 {
+		let err = ($r.stderr | str trim)
+		if ($err | is-not-empty) { print --stderr $err }
+		error make --unspanned {msg: $"($what) failed"}
+	}
+}
+
+# `web/node_modules`: what every Parcel build and the web test suite (the
+# Svelte compiler rides it) resolve against. Frozen to `web/yarn.lock`, so a
+# clean worktree gets the versions the tree pins or the lane goes red.
+export def ensure_web_deps [] {
+	if ("web/node_modules" | path exists) { return }
+	generate "web/node_modules is missing — yarn install --frozen-lockfile" {||
+		cd web
+		^yarn install --frozen-lockfile
+	}
+}
+
+# `web/common/optics/gen` (every page's icons and manifests) and
+# `app/src-tauri/icons` (the shell's `generate_context!` reads icons/icon.png
+# before cargo can compile at all): both are `optics render`'s output.
+export def ensure_optics [] {
+	if ("web/common/optics/gen" | path exists) and ("app/src-tauri/icons/icon.png" | path exists) {
+		return
+	}
+	# The tools `optics render` drives; a missing one is a starved machine, not
+	# a missing input to fetch.
+	for tool in [rsvg-convert magick] {
+		if (which $tool | is-empty) {
+			error make --unspanned {msg: $"optics render needs ($tool) on PATH"}
+		}
+	}
+	print "web/common/optics/gen and app/src-tauri/icons are missing — optics render…"
+	optics render
+	if not (("web/common/optics/gen" | path exists) and ("app/src-tauri/icons/icon.png" | path exists)) {
+		error make --unspanned {msg: "optics render left its output missing — see its words above"}
+	}
+}
+
+# The cross-language fixtures, consumed by `web/common/utils/diff.test.js` and
+# `web/apps/auth/invite_blob.test.js`. Each is written by the Rust test that
+# owns the other side of the contract (`generate_js_fixtures`); the filter is
+# that test's whole name, so nothing else in the crate runs here.
+const DIFF_FIXTURE = "web/tests/fixtures/diffs.json"
+const INVITE_FIXTURE = "web/tests/fixtures/invite.json"
+
+export def ensure_js_fixtures [] {
+	if ($DIFF_FIXTURE | path exists) and ($INVITE_FIXTURE | path exists) { return }
+	load_env_dev
+	if not ($DIFF_FIXTURE | path exists) {
+		generate "web/tests/fixtures/diffs.json is missing — cargo test -p common generate_js_fixtures" {||
+			cargo test -p common generate_js_fixtures --quiet
+		}
+	}
+	if not ($INVITE_FIXTURE | path exists) {
+		generate "web/tests/fixtures/invite.json is missing — cargo test -p auth generate_js_fixtures" {||
+			cargo test -p auth generate_js_fixtures --quiet
+		}
+	}
+	# A filter that matched no test, or a generator that wrote nothing, is the
+	# silent skip this lane exists to refuse.
+	if not (($DIFF_FIXTURE | path exists) and ($INVITE_FIXTURE | path exists)) {
+		error make --unspanned {msg: "the JS fixtures are still missing after their generators ran"}
+	}
+}
 
 # The `profile`/`build_args` pair every lane derives from one `--release`
 # flag — cargo's profile directory name and the args that select it, in one
@@ -95,6 +179,11 @@ def lint_islands [] {
 
 export def "build web" [--all] {
 	load_env
+	# The two inputs a clean worktree has none of, before anything reads them:
+	# node_modules (Parcel, and the Svelte compiler), and optics/gen + the app
+	# icons. Both are gitignored output, so the lane generates them.
+	ensure_web_deps
+	ensure_optics
 	lint_islands
 
 	# Who rides: the default targets, or every one with `--all` (`web/targets.js`

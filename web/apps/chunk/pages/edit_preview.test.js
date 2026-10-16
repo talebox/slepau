@@ -439,7 +439,16 @@ class Fake_node {
 	querySelectorAll() {
 		return []
 	}
-	focus() {}
+	/** `type_edit` focuses before it edits (the command acts on the focused
+	 *  field); there is no focus here, so this records which one that is. */
+	focus() {
+		this.ownerDocument.activeElement = this
+	}
+	/** What the pipeline sets before its command (`pages/type_edit.js`). */
+	setSelectionRange(start, end) {
+		this.selectionStart = start
+		this.selectionEnd = end
+	}
 	/** This node and everything under it, in document order */
 	nodes(out = []) {
 		out.push(this)
@@ -456,11 +465,27 @@ class Fake_node {
 		for (const handler of this.listeners.get("input") ?? [])
 			handler.call(this, { type: "input", target: this, currentTarget: this })
 	}
+	/**
+	 * **A key, a tap, any other event.** The handlers the component registered
+	 * for it, in order, with an event carrying `preventDefault` and whatever
+	 * the caller passes (a `key`, a `shiftKey`) — what `type()` is to `input`.
+	 */
+	fire(type, event = {}) {
+		for (const handler of this.listeners.get(type) ?? [])
+			handler.call(this, {
+				type,
+				target: this,
+				currentTarget: this,
+				preventDefault() {},
+				...event,
+			})
+	}
 }
 
 const fake_document = () => {
 	const document = {
 		head: undefined,
+		activeElement: undefined,
 		// The page listens for the tab going away (`svelte:document`); a fake
 		// document has to be listenable, the way `globalThis` is above.
 		addEventListener: () => {},
@@ -471,6 +496,29 @@ const fake_document = () => {
 			const node = new Fake_node(document, "#text")
 			node.data = String(data)
 			return node
+		},
+		/**
+		 * **The one editing command the pipeline asks for** (`pages/type_edit.js`'s
+		 * `document.execCommand("insertText", …)`). A real browser replaces the
+		 * active control's selection with the words and fires
+		 * `beforeinput`/`input` — one editing operation, so the field's undo
+		 * survives. This fakes exactly that and nothing else: splice, then fire
+		 * the control's own `input` listeners, which is why the save path runs
+		 * from `input` and not from a hand-called debounce. Undo, `beforeinput`,
+		 * IME and coalescing are the browser's; the pixels lane's `undo.mjs`
+		 * holds those against real chromium.
+		 */
+		execCommand(command, _showUI, value) {
+			const el = document.activeElement
+			if (!el || command !== "insertText") return false
+			const s = el.selectionStart ?? 0
+			const e = el.selectionEnd ?? s
+			const words = String(value ?? "")
+			el.value = el.value.slice(0, s) + words + el.value.slice(e)
+			el.selectionStart = el.selectionEnd = s + words.length
+			for (const handler of el.listeners.get("input") ?? [])
+				handler.call(el, { type: "input", target: el, currentTarget: el })
+			return true
 		},
 		// `append_styles` asks the root for the sheet it already has. Nothing
 		// here has one, which is the same as a first mount every time.
@@ -1045,6 +1093,59 @@ test("the raw door's rail still holds the block's own buttons", async () => {
 })
 
 /**
+ * **One rule, two bindings — the doors cannot drift.** Enter on a `- ` line
+ * continued the list in the raw textarea and did nothing in the field
+ * editor's body, because the rules lived inline in one door. They now live
+ * once (`pages/keys.js`) and both controls bind them, so this cell drives the
+ * same keys at whichever door is open and reads back the same body and
+ * caret: unbinding either door fails here. **Both owner-approved list quirks
+ * are in the table too** — the ordered number counted on, and an empty item
+ * leaving the list — because the field editor gets them only by binding the
+ * same rule, and that is a claim to assert, not to assume.
+ */
+test("both doors answer the same key the same way", async () => {
+	const CASES = [
+		{ on: "keypress", key: "Enter", v: "- one", at: 5, after: "- one\n- ", caret: [8, 8] },
+		{ on: "keypress", key: "Enter", v: "1. one", at: 6, after: "1. one\n2. ", caret: [10, 10] },
+		{ on: "keypress", key: "Enter", v: "- one\n- ", at: 8, after: "- one\n", caret: [6, 6] },
+		{ on: "keypress", key: "[", v: "abc", at: [0, 3], after: "[abc]", caret: [1, 4] },
+		{
+			on: "keydown",
+			key: "Tab",
+			v: "one\ntwo",
+			at: [0, 7],
+			after: "\tone\n\ttwo",
+			caret: [0, 9],
+		},
+	]
+	for (const raw of [false, true]) {
+		const where = raw ? "the raw door" : "the field door"
+		const { component, target } = await open_ID(raw)
+		const area = target.nodes().find((n) => n.tag === "textarea")
+		assert.ok(area, `${where}: a textarea to type in`)
+		for (const { on, key, v, at, after, caret } of CASES) {
+			area.value = v
+			const [s0, s1] = Array.isArray(at) ? at : [at, at]
+			area.selectionStart = s0
+			area.selectionEnd = s1
+			area.fire(on, { key })
+			assert.equal(area.value, after, `${where}: ${key} on '${v}'`)
+			assert.deepEqual(
+				[area.selectionStart, area.selectionEnd],
+				caret,
+				`${where}: ${key} caret on '${v}'`,
+			)
+		}
+		// The key rules arm the half-second autosave. Let it land inside this
+		// cell — a destroyed editor's timer is not actually cancelled, and a
+		// later cell's `sends_within` must not be answered by this one's.
+		await new Promise((resume) => setTimeout(resume, 600))
+		component.$destroy()
+	}
+	globalThis.__edit_sends = []
+})
+
+/**
  * **No button in this column takes the writer out of the note.** The history
  * door used to navigate to `/history/:id`, and navigating unmounts the
  * editor — the note you were writing left the screen to show you the note
@@ -1412,6 +1513,22 @@ test("a reader's raw door is readonly and offers no writing door", async () => {
 		"a reader's keystroke never reaches the box",
 	)
 	component.$destroy()
+})
+
+test("the raw door's hacks are real edits, not a scripted value write", () => {
+	// **The device-shaped proof is the pixels lane's `undo.mjs`** (real
+	// chromium, a real Ctrl+Z: the person's typing survives the hack). This is
+	// the source-shaped guard beside it — the raw door hands a rule's answer to
+	// the pipeline (`type_edit`), and the wholesale `set_editor` write
+	// (`.value =` plus a re-seated caret) that ended the field's undo is gone.
+	const src = readFileSync(new URL("./Edit.svelte", import.meta.url), "utf8")
+	assert.match(src, /import \{ type_edit \} from "\.\/type_edit\.js"/, "the pipeline is imported")
+	assert.ok(
+		(src.match(/type_edit\(/g) ?? []).length >= 3,
+		"the two keys and the typeout all land through it"
+	)
+	assert.doesNotMatch(src, /function set_editor/, "the scripted write is gone")
+	assert.doesNotMatch(src, /update_value_debounce\(next\)/, "so is the hand-called save")
 })
 
 test("Edit.svelte still compiles, and no export goes unused", () => {

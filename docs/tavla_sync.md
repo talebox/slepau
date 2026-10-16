@@ -31,6 +31,17 @@ never the message. No device is special: asking and watching run the same path.*
   record's own type decides what the model is handed,
   `slepau/tavla/src/attachments.rs`). The bytes never ride a view, a save or a
   fact.
+- **A message carries its own one line**: `preview`, the words as a person
+  reads them (`conversation::view::readable_markdown`) — markers gone and every
+  word kept, a file's own name when it said none, bounded to `PREVIEW_CHARS`
+  (80, the same bound a row's last line takes). It is what a phone's shade and
+  bubble can show: Android takes a plain `CharSequence` and renders no
+  markdown, so a device never strips `content` itself, and the row's
+  `last.preview` and each bubble line come from the one rule
+  (`app/src-tauri/src/notify.rs::tail_lines`). `content` stays the words the
+  web renders; `preview` is absent when the message said nothing a one-liner
+  can show. `pending` carries one too, read from the words said so far
+  (`turns::Turn::pending`).
 - The box never shows the same node twice: while a turn is on the record,
   `messages` cut at its anchor and the turn's own answer rides `pending`;
   the fetch that follows the finishing save finds the answer in `messages`
@@ -64,6 +75,10 @@ never the message. No device is special: asking and watching run the same path.*
   the turn-end save's ping and the pen's release right after it (the
   save pings with the turn still `pending`, the release with the answer
   settled). Pings carry no value; a ping means "refetch".
+- A ping may say it **may not arm a wake** (`wake: false`): each step of a
+  turn in flight pings the sockets so a view refetches, and the wake waits
+  for the answer's own end. Absent means "may wake", which is every
+  ordinary ping.
 
 ### Send
 
@@ -106,7 +121,19 @@ never the message. No device is special: asking and watching run the same path.*
    core carries never closes, so the shell's resume edge stands in —
    `talebox://resumed` → `SocketDB.wake` → `refresh` asks every open read
    again, which is what retrieves an answer whose ping died while the
-   page was frozen.
+   page was frozen. **The resume edge is only half of it.** It fires when
+   the *page* is back, and the same resume pokes a wire a freeze left
+   silent and dials it again (`client/src/conn/dial.rs`), so a read sent
+   then races the dial — and a read racing the dial is answered from the
+   core's last-known view (`app/src-tauri/src/commands.rs::read`, which
+   treats `Offline` as "the box couldn't be asked"). The other half is
+   the wire's own state, which the core already reports for the honesty
+   widget: leaving `offline` for `ok`/`syncing` **is** the reconnect a
+   carried socket can never see, and it asks every open read again
+   (`web/common/stores/socket.ts`). Without it a socket that asked only on
+   resume re-holds the view it had before the freeze and never asks
+   again — no ping follows a turn that has ended, and it has no reconnect
+   of its own.
 4. The ghost: on send, echo the text locally; it dies the moment a
    view with `seq >= reply.seq` arrives — unconditionally, no text or
    node matching. A failed POST returns the text to the input box.

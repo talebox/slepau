@@ -283,10 +283,26 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 		// `DB::public_version_path`. Deliberately reached before the
 		// transform gate below, which only ever mattered because the public
 		// path used to be able to queue at all.
-		let resolved = db
-			.rlock()
-			.public_version_path(id, &(&version).into())
-			.map_err(version_error)?;
+		let resolved = db.rlock().public_version_path(id, &(&version).into());
+		let resolved = match resolved {
+			Ok(resolved) => resolved,
+			// **A definite key that isn't built is refused, not stood in
+			// for.** The tier never builds, so the honest answer is a `404`
+			// that says so — never the original's bytes under a URL that named
+			// a version, which is the body (and `Content-Length`) changing
+			// under one URL, a media element's `NET_PARTIAL_TRANSFER`. The
+			// bare URL keeps the stand-in (`public_version_path`'s own half):
+			// its one stable body is what a share link's audio relies on. A
+			// `202` is deliberately *not* reached for — it is a dead end for a
+			// media element, and this tier cannot queue the build it would be
+			// promising.
+			Err(DbError::NotFound) if !version_empty => {
+				return Err(
+					(StatusCode::NOT_FOUND, "That version hasn't been built yet.").into_response(),
+				);
+			},
+			Err(e) => return Err(version_error(e)),
+		};
 		path = resolved.0;
 		is_final = resolved.1;
 		// The share-link tier is exactly the traffic the X-Accel offload
@@ -373,23 +389,20 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 				path = _path;
 				row_meta = Some(meta);
 			},
-			// The ladder's promise: a display URL never answers with nothing.
-			// A rung of the same family already exists — serve it *now*, and
-			// queue the asked-for build behind it (see the bare URL above for
-			// why the queueing isn't optional).
-			ReadResolved::StandIn(_path, eta, _ref) => {
-				db.wlock().queue_build(10, _ref);
-				path = _path;
-				is_final = false;
-				upgrade_eta = Some(eta as f32);
-			},
 			// The why *is* the answer here: "No converter for
 			// 'application/pdf' on this server." and "page 9 of a 1-page
 			// document" are deterministic 400s about the URL, and a bare 404
 			// would lose the only half a person can act on. The read-only
 			// resolve carries the sentence out, so nothing re-resolves for it.
 			ReadResolved::Failed(e) => return Err(version_error(e)),
-			ReadResolved::NeedsBuild(_ref) => {
+			// **A definite key is only ever its own artifact.** Nothing stands
+			// in for one — the planner's read produces no `StandIn` here
+			// ([`DB::resolve_version_read`]), because a `<source>`/`<img>` on a
+			// spelled-out URL has no `x-upgrade-eta` latch and a body that
+			// changed under it is a media element's `NET_PARTIAL_TRANSFER`. The
+			// pattern keeps the shape honest: a stand-in that ever did arrive
+			// would hold, not be served.
+			ReadResolved::NeedsBuild(_ref) | ReadResolved::StandIn(_, _, _ref) => {
 				// The one wait, shared with the thumb door ([`wait`]), and the
 				// *ask's* own (the thumb door's rule, applied here): a grid rung
 				// — the gallery's `500_2` and below, what every poster and tile
@@ -1887,9 +1900,8 @@ pub async fn artifact(
 	let mut headers = HeaderMap::new();
 	headers.insert(
 		header::CONTENT_TYPE,
-		HeaderValue::from_str(&mime).unwrap_or_else(|_| {
-			HeaderValue::from_static("application/octet-stream")
-		}),
+		HeaderValue::from_str(&mime)
+			.unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
 	);
 	headers.insert(
 		header::CONTENT_DISPOSITION,
@@ -3200,22 +3212,28 @@ mod tests {
 		// work either — the baseline is zero either way
 		let queued = db.rlock().tasks_len();
 
-		// The original, and a version that isn't built yet: both 200, both
-		// provisional, neither queued
-		for query in [Default::default(), version("type=image/webp")] {
-			let r = get(&db, id, "public", query).await;
-			assert_eq!(r.status(), StatusCode::OK);
-			assert_eq!(
-				r.headers().get(header::CACHE_CONTROL).unwrap(),
-				"no-store",
-				"a stand-in must never be reusable — not even by the in-document memory cache"
-			);
-			assert_eq!(
-				db.rlock().tasks_len(),
-				queued,
-				"public traffic never schedules planner work"
-			);
-		}
+		// The **bare** URL — "this record, at its default" — is a stand-in:
+		// 200, provisional, and one body (the original) for as long as the
+		// share lives, which is what a link's viewer holds
+		let r = get(&db, id, "public", MediaQuery::default()).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			r.headers().get(header::CACHE_CONTROL).unwrap(),
+			"no-store",
+			"a stand-in must never be reusable — not even by the in-document memory cache"
+		);
+		assert_eq!(
+			db.rlock().tasks_len(),
+			queued,
+			"public traffic never schedules planner work"
+		);
+
+		// A **definite** key that isn't built is refused, not stood in for:
+		// the tier cannot build it, and the original under a version URL is
+		// the body that changes as builds land
+		let r = get(&db, id, "public", version("type=image/webp")).await;
+		assert_eq!(r.status(), StatusCode::NOT_FOUND);
+		assert_eq!(db.rlock().tasks_len(), queued);
 
 		// Now the artifact exists: the public gets the real thing, immutably
 		let _ref = VersionReference::from((id, key.clone()));
@@ -3240,9 +3258,45 @@ mod tests {
 		fs::remove_file(&path).ok();
 	}
 
+	/// **A guest's definite key is its own artifact or a refusal.** The tier
+	/// keeps its contract — *originals and already built artifacts, never a
+	/// conversion* — so the bare URL may still stand a rung (or the original)
+	/// in: one body, which is what a share link's audio relies on. But a URL
+	/// that *named* a version must not answer with the original's bytes — that
+	/// body (and its `Content-Length`) changes under the URL as builds land,
+	/// the media element's `NET_PARTIAL_TRANSFER`. The honest answer is a
+	/// `404` that says the version isn't there yet.
+	#[tokio::test]
+	async fn a_guests_definite_key_is_refused_not_stood_in_for() {
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 43, true);
+
+		let denied = get(&db, id, "public", version("type=image/webp")).await;
+		assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+		let body = axum::body::to_bytes(denied.into_body(), usize::MAX)
+			.await
+			.unwrap();
+		assert_eq!(
+			String::from_utf8_lossy(&body),
+			"That version hasn't been built yet.",
+			"the refusal says which, not a bare NotFound"
+		);
+
+		// The bare URL answers the same record without a build, with the
+		// original's own type and one body
+		let bare = get(&db, id, "public", MediaQuery::default()).await;
+		assert_eq!(bare.status(), StatusCode::OK);
+		assert_eq!(
+			bare.headers().get(header::CONTENT_TYPE).unwrap(),
+			"image/png"
+		);
+	}
+
 	/// A transform is the request the public could never make the planner
-	/// build — and now it can't make it build *anything*, so the answer is
-	/// the original, not a 403 and not a queued job.
+	/// build — and now it can't make it build *anything*, so a definite key
+	/// that isn't built is the same honest `404` as any other (never the
+	/// original under the transform's URL, and never a queued job).
 	#[tokio::test]
 	async fn a_public_transform_request_builds_nothing() {
 		crate::test_env::init();
@@ -3251,7 +3305,7 @@ mod tests {
 		let queued = db.rlock().tasks_len();
 
 		let r = get(&db, id, "public", version("type=image/webp&crop=10x10+1+2")).await;
-		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(r.status(), StatusCode::NOT_FOUND);
 		assert_eq!(db.rlock().tasks_len(), queued);
 	}
 

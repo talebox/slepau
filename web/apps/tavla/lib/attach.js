@@ -23,6 +23,12 @@
  * fails): `post_many` answers in completion order and a failed file leaves no
  * result, so a position and a name are both guesses — only the drop the door
  * was handed names the chip.
+ *
+ * **A picked record is a chip with nothing to wait for.** The other door into
+ * the tray is a *library record* the media picker chose — already in kurji,
+ * because that is what a record is — so it never touches `upload`: [`hold`]
+ * lands it `ready` on arrival and the send carries its id, the same tray and
+ * the same `take` ([`record_chip`]).
  */
 import { get, writable } from "svelte/store"
 
@@ -31,7 +37,8 @@ import { media_url } from "./media.js"
 
 /**
  * **The chat's own guard**, refined from the household base
- * (`common/clipboard.js`'s `GUARD`, the note's forty lines and five kilobytes).
+ * (`common/clipboard.js`'s `GUARD`, the note's two thousand lines and two
+ * hundred kilobytes).
  * A chat is not a note: a message is a few lines of talk, and anything longer
  * is a file that the model can ask for by name. `lines` twelve is a paragraph
  * or two before the bubble has swallowed the conversation; `bytes` a thousand
@@ -51,6 +58,23 @@ export const pasted = (clip, { can_read_paths = false } = {}) =>
  *  the message then, and the words are not also typed into the bubble. */
 export const pasted_file = (words) =>
 	new File([words], PASTED.name, { type: PASTED.type })
+
+/**
+ * **A library record, already in kurji, as a tray chip.** The attach path's
+ * other kind of arrival: the media picker chose a record, so there are no
+ * bytes to send and no `sending` state — the chip is `ready` the moment it is
+ * held. Its shape is the tray's own (`create_tray`'s chips), and its name is
+ * the record's, never invented: a record the box didn't name falls back to
+ * its id, the way the box itself labels it.
+ */
+export const record_chip = (record, key) => ({
+	key,
+	name: record?.name || record?.id || "file",
+	image: `${record?.meta?.type ?? ""}`.startsWith("image/"),
+	state: "ready",
+	id: record.id,
+	url: media_url(record.id),
+})
 
 /**
  * **The words a failed attach owes back.** A long paste is the person's words;
@@ -164,6 +188,21 @@ export function create_tray(upload) {
 		return landed
 	}
 
+	/**
+	 * **A library record becomes an attachment.** A record the picker chose is
+	 * already in kurji — that is what a record *is* — so nothing goes up and
+	 * the upload door is never called: the chip is `ready` on arrival and
+	 * `take` sends it with its id. Only a record with an id is an attachment
+	 * (an id is the message's whole reference); anything else is dropped.
+	 */
+	function hold(records) {
+		const chips = [...(records || [])]
+			.filter((r) => r?.id)
+			.map((r) => record_chip(r, next_key++))
+		if (chips.length) files$.update((list) => [...list, ...chips])
+		return chips
+	}
+
 	/** A POST that failed: the files are the user's again (rule 4's undo). */
 	function restore(files) {
 		if (!files?.length) return
@@ -189,5 +228,5 @@ export function create_tray(upload) {
 		files$.set([])
 	}
 
-	return { files$, add, take, restore, remove, clear }
+	return { files$, add, hold, take, restore, remove, clear }
 }

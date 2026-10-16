@@ -25,11 +25,12 @@
 	 * chat they were typed in — which is what `drop()`, the App's handle on this
 	 * component, is for.
 	 */
-	import { onDestroy } from "svelte"
+	import { onDestroy, tick } from "svelte"
 	import {
 		answering,
 		assistant_name,
 		attach,
+		attach_records,
 		attachments,
 		clear_attachments,
 		composer_wait,
@@ -44,12 +45,16 @@
 	import { read_path } from "@stores/bridge"
 	import notifications from "@stores/notifications"
 	import { autogrow } from "./lib/autogrow.js"
+	import { KEYBOARD } from "./lib/autoscroll.js"
 	import { sends_on_enter } from "./lib/env.js"
 	import { face_of } from "./lib/rooms.js"
 	import { REPLY_DROP, ref_of, reply_said } from "./lib/reply.js"
 	import FileChips from "./FileChips.svelte"
 	import LyraMark from "./LyraMark.svelte"
 	import UserImg from "@comps/UserImg.svelte"
+	import Attach from "./Attach.svelte"
+	import MediaPicker from "./MediaPicker.svelte"
+	import { insert_at } from "./lib/emoji.js"
 
 	/** **The box's own empty thread's one line** (`lib/greeting.js`; the App
 	 *  hands it in — the rule, the person, the hour and the state are all the
@@ -60,6 +65,13 @@
 	let input = ""
 	let input_el
 	let file_el
+	/** The library picker is up (`MediaPicker.svelte`) — the attach clip's
+	 *  ordinary door, whose Upload button is the file picker. */
+	let picker_open = false
+	/** The composer row's own width in px — the space the words have left, and
+	 *  the emoji door's question (`lib/emoji.js`: a *space* question reads
+	 *  width, not pointer). `0` until the row is measured is the narrow one. */
+	let row_w = 0
 
 	/** **The message this draft answers, as a reference** (`lib/reply.js`): a
 	 *  node key, an author and one line of the words — never a copy, so the
@@ -94,6 +106,25 @@
 		on_files(e.target.files)
 		// Clearing it lets the same file be picked twice in a row.
 		e.target.value = ""
+	}
+
+	/**
+	 * **An emoji lands where the caret is** (`lib/emoji.js::insert_at`), and
+	 * the caret follows it — a person tapping through the surface types
+	 * left-to-right instead of finding every emoji at the end. The textarea's
+	 * own selection is read before the write; the write is the composer's
+	 * ordinary `input`, so `autogrow` grows the box the way a keystroke does
+	 * (a programmatic write fires no `input` event, so it is asked for here).
+	 */
+	async function insert_emoji(emoji) {
+		const el = input_el
+		const { text, caret } = insert_at(input, el?.selectionStart, el?.selectionEnd, emoji)
+		input = text
+		await tick()
+		if (!el) return
+		el.setSelectionRange(caret, caret)
+		el.dispatchEvent(new Event("input"))
+		el.focus()
 	}
 
 	/**
@@ -246,20 +277,13 @@
 			Sent without {tray_note.join(", ")} — {tray_note.length > 1 ? "they didn't" : "it didn't"} upload.
 		</p>
 	{/if}
-	<div class="composer-row">
-		<button class="attach" title="Attach files" aria-label="Attach files" on:click={() => file_el?.click()}>
-			<!-- The clip that means Attach, drawn: the plane's own kin, in the 24-box
-			     the house draws every mark in (`ActIcon.svelte`, and the wallpaper
-			     that scatters the same ones). The path is the wire in its own frame —
-			     a run down, the wrap that makes it a clip, a turn, the inner run — and
-			     the transform stands that frame's middle (12, 11.25) on the box's,
-			     on the diagonal the plane leans along. -->
-			<svg class="attach-mark" viewBox="0 0 24 24" aria-hidden="true">
-				<g transform="translate(12 12) rotate(45) scale(1.09) translate(-12 -11.25)">
-					<path d="M8.4 4V14.9a3.6 3.6 0 0 0 7.2 0V7.6a1.8 1.8 0 0 0-3.6 0v4.9" />
-				</g>
-			</svg>
-		</button>
+	<div class="composer-row" bind:clientWidth={row_w}>
+		<!-- **The clip is the row's first slot, and on a narrow screen its hold
+		     is the emoji door** (`Attach.svelte`: one slot, two verbs;
+		     `lib/emoji.js` says why width and not pointer). Tapped it opens the
+		     attach surface, whose own Upload is the file picker — and the hold's
+		     swallowed click cannot open it too. -->
+		<Attach on_click={() => (picker_open = true)} on_emoji={insert_emoji} width={row_w} />
 		<textarea
 			rows="1"
 			placeholder="Message…"
@@ -269,6 +293,8 @@
 			use:autogrow
 			on:keydown={on_keydown}
 			on:paste={on_paste}
+			on:focus={() => dispatchEvent(new CustomEvent(KEYBOARD))}
+			on:blur={() => dispatchEvent(new CustomEvent(KEYBOARD))}
 		/>
 		{#if $answering}
 			<!-- Stop, drawn: a square. The words are the title and the
@@ -292,4 +318,19 @@
 	</div>
 
 	<input type="file" multiple bind:this={file_el} on:change={pick_files} style="display:none" />
+
+	{#if picker_open}
+		<!-- **The media picker is tavla's own surface over the shared listing
+		     rules** (`MediaPicker.svelte`; `@comps/picker.js` holds the rules).
+		     A chosen record becomes an attachment (`attach_records`) and the
+		     surface closes; its Upload button is the composer's file door. -->
+		<MediaPicker
+			on_insert={(records) => {
+				picker_open = false
+				if (records?.length) attach_records(records)
+			}}
+			on_pick_files={() => file_el?.click()}
+			on_close={() => (picker_open = false)}
+		/>
+	{/if}
 </footer>

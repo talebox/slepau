@@ -37,6 +37,14 @@ use common::{
 	knobs, models,
 	utils::{LockRecover, LockedAtomic, MutexRecover, get_secs},
 };
+use lanli::{
+	db::{B3, DB, Gen, Lease, PassStats, read_db, write_db},
+	groups::Group,
+	hear,
+	judge::{self, Placard, Shelf},
+	labels::render_labels,
+	look, near,
+};
 use lazy_static::lazy_static;
 use log::warn;
 use serde_json::{Value, json};
@@ -47,21 +55,15 @@ use smuni::{
 	vectors::Sidecar,
 };
 
-use crate::derive::bytes::{Fetch, Media};
 use crate::{
 	db::{
 		MediaId,
 		version::{VersionReference, VersionString},
 	},
-	derive::witness,
-};
-use lanli::{
-	db::{B3, DB, Gen, Lease, PassStats, read_db, write_db},
-	groups::Group,
-	hear,
-	judge::{self, Placard, Shelf},
-	labels::render_labels,
-	look, near,
+	derive::{
+		bytes::{Fetch, Media},
+		witness,
+	},
 };
 
 /// The byte lease's default cap — text worth embedding fits in 256 KiB;
@@ -1268,7 +1270,6 @@ async fn judge_pass(
 	write_db(db).set_labels_events(labels, events) || landed
 }
 
-
 pub fn answer_text(reply: &Value) -> Option<String> {
 	let message = &reply["choices"][0]["message"];
 	let arguments = &message["tool_calls"][0]["function"]["arguments"];
@@ -1671,11 +1672,7 @@ async fn spend_pass<K: SpendKind>(
 			}
 			fetches += 1;
 		}
-		match K::ask(
-			env, source, base, client, db, &b3, &snapshot, &mut meter,
-		)
-		.await
-		{
+		match K::ask(env, source, base, client, db, &b3, &snapshot, &mut meter).await {
 			Asked::Pass => continue,
 			Asked::Broke => {
 				// The door spoke and its answer broke off, below the cap
@@ -2077,7 +2074,9 @@ impl SpendKind for HearSpend {
 			// refusal on this content, and the listen carries on. The hear
 			// queue is as deterministic as the look's, so without this one
 			// bad file sits at its head and blocks all listening (R3).
-			Err(Ear::Status(url, status)) => return Asked::Failed(ChatErr::Status(url, status)),
+			Err(Ear::Status(url, status)) => {
+				return Asked::Failed(ChatErr::Status(url, status));
+			},
 			Err(Ear::TooBig) => {
 				// Words, not a stream: an excerpt that arrives as megabytes of
 				// prose is a door misbehaving about *this* answer, so it is
@@ -2264,13 +2263,11 @@ fn land_artifact(
 		return;
 	}
 	let evicted = match spans {
-		Some((spans, complete)) => media.rlock().record_hear_span(
-			id,
-			key,
-			bytes.len() as u64,
-			spans,
-			complete,
-		),
+		Some((spans, complete)) => {
+			media
+				.rlock()
+				.record_hear_span(id, key, bytes.len() as u64, spans, complete)
+		},
 		None => media
 			.rlock()
 			.record_derived(id, key, bytes.len() as u64, mime),
@@ -2630,8 +2627,7 @@ fn embed_pass(env: &PassEnv, db: &LockedAtomic<DB>, stats: &mut PassStats) {
 			&& let Some(id) = {
 				let db = read_db(db);
 				recording_id(&db, &b3)
-			}
-		{
+			} {
 			land_artifact(
 				media,
 				id,
@@ -3406,10 +3402,6 @@ mod tests {
 		routing::{get, post},
 	};
 	use common::utils::LockRecover;
-	use serde_json::json;
-
-	use super::*;
-	use crate::test_env::b3;
 	use lanli::{
 		db::{
 			Card, DBData, DirInfo, Facts,
@@ -3417,6 +3409,10 @@ mod tests {
 		},
 		labels::UP_DECAY,
 	};
+	use serde_json::json;
+
+	use super::*;
+	use crate::test_env::b3;
 
 	/// What the fake upstreams count and say — the wire, observable.
 	#[derive(Default)]
@@ -3635,11 +3631,7 @@ mod tests {
 	struct FakeMedia(Arc<Upstream>);
 
 	impl crate::derive::bytes::Media for FakeMedia {
-		fn bytes<'a>(
-			&'a self,
-			b3: &'a B3,
-			_max: u64,
-		) -> crate::derive::bytes::Fetching<'a> {
+		fn bytes<'a>(&'a self, b3: &'a B3, _max: u64) -> crate::derive::bytes::Fetching<'a> {
 			let hex = b3.to_string();
 			// The lease door's own counter, kept where the door moved to: the
 			// cells below read "how many times was the byte asked for" off
@@ -3661,11 +3653,7 @@ mod tests {
 			})
 		}
 
-		fn thumb<'a>(
-			&'a self,
-			b3: &'a B3,
-			_max: u32,
-		) -> crate::derive::bytes::Fetching<'a> {
+		fn thumb<'a>(&'a self, b3: &'a B3, _max: u32) -> crate::derive::bytes::Fetching<'a> {
 			let hex = b3.to_string();
 			Box::pin(async move {
 				match self.0.thumbs.rlock().get(&hex) {
@@ -5747,7 +5735,9 @@ mod tests {
 			);
 			assert_eq!(db.get(&b_mute).unwrap().heard, "");
 			assert_eq!(
-				db.judgment(&hear::input_hash(&b_mute, false)).unwrap().refused(),
+				db.judgment(&hear::input_hash(&b_mute, false))
+					.unwrap()
+					.refused(),
 				Some(hear::NO_SOUND)
 			);
 			assert_eq!(
@@ -5910,7 +5900,9 @@ mod tests {
 		{
 			let db = db.rlock();
 			assert_eq!(
-				db.judgment(&hear::input_hash(&b_bad, false)).unwrap().refused(),
+				db.judgment(&hear::input_hash(&b_bad, false))
+					.unwrap()
+					.refused(),
 				Some("the transcriber wouldn't take this one (400 Bad Request)"),
 			);
 			assert_eq!(db.get(&b_bad).unwrap().heard, "", "never made up");
@@ -6031,7 +6023,9 @@ mod tests {
 		{
 			let db = db.rlock();
 			assert_eq!(
-				db.judgment(&hear::input_hash(&b_stuck, false)).unwrap().refused(),
+				db.judgment(&hear::input_hash(&b_stuck, false))
+					.unwrap()
+					.refused(),
 				Some("the transcriber kept failing on this one (500 Internal Server Error)"),
 				"named, and a person can read which status it kept saying"
 			);

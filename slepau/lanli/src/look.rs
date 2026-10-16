@@ -749,6 +749,9 @@ mod tests {
 		let cut = json!({ "choices": [{ "finish_reason": "length" }] });
 		assert!(!cut_off(&finished));
 		assert!(cut_off(&cut));
-		assert!(!cut_off(&json!({})), "a body with no choices is not a claim about the cap");
+		assert!(
+			!cut_off(&json!({})),
+			"a body with no choices is not a claim about the cap"
+		);
 	}
 }

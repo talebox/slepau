@@ -385,8 +385,17 @@ class Fake_node {
 		if (!this.listeners.has(type)) this.listeners.set(type, [])
 		this.listeners.get(type).push(handler)
 	}
-	/** The `use:focus` action asks for it; there is no real focus here */
-	focus() {}
+	/** `type_edit` focuses the control before it edits — a real browser acts on
+	 *  the focused field's own selection. There is no focus here, so this is
+	 *  only the one fact that matters: which control `execCommand` acts on. */
+	focus() {
+		this.ownerDocument.activeElement = this
+	}
+	/** What the pipeline sets before its command (`pages/type_edit.js`). */
+	setSelectionRange(start, end) {
+		this.selectionStart = start
+		this.selectionEnd = end
+	}
 	removeEventListener(type, handler) {
 		const list = this.listeners.get(type) ?? []
 		const at = list.indexOf(handler)
@@ -428,15 +437,41 @@ class Fake_node {
 	}
 }
 
-/** A document: a `head` to hang styles off, and nothing else a page has */
+/**
+ * A document: a `head` to hang styles off, and nothing else a page has.
+ *
+ * **The one editing command the pipeline asks for.** `type_edit`
+ * (`pages/type_edit.js`) selects the range a rule changed and calls
+ * `document.execCommand("insertText", …)`; a real browser replaces the
+ * selection with the words and fires `beforeinput`/`input` for it — one
+ * editing operation, so the field's undo history survives. This stands in for
+ * exactly that and no more: it splices the active control's own selection and
+ * fires its `input` listeners, which is the whole point — the save path runs
+ * from `input`, never from a hand-called debounce. It fakes no *editor*: undo,
+ * `beforeinput`, IME and coalescing are the browser's and are held by the
+ * pixels lane's `undo.mjs`, not here.
+ */
 const fake_document = () => {
 	const document = {
 		head: undefined,
+		activeElement: undefined,
 		createElement: (tag) => new Fake_node(document, tag),
 		createTextNode: (data) => {
 			const node = new Fake_node(document, "#text")
 			node.data = String(data)
 			return node
+		},
+		execCommand(command, _showUI, value) {
+			const el = document.activeElement
+			if (!el || command !== "insertText") return false
+			const s = el.selectionStart ?? 0
+			const e = el.selectionEnd ?? s
+			const words = String(value ?? "")
+			el.value = el.value.slice(0, s) + words + el.value.slice(e)
+			el.selectionStart = el.selectionEnd = s + words.length
+			for (const handler of el.listeners.get("input") ?? [])
+				handler.call(el, { type: "input", target: el, currentTarget: el })
+			return true
 		},
 		// `append_styles` asks the root for the sheet it already has. Nothing
 		// here has one, which is the same as a first mount every time.
@@ -1176,6 +1211,173 @@ test("the media door's embed lands at the body's caret, where the writer is", ()
 		"and the words that landed come back selected, as the raw door leaves them",
 	)
 	component.$destroy()
+})
+
+// ── the keys both doors share (pages/keys.js) ──────────────────────────────
+/**
+ * The field editor's body **is** the note's body, and it binds the same
+ * `pages/keys.js` rules the raw textarea does: a Tab indents, a selection
+ * wraps, and an Enter on a `- ` line continues the list (the owner's report:
+ * Enter did nothing in this door). These cells pin the binding — the
+ * component writes `fields` and arms the autosave exactly as a typed
+ * character does; `pages/keys.test.js` pins the rule, and the parity of the
+ * two doors is a cell of its own in `pages/edit_preview.test.js`.
+ */
+test("Enter in the body continues the list, and the autosave sends it", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "- one"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+
+	assert.equal(body.value, "- one\n- ", "the bullet continues — the raw door's own rule")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [8, 8])
+
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "a key rule is a keystroke: the autosave sends")
+	assert.equal(sends[0].resource, `chunks/${ID}/patch`)
+	assert.equal(JSON.parse(sends[0].value).body, "- one\n- ")
+	component.$destroy()
+})
+
+test("an ordered item counts on and an empty one leaves the list, in the body", async () => {
+	// The two owner-approved list behaviours reach this door the same way the
+	// bullet did — by binding the same rule, not by a second copy.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "1. one"
+	body.selectionStart = body.selectionEnd = 6
+
+	body.fire("keypress", { key: "Enter" })
+	assert.equal(body.value, "1. one\n2. ", "the number counts on from the line's own")
+
+	body.value = "- one\n- "
+	body.selectionStart = body.selectionEnd = 8
+	body.fire("keypress", { key: "Enter" })
+	assert.equal(body.value, "- one\n", "the empty item leaves the list")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [6, 6])
+
+	await sends_within(1)
+	component.$destroy()
+})
+
+test("Tab in the body indents the block, and Shift+Tab steps it back out", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "one\ntwo"
+	body.selectionStart = 0
+	body.selectionEnd = 7
+
+	body.fire("keydown", { key: "Tab" })
+
+	assert.equal(body.value, "\tone\n\ttwo")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [0, 9], "the block stays selected")
+
+	body.fire("keydown", { key: "Tab", shiftKey: true })
+	assert.equal(body.value, "one\ntwo", "Shift+Tab steps the same lines back out")
+
+	const sends = await sends_within(1)
+	assert.equal(JSON.parse(sends[0].value).body, "one\ntwo")
+	component.$destroy()
+})
+
+test("a selection in the body wraps in its pair, at the raw door's caret", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "abc"
+	body.selectionStart = 0
+	body.selectionEnd = 3
+
+	body.fire("keypress", { key: "[" })
+
+	assert.equal(body.value, "[abc]")
+	assert.deepEqual(
+		[body.selectionStart, body.selectionEnd],
+		[1, 4],
+		"the caret is inside the pair, as the raw textarea leaves it",
+	)
+	await sends_within(1)
+	component.$destroy()
+})
+
+test("a key hack is a real edit: the browser's `input` fires once", async () => {
+	// **The save runs from `input`, not from a hand-called debounce.** The hack
+	// lands through `type_edit` (`../pages/type_edit.js`), whose `insertText`
+	// fires exactly one `input` — that is what makes the edit a real one and
+	// keeps the person's undo. `touched()` is no longer called beside the
+	// write, so if `input` did not fire there would be no save at all. Counted
+	// from a probe listener the event really reaches, then watched to the box
+	// like every other keystroke.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	let fired = 0
+	body.addEventListener("input", () => fired++)
+	body.value = "- one"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+
+	assert.equal(body.value, "- one\n- ", "the continuation landed")
+	assert.equal(fired, 1, "one editing operation: one `input`, no hand-called save")
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "and the same autosave a typed character arms")
+	assert.equal(JSON.parse(sends[0].value).body, "- one\n- ")
+	component.$destroy()
+})
+
+test("a key the rule does not own leaves the body alone", () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "hello"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+
+	assert.equal(body.value, "hello", "a line that is not a list is the browser's")
+	component.$destroy()
+})
+
+test("a reader's body ignores the keys, as it ignores a typed character", async () => {
+	// The fake DOM has no `readonly` to stop a hand-delivered key, so the gate
+	// has to be the rule: `may_write` false means neither handler prevents the
+	// event nor dirties the editor — no patch is assembled and none is sent.
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Read" }], "john"),
+	)
+	claims("nina")
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	// A destroyed editor's autosave timer is not actually cancelled; let a
+	// previous cell's land first, then ask about this one's keystroke.
+	await new Promise((resume) => setTimeout(resume, 600))
+	globalThis.__field_editor_sends = []
+	const body = control("textarea")
+	body.value = "- one"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+	body.fire("keydown", { key: "Tab" })
+
+	assert.equal(body.value, "- one", "the hand-delivered keys did nothing")
+	await new Promise((resume) => setTimeout(resume, 700))
+	component.flush()
+	await settle()
+	assert.deepEqual(globalThis.__field_editor_sends, [], "no patch left the reader's editor")
+	component.$destroy()
+	claims("john")
 })
 
 // ── the rule that picks the field (pure) ────────────────────────────────

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
 import { compile } from "svelte/compiler"
 
-import { create_tray, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file } from "./lib/attach.js"
+import { create_tray, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip } from "./lib/attach.js"
 import { GUARD, read_clipboard } from "../../common/clipboard.js"
 
 /** Only `name` and `type` are ever read off a file (and `size`, by nothing here). */
@@ -344,6 +344,55 @@ test("the chip's waiting state is read in the template, never behind a helper", 
 	assert.match(js.code, /dirty & \/\*[^*]*\bshown\b[^*]*\*\//, "the src sees the bytes the ask brought")
 })
 
+// ── a library record becomes an attachment (the media picker's door) ──
+
+test("a library record is a ready chip with no upload asked", () => {
+	// **The picker's door, and it is not the file door.** A record the media
+	// picker chose is already in kurji — that is what a record is — so holding
+	// it must not mint a batch, not cross the wire, and not wait: the chip is
+	// `ready` the moment it is held, and the same `take` sends its id.
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const record = { id: ID, name: "lake.png", meta: { type: "image/png" } }
+
+	const chips = tray.hold([record])
+	assert.equal(door.calls.length, 0, "nothing goes up: the record is already there")
+	assert.equal(chips.length, 1)
+	const [chip] = get(tray.files$)
+	assert.deepEqual(chip, {
+		key: chip.key,
+		name: "lake.png",
+		image: true,
+		state: "ready",
+		id: ID,
+		url: `/kurji/${ID}`,
+	})
+	assert.ok(sendable({ files: get(tray.files$) }), "a held record is a message")
+
+	const taken = tray.take()
+	assert.equal(taken.length, 1, "the send takes it like any landed file")
+	assert.equal(taken[0].id, ID, "…carrying the record's id")
+	assert.equal(get(tray.files$).length, 0)
+})
+
+test("a record with no id is not an attachment, and a named one keeps its name", () => {
+	const tray = create_tray(() => Promise.resolve([]))
+	assert.deepEqual(tray.hold([{ name: "ghost.png" }, null, undefined]), [], "no id, no reference")
+	assert.equal(get(tray.files$).length, 0)
+
+	// The name falls back to the id — the box's own label for an unnamed
+	// record — and a non-picture does not claim the chip's thumbnail.
+	assert.deepEqual(record_chip({ id: ID }, 1), {
+		key: 1,
+		name: ID,
+		image: false,
+		state: "ready",
+		id: ID,
+		url: `/kurji/${ID}`,
+	})
+	assert.equal(record_chip({ id: ID, meta: { type: "video/mp4" } }, 2).image, false)
+})
+
 // ── the send guard (`sendable`, read by the Send mark and by `submit`) ──
 
 test("the words are the message, trimmed; whitespace is not words", () => {
@@ -427,7 +476,7 @@ const on_paste = (flavors, { files = [], can_read_paths = false } = {}) =>
 
 test("the chat's guard is the household base, refined and no further", () => {
 	assert.deepEqual(CHAT_BUDGET, { lines: 12, columns: 6, bytes: 1000 })
-	assert.deepEqual(GUARD, { lines: 40, columns: 6, bytes: 5000 }, "the base is not touched")
+	assert.deepEqual(GUARD, { lines: 2000, columns: 6, bytes: 200000 }, "the base is not touched")
 })
 
 test("a pasted file is the tray's, whatever words came with it", () => {

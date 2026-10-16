@@ -9,6 +9,7 @@
     "watch:all": "parcel watch --public-url /web $(node targets.js --all)",
     "build": "parcel build --public-url /web --no-source-maps $(node targets.js)",
     "build:all": "parcel build --public-url /web --no-source-maps $(node targets.js --all)",
+    "pretest": "cd .. && nu -c 'source scripts/source.nu; ensure_web_deps; ensure_js_fixtures'",
     "test": "node --test \"common/**/*.test.js\" \"apps/**/*.test.js\" lint_islands.test.js"
   },
   "devDependencies": {

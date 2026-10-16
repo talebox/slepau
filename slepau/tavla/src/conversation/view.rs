@@ -156,6 +156,16 @@ pub struct ViewMessage {
 	/// All the text of the message. For an assistant turn, the text parts
 	/// concatenated — what copy takes and what a follow-up echoes.
 	pub content: String,
+	/// **The message as the one line a person reads** — [`readable_markdown`]'s
+	/// words, markers gone and every word kept, or a file's own name when it said
+	/// none, bounded to [`PREVIEW_CHARS`] the way a row's last line is. What a
+	/// phone's shade can show: Android's bubble and title take a plain
+	/// `CharSequence` and render no markdown, so the box hands the words rather
+	/// than the `content` that drew them
+	/// (`app/src-tauri/src/notify.rs::tail_lines`). Absent when the message said
+	/// nothing a one-liner can show — the same emptiness the row's preview has.
+	#[serde(skip_serializing_if = "String::is_empty")]
+	pub preview: String,
 	/// Key of the last tree node in this message: the anchor a fork names,
 	/// and what `drop` takes to remove the message.
 	pub node: String,
@@ -231,40 +241,80 @@ pub struct ReplyView {
 	pub preview: Option<String>,
 }
 
+/// **One line of a message's words** — [`readable_markdown`]'s words, or a
+/// file's own name when it said none, bounded to `max`. The one rule
+/// [`preview_of`] (a drawer's last line, a reply bar) and
+/// [`ViewMessage::preview`] (a phone's bubble) both read, so a room's preview
+/// and its bubble can never disagree.
+fn preview_line(content: Option<&str>, first_file: Option<&str>, max: usize) -> String {
+	match content.map(str::trim).filter(|c| !c.is_empty()) {
+		Some(words) => truncate_preview(readable_markdown(words).trim(), max),
+		None => first_file.map_or(String::new(), |name| truncate_preview(name.trim(), max)),
+	}
+}
+
+/// [`preview_of`] with the message already reduced to its words: the one line
+/// a turn still being written shows ([`crate::turns::Turn::pending`]), read
+/// now so a device never sees a stale one.
+pub fn preview_now(content: &str) -> String {
+	preview_line(Some(content), None, PREVIEW_CHARS)
+}
+
 /// **One line of a message**, as a preview: its words as a person reads them
 /// ([`readable_markdown`]), or the name of its first file when it said none.
 /// The rule a drawer's last line, a reply bar (`reply_view`) and the prompt's
 /// reply quote (`proxy::quote_line`) all read, with `max` for how much of it
 /// fits the place it is going.
 pub fn preview_of(message: &Message, max: usize) -> String {
-	message
-		.content
-		.as_deref()
-		.map(str::trim)
-		.filter(|c| !c.is_empty())
-		.map(|c| truncate_preview(readable_markdown(c).trim(), max))
-		.or_else(|| {
-			message
-				.attachments
-				.first()
-				.map(|file| truncate_preview(file.name.trim(), max))
-		})
-		.unwrap_or_default()
+	preview_line(
+		message.content.as_deref(),
+		message.attachments.first().map(|f| f.name.as_str()),
+		max,
+	)
 }
 
 /// A picture that wrote no alt text, in a preview ([`readable_markdown`]).
 const PICTURE: &str = "a picture";
 
 /// **What a person reads in a line of markdown** — the words a preview is cut
-/// from: an image embed says its own alt words (`![a cat](url)` → `a cat`, and
-/// [`PICTURE`] when it wrote none), a link says its text (`[docs](url)` →
-/// `docs`), and anything else is left exactly as it was written.
+/// from, with **every marker gone and every word kept**: an image embed says
+/// its own alt words (`![a cat](url)` → `a cat`, and [`PICTURE`] when it wrote
+/// none), a link says its text (`[docs](url)` → `docs`), a heading, a list item
+/// or a blockquote loses its block marker (`# h`, `- h`, `> h` → `h`), emphasis
+/// and code lose their ticks (`**bold**` → `bold`, `` `code` `` → `code`), and
+/// runs of whitespace collapse to one space, so the whole of a message reads as
+/// the one line a preview is. Nothing is invented.
 ///
 /// The models write pictures as markdown — `gen_image`'s answer *is*
 /// `![title](url)` — so a preview that took the line whole showed a URL and cut
 /// it mid-path (the owner's report, 2026-10-04: a reply bar quoting
 /// `![young woman …](/kurji/ragil_hurur_sojif_ju…`).
+///
+/// **One rule, two readers.** The notification and the chat list row both read
+/// the box's own `preview` ([`preview_of`]), and a phone's shade and bubble take
+/// a plain string — no markdown — so the strip is the box's job and these are
+/// the words it hands over (the owner's report: the notification and the drawer
+/// row showed `**`). The browser's twin is
+/// `web/apps/tavla/lib/reply.js::readable_markdown`, which carries the same
+/// rules for the reference a tap builds.
 fn readable_markdown(line: &str) -> String {
+	// The link and image rule first, over the whole line: a URL is never read
+	// back as a word, and a marker inside a label is still a marker.
+	let linked = link_words(line);
+	let mut lines: Vec<String> = Vec::new();
+	for raw in linked.lines() {
+		let body = strip_ticks(strip_block(raw));
+		let words: Vec<&str> = body.split_whitespace().collect();
+		if !words.is_empty() {
+			lines.push(words.join(" "));
+		}
+	}
+	lines.join(" ")
+}
+
+/// The link and image half of [`readable_markdown`]: an embed's own words, its
+/// label or [`PICTURE`], never its URL.
+fn link_words(line: &str) -> String {
 	let chars: Vec<char> = line.chars().collect();
 	let mut out = String::new();
 	let mut at = 0;
@@ -299,6 +349,69 @@ fn readable_markdown(line: &str) -> String {
 			}
 		}
 		out.push(chars[at]);
+		at += 1;
+	}
+	out
+}
+
+/// The block markers [`readable_markdown`] drops from the front of a line: a
+/// blockquote's `>` (however deeply nested), a heading's `#`s, a list's bullet
+/// (`- `, `* `, `+ `) or number (`1. `, `1) `). A `#` or `-` with no word
+/// boundary behind it is nobody's marker — `#talebox` is a tag and `-5` a
+/// number, so they stay.
+fn strip_block(line: &str) -> &str {
+	let mut s = line.trim_start();
+	while let Some(rest) = s.strip_prefix('>') {
+		s = rest.trim_start();
+	}
+	let hashes = s.len() - s.trim_start_matches('#').len();
+	if hashes > 0 && s[hashes..].chars().next().is_some_and(char::is_whitespace) {
+		s = s[hashes..].trim_start();
+	}
+	if s.starts_with(['-', '*', '+'])
+		&& s[1..].chars().next().is_some_and(char::is_whitespace)
+	{
+		return s[1..].trim_start();
+	}
+	let digits = s.bytes().take_while(u8::is_ascii_digit).count();
+	if let Some(rest) = s.get(digits..)
+		&& let Some(rest) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))
+		&& rest.chars().next().is_none_or(char::is_whitespace)
+	{
+		return rest.trim_start();
+	}
+	s
+}
+
+/// The inline half of [`readable_markdown`]: code ticks, and the emphasis
+/// markers a word wears (`**bold**`, `_italic_`, `` `code` ``). A run of `*` or
+/// `_` is a marker only where it opens or closes a word — a `_` inside
+/// `snake_case` is a letter of it, and a `*` between spaces is nobody's.
+fn strip_ticks(line: &str) -> String {
+	let chars: Vec<char> = line.chars().collect();
+	let mut out = String::new();
+	let mut at = 0;
+	while at < chars.len() {
+		let c = chars[at];
+		if c == '`' {
+			while at < chars.len() && chars[at] == '`' {
+				at += 1;
+			}
+			continue;
+		}
+		if c == '*' || c == '_' {
+			let mut end = at;
+			while end < chars.len() && chars[end] == c {
+				end += 1;
+			}
+			let before = at == 0 || chars[at - 1].is_whitespace();
+			let after = end == chars.len() || chars[end].is_whitespace();
+			if end - at <= 3 && (before != after) {
+				at = end;
+				continue;
+			}
+		}
+		out.push(c);
 		at += 1;
 	}
 	out
@@ -714,6 +827,8 @@ fn fold_span(
 					author: node.author.clone(),
 					name: named(assistant, msg.role, &node.author),
 					content: msg.content.clone().unwrap_or_default(),
+					// The one rule, over the message's own words ([`preview_line`]).
+					preview: String::new(),
 					node: node.key.clone(),
 					at: node.timestamp,
 					parts: Vec::new(),
@@ -730,6 +845,8 @@ fn fold_span(
 					author: node.author.clone(),
 					name: named(assistant, msg.role, &node.author),
 					content: String::new(),
+					// Filled from the run's own words when it is folded ([`fold_span`]).
+					preview: String::new(),
 					node: node.key.clone(),
 					at: node.timestamp,
 					parts: Vec::new(),
@@ -819,6 +936,13 @@ fn fold_span(
 			}
 		}
 	}
+	// The one line, from the words the message folded to — [`preview_of`]'s rule
+	// with the message already in hand.
+	m.preview = preview_line(
+		Some(&m.content),
+		m.attachments.first().map(|f| f.name.as_str()),
+		PREVIEW_CHARS,
+	);
 	Some(m)
 }
 
@@ -1809,13 +1933,18 @@ mod tests {
 		let wire = serde_json::to_string(a).unwrap();
 		assert_eq!(
 			wire.matches("Found it").count(),
-			2,
-			"once in the part, once in `content` — no third copy: {wire}"
+			3,
+			"the part, `content`, and the box's own one-line `preview`: {wire}"
 		);
+		// **The words ride three times, and each copy is a reader's**: the part
+		// (what the web draws), `content` (what copy takes and the prompt
+		// echoes), and `preview` — the box's own one line, markers stripped and
+		// bounded, because a phone's shade renders no markdown
+		// ([`ViewMessage::preview`]). No fourth copy.
 		// The cost this message's own JSON pays for the two dead fields, for the
 		// record: `,\"full\":\"…\",\"segs\":[]` is 20 bytes of key and
 		// punctuation around every text part's words — this message was 362 bytes
-		// before the cut and is 301 now.
+		// before the cut and is 301 now, the box's one-line preview aside.
 	}
 
 	/// **The cut is `Text`'s two dead fields, nothing else** (`Part::Text`): a
@@ -1897,6 +2026,7 @@ mod tests {
 			author: "box".into(),
 			name: assistant_name(),
 			content: text.to_string(),
+			preview: preview_now(text),
 			node: node.to_string(),
 			at: 0,
 			parts: vec![Part::Text {
@@ -2030,9 +2160,11 @@ mod tests {
 
 	/// **A preview says what a person reads**, not the markdown that drew it:
 	/// a picture says its own alt words, an alt-less one says `a picture`, a
-	/// link says its text, and words that were only words are left alone (the
-	/// owner's report, 2026-10-04: a reply bar quoting an image embed showed
-	/// `![young woman …](/kurji/ragil_hurur_sojif_ju…`).
+	/// link says its text, every other marker is gone and its words kept, and
+	/// words that were only words are left alone (the owner's reports,
+	/// 2026-10-04: a reply bar quoting an image embed showed
+	/// `![young woman …](/kurji/ragil_hurur_sojif_ju…`; and the notification and
+	/// the chat list row showed `**`).
 	#[test]
 	fn a_preview_reads_a_picture_as_its_own_words() {
 		let of = |content: &str| preview_of(&Message::user(content), PREVIEW_CHARS);
@@ -2047,9 +2179,70 @@ mod tests {
 			of("look at this ![a bare tree](/kurji/abc)"),
 			"look at this a bare tree"
 		);
+		// Every other marker is gone, its words kept.
+		assert_eq!(of("**bold** and *em*"), "bold and em");
+		assert_eq!(of("__bold__ and _em_"), "bold and em");
+		assert_eq!(of("a `code` word"), "a code word");
+		assert_eq!(of("# a heading"), "a heading");
+		assert_eq!(of("## deeper"), "deeper");
+		assert_eq!(of("- a bullet"), "a bullet");
+		assert_eq!(of("1. a number"), "a number");
+		assert_eq!(of("> a quote"), "a quote");
+		assert_eq!(of("**bold** in [a link](/x)"), "bold in a link");
+		// Whitespace collapses — the whole of a message reads as one line.
+		assert_eq!(of("one   two\n\nthree"), "one two three");
+		// Nothing invented: a marker with no word boundary behind it is prose.
+		assert_eq!(of("#talebox shipped"), "#talebox shipped");
+		assert_eq!(of("snake_case stays"), "snake_case stays");
+		assert_eq!(of("2 * 3 * 4"), "2 * 3 * 4");
+		assert_eq!(of("a -5 deficit"), "a -5 deficit");
 		// A message that said nothing still names its file.
 		let file_only = Message::user("").with_attachments(vec![file("cat.png")]);
 		assert_eq!(preview_of(&file_only, PREVIEW_CHARS), "cat.png");
+	}
+
+	/// **A message reaches the transcript view as words, not the markdown that
+	/// drew it.** `ViewMessage::preview` is the one line a phone's bubble can
+	/// show — Android takes a plain `CharSequence` and renders no markdown — so
+	/// the box strips it at the source: `**bold**`, `` `code` `` and `# heading`
+	/// arrive as their words, bounded to [`PREVIEW_CHARS`] the way a row's own
+	/// line is, while `content` keeps the markdown the web draws.
+	#[test]
+	fn a_view_message_previews_as_words_not_the_markdown_that_drew_it() {
+		let mut t = ConversationTree::new("view_preview".into(), ClientMetrics::default());
+		t.add_node(None, Message::user("# heading\n**bold** and `code`"));
+		let t = spoken(t);
+		let v = &project(&t, None)[0];
+		assert_eq!(v.preview, "heading bold and code");
+		assert_eq!(
+			v.content, "# heading\n**bold** and `code`",
+			"content is still the markdown the web renders"
+		);
+
+		// Bounded like a row's own line: a bubble gets one line, not a paragraph.
+		let long = "word ".repeat(PREVIEW_CHARS);
+		let mut t =
+			ConversationTree::new("view_preview_long".into(), ClientMetrics::default());
+		t.add_node(None, Message::user(&long));
+		let t = spoken(t);
+		let v = &project(&t, None)[0];
+		assert!(
+			v.preview.chars().count() <= PREVIEW_CHARS + 3,
+			"a preview is cut to the bound, with its ellipsis: {} chars",
+			v.preview.chars().count()
+		);
+
+		// A message that said nothing but carried a file says its name — the
+		// same rule the row's own last line takes.
+		let mut t =
+			ConversationTree::new("view_preview_file".into(), ClientMetrics::default());
+		t.add_node(
+			None,
+			Message::user("").with_attachments(vec![file("cat.png")]),
+		);
+		let t = spoken(t);
+		let v = &project(&t, None)[0];
+		assert_eq!(v.preview, "cat.png");
 	}
 
 	/// **The newest word** a row previews: the newest message on the head path —

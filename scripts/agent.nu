@@ -172,11 +172,17 @@ def doctests [pkg: list<string>, wanted: list<string>, feats: list<string>] {
 	exit $r.exit_code
 }
 
-# `cargo fmt --check` — prints the offending diffs and `fmt OK` when
-# clean; changes nothing.
+# `cargo fmt --check` over both workspaces — prints the offending diffs and
+# `fmt OK` when clean; changes nothing. `app/` is its own workspace, so it
+# gets its own pass (`fmt OK (app)`), not a root invocation that would skip it.
 export def "agent fmt" [] {
 	agent_env
+	# Both workspaces. The root one excludes `app/` (`Cargo.toml`), so a bare
+	# root `cargo fmt --check` never sees the shell's files — which is how the
+	# app's half drifted unnoticed while only `app check` ran its formatter.
+	# `--manifest-path` finds the same root `rustfmt.toml` from `app/src-tauri`.
 	ok_when "fmt OK" { cargo fmt --check }
+	ok_when "fmt OK (app)" { cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check }
 }
 
 # `cargo clippy` — the sweep's passes, and only *our* crates' diagnostics

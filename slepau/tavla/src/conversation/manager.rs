@@ -66,6 +66,33 @@ pub fn save_conversation(
 	user: &str,
 	tree: &mut ConversationTree,
 ) -> std::io::Result<()> {
+	save_with(writer, user, tree, true)
+}
+
+/// **A turn's own intermediate save** (`proxy::TurnState::save_step`): the same
+/// durable write, and the same ping to the room's live sockets, but **no wake is
+/// armed** (`socket::ping_users_quiet`). A turn still answering will say more — a
+/// tool call, a step's thinking, a partial burst — and the phone is to be rung
+/// for the answer when the turn ends and it stands, never at each landing; the
+/// person's own message and the answer keep [`save_conversation`]'s wake (the
+/// owner's report: the notification arrived while Lyra was still calling tools).
+pub fn save_conversation_quiet(
+	writer: Option<&spine::Writer>,
+	user: &str,
+	tree: &mut ConversationTree,
+) -> std::io::Result<()> {
+	save_with(writer, user, tree, false)
+}
+
+/// The one save both entry points run: every fact committed, every copy
+/// materialized, and the room told — `wake` alone deciding whether that telling
+/// may ring a phone or only reaches the sockets already watching.
+fn save_with(
+	writer: Option<&spine::Writer>,
+	user: &str,
+	tree: &mut ConversationTree,
+	wake: bool,
+) -> std::io::Result<()> {
 	let dir = user_dir(user);
 	if !dir.exists() {
 		fs::create_dir_all(&dir)?;
@@ -164,18 +191,29 @@ pub fn save_conversation(
 		(members, Vec::new())
 	});
 	let author = view::last_speaker(tree);
-	crate::socket::ping_users(
-		members.iter().map(String::as_str),
-		"conversations",
-		author.as_deref(),
-		caught_up.iter().map(String::as_str),
-	);
-	crate::socket::ping_users(
-		members.iter().map(String::as_str),
-		&format!("conversations/{}", tree.id),
-		author.as_deref(),
-		caught_up.iter().map(String::as_str),
-	);
+	// Both resources, in that order, and the wake's own question on each: a
+	// socket only ever hears a ping, and only a wake ever rings a phone.
+	let resources = [
+		"conversations".to_string(),
+		format!("conversations/{}", tree.id),
+	];
+	for resource in &resources {
+		if wake {
+			crate::socket::ping_users(
+				members.iter().map(String::as_str),
+				resource,
+				author.as_deref(),
+				caught_up.iter().map(String::as_str),
+			);
+		} else {
+			crate::socket::ping_users_quiet(
+				members.iter().map(String::as_str),
+				resource,
+				author.as_deref(),
+				caught_up.iter().map(String::as_str),
+			);
+		}
+	}
 
 	Ok(())
 }

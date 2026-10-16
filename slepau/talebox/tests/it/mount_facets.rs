@@ -155,7 +155,10 @@ fn the_rooms_render_the_librarys_views_with_no_lanli_anywhere() {
 			.then_some(())
 	});
 	if settled.is_none() {
-		panic!("the loop never derived.\n— the box said —\n{}", box_.output());
+		panic!(
+			"the loop never derived.\n— the box said —\n{}",
+			box_.output()
+		);
 	}
 
 	// The rooms under `kurji/` (docs/kurji.md seam 4 moved them off the

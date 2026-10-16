@@ -75,6 +75,18 @@ pub struct ResourceMessage {
 	/// Empty for every producer but a room's own ping: a message with no
 	/// `caught_up` wakes everyone it names but the author, exactly as before.
 	pub caught_up: HashSet<String>,
+	/// **Does this ping arm a wake?**
+	///
+	/// A message with `wake: false` is for **live sockets only**: the members it
+	/// names still refetch and settle, but `common::push::news` resolves to
+	/// nobody, so no endpoint is armed. It is what a **turn in flight** says — an
+	/// intermediate landing (a tool call, a step's thinking, a partial burst) is
+	/// worth a refetch, never a buzz, and the answer's own wake is the ping that
+	/// follows the turn's end (`conversation::save_conversation_quiet`,
+	/// `proxy::TurnState::save_step`; the owner's report: the notification arrived
+	/// while Lyra was still calling tools). `true` for every other producer: a
+	/// write a person made is news the moment it lands.
+	pub wake: bool,
 	/// If this is Some, sockets that have contained users will close.
 	pub close_for_users: Option<HashSet<String>>,
 	/// Close every session on this channel, whoever is holding it.
@@ -107,6 +119,7 @@ impl Default for ResourceMessage {
 			users: Default::default(),
 			author: Default::default(),
 			caught_up: Default::default(),
+			wake: true,
 			message: Default::default(),
 			close_for_users: Default::default(),
 			close_all: false,

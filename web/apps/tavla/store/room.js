@@ -44,7 +44,7 @@ globalHistory.listen(({ location: at, action }) => {
 	const id = room_in(at.search)
 	if (!id) return
 	if (id !== get(current_id)) switch_chat(id)
-	if (action === "PUSH") land(at.search, true)
+	if (action === "PUSH") land(at.search)
 })
 
 // ── The room (`docs/tavla.md` §1/§3) ───────────────────────────────────
@@ -365,34 +365,51 @@ export const shown_room = derived(
  *  opened over the list leaves the chat's entry current, and entering again
  *  must not stack a second: one visit, one back).
  *
- *  **`replace` is who wrote the entry.** A row's tap stands on the list, so
- *  it **pushes** the chat's entry and *back* returns to the list; a link the
- *  shell already navigated to **is** an entry of its own (`land`), so it is
- *  **marked** instead of stacked behind another — and *back* returns to the
- *  screen the person left. */
-export function enter_chat({ replace = false } = {}) {
+ *  **The chat is always *stacked*, link or tap alike.** The entry the person
+ *  is standing on when a chat opens is a **list** screen — the boot's own URL,
+ *  or the entry the shell's delegator pushed for a link — so pushing the
+ *  chat's entry leaves the list *under* it and *back* returns there, which is
+ *  the whole ruling. The old rule let a link **mark** that entry as the chat
+ *  instead (`replace`), on the theory that the shell had already moved the URL
+ *  and a second entry would be a second visit — but the entry is the list, not
+ *  the chat, and marking it left nothing beneath: *back* ran past tavla into
+ *  the shell, whose `open_notes` read the stored room URL back and returned the
+ *  member to the same chat.
+ *
+ *  **The `pushed`-vs-boot distinction survives only where a desk wants it**, and
+ *  a desk wants no entry at all: this guard means a fine pointer never writes
+ *  the history (its drawer is a column *beside* the chat, `lib/screens.js`), so
+ *  the distinction has no desk caller to serve. A phone is a phone whether the
+ *  URL arrived by a boot or a link.
+ *
+ *  A refused `pushState` is **logged, never swallowed**: the entry *is* the
+ *  promise of this line, and an app that cannot see the refusal cannot tell a
+ *  broken back from a working one (the shape `app/src/bridge.js` already
+ *  keeps). */
+export function enter_chat() {
 	if (get(phone) && screen_in(history.state) !== "chat") {
 		try {
-			const at = chat_entry(history.state)
-			if (replace) history.replaceState(at, "", location.href)
-			else history.pushState(at, "", location.href)
-		} catch {}
+			history.pushState(chat_entry(history.state), "", location.href)
+		} catch (err) {
+			console.error("tavla: history.pushState was refused — no entry under the chat:", err)
+		}
 	}
 	sidebar_open.set(false)
 }
 
 /** **Back goes to list.** The mark takes the browser's own road — `history.back()`
- *  onto the entry the chat stands on (the one `enter_chat` pushed, or the
- *  shell's own, marked) — so the two agree by construction rather than by a
- *  second set of rules. A device that cannot push (iOS Safari's cap) has no
- *  entry to pop; there the list simply stands, which is where the back was
- *  going anyway. */
+ *  onto the entry the chat stands on (the one `enter_chat` pushed) — so the two
+ *  agree by construction rather than by a second set of rules. A device that
+ *  cannot push (iOS Safari's cap) has no entry to pop; there the list simply
+ *  stands, which is where the back was going anyway. */
 export function show_list() {
 	sidebar_open.set(true)
 	if (get(phone) && screen_in(history.state) === "chat") {
 		try {
 			history.back()
-		} catch {}
+		} catch (err) {
+			console.error("tavla: history.back was refused — the chat's entry was not popped:", err)
+		}
 	}
 }
 
@@ -401,14 +418,14 @@ export function show_list() {
  * phone the list steps aside for it — the same move a row's tap makes
  * (`enter_chat`). A desk draws the room beside the drawer and owes nothing.
  *
- * `pushed` says the shell already moved the URL for this link (a notice's
- * click while the island stands): that entry is the chat's, so it is marked
- * rather than stacked behind a second. A **boot's** URL has no entry of its
- * own yet, so entering pushes one and *back* is the list.
+ * A link and a boot take the **same** move, and it is always a push: the entry
+ * a link landed on is a **list** screen, so the chat stacks on it and *back*
+ * returns to the list. There is no "the shell already moved the URL" case any
+ * more — that was the mark that left nothing beneath (`enter_chat`).
  */
-function land(search, pushed = false) {
+function land(search) {
 	if (landing_screen(search, get(phone)) !== "chat") return
-	enter_chat({ replace: pushed })
+	enter_chat()
 }
 
 /**

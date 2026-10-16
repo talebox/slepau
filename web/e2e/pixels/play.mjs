@@ -28,14 +28,25 @@
  *              the player and its download
  *   streaming  (optional, last) `pcm` + `sse`: the frames heard as they land,
  *              the live line, and Stop
- *   music      the room's other page: the header's Speech/Music switch centred
+ *   music      the room's other page: the header's three-page switch centred
  *              in the bar, then the song page's own shape — style, lyrics,
  *              sections, Song
  *   music-working  a Song under way: the working line counting seconds
  *   music-song     the whole WAV body: the player, its download, the licence
  *   music-score    `json`: the ABC score, the timing rows, the whole record
  *   music-refusal  a stage started without the song weights (`no_yue2_stage`)
- *
+ *   pipeline   the room's third page: the live voice session, its session bar
+ *              and three lamps, the act and the waterfall
+ *   pipeline-text   a typed turn's closed card: the stub's own answer words
+ *   pipeline-waterfall  that card's legs, in stage order, with the ones this
+ *              road did not use drawn `—`
+ *   pipeline-endpoint   a dropped WAV clip, paced as `AUDIO`, closed by the
+ *              endpoint detector — the only road that fills `t_end_of_turn_at`
+ *   pipeline-cancel  a `✕ cancel` mid-answer: the interruption on the live
+ *              turn, and the card it leaves behind
+ *   pipeline-knobs  every `HELLO`-fixed knob, and the connect control the
+ *              session bar owns
+ * *
  * **Its assertions**, failing the run by name (the pictures and the numbers
  * are written either way, `shoot.mjs`):
  *
@@ -60,14 +71,16 @@
  *   answer_inside       at `answer`: the answer's box must stay inside the
  *                       column that holds it (`.say`) — a player that pushes
  *                       the room wider than its pane
- *   mode_switch_centred  at the speech state: the Speech/Music switch is a
- *                       pair centred in the bar (`[data-play=mode]`), not two
- *                       buttons left where the lead happens to end
+ *   mode_switch_centred  at the speech state: the Speech/Music/Pipeline switch
+ *                       is **three** buttons, each inside the group's own box
+ *                       (`[data-play=mode]`), the group centred in the bar —
+ *                       not three buttons left where the lead happens to end
  *   switch_switches     the switch switches: `[data-play=music]` is drawn, no
  *                       `[data-play=tab]` survives, and the style field, the
  *                       lyrics editor, the section readout and Song are all
- *                       *inside* that root
- *   music_working_state  at `music-working`: the working line counts seconds
+ *                       *inside* that root — the music page only; the new
+ *                       facts below are what cover Pipeline
+ * *   music_working_state  at `music-working`: the working line counts seconds
  *                       and names the cot mode — a song takes tens of seconds,
  *                       so a dead button is the bug this catches
  *   music_player        at `music-song`: a real `[data-play=player]` over an
@@ -80,8 +93,44 @@
  *                       the page (the reader drops the latents' megabytes)
  *   music_refusal       at `music-refusal`: a stage without the song weights
  *                       names `no_yue2_stage`
+ *   pipeline_is_the_third_page  at `pipeline`: clicking the third button
+ *                       draws `[data-play=pipeline]`, no `[data-play=tab]`
+ *                       survives, and the session bar, the act, the player's
+ *                       own host element and the waterfall are all inside it
+ *   session_is_live     at `pipeline`: `[data-play=session-state]` says
+ *                       `session live`, `[data-lamp]` draws exactly the three
+ *                       stages (`asr`, `turn`, `voice`), each reading `real`
+ *                       (the wire's own `stub` object, not a guess), and
+ *                       `[data-play=session-facts]` names the rate the room
+ *                       declared in `HELLO`
+ *   typed_turn_is_a_turn  a typed turn: `[data-play=clauses]` and the player's
+ *                       chrome were **seen while the turn was live**, and the
+ *                       card it closed with carries the stub's own answer
+ *                       words — a turn with no microphone and no permission
+ *   waterfall_keeps_the_unused_legs  that card's `[data-play=legs]` lists all
+ *                       ten legs in stage order, `t_ttft` is a real number and
+ *                       `t_audio_first_recv` reads exactly `—` (no audio came
+ *                       up the wire — `—` is not `0`), with one turn and no
+ *                       `[data-play=compare]` yet
+ *   endpoint_fills_the_end_of_turn  a dropped WAV clip, paced as `AUDIO` by
+ *                       the page, has `t_end_of_turn_at` and `t_first_partial`
+ *                       as numbers on its card while the typed turn's card
+ *                       still shows `—` there, and the second turn draws
+ *                       `[data-play=compare]` — the detector is the only road
+ *                       that fills that leg
+ *   cancel_is_a_barge_in  a `✕ cancel` ~400 ms into a long answer: the
+ *                       `interrupted` line is drawn **while the turn is still
+ *                       live**, and the card it closes is marked `interrupted`
+ *                       and carries the interruption line rather than a
+ *                       `[data-leg=t_interrupted]` (it is not a waterfall leg)
+ *   pipeline_knobs_are_knobs  `[data-play=voice]`, `silence`, `max-tokens`,
+ *                       `system-mode`, `instructions` and `announce` are all
+ *                       drawn in the pipeline root's `.side` column, and
+ *                       `[data-play=connect]` in the session bar that same
+ *                       root owns (the page's own place for it)
  *   switch_back         the switch comes back: `[data-play=composer]` returns
- *                       and `[data-play=music]` is gone
+ *                       and the last page visited (`[data-play=pipeline]`, and
+ *                       `[data-play=music]` before it) is gone
  *   no_overflow         at **every** checkpoint: the document's own
  *                       `scrollWidth` must not exceed its `clientWidth` (the
  *                       room is `position: fixed`, so nothing may push the
@@ -90,6 +139,7 @@
  * Every failure is collected and thrown at the end of the size's walk, so a
  * red run still has every picture of that size.
  */
+
 import { tmpdir } from "node:os"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -152,10 +202,11 @@ export const PLAY_NAMED = [
 	"[data-play=profile]",
 	"[data-play=clone]",
 	"[data-play=advanced]",
-	// the room's two pages: the switch, and the song page's own hooks
+	// the room's three pages: the switch, and the song page's own hooks
 	"[data-play=mode]",
 	"[data-mode=speech]",
 	"[data-mode=music]",
+	"[data-mode=pipeline]",
 	"[data-play=music]",
 	"[data-play=style]",
 	"[data-play=lyrics-editor]",
@@ -189,6 +240,35 @@ export const PLAY_NAMED = [
 	"[data-play=steps]",
 	"[data-play=core-frames]",
 	"[data-play=halo-frames]",
+	// the pipeline page: the live session, the act, its cards and the
+	// waterfall — the hooks the third page's own numbers are about
+	"[data-play=pipeline]",
+	"[data-play=pipeline] [data-play=session]",
+	"[data-play=session-state]",
+	"[data-play=session-facts]",
+	"[data-lamp=asr]",
+	"[data-lamp=turn]",
+	"[data-lamp=voice]",
+	"[data-play=act]",
+	"[data-play=say]",
+	"[data-play=send]",
+	"[data-play=talk]",
+	"[data-play=clip]",
+	"[data-play=commit]",
+	"[data-play=cancel]",
+	"[data-play=open-turn]",
+	"[data-play=clauses]",
+	"[data-play=interrupted]",
+	"[data-play=waterfall]",
+	"[data-play=compare]",
+	"[data-play=turn-card]",
+	"[data-play=legs]",
+	"[data-play=pipeline-knobs]",
+	"[data-play=silence]",
+	"[data-play=system-mode]",
+	"[data-play=instructions]",
+	"[data-play=announce]",
+	"[data-play=connect]",
 ]
 
 /**
@@ -547,22 +627,39 @@ export async function drive_play(flow, page, size, shoot, ctx = {}) {
 	if (stop) await page.click_at(stop.x, stop.y)
 
 	// ── music: the room's other page — the switch, a song, its score ──
-	// The two pages are one pair in the header; the walk judges the *centre*,
-	// measured while the speech page is still the one showing.
+	// **Three pages, one segmented control.** The switch is not a pair any
+	// more: all three buttons must be drawn, each *inside* the group's own box,
+	// and the group still centred in the bar — measured while the speech page
+	// is the one showing, so the number is the bar's and not a page's.
 	const centred = await page.eval(`(() => {
 ${BOX_IN_PAGE}
 		const cen = (sel) => {
 			const b = box(document.querySelector(sel))
 			return b ? px(b.left + b.width / 2) : null
 		}
-		return { mode: cen("[data-play=mode]"), bar: cen("[data-play=bar]") }
+		const group = box(document.querySelector("[data-play=mode]"))
+		const inside = (sel) => {
+			const b = box(document.querySelector(sel))
+			return !!b && !!group && b.left >= group.left - 0.5 && b.right <= group.right + 0.5
+		}
+		return {
+			mode: cen("[data-play=mode]"),
+			bar: cen("[data-play=bar]"),
+			group,
+			speech: inside("[data-mode=speech]"),
+			music: inside("[data-mode=music]"),
+			pipeline: inside("[data-mode=pipeline]"),
+		}
 	})()`)
 	const off = centred.mode != null && centred.bar != null ? centred.mode - centred.bar : null
+	const in_group = centred.speech && centred.music && centred.pipeline
 	add(
 		"mode_switch_centred",
-		off != null && Math.abs(off) <= 6,
-		`[data-play=mode] centre ${centred.mode ?? "(absent)"} vs [data-play=bar] centre ` +
-			`${centred.bar ?? "(absent)"}` +
+		off != null && Math.abs(off) <= 6 && in_group,
+		`the switch's three buttons — Speech, Music, Pipeline — are ` +
+			`${in_group ? "each inside" : `drawn ${[centred.speech, centred.music, centred.pipeline].filter(Boolean).length} of 3 inside`} ` +
+			`the [data-play=mode] group ${centred.group ? `${centred.group.left}..${centred.group.right}` : "(absent)"}; ` +
+			`its centre ${centred.mode ?? "(absent)"} vs [data-play=bar]'s ${centred.bar ?? "(absent)"}` +
 			(off == null ? "" : ` — ${off.toFixed(1)} off, the ceiling is 6`)
 	)
 
@@ -726,14 +823,378 @@ ${BOX_IN_PAGE}
 		})
 	}
 
-	await page.click("[data-mode=speech]")
-	const back = await ok(`!!document.querySelector("[data-play=composer]")`, "the speech page back", 8000)
-	const still = await page.eval(`!!document.querySelector("[data-play=music]")`)
+	// ── pipeline: the room's third page — a live session, and its waterfall ──
+	// The stage field was pointed at the stub at the top of this walk, and the
+	// page takes the room's base **when it mounts**: the switch has to come
+	// after the pointing, which it does.
+	await page.click("[data-mode=pipeline]")
+	const piped = await ok(`!!document.querySelector("[data-play=pipeline]")`, "the pipeline page", 8000)
+	const piped_shape = await page.eval(`(() => {
+		const root = document.querySelector("[data-play=pipeline]")
+		const inroot = (sel) => {
+			const el = document.querySelector(sel)
+			return !!el && !!root && root.contains(el)
+		}
+		return {
+			pipeline: !!root,
+			tab: !!document.querySelector("[data-play=tab]"),
+			session: inroot("[data-play=pipeline] [data-play=session]"),
+			act: inroot("[data-play=act]"),
+			// the player's *host* is the engine the family mounts whether or not
+			// a frame has landed; its chrome (data-play=player) is only drawn
+			// once audio does, which the typed turn's own fact judges
+			player: !!root?.querySelector("audio"),
+			waterfall: inroot("[data-play=waterfall]"),
+		}
+	})()`)
+	add(
+		"pipeline_is_the_third_page",
+		piped &&
+			piped_shape.pipeline &&
+			!piped_shape.tab &&
+			piped_shape.session &&
+			piped_shape.act &&
+			piped_shape.player &&
+			piped_shape.waterfall,
+		`the pipeline page ${piped_shape.pipeline ? "is drawn" : "never landed"}, [data-play=tab] ` +
+			`${piped_shape.tab ? "is still there" : "is gone"}; inside it: the session bar ` +
+			`${piped_shape.session}, the act ${piped_shape.act}, the player's host ` +
+			`${piped_shape.player}, the waterfall ${piped_shape.waterfall}`
+	)
+	await page.settle()
+	no_overflow("pipeline", await shoot("pipeline", size))
+
+	// ── session: the connection the page holds open, and its three lamps ──
+	// `ready` is read, not assumed: the room draws `stub`/`real` per stage from
+	// the wire's own `stub` object, and the facts line says which rate the
+	// client *declared* separately from the rate the box answers at.
+	const live = await ok(
+		`document.querySelector("[data-play=session-state]")?.textContent.trim() === "session live"`,
+		"the live session",
+		10000
+	)
+	const session = await page.eval(`(() => ({
+		state: document.querySelector("[data-play=session-state]")?.textContent.trim() ?? null,
+		facts: document.querySelector("[data-play=session-facts]")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+		lamps: [...document.querySelectorAll("[data-lamp]")].map((el) => ({
+			key: el.dataset.lamp,
+			text: el.textContent.replace(/\\s+/g, " ").trim(),
+			real: el.classList.contains("real"),
+		})),
+	}))()`)
+	const lamp_keys = session.lamps.map((l) => l.key).join(",")
+	const declared = /([0-9]+) Hz declared/.exec(session.facts ?? "")
+	add(
+		"session_is_live",
+		live &&
+			lamp_keys === "asr,turn,voice" &&
+			session.lamps.every((l) => l.real && /real$/.test(l.text)) &&
+			!!declared,
+		`the session bar said ${session.state ? `“${session.state}”` : "(nothing)"}; ` +
+			`[data-lamp] drew ${session.lamps.length ? session.lamps.map((l) => `${l.key} “${l.text}”`).join(", ") : "nothing"} ` +
+			`(three lamps, each real, is the fact); the facts line ` +
+			`${session.facts ? `named “${declared ? `${declared[1]} Hz declared` : session.facts}”` : "is absent"}`
+	)
+
+	// ── typed turn: the road that needs no microphone and no permission ──
+	// The live turn is caught **while it is live**: `[data-play=clauses]` and
+	// the player's chrome exist only between the first clause and `turn.done`,
+	// which is exactly what a picture of the closed card cannot show.
+	//
+	// **Every step below is a named miss rather than a thrown walk.** A session
+	// the page never got up (a refusal from the stage, a browser that will not
+	// carry the uplink at all) leaves the facts to say so one by one — and the
+	// pictures of this size still land.
+	if (!live)
+		console.log(
+			`[pixels]   no pipeline session at ${size.name}: the room never reached the stage, ` +
+				`so every fact below that needs a turn will name its own miss`
+		)
+	await page.eval(`(() => {
+		const input = document.querySelector("[data-play=say]")
+		if (!input) return
+		input.value = "hello there"
+		input.dispatchEvent(new Event("input", { bubbles: true }))
+	})()`)
+	await ok(`!document.querySelector("[data-play=send]")?.disabled`, "the send button enabled", 3000)
+	await page.click("[data-play=send]")
+	const live_turn = await ok(
+		`!!document.querySelector("[data-play=open-turn]") && ` +
+			`!!document.querySelector("[data-play=clauses]") && ` +
+			`!!document.querySelector("[data-play=pipeline] [data-play=player]")`,
+		"the live turn's clauses and the audio that landed",
+		10000
+	)
+	const carded = await ok(`!!document.querySelector("[data-play=turn-card]")`, "the turn's card", 10000)
+	await page.settle()
+	const typed = await page.eval(`(() => {
+		const card = document.querySelector("[data-play=turn-card]")
+		return {
+			cards: document.querySelectorAll("[data-play=turn-card]").length,
+			header: card?.querySelector("header")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+			answer: card?.querySelector("[data-play=answer]")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+		}
+	})()`)
+	add(
+		"typed_turn_is_a_turn",
+		live_turn && carded && /Hello there/.test(typed.answer ?? "") && /stub/.test(typed.answer ?? ""),
+		`the live turn ${live_turn ? "showed its clauses and a player" : "was never caught with clauses and a player"}; ` +
+			`the card (${typed.header ?? "none"}) said “${typed.answer ?? "(no answer)"}” — the stub's own words`
+	)
+	no_overflow("pipeline-text", await shoot("pipeline-text", size))
+
+	// ── the waterfall: every leg in stage order, and the ones this road did not use ──
+	const LEG_ORDER = [
+		"t_audio_first_recv",
+		"t_first_partial",
+		"t_end_of_turn_at",
+		"t_end_of_turn_delivered",
+		"t_final",
+		"t_ttft",
+		"t_first_clause",
+		"t_first_tts_byte",
+		"t_first_audio_delta",
+		"t_response_done",
+	]
+	const legs_js = `(() => {
+		const cards = [...document.querySelectorAll("[data-play=turn-card]")]
+		const card = cards[0] ?? null
+		const ms = (c, key) => c?.querySelector("[data-leg=" + key + "] .ms")?.textContent.trim() ?? null
+		return {
+			order: [...document.querySelectorAll("[data-play=turn-card] [data-leg]")].map((l) => l.dataset.leg),
+			ttft: ms(card, "t_ttft"),
+			audio_recv: ms(card, "t_audio_first_recv"),
+			compare: !!document.querySelector("[data-play=compare]"),
+			cards: cards.length,
+		}
+	})()`
+	const wf = await page.eval(legs_js)
+	const a_number = (v) => /^[0-9]+\.[0-9][0-9] s$/.test(v ?? "")
+	add(
+		"waterfall_keeps_the_unused_legs",
+		wf.order.join(",") === LEG_ORDER.join(",") &&
+			a_number(wf.ttft) &&
+			wf.audio_recv === "—" &&
+			!wf.compare,
+		`[data-play=legs] listed ${wf.order.length} legs in order [${wf.order.join(", ")}]; ` +
+			`t_ttft reads ${wf.ttft ?? "(absent)"} and t_audio_first_recv ${wf.audio_recv ?? "(absent)"} ` +
+			`on a typed turn (no audio came up the wire, so it is “—” and never “0”); ` +
+			`[data-play=compare] is ${wf.compare ? "drawn with one turn" : "absent with one turn"}`
+	)
+	no_overflow("pipeline-waterfall", await shoot("pipeline-waterfall", size))
+
+	// ── the endpoint road: a dropped clip, and the detector that closes it ──
+	// The chip first: only the detector fills `t_end_of_turn_at`, and a clip
+	// paced as `AUDIO` is the one way this walk can speak without a
+	// microphone (headless chromium has no capture device at all).
+	const endpoint_chip = `document.querySelector("input[name=pipe-close][value=endpoint]")`
+	const chip_there = await page.eval(`!!${endpoint_chip}`)
+	if (chip_there) await page.click_expr(`${endpoint_chip}?.closest("label")`)
+	let endpoint_on = chip_there ? await page.eval(`${endpoint_chip}?.checked ?? false`) : false
+	if (chip_there && !endpoint_on)
+		endpoint_on = await page.eval(`(() => {
+			const i = ${endpoint_chip}
+			if (!i) return false
+			;(i.closest("label") ?? i).click()
+			return i.checked
+		})()`)
+	// **A real WAV, built here**: ~0.5 s of quiet 220 Hz tone, mono, 16-bit,
+	// with its own 44-byte RIFF header — what the page decodes at the declared
+	// rate and paces into `AUDIO` frames as if it were live.
+	const CLIP_SAMPLES = 24000 / 2
+	const clip_pcm = Buffer.alloc(CLIP_SAMPLES * 2)
+	for (let i = 0; i < CLIP_SAMPLES; i++)
+		clip_pcm.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / 24000) * 0.1 * 0x7fff), i * 2)
+	const clip_wav = Buffer.alloc(44 + clip_pcm.length)
+	clip_wav.write("RIFF", 0, "ascii")
+	clip_wav.writeUInt32LE(36 + clip_pcm.length, 4)
+	clip_wav.write("WAVE", 8, "ascii")
+	clip_wav.write("fmt ", 12, "ascii")
+	clip_wav.writeUInt32LE(16, 16)
+	clip_wav.writeUInt16LE(1, 20) // PCM
+	clip_wav.writeUInt16LE(1, 22) // mono
+	clip_wav.writeUInt32LE(24000, 24)
+	clip_wav.writeUInt32LE(24000 * 2, 28)
+	clip_wav.writeUInt16LE(2, 32)
+	clip_wav.writeUInt16LE(16, 34)
+	clip_wav.write("data", 36, "ascii")
+	clip_wav.writeUInt32LE(clip_pcm.length, 40)
+	clip_pcm.copy(clip_wav, 44)
+	const voice_clip_path = join(tmpdir(), `play-pipeline-${size.name}.wav`)
+	writeFileSync(voice_clip_path, clip_wav)
+	const cards_before = await page.eval(`document.querySelectorAll("[data-play=turn-card]").length`)
+	await page.set_files("[data-play=clip] input[type=file]", [voice_clip_path])
+	const clip_arrived = await ok(
+		`document.querySelectorAll("[data-play=turn-card]").length > ${cards_before}`,
+		"the clip's own turn",
+		15000
+	)
+	await page.settle()
+	const end = await page.eval(`(() => {
+		const cards = [...document.querySelectorAll("[data-play=turn-card]")]
+		const num = (c, key) => c?.querySelector("[data-leg=" + key + "] .ms")?.textContent.trim() ?? null
+		const typed_card = cards.find((c) => /(^|\\s)text(\\s|$)/.test(c.querySelector("header")?.textContent ?? ""))
+		return {
+			cards: cards.length,
+			header: cards[0]?.querySelector("header")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+			end: num(cards[0], "t_end_of_turn_at"),
+			partial: num(cards[0], "t_first_partial"),
+			typed_end: num(typed_card, "t_end_of_turn_at"),
+			typed_partial: num(typed_card, "t_first_partial"),
+			compare: !!document.querySelector("[data-play=compare]"),
+		}
+	})()`)
+	add(
+		"endpoint_fills_the_end_of_turn",
+		endpoint_on &&
+			clip_arrived &&
+			a_number(end.end) &&
+			a_number(end.partial) &&
+			end.typed_end === "—" &&
+			end.typed_partial === "—" &&
+			end.compare,
+		`the endpoint chip was ${endpoint_on ? "on" : "never set"}; the clip's card (${end.header ?? "none"}) ` +
+			`says end of turn ${end.end ?? "(absent)"} and first partial ${end.partial ?? "(absent)"}` +
+			` — the detector is the only road that fills them; the typed turn's card still says ` +
+			`${end.typed_end ?? "(absent)"} and ${end.typed_partial ?? "(absent)"}; ` +
+			`[data-play=compare] is ${end.compare ? "drawn" : "missing"} with ${end.cards} turns`
+	)
+	no_overflow("pipeline-endpoint", await shoot("pipeline-endpoint", size))
+
+	// ── cancel: the page's own barge-in, mid-answer ──
+	// The stub answers a turn naming `cancel` with twelve clauses, so the ✕ has
+	// something to land in the middle of; `interrupted` is caught on the *live*
+	// turn, and the card it closes is the one that stays.
+	await page.eval(`(() => {
+		const input = document.querySelector("[data-play=say]")
+		if (!input) return
+		input.value = "cancel me"
+		input.dispatchEvent(new Event("input", { bubbles: true }))
+	})()`)
+	await ok(`!document.querySelector("[data-play=send]")?.disabled`, "the send button enabled again", 3000)
+	await page.click("[data-play=send]")
+	const cancel_chip = await ok(`!!document.querySelector("[data-play=cancel]")`, "the cancel chip", 8000)
+	await page.settle(400)
+	if (cancel_chip) await page.click("[data-play=cancel]")
+	const interrupted = await ok(
+		`!!document.querySelector("[data-play=open-turn] [data-play=interrupted]")`,
+		"the interruption while the turn is live",
+		8000
+	)
+	const interrupted_text = await page.eval(
+		`document.querySelector("[data-play=interrupted]")?.textContent.replace(/\\s+/g, " ").trim() ?? null`
+	)
+	const barged = await ok(
+		`/interrupted/.test(document.querySelector("[data-play=turn-card] header")?.textContent ?? "")`,
+		"the interrupted card",
+		8000
+	)
+	const barge = await page.eval(`(() => {
+		const card = document.querySelector("[data-play=turn-card]")
+		const lines = [...(card?.querySelectorAll("p") ?? [])].map((p) => p.textContent.replace(/\\s+/g, " ").trim())
+		return {
+			header: card?.querySelector("header")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+			line: lines.find((t) => /interrupted/.test(t)) ?? null,
+			leg: !!card?.querySelector("[data-leg=t_interrupted]"),
+		}
+	})()`)
+	add(
+		"cancel_is_a_barge_in",
+		interrupted &&
+			/cancel/.test(interrupted_text ?? "") &&
+			barged &&
+			!!barge.line &&
+			/cancel/.test(barge.line) &&
+			!barge.leg,
+		`[data-play=interrupted] ${interrupted ? `was drawn while the turn was live, saying “${interrupted_text}”` : "never appeared on the live turn"}; ` +
+			`the newest card (${barge.header ?? "none"}) carries the line ${barge.line ? `“${barge.line}”` : "(none)"} ` +
+			`and ${barge.leg ? "wrongly has" : "has no"} [data-leg=t_interrupted] — the interruption is not a waterfall leg`
+	)
+	no_overflow("pipeline-cancel", await shoot("pipeline-cancel", size))
+
+	// ── the knobs: everything `HELLO`-fixed, and the one control that re-sends them ──
+	const knobs = await page.eval(`(() => {
+		const root = document.querySelector("[data-play=pipeline]")
+		const side = root?.querySelector(".side") ?? null
+		const in_side = (sel) => {
+			const el = document.querySelector(sel)
+			return !!el && !!side && side.contains(el)
+		}
+		const connect = document.querySelector("[data-play=connect]")
+		return {
+			side: !!side,
+			voice: in_side("[data-play=voice]"),
+			silence: in_side("[data-play=silence]"),
+			max_tokens: in_side("[data-play=max-tokens]"),
+			system_mode: in_side("[data-play=system-mode]"),
+			instructions: in_side("[data-play=instructions]"),
+			announce: in_side("[data-play=announce]"),
+			// connect is the session bar's own control, not a knob: it is in the
+			// same root's .say column, where the state it re-opens is
+			connect: !!connect && !!root && root.contains(connect),
+			connect_bar: !!connect && !!document.querySelector("[data-play=pipeline] [data-play=session]")?.contains(connect),
+		}
+	})()`)
+	add(
+		"pipeline_knobs_are_knobs",
+		knobs.side &&
+			knobs.voice &&
+			knobs.silence &&
+			knobs.max_tokens &&
+			knobs.system_mode &&
+			knobs.instructions &&
+			knobs.announce &&
+			knobs.connect_bar,
+		`in the pipeline root's .side column: voice ${knobs.voice}, endpoint.silence_ms ${knobs.silence}, ` +
+			`gen.max_tokens ${knobs.max_tokens}, system_mode ${knobs.system_mode}, ` +
+			`voice_instructions ${knobs.instructions}, SPEAKING ${knobs.announce}; ` +
+			`the connect/↻ control is ${knobs.connect_bar ? "in the session bar" : knobs.connect ? "in the root but not the session bar" : "absent"} ` +
+			`(the page's own place for it — re-opening the session is the bar's act, not a knob)`
+	)
+	await page.settle()
+	no_overflow("pipeline-knobs", await shoot("pipeline-knobs", size))
+
+	evidence?.(`play-${size.name}-pipeline`, {
+		session: session.facts,
+		lamps: session.lamps,
+		declared_rate: declared ? Number(declared[1]) : null,
+		answer: typed.answer,
+		legs: wf.order,
+		ttft: wf.ttft,
+		clip_legs: { end_of_turn: end.end, first_partial: end.partial, header: end.header },
+		interrupted: interrupted_text,
+		cancel_card: barge.header,
+		knobs,
+	})
+
+	// **The switch back, and a page that stops answering.** The header's own
+	// control is clicked where it is drawn — the bar is `position: fixed`, so
+	// there is nothing to scroll to and `scrollIntoView` is the wrong lever —
+	// and every call here is bounded: the 390px size hung twice at exactly this
+	// step (the renderer stopped answering CDP after the knobs' picture), and a
+	// page that goes quiet must be a named miss, never a walk that never ends.
+	const bounded = (promise, ms = 5000) =>
+		Promise.race([promise, new Promise((r) => setTimeout(() => r(null), ms))])
+	const back_at = await bounded(
+		page.eval(`(() => {
+			const r = document.querySelector("[data-mode=speech]")?.getBoundingClientRect()
+			return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null
+		})()`)
+	)
+	if (back_at) await bounded(page.click_at(back_at.x, back_at.y))
+	else console.log(`[pixels]   the header stopped answering at ${size.name} — the switch back was not clicked`)
+	const back = await bounded(ok(`!!document.querySelector("[data-play=composer]")`, "the speech page back", 8000), 12000)
+	const left = (await bounded(
+		page.eval(
+			`({ music: !!document.querySelector("[data-play=music]"), pipeline: !!document.querySelector("[data-play=pipeline]") })`
+		)
+	)) ?? { music: false, pipeline: false }
 	add(
 		"switch_back",
-		back && !still,
-		`[data-play=composer] ${back ? "is back" : "never returned"}, [data-play=music] ` +
-			`${still ? "is still drawn" : "is gone"}`
+		back && !left.music && !left.pipeline,
+		`[data-play=composer] ${back == null ? "could not be read — the page stopped answering" : back ? "is back" : "never returned"}, ` +
+			`[data-play=music] ${left.music ? "is still drawn" : "is gone"}, [data-play=pipeline] ` +
+			`${left.pipeline ? "is still drawn" : "is gone"} — the last page visited must go too`
 	)
 
 	if (bad.length)

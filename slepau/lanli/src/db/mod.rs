@@ -87,8 +87,7 @@ pub use facts::{DirInfo, Facts, confident};
 pub use grouping::{LeftPlaces, is_tree};
 pub use human::ToldIndex;
 pub use render::{quint_of, quint_suffixed};
-pub use vectors::Gen;
-pub use vectors::{Lease, VecIndex};
+pub use vectors::{Gen, Lease, VecIndex};
 
 /// What one sweep did — the honesty row. `blob_bytes` is the cost promise
 /// made countable: the deterministic sweep has no fetch path for content,

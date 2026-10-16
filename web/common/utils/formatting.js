@@ -84,19 +84,22 @@ Your browser doesn't support HTML video. Click to download \
 <a href="/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k">${id}</a> instead. \
 </video>`
 	)
-	// The audio twin: kurji's own audio default (`db::DEFAULT_VERSION`'s
-	// `"audio": "c_a=aac&b_a=256k"`), spelled the way `plan::build` fills it in
-	// — `audio/mp4`, an aac stream. Naming the key is what makes the door hold
-	// the connection for the build; the bare URL answers with the source
-	// standing in, and a note's `<audio>` has no upgrade latch to swap it. (An
-	// mp3's own default is the original, so this asks for one build of it.)
-	// Mirrored in `chunk/src/format.rs`.
+	// The audio twin: the **bare URL**. For a container a browser decodes (wav,
+	// flac, ogg/opus, m4a/mp4-aac, mp3) that is the record's own default — the
+	// original itself, so the bytes are the ones the person uploaded and there
+	// is no build to be cold. Naming a version key here was the bug: a
+	// *definite* key is never answered with another file's bytes, but until its
+	// own artifact lands it holds the connection (or answers `202 + Retry-After`,
+	// a dead end for a media element), and a note's `<audio>` has no upgrade
+	// latch to swap a stand-in in. For a container no browser decodes the default
+	// *is* the aac/mp4 version, which `INITIAL_VERSIONS` pre-warms at upload — so
+	// this URL is never cold either way. Mirrored in `chunk/src/format.rs`.
 	value = value.replace(REGEX_AUDIO, (m, id) =>
 		`\
 <audio controls> \
-<source src="/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k" type="audio/mp4" /> \
+<source src="/kurji/kurji/${id}" /> \
 Your browser doesn't support HTML audio. Click to download \
-<a href="/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k">${id}</a> instead. \
+<a href="/kurji/kurji/${id}">${id}</a> instead. \
 </audio>`
 	)
 

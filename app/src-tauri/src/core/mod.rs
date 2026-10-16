@@ -2104,7 +2104,10 @@ mod tests {
 	/// [`answering_box`], holding its answer back by `delay` before it
 	/// accepts: the wire is still dialing when a look runs, which is what a
 	/// warm wake meets after Android frees the app's sockets.
-	fn answering_box_after(view: &str, delay: Duration) -> (u16, std::thread::JoinHandle<()>) {
+	fn answering_box_after(
+		view: &str,
+		delay: Duration,
+	) -> (u16, std::thread::JoinHandle<()>) {
 		use tungstenite::Message;
 		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 		let port = listener.local_addr().unwrap().port();
@@ -2149,8 +2152,7 @@ mod tests {
 	/// (`crate::notify::Notify::chat_look`).
 	#[tokio::test]
 	async fn a_room_that_turned_unread_is_read_off_the_secondary_wire() {
-		let read =
-			r#"[{"id":"c","title":"the kitchen","unread":false,"updated":1,
+		let read = r#"[{"id":"c","title":"the kitchen","unread":false,"updated":1,
 			    "members":["me","Anna"]}]"#;
 		let now = r#"[{"id":"c","title":"the kitchen","unread":true,"updated":2,
 		    "members":["me","Anna"],
@@ -2180,7 +2182,11 @@ mod tests {
 			}
 		}
 		let rooms = crate::notify::chat_items(&Arc::new(shell), &notify).await;
-		assert_eq!(rooms.risen.len(), 1, "the read answered, not Rooms::default()");
+		assert_eq!(
+			rooms.risen.len(),
+			1,
+			"the read answered, not Rooms::default()"
+		);
 		assert_eq!(rooms.risen[0].key, "c:2");
 		assert_eq!(rooms.risen[0].what, "the kitchen");
 		assert_eq!(rooms.risen[0].who.as_deref(), Some("Anna"));
@@ -2209,8 +2215,8 @@ mod tests {
 		assert!(notify.chat_look(read).risen.is_empty());
 		// A core is up: this is a warm process (`wake::once`'s own branch), told
 		// by a handle nobody reads here.
-		let core_dir = std::env::temp_dir()
-			.join(format!("talebox_app_warm_core_{}", std::process::id()));
+		let core_dir =
+			std::env::temp_dir().join(format!("talebox_app_warm_core_{}", std::process::id()));
 		let core_journal = Journal::open(core_dir).unwrap();
 		let dead = conn::Config::at("http://127.0.0.1:1", STREAM, false, true).unwrap();
 		let (core, _core_events) =
@@ -2223,13 +2229,16 @@ mod tests {
 		let dir = std::env::temp_dir()
 			.join(format!("talebox_app_warm_wire_j_{}", std::process::id()));
 		let journal = Journal::open(dir).unwrap();
-		let (handle, _events) =
-			conn::spawn_with(cfg, Some("a-token".into()), journal, None);
+		let (handle, _events) = conn::spawn_with(cfg, Some("a-token".into()), journal, None);
 		shell.attach_secondary(TAVLA_STREAM, handle);
 		// The wake: warm, and it must wait for the wire its look reads.
 		assert!(shell.start_alone(Duration::from_secs(5)).await);
 		let items = crate::notify::chat_items(&Arc::new(shell), &notify).await;
-		assert_eq!(items.risen.len(), 1, "the read answered, not Rooms::default()");
+		assert_eq!(
+			items.risen.len(),
+			1,
+			"the read answered, not Rooms::default()"
+		);
 		assert_eq!(items.risen[0].key, "c:2");
 		assert_eq!(items.risen[0].who.as_deref(), Some("milo"));
 	}

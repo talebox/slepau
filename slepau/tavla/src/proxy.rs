@@ -45,7 +45,7 @@ use crate::{
 	conversation::{
 		self, ConversationNode, ConversationTree, Room, get_or_create_conversation,
 		is_u32_proquint, load_conversation, new_metrics, proquint::hash_str_to_proquint,
-		save_conversation, spine, view,
+		save_conversation, save_conversation_quiet, spine, view,
 	},
 	ends,
 	engine::{
@@ -317,8 +317,11 @@ impl TurnState {
 	}
 
 	/// Persist the tree with the head where this turn currently stands,
-	/// logging (rather than swallowing) failures. The save pings the user's
-	/// devices (`conversation::save_conversation`) and bumps `seq`.
+	/// logging (rather than swallowing) failures. The save pings every member's
+	/// devices (`conversation::save_conversation`) and bumps `seq`, and its wake
+	/// is **armed**: this is the landing a person's message and the final answer
+	/// make, so it is the one that may ring a phone. [`save_step`] is the same
+	/// write with the wake left off.
 	///
 	/// Only while this turn holds the conversation: one that was reaped, or
 	/// stopped past Stop's grace, has lost the pen (`Turns::holds`), and a
@@ -331,14 +334,36 @@ impl TurnState {
 			);
 			return;
 		}
-		self.write();
+		self.write(true);
 	}
 
-	fn write(&mut self) {
+	/// **A landing inside the turn** — a tool batch's nodes, a step's words and
+	/// thinking — saved the same durable way, and **no wake armed**: a turn still
+	/// answering will say more, and the phone is to be rung for the answer when the
+	/// turn ends and it stands, never at each intermediate landing. The room's live
+	/// sockets are told all the same (the ping is quiet, not silent,
+	/// `save_conversation_quiet`), so a device watching refetches and the chips and
+	/// the growing answer move; the answer's own wake is [`finish`]'s. See the
+	/// owner's report: the notification arrived while Lyra was still calling tools.
+	fn save_step(&mut self) {
+		if !self.app.turns.holds(&self.turn) {
+			log::warn!(
+				"conversation {}: this turn was let go; not saving its step",
+				self.tree.id
+			);
+			return;
+		}
+		self.write(false);
+	}
+
+	fn write(&mut self, wake: bool) {
 		self.tree.set_head(self.current_node_idx);
-		if let Err(e) =
+		let saved = if wake {
 			save_conversation(self.app.writer.as_ref(), &self.user, &mut self.tree)
-		{
+		} else {
+			save_conversation_quiet(self.app.writer.as_ref(), &self.user, &mut self.tree)
+		};
+		if let Err(e) = saved {
 			log::warn!("failed to save conversation {}: {}", self.tree.id, e);
 		}
 	}
@@ -395,7 +420,7 @@ impl TurnState {
 				let idx = self.tree.add_node(self.current_node_idx, message);
 				self.current_node_idx = Some(idx);
 			}
-			self.write();
+			self.write(true);
 			vreji::log_actor("tavla_turn", self.ip, &self.user);
 			log::info!(
 				"conversation {} completed in {}",
@@ -1981,7 +2006,7 @@ async fn run_stream_loop(mut state: TurnState) {
 				match execute_tool_batch(&calls, Some(content), Some(reasoning), &mut state).await
 				{
 					Ok(_) => {
-						state.save();
+						state.save_step();
 						if turn.is_cancelled() {
 							state.finish(None, None);
 							return;
@@ -2322,7 +2347,7 @@ async fn run_non_stream_loop(
 					.first()
 					.and_then(|c| c.message.reasoning_content.clone());
 				execute_tool_batch(&calls, content, reasoning, state).await?;
-				state.save();
+				state.save_step();
 			},
 		}
 	}

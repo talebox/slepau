@@ -253,7 +253,9 @@ record no longer names closes at delivery, not at its next handshake;
 accepted only from enrolled keys, where applying a record makes the
 enrolled set exactly the record's keys plus the box's own, so a mis-signed
 record cannot lock a box out of its own history; `Ping`, terminal — never
-re-forwarded (hop count 1), so fanout cannot loop; and the one-shot `Key`
+re-forwarded (hop count 1), so fanout cannot loop, and carrying `close_for_users`
+and `wake` so a flip drops the far box's client sockets and a turn in flight lands
+quiet on it too; and the one-shot `Key`
 that delivers the family key at enrollment. One road between a pair is
 enough — the side with no address of its own dials (`Doc::wire_between`);
 blobs never ride the wire, they are pulled over HTTP against a holder.

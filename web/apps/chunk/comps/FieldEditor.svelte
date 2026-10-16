@@ -25,6 +25,8 @@
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
 	import { splice_selection } from "../pages/editor.js";
+	import * as keys from "../pages/keys.js";
+	import { type_edit } from "../pages/type_edit.js";
 	import { refusal_sentence } from "./refusal.js";
 	import { typeout_target } from "./typeout.js";
 	import {
@@ -660,11 +662,17 @@
 	 * not a bound control: this action is what writes it on a pass, and it
 	 * writes only when the value really differs, which makes a caret move over
 	 * an unchanged value impossible. The first call seeds the control, which
-	 * is what the binding's initial `set_input_value` used to do; `typeout`
-	 * below writes the control itself (by the same rule, plus the selection),
-	 * and a view echo assigns `fields` and lands here like any other write —
-	 * equal after a typeout (the control already holds the words), and a real
-	 * change for somebody else's edit, which is the one honest caret move.
+	 * is what the binding's initial `set_input_value` used to do. `typeout`
+	 * below and the key rules land their edits through the pipeline now
+	 * (`../pages/type_edit.js`), so the control already holds the words and a
+	 * view echo assigns `fields` and lands here like any other write — equal
+	 * after an edit, and a real change for somebody else's edit, which is the
+	 * one honest caret move. **This is what still earns it its place**: the
+	 * echo from the box (another writer, another device) is a value this
+	 * control never typed, and only the guarded action writes it without
+	 * moving the caret over an unchanged string. The hack road no longer needs
+	 * it — an `input`-carrying edit leaves the control equal — but the echo
+	 * does.
 	 */
 	const keep_value = (node, value) => {
 		const write = (v) => {
@@ -687,6 +695,56 @@
 		touched();
 	};
 
+	/**
+	 * **Write a whole next value into the body** — the shape `land` and the key
+	 * rules below share. The rule answers a whole next value and the caret, and
+	 * `type_edit` lands it as a real edit at the value's own diff: the browser
+	 * fires `input`, so `body_input` builds the new `fields` object (the preview
+	 * and the binding follow) and `touched()` arms the debounced autosave —
+	 * exactly as a typed character does, with no hand-called save. The caret
+	 * the rule chose is seated after the insert. A control that is not there
+	 * (SSR) still takes the value, for the fields it holds.
+	 */
+	const land_body = (next, caret) => {
+		if (!body_el) {
+			fields = { ...fields, body: next };
+			touched();
+			return;
+		}
+		type_edit(body_el, next, caret);
+	};
+
+	/**
+	 * **The body's key rules, the raw door's own** (`../pages/keys.js`). The
+	 * field editor's body *is* the note's body, so a Tab indents, a selection
+	 * wraps in its pair, and an Enter on a `- ` line continues the list —
+	 * exactly as in the textarea they may have come from. The rule answers a
+	 * whole next value and the caret (not `land`'s insert-at-the-caret shape),
+	 * so the write goes through `land_body`. `null` is the browser's key, and
+	 * the handler leaves it alone.
+	 */
+	const body_keydown = (e) => {
+		if (!may_write || e.key !== "Tab") return;
+		const [next, caret] = keys.tab(
+			e.target.value,
+			[e.target.selectionStart, e.target.selectionEnd],
+			{ outdent: e.shiftKey },
+		);
+		land_body(next, caret);
+		e.preventDefault();
+	};
+	const body_keypress = (e) => {
+		if (!may_write) return;
+		const call = keys.keypress(
+			e.target.value,
+			[e.target.selectionStart, e.target.selectionEnd],
+			e.key,
+		);
+		if (!call) return;
+		land_body(call[0], call[1]);
+		e.preventDefault();
+	};
+
 	// ── the imperative seams ───────────────────────────────────────────────
 	/**
 	 * **Which field the writer is in** — what a typeout asks (`typeout`
@@ -705,29 +763,24 @@
 	 * selection goes by the shared rule (`pages/editor.js`'s
 	 * `splice_selection`), the words that just landed come back selected —
 	 * exactly what the raw textarea's typeout leaves behind, so the two doors
-	 * are the same edit with a different caret — and the edit is marked dirty
-	 * through `touched()`, so the ordinary autosave sends it.
-	 *
-	 * The control's value and selection are written back, the value only when
-	 * it really differs — the same one rule the action above follows — so the
-	 * action's next update finds the value equal and writes nothing, and the
-	 * caret the write put there holds. The title is a `bind:value` control,
-	 * but the write here is whole-object like the body's
-	 * (`fields = { ...fields, [field]: next }`): the binding's next pass finds
-	 * the control already holding the words, so its guarded write is a no-op.
+	 * are the same edit with a different caret — and the edit is a real one
+	 * (`pages/type_edit.js`), so the browser fires `input` and the field's own
+	 * handler (`body_input` for the body, the title's `bind:value` and its
+	 * `on:input`) builds the new `fields` and arms the autosave. Nothing is
+	 * marked dirty by hand, and the person's own undo survives the emoji. A
+	 * control that is not there (SSR) takes the value into `fields` alone.
 	 */
 	const land = (field, caret, text) => {
 		if (!may_write) return;
 		const el = field === "title" ? title_el : body_el;
 		const words = String((field === "title" ? fields.title : fields.body) ?? "");
 		const [next, after] = splice_selection(words, caret, text);
-		fields = { ...fields, [field]: next };
-		if (el) {
-			if (el.value !== next) el.value = next;
-			el.selectionStart = after[0];
-			el.selectionEnd = after[1];
+		if (!el) {
+			fields = { ...fields, [field]: next };
+			touched();
+			return;
 		}
-		touched();
+		type_edit(el, next, after);
 	};
 
 	/**
@@ -1016,6 +1069,8 @@
 		readonly={!may_write}
 		bind:this={body_el}
 		on:focus={() => (focused_field = "body")}
+		on:keydown={body_keydown}
+		on:keypress={body_keypress}
 		use:keep_value={fields.body}
 		on:input={body_input}
 	/>

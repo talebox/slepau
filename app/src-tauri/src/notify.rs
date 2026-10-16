@@ -55,14 +55,16 @@ use log::{debug, info, warn};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::core::Shell;
-use crate::marks::Mark;
+use crate::{core::Shell, marks::Mark};
 
-/// A click on a notice: `{path}`, one of the shell's own. `bridge.js` turns
-/// it into a click on an `<a href>` so the shell's delegator runs
-/// `navigate()` **and** `show()` — a bare `navigate()` moves the URL and
-/// leaves the old island mounted, which is this codebase's one routing
-/// footgun (AGENTS.md, "Shell & island navigation").
+/// A click on a notice: `{seq, path}` ([`Opened`]) — the path one of the
+/// shell's own, the stamp which tap it was. `bridge.js` turns it into a click
+/// on an `<a href>` so the shell's delegator runs `navigate()` **and**
+/// `show()` — a bare `navigate()` moves the URL and leaves the old island
+/// mounted, which is this codebase's one routing footgun (AGENTS.md, "Shell &
+/// island navigation") — and the same stamp is what lets a **cold** start's
+/// queued read ([`open_current`]) and a warm emit of the one tap apply exactly
+/// once between them.
 pub const EV_OPEN: &str = "talebox://open";
 
 /// How long a kind holds its tongue before speaking, so a burst of shares
@@ -686,7 +688,18 @@ impl Notice {
 
 /// What a click does: hand the shell a path to open. Every deliverer gets
 /// one, so none of them has to know what a webview is.
-pub type Open = Arc<dyn Fn(&str) + Send + Sync>;
+pub type Open = Arc<dyn Fn(&Opened) + Send + Sync>;
+
+/// One path, and which tap it was.
+///
+/// The `seq` is what lets a **warm** emit and the cold-start read of the
+/// same tap apply exactly once between them (`bridge.js`): both carry it,
+/// and the shell skips anything it has already acted on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Opened {
+	pub seq: u64,
+	pub path: String,
+}
 
 /// The one way back into the shell from a thread that holds no `AppHandle`.
 ///
@@ -696,28 +709,50 @@ pub type Open = Arc<dyn Fn(&str) + Send + Sync>;
 /// once — at setup — what "open this path" means, and the door calls it.
 static OPENER: Mutex<Option<Open>> = Mutex::new(None);
 
-/// A path that arrived before there was anything to open it with. On a cold
-/// start the tap *is* what launched the app, so it lands before setup runs;
-/// it waits here and is spent the moment there's a shell to spend it on.
-static WAITING: Mutex<Option<String>> = Mutex::new(None);
+/// The last path a tap asked for, beside a stamp — the shape
+/// `deeplink::Links` keeps a cold start's URL in, for the same reason. A tap
+/// that **launched** the app lands in `MainActivity.onCreate`, before the
+/// webview has loaded a page, and Tauri does not replay an event to a
+/// listener that was not registered yet: the emit falls into the void and the
+/// shell lands on the place it remembered instead. So [`open`] **stores as
+/// well as emits**, and the shell takes the store once at load
+/// ([`open_current`]).
+static OPENED: Mutex<(u64, Option<Opened>)> = Mutex::new((0, None));
 
-/// Says what opening a path means, once, from `setup`.
+/// Says what opening a path means, once, from `setup`. Whatever arrived
+/// before there was an opener goes out now — and stays stored, because the
+/// listener it goes out to may not exist yet and the webview's own read is
+/// what catches a cold start.
 pub fn opens_with(open: Open) {
 	*OPENER.mlock() = Some(open.clone());
-	let waiting = WAITING.mlock().take();
-	if let Some(path) = waiting {
-		open(&path);
+	if let Some(opened) = OPENED.mlock().1.clone() {
+		open(&opened);
 	}
 }
 
-/// Open one of the shell's own paths, from anywhere.
+/// Open one of the shell's own paths, from anywhere: **store it and emit it**.
+/// The store is a cold start's only door; the emit is what a live page hears.
 pub fn open(path: &str) {
-	let opener = OPENER.mlock().clone();
-	match opener {
-		Some(open) => open(path),
-		None => *WAITING.mlock() = Some(path.to_owned()),
+	let opened = {
+		let mut guard = OPENED.mlock();
+		guard.0 += 1;
+		let opened = Opened {
+			seq: guard.0,
+			path: path.to_owned(),
+		};
+		guard.1 = Some(opened.clone());
+		opened
+	};
+	if let Some(open) = OPENER.mlock().clone() {
+		open(&opened);
 	}
 }
+
+/// The cold-start read: what the webview asks for once its listener is up.
+/// Takes (never peeks), so a page reload does not re-open a tap already acted
+/// on.
+#[tauri::command]
+pub fn open_current() -> Option<Opened> { OPENED.mlock().1.take() }
 
 /// How a composed notice reaches a person. Three of them, because three
 /// places need one and none can do the others' job.
@@ -730,7 +765,6 @@ pub trait Deliver: Send + Sync {
 /// a way to raise notifications — the ACL stays `core:default`.
 #[cfg(desktop)]
 pub struct Native {
-	open: Open,
 	/// The bubble each id last put up, by the id the service gave it.
 	/// Handing it back is what makes the second one *replace* the first
 	/// instead of stacking behind it — the ids are the server's own, so
@@ -741,9 +775,8 @@ pub struct Native {
 
 #[cfg(desktop)]
 impl Native {
-	pub fn new(open: Open) -> Self {
+	pub fn new() -> Self {
 		Self {
-			open,
 			standing: Mutex::new(HashMap::new()),
 		}
 	}
@@ -784,11 +817,14 @@ impl Deliver for Native {
 			match bubble.action("default", "Open").show() {
 				Ok(handle) => {
 					self.standing.mlock().insert(notice.id.clone(), handle.id());
-					let open = self.open.clone();
 					let path = notice.path.clone();
 					std::thread::spawn(move || {
 						handle.wait_for_action(|action| {
 							if action == "default" {
+								// Through [`open`], not straight at the opener: a click
+								// here is a tap like any other, and it is stamped and
+								// stored so the shell can tell a warm emit from a
+								// queued read.
 								open(&path);
 							}
 						});
@@ -1108,7 +1144,11 @@ impl Notify {
 	/// log, 2026-10-09).
 	pub fn spend(&self, rooms: Rooms, speak: bool) -> (Vec<Item>, Vec<Notice>) {
 		let risen = if speak { rooms.risen } else { Vec::new() };
-		let gone = if speak { self.withdraw(&rooms.read) } else { Vec::new() };
+		let gone = if speak {
+			self.withdraw(&rooms.read)
+		} else {
+			Vec::new()
+		};
 		(risen, gone)
 	}
 
@@ -1402,7 +1442,7 @@ pub fn risen(
 				path: conflicts_path(),
 				by_box: false,
 				named: true,
-		pair: false,
+				pair: false,
 				alert: true,
 				since: None,
 				tail: Vec::new(),
@@ -1716,16 +1756,19 @@ fn tail_ask(item: &Item) -> String {
 /// one sentence and carries no node, so it offers no read and no reply
 /// (`Notice::node` is then `None`). Only an answer does this; a read that
 /// failed never reaches here and keeps the row's own preview ([`chat_item`]).
-fn tail_of(item: &mut Item, transcript: &str) {
-	item.tail = tail_lines(transcript);
-}
+fn tail_of(item: &mut Item, transcript: &str) { item.tail = tail_lines(transcript); }
 
 /// The lines a bubble shows, off `conversations/<id>`'s tail transcript: the
 /// newest [`TAIL_MESSAGES`] displayed messages, oldest first.
 ///
-/// A message's words are its `content` (`ViewMessage`); one that carried a file
-/// but said nothing shows the file's own name — the rule the sidebar's preview
-/// already follows (`view::preview_of`). A message with neither is not a line.
+/// **A message's words are its `preview`** (`ViewMessage`), the box's own one
+/// line — markers gone and words kept (`view::readable_markdown`), bounded like
+/// a row's last line — because a phone's shade renders no markdown and the raw
+/// `content` would show `**` and `#` as written (the owner's report). An older
+/// box that carries no `preview` **falls back to `content`**, so the line is
+/// never lost, only unstripped; a message that carried a file but said nothing
+/// shows the file's own name, which the box's `preview` already is — and one
+/// that said neither is not a line.
 pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 	let Ok(view) = serde_json::from_str::<Value>(transcript) else {
 		return Vec::new();
@@ -1746,8 +1789,10 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 				.trim()
 				.to_owned();
 			let words = message
-				.get("content")
+				.get("preview")
 				.and_then(Value::as_str)
+				.filter(|words| !words.trim().is_empty())
+				.or_else(|| message.get("content").and_then(Value::as_str))
 				.unwrap_or("")
 				.trim();
 			let file = message
@@ -1956,10 +2001,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 	// **The member's own read mark** (`Summary::seen`, `Owned::seen_of`): the
 	// node their watermark has reached on this box, which [`tails`] asks the
 	// room past. Absent on a row from a box that holds no mark for them.
-	let since = row
-		.get("seen")
-		.and_then(Value::as_str)
-		.map(str::to_owned);
+	let since = row.get("seen").and_then(Value::as_str).map(str::to_owned);
 	// The room's own people (`Summary::members`, with the member among them).
 	// Anyone else who can speak here is the box — it is in every room (§0) —
 	// and that is the one thing a sentence must not get backwards.
@@ -1987,10 +2029,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		// The row's own word on whether `title` is a name (`Summary::named`).
 		// Absent reads as a name, so a row from before this field still names
 		// its room rather than falling back to "said something".
-		named: row
-			.get("named")
-			.and_then(Value::as_bool)
-			.unwrap_or(true),
+		named: row.get("named").and_then(Value::as_bool).unwrap_or(true),
 		// **Whether the room is a pair** (`Summary::pair`): the box's own read
 		// of its pair rule (`conversation::view::others`), which is what keeps a
 		// pair's sentence from naming the room (`chat_notice`). Absent reads as a
@@ -2195,7 +2234,7 @@ mod tests {
 			path: note_path(id),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2213,6 +2252,46 @@ mod tests {
 		// chunk's own `edit/:id` route (web/apps/chunk/Index.svelte), which
 		// is what every other island links a note by.
 		assert_eq!(note_path("babab_dabab"), "/app/chunk/edit/babab_dabab");
+	}
+
+	/// **A cold start's tap is not a lost emit.** A tap that launched the app
+	/// lands before the webview has a listener, and Tauri does not replay an
+	/// event to a listener that was not registered yet — so the path is stored
+	/// as well as emitted and the page takes it once at load (`open_current`).
+	/// This is `deeplink`'s cold-start cell, one door over: a link queued before
+	/// `shell.js` runs is `deep_link_current`'s to take, and this is
+	/// `open_current`'s.
+	#[test]
+	fn a_path_opened_before_there_is_a_listener_is_kept_and_taken_once() {
+		// The store is the process's, so start from an empty one — no other
+		// cell in this binary opens a path, and this one owns it either way.
+		let _ = open_current();
+		// The tap lands before anything has said what opening means (the cold
+		// start's own order: `MainActivity.onCreate` → `Wake.open` → setup).
+		open("/app/chunk/edit/babab_dabab");
+		let (tx, rx) = std::sync::mpsc::channel();
+		opens_with(Arc::new(move |opened| {
+			tx.send(opened.path.clone()).ok();
+		}));
+		assert_eq!(
+			rx.recv().unwrap(),
+			"/app/chunk/edit/babab_dabab",
+			"the waiting path goes out the moment there is an opener"
+		);
+		// …and the store still holds it: that emit went to a listener that is
+		// not up yet, and this read is the one that reaches the page.
+		let taken = open_current().expect("the cold start's path waits for the shell");
+		assert_eq!(taken.path, "/app/chunk/edit/babab_dabab");
+		assert!(taken.seq > 0, "a tap is stamped");
+		assert!(
+			open_current().is_none(),
+			"taken means taken — a reload re-opens nothing"
+		);
+		// A second tap carries a newer stamp, never the first one twice: that
+		// is the number `bridge.js` compares, so a warm emit and the queued
+		// read of the same tap apply once between them.
+		open("/app/tavla?c=babab_dabab");
+		assert_eq!(open_current().unwrap().seq, taken.seq + 1);
 	}
 
 	#[test]
@@ -2238,7 +2317,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2298,7 +2377,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2322,7 +2401,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2551,7 +2630,10 @@ mod tests {
 	/// A room whose box holds the member's own read mark (`Summary::seen`): the
 	/// item a tail fetch asks past ([`tail_ask`]).
 	fn chat_marked(id: &str, title: &str, who: &str, people: &[&str], seen: &str) -> Item {
-		chat_item(&chat_row_named(id, title, who, people, true, Some(seen)), id)
+		chat_item(
+			&chat_row_named(id, title, who, people, true, Some(seen)),
+			id,
+		)
 	}
 
 	/// A sidebar as the box answers it: these rooms, each unread at
@@ -2614,7 +2696,10 @@ mod tests {
 	/// `id` back across the door, and this is the one inverse of [`chat_id`].
 	#[test]
 	fn a_bubbles_own_id_names_the_room_or_nothing() {
-		assert_eq!(chat_room_of_bubble("talebox-chat-babab_dabab"), Some("babab_dabab"));
+		assert_eq!(
+			chat_room_of_bubble("talebox-chat-babab_dabab"),
+			Some("babab_dabab")
+		);
 		// Every other row's id is under the same name and is not a room.
 		assert_eq!(chat_room_of_bubble("talebox-shared"), None);
 		assert_eq!(chat_room_of_bubble("talebox-chats-summary"), None);
@@ -2693,7 +2778,11 @@ mod tests {
 			Some("milo"),
 			"the bubble is still headed by the person the row is"
 		);
-		assert_eq!(wrote.body.as_deref(), Some(LINE), "the newest line still shows");
+		assert_eq!(
+			wrote.body.as_deref(),
+			Some(LINE),
+			"the newest line still shows"
+		);
 
 		// The box's own last word in that pair: no room clause either.
 		let finished = chat_notice(&chat("c", "milo", "Lyra", &["me", "milo"]));
@@ -2732,7 +2821,10 @@ mod tests {
 		// The row still says its title was a name: the two facts are apart.
 		assert!(chat("c", "milo", "milo", &["me", "milo"]).named);
 		assert!(!chat("c", "the kitchen", "anna", &["me", "anna", "bo"]).pair);
-		assert!(!chat("c", "Groceries", "anna", &["me"]).pair, "the box's own thread");
+		assert!(
+			!chat("c", "Groceries", "anna", &["me"]).pair,
+			"the box's own thread"
+		);
 	}
 
 	#[test]
@@ -2751,7 +2843,10 @@ mod tests {
 	fn a_room_with_no_name_of_its_own_is_still_a_place() {
 		// "New chat" is the box's placeholder (`conversation::view::title`): in
 		// a sentence it says nothing, and the room is named generically instead.
-		assert_eq!(chat_unnamed("c", "New chat", "anna", &["me"]).what, "a chat");
+		assert_eq!(
+			chat_unnamed("c", "New chat", "anna", &["me"]).what,
+			"a chat"
+		);
 		assert_eq!(chat_unnamed("c", "", "anna", &["me"]).what, "a chat");
 		assert_eq!(chat("c", "Groceries", "anna", &["me"]).what, "Groceries");
 	}
@@ -2839,10 +2934,8 @@ mod tests {
 			 "members":["me","anna"]}
 		]"#;
 		// Groceries is known at an older stamp; the kitchen at the current one.
-		let announced = HashMap::from([
-			("babab_dabab".to_owned(), 2),
-			("dabab_babab".to_owned(), 2),
-		]);
+		let announced =
+			HashMap::from([("babab_dabab".to_owned(), 2), ("dabab_babab".to_owned(), 2)]);
 		let risen = turned_unread(&announced, now);
 		assert_eq!(risen.len(), 1, "one room moved on, and only one");
 		assert_eq!(risen[0].key, "babab_dabab:3", "the key is the stamp");
@@ -2856,10 +2949,8 @@ mod tests {
 		assert_eq!(fresh.len(), 2);
 		assert!(fresh.iter().all(|item| item.alert));
 		// Announced at the exact stamps: nothing at all.
-		let current = HashMap::from([
-			("babab_dabab".to_owned(), 3),
-			("dabab_babab".to_owned(), 2),
-		]);
+		let current =
+			HashMap::from([("babab_dabab".to_owned(), 3), ("dabab_babab".to_owned(), 2)]);
 		assert!(turned_unread(&current, now).is_empty());
 	}
 
@@ -2973,10 +3064,7 @@ mod tests {
 		// The newest stamp is the watermark, and another row's key is not a room.
 		assert_eq!(
 			told.chat_watermarks(),
-			HashMap::from([
-				("babab_dabab".to_owned(), 5),
-				("dabab_babab".to_owned(), 2),
-			])
+			HashMap::from([("babab_dabab".to_owned(), 5), ("dabab_babab".to_owned(), 2),])
 		);
 		assert!(told.forget_room("babab_dabab"));
 		assert!(!told.forget_room("babab_dabab"));
@@ -3003,7 +3091,10 @@ mod tests {
 		assert!(told.mark("chats:c:5"));
 		told.save();
 		let again = Told::open(Some(path.clone()));
-		assert_eq!(again.chat_watermarks(), HashMap::from([("c".to_owned(), 5)]));
+		assert_eq!(
+			again.chat_watermarks(),
+			HashMap::from([("c".to_owned(), 5)])
+		);
 		assert_eq!(chat_id("c"), "talebox-chat-c");
 		std::fs::remove_file(&path).ok();
 	}
@@ -3088,7 +3179,10 @@ mod tests {
 		assert!(mark.is_some(), "a name wears its own mark");
 		// A picture still outranks it.
 		let photo = Some("/blobs/face.bin".to_owned());
-		assert_eq!(worn_by(photo.clone(), crate::marks::of("anna")), (photo, None));
+		assert_eq!(
+			worn_by(photo.clone(), crate::marks::of("anna")),
+			(photo, None)
+		);
 		// …and nobody speaking is the one line with no mark at all.
 		assert_eq!(worn_by(None, crate::marks::of("")), (None, None));
 	}
@@ -3238,6 +3332,31 @@ mod tests {
 		assert!(tail_lines(r#"{"messages":[{"name":"x","content":" "}]}"#).is_empty());
 	}
 
+	/// **A bubble's line is the box's preview, not the markdown it drew.** An
+	/// answer that said `**bold**` reaches the shade as `bold`: [`tail_lines`]
+	/// reads `ViewMessage::preview` (`view::readable_markdown`'s one line), and
+	/// the raw `content` — what the web renders as markdown — is only the
+	/// fallback for a box too old to carry a preview.
+	#[test]
+	fn a_tail_line_reads_the_boxes_preview_not_the_markdown() {
+		let transcript = serde_json::json!({
+			"messages": [
+				{"name": "Lyra", "content": "**bold** and `code`", "preview": "bold and code", "at": 1},
+				{"name": "Lyra", "content": "# a heading", "at": 2},
+			]
+		})
+		.to_string();
+		let tail = tail_lines(&transcript);
+		assert_eq!(
+			tail[0].text, "bold and code",
+			"the box's own words, not the markers that drew them"
+		);
+		assert_eq!(
+			tail[1].text, "# a heading",
+			"with no preview the raw content stands, so an old box loses nothing"
+		);
+	}
+
 	/// **A room with a read mark asks only for what is new** (`notify::tails`,
 	/// `notify::tail_ask`): the fetch carries the member's own watermark as
 	/// `since`, so the box answers the displayed messages after it and never the
@@ -3310,7 +3429,11 @@ mod tests {
 		.to_string();
 		tail_of(&mut item, &answer);
 		assert_eq!(
-			item.tail.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+			item
+				.tail
+				.iter()
+				.map(|b| b.text.as_str())
+				.collect::<Vec<_>>(),
 			["did you get the milk?", "got it"],
 			"only the new lines, oldest first"
 		);
@@ -3322,8 +3445,14 @@ mod tests {
 		// Nothing new after the mark: the tail empties, and the bubble is its one
 		// sentence with no node to mark or reply to.
 		let mut quiet = chat("c", "Groceries", "anna", &["me", "anna"]);
-		tail_of(&mut quiet, &serde_json::json!({ "messages": [] }).to_string());
-		assert!(quiet.tail.is_empty(), "the seeded preview is gone, not kept");
+		tail_of(
+			&mut quiet,
+			&serde_json::json!({ "messages": [] }).to_string(),
+		);
+		assert!(
+			quiet.tail.is_empty(),
+			"the seeded preview is gone, not kept"
+		);
 		let notice = chat_notice(&quiet);
 		assert_eq!(notice.node, None, "nothing drawn, nothing to mark");
 		assert_eq!(notice.body, None, "the sentence stands alone");
@@ -3453,7 +3582,11 @@ mod tests {
 		// The room's bubble names it; its header behind does not.
 		let rooms = compose(Kind::Chats, &[chat("c", "Groceries", "anna", &["me"])]);
 		assert_eq!(rooms[0].record()["node"], NODE);
-		assert_eq!(rooms[1].record()["node"], Value::Null, "a header is no room");
+		assert_eq!(
+			rooms[1].record()["node"],
+			Value::Null,
+			"a header is no room"
+		);
 		assert_eq!(Notice::clearing("c").record()["node"], Value::Null);
 		assert_eq!(Notice::clearing_summary().record()["node"], Value::Null);
 		// A face belongs to a room's speaker, so it appears where the node does
@@ -3533,10 +3666,7 @@ mod tests {
 		let tail = vec![said("anna"), said("milo"), said("anna"), said("rubend")];
 		assert_eq!(
 			speakers(&tail, &photos),
-			vec![
-				face("anna", "kajad_dokot"),
-				face("rubend", "pifav_dodoh")
-			],
+			vec![face("anna", "kajad_dokot"), face("rubend", "pifav_dodoh")],
 			"one entry per person, in first-speech order"
 		);
 		// A line that names no speaker is nobody's face, and no roster at all
@@ -3574,9 +3704,7 @@ mod tests {
 		assert!(risen.is_empty(), "no voice, no rise");
 		assert!(gone.is_empty(), "no voice, nothing consumed");
 		assert_eq!(
-			quiet
-				.chat_look(&sidebar(&[("babab_dabab", false)]))
-				.read,
+			quiet.chat_look(&sidebar(&[("babab_dabab", false)])).read,
 			vec!["babab_dabab".to_owned()],
 			"the watermark stands, so the next wake still withdraws the room"
 		);

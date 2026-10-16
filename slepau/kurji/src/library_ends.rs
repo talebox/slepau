@@ -39,9 +39,11 @@ use lazy_static::lazy_static;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::db::{meta::BlobHash, probe::SourceKind};
-use crate::derive::pass::{self, PassEnv};
-use crate::serve::AppState;
+use crate::{
+	db::{meta::BlobHash, probe::SourceKind},
+	derive::pass::{self, PassEnv},
+	serve::AppState,
+};
 
 /// `POST /derive` — **ask for a derivation now**, and be answered `202`.
 ///

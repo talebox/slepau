@@ -21,13 +21,20 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { autoscroll, hold_place, park_shift, resume_place, SETTLE_MS } from "./lib/autoscroll.js"
+import { autoscroll, hold_place, in_keyboard, keep_tail, KEYBOARD, mark_keyboard, park_shift, resume_place, SETTLE_MS } from "./lib/autoscroll.js"
 import { LIT_MS } from "./lib/jump.js"
 
 // ── the frames, and the observers, as counters the test drives ─────────────
 let next_id = 0
 let pending = new Map()
 let observers = []
+/** The ResizeObserver callbacks — the log's own box changing (the keyboard's
+ *  inset padding the activity), separate from the MutationObservers' growth. */
+let resizers = []
+/** The composer's own keyboard event, and the viewport's resize, both window
+ *  listeners the action registers — captured so a cell can fire them. */
+let keyboard_listeners = []
+let viewport_listeners = []
 
 globalThis.requestAnimationFrame = (fn) => {
 	const id = ++next_id
@@ -35,6 +42,20 @@ globalThis.requestAnimationFrame = (fn) => {
 	return id
 }
 globalThis.cancelAnimationFrame = (id) => pending.delete(id)
+globalThis.addEventListener = (type, fn) => {
+	if (type === KEYBOARD) keyboard_listeners.push(fn)
+}
+globalThis.removeEventListener = (type, fn) => {
+	if (type === KEYBOARD) keyboard_listeners = keyboard_listeners.filter((f) => f !== fn)
+}
+globalThis.visualViewport = {
+	addEventListener: (type, fn) => {
+		if (type === "resize") viewport_listeners.push(fn)
+	},
+	removeEventListener: (type, fn) => {
+		viewport_listeners = viewport_listeners.filter((f) => f !== fn)
+	},
+}
 globalThis.MutationObserver = class {
 	constructor(cb) {
 		this.cb = cb
@@ -46,6 +67,7 @@ globalThis.MutationObserver = class {
 globalThis.ResizeObserver = class {
 	constructor(cb) {
 		this.cb = cb
+		resizers.push(this)
 	}
 	observe() {}
 	disconnect() {}
@@ -69,6 +91,9 @@ const frame = () => {
 function log({ height = 400, content = 0, busy = false, id = "milo", parked = false } = {}) {
 	pending.clear()
 	observers = []
+	resizers = []
+	keyboard_listeners = []
+	viewport_listeners = []
 	const listeners = new Map()
 	/** The drawn rows, by key: what `hold_place` and `resume_place` query. */
 	const rows = new Map()
@@ -113,6 +138,15 @@ function log({ height = 400, content = 0, busy = false, id = "milo", parked = fa
 		movedTo(top) {
 			node.scrollTop = top
 			listeners.get("scroll")()
+		},
+		/** The composer's field taking or losing focus: the keyboard opening or
+		 *  closing (`Composer.svelte`'s own window event). */
+		keyboard() {
+			for (const fn of keyboard_listeners) fn()
+		},
+		/** The viewport itself resizing — the IME inset settling, a rotation. */
+		viewport() {
+			for (const fn of viewport_listeners) fn()
 		},
 	}
 }
@@ -300,4 +334,58 @@ test("a jump's own beat is not a hand, and the beat is only a span", () => {
 	milo.node.dataset.jump = String(Date.now() - 1)
 	milo.movedTo(milo.tail() - 5)
 	assert.equal(armed(), 1, "past it the log is the log: the tail is followed as it always was")
+})
+
+// ── the keyboard: layout, not a hand ──────────────────────────────────────
+
+test("the keyboard's beat is an instant, jumping's own shape", () => {
+	const node = { dataset: {} }
+	mark_keyboard(node, 100, 1000)
+	assert.equal(in_keyboard(node, 1050), true, "inside the span")
+	assert.equal(in_keyboard(node, 1100), false, "a past instant is not a keyboard")
+	assert.equal(in_keyboard({}, 1), false, "no dataset, no keyboard — a stub never throws")
+})
+
+test("keep the tail across a keyboard's own layout change, and only for the pinned", () => {
+	// The reader was pinned at the tail *before* the change: keep them there,
+	// however far the keyboard's inset moved it. The IME pads the activity by its
+	// own height, so the distance *is* the keyboard — which is exactly the number
+	// the near-the-bottom net reads as "scrolled away" (the coin flip).
+	assert.equal(keep_tail({ stick: true, distance: 300 }), true, "a pinned reader survives the IME inset")
+	assert.equal(keep_tail({ stick: true, distance: 5000, after: false }), true)
+	// A reader who was reading history is not dragged to the tail.
+	assert.equal(keep_tail({ stick: false, distance: 300, after: true }), false, "mid-history stays put")
+	// …unless the change barely moved the tail and landed inside the window.
+	assert.equal(keep_tail({ stick: false, distance: 10, after: true }), true)
+	assert.equal(keep_tail({ stick: false, distance: 10, after: false }), false, "outside the window, nothing moves")
+	assert.equal(keep_tail({}), false)
+})
+
+test("the soft keyboard shrinks the log, and a parked reader stays at its tail", () => {
+	const milo = log()
+	milo.grow(5000) // the chat opens at its tail, pinned
+	// The keyboard opens: the activity is padded by the IME inset, so the log's
+	// own box shrinks — a layout change, and then the browser's own
+	// bring-the-field-into-view.
+	milo.node.clientHeight -= 300
+	milo.keyboard() // the composer's focus event
+	assert.equal(milo.node.scrollTop, milo.tail(), "the tail, re-pinned across the shrink")
+	// The browser's own scroll arrives inside the keyboard's window, so it is not
+	// a hand — a re-layout re-pins a reader who is still pinned, where a hand
+	// would have dropped `stick` and left them 260px from the tail.
+	milo.movedTo(milo.tail() - 260)
+	assert.equal(milo.node.scrollTop, milo.tail() - 260, "the browser moved the log")
+	milo.viewport() // the inset settles
+	assert.equal(milo.node.scrollTop, milo.tail(), "back at the tail — the scroll was no hand")
+})
+
+test("a keyboard change does not drag a reader out of the history", () => {
+	const milo = log()
+	milo.grow(5000)
+	milo.hand("wheel")
+	milo.movedTo(1000) // reading the history
+	milo.node.clientHeight -= 300
+	milo.keyboard()
+	milo.viewport()
+	assert.equal(milo.node.scrollTop, 1000, "their place, not the tail")
 })

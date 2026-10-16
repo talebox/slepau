@@ -1,6 +1,7 @@
 <script>
 	/**
-	 * Audio — the room that speaks text through the Breeze TTS stage.
+	 * Audio — the room that speaks text through the Breeze TTS stage, sings a
+	 * song, and holds a whole voice conversation open.
 	 *
 	 * **The room, not the machinery.** This file is the layout and the state
 	 * wiring: the two columns, the header, the tabs, the state the pieces
@@ -59,11 +60,16 @@
 	import Clone from "./Clone.svelte";
 	import Advanced from "./Advanced.svelte";
 	import Music from "./Music.svelte";
+	import Pipeline from "./Pipeline.svelte";
 
-	/** The room's two pages: the speech page it has always been, and the song
-	 *  page beside it. Speech is the default; the header's switch is the only
-	 *  way between them, and the choice is not in the URL. */
+	/** The room's three pages: the speech page it has always been, the song
+	 *  page beside it, and the voice-session page that keeps one connection
+	 *  open. Speech is the default; the header's switch is the only way between
+	 *  them, and the choice is not in the URL. */
 	let mode = "speech";
+	/** What the voice-session page says it is — a live session, or none —
+	 *  bound up so the bar carries it (`Pipeline.svelte` sets it). */
+	let pipeline_note = "";
 
 	let base = DEFAULT_BASE;
 	/** The origin's own name for what the room says first, and the voice it
@@ -415,8 +421,8 @@
 			<a class="back" href="/play" title="back to the playground">← Play</a>
 			<h1>Audio</h1>
 		</div>
-		<!-- The room's two pages as one deliberate pair, centred in the bar:
-		     a segmented control, not two stray buttons. -->
+		<!-- The room's three pages as one deliberate control, centred in the bar:
+		     a segmented control, not three stray buttons. -->
 		<div class="modes" role="tablist" aria-label="mode" data-play="mode">
 			<button
 				role="tab"
@@ -434,8 +440,21 @@
 				title="a song — the music page"
 				on:click={() => (mode = "music")}>Music</button
 			>
+			<button
+				role="tab"
+				data-mode="pipeline"
+				aria-selected={mode === "pipeline"}
+				class:on={mode === "pipeline"}
+				title="a conversation — the voice-session page"
+				on:click={() => (mode = "pipeline")}>Pipeline</button
+			>
 		</div>
 		<div class="tail">
+			{#if mode === "pipeline" && pipeline_note}
+				<span class="from quiet" data-play="session" title="the voice session this page holds open">
+					{pipeline_note}
+				</span>
+			{/if}
 			<span
 				class="from quiet"
 				class:bad={!!roster_note}
@@ -462,6 +481,8 @@
 
 	{#if mode === "music"}
 		<Music {base} />
+	{:else if mode === "pipeline"}
+		<Pipeline {base} bind:note={pipeline_note} />
 	{:else}
 	<main>
 		<section class="say">

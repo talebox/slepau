@@ -88,7 +88,11 @@ pub fn mark_of(name: &str) -> u8 { (fnv1a(name) & 3) as u8 }
 pub fn hue_of(name: &str) -> u16 {
 	let m = (fnv1a(name) >> 2) % u32::from(FREE_HUES);
 	let m = m as u16;
-	if m < FREE_LOW { m } else { m + (360 - FREE_HUES) }
+	if m < FREE_LOW {
+		m
+	} else {
+		m + (360 - FREE_HUES)
+	}
 }
 
 /// **The box's own hue** — her mark's: the same hash laid inside 240–300
@@ -132,9 +136,11 @@ pub fn rgb_of(hue: u16) -> [u8; 3] {
 	];
 	// XYZ → linear sRGB.
 	let linear = [
-		3.240_969_941_904_522_6 * xyz[0] - 1.537_383_177_570_094 * xyz[1]
+		3.240_969_941_904_522_6 * xyz[0]
+			- 1.537_383_177_570_094 * xyz[1]
 			- 0.498_610_760_293_003_4 * xyz[2],
-		-0.969_243_636_280_879_6 * xyz[0] + 1.875_967_501_507_720_2 * xyz[1]
+		-0.969_243_636_280_879_6 * xyz[0]
+			+ 1.875_967_501_507_720_2 * xyz[1]
 			+ 0.041_555_057_407_175_59 * xyz[2],
 		0.055_630_079_696_993_66 * xyz[0] - 0.203_976_958_888_976_52 * xyz[1]
 			+ 1.056_971_514_242_878_6 * xyz[2],
@@ -244,12 +250,27 @@ mod tests {
 		// The same wheel, applied to each hash, for the pair the pin rests on.
 		let wheel = |h: u32| {
 			let m = (h >> 2) % u32::from(FREE_HUES);
-			if (m as u16) < FREE_LOW { m as u16 } else { m as u16 + (360 - FREE_HUES) }
+			if (m as u16) < FREE_LOW {
+				m as u16
+			} else {
+				m as u16 + (360 - FREE_HUES)
+			}
 		};
 		// The web's UTF-16 hash gives (3, 75); a byte-walking one gives (0, 188).
-		assert_eq!((mark_of(name), hue_of(name)), (3, 75), "the web's UTF-16 pair");
-		assert_eq!(((utf8 & 3) as u8, wheel(utf8)), (0, 188), "the byte-walking pair");
-		assert_ne!((mark_of(name), hue_of(name)), ((utf8 & 3) as u8, wheel(utf8)));
+		assert_eq!(
+			(mark_of(name), hue_of(name)),
+			(3, 75),
+			"the web's UTF-16 pair"
+		);
+		assert_eq!(
+			((utf8 & 3) as u8, wheel(utf8)),
+			(0, 188),
+			"the byte-walking pair"
+		);
+		assert_ne!(
+			(mark_of(name), hue_of(name)),
+			((utf8 & 3) as u8, wheel(utf8))
+		);
 	}
 
 	/// **Every name that names somebody gets a mark; nobody's keeps none.**

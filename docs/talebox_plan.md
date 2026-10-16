@@ -254,10 +254,11 @@ carrying four message types — four protocols' worth:
 | `Doc` | new placement doc, pushed on signing | polling; fencing latency → ~instant |
 | `Beacon` | epoch + build + liveness + scrub stats | peer-down detection, status, update waves |
 | `Head` | dataset head updates | snapshot-shipping transport |
-| `Ping` | cross-node `ResourceMessage` fanout | a broker |
+| `Ping` | cross-node `ResourceMessage` fanout (`users`, `close_for_users`, `wake`) | a broker |
 
 Pings are **terminal** (hop count 1) and loss-tolerant; flips reuse `close_for_users` to
-drop client sockets, and blobs stay off the wire, pulled over HTTP with 307 semantics.
+drop client sockets, a turn in flight sets `wake` to keep the far box's pusher quiet,
+and blobs stay off the wire, pulled over HTTP with 307 semantics.
 Observability rides the cheapest data class: a `fed/*` vreji record per sync, fence and
 scrub, read by `talebox status`, and shipping **with the first replica**, not last. Under
 replication: `docs/family.md`.

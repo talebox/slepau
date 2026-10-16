@@ -61,6 +61,17 @@
  * scroll back with no hand in it is the one thing the tail's own rules would read
  * wrong. Inside that beat this action is as still as it is while parked.
  *
+ * **The soft keyboard is the same shape, and it is layout, not a hand.** A field
+ * taking focus pads the activity by the IME inset (`MainActivity.kt`,
+ * `adjustResize`), so the pane and the log shrink and the browser raises the log
+ * to bring the field into view — a scroll event with no reader in it. The log
+ * records whether the reader was pinned before the change and, on
+ * `visualViewport.resize` (and the composer's own focus/blur, `Composer.svelte`),
+ * re-pins them (`keep_tail`); while the keyboard's window is open (`mark_keyboard`,
+ * [`KEYBOARD_MS`]) a scroll of the log is as little a hand as a jump's landing.
+ * The old near-the-bottom net alone (`kick`'s 60px) is the wrong question here:
+ * after a ~300px keyboard the distance *is* the keyboard's height.
+ *
  * Usage: use:autoscroll={{ busy, id, parked }} — `busy` follows a turn, `id`
  * arrives in a chat, `parked` stands still on a window's address. `parked` is
  * false unless the log windows its read, so a log that does not is today's log.
@@ -72,6 +83,50 @@ import { jumping } from "./jump.js"
  *  for the images of a page to land, short enough that a chat is not still
  *  arranging itself under a reader who has started to read it. */
 export const SETTLE_MS = 600
+
+/** The window event the composer announces the keyboard on (`Composer.svelte`):
+ *  the draft's field took focus or let it go. It is a *layout* change — the
+ *  keyboard is opening or closing — and the log listens, then keeps the tail of
+ *  a reader who was pinned (`keep_tail`). */
+export const KEYBOARD = "tavla:keyboard"
+
+/** How long a keyboard change's own window lasts: long enough for the inset to
+ *  animate and the browser to bring the field into view, short enough that the
+ *  reader's next deliberate scroll is a hand again. */
+export const KEYBOARD_MS = 700
+
+/** How near the tail a viewport change still counts as "at" it, for a reader who
+ *  was *not* already pinned. The same 60px `kick`'s near-the-bottom test uses. */
+export const NEAR = 60
+
+/** Mark the log inside the keyboard's own beat, `jumping`'s shape (`lib/jump.js`):
+ *  from now until `ms` later a scroll of it is the browser's own layout, never a
+ *  hand. Total — a node with no `dataset` (a stub from a cell) is not one. */
+export function mark_keyboard(node, ms = KEYBOARD_MS, now = Date.now()) {
+	if (!node?.dataset) return
+	node.dataset.keyboard = String(now + ms)
+}
+
+/** Is this log inside the keyboard's beat? A value in the past is not one, so
+ *  the marker is an instant, not a flag, and never has to be cleared. Total. */
+export const in_keyboard = (node, now = Date.now()) => Number(node?.dataset?.keyboard || 0) > now
+
+/**
+ * **Keep the tail across a layout change** — the keyboard opening or closing, the
+ * field taking or losing focus, the viewport resizing. `stick` is whether the
+ * reader was pinned at the tail *before* the change; `distance` is how far the
+ * tail is *after* it; `after` is whether the log was already inside the
+ * keyboard's own window (`in_keyboard`) when the change arrived. A reader who was
+ * pinned is kept **however far the layout moved them** — the keyboard's inset *is*
+ * the distance, which is exactly why the near-the-bottom test alone (`kick`'s 60)
+ * reads them as having scrolled away. A reader who was not pinned is kept only
+ * when the change landed inside the window and barely moved the tail: the browser
+ * bringing the field into view is *their* viewport moving, not the tail.
+ */
+export function keep_tail({ stick = false, distance = Infinity, after = false } = {}) {
+	if (stick) return true
+	return !!after && distance < NEAR
+}
 
 /**
  * **The prepend's own arithmetic**, and pure: the `scrollTop` that keeps a row
@@ -211,13 +266,29 @@ export function autoscroll(node, state) {
 		if (!raf) raf = requestAnimationFrame(follow)
 	}
 
+	/** A layout change — the keyboard opening or closing, the viewport shrinking,
+	 *  the field taking focus. Never a hand: the browser's own scroll while it
+	 *  brings the field into view is marked (below), and a reader who was pinned
+	 *  keeps the tail, whatever the keyboard's inset did to the distance. */
+	const relayout = () => {
+		// Read the window *before* this change extends it: `after` says the change
+		// arrived inside the keyboard's own span (a resize following a focus), not
+		// that this call will open one.
+		const after = in_keyboard(node)
+		mark_keyboard(node)
+		const distance = node.scrollHeight - node.scrollTop - node.clientHeight
+		if (!keep_tail({ stick, distance, after })) return
+		stick = true
+		kick()
+	}
+
 	const on_scroll = () => {
-		// **Parked, or inside a jump's beat**: every scroll of this log is a
-		// programmatic one — a jump's landing, a page swap, an anchor restore, the
-		// prepend compensation (`hold_place`/`resume_place`) — and none of them is a
-		// hand. Reading one as a hand would answer the window's own address with the
-		// tail's rules.
-		if (parked || jumping(node)) return
+		// **Parked, inside a jump's beat, or inside the keyboard's own window**: the
+		// scroll is not a hand. The first two are programmatic by construction; the
+		// third is the browser's bring-the-field-into-view as the IME pads the
+		// activity (`MainActivity.kt`), which would otherwise drop `stick` while the
+		// tail is exactly where the reader left it.
+		if (parked || jumping(node) || in_keyboard(node)) return
 		// Our own writes land exactly on `auto_top`; a hand's do not. While the chat
 		// is still arriving there is nothing to read into a scroll event at all: the
 		// content's own movement (a clamp, a re-layout, an image landing) moves it
@@ -238,9 +309,17 @@ export function autoscroll(node, state) {
 	const observer = new MutationObserver(kick)
 	observer.observe(node, { childList: true, subtree: true, characterData: true })
 
-	// Viewport resize (mobile keyboard show/hide, orientation change) —
-	// if the reader was at the bottom, keep them there.
-	const resize_observer = new ResizeObserver(kick)
+	// The composer's field: focus and blur are the keyboard opening and closing,
+	// and the log answers them like any other layout change.
+	const on_keyboard_event = () => relayout()
+	globalThis.addEventListener?.(KEYBOARD, on_keyboard_event)
+	// And the viewport itself — the IME inset, an orientation change — which is
+	// the same layout change however the browser chose to report it.
+	const viewport = globalThis.visualViewport
+	viewport?.addEventListener("resize", relayout)
+	// The log's own box changing *is* a layout change: route it through the same
+	// rule, so a shrink the keyboard caused keeps a pinned reader at the tail.
+	const resize_observer = new ResizeObserver(relayout)
 	resize_observer.observe(node)
 
 	// The log is on screen with whatever it has, and it opens at its tail: the
@@ -305,6 +384,8 @@ export function autoscroll(node, state) {
 			if (settle_timer) clearTimeout(settle_timer)
 			observer.disconnect()
 			resize_observer.disconnect()
+			globalThis.removeEventListener?.(KEYBOARD, on_keyboard_event)
+			viewport?.removeEventListener("resize", relayout)
 			node.removeEventListener("scroll", on_scroll)
 			node.removeEventListener("load", kick, true)
 			node.removeEventListener("wheel", taken)

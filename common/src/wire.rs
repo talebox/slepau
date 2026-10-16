@@ -268,9 +268,12 @@ impl From<&ScrubResult> for ScrubSummary {
 /// Not [`ResourceMessage`] itself: that type's `id` is a process-local
 /// counter with no meaning on the far side, and re-using it would make two
 /// nodes' echo-suppression collide by accident. The fields that *do* travel
-/// are the ones a client reacts to — the resource, its scoping, and
+/// are the ones a client reacts to — the resource, its scoping,
 /// `close_for_users`, which an ownership flip uses verbatim to drop client
-/// sockets so apps reconnect to the new owner.
+/// sockets so apps reconnect to the new owner, and `wake`, which says whether
+/// the far box's pusher may ring a phone at all. (`author` and `caught_up` do
+/// **not** travel: a peer box resolves its own wake audience, and an addressed
+/// ping that reached it names everyone it carried.)
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Ping {
@@ -297,6 +300,18 @@ pub struct Ping {
 	pub users: Option<HashSet<String>>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub close_for_users: Option<HashSet<String>>,
+	/// **Whether this ping may arm a wake** (`ResourceMessage::wake`), sent
+	/// **only when it may not**: `None` — the field absent from the wire — means
+	/// "may wake", which is every ordinary ping and exactly what a peer on the
+	/// older build already assumes. A **turn in flight** sends `Some(false)`:
+	/// the members it names are told to refetch, and the far box's pusher rings
+	/// nobody (`conversation::save_conversation_quiet`,
+	/// `common::push::news`). The skip is load-bearing, not tidiness: an
+	/// ordinary ping's bytes are unchanged by this field, so a fleet
+	/// mid-upgrade sees the wire it saw yesterday and no behaviour moves until
+	/// both ends carry it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub wake: Option<bool>,
 }
 
 impl From<&ResourceMessage> for Ping {
@@ -310,6 +325,10 @@ impl From<&ResourceMessage> for Ping {
 			message: m.message.clone(),
 			users: m.users.clone(),
 			close_for_users: m.close_for_users.clone(),
+			// Sent **only** when the wake is suppressed: `None` is "may wake",
+			// today's shape, so an ordinary ping's bytes never move
+			// (`common/src/wire/tests.rs::a_suppressed_wake_crosses_and_an_ordinary_ping_pays_no_bytes`).
+			wake: (!m.wake).then_some(false),
 		}
 	}
 }
@@ -335,6 +354,9 @@ impl From<Ping> for ResourceMessage {
 			close_for_users: p.close_for_users,
 			message: p.message,
 			hops: p.hops.saturating_add(1),
+			// Absent means "may wake" — the shape every peer sent before this
+			// field existed, and every ordinary ping still sends.
+			wake: p.wake.unwrap_or(true),
 			..Default::default()
 		}
 	}

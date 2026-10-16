@@ -47,7 +47,7 @@ use crate::{
 		spine::Writer,
 		view::{
 			Part, Pending, ToolView, ViewMessage, ViewRole, assistant_name, has_words,
-			speaker_name,
+			preview_now, speaker_name,
 		},
 	},
 	socket,
@@ -231,6 +231,8 @@ impl Turn {
 					// The display name is read at every fetch ([`Turn::pending`]).
 					name: String::new(),
 					content: String::new(),
+					// Read from the words said so far at every fetch ([`Turn::pending`]).
+					preview: String::new(),
 					node,
 					// When the answer started. The finishing save dates the
 					// message by the node it settles on, the way the key is
@@ -260,10 +262,13 @@ impl Turn {
 	///
 	/// The display name is read **now** rather than when the turn started, the
 	/// way the `user` view reads the model's name: a super who renames it from
-	/// a phone is heard by the next fetch.
+	/// a phone is heard by the next fetch. So is the **preview** — the same one
+	/// line a settled message carries ([`ViewMessage::preview`]), from the words
+	/// said so far, so a device never shows a stale one.
 	pub fn pending(&self) -> Pending {
 		let mut msg = self.pending.mlock().msg.clone();
 		msg.name = speaker_name(Role::Assistant, &msg.author);
+		msg.preview = preview_now(&msg.content);
 		msg
 	}
 
@@ -756,6 +761,10 @@ mod tests {
 		turn.delta(&json!({}), Some("Found it"), None);
 		let p = turn.pending();
 		assert_eq!(p.content, "Let me look. \n\nFound it");
+		assert_eq!(
+			p.preview, "Let me look. Found it",
+			"and the pending carries the same one line a settled message does"
+		);
 		assert_eq!(p.parts.len(), 4, "text after tools starts a new part");
 		match &p.parts[2] {
 			Part::Tools { tools } => {

@@ -239,3 +239,25 @@ test("a phone with no scanner is refused in a sentence, not a dead button", asyn
 	assert.equal(error_box.textContent, reason, "the refusal is shown verbatim")
 	assert.equal(error_box.hidden, false)
 })
+
+test("a remembered room opens tavla's list, never the chat again", () => {
+	// `open_notes` lands where the member left off (`talebox:last_path`), and a
+	// notification's tap stores a chat's URL. But **back means back** lands on
+	// the conversation list: if the WebView's Back ever runs past tavla onto this
+	// page, re-opening the stored `?c=` would drop the member back into the very
+	// chat they just left. The path is honoured; its room is dropped.
+	globalThis.location.href = "http://localhost/"
+	globalThis.localStorage.getItem = () => "/app/tavla?c=babab_dabab"
+	click("open-notes")
+	assert.equal(globalThis.location.href, "/app/tavla", "the room's query is dropped")
+	// A shell path with no room is left exactly as it was — query and all.
+	globalThis.location.href = "http://localhost/"
+	globalThis.localStorage.getItem = () => "/app/chunk/notes?q=1#top"
+	click("open-notes")
+	assert.equal(globalThis.location.href, "/app/chunk/notes?q=1#top", "no room, nothing dropped")
+	// Nothing remembered (or off the shell) is home.
+	globalThis.location.href = "http://localhost/"
+	globalThis.localStorage.getItem = () => null
+	click("open-notes")
+	assert.equal(globalThis.location.href, "/app", "home")
+})

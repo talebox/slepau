@@ -321,7 +321,9 @@ impl Spine {
 	/// This box's log, as union names.
 	pub fn held(&self) -> Vec<client::union::Held> { self.0.held() }
 
-	pub fn cargo(&self, want: &[client::union::Held]) -> Vec<Fact<Stamped>> { self.0.cargo(want) }
+	pub fn cargo(&self, want: &[client::union::Held]) -> Vec<Fact<Stamped>> {
+		self.0.cargo(want)
+	}
 
 	pub fn has_fact(&self, author: &str, op: &str) -> bool { self.0.has_fact(author, op) }
 

@@ -698,7 +698,10 @@ pub async fn drain_deletes<R: Runtime>(app: tauri::AppHandle<R>) {
 /// `Notices.kt` carrying the text across the door can never compose.
 pub fn reply_request(room: &str, text: &str, client_id: &str) -> (String, Vec<u8>) {
 	let body = serde_json::json!({ "text": text, "client_id": client_id }).to_string();
-	(format!("/tavla/conversations/{room}/messages"), body.into_bytes())
+	(
+		format!("/tavla/conversations/{room}/messages"),
+		body.into_bytes(),
+	)
 }
 
 /// What the box's answer to a queued reply means for the outbox.
@@ -754,7 +757,10 @@ pub async fn post_reply(shell: &Arc<Shell>, out: &Outgoing) -> (Verdict, String)
 				// and a write that did not land must not vanish with no witness. The
 				// entry stays, and the reason is theirs to hear (`wake::reply`).
 				warn!("{} refused a reply to {}.", reply.status, out.room);
-				(Verdict::Rejected, format!("the box answered {}", reply.status))
+				(
+					Verdict::Rejected,
+					format!("the box answered {}", reply.status),
+				)
 			},
 		},
 		Err(why) => (Verdict::Retry, why),

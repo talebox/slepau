@@ -167,9 +167,7 @@ pub fn head(text: &str) -> String { text.chars().take(TEXT_MAX).collect() }
 
 /// How many spans a recording of `secs` takes when a person asks for the
 /// whole of it. Always at least one.
-pub fn span_count(secs: f32) -> u32 {
-	((secs / SPAN_SECS as f32).ceil() as u32).max(1)
-}
+pub fn span_count(secs: f32) -> u32 { ((secs / SPAN_SECS as f32).ceil() as u32).max(1) }
 
 /// Where span `i` starts, in seconds from the recording's top.
 pub fn span_offset(i: u32) -> u32 { i * SPAN_SECS }
@@ -292,7 +290,11 @@ fn parse_time(s: &str) -> Option<u64> {
 	};
 	let parts: Vec<&str> = hms.split(':').collect();
 	let (h, m, sec) = match parts.as_slice() {
-		[h, m, s] => (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?, s.parse::<u64>().ok()?),
+		[h, m, s] => (
+			h.parse::<u64>().ok()?,
+			m.parse::<u64>().ok()?,
+			s.parse::<u64>().ok()?,
+		),
 		[m, s] => (0, m.parse::<u64>().ok()?, s.parse::<u64>().ok()?),
 		[s] => (0, 0, s.parse::<u64>().ok()?),
 		_ => return None,
@@ -339,9 +341,7 @@ pub fn text_of(cues: &[Cue]) -> String {
 
 /// Whitespace (and the newlines a transcriber sprinkles) collapsed to one
 /// line, trimmed.
-fn collapse(s: &str) -> String {
-	s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
+fn collapse(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 /// `[BLANK_AUDIO]`, `(music)`, `[ Silence ]` — a transcriber's way of
 /// saying nothing was said, in brackets, and nothing outside them.

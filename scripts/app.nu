@@ -525,6 +525,10 @@ export def apk_path []: nothing -> string {
 # Type-check + fmt + unit tests of the shell, without a webview in sight.
 export def "app check" [] {
 	load_env_dev
+	# `src-tauri/icons/` is generated and gitignored (`optics render`), and
+	# `generate_context!` reads icons/icon.png before cargo can compile at all
+	# — so the lane renders it rather than skip the app on a clean worktree.
+	ensure_optics
 	# Every shell test in one pass: adding `deeplink.test.js` (the talebox://
 	# door) must not mean remembering to wire it here. Node's own --test
 	# expands the glob.

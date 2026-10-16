@@ -323,8 +323,10 @@ covers = [
 	"app/src-tauri/src/notify.rs:only_a_risen_count_is_news",
 	"app/src-tauri/src/notify.rs:the_told_set_survives_a_restart_and_stays_bounded",
 	"app/src-tauri/src/notify.rs:the_headless_record_keeps_its_shape",
+	"app/src-tauri/src/notify.rs:a_path_opened_before_there_is_a_listener_is_kept_and_taken_once",
 	"app/src/bridge.test.js",
 	"app/src/doorbell.test.js",
+	"app/src/open.test.js",
 	"app/src-tauri/src/wake.rs",
 	"app/src-tauri/src/wake.rs:an_address_is_remembered_and_can_be_taken_back",
 	"app/src-tauri/src/wake.rs:a_wake_up_address_is_the_two_words_auth_stores",
@@ -336,7 +338,7 @@ covers = [
 ]
 pending = [
 	"the 'restore drill due' row landed 2026-09-12: the bin writes `node_drill` after a drill, `pulse` reads its newest row, and the interval is a year. Its clock is tested in-process; what no lane drives is a real box coming up due with a registered phone (`<home>/push.json`) and taking the wake — a box that comes up due waits out the boot settling period, so the notify suite would wait ~15 minutes for it.",
-	"the Android half compiles here and is not yet proof: `app android --debug` (2026-10-05) writes an APK against the installed NDK, and the packaged manifest reads back with `aapt2` \u2014 the `Doorbell` service under the connector's `PUSH_EVENT` filter, `POST_NOTIFICATIONS` and `INTERNET` and nothing wider, both channel strings, and the `versionCode` `app android` writes from `app/Cargo.toml`. What *is* asserted is everything above that JNI door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, that the bubble a chat turn earns is actually shown by the OS channel, and that a tap on a cold start reaches the note rather than the app. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
+	"the Android half compiles here and is not yet proof: `app android --debug` (2026-10-05) writes an APK against the installed NDK, and the packaged manifest reads back with `aapt2` \u2014 the `Doorbell` service under the connector's `PUSH_EVENT` filter, `POST_NOTIFICATIONS` and `INTERNET` and nothing wider, both channel strings, and the `versionCode` `app android` writes from `app/Cargo.toml`. What *is* asserted is everything above that JNI door \u2014 the address store, the enrolment body's `push` and its `null` withdrawal, the budget a doorbell runs, and the JSON the door hands back. What is not: that a registration against a real distributor answers, that a wake with the app killed outlives the connector's ten-second lock, that the bubble a chat turn earns is actually shown by the OS channel, and that a tap on a cold start reaches the note rather than the app \u2014 the *queue* under that tap is now kept and taken once (`app/src-tauri/src/notify.rs:a_path_opened_before_there_is_a_listener_is_kept_and_taken_once`, `app/src/open.test.js`), and the page it lands on is the phone's to show. Nor, on a download, that the file reads its real size rather than the 0 a SAF row is born with: the rescan `Media.kt` takes after the write is closed is unverified against a device. Needs Phase 9's device pass; the checklist is on `app/TO_FIX.md`.",
 	"iOS: UnifiedPush has no floor on that platform, so the phone half there is APNs or nothing. Named in the design and not built; nothing on the node changes when it is, because a registration already carries its `kind` uninterpreted.",
 ]
 

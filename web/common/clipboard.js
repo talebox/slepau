@@ -34,7 +34,10 @@
  *   owes them back (`apps/tavla/lib/attach.js::give_back`);
  * - **`words`** — they fit the screen's guard: they land as typed text. A
  *   screen that answers `words` must not `preventDefault` — the browser's own
- *   paste is the paste — and uploads nothing;
+ *   paste is the paste — and uploads nothing. **The person can make this the
+ *   answer whatever the words measure**, with the household chord
+ *   ([`as_contents_key`], `as_contents` in `decide`): a guard is a measure of
+ *   what a paste is, and the person is the one who knows;
  * - **`say`** — the rule can only refuse (a path paste with no shell to read
  *   it). The screen **says so once** (`NOTICE`), which is the honest half of a
  *   silent nothing.
@@ -78,20 +81,26 @@
  * **The household's base guard** — the owner's numbers, in one place
  * (2026-10-06): *for words/file dichotomy on csv (40 lines or 6 col or 5kB)
  * either one of those greater then its a file… we need to do something similar
- * for the rest.*
+ * for the rest.* The numbers were raised (2026-10-16), because the paste road
+ * hit them: *I'm actually pasting something I WANT to be in the contents and
+ * its not letting me paste AT ALL, its just uploading it and setting it as a
+ * link… increase that threshold substantially.* Five kilobytes is a page of
+ * prose — a source file, a transcript or an article is the note's contents,
+ * not something to attach.
  *
- * - **`lines` and `columns`**: more than 40 rows or more than 6 columns is a
- *   file — `40` and `6` fit, `41` and `7` do not.
- * - **`bytes`**: more than 5000 **decimal** bytes (5 kB, not 5 KiB) is a file
- *   — 5000 fits, 5001 does not.
+ * - **`lines` and `columns`**: more than 2000 rows or more than 6 columns is a
+ *   file — `2000` and `6` fit, `2001` and `7` do not.
+ * - **`bytes`**: more than 200 000 **decimal** bytes (200 kB, not 195 KiB) is a
+ *   file — 200 000 fits, 200 001 does not.
  * - A **line** is a `\n`; the last line without one still counts, so `"a"`,
  *   `"a\n"` and `"a\nb"` are one, one and two lines.
  *
  * Any one of the three over, and the thing is a file. An island hands
  * `refine()` only what it needs different, so every budget in this tree can be
- * read against this one.
+ * read against this one — and a number that annoys a person is a number to
+ * turn here, not a road to add.
  */
-export const GUARD = { lines: 40, columns: 6, bytes: 5000 };
+export const GUARD = { lines: 2000, columns: 6, bytes: 200000 };
 
 /**
  * One island's numbers, out of the base: `refine({ lines: 12 })` is the whole
@@ -168,21 +177,45 @@ export const NOTICE = {
 		"Those are words: this screen takes files. Drop them, or paste them in a note or a chat.",
 };
 
+/** **Ctrl (or ⌘) + Shift + V** — the person's own *as contents, please*. The
+ *  guard is a measure of what a paste *is*, and a measure is sometimes wrong;
+ *  this chord overrides it, and it is the chord a browser already uses for a
+ *  plain-text paste, so nothing is taken from anyone. **A `paste` event
+ *  carries no modifiers** — a `ClipboardEvent` is not a `KeyboardEvent` — so a
+ *  screen watches the keys a beat earlier and hands [`decide`] the answer as
+ *  `as_contents`: `keydown` is the press that matters, and any `keyup` clears
+ *  it (the paste fires between them). */
+export const as_contents_key = (ev) =>
+	ev?.type === "keydown" &&
+	!!(ev.ctrlKey || ev.metaKey) &&
+	!!ev.shiftKey &&
+	String(ev.key ?? "").toLowerCase() === "v";
+
 /**
  * **What this paste is, for this screen.** `clip` is
- * [`read_clipboard`]'s answer, `budget` this island's refinement, and
+ * [`read_clipboard`]'s answer, `budget` this island's refinement,
  * `can_read_paths` whether a shell's read-a-path door is here at all
- * (`stores/bridge.ts`'s `read_path`). `null` when there is nothing to do —
+ * (`stores/bridge.ts`'s `read_path`), and `as_contents` the person's own
+ * override ([`as_contents_key`]). `null` when there is nothing to do —
  * and then the screen must do nothing, not say something.
  */
-export function decide({ clip, budget = GUARD, can_read_paths = false } = {}) {
+export function decide({
+	clip,
+	budget = GUARD,
+	can_read_paths = false,
+	as_contents = false,
+} = {}) {
 	if (!clip) return null;
+	const text = String(clip.text ?? "");
+	// The person said so: **the words are contents**, whatever they measure. A
+	// clipboard with nothing to type — a screenshot, a file whose text the page
+	// cannot see — has no such answer and falls through to the legs below.
+	if (as_contents && text.trim()) return { action: "words", text };
 	if (clip.files?.length) return { action: "attach", files: clip.files, paths: [] };
 	if (clip.paths?.length)
 		return can_read_paths
 			? { action: "attach", files: [], paths: clip.paths }
 			: { action: "say", why: "paths_no_shell", paths: clip.paths };
-	const text = String(clip.text ?? "");
 	if (!text.trim()) return null;
 	return fits_text(text, budget)
 		? { action: "words", text }

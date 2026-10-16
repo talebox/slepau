@@ -292,6 +292,18 @@ pub struct Item {
 	/// only ever for a room that is actually rising ([`tails`]). Empty for
 	/// every other row and for a room whose tail was not worth a request.
 	pub tail: Vec<Bubble>,
+	/// **The member's own name** ([`member`]): who holds this phone, off the
+	/// claims this device cached for `/auth/user` (`crate::http::WHOAMI`). A
+	/// room's conversation is *theirs* — its `MessagingStyle` user person is the
+	/// owner, never the newest speaker ([`Notice::me`]). `None` for every other
+	/// row, and for a device whose session the box never named. A working field
+	/// like [`Item::since`]: never in the record.
+	pub me: Option<String>,
+	/// **The member's own picture on this device**, when their claims name one
+	/// ([`member`]): a local path like [`Bubble::face`], so the user person wears
+	/// a real face where we hold one ([`Notice::me_face`]). `None` for a member
+	/// with no photo — the phone then draws their mark.
+	pub me_face: Option<String>,
 }
 
 /// **One line a chat bubble shows** — a message in the room, as the record
@@ -301,6 +313,15 @@ pub struct Item {
 pub struct Bubble {
 	/// Who said it, in the view's own spelling (`ViewMessage::name`).
 	pub who: String,
+	/// **Is this the box's own line?** The core's own judgement, never a second
+	/// rule here: the transcript says so itself (`ViewMessage::role`,
+	/// `slepau/tavla/src/conversation/view.rs::ViewRole::Assistant` — what the
+	/// page draws her words with, `AssistantMessage.svelte`), and a row's own
+	/// seed says so through `Item::by_box` (a room's `members` tell the box from
+	/// a person). A working field like [`Bubble::media`]: never in the record,
+	/// whose `mark` carries the answer it picked ([`crate::marks::worn`],
+	/// [`Mark::Lyre`]).
+	pub by_box: bool,
 	/// The words the line shows: the message's own text, or the name of the
 	/// file it carried when it said nothing.
 	pub text: String,
@@ -323,12 +344,13 @@ pub struct Bubble {
 	/// like [`Bubble::image`]. `None` shows no picture, and the phone falls
 	/// back to its bundled default face (`Notices.kt::conversation`).
 	pub face: Option<String>,
-	/// **The mark that line's sender wears where there is no picture**: the
-	/// name's own, derived here ([`crate::marks::of`] — the shell's mirror of
-	/// `mark_of` and `hue_of` in `web/common/utils/identity.js`). The phone
-	/// punches the glyph out of a disc this colour (`Notices.kt::face`). `None`
-	/// — the bundled grey disc — only for a line that names nobody, and never
-	/// alongside a [`Bubble::face`]: a picture outranks a mark.
+	/// **The mark that line's sender wears where there is no picture**
+	/// ([`crate::marks::worn`]): the box's lyre where the core calls this line
+	/// hers, and otherwise the name's own disc ([`crate::marks::of`] — the
+	/// shell's mirror of `mark_of`/`hue_of` in `web/common/utils/identity.js`;
+	/// the phone draws both, `Notices.kt::face`). `None` — the bundled grey disc
+	/// — only for a line that names nobody, and never alongside a
+	/// [`Bubble::face`]: a picture outranks a mark.
 	pub mark: Option<Mark>,
 }
 
@@ -367,8 +389,11 @@ pub struct Notice {
 	/// `None` for a room that wears no name (its title is the first thing
 	/// said, which is not a name to show, §6) and for every other row.
 	pub room: Option<String>,
-	/// The speaker the bubble is "from" — the last message's name, for the
-	/// notification's person. `None` for every other row.
+	/// **The bubble's own speaker** — the newest line's name, the very speaker
+	/// [`Notice::face`]/[`Notice::mark`] are. It is **not** the
+	/// `MessagingStyle`'s user person: that is the phone's owner
+	/// ([`Notice::me`]), because Android draws a shade-typed reply as theirs.
+	/// `None` for every other row.
 	pub who: Option<String>,
 	/// **The bubble's own speaker's picture on this device** ([`Notice::who`]):
 	/// the newest tail line's `face`, and a local path like [`Bubble::face`].
@@ -378,9 +403,25 @@ pub struct Notice {
 	/// **The mark the bubble's own speaker wears where the wake found no
 	/// picture for them** ([`Bubble::mark`], [`crate::marks`]): the newest tail
 	/// line's, the very speaker [`Notice::face`] is — the owner's ruling is that
-	/// the header wears its mark too. `None` for every other row, and for a
-	/// speaker who names nobody or has a picture.
+	/// the notification's own face wears its speaker's. `None` for every other
+	/// row, and for a speaker who names nobody or has a picture.
 	pub mark: Option<Mark>,
+	/// **The member's own name** ([`Item::me`]): the `MessagingStyle`'s *user
+	/// person* — who holds the phone (`Notices.kt::conversation`), **never
+	/// [`Notice::who`]**, the bubble's own speaker. `None` for every row that is
+	/// not a room's, and for a device whose session the box never named; the
+	/// phone then falls back to the app's own name (androidx refuses an empty
+	/// one).
+	pub me: Option<String>,
+	/// **The member's own picture on this device** ([`Item::me_face`]), a local
+	/// path like [`Bubble::face`]: the user person wears a real face where the
+	/// session's own claims named one.
+	pub me_face: Option<String>,
+	/// **The member's own mark** where there is no picture: their own disc,
+	/// derived from their name like any person's ([`crate::marks::of`]) — never
+	/// [`Mark::Lyre`], which is the box's alone. The phone draws it for the user
+	/// person so every person in the style still wears a face.
+	pub me_mark: Option<Mark>,
 	/// **A group summary**, not a sentence of its own: the header a chat group
 	/// collapses to (`Notices.kt` `setGroupSummary`). Never a buzz.
 	pub summary: bool,
@@ -457,6 +498,9 @@ fn compose(kind: Kind, items: &[Item]) -> Vec<Notice> {
 		who: None,
 		face: None,
 		mark: None,
+		me: None,
+		me_face: None,
+		me_mark: None,
 		summary: false,
 		tail: Vec::new(),
 	}]
@@ -506,6 +550,9 @@ fn chat_summary(items: &[Item]) -> Notice {
 		who: None,
 		face: None,
 		mark: None,
+		me: None,
+		me_face: None,
+		me_mark: None,
 		summary: true,
 		tail: Vec::new(),
 	}
@@ -547,11 +594,19 @@ fn chat_notice(item: &Item) -> Notice {
 	let node = item.tail.last().and_then(|line| line.node.clone());
 	// **The bubble's own speaker's face**: the newest line's picture, which
 	// [`tails`] looked up from the family's roster. `None` — the phone's
-	// bundled default — for a room whose speaker has no picture.
+	// bundled default — for a room whose speaker has no picture. The phone draws
+	// it as the notification's own face (the shade's large icon), because the
+	// `MessagingStyle`'s user person is the *member's* now, not the speaker's.
 	let face = item.tail.last().and_then(|line| line.face.clone());
-	// …and **its mark**, from the same line: the header wears what its speaker
-	// wears, where the wake found no picture ([`tails`], [`crate::marks`]).
+	// …and **its mark**, from the same line: the notification's own face wears
+	// what its speaker wears where the wake found no picture — her lyre where
+	// the newest line is the box's ([`tails`], [`crate::marks::worn`]).
 	let mark = item.tail.last().and_then(|line| line.mark.clone());
+	// **The member's own mark** ([`Item::me`]): the user person — the phone's
+	// owner — is a person like any other, so they wear the disc their own name
+	// derives where the claims name no picture. Never [`Mark::Lyre`]: that is the
+	// box's alone.
+	let me_mark = item.me.as_deref().and_then(crate::marks::of);
 	Notice {
 		kind: Kind::Chats,
 		id: chat_id(chat_room(&item.key)),
@@ -571,6 +626,9 @@ fn chat_notice(item: &Item) -> Notice {
 		who: item.who.clone(),
 		face,
 		mark,
+		me: item.me.clone(),
+		me_face: item.me_face.clone(),
+		me_mark,
 		summary: false,
 		tail: item.tail.clone(),
 	}
@@ -618,6 +676,9 @@ impl Notice {
 			who: None,
 			face: None,
 			mark: None,
+			me: None,
+			me_face: None,
+			me_mark: None,
 			summary: false,
 			tail: Vec::new(),
 		}
@@ -640,6 +701,9 @@ impl Notice {
 			who: None,
 			face: None,
 			mark: None,
+			me: None,
+			me_face: None,
+			me_mark: None,
 			summary: true,
 			tail: Vec::new(),
 		}
@@ -665,6 +729,9 @@ impl Notice {
 			"who": self.who,
 			"face": self.face,
 			"mark": self.mark,
+			"me": self.me,
+			"me_face": self.me_face,
+			"me_mark": self.me_mark,
 			"summary": self.summary,
 			"tail": self
 				.tail
@@ -1356,6 +1423,8 @@ pub fn shared_from(id: &str, view: &str, me: Option<&str>) -> Option<Item> {
 		alert: true,
 		since: None,
 		tail: Vec::new(),
+		me: None,
+		me_face: None,
 	})
 }
 
@@ -1446,6 +1515,8 @@ pub fn risen(
 				alert: true,
 				since: None,
 				tail: Vec::new(),
+				me: None,
+				me_face: None,
 			})
 		})
 		.collect()
@@ -1555,13 +1626,32 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 /// sentence and nothing more; failures say nothing, ever.
 ///
 /// **Each line then wears what this phone can draw for its sender**: their own
-/// picture where the roster names one, and otherwise their **mark** — the four
-/// glyphs and the hue derived here ([`crate::marks::of`]), the shell's own
-/// mirror of the web's rule, so a wake needs no cache and no page to draw a
-/// face. A line that names nobody keeps no mark, and wears the bundled disc.
-pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
+/// picture where the roster names one, and otherwise the **mark** the rule gives
+/// them ([`crate::marks::worn`]) — the box's lyre, or the four glyphs and the
+/// hue derived here ([`crate::marks::of`]), the shell's own mirror of the web's
+/// rule, so a wake needs no cache and no page to draw a face. A line that names
+/// nobody keeps no mark, and wears the bundled disc. **The bubble also carries
+/// the member's own identity** ([`member`]): the conversation's user person is
+/// the phone's owner, never its newest speaker (`Notices.kt::conversation`).
+pub(crate) async fn tails(shell: &Arc<Shell>, mut items: Vec<Item>) -> Vec<Item> {
 	if items.is_empty() {
 		return items;
+	}
+	// **The member's own identity, once per wake** ([`member`]): a room's
+	// conversation belongs to the phone's owner, so each rising room's bubble
+	// carries their name and, where their own claims name a picture, the picture
+	// itself — fetched exactly like a line's face, and left absent when they have
+	// none (the phone then draws their mark). Set before the wire is even looked
+	// for, so a room whose tail is not fetched still names its owner rather than
+	// its speaker.
+	let (me, photo) = member(shell);
+	let me_face = match photo {
+		Some(id) => picture(shell, &id, FACE_MAX).await,
+		None => None,
+	};
+	for item in items.iter_mut() {
+		item.me = me.clone();
+		item.me_face = me_face.clone();
 	}
 	let Some(handle) = shell.handle_for(crate::core::TAVLA_STREAM) else {
 		return items;
@@ -1613,18 +1703,11 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 						slot.insert(picture(shell, &id, FACE_MAX).await);
 					}
 				}
-				for line in item.tail.iter_mut() {
-					// **Every line that names somebody wears their mark**
-					// ([`crate::marks::of`]): the rule is the shell's own now, so a
-					// wake needs no cache and no page to draw a face. Only a line
-					// that names nobody keeps the bundled disc.
-					let (face, mark) = worn_by(
-						worn.get(&line.who).cloned().flatten(),
-						crate::marks::of(&line.who),
-					);
-					line.face = face;
-					line.mark = mark;
-				}
+				// **What each line wears** ([`wear`]): its own picture where the
+				// roster named one, else the mark the rule gives its speaker — the
+				// box's lyre where the transcript says the line is hers, a person's
+				// disc otherwise. A line that names nobody keeps the bundled disc.
+				wear(&mut item.tail, &worn);
 			},
 			_ => info!("Doorbell: no tail for a room that rose."),
 		}
@@ -1657,6 +1740,52 @@ pub(crate) async fn tails(shell: &Arc<Shell>, items: Vec<Item>) -> Vec<Item> {
 		marked
 	);
 	out
+}
+
+/// **What each line of a bubble wears** ([`tails`]): the sender's own picture
+/// where the wake found one ([`Bubble::face`]), and **otherwise** the mark the
+/// rule gives them ([`Bubble::mark`], [`crate::marks::worn`]) — her lyre for a
+/// line the transcript calls the box's, a person's disc otherwise. A picture
+/// outranks a mark, the order `web/common/comps/UserImg.svelte` draws in; and
+/// neither leaves both fields empty for a line that names nobody, whose bundled
+/// grey disc is the phone's (`res/drawable/ic_face.xml`). Pure, so the rule is a
+/// cell rather than a wire.
+fn wear(lines: &mut [Bubble], worn: &HashMap<String, Option<String>>) {
+	for line in lines {
+		let (face, mark) = worn_by(
+			worn.get(&line.who).cloned().flatten(),
+			crate::marks::worn(&line.who, line.by_box),
+		);
+		line.face = face;
+		line.mark = mark;
+	}
+}
+
+/// **The member's own identity**, off the claims this device cached for
+/// `/auth/user` (`crate::http::WHOAMI`, `remember_whoami`): the name the phone's
+/// owner answers to — the same spelling a room's own transcript gives them
+/// (`ViewMessage::name`) — and the media id of their own picture, when the
+/// claims carry one. `(None, None)` when nobody is signed in on this device, or
+/// the box never said who: the conversation then keeps the app's own name and no
+/// face, which is the honest floor. **Never a name this record invents**:
+/// `/auth/user` is the one door that says who holds this phone, and this is the
+/// same answer the app's islands read (`http::cached_whoami`).
+fn member(shell: &Arc<Shell>) -> (Option<String>, Option<String>) {
+	let Some(body) = shell.cached(crate::http::WHOAMI) else {
+		return (None, None);
+	};
+	let Ok(claims) = serde_json::from_str::<Value>(&body) else {
+		return (None, None);
+	};
+	let word = |name: &str| {
+		claims
+			.get(name)
+			.and_then(Value::as_str)
+			.map(str::trim)
+			.filter(|said| !said.is_empty())
+			.map(str::to_owned)
+	};
+	(word("user"), word("photo"))
 }
 
 /// **What one line wears**: its own sender's picture where the wake found one
@@ -1788,6 +1917,12 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 				.unwrap_or("")
 				.trim()
 				.to_owned();
+			// **Whose line it is**, said by the box itself (`ViewMessage::role`):
+			// every person in a room is a `user` and the box alone the
+			// `assistant`, so this is the one judgement a line needs and never a
+			// second rule of ours ([`Bubble::by_box`], `crate::marks::worn`). A
+			// box too old to carry a role reads as a person, which is what it drew.
+			let by_box = message.get("role").and_then(Value::as_str) == Some("assistant");
 			let words = message
 				.get("preview")
 				.and_then(Value::as_str)
@@ -1815,6 +1950,7 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 			};
 			Some(Bubble {
 				who,
+				by_box,
 				text,
 				at: message.get("at").and_then(Value::as_u64).unwrap_or(0),
 				node: message
@@ -2015,6 +2151,11 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		.and_then(Value::as_str)
 		.unwrap_or("")
 		.trim();
+	// **Did the box hold the row's newest line?** The sidebar's own judgement,
+	// read once: [`Item::by_box`] for the sentence, and the seeded line's own
+	// `by_box` for the face it wears ([`crate::marks::worn`]) — a line of the
+	// box's wears her lyre, exactly as a fetched one does ([`tail_lines`]).
+	let by_box = !who.is_empty() && !people.contains(&who.as_str());
 	Item {
 		key: id.to_owned(),
 		// "New chat" is the box's placeholder for a room with nothing said in
@@ -2025,7 +2166,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 			title.to_owned()
 		},
 		who: (!who.is_empty()).then(|| who.clone()),
-		by_box: !who.is_empty() && !people.contains(&who.as_str()),
+		by_box,
 		// The row's own word on whether `title` is a name (`Summary::named`).
 		// Absent reads as a name, so a row from before this field still names
 		// its room rather than falling back to "said something".
@@ -2048,6 +2189,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		tail: (!preview.is_empty())
 			.then(|| Bubble {
 				who: who.clone(),
+				by_box,
 				text: preview,
 				at,
 				node,
@@ -2058,6 +2200,8 @@ fn chat_item(row: &Value, id: &str) -> Item {
 			})
 			.into_iter()
 			.collect(),
+		me: None,
+		me_face: None,
 	}
 }
 
@@ -2137,6 +2281,8 @@ pub fn newer(document: &str, running: &str, now: u64) -> Option<Item> {
 		alert: true,
 		since: None,
 		tail: Vec::new(),
+		me: None,
+		me_face: None,
 	})
 }
 
@@ -2238,6 +2384,8 @@ mod tests {
 			alert: true,
 			since: None,
 			tail: Vec::new(),
+			me: None,
+			me_face: None,
 		}
 	}
 
@@ -2321,6 +2469,8 @@ mod tests {
 			alert: true,
 			since: None,
 			tail: Vec::new(),
+			me: None,
+			me_face: None,
 		};
 		assert!(notify.offer(Kind::Conflict, vec![copy.clone()]));
 		notify.flush(Kind::Conflict);
@@ -2381,6 +2531,8 @@ mod tests {
 			alert: true,
 			since: None,
 			tail: Vec::new(),
+			me: None,
+			me_face: None,
 		}]);
 		notify.flush(Kind::Conflict);
 		let said = heard.0.mlock();
@@ -2405,6 +2557,8 @@ mod tests {
 			alert: true,
 			since: None,
 			tail: Vec::new(),
+			me: None,
+			me_face: None,
 		};
 		notify.offer(Kind::Conflict, vec![
 			copy("babab_dabab"),
@@ -2572,6 +2726,12 @@ mod tests {
 			"the record carries the field"
 		);
 		assert_eq!(printed["face"], Value::Null);
+		// **The member's own identity is a room's, and this is not a room**: the
+		// fields are still the record's, null, so a reader never has to guess at
+		// whether one is missing.
+		assert_eq!(printed["me"], Value::Null);
+		assert_eq!(printed["me_face"], Value::Null);
+		assert_eq!(printed["me_mark"], Value::Null);
 		assert_eq!(printed["tail"], serde_json::json!([]));
 	}
 
@@ -3158,7 +3318,7 @@ mod tests {
 	fn a_picture_outranks_a_mark() {
 		let photo = || Some("/blobs/face.bin".to_owned());
 		let mark = || {
-			Some(Mark {
+			Some(Mark::Disc {
 				mark: 1,
 				tint: "#4ac06c".to_owned(),
 			})
@@ -3166,25 +3326,64 @@ mod tests {
 		assert_eq!(worn_by(photo(), mark()), (photo(), None));
 		assert_eq!(worn_by(None, mark()), (None, mark()));
 		assert_eq!(worn_by(None, None), (None, None));
+		// **A photo outranks the box's lyre too**: a real picture is a real
+		// picture, and the order the phone draws in may not special-case her.
+		assert_eq!(
+			worn_by(photo(), crate::marks::worn("Lyra", true)),
+			(photo(), None)
+		);
 	}
 
-	/// **A line that names somebody wears a mark; only the one that names nobody
-	/// keeps the bundled disc.** There is no cache to be missing
-	/// ([`crate::marks::of`] derives always), so `res/drawable/ic_face.xml` is
-	/// left for an empty `who` alone — the phone's own third case
-	/// (`Notices.kt::face`).
+	/// **A line the core calls the box's wears her lyre, and a person's line
+	/// keeps the disc of their name** ([`Bubble::by_box`], [`wear`]): the
+	/// transcript's own `role` is the judgement, and `wear` is the rule — never
+	/// `of("Lyra")`, the plate the old round drew for her.
+	#[test]
+	fn a_box_line_wears_her_lyre_and_a_persons_keeps_their_disc() {
+		let transcript = serde_json::json!({
+			"messages": [
+				{"name": "anna", "role": "user", "content": "did you get the milk?", "at": 1},
+				{"name": "Lyra", "role": "assistant", "content": "got it", "at": 2},
+			]
+		})
+		.to_string();
+		let mut tail = tail_lines(&transcript);
+		assert_eq!(tail.len(), 2);
+		assert!(!tail[0].by_box, "a person's line is not the box's");
+		assert!(tail[1].by_box, "the assistant's own turn is the box's");
+		// No roster named a picture, so what each wears is the rule's answer.
+		wear(&mut tail, &HashMap::new());
+		assert_eq!(tail[0].mark, crate::marks::of("anna"));
+		assert_ne!(tail[0].mark, Some(Mark::Lyre), "a person is not the box");
+		assert_eq!(tail[1].mark, Some(Mark::Lyre), "the box wears her lyre");
+		assert_ne!(
+			tail[1].mark,
+			crate::marks::of("Lyra"),
+			"her face is not the disc of her name"
+		);
+		// A box too old to carry a role reads as a person, exactly as it drew:
+		// the plate, never a lyre guessed from a name.
+		let old =
+			serde_json::json!({ "messages": [{"name": "Lyra", "content": "hi", "at": 1}] })
+				.to_string();
+		assert!(!tail_lines(&old)[0].by_box, "no role, no judgement");
+	}
+
+	/// **The line that names nobody keeps the bundled disc** (`Notices.kt::face`'s
+	/// third case): [`crate::marks`] derives a face for every name, and nobody
+	/// speaking is the one line with neither a picture nor a mark.
 	#[test]
 	fn only_a_line_that_names_nobody_keeps_the_bundled_disc() {
-		let (_, mark) = worn_by(None, crate::marks::of("anna"));
+		let (_, mark) = worn_by(None, crate::marks::worn("anna", false));
 		assert!(mark.is_some(), "a name wears its own mark");
 		// A picture still outranks it.
 		let photo = Some("/blobs/face.bin".to_owned());
 		assert_eq!(
-			worn_by(photo.clone(), crate::marks::of("anna")),
+			worn_by(photo.clone(), crate::marks::worn("anna", false)),
 			(photo, None)
 		);
 		// …and nobody speaking is the one line with no mark at all.
-		assert_eq!(worn_by(None, crate::marks::of("")), (None, None));
+		assert_eq!(worn_by(None, crate::marks::worn("", false)), (None, None));
 	}
 
 	/// **A mark reaches the record on the line that wears it, and the bubble's
@@ -3195,6 +3394,7 @@ mod tests {
 	fn a_line_and_the_header_carry_the_wakes_mark() {
 		let line = |who: &str, mark: Option<Mark>| Bubble {
 			who: who.to_owned(),
+			by_box: false,
 			text: "hi".to_owned(),
 			at: 5,
 			node: None,
@@ -3207,14 +3407,14 @@ mod tests {
 		item.tail = vec![
 			line(
 				"anna",
-				Some(Mark {
+				Some(Mark::Disc {
 					mark: 2,
 					tint: "#c26a3a".to_owned(),
 				}),
 			),
 			line(
 				"milo",
-				Some(Mark {
+				Some(Mark::Disc {
 					mark: 3,
 					tint: "#7b74d8".to_owned(),
 				}),
@@ -3223,10 +3423,38 @@ mod tests {
 		let printed = chat_notice(&item).record();
 		assert_eq!(printed["tail"][0]["mark"]["mark"], 2);
 		assert_eq!(printed["tail"][0]["mark"]["tint"], "#c26a3a");
+		assert_eq!(printed["tail"][0]["mark"]["kind"], "disc");
 		assert_eq!(printed["tail"][1]["mark"]["mark"], 3);
-		// The header's is the newest line's — the very speaker `face` is.
+		// The notification's own face is the newest line's — the very speaker
+		// `face` is — and here she is a person's, so a disc.
+		assert_eq!(printed["mark"]["kind"], "disc");
 		assert_eq!(printed["mark"]["mark"], 3);
 		assert_eq!(printed["mark"]["tint"], "#7b74d8");
+		// **The box's own line carries her lyre, and the notification's own
+		// face follows its newest speaker** ([`crate::marks::worn`]): one `kind`
+		// tag, no fifth glyph, and `mark`/`tint` are not on a lyre at all.
+		let lyre = chat_notice(&{
+			let mut boxed = item.clone();
+			boxed.tail = vec![
+				line("anna", crate::marks::of("anna")),
+				line("Lyra", Some(Mark::Lyre)),
+			];
+			boxed
+		})
+		.record();
+		assert_eq!(
+			lyre["tail"][0]["mark"]["kind"], "disc",
+			"a person keeps their disc"
+		);
+		assert_eq!(lyre["tail"][1]["mark"]["kind"], "lyre");
+		assert!(
+			lyre["tail"][1]["mark"].get("tint").is_none(),
+			"her face is not a plate, so it has no tint"
+		);
+		assert_eq!(
+			lyre["mark"]["kind"], "lyre",
+			"the bubble's own face follows her"
+		);
 		// A line the cache did not name still carries the field, as `null`:
 		// a half-mark is not a shape this record has.
 		let mut bare = chat("c", "Groceries", "anna", &["me", "anna"]);
@@ -3246,6 +3474,7 @@ mod tests {
 		item.tail = vec![
 			Bubble {
 				who: "anna".to_owned(),
+				by_box: false,
 				text: "did you get the milk?".to_owned(),
 				at: 5,
 				node: Some("kajad_dokot".to_owned()),
@@ -3256,6 +3485,7 @@ mod tests {
 			},
 			Bubble {
 				who: "milo".to_owned(),
+				by_box: false,
 				text: "got it".to_owned(),
 				at: 6,
 				node: Some("bafab_zumiv".to_owned()),
@@ -3281,8 +3511,64 @@ mod tests {
 		assert!(printed["tail"][0].get("node").is_none());
 		assert_eq!(printed["node"], "bafab_zumiv");
 		// **The bubble's own face is its speaker's**: the newest line's, and the
-		// header `Notices.kt::conversation` gives the user person.
+		// phone draws it as the notification's own (the shade's large icon) — the
+		// style's user person is the member's now.
 		assert_eq!(printed["face"], "/blobs/face.bin");
+	}
+
+	/// **The user person is the member holding the phone, never the newest
+	/// speaker** ([`Notice::me`], `Notices.kt::member`): Android reads a
+	/// `MessagingStyle`'s user person as the phone's owner, so a reply typed into
+	/// the shade is drawn as theirs — naming the sender there put the member's
+	/// own words under somebody else's name and face.
+	#[test]
+	fn the_user_person_is_the_member_never_the_newest_speaker() {
+		let mut item = chat("c", "Groceries", "anna", &["me", "anna", "bo"]);
+		item.me = Some("momo".to_owned());
+		item.me_face = Some("/blobs/momo.bin".to_owned());
+		let notice = chat_notice(&item);
+		// The sentence and the bubble's own face are the sender's still…
+		assert_eq!(notice.who.as_deref(), Some("anna"));
+		assert_eq!(notice.title, "anna wrote in Groceries.");
+		// …and the user person is the phone's owner, with their own face.
+		assert_eq!(notice.me.as_deref(), Some("momo"));
+		assert_eq!(notice.me_face.as_deref(), Some("/blobs/momo.bin"));
+		assert_eq!(notice.me_mark, crate::marks::of("momo"));
+		assert_ne!(notice.me, notice.who, "the owner is never the speaker");
+		// A device that never learned who holds it keeps no name and no face:
+		// the phone falls back to the app's own name (androidx refuses an empty
+		// one) rather than to the speaker's.
+		let bare = chat_notice(&chat("c", "Groceries", "anna", &["me", "anna", "bo"]));
+		assert_eq!(bare.me, None);
+		assert_eq!(bare.me_face, None);
+		assert_eq!(bare.me_mark, None);
+	}
+
+	/// **The member's own identity is read off the claims this device cached**
+	/// ([`member`], `crate::http::WHOAMI`): the name the phone's owner answers to
+	/// and the media id of their own picture — never the speaker's, and nothing at
+	/// all when the box never said who.
+	#[test]
+	fn the_member_is_read_off_the_cached_claims() {
+		let dir =
+			std::env::temp_dir().join(format!("talebox_notify_member_{}", std::process::id()));
+		std::fs::remove_dir_all(&dir).ok();
+		std::fs::create_dir_all(&dir).unwrap();
+		let shell = Arc::new(Shell::open_bare(dir));
+		assert_eq!(member(&shell), (None, None), "nothing cached, nobody named");
+		shell.cache_set(
+			crate::http::WHOAMI,
+			r#"{"user":"momo","photo":"kajad_dokot"}"#,
+		);
+		assert_eq!(
+			member(&shell),
+			(Some("momo".to_owned()), Some("kajad_dokot".to_owned()))
+		);
+		// A member with no picture is still a member; a blank name is nobody.
+		shell.cache_set(crate::http::WHOAMI, r#"{"user":"momo"}"#);
+		assert_eq!(member(&shell), (Some("momo".to_owned()), None));
+		shell.cache_set(crate::http::WHOAMI, r#"{"user":"  "}"#);
+		assert_eq!(member(&shell), (None, None));
 	}
 
 	/// **The tail is the room's last few lines** (`docs/notifications.md`,
@@ -3643,6 +3929,7 @@ mod tests {
 		]);
 		let said = |who: &str| Bubble {
 			who: who.to_owned(),
+			by_box: false,
 			text: "hi".to_owned(),
 			at: 1,
 			node: None,

@@ -11,10 +11,20 @@ same handful of numbers on purpose, and the phone's is off every test path —
 change an atom's radius on one side and the other keeps drawing the shape it
 always drew, in silence, forever. Nothing would ever fail.
 
-So this reads both drawings and refuses a pair that disagrees. Per mark, every
+**The box is the fifth case, and not a glyph.** Her face is her lyre
+(`web/apps/tavla/LyraMark.svelte`), drawn once by hand in the house's own
+stroke vocabulary — a 24-box, round caps, 1.7, `fill="none"` — and the phone
+redraws it the same way (`Notices.kt`'s `lyre`). It is **not one of the four
+mark ids** (the core's rule gives her the lyre, never `mark_of`), so the lane
+reads it apart: every `d="…"` the web draws must be in the phone's `LYRE`
+array, verbatim, and the stroke width must match. A path is not a number, so
+this is a string-for-string pin rather than `disc`'s number multiset.
+
+So this reads the drawings and refuses a pair that disagrees. Per mark, every
 number of the web's arm must be in the Kotlin's arm, and the Kotlin must carry
 all four arms; the finding names the mark, the number the other side still
-draws, and both files' lines.
+draws, and both files' lines. For the lyre, every path the web draws must be in
+the Kotlin, and the same stroke width.
 
 Extra numbers on the Kotlin side are allowed and expected: `stroke-width` and
 `stroke-dasharray` are attributes on the SVG's own shape but paint settings
@@ -26,9 +36,10 @@ width on the shape. Numbers are read as they are written — `18.5f * scale` is
 
 The four web arms are `{#if mark === 0}` … `{/if}` in order; the Kotlin's are
 the `// mark N` comment first inside each branch of `disc`'s `when`, which the
-function's own docs say the lane reads. Prints `marks_draw OK (4 glyphs)` and
-exits 0 when the four agree, one finding per mark that does not and exit 1,
-and exit 2 when a file a mark is drawn in is missing. Run from the repo root:
+function's own docs say the lane reads. Prints `marks_draw OK (4 glyphs + the
+lyre)` and exits 0 when the drawings agree, one finding per disagreement and
+exit 1, and exit 2 when a file a mark is drawn in is missing. Run from the repo
+root:
 
 	python3 scripts/gates/marks_draw.py .
 """
@@ -37,6 +48,7 @@ from collections import Counter
 
 WEB = "web/common/comps/UserImg.svelte"
 KOT = "app/src-tauri/gen/android/app/src/main/java/dev/talebox/app/Notices.kt"
+LYRA = "web/apps/tavla/LyraMark.svelte"
 
 # The four web arms in the order they are written. `{:else}` is the wave: the
 # web's own last case, which carries no number to read.
@@ -49,6 +61,9 @@ NUMBER = re.compile(r"\d+(?:\.\d+)?")
 # `0 -> {` of the next arm (and the `}` of the `when` itself) is never read as
 # part of this glyph's numbers.
 CLOSE = re.compile(r"\n[ \t]*\}")
+# The lyre: every `d="…"` the SVG draws, and the width the stroke carries.
+LYRE_D = re.compile(r'\sd="([^"]+)"')
+LYRE_WIDTH = re.compile(r'stroke-width="([\d.]+)"')
 
 
 def web_arms(src):
@@ -93,10 +108,34 @@ def first_missing(wanted, have):
 	return None
 
 
+def lyre_findings(src):
+	"""The lyre's own pair: the web's paths and stroke, against the Kotlin's."""
+	bad = []
+	paths = LYRE_D.findall(src[LYRA])
+	if not paths:
+		bad.append(
+			f"{LYRA}: no `d=\"…\"` path — the lyre is drawn from there, and a mark "
+			"drawn from nothing is a mark the phone keeps alone"
+		)
+	for path in paths:
+		if path not in src[KOT]:
+			bad.append(f"{KOT}: the lyre misses the web's path `{path}`")
+	# The stroke the web writes on the `<svg>`: 1.7, in the 24-box the phone
+	# scales by 24. A width is a paint setting on the phone, so it is a number
+	# it must carry, whatever expression it is written in.
+	widths = LYRE_WIDTH.findall(src[LYRA])
+	if not widths:
+		bad.append(f"{LYRA}: no `stroke-width` — the lyre's own weight, and the phone's")
+	for width in widths:
+		if f"{float(width):g}f" not in src[KOT]:
+			bad.append(f"{KOT}: the lyre misses the web's stroke width {width}")
+	return bad
+
+
 def main():
 	root = sys.argv[1] if len(sys.argv) > 1 else "."
 	src = {}
-	for rel in (WEB, KOT):
+	for rel in (WEB, KOT, LYRA):
 		full = os.path.join(root, rel)
 		if not os.path.exists(full):
 			print(f"{rel}: missing — a mark is drawn here")
@@ -121,13 +160,14 @@ def main():
 			hit = list(NUMBER.finditer(body))[i]
 			wline = line + body.count("\n", 0, hit.start())
 			bad.append(f"{KOT}:{kline}: mark {n} misses {wanted[i]:g} — `{WEB}:{wline}` draws it")
+	bad.extend(lyre_findings(src))
 
 	for line in bad:
 		print(line)
 	if bad:
 		print(f"\n{len(bad)} mark(s) drifted: the web's glyph and the phone's are one drawing.")
 		sys.exit(1)
-	print(f"marks_draw OK ({len(web)} glyphs)")
+	print(f"marks_draw OK ({len(web)} glyphs + the lyre)")
 
 
 if __name__ == "__main__":

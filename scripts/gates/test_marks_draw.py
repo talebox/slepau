@@ -20,6 +20,11 @@ of the real files under the system temp dir. Nothing imports the gate: it is
 exercised through the same interface `agent guards` uses — argv, stdout, exit
 code.
 
+There is a second pair under the same lane: the box's lyre, drawn once in
+`web/apps/tavla/LyraMark.svelte` and again in the phone's `lyre`. Its paths are
+strings and not numbers, so its findings are a missing path or a missing
+stroke width — and the count said out loud is the four glyphs *and* the lyre.
+
 	python3 scripts/gates/test_marks_draw.py
 """
 import os, shutil, subprocess, sys, tempfile
@@ -30,6 +35,7 @@ GATE = os.path.join(HERE, "marks_draw.py")
 
 WEB = "web/common/comps/UserImg.svelte"
 KOT = "app/src-tauri/gen/android/app/src/main/java/dev/talebox/app/Notices.kt"
+LYRA = "web/apps/tavla/LyraMark.svelte"
 
 ROOTS, CASES = [], []
 
@@ -68,13 +74,18 @@ def case_copy(name, files, code, *needles):
 	case(name, fixture(files), code, *needles)
 
 
-def tree(kot=None, web=None):
-	"""The real pair of files, one side optionally rewritten."""
-	return {WEB: web or real(WEB), KOT: kot or real(KOT)}
+def tree(kot=None, web=None, lyra=None):
+	"""The real trio of files, one side optionally rewritten."""
+	return {WEB: web or real(WEB), KOT: kot or real(KOT), LYRA: lyra or real(LYRA)}
+
+
+# The lyre's own first path, as `LyraMark.svelte` draws it and the phone copies
+# it — the string a mutation moves.
+LYRE_PATH = "M8.6 17.4C6.4 15.8 5.2 13.4 5.2 10.8 5.2 8.6 6 6.6 7.4 5.2"
 
 
 def main():
-	case("the real tree's four glyphs agree", ROOT, 0, "marks_draw OK (4 glyphs)")
+	case("the real tree's four glyphs and the lyre agree", ROOT, 0, "marks_draw OK (4 glyphs + the lyre)")
 	case_copy(
 		"an atom's radius changed on the phone alone",
 		tree(kot=real(KOT).replace("6.5f * scale", "7.5f * scale")),
@@ -95,10 +106,28 @@ def main():
 		"no `// mark 2` arm",
 	)
 	case_copy(
+		"a lyre path changed on the phone alone",
+		tree(kot=real(KOT).replace(LYRE_PATH, LYRE_PATH.replace("8.6 17.4", "9 17"))),
+		1,
+		f"the lyre misses the web's path `{LYRE_PATH}`",
+	)
+	case_copy(
+		"a lyre path redrawn on the web alone",
+		tree(lyra=real(LYRA).replace("M9.2 6.6l.9 10.6", "M9.2 6.6l.9 11")),
+		1,
+		"the lyre misses the web's path `M9.2 6.6l.9 11`",
+	)
+	case_copy(
 		"a file a mark is drawn in, missing",
 		{WEB: real(WEB)},
 		2,
 		"Notices.kt: missing",
+	)
+	case_copy(
+		"the lyre's own file missing alone",
+		{WEB: real(WEB), KOT: real(KOT)},
+		2,
+		"LyraMark.svelte: missing",
 	)
 
 	failed = CASES.count(False)

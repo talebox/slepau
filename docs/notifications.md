@@ -351,8 +351,13 @@ uses only its sentence — the richness below is the phone's.
   "group": "talebox:chats",
   "node": "babab_dabab",
   "room": "Groceries", "who": "anna", "face": null, "summary": false,
+  "me": "momo", "me_face": null,
+  "me_mark": {"kind": "disc", "mark": 2, "tint": "#c26a3a"},
   "tail": [
-    {"who": "anna", "text": "did you get the milk?", "at": 1700000000, "image": null, "face": null}
+    {"who": "anna", "text": "did you get the milk?", "at": 1700000000,
+     "image": null, "face": null, "mark": {"kind": "disc", "mark": 1, "tint": "#4ac06c"}},
+    {"who": "Lyra", "text": "got it", "at": 1700000060,
+     "image": null, "face": null, "mark": {"kind": "lyre"}}
   ]
 }
 ```
@@ -402,9 +407,10 @@ uses only its sentence — the richness below is the phone's.
   screen is where the member's own privacy setting, not ours, decides whether
   a picture shows.
 - **`face` is the sender's own picture, when the wake found one.** `Notice::face`
-  is the bubble's own speaker's (`Notice::who`) — the conversation's header
-  `Person` — and `Bubble::face` is each tail line's sender's, so one expanded
-  bubble can show several faces at once. Both are local file
+  is the bubble's own speaker's (`Notice::who`) — the **notification's own face**,
+  which the phone draws as the shade's large icon (`Notices.kt::say`) — and
+  `Bubble::face` is each tail line's sender's, so one expanded bubble can show
+  several faces at once. Both are local file
   paths like `image` (`notify::picture`), turned into a content URI by the
   poster, and both are `null` when the wake found no picture. The wake looks a
   speaker up in the family's roster (`GET /auth/fed`, `notify::roster`/
@@ -413,6 +419,23 @@ uses only its sentence — the richness below is the phone's.
   (`res/drawable/ic_face.xml`) — **never Android's letter chip, and never a
   second app glyph beside the face**. The group summary and every non-chat row
   carry none.
+- **`mark` is what a speaker's face is where there is no picture**
+  (`notify::marks::worn`, the shell's mirror of `identity.js`): `{"kind":
+  "disc", "mark": 0…3, "tint": "#rrggbb"}` for a person — one of four glyphs
+  cut from the name's own hue — and `{"kind": "lyre"}` for **the box's own
+  words**, whose face is her lyre (`web/apps/tavla/LyraMark.svelte`) and not a
+  plate at all (the owner's ruling, 2026-09-28). **No fifth glyph id is
+  invented**: the four are people's. A picture always outranks a mark, and a
+  line that names nobody carries neither — the bundled disc again.
+- **`me` is the member's own name**, off the claims this device cached for
+  `/auth/user` (`notify::member`): the `MessagingStyle`'s **user person**, the
+  phone's owner. `me_face` is their own picture where those claims name one,
+  and `me_mark` the disc their name derives where they have none. It is **never
+  `who`**: Android reads the user person as the phone's owner, so a shade-typed
+  reply (§Reply) is shown as that person's — naming the sender there put the
+  member's own words under somebody else's name and face. `null` on every row
+  that is not a room's, and on a device whose session the box never named; the
+  phone then keeps the app's own name.
 
 ### The wake's extra fetch — bounded twice
 

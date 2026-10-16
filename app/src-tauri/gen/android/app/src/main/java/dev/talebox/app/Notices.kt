@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -40,12 +41,15 @@ import java.io.File
  * this reads them: `group` is the kind a bubble compresses with, `room` and
  * `tail` are the conversation a chat bubble expands into, `summary` is the
  * group's own header, `image` is a picture the wake already fetched to disk,
- * `face` is a sender's picture for a `Person` to wear and `mark` is the disc
- * the web draws for a name who has none — one route, two answers (`face`), the
- * photo first — and `node` is the newest
- * line a room's bubble drew — the one field that gates
- * both of its actions, `Reply` and `Mark as read` (`Bubbles`). Not one of those
- * is a sentence — the sentences still arrive made.
+ * `face` is a sender's picture for a `Person` to wear and `mark` is what that
+ * sender's face is where there is no photo (`notify::marks`) — a disc the web
+ * draws, or the box's own lyre, which is a drawing and not a plate — one
+ * route, three answers (`face`), the photo first. **`me`, `me_face` and
+ * `me_mark` are the member's own** (`notify::Notice::me`): the
+ * `MessagingStyle`'s user person is the phone's owner, never the newest
+ * speaker. `node` is the newest line a room's bubble drew — the one field that
+ * gates both of its actions, `Reply` and `Mark as read` (`Bubbles`). Not one of
+ * those is a sentence — the sentences still arrive made.
  */
 object Notices {
   /** The log tag this side of the door writes under (`crate::init_logging`). */
@@ -211,6 +215,12 @@ object Notices {
     val tail = row.optJSONArray("tail")
     if (tail != null && tail.length() > 0) {
       bubble.setStyle(conversation(context, row, tail))
+      // **The bubble's own face is its newest speaker's** (`notify::Notice::face`
+      // and `::mark`): the shade's large icon. It cannot be the style's user
+      // person any more — that is the member holding the phone
+      // (`conversation`), which is exactly the bug this round fixes — and it is
+      // the lyre where the newest line is the box's own.
+      bubble.setLargeIcon(face(context, row).toIcon(context))
     } else if (!body.isNullOrEmpty()) {
       bubble.setContentText(body)
     }
@@ -258,33 +268,34 @@ object Notices {
    * conversation title. Every word was written on the other side of the door;
    * this only places it in the style.
    *
-   * The sender is the message's `Person` — its name and, this round, its face
-   * in the route's own order (`face`): the sender's own picture where the
-   * record points at one, else the mark the core cached for a name with no
-   * photo, else our bundled neutral default. **Every `Person` here wears a
-   * face** (`notify::Bubble::face`, `notify::Notice::face`): an iconless
-   * `Person` is the letter chip Android invents, and none is left — the
-   * bubble's one face is the sender's, in the header, and that header wears
-   * its own row's record — the newest speaker's picture or mark — because the
-   * row is what the core wrote about them.
+   * **The user person is the member holding the phone** (`notify::Notice::me`),
+   * and never the newest speaker. Android's `MessagingStyle` reads its user
+   * person as the phone's own owner: every message that carries no person, and
+   * the reply the shade lets a member type, is drawn as *that* person's — so
+   * naming the sender there put the member's own words under somebody else's
+   * name and face. The name is the one `/auth/user` gave this device
+   * (`notify::member`), the app's own name only when the box never said who
+   * (androidx refuses an empty one); the face is the member's own — their
+   * picture where the record carries one, else the disc their own name
+   * derives (`me_face`/`me_mark`).
+   *
+   * The **sender** is each message's own `Person` — its name and its face in
+   * the route's own order (`face`): the sender's own picture where the record
+   * points at one, else the mark the core derived for a name with no photo
+   * (`disc`, or her lyre for the box's own words), else our bundled neutral
+   * default. **Every sender `Person` here wears a face**
+   * (`notify::Bubble::face`): an iconless `Person` is the letter chip Android
+   * invents, and none is left. The **notification's own face** — the bubble's
+   * one face on the collapsed shade — is the newest speaker's, drawn as the
+   * large icon in `say` (`notify::Notice::face`/`::mark`), because the style's
+   * own person is the member's now.
    */
   private fun conversation(
     context: Context,
     row: JSONObject,
     tail: JSONArray,
   ): NotificationCompat.Style {
-    // **The user person is the bubble's own speaker** (`notify::Notice::who`),
-    // wearing the speaker's own face (`notify::Notice::face`), or the bundled
-    // default. androidx refuses an empty name ("User's name must not be empty",
-    // `NotificationCompat.MessagingStyle`), so a record that named nobody — an
-    // older row, or a room no one has spoken in — falls back to the app's own
-    // name rather than throwing the whole wake away. The app's glyph is not
-    // shown beside the face: the sender's is the bubble's one face, here in the
-    // header.
-    val speaker = word(row, "who")
-    val me = if (speaker.isEmpty()) context.getString(R.string.app_name) else speaker
-    val style = NotificationCompat.MessagingStyle(Person.Builder().setName(me)
-      .setIcon(face(context, row)).build())
+    val style = NotificationCompat.MessagingStyle(member(context, row))
     val room = word(row, "room")
     if (room.isNotEmpty()) style.setConversationTitle(room)
     for (i in 0 until tail.length()) {
@@ -316,6 +327,31 @@ object Notices {
   }
 
   /**
+   * **The member's own `Person`** (`notify::Notice::me`): the phone's owner,
+   * who a `MessagingStyle` shows a shade-typed reply as. The name is the
+   * record's own — the one `/auth/user` handed this device — and the app's own
+   * name only when the box never said who (`androidx` refuses an empty one,
+   * and a nameless user person would cost the whole bubble). The face is their
+   * own, in the same order every other person's is (`face`): their picture
+   * where the record carries one, else the disc their own name derives, else
+   * none — a member the box never named is one this device cannot draw a face
+   * for, and their name alone is the honest answer.
+   */
+  private fun member(context: Context, row: JSONObject): Person {
+    val name = word(row, "me")
+    val builder = Person.Builder()
+      .setName(if (name.isEmpty()) context.getString(R.string.app_name) else name)
+    val face = word(row, "me_face")
+    val mark = row.optJSONObject("me_mark")
+    if (face.isNotEmpty()) {
+      builder.setIcon(IconCompat.createWithContentUri(picture(context, face)))
+    } else if (mark != null) {
+      builder.setIcon(mark_icon(context, mark))
+    }
+    return builder.build()
+  }
+
+  /**
    * **A picture off the local disk**: the path `notify::picture` left behind,
    * turned into the content URI the shade can read by the FileProvider the
    * manifest already declares (`file_paths.xml` grants the data dir).
@@ -332,27 +368,106 @@ object Notices {
    * **A person's face** (`notify::Bubble::face`, `notify::Notice::face`), in
    * the order the web's `UserImg.svelte` branches in:
    *
-   *  1. the sender's own picture, where the record points at one on this disk
-   *     — the same content URI a message image rides (`picture`);
-   *  2. else **the mark** the core cached for a name with no photo
-   *     (`notify::Bubble::mark`): one of four glyphs cut out of a disc tinted
-   *     with the name's own hue (`disc`, the web's own drawing);
+   *  1. their own picture, where the record points at one on this disk — the
+   *     same content URI a message image rides (`picture`);
+   *  2. else **the mark** the core's own rule gave their name
+   *     (`notify::Bubble::mark`, `notify::marks::worn`): a person's disc, cut
+   *     out of the name's own hue (`disc`, the web's own drawing), or **the
+   *     box's lyre** (`lyre`, a drawing and never a plate — the record's `mark`
+   *     says which with its `kind`);
    *  3. else our bundled neutral default (`res/drawable/ic_face.xml`).
    *
    * A photo still wins, so a person who has one wears it in the shade exactly
-   * as they do in the app. **Every `Person` this app builds wears one** of the
-   * three: an iconless `Person` is the letter chip Android invents, which is
-   * the thing this round removes.
+   * as they do in the app. **Every sender `Person` this app builds wears one**
+   * of the three: an iconless `Person` is the letter chip Android invents.
    */
   private fun face(context: Context, row: JSONObject): IconCompat {
     val path = word(row, "face")
     if (path.isNotEmpty()) return IconCompat.createWithContentUri(picture(context, path))
     val mark = row.optJSONObject("mark")
-    if (mark != null) {
-      val drawn = disc(mark.optInt("mark", -1), word(mark, "tint"))
-      if (drawn != null) return IconCompat.createWithBitmap(drawn)
-    }
+    if (mark != null) return mark_icon(context, mark)
     return IconCompat.createWithResource(context, R.drawable.ic_face)
+  }
+
+  /**
+   * **One `mark` object, drawn** (`notify::marks::Mark`): the box's own lyre
+   * where the core's rule called the speaker the box, else a person's disc —
+   * and the bundled default where a disc's tint or glyph id is one this build
+   * does not know, so an older or a newer core is a fallback and never a throw.
+   */
+  private fun mark_icon(context: Context, mark: JSONObject): IconCompat {
+    if (word(mark, "kind") == "lyre") return IconCompat.createWithBitmap(lyre(context))
+    val drawn = disc(mark.optInt("mark", -1), word(mark, "tint"))
+    if (drawn != null) return IconCompat.createWithBitmap(drawn)
+    return IconCompat.createWithResource(context, R.drawable.ic_face)
+  }
+
+  /**
+   * **Her lyre, stroked** (`web/apps/tavla/LyraMark.svelte`): the box's own
+   * mark, and the one face on this path that is **ink, not a plate** — the
+   * owner's ruling (2026-09-28: *can we make lyra's icon not be filled with a
+   * color*) took her disc away. The six paths below are the web's own `d`
+   * strings, verbatim, in its own 24-box; `scripts/gates/marks_draw.py` reads
+   * them against the file so the two drawings cannot drift apart in silence.
+   *
+   * **A bitmap, like `disc`, and for the same reason**: `IconCompat` cannot
+   * tint — and here it is not a name's hue but the shade's *own ink* the stroke
+   * needs, decided at draw time (`ink`). A bundled vector drawable would bake
+   * one colour into the APK and draw it on a surface of the other shade.
+   *
+   * **The ink is the shade's own foreground** (`currentColor`, the colour the
+   * web strokes her with): the system's night mode says which it is — white on
+   * the dark shade, black on the light one — the same reading `MainActivity`
+   * makes for the webview's ground. Reading it beats both a baked white (gone
+   * on the light shade) and the bundled default's mid neutral (chosen for a
+   * *filled* avatar, too faint for a 1.7 stroke).
+   */
+  private fun lyre(context: Context): Bitmap {
+    // 96 px is the web's own `viewBox="0 0 24 24"` at 4× — the same avatar size
+    // `disc` draws at, so the two sit together in the shade.
+    val size = 96
+    val scale = size / 24f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 1.7f * scale
+    paint.strokeCap = Paint.Cap.ROUND
+    paint.strokeJoin = Paint.Join.ROUND
+    paint.color = ink(context)
+    for (line in LYRE) {
+      // A path is not a number, so one matrix carries the box's units to this
+      // canvas — the web's own path data, scaled once.
+      val path = PathParser.createPathFromPathData(line)
+      path.transform(Matrix().apply { setScale(scale, scale) })
+      canvas.drawPath(path, paint)
+    }
+    return bitmap
+  }
+
+  /**
+   * `LyraMark.svelte`'s own paths, verbatim — six of them (the file's comment
+   * calls the shape the lyre; the lane counts what it draws, not what it says).
+   */
+  private val LYRE = arrayOf(
+    "M8.6 17.4C6.4 15.8 5.2 13.4 5.2 10.8 5.2 8.6 6 6.6 7.4 5.2",
+    "M15.4 17.4c2.2-1.6 3.4-4 3.4-6.6 0-2.2-.8-4.2-2.2-5.6",
+    "M6.6 6.6h10.8",
+    "M9.2 6.6l.9 10.6",
+    "M14.8 6.6l-.9 10.6",
+    "M8.6 17.4c.7 1.6 2 2.6 3.4 2.6s2.7-1 3.4-2.6",
+  )
+
+  /**
+   * **The shade's own ink**, where the web draws `currentColor`: the system's
+   * night mode decides, exactly as it does for the webview's ground
+   * (`MainActivity.onWebViewCreate`). A notification's surface is the system's
+   * — dark shade, white ink; light shade, black — so the one reading a bitmap
+   * can honestly make is the one the configuration already carries.
+   */
+  private fun ink(context: Context): Int {
+    val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    return if (night == Configuration.UI_MODE_NIGHT_YES) Color.WHITE else Color.BLACK
   }
 
   /**

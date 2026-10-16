@@ -554,11 +554,7 @@ fn vtt_for(secs: f32) -> String {
 	let mut t = 0.0f32;
 	while t < total {
 		let end = (t + 30.0).min(total);
-		out.push_str(&format!(
-			"{} --> {}\n{HEARD_WORDS}\n\n",
-			ts(t),
-			ts(end)
-		));
+		out.push_str(&format!("{} --> {}\n{HEARD_WORDS}\n\n", ts(t), ts(end)));
 		t += 30.0;
 	}
 	out
@@ -816,7 +812,13 @@ fn groups_are_judged_live_within_the_budget() {
 // ── the look, told facts and search ───────────────────────────────
 
 /// One authenticated call at the box's own kurji door.
-fn door(box_: &Node, method: &str, path: &str, body: Option<&str>, cookie: &str) -> (u16, Value) {
+fn door(
+	box_: &Node,
+	method: &str,
+	path: &str,
+	body: Option<&str>,
+	cookie: &str,
+) -> (u16, Value) {
 	let (status, text) = request(
 		box_.ports.kurji,
 		method,
@@ -850,7 +852,11 @@ fn the_look_remembers_and_answers_in_your_words() {
 	let spawn = box_deriving("look");
 	// The look is the quick row's job, and this cell judges nothing: the
 	// quick row is the only one bound.
-	node::models(spawn.dir(), &[("models.quick", "household-small", &upstream)]);
+	node::models(spawn.dir(), &[(
+		"models.quick",
+		"household-small",
+		&upstream,
+	)]);
 	let box_ = spawn
 		// A fresh fixture file's mtime is "now" — zero the watch-discipline
 		// window (`docs/kurji.md`, seam 7) so this stays a test about the
@@ -925,13 +931,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 		"b3s": [b3, "ff".repeat(32)],
 		"text": "grandma's lake trip, the summer we all went",
 	});
-	let (code, told) = door(
-		&box_,
-		"POST",
-		"/told",
-		Some(&body.to_string()),
-		&cookie,
-	);
+	let (code, told) = door(&box_, "POST", "/told", Some(&body.to_string()), &cookie);
 	assert_eq!(code, 200, "{told}");
 	assert_eq!(told["b3s"], json!([b3]), "only what's yours: {told}");
 	assert_eq!(told["by"], "john12");
@@ -978,13 +978,7 @@ fn the_look_remembers_and_answers_in_your_words() {
 	assert_eq!(rows, json!([]));
 	let (_, rows) = door(&box_, "GET", &format!("/told?b3={b3}"), None, &nadia);
 	assert_eq!(rows, json!([]));
-	let (code, _) = door(
-		&box_,
-		"DELETE",
-		&format!("/told/{told_id}"),
-		None,
-		&nadia,
-	);
+	let (code, _) = door(&box_, "DELETE", &format!("/told/{told_id}"), None, &nadia);
 	assert_eq!(code, 403, "not hers to take back");
 
 	// A second sweep spends nothing: seen once, cached forever
@@ -1002,23 +996,11 @@ fn the_look_remembers_and_answers_in_your_words() {
 	assert_eq!(later["told"], json!(1), "what was said is still there");
 
 	// The author takes it back; the words are gone from search
-	let (code, _) = door(
-		&box_,
-		"DELETE",
-		&format!("/told/{told_id}"),
-		None,
-		&cookie,
-	);
+	let (code, _) = door(&box_, "DELETE", &format!("/told/{told_id}"), None, &cookie);
 	assert_eq!(code, 200);
 	let (_, rows) = door(&box_, "GET", "/search?q=grandma", None, &cookie);
 	assert_eq!(rows, json!([]));
-	let (code, _) = door(
-		&box_,
-		"DELETE",
-		&format!("/told/{told_id}"),
-		None,
-		&cookie,
-	);
+	let (code, _) = door(&box_, "DELETE", &format!("/told/{told_id}"), None, &cookie);
 	assert_eq!(code, 404, "gone is gone");
 }
 
@@ -1101,13 +1083,8 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 	// caller learns exactly what to PATCH (kurji/kurji/{id}'s `taken`,
 	// as the person), never applied here
 	let body = json!({ "b3s": [b3], "text": "summer 1999 at the lake" });
-	let (code, corrected) = door(
-		&box_,
-		"POST",
-		"/correct",
-		Some(&body.to_string()),
-		&cookie,
-	);
+	let (code, corrected) =
+		door(&box_, "POST", "/correct", Some(&body.to_string()), &cookie);
 	assert_eq!(code, 200, "{corrected}");
 	assert_eq!(corrected["date"], "1999");
 	assert_eq!(corrected["text"], "at the lake", "the reader's note");
@@ -1153,13 +1130,7 @@ fn correcting_reads_a_date_and_taking_it_back_forgets_it_everywhere() {
 
 	// DELETE takes it back completely — the next render forgets, both in
 	// /about and in /resolve
-	let (code, _) = door(
-		&box_,
-		"DELETE",
-		&format!("/told/{told_id}"),
-		None,
-		&cookie,
-	);
+	let (code, _) = door(&box_, "DELETE", &format!("/told/{told_id}"), None, &cookie);
 	assert_eq!(code, 200);
 	let (_, about) = door(&box_, "GET", &format!("/about?b3={b3}"), None, &cookie);
 	assert!(about.get("told").is_none(), "{about}");
@@ -1258,13 +1229,8 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 
 	// "put it in wedding" — read into a label, the same door seam 3 gates
 	let body = json!({ "b3s": [b3], "text": "put it in wedding" });
-	let (code, corrected) = door(
-		&box_,
-		"POST",
-		"/correct",
-		Some(&body.to_string()),
-		&cookie,
-	);
+	let (code, corrected) =
+		door(&box_, "POST", "/correct", Some(&body.to_string()), &cookie);
 	assert_eq!(code, 200, "{corrected}");
 	assert_eq!(corrected["label"], "wedding", "{corrected}");
 	let told_id = corrected["id"].as_str().unwrap().to_string();
@@ -1332,13 +1298,7 @@ fn a_told_label_reaches_a_kurji_views_membership_through_resolve() {
 
 	// Taking the word back forgets it retroactively — the view's own
 	// membership, never re-saved, answers empty on the very next ask
-	let (code, _) = door(
-		&box_,
-		"DELETE",
-		&format!("/told/{told_id}"),
-		None,
-		&cookie,
-	);
+	let (code, _) = door(&box_, "DELETE", &format!("/told/{told_id}"), None, &cookie);
 	assert_eq!(code, 200);
 	let (_, after) = get_view(&view_id, &cookie);
 	assert_eq!(
@@ -1384,7 +1344,11 @@ fn the_store_answers_with_the_mind_unreachable() {
 
 	let spawn = box_deriving("store");
 	// The look is the quick row's job, and this cell judges nothing.
-	node::models(spawn.dir(), &[("models.quick", "household-small", &upstream)]);
+	node::models(spawn.dir(), &[(
+		"models.quick",
+		"household-small",
+		&upstream,
+	)]);
 	let box_ = spawn
 		// A fresh fixture file's mtime is "now" — zero the watch-discipline
 		// window (`docs/kurji.md`, seam 7) so this stays about the look
@@ -1416,7 +1380,10 @@ fn the_store_answers_with_the_mind_unreachable() {
 		Some(leaf)
 	});
 	let Some(leaf) = settled else {
-		panic!("the look never landed.\n— the box said —\n{}", box_.output());
+		panic!(
+			"the look never landed.\n— the box said —\n{}",
+			box_.output()
+		);
 	};
 	assert_eq!(leaf["caption"], json!(CAPTION), "the model's words: {leaf}");
 
@@ -1465,11 +1432,9 @@ fn the_store_answers_with_the_mind_unreachable() {
 	stub.stop();
 	let addr: std::net::SocketAddr = format!("127.0.0.1:{}", stub.port).parse().unwrap();
 	assert!(
-		node::until(Duration::from_secs(5), || std::net::TcpStream::connect_timeout(
-			&addr,
-			Duration::from_millis(500)
-		)
-		.is_err()),
+		node::until(Duration::from_secs(5), || {
+			std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_err()
+		}),
 		"the model's stub still answers on {}",
 		stub.port
 	);
@@ -1707,11 +1672,18 @@ fn the_read_half_answers_with_lanli_gone() {
 		node::json(&v)
 	};
 	let view = get_view();
-	assert_eq!(view["count"], json!(1), "the meaning filter with no librarian: {view}");
+	assert_eq!(
+		view["count"],
+		json!(1),
+		"the meaning filter with no librarian: {view}"
+	);
 	assert_eq!(view["members"], json!([media_id]), "{view}");
 
 	// 2. Search — the model's words and the person's, out of kurji's rows
-	for (q, what) in [("lake", "the model's words"), ("grandma", "the person's own")] {
+	for (q, what) in [
+		("lake", "the model's words"),
+		("grandma", "the person's own"),
+	] {
 		let (status, rows) = request(
 			box_.ports.kurji,
 			"GET",
@@ -1869,7 +1841,11 @@ fn the_loop_derives_with_lanli_gone() {
 		.iter()
 		.filter_map(|f| f["media"].as_str().map(str::to_string))
 		.collect();
-	assert_eq!(members.len(), 3, "every leaf carries its media id: {files:?}");
+	assert_eq!(
+		members.len(),
+		3,
+		"every leaf carries its media id: {files:?}"
+	);
 
 	// The loop's own account, at its own door: the store the derivation
 	// wrote to, answered by the box that wrote it.
@@ -2024,7 +2000,10 @@ fn artifact_shapes(files: &[(String, Vec<u8>)]) -> (usize, usize, usize) {
 		})
 		.count();
 	let embed = versions.iter().filter(|(_, b)| b.len() == 512).count();
-	let excerpt = versions.iter().filter(|(_, b)| b.starts_with(b"RIFF")).count();
+	let excerpt = versions
+		.iter()
+		.filter(|(_, b)| b.starts_with(b"RIFF"))
+		.count();
 	(transcript, embed, excerpt)
 }
 
@@ -2108,7 +2087,10 @@ fn a_record_delete_takes_its_artifacts() {
 			.into_iter()
 			.map(|(n, b)| (n, b.len()))
 			.collect();
-		panic!("the artifacts never landed: {seen:?}\n— the box said —\n{}", box_.output());
+		panic!(
+			"the artifacts never landed: {seen:?}\n— the box said —\n{}",
+			box_.output()
+		);
 	}
 
 	// The record's own id, at the door a person's app reads
@@ -2157,7 +2139,11 @@ fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
 	let (_stub, upstream) = stub_upstream(&rt);
 
 	let spawn = box_deriving("artifacts_boot");
-	node::models(spawn.dir(), &[("models.embed", "household-embed", &upstream)]);
+	node::models(spawn.dir(), &[(
+		"models.embed",
+		"household-embed",
+		&upstream,
+	)]);
 	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
 	let cookie = node::super_cookie(&box_);
 	let scratch = TmpDir::new("lanli", "artifacts_boot_home");
@@ -2195,7 +2181,8 @@ fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
 	let cleared = poll(Duration::from_secs(60), Duration::from_millis(250), || {
 		let files = cache_files(&box_);
 		let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-		let strangers = names.iter().any(|n| n.ends_with(".part")) || names.contains(&"nobody");
+		let strangers =
+			names.iter().any(|n| n.ends_with(".part")) || names.contains(&"nobody");
 		(!strangers).then_some(files)
 	});
 	let Some(files) = cleared else {
@@ -2209,7 +2196,10 @@ fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
 		embed,
 		1,
 		"the live artifact survived the boot: {:?}",
-		files.iter().map(|(n, b)| (n.as_str(), b.len())).collect::<Vec<_>>()
+		files
+			.iter()
+			.map(|(n, b)| (n.as_str(), b.len()))
+			.collect::<Vec<_>>()
 	);
 	let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
 	assert!(
@@ -2320,7 +2310,8 @@ fn a_long_recording_is_heard_ten_minutes_and_whole_only_when_asked() {
 	// The automatic listen: ten minutes of the file, not the whole thing.
 	let excerpt = poll(SETTLE, Duration::from_millis(500), || {
 		let all = transcripts(&cache_files(&box_));
-		all.into_iter()
+		all
+			.into_iter()
 			.find(|v| last_cue(v).is_some_and(|e| e > 590.0 && e <= 600.5))
 	});
 	let Some(excerpt) = excerpt else {
@@ -2577,7 +2568,8 @@ fn the_downloads_are_versions_and_a_delete_takes_them() {
 	assert_eq!(vtt.status, 200, "{}", vtt.text());
 	assert_eq!(vtt.header("content-type"), Some("text/vtt"));
 	assert!(
-		vtt.header("content-disposition")
+		vtt
+			.header("content-disposition")
 			.is_some_and(|d| d.contains(".vtt")),
 		"named .vtt: {:?}",
 		vtt.header("content-disposition")
@@ -2596,7 +2588,8 @@ fn the_downloads_are_versions_and_a_delete_takes_them() {
 	assert_eq!(txt.status, 200, "{}", txt.text());
 	assert_eq!(txt.header("content-type"), Some("text/plain"));
 	assert!(
-		txt.header("content-disposition")
+		txt
+			.header("content-disposition")
 			.is_some_and(|d| d.contains(".txt")),
 		"named .txt: {:?}",
 		txt.header("content-disposition")
@@ -2698,7 +2691,11 @@ fn eviction_counts_a_derived_artifact() {
 	let (_stub, upstream) = stub_upstream(&rt);
 
 	let spawn = box_deriving("artifacts_evict");
-	node::models(spawn.dir(), &[("models.embed", "household-embed", &upstream)]);
+	node::models(spawn.dir(), &[(
+		"models.embed",
+		"household-embed",
+		&upstream,
+	)]);
 	let mut box_ = spawn
 		.env("SETTLE_SECS", "0")
 		.env("MEDIA_CACHE_MAX_BYTES", "1")
@@ -2749,4 +2746,3 @@ fn eviction_counts_a_derived_artifact() {
 	}
 	box_.shut_down();
 }
-

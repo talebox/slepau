@@ -140,7 +140,10 @@ fn derive(box_: &Node, cookie: &str) {
 		Some("{}"),
 		Some(cookie),
 	);
-	assert_eq!(status, 202, "the derive door queues a round: {status}\n{said}");
+	assert_eq!(
+		status, 202,
+		"the derive door queues a round: {status}\n{said}"
+	);
 }
 
 // ── the stub upstream — the only model any box may ever see ────────────
@@ -1177,15 +1180,11 @@ fn a_second_identical_sweep_spends_zero_tokens() {
 #[test]
 fn the_model_sees_listings_never_contents_and_never_every_file() {
 	let stub = stub_upstream(file_judgment());
-	let box_ = blind_box(
-		"funnel",
-		Some((&stub, 64)),
-		&[
-			("DERIVE_SECS", "2".into()),
-			// Below the default: the cap is a knob, the household's word
-			("LISTING_CAP", "20".into()),
-		],
-	);
+	let box_ = blind_box("funnel", Some((&stub, 64)), &[
+		("DERIVE_SECS", "2".into()),
+		// Below the default: the cap is a knob, the household's word
+		("LISTING_CAP", "20".into()),
+	]);
 	let cookie = node::super_cookie(&box_);
 
 	let mut corpus = ambiguous_corpus(3, 10);
@@ -1429,7 +1428,10 @@ fn the_same_content_at_two_hosts_is_one_facet_leaf() {
 #[test]
 fn a_budget_of_zero_means_zero_calls() {
 	let stub = stub_upstream(file_judgment());
-	let box_ = blind_box("budget_zero", Some((&stub, 0)), &[("DERIVE_SECS", "3".into())]);
+	let box_ = blind_box("budget_zero", Some((&stub, 0)), &[(
+		"DERIVE_SECS",
+		"3".into(),
+	)]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(2, 3));
 
@@ -1537,7 +1539,11 @@ fn a_nudged_group_is_judged_first() {
 	// flight when the nudge lands (the loop takes the nudge queue as it
 	// starts), so at most ONE judgment may slip in ahead — a harness
 	// reality, not a promise.
-	ws_nudge(&box_, &cookie, Some(j!({ "path": "hosts/oldbox/disk/tiny" })));
+	ws_nudge(
+		&box_,
+		&cookie,
+		Some(j!({ "path": "hosts/oldbox/disk/tiny" })),
+	);
 	let ok = node::until(WAIT, || {
 		stub.chats().iter().skip(before).any(|b| tiny_own(b))
 	});
@@ -1614,14 +1620,10 @@ fn facet_edges_overlap_and_emptiness_answer_honestly() {
 /// model" means now, `common::models::ask`.)
 #[test]
 fn a_small_model_alone_never_judges() {
-	let box_ = blind_box(
-		"small_only",
-		None,
-		&[
-			("DERIVE_SECS", "3".into()),
-			("JUDGMENTS_PER_TASK", "8".into()),
-		],
-	);
+	let box_ = blind_box("small_only", None, &[
+		("DERIVE_SECS", "3".into()),
+		("JUDGMENTS_PER_TASK", "8".into()),
+	]);
 	let cookie = node::super_cookie(&box_);
 	let mut corpus = ambiguous_corpus(2, 3);
 	corpus.push(file(
@@ -1673,7 +1675,10 @@ fn a_small_model_alone_never_judges() {
 #[test]
 fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 	let stub = stub_upstream(file_judgment());
-	let box_ = blind_box("nudge_rereads", Some((&stub, 64)), &[("DERIVE_SECS", "1".into())]);
+	let box_ = blind_box("nudge_rereads", Some((&stub, 64)), &[(
+		"DERIVE_SECS",
+		"1".into(),
+	)]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 30));
 
@@ -1746,7 +1751,10 @@ fn a_nudge_re_reads_the_group_as_it_stands_and_the_cache_prices_it() {
 #[test]
 fn a_new_file_in_a_judged_directory_spends_nothing() {
 	let stub = stub_upstream(file_judgment());
-	let box_ = blind_box("standing", Some((&stub, 64)), &[("DERIVE_SECS", "1".into())]);
+	let box_ = blind_box("standing", Some((&stub, 64)), &[(
+		"DERIVE_SECS",
+		"1".into(),
+	)]);
 	let cookie = node::super_cookie(&box_);
 	ingest(&box_, &cookie, "oldbox", &ambiguous_corpus(1, 30));
 
@@ -1807,22 +1815,18 @@ fn a_new_file_in_a_judged_directory_spends_nothing() {
 #[test]
 fn a_stampless_drop_a_minute_apart_is_two_groups() {
 	let stub = stub_upstream(file_judgment());
-	let box_ = blind_box(
-		"chain",
-		Some((&stub, 8)),
-		&[
-			("DERIVE_SECS", "3".into()),
-			("GROUP_GAP_SECS", "2".into()),
-			// `drop_one` posts real bytes through kurji's own drop door, so
-			// its mtime is kurji's own probe time (now) — not `picture`'s
-			// `mtime_secs` argument, which only reaches the synthetic
-			// `ingest()` path. Zero the watch-discipline window
-			// (`docs/kurji.md`, seam 7) so this test stays about chain
-			// grouping, not settling; that gate has its own coverage in
-			// `slepau/kurji/src/derive/pass.rs`'s unit tests.
-			("SETTLE_SECS", "0".into()),
-		],
-	);
+	let box_ = blind_box("chain", Some((&stub, 8)), &[
+		("DERIVE_SECS", "3".into()),
+		("GROUP_GAP_SECS", "2".into()),
+		// `drop_one` posts real bytes through kurji's own drop door, so
+		// its mtime is kurji's own probe time (now) — not `picture`'s
+		// `mtime_secs` argument, which only reaches the synthetic
+		// `ingest()` path. Zero the watch-discipline window
+		// (`docs/kurji.md`, seam 7) so this test stays about chain
+		// grouping, not settling; that gate has its own coverage in
+		// `slepau/kurji/src/derive/pass.rs`'s unit tests.
+		("SETTLE_SECS", "0".into()),
+	]);
 	let cookie = node::super_cookie(&box_);
 
 	// The gap shrunk to 2 s so the minute fits a test.

@@ -1900,9 +1900,8 @@ pub async fn artifact(
 	let mut headers = HeaderMap::new();
 	headers.insert(
 		header::CONTENT_TYPE,
-		HeaderValue::from_str(&mime).unwrap_or_else(|_| {
-			HeaderValue::from_static("application/octet-stream")
-		}),
+		HeaderValue::from_str(&mime)
+			.unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
 	);
 	headers.insert(
 		header::CONTENT_DISPOSITION,

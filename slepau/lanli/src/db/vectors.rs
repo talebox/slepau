@@ -350,12 +350,7 @@ impl DB {
 	/// re-embedded rather than read, and ahead of any append, so what
 	/// reaches the row is one file's offsets throughout. Answers whether
 	/// the offsets stood.
-	pub fn reconcile_sidecar(
-		&mut self,
-		model: &str,
-		path: &Path,
-		reach: u64,
-	) -> bool {
+	pub fn reconcile_sidecar(&mut self, model: &str, path: &Path, reach: u64) -> bool {
 		let Some(index) = self.vectors.get_mut(model) else {
 			return true;
 		};

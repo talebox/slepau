@@ -771,7 +771,12 @@ fn a_view_whose_meaning_half_cannot_resolve_counts_null_and_never_a_subset() {
 	// A clause from a box this one can't read: `Filter::Unknown`, the first
 	// thing `unreadable()` names. Nothing here is a lanli that is missing.
 	let newer = || j!([{ "type": "hologram", "value": 7 }]);
-	let labelled = make_view(&box_, &admin, "wedding", membership(newer(), j!([]), j!([])));
+	let labelled = make_view(
+		&box_,
+		&admin,
+		"wedding",
+		membership(newer(), j!([]), j!([])),
+	);
 	let view = view_of(&box_, &admin, &labelled);
 	assert!(
 		view["count"].is_null(),
@@ -1334,10 +1339,7 @@ fn a_label_drop_in_is_always_invertible() {
 fn one_word_said(box_: &Node, admin: &str, _dir: &Path) -> (String, String) {
 	upload(box_, admin, "scan.png", PIXEL);
 	let b3 = blake3::hash(PIXEL).to_hex().to_string();
-	assert!(
-		librarian_knows(box_, admin, &b3),
-		"the box never met it"
-	);
+	assert!(librarian_knows(box_, admin, &b3), "the box never met it");
 	let (status, told) = lanli_post(
 		box_,
 		admin,

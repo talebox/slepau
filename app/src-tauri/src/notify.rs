@@ -55,8 +55,7 @@ use log::{debug, info, warn};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::core::Shell;
-use crate::marks::Mark;
+use crate::{core::Shell, marks::Mark};
 
 /// A click on a notice: `{seq, path}` ([`Opened`]) — the path one of the
 /// shell's own, the stamp which tap it was. `bridge.js` turns it into a click
@@ -1145,7 +1144,11 @@ impl Notify {
 	/// log, 2026-10-09).
 	pub fn spend(&self, rooms: Rooms, speak: bool) -> (Vec<Item>, Vec<Notice>) {
 		let risen = if speak { rooms.risen } else { Vec::new() };
-		let gone = if speak { self.withdraw(&rooms.read) } else { Vec::new() };
+		let gone = if speak {
+			self.withdraw(&rooms.read)
+		} else {
+			Vec::new()
+		};
 		(risen, gone)
 	}
 
@@ -1439,7 +1442,7 @@ pub fn risen(
 				path: conflicts_path(),
 				by_box: false,
 				named: true,
-		pair: false,
+				pair: false,
 				alert: true,
 				since: None,
 				tail: Vec::new(),
@@ -1753,9 +1756,7 @@ fn tail_ask(item: &Item) -> String {
 /// one sentence and carries no node, so it offers no read and no reply
 /// (`Notice::node` is then `None`). Only an answer does this; a read that
 /// failed never reaches here and keeps the row's own preview ([`chat_item`]).
-fn tail_of(item: &mut Item, transcript: &str) {
-	item.tail = tail_lines(transcript);
-}
+fn tail_of(item: &mut Item, transcript: &str) { item.tail = tail_lines(transcript); }
 
 /// The lines a bubble shows, off `conversations/<id>`'s tail transcript: the
 /// newest [`TAIL_MESSAGES`] displayed messages, oldest first.
@@ -2000,10 +2001,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 	// **The member's own read mark** (`Summary::seen`, `Owned::seen_of`): the
 	// node their watermark has reached on this box, which [`tails`] asks the
 	// room past. Absent on a row from a box that holds no mark for them.
-	let since = row
-		.get("seen")
-		.and_then(Value::as_str)
-		.map(str::to_owned);
+	let since = row.get("seen").and_then(Value::as_str).map(str::to_owned);
 	// The room's own people (`Summary::members`, with the member among them).
 	// Anyone else who can speak here is the box — it is in every room (§0) —
 	// and that is the one thing a sentence must not get backwards.
@@ -2031,10 +2029,7 @@ fn chat_item(row: &Value, id: &str) -> Item {
 		// The row's own word on whether `title` is a name (`Summary::named`).
 		// Absent reads as a name, so a row from before this field still names
 		// its room rather than falling back to "said something".
-		named: row
-			.get("named")
-			.and_then(Value::as_bool)
-			.unwrap_or(true),
+		named: row.get("named").and_then(Value::as_bool).unwrap_or(true),
 		// **Whether the room is a pair** (`Summary::pair`): the box's own read
 		// of its pair rule (`conversation::view::others`), which is what keeps a
 		// pair's sentence from naming the room (`chat_notice`). Absent reads as a
@@ -2239,7 +2234,7 @@ mod tests {
 			path: note_path(id),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2322,7 +2317,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2382,7 +2377,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2406,7 +2401,7 @@ mod tests {
 			path: conflicts_path(),
 			by_box: false,
 			named: true,
-		pair: false,
+			pair: false,
 			alert: true,
 			since: None,
 			tail: Vec::new(),
@@ -2635,7 +2630,10 @@ mod tests {
 	/// A room whose box holds the member's own read mark (`Summary::seen`): the
 	/// item a tail fetch asks past ([`tail_ask`]).
 	fn chat_marked(id: &str, title: &str, who: &str, people: &[&str], seen: &str) -> Item {
-		chat_item(&chat_row_named(id, title, who, people, true, Some(seen)), id)
+		chat_item(
+			&chat_row_named(id, title, who, people, true, Some(seen)),
+			id,
+		)
 	}
 
 	/// A sidebar as the box answers it: these rooms, each unread at
@@ -2698,7 +2696,10 @@ mod tests {
 	/// `id` back across the door, and this is the one inverse of [`chat_id`].
 	#[test]
 	fn a_bubbles_own_id_names_the_room_or_nothing() {
-		assert_eq!(chat_room_of_bubble("talebox-chat-babab_dabab"), Some("babab_dabab"));
+		assert_eq!(
+			chat_room_of_bubble("talebox-chat-babab_dabab"),
+			Some("babab_dabab")
+		);
 		// Every other row's id is under the same name and is not a room.
 		assert_eq!(chat_room_of_bubble("talebox-shared"), None);
 		assert_eq!(chat_room_of_bubble("talebox-chats-summary"), None);
@@ -2777,7 +2778,11 @@ mod tests {
 			Some("milo"),
 			"the bubble is still headed by the person the row is"
 		);
-		assert_eq!(wrote.body.as_deref(), Some(LINE), "the newest line still shows");
+		assert_eq!(
+			wrote.body.as_deref(),
+			Some(LINE),
+			"the newest line still shows"
+		);
 
 		// The box's own last word in that pair: no room clause either.
 		let finished = chat_notice(&chat("c", "milo", "Lyra", &["me", "milo"]));
@@ -2816,7 +2821,10 @@ mod tests {
 		// The row still says its title was a name: the two facts are apart.
 		assert!(chat("c", "milo", "milo", &["me", "milo"]).named);
 		assert!(!chat("c", "the kitchen", "anna", &["me", "anna", "bo"]).pair);
-		assert!(!chat("c", "Groceries", "anna", &["me"]).pair, "the box's own thread");
+		assert!(
+			!chat("c", "Groceries", "anna", &["me"]).pair,
+			"the box's own thread"
+		);
 	}
 
 	#[test]
@@ -2835,7 +2843,10 @@ mod tests {
 	fn a_room_with_no_name_of_its_own_is_still_a_place() {
 		// "New chat" is the box's placeholder (`conversation::view::title`): in
 		// a sentence it says nothing, and the room is named generically instead.
-		assert_eq!(chat_unnamed("c", "New chat", "anna", &["me"]).what, "a chat");
+		assert_eq!(
+			chat_unnamed("c", "New chat", "anna", &["me"]).what,
+			"a chat"
+		);
 		assert_eq!(chat_unnamed("c", "", "anna", &["me"]).what, "a chat");
 		assert_eq!(chat("c", "Groceries", "anna", &["me"]).what, "Groceries");
 	}
@@ -2923,10 +2934,8 @@ mod tests {
 			 "members":["me","anna"]}
 		]"#;
 		// Groceries is known at an older stamp; the kitchen at the current one.
-		let announced = HashMap::from([
-			("babab_dabab".to_owned(), 2),
-			("dabab_babab".to_owned(), 2),
-		]);
+		let announced =
+			HashMap::from([("babab_dabab".to_owned(), 2), ("dabab_babab".to_owned(), 2)]);
 		let risen = turned_unread(&announced, now);
 		assert_eq!(risen.len(), 1, "one room moved on, and only one");
 		assert_eq!(risen[0].key, "babab_dabab:3", "the key is the stamp");
@@ -2940,10 +2949,8 @@ mod tests {
 		assert_eq!(fresh.len(), 2);
 		assert!(fresh.iter().all(|item| item.alert));
 		// Announced at the exact stamps: nothing at all.
-		let current = HashMap::from([
-			("babab_dabab".to_owned(), 3),
-			("dabab_babab".to_owned(), 2),
-		]);
+		let current =
+			HashMap::from([("babab_dabab".to_owned(), 3), ("dabab_babab".to_owned(), 2)]);
 		assert!(turned_unread(&current, now).is_empty());
 	}
 
@@ -3057,10 +3064,7 @@ mod tests {
 		// The newest stamp is the watermark, and another row's key is not a room.
 		assert_eq!(
 			told.chat_watermarks(),
-			HashMap::from([
-				("babab_dabab".to_owned(), 5),
-				("dabab_babab".to_owned(), 2),
-			])
+			HashMap::from([("babab_dabab".to_owned(), 5), ("dabab_babab".to_owned(), 2),])
 		);
 		assert!(told.forget_room("babab_dabab"));
 		assert!(!told.forget_room("babab_dabab"));
@@ -3087,7 +3091,10 @@ mod tests {
 		assert!(told.mark("chats:c:5"));
 		told.save();
 		let again = Told::open(Some(path.clone()));
-		assert_eq!(again.chat_watermarks(), HashMap::from([("c".to_owned(), 5)]));
+		assert_eq!(
+			again.chat_watermarks(),
+			HashMap::from([("c".to_owned(), 5)])
+		);
 		assert_eq!(chat_id("c"), "talebox-chat-c");
 		std::fs::remove_file(&path).ok();
 	}
@@ -3172,7 +3179,10 @@ mod tests {
 		assert!(mark.is_some(), "a name wears its own mark");
 		// A picture still outranks it.
 		let photo = Some("/blobs/face.bin".to_owned());
-		assert_eq!(worn_by(photo.clone(), crate::marks::of("anna")), (photo, None));
+		assert_eq!(
+			worn_by(photo.clone(), crate::marks::of("anna")),
+			(photo, None)
+		);
 		// …and nobody speaking is the one line with no mark at all.
 		assert_eq!(worn_by(None, crate::marks::of("")), (None, None));
 	}
@@ -3419,7 +3429,11 @@ mod tests {
 		.to_string();
 		tail_of(&mut item, &answer);
 		assert_eq!(
-			item.tail.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+			item
+				.tail
+				.iter()
+				.map(|b| b.text.as_str())
+				.collect::<Vec<_>>(),
 			["did you get the milk?", "got it"],
 			"only the new lines, oldest first"
 		);
@@ -3431,8 +3445,14 @@ mod tests {
 		// Nothing new after the mark: the tail empties, and the bubble is its one
 		// sentence with no node to mark or reply to.
 		let mut quiet = chat("c", "Groceries", "anna", &["me", "anna"]);
-		tail_of(&mut quiet, &serde_json::json!({ "messages": [] }).to_string());
-		assert!(quiet.tail.is_empty(), "the seeded preview is gone, not kept");
+		tail_of(
+			&mut quiet,
+			&serde_json::json!({ "messages": [] }).to_string(),
+		);
+		assert!(
+			quiet.tail.is_empty(),
+			"the seeded preview is gone, not kept"
+		);
 		let notice = chat_notice(&quiet);
 		assert_eq!(notice.node, None, "nothing drawn, nothing to mark");
 		assert_eq!(notice.body, None, "the sentence stands alone");
@@ -3562,7 +3582,11 @@ mod tests {
 		// The room's bubble names it; its header behind does not.
 		let rooms = compose(Kind::Chats, &[chat("c", "Groceries", "anna", &["me"])]);
 		assert_eq!(rooms[0].record()["node"], NODE);
-		assert_eq!(rooms[1].record()["node"], Value::Null, "a header is no room");
+		assert_eq!(
+			rooms[1].record()["node"],
+			Value::Null,
+			"a header is no room"
+		);
 		assert_eq!(Notice::clearing("c").record()["node"], Value::Null);
 		assert_eq!(Notice::clearing_summary().record()["node"], Value::Null);
 		// A face belongs to a room's speaker, so it appears where the node does
@@ -3642,10 +3666,7 @@ mod tests {
 		let tail = vec![said("anna"), said("milo"), said("anna"), said("rubend")];
 		assert_eq!(
 			speakers(&tail, &photos),
-			vec![
-				face("anna", "kajad_dokot"),
-				face("rubend", "pifav_dodoh")
-			],
+			vec![face("anna", "kajad_dokot"), face("rubend", "pifav_dodoh")],
 			"one entry per person, in first-speech order"
 		);
 		// A line that names no speaker is nobody's face, and no roster at all
@@ -3683,9 +3704,7 @@ mod tests {
 		assert!(risen.is_empty(), "no voice, no rise");
 		assert!(gone.is_empty(), "no voice, nothing consumed");
 		assert_eq!(
-			quiet
-				.chat_look(&sidebar(&[("babab_dabab", false)]))
-				.read,
+			quiet.chat_look(&sidebar(&[("babab_dabab", false)])).read,
 			vec!["babab_dabab".to_owned()],
 			"the watermark stands, so the next wake still withdraws the room"
 		);

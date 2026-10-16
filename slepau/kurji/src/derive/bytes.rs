@@ -20,8 +20,11 @@ use common::utils::{LockRecover, LockedAtomic};
 use lanli::{db::B3, hear, look};
 
 use crate::db::{
-	self, DB, MediaId, meta::BlobHash, probe::SourceKind,
-	task::Task, version::{VersionPath, VersionReference, VersionString},
+	self, DB, MediaId,
+	meta::BlobHash,
+	probe::SourceKind,
+	task::Task,
+	version::{VersionPath, VersionReference, VersionString},
 };
 
 /// One fetch, as the four answers the doors gave.
@@ -225,10 +228,7 @@ impl Media for Store {
 				id: media_id,
 				version: VersionString::derived(
 					"hear",
-					&format!(
-						"excerpt:{}:{offset}:{secs}",
-						hear::EXCERPT_VERSION
-					),
+					&format!("excerpt:{}:{offset}:{secs}", hear::EXCERPT_VERSION),
 				),
 			};
 			let path = _ref.path_out();
@@ -247,9 +247,7 @@ impl Media for Store {
 				if let Some(parent) = path.parent()
 					&& let Err(err) = std::fs::create_dir_all(parent)
 				{
-					return Fetch::Failed(format!(
-						"couldn't make the excerpt folder ({err})"
-					));
+					return Fetch::Failed(format!("couldn't make the excerpt folder ({err})"));
 				}
 				let (src, out) = (original, path.clone());
 				let rendered = tokio::task::spawn_blocking(move || {

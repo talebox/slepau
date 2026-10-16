@@ -198,7 +198,7 @@ impl DB {
 				.answer(models::HEAR, &hear::input_hash(b3, full))
 				.and_then(|j| j.heard())
 				.map(|h| h.text)
-		}) 
+		})
 	}
 
 	/// Fills a derivation's look and listen fields from the cache —

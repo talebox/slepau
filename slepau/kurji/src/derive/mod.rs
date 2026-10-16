@@ -31,17 +31,15 @@ pub mod witness;
 
 use std::sync::Arc;
 
+use bytes::Media;
 use common::{
 	socket::ResourceSender,
 	utils::{LockRecover, LockedAtomic, get_secs},
 	vreji::log_node,
 };
+use lanli::db::{DB, InForce, read_db, write_db};
 use log::{info, warn};
 use tokio::sync::{mpsc, oneshot, watch};
-
-use lanli::db::{DB, InForce, read_db, write_db};
-
-use bytes::Media;
 
 /// A burst of pings — or of asks — is one derivation.
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -89,7 +87,9 @@ impl Handle {
 	}
 
 	/// Whether a round is in flight right now — what the `202`'s body says.
-	pub fn running(&self) -> bool { self.running.load(std::sync::atomic::Ordering::Relaxed) }
+	pub fn running(&self) -> bool {
+		self.running.load(std::sync::atomic::Ordering::Relaxed)
+	}
 
 	/// Ask for a derivation. `true` when the ask landed (a `202`); `false`
 	/// when the service is gone, which is a box shutting down.

@@ -120,10 +120,9 @@ pub fn run(args: SpineArgs) -> Result<(), String> {
 		// dataset renamed with the box that holds it, and the schema is still
 		// the library's own row vocabulary. No feature gates it since stage 3
 		// — every build carries the library, because kurji does.
-		"lanli" | "library" => verb::<lanli::db::spine::LanliSchema>(
-			&common::home::spine("library"),
-			args.verb,
-		),
+		"lanli" | "library" => {
+			verb::<lanli::db::spine::LanliSchema>(&common::home::spine("library"), args.verb)
+		},
 		"tavla" => tavla_arm(args.verb),
 		#[cfg(feature = "zarci")]
 		"zarci" => verb::<zarci::store::spine::ZarciSchema>(
@@ -549,7 +548,10 @@ mod tests {
 			verb: Verb::Ls,
 		})
 		.unwrap_err();
-		assert!(err.contains("auth, chunk, kurji, lanli, tavla or zarci"), "{err}");
+		assert!(
+			err.contains("auth, chunk, kurji, lanli, tavla or zarci"),
+			"{err}"
+		);
 
 		#[cfg(not(feature = "zarci"))]
 		{

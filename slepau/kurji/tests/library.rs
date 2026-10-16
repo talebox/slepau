@@ -30,8 +30,8 @@ use common::{
 	utils::{LockRecover, LockedAtomic},
 };
 use kurji::{
-	derive,
 	db::DB,
+	derive,
 	serve::{self, AppState},
 };
 use lanli::db::{
@@ -194,5 +194,9 @@ async fn the_librarian_only_doors_are_not_mounted() {
 	assert_eq!(status, StatusCode::BAD_REQUEST, "the feed is not there");
 	// …and the reader they were built for is the one that stayed.
 	let (status, _) = ask(&app, "anna", "/kurji/about?b3=00").await;
-	assert_eq!(status, StatusCode::NOT_FOUND, "nothing there, said honestly");
+	assert_eq!(
+		status,
+		StatusCode::NOT_FOUND,
+		"nothing there, said honestly"
+	);
 }

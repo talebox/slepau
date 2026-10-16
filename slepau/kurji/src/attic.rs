@@ -113,8 +113,7 @@ struct Asker<'a> {
 impl Asker<'_> {
 	/// May this asker be told what these bytes are called?
 	fn knows(&self, e: &Entry, media_id: Option<MediaId>, db: &DB) -> bool {
-		e.provenance == self.user
-			|| media_id.is_some_and(|id| db.is_owner(id, self.user))
+		e.provenance == self.user || media_id.is_some_and(|id| db.is_owner(id, self.user))
 	}
 
 	/// The same scoping for a *prior* state, whose bytes may have left every
@@ -1492,12 +1491,13 @@ mod tests {
 				)
 				.unwrap();
 			// A housemate's machine, whole — the one this listing must not show
-			tree.note_machine(
-				None,
-				MachineSpec::new("dadab_babab", "ccdd", "pc", "bob", 9),
-				None,
-			)
-			.unwrap();
+			tree
+				.note_machine(
+					None,
+					MachineSpec::new("dadab_babab", "ccdd", "pc", "bob", 9),
+					None,
+				)
+				.unwrap();
 		}
 		let hosts = {
 			let db = db.rlock();

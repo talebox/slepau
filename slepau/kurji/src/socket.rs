@@ -780,9 +780,7 @@ fn dispatch(
 	// Before this the two stayed lanli's by name, and the comment here said
 	// so; there is no lanli to leave them to any more.
 	if m.resource == "status" {
-		return Ok(Some(
-			(&lanli::db::DBStats::from(&*library.rlock())).into(),
-		));
+		return Ok(Some((&lanli::db::DBStats::from(&*library.rlock())).into()));
 	}
 	if m.resource == "nudge" {
 		// Fire-and-forget. A named path or hash jumps the queue; a bare

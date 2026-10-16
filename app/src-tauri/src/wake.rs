@@ -896,7 +896,10 @@ mod tests {
 		assert_eq!(first.risen.len(), 1);
 		assert!(first.risen[0].alert);
 		let said = budget(&notify, Kind::Chats, first.risen, false);
-		assert!(said[0].alert, "the spell's first bubble is the one that buzzes");
+		assert!(
+			said[0].alert,
+			"the spell's first bubble is the one that buzzes"
+		);
 		assert!(first.read.is_empty());
 
 		// A later message in the same spell: the same room, a newer stamp, and
@@ -907,7 +910,10 @@ mod tests {
 			"last":{"author":"anna","name":"Anna","preview":"…","at":2}}]"#,
 		);
 		assert_eq!(again.risen.len(), 1);
-		assert!(!again.risen[0].alert, "the spell's second message is silent");
+		assert!(
+			!again.risen[0].alert,
+			"the spell's second message is silent"
+		);
 		let said = budget(&notify, Kind::Chats, again.risen, false);
 		assert!(!said[0].alert);
 		assert_eq!(said[0].id, "talebox-chat-c", "the same bubble, updated");
@@ -934,7 +940,11 @@ mod tests {
 	fn a_cold_wake_in_front_says_nothing_and_remembers() {
 		let fresh = Notify::new(Box::new(Quiet));
 		let rooms = fresh.chat_look(WROTE);
-		assert_eq!(rooms.risen.len(), 1, "a fresh device bubbles its first spell");
+		assert_eq!(
+			rooms.risen.len(),
+			1,
+			"a fresh device bubbles its first spell"
+		);
 		assert!(budget(&fresh, Kind::Chats, rooms.risen, true).is_empty());
 		// …and the memory moved with it: the same spell is not said again.
 		assert!(fresh.chat_look(WROTE).risen.is_empty());

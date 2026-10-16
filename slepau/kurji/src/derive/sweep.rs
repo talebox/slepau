@@ -20,15 +20,17 @@ use common::{
 	knobs,
 	utils::{LockRecover, LockedAtomic, get_secs},
 };
+use lanli::db::{B3, DB, DirInfo, Facts, SweepStats, read_db, write_db};
 use lazy_static::lazy_static;
 use log::warn;
 use serde::Deserialize;
 use smuni::rules;
 use tokio::sync::Notify;
 
-use crate::derive::pass::{self, Nudges, PassEnv};
-use crate::db::tree::Tree;
-use lanli::db::{B3, DB, DirInfo, Facts, SweepStats, read_db, write_db};
+use crate::{
+	db::tree::Tree,
+	derive::pass::{self, Nudges, PassEnv},
+};
 
 /// Rows per page of the facts feed — one read guard's worth.
 const PAGE: usize = 5_000;

@@ -182,8 +182,14 @@ A projection still needs a live process on the desktop:
 - **Delivery**: a `Deliver` trait — `Native` (`notify-rust`, Rust-only, ACL
   `core:default`), `Recorded` (`app_headless` prints `{"event":"notice",…}`, how
   `test app` asserts the budget), `Quiet` (mobile foreground, no D-Bus). A click
-  emits `talebox://open {path}`; the bridge clicks an `<a href=path>` so the
-  shell's delegator runs `navigate()` *and* `show()` — the cross-island rule.
+  emits `talebox://open {seq, path}` **and stores it** beside that `seq`
+  (`notify::open`); the bridge clicks an `<a href=path>` so the shell's
+  delegator runs `navigate()` *and* `show()` — the cross-island rule. The store
+  is the cold start's other door: a tap that *launched* the app lands before any
+  page is listening, and Tauri replays no event to a listener that was not
+  registered yet — so `bridge.js` takes the stored path once at load
+  (`open_current`) and the `seq` makes the warm emit and that read apply exactly
+  once between them.
 
 ### The budget
 

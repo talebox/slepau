@@ -600,14 +600,45 @@
 	 *
 	 * On a page with no delegator — the first-run screen — the same click
 	 * is an ordinary navigation, which is also right.
+	 *
+	 * **A cold start is the other half, and it is why the core stores as well
+	 * as emits.** A tap that launched the app lands in `MainActivity.onCreate`,
+	 * before this script — let alone this listener — is up, and Tauri does not
+	 * replay an event to a listener that was not registered yet: the emit goes
+	 * into the void and the shell lands on the place it remembered instead
+	 * (`shell.js`'s `open_notes`). So the core keeps the last path beside a seq
+	 * (`notify::open`) and this is the read that takes it once, below
+	 * (`open_current`). The seq is what makes the warm emit and the queued read
+	 * of the same tap apply exactly once between them.
 	 */
-	listen("talebox://open", (m) => {
+	let opened_seq = 0
+	const open_path = (m) => {
+		const seq = Number(m?.seq) || 0
 		const path = typeof m === "string" ? m : m?.path
+		// The same tap, already acted on: the cold-start read and the emit are
+		// one path and one stamp, whichever of them arrives first
+		if (seq && seq <= opened_seq) return
 		// Ours, absolute, and not a protocol-relative `//host` in disguise
 		if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//"))
 			return
+		opened_seq = Math.max(opened_seq, seq)
+		// The tap is where this app is going, so the place it remembers is that
+		// place: the shell hands over to `talebox:last_path` a moment later
+		// (`shell.js`'s `open_notes`), and without this it would hand over to
+		// the *old* place — overwriting the tap, which is the very failure a
+		// cold start had.
+		remember(path)
 		const doc = globalThis.document
-		if (!doc?.body) return
+		// A page that is up has a body to click in, and the shell's own
+		// delegator does the island swap (`show()` as well as `navigate()`).
+		// An init script runs before the document has a body, and a cold
+		// start's tap is exactly that early: there is no island mounted to
+		// keep, so the ordinary navigation is the whole of it — and issuing it
+		// now is what beats the shell's own hand-over.
+		if (!doc?.body) {
+			globalThis.location.href = path
+			return
+		}
 		const a = doc.createElement("a")
 		a.href = path
 		// **An outside landing**, marked for the shell: the page the person is on
@@ -620,7 +651,12 @@
 		// Synchronous: the delegator sees the anchor before it's gone
 		a.click()
 		a.remove()
-	})
+	}
+	listen("talebox://open", open_path)
+	// A cold start's tap arrived before this listener existed; the core kept
+	// it, and this is the read that takes it. Takes, never peeks: a page
+	// reload re-opens nothing.
+	invoke("open_current").then(open_path, () => {})
 
 	// ── the queue ───────────────────────────────────────────────────────────
 	const pending_listeners = new Set()

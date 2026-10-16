@@ -429,7 +429,7 @@ Reset and the invite landing all come from the Svelte app unchanged.
 | `talebox://acked` | `{op, outcome, id, conflict_id}` |
 | `talebox://refused` | `{op, resource, reason}` — the write stays queued |
 | `talebox://reminted` | `{from, to}` — a taken id, re-minted |
-| `talebox://open` | `{path}` — a clicked notice; the bridge turns it into an `<a href>` click so the shell swaps the island |
+| `talebox://open` | `{seq, path}` — a clicked notice; the bridge turns it into an `<a href>` click so the shell swaps the island. The core keeps the same path beside its `seq` for the webview's own cold-start read (`open_current`), so a tap that launched the app — before any page was listening — still lands |
 
 ### Seeing the webview's logs
 

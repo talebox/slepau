@@ -252,14 +252,60 @@ pub async fn download<R: Runtime>(
 	// URIs, and is a plain path everywhere else
 	let mut opts = tauri_plugin_fs::OpenOptions::new();
 	opts.write(true).create(true).truncate(true);
+	// What the sheet answered, kept for the rescan below — `open` takes it.
+	// On Android that is the document's own `content://` URI.
+	#[cfg(target_os = "android")]
+	let document = path.to_string();
 	let mut file = app
 		.fs()
 		.open(path, opts)
 		.map_err(|err| format!("Couldn't open that spot to write: {err}"))?;
 	std::io::Write::write_all(&mut file, &reply.body)
 		.map_err(|err| format!("Couldn't finish saving {name}: {err}"))?;
+	// Closed before anyone else looks: a rescan reads the file, and a
+	// descriptor this process still holds is not what the provider records.
+	drop(file);
 	info!("Saved {name} ({} bytes).", reply.body.len());
+	// **The bytes are on disk; the row is not.** A SAF document carries the
+	// provider's own size, written when the sheet made it, and a file closed
+	// by another process makes no provider look again — Files, Downloads, the
+	// gallery and Recents would keep reading the 0 (`Media.kt`).
+	#[cfg(target_os = "android")]
+	rescan(&app, &document).await;
 	Ok(())
+}
+
+/// The app's own Android media plugin (`Media.kt`), in a wrapper of its own:
+/// `tauri::plugin::PluginHandle` is one state per type, and the scanner
+/// already holds that slot.
+#[cfg(target_os = "android")]
+pub struct Media(pub tauri::plugin::PluginHandle<tauri::Wry>);
+
+/// Ask the system to look at a document this process just wrote.
+///
+/// The scan belongs *after* the drop — it reads the file — and the three
+/// roads it can take are Kotlin's to choose, not Rust's. A refusal is logged
+/// and never fails the save: the file is on disk either way, and a rescan is
+/// the system's to refuse. Success is said at `info`, beside the `Saved`
+/// line, because both are the witness of a phone reading
+/// (`adb logcat -s Talebox`) and a device runs no logger below it.
+#[cfg(target_os = "android")]
+async fn rescan<R: Runtime>(app: &AppHandle<R>, uri: &str) {
+	use tauri::Manager;
+
+	#[derive(serde::Serialize)]
+	struct ScanFile<'a> {
+		uri: &'a str,
+	}
+	let plugin = app.state::<Media>();
+	match plugin
+		.0
+		.run_mobile_plugin_async::<()>("scan_file", ScanFile { uri })
+		.await
+	{
+		Ok(()) => info!("Asked the system to rescan {uri}."),
+		Err(err) => warn!("Saved the file, but couldn't ask for a rescan: {err}"),
+	}
 }
 
 /// The largest file this door will carry to the page.

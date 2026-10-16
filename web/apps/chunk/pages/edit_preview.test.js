@@ -71,6 +71,7 @@ import { readFileSync, existsSync } from "node:fs"
 import { compile } from "svelte/compiler"
 import { writable, get } from "svelte/store"
 import { tick } from "svelte"
+import { INSERT_BUDGET } from "../comps/insert.js"
 
 const root = new URL("../../../", import.meta.url) // web/
 const aliases = {
@@ -1452,7 +1453,10 @@ test("a refused upload of an over-guard paste owes the words back", async () => 
 	const body = target.nodes().find((n) => n.tag === "textarea")
 	assert.ok(body, "the raw door's own textarea is on screen")
 	const before = body.value
-	const words = Array.from({ length: 41 }, (_, i) => `line ${i + 1}`).join("\n")
+	// **A line over the budget**, because what this cell is about is the
+	// *filing*: a paste that fits is the browser's own and never reaches the
+	// upload door at all (`comps/insert.js::INSERT_BUDGET`).
+	const words = Array.from({ length: INSERT_BUDGET.lines + 1 }, (_, i) => `line ${i + 1}`).join("\n")
 
 	globalThis.__edit_media_refuse = true
 	paste_words(target, words)

@@ -83,16 +83,19 @@ test("a 3000-line paste is not 3000 lines in the note", () => {
 	assert.equal(as_facts(call.file), `[pasted.txt](media/${ID})`);
 });
 
-test("the guard's own edge: 40 lines fit, 41 do not", () => {
-	const fits = Array.from({ length: 40 }, () => "x").join("\n");
-	const over = Array.from({ length: 41 }, () => "x").join("\n");
+test("the guard's own edge: the budget's lines fit, one more does not", () => {
+	const fits = Array.from({ length: INSERT_BUDGET.lines }, () => "x").join("\n");
+	const over = Array.from({ length: INSERT_BUDGET.lines + 1 }, () => "x").join("\n");
 	assert.equal(on_paste({ "text/plain": fits }).action, "words");
 	assert.equal(on_paste({ "text/plain": over }).action, "insert");
 });
 
-test("5000 bytes fit, 5001 do not", () => {
-	assert.equal(on_paste({ "text/plain": "x".repeat(5000) }).action, "words");
-	assert.equal(on_paste({ "text/plain": "x".repeat(5001) }).action, "insert");
+test("the budget's bytes fit, one more does not", () => {
+	assert.equal(on_paste({ "text/plain": "x".repeat(INSERT_BUDGET.bytes) }).action, "words");
+	assert.equal(
+		on_paste({ "text/plain": "x".repeat(INSERT_BUDGET.bytes + 1) }).action,
+		"insert",
+	);
 });
 
 test("a paste with nothing in it is nothing, not a notice", () => {

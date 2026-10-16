@@ -1178,6 +1178,146 @@ test("the media door's embed lands at the body's caret, where the writer is", ()
 	component.$destroy()
 })
 
+// ── the keys both doors share (pages/keys.js) ──────────────────────────────
+/**
+ * The field editor's body **is** the note's body, and it binds the same
+ * `pages/keys.js` rules the raw textarea does: a Tab indents, a selection
+ * wraps, and an Enter on a `- ` line continues the list (the owner's report:
+ * Enter did nothing in this door). These cells pin the binding — the
+ * component writes `fields` and arms the autosave exactly as a typed
+ * character does; `pages/keys.test.js` pins the rule, and the parity of the
+ * two doors is a cell of its own in `pages/edit_preview.test.js`.
+ */
+test("Enter in the body continues the list, and the autosave sends it", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "- one"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+
+	assert.equal(body.value, "- one\n- ", "the bullet continues — the raw door's own rule")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [8, 8])
+
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "a key rule is a keystroke: the autosave sends")
+	assert.equal(sends[0].resource, `chunks/${ID}/patch`)
+	assert.equal(JSON.parse(sends[0].value).body, "- one\n- ")
+	component.$destroy()
+})
+
+test("an ordered item counts on and an empty one leaves the list, in the body", async () => {
+	// The two owner-approved list behaviours reach this door the same way the
+	// bullet did — by binding the same rule, not by a second copy.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "1. one"
+	body.selectionStart = body.selectionEnd = 6
+
+	body.fire("keypress", { key: "Enter" })
+	assert.equal(body.value, "1. one\n2. ", "the number counts on from the line's own")
+
+	body.value = "- one\n- "
+	body.selectionStart = body.selectionEnd = 8
+	body.fire("keypress", { key: "Enter" })
+	assert.equal(body.value, "- one\n", "the empty item leaves the list")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [6, 6])
+
+	await sends_within(1)
+	component.$destroy()
+})
+
+test("Tab in the body indents the block, and Shift+Tab steps it back out", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "one\ntwo"
+	body.selectionStart = 0
+	body.selectionEnd = 7
+
+	body.fire("keydown", { key: "Tab" })
+
+	assert.equal(body.value, "\tone\n\ttwo")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [0, 9], "the block stays selected")
+
+	body.fire("keydown", { key: "Tab", shiftKey: true })
+	assert.equal(body.value, "one\ntwo", "Shift+Tab steps the same lines back out")
+
+	const sends = await sends_within(1)
+	assert.equal(JSON.parse(sends[0].value).body, "one\ntwo")
+	component.$destroy()
+})
+
+test("a selection in the body wraps in its pair, at the raw door's caret", async () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "abc"
+	body.selectionStart = 0
+	body.selectionEnd = 3
+
+	body.fire("keypress", { key: "[" })
+
+	assert.equal(body.value, "[abc]")
+	assert.deepEqual(
+		[body.selectionStart, body.selectionEnd],
+		[1, 4],
+		"the caret is inside the pair, as the raw textarea leaves it",
+	)
+	await sends_within(1)
+	component.$destroy()
+})
+
+test("a key the rule does not own leaves the body alone", () => {
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "hello"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+
+	assert.equal(body.value, "hello", "a line that is not a list is the browser's")
+	component.$destroy()
+})
+
+test("a reader's body ignores the keys, as it ignores a typed character", async () => {
+	// The fake DOM has no `readonly` to stop a hand-delivered key, so the gate
+	// has to be the rule: `may_write` false means neither handler prevents the
+	// event nor dirties the editor — no patch is assembled and none is sent.
+	globalThis.__field_editor_views.set(
+		`chunks/${ID}`,
+		shared_view([{ user: "nina", access: "Read" }], "john"),
+	)
+	claims("nina")
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	// A destroyed editor's autosave timer is not actually cancelled; let a
+	// previous cell's land first, then ask about this one's keystroke.
+	await new Promise((resume) => setTimeout(resume, 600))
+	globalThis.__field_editor_sends = []
+	const body = control("textarea")
+	body.value = "- one"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+	body.fire("keydown", { key: "Tab" })
+
+	assert.equal(body.value, "- one", "the hand-delivered keys did nothing")
+	await new Promise((resume) => setTimeout(resume, 700))
+	component.flush()
+	await settle()
+	assert.deepEqual(globalThis.__field_editor_sends, [], "no patch left the reader's editor")
+	component.$destroy()
+	claims("john")
+})
+
 // ── the rule that picks the field (pure) ────────────────────────────────
 test("a typeout with no field touched begins at the top of the note", () => {
 	assert.deepEqual(typeout_target({ title: "New Chunk", body: WORDS }), {

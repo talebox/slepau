@@ -456,6 +456,21 @@ class Fake_node {
 		for (const handler of this.listeners.get("input") ?? [])
 			handler.call(this, { type: "input", target: this, currentTarget: this })
 	}
+	/**
+	 * **A key, a tap, any other event.** The handlers the component registered
+	 * for it, in order, with an event carrying `preventDefault` and whatever
+	 * the caller passes (a `key`, a `shiftKey`) — what `type()` is to `input`.
+	 */
+	fire(type, event = {}) {
+		for (const handler of this.listeners.get(type) ?? [])
+			handler.call(this, {
+				type,
+				target: this,
+				currentTarget: this,
+				preventDefault() {},
+				...event,
+			})
+	}
 }
 
 const fake_document = () => {
@@ -1042,6 +1057,59 @@ test("the raw door's rail still holds the block's own buttons", async () => {
 		assert.ok(titles.includes(kept), `the raw door keeps '${kept}': ${titles}`)
 	assert.ok(on_screen(target, "details"), "and its card is up when the setting says so")
 	component.$destroy()
+})
+
+/**
+ * **One rule, two bindings — the doors cannot drift.** Enter on a `- ` line
+ * continued the list in the raw textarea and did nothing in the field
+ * editor's body, because the rules lived inline in one door. They now live
+ * once (`pages/keys.js`) and both controls bind them, so this cell drives the
+ * same keys at whichever door is open and reads back the same body and
+ * caret: unbinding either door fails here. **Both owner-approved list quirks
+ * are in the table too** — the ordered number counted on, and an empty item
+ * leaving the list — because the field editor gets them only by binding the
+ * same rule, and that is a claim to assert, not to assume.
+ */
+test("both doors answer the same key the same way", async () => {
+	const CASES = [
+		{ on: "keypress", key: "Enter", v: "- one", at: 5, after: "- one\n- ", caret: [8, 8] },
+		{ on: "keypress", key: "Enter", v: "1. one", at: 6, after: "1. one\n2. ", caret: [10, 10] },
+		{ on: "keypress", key: "Enter", v: "- one\n- ", at: 8, after: "- one\n", caret: [6, 6] },
+		{ on: "keypress", key: "[", v: "abc", at: [0, 3], after: "[abc]", caret: [1, 4] },
+		{
+			on: "keydown",
+			key: "Tab",
+			v: "one\ntwo",
+			at: [0, 7],
+			after: "\tone\n\ttwo",
+			caret: [0, 9],
+		},
+	]
+	for (const raw of [false, true]) {
+		const where = raw ? "the raw door" : "the field door"
+		const { component, target } = await open_ID(raw)
+		const area = target.nodes().find((n) => n.tag === "textarea")
+		assert.ok(area, `${where}: a textarea to type in`)
+		for (const { on, key, v, at, after, caret } of CASES) {
+			area.value = v
+			const [s0, s1] = Array.isArray(at) ? at : [at, at]
+			area.selectionStart = s0
+			area.selectionEnd = s1
+			area.fire(on, { key })
+			assert.equal(area.value, after, `${where}: ${key} on '${v}'`)
+			assert.deepEqual(
+				[area.selectionStart, area.selectionEnd],
+				caret,
+				`${where}: ${key} caret on '${v}'`,
+			)
+		}
+		// The key rules arm the half-second autosave. Let it land inside this
+		// cell — a destroyed editor's timer is not actually cancelled, and a
+		// later cell's `sends_within` must not be answered by this one's.
+		await new Promise((resume) => setTimeout(resume, 600))
+		component.$destroy()
+	}
+	globalThis.__edit_sends = []
 })
 
 /**

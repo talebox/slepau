@@ -25,6 +25,7 @@
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
 	import { splice_selection } from "../pages/editor.js";
+	import * as keys from "../pages/keys.js";
 	import { refusal_sentence } from "./refusal.js";
 	import { typeout_target } from "./typeout.js";
 	import {
@@ -687,6 +688,56 @@
 		touched();
 	};
 
+	/**
+	 * **Write a whole next value into the body** — the shape `land` and the key
+	 * rules below share. A new `fields` object (the preview and the binding
+	 * follow), the control written only when the value really differs
+	 * (`keep_value`'s own reason: re-assigning the same string is a spec-level
+	 * no-op, and the caret must not move for nothing), the caret the rule
+	 * chose, and `touched()` — so the debounced autosave fires exactly as it
+	 * does for a typed character.
+	 */
+	const land_body = (next, caret) => {
+		fields = { ...fields, body: next };
+		if (body_el) {
+			if (body_el.value !== next) body_el.value = next;
+			body_el.selectionStart = caret[0];
+			body_el.selectionEnd = caret[1];
+		}
+		touched();
+	};
+
+	/**
+	 * **The body's key rules, the raw door's own** (`../pages/keys.js`). The
+	 * field editor's body *is* the note's body, so a Tab indents, a selection
+	 * wraps in its pair, and an Enter on a `- ` line continues the list —
+	 * exactly as in the textarea they may have come from. The rule answers a
+	 * whole next value and the caret (not `land`'s insert-at-the-caret shape),
+	 * so the write goes through `land_body`. `null` is the browser's key, and
+	 * the handler leaves it alone.
+	 */
+	const body_keydown = (e) => {
+		if (!may_write || e.key !== "Tab") return;
+		const [next, caret] = keys.tab(
+			e.target.value,
+			[e.target.selectionStart, e.target.selectionEnd],
+			{ outdent: e.shiftKey },
+		);
+		land_body(next, caret);
+		e.preventDefault();
+	};
+	const body_keypress = (e) => {
+		if (!may_write) return;
+		const call = keys.keypress(
+			e.target.value,
+			[e.target.selectionStart, e.target.selectionEnd],
+			e.key,
+		);
+		if (!call) return;
+		land_body(call[0], call[1]);
+		e.preventDefault();
+	};
+
 	// ── the imperative seams ───────────────────────────────────────────────
 	/**
 	 * **Which field the writer is in** — what a typeout asks (`typeout`
@@ -1016,6 +1067,8 @@
 		readonly={!may_write}
 		bind:this={body_el}
 		on:focus={() => (focused_field = "body")}
+		on:keydown={body_keydown}
+		on:keypress={body_keypress}
 		use:keep_value={fields.body}
 		on:input={body_input}
 	/>

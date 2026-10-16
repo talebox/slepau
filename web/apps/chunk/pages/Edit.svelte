@@ -30,7 +30,6 @@
 		REGEX_IMAGE,
 		REGEX_MEDIA,
 		REGEX_VIDEO,
-		str_insert,
 	} from "@utils/utils";
 	import { share_origin } from "@utils/origin";
 	import { after_rejection } from "./autosave";
@@ -53,7 +52,8 @@
 	import UserPhotos from "../comps/UserPhotos.svelte";
 	import MediaPicker from "../comps/MediaPicker.svelte";
 	import { navigate } from "routing";
-	import { indent_selection, splice_selection } from "./editor";
+	import { splice_selection } from "./editor";
+	import * as keys from "./keys.js";
 	export let id = undefined;
 	let editor;
 
@@ -724,98 +724,32 @@
 			showTableButton = !!line.includes("<table>");
 		}
 	}
+	/**
+	 * The raw door's two key handlers. **The rules are `./keys.js`'s**, shared
+	 * with the field editor's body, so a Tab, a wrapped selection or an Enter
+	 * that continues a list does the same thing in either door; each handler
+	 * only reads the control, writes the answer back, and saves it (the raw
+	 * door's own debounce). `check_caret` keeps its own bindings: whether the
+	 * `<table>` button is up is this door's UI, not a rule about the value.
+	 */
 	function keydown(e) {
 		if (!may_write) return;
-		if (!["Tab"].includes(e.key)) return; // Trigger on these
-
-		let [v, selection] = get_editor(e);
-
-		if (e.key === "Tab") {
-			if (selection[1] > selection[0] || e.shiftKey) {
-				// Whole lines step in — or, with Shift, back out (`./editor.js`)
-				[v, selection] = indent_selection(v, selection, {
-					outdent: e.shiftKey,
-				});
-			} else {
-				v = str_insert(v, selection[0], "\t");
-				selection = selection.map((v) => v + 1);
-			}
-
-			set_editor(e, [v, selection]);
-			e.preventDefault();
-			update_value_debounce(v);
-		}
+		if (e.key !== "Tab") return;
+		const [v, selection] = get_editor(e);
+		const [next, caret] = keys.tab(v, selection, { outdent: e.shiftKey });
+		set_editor(e, [next, caret]);
+		e.preventDefault();
+		update_value_debounce(next);
 	}
 	function keypress(e) {
 		if (!may_write) return;
-		let [v, selection] = get_editor(e);
-
-		if (
-			["*", "[", "{", "(", "_", '"', "`", "'", "<"].includes(e.key) &&
-			selection[1] > selection[0]
-		) {
-			// Means there's a selection
-			v = str_insert(v, selection[0], e.key);
-
-			// Add 1 to selections
-			selection = selection.map((v) => v + 1);
-
-			v = str_insert(
-				v,
-				selection[1],
-				e.key === "["
-					? "]"
-					: e.key === "("
-					  ? ")"
-					  : e.key === "{"
-					    ? "}"
-					    : e.key === "<"
-					      ? ">"
-					      : e.key,
-			);
-
-			set_editor(e, [v, selection]);
-			e.preventDefault();
-			update_value_debounce(v);
-		} else if (selection[1] > selection[0]) {
-			// let before = v.substring(0, selection[0]),
-			// 	after = v.substring(selection[1]);
-			// v = `${before}${e.key}${after}`;
-			// selection[1] = selection[0];
-			// // Add 1 to selections
-			// selection = selection.map((v) => v + 1);
-			// set_editor(e, [v, selection]);
-			// e.preventDefault();
-			// update_value_debounce(v);
-		} else if (e.key === "Enter") {
-			let lineStart = selection[0] - 1;
-			while (lineStart > 0) {
-				if (v[lineStart] === "\n") {
-					++lineStart;
-					break;
-				}
-				--lineStart;
-			}
-			let line = v.substring(lineStart, selection[0]);
-
-			let f;
-			for (let regex of [
-				/^[ \t]*\- (?:\[[ \-x]\])?[ \t]*/,
-				/^[ \t]*\d+\. (?:\[[ \-x]\])?[ \t]*/,
-			]) {
-				f = line.match(regex);
-				if (f) break;
-			}
-			if (f) {
-				const toadd = "\n" + f[0];
-				v = str_insert(v, selection[0], toadd);
-				selection = selection.map((v) => v + toadd.length);
-
-				set_editor(e, [v, selection]);
-				e.preventDefault();
-				update_value_debounce(v);
-			}
-		}
+		const [v, selection] = get_editor(e);
+		const call = keys.keypress(v, selection, e.key);
+		if (!call) return;
+		const [next, caret] = call;
+		set_editor(e, [next, caret]);
+		e.preventDefault();
+		update_value_debounce(next);
 	}
 	/**
 	 * **A paste, through the one rule** (`common/clipboard.js`). The file-manager

@@ -130,7 +130,7 @@ never the message. No device is special: asking and watching run the same path.*
    the wire's own state, which the core already reports for the honesty
    widget: leaving `offline` for `ok`/`syncing` **is** the reconnect a
    carried socket can never see, and it asks every open read again
-   (`common/stores/socket.ts`). Without it a socket that asked only on
+   (`web/common/stores/socket.ts`). Without it a socket that asked only on
    resume re-holds the view it had before the freeze and never asks
    again — no ping follows a turn that has ended, and it has no reconnect
    of its own.

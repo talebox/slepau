@@ -60,6 +60,9 @@ function boot({ current = null, refuse = false, body = true } = {}) {
 		body: body ? { appendChild() {} } : null,
 		createElement: () => ({
 			href: "",
+			// A real anchor always has one; `bridge.js` marks the outside
+			// landing on it (`bridge.test.js` pins the mark).
+			dataset: {},
 			click() {
 				clicked.push(this.href)
 			},

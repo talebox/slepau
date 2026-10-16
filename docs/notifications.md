@@ -524,7 +524,14 @@ stays one.
   (`push::settle`).
 - **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
   so a peer's ping wakes local registrations — what makes a write at north reach a
-  phone at south. But an op-log replay puts the same device record on every box, so
+  phone at south. It carries `wake` too, so a turn in flight at the near box lands
+  quiet on the far one: the flag crosses as `Some(false)` only when the wake is
+  suppressed, and its absence — `None`, which every ordinary ping still sends byte
+  for byte — is "may wake" (`common/src/wire/tests.rs::
+  a_suppressed_wake_crosses_and_an_ordinary_ping_pays_no_bytes`). What does **not**
+  cross is the author and the caught-up set: a peer box resolves its own wake
+  audience, so its pusher rings everyone the ping names, the writer's own hand
+  included. But an op-log replay puts the same device record on every box, so
   one shared write can ring one phone from two boxes: two POSTs, no bodies, each
   box's own window. De-duplicating would need cross-box wake state, which costs
   more than it saves.

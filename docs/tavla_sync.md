@@ -75,6 +75,10 @@ never the message. No device is special: asking and watching run the same path.*
   the turn-end save's ping and the pen's release right after it (the
   save pings with the turn still `pending`, the release with the answer
   settled). Pings carry no value; a ping means "refetch".
+- A ping may say it **may not arm a wake** (`wake: false`): each step of a
+  turn in flight pings the sockets so a view refetches, and the wake waits
+  for the answer's own end. Absent means "may wake", which is every
+  ordinary ping.
 
 ### Send
 

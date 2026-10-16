@@ -385,8 +385,17 @@ class Fake_node {
 		if (!this.listeners.has(type)) this.listeners.set(type, [])
 		this.listeners.get(type).push(handler)
 	}
-	/** The `use:focus` action asks for it; there is no real focus here */
-	focus() {}
+	/** `type_edit` focuses the control before it edits — a real browser acts on
+	 *  the focused field's own selection. There is no focus here, so this is
+	 *  only the one fact that matters: which control `execCommand` acts on. */
+	focus() {
+		this.ownerDocument.activeElement = this
+	}
+	/** What the pipeline sets before its command (`pages/type_edit.js`). */
+	setSelectionRange(start, end) {
+		this.selectionStart = start
+		this.selectionEnd = end
+	}
 	removeEventListener(type, handler) {
 		const list = this.listeners.get(type) ?? []
 		const at = list.indexOf(handler)
@@ -428,15 +437,41 @@ class Fake_node {
 	}
 }
 
-/** A document: a `head` to hang styles off, and nothing else a page has */
+/**
+ * A document: a `head` to hang styles off, and nothing else a page has.
+ *
+ * **The one editing command the pipeline asks for.** `type_edit`
+ * (`pages/type_edit.js`) selects the range a rule changed and calls
+ * `document.execCommand("insertText", …)`; a real browser replaces the
+ * selection with the words and fires `beforeinput`/`input` for it — one
+ * editing operation, so the field's undo history survives. This stands in for
+ * exactly that and no more: it splices the active control's own selection and
+ * fires its `input` listeners, which is the whole point — the save path runs
+ * from `input`, never from a hand-called debounce. It fakes no *editor*: undo,
+ * `beforeinput`, IME and coalescing are the browser's and are held by the
+ * pixels lane's `undo.mjs`, not here.
+ */
 const fake_document = () => {
 	const document = {
 		head: undefined,
+		activeElement: undefined,
 		createElement: (tag) => new Fake_node(document, tag),
 		createTextNode: (data) => {
 			const node = new Fake_node(document, "#text")
 			node.data = String(data)
 			return node
+		},
+		execCommand(command, _showUI, value) {
+			const el = document.activeElement
+			if (!el || command !== "insertText") return false
+			const s = el.selectionStart ?? 0
+			const e = el.selectionEnd ?? s
+			const words = String(value ?? "")
+			el.value = el.value.slice(0, s) + words + el.value.slice(e)
+			el.selectionStart = el.selectionEnd = s + words.length
+			for (const handler of el.listeners.get("input") ?? [])
+				handler.call(el, { type: "input", target: el, currentTarget: el })
+			return true
 		},
 		// `append_styles` asks the root for the sheet it already has. Nothing
 		// here has one, which is the same as a first mount every time.
@@ -1271,6 +1306,33 @@ test("a selection in the body wraps in its pair, at the raw door's caret", async
 		"the caret is inside the pair, as the raw textarea leaves it",
 	)
 	await sends_within(1)
+	component.$destroy()
+})
+
+test("a key hack is a real edit: the browser's `input` fires once", async () => {
+	// **The save runs from `input`, not from a hand-called debounce.** The hack
+	// lands through `type_edit` (`../pages/type_edit.js`), whose `insertText`
+	// fires exactly one `input` — that is what makes the edit a real one and
+	// keeps the person's undo. `touched()` is no longer called beside the
+	// write, so if `input` did not fire there would be no save at all. Counted
+	// from a probe listener the event really reaches, then watched to the box
+	// like every other keystroke.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	let fired = 0
+	body.addEventListener("input", () => fired++)
+	body.value = "- one"
+	body.selectionStart = body.selectionEnd = 5
+
+	body.fire("keypress", { key: "Enter" })
+
+	assert.equal(body.value, "- one\n- ", "the continuation landed")
+	assert.equal(fired, 1, "one editing operation: one `input`, no hand-called save")
+	const sends = await sends_within(1)
+	assert.equal(sends.length, 1, "and the same autosave a typed character arms")
+	assert.equal(JSON.parse(sends[0].value).body, "- one\n- ")
 	component.$destroy()
 })
 

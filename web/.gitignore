@@ -6,6 +6,10 @@ common/optics/gen
 dist_watch
 .prod_build
 node_modules
-tests/fixtures
+# Everything under tests/ is generated (`generate_js_fixtures` bakes the two
+# json files, `yarn pretest` calls it). A worktree that lacks them symlinks this
+# directory at the main checkout, and that symlink has been committed by
+# accident six times — ignoring the directory is what stops the seventh.
+/tests
 src/icons
 *.log

@@ -14,6 +14,7 @@
 	import { read_path } from "@stores/bridge";
 	import {
 		NOTICE,
+		as_contents_key,
 		decide,
 		read_clipboard,
 		read_pasted,
@@ -747,21 +748,37 @@
 		e.preventDefault();
 	}
 	/**
+	 * **The person's own chord** (`common/clipboard.js`'s `as_contents_key`):
+	 * Ctrl (or ⌘) + Shift + V means *the words are contents*, whatever they
+	 * measure. A `paste` event carries no modifiers, so the keys are watched
+	 * here — the container's `keydown`/`keyup` below — and the next paste reads
+	 * the flag, which is why every keystroke writes it (a press that is not the
+	 * chord clears it, and so does any release).
+	 */
+	let as_contents = false;
+	/** What the guard's substitution is *said* as (`land` answers whether the
+	 *  record landed): filing the words as a link is otherwise
+	 *  indistinguishable from a paste that did nothing. */
+	const PASTED_AS_FILE =
+		"Pasted as a file — Ctrl+Shift+V (⌘+Shift+V on a Mac) pastes the words as contents.";
+	/**
 	 * **A paste, through the one rule** (`common/clipboard.js`). The file-manager
 	 * copy — a `text/uri-list` of paths, which `clipboardData.files` never
 	 * carries — used to land in silence here; now files go to the upload door,
 	 * a path list the shell can read goes the same way, words over the budget
-	 * become a record first, words that fit are left to the browser's own
+	 * become a record first (and the substitution is said, with the chord that
+	 * overrides it), words that fit are left to the browser's own
 	 * paste, and a path a browser can only refuse is **said**. The rule answers
 	 * `words` for anything that should just be typed, and a screen must not
 	 * `preventDefault` those: the browser's paste is the paste.
 	 */
-	function paste(e) {
+	async function paste(e) {
 		if (!may_write) return;
 		const call = decide({
 			clip: read_clipboard(e.clipboardData || window.clipboardData),
 			budget: INSERT_BUDGET,
 			can_read_paths: !!read_path,
+			as_contents,
 		});
 		if (!call || call.action === "words") return;
 		e.preventDefault();
@@ -769,6 +786,11 @@
 		// control (`on:paste` below); the raw textarea's own binding sees
 		// it first and stops it, so one paste is one insert, never two.
 		e.stopPropagation?.();
+		if (call.action === "insert") {
+			const landed = await land(call);
+			if (landed) notifications.add(PASTED_AS_FILE);
+			return;
+		}
 		land(call);
 	}
 	/** The file over-the-guard words become (`common/clipboard.js`'s `PASTED`):
@@ -786,7 +808,10 @@
 		if (files.length) await add_media_from_files(files);
 	}
 	/** What a decision that is not `words` does — the paste's and the drop's
-	 *  one road, so the two doors cannot drift apart. */
+	 *  one road, so the two doors cannot drift apart. **Answers whether a
+	 *  record landed** (the paste says the substitution out loud only when it
+	 *  did; a refusal hands the words back, and then there is nothing to
+	 *  explain). */
 	async function land(call) {
 		if (call.action === "say") return notifications.add(NOTICE[call.why]);
 		if (call.action === "insert") {
@@ -797,8 +822,11 @@
 			// of the words — being absent is the refusal, and the words are the
 			// person's, not the record's.
 			const landed = await add_media_from_files([pasted_file(call)]);
-			if (!landed?.length) editor_typeout(call.text);
-			return;
+			if (!landed?.length) {
+				editor_typeout(call.text);
+				return false;
+			}
+			return true;
 		}
 		if (call.paths.length) return add_media_from_paths(call.paths);
 		return add_media_from_files(call.files);
@@ -912,11 +940,13 @@
 		on:drop={drop}
 		on:paste={paste}
 		on:keydown={(v) => {
+			as_contents = as_contents_key(v);
 			if (v.key == "Escape") {
 				close();
 				v.stopPropagation();
 			}
 		}}
+		on:keyup={(v) => (as_contents = as_contents_key(v))}
 	>
 		<div class="edit">
 			{#if raw}

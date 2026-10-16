@@ -476,7 +476,7 @@ const on_paste = (flavors, { files = [], can_read_paths = false } = {}) =>
 
 test("the chat's guard is the household base, refined and no further", () => {
 	assert.deepEqual(CHAT_BUDGET, { lines: 12, columns: 6, bytes: 1000 })
-	assert.deepEqual(GUARD, { lines: 40, columns: 6, bytes: 5000 }, "the base is not touched")
+	assert.deepEqual(GUARD, { lines: 2000, columns: 6, bytes: 200000 }, "the base is not touched")
 })
 
 test("a pasted file is the tray's, whatever words came with it", () => {

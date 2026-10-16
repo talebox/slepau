@@ -37,7 +37,8 @@ import { media_url } from "./media.js"
 
 /**
  * **The chat's own guard**, refined from the household base
- * (`common/clipboard.js`'s `GUARD`, the note's forty lines and five kilobytes).
+ * (`common/clipboard.js`'s `GUARD`, the note's two thousand lines and two
+ * hundred kilobytes).
  * A chat is not a note: a message is a few lines of talk, and anything longer
  * is a file that the model can ask for by name. `lines` twelve is a paragraph
  * or two before the bubble has swallowed the conversation; `bytes` a thousand

@@ -17,7 +17,7 @@ const item = (id, type, kind) => ({
 const ID = "babab_babab_babab_babab";
 
 test("the budget is the owner's three numbers, in one place", () => {
-	assert.deepEqual(INSERT_BUDGET, { lines: 40, columns: 6, bytes: 5000 });
+	assert.deepEqual(INSERT_BUDGET, { lines: 2000, columns: 6, bytes: 200000 });
 });
 
 // ── one cell per kind ───────────────────────────────────────────────────────
@@ -173,15 +173,15 @@ test("a record with no id is no words at all", () => {
 
 // ── the budget's edges, for the table and the fence ────────────────────────
 
-test("a table fits at 40 lines and is a file at 41", () => {
-	const at_40 = Array(40).fill("a,b").join("\n");
-	const at_41 = Array(41).fill("a,b").join("\n");
+test("a table fits at the budget's lines and is a file one over", () => {
+	const at_budget = Array(INSERT_BUDGET.lines).fill("a,b").join("\n");
+	const one_over = Array(INSERT_BUDGET.lines + 1).fill("a,b").join("\n");
 	assert.match(
-		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: at_40.length, text: at_40 }),
+		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: at_budget.length, text: at_budget }),
 		/^\| a \| b \|/,
 	);
 	assert.equal(
-		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: at_41.length, text: at_41 }),
+		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: one_over.length, text: one_over }),
 		`[x.csv](media/${ID})`,
 	);
 });
@@ -199,60 +199,60 @@ test("a table fits at 6 columns and is a file at 7", () => {
 	);
 });
 
-test("a table fits at 5000 bytes and is a file at 5001", () => {
-	const at_5000 = `a,${"b".repeat(4998)}`;
-	const at_5001 = `a,${"b".repeat(4999)}`;
-	assert.ok(at_5000.length === 5000 && at_5001.length === 5001);
+test("a table fits at the budget's bytes and is a file one over", () => {
+	const at_budget = `a,${"b".repeat(INSERT_BUDGET.bytes - 2)}`;
+	const one_over = `a,${"b".repeat(INSERT_BUDGET.bytes - 1)}`;
+	assert.ok(at_budget.length === INSERT_BUDGET.bytes && one_over.length === INSERT_BUDGET.bytes + 1);
 	assert.match(
-		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: 5000, text: at_5000 }),
+		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: INSERT_BUDGET.bytes, text: at_budget }),
 		/^\| a \| b/,
 	);
 	assert.equal(
-		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: 5001, text: at_5001 }),
+		insert_body(item(ID, "text/csv"), { name: "x.csv", bytes: INSERT_BUDGET.bytes + 1, text: one_over }),
 		`[x.csv](media/${ID})`,
 	);
 });
 
-test("a fence fits at 40 lines and is a file at 41", () => {
-	const at_40 = Array(40).fill("x").join("\n");
-	const at_41 = Array(41).fill("x").join("\n");
+test("a fence fits at the budget's lines and is a file one over", () => {
+	const at_budget = Array(INSERT_BUDGET.lines).fill("x").join("\n");
+	const one_over = Array(INSERT_BUDGET.lines + 1).fill("x").join("\n");
 	assert.match(
-		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: at_40.length, text: at_40 }),
+		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: at_budget.length, text: at_budget }),
 		/^```txt\nx/,
 	);
 	assert.equal(
-		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: at_41.length, text: at_41 }),
+		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: one_over.length, text: one_over }),
 		`[x.txt](media/${ID})`,
 	);
 });
 
-test("a fence fits at 5000 bytes and is a file at 5001", () => {
-	const at_5000 = "x".repeat(5000);
-	const at_5001 = "x".repeat(5001);
+test("a fence fits at the budget's bytes and is a file one over", () => {
+	const at_budget = "x".repeat(INSERT_BUDGET.bytes);
+	const one_over = "x".repeat(INSERT_BUDGET.bytes + 1);
 	assert.match(
-		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: 5000, text: at_5000 }),
+		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: INSERT_BUDGET.bytes, text: at_budget }),
 		/^```txt\n/,
 	);
 	assert.equal(
-		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: 5001, text: at_5001 }),
+		insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: INSERT_BUDGET.bytes + 1, text: one_over }),
 		`[x.txt](media/${ID})`,
 	);
 });
 
 test("a line is a trailing \\n; the last line without one still counts", () => {
-	// 40 lines each way: with the final newline, and without it
-	const with_nl = `${Array(40).fill("x").join("\n")}\n`;
-	const without_nl = Array(40).fill("x").join("\n");
+	// the budget's lines each way: with the final newline, and without it
+	const with_nl = `${Array(INSERT_BUDGET.lines).fill("x").join("\n")}\n`;
+	const without_nl = Array(INSERT_BUDGET.lines).fill("x").join("\n");
 	for (const text of [with_nl, without_nl])
 		assert.match(
 			insert_body(item(ID, "text/plain"), { name: "x.txt", bytes: text.length, text }),
 			/^```txt\n/,
-			`40 lines fits: ${JSON.stringify(text.slice(-6))}`,
+			`at the budget's lines fits: ${JSON.stringify(text.slice(-6))}`,
 		);
 });
 
 test("a mermaid file over budget is the named link, like any inlined kind", () => {
-	const text = Array(41).fill("A-->B").join("\n");
+	const text = Array(INSERT_BUDGET.lines + 1).fill("A-->B").join("\n");
 	assert.equal(
 		insert_body(item(ID, "text/plain"), { name: "big.mmd", bytes: text.length, text }),
 		`[big.mmd](media/${ID})`,

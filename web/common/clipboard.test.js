@@ -12,6 +12,7 @@ import {
 	GUARD,
 	NOTICE,
 	PASTED,
+	as_contents_key,
 	byte_count,
 	decide,
 	fits_text,
@@ -32,15 +33,15 @@ const clipboard = ({ files = [], flavors = {} } = {}) => ({
 const FILE = { name: "cat.png", type: "image/png" }
 
 test("the guard is the owner's three numbers, in one place", () => {
-	assert.deepEqual(GUARD, { lines: 40, columns: 6, bytes: 5000 })
+	assert.deepEqual(GUARD, { lines: 2000, columns: 6, bytes: 200000 })
 })
 
 test("a refinement turns only what it is given, and never the base", () => {
 	const chat = refine({ lines: 12, bytes: 1000 })
 	assert.deepEqual(chat, { lines: 12, columns: 6, bytes: 1000 })
-	assert.deepEqual(GUARD, { lines: 40, columns: 6, bytes: 5000 })
+	assert.deepEqual(GUARD, { lines: 2000, columns: 6, bytes: 200000 })
 	chat.lines = 1
-	assert.equal(GUARD.lines, 40, "a refinement is a fresh object")
+	assert.equal(GUARD.lines, 2000, "a refinement is a fresh object")
 	assert.deepEqual(refine(), GUARD, "no refinement is the base itself")
 })
 
@@ -121,10 +122,12 @@ test("the guard's lines and bytes count the box's way", () => {
 })
 
 test("the edges fit exactly and not one over", () => {
-	assert.equal(fits_text("\n".repeat(39) + "a", GUARD), true, "40 lines fit")
-	assert.equal(fits_text("\n".repeat(40) + "a", GUARD), false, "41 do not")
-	assert.equal(fits_text("a".repeat(5000), GUARD), true, "5000 bytes fit")
-	assert.equal(fits_text("a".repeat(5001), GUARD), false, "5001 do not")
+	const lines = Array(GUARD.lines).fill("a").join("\n")
+	const over_lines = `${lines}\na`
+	assert.equal(fits_text(lines, GUARD), true, "the budget's lines fit")
+	assert.equal(fits_text(over_lines, GUARD), false, "one more does not")
+	assert.equal(fits_text("a".repeat(GUARD.bytes), GUARD), true, "the budget's bytes fit")
+	assert.equal(fits_text("a".repeat(GUARD.bytes + 1), GUARD), false, "one more does not")
 })
 
 test("a refinement changes the answer for the same paste", () => {
@@ -179,7 +182,7 @@ test("words under the guard are the person's, left to the browser", () => {
 })
 
 test("words over the guard become a record, and the file is named", () => {
-	const long = "x".repeat(5001)
+	const long = "x".repeat(GUARD.bytes + 1)
 	const call = decide({ clip: read_clipboard(clipboard({ flavors: { "text/plain": long } })) })
 	assert.equal(call.action, "insert")
 	assert.equal(call.text, long)
@@ -191,6 +194,45 @@ test("a paste with nothing to take is null, not a notice", () => {
 	assert.equal(decide({ clip: read_clipboard(clipboard()) }), null)
 	assert.equal(decide({ clip: read_clipboard(clipboard({ flavors: { "text/plain": "  " } })) }), null)
 	assert.equal(decide({}), null)
+})
+
+// ── the person's own override ──────────────────────────────────────────────
+
+test("Ctrl (or ⌘) + Shift + V is the chord, and only its keydown", () => {
+	const key = (over) => ({ type: "keydown", key: "v", ...over })
+	assert.equal(as_contents_key(key({ ctrlKey: true, shiftKey: true })), true, "the chord")
+	assert.equal(as_contents_key(key({ metaKey: true, shiftKey: true })), true, "and on a Mac")
+	assert.equal(
+		as_contents_key({ type: "keyup", key: "v", ctrlKey: true, shiftKey: true }),
+		false,
+		"a release clears it — the paste fired between the two",
+	)
+	assert.equal(as_contents_key(key({ ctrlKey: true })), false, "Ctrl+V is the browser's paste")
+	assert.equal(as_contents_key(key({ shiftKey: true })), false, "Shift+V is a capital")
+	assert.equal(as_contents_key(key({ ctrlKey: true, shiftKey: true, altKey: true })), true, "Alt rides along")
+	assert.equal(as_contents_key(key({ ctrlKey: true, shiftKey: true, key: "b" })), false, "some other letter")
+	assert.equal(as_contents_key(undefined), false, "a paste with no keys watched is not the chord")
+})
+
+test("the chord makes the words contents whatever they measure", () => {
+	const long = "x".repeat(GUARD.bytes + 1)
+	const clip = read_clipboard(clipboard({ flavors: { "text/plain": long } }))
+	assert.equal(decide({ clip }).action, "insert", "the guard files it")
+	assert.deepEqual(
+		decide({ clip, as_contents: true }),
+		{ action: "words", text: long },
+		"and the person can overrule the guard",
+	)
+})
+
+test("the chord cannot invent words a clipboard does not carry", () => {
+	const files = { files: [FILE], paths: [], text: "" }
+	assert.equal(decide({ clip: files, as_contents: true }).action, "attach", "a screenshot still attaches")
+	assert.equal(
+		decide({ clip: { files: [], paths: [], text: "   " }, as_contents: true }),
+		null,
+		"blank is still nothing at all",
+	)
 })
 
 // ── the shell's half of a path paste ───────────────────────────────────────

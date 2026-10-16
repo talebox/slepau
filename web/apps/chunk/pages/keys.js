@@ -18,10 +18,13 @@
  * value and the caret back, and decides whether the event is the browser's or
  * a `preventDefault` (`keys.test.js`).
  *
- * The quirks are the raw door's own, now the field door's too — the current
- * truth, not bugs: **a number is not incremented** (`1. ` stays `1. `), **an
- * empty item keeps continuing** (there is no auto-exit), and indentation is
- * preserved.
+ * **Two list behaviours are deliberate, and the owner approved both** (they
+ * were the raw door's quirks, asked about by name): an ordered item's number
+ * is **counted on** (`1. ` → `2. `), and Enter on an **empty item leaves the
+ * list** instead of continuing it forever. Everything else is the raw door's
+ * own reading, carried over: indentation is preserved, the caret's line *up
+ * to the caret* is what continues, and a line that is not a list is the
+ * browser's.
  */
 import { indent_selection } from "./editor.js"
 
@@ -38,17 +41,32 @@ const CLOSER = new Map([
 	["<", ">"],
 ])
 
-/** The two list shapes the caret's line is matched against, prefix and all */
+/**
+ * The two list shapes a line may start with. Each holds the raw door's own
+ * regex — its trailing `[ \t]*` is greedy, so a line that is *only* an item
+ * is the whole match — and the prefix an Enter on it writes after the
+ * newline: the bullet repeats, and the number **counts on** (see `keypress`).
+ */
 const LISTS = [
-	/^[ \t]*\- (?:\[[ \-x]\])?[ \t]*/,
-	/^[ \t]*\d+\. (?:\[[ \-x]\])?[ \t]*/,
+	{
+		re: /^([ \t]*)\- ((?:\[[ \-x]\])?[ \t]*)/,
+		repeat: (m) => `- ${m[2]}`,
+	},
+	{
+		re: /^([ \t]*)(\d+)\. ((?:\[[ \-x]\])?[ \t]*)/,
+		repeat: (m) => `${Number(m[2]) + 1}. ${m[3]}`,
+	},
 ]
 
-/** The prefix an Enter should repeat, or `null` for a line that is not a list */
-const list_prefix = (line) => {
-	for (const re of LISTS) {
-		const got = line.match(re)
-		if (got) return got[0]
+/**
+ * The list item `text` starts with, or `null`. Answers the whole match (the
+ * line itself when the line is only its item), the indent it starts at, and
+ * `prefix`: what an Enter on it writes after the newline, indent and all.
+ */
+const list_item = (text) => {
+	for (const { re, repeat } of LISTS) {
+		const got = text.match(re)
+		if (got) return { match: got[0], indent: got[1], prefix: `${got[1]}${repeat(got)}` }
 	}
 	return null
 }
@@ -69,9 +87,23 @@ export const tab = (v, [s0, s1], { outdent = false } = {}) => {
 /**
  * **What a printable key does to the value.** A selection wraps in the pair
  * its opening key names and stays selected inside; a key that opens nothing
- * leaves a selection to the browser. With no selection, Enter repeats the
- * list prefix of the line the caret is in — so a bullet's next line is one —
- * and any other key is the browser's. `null` is that answer.
+ * leaves a selection to the browser. With no selection, Enter is the list
+ * rule:
+ *
+ * - **A line that is only its item is an empty item, and Enter leaves the
+ *   list**: the marker (and its checkbox) goes and the line is left bare —
+ *   the line's own indentation stays, and no line is added, because leaving
+ *   a list is not another item. The indent stays because this is a **line
+ *   rule**: it never looks at the list's other items, so it cannot know the
+ *   parent's indent to outdent to, and keeping the line's column is the same
+ *   promise the number rule below makes. One step: the marker, never two.
+ * - **Otherwise the item continues**, the bullet repeated and the ordered
+ *   number **counted on from the line's own** (`1. ` → `2. `, `1. [x] ` →
+ *   `2. [x] `), not from the list's first item — again because this is a line
+ *   rule with no look-up, and it is what the editors a person knows do
+ *   (markdown's own, Google Docs).
+ *
+ * Any other key, and any other line, is the browser's: `null`.
  */
 export const keypress = (v, [s0, s1], key) => {
 	if (s1 > s0) {
@@ -82,9 +114,22 @@ export const keypress = (v, [s0, s1], key) => {
 	}
 	if (key !== "Enter") return null
 	const start = v.lastIndexOf("\n", s0 - 1) + 1
-	const prefix = list_prefix(v.slice(start, s0))
-	if (prefix === null) return null
-	const insert = "\n" + prefix
+	let end = v.indexOf("\n", start)
+	if (end === -1) end = v.length
+	const line = v.slice(start, end)
+	// **Leaving the list**: the caret's line is only its item, whitespace
+	// aside. The marker goes, the line's indent stays, and the caret sits
+	// where the marker was — on the now-bare line.
+	const held = list_item(line)
+	if (held && held.match === line) {
+		const caret = start + held.indent.length
+		return [v.slice(0, start + held.indent.length) + v.slice(end), [caret, caret]]
+	}
+	// The line *up to the caret* is what continues — the raw door's own
+	// reading, where a caret mid-item continues what is before it.
+	const item = list_item(v.slice(start, s0))
+	if (!item) return null
+	const insert = "\n" + item.prefix
 	const next = v.slice(0, s0) + insert + v.slice(s0)
 	return [next, [s0 + insert.length, s0 + insert.length]]
 }

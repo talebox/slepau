@@ -1208,6 +1208,29 @@ test("Enter in the body continues the list, and the autosave sends it", async ()
 	component.$destroy()
 })
 
+test("an ordered item counts on and an empty one leaves the list, in the body", async () => {
+	// The two owner-approved list behaviours reach this door the same way the
+	// bullet did — by binding the same rule, not by a second copy.
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	globalThis.__field_editor_sends = []
+	const { component, control } = mount({ id: ID })
+	const body = control("textarea")
+	body.value = "1. one"
+	body.selectionStart = body.selectionEnd = 6
+
+	body.fire("keypress", { key: "Enter" })
+	assert.equal(body.value, "1. one\n2. ", "the number counts on from the line's own")
+
+	body.value = "- one\n- "
+	body.selectionStart = body.selectionEnd = 8
+	body.fire("keypress", { key: "Enter" })
+	assert.equal(body.value, "- one\n", "the empty item leaves the list")
+	assert.deepEqual([body.selectionStart, body.selectionEnd], [6, 6])
+
+	await sends_within(1)
+	component.$destroy()
+})
+
 test("Tab in the body indents the block, and Shift+Tab steps it back out", async () => {
 	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
 	globalThis.__field_editor_sends = []

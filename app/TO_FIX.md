@@ -51,8 +51,8 @@ and the fallback is a line with no image rather than a broken one.
 face — the sender's — instead of the letter chip Android invents for a
 `Person` with no icon, and no second app glyph stands beside it (the status
 bar's `ic_notice` mark is unchanged). What a desk asserts is the shape: every
-`Person` carries an icon from the record's `face` or the bundled
-`res/drawable/ic_face.xml`, the style's user person is the record's own `who`,
+sender `Person` carries an icon from the record's `face` or the bundled
+`res/drawable/ic_face.xml`, the sender's own face is the bubble's large icon,
 and the Kotlin dials no URL (`app/src/doorbell.test.js`). A phone owes:
 
 - **With a room whose speaker has a profile picture**: pull the shade down and
@@ -69,6 +69,30 @@ face for the whole room.
 if faces render blank while message images render, the grant is the suspect,
 and a picture that would not load is a line with the default face rather than a
 broken one.
+
+**Who the phone thinks you are (2026-10-16).** A `MessagingStyle`'s user
+person is the phone's **owner**, and Android draws a reply typed into the shade
+as that person's — so the record now carries the member's own name, off the
+claims this device cached for `/auth/user` (`notify::member`, `Notice::me`),
+and the owner's identity is never the newest speaker's. The box's own words
+wear her lyre, not the disc of her name (`notify::marks::worn`,
+`Notice::mark`). A desk asserts the shape (the record's `me`/`me_face`/`me_mark`,
+the transcript's `role` deciding `by_box`, `mark`'s `kind: lyre`, and the
+web's own lyre paths in the Kotlin, `scripts/gates/marks_draw.py`). A phone
+owes:
+
+- **Type a reply into a room's bubble and send it**: the words that appear
+  under it are **yours** — your name, your face — and not the name and face of
+  whoever else spoke. (A reply that lands takes the bubble down, so this is
+  read in the moment the shade renders the reply, before the bubble goes.)
+- **Look at a room whose newest line is the box's** (Lyra answered): the
+  bubble's own avatar is **her lyre**, stroked and not a plate — the same
+  drawing her messages wear in the app, and readable on both the light and the
+  dark shade. Its ink is the shade's own foreground, so it should never come
+  out invisible on one of the two.
+- **Expand the bubble**: every line the box spoke wears her lyre; every person's
+  line keeps their own photo or disc; a line that names nobody keeps our
+  neutral avatar.
 
 **Reading a room from its bubble (2026-10-08).** A room's bubble now carries
 two actions, `Reply` first and `Mark as read` behind it (`@string/notice_read`,

@@ -160,8 +160,8 @@ test("a conversation bubble wears the sender's face, or our own default", () => 
 	// The record carries the sender's picture on this disk (`notify::Notice::face`
 	// and `notify::Bubble::face`); the Kotlin turns it into the same content URI
 	// an image rides, and falls back to the bundled neutral avatar. **Every
-	// `Person` here wears one**: an iconless person is the letter chip Android
-	// invents, which is the ugly thing this change removes.
+	// sender `Person` here wears one**: an iconless *sender* is the letter chip
+	// Android invents, which is the ugly thing this change removes.
 	assert.ok(
 		NOTICES.includes("androidx.core.graphics.drawable.IconCompat"),
 		"a face is an IconCompat",
@@ -174,24 +174,53 @@ test("a conversation bubble wears the sender's face, or our own default", () => 
 		NOTICES.includes("IconCompat.createWithResource(context, R.drawable.ic_face)"),
 		"or our bundled default",
 	)
-	// **The bubble's one face is its speaker's, in the header**: the style's
-	// user person is the record's own `who`, falling back to the app's name only
-	// when it named nobody (androidx refuses an empty one).
+	// **The user person is the member holding the phone** (`notify::Notice::me`),
+	// never the newest speaker: Android reads a `MessagingStyle`'s user person as
+	// the phone's own owner, so naming the sender there put a shade-typed reply
+	// under somebody else's name and face. The sender's own face is still on every
+	// line, and the notification's own face — the collapsed bubble's — is the
+	// newest speaker's, the style's large icon.
 	assert.ok(NOTICES.includes("NotificationCompat.MessagingStyle("), "the style")
-	assert.ok(NOTICES.includes('word(row, "who")'), "the header names the speaker")
-	assert.ok(NOTICES.includes('word(row, "face")'), "and wears the speaker's face")
+	assert.ok(
+		NOTICES.includes("MessagingStyle(member(context, row))"),
+		"the user person is the member, never the newest speaker",
+	)
+	assert.ok(NOTICES.includes('word(row, "me")'), "whose name the door came from")
+	assert.ok(
+		NOTICES.includes("setLargeIcon(face(context, row)"),
+		"the bubble's own face is its newest speaker's",
+	)
 	// Each tail line keeps its own sender and its own face.
 	assert.ok(NOTICES.includes('word(line, "who")'), "a line's speaker is the record's")
 	// The line's own row is what `face` reads — `face(context, line)`, not the
 	// header's `row`. (The helper took over the field read in mush #422, which
 	// taught it the mark; this pinned the pre-refactor spelling until then.)
 	assert.ok(NOTICES.includes("setIcon(face(context, line))"), "and so is its face")
-	// **No iconless `Person` is left** — not one `setName(...)` chain without a
-	// `setIcon` beside it, and no nameless builder at all.
-	const iconless = NOTICES.match(
-		/Person\.Builder\(\)\.setName\([^)]*\)\.build\(\)/g,
-	) || []
-	assert.equal(iconless.length, 0, "every Person wears a face")
+	// **The box's own mark is her lyre, and not a plate** (`notify::marks::worn`):
+	// the record's `mark` says which with its `kind`, and the phone strokes the
+	// web's own paths in the shade's own ink (`LyraMark.svelte`, verbatim, and
+	// `scripts/gates/marks_draw.py` holds the two together).
+	assert.ok(
+		NOTICES.includes('word(mark, "kind") == "lyre"'),
+		"the lyre is the record's own word",
+	)
+	assert.ok(
+		NOTICES.includes("IconCompat.createWithBitmap(lyre(context))"),
+		"drawn at draw time, so its ink can be the shade's",
+	)
+	assert.ok(
+		NOTICES.includes("PathParser.createPathFromPathData(line)"),
+		"from the web's own path data",
+	)
+	assert.ok(NOTICES.includes("paint.strokeWidth = 1.7f * scale"), "in the web's weight")
+	assert.ok(NOTICES.includes("Paint.Cap.ROUND"), "and the house's caps")
+	// **The member's own person wears their own face** where the record carried
+	// one (`me_face`/`me_mark`), and the app's own name only when the box never
+	// said who — androidx refuses an empty one.
+	assert.ok(NOTICES.includes("private fun member(context: Context, row: JSONObject)"))
+	assert.ok(NOTICES.includes('word(row, "me_face")'), "the member's own picture")
+	assert.ok(NOTICES.includes('optJSONObject("me_mark")'), "or the disc their name derives")
+	assert.ok(NOTICES.includes("R.string.app_name"), "the app's name is the floor, not the sender's")
 	// The face never becomes a URL dialled from this side of the door.
 	assert.ok(!/https?:\/\//.test(NOTICES), "a path, not a URL")
 	// The default is an avatar of ours, not the flat-white status-icon shape:
@@ -421,10 +450,16 @@ test("a row the shade refuses cannot take the whole wake with it", () => {
 		NOTICES.includes("A notice went nowhere"),
 		"and says which row, at `info` under the doorbell's own tag",
 	)
-	// The user person: built from a resource, never from nothing.
+	// The user person: the member's own name, and the app's own when the record
+	// has none — androidx refuses an empty one, and a nameless person costs the
+	// whole bubble.
 	assert.ok(
-		NOTICES.includes("MessagingStyle(Person.Builder().setName("),
-		"the style's user has a name",
+		NOTICES.includes("MessagingStyle(member(context, row))"),
+		"the style's user person is the member",
+	)
+	assert.ok(
+		NOTICES.includes("if (name.isEmpty()) context.getString(R.string.app_name)"),
+		"whose name falls back to the app's own, never to nothing",
 	)
 	const nameless = NOTICES.match(/Person\.Builder\(\)\.build\(\)/g) || []
 	assert.equal(nameless.length, 0, "no nameless person anywhere")

@@ -387,7 +387,10 @@ export def "agent atlas check" [] {
 # `IconCompat.createWithResource` cannot tint a name's hue). The two are one
 # handful of numbers, and the phone's copy is off every test path, so it
 # drifts in silence. Refuses a mark whose web numbers are not all in the
-# Kotlin's arm. Prints `marks_draw OK (4 glyphs)`.
+# Kotlin's arm. **The box's own lyre** (`LyraMark.svelte`, redrawn in
+# `Notices.kt`'s `lyre`) rides the same lane: every path the web draws must be
+# in the phone's, and the same stroke width. Prints `marks_draw OK (4 glyphs +
+# the lyre)`.
 export def "agent guards" [] {
 	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
 	ok_when "conflict markers OK" { python3 scripts/gates/conflict_scan.py . }

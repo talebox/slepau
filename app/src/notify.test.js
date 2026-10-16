@@ -42,3 +42,16 @@ test("a tail line reads the box's preview, with content only as a fallback", () 
 		"the line's words are the box's preview",
 	)
 })
+
+test("a line learns whose words they are from the transcript's own role", () => {
+	// `notify::Bubble::by_box` is the core's own judgement and never a second
+	// rule (`ViewMessage::role`, `ViewRole::Assistant`): it is what makes the
+	// box's own line wear her lyre and not the disc of her name (`notify::marks`,
+	// `marks::worn`), and a box too old to carry a role reads as a person.
+	const tail = fn_body("tail_lines")
+	assert.match(
+		tail,
+		/let by_box =\s*message\s*\.get\("role"\)/,
+		"the line's box-ness is the box's own word",
+	)
+})

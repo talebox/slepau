@@ -722,6 +722,8 @@ mod tests {
 			alert: true,
 			since: None,
 			tail: Vec::new(),
+			me: None,
+			me_face: None,
 		}
 	}
 

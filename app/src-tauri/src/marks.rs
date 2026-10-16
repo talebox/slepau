@@ -8,7 +8,8 @@
 //! This module is that rule **mirrored in Rust**, so the notification face a
 //! wake bakes needs nothing from the page: no Tauri command, no JS wrapper, no
 //! cache beside `push.json` and no cold read. `notify.rs` asks [`of`] for a
-//! name and gets the same `{mark, tint}` the disc over there draws.
+//! person's name and [`worn`] for a speaker the core calls the box, and gets
+//! the same shapes the page draws.
 //!
 //! **UTF-16, not UTF-8.** `identity.js` hashes `str.charCodeAt(i)` — the UTF-16
 //! *code units* — so [`fnv1a`] walks `str::encode_utf16`, never `as_bytes`. A
@@ -21,7 +22,8 @@
 //! that anything landing in 230–309 jumps up by 80 instead: a wheel of 280
 //! hues that simply does not contain the box's band, not a nudge out of it.
 //! [`box_hue_of`] is the same hash laid *inside* 240–300, for the box's own
-//! mark. Neither is `h % 360`.
+//! *hue* — a room's pane, not her face, which is the lyre ([`worn`]). Neither
+//! is `h % 360`.
 //!
 //! **oklch → sRGB, once.** The disc is painted `oklch(var(--paint-l) 0.16
 //! <hue>)` (`web/common/comps/UserImg.svelte`); a notification shade has no
@@ -37,19 +39,43 @@
 //! left for exactly one line: the one that names nobody. There is no cache to
 //! miss: [`of`] derives, always, and answers `None` only for the empty name
 //! (nobody speaking), which `notify.rs` hands to the phone as no mark at all.
+//!
+//! **One name is not on the wheel: the box's.** Her face is her lyre
+//! (`web/apps/tavla/LyraMark.svelte`), drawn once by hand in the house's own
+//! stroke vocabulary — a 24-box, round caps, 1.7, in `currentColor` — and
+//! **ink, not a plate**: the owner's ruling (2026-09-28, *can we make lyra's
+//! icon not be filled with a color*) took her disc away, and with it the one
+//! place a hue stood still while everything around it moved. So a speaker the
+//! core judges to be the box does not get [`of`]'s derived disc at all: the
+//! rule is [`worn`], which answers [`Mark::Lyre`] for her and the disc for
+//! everybody else — and there is no fifth glyph, because the four ids
+//! [`mark_of`] picks are people's. [`box_hue_of`] stays what it always was:
+//! her *hue* (a room's pane), never her face.
 
 use serde::{Deserialize, Serialize};
 
-/// One name's mark, in the shape the record carries and `Notices.kt` reads:
-/// which of the four glyphs, and the `#rrggbb` of the disc it is punched out
-/// of.
+/// **What one speaker wears where no picture answered**, in the shape the
+/// record carries and `Notices.kt` draws. A person's is a disc: one of the four
+/// glyphs ([`mark_of`]) punched out of the name's own hue ([`tint_of`]). The
+/// box's is her lyre, and **not a plate at all** — one drawing, two kinds, and
+/// the `kind` tag is how the record tells them apart (`Notices.kt::face`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Mark {
-	/// `mark_of(name)`: 0 atoms, 1 orbit, 2 gear, 3 wave
-	/// (`web/common/comps/UserImg.svelte` draws them).
-	pub mark: u8,
-	/// The disc's colour, `#rrggbb`: [`rgb_of`]'s own bytes for the name's hue.
-	pub tint: String,
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Mark {
+	/// A person's: which of the four glyphs, and the `#rrggbb` of the disc it
+	/// is punched out of (`web/common/comps/UserImg.svelte` draws them).
+	Disc {
+		/// `mark_of(name)`: 0 atoms, 1 orbit, 2 gear, 3 wave
+		/// (`web/common/comps/UserImg.svelte` draws them).
+		mark: u8,
+		/// The disc's colour, `#rrggbb`: [`rgb_of`]'s own bytes for the name's hue.
+		tint: String,
+	},
+	/// **The box's own face**: her lyre (`web/apps/tavla/LyraMark.svelte`), a
+	/// drawing stroked in ink and never a filled plate. The shade draws it on
+	/// its own surface (`Notices.kt::lyre`), and the four glyph ids stay
+	/// people's — there is no fifth.
+	Lyre,
 }
 
 /// **FNV-1a, 32-bit, over the name's UTF-16 code units** — the same walk as
@@ -165,18 +191,35 @@ pub fn tint_of(hue: u16) -> String {
 	format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-/// **What a name wears.** `Some` for every name that names somebody — no
-/// cache, no window, no page to ask — and `None` for the empty name alone: a
+/// **What a person's name wears.** `Some` for every name that names somebody —
+/// no cache, no window, no page to ask — and `None` for the empty name alone: a
 /// line nobody spoke is the one the phone must still draw its bundled disc
-/// for.
+/// for. The box's own name is not a person here; [`worn`] is the whole rule.
 pub fn of(name: &str) -> Option<Mark> {
 	if name.is_empty() {
 		return None;
 	}
-	Some(Mark {
+	Some(Mark::Disc {
 		mark: mark_of(name),
 		tint: tint_of(hue_of(name)),
 	})
+}
+
+/// **What a speaker wears where no picture outranks it** — the box's lyre, or
+/// the disc [`of`] derives for a person's name.
+///
+/// `by_box` is **the core's own judgement, never a second rule here**: a line's
+/// comes from the transcript's own role
+/// (`slepau/tavla/src/conversation/view.rs::ViewRole::Assistant`, what
+/// `AssistantMessage.svelte` draws her words with), and a row's newest
+/// speaker's from `notify::Item::by_box` (its `members` tell the box from a
+/// person). A name is a name either way — the box is one voice in the room as
+/// far as this rule cares, and her face is not on the wheel.
+pub fn worn(name: &str, by_box: bool) -> Option<Mark> {
+	if by_box {
+		return Some(Mark::Lyre);
+	}
+	of(name)
 }
 
 #[cfg(test)]
@@ -280,10 +323,48 @@ mod tests {
 	fn every_name_that_names_somebody_wears_a_mark() {
 		for name in ["milo", "rubend", "Renée", "🌊 Sea shanties", " ", "0"] {
 			let mark = of(name).unwrap_or_else(|| panic!("{name:?} names somebody"));
-			assert!(mark.mark < 4);
-			assert!(mark.tint.len() == 7 && mark.tint.starts_with('#'));
+			match mark {
+				Mark::Disc { mark, tint } => {
+					assert!(mark < 4);
+					assert!(tint.len() == 7 && tint.starts_with('#'));
+				},
+				Mark::Lyre => panic!("a person wears a disc, not the box's lyre"),
+			}
 		}
 		assert_eq!(of(""), None, "the empty name is nobody");
+	}
+
+	/// **The box wears her lyre and never a disc** ([`worn`]): the owner's
+	/// ruling took her plate away, so a speaker the core calls the box answers
+	/// her drawing, whatever the name — and the same name as a *person* still
+	/// answers the disc [`of`] derives. Nobody speaking is still `None`, and an
+	/// unnamed box line is still hers.
+	#[test]
+	fn the_box_wears_her_lyre_and_not_a_disc() {
+		assert_eq!(worn("Lyra", true), Some(Mark::Lyre));
+		assert_eq!(
+			worn("Lyra", true),
+			worn("anything", true),
+			"a name is not her face"
+		);
+		// The very name the old rule drew a plate for:
+		assert_eq!(
+			worn("Lyra", false),
+			Some(Mark::Disc {
+				mark: mark_of("Lyra"),
+				tint: tint_of(hue_of("Lyra")),
+			}),
+			"a person of the same name keeps the rule of every person"
+		);
+		assert_ne!(
+			worn("Lyra", true),
+			worn("Lyra", false),
+			"the box's face is not the disc of her name"
+		);
+		// Nobody's words are nobody's face — the phone draws its bundled disc —
+		// and the box's own line wears her lyre even where the record names her not.
+		assert_eq!(worn("", false), None);
+		assert_eq!(worn("", true), Some(Mark::Lyre));
 	}
 
 	/// **The shade's lightness is the dark block's**, read from the CSS so a

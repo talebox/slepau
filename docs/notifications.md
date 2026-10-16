@@ -40,7 +40,7 @@ chat row's own **watermark** where a live cache cannot serve (the chat row,
 |---|---|---|---|---|
 | Shared with you | `chunks` — chunk, the recipients (already scoped) | `views/notes` | id not in the mirror's `/talebox/ids`, not a pending create of ours, `owner != me` | told-set (informational) |
 | Conflict copy | `chunks` — chunk, the authors (already scoped); own writes also arrive as `Event::Acked { outcome: Conflict }` | `views/conflicts` / `GET /chunk/conflicts` | count rose vs cached | **resolving the copy** — self-clears |
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, a **socket ping for every member** of the room (the writer's own devices and a caught-up member included, or a ghost never dies and a second tab never moves), and a **wake for the room but the write's author** and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | **saying it** — one bubble per room, under the room's own id; a later message in the spell updates it silently; **reading it** takes the bubble down everywhere (the watermark is forgotten, the node rings the member's other devices so each withdraws its own) |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, a **socket ping for every member** of the room (the writer's own devices and a caught-up member included, or a ghost never dies and a second tab never moves), and a **wake for the room but the write's author** and **but a member whose own seen already covers the newest word** — and **no wake at all while a turn is answering** (its intermediate saves are socket-only, `wake: false`) | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | **saying it** — one bubble per room, under the room's own id; a later message in the spell updates it silently; **reading it** takes the bubble down everywhere (the watermark is forgotten, the node rings the member's other devices so each withdraws its own) |
 | Node awaiting approval | wake at the moment `redeem_node_invite` books the join — auth, `@supers` | `GET /auth/fed/joins` | a booking not cached | **approve/decline** — self-clears |
 | Safety red (and amber 3+ days) | wake on a state *transition* — vreji, `@supers` | `GET /vreji/safety` | state worsened vs cached | **going green** — self-clears |
 | Update available | none in v1 (below) | `GET /release/latest` | `version != env!("CARGO_PKG_VERSION")` | told-set, keyed by the version **and the week** — once a week while the build is behind (`notify::REMIND_EVERY`) |
@@ -133,12 +133,22 @@ binary send identically:
   the mark delay the member would see a bubble appear and vanish.
 - **A trailing collapse per device** — a ping arms that endpoint's wake for a
   quiet period (5 s default, `PUSH_DEBOUNCE_SECS`), and every ping behind it
-  re-arms the same wake forward (`common/src/push.rs::owed`), so a burst of a
-  turn's saves is one dial that leaves once the endpoint settles. A wake is
-  **delayed** by this window, never **dropped** by it: the last event of a burst
-  is inside it, and a chatty endpoint rings at a cap (`REARMS`) rather than
-  waiting forever. The push carries nothing, so doubling up tells no one
-  anything — no event classes, no priorities.
+  re-arms the same wake forward (`common/src/push.rs::owed`), so a burst is one
+  dial that leaves once the endpoint settles. A wake is **delayed** by this
+  window, never **dropped** by it: the last event of a burst is inside it, and a
+  chatty endpoint rings at a cap (`REARMS`) rather than waiting forever. The
+  push carries nothing, so doubling up tells no one anything — no event classes,
+  no priorities.
+- **A turn in flight arms no wake.** A turn answering saves each step as it
+  lands — a tool call, a step's thinking, a partial burst — and each save pings
+  the room's **sockets** so a live desk refetches and the chips move. But the
+  answer is not said yet: the ping is marked `wake: false`
+  (`conversation::save_conversation_quiet`, `proxy::TurnState::save_step`), the
+  pusher resolves nobody (`common/src/push.rs::news`), and **no phone is rung**.
+  The wake is the answer's — the armed ping the turn's own end makes, once it
+  stands. A burst of a turn's saves is not one dial that left early; it is one
+  dial, when the answer lands (the owner's report: an early notification while
+  Lyra was still calling tools, or at the end of a reasoning block).
 - Emitters without a socket layer (`redeem_node_invite` after the commit, vreji)
   call `wake` directly. The feature's vreji record is one key, `node_wake`, count
   per audience kind — the *fact that we poked*, which is the log's business.
@@ -367,8 +377,13 @@ uses only its sentence — the richness below is the phone's.
   last few messages,
   oldest first, each with its speaker, its words and its stamp — `MessagingStyle`
   on the phone. `who` is the last speaker, the bubble's own person. Every word
-  in the tail is the view's; a line that carried a file but said nothing shows
-  the file's name (`conversation::view::preview_of`'s rule). A room whose tail
+  in the tail is the view's **own one line**: a message's `preview`
+  (`ViewMessage::preview`, `conversation::view::readable_markdown`'s words,
+  markers gone) is what a line says, not the raw `content` the web renders as
+  markdown — Android's shade takes a plain `CharSequence` and can render none —
+  and a line that carried a file but said nothing shows the file's name, which
+  the box's `preview` already is (`conversation::view::preview_of`'s rule). A
+  room whose tail
   was not fetched still has one line: `chat_item` seeds the tail from the row's
   own `last`, so **a later message in a spell changes what the bubble says**
   even though `alert` is false and nothing buzzes a second time — the owner's
@@ -499,13 +514,24 @@ stays one.
   `common::push::subscribe`; `common/src/push.rs::news` drops the author and the
   caught-up, so a person's own device is never rung by their own hand), so the
   sentence a message earns is one the doorbell can now actually say — and the
-  answer's wake is not spent on the write before it. A **read** is its own ring now: the
+  answer's wake is not spent on the write before it. **A turn still answering
+  arms none at all** (`save_conversation_quiet`, `proxy::TurnState::save_step`):
+  each intermediate step — a tool call, a step's thinking — is saved and pinged
+  to the sockets, and the wake waits for the answer's own end, so the phone is
+  rung once, when it stands, never at each landing. A **read** is its own ring now: the
   member's other devices are woken to withdraw, unless a wake for that room is
   still waiting out its window, in which case it is cancelled instead
   (`push::settle`).
 - **A federated household can poke one endpoint twice.** A `Ping` carries `users`,
   so a peer's ping wakes local registrations — what makes a write at north reach a
-  phone at south. But an op-log replay puts the same device record on every box, so
+  phone at south. It carries `wake` too, so a turn in flight at the near box lands
+  quiet on the far one: the flag crosses as `Some(false)` only when the wake is
+  suppressed, and its absence — `None`, which every ordinary ping still sends byte
+  for byte — is "may wake" (`common/src/wire/tests.rs::
+  a_suppressed_wake_crosses_and_an_ordinary_ping_pays_no_bytes`). What does **not**
+  cross is the author and the caught-up set: a peer box resolves its own wake
+  audience, so its pusher rings everyone the ping names, the writer's own hand
+  included. But an op-log replay puts the same device record on every box, so
   one shared write can ring one phone from two boxes: two POSTs, no bodies, each
   box's own window. De-duplicating would need cross-box wake state, which costs
   more than it saves.

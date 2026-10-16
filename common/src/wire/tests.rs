@@ -149,6 +149,57 @@ fn a_ping_carries_the_scoping_a_flip_needs() {
 	assert_eq!(there.message.resource, "chunks");
 }
 
+/// **A suppressed wake crosses; an ordinary ping pays no byte for the flag.**
+///
+/// `Ping::wake` rides the wire **only** when it says a ping may not arm a wake
+/// (`Some(false)`); `None` — the field absent — is "may wake", which is every
+/// ordinary ping and exactly what a peer on the older build already assumes.
+/// The skip is the whole point: a fleet mid-upgrade sees the same bytes it saw
+/// yesterday, so nothing about its behaviour moves until both ends carry the
+/// field — and then a turn in flight's ping lands on the far box quiet
+/// (`ResourceMessage::wake`, `common::push::news`).
+#[test]
+fn a_suppressed_wake_crosses_and_an_ordinary_ping_pays_no_bytes() {
+	// Ordinary: the flag is not on the wire, and the bytes are the pre-field
+	// shape exactly — hops, the resource, the audience, and nothing else.
+	let ordinary = Wire::Ping(Ping::from(&ResourceMessage::from((
+		"chunks",
+		users(&["anna"]),
+	))));
+	let text = ordinary.encode().unwrap();
+	assert!(
+		!text.contains("wake"),
+		"a ping that may wake says nothing: {text}"
+	);
+	assert_eq!(
+		text,
+		r#"{"type":"Ping","value":{"hops":0,"message":{"resource":"chunks"},"users":["anna"]}}"#
+	);
+
+	// Suppressed: the flag crosses, and it reads as what it says on the far
+	// side of the codec — not merely on the struct copy.
+	let mut quiet = ResourceMessage::from(("conversations", users(&["anna"])));
+	quiet.wake = false;
+	let there = round_trip(Ping::of("tavla", &quiet));
+	assert_eq!(there.wake, Some(false), "the flag crossed the codec");
+	assert!(
+		!ResourceMessage::from(there).wake,
+		"and the far box reads it as no wake"
+	);
+
+	// An older peer's ping — no field at all — is not a suppression: absence
+	// means "may wake".
+	let old: Ping = serde_json::from_str(
+		r#"{"hops":0,"message":{"resource":"conversations"},"users":["anna"]}"#,
+	)
+	.expect("an old ping decodes");
+	assert_eq!(old.wake, None, "the field is absent, not false");
+	assert!(
+		ResourceMessage::from(old).wake,
+		"and absence means may wake"
+	);
+}
+
 // ── the handshake ──────────────────────────────────────────────────────
 
 #[test]

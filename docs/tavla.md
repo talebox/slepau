@@ -606,7 +606,7 @@ nobody else learns that you looked.
 
 | Row | The ping (emitter, audience) | The view | The diff | Clears by |
 |---|---|---|---|---|
-| A room turned unread | `conversations` / `conversations/<id>` — tavla, a **socket ping for every member** of the room (the writer's own devices and a caught-up member included, or a ghost never dies and a second tab never moves), and a **wake for the room but the write's author** and **but a member whose own seen already covers the newest word** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | saying it — one bubble per room under the room's own id, silent after the first; **reading it takes it down** everywhere |
+| A room turned unread | `conversations` / `conversations/<id>` — tavla, a **socket ping for every member** of the room (the writer's own devices and a caught-up member included, or a ghost never dies and a second tab never moves), and a **wake for the room but the write's author** and **but a member whose own seen already covers the newest word** — and **no wake at all while a turn is answering** | `conversations` (row `unread`, `updated`, `last`) | a room **unread at a `Summary::updated` this device has not announced** | saying it — one bubble per room under the room's own id, silent after the first; **reading it takes it down** everywhere |
 
 - **Every member's device hears the ping; the wake is the smaller audience.**
   A ping is a refetch, and a view that is never pinged never settles: the
@@ -620,7 +620,11 @@ nobody else learns that you looked.
   a member whose own seen already covers the newest word** (`view::due`, the
   complement `view::caught_up`, carried on the ping as
   `common::socket::ResourceMessage::caught_up`): their device still fetches and
-  settles, but a wake for them could only say nothing.
+  settles, but a wake for them could only say nothing. **And a turn in flight
+  arms no wake at all**: each intermediate save — a tool call, a step's thinking
+  — is socket-only (`conversation::save_conversation_quiet` marks the ping
+  `wake: false`), so the phone is rung for the answer when it stands, never at
+  each landing (`proxy::TurnState::save_step`).
 - **The window is the reader's grace.** The seen mark is debounced about a
   second (`web/apps/tavla/lib/read.js::MARK_DELAY`) and the pusher dials five
   seconds after the write (`common/src/push.rs::DEBOUNCE_SECS`), so a member

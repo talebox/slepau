@@ -220,6 +220,36 @@ async fn scoping_and_close_for_users_survive_the_crossing() {
 }
 
 #[tokio::test]
+async fn a_suppressed_wake_survives_the_crossing() {
+	// A turn in flight at the near box pings the far box's sockets but must
+	// not ring its phones. The flag that says so rides the ping, crosses the
+	// codec, and is read off the message the far box's local fanout carries —
+	// the one `push::news` wakes (or refuses to wake) from.
+	let plane = plane();
+	let (_shutdown, shutdown_rx) = watch::channel(());
+	let tavla: ResourceSender = broadcast::channel(8).0;
+	let mut to_tavla = tavla.subscribe();
+	plane.join("tavla", tavla, shutdown_rx);
+
+	let quiet = ResourceMessage {
+		wake: false,
+		..ResourceMessage::from(("conversations", users(&["anna"])))
+	};
+	assert_eq!(
+		plane.deliver_ping(crossed(Ping::of("tavla", &quiet))),
+		Delivered::Applied
+	);
+
+	let there = to_tavla.try_recv().unwrap();
+	assert!(
+		!there.wake,
+		"a turn in flight crossed as an ordinary ping: the far box would \
+		 ring a phone for a step that is not the answer"
+	);
+	assert_eq!(there.message.resource, "conversations");
+}
+
+#[tokio::test]
 async fn a_delivered_ping_gets_a_local_id_of_its_own() {
 	let plane = plane();
 	let (_shutdown, shutdown_rx) = watch::channel(());

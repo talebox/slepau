@@ -48,14 +48,18 @@ export function reply_of(msg) {
 export const PICTURE = "a picture"
 
 /** **What a person reads in a line of markdown** — the words a preview is cut
- *  from: an image embed says its own alt words (`![a cat](url)` → `a cat`, and
- *  `PICTURE` when it wrote none), a link says its text (`[docs](url)` → `docs`),
- *  and anything else is left exactly as written. The box's own rule
+ *  from, with every marker gone and every word kept: an image embed says its own
+ *  alt words (`![a cat](url)` → `a cat`, and `PICTURE` when it wrote none), a
+ *  link says its text (`[docs](url)` → `docs`), a heading, a list item or a
+ *  blockquote loses its block marker (`# h`, `- h`, `> h` → `h`), emphasis and
+ *  code lose their ticks (`**bold**` → `bold`, `` `code` `` → `code`), and runs
+ *  of whitespace collapse to one space. Nothing is invented. The box's own rule
  *  (`slepau/tavla/src/conversation/view.rs::readable_markdown`), said again here
  *  so the reference a tap builds reads like the one the box hands back. */
 export function readable_markdown(line) {
+	// The link and image rule first, over the whole line (the box's own order).
 	const s = String(line ?? "")
-	let out = ""
+	let linked = ""
 	let at = 0
 	while (at < s.length) {
 		const image = s[at] === "!" && s[at + 1] === "["
@@ -65,14 +69,64 @@ export function readable_markdown(line) {
 			const shut = close >= 0 && s[close + 1] === "(" ? s.indexOf(")", close + 2) : -1
 			if (close >= 0 && shut >= 0) {
 				const label = s.slice(open + 1, close).trim()
-				if (label) out += label
-				else if (image) out += PICTURE
+				if (label) linked += label
+				else if (image) linked += PICTURE
 				at = shut + 1
 				continue
 			}
 		}
-		out += s[at]
+		linked += s[at]
 		at += 1
+	}
+	return linked
+		.split("\n")
+		.map((raw) => strip_ticks(strip_block(raw)).split(/\s+/).filter(Boolean).join(" "))
+		.filter(Boolean)
+		.join(" ")
+}
+
+/** The block markers [`readable_markdown`] drops from the front of a line: a
+ *  blockquote's `>`, a heading's `#`s, a list's bullet (`- `, `* `, `+ `) or
+ *  number (`1. `, `1) `). A `#` or `-` with no word boundary behind it is
+ *  nobody's marker — `#talebox` is a tag and `-5` a number, so they stay. */
+function strip_block(line) {
+	let s = line.trimStart()
+	while (s.startsWith(">")) s = s.slice(1).trimStart()
+	const hashes = /^#+/.exec(s)?.[0].length ?? 0
+	if (hashes && /\s/.test(s[hashes] ?? "")) s = s.slice(hashes).trimStart()
+	if (/^[-*+]\s/.test(s)) return s.slice(1).trimStart()
+	const m = /^\d+[.)](\s|$)/.exec(s)
+	if (m) return s.slice(m[0].length).trimStart()
+	return s
+}
+
+/** The inline half of [`readable_markdown`]: code ticks, and the emphasis
+ *  markers a word wears (`**bold**`, `_italic_`, `` `code` ``). A run of `*` or
+ *  `_` is a marker only where it opens or closes a word — a `_` inside
+ *  `snake_case` is a letter of it, and a `*` between spaces is nobody's. */
+function strip_ticks(line) {
+	const chars = [...line]
+	const ws = (i) => i < 0 || i >= chars.length || /\s/.test(chars[i])
+	let out = ""
+	let at = 0
+	while (at < chars.length) {
+		const c = chars[at]
+		if (c === "`") {
+			while (at < chars.length && chars[at] === "`") at++
+			continue
+		}
+		if (c === "*" || c === "_") {
+			let end = at
+			while (end < chars.length && chars[end] === c) end++
+			const before = ws(at - 1)
+			const after = ws(end)
+			if (end - at <= 3 && before !== after) {
+				at = end
+				continue
+			}
+		}
+		out += c
+		at++
 	}
 	return out
 }

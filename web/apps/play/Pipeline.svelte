@@ -16,6 +16,15 @@
 	 * rest of the uplink. Nothing is awaited turn-by-turn: the reader loop runs
 	 * for the life of the session, and every event lands in the open turn.
 	 *
+	 * **The uplink is a request stream, and one browser refuses those.**
+	 * `fetch` with a `ReadableStream` body is the only way a page can send a
+	 * chunked body it keeps writing, and chromium allows one only where it can
+	 * speak http/2 (over plain `http:` it fails before a socket opens —
+	 * `ERR_ALPN_NEGOTIATION_FAILED`, measured on chromium 153 and chrome 140),
+	 * while firefox sends the same body chunked over http/1.1. A connect that
+	 * dies that way is named as that, not as "unreachable": the page never lies
+	 * about what it is dialling.
+	 *
 	 * **Three roads, all first-class.** A typed turn needs no microphone and no
 	 * permission, so it is the deterministic one and sits first; the microphone
 	 * is `getUserMedia` into an `AudioContext` whose own rate goes into
@@ -232,13 +241,28 @@
 			read_stream(res);
 			return true;
 		} catch (e) {
-			if (e?.name !== "AbortError")
-				error = { status: 0, code: "unreachable", message: `${session_url(base)} — ${e?.message ?? e}` };
+			if (e?.name !== "AbortError") error = unreachable_of(e);
 			ctrl = null;
 			abort = null;
 			connecting = false;
 			return false;
 		}
+	}
+
+	/** A fetch that never left. The uplink is a *request stream* (`fetch` with a
+	 *  `ReadableStream` body), and chromium only sends one where it can speak
+	 *  http/2 — over plain `http:` it fails before a socket is opened
+	 *  (`ERR_ALPN_NEGOTIATION_FAILED`, measured), while firefox sends the same
+	 *  body chunked over http/1.1. That is a fact about the browser, not the
+	 *  box, so the page says which one it is instead of "unreachable". */
+	function unreachable_of(e) {
+		const said = `${session_url(base)} — ${e?.message ?? e}`;
+		if (e?.name !== "TypeError") return { status: 0, code: "unreachable", message: said };
+		return {
+			status: 0,
+			code: "stream_upload",
+			message: `${said} · the uplink is a request stream — chromium sends one only over https (http/2); firefox sends it chunked over plain http`,
+		};
 	}
 
 	/** The session's own reader, alive for the life of the connection: SSE

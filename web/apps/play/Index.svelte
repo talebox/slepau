@@ -39,7 +39,7 @@
 		["marks", "Marks", "The no-photo face — four marks, a wheel of hues, one hash."],
 		["pieces", "Pieces", "The workbench — any piece of talebox, one section each, out to be fiddled with."],
 		["strips", "Strips", "The view builder as filter strips — hover is a lens, touch commits."],
-		["audio", "Audio", "Text out loud — the Breeze TTS stage, dialled straight from the page."],
+		["audio", "Audio", "Text out loud, a song, or a whole voice conversation — the box's own routes, dialled straight from the page."],
 	];
 
 	const getProps = ({ isCurrent }) => ({

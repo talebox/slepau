@@ -172,6 +172,70 @@ export const make_resume_listener =
 export const on_resume = make_resume_listener(bridge)
 
 /**
+ * **The shell's wire came back** — the edge `on_resume` is not.
+ *
+ * `on_resume` says the *page* is back. It does not say the core has a wire:
+ * the shell resumes the webview and, in the same breath, pokes a wire a
+ * freeze left silent and dials again (`app/src-tauri/src/lib.rs`'s mobile
+ * `WindowEvent::Resumed` → `Handle::poke`, `client/src/conn/dial.rs`). So the
+ * resume edge fires **while the core is still making the connection**, and a
+ * read that races the dial is answered `Offline` there and then — which
+ * `app/src-tauri/src/commands.rs::read` reads as "the box couldn't be asked"
+ * and answers from the core's last-known view of that resource. A carried
+ * socket that asked only on resume therefore re-holds the very view it held
+ * before the freeze — a turn frozen mid-answer — and **never asks again**:
+ * the turn it was waiting on is over (no more pings), and a carried socket
+ * never sees a reconnect (`SocketDB.carried`). That is a chat that only a
+ * restart renders, and it is why the resume edge is not enough on its own.
+ *
+ * This is the reconnect, as the page can hear it: the wire's own state, which
+ * the core already reports for the honesty widget (`Live::kind` →
+ * `ok`/`syncing`/`offline`/`signed_out`, `EV_PENDING`). The edge fires when
+ * the state **leaves `offline`** — the phase that covers both "dialing" and
+ * "nothing to dial", and the one every read answered from the cache belongs
+ * to. It does not fire on the queue's own `syncing` → `ok`: a drain is not a
+ * reconnect.
+ *
+ * Exported so tests (and the shell) can hand in their own bridge, mirroring
+ * `make_pending_store`/`make_resume_listener`.
+ */
+export const make_wire_back_listener =
+	(b?: TaleboxBridge) =>
+	(cb: () => void): (() => void) => {
+		if (!b?.on_pending) return () => {}
+		let alive = true
+		let last: PendingStateKind | undefined
+		// An event is its own word; the one-shot is only a seed, and a seed
+		// that arrived after the first event must not overwrite it.
+		let seen = false
+		// The one-shot first, so a listener wired while the wire is already
+		// down knows what it is coming back *from* — a transition needs both
+		// ends, and the end before the first event is the shell's to say.
+		Promise.resolve(b.pending?.()).then(
+			(v) => {
+				if (alive && !seen && v) last = normalize_pending(v).state
+			},
+			() => {} // a bridge that can't answer leaves nothing to compare
+		)
+		const off = b.on_pending?.((v) => {
+			const state = normalize_pending(v).state
+			// Both ends reachable: leaving `offline` for a wire, never for a
+			// signed-out session (there is nothing to ask then).
+			const back = last === "offline" && (state === "ok" || state === "syncing")
+			seen = true
+			last = state
+			if (back && alive) cb()
+		})
+		return () => {
+			alive = false
+			if (typeof off === "function") off()
+		}
+	}
+
+/** The shell's wire-back edge, or a no-op where no shell is hosting us */
+export const on_wire_back = make_wire_back_listener(bridge)
+
+/**
  * Does `resource` (or anything under it) have a queued write?
  * Call sites hold ids, the journal holds full resources
  * ("chunks/babab_dabab/value"), so a prefix match is the honest answer.

@@ -1391,6 +1391,47 @@ fn pipe_cfg(connector: TestConnector) -> Config {
 	}
 }
 
+/// **A read that races the dial is answered `Offline`** — the window a
+/// phone's resume road lands in, and the reason the page needs an edge for
+/// the wire actually coming back.
+///
+/// The shell resumes the webview and, in the same breath, pokes a wire a
+/// freeze left silent and dials again (`app/src-tauri/src/lib.rs`'s mobile
+/// `Resumed` arm → `Handle::poke` → this session's `WIRE_SILENT` arm). The
+/// page's resume edge fires then, so the read it sends — every open read, its
+/// own value and all (`web/common/stores/socket.ts::refresh`) — is answered
+/// *here*: there is no wire yet, and waiting out a handshake would blow the
+/// UI's budget for something the cache can answer at once.
+///
+/// What the app does with that answer is `app/src-tauri/src/commands.rs::read`
+/// (`Offline` is in its `unreachable` list, so the core's last-known view is
+/// served), and a view from before the freeze re-held as the truth is a chat
+/// frozen mid-answer. So the page asks again when the wire's own state leaves
+/// `offline` (`web/common/stores/wire_back.test.js`, `docs/tavla_sync.md`
+/// rule 3) — and this is the client's half of that road: a dial that never
+/// answers is the extreme of the race, and the one a test can stand still in.
+#[tokio::test]
+async fn a_read_racing_the_dial_is_answered_offline() {
+	let dir = TmpDir::new("client_conn", "dial_race");
+	let journal = Journal::open(&*dir).unwrap();
+	// A door that never opens: this whole cell is inside the dial.
+	let out = TestConnector(Arc::new(|_token| {
+		Box::pin(std::future::pending::<
+			Result<WebSocketStream<Stream>, String>,
+		>())
+	}));
+	let (handle, _events) = spawn(pipe_cfg(out), Some("tok".into()), journal);
+
+	let answer = handle
+		.request("conversations/deep_mokur", Some("{\"limit\":40}"))
+		.await;
+	assert_eq!(
+		answer,
+		Err("Offline".into()),
+		"a read with no wire is the cache's moment, not a hang"
+	);
+}
+
 /// The lane's "the sky clears": a write whose frame dies in a *short*
 /// silence — pings still flowing, so `WIRE_SILENT` never fires and no
 /// reconnect ever comes — goes again after `REPLY_TIMEOUT` and lands,

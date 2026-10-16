@@ -121,7 +121,19 @@ never the message. No device is special: asking and watching run the same path.*
    core carries never closes, so the shell's resume edge stands in —
    `talebox://resumed` → `SocketDB.wake` → `refresh` asks every open read
    again, which is what retrieves an answer whose ping died while the
-   page was frozen.
+   page was frozen. **The resume edge is only half of it.** It fires when
+   the *page* is back, and the same resume pokes a wire a freeze left
+   silent and dials it again (`client/src/conn/dial.rs`), so a read sent
+   then races the dial — and a read racing the dial is answered from the
+   core's last-known view (`app/src-tauri/src/commands.rs::read`, which
+   treats `Offline` as "the box couldn't be asked"). The other half is
+   the wire's own state, which the core already reports for the honesty
+   widget: leaving `offline` for `ok`/`syncing` **is** the reconnect a
+   carried socket can never see, and it asks every open read again
+   (`common/stores/socket.ts`). Without it a socket that asked only on
+   resume re-holds the view it had before the freeze and never asks
+   again — no ping follows a turn that has ended, and it has no reconnect
+   of its own.
 4. The ghost: on send, echo the text locally; it dies the moment a
    view with `seq >= reply.seq` arrives — unconditionally, no text or
    node matching. A failed POST returns the text to the input box.

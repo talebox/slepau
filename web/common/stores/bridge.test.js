@@ -6,7 +6,9 @@ import {
 	is_pending,
 	make_pending_store,
 	make_resume_listener,
+	make_wire_back_listener,
 	on_resume,
+	on_wire_back,
 	normalize_pending,
 	pending$,
 	pending_default,
@@ -113,6 +115,66 @@ test("a bridge's resume edge reaches whoever asked, and releasing releases the b
 	assert.equal(heard, 1)
 	off()
 	assert.equal(released, true)
+})
+
+test("without a bridge, the wire coming back is heard by nobody", () => {
+	// A plain browser has no core and no wire of the core's to come back.
+	// Every browser socket's own close → dial → `on_open` re-requests its
+	// reads, so there is nothing for this edge to stand in for.
+	let heard = 0
+	const off = on_wire_back(() => heard++)
+	assert.equal(typeof off, "function")
+	off()
+	assert.equal(heard, 0)
+})
+
+/**
+ * **The edge that means a reconnect** (`bridge.ts::make_wire_back_listener`):
+ * the core's wire leaves the phase where every read is answered from its
+ * last-known view. The resume edge cannot say this — it fires before the dial
+ * — so a carried socket that asked only then re-holds the view it had before
+ * the freeze and never asks again (`common/stores/socket.ts`,
+ * `wire_back.test.js` for the whole road).
+ *
+ * A bridge whose one-shot says `offline`, then the states a come-back passes
+ * through: the queue draining afterwards is not a wire that came back, and
+ * neither is a session that went signed out instead.
+ */
+test("a wire leaving `offline` is the reconnect; the queue and the session are not", async () => {
+	let fire
+	let released = false
+	const bridge = {
+		pending: async () => ({ count: 0, resources: [], state: "offline" }),
+		on_pending: (f) => {
+			fire = f
+			return () => (released = true)
+		},
+	}
+	let heard = 0
+	const off = make_wire_back_listener(bridge)(() => heard++)
+	// The one-shot hasn't landed: a transition needs both ends, so the first
+	// event is a state to remember, not an edge to fire on.
+	fire({ state: "ok" })
+	assert.equal(heard, 0, "one state alone is not a transition")
+	await sleep(0) // the one-shot: the wire is down
+	fire({ state: "offline" })
+	assert.equal(heard, 0, "still down")
+	fire({ state: "ok" })
+	assert.equal(heard, 1, "the wire is back: ask again")
+	fire({ state: "ok" })
+	fire({ state: "syncing" })
+	fire({ state: "ok" })
+	assert.equal(heard, 1, "the queue draining is not a reconnect")
+	fire({ state: "offline" })
+	fire({ state: "syncing" })
+	assert.equal(heard, 2, "and a wire that came back with a queue is one")
+	fire({ state: "offline" })
+	fire({ state: "signed_out" })
+	assert.equal(heard, 2, "nothing to ask a session that is signed out")
+	off()
+	assert.equal(released, true, "the listener must release the bridge")
+	fire({ state: "ok" })
+	assert.equal(heard, 2, "and hear nothing after it is released")
 })
 
 test("normalize_pending keeps only what it recognizes", () => {

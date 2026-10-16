@@ -279,29 +279,30 @@ impl DB {
 	/// mutates the DB, never opens a transaction: a `NeedsBuild` is the
 	/// caller's cue to take the write guard once and call
 	/// [`DB::queue_build`].
+	///
+	/// **A definite key is only ever its own artifact.** It names content —
+	/// the caller spelled a version — so a build that hasn't happened yet is
+	/// a hold or a `202 + Retry-After`, never another file's bytes. Answering
+	/// it with a sibling rung (or the original) is the ladder's trick for the
+	/// *bare* URL, whose viewer carries the `x-upgrade-eta` latch that swaps
+	/// the stand-in in place; a `<source>`/`<img>` on a version URL has no
+	/// such latch, and a body (or its length) that changes under it is a
+	/// media element's `NET_PARTIAL_TRANSFER`. So the stand-in is
+	/// [`DB::default_read`]'s alone ([`DB::build_or_standin`]).
 	pub fn resolve_version_read(&self, _ref: &VersionReference) -> ReadResolved {
-		match self.resolve(_ref) {
-			// A build that hasn't happened yet is the one answer the planner
-			// leaves to this door: the ladder's stand-in, or the cue to queue.
-			// The key is the planner's own normalized one; the *ask* rides
-			// beside it, because the stand-in answers the ask — a strict jpeg
-			// request must not be handed a webp rung `normalize` collapsed the
-			// key away from (`normalize` drops a same-format `type`, and
-			// `strict` with it).
-			ReadResolved::NeedsBuild(key) => self.build_or_standin(key, _ref),
-			// Everything else is already this shape — the file with the row's
-			// own metadata, or the sentence that rides along ("No converter for
-			// 'application/pdf' on this server." is a deterministic 400 about
-			// the URL, and a bare "not found" would throw the only useful half
-			// of it away).
-			answer => answer,
-		}
+		self.resolve(_ref)
 	}
 
 	/// A build that hasn't happened yet, answered the ladder's way: an
 	/// already-built rung of the same family stands in *now* (never a
 	/// final answer, so nothing caches it for a year), otherwise the
 	/// caller is told to queue the real thing.
+	///
+	/// **The bare/default door's alone** ([`DB::default_read`],
+	/// [`DB::resolve_default_read`]): a URL with no version names *a look at
+	/// this record*, its viewer holds the `x-upgrade-eta` latch, and a rung
+	/// standing in beats a blank stage. A definite key
+	/// ([`DB::resolve_version_read`]) names content and never stands in.
 	///
 	/// `key` is the planner's normalized reference — what gets queued and
 	/// priced. `ask` is the request as it arrived, and the stand-in is chosen
@@ -339,7 +340,7 @@ impl DB {
 			return (ReadResolved::Failed(DbError::NotFound), true);
 		};
 		// Nothing to build for this kind: the original *is* the answer
-		let Some(default) = self.default_version_of(&media.rlock()) else {
+		let Some(default) = default_version_of(&media.rlock()) else {
 			let m = media.rlock();
 			return (ReadResolved::Serve(m.original_path(), m.meta.clone()), true);
 		};
@@ -454,19 +455,6 @@ impl DB {
 			.unwrap_or_default()
 	}
 
-	/// The version an empty request resolves to for this media, if any.
-	///
-	/// Most specific criteria wins: with both `audio` and `audio/mpeg`
-	/// present, a `find_map` over the HashMap would pick
-	/// nondeterministically.
-	fn default_version_of(&self, media: &Media) -> Option<VersionString> {
-		DEFAULT_VERSION
-			.iter()
-			.filter(|(criteria, _)| criteria.matches(media))
-			.max_by_key(|(criteria, _)| criteria.specificity())
-			.map(|(_, version)| version.to_owned())
-	}
-
 	/// Is this media published as a share link?
 	///
 	/// `shared` is a custody fact of its own now (`docs/kurji.md`): any
@@ -492,13 +480,23 @@ impl DB {
 	/// `false` flag says the answer is provisional so no cache pins it for
 	/// a year.
 	///
-	/// The consequence is that the public tier's answer only ever improves:
-	/// the moment the owner (or the upload's own pre-warm) builds a
-	/// version, visitors get it. Nothing they do makes one exist.
+	/// **The refusal is the *other* half, and it is the bare query's own.**
+	/// A URL with no version is "this record, at its default" — one body, the
+	/// original, and forever, which is what keeps a share link's audio stable.
+	/// A **definite key** names content: this tier answers its own built
+	/// artifact if it exists, and otherwise a plain `NotFound` rather than the
+	/// original standing in. The old fallback was an existence-shaped lie — a
+	/// body (and its `Content-Length`) that changed under one URL as builds
+	/// landed, which is a media element's `NET_PARTIAL_TRANSFER`, and it made
+	/// a guest URL a *version* URL the tier can never honour. A door renders
+	/// the `NotFound` as the honest `404` (see `ends::media_get`). The
+	/// consequence is that the public tier's answer only ever improves: the
+	/// moment the owner (or the upload's own pre-warm) builds a version,
+	/// visitors get it. Nothing they do makes one exist.
 	///
 	/// `Err` is reserved for requests that can never be satisfied — an
-	/// unknown media, an impossible version — which are deterministic
-	/// answers about the URL, not "come back later".
+	/// unknown media, an impossible version, an unbuilt definite key — which
+	/// are deterministic answers about the URL, not "come back later".
 	///
 	/// The [`FileMeta`](super::meta::FileMeta) is the row's own, exactly as
 	/// [`ReadResolved::Serve`] carries it for the logged-in door: the type
@@ -520,10 +518,12 @@ impl DB {
 			(m.original_path(), m.meta.clone())
 		};
 
-		let wanted = if version.0.is_empty() {
-			// An empty request means "whatever this media's default is";
-			// with no default there is nothing but the original
-			match self.default_version_of(&media.rlock()) {
+		// Is this the bare URL ("whatever this record's default is") or a
+		// definite key? The one decides whether a rung may stand in.
+		let bare = version.0.is_empty();
+		let wanted = if bare {
+			// With no default there is nothing but the original
+			match default_version_of(&media.rlock()) {
 				Some(v) => v,
 				None => return Ok((original, true, Some(original_meta))),
 			}
@@ -535,23 +535,21 @@ impl DB {
 		match self.resolve(&ask) {
 			ReadResolved::Serve(path, meta) => Ok((path, true, Some(meta))),
 			ReadResolved::Failed(e) => Err(e),
-			// The one branch that matters: not built, and we won't build it.
-			// A rung that already exists still beats the heavyweight original
-			// (`resolve` never stands in for a build — the same answer if it
-			// ever did). The stand-in answers the *ask*, so a strict request
-			// still gets its own format even though `resolve` keyed it away.
-			ReadResolved::NeedsBuild(_) | ReadResolved::StandIn(..) => {
+			// Only the **bare** query stands in: a rung that already exists
+			// beats a blank stage, and its own row types it, so the X-Accel
+			// offload never reopens the file to sniff (the plan's P15). A
+			// definite key that isn't built is refused, below.
+			ReadResolved::NeedsBuild(_) | ReadResolved::StandIn(..) if bare => {
 				Ok(match self.standin_path(&ask) {
-					// Whatever the ladder handed back is typed by the row that
-					// answered for it — the record's own when the original stands
-					// in for its own conversion, the artifact's when it is some
-					// other key's file. The share-link tier is exactly the traffic
-					// the X-Accel offload exists for, and this is the last case
-					// that used to make it reopen and sniff (the plan's P15).
 					Some((path, meta)) => (path, false, Some(meta)),
 					None => (original, false, Some(original_meta)),
 				})
 			},
+			// **A definite key answers only its own artifact.** Nothing stands
+			// in for it — not a sibling rung, not the original. The visitor
+			// may come back once somebody who *can* build (the owner's own
+			// pre-warm does, at upload) has.
+			ReadResolved::NeedsBuild(_) | ReadResolved::StandIn(..) => Err(DbError::NotFound),
 		}
 	}
 
@@ -3881,10 +3879,31 @@ impl From<DBData> for DB {
 	}
 }
 
+/// The version an empty request resolves to for this media, if any —
+/// [`DEFAULT_VERSION`]'s own longest-criteria lookup.
+///
+/// Most specific criteria wins: with both the family `audio` and a
+/// container's own line present, a `find_map` over the HashMap would pick
+/// nondeterministically. A free function, not a `DB` method, because the
+/// pure policy helpers ([`policy_keys`], `socket::prewarm_page`) ask it
+/// without a door's worth of state behind them.
+pub(crate) fn default_version_of(media: &Media) -> Option<VersionString> {
+	DEFAULT_VERSION
+		.iter()
+		.filter(|(criteria, _)| criteria.matches(media))
+		.max_by_key(|(criteria, _)| criteria.specificity())
+		.map(|(_, version)| version.to_owned())
+}
+
 /// The version keys this media's *own* policy resolves to — its default
 /// and its pre-warm rungs ([`DEFAULT_VERSION`], [`INITIAL_VERSIONS`]),
 /// run through the planner because a stored default (`c_v=h264&…`) and
 /// the key it actually builds (fully specified) aren't the same string.
+///
+/// The default is the *longest-criteria* one ([`default_version_of`]), not
+/// every matching family row: an mp3's `""` beats the family `audio`
+/// transcode it would otherwise protect — a build that record's own policy
+/// never serves, and would keep alive against eviction for nothing.
 ///
 /// The 2–4 `plan::plan` round trips in here are the ones the hardening
 /// plan's P1 took out of eviction's inner loop: this is asked **once per
@@ -3893,10 +3912,8 @@ impl From<DBData> for DB {
 fn policy_keys(media: &Media) -> HashSet<VersionString> {
 	#[cfg(test)]
 	test_counters::bump(&test_counters::PLANNER);
-	DEFAULT_VERSION
-		.iter()
-		.filter(|(criteria, _)| criteria.matches(media))
-		.map(|(_, version)| version.to_owned())
+	default_version_of(media)
+		.into_iter()
 		.chain(
 			INITIAL_VERSIONS
 				.iter()
@@ -5540,12 +5557,15 @@ mod test {
 		assert!(db.standin_path(&want).is_none());
 	}
 
-	/// The hole at the door's own seam, end to end: a jpeg record asked for
-	/// jpeg strictly must never be answered with the box's webp rung — that is
-	/// the `image/webp` note a model was handed. The planner keys the ask away
-	/// (a same-format `type` is dropped, and `strict` with it), so
-	/// [`DB::resolve_version_read`] carries the *ask* down beside the key;
-	/// what it serves is the jpeg rung or the jpeg original, never webp.
+	/// A jpeg record asked for jpeg strictly must never be answered with the
+	/// box's webp rung — that is the `image/webp` note a model was handed.
+	/// The planner keys the ask away (a same-format `type` is dropped, and
+	/// `strict` with it), so [`DB::standin_path`] is handed the *ask* to pick
+	/// the stand-in by; what it hands back is the jpeg rung or the jpeg
+	/// original, never webp. **And a stand-in is the bare door's alone**: a
+	/// definite key is never served one ([`DB::resolve_version_read`]) — it
+	/// holds for its own build rather than being handed the original's bytes
+	/// under its own URL.
 	#[test]
 	fn a_strict_ask_never_gets_the_webp_rung_at_the_door() {
 		test_env::init();
@@ -5609,14 +5629,13 @@ mod test {
 		assert_eq!(served, original);
 		assert_eq!(served_meta._type.as_ref(), "image/jpeg");
 		assert_ne!(served, webp_path, "never the webp rung");
-		// …and the door carries the ask down to that same stand-in
-		match db.resolve_version_read(&ask) {
-			ReadResolved::StandIn(path, _, _) => {
-				assert_eq!(path, original);
-				assert_ne!(path, webp_path, "never the webp rung");
-			},
-			_ => panic!("the door should stand the jpeg original in"),
-		}
+		// …but the definite door serves nothing in: the strict ask holds for
+		// its own jpeg build rather than being handed the original's bytes
+		// under a URL that names a version.
+		assert!(
+			matches!(db.resolve_version_read(&ask), ReadResolved::NeedsBuild(_)),
+			"a definite key is only ever its own artifact"
+		);
 
 		// …and a jpeg rung of the same transform is preferred, still jpeg
 		let jpeg_key = VersionString::from("type=image/jpeg&max=500_2");
@@ -5640,20 +5659,125 @@ mod test {
 		assert_eq!(served, jpeg_path);
 		assert_eq!(served_meta._type.as_ref(), "image/jpeg");
 		assert_ne!(served, webp_path);
-		// The door answers the jpeg rung too — as a stand-in (it is more than
-		// one ladder step under the bound, so `plan` won't call it the answer),
-		// never the webp rung
-		match db.resolve_version_read(&ask) {
-			ReadResolved::Serve(path, meta) => {
-				assert_eq!(path, jpeg_path);
-				assert_eq!(meta._type.as_ref(), "image/jpeg");
-			},
-			ReadResolved::StandIn(path, _, _) => {
-				assert_eq!(path, jpeg_path);
-				assert_ne!(path, webp_path);
-			},
-			_ => panic!("the door should answer the jpeg rung"),
+		// The definite door still answers with the rung's *own* build: the
+		// jpeg rung is more than one ladder step under the bound, so `plan`
+		// won't call it the answer, and a definite key queues rather than
+		// serving another file.
+		assert!(
+			matches!(db.resolve_version_read(&ask), ReadResolved::NeedsBuild(_)),
+			"the jpeg rung is a build, not a stand-in, on a definite key"
+		);
+	}
+
+	/// **A definite key is only ever its own artifact.** A version URL names
+	/// content: a `<source>` or an `<img>` on it has no `x-upgrade-eta` latch,
+	/// so a body (or its `Content-Length`) that changes under it while a build
+	/// lands is the media element's `NET_PARTIAL_TRANSFER`. The stand-in is
+	/// the *bare* URL's trick; here the ask must hold for its own build, or
+	/// `202` — never another container's rung, and never the original.
+	///
+	/// The poison this pins: a wav's `?type=audio/mp4&c_a=aac&b_a=256k` used to
+	/// be answered with any already-built audio rung of the same transform
+	/// (a version key carries no codec, so an ogg artifact qualified), and a
+	/// definite raster ask was answered with the original itself.
+	#[test]
+	fn a_definite_key_is_never_answered_with_another_file() {
+		test_env::init();
+		use crate::db::probe::Probe;
+		let mut db = DB::default();
+
+		// A wav, with an ogg/opus rung already built: the aac/mp4 ask must
+		// not be served the ogg bytes.
+		let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
+		meta._type = "audio/x-wav".into();
+		meta.probe = Some(Box::new(Probe {
+			kind: SourceKind::Audio,
+			duration: Some(5.0),
+			has_audio: true,
+			..Default::default()
+		}));
+		let id = db
+			.add(
+				Media {
+					id: 7u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.rlock()
+			.id;
+		let ogg = VersionString::from("type=audio/ogg&c_a=opus");
+		let ogg_ref = VersionReference::from((id, ogg.clone()));
+		{
+			let media = db.get(id).unwrap();
+			let mut media = media.wlock();
+			let info = media.versions.entry(ogg.clone()).or_default();
+			info.meta._type = "audio/ogg".into();
+			info.meta.probe = Some(Box::new(Probe {
+				kind: SourceKind::Audio,
+				has_audio: true,
+				..Default::default()
+			}));
 		}
+		let ogg_path = ogg_ref.path_out();
+		std::fs::create_dir_all(ogg_path.parent().unwrap()).unwrap();
+		std::fs::write(&ogg_path, b"ogg").unwrap();
+
+		let ask = VersionReference::from((
+			id,
+			VersionString::from("type=audio/mp4&c_a=aac&b_a=256k"),
+		));
+		// The stand-in machinery *would* hand back the ogg rung for this ask
+		// (same audio family, same — empty — transform)…
+		let (served, served_meta) = db.standin_path(&ask).expect("the ogg rung qualifies");
+		assert_eq!(served, ogg_path);
+		assert_eq!(served_meta._type.as_ref(), "audio/ogg");
+		// …but the door that serves a definite key does not.
+		assert!(
+			matches!(db.resolve_version_read(&ask), ReadResolved::NeedsBuild(_)),
+			"a definite key holds or 202s; never another container's bytes"
+		);
+
+		// A raster with nothing built: the original must not stand in for a
+		// definite webp ask either — a webp key answered with jpeg bytes is
+		// the other half of the poison.
+		let bytes = vec![0xFFu8, 0xD8, 0xFF, 0xE0];
+		let mut meta = FileMeta::from(&bytes);
+		meta._type = "image/jpeg".into();
+		meta.probe = Some(Box::new(Probe {
+			width: Some(2000),
+			height: Some(1000),
+			kind: SourceKind::Raster,
+			..Default::default()
+		}));
+		let id = db
+			.add(
+				Media {
+					id: 8u64.into(),
+					meta,
+					..Default::default()
+				},
+				"alice".into(),
+			)
+			.rlock()
+			.id;
+		let original = {
+			let media = db.get(id).unwrap();
+			let media = media.rlock();
+			let path = media.original_path();
+			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+			std::fs::write(&path, &bytes).unwrap();
+			path
+		};
+		let ask =
+			VersionReference::from((id, VersionString::from("type=image/webp&max=2000_2")));
+		let (served, _) = db.standin_path(&ask).expect("the original qualifies");
+		assert_eq!(served, original);
+		assert!(
+			matches!(db.resolve_version_read(&ask), ReadResolved::NeedsBuild(_)),
+			"a definite key is only ever its own artifact, never the original"
+		);
 	}
 
 	#[test]
@@ -5817,6 +5941,10 @@ mod test {
 		assert!(media.meta.probe.is_some());
 	}
 
+	/// The default lookup: the **longest matching criteria** wins, so an audio
+	/// container whose own line says `""` serves the original — its line
+	/// beating the family `c_a=aac&b_a=256k` — while a container with no line
+	/// of its own keeps the web-safe version.
 	#[test]
 	fn longest_criteria_wins_for_defaults() {
 		test_env::init();
@@ -5836,22 +5964,33 @@ mod test {
 			.id
 		};
 		let mp3 = add(20, "audio/mpeg");
-		let flac = add(21, "audio/flac");
-		// Both already have their waveform poster pre-warmed by `_tick`, so what
-		// this test cares about is what *else* the default asks for
+		// A flac wears the sniffer's spelling on a real upload (`infer`:
+		// `audio/x-flac`) and the tree's on a named one; both are lines of
+		// their own, so both must beat the family default.
+		let flac = add(21, "audio/x-flac");
+		let named_flac = add(22, "audio/flac");
+		let midi = add(23, "audio/midi");
 		let queued = db.tasks_len();
 
-		// Both `audio` and `audio/mpeg` match an mp3; the specific one wins, and
-		// it says "serve the original" — mp3→aac is lossy→lossy for zero gain
-		let (path, is_final, _) = db.default_version_path(mp3);
-		assert_eq!(path, db.original_path(mp3));
-		assert!(is_final, "an mp3 *is* its own default, nothing is building");
+		// mp3 and flac each match the family `audio` line as well as their
+		// own; the specific one wins and says "the original is the default",
+		// so nothing is built.
+		for (id, name) in [
+			(mp3, "mp3"),
+			(flac, "sniffed flac"),
+			(named_flac, "named flac"),
+		] {
+			let (path, is_final, _) = db.default_version_path(id);
+			assert_eq!(path, db.original_path(id), "{name} serves its original");
+			assert!(is_final, "{name} *is* its own default, nothing is building");
+		}
 		assert_eq!(db.tasks_len(), queued, "and nothing new was queued");
 
-		// flac only matches `audio`, so it gets a web-safe version built
-		let (path, is_final, _) = db.default_version_path(flac);
-		assert_eq!(path, db.original_path(flac));
-		assert!(!is_final, "the original is standing in while aac builds");
+		// A container no browser decodes (midi) has no line of its own, so it
+		// falls to the family default — the web-safe version, built.
+		let (path, is_final, _) = db.default_version_path(midi);
+		assert_eq!(path, db.original_path(midi));
+		assert!(!is_final, "the original stands in while the aac builds");
 		assert_eq!(db.tasks_len(), queued + 1);
 	}
 
@@ -6354,12 +6493,15 @@ mod test {
 		assert_eq!(meta.map(|m| m._type), Some("image/png".into()));
 		assert_eq!(db.tasks_len(), queued, "public traffic queues nothing");
 
-		// A specific version that isn't built: the original, same rule
+		// A **definite** key that isn't built: refused, not stood in for —
+		// the original's bytes must never answer a URL that named a version,
+		// or the body (and its length) changes under that URL as builds land
 		let key = VersionString::from("type=image/webp");
-		let (path, is_final, meta) = db.public_version_path(id, &key).unwrap();
-		assert_eq!((path, is_final), (original.clone(), false));
-		assert_eq!(meta.map(|m| m._type), Some("image/png".into()));
-		assert_eq!(db.tasks_len(), queued);
+		assert!(matches!(
+			db.public_version_path(id, &key),
+			Err(DbError::NotFound)
+		));
+		assert_eq!(db.tasks_len(), queued, "and nothing queued");
 
 		// Once the artifact exists (the owner previewed it, or the upload
 		// pre-warmed it), the public gets the real thing
@@ -6405,6 +6547,11 @@ mod test {
 	/// it: the ladder answers with some other key's file, so the row this
 	/// call already read is the wrong one and the door reopened the file
 	/// to sniff it. The rung answers for itself now (the plan's P15).
+	///
+	/// The stand-in is the **bare** query's alone — a definite key is
+	/// answered with its own artifact or refused
+	/// ([`DB::public_version_path`]). The empty query resolves to the
+	/// record's own default, which is the ask the rung stands in for.
 	#[test]
 	fn a_public_stand_in_carries_the_row_that_answered_for_it() {
 		test_env::init();
@@ -6448,9 +6595,9 @@ mod test {
 		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 		std::fs::write(&path, b"rung").unwrap();
 
-		let asked = VersionString::from("max=2000_2&type=image/webp");
+		let asked = VersionString::default();
 		let (served, is_final, meta) = db.public_version_path(id, &asked).unwrap();
-		assert_eq!(served, path, "the built rung stands in for the ask");
+		assert_eq!(served, path, "the built rung stands in for the default ask");
 		assert!(!is_final, "a stand-in is never the last word");
 		assert_eq!(
 			meta.map(|m| m._type),

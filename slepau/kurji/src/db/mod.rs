@@ -45,6 +45,9 @@ pub mod view;
 pub mod views;
 pub mod wait;
 
+/// Re-exported for `socket::prewarm_page`: the pre-warm asks the record's own
+/// default through the exact lookup `DEFAULT_VERSION` uses.
+pub(crate) use def::default_version_of;
 pub use version::ReadResolved;
 
 /// MediaId uses u64 for a max of 2^64 combinations for less collisions.
@@ -644,6 +647,13 @@ lazy_static! {
 			// kind has a *thumb* — `attic::thumb_version` answers `None` for both
 			// (a waveform and a first page stay glyphs in the attic), so the thumb
 			// door's own 125 is deliberately absent here.
+			//
+			// The waveform is audio's **only** rung. A container whose default is
+			// the aac/mp4 version (`DEFAULT_VERSION`'s family `audio` line) has it
+			// pre-warmed too — but from the default itself, by `prewarm_page`,
+			// not restated here: the playable containers' own lines say `""`, and
+			// copying which is which into a second table is the drift the
+			// code-not-data rule exists to prevent.
 			"audio": [{"version": "type=image/webp&max=500_2"}],
 			"application/pdf": [{"version": "type=image/webp&max=500_2"}]
 		}))
@@ -659,13 +669,32 @@ lazy_static! {
 		serde_json::from_value(json!({
 			"video": "type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k",
 			"image": "type=image/webp&max=2000_2",
-			// flac/wav/ogg get a web-safe version; aac ≤256k collapses to the
-			// original. 256k and not 128k because re-encoding a 256k m4a down is
-			// quality loss plus CPU for marginal bytes — audio is small.
-			"audio": "c_a=aac&b_a=256k",
-			// mp3 plays everywhere; mp3→aac is lossy→lossy for zero gain.
-			// Relies on longest-criteria matching to beat the "audio" entry.
-			"audio/mpeg": ""
+			// **Audio containers a browser decodes on its own serve the
+			// original**: wav, flac, ogg/opus, m4a/mp4-aac and mp3 are the
+			// person's own bytes, and nothing is built — so a `.wav` plays as
+			// itself instead of an aac transcode of itself. This is the mp3
+			// line's own precedent (mp3→aac is lossy→lossy for zero gain),
+			// spelled once per container. Both spellings of the ones that
+			// differ are named because a criteria matches the string the record
+			// carries, and that string is whichever read the file: the tree's
+			// extension table (`attic::mime_of_name`: `audio/wav`) or the magic
+			// bytes (`infer`: `audio/x-wav`).
+			"audio/mpeg": "",
+			"audio/x-wav": "",
+			"audio/wav": "",
+			"audio/x-flac": "",
+			"audio/flac": "",
+			"audio/ogg": "",
+			"audio/opus": "",
+			"audio/m4a": "",
+			"audio/mp4": "",
+			// Everything else audio — a container no browser decodes (midi,
+			// amr, ape) or one we can't vouch for — gets the web-safe aac/mp4
+			// version. 256k and not 128k because re-encoding a 256k m4a down is
+			// quality loss plus CPU for marginal bytes — audio is small. The
+			// longest-criteria lookup below picks a container's own line over
+			// this one.
+			"audio": "c_a=aac&b_a=256k"
 		}))
 		.unwrap();
 }

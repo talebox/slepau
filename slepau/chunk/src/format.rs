@@ -92,15 +92,18 @@ pub fn tidy(text: &str) -> String {
 			),
 			(
 				Regex::new(&format!(r"\(audio/({REGEX_PROQUINT})\)")).unwrap(),
-				// The audio player, the video branch's twin: kurji's own audio default
-				// (`db::DEFAULT_VERSION`'s `"audio": "c_a=aac&b_a=256k"`), spelled
-				// the way `plan::build` fills it in (`audio/mp4`, an aac stream).
-				// `formatting.js` carries why the bare URL won't do for a player.
+				// The audio player, the video branch's twin: the **bare URL**. For a
+				// container a browser decodes (wav, flac, ogg/opus, m4a/mp4-aac, mp3)
+				// that is the record's own default (`db::DEFAULT_VERSION`) — the
+				// original itself, so no build to be cold. A named version key would
+				// be a *definite* one: never answered with another file's bytes, but
+				// held (or `202`) until its own artifact lands, and a `<audio>` has no
+				// upgrade latch. `formatting.js` carries why the key was wrong.
 				"\
 	<audio controls> \
-	<source src=\"/kurji/kurji/$1?type=audio/mp4&c_a=aac&b_a=256k\" type=\"audio/mp4\" /> \
+	<source src=\"/kurji/kurji/$1\" /> \
 	Your browser doesn't support HTML audio. Click to download \
-	<a href=\"/kurji/kurji/$1?type=audio/mp4&c_a=aac&b_a=256k\">$1</a> instead. \
+	<a href=\"/kurji/kurji/$1\">$1</a> instead. \
 	</audio>"
 			),
 			(
@@ -173,9 +176,10 @@ mod test {
 		assert!(!html.contains("deadline"), "that one is metadata: {html}");
 	}
 
-	/// Embedded media must ask for keys the media service *pre-warms* — or,
-	/// for an audio player, the key its own default resolves to
-	/// (`db::DEFAULT_VERSION`) — or every note with a picture in it queues
+	/// Embedded media must ask for a URL the media service *pre-warms* or
+	/// resolves without a build — the ladder's keys for a picture and a video,
+	/// and for audio the record's own default (`db::DEFAULT_VERSION`: the
+	/// original for a container a browser decodes) — or every note queues
 	/// conversions nobody asked for. Pinned here because the same substitution
 	/// exists twice — `web/common/utils/formatting.js` renders the editor
 	/// preview — and the two silently drifting is invisible until a server is
@@ -210,16 +214,16 @@ mod test {
 
 		// **The audio player, pinned byte for byte.** `formatting.test.js`
 		// asserts this exact string, so the twins are one sentence on both
-		// sides of the wire. The key is kurji's audio default, through
-		// `plan::build`: `b_a=256k` and not `128k` is `DEFAULT_VERSION`'s own
-		// choice, and naming a key is what makes the door build it rather than
-		// answer with the source standing in.
+		// sides of the wire. The URL is the **bare** one — the record's own
+		// default, which for a container a browser decodes is the original
+		// itself (`DEFAULT_VERSION`), so there is no build to hold for and no
+		// key a definite ask could answer with another file's bytes.
 		let id = "babab_babab_babab_babab";
-		let url = format!("/kurji/kurji/{id}?type=audio/mp4&c_a=aac&b_a=256k");
+		let url = format!("/kurji/kurji/{id}");
 		assert_eq!(
 			tidy(&format!("(audio/{id})")),
 			format!(
-				"<audio controls> <source src=\"{url}\" type=\"audio/mp4\" /> \
+				"<audio controls> <source src=\"{url}\" /> \
 				Your browser doesn't support HTML audio. Click to download \
 				<a href=\"{url}\">{id}</a> instead. </audio>"
 			),

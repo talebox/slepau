@@ -54,6 +54,7 @@
 	import { navigate } from "routing";
 	import { splice_selection } from "./editor";
 	import * as keys from "./keys.js";
+	import { type_edit } from "./type_edit.js";
 	export let id = undefined;
 	let editor;
 
@@ -579,13 +580,6 @@
 		let v = _editor.value;
 		return [v, selection];
 	}
-	function set_editor(e, [v, selection]) {
-		let _editor = e ? e.target : editor;
-
-		_editor.value = v;
-		_editor.selectionStart = selection[0];
-		_editor.selectionEnd = selection[1];
-	}
 	/**
 	 * **A typeout, whichever door is open, and whichever kind of words.** The
 	 * emoji picker and the media insert both come through here. **The emoji
@@ -600,17 +594,18 @@
 	 * note's *name* must never capture an embed. The raw door has one field,
 	 * the whole value, so its caret is body text already and `embed` changes
 	 * nothing there. Same text, same rule — `./editor.js`'s `splice_selection`
-	 * — the only difference is where the caret lives.
+	 * — the only difference is where the caret lives, and the answer lands as
+	 * a real edit (`./type_edit.js`) so the emoji is one undo step above the
+	 * words and the person's own Ctrl+Z still works.
 	 */
 	function editor_typeout(value, { embed = false } = {}) {
 		if (!may_write) return;
 		if (typeof value !== "string") return;
 		if (!raw)
 			return embed ? field_editor?.typeout_body(value) : field_editor?.typeout(value);
-		let [v, selection] = get_editor();
+		const [v, selection] = get_editor();
 		const [next, caret] = splice_selection(v, selection, value);
-		set_editor(undefined, [next, caret]);
-		update_value_debounce(next);
+		type_edit(editor, next, caret);
 	}
 	/** The open door's selection — what a media insert may replace */
 	function open_selection() {
@@ -728,28 +723,28 @@
 	 * The raw door's two key handlers. **The rules are `./keys.js`'s**, shared
 	 * with the field editor's body, so a Tab, a wrapped selection or an Enter
 	 * that continues a list does the same thing in either door; each handler
-	 * only reads the control, writes the answer back, and saves it (the raw
-	 * door's own debounce). `check_caret` keeps its own bindings: whether the
-	 * `<table>` button is up is this door's UI, not a rule about the value.
+	 * only reads the control and lands the rule's answer through the editor's
+	 * own pipeline (`./type_edit.js`). The answer is a real edit, so the
+	 * browser fires `input` for it and the textarea's own `on:input` arms the
+	 * debounced save — no hand-called save, and the person's undo survives
+	 * the hack. `check_caret` keeps its own bindings: whether the `<table>`
+	 * button is up is this door's UI, not a rule about the value.
 	 */
 	function keydown(e) {
 		if (!may_write) return;
 		if (e.key !== "Tab") return;
 		const [v, selection] = get_editor(e);
 		const [next, caret] = keys.tab(v, selection, { outdent: e.shiftKey });
-		set_editor(e, [next, caret]);
+		type_edit(e.target ?? editor, next, caret);
 		e.preventDefault();
-		update_value_debounce(next);
 	}
 	function keypress(e) {
 		if (!may_write) return;
 		const [v, selection] = get_editor(e);
 		const call = keys.keypress(v, selection, e.key);
 		if (!call) return;
-		const [next, caret] = call;
-		set_editor(e, [next, caret]);
+		type_edit(e.target ?? editor, call[0], call[1]);
 		e.preventDefault();
-		update_value_debounce(next);
 	}
 	/**
 	 * **A paste, through the one rule** (`common/clipboard.js`). The file-manager

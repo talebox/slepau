@@ -137,9 +137,31 @@ Music page dials, which dawdles ~2 s so its working line is catchable, answers
 a 48 kHz stereo WAV or, for `response_format: "json"`, the replay record (the
 resolved request, a short ABC score, the token plans, the timing, and the
 latents blob the page's reader deliberately drops), and refuses `503
-no_yue2_stage` for a style naming `no-stage`. Its checkpoints are `voices`,
-`clone`, `advanced`, `answer`, and the music page's `music`, `music-working`,
-`music-song`, `music-score` and `music-refusal`, at both sizes (`streaming`, a
+no_yue2_stage` for a style naming `no-stage`. Beside those roads the stub
+carries the room's third page's own door, `POST /v1/voice/session`: the uplink
+is `Transfer-Encoding: chunked` and read as it arrives — a body collected
+before routing would deadlock, because the browser's `fetch` does not resolve
+until the response headers do and its body stream stays open for the whole
+conversation — framed `[kind: u8][len: u32 BE][payload]` (`HELLO` opens,
+`TURN` opens a turn with its transcript before the audio, `TEXT` types one
+that skips the ears, then `AUDIO`, `COMMIT`, `CANCEL` and `SPEAKING`), and the
+downlink is `text/event-stream` over chunked on the same connection (`ready`,
+`turn.started`, `transcript.partial`/`.end_of_turn`/`.final`,
+`response.text.delta`, `speech.clause`, `audio.delta`, `response.done`,
+`speech.done`, `interrupted`, `turn.done`), with a `turn.done` leg left `null`
+whenever the road that fills it did not run. The session is deterministic: one
+answer, `Hello there, this is the stub.`, cut into two clauses whose `covers`
+are byte spans of it; a turn whose text names `cancel` answered with twelve
+clauses instead, which is what gives the page's `✕ cancel` an answer to land
+in the middle of; `HELLO`'s rate echoed as `ready.sample_rate` with
+tts/frames/half-duplex beside it and `stub` naming all three stages real (the
+lamps are the wire's own field, and the facts are about the page reading it
+rather than assuming it); and one quiet 24 kHz sine frame per `audio.delta`,
+which is the box's rate whatever the client declared. Its checkpoints are `voices`,
+`clone`, `advanced`, `answer`, the music page's `music`, `music-working`,
+`music-song`, `music-score` and `music-refusal`, and the pipeline page's
+`pipeline`, `pipeline-text`, `pipeline-waterfall`, `pipeline-endpoint`,
+`pipeline-cancel` and `pipeline-knobs`, at both sizes (`streaming`, a
 `pcm` + `sse` run, is shot where the live window is caught), and the walk
 asserts: `row_control_inside` (a
 roster row's ▶ is inside that row's box and centred on it),
@@ -150,25 +172,89 @@ server's facets are drawn as chips), `search_rides_the_server` (typing asks
 plays its own `audio_url`), `clip_posted_as_recorded` (a dropped WebM/Opus
 file travels base64'd, with no `ref_text`), `derived_transcript_shown` (the
 created record's ASR words are shown back), `answer_inside` (the answer stays
-inside the column that holds it) — plus the room's two pages:
-`mode_switch_centred` (the header's Speech/Music switch is a pair centred in
-the bar, its centre within 6 px of the bar's, measured while Speech is still
-the page showing), `switch_switches` (clicking Music draws `[data-play=music]`,
-leaves no `[data-play=tab]`, and the style field, the lyrics editor, the
-section readout and Song all sit inside that root), `music_working_state` (a
-Song under way: the working line counts seconds and names the cot mode),
-`music_player` and `music_licence` (the whole WAV body: a real
-`[data-play=player]` over an `<audio src>` with its download, and the record's
-own `CC-BY-NC-4.0` sentence), `music_score_shown` (switching
-`response_format` to `json` and singing again gives the replay record: the ABC
-score's several lines, ≥ 5 timing rows each wearing a `data-stage`, the whole
-record's download — and no base64 blob (the latents the reader must drop)
-anywhere in the page), `music_refusal`
-(a `style` of `no-stage` makes the stub answer `503 no_yue2_stage`, which the
-page must name back), and `switch_back` (Speech returns and the music page is
-gone) — and `no_overflow` (the document never scrolls sideways) at every one
-of them. The failures are collected and thrown once per size, so a red run
-still has every picture of that size.
+inside the column that holds it), `music_working_state` (a Song under way:
+the working line counts seconds and names the cot mode), `music_player` and
+`music_licence` (the whole WAV body: a real `[data-play=player]` over an
+`<audio src>` with its download, and the record's own `CC-BY-NC-4.0`
+sentence), `music_score_shown` (switching `response_format` to `json` and
+singing again gives the replay record: the ABC score's several lines, ≥ 5
+timing rows each wearing a `data-stage`, the whole record's download — and no
+base64 blob (the latents the reader must drop) anywhere in the page),
+`music_refusal` (a `style` of `no-stage` makes the stub answer `503
+no_yue2_stage`, which the page must name back) — plus the room's **three**
+pages: `mode_switch_centred` (the header's switch is now three buttons — Speech,
+Music, Pipeline — each drawn *inside* the `[data-play=mode]` group's own box
+and the group's centre within 6 px of the bar's, measured while Speech is
+still the page showing), `switch_switches` (clicking Music draws
+`[data-play=music]`, leaves no `[data-play=tab]`, and the style field, the
+lyrics editor, the section readout and Song all sit inside that root — the
+music page only; Pipeline is the new facts' business), `pipeline_is_the_third_page`
+(clicking Pipeline draws `[data-play=pipeline]`, leaves no `[data-play=tab]`,
+and the session bar, the act, the player's own host element and the waterfall
+all sit inside that root), `session_is_live` (`[data-play=session-state]` says
+`session live`, `[data-lamp]` draws exactly three lamps — `asr`, `turn`,
+`voice` — each reading `real` and not `stub`, read off the wire's own `ready`
+rather than assumed, and `[data-play=session-facts]` names the rate the room
+declared in `HELLO`), `typed_turn_is_a_turn` (typing into `[data-play=say]` and
+clicking `[data-play=send]` closes a `[data-play=turn-card]` whose
+`[data-play=answer]` carries the stub's own words, with `[data-play=clauses]`
+and the player's chrome *seen while the turn was live* — a turn with no
+microphone and no permission), `waterfall_keeps_the_unused_legs` (that card's
+`[data-play=legs]` lists all ten legs in stage order, `t_ttft` is a real
+number reading like `0.07 s`, and `t_audio_first_recv` reads exactly `—`, the
+whole point of the panel being that a leg no road ran is `—` and never `0`;
+with one turn there is no `[data-play=compare]` yet), `endpoint_fills_the_end_of_turn`
+(the `endpoint` close chip, then a real 16-bit mono WAV dropped on
+`[data-play=clip]` — the page decodes it at the declared rate and paces it as
+`AUDIO` frames, the microphone road's stand-in — gives a card whose
+`t_end_of_turn_at` and `t_first_partial` are numbers while the typed turn's
+card still shows `—` there, and the second turn is what draws
+`[data-play=compare]`), `cancel_is_a_barge_in` (a turn typed as `cancel me`
+answered long enough that clicking `[data-play=cancel]` ~400 ms in lands
+mid-answer: the `interrupted` line is drawn **while the turn is still live**,
+and the card it closes is marked `interrupted` and carries the interruption
+line rather than a `[data-leg=t_interrupted]`, because the interruption is not
+a waterfall leg), `pipeline_knobs_are_knobs` (`[data-play=voice]`,
+`[data-play=silence]`, `[data-play=max-tokens]`, `[data-play=system-mode]`,
+`[data-play=instructions]` and `[data-play=announce]` are all drawn in the
+pipeline root's `.side` column, with `[data-play=connect]` in the session bar
+that same root owns — re-opening the session is the bar's act, not a knob) —
+and `switch_back` (Speech returns and the page visited last,
+`[data-play=pipeline]`, goes with `[data-play=music]`) — and `no_overflow`
+(the document never scrolls sideways) at every one of them.
+**The microphone road is not walked.** Headless chromium is launched with no
+fake capture device and the page's `● hold to talk` needs `getUserMedia` in a
+secure context, so the walk drives the typed turn and the dropped clip
+instead; that is exactly why the file road exists, and the clip is paced into
+the same `AUDIO` frames the tap would have posted. The failures are collected
+and thrown once per size, so a red run still has every picture of that size.
+
+**The pipeline session is not walked either, and not for want of a stub.**
+`Pipeline.svelte` opens its conversation with one `fetch` whose body is a
+`ReadableStream` held open for the life of the session, and chromium will not
+carry that request: over plain HTTP it refuses to send it at all
+(`net::ERR_ALPN_NEGOTIATION_FAILED`, before any connect — for a same-origin
+request and for a cross-origin one, with every content type and with the
+preflight already answered), so the POST never reaches the stage; over TLS
+with an ALPN-negotiated HTTP/2 connection, where the POST does arrive and the
+stage does write its `ready` to the socket, the renderer is not handed the
+response until the request body has finished, so the `await fetch(...)` in
+`connect` never settles (both measured 2026-10-16, chromium 153 and
+google-chrome-stable 140: the netlog's own `HTTP_STREAM_JOB` trail, and
+deliberate control experiments over TLS+h2 with the socket's `bytesWritten`
+watched). The five facts that need a turn — `session_is_live`,
+`typed_turn_is_a_turn`, `waterfall_keeps_the_unused_legs`,
+`endpoint_fills_the_end_of_turn`, `cancel_is_a_barge_in` — therefore fail by
+name while the page stands as it does, and each says which mark it missed;
+everything the room does *before* a session still is walked and still is
+asserted (`pipeline_is_the_third_page`, `pipeline_knobs_are_knobs`,
+`switch_back`, and the six `pipeline*` pictures, with `no_overflow` at each).
+The stub's side of the wire is written regardless — the door takes the framed
+`[kind][len][payload]` uplink, answers `text/event-stream` once `HELLO` is
+read, and is drivable by hand (`node web/e2e/pixels/stage.mjs --port 4040`
+plus any client that frames those messages) — because the framing, the events
+and the waterfall's legs are the page's contract whether or not a browser can
+carry the body.
 
 **What lane 3 still owes**, in the order it lands: layout-fact assertions that
 fail the run (element visible, bounding boxes don't intersect, the machine's

@@ -41,6 +41,9 @@
  *                                   other body one 48 kHz **stereo** WAV second
  *                                   — after a ~2 s dawdle, and `503
  *                                   no_yue2_stage` for a style naming `no-stage`
+ *   POST   /v1/voice/session        the room's third page: one connection,
+ *                                   `HELLO`-framed uplink read as it arrives,
+ *                                   SSE events down (`session_door`, below)
  *
  * Every response carries `Access-Control-Allow-Origin: *` — the page fetches
  * this from another origin, and a `POST` with a JSON content type is not a
@@ -380,6 +383,636 @@ function facets() {
 	return out
 }
 
+// ── the voice session (`POST /v1/voice/session`) ────────────────────────
+/**
+ * The room's third page (`Pipeline.svelte`) holds **one connection open**, so
+ * this is the one door the stage cannot answer from a collected body: the
+ * uplink is `Transfer-Encoding: chunked` and read as it arrives — the
+ * browser's `fetch` does not resolve until the response headers do, and the
+ * body stays open for the whole conversation — and the downlink is
+ * `text/event-stream` over chunked, the same connection. Both are
+ * `pipeline.js`'s wire, byte for byte: every uplink message is
+ * `[kind: u8][len: u32 BE][payload]` (`HELLO` opens the session, `TURN`
+ * opens a turn with its transcript before the audio, `TEXT` types one that
+ * skips the ears, `AUDIO`/`COMMIT`/`CANCEL`/`SPEAKING` are the rest), and
+ * every event down is a real SSE frame.
+ *
+ * **Deterministic, and short.** One answer, always the same words, cut into
+ * two clauses carrying the byte spans the wire's own `covers` means — so the
+ * page slices the answer it grew from the deltas and the seams land. A typed
+ * turn whose text names `cancel` gets the long answer instead, which is what
+ * lets the page's `✕ cancel` land mid-answer. Audio down is one quiet 24 kHz
+ * `sine` frame (80 ms, `FRAME_SAMPLES`) per `audio.delta`, whatever rate the
+ * `HELLO` declared — the box's own rate is what the reader is told. Nothing
+ * here runs a model and no run waits for one.
+ */
+
+/** Past this, a frame is refused by name — the engine's own ceiling. */
+const SESSION_MAX_FRAME = 8 * 1024 * 1024
+/** How long the stub waits for the next `AUDIO` frame before calling the
+ *  client's turn over. Only the wire can know a person stopped talking, and a
+ *  browser sends no end-of-stream marker: a short idle is the honest proxy,
+ *  and it is what makes a paced clip close itself. */
+const SESSION_IDLE_MS = 250
+
+/** The answer every run gets, and the deltas and clauses it arrives in. The
+ *  clauses' spans are computed, never typed by hand: `covers` is a **byte**
+ *  span of `"Hello there, this is the stub."` (30 bytes), which is what
+ *  `pipeline.js::segments_of` slices the page's own answer by. */
+const SESSION_ANSWER = "Hello there, this is the stub."
+const SESSION_DELTAS = ["Hello", " there,", " this is", " the stub."]
+const SESSION_CLAUSES = ["Hello there, ", "this is the stub."]
+/** The long road a turn naming `cancel` takes: twelve clauses far enough
+ *  apart (~90 ms) that a cancel ~400 ms in lands with the answer unfinished. */
+const SESSION_LONG_CLAUSES = [
+	"One, the first clause. ",
+	"Two, a second one. ",
+	"Three, and a third. ",
+	"Four, still going. ",
+	"Five, halfway. ",
+	"Six, keeping on. ",
+	"Seven, nearly there. ",
+	"Eight, almost done. ",
+	"Nine, one more. ",
+	"Ten, the tenth. ",
+	"Eleven, the eleventh. ",
+	"Twelve, and the last one.",
+]
+/** The ears' scripted words on an `AUDIO` turn: a stub cannot hear, so the
+ *  partials climb the same sentence every run and the final is its whole. */
+const SESSION_PARTIALS = ["the clip", "the clip is", "the clip is playing"]
+const SESSION_TRANSCRIPT = "the clip is playing"
+
+/** The uplink's kinds, by their own first byte (`pipeline.js::UPLINK`). */
+const KIND = { hello: 0, audio: 1, commit: 2, cancel: 3, speaking: 4, turn: 5, text: 6 }
+const KIND_NAMES = ["HELLO", "AUDIO", "COMMIT", "CANCEL", "SPEAKING", "TURN", "TEXT"]
+
+const b64 = (bytes) => Buffer.from(bytes).toString("base64")
+
+/** `parts` as the wire's clauses: the text, the spoken text (markup stripped
+ *  — here only the trailing space), and the byte span into the whole answer. */
+function clause_spans(parts) {
+	let at = 0
+	return parts.map((part) => {
+		const from = at
+		at += Buffer.byteLength(part, "utf8")
+		return { text: part, spoken: part.trim(), covers: [from, at] }
+	})
+}
+
+/**
+ * One turn's road: the whole answer, the deltas it arrives in, its clauses
+ * with their spans, and the pace every step is scheduled at, in ms from the
+ * turn's own start. The deltas and the clauses must each spell the whole
+ * answer — that is the one invariant the page depends on, so it is checked
+ * here rather than hoped for.
+ */
+function session_road(text, deltas, clauses, pace) {
+	if (deltas.join("") !== text)
+		throw new Error(`the stub's deltas must spell its answer: ${JSON.stringify(deltas.join(""))}`)
+	const parts = clause_spans(clauses)
+	const total = Buffer.byteLength(text, "utf8")
+	const covered = parts.length ? parts[parts.length - 1].covers[1] : 0
+	if (covered !== total)
+		throw new Error(`the stub's clauses must spell its answer (${covered} of ${total} bytes)`)
+	const end_ms = pace.first_clause_ms + (parts.length - 1) * pace.clause_ms + pace.frames * pace.frame_ms
+	return { ...pace, text, deltas, parts, total, end_ms, gen_tokens: text.trim().split(/\s+/).length }
+}
+
+/** The short road every turn gets, and the long one a `cancel` turn gets. */
+const SESSION_SHORT = session_road(SESSION_ANSWER, SESSION_DELTAS, SESSION_CLAUSES, {
+	first_delta_ms: 60,
+	delta_ms: 40,
+	first_clause_ms: 220,
+	clause_ms: 120,
+	frames: 2,
+	frame_ms: 40,
+	hold_ms: 400,
+})
+const SESSION_LONG = session_road(
+	SESSION_LONG_CLAUSES.join(""),
+	SESSION_LONG_CLAUSES,
+	SESSION_LONG_CLAUSES,
+	{
+		first_delta_ms: 30,
+		delta_ms: 45,
+		first_clause_ms: 70,
+		clause_ms: 90,
+		frames: 2,
+		frame_ms: 30,
+		hold_ms: 300,
+	}
+)
+
+/**
+ * One voice session, for the life of the connection. It answers the SSE head
+ * as soon as `HELLO` has been read — never before, and never from a body it
+ * waited to finish — then streams the turn's events with a small pace so the
+ * page can be photographed mid-turn.
+ */
+function session_door(req, res, { log = null, requests = [] } = {}) {
+	const opened = Date.now()
+	const timers = new Set()
+	const state = { started: false, open: null, rate: RATE, voice: "jade", silence_ms: 500, turn_seq: 0 }
+	let buf = Buffer.alloc(0)
+
+	/** Milliseconds since the session opened — every event's `t`. */
+	const ms = () => Math.round((Date.now() - opened) * 1000) / 1000
+	const later = (at, fn) => {
+		const t = setTimeout(() => {
+			timers.delete(t)
+			try {
+				fn()
+			} catch (e) {
+				log?.(`[stage] session step failed — ${e?.message ?? e}`)
+			}
+		}, Math.max(0, at))
+		timers.add(t)
+		return t
+	}
+	const stop = () => {
+		for (const t of timers) clearTimeout(t)
+		timers.clear()
+	}
+	const write = (chunk) => {
+		if (res.writableEnded || res.destroyed) return false
+		try {
+			res.write(chunk)
+			return true
+		} catch {
+			return false
+		}
+	}
+	/** One SSE frame; `t` is ms since the session opened, `turn_id` is echoed by
+	 *  the caller on every event of a turn. */
+	const event = (type, body) => write(`event: ${type}\ndata: ${JSON.stringify({ type, t: ms(), ...body })}\n\n`)
+	const in_band = (code, message, turn = null) =>
+		write(
+			`event: error\ndata: ${JSON.stringify({
+				type: "error",
+				code,
+				message,
+				...(turn ? { turn_id: turn.id } : {}),
+				t: ms(),
+			})}\n\n`
+		)
+	const refuse = (code, message) => {
+		// A frame the head has already gone past is an in-band error, not a
+		// refusal: the room is reading SSE by then, and the wire has one door
+		// for each (`pipeline.js`).
+		if (res.headersSent) return in_band(code, message)
+		stop()
+		const body = Buffer.from(JSON.stringify({ error: { code, message } }))
+		res.writeHead(400, {
+			...CORS,
+			"content-type": "application/json",
+			"content-length": body.byteLength,
+		})
+		res.end(body)
+	}
+
+	// — the turn ————————————————————————————————————————————————
+
+	const open_turn = (kind, id, said, road, transcript) => {
+		const turn = {
+			id,
+			kind,
+			said,
+			road,
+			transcript,
+			from: Date.now(),
+			from_ms: ms(),
+			answer: "",
+			at_byte: 0,
+			seq: 0,
+			partial_seq: 0,
+			partial_at: 0,
+			clauses_heard: -1,
+			text_heard: 0,
+			closed_by: null,
+			cancelled: false,
+			idle: null,
+			// the legs, all null until the road that fills one runs
+			t_audio_first_recv: null,
+			t_first_partial: null,
+			t_end_of_turn_at: null,
+			t_end_of_turn_delivered: null,
+			t_final: null,
+			t_ttft: null,
+			t_first_clause: null,
+			t_first_tts_byte: null,
+			t_first_audio_delta: null,
+			t_interrupted: null,
+			t_response_done: null,
+			last_audio_at: null,
+		}
+		state.open = turn
+		state.turn_seq += 1
+		return turn
+	}
+
+	const started = (turn, body = {}) =>
+		event("turn.started", {
+			turn_id: turn.id,
+			history_messages: Array.isArray(body.history) ? body.history.length : 0,
+			history_tokens: 107,
+			cache: { looked_up: false, hit_tokens: 0, prompt_tokens: 119 },
+		})
+
+	const text_delta = (turn, delta) => {
+		if (state.open !== turn || turn.cancelled) return
+		if (turn.t_ttft == null) turn.t_ttft = ms()
+		event("response.text.delta", { turn_id: turn.id, delta, index: turn.at_byte })
+		turn.at_byte += Buffer.byteLength(delta, "utf8")
+		turn.answer += delta
+	}
+
+	const clause = (turn, part, clause_id) => {
+		if (state.open !== turn || turn.cancelled) return
+		if (turn.t_first_clause == null) turn.t_first_clause = ms()
+		event("speech.clause", {
+			turn_id: turn.id,
+			clause_id,
+			text: part.text,
+			spoken: part.spoken,
+			covers: part.covers,
+			first: clause_id === 0,
+		})
+	}
+
+	/** One 80 ms frame of the answer at the box's own 24 kHz, whatever the
+	 *  `HELLO` declared: the reader is told the downlink's rate, not the
+	 *  uplink's. */
+	const audio_delta = (turn, clause_id, last) => {
+		if (state.open !== turn || turn.cancelled) return
+		if (turn.t_first_tts_byte == null) {
+			turn.t_first_tts_byte = ms()
+			turn.t_first_audio_delta = Math.round((turn.t_first_tts_byte + 0.4) * 1000) / 1000
+		}
+		const pcm = sine(FRAME_SAMPLES, turn.seq * FRAME_SAMPLES)
+		turn.seq += 1
+		turn.clauses_heard = clause_id
+		turn.text_heard = turn.road.parts[clause_id].covers[1]
+		event("audio.delta", {
+			turn_id: turn.id,
+			audio: b64(pcm),
+			seq: turn.seq,
+			clause_id,
+			samples: FRAME_SAMPLES,
+			last,
+		})
+	}
+
+	/** The answer's road, scheduled whole: deltas, then each clause with its
+	 *  frames, then the turn closed `hold_ms` after the last frame. */
+	const answer = (turn) => {
+		const road = turn.road
+		let at = road.first_delta_ms
+		for (const delta of road.deltas) {
+			later(at, () => text_delta(turn, delta))
+			at += road.delta_ms
+		}
+		at = road.first_clause_ms
+		road.parts.forEach((part, i) => {
+			later(at, () => clause(turn, part, i))
+			for (let f = 1; f <= road.frames; f++) {
+				const last = i === road.parts.length - 1 && f === road.frames
+				later(at + f * road.frame_ms, () => audio_delta(turn, i, last))
+			}
+			at += road.clause_ms
+		})
+		later(road.end_ms + road.hold_ms, () => finish(turn))
+	}
+
+	const finish = (turn) => {
+		if (state.open !== turn || turn.cancelled) return
+		turn.t_response_done = ms()
+		event("response.done", {
+			turn_id: turn.id,
+			reason: "stop",
+			text: turn.answer,
+			interrupted: false,
+			spoken_bytes: Buffer.byteLength(turn.answer, "utf8"),
+			generated_tokens: turn.road.gen_tokens,
+		})
+		event("speech.done", {
+			turn_id: turn.id,
+			clause_id: turn.road.parts.length - 1,
+			clauses: turn.road.parts.length,
+			frames: turn.seq,
+			padded_samples: 0,
+		})
+		done(turn)
+	}
+
+	/** The per-turn latency waterfall as `turn.done` carries it — the legs a
+	 *  road did not run stay `null`, which is the page's whole point. */
+	const done = (turn) => {
+		const ttft = turn.t_ttft == null ? 0 : turn.t_ttft
+		event("turn.done", {
+			turn_id: turn.id,
+			t_audio_first_recv: turn.t_audio_first_recv,
+			t_first_partial: turn.t_first_partial,
+			t_end_of_turn_at: turn.t_end_of_turn_at,
+			t_end_of_turn_delivered: turn.t_end_of_turn_delivered,
+			t_final: turn.t_final,
+			t_ttft: turn.t_ttft,
+			t_first_clause: turn.t_first_clause,
+			t_first_tts_byte: turn.t_first_tts_byte,
+			t_first_audio_delta: turn.t_first_audio_delta,
+			t_interrupted: turn.t_interrupted,
+			t_response_done: turn.t_response_done,
+			cache: { looked_up: true, hit_tokens: 6, prompt_tokens: 117, lookup_ms: 2.1139 },
+			prefill: { tokens: 9, ms: Math.round(Math.max(1, ttft - 8.2) * 1000) / 1000 },
+			queued_ms: 1.4,
+			step_ms_first: Math.round(Math.max(1, ttft - 8.4) * 1000) / 1000,
+			gen_tokens: turn.road.gen_tokens,
+			t: ms(),
+		})
+		state.open = null
+	}
+
+	const final = (turn, reason) => {
+		// The detector's stamp is clamped to now (the stub's own wait is shorter
+		// than the declared window), so the ears' final is floored at the moment
+		// that end of turn was said to reach the head: never before it.
+		turn.t_final = Math.max(ms(), turn.t_end_of_turn_delivered ?? 0)
+		event("transcript.final", {
+			turn_id: turn.id,
+			reason,
+			text: turn.transcript,
+			language: null,
+			buffer_ms: 1000,
+			partials: turn.partial_seq,
+			decode_ms: 27.781,
+			rows: 28,
+			tokens: 4,
+		})
+	}
+
+	const partial = (turn) => {
+		if (state.open !== turn) return
+		turn.partial_seq += 1
+		turn.partial_at = Date.now()
+		if (turn.t_first_partial == null) turn.t_first_partial = ms()
+		event("transcript.partial", {
+			turn_id: turn.id,
+			seq: turn.partial_seq,
+			text: SESSION_PARTIALS[Math.min(turn.partial_seq - 1, SESSION_PARTIALS.length - 1)],
+			stable_bytes: 0,
+			stable_until_ms: 0,
+			language: null,
+			buffer_ms: 500,
+			decode_ms: 27.5 + turn.partial_seq,
+			rows: 22,
+			tokens: 4,
+		})
+	}
+
+	const arm_idle = (turn) => {
+		if (turn.idle) {
+			clearTimeout(turn.idle)
+			timers.delete(turn.idle)
+		}
+		turn.idle = later(SESSION_IDLE_MS, () => {
+			turn.idle = null
+			if (state.open !== turn || turn.closed_by || turn.cancelled) return
+			end_of_turn(turn)
+		})
+	}
+
+	/** The detector's road: no `COMMIT` came and the client stopped sending.
+	 *  `at_ms` is the last frame plus the declared silence window, clamped to
+	 *  now (the stub's own wait is shorter than the wire's window, and a stamp
+	 *  in the future would break the waterfall's order). */
+	const end_of_turn = (turn) => {
+		turn.closed_by = "endpoint"
+		if (turn.idle) {
+			clearTimeout(turn.idle)
+			timers.delete(turn.idle)
+			turn.idle = null
+		}
+		const since = Math.round((turn.last_audio_at ?? Date.now()) - turn.from)
+		const now_since = Math.round(ms() - turn.from_ms)
+		const at_ms = Math.max(since, Math.min(since + state.silence_ms, now_since))
+		turn.t_end_of_turn_at = Math.round((turn.from_ms + at_ms) * 1000) / 1000
+		turn.t_end_of_turn_delivered = Math.round((turn.t_end_of_turn_at + 9) * 1000) / 1000
+		event("transcript.end_of_turn", {
+			turn_id: turn.id,
+			at_ms,
+			delivered_ms: at_ms + 9,
+			last_speech_ms: since,
+			silence_ms: state.silence_ms,
+			partials: turn.partial_seq,
+		})
+		final(turn, "endpoint")
+		answer(turn)
+	}
+
+	/** `COMMIT` is push-to-talk: finalize now, and never run the detector —
+	 *  the two legs it would have filled stay `null`. */
+	const commit = (turn) => {
+		if (turn.closed_by || turn.cancelled) return
+		turn.closed_by = "commit"
+		if (turn.idle) {
+			clearTimeout(turn.idle)
+			timers.delete(turn.idle)
+			turn.idle = null
+		}
+		final(turn, "commit")
+		answer(turn)
+	}
+
+	/** `CANCEL`: one flag for all three stages. The answer's scheduled steps are
+	 *  dropped (`cancelled` short-circuits every one of them), `interrupted`
+	 *  says what had been heard, and the turn is still closed — a beat later, so
+	 *  the page can show both the interruption and the turn that ends it. */
+	const cancel = (turn) => {
+		if (turn.cancelled) return
+		turn.cancelled = true
+		if (turn.idle) {
+			clearTimeout(turn.idle)
+			timers.delete(turn.idle)
+			turn.idle = null
+		}
+		turn.t_interrupted = ms()
+		event("interrupted", {
+			turn_id: turn.id,
+			at_ms: turn.t_interrupted,
+			cause: "cancel",
+			spoken_bytes: turn.text_heard,
+			clause_id: turn.clauses_heard,
+			generated_bytes: turn.road.total,
+		})
+		later(500, () => {
+			if (state.open !== turn) return
+			turn.t_response_done = ms()
+			event("response.done", {
+				turn_id: turn.id,
+				reason: "cancelled",
+				text: turn.answer,
+				interrupted: true,
+				spoken_bytes: turn.text_heard,
+				generated_tokens: turn.road.gen_tokens,
+			})
+			event("speech.done", {
+				turn_id: turn.id,
+				clause_id: turn.clauses_heard,
+				clauses: turn.clauses_heard + 1,
+				frames: turn.seq,
+				padded_samples: 0,
+			})
+			done(turn)
+		})
+	}
+
+	// — the uplink ————————————————————————————————————————————————
+
+	const hello = (frame) => {
+		let body = null
+		try {
+			body = JSON.parse(frame.toString("utf8"))
+		} catch {}
+		if (!body || typeof body !== "object")
+			return refuse("invalid_request_error", "HELLO must be a JSON object"), false
+		state.started = true
+		state.rate = Number(body.rate) || RATE
+		state.voice = String(body.voice ?? "jade")
+		state.silence_ms = Number(body.endpoint?.silence_ms) || 500
+		requests.push({ method: "POST", url: req.url, body })
+		log?.(
+			`[stage] session HELLO rate ${state.rate} voice ${state.voice} ` +
+				`silence ${state.silence_ms} ms`
+		)
+		// The head goes out as soon as HELLO has been read — the page's fetch
+		// resolves here, and its body stream stays open for the conversation.
+		res.writeHead(200, {
+			...CORS,
+			"content-type": "text/event-stream; charset=utf-8",
+			"cache-control": "no-cache",
+		})
+		event("ready", {
+			v: 1,
+			sample_rate: state.rate,
+			partial_every_ms: 500,
+			window_ms: 8000,
+			max_buffer_ms: 30000,
+			silence_ms: state.silence_ms,
+			frame_ms: 6,
+			voice: state.voice,
+			voice_instructions: body.voice_instructions ?? null,
+			tts: { rate: RATE, format: "pcm_s16le", frame_ms: 80 },
+			half_duplex: true,
+			stub: { asr: false, turn: false, voice: false },
+			t0: Date.now(),
+		})
+		return true
+	}
+
+	const take = (kind, frame) => {
+		if (!state.started) {
+			if (kind !== KIND.hello)
+				return (
+					refuse(
+						"invalid_request_error",
+						`the first frame must be HELLO, not ${KIND_NAMES[kind] ?? `kind ${kind}`}`
+					),
+					false
+				)
+			return hello(frame)
+		}
+		if (kind === KIND.hello)
+			return in_band("hello_twice", "HELLO opened this session already"), false
+		if (kind === KIND.audio) {
+			const turn = state.open
+			if (!turn) return true
+			turn.last_audio_at = Date.now()
+			if (turn.t_audio_first_recv == null) {
+				turn.t_audio_first_recv = ms()
+				later(120, () => partial(turn))
+			}
+			if (Date.now() - turn.partial_at >= 240) partial(turn)
+			arm_idle(turn)
+			return true
+		}
+		if (kind === KIND.commit) {
+			if (state.open) commit(state.open)
+			return true
+		}
+		if (kind === KIND.cancel) {
+			if (state.open) cancel(state.open)
+			return true
+		}
+		if (kind === KIND.speaking) return true
+		let body = null
+		try {
+			body = JSON.parse(frame.toString("utf8"))
+		} catch {}
+		if (!body || typeof body !== "object")
+			return in_band("invalid_request_error", `${KIND_NAMES[kind]} must be a JSON object`), false
+		if (kind === KIND.turn || kind === KIND.text) {
+			if (state.open) return in_band("turn_open", "a turn is already open"), true
+			const typed = kind === KIND.text
+			const road = typed && /cancel/i.test(String(body.text ?? "")) ? SESSION_LONG : SESSION_SHORT
+			const turn = open_turn(
+				typed ? "text" : "mic",
+				Number(body.turn_id) || state.turn_seq + 1,
+				typed ? String(body.text ?? "") : "",
+				road,
+				typed ? String(body.text ?? "") : SESSION_TRANSCRIPT
+			)
+			started(turn, body)
+			if (typed) answer(turn)
+			return true
+		}
+		return in_band("unknown_kind", `this stage knows no uplink kind ${kind}`), false
+	}
+
+	const drain = () => {
+		for (;;) {
+			if (res.writableEnded || res.destroyed) return
+			if (buf.length < 5) return
+			const kind = buf[0]
+			const len = buf.readUInt32BE(1)
+			if (len > SESSION_MAX_FRAME)
+				return refuse(
+					"invalid_request_error",
+					`a frame may not exceed ${SESSION_MAX_FRAME} bytes (got ${len})`
+				)
+			if (buf.length < 5 + len) return
+			const frame = buf.subarray(5, 5 + len)
+			buf = buf.subarray(5 + len)
+			if (!take(kind, frame)) return
+		}
+	}
+
+	// A `Content-Length` body is refused by name: the session's uplink is a
+	// stream, and a collected body would mean the fetch could not resolve until
+	// the conversation was over.
+	if (String(req.headers["content-length"] ?? "").trim() !== "") {
+		refuse("invalid_request_error", "the session body must be chunked, not a Content-Length one")
+		return
+	}
+
+	req.on("data", (chunk) => {
+		buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
+		drain()
+	})
+	req.on("end", () => {
+		if (!state.started) return refuse("invalid_request_error", "the session body ended before its HELLO")
+		if (buf.length)
+			log?.(
+				`[stage] session ended with ${buf.length} bytes of a truncated frame ` +
+					`(kind ${buf[0]}, said ${buf.length >= 5 ? buf.readUInt32BE(1) : "?"})`
+			)
+		stop()
+		res.end()
+	})
+	req.on("close", stop)
+	req.on("error", stop)
+	res.on("close", stop)
+}
+
 // ── the server ──────────────────────────────────────────────────────────
 
 /** The page fetches this from another origin, and a JSON `POST` is not a
@@ -414,6 +1047,17 @@ function json(res, status, payload) {
 export async function start_stage({ port = 0, log = null, pace = 70, song_delay = SONG_DELAY } = {}) {
 	const requests = []
 	const server = createServer((req, res) => {
+		// **The one door that cannot be collected.** The voice session's body is
+		// chunked and read as it arrives, and its answer is a stream that stays
+		// open: routing it through `req.on("end")` would deadlock the page's
+		// fetch, which does not resolve until these headers do. The `OPTIONS`
+		// preflight (a `POST` with an `application/octet-stream` body is not a
+		// simple request) still falls through to the CORS answer below.
+		if (String(req.url ?? "/").split("?")[0] === "/v1/voice/session" && req.method !== "OPTIONS") {
+			log?.(`[stage] ${req.method} /v1/voice/session`)
+			session_door(req, res, { log, requests })
+			return
+		}
 		const chunks = []
 		req.on("data", (c) => chunks.push(c))
 		req.on("end", async () => {

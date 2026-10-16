@@ -368,7 +368,7 @@
 	 * differently depending on which element made it. An init script can't
 	 * read the table at runtime, so `bridge.test.js` pins these to it.
 	 */
-	const NODE_PATH = /^\/(auth|chunk|kurji|tavla|vreji|samn|zarci|lanli|progra)\//
+	const NODE_PATH = /^\/(auth|chunk|kurji|tavla|vreji|samn|zarci|progra)\//
 	const GUEST_PATH = /^\/(chunk)\/$/
 	// The node's own lanes ([front].release in the table): not a slepau, but
 	// the node answers — the update strip reads `/release/latest` and saves

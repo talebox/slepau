@@ -179,7 +179,10 @@ test("a conversation bubble wears the sender's face, or our own default", () => 
 	assert.ok(NOTICES.includes('word(row, "face")'), "and wears the speaker's face")
 	// Each tail line keeps its own sender and its own face.
 	assert.ok(NOTICES.includes('word(line, "who")'), "a line's speaker is the record's")
-	assert.ok(NOTICES.includes('word(line, "face")'), "and so is its face")
+	// The line's own row is what `face` reads — `face(context, line)`, not the
+	// header's `row`. (The helper took over the field read in mush #422, which
+	// taught it the mark; this pinned the pre-refactor spelling until then.)
+	assert.ok(NOTICES.includes("setIcon(face(context, line))"), "and so is its face")
 	// **No iconless `Person` is left** — not one `setName(...)` chain without a
 	// `setIcon` beside it, and no nameless builder at all.
 	const iconless = NOTICES.match(

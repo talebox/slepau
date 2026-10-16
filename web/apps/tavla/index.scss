@@ -2552,6 +2552,25 @@ footer {
 			stroke-linecap: round;
 			stroke-linejoin: round;
 		}
+
+		// **The emoji door's own mark** (`Attach.svelte`), shown only when the row
+		// is wide enough for a fifth box: a wire face in the same 24-box, at the
+		// clip's weight and size so the two read as kin. Its box matches the
+		// clip's (the row's marks are one size), not the verbs' wider one.
+		&.emoji-btn {
+			padding: 0.7rem 0.9rem;
+		}
+
+		.emoji-mark {
+			display: block;
+			width: 1.45rem;
+			height: 1.45rem;
+			fill: none;
+			stroke: currentColor;
+			stroke-width: 2.2;
+			stroke-linecap: round;
+			stroke-linejoin: round;
+		}
 	}
 }
 

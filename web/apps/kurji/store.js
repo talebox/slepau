@@ -594,9 +594,9 @@ const paged_search = (query, ids) =>
  * asks once, by id: the view the room has loaded, else the home view — a
  * view's own answer either way, no second listing and no tail the server
  * happens to ignore. The ask is a one-off request, and the view's page is
- * only ever subscribed by the picker (`apps/chunk/comps/MediaPicker.svelte`),
- * which takes a page only when its `search` is the question its own field is
- * asking (`apps/chunk/comps/picker.js::accepts`).
+ * only ever subscribed by the pickers (`apps/chunk/comps/MediaPicker.svelte`,
+ * `apps/tavla/MediaPicker.svelte`), which take a page only when its `search`
+ * is the question their own field is asking (`common/comps/picker.js::accepts`).
  *
  * A one-off ask dials the socket if nothing on the page holds it — from
  * chunk, say. Nothing watches it afterwards, so it is let go the way a view's

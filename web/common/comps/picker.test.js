@@ -5,6 +5,10 @@
  * rule — the cursor's own direction, the one answer a listing must refuse,
  * the selection's identity, and the query that is no search.
  *
+ * The rules are shared (`comps/picker.js`'s head says why and who asks them),
+ * so this file lives beside them, in `common/`, and not in either island's
+ * components directory.
+ *
  * The shapes are the door's own (`slepau/kurji/src/socket.rs`'s `dispatch`:
  * `{query, data, complete, order}`, the ask echoed back, `cursor` on it when
  * the ask carried one), so a page here is a page there.

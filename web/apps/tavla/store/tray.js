@@ -46,9 +46,21 @@ export function attach_records(records) {
 	return tray.hold(records)
 }
 
-/** Blank the tray — the draft leaving with the chat it was filled in: the
+/** Blank the tray — the draft leaving the chat it was filled in: the
  *  composer's own `drop()` and the room's switches (`store/room.js` asks this
- *  one door) both blank it, so a file picked in one chat rides no next send. */
+ *  one door) both blank it, so a file picked in one chat rides no next send.
+ *  The chips themselves are not lost: they were saved under the old chat's own
+ *  key first (`lib/draft.js`), and [`restore_attachments`] is how they come
+ *  back. */
 export function clear_attachments() {
 	tray.clear()
+}
+
+/** **A saved draft's chips come back into the tray** (`lib/draft.js`'s
+ *  `chips`). Each is a media record that already landed, so nothing is
+ *  uploaded again — the chip is `ready` with the record's id, under a fresh
+ *  key — and a send carries the same reference it would have carried before.
+ *  Only a chip with an id is one that can come back (`create_tray`'s `adopt`). */
+export function restore_attachments(chips) {
+	return tray.adopt(chips)
 }

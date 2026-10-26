@@ -517,10 +517,12 @@ export function drop_pickup() {
 
 /**
  * **A draft belongs to the chat it was made in.** The composer's words are the
- *  component's and blank on the way out (`App.svelte`'s `drop_draft`); the
- *  tray is the store's, and the ways into another room all cross here — a
- *  notice's link, a row's click, the fallback after a delete, a new chat — so
- *  a file picked in one chat cannot ride the next send into another.
+ *  component's: on the way out it files them and its chips under the chat's own
+ *  id (`lib/draft.js`) and blanks the box — so they come back when you return
+ *  to that chat, and never ride the next send into another one. The tray is the
+ *  store's, and the ways into another room all cross here — a notice's link, a
+ *  row's click, the fallback after a delete, a new chat — so a file picked in
+ *  one chat cannot ride the next send into another.
  *
  * The send's own mint is no switch: `store/turns.js` sets the id a message is
  *  already going to, with the files `take()` just took.

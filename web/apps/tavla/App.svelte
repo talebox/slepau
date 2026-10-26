@@ -32,8 +32,8 @@
 	import ActIcon from "./ActIcon.svelte"
 	import RefusalMark from "./RefusalMark.svelte"
 
-	/** The composer, for the one call the App makes on it: blanking the draft
-	 *  when you leave the chat it was typed in (`drop_draft`). */
+	/** The composer, for the one call the App makes on it: keeping the draft
+	 *  (`drop_draft`) when you leave the chat it was typed in. */
 	let composer = null
 	/** The header, for the two questions it answers about its own transients
 	 *  (`escape`, `click_away`) and the fan-out that closes both its menus. */
@@ -66,11 +66,14 @@
 		load_people()
 	})
 
-	/** **A draft belongs to the chat it was typed in.** The words in the composer
-	 *  and the files waiting in its tray did not travel with you: they rode the
-	 *  next send into the next chat, which is one chat's message sent to another
-	 *  (`lib/attach.js`'s tray holds the chips). Leaving blanks the composer —
-	 *  the same undo a failed POST does (rule 4), and the tray with it. */
+	/** **A draft belongs to the chat it was typed in** — and it is kept, so
+	 *  coming back to that chat finds the words and the chips again
+	 *  (`lib/draft.js`, the key is the conversation's own id). `Composer.svelte`'s
+	 *  `drop()` saves them under the old chat's key, then blanks the box: the
+	 *  files must not travel with you either — a chip that rode the next send
+	 *  into the next chat is one chat's message sent to another
+	 *  (`lib/attach.js`'s tray holds the chips). A fresh chat has no id yet, and
+	 *  so no draft to keep. */
 	function drop_draft() {
 		composer?.drop()
 	}
@@ -91,7 +94,8 @@
 	}
 
 	/** Leaving a chat for another: everything that belonged to the old one goes
-	 *  with it — every surface's open transients, and the composer's own blank. */
+	 *  with it — every surface's open transients, and the composer's draft is
+	 *  saved under its own id and the box blanked for the next chat. */
 	function left_a_chat() {
 		close_transients()
 		drop_draft()

@@ -220,6 +220,15 @@ the name, and the facts the record answered with (size, a pdf's pages). The
 composer's tray keeps the chip shape (`FileChips.svelte`); a *chat* was never
 a tray.
 
+**A draft outlives the chat it was typed in.** Leaving a conversation keeps the
+composer's words and the chips that landed, under that conversation's own id in
+this device's storage (`web/apps/tavla/lib/draft.js` — device state, never
+household state), and coming back to it puts them in the box again. A chip is a
+landed record's id, so nothing is uploaded a second time; a chip that never
+landed (`sending`, `error`) has no record to come back as and is not kept. A
+chat with no id yet — a fresh one, before its first send mints it — has no key
+and so no draft: nothing typed there can leak into the next chat.
+
 **A picture's box is reserved from the last time its bytes landed.** A chat is
 a column, and a picture that arrives into a 0 px tile drags everything under it
 down as it loads — and again each time a view rebuilds those rows. Nothing the
@@ -353,7 +362,9 @@ The drawer is **one switcher over two partitions by who you are talking to**
 the household's roster — **one row per person, always standing**, the channel
 you have with them where there is one (named by the person, `row_title`, with
 its last line and its stamp) and a fresh draft where there is not (a tap opens
-or starts it; nothing is saved before the first send) — and the **group
+or starts it; nothing is saved before the first send — a typed draft is this
+device's own, kept under the chat's own id, so a chat with no id yet has none
+to keep) — and the **group
 chats** among them: **one list, newest first** (the owner's ask, 2026-09-28:
 *order the chats on the pane by most recent at the top, same as conversations
 with Lyra*; **on a phone the same list is drawn the other way up** — oldest

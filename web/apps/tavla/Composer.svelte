@@ -21,11 +21,15 @@
 	 * left to the browser's own paste, and a path this screen cannot read is
 	 * said once — never the silent nothing a file-manager copy used to be.
 	 *
-	 * Leaving a chat blanks the composer — the words and the tray belong to the
-	 * chat they were typed in — which is what `drop()`, the App's handle on this
-	 * component, is for.
+	 * Leaving a chat keeps the composer: the words and the landed chips are saved
+	 * under the chat's own id (`lib/draft.js`) and come back when you return to
+	 * it. A draft never resurrects into another conversation, and a fresh chat —
+	 * which has no id until its first send mints one — has no draft at all. That
+	 * is what `drop()`, the App's handle on this component, is for: save, then
+	 * blank.
 	 */
 	import { onDestroy, tick } from "svelte"
+	import { get } from "svelte/store"
 	import {
 		answering,
 		assistant_name,
@@ -34,13 +38,16 @@
 		attachments,
 		clear_attachments,
 		composer_wait,
+		current_id,
 		people$,
+		restore_attachments,
 		send,
 		stop,
 		unattach,
 		uploading,
 	} from "./store.js"
 	import { left_behind, pasted, pasted_file, sendable, give_back } from "./lib/attach.js"
+	import { clear as clear_draft, draft_of, load as load_draft, save as save_draft, spent } from "./lib/draft.js"
 	import { NOTICE, read_clipboard, read_pasted } from "/common/clipboard.js"
 	import { read_path } from "@stores/bridge"
 	import notifications from "@stores/notifications"
@@ -73,11 +80,116 @@
 	 *  width, not pointer). `0` until the row is measured is the narrow one. */
 	let row_w = 0
 
+	// ── The draft, and the chat it belongs to (`lib/draft.js`) ──────────
+	/** How long a pause in the typing is before the words are kept. A draft is
+	 *  a convenience; the chat is the message, and the chat waits for nothing. */
+	const SAVE_DELAY = 300
+	/** The conversation whose words and chips are in this box. `null` is a fresh
+	 *  chat — a conversation that does not exist yet has no id to file a draft
+	 *  under — and also the moment between leaving one chat and settling into
+	 *  the next. */
+	let bound = get(current_id)
+	/** The chips this box last saw in the tray for `bound`. **`store/room.js`
+	 *  blanks the tray *before* it moves `current_id`** (`switch_chat`), so at
+	 *  the moment of a switch the tray in hand is already the next chat's; this
+	 *  snapshot is what the leaving draft is saved from. */
+	let held = get(attachments)
+	/** `> 0` while this component is itself writing into the box (a restore, or
+	 *  `drop()`'s blank): those writes are not the person's typing and must not
+	 *  be read back as a draft. */
+	let quiet = 0
+	let save_timer = null
+	/** A send is in flight. Its own mint (`store/turns.js` sets `current_id` to
+	 *  the id a fresh chat is born with) is no switch: the box under it is still
+	 *  this composer's, chip the send went without and all. */
+	let sending = false
+
+	/** Keep what the box holds under `bound`'s key — or clear the key, when
+	 *  there is nothing left to keep (`lib/draft.js`'s `save`). */
+	function save_now() {
+		if (bound == null) return
+		save_draft(bound, draft_of({ text: input, files: held }))
+	}
+
+	/** The words are kept on a pause, not on every keystroke. */
+	function save_soon() {
+		clearTimeout(save_timer)
+		save_timer = setTimeout(() => {
+			save_timer = null
+			if (bound === get(current_id)) save_now()
+		}, SAVE_DELAY)
+	}
+
+	/** The box as it stands, now: a debounce still waiting is not lost. */
+	function flush() {
+		clearTimeout(save_timer)
+		save_timer = null
+		if (bound === get(current_id)) save_now()
+	}
+
+	/** **Put a conversation's draft into the box**, and forget the one that was
+	 *  in it. The reply reference is not part of it: it points at a message of
+	 *  the chat it was made in, and dies with that chat. */
+	function restore(id) {
+		quiet++
+		clearTimeout(save_timer)
+		save_timer = null
+		pending = null
+		const draft = load_draft(id)
+		input = draft?.text ?? ""
+		if (input_el) {
+			const el = input_el
+			el.style.height = ""
+			// Grow to the words it just took back (`lib/autogrow.js` listens for
+			// `input`, and a restore is not one). **After the flush**: until the
+			// box has drawn the new value, `bind:value` would hand the old one
+			// back; and before `quiet` lifts, so the event is not a save.
+			queueMicrotask(() => {
+				if (bound === id) el.dispatchEvent(new Event("input"))
+			})
+		}
+		held = draft?.chips ?? []
+		if (held.length) restore_attachments(held)
+		else clear_attachments()
+		queueMicrotask(() => quiet--)
+	}
+
+	/** **A tray change is structural** — a chip landed, one was taken back off,
+	 *  or a send took the ready ones — so it is kept as soon as the task that
+	 *  changed it is done. The microtask is what lets a leave finish first:
+	 *  `store/room.js` blanks the tray and *then* moves `current_id`, and a blank
+	 *  read as "the person emptied the tray" would save an empty draft over the
+	 *  one being left. */
+	const unwatch_tray = attachments.subscribe((files) => {
+		queueMicrotask(() => {
+			if (quiet || bound !== get(current_id)) return
+			held = files
+			save_now()
+		})
+	})
+
+	/** **The chat moved** — a row's click, a notice's link, a delete's fallback,
+	 *  a new chat. `drop()` has already saved the old draft when the App's
+	 *  `left_a_chat` ran; a move that came from the store alone (`switch_chat`,
+	 *  a notice) is saved here — from `held`, because the tray is blanked first.
+	 *  Either way the next chat's own draft is what the box holds afterwards. */
+	const unwatch_chat = current_id.subscribe((id) => {
+		if (id === bound) return
+		const was = bound
+		bound = id
+		// A send's own mint is no switch: the chat is the same one, and what the
+		// send went without is still this box's (`left_behind`).
+		if (sending && was == null) return
+		if (was != null) save_draft(was, draft_of({ text: input, files: held }))
+		restore(id)
+	})
+
 	/** **The message this draft answers, as a reference** (`lib/reply.js`): a
 	 *  node key, an author and one line of the words — never a copy, so the
 	 *  quoted message is not carried around or trimmed. `null` is an ordinary
-	 *  message. It dies with the chat, exactly like the draft (`drop`), and a
-	 *  landed send spends it. */
+	 *  message. It dies with the chat (every move into another one), and it is
+	 *  not part of the saved draft (`lib/draft.js`): a reference to a message of
+	 *  this chat means nothing in the next. A landed send spends it. */
 	let pending = null
 	/** What the chip says (`reply_said`), `null` when there is nothing to
 	 *  answer: the author's name, one line of the target, and whose mark. */
@@ -156,7 +268,21 @@
 	async function attach_words(words) {
 		const chips = await attach([pasted_file(words)])
 		const back = give_back(words, chips)
-		if (back) input = input ? `${input}\n${back}` : back
+		if (back) {
+			input = input ? `${input}\n${back}` : back
+			// The words are back in the box by nothing the browser fired: the
+			// draft is what they came back to, so it is kept again.
+			save_soon()
+		}
+	}
+
+	/** A keystroke is the draft's (`bind:value` holds the words; this only
+	 *  asks for the pause). A programmatic write — a restore, `submit`'s undo —
+	 *  fires no `input` event, so the two places that write the box on purpose
+	 *  ask for their own save. */
+	function on_input() {
+		if (quiet) return
+		save_soon()
 	}
 
 	/** A pasted path list: only a shell may read one (`@stores/bridge`'s
@@ -174,15 +300,33 @@
 		// The reference rides **the message this POST carries** (`store/turns.js`
 		// puts it on the body as `reply_to`): read before the input clears.
 		const answers = pending?.node ?? null
+		// The chat this send is for: a fresh one is minted inside `send`.
+		const chat = get(current_id)
 		input = ""
 		if (input_el) input_el.style.height = ""
+		// The mint a fresh chat's first send makes (`store/turns.js` sets
+		// `current_id`) lands inside this await: the id watcher below must not read
+		// it as a move into another chat.
+		sending = true
 		const sent = await send(text, answers)
+		sending = false
 		// A send the transport never answered is **not** a failure: it is queued
 		// in the log, and the words are already there.
-		if (sent && !sent.ok && !sent.queued && !input) input = text
+		if (sent && !sent.ok && !sent.queued && !input) {
+			input = text
+			save_soon()
+		}
 		// The reference landed (or is owed): the chip's work is done. A refusal
 		// keeps it — the words come back, and so does what they answer.
 		if (sent?.ok || sent?.queued) pending = null
+		if (spent(sent)) {
+			// **A send spends the draft** (`lib/draft.js`): the chat's key goes
+			// with it — a queued message is in the log and is not a failure. A
+			// fresh chat has no key (its id was minted by this send), and words
+			// already typed for the *next* message are not the sent draft's to
+			// clear.
+			if (chat != null && !input) clear_draft(chat)
+		}
 		// A file that never landed is not sent (`attach.js`'s `take` takes only
 		// what did), and it is not silently left behind either: the words are the
 		// person's and are not held hostage to a file, so the send goes — and the
@@ -216,17 +360,38 @@
 		pending = null
 	}
 
-	/** Leaving a chat blanks the composer: the draft belongs to the chat it was
-	 *  typed in (`App.svelte`'s `drop_draft`), and the reply with it. */
+	/** **Leaving this chat** — the App's handle (`App.svelte`'s `drop_draft`),
+	 *  called *before* `switch_chat` moves `current_id` (`Sidebar.svelte`'s
+	 *  `on_leave`). The draft belongs to the chat it was typed in, and it is
+	 *  kept rather than thrown away (`lib/draft.js`): the words and the landed
+	 *  chips are saved under this chat's own key, and only then is the box
+	 *  blanked — coming back finds them (`restore`). The reply reference is not
+	 *  part of it: it points at a message of this chat and goes with it. */
 	export function drop() {
+		held = get(attachments)
+		flush()
+		// The blank is this component's own writing: the tray going empty must
+		// not be read back as the person emptying it (`save_now` would otherwise
+		// store an empty draft over the one just saved).
+		quiet++
 		input = ""
 		if (input_el) input_el.style.height = ""
 		pending = null
+		held = []
 		clear_attachments()
+		bound = null
+		queueMicrotask(() => quiet--)
 	}
+
+	// **The boot's own**: whatever this device kept for the room it opens on.
+	// (After every `let` it writes — `restore` puts the reply reference down.)
+	restore(bound)
 
 	onDestroy(() => {
 		clearTimeout(tray_timer)
+		clearTimeout(save_timer)
+		unwatch_tray()
+		unwatch_chat()
 	})
 </script>
 
@@ -291,6 +456,7 @@
 			bind:value={input}
 			bind:this={input_el}
 			use:autogrow
+			on:input={on_input}
 			on:keydown={on_keydown}
 			on:paste={on_paste}
 			on:focus={() => dispatchEvent(new CustomEvent(KEYBOARD))}

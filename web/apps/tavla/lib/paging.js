@@ -41,8 +41,9 @@ import { PAGE, around } from "./messages.js"
 export const SEAM = 1
 
 /** How far the reader must move (as a fraction of a screen) since a side last
- *  grew before that side may grow again. One page per gesture, so a page that
- *  arrives no taller than the pane cannot walk the history by itself. */
+ *  grew before that side may grow again. One page per gesture, so a log that
+ *  overflows never walks its history by itself — only one still shorter than its
+ *  pane does (above), where there is no gesture to wait for. */
 export const MOVE = 0.25
 
 /**

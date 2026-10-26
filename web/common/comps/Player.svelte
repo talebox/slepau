@@ -243,7 +243,8 @@
 
 	/** Let go of the live road and the counters. **The current item stops** —
 	 *  this is an app letting go of its own result, not a crossing: a crossing
-	 *  destroys this view and leaves the shell's element playing. */
+	 *  destroys this view and leaves an *audio* item playing (a video body stops
+	 *  with its stage, below). */
 	export function release() {
 		live = false;
 		landed = 0;
@@ -263,7 +264,9 @@
 
 	onDestroy(() => {
 		// The sound outlives the tree: close the live road and hand the element
-		// back, never pause it.
+		// back, never pause audio. **A video is the exception** — a picture needs
+		// a stage, and this view is the only one it has; leaving it lets the body
+		// go rather than playing on behind a blank box.
 		if (ctx) {
 			try {
 				ctx.close();
@@ -271,6 +274,7 @@
 			ctx = null;
 		}
 		if (hosted) unadopt(hosted);
+		if (mine && $sound.kind === "video") sound_stop();
 	});
 </script>
 

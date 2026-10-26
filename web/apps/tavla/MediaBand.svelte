@@ -22,6 +22,7 @@
 	 */
 	import { OUTLINE } from "../kurji/file_icons.js"
 	import Player from "@comps/Player.svelte"
+	import { app_base } from "@utils/base"
 	import { bytes_to_pretty } from "@utils/utils"
 	import { duration_pretty, poster_q, VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "@utils/media"
 	import { band_url, media_url, raw_url, record_id, thumb_url } from "./lib/media.js"
@@ -36,6 +37,13 @@
 		shape_of,
 	} from "./lib/media_band.js"
 	import { remember, reserve_style, size_of, width_style } from "./lib/sizes.js"
+	import { current_id } from "./store/views.js"
+	import { room_href } from "./lib/link.js"
+
+	/** Tavla's own route space, for the transport's second affordance: the chat
+	 *  this record was sent in — the one place a tap can go that keeps the sound
+	 *  (a `/kurji/<id>` record page is a standalone door and a full page load). */
+	const BASE = app_base("tavla")
 
 	/** A message's files — the box's view shape (`{id, name, url}`), or the
 	 *  composer's tray shape while a ghost is still on its way. */
@@ -255,6 +263,8 @@
 						src={row.file.url}
 						name={row.file.name}
 						label={row.file.name}
+						artwork={thumb_url(row.file.url)}
+						href={$current_id ? room_href(BASE, $current_id) : null}
 						preload="metadata"
 						bind:total={lengths[row.file.id]}
 						on_error={(refusal) => on_refusal(row.file.id, refusal)}

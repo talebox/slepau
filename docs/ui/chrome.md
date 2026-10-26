@@ -84,6 +84,24 @@ appearing in that corner is the thing you learn to tap. The corner hitbox
 opens the overlay; 6px of serration is no tap target, so home is reached
 from the overlay's ring anchor.
 
+### The sound in the corner
+
+While something is playing, the machine's corner also carries a **transport**:
+a small pill on the top edge at the end **opposite** the parked gear, under
+the serration. It is a transport, not a status light — one tap is play/pause,
+a hairline under the mark is the position, the item's name rides the
+`title` attributes, and a second affordance (the `›`) follows `item.href`
+when the item has a home inside the shell (the chat a voice note came from),
+so following it keeps the sound playing across the swap. It appears only
+while playing, and only in the two settled poses — parked and `berthed`.
+Home has no chrome by decree, and the launcher's poses are the machine's own.
+A berth on the top edge moves it to the other end, because the detached gear
+is the one thing it may not cover. It is an overlay child of the machine
+layer: no island lays anything out around it, and it never sits on the gear.
+The one media element is the shell's (`@stores/sound`); the OS's persistent
+half is `navigator.mediaSession` — metadata, a throttled position, and the
+play/pause/seek handlers.
+
 ### The gear is the status
 
 **A gear is always on screen** — the rest crescent at minimum — and the

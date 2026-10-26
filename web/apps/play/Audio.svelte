@@ -63,6 +63,7 @@
 	import Music from "./Music.svelte";
 	import Pipeline from "./Pipeline.svelte";
 	import { ROOM_VOICE, section_of, section_path } from "./room.js";
+	import { sound, pause as sound_pause } from "@stores/sound";
 
 	/** The room's three pages: the speech page it has always been, the song
 	 *  page beside it, and the voice-session page that keeps one connection
@@ -351,8 +352,11 @@
 	}
 
 	/** One audition at a time: starting a row's ▶ (or the composer's) stops the
-	 *  last. It never touches the prompt, the picker or the answer's own
-	 *  player. */
+	 *  last, **and the shell's sound** — the store owns the family's one media
+	 *  element, and two songs at once is the bug one element exists to prevent.
+	 *  This stays its own `<audio>` rather than becoming the store's element:
+	 *  `audio.mjs`'s lane reads the clip off `[data-play=audition-clip]`, and a
+	 *  preview belongs to a row's own state, not to the OS notification. */
 	function stop_preview() {
 		preview_seq += 1;
 		if (preview_el) {
@@ -382,6 +386,8 @@
 			return;
 		}
 		stop_preview();
+		// …and the shell's item stands down for the preview
+		sound_pause();
 		const seq = preview_seq;
 		preview_error = null;
 		preview_id = id;
@@ -420,6 +426,8 @@
 		});
 		stop_preview();
 	}
+
+	$: if ($sound.playing && preview_id) stop_preview();
 
 	onDestroy(() => {
 		stop_preview();

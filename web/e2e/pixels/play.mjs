@@ -83,8 +83,8 @@
  * *   music_working_state  at `music-working`: the working line counts seconds
  *                       and names the cot mode — a song takes tens of seconds,
  *                       so a dead button is the bug this catches
- *   music_player        at `music-song`: a real `[data-play=player]` over an
- *                       `<audio src>` with its download — not just bytes
+ *   music_player        at `music-song`: a real `[data-play=player]` over a
+ *                       media element with a `src`, with its download — not just bytes
  *   music_licence       at `music-song`: the record's own licence sentence
  *                       (`CC-BY-NC-4.0`) is shown
  *   music_score_shown   at `music-score`: the ABC score's several lines, the
@@ -731,9 +731,9 @@ ${BOX_IN_PAGE}
 		const player = await page.eval(`(() => {
 			const root = document.querySelector("[data-play=music]")
 			const p = root?.querySelector("[data-play=player]")
-			// The element is the player's engine, not its chrome: it is the
-			// container's own sibling (Player.svelte), not a child of it.
-			const a = root?.querySelector("audio") ?? null
+			// The element is the player's engine, not its chrome: the shell's one
+			// media element, adopted into the player's own box (Player.svelte).
+			const a = root?.querySelector("audio, video") ?? null
 			return {
 				player: !!p,
 				audio: !!a,
@@ -749,7 +749,7 @@ ${BOX_IN_PAGE}
 		add(
 			"music_player",
 			sung && player.player && player.audio && !!player.src && player.download,
-			`the player ${player.player ? "is drawn" : "is absent"}, its <audio> ` +
+			`the player ${player.player ? "is drawn" : "is absent"}, its media element ` +
 				`${player.audio ? `carries ${player.src}` : "is absent"}, the download ` +
 				`${player.download ? "is there" : "is missing"}`
 		)
@@ -851,7 +851,7 @@ ${BOX_IN_PAGE}
 			// the player's *host* is the engine the family mounts whether or not
 			// a frame has landed; its chrome (data-play=player) is only drawn
 			// once audio does, which the typed turn's own fact judges
-			player: !!root?.querySelector("audio"),
+			player: !!root?.querySelector("audio, video"),
 			waterfall: inroot("[data-play=waterfall]"),
 		}
 	})()`)

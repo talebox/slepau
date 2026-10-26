@@ -1,6 +1,5 @@
 <!--
-	**Player** — the family's own audio player, for a body that arrives whole
-	*and* for one still arriving.
+	**Player** — the family's audio player: the chrome, never the element.
 
 	Two islands hand-rolled their own `<audio>` (`kurji/Media.svelte`,
 	`tavla/MediaBand.svelte`) and the play room needs the hard case of all: a
@@ -8,18 +7,31 @@
 	whose 80 ms frames are scheduled into an `AudioContext` the moment they
 	land, so the speech plays while later frames are still in flight. This is
 	that, once — and the islands call it (`apps/play/*`, `apps/tavla/MediaBand`,
-	`apps/kurji/Media`). `kurji/Attic.svelte` still draws a bare `<audio>` of its
-	own on a routed screen; it is not a live-stream caller of `push`, and it is
-	not this file's to remove.
+	`apps/kurji/Media`).
+
+	**The element belongs to the shell now** (`@stores/sound`): one detached
+	`<video>` for the whole session, so a crossing destroys this view and not
+	the sound. This file is a *view* of that store — it reads the item's
+	`playing`/`position`/`duration`, drives `play`/`toggle`/`seek` through it,
+	and adopts the one element into a hidden engine box so the length can be
+	measured and the browser keeps the element alive. For a video body the same
+	adoption puts the picture in the box (`kind="video"`); for an audio body the
+	box is `display: none` and the sound plays from nowhere at all.
 
 	**The API, whole.**
 
 	  props (in)
 	    `src`      the whole body — a `blob:` or an `http(s):` URL, or `""`
+	    `kind`     `"audio"` (the default) or `"video"` — only the picture differs
+	    `title`    what the machine's transport and the OS call the item; the
+	               label is the fallback
+	    `href`     where the title/chevron goes: the record, or the chat it came
+	               from — an in-shell path, so following it keeps the sound
+	    `artwork`  a small image for `navigator.mediaSession`, when cheap
 	    `name`     the download's filename; `""` draws no download
 	    `label`    the element's own name (a voice, a file)
 	    `rate`     the sample rate a live frame carries (default 24000)
-	    `preload`  what the element may fetch before a hand asks — `"auto"`
+	    `preload`  what the store may fetch before a hand asks — `"auto"`
 	               (the default), `"metadata"` where the length is the point, or
 	               `"none"` for a body nobody may want yet (kurji's tile)
 	    `compact`  transport only — no timeline, no clock, no download
@@ -42,32 +54,54 @@
 	                     context and starts scheduling after what is queued
 	    `end()`          the stream is over; the frames already scheduled keep
 	                     playing out, and `live` goes false
-	    `release()`      let go: the context closes, the counters clear
+	    `release()`      let go: the live context closes, and the *current*
+	                     item stops — a room letting go of its own result. A
+	                     crossing does nothing to it.
 
-	**Two roads, one element.** A whole body is the `<audio>`'s own `src` and
-	the browser decodes it; the transport, the timeline and the download are
-	ours because the injected chrome is not ours to style (kurji's video
-	player's ruling, `kurji/Player.svelte`). A live stream is not an element at
-	all — no `<audio>` can play a body it does not have — so the frames are
+	**Two roads, one element.** A whole body is the store's element and the
+	browser decodes it; the transport, the timeline and the download are ours
+	because the injected chrome is not ours to style (kurji's video player's
+	ruling, `kurji/Player.svelte`). A live stream is not an element at all — no
+	media element can play a body it does not have — so the frames are
 	`AudioBuffer`s queued end-to-end on one `AudioContext`; `release()` is what
 	closes it, because closing at `end()` would cut the tail the listener is
 	mid-way through.
 
 	The room owns the fetch and the refusal vocabulary (`apps/play/speech.js`);
-	this owns the element, the clock, and the seam between frames.
+	the shell owns the element and this file owns the chrome.
 -->
 <script>
-	import { onDestroy, tick } from "svelte";
+	import { onDestroy } from "svelte";
+	import {
+		sound,
+		measured,
+		play as sound_play,
+		toggle as sound_toggle,
+		pause as sound_pause,
+		seek as sound_seek,
+		adopt,
+		release as unadopt,
+		measure,
+		stop as sound_stop,
+	} from "@stores/sound";
 
 	/** The whole body. `""` is "nothing yet" — not an empty URL. */
 	export let src = "";
+	/** `"audio"` or `"video"` — the store carries both; only the picture differs. */
+	export let kind = "audio";
+	/** What the machine and the OS call it. The label is the fallback. */
+	export let title = "";
+	/** Where the transport's second affordance goes — an in-shell path. */
+	export let href = null;
+	/** A small image for the OS notification, when one is cheap. */
+	export let artwork = null;
 	/** The download's filename; `""` draws none. */
 	export let name = "";
 	/** The element's own name, for a reader. */
 	export let label = "";
 	/** The sample rate a live frame carries. */
 	export let rate = 24000;
-	/** What the element may fetch before a hand asks (`<audio preload>`). */
+	/** What the store may fetch before a hand asks (`<audio preload>`). */
 	export let preload = "auto";
 	/** Transport only: no timeline, no clock, no download. */
 	export let compact = false;
@@ -80,12 +114,50 @@
 	export let live = false;
 	export let landed = 0;
 
-	let el = null;
+	/** the box that adopts the one element — hidden for sound, the picture for video */
+	let engine = null;
 	/** the live road: one context, and when the next frame is due */
 	let ctx = null;
 	let at = 0;
-	/** what `src` was, so a landing body resets the clock exactly once */
-	let seen = null;
+	/** a measured length priming this strip, so it is asked for once */
+	let primed = null;
+	/** the last refusal already handed to `on_error` */
+	let told = null;
+
+	/** Is this strip's item the one the shell holds? */
+	$: mine = !!src && $sound.src === src;
+	$: current = mine ? $sound.position : 0;
+	// A strip wants its length before anyone presses it: the current item's own
+	// answer, or the one this device measured for that body earlier.
+	$: total = mine ? $sound.duration || $measured[src] || 0 : $measured[src] || 0;
+	$: playing = mine ? $sound.playing : false;
+
+	/** A refusal is the current item's, and it is said once. */
+	$: if (mine && $sound.error && $sound.error !== told) {
+		told = $sound.error;
+		on_error?.(told);
+	}
+
+	/** Adopt the one element while this strip is the one playing; give it back
+	 *  when another item takes it. The box stays when the component is destroyed
+	 *  by a crossing — the element is the shell's, not the tree's. */
+	let hosted = null;
+	$: {
+		if (engine && mine) {
+			if (hosted !== engine) hosted = engine;
+			adopt(engine);
+		} else if (hosted) {
+			unadopt(hosted);
+			hosted = null;
+		}
+	}
+
+	// A strip whose length is the point asks for metadata, once. `preload="none"`
+	// is a body nobody may want yet: it is not fetched here.
+	$: if (src && src !== primed) {
+		primed = src;
+		if (preload !== "none") measure(src);
+	}
 
 	const mss = (s) => {
 		const n = Number(s);
@@ -93,34 +165,27 @@
 		return `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}`;
 	};
 
-	function refuse(code, message) {
-		on_error?.({ status: 0, code, message });
-	}
-
-	/** The click ends in sound: the bytes are already the element's `src`, so
-	 *  one `play()` after the DOM catches up is the whole second step. The tick
-	 *  comes **first** — a prop assigned this turn has not reached the fragment
-	 *  yet, so a check on `src` before it answers "nothing to play" and the room
-	 *  looks dead. A browser that refuses is a result to read (`on_error`). */
+	/** The click ends in sound: the store already holds the bytes, so one
+	 *  `play()` is the whole second step. A browser that refuses is a result to
+	 *  read (`on_error`). */
 	export async function play() {
-		await tick();
-		if (!el || !src) return;
-		try {
-			await el.play();
-		} catch (e) {
-			refuse(
-				"autoplay",
-				`${e?.name ?? "the browser"} would not start playback — ${e?.message ?? "no reason given"}`,
-			);
-		}
+		if (!src) return;
+		await sound_play({
+			src,
+			kind,
+			title: title || label || name,
+			href,
+			artwork,
+			preload,
+		});
 	}
 
 	export function pause() {
-		el?.pause();
+		if (mine) sound_pause();
 	}
 
 	export function toggle() {
-		if (playing) pause();
+		if (mine) sound_toggle();
 		else play();
 	}
 
@@ -128,10 +193,8 @@
 	 *  to the clip when the length is known, free when it is not (a FLAC body
 	 *  carries no sample count, so `total` can stay 0). */
 	export function seek(seconds, absolute = true) {
-		if (!el) return;
-		const want = absolute ? Number(seconds) : el.currentTime + Number(seconds);
-		const top = total > 0 ? total : el.duration || 0;
-		el.currentTime = Math.max(0, top > 0 ? Math.min(want, top) : want);
+		const from = mine ? current : 0;
+		sound_seek(absolute ? Number(seconds) : from + Number(seconds), true);
 	}
 
 	/** One live frame: mono floats at `rate`. Queued after what is already
@@ -178,8 +241,9 @@
 		live = false;
 	}
 
-	/** Let go of the live road and the counters. The caller owns the object
-	 *  URL it handed in; this never revokes a string it did not mint. */
+	/** Let go of the live road and the counters. **The current item stops** —
+	 *  this is an app letting go of its own result, not a crossing: a crossing
+	 *  destroys this view and leaves the shell's element playing. */
 	export function release() {
 		live = false;
 		landed = 0;
@@ -190,27 +254,42 @@
 			ctx = null;
 			at = 0;
 		}
+		if (mine) stop_item();
 	}
 
-	// A new body resets the clock; the element's own `loadedmetadata` fills
-	// `total` in. A cleared `src` clears the element so an old clip cannot
-	// keep playing behind a new request.
-	$: if (src !== seen) {
-		seen = src;
-		current = 0;
-		total = 0;
-		playing = false;
-		if (el) {
-			el.pause();
-			el.load();
+	function stop_item() {
+		sound_stop();
+	}
+
+	onDestroy(() => {
+		// The sound outlives the tree: close the live road and hand the element
+		// back, never pause it.
+		if (ctx) {
+			try {
+				ctx.close();
+			} catch {}
+			ctx = null;
 		}
-	}
-
-	onDestroy(release);
+		if (hosted) unadopt(hosted);
+	});
 </script>
 
 {#if src || live}
-	<div class="player" class:compact data-play="player" aria-label={label || "audio"}>
+	<div
+		class="player"
+		class:compact
+		class:picture={src && $sound.kind === "video" && $sound.src === src}
+		data-play="player"
+		aria-label={label || "audio"}
+	>
+		<!-- The element is the engine, not the chrome: the store owns it, and
+		     this box only adopts it for as long as this strip's item is the one
+		     held. Sound is invisible; a picture (`kind="video"`) fills it. -->
+		<div
+			class="engine"
+			class:picture={$sound.kind === "video" && $sound.src === src}
+			bind:this={engine}
+		></div>
 		{#if live}
 			<span class="live" data-play="live"><i aria-hidden="true"></i>heard {Math.round(landed / 2 / rate)} s</span>
 		{/if}
@@ -245,30 +324,8 @@
 	</div>
 {/if}
 
-<!-- The element is the engine, not the chrome: it is never drawn, and the
-     controls above are the only ones the room has. -->
-<audio
-	bind:this={el}
-	src={src || undefined}
-	preload={preload}
-	on:play={() => (playing = true)}
-	on:pause={() => (playing = false)}
-	on:ended={() => {
-		playing = false;
-		current = total;
-	}}
-	on:timeupdate={() => (current = el?.currentTime ?? 0)}
-	on:seeked={() => (current = el?.currentTime ?? 0)}
-	on:loadedmetadata={() => {
-		const d = el?.duration;
-		if (Number.isFinite(d)) total = d;
-	}}
-	on:error={() => {
-		const e = el?.error;
-		if (!src) return; // the clear's own abort, not a refusal
-		refuse("audio", `${src} — ${e?.message || "the element would not play it"}`);
-	}}
-></audio>
+<!-- The element is the engine, not the chrome: the store owns it, and the box
+     above only adopts it for as long as this strip's item is the one held. -->
 
 <style>
 	.player {
@@ -384,7 +441,28 @@
 		width: 1.7em;
 		height: 1.7em;
 	}
-	audio {
+	.engine {
 		display: none;
+	}
+	/* A video body: the picture takes the box, the transport is the row under
+	   it. The height is the caller's (a modal caps it), and the picture fills
+	   whatever it is given without ever cropping. */
+	.player.picture {
+		display: grid;
+		grid-template-rows: minmax(0, 1fr) auto;
+		gap: 0.4em;
+	}
+	.engine.picture {
+		display: block;
+		width: 100%;
+		height: 100%;
+		min-height: 0;
+	}
+	.engine :global(video) {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+		background: #000;
 	}
 </style>

@@ -2,11 +2,13 @@
 	/**
 	 * **The log** — the transcript, and its threshold.
 	 *
-	 * One `<section class="log">`: the not-yet-arrived pulse, or the room's own
-	 * greeting, or the drawn answer shapes while there is nothing to show; then
-	 * the messages themselves, keyed by the box's node, and the error line. Who
-	 * spoke and where a run owes a name is `lib/runs.js`; the pulse is
-	 * `Wait.svelte`; the messages are the two drawings the App hands props to.
+	 * One slot: `<section class="log">` — the scroller — holding the not-yet-arrived
+	 * pulse, or the room's own greeting, or the drawn answer shapes while there is
+	 * nothing to show; then the messages themselves, keyed by the box's node, and
+	 * the error line. Who spoke and where a run owes a name is `lib/runs.js`; the
+	 * pulse is `Wait.svelte`; the messages are the two drawings the App hands props
+	 * to. Outside the scroller and inside the slot stands the one thing that must
+	 * not scroll with the transcript: the "back to the newest" chip (`newest`).
 	 *
 	 * **The day is said once** (the owner's ruling, 2026-09-28): a label row
 	 * stands before each day's first message (`lib/time.js::day_labels`), and the
@@ -32,13 +34,22 @@
 	 * did not earn wears no name, no day and no clock it did not earn
 	 * (`lib/time.js::day_labels`, `lib/runs.js::time_marks`).
 	 *
-	 * **The window's own edges are drawn.** `$edges.has_before` stands a row above
-	 * the first message, asking the box for the page above it; `$edges.has_after` —
-	 * the drawn list does not hold the tail — stands a pill at the bottom that goes
-	 * back to the newest (`store/views.js::close_window`), and that pill is also
-	 * where the turn in flight is announced while the reader is parked: `$busy` is
-	 * read off the view, never off the DOM (`store/views.js::busy`), so Stop answers
-	 * with the pending message off-page.
+	 * **The page grows by itself, and no press is part of reading it.** The log
+	 * opens on a page, so a reader who keeps scrolling reaches an edge — and an
+	 * edge is not a wall (`lib/paging.js`): coming within a screen of it grows the
+	 * page one page further, in either direction, and the row under the eye is
+	 * held where it stood (`hold_place`/`resume_place`, `fill` below). A page the
+	 * device already holds is served from its own copy with nothing asked of the
+	 * box; only a seam the copy cannot fill is a read (`lib/paging.js::cached`,
+	 * `store/views.js::grow_window`). While a page is really in flight the log says
+	 * *coming* with a hairline that breathes at its own edge — a shape, never a
+	 * button, and no height, so nothing moves when it goes.
+	 *
+	 * **`"Newest messages"` is a way back, not a way to load.** It stands at the
+	 * pane's bottom edge, outside the scroller (`log-slot`, `index.scss`), and only
+	 * while the drawn page does not hold the tail — a reader deliberately away from
+	 * now (a jump into history) asking to return (`newest` → `close_window`). The
+	 * scrolling above is what makes the tail arrive; the chip never does.
 	 */
 	import { onDestroy } from "svelte"
 	import { autoscroll, hold_place, resume_place } from "./lib/autoscroll.js"
@@ -46,12 +57,13 @@
 	import { arrival, step_of } from "./lib/long.js"
 	import { key_of } from "./lib/selection.js"
 	import { jumping } from "./lib/jump.js"
+	import { seam } from "./lib/paging.js"
 	import { and_names, mention_hint } from "./lib/rooms.js"
 	import { STICKY_MS, dated, edge_at } from "./lib/sticky.js"
 	import { day_label, day_labels } from "./lib/time.js"
 	import {
-		anchor, assistant_name, busy, close_window, current_id, drawn, edges, error, in_room,
-		open_window, room, stop, transcript,
+		anchor, assistant_name, busy, close_window, current_id, drawn, edges, error, grow_window, in_room,
+		room, transcript,
 	} from "./store.js"
 	import AssistantMessage from "./AssistantMessage.svelte"
 	import UserMessage from "./UserMessage.svelte"
@@ -159,29 +171,105 @@
 	const next_frame = () => new Promise((go) => requestAnimationFrame(() => go()))
 
 	/**
-	 * **The page above** — the log's own "earlier" (`$edges.has_before`): the drawn
-	 * list does not start the read, so the message above its first row stands outside
-	 * it — the box sends that neighbour with the answer (`view.rs::Window`), and the
-	 * boundary rules read it, never draw it. The ask is an **`around` on that first
-	 * key** (`store/views.js::open_window` → `open_around`, the same door a reply's
-	 * jump uses), because the box centres the page it answers — so the answer reaches
-	 * *above* the window, and merging it is what makes the drawn slice slide up.
+	 * **The page the reader is about to need** (`lib/paging.js::seam`): one screen
+	 * from either edge, grown by a page — in *both* directions, and never by a
+	 * press. The rule is pure and handed the scroller's own four numbers; what is
+	 * here is the reading of them and the landing.
 	 *
-	 * **The reader's place is kept by hand.** The slice re-centres on the row that
-	 * was at its top, so that row must not move under the eye: it is held before the
-	 * ask and put back once the new slice has drawn (`lib/autoscroll.js::hold_place`
-	 * / `resume_place` — `overflow-anchor: none` in `index.scss` is deliberate, so
-	 * nothing else will). A refused ask says so where this app says failures
-	 * (`store/errors.js::fail`) and the log stays where it was.
+	 * **The edge key is the row the eye is on.** The page grows *around* it (the
+	 * box centres the page it answers, `view.rs::project_window`), so that row is
+	 * what must not move: it is held before the growth and put back once the new
+	 * slice has drawn (`lib/autoscroll.js::hold_place` / `resume_place` —
+	 * `overflow-anchor: none` in `index.scss` is deliberate, so nothing else will).
+	 * A growth the copy already holds is a slide of the address and draws at once;
+	 * one that needs the box is a read, and a refused read says so where this app
+	 * says failures (`store/errors.js`) while the log stays where it was.
+	 *
+	 * **One growth at a time, and one per gesture.** `filling` is the page in
+	 * flight; `filled` is where the reader stood when each side last grew, which
+	 * `lib/paging.js::seam` reads so a page that arrived shorter than the pane
+	 * cannot walk the history by itself.
 	 */
-	async function earlier() {
-		// The anchor must be a **keyed** row: the live edge (a pending answer's
-		// placeholder, a ghost) stands at the end of the list, but the ask is a node
-		// key and the box answers a sentence for anything it does not draw.
-		const key = $drawn.find((m) => m.node)?.node
-		if (!key || !log_el) return
-		const held = hold_place(log_el, key)
-		if (await open_window(key)) await place_held(held)
+	let filling = null
+	const filled = {}
+
+	async function fill(step) {
+		if (!step || filling || !log_el) return
+		filling = step.side
+		const grew_in = $current_id
+		const held = hold_place(log_el, step.key)
+		try {
+			await grow_window(step.side, step.key)
+		} finally {
+			await place_held(held)
+			// **The same standstill never asks twice.** A page that arrived no taller than
+			// the pane (the first view of a short history) or a box that refused must not
+			// make the seam grow again under a reader who has not moved — the next scroll
+			// is the next ask. A chat switched under the ask keeps its own record.
+			if (log_el && grew_in === $current_id) filled[step.side] = log_el.scrollTop
+			filling = null
+		}
+	}
+
+	/** The scroller's own numbers, read once and handed to the rule. */
+	function seams() {
+		if (!log_el) return null
+		return seam({
+			// The anchor must be a **keyed** row: a pending answer's placeholder and a
+			// ghost stand at the live edge without a node, and the box answers a
+			// sentence for a key it does not draw (`docs/tavla.md` §3).
+			keys: $drawn.filter((m) => m.node).map((m) => m.node),
+			scroll: log_el.scrollTop,
+			height: log_el.clientHeight,
+			content: log_el.scrollHeight,
+			more: { up: $edges.has_before, down: $edges.has_after },
+			filled,
+		})
+	}
+
+	/**
+	 * **Read the seams, on every scroll and every draw.** A scroll is the reader
+	 * arriving; a draw is the content telling the log where it now ends (a page's
+	 * own arrival, a chat opened shorter than its pane). Both answer with at most
+	 * one growth, and the growth's own re-slice schedules the next reading a frame
+	 * later — the rule's `filled` mark is what stops that from being a loop.
+	 *
+	 * **And the tail is a state, not an address.** A reader who has scrolled down
+	 * until the drawn page holds the tail *and* can scroll no further is at the
+	 * newest: the anchor is forgotten (`close_window`), so the log is the tail's
+	 * own list again and follows a turn as it always did
+	 * (`lib/autoscroll.js`'s parked state — left the moment `$anchor` falls back to
+	 * null). The two drawings are the same rows, so nothing moves.
+	 */
+	function check_seams() {
+		if (!log_el || filling) return
+		if ($anchor !== null && !$edges.has_after && log_el.scrollHeight - log_el.scrollTop - log_el.clientHeight <= 1) {
+			close_window()
+			return
+		}
+		const step = seams()
+		if (step) fill(step)
+	}
+
+	/** One seam reading a frame later, coalesced: a draw can change what the edges
+	 *  are and a scroll can arrive in the same frame, and one reading is enough for
+	 *  both. */
+	let seam_frame = null
+	function check_next_frame() {
+		if (seam_frame) return
+		seam_frame = requestAnimationFrame(() => {
+			seam_frame = null
+			check_seams()
+		})
+	}
+
+	$: if (log_el) {
+		// Read the three facts the rule is a function of, so a re-slice, a page's
+		// arrival or a switch re-reads the seams after the drawing has landed.
+		void $drawn
+		void $edges
+		void $anchor
+		check_next_frame()
 	}
 
 	/** Put the held row back where the eye left it, over a frame or a few while the
@@ -208,7 +296,7 @@
 	 * A fold is a layout change under the eye exactly as a prepend is — the body a
 	 * row opens moves every row below it — so it is held by the machinery the page
 	 * above the eye already uses (`lib/autoscroll.js::hold_place` / `resume_place`,
-	 * the same two calls `earlier` makes): the row is read before the fold, the fold
+	 * the same two calls `fill` makes): the row is read before the fold, the fold
 	 * is given **one frame** to be drawn, and the log's scroll is put back where that
 	 * row stands. Where the fold grew the row from its own top edge down — which is
 	 * where a body grows — the held row's place in the log's content did not move,
@@ -296,6 +384,11 @@
 		clearTimeout(sticky_timer)
 		// Another chat's log is not the row this one watched land: the mark is the
 		// drawing's, and a switch starts it clean (`lib/long.js::arrival`).
+		// …and the seams are this chat's too: where the last one grew says nothing
+		// about a page that is not drawn any more.
+		filled.up = undefined
+		filled.down = undefined
+		filling = null
 		arrived = null
 		tail_seen = null
 	}
@@ -309,10 +402,12 @@
 	 * **Only a hand raises it.** A fresh log autoscrolls to its tail, and a label
 	 * nobody asked for would be the first thing on screen; and a scroll the app
 	 * made itself is no hand either — a jump scrolls the log onto its target and a
-	 * window opening can clamp `scrollTop` under the reader the same way, both
+	 * page growing can clamp `scrollTop` under the reader the same way, both
 	 * within the beat `lib/jump.js::to_node` marks on the log (`jumping`). Inside
 	 * that beat the words are still read and `last_top` still follows, so the next
-	 * scroll a hand really makes is measured from where the log landed.
+	 * scroll a hand really makes is measured from where the log landed. (A page
+	 * grown by `fill` writes its scroll and then resets `last_top` in the same task,
+	 * so the event it raises is not a scroll *back* either.)
 	 *
 	 * And the day is said once, so the sticky stands down while its own row is on
 	 * screen — it stands in for the label that scrolled off, never as a second
@@ -343,6 +438,9 @@
 		last_top = top
 		clearTimeout(sticky_timer)
 		sticky_timer = setTimeout(() => (sticky_on = false), STICKY_MS)
+		// The same scroll is the seam's: the reader arriving at an edge is what grows
+		// the page (`check_seams`), so no press is ever part of reading it.
+		check_seams()
 	}
 
 	/** The one timer the sticky owns: a chat switch clears it (above) and an
@@ -350,6 +448,7 @@
 	onDestroy(() => clearTimeout(sticky_timer))
 </script>
 
+	<div class="log-slot">
 		<section
 			class="log"
 			bind:this={log_el}
@@ -365,16 +464,13 @@
 				{#if sticky_text}<span>{sticky_text}</span>{/if}
 			</div>
 
-			<!-- **The read starts above this window** (`$edges.has_before`): the
-			     drawn list is bounded, so the message over its first row stands outside
-			     it — the box sends that neighbour with the answer (`view.rs::Window`),
-			     and a day label, a clock or a name there would be a boundary row the
-			     window did not earn. The ask is the box's own page around the first
-			     drawn key (`earlier`), and the row the eye was on is put back where it
-			     stood (`lib/autoscroll.js::resume_place`) because the slice re-centres on
-			     it. -->
-			{#if $edges.has_before}
-				<button class="earlier" on:click={earlier}>Earlier messages</button>
+			<!-- **The page above is coming** (`lib/paging.js::seam`, `fill`): the
+			     reader has come within a screen of this edge, so the page is growing
+			     — no press asked for it and none would help. A hairline that breathes
+			     says *coming* (`docs/ui/plan.md` §The chat's own silence: form carries
+			     the meaning) in no height at all, so nothing moves when it goes. -->
+			{#if filling === "up"}
+				<div class="seam up" role="status" aria-label="Loading earlier messages" />
 			{/if}
 
 			{#if !$drawn.length}
@@ -497,26 +593,27 @@
 				{/if}
 			{/each}
 
+			<!-- **The page below is coming** — the same hairline as the top, at the edge
+			     the reader is leaving. -->
+			{#if filling === "down"}
+				<div class="seam down" role="status" aria-label="Loading newer messages" />
+			{/if}
+
 			{#if $error}
 				<article class="msg"><div class="bubble error">{$error}</div></article>
 			{/if}
-
-			<!-- **Back to the newest** (`$edges.has_after`): the drawn list does not hold
-			     the tail — a window stands around an address, and the newest messages are
-			     below it. The pill is the way out (`newest` → `close_window`), and while a
-			     turn is running it is also where the answer being written is announced:
-			     `$busy` is read off the view, not off the DOM, so the words and **Stop**
-			     both answer with the pending message off-page. The pill is last in the
-			     flow and sticks to the pane's own bottom edge (index.scss), so it costs
-			     the log no room and no row moves for it. -->
-			{#if $edges.has_after}
-				<div class="edge">
-					<button class="newest" on:click={newest}>
-						{$busy ? $assistant_name + " is answering…" : "Newest messages"}
-					</button>
-					{#if $busy}
-						<button class="stop" on:click={stop}>Stop</button>
-					{/if}
-				</div>
-			{/if}
 		</section>
+
+		<!-- **Back to the newest** (`$edges.has_after`): the drawn page does not hold
+		     the tail, so the reader is deliberately away from now — a jump into
+		     history, a page still on its way. This is the way back (`newest` →
+		     `close_window`), and it is **not** how the tail arrives: scrolling down
+		     does that (`fill`), with nothing to press. It stands at the pane's own
+		     bottom edge, **outside the scroller** (`.log-slot`, index.scss), so it
+		     never sits among the bubbles and no row moves for it. -->
+		{#if $edges.has_after}
+			<div class="edge">
+				<button class="newest" on:click={newest}>Newest messages</button>
+			</div>
+		{/if}
+	</div>

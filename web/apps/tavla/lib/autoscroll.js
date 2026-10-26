@@ -41,7 +41,10 @@
  * *above* the eye would leave the eye on a row it never chose. `hold_place` reads
  * where the first drawn row stands before the page above is asked for, and
  * `resume_place` writes the log's own scroll back to it once the new slice has
- * drawn — the row is where the reader left it, and the log never moved.
+ * drawn — the row is where the reader left it, and the log never moved. Growing
+ * the page *downward* is the same arithmetic the other way (`park_shift` is
+ * signed): the rows the page drops from above the eye leave, the scroll follows
+ * them, and the row held is still where it stood.
  *
  * DOM growth is observed directly — a MutationObserver for streaming re-renders
  * and chart inlining, plus capture-phase load events for images (charts,

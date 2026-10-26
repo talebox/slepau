@@ -32,6 +32,7 @@ export {
 	drawn,
 	edges,
 	export_md,
+	grow_window,
 	held,
 	landed,
 	messages,

@@ -294,6 +294,9 @@
 			class:picture={$sound.kind === "video" && $sound.src === src}
 			bind:this={engine}
 		></div>
+		<!-- One wrapper so a video's picture can take a row of its own: for sound
+		     the wrapper is `display: contents` and the row is the `.player` one. -->
+		<div class="controls">
 		{#if live}
 			<span class="live" data-play="live"><i aria-hidden="true"></i>heard {Math.round(landed / 2 / rate)} s</span>
 		{/if}
@@ -325,6 +328,7 @@
 				<a class="get" href={src} download={name} data-play="download">download</a>
 			{/if}
 		{/if}
+		</div>
 	</div>
 {/if}
 
@@ -337,6 +341,16 @@
 		align-items: center;
 		gap: 0.5em;
 		min-height: 2.2em;
+	}
+	/* Sound is one row; a video puts the picture above that row. */
+	.controls {
+		display: contents;
+	}
+	.player.picture .controls {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+		min-width: 0;
 	}
 	.go {
 		flex: 0 0 auto;

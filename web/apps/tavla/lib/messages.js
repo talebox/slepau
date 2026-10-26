@@ -174,6 +174,13 @@ export function predecessor(copy, key) {
  * around the anchor, in the box's order; an anchor no run holds draws
  * **nothing**, which is the honest reading of "not here".
  *
+ * **A key with no message kept under it is not drawn.** Nothing here forgets a
+ * message, so a run's key always has one; but a stub in the drawn list would be a
+ * row a person could hit that names nothing, and the log's rule is that **every
+ * row drawn is a real message** (`Log.svelte`: a row on screen is a click target,
+ * never a placeholder). One missing message is one row missing from the page, not
+ * a lie about its neighbours.
+ *
  * Under a window that holds the tail, the tail's **live edge** stands too — the
  * turn in flight, what this device still owes the box, the send on the wire
  * (`store/views.js::messages`' last rows). Those are exactly the rows of the
@@ -186,7 +193,7 @@ export function drawn_of(tail, copy, anchor, limit = PAGE) {
 	if (!anchor) return tail
 	const win = around(copy, anchor, limit)
 	if (!win) return []
-	const list = win.keys.map((k) => copy.messages.get(k))
+	const list = win.keys.map((k) => copy.messages.get(k)).filter(Boolean)
 	if (!win.has_after) list.push(...tail.filter((m) => !holds(copy, m.node)))
 	return list
 }

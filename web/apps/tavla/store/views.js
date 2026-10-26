@@ -45,6 +45,7 @@ import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
 import { create_sync, as_message, set_in } from "../lib/sync.js"
 import { PAGE, absorb as absorb_answer, around, create_copy, drawn_of, held_of, holds } from "../lib/messages.js"
+import { cached } from "../lib/paging.js"
 import { load_cache, save_cache, empty_cache, belongs_to, forget_cache } from "../lib/storage.js"
 import { room_in, room_path } from "../lib/link.js"
 import { DOOR_PLAIN } from "../lib/rooms.js"
@@ -716,6 +717,37 @@ export async function open_around(id, key, limit = PAGE) {
 /** The window opener the log's jump hands in (`lib/jump.js::to_node`): the
  *  conversation on screen's page around `key`. */
 export const open_window = (key) => open_around(get(current_id), key)
+
+/**
+ * **Grow the drawn page one step toward a side** — the seam's one door
+ * (`lib/paging.js::seam` says when, `Log.svelte::fill` lands it), and the place
+ * the two tiers stand.
+ *
+ * **First the copy this device already holds** ([`cached`]): growing the page
+ * around `key` onto rows the copy already has is an *address* changing, not a
+ * read — so the anchor moves and nothing is asked of the box
+ * (`lib/messages.js::around` re-slices the copy). That is what makes a second
+ * walk over visited history instant, and it is the same reading
+ * [`close_window`] makes: a page is a read of history, never a view.
+ *
+ * **Then the box** (only when the copy's own run ends at the edge): the page
+ * around the edge key, merged into the copy as any page is. A refusal is said
+ * by [`open_around`] (`store/errors.js`), and the log keeps its place either
+ * way — the reader has not lost anything, the next approach asks again.
+ *
+ * Answers whether the page moved — a slide from the copy answers `true` as
+ * surely as a page from the box — so a caller can tell a grown seam from one
+ * the box refused.
+ */
+export async function grow_window(side, key, limit = PAGE) {
+	const id = get(current_id)
+	if (!id || !key) return false
+	if (cached(copy_of(id) ?? create_copy(), key, side, limit)) {
+		set_in(anchors$, id, key)
+		return true
+	}
+	return open_around(id, key, limit)
+}
 
 /**
  * **Back to the newest** — [`open_window`]'s counterpart, and deliberately the

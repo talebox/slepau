@@ -442,7 +442,7 @@ fields say where the page is: `before` is the displayed message just above the
 page (`null` at the start) — the neighbour a client's day label, burst clock and
 run-head test need, so a page's first message does not earn a boundary row it
 did not earn — and `has_before`/`has_after` say whether the path continues past
-the page, which is what a "load earlier/later" reads. A page in the middle of
+the page. A page in the middle of
 the history carries `pending: null` even while a turn runs — the turn's ~4/s
 pings must not drag a reader parked in old history to the bottom — and `pending`
 rides only a page that holds the tail (`has_after: false`), where it reads
@@ -464,6 +464,37 @@ device that cannot get the page knows the address is dead (the reply bar that
 sent it there already reads `gone`). And a room this member is not in — or an id
 nobody has saved — answers the empty transcript whether or not `around` was
 given: a window never asks whether a room exists.
+
+**And the device pages by itself: no button is part of reading a log.** The log
+draws a page, so a reader who keeps scrolling reaches an edge of what is drawn;
+an edge is not a wall. Coming **within a screen** of either edge grows the page
+one page further, in that direction, and the **row under the eye is held where it
+stood** (`hold_place`/`resume_place` — `overflow-anchor: none` is deliberate, so
+the device pays that itself): rows arrive above the reader without moving the
+text they are reading, and the same going down. The decision is a pure rule
+(`web/apps/tavla/lib/paging.js::seam`) handed the scroller's own numbers, and it
+is taken from the scroll the reader made — never from a press.
+
+**The tiers are the device's own copy first, the box second.** A page it has
+already read is still here: `lib/messages.js`'s copy keeps every message it has
+seen and the stretches of order the box vouched for, so growing a page onto
+visited ground is an **address** changing (`around` re-slicing the copy), not a
+read (`lib/paging.js::cached`, `store/views.js::grow_window`). Only a seam the
+copy's own run does not reach is `around` asked of the box — which is what makes
+a second walk over the same history instant, and why a fast scroll to the top and
+back asks nothing the second time. While a page really is in flight the log says
+*coming* with a hairline that breathes at its own edge — a shape, not a control,
+and no height, so nothing moves when it goes.
+
+**A "Newest messages" chip is a way back, never a way to load.** It is drawn only
+while the page on screen does not hold the tail (a jump into history, a page still
+on its way), and it stands at the pane's bottom edge **outside the scroller**, so
+it is never drawn among the bubbles and never scrolls with them. The tail itself
+arrives by scrolling: reaching the end of a page that holds the tail hands the log
+back to the tail's own list (`close_window`), so following a turn resumes exactly
+as a log that never left it. **A row drawn is always a real message** — a key with
+no message kept under it is left out of the page, never drawn as a stub a hand
+can hit.
 
 The prompt reads the same attribution: a person's message goes upstream with
 their name prefixed onto its content (`Anna: …`), because everyone in a room

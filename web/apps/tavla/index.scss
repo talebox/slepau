@@ -541,7 +541,7 @@ textarea:focus {
 // drops `fresh`, and one reflow puts everything back (nothing here
 // transitions, so nothing flickers).
 .chat-area.fresh {
-	> .log {
+	> .log-slot {
 		order: 2;
 		// The log hugs the threshold's picture instead of filling the pane:
 		// there is nothing to scroll here, and the free space is the group's.
@@ -759,6 +759,19 @@ textarea:focus {
 	}
 }
 
+// **The log's own slot** (`Log.svelte`): the scroller, and — outside it — the one
+// thing that must never scroll with the transcript, the "back to the newest"
+// chip. It is the pane's flex child where `.log` used to be, and it is the
+// positioning context the chip stands in, so the chip is at the *pane's* bottom
+// edge whatever the drawn page does (`Log.svelte`, `index.scss` `.edge` below).
+.log-slot {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	position: relative;
+}
+
 // Full-bleed scroll area; content centered to a readable column
 .log {
 	flex: 1;
@@ -938,45 +951,59 @@ textarea:focus {
 	}
 }
 
-// **The window's own two edges** (`Log.svelte`): the row above the first drawn
-// message, and the pill that goes back to the newest. Each is drawn only while
-// the drawn list really has that edge (`store/views.js::edges`), and both wear
-// the register a control wears here — quiet, small, the pane's own ink — never a
-// plate that could be read as a message.
-.log .earlier {
-	// **In the flow**, above the first message: the reader who has scrolled up to
-	// the window's own top is the one who wants it, and it costs the log nothing
-	// while they are not there.
+// **A page on its way** (`Log.svelte::fill`, `lib/paging.js::seam`): the reader
+// has come within a screen of a drawn edge and the page is growing. It is a
+// *shape*, never a control (`docs/ui/plan.md` §The chat's own silence — form
+// carries the meaning): a hairline at its own edge that breathes, and **no
+// height at all**, so a page arriving moves no row and there is nothing to press.
+// The reader never has to see it — a page the device already holds slides in with
+// no state to draw — and when the box is slow it says *coming* rather than
+// asking permission.
+.log .seam {
+	height: 0;
 	align-self: center;
-	width: auto;
-	margin: 0.75rem 0 0;
-	padding: 0.3rem 0.75rem;
-	border: 1px solid var(--border, #526980);
-	border-radius: 1rem;
-	background: none;
-	color: inherit;
-	font: inherit;
-	font-size: 0.72rem;
-	letter-spacing: 0.02em;
-	opacity: 0.7;
-	cursor: pointer;
+	width: min(10rem, 40%);
+	position: relative;
+	pointer-events: none;
 
-	&:hover,
-	&:focus-visible {
-		opacity: 1;
-		background: var(--background-alt, #1a242f);
+	&::after {
+		content: "";
+		position: absolute;
+		inset: 0 0 auto;
+		height: 2px;
+		border-radius: 1px;
+		background: var(--border, #526980);
+		animation: seam-breathe 1.2s ease-in-out infinite;
+	}
+
+	&.down::after {
+		inset: auto 0 0;
 	}
 }
 
-.log .edge {
-	// The pill stands at the pane's own bottom edge while the drawn window does not
-	// hold the tail: a standee, like the sticky day, so it costs the conversation
-	// no room and no row moves for it.
-	position: sticky;
-	bottom: 0.75rem;
-	align-self: center;
-	width: auto;
-	margin: 0.75rem 0 0;
+@keyframes seam-breathe {
+	0%,
+	100% {
+		opacity: 0.12;
+	}
+	50% {
+		opacity: 0.55;
+	}
+}
+
+// **The way back to the newest** (`Log.svelte`): drawn only while the drawn page
+// does not hold the tail — the reader is deliberately away from now (a jump into
+// history, a page still on its way). **Outside the scroller**, in the log's own
+// slot: it stands at the pane's bottom edge whatever the page does, so it is
+// never drawn among the bubbles and never scrolls with them (the bug the owner
+// found: a pill *inside* the flow, sticky over the transcript, standing wherever
+// the page happened to end). It is a way back, never a way to load — scrolling
+// grows the page by itself.
+.log-slot .edge {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	bottom: 0.7rem;
 	display: flex;
 	align-items: center;
 	gap: 0.35rem;
@@ -986,8 +1013,8 @@ textarea:focus {
 		padding: 0.35rem 0.8rem;
 		border: 1px solid var(--border, #526980);
 		border-radius: 1rem;
-		// The pane's own plate: the pill hangs *over* the words it covers, the way
-		// the sticky day does.
+		// The pane's own plate: the chip hangs over the words it covers, the way the
+		// sticky day does.
 		background: var(--background-body, #202b38);
 		color: inherit;
 		font: inherit;
@@ -1001,15 +1028,6 @@ textarea:focus {
 	button:focus-visible {
 		opacity: 1;
 		background: var(--background-alt, #1a242f);
-	}
-
-	// **Stop stands beside the words it answers** (`store/turns.js::stop`): the
-	// pill is where the reader is going, the stop is what they do — so it is the
-	// quieter of the two, and a turn nobody watched to the end was stopped on
-	// purpose rather than lost.
-	.stop {
-		border-style: dashed;
-		opacity: 0.7;
 	}
 }
 

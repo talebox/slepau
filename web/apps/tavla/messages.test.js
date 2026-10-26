@@ -195,6 +195,18 @@ test("what the log draws: the tail verbatim with no anchor, a slice around one",
 	// is the copy's, and an anchor no run holds draws nothing rather than the
 	// tail it happens to sit beside.
 	assert.deepEqual(drawn_of(tail, copy, "nope"), [], "not here is nothing, not the neighbour")
+	// **A key with no message under it is not drawn.** A row drawn is a person's
+	// click target (`Log.svelte`: every drawn row is a real message), so a stub
+	// would be a hit that names nothing — it is left out, and its neighbours stay
+	// exactly the neighbours they were.
+	const stub = {
+		messages: new Map([["a", msg("a")], ["c", msg("c")]]),
+		runs: [{ keys: ["a", "gone", "c"], before: null, has_before: false, has_after: false }],
+		head: null,
+		pending: null,
+		seq: 1,
+	}
+	assert.deepEqual(drawn_of([], stub, "a").map((m) => m.node), ["a", "c"], "no stub where a hand can hit it")
 })
 
 // ── everything this device holds ──────────────────────────────────────
@@ -315,10 +327,11 @@ test("the turn in flight is read off the view, so Stop answers with it off-page"
 	const views = readFileSync(new URL("./store/views.js", import.meta.url), "utf8")
 	// A parked window draws none of the live edge (`drawn_of`, above): the turn's
 	// `pending`, this device's owed messages and its ghost all stand at the tail,
-	// and a window cut short of it draws none of them. What the log's own pill and
-	// Stop read is therefore `store/views.js::busy` — the **transcript view's** own
-	// `pending` and the ghost map, never the drawn list and never the DOM — so the
-	// answer being written is known while no row of it is on screen.
+	// and a window cut short of it draws none of them. What the composer's **Stop**
+	// and the header's answering mark read is therefore `store/views.js::busy` — the
+	// **transcript view's** own `pending` and the ghost map, never the drawn list and
+	// never the DOM — so the answer being written is known while no row of it is on
+	// screen (and the log's seams grow the page toward it with no press of its own).
 	assert.match(
 		views,
 		/export const busy = derived\(\s*\[transcript, sync\.ghosts\$, current_id\],/,

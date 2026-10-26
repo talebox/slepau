@@ -36,6 +36,7 @@
  */
 import { writable } from "svelte/store";
 import { calm_start, calm_step } from "@utils/calm";
+import { armed as expanding } from "@utils/expand";
 
 /**
  * `null` when there is no crossing. `"in"` while the slab fades up — nothing
@@ -118,6 +119,11 @@ let gen = 0;
  * the caller already matched the route to know a crossing was happening.
  */
 export function raise(to) {
+	// **An expansion brings its own motion.** A media element named itself in
+	// the click (`@utils/expand`), and the browser's view transition is the
+	// crossing — a slab over it would hide the one thing being watched. No
+	// cover, no arrival's atoms (they are a cover's face).
+	if (expanding()) return Promise.resolve(false);
 	gen++;
 	arriving$.set(to ?? null);
 	if (reduce?.matches) return Promise.resolve(false);

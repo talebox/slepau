@@ -41,7 +41,8 @@
  * download is the viewer's own now (kurji's Inspector saves the record's SVG),
  * so nothing in a message needs a second verb beside a picture.
  */
-import { open_stage } from "./gallery.js"
+import { load_stage, open_stage } from "./gallery.js"
+import { can, mark, run } from "../../../common/utils/expand.js"
 import { record_id } from "./media.js"
 
 /** The picture a click asked for — an `img`, or the inlined chart that says
@@ -109,7 +110,18 @@ export function open_pictures(node) {
 		// as well would leave the chat standing behind a record the stage is
 		// already showing.
 		e.preventDefault()
-		open_stage(list, id)
+		// A browser that cannot animate the expansion gets today's open, now —
+		// not a dynamic import in front of it, and nothing marked.
+		if (!can()) return open_stage(list, id)
+		// **The picture becomes the stage**: name the element the hand touched,
+		// make sure kurji's viewer is loaded (so its stage is a mounted element
+		// inside the transition's update), then open it inside one view
+		// transition.
+		mark(el)
+		run(async () => {
+			await load_stage()
+			open_stage(list, id)
+		})
 	}
 	node.addEventListener("click", on_click)
 	return { destroy: () => node.removeEventListener("click", on_click) }

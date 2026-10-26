@@ -39,6 +39,8 @@
 	import { remember, reserve_style, size_of, width_style } from "./lib/sizes.js"
 	import { current_id } from "./store/views.js"
 	import { room_href } from "./lib/link.js"
+	import { load_stage, open_stage } from "./lib/gallery.js"
+	import { can, mark, run } from "../../../common/utils/expand.js"
 
 	/** Tavla's own route space, for the transport's second affordance: the chat
 	 *  this record was sent in — the one place a tap can go that keeps the sound
@@ -48,6 +50,22 @@
 	/** A message's files — the box's view shape (`{id, name, url}`), or the
 	 *  composer's tray shape while a ghost is still on its way. */
 	export let files = []
+
+	/** The one tap that opens a record's deep screen. Pictures go through the
+	 *  message's own `lib/open_pictures.js`; an audio strip and a file's card
+	 *  use this door. Both mark the touched element and let the viewer's stage
+	 *  take the same `view-transition-name`, so every media kind grows into the
+	 *  stage instead of cutting (`@utils/expand`). */
+	async function open_media(file, el) {
+		if (!file?.id) return;
+		// No `startViewTransition` (or reduced motion): today's open, now.
+		if (!can()) return open_stage([file.id], file.id);
+		mark(el);
+		await run(async () => {
+			await load_stage();
+			open_stage([file.id], file.id);
+		});
+	}
 
 	const key_of = (file) => file.key ?? file.id ?? file.name
 
@@ -254,7 +272,13 @@
 				     body is not. -->
 				<div class="audio">
 					<div class="strip">
-						<span class="strip-name">{row.file.name}</span>
+						<button
+							type="button"
+							class="strip-name strip-open"
+							title={row.file.name}
+							on:click={(e) => open_media(row.file, e.currentTarget.closest(".audio") ?? e.currentTarget)}
+						>{row.file.name}</button
+						>
 						{#if lengths[row.file.id]}
 							<span class="strip-time">{duration_pretty(lengths[row.file.id])}</span>
 						{/if}
@@ -278,7 +302,14 @@
 			{:else}
 				<!-- A file whose kind no element can show: its family's own icon,
 				     its name, and the facts the record answered with. -->
-				<a class="card" href={row.file.url} target="_blank" rel="noreferrer" title={row.file.name}>
+				<a
+					class="card"
+					href={row.file.url}
+					target="_blank"
+					rel="noreferrer"
+					title={row.file.name}
+					on:click|preventDefault={(e) => open_media(row.file, e.currentTarget)}
+				>
 					<svg
 						class="icon"
 						style={row.card.icon.hue != null ? `color: oklch(0.68 0.14 ${row.card.icon.hue})` : ""}
@@ -446,6 +477,19 @@
 		margin-left: auto;
 		opacity: 0.65;
 		font-variant-numeric: tabular-nums;
+	}
+	/* The strip's name is the door into the record's deep screen (`open_media`):
+	   a button drawn as the word it always was, so the hand has a target that
+	   is not the transport. */
+	.strip-open {
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		min-width: 0;
 	}
 	/* The transport takes its own line. A chat column is too narrow for a name,
 	   a length, a seek bar, a clock and a download on one row: sharing it

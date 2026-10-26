@@ -15,6 +15,7 @@ import { navigate } from "routing";
 import { REGISTRY, match_route, owns } from "@stores/registry";
 import { mount_island } from "@stores/islands";
 import { raise, drop } from "@stores/cover";
+import { run as expansion } from "@utils/expand";
 import { watch_history } from "./seam.js";
 
 new Shell({
@@ -41,16 +42,25 @@ const on = (entry) => current?.entry === entry && !current.stranded;
 /**
  * `mount_island` never rejects — a failed import mounts the stranded island
  * instead — so this never leaves `current` undefined behind a raised cover.
+ *
+ * **The one move, and the one place an expansion becomes a view transition**
+ * (`@utils/expand`): a media element names itself in its own click, and the
+ * wrapper lives here rather than in each caller, so a caller that changes (a
+ * search hit, a notice, the back button) keeps the transition without new
+ * wiring. With no marked element — or no `startViewTransition`, or reduced
+ * motion — the same function runs the swap plainly.
  */
 async function show() {
 	const next = match_route(location.pathname);
 	if (on(next)) return;
-	const mine = ++token;
-	current?.destroy();
-	current = undefined;
-	const mounted = await mount_island(host);
-	if (mine !== token) return mounted.destroy();
-	current = mounted;
+	return expansion(async () => {
+		const mine = ++token;
+		current?.destroy();
+		current = undefined;
+		const mounted = await mount_island(host);
+		if (mine !== token) return mounted.destroy();
+		current = mounted;
+	});
 }
 
 /**
@@ -93,6 +103,8 @@ async function cross(to) {
 	// reveal is unchanged.
 	if (!to) { current?.destroy(); current = undefined; }
 	// …told where we are going, so the slab can play the arrival's atoms.
+	// `raise` itself stands down for an expansion (`@stores/cover`): the
+	// browser's view transition is the crossing, and a slab would hide it.
 	const covered = await raise(next);
 	if (to) move(to);
 	await show();

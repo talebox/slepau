@@ -12,11 +12,37 @@
  * stage here — `lib/open_pictures.js` is the action that reads the message and
  * asks, and this file is only the answer.
  */
-import { writable } from "svelte/store"
+import { get, writable } from "svelte/store"
 
 /** `{ list, id }` while a stage is up — the album being walked, and the record
  *  on screen — or `null` for a chat with nothing open. */
 export const stage$ = writable(null)
+
+/**
+ * **Kurji's lightbox, loaded on the first tap and never before** — a chat that
+ * never opens a picture never loads the viewer at all. Shared here (not in
+ * `Gallery.svelte`) because the expansion needs it *before* it opens the
+ * stage: `document.startViewTransition` captures the new snapshot as soon as
+ * the update callback resolves, so the stage has to be a mounted element by
+ * then (`@utils/expand::run`, `lib/open_pictures.js`, `MediaBand.svelte`).
+ */
+export const stage_component$ = writable(null)
+let loading = null
+export function load_stage() {
+	const already = get(stage_component$)
+	if (already) return Promise.resolve(already)
+	if (!loading)
+		loading = import("../kurji/stage.js")
+			.then((m) => {
+				stage_component$.set(m.Stage)
+				return m.Stage
+			})
+			.catch(() => {
+				loading = null
+				return null
+			})
+	return loading
+}
 
 /** **Open the stage on `id`**, with `list` (record ids, in the order the message
  *  draws them) as the walk. An id that is not a record opens nothing: the tap

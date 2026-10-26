@@ -30,10 +30,23 @@
 	drag, and the head goes back to where the video really stands. The keys are
 	the exception, and honestly so: ←/→ five seconds and Home/End act at once,
 	because a key press has no lift to wait for.
+
+	**The drag is the pointer's, not the capture's** (the owner's report,
+	2026-10-26: *stuck grabbing the scrubber*). The strip presses
+	`setPointerCapture`, but any other control on the stage may take the capture
+	away in the same dispatch — the lightbox's zoom surface did, over an `<img>`
+	this strip used to hide inside the picture — and then no `pointerup` and no
+	`lostpointercapture` ever reaches the strip, `dragging` stood forever, the
+	head and the readout stayed pinned where the hand left them and the video
+	never moved. So the lift and the cancel are watched on the **window**, the
+	drag is one pointer's id (`drag.js`), and the sheet is loaded **off the
+	document**: a hidden sprite is not the picture, and must not make a video
+	zoomable.
 -->
 <script>
 	import { onDestroy } from "svelte";
 	import { retry_after } from "@utils/network";
+	import { begin, end } from "./drag.js";
 	import {
 		SPRITE_COLS,
 		duration_pretty,
@@ -81,7 +94,7 @@
 		cuts = [];
 		played = 0;
 		at = null;
-		dragging = false;
+		held = null;
 		clearTimeout(timer);
 		sheet_src = url;
 	}
@@ -90,11 +103,26 @@
 	$: tile_h = sheet_h / SPRITE_COLS;
 	$: ready = tile_w > 0 && tile_h > 0 && duration > 0;
 
-	function on_load(e) {
-		sheet_w = e.target.naturalWidth;
-		sheet_h = e.target.naturalHeight;
-		read_sheet(e.target);
+	/** **The sheet is read, never drawn.** It loads as an `Image` off the
+	 *  document, because the strip stands *on the picture* (the player's row is
+	 *  the lightbox's stage) and `Details.svelte`'s `natural_of` takes any
+	 *  `<img>` there as the picture's own geometry: the hidden 1600×900 sprite
+	 *  made a video zoomable and pannable, and its zoom surface took the
+	 *  pointer capture in the very dispatch that gave it to the strip. Off the
+	 *  document it is the strip's own paint and nothing else's. */
+	function load_sheet(u) {
+		const im = new Image();
+		im.onload = () => {
+			sheet_w = im.naturalWidth;
+			sheet_h = im.naturalHeight;
+			read_sheet(im);
+		};
+		im.onerror = () => on_error();
+		im.src = u;
 	}
+	// Every attempt is a fresh load: the retry's cache-buster (`&_=n`) is a new
+	// value of `sheet_src`, so it asks again.
+	$: if (sheet_src) load_sheet(sheet_src);
 	/** **The sheet, read once.** Ten pixels square is the whole read: a tile
 	 *  becomes one colour (drawing the sheet at 10×10 is the browser's own
 	 *  downscale), and `timeline_of` says what to draw with them. A canvas that
@@ -173,9 +201,11 @@
 	let rail;
 	/** Where the hand last pointed: the readout's own instant, and its tile. */
 	let at = null;
-	/** A hand holding the strip down. The readout stands for as long as it
-	 *  does; the *seek* waits for the lift — see the header. */
-	let dragging = false;
+	/** Whose hand is holding the strip down — a pointer id, or `null`
+	 *  (`drag.js`). The readout stands for as long as a hand does; the *seek*
+	 *  waits for that hand's own lift — see the header. */
+	let held = null;
+	$: dragging = held !== null;
 
 	/** What the pointer means: its fraction of the **rail** — the line a hand aims
 	 *  at, and the strip keeps a berth on each side for the head — and where it
@@ -210,25 +240,37 @@
 		// seek. Pointer capture for as long as the hand is down: without it a drag
 		// that leaves the strip stops choosing, and a sideways drag on a phone must
 		// not scroll the room instead (`touch-action: pan-y`, below).
-		if (!seekable || !bar || e.button !== 0 || e.isPrimary === false) return;
-		bar.setPointerCapture?.(e.pointerId);
-		dragging = true;
+		if (!bar || held !== null) return;
+		held = begin(held, e, seekable);
+		if (held === null) return;
+		try {
+			bar.setPointerCapture?.(e.pointerId);
+		} catch {
+			// A capture this element may not take is a nicety lost, not a drag:
+			// the lift is the window's (`release` below).
+		}
 		track(e);
 	}
 	/** **The lift.** `pointerup` is the seek — the only one a drag makes — while
 	 *  a cancelled touch and a capture lost off-window only end the drag, which
 	 *  drops the readout and leaves the head on the video's own clock. */
-	function release(e, commit) {
-		if (!dragging) return;
-		dragging = false;
-		if (commit && at) land(at.t);
+	function release(e, how) {
+		const out = end(held, e, how);
+		if (out.seek === null) return;
+		held = out.held;
+		if (out.seek && at) land(at.t);
 		// A finger has no hover to leave: the readout goes with the hand.
 		if (e?.pointerType !== "mouse") at = null;
+	}
+	/** A move anywhere: while the drag is this pointer's, the readout follows
+	 *  the hand even when the capture went to someone else. */
+	function move(e) {
+		if (e.pointerId === held) track(e);
 	}
 	function leave() {
 		// The readout follows the hand on a desk, and a drag owns it until the
 		// lift.
-		if (!dragging) at = null;
+		if (held === null) at = null;
 	}
 	/** **The strip's own keys.** The lightbox's arrows walk the album
 	 *  (`Details.svelte`'s guard knows fields and players, not a slider), so a
@@ -248,6 +290,8 @@
 	onDestroy(() => {
 		clearTimeout(timer);
 		off?.();
+		// No state outlives the element that could have ended it.
+		held = null;
 	});
 
 	$: tile = at && ready ? tile_at(at.t, duration) : undefined;
@@ -266,11 +310,14 @@
 	$: head_at = `calc(var(--rail-inset, 8px) + ${shown} * (100% - 2 * var(--rail-inset, 8px)))`;
 </script>
 
-{#if url}
-	<!-- Hidden, and the reason the sheet exists at all: loading it is what asks
-	     the server to build one -->
-	<img src={sheet_src} alt="" on:load={on_load} on:error={on_error} class="sheet" />
-{/if}
+<!-- **The lift is the window's** (`release`): the strip's own capture can be
+     taken away inside the same dispatch that gave it, and a lift delivered to
+     whoever holds it must still end the drag. -->
+<svelte:window
+	on:pointermove={move}
+	on:pointerup={(e) => release(e, "pointerup")}
+	on:pointercancel={(e) => release(e, "pointercancel")}
+/>
 
 <!-- The strip never leaves without a word: no length yet, or a sheet the
      door wouldn't build, both keep their strip and say so (`scrub_note`,
@@ -289,9 +336,7 @@
 	aria-valuetext={duration_pretty(video?.currentTime ?? played * duration) ?? undefined}
 	on:pointerdown={grab}
 	on:pointermove={track}
-	on:pointerup={(e) => release(e, true)}
-	on:pointercancel={(e) => release(e, false)}
-	on:lostpointercapture={(e) => release(e, false)}
+	on:lostpointercapture={(e) => release(e, "lostpointercapture")}
 	on:pointerleave={leave}
 	on:keydown={on_key}
 	title={seekable ? "Drag to seek — hover to preview" : undefined}
@@ -332,9 +377,6 @@
 </div>
 
 <style>
-	.sheet {
-		display: none;
-	}
 	/* **The strip fills the room its player gives it** (`Player.svelte`) — the
 	   rest of the row's line on a wide pane, the whole line where the pane is
 	   narrow (the player's own width is the judge, its `@container`) — and

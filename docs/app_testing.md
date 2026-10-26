@@ -95,8 +95,8 @@ ten pictures — `seed.mjs`'s `many_pngs`, one width each so the box's
 content-hash keying mints ten records): a message of ten pictures draws a
 four-tile collage and a `+N` (`MediaBand.svelte`'s `COLLAGE_MAX`), and on a
 phone a tap on that band must open the *message's* whole album — the walk
-reaches the tenth picture, the stage's own bar naming the record it is on at
-each step, and the `+N` opens the first picture the collage hid — or the run
+reaches the tenth picture, the inspector's name field naming the record it is on
+at each step, and the `+N` opens the first picture the collage hid — or the run
 fails naming what the walk stopped on (the owner's report, 2026-10-09: *I
 should be able to scroll through all of them, even if they're hidden behind a
 +6*; the fix, landed unproven in `8900810f`, is
@@ -138,18 +138,22 @@ a 48 kHz stereo WAV or, for `response_format: "json"`, the replay record (the
 resolved request, a short ABC score, the token plans, the timing, and the
 latents blob the page's reader deliberately drops), and refuses `503
 no_yue2_stage` for a style naming `no-stage`. Beside those roads the stub
-carries the room's third page's own door, `POST /v1/voice/session`: the uplink
-is `Transfer-Encoding: chunked` and read as it arrives — a body collected
-before routing would deadlock, because the browser's `fetch` does not resolve
-until the response headers do and its body stream stays open for the whole
-conversation — framed `[kind: u8][len: u32 BE][payload]` (`HELLO` opens,
+carries the room's third page's own door, an **upgraded websocket** on
+`/v1/voice/session`: the stub has no websocket library, so the handshake
+(`Sec-WebSocket-Accept` is `base64(sha1(key + the RFC 6455 GUID))`) and the
+frames are hand-rolled, the way `cdp.mjs` hand-rolls its CDP plumbing — the
+client's masked frames are unmasked, `continuation` frames joined, unmasked
+text frames written (ping/pong and extensions are not implemented, and the
+write side never fragments). The uplink is one framed
+`[kind: u8][len: u32 BE][payload]` **binary** message each (`HELLO` opens,
 `TURN` opens a turn with its transcript before the audio, `TEXT` types one
-that skips the ears, then `AUDIO`, `COMMIT`, `CANCEL` and `SPEAKING`), and the
-downlink is `text/event-stream` over chunked on the same connection (`ready`,
+that skips the ears, then `AUDIO`, `COMMIT`, `CANCEL` and `SPEAKING`), and
+the downlink is one **text** message per SSE block (`ready`,
 `turn.started`, `transcript.partial`/`.end_of_turn`/`.final`,
 `response.text.delta`, `speech.clause`, `audio.delta`, `response.done`,
 `speech.done`, `interrupted`, `turn.done`), with a `turn.done` leg left `null`
-whenever the road that fills it did not run. The session is deterministic: one
+whenever the road that fills it did not run — exactly the engine's own shape,
+measured against `tarak:4040`. The session is deterministic: one
 answer, `Hello there, this is the stub.`, cut into two clauses whose `covers`
 are byte spans of it; a turn whose text names `cancel` answered with twelve
 clauses instead, which is what gives the page's `✕ cancel` an answer to land
@@ -229,32 +233,48 @@ instead; that is exactly why the file road exists, and the clip is paced into
 the same `AUDIO` frames the tap would have posted. The failures are collected
 and thrown once per size, so a red run still has every picture of that size.
 
-**The pipeline session is not walked either, and not for want of a stub.**
-`Pipeline.svelte` opens its conversation with one `fetch` whose body is a
-`ReadableStream` held open for the life of the session, and chromium will not
-carry that request: over plain HTTP it refuses to send it at all
-(`net::ERR_ALPN_NEGOTIATION_FAILED`, before any connect — for a same-origin
-request and for a cross-origin one, with every content type and with the
-preflight already answered), so the POST never reaches the stage; over TLS
-with an ALPN-negotiated HTTP/2 connection, where the POST does arrive and the
-stage does write its `ready` to the socket, the renderer is not handed the
-response until the request body has finished, so the `await fetch(...)` in
-`connect` never settles (both measured 2026-10-16, chromium 153 and
-google-chrome-stable 140: the netlog's own `HTTP_STREAM_JOB` trail, and
-deliberate control experiments over TLS+h2 with the socket's `bytesWritten`
-watched). The five facts that need a turn — `session_is_live`,
-`typed_turn_is_a_turn`, `waterfall_keeps_the_unused_legs`,
-`endpoint_fills_the_end_of_turn`, `cancel_is_a_barge_in` — therefore fail by
-name while the page stands as it does, and each says which mark it missed;
-everything the room does *before* a session still is walked and still is
-asserted (`pipeline_is_the_third_page`, `pipeline_knobs_are_knobs`,
-`switch_back`, and the six `pipeline*` pictures, with `no_overflow` at each).
-The stub's side of the wire is written regardless — the door takes the framed
-`[kind][len][payload]` uplink, answers `text/event-stream` once `HELLO` is
-read, and is drivable by hand (`node web/e2e/pixels/stage.mjs --port 4040`
-plus any client that frames those messages) — because the framing, the events
-and the waterfall's legs are the page's contract whether or not a browser can
-carry the body.
+**The pipeline session is walked, over the websocket.** `Pipeline.svelte`
+opens its conversation with one `WebSocket` on `ws://…/v1/voice/session` —
+the same URL the route publishes, with the socket's scheme (`pipeline.js::ws_url`)
+— writes its framed `HELLO` as the first **binary** message once it opens, and
+reads the engine's SSE blocks back as **text** messages, one block each,
+through the same `sse_parse`. That is what the old streamed `fetch`
+(`ReadableStream` body, `duplex: "half"`) could not do: chromium refused the
+request over plain HTTP (`net::ERR_ALPN_NEGOTIATION_FAILED`) and, over
+TLS+h2 where the POST arrived, never handed the renderer its response until
+the body finished (measured 2026-10-16, chromium 153 and
+google-chrome-stable 140) — so the five facts that need a turn fail by name
+there and now pass here. The stub's own socket answers on the same path
+(`accept_session`), so the walk drives the whole session: `session_is_live`
+(`[data-play=session-state]` says `session live`, the three `[data-lamp]`s
+read `real` off the wire's own `ready.stub`, and
+`[data-play=session-facts]` names the rate declared in `HELLO`),
+`typed_turn_is_a_turn` (`[data-play=clauses]` and the player's chrome caught
+*while the turn is live*, then a card carrying the stub's own answer words),
+`waterfall_keeps_the_unused_legs` (all ten legs in stage order, `t_ttft` a
+real number, `t_audio_first_recv` exactly `—`, one turn and no
+`[data-play=compare]`), `endpoint_fills_the_end_of_turn` (a dropped WAV clip
+paced as `AUDIO` fills `t_end_of_turn_at`/`t_first_partial` while the typed
+turn's card still reads `—`, and the second turn draws `[data-play=compare]`),
+and `cancel_is_a_barge_in` (a `✕ cancel` mid-answer draws `interrupted` on the
+*live* turn and leaves a card marked `interrupted` with the interruption line,
+not a `[data-leg=t_interrupted]`) — beside `pipeline_is_the_third_page`,
+`pipeline_knobs_are_knobs`, `switch_back` and the six `pipeline*` pictures,
+with `no_overflow` at each. The stub is also drivable by hand
+(`node web/e2e/pixels/stage.mjs --port 4040`, then any websocket client that
+frames those messages), because the framing, the events and the waterfall's
+legs are the page's contract, browser or not.
+
+The stub's socket is hand-rolled, and its edges are named rather than papered
+over: the client's masked frames are read and unmasked and `continuation`
+frames are joined, but **ping/pong control frames and every extension or
+subprotocol are not implemented**, and the write side never fragments (one SSE
+block per unmasked text frame). The engine's own failure roads are measured,
+not guessed: a wrong path answers `404` to the upgrade, which a browser shows
+as `error` then `close` with code 1006 and no reason, and a HELLO that is not
+JSON or a rate outside the band gets an in-band `error` event followed by a
+clean close (1000) — the page reads both and says which happened
+(`pipeline.js::close_refusal`).
 
 **What lane 3 still owes**, in the order it lands: layout-fact assertions that
 fail the run (element visible, bounding boxes don't intersect, the machine's

@@ -373,13 +373,13 @@ export const TAVLA_NAMED = [
 	".media .play",
 	".media .more",
 	// kurji's lightbox over the chat (`../kurji/Details.svelte`, dialed by
-	// `MediaBand`): the stage the picture is on, and the glass bar over it. The
-	// bar is named from the lightbox's own root (`>`), because the inspector's
-	// action row shares the class and comes first in DOM order.
+	// `MediaBand`): the stage the picture is on, the `✕` that is the way out of
+	// it, and the inspector beside it. The `✕` is a quiet disc in the stage's own
+	// corner (`Details.svelte`'s `.close`), never a strip: there is no lightbox
+	// bar any more, so the stage is the whole top of the surface.
 	".lightbox",
 	".lightbox .stage",
-	".lightbox > .bar",
-	".lightbox > .bar .close",
+	".lightbox .stage .close",
 	".lightbox .inspector",
 	// the states only a phone shows
 	"main.tavla.list-front",
@@ -1584,9 +1584,9 @@ function ledger_fits(size, m, where, bad, owed) {
  *
  * The facts are the harness's own (`shoot` hands back what it just wrote), so
  * the finding is *measured*, never re-probed: the `+N` badge's own text on the
- * band, the steps the walk took and the record name the bar stopped on (the
- * stage's own reading, never an index), the last arrow's own end, and the name
- * the badge opened. A checkpoint that sent ten pictures and drew no `+N` is
+ * band, the steps the walk took and the record name the lightbox's name field
+ * stopped on (its own reading, never an index), the last arrow's own end, and
+ * the name the badge opened. A checkpoint that sent ten pictures and drew no `+N` is
  * the finding; so is a walk that stops at the fourth.
  *
  * Phone-only, the size the report is about and the one the collage's tiles are
@@ -2310,8 +2310,9 @@ async function drive_chat(page, size, shoot, { base, files, evidence }) {
 	await wait_for(page, LIGHTBOX_LANDED, "the stage's picture to land", 60000)
 	await page.settle(300)
 	// **Walk it to its own end** — press → until the stage stops taking it, and
-	// count the steps: nine is the whole message, and the record the bar names
-	// after each step is the message's own order (`walk_name`, never an index).
+	// count the steps: nine is the whole message, and the record the name field
+	// names after each step is the message's own order (`walk_name`, never an
+	// index).
 	let steps = 0
 	for (; steps < ten.length - 1; steps++) {
 		const on = await page.eval(
@@ -3342,16 +3343,16 @@ const LIGHTBOX_LANDED = `(() => {
 	return !!im && im.complete && im.naturalWidth > 0
 })()`
 
-/** The bar's name input, as the walk's own proof: it holds the record's own
- *  name, filled when the stage lands (`Details.svelte`). */
+/** The inspector's name input, as the walk's own proof: it holds the record's
+ *  own name, filled when the record is ours (`Inspector.svelte`). */
 const walk_name = (name) =>
-	`document.querySelector(".lightbox .bar .name")?.value === ${JSON.stringify(name)}`
+	`document.querySelector(".lightbox .inspector .name")?.value === ${JSON.stringify(name)}`
 
-/** The walk's two ends and the name on the bar, as numbers. */
+/** The walk's two ends and the name in the inspector, as one record. */
 const WALK = `(() => {
 	const lb = document.querySelector(".lightbox")
 	return lb && {
-		name: lb.querySelector(".bar .name")?.value ?? null,
+		name: lb.querySelector(".inspector .name")?.value ?? null,
 		prev_disabled: lb.querySelector(".walk.prev")?.disabled ?? null,
 		next_disabled: lb.querySelector(".walk.next")?.disabled ?? null,
 	}
@@ -3410,7 +3411,7 @@ const HIT = `(() => {
 	}
 	const lb = document.querySelector(".lightbox")
 	if (!lb) return null
-	const close = lb.querySelector(":scope > .bar .close")
+	const close = lb.querySelector(".stage .close")
 	const words = lb.querySelector(".inspector .lines dt")
 	const stage = lb.querySelector(".stage")
 	// The frame's black, as a click reads it: the stage's own box, or the
@@ -3665,10 +3666,10 @@ async function drive_media(page, size, shoot, { base, corpus }) {
 	for (const [name, h] of Object.entries(hit ?? {}))
 		console.log(`[tavla] ${hit_line(name, h)}`)
 
-	// 1. the ✕ — the bar's own button, clicked at its own centre
+	// 1. the ✕ — the disc in the stage's corner, clicked at its own centre
 	probes.close = {
 		hit: hit?.close ?? null,
-		...(await closes(() => page.click(".lightbox > .bar .close"), "the ✕ to close it")),
+		...(await closes(() => page.click(".lightbox .stage .close"), "the ✕ to close it")),
 	}
 	await page.settle(300)
 	await shoot("viewer-close", size)
@@ -3706,8 +3707,9 @@ async function drive_media(page, size, shoot, { base, corpus }) {
 	// The lightbox walks **this message's album** when the surface that opened
 	// it handed it one (`list`), and the album is the three-picture message:
 	// three items, so the first `→` has somewhere to go and the third stops.
-	// The record's own name rides the bar, so the walk is read, not assumed —
-	// and the box's whole library (nine records) could never end in three.
+	// The record's own name is in the inspector's field, so the walk is read, not
+	// assumed — and the box's whole library (nine records) could never end in
+	// three.
 	const album = corpus.media.bands.album
 	await page.click_expr(band_el("album", ".collage .tile.top"))
 	await wait_for(page, `!!document.querySelector(".lightbox")`, "the album's lightbox", 60000)
@@ -3761,8 +3763,8 @@ export function write_uploads(dir) {
 	const photo = join(at, "pedalboard.png")
 	writeFileSync(photo, sample_png())
 	// **Ten pictures for one message**: named in the order the message sends
-	// them, because the stage's own bar names the record the walk is *on* and
-	// that name — not an index — is the checkpoint's number.
+	// them, because the lightbox's name field says which record the walk is *on*
+	// and that name — not an index — is the checkpoint's number.
 	const pictures = many_pngs().map((bytes, i) => {
 		const path = join(at, `walk-many-${String(i + 1).padStart(2, "0")}.png`)
 		writeFileSync(path, bytes)

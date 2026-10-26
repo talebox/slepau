@@ -15,6 +15,9 @@ Status:
   eviction, family-canonical codec keys; the extractor registry; X-Accel
   offload, `type=auto`, `202 + Retry-After`, scrub previews, cover art.
 - Deferred on purpose: decode-source selection (§Deliberate non-goals).
+  **Owed:** one progressive JPEG XL artifact to replace the *stage's* rungs
+  (§Owed — the stage's one codestream, 2026-10-26) — kept for later, and worth
+  doing only if the derive/blob count ever starts to hurt.
 - **Swept 2026-09-07.** The phase-by-phase story is git history; later dated
   notes that changed behaviour (pre-warm demand-driven 2026-09-08, the poster
   rungs 2026-09-22 and 2026-09-25) live in the sections they changed.
@@ -227,8 +230,11 @@ in quality*, never above the source. Round up, never down: `max` is a display
 hint, and browsers downscale invisibly.
 
 The poster path names its rungs as `IMAGE_LADDER` — a *subset*
-(`125/500/1000/2000`, no `250`): every rung it can name is a policy pre-warm,
-and the `250` is the attic thumb door's own, built on demand behind its `202`.
+(`125/500/1000/2000/4000`, no `250`): the first four are policy pre-warms, the
+`250` is the attic thumb door's own and the `4000` is the stage's zoom rung,
+both built on demand behind a `202`. `4000` is what `Details.svelte`'s `sizes`
+climbs to once a box is magnified past the `2000` candidate's pixels — without
+it a zoomed view painted the rung fit chose, upscaled (2026-10-26).
 Callers that want the rung *under* their number ask before the planner sees a
 key: the attic's thumb door (`attic::thumb_version`, `?max=`) and the dense
 grid's counted tiles (`poster_q_box`/`poster_rung`, the thumb door's
@@ -828,6 +834,95 @@ The edges: who pushes the bytes, which format the client gets, and what a cold b
   `proxy_cache` is pointless — the files are already local.)
 - **Decode-source selection** — still deferred, deliberately (§Deliberate
   non-goals).
+
+## Owed — the stage's one codestream (2026-10-26, for later)
+
+Not built. Written down because the measurements cost a day and the reasoning
+is not obvious from the code. Nothing here changes the grid: the poster rungs,
+`poster_q`, `prewarm_thumbs` and the whole WebP ladder stay exactly as they
+are.
+
+**The idea.** One derived *lossy progressive* JPEG XL artifact per media, at
+the ladder's top bound (`4000`), whose **prefixes are valid smaller images** —
+the property no WebP artifact has. A 500px box reads the first ~30 % of it, a
+2000px box reads most of it, a zoom escalation reads only the delta, and no
+byte is ever fetched twice. The rung ladder survives as the fallback for every
+client that can't decode JXL, and as the grid's own road forever.
+
+**Measured 2026-10-26** (this box; Firefox 158 and Chromium 156 both decode
+JXL by default, fresh profile, no flags; `cjxl` 0.12). A 4000×2661 photograph:
+
+| encode | bytes | SSIM distortion (lower = better) |
+|---|---|---|
+| JXL `-d 1` | 1 464 824 | 0.0115 |
+| JXL `-d 2` | 875 926 | 0.0169 |
+| WebP q80 (`WEBP_QUALITY`) | 853 988 | 0.0189 |
+| WebP q90 | 1 460 590 | 0.0129 |
+
+- **JXL is not a bandwidth win.** At matched distortion the two codecs are a
+  wash (JXL `-d 1` ≡ WebP q90 to within 0.3 %; at q80's distortion JXL is ~9 %
+  *smaller*). Anyone comparing `-d 1` against q80 and concluding JXL is 1.7×
+  bigger is comparing two different quality points — don't.
+- **The prefix works, and only with `-p`.** Trickling a `-d 1 -p` codestream
+  (1.55 MB) at 64 KiB/250 ms into a 500px box: 8.5 % → a complete soft picture,
+  29.7 % → visually sharp, 76 % → indistinguishable. A plain codestream stays
+  **blank** until 31 % and then shows everything at once. Progressive is
+  mandatory, not a tuning knob. A 1600px box needed 97.5 % — the ramp pays for
+  small boxes, not large ones.
+- **Nothing stops a `<img>` at the prefix.** Same run, tile sharp since 29.7 %:
+  the server wrote 1 545 240/1 545 240 bytes and logged `complete`. The controls
+  prove the server *can* see an abort (removing the element or navigating away
+  → `BrokenPipeError` at 38 %), so the tail is optional **only if we drive the
+  fetch ourselves**. This is the whole reason the feature is not "just point
+  the stage at a JXL".
+- **One fetch, honest zoom.** Resizing the box 500 → 1000px after load: exactly
+  one `GET`, and the same bytes re-render sharper. That is the viewer's real
+  prize (`Details.svelte` currently paints fit-resolution pixels at up to 8×).
+- **Never the grid.** The full codestream is 21× the 500px WebP tile it would
+  replace; a 400-cell screen would pay 400 tails nobody needs. Tiles keep
+  `poster_q`'s small rung.
+
+**What to build, in order.**
+
+1. *First, and independently:* the zoom rung. `web/common/utils/media.js`'s
+   `IMAGE_LADDER` gains `4000`, the stage's `stage_q` (`Media.svelte`) asks
+   `max=4000_2` instead of `2000_2`, and `Details.svelte`'s `sizes` follows
+   `zoom.scale` instead of being the fit box forever. Server-side this needs
+   nothing: `DIM_LADDER` already tops at 4000 and `clamp_render` already caps
+   renders there. This is the fallback road, so it is not wasted work.
+2. *The artifact:* a new output format next to `image/webp` in the family
+   allowlist and `default_version["image"]`, derived by spawning `cjxl -p -d 2`
+   through `db::tool`'s bounded wrapper (a new timeout row beside `THUMBNAIL`;
+   `niced`, stdin-less, killed on deadline — the ffmpeg road, not a new crate).
+   Keyed explicitly (`type=image/jxl&max=4000_2`), **never** by `Accept`
+   negotiation: nginx caches these artifacts, and a cache entry that doesn't
+   vary on `Accept` would hand a JXL to Safari. If `cjxl` is absent — a release
+   box without `libjxl` — the artifact simply never offers itself and the
+   ladder answers as today. Never an error.
+3. *The index:* at derive time, record `{125, 250, 500, 1000, 2000, 4000} →
+   byte length` — the smallest prefix whose decode is sharp at that width,
+   found by decoding prefixes until it is. Sidecar to the artifact (the planner
+   must never need it; only the serving edge does). Seconds, once per media.
+4. *The range road:* the artifact route answers `Range: bytes=0-N` for those
+   indexed prefixes with a `206` — a file read, no re-encode. Note this is also
+   the fix for a known wart: `/artifact` advertises `Accept-Ranges` and parses
+   nothing.
+5. *The client:* probe JXL once (a 1×1 data URI through `new Image()`), cache
+   the answer; capable → ask the codestream for `0-<index[width]>`, decode the
+   prefix from a blob URL, and escalate on zoom (the HTTP cache makes the
+   escalation a delta). Blob URL rather than WebCodecs `ImageDecoder`: the
+   latter exists only in Chromium and would need a second road anyway. Not
+   capable → `srcset`/`sizes`, untouched.
+
+**What it wins, honestly:** for the stage, up to six derives, six blobs and six
+keys per media collapse to one artifact plus one index; `srcset`/`sizes`/DPR
+guessing leaves that path entirely; and a zoom never stalls on a network fetch.
+It does **not** win bytes.
+
+**When not to do it:** if the ladder's artifact count never hurts and the stage
+only ever runs on a LAN, step 1 is the whole user-visible win (honest pixels on
+zoom) and steps 2–5 buy tidiness. Revisit when the ladder grows, or when a thin
+link makes the stage's bytes matter.
 
 ## Deliberate non-goals (adaptations evaluated and rejected)
 

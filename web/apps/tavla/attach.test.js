@@ -4,11 +4,24 @@ import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
 import { compile } from "svelte/compiler"
 
-import { create_tray, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip } from "./lib/attach.js"
+import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip } from "./lib/attach.js"
 import { GUARD, read_clipboard } from "../../common/clipboard.js"
 
-/** Only `name` and `type` are ever read off a file (and `size`, by nothing here). */
-const file = (name, type = "") => ({ name, type })
+/** The real `bytes_to_pretty` — the label's 1024-based half — comes off
+ *  `utils.js` with its own imports stripped (the note-renderer's trick,
+ *  `apps/kurji/ingest.test.js`): the module reaches for the browser at the top
+ *  and a plain `node --test` cannot import it. A chip's label is held against
+ *  the very function `FileChips.svelte` hands it, not a stub of it. */
+const utils_src = readFileSync(new URL("../../common/utils/utils.js", import.meta.url), "utf8")
+	.replace(/^import .*$/gm, "")
+	.replace(/^export \* from .*$/gm, "")
+	.replace(/^export \{[^}]*\} from .*$/gm, "")
+const { bytes_to_pretty } = await import(
+	"data:text/javascript;base64," + Buffer.from(utils_src).toString("base64")
+)
+
+/** What a file carries into the tray from the picker: its name, mime and size. */
+const file = (name, type = "", size) => ({ name, type, size })
 
 const ID = "hobab_dabab_kizuz_bogab"
 
@@ -124,8 +137,19 @@ test("take() hands the landed files over and leaves the ones that failed", async
 	assert.equal(taken.length, 1, "only what landed")
 	assert.equal(get(tray.files$).length, 1, "the failure is the user's to see and clear")
 	// A send's snapshot is the log's own shape: the view's fields and all
-	// (`sync.js` narrows it to `{id, name}` for the wire).
-	assert.deepEqual(Object.keys(taken[0]).sort(), ["id", "image", "key", "name", "state", "url"])
+	// (`sync.js` narrows it to `{id, name}` for the wire). The label's facts
+	// (`type`/`size`/`duration`) ride along, and hurt nothing there.
+	assert.deepEqual(Object.keys(taken[0]).sort(), [
+		"duration",
+		"id",
+		"image",
+		"key",
+		"name",
+		"size",
+		"state",
+		"type",
+		"url",
+	])
 })
 
 test("a POST that failed hands the files back", async () => {
@@ -362,6 +386,9 @@ test("a library record is a ready chip with no upload asked", () => {
 	assert.deepEqual(chip, {
 		key: chip.key,
 		name: "lake.png",
+		type: "image/png",
+		size: undefined,
+		duration: undefined,
 		image: true,
 		state: "ready",
 		id: ID,
@@ -385,12 +412,109 @@ test("a record with no id is not an attachment, and a named one keeps its name",
 	assert.deepEqual(record_chip({ id: ID }, 1), {
 		key: 1,
 		name: ID,
+		type: "",
+		size: undefined,
+		duration: undefined,
 		image: false,
 		state: "ready",
 		id: ID,
 		url: `/kurji/${ID}`,
 	})
 	assert.equal(record_chip({ id: ID, meta: { type: "video/mp4" } }, 2).image, false)
+})
+
+// ── what a chip *says* (`chip_label`: the label, from the record not the name) ──
+
+const MB12 = 1258291 // `bytes_to_pretty`'s "1.2 MB"
+
+test("a box-named record says its kind and one honest fact, not its name", () => {
+	// The owner's screenshot: `tavla_35950695-…_1` in a pill across the row,
+	// the extension cropped off. A chip is a glance, so the label is built from
+	// the facts carried on the chip (`type`/`size`/`duration`) — never parsed
+	// out of the name — and the raw name is the chip's `title`.
+	const box = "tavla_35950695-5923-4d77-995e-13a56fa3f0_1"
+	assert.equal(
+		chip_label({ name: `${box}.wav`, type: "audio/wav", size: MB12, duration: 12 }, bytes_to_pretty),
+		"Voice note · 0:12",
+		"a recording is its length — the one fact worth a glance in a chat"
+	)
+	assert.equal(
+		chip_label({ name: `${box}.pdf`, type: "application/pdf", size: MB12 }, bytes_to_pretty),
+		"PDF · 1.2 MB"
+	)
+	assert.equal(
+		chip_label({ name: `${box}.zip`, type: "application/zip", size: MB12 }, bytes_to_pretty),
+		"1.2 MB · .zip",
+		"an unknown kind is the size and the extension — the part the pill used to crop"
+	)
+	assert.equal(
+		chip_label({ name: `${box}.png`, type: "image/png", size: MB12, image: true }, bytes_to_pretty),
+		"1.2 MB",
+		"a picture is its thumbnail: nothing beside it but how big it is"
+	)
+	// A record that has not answered yet is never an empty chip (the ✕ would
+	// stand alone); a bare uuid is no more a word than a prefixed one, so a
+	// chip with nothing else to say says `file`.
+	assert.equal(chip_label({ name: "35950695-5923-4d77-995e-13a56fa3f0" }, bytes_to_pretty), "file")
+	assert.equal(chip_label({ image: true }, bytes_to_pretty), "Picture")
+	assert.equal(chip_label({}, bytes_to_pretty), "file")
+	// An audio chip with no duration yet (still going up) says its size instead.
+	assert.equal(
+		chip_label({ name: `${box}.webm`, type: "audio/webm", size: MB12 }, bytes_to_pretty),
+		"Voice note · 1.2 MB"
+	)
+})
+
+test("a name a person wrote is the label, clipped around its extension", () => {
+	assert.equal(chip_label({ name: "lake trip.jpg", type: "image/jpeg" }), "lake trip.jpg")
+	assert.equal(chip_label({ name: "pasted.txt", type: "text/plain" }), "pasted.txt")
+	// Longer than a chip's own cap: the middle goes, the extension stays — that
+	// clip is the rule's job, because CSS can only cut the end off and the end
+	// is where the extension is.
+	const long = "the lake trip of that whole afternoon.png"
+	const label = chip_label({ name: long })
+	assert.ok(label.length <= 26, `a chip's label is capped (${label})`)
+	assert.ok(label.endsWith(".png") && label.includes("…"), `the extension survives the clip (${label})`)
+	assert.ok(long.startsWith(label.slice(0, 8)), "and it is still the front of the name")
+	assert.equal(chip_label({ name: "a name with no extension at all and then some" }).endsWith("…"), true)
+})
+
+test("landing a file carries the record's own facts onto the chip", async () => {
+	// The label is only as good as what the chip carries: a picked file knows
+	// its mime, but a voice recording's *length* is the record's answer
+	// (`meta.probe`), so the landing patches the facts the chip draws from.
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("tavla_35950695-5923-4d77-995e-13a56fa3f0_1.wav", "audio/webm", 4096)])
+	const [sending] = get(tray.files$)
+	assert.equal(sending.type, "audio/webm", "the picked file's own guess, before the record answers")
+	assert.equal(sending.size, 4096)
+	door.calls[0][0].land({
+		id: ID,
+		name: "tavla_35950695-5923-4d77-995e-13a56fa3f0_1.wav",
+		meta: { type: "audio/wav", size: MB12, probe: { duration: 12 } },
+	})
+	await going
+	const [ready] = get(tray.files$)
+	assert.equal(ready.type, "audio/wav", "the record is the one answer for what the file is")
+	assert.equal(ready.size, MB12)
+	assert.equal(ready.duration, 12)
+	assert.equal(chip_label(ready, bytes_to_pretty), "Voice note · 0:12")
+})
+
+test("the chip wears that label, and its raw name is the title", () => {
+	// The template is the pin: the label is `chip_label` (a function of the
+	// chip, so Svelte re-runs it when the chip's own fields change), the raw
+	// name is the `title` — where a person's own file name is still read whole
+	// — and the ✕ is the chip's own end, drawn whether or not a link is.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.equal(
+		(src.match(/\{chip_label\(file, bytes_to_pretty\)\}/g) ?? []).length,
+		2,
+		"both roads (linked and plain) wear the label"
+	)
+	assert.ok(!/\{file\.name\}/.test(src), "the raw name is never the chip's text")
+	assert.match(src, /title=\{file\.error \|\| file\.name\}/, "the raw name is the title")
 })
 
 // ── the send guard (`sendable`, read by the Send mark and by `submit`) ──

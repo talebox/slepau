@@ -1,7 +1,12 @@
 <script>
 	/**
-	 * The composer's tray, as chips: a picture shows its thumbnail, anything
-	 * else just its name, and both link to the record kurji serves.
+	 * The composer's tray, as chips: a picture shows its thumbnail, and the chip
+	 * says **what the thing is** — `PDF · 1.2 MB`, `Voice note · 0:12`,
+	 * `1.2 MB · .zip` — with the record's raw name in the `title`
+	 * (`lib/attach.js::chip_label` holds the rule, because a box-named record
+	 * (`tavla_<uuid>_1.png`) is a wall of characters in a pill and not a word).
+	 * A picture links to the record kurji serves, and so does anything else with
+	 * a record.
 	 *
 	 * **The composer's shape, not the transcript's.** A message's files are
 	 * drawn as a band of their own (`MediaBand.svelte`: a picture *is* the
@@ -11,7 +16,7 @@
 	 * off it), and the edit box, where the files stay with the message being
 	 * edited.
 	 *
-	 * A file still going up has no record yet: it is a plain, unlinked name,
+	 * A file still going up has no record yet: it is a plain, unlinked label,
 	 * dimmed like any chip with no record to link to. The spinner is **not** the
 	 * upload — the batch's own card carries that, count and byte lanes
 	 * (`common/comps/Upload.svelte`), and a spinner here would say the upload
@@ -22,15 +27,19 @@
 	 * answered `202` while the box builds it, and an `<img>` sees that as a
 	 * plain failure — the same `error` as "there is no such thumbnail". So the
 	 * chip asks the door *why* (`@utils/derives`): while it builds, the chip is
-	 * a name and a spinner (as one still going up is); a real `204` drops the
+	 * a label and a spinner (as one still going up is); a real `204` drops the
 	 * picture; and only the bytes landing put one back. A chip is never a
 	 * broken image.
 	 */
 	import { ask_derive } from "@utils/derives"
+	import { bytes_to_pretty } from "@utils/utils"
 
+	import { chip_label } from "./lib/attach.js"
 	import { thumb_url } from "./lib/media.js"
 
-	/** `{key?, id, name, url?, image?, state?, error?}` — tray or view shape. */
+	/** `{key?, id, name, type?, size?, duration?, url?, image?, state?, error?}`
+	 *  — tray or view shape; the label is `chip_label(file, bytes_to_pretty)`
+	 *  and the raw `name` is only ever the chip's `title`. */
 	export let files = []
 	/** The composer's tray: each chip can be taken back off. */
 	export let editable = false
@@ -96,10 +105,10 @@
 								on:error={no_picture}
 							/>
 						{/if}
-						<span class="file-name">{file.name}</span>
+						<span class="file-name">{chip_label(file, bytes_to_pretty)}</span>
 					</a>
 				{:else}
-					<span class="file-name">{file.name}</span>
+					<span class="file-name">{chip_label(file, bytes_to_pretty)}</span>
 				{/if}
 				{#if waiting.includes(of(file))}
 					<span class="spinner" />

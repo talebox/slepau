@@ -38,8 +38,16 @@
  * without a middle candidate the browser's only honest pick was the 2000²
  * artifact — 4× the pixels — for every cell on every phone. Media that
  * predate a rung get it on their page's next view.
+ *
+ * 4000 is the **stage's zoom rung** and the one candidate here that is cold:
+ * the poster paths pre-warm nothing near it. It is only ever picked when the
+ * box asks for more than the 2000 candidate has pixels — a wide stage on a
+ * DPR-2 screen, or any zoom (`Details.svelte`'s `sizes` follows the zoom) —
+ * and that is a cold build behind the stage's own `deriving…` /`202 + Retry-After`
+ * road, exactly like the 250 the attic door builds on demand. Without it the
+ * viewer paints the rung fit chose, upscaled, at any magnification.
  */
-export const IMAGE_LADDER = [125, 500, 1000, 2000]
+export const IMAGE_LADDER = [125, 500, 1000, 2000, 4000]
 
 /** Tile width of the storyboard sheets the scrub preview reads. */
 export const SPRITE_TILE = 160

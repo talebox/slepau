@@ -588,21 +588,17 @@ const measure_js = `(() => {
 		}
 	}
 	const bands = [...document.querySelectorAll(".msg")].map(band_of).filter(Boolean)
-	// kurji's lightbox over the chat (Details.svelte): the record's own name on
-	// the bar, the walk's two ends, and the stage's picture — shown is
-	// Media.svelte's own landing latch.
+	// kurji's lightbox over the chat (Details.svelte): the record's own name in
+	// the inspector's first field, the walk's two ends, and the stage's picture
+	// — shown is Media.svelte's own landing latch.
 	const lightbox = document.querySelector(".lightbox")
 	const viewer = lightbox
 		? {
 				box: box(lightbox),
-				name: lightbox.querySelector(".bar .name")?.value ?? null,
+				name: lightbox.querySelector(".inspector .name")?.value ?? null,
 				prev_disabled: lightbox.querySelector(".walk.prev")?.disabled ?? null,
 				next_disabled: lightbox.querySelector(".walk.next")?.disabled ?? null,
 				stage: lightbox.querySelector(".stage") ? box(lightbox.querySelector(".stage")) : null,
-				// The glass bar itself: the lightbox's own direct child, not the
-				// inspector's action row — which is what the plain .lightbox .bar
-				// selector finds first in DOM order.
-				bar: lightbox.querySelector(":scope > .bar") ? box(lightbox.querySelector(":scope > .bar")) : null,
 				pictures: [...lightbox.querySelectorAll(".stage img")].map((im) => ({
 					src: im.getAttribute("src"),
 					currentSrc: im.currentSrc,

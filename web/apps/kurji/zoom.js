@@ -18,8 +18,12 @@
  * and the events; `zoom.test.js` holds these cells.
  */
 
-/** The most the fit may be multiplied by when 1:1 would be a silly ceiling —
- *  a picture smaller than the box, which the fit already enlarges. */
+/** The most the fit may be multiplied by — the ceiling of every zoom, whatever
+ *  the picture's size. It used to be 1:1 wherever the fit shrank the picture,
+ *  on the argument that past native pixels the screen invents detail; the
+ *  owner overruled that, because you zoom in to look at a face, and a video's
+ *  own pixels are worth magnifying. Nothing is lost: `band`'s pan clamp holds
+ *  the picture over the stage at the far end. */
 export const MAX_SCALE = 8
 /** Wheel travel, in pixels, that doubles the scale (a plain wheel) */
 export const WHEEL_PX = 400
@@ -54,18 +58,6 @@ export function fit_scale(box, natural) {
 }
 
 /**
- * The most `scale` may be. The honest ceiling is **1:1** — one picture pixel
- * to one screen pixel — wherever the fit shrinks the picture, since past that
- * the screen is inventing detail; a picture *smaller* than the box is already
- * enlarged by the fit, so 1:1 is below fit and unreachable, and the ceiling
- * is `MAX_SCALE` instead. `zoom.test.js` pins both sides.
- */
-export function ceiling(box, natural, max = MAX_SCALE) {
-	const one = 1 / fit_scale(box, natural)
-	return one > 1 ? Math.min(max, one) : max
-}
-
-/**
  * One axis of the pan clamp. The picture may slide only as far as it still
  * *covers* the stage on that axis; where it is smaller than the stage it is
  * held centred (`0`). That is the stronger reading of the brief's "never
@@ -79,13 +71,13 @@ const band = (offset, drawn, room) => {
 	return offset > slack ? slack : offset < -slack ? -slack : offset
 }
 
-/** **The one place a view is made legal**: scale within [fit, ceiling], pan
+/** **The one place a view is made legal**: scale within [fit, max], pan
  *  within what the stage can still show. */
 export function clamp_view(view, box, natural, max = MAX_SCALE) {
 	// Nothing to look at (no natural pixels) or nothing to look into (no box
 	// yet): the geometry is unknown, and the only honest view is fit
 	if (!natural?.[0] || !natural?.[1] || !box?.width || !box?.height) return { ...FIT }
-	const scale = Math.min(ceiling(box, natural, max), Math.max(1, view?.scale || 1))
+	const scale = Math.min(max, Math.max(1, view?.scale || 1))
 	const k = fit_scale(box, natural)
 	return {
 		scale,
@@ -99,10 +91,10 @@ export function clamp_view(view, box, natural, max = MAX_SCALE) {
  * coordinates), scale the view by `factor` and shift the result by `shift`
  * screen pixels (a pinch's own travel). A point under the anchor keeps it.
  */
-function anchored(here, box, natural, anchor, factor, shift, max) {
-	const scale = Math.min(ceiling(box, natural, max), Math.max(1, here.scale * factor))
+function anchored(here, box, natural, anchor, factor, shift, max = MAX_SCALE) {
+	const scale = Math.min(max, Math.max(1, here.scale * factor))
 	// The factor the clamp actually allowed: anchoring with the asked-for one
-	// would slide the picture under the cursor on the frame the ceiling lands
+	// would slide the picture under the cursor on the frame the cap lands
 	const f = here.scale ? scale / here.scale : 1
 	const dx = anchor.x - (box.x + box.width / 2)
 	const dy = anchor.y - (box.y + box.height / 2)
@@ -176,10 +168,10 @@ export function wheel_view(view, box, natural, e, max) {
  * which case the clamp wins and the picture slides back to where it can be.
  * Coming *out* of a zoom returns to fit exactly, pan and all.
  */
-export function toggle_view(view, box, natural, point, max) {
+export function toggle_view(view, box, natural, point, max = MAX_SCALE) {
 	const here = clamp_view(view, box, natural, max)
 	if (here.scale > 1) return { ...FIT }
-	return zoom_at(here, box, natural, point, ceiling(box, natural, max), max)
+	return zoom_at(here, box, natural, point, max, max)
 }
 
 /** Move the picture by `dx`/`dy` screen pixels from `view` */

@@ -2116,6 +2116,14 @@ impl DB {
 		ids: BTreeSet<MediaId>,
 	) -> Vec<LockedAtomic<Media>> {
 		let old = self.by_claim.get(&source).cloned().unwrap_or_default();
+		// **A statement that says what the registry already says writes nothing.**
+		// A referrer re-states its whole set on a clock (chunk's sweep, every
+		// 300 s), so without this an idle box committed a `ClaimsSet` op every
+		// tick, the backup sealed the spine every tick, and the log grew a row
+		// for nothing — the same early return `reconcile_public` makes.
+		if old == ids {
+			return Vec::new();
+		}
 		let removed = self.set_claims_mem(source.clone(), ids.clone());
 		if self.spine.is_some() {
 			let mut claims = Rows::default();

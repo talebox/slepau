@@ -120,6 +120,13 @@ globalThis.__field_editor_pending = []
  * `([reason]) => …`). `undefined` is the ordinary `Ok`.
  */
 globalThis.__field_editor_reject = undefined
+/**
+ * A fake *box* (`open_box` below), when a test wants one: chunk's own write
+ * rules — a birth, a refusal, a fast-forward, a conflict copy — which the
+ * editor's reply cannot tell apart from an ordinary `Ok`. `undefined` is the
+ * plain door every other cell in this file uses.
+ */
+globalThis.__field_editor_box = undefined
 /** The viewer's claims (`@stores/user`), stubbed like the store next to it */
 globalThis.__field_editor_claims = {}
 
@@ -156,6 +163,7 @@ export const db = {
 	// reply (hold_saves) and lands it when it says so (release_save).
 	send_promise(args) {
 		globalThis.__field_editor_sends.push(args)
+		if (globalThis.__field_editor_box) return globalThis.__field_editor_box(args)
 		const refused = globalThis.__field_editor_reject
 		if (refused) return Promise.reject([refused])
 		if (globalThis.__field_editor_hold)
@@ -641,8 +649,13 @@ test("a keystroke after a confirmed save is dirty again", async () => {
 
 	body.type("pack socks\nand a map")
 	const sends = await sends_within(2)
-	assert.equal(sends.length, 2, "the second keystroke is dirty again")
-	assert.equal(JSON.parse(sends[1].value).body, "pack socks\nand a map")
+	const patches = sends.filter((s) => s.resource.endsWith("/patch"))
+	assert.equal(
+		patches.length,
+		2,
+		"the second keystroke is dirty again (the version the first save made has no name here — the fake box pushes no echo — so the editor asks for it, and that read is not a save)",
+	)
+	assert.equal(JSON.parse(patches[1].value).body, "pack socks\nand a map")
 
 	component.$destroy()
 })
@@ -980,6 +993,163 @@ test("a create's answer that is not the seed still reaches the base branch", asy
 	)
 	assert.equal(JSON.parse(sends[0].value).body, "the writer's words")
 
+	component.$destroy()
+})
+
+// ── the version a save made, and a box that will not wait for it ──────────
+/**
+ * **A box that keeps chunk's own write rules** (`slepau/chunk/src/socket.rs`'s
+ * `write_journaled`, `dbchunk::Patch::apply`, `DB::fast_forward_with`), for the
+ * two cells below: id unknown + no base → a birth; id known + no base →
+ * refused; base matches → apply; **base stale → a conflict copy, the note
+ * untouched** — answered with an ordinary `Ok`, so the client cannot tell that
+ * write from an edit that landed.
+ *
+ * `echo: false` is the harsher shape of the same fact: the version a save made
+ * is only ever *pushed* to the client (the box's view echo), so a client that
+ * needs it can wait forever. The read (`chunks/<id>`) is the door that always
+ * answers — and, like the real store, it puts the same view down the
+ * subscription the editor is on (`SocketDB.on_message` sets a resource's value
+ * on any non-`Err` message).
+ */
+const open_box = ({ echo = true } = {}) => {
+	const box = { notes: new Map(), conflicts: [], seq: 0, echo }
+	const view_of = () => {
+		const n = box.notes.get(ID)
+		if (!n) return undefined
+		return {
+			id: ID,
+			modified: 7,
+			props: { title: n.title, parents: [...n.parents] },
+			// A view's body is the region *with* the frame's terminator
+			// (`pages/fields.js`'s `fields_of` takes it off)
+			body: n.body ? `${n.body}\n` : "",
+			value_hash: n.hash,
+			owner: "john",
+		}
+	}
+	const push = () => {
+		const v = view_of()
+		if (!v) return
+		globalThis.__field_editor_views.set(`chunks/${ID}`, v)
+		for (const run of globalThis.__field_editor_subs.get(`chunks/${ID}`) ?? []) run(v)
+	}
+	/** What the create's write left: the note, and its view on its way */
+	box.note = (fields) => {
+		box.notes.set(ID, { ...fields, hash: `h${++box.seq}` })
+		push()
+	}
+	box.current = () => box.notes.get(ID)
+	box.mute = () => globalThis.__field_editor_views.delete(`chunks/${ID}`)
+	globalThis.__field_editor_box = ({ resource, value }) => {
+		if (resource === `chunks/${ID}`) {
+			const v = view_of()
+			if (!v) return Promise.reject(["NotFound"])
+			setTimeout(push, 0)
+			return Promise.resolve([v])
+		}
+		const patch = JSON.parse(value)
+		const n = box.notes.get(ID)
+		if (!n) {
+			if (patch.base) return Promise.reject(["NotFound"])
+			box.notes.set(ID, {
+				title: patch.title,
+				body: patch.body ?? "",
+				parents: patch.parents ?? [],
+				hash: `h${++box.seq}`,
+			})
+		} else if (!patch.base) {
+			return Promise.reject([
+				`${ID} is already here, so an edit needs the base it was made ` +
+					`against. Nothing was changed.`,
+			])
+		} else if (patch.base !== n.hash) {
+			box.conflicts.push({ base: patch.base, was: n.hash, value: patch })
+			return Promise.resolve([{ outcome: "Conflict", id: ID }])
+		} else {
+			n.title = patch.title ?? n.title
+			n.body = patch.body ?? n.body
+			n.parents = patch.parents ?? n.parents
+			n.hash = `h${++box.seq}`
+		}
+		if (box.echo) setTimeout(push, 0)
+		return Promise.resolve([{ outcome: "Applied", id: ID }])
+	}
+	return box
+}
+
+test("a save's version is asked for before the next patch goes out", async (t) => {
+	// **The owner's report** (2026-10-26): a fresh note, a title typed, then one
+	// more character — and *"1 conflict copy landed, nothing merged"*
+	// (`store.js`'s `views/conflicts` watcher). The base a patch carries is only
+	// ever a view's `value_hash`, and a save's own reply names no version: so
+	// while the version the last save made still has no name here, the next
+	// patch goes out on the version that save replaced — and `fast_forward_with`
+	// finds a stale base with a different value, keeps the note and puts the
+	// words in a copy beside it. This box never pushes the echo at all.
+	const box = open_box({ echo: false })
+	t.after(() => (globalThis.__field_editor_box = undefined))
+	globalThis.__field_editor_sends = []
+	// The create landed and its view reached the editor: the base is the note.
+	box.note({ title: "New Chunk", body: "", parents: [] })
+	const { component, control } = mount({ id: ID, seed: seed() })
+	const title = control("input")
+
+	title.type("Chark")
+	await sends_within(1)
+	await settle()
+	assert.equal(
+		box.current().title,
+		"Chark",
+		"the first save is an edit of the version the view named",
+	)
+
+	title.type("Chark ")
+	const sends = await sends_within(4)
+	await settle()
+	assert.deepEqual(box.conflicts, [], "the second save is an edit, not a conflict copy")
+	assert.equal(box.current().title, "Chark ", "the note holds the writer's words")
+	assert.ok(
+		sends.some((s) => s.resource === `chunks/${ID}`),
+		"the editor asked the box which version the note is",
+	)
+	component.$destroy()
+})
+
+test("a save with no base yet waits for the box's version and sends", async (t) => {
+	// The other half of the same rule, and the one a create makes: the writer
+	// types while the create's view is still on its way, so the save names no
+	// base — and the box refuses it, because an edit that names no version is an
+	// overwrite. The one re-read that follows adopts the version the box names
+	// **when it still holds what it last confirmed** (`saved`, the create's own
+	// fields); comparing it with `sent` — the writer's newer words — is what
+	// made the editor refuse its own keystroke and keep it until another came.
+	const box = open_box()
+	t.after(() => (globalThis.__field_editor_box = undefined))
+	globalThis.__field_editor_sends = []
+	box.note({ title: "New Chunk", body: "", parents: [] })
+	// …and the view has not arrived: this editor opened on the create's seed
+	box.mute()
+	const { component, control } = mount({ id: ID, seed: seed() })
+	const title = control("input")
+
+	title.type("Chark")
+	const sends = await sends_within(3)
+	await settle()
+	assert.equal(box.current().title, "Chark", "the keystroke reached the note")
+	assert.deepEqual(box.conflicts, [], "and it is an edit, not a copy")
+	const patches = sends.filter((s) => s.resource.endsWith("/patch"))
+	assert.equal(patches.length, 2, "the refused patch, then the one with a base")
+	assert.equal(
+		JSON.parse(patches[0].value).base,
+		undefined,
+		"the first names no version: the editor has not been told one",
+	)
+	assert.match(
+		JSON.parse(patches[1].value).base,
+		/^h\d+$/,
+		"the second names the version the box gave it",
+	)
 	component.$destroy()
 })
 

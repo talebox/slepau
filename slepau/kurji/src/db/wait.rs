@@ -31,8 +31,10 @@ pub enum Wait {
 	/// A viewer of one picture: hold the connection for a build predicted
 	/// under [`plan::LONG_BUILD_SECS`]; a longer one is queued and answered
 	/// `202 + Retry-After` instead of holding toward the route's 600 s
-	/// timeout. The *stage's* own looks — the bare default, a video stage's
-	/// `1000_2` — are these ([`media_wait`]).
+	/// timeout. [`HOLD`] bounds the hold itself, so a prediction that was
+	/// wrong answers the same way instead of meeting the proxy's `504`. The
+	/// *stage's* own looks — the bare default, a video stage's `1000_2` — are
+	/// these ([`media_wait`]).
 	Viewer,
 	/// A cell in a dense grid: hold nothing. One cell is one of hundreds on
 	/// the same six connections, so every cold ask is queued at a viewer's
@@ -115,6 +117,14 @@ pub enum Unbuilt {
 	Failed(DbError),
 }
 
+/// How long a *held* connection may actually hold, whatever the planner
+/// predicted. The proxy in front gives up at 300 s (`scripts/nginx.nu`'s
+/// `proxy_read_timeout`; the route's own ceiling is 600 s), so a door that
+/// waits past it answers nobody: the client sees nginx's `504` instead of the
+/// door's honest `202 + Retry-After`. Ten seconds under, which is room to
+/// write that answer.
+pub const HOLD: std::time::Duration = std::time::Duration::from_secs(290);
+
 /// Queue this build and wait for it — or, when the planner predicts past
 /// the door's patience, queue it and say roughly when to come back.
 ///
@@ -144,10 +154,16 @@ pub async fn build_or_come_back(
 	if task_tx.send(task).await.is_err() {
 		return Err(Unbuilt::NoService);
 	}
-	match receiver.await {
-		Ok(Ok(())) => Ok(Waited::Built),
-		Ok(Err(DbError::NotFound)) => Err(Unbuilt::Deleted),
-		Ok(Err(e)) => Err(Unbuilt::Failed(e)),
-		Err(_) => Err(Unbuilt::NoService),
+	match tokio::time::timeout(HOLD, receiver).await {
+		Ok(Ok(Ok(()))) => Ok(Waited::Built),
+		Ok(Ok(Err(DbError::NotFound))) => Err(Unbuilt::Deleted),
+		Ok(Ok(Err(e))) => Err(Unbuilt::Failed(e)),
+		// The far end went away: a box on its way down, not a door that should
+		// wait for ever.
+		Ok(Err(_)) => Err(Unbuilt::NoService),
+		// The build outlasted the door's patience: answer "come back" while the
+		// task keeps running, so the retry lands on a build already in flight
+		// rather than on the proxy's `504`.
+		Err(_) => Ok(Waited::ComeBack(eta)),
 	}
 }

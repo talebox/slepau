@@ -202,11 +202,14 @@ berths it while it is up; `docs/ui/plan.md` owns its scoping and keys.
 The other is **kurji's lightbox**, and it is the case the berth was built for
 — a viewer is where renames and shares land, so its gear must stay on screen.
 On a desk it names the **top-right, 100px in from the corner** (the owner's
-ruling, 2026-09-28): the bar is a full-width strip whose only other occupant is
-the `✕`, and the gear is a half-disc down from the top border, beside the
-surface it is reporting on. On a phone that bar has a thumb's worth of room and
-a sheet riding under it, so the lightbox keeps the house default — the bottom
-border, centred (`Details.svelte`'s `berth`).
+ruling, 2026-09-28): the stage keeps one control in its own corner — the `✕`
+you have to hit — so the gear stands on the inspector's black column beside the
+picture instead, a half-disc down from the top border, and the column's first
+line clears it. No band is reserved for either: the `✕` is a bare disc over the
+picture's corner, so the picture still grows into the top of the screen. On a
+phone the `✕` rides with the picture at the top and a sheet comes up from the
+bottom, so the lightbox keeps the house default — the bottom border, centred
+(`Details.svelte`'s `berth`).
 
 ## Home is the machine unfolded
 

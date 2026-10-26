@@ -7,8 +7,10 @@
 	`wav`/`flac`/`pcm` body that lands in one piece, and a stage `sse` stream
 	whose 80 ms frames are scheduled into an `AudioContext` the moment they
 	land, so the speech plays while later frames are still in flight. This is
-	that, once — and both islands now call it (`kurji/Attic.svelte`'s
-	`<audio>` is dead code and is not a caller).
+	that, once — and the islands call it (`apps/play/*`, `apps/tavla/MediaBand`,
+	`apps/kurji/Media`). `kurji/Attic.svelte` still draws a bare `<audio>` of its
+	own on a routed screen; it is not a live-stream caller of `push`, and it is
+	not this file's to remove.
 
 	**The API, whole.**
 
@@ -154,8 +156,19 @@
 		const node = ctx.createBufferSource();
 		node.buffer = buf;
 		node.connect(ctx.destination);
-		node.start(Math.max(at, ctx.currentTime));
-		at += buf.duration;
+		// **The start the frame got is what the next one queues behind.** The
+		// pointer is seeded from the clock when the context opens and only ever
+		// advances by a frame's own duration — but the clock keeps running
+		// through the quiet between turns, so by the second turn of a
+		// conversation `at` is well behind `currentTime`. Clamping without
+		// writing back starts *every* frame at "now": an 80 ms frame arriving
+		// every ~30 ms piles three copies of the same speech on top of each
+		// other, which is heard as the answer doubled. Written back, the
+		// pointer heals on the first frame of the turn and the frames queue
+		// end-to-end as they do while a context is young.
+		const when = Math.max(at, ctx.currentTime);
+		node.start(when);
+		at = when + buf.duration;
 		landed += floats.length * 2;
 	}
 
@@ -288,12 +301,55 @@
 		border-left: 0.2em solid currentColor;
 		border-right: 0.2em solid currentColor;
 	}
+	/* **The bar is ours, not the browser's.** A range input's own chrome is a
+	   grey puck on a line you cannot see, which is what it looks like the moment
+	   a dark island (tavla's band) inherits it — so the track and the thumb are
+	   drawn here, in the element's own ink: a hairline, and a small round thumb.
+	   Both engines need their own pseudo-elements; `appearance: none` on the
+	   input is what lets them be styled at all. */
 	.strip {
 		flex: 1 1 auto;
 		min-width: 0;
 		width: auto;
 		display: block;
-		accent-color: var(--links, #2b6);
+		height: 0.9em;
+		margin: 0;
+		appearance: none;
+		-webkit-appearance: none;
+		background: transparent;
+		cursor: pointer;
+	}
+	.strip::-moz-range-track {
+		height: 2px;
+		border-radius: 1px;
+		background: var(--line, var(--border, #6b7c8c));
+	}
+	.strip::-moz-range-thumb {
+		width: 0.7em;
+		height: 0.7em;
+		border: none;
+		border-radius: 50%;
+		background: currentColor;
+	}
+	.strip::-webkit-slider-runnable-track {
+		height: 2px;
+		border-radius: 1px;
+		background: var(--line, var(--border, #6b7c8c));
+	}
+	.strip::-webkit-slider-thumb {
+		-webkit-appearance: none;
+		appearance: none;
+		width: 0.7em;
+		height: 0.7em;
+		/* centred on the 2px track: (2px − 0.7em) / 2 */
+		margin-top: -0.35em;
+		border: none;
+		border-radius: 50%;
+		background: currentColor;
+	}
+	.strip:disabled {
+		cursor: default;
+		opacity: 0.45;
 	}
 	.clock {
 		flex: 0 0 auto;

@@ -54,6 +54,7 @@
 		streams_for,
 		wrap_wav,
 	} from "./speech.js";
+	import { navigate } from "routing";
 	import Answer from "./Answer.svelte";
 	import Composer from "./Composer.svelte";
 	import Voices from "./Voices.svelte";
@@ -61,12 +62,23 @@
 	import Advanced from "./Advanced.svelte";
 	import Music from "./Music.svelte";
 	import Pipeline from "./Pipeline.svelte";
+	import { ROOM_VOICE, section_of, section_path } from "./room.js";
 
 	/** The room's three pages: the speech page it has always been, the song
 	 *  page beside it, and the voice-session page that keeps one connection
-	 *  open. Speech is the default; the header's switch is the only way between
-	 *  them, and the choice is not in the URL. */
-	let mode = "speech";
+	 *  open. **The path says which** (the owner, 2026-10-16: *give each section
+	 *  speech|music|pipeline a path so a reload doesn't take me off the
+	 *  section*): `Index.svelte` routes `audio/:?section` and hands this its own
+	 *  param, so the switch navigates and the page follows the URL — a reload, a
+	 *  link and the back button all land where they say. */
+	export let section = "";
+	let mode = section_of(section);
+	$: mode = section_of(section);
+	/** The switch: a navigation, never an assignment — one writer, the URL. */
+	const go = (next) => {
+		if (next === mode) return;
+		navigate(section_path(next));
+	};
 	/** What the voice-session page says it is — a live session, or none —
 	 *  bound up so the bar carries it (`Pipeline.svelte` sets it). */
 	let pipeline_note = "";
@@ -75,7 +87,7 @@
 	/** The origin's own name for what the room says first, and the voice it
 	 *  says it in: a roster id the stage answers from its cached codes. */
 	let text = "Hi, this is Lyra running on Tarak. How can I help you today?";
-	let voice = "jade";
+	let voice = ROOM_VOICE;
 	/** The active server filter: the search box's `q` and the facet chips. */
 	let pick = {};
 	let roster_from = "";
@@ -430,7 +442,7 @@
 				aria-selected={mode === "speech"}
 				class:on={mode === "speech"}
 				title="text out loud — the speech page"
-				on:click={() => (mode = "speech")}>Speech</button
+				on:click={() => go("speech")}>Speech</button
 			>
 			<button
 				role="tab"
@@ -438,7 +450,7 @@
 				aria-selected={mode === "music"}
 				class:on={mode === "music"}
 				title="a song — the music page"
-				on:click={() => (mode = "music")}>Music</button
+				on:click={() => go("music")}>Music</button
 			>
 			<button
 				role="tab"
@@ -446,7 +458,7 @@
 				aria-selected={mode === "pipeline"}
 				class:on={mode === "pipeline"}
 				title="a conversation — the voice-session page"
-				on:click={() => (mode = "pipeline")}>Pipeline</button
+				on:click={() => go("pipeline")}>Pipeline</button
 			>
 		</div>
 		<div class="tail">

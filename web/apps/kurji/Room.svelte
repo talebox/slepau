@@ -1968,6 +1968,20 @@
 		font-size: 2.2em;
 		background: hsl(var(--kh, 220) 30% 45% / 0.25);
 	}
+	/* …but a picture that has **landed** is the cell, so the ground goes.
+	   A photo or a video frame covers the cell (`Media`'s `cover`), which is
+	   why this was never noticed: the tile below only showed through a
+	   picture with a hole in it — a chart or a logo on a transparent ground,
+	   where the kind's glyph read as a default icon stuck *inside* the
+	   picture rather than as the placeholder it is. `img.shown` is the
+	   latch both roads already keep (`Media`'s grid `<img>`, `Thumb`'s
+	   `.look`), so nothing new has to be told to the cell. `:global`
+	   because the selector has to reach *through* `:has()` into another
+	   component's element — Svelte hashes every compound it can see, and
+	   a hashed `img.shown` would never match `Media`'s. */
+	:global(.element:has(img.shown) .own) {
+		visibility: hidden;
+	}
 	/* the extension in the glyph's slot — a word, so it speaks quieter */
 	.own-ext {
 		font-size: 1em;

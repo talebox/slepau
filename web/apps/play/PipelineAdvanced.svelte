@@ -9,11 +9,12 @@
 	 * whether the page announces that its speaker is not silent (`SPEAKING`,
 	 * which is what makes a speech start a barge-in).
 	 *
-	 * The one rule the page enforces here is `close`: `commit` is push-to-talk
-	 * — the button, or the end of a clip — and `endpoint` lets the detector
-	 * close the turn after `silence_ms` of silence *in the stream*. Only the
-	 * second road fills `t_end_of_turn_at`, which is why the waterfall shows
-	 * one as a number and the other as `—`.
+	 * The one rule the page enforces here is `close`: `endpoint` lets the
+	 * detector close the turn after `silence_ms` of silence *in the stream* —
+	 * the listen loop's own mode, since one press of `● record` then keeps
+	 * opening turns — and `commit` is push-to-talk: the button, or the end of a
+	 * clip. Only the first road fills `t_end_of_turn_at`, which is why the
+	 * waterfall shows one as a number and the other as `—`.
 	 */
 	import { DEFAULT_SILENCE_MS, DEFAULT_SYSTEM_MODE, FRAME_MS_CHOICES, RATES } from "./pipeline.js";
 
@@ -24,7 +25,7 @@
 	export let instructions = "";
 	export let rate = "24000";
 	export let frame_ms = "80";
-	export let close = "commit";
+	export let close = "endpoint";
 	export let announce = true;
 	/** The roster ids the box answered (`GET /v1/audio/voices`), for the
 	 *  picker's list; the field still takes any id. */
@@ -155,11 +156,14 @@
 		</p>
 		<p class="quiet">
 			<b>SPEAKING</b> — one byte, sent while the page believes its speaker is
-			not silent. On the session's side that is what makes a speech start a
-			<b>barge-in</b> rather than a fresh turn. The signed-in client is
-			half-duplex (one turn at a time), so this page's own barge-in is the
-			<code>✕ cancel</code> button: the engine answers <code>interrupted</code>
-			and still closes the turn with <code>turn.done</code>.
+			not silent. The wire's contract is that a speech start is then a
+			<b>barge-in</b>; measured on this box (2026-10-17) the half-duplex
+			session hears nothing between its own <code>transcript.final</code> and
+			the next <code>TURN</code>, so no <code>interrupted</code> comes and
+			<code>CANCEL</code> cuts nothing. <b>There is no barge-in.</b> The page
+			tried cutting the answer on its own microphone's peak and the gate
+			false-positived on a room, so it is off: an answer plays to its end and
+			the <code>✕ cancel</code> button is the way to talk over it.
 		</p>
 	</details>
 </section>

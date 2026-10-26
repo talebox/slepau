@@ -1,14 +1,18 @@
 <!--
 	The inspector: the lightbox's panel — a black column beside the stage
 	past 900px, a translucent sheet that rides up over the picture on a
-	phone. One labelled column, so no string outshouts the picture: when,
-	and where the bytes sit; the librarian's caption, then your words and a
-	way to add one; what else it read or heard; who uses it; the measured
-	facts; the workbench (id, builds, transform) whispering at the tail —
-	and the three ways out last.
+	phone. One labelled column, so no string outshouts the picture: its
+	name, renameable where you read it; when, and where the bytes sit; the
+	librarian's caption, then your words and a way to add one; what else it
+	read or heard; who uses it; the measured facts; the workbench (id,
+	builds, transform) whispering at the tail — and the three ways out
+	last.
 
-	Nothing here asks for anything by default: every field is a word you
-	tap first. Text that may be any length is a Clamped, never a wall.
+	Almost nothing here asks for anything by default: the date, your words
+	and the transform are a word you tap first. The name is the exception —
+	an input always open, because a rename is the one thing you came in here
+	to fix (it used to be typed in a bar over the stage, and that bar is
+gone). Text that may be any length is a Clamped, never a wall.
 
 	It shows one whole item — the view, the librarian's word, the spots,
 	who uses it — gathered by Details (`viewer.js`) and handed in as
@@ -73,6 +77,23 @@
 	$: used_by = item.used_by
 	$: ready = media?.id === id
 	const me = user_claims.user
+	// The name, the first field and the one always open. The input isn't
+	// bound: while you type, it is the truth — the debounced patch's own
+	// reply would otherwise snap the text back mid-word — so it's set by
+	// hand when the record changes under an unfocused input. It turns in
+	// step with the stage (`ready`, `stale`), never ahead of the picture.
+	let name_input
+	$: if (media && media.id === id && name_input && document.activeElement !== name_input)
+		name_input.value = media.name ?? ""
+	function on_name(e) {
+		// Not while a walk's new view is in flight — `media` is still the
+		// held previous item, and a rename would land on it
+		if (media?.id !== id) return
+		const name = e.target.value
+		debounce(() => actions.media.patch({ id, name }), 200, id)
+	}
+	/** It is always open, so leaving it is a blur, not a closed state */
+	const leave_name = () => name_input?.blur()
 	/** A field you opened takes the caret */
 	const focus = (el) => el.focus()
 	/** Escape leaves a field, and only the field — the lightbox stays */
@@ -244,6 +265,17 @@
 <aside class="inspector">
 	<div class="facts" class:stale in:fade={{ duration: 320 }}>
 		<dl class="lines">
+			<dt>Name</dt>
+			<dd class="field">
+				<input
+					class="name"
+					placeholder="A name"
+					title="Rename"
+					bind:this={name_input}
+					on:input={on_name}
+					on:keydown={esc(leave_name)}
+				/>
+			</dd>
 			<dt
 				>When{#if guessed}<span
 						class="q"
@@ -509,13 +541,15 @@
 		opacity: 0;
 		pointer-events: none;
 	}
-	/* Beside the stage: a black column that scrolls on its own, its first
-	   lines under the bar's blur */
+	/* Beside the stage: a black column that scrolls on its own. Its first line
+	   clears the machine's berth, which stands on this column's top border
+	   (a half-disc 40px down, `Details.svelte`'s `berth`) — the one thing on
+	   this screen the layout makes room for. */
 	@media (min-width: 900px) {
 		.inspector {
 			min-height: 0;
 			overflow-y: auto;
-			padding: calc(var(--bar-h, 52px) + 10px) 18px 28px 20px;
+			padding: 48px 18px 28px 20px;
 			background: #000;
 		}
 	}

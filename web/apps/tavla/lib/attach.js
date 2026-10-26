@@ -33,6 +33,8 @@
 import { get, writable } from "svelte/store"
 
 import { PASTED, decide, refine } from "../../../common/clipboard.js"
+import { duration_pretty } from "../../../common/utils/media.js"
+import { label_of } from "../../kurji/file_icons.js"
 import { media_url } from "./media.js"
 
 /**
@@ -60,16 +62,94 @@ export const pasted_file = (words) =>
 	new File([words], PASTED.name, { type: PASTED.type })
 
 /**
+ * **The box's own record names are not words.** A picture a tool drew is
+ * `tavla_<uuid>_1.png` (`slepau/tavla/src/tools/gen_image.rs`), and a
+ * recording the box named is no better: as a chip label that is a wall of
+ * characters in a pill, and the row crops off the one part that still says
+ * what the file is — its extension. A uuid, bare or prefixed, is no more a
+ * person's word.
+ */
+const GENERATED = [
+	/^tavla_/i,
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/i,
+	/^[0-9a-f]{16,}(\.\w+)?$/i,
+]
+
+const generated = (name) => GENERATED.some((re) => re.test(`${name ?? ""}`.trim()))
+
+/** A chip's label, at most this many characters: a name longer than this is
+ *  clipped **around its extension** (`the lake trip of that after…png`),
+ *  because the extension is the part that still says what the file is. */
+const LABEL_MAX = 26
+
+const clipped = (name) => {
+	if (name.length <= LABEL_MAX) return name
+	const ext = /\.([a-z0-9]{1,8})$/i.exec(name)
+	const tail = ext ? `.${ext[1]}` : ""
+	return name.slice(0, LABEL_MAX - tail.length - 1).trimEnd() + "…" + tail
+}
+
+/** The kinds a chat has a person's word for, where kurji's tile has room for
+ *  `label_of`'s extension instead. Sound is the one kind whose *length* is the
+ *  fact worth a glance — a voice note is `0:12` before it is a byte count. */
+const KIND = [
+	[/^audio\//, "Voice note"],
+	[/^video\//, "Video"],
+	[/^application\/(x-)?pdf$/, "PDF"],
+]
+
+/**
+ * **What a chip says** — the label a tray chip wears, from what the record
+ * *is* and never from parsing its name.
+ *
+ * A chip is a glance, not a datasheet. The name is the label only when a
+ * person's hand wrote it (clipped around the extension, above); a name the box
+ * minted says nothing a reader can use, so the chip says the kind and the one
+ * honest fact instead:
+ *
+ *   - a picture is its thumbnail, so its label is only the size (`1.2 MB`) —
+ *     never a word beside a picture — or `Picture` before a record answers,
+ *     because a chip is never empty (the ✕ would stand alone);
+ *   - `Voice note · 0:12` (the duration when the record has one, else its
+ *     size), `Video · 1:04`, `PDF · 1.2 MB`;
+ *   - anything else is the size and the extension: `1.2 MB · .zip`.
+ *
+ * The raw name is not lost — it is the chip's `title` (`FileChips.svelte`).
+ *
+ * `bytes` is the caller's formatter (`@utils/utils`'s `bytes_to_pretty`),
+ * handed in so this file stays importable by `node --test` — the shape of a
+ * size is that module's business and is not restated here, exactly as the
+ * message band's `card_of` hands it over (`lib/media_band.js`).
+ */
+export function chip_label(file, bytes = String) {
+	const name = `${file?.name ?? ""}`.trim()
+	if (name && !generated(name)) return clipped(name)
+	const type = `${file?.type ?? ""}`.toLowerCase()
+	const size = file?.size > 0 ? bytes(file.size) : undefined
+	if (type.startsWith("image/") || file?.image) return size ?? "Picture"
+	const length = duration_pretty(file?.duration)
+	const kind = KIND.find(([re]) => re.test(type))?.[1]
+	if (kind) return [kind, length ?? size].filter(Boolean).join(" · ")
+	const word = label_of(type, name)
+	const ext = word && word !== "file" ? `.${word}` : ""
+	return [size, ext].filter(Boolean).join(" · ") || "file"
+}
+
+/**
  * **A library record, already in kurji, as a tray chip.** The attach path's
  * other kind of arrival: the media picker chose a record, so there are no
  * bytes to send and no `sending` state — the chip is `ready` the moment it is
  * held. Its shape is the tray's own (`create_tray`'s chips), and its name is
  * the record's, never invented: a record the box didn't name falls back to
- * its id, the way the box itself labels it.
+ * its id, the way the box itself labels it. The facts the chip's label is
+ * built from ([`chip_label`]) come off the record the picker handed over.
  */
 export const record_chip = (record, key) => ({
 	key,
 	name: record?.name || record?.id || "file",
+	type: record?.meta?.type || "",
+	size: record?.meta?.size,
+	duration: record?.meta?.probe?.duration,
 	image: `${record?.meta?.type ?? ""}`.startsWith("image/"),
 	state: "ready",
 	id: record.id,
@@ -116,7 +196,9 @@ export const sendable = ({ text = "", files = [], uploading = false, wait = fals
 	(String(text).trim() !== "" || files.some((f) => f.state === "ready")) && !uploading && !wait
 
 export function create_tray(upload) {
-	/** The files, oldest first: `{key, name, image, state, id?, url?, error?}`. */
+	/** The files, oldest first: `{key, name, type, size, duration, image, state,
+	 *  id?, url?, error?}` — the facts the chip's label is built from
+	 *  (`chip_label`) ride on the chip, so nothing parses a name to draw one. */
 	const files$ = writable([])
 	let next_key = 1
 
@@ -152,8 +234,12 @@ export function create_tray(upload) {
 			chips.push({
 				key,
 				name: file.name || "file",
-				// A hint for the chip's thumbnail, nothing more: what a file
-				// *is* comes from the box that holds it (`attachments.rs`).
+				// The picked file's own guess at what it is, which the record's
+				// answer replaces when it lands (`settle`): what a file *is*
+				// comes from the box that holds it (`attachments.rs`).
+				type: file.type || "",
+				size: file.size,
+				// A hint for the chip's thumbnail, nothing more.
 				image: `${file.type || ""}`.startsWith("image/"),
 				state: "sending",
 			})
@@ -174,6 +260,12 @@ export function create_tray(upload) {
 				// The file's own name is what the transcript will carry (the
 				// label the message is sent with).
 				name: drop.file.name || record.name || "file",
+				// …and the record is the one answer for what the file *is*, its
+				// size and its length: the chip's label is built from these
+				// (`chip_label`), never from the name.
+				type: record.meta?.type || drop.file.type || "",
+				size: record.meta?.size ?? drop.file.size,
+				duration: record.meta?.probe?.duration,
 			})
 		}
 		return upload(drops, settle).then(() =>

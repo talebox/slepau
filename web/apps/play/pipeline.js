@@ -1,23 +1,23 @@
 /**
  * Pipeline — the voice session's wire, in rules.
  *
- * The audio room's third page dials one more route on the same box,
- * `POST /v1/voice/session` (`pipeline.js`): one connection for a conversation,
- * the body `Transfer-Encoding: chunked` and read incrementally so the first
- * `AUDIO` frame reaches the session while the person is still speaking, and
- * the turn's events back as `text/event-stream` over chunked.
+ * The audio room's third page dials one more route on the same box, the
+ * **websocket** `ws://…/v1/voice/session` (`pipeline.js`): one socket for a
+ * conversation, so the first `AUDIO` frame reaches the session while the
+ * person is still speaking, and the turn's events come back over the same
+ * socket.
  *
  * **The framing is the new part.** Every uplink message is
- * `[kind: u8][len: u32 BE][payload]` inside one HTTP chunk — `HELLO` (0)
- * opens the session, `TURN` (5) opens a turn with the ordered transcript
- * *before* the audio, `TEXT` (6) is a typed turn that skips the ears
- * entirely, `AUDIO` (1) is mono s16le at `HELLO.rate`, `COMMIT` (2) is
- * push-to-talk, `CANCEL` (3) stops the turn and `SPEAKING` (4, one byte) is
- * the client's own speaker flag. The *vocabulary* down is new too — `ready`,
- * `turn.started`, `transcript.partial`/`.final`, `response.text.delta`,
- * `speech.clause`, `audio.delta`, `speech.done`, `response.done`,
- * `interrupted`, `error`, `turn.done` — but the parsing is not: the framing
- * is `speech.js::sse_parse`'s, and so is the base64-to-bytes road
+ * `[kind: u8][len: u32 BE][payload]`, one frame per **binary** websocket
+ * message — `HELLO` (0) opens the session, `TURN` (5) opens a turn with the
+ * ordered transcript *before* the audio, `TEXT` (6) is a typed turn that
+ * skips the ears entirely, `AUDIO` (1) is mono s16le at `HELLO.rate`,
+ * `COMMIT` (2) is push-to-talk, `CANCEL` (3) stops the turn and `SPEAKING`
+ * (4, one byte) is the client's own speaker flag. **The downlink is the same
+ * SSE text**, one block per text message — `"event: ready\ndata: {…}\n\n"`,
+ * then `turn.started`, `response.text.delta`, `speech.clause`,
+ * `audio.delta`… — so the parsing is unchanged: it is
+ * `speech.js::sse_parse`'s, and so is the base64-to-bytes road
  * (`speech.js::from_base64`), the floats the player eats
  * (`speech.js::pcm_floats`), the WAV container and the refusal reader.
  *
@@ -39,14 +39,24 @@
  */
 import { DEFAULT_BASE, SAMPLE_RATE, from_base64, in_band_error, url_of } from "./speech.js"
 
-/** The route's path, and the URL off the same base as the speech route. */
+/** The route's path, and the websocket URL off the same base as the speech
+ *  route: the same host and path, with the socket's scheme — `ws://` for an
+ *  `http:` base, `wss://` for an `https:` one. */
 export const SESSION_PATH = "/v1/voice/session"
-export const session_url = (base = DEFAULT_BASE) => url_of(base, SESSION_PATH)
-
+export const ws_url = (base = DEFAULT_BASE) =>
+	url_of(base, SESSION_PATH).replace(/^http(s?):\/\//i, (_, tls) => (tls ? "wss://" : "ws://"))
 /** The `HELLO` wire version the engine answers with. */
 export const VERSION = 1
-/** The engine's own defaults, as the route publishes them. */
+/** The engine's own defaults, as the route publishes them — and **this page's
+ *  pair is its own**: a conversation opens on `jade` asked to sound `warm,
+ *  intimate`, not on the speech page's roster pick (`room.js::ROOM_VOICE`).
+ *  The session is the page that carries `voice_instructions`, so the two pages
+ *  choose differently on purpose (the owner, 2026-10-17). */
 export const DEFAULT_VOICE = "jade"
+/** What the session asks the voice to sound like while the field is untouched.
+ *  It rides `HELLO.voice_instructions`, and a blank field is *absent* on the
+ *  wire — so clearing it clears it, rather than sending this default back. */
+export const DEFAULT_INSTRUCTIONS = "warm, intimate"
 export const DEFAULT_SILENCE_MS = 500
 export const DEFAULT_MAX_TOKENS = 256
 export const DEFAULT_SYSTEM_MODE = "voice"
@@ -191,6 +201,41 @@ export function voice_frame(ev) {
 	if (type === "error")
 		return { ...(payload && typeof payload === "object" ? payload : {}), type, error: in_band_error(payload ?? ev?.data ?? "") }
 	return payload && typeof payload === "object" ? { ...payload, type } : { type, text: ev?.data ?? "" }
+}
+
+/**
+ * A websocket close as the room's own refusal shape (`refusal_of`'s
+ * `{status, code, message}`) — there is no HTTP status here, so the code the
+ * socket closed with is the whole fact. Measured against `tarak:4040`:
+ * `1000` is the engine closing a session it is done with (its own refusal,
+ * when there was one, arrived as an in-band `error` event first); `1005` is a
+ * close carrying no status; `1006` — no code, no reason — is the abnormal
+ * close of a refused handshake or an engine that is not there (a wrong path
+ * answers `404` to the upgrade, which the renderer sees exactly this way).
+ */
+export function close_refusal(code, reason = "", url = "") {
+	const at = url ? ` · ${url}` : ""
+	const said = String(reason ?? "").trim()
+	const n = Number.isFinite(Number(code)) ? Number(code) : 1005
+	if (n === 1000)
+		return {
+			status: 0,
+			code: "session_closed",
+			message: `the engine closed the session${said ? ` — ${said}` : ""}${at}`,
+		}
+	if (n === 1006)
+		return {
+			status: 0,
+			code: "ws_unreachable",
+			message: `the socket never opened${at} — the handshake was refused, or no engine is there (close 1006)`,
+		}
+	if (n === 1005)
+		return { status: 0, code: "session_closed", message: `the session closed with no status${at}` }
+	return {
+		status: 0,
+		code: "session_closed",
+		message: `the session closed with code ${n}${said ? ` — ${said}` : ""}${at}`,
+	}
 }
 
 /**
@@ -347,6 +392,20 @@ export function mono_of(channels) {
 	const out = new Float32Array(n)
 	for (const c of list) for (let i = 0; i < n; i++) out[i] += c[i] / list.length
 	return out
+}
+
+/** The loudest sample one s16le frame carries, of 32768 — the one number a
+ *  client needs to tell a voice in the room from the room itself. The page
+ *  gates its barge-in and its `no_speech` reopen on it; the engine's own VAD
+ *  is the engine's. */
+export function peak_of(bytes) {
+	const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? [])
+	let peak = 0
+	for (let i = 0; i + 1 < u8.byteLength; i += 2) {
+		const v = Math.abs(((u8[i] | (u8[i + 1] << 8)) << 16) >> 16)
+		if (v > peak) peak = v
+	}
+	return peak
 }
 
 /**

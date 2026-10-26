@@ -18,6 +18,7 @@ import {
 	DEFAULT_VOICE,
 	GAPS,
 	RATES,
+	SESSION_PATH,
 	STAGES,
 	UPLINK,
 	VERSION,
@@ -25,6 +26,7 @@ import {
 	audio_frame,
 	cancel_frame,
 	chunks_of,
+	close_refusal,
 	commit_frame,
 	frame_bytes_of,
 	frame_of,
@@ -36,8 +38,9 @@ import {
 	mono_of,
 	ms_line,
 	pcm_s16,
+	peak_of,
 	ready_facts_of,
-	session_url,
+	ws_url,
 	speaking_frame,
 	stage_lamps,
 	text_body,
@@ -66,9 +69,34 @@ const MIC_DONE = `{"type":"turn.done","turn_id":9,"t_audio_first_recv":33.659504
 const frame = (data) => ({ event: "", data })
 
 test("the route is the speech route's box with the session's path", () => {
-	assert.equal(session_url(), "http://tarak:4040/v1/voice/session")
-	assert.equal(session_url("http://tarak:4040/"), "http://tarak:4040/v1/voice/session")
-	assert.equal(session_url("http://127.0.0.1:8079"), "http://127.0.0.1:8079/v1/voice/session")
+	assert.equal(SESSION_PATH, "/v1/voice/session")
+	assert.equal(ws_url(), "ws://tarak:4040/v1/voice/session")
+	assert.equal(ws_url("http://tarak:4040/"), "ws://tarak:4040/v1/voice/session")
+	assert.equal(ws_url("http://127.0.0.1:8079"), "ws://127.0.0.1:8079/v1/voice/session")
+	// the scheme swap: an `https:` base is a `wss://` socket, never a `ws://`
+	assert.equal(ws_url("https://tarak:4040"), "wss://tarak:4040/v1/voice/session")
+	assert.equal(ws_url("https://tarak:4040/"), "wss://tarak:4040/v1/voice/session")
+})
+
+test("a close is read as what the socket actually said", () => {
+	// the engine's own clean close after an in-band refusal
+	const clean = close_refusal(1000, "", "ws://tarak:4040/v1/voice/session")
+	assert.equal(clean.status, 0)
+	assert.equal(clean.code, "session_closed")
+	assert.match(clean.message, /the engine closed the session · ws:/)
+	// a refused handshake: no code was read at all, so the page names the URL
+	// it dialled and the 1006 the browser reports, never a status it guessed
+	const refused = close_refusal(1006, "", "ws://tarak:4040/v1/voice/session")
+	assert.equal(refused.code, "ws_unreachable")
+	assert.match(refused.message, /handshake was refused/)
+	assert.match(refused.message, /ws:\/\/tarak:4040\/v1\/voice\/session/)
+	// the shapes the room already reads hold: status, code, message
+	for (const r of [clean, refused, close_refusal(1005), close_refusal(4999, "bye")])
+		assert.deepEqual(Object.keys(r), ["status", "code", "message"])
+	assert.match(close_refusal(1005).message, /no status/)
+	assert.match(close_refusal(4999, "bye").message, /code 4999 — bye/)
+	// a reason the engine did send is kept
+	assert.match(close_refusal(1000, "idle").message, /— idle/)
 })
 
 test("the framing is [kind u8][len u32 BE][payload], byte for byte", () => {
@@ -303,6 +331,15 @@ test("floats become s16le, and channels become the one mono stream", () => {
 	assert.deepEqual([...mono], [0.5, 0.5])
 	assert.deepEqual([...mono_of([Float32Array.from([1, 2])])], [1, 2])
 	assert.equal(mono_of([]).length, 0)
+})
+
+test("a frame's peak is the loudest sample it carries, signed or not", () => {
+	const one = pcm_s16(Float32Array.from([0, 0.25, -0.5]))
+	assert.equal(peak_of(one), 16384) // 0.5 * 32768, the negative one
+	assert.equal(peak_of(new Uint8Array(3840)), 0) // silence is a real answer
+	assert.equal(peak_of(new Uint8Array(0)), 0)
+	// the full negative rail is 32768 in magnitude, not -32768
+	assert.equal(peak_of(Uint8Array.from([0x00, 0x80])), 32768)
 })
 
 test("the answer is cut at the clause spans the wire names", () => {

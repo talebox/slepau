@@ -5,13 +5,13 @@
 	the opposite: the matter is the hero, the facts are on demand, and there
 	is exactly one stage.
 
-	So the picture is the room. The stage is black and full-bleed; the bar
-	over its top is glass the picture grows under; ←/→ walks the grid you
-	came from. The inspector (`Inspector.svelte`) is a black column beside
-	it past 900px and, on a phone, a translucent sheet that rides up over the
-	picture from wherever the scroll starts — the stage is sticky, the sheet
-	is what moves. The whole room keeps its own dark palette whatever the
-	page's theme: a viewer is black.
+	So the picture is the room. The stage is black and full-bleed; the way
+	out is one disc in its own corner, over the picture; ←/→ walks the grid
+	you came from. The inspector (`Inspector.svelte`) is a black column
+	beside it past 900px and, on a phone, a translucent sheet that rides up
+	over the picture from wherever the scroll starts — the stage is sticky,
+	the sheet is what moves. The whole room keeps its own dark palette
+	whatever the page's theme: a viewer is black.
 
 	A walk turns the picture and its facts together. The stage holds its
 	old frame until the new one is warm; the inspector holds its old column
@@ -20,8 +20,7 @@
 	are gathered ahead, so the next walk finds its facts on the shelf.
 -->
 <script>
-	import { onMount } from "svelte"
-	import { debounce } from "@utils/timeout"
+	import { onMount, onDestroy } from "svelte"
 	import { kind_of } from "@utils/media"
 	import { fetchE } from "@utils/network"
 	import Takeover from "@comps/Takeover.svelte"
@@ -50,13 +49,14 @@
 	 * a takeover hands the machine a corner of its own, and only the surface
 	 * knows which corner it leaves bare.
 	 *
-	 * On a desk that is the top-right (the owner's ruling, 2026-09-28): the bar
-	 * is a full-width strip with nothing on its right but the `✕`, so the gear
-	 * lives in that strip, 100px in from the corner — on screen, because renames
-	 * and shares land from in here and a save with nothing to show for it is the
-	 * thing the berth exists to avoid. On a phone the bar is the same strip with
-	 * a thumb's worth of room and a sheet riding under it, and the house default
-	 * — the bottom border, centred — is still the corner this screen leaves bare.
+	 * On a desk that is the top-right (the owner's ruling, 2026-09-28), and it
+	 * has to be said in two halves: the stage keeps one control in its own
+	 * corner — the `✕` you have to hit — so the gear does not stand there. It
+	 * stands 100px in from the window's corner, which is the inspector's black
+	 * column beside the picture: a half-disc down from the top border, with the
+	 * column's first line clear of it. On a phone the `✕` rides with the picture
+	 * at the top and the sheet comes up from the bottom, so the house default —
+	 * the bottom border, centred — is still the corner this screen leaves bare.
 	 */
 	const DESK = "(min-width: 900px)"
 	let desk = globalThis.matchMedia?.(DESK).matches ?? false
@@ -199,7 +199,7 @@
 	function on_stage(e) {
 		// A click that follows a gesture is the gesture's own — a pan, a pinch, a
 		// double tap — and never a press on the frame. A click on anything else
-		// (the walk arrows, the bar) is still that control's own: the swallow is
+		// (the walk arrows, the `✕`) is still that control's own: the swallow is
 		// consumed here either way, so a stale one can never eat a real press.
 		if (swallow) {
 			const on_picture = !!e.target.closest?.(".stage-media")
@@ -240,13 +240,15 @@
 	}
 	// A swipe across the stage walks too — the phone has no arrow keys.
 	// Judged at the lift, not while moving: mostly sideways and far enough.
-	// Not from a player's controls or the scrub's bar, whose drags are their
-	// own; and a second finger is a pinch, not a swipe.
+	// Not starting on a control — a player's own buttons, the `✕`, the walk
+	// arrows — because a finger that lands on one of those is pressing it, and
+	// a press must not also walk the page out from under itself; and a second
+	// finger is a pinch, not a swipe.
 	let touch
 	function on_touch_start(e) {
 		const t = e.touches[0]
 		touch =
-			e.touches.length === 1 && !e.target.closest("video, audio, .bar")
+			e.touches.length === 1 && !e.target.closest("video, audio, button")
 				? { x: t.clientX, y: t.clientY }
 				: undefined
 	}
@@ -297,6 +299,35 @@
 		zoom.scale === 1 && zoom.x === 0 && zoom.y === 0
 			? undefined
 			: `transform: translate(${r3(zoom.x)}px, ${r3(zoom.y)}px) scale(${r3(zoom.scale)})`
+	/** The stage's box, in the `sizes` language: the layout's own width (the
+	 *  inspector takes 340px past 900px) **times a rung**, and the browser
+	 *  derives its source from that number × the screen's density.
+	 *
+	 *  **`ask_scale` is a high-water mark, not the live zoom — and that is the
+	 *  whole trick.** `sizes` is not a hint the browser can take or leave: a
+	 *  change to it re-selects the source, and re-selecting re-*decodes* the
+	 *  picture even when the bytes are cached. Driving it off `zoom.scale`
+	 *  directly meant a rewrite on every integer crossing, an ask that fell
+	 *  back to a smaller rung as you zoomed *out* (fetch + decode again for
+	 *  pixels already on screen), and a stall in the middle of a pinch. So:
+	 *  it only ever climbs, and only once the gesture has settled. Zooming out
+	 *  changes nothing at all; `IMAGE_LADDER`'s 4000 is the top of the climb. */
+	let ask_scale = 1
+	let ask_timer
+	const ask = (scale) => {
+		const want = Math.ceil(scale)
+		if (want <= ask_scale) return
+		clearTimeout(ask_timer)
+		ask_timer = setTimeout(() => (ask_scale = want), 250)
+	}
+	onDestroy(() => clearTimeout(ask_timer))
+	$: ask(zoom.scale)
+	// A new picture starts the climb again: the last one's high-water mark is
+	// its own, and carrying it over would ask the 4000 rung for a fresh, cold
+	// record every time you walk away from a zoomed one
+	let ask_for = null
+	$: if (landed_id !== ask_for) (ask_for = landed_id), (ask_scale = 1)
+	$: sizes_attr = `(min-width: 900px) calc((100vw - 340px) * ${ask_scale}), calc(100vw * ${ask_scale})`
 
 	// **The pointers on the surface, and the two gestures they make.** One
 	// pointer pans (`drag` remembers where it was let in and in which view),
@@ -491,34 +522,16 @@
 			removeEventListener("gestureend", end)
 		}
 	})
-
-	// The name is typed in place. The input isn't bound: while you type, it
-	// is the truth — the debounced patch's own reply would otherwise snap the
-	// text back mid-word — so it's set by hand when the record changes under
-	// an unfocused input.
-	// It turns when the stage does — the view is in a beat before the frame
-	// is warm, and the name shouldn't lead the picture.
-	let name_input
-	$: if (media && media.id === landed_id && name_input && document.activeElement !== name_input)
-		name_input.value = media.name ?? ""
-	function on_name(e) {
-		// Not while a walk's new view is in flight — `media` is still the
-		// held previous item, and a rename would land on it
-		if (media?.id !== _id) return
-		const name = e.target.value
-		debounce(() => actions.media.patch({ id: _id, name }), 200, _id)
-	}
 </script>
 
 <svelte:window on:keydown={on_key} />
 
 {#if media}
 	<!-- This is the screen while it is up, so the machine takes a berth
-	     (docs/ui/chrome.md) — the bar is a name you type in and a close
-	     button you have to hit, and neither can share a corner with a gear.
-	     It stays on screen there: renames and shares land from in here, and a
-	     save with nothing to show for it is the thing the berth exists to
-	     avoid. Where it stands is `berth`, above. -->
+	     (docs/ui/chrome.md) — a close you have to hit can't share a corner with
+	     a gear. It stays on screen there: names are typed in the inspector,
+	     shares land from in here, and a save with nothing to show for it is the
+	     thing the berth exists to avoid. Where it stands is `berth`, above. -->
 	<Takeover {...berth} />
 	<div class="lightbox">
 		<div
@@ -548,13 +561,13 @@
 					<!-- Scrub previews only here: minting a storyboard sheet is a
 					     transform, so it needs an account — the owner builds it by
 					     watching, exactly like a crop. `sizes` mirrors the layout
-					     (the inspector takes 340px past 900px): it's what lets the
+					     (the inspector takes 340px past 900px) times the zoom: it's what lets the
 					     browser take the 1000 rung off the stage's srcset when that's
 					     all this screen actually needs. -->
 					<Media
 						{media}
 						{query}
-						sizes="(min-width: 900px) calc(100vw - 340px), 100vw"
+						sizes={sizes_attr}
 						scrub
 						grid={kind === "unknown"}
 						on:land={on_land}
@@ -577,6 +590,10 @@
 			{#if pending}
 				<span class="applying">Applying…</span>
 			{/if}
+
+			<!-- Last, so it paints over the picture — and it outlives the phone's
+			     sheet, which rides up over the stage after it -->
+			<button class="close" title="Close (Esc)" on:click={close}>✕</button>
 		</div>
 
 		<!-- Fresh per item, turned in step with the stage -->
@@ -594,17 +611,6 @@
 			{/if}
 		{/key}
 
-		<!-- Last, so it paints over the sheet as it rises -->
-		<header class="bar">
-			<input
-				class="name"
-				placeholder="A name"
-				title="Rename"
-				bind:this={name_input}
-				on:input={on_name}
-			/>
-			<button class="close" title="Close (Esc)" on:click={close}>✕</button>
-		</header>
 	</div>
 {/if}
 
@@ -615,7 +621,6 @@
 		position: fixed;
 		inset: 0;
 		z-index: 2;
-		--bar-h: 52px;
 		--peek: 128px;
 		color-scheme: dark;
 		--background-body: #000;
@@ -670,6 +675,17 @@
 		   over it on a phone) is still reached from the sheet's `--peek`
 		   beneath, which is not this element. */
 		touch-action: none;
+		/* **The picture is clipped to the stage, and that is not decoration.**
+		   A panned, zoomed picture is a `transform` on the `.zoom` layer, and a
+		   transform still counts toward the scrollable overflow of every
+		   ancestor that doesn't clip — so the picture used to push the room's
+		   scroll box wider than the screen. The lightbox scrolls itself on a
+		   phone (`overflow-y: auto`), and a box with one axis auto computes the
+		   other to auto too, so the room became scrollable sideways: a drag on
+		   the inspector sheet scrolled the whole lightbox, shoving the stage —
+		   and the ✕ in its corner — off to the left. `clip`, not `hidden`: no
+		   scroll container, just an edge. */
+		overflow: clip;
 	}
 	/* The picture's own layer: `zoom.js`'s view as one transform about the
 	   middle — `translate` then `scale`, so the centre moves by exactly x/y
@@ -696,69 +712,13 @@
 			height: calc(100dvh - var(--peek));
 		}
 	}
-	/* The bar: glass over the top of everything, faded out at its foot so
-	   the picture grows into it instead of ending at it */
-	.bar {
-		position: fixed;
-		top: 0;
-		left: 0;
-		right: 0;
-		z-index: 3;
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		height: var(--bar-h);
-		padding: 0 10px 0 18px;
-		box-sizing: border-box;
-		background: #0008;
-		-webkit-backdrop-filter: blur(18px) saturate(1.3);
-		backdrop-filter: blur(18px) saturate(1.3);
-		/*-webkit-mask-image: linear-gradient(#000 90%, transparent);
-		mask-image: linear-gradient(#000 90%, transparent);*/
-	}
-	.name {
-		flex: 1;
-		min-width: 0;
-		margin: 0;
-		padding: 4px 0;
-		font-size: 1em;
-		font-weight: 600;
-		color: #fff;
-		background: none;
-		border: none;
-		border-bottom: 1px dashed transparent;
-		border-radius: 0;
-		text-overflow: ellipsis;
-	}
-	.name:hover,
-	.name:focus {
-		border-bottom-color: #ffffff59;
-	}
-	.name::placeholder {
-		color: #ffffff80;
-	}
+	/* The stage's controls — the walk's two arrows and the way out — are one
+	   mark: white ink on a dark disc, so a glyph reads over a black picture and
+	   a white one alike, quiet until the hand or the focus ring is on it. Never
+	   hidden: a thumb has no hover to find a control with. */
+	.walk,
 	.close {
-		flex: none;
-		width: 36px;
-		height: 36px;
-		margin: 0;
-		padding: 0;
-		font-size: 1.2em;
-		line-height: 1;
-		color: #fff;
-		background: none;
-		border: none;
-		border-radius: 50%;
-		cursor: pointer;
-	}
-	.close:hover {
-		background: #ffffff26;
-	}
-
-	.walk {
 		position: absolute;
-		top: 50%;
-		transform: translateY(-50%);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -773,6 +733,23 @@
 		opacity: 0.7;
 		cursor: pointer;
 	}
+	/* The way out sits in the stage's own corner, its inset the walk arrows' own
+	   — so it costs no band and moves nothing, and a letterboxed picture leaves
+	   the corner black under it (a picture that fills the stage has the disc's
+	   own dark scrim to read against). `z-index` keeps it over the sheet that
+	   rides up across the stage on a phone, which is what the last-mounted
+	   header used to do. */
+	.close {
+		top: 12px;
+		right: 12px;
+		z-index: 3;
+		font-size: 1.2em;
+		line-height: 1;
+	}
+	.walk {
+		top: 50%;
+		transform: translateY(-50%);
+	}
 	.walk svg {
 		width: 24px;
 		height: 24px;
@@ -782,7 +759,9 @@
 		stroke-linecap: round;
 		stroke-linejoin: round;
 	}
-	.walk:hover:not(:disabled) {
+	.walk:hover:not(:disabled),
+	.close:hover,
+	.close:focus-visible {
 		opacity: 1;
 		background: #000c;
 	}

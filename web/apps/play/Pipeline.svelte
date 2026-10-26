@@ -4,26 +4,27 @@
 	 * time went.
 	 *
 	 * The third page beside Speech and Music, and the only one that holds a
-	 * **connection open**. `POST /v1/voice/session` (`pipeline.js`) is one
-	 * connection for a whole conversation: the body is `Transfer-Encoding:
-	 * chunked` and read incrementally, so the `AUDIO` frames a person is
-	 * speaking reach the session while they are still speaking, and the turn's
-	 * events come back as `text/event-stream` over chunked on the same
-	 * connection. `HELLO` opens the session (the rate the client's own context
-	 * runs at, the voice, the endpoint window); `TURN` opens a turn with the
-	 * ordered transcript **before** the audio; `TEXT` is a typed turn that
-	 * skips the ears entirely; `AUDIO`/`COMMIT`/`CANCEL`/`SPEAKING` are the
-	 * rest of the uplink. Nothing is awaited turn-by-turn: the reader loop runs
-	 * for the life of the session, and every event lands in the open turn.
+	 * **socket open**. `ws://…/v1/voice/session` (`pipeline.js`) is one socket
+	 * for a whole conversation: `HELLO` is a binary frame written the moment it
+	 * opens, the `AUDIO` frames a person is speaking travel as they are
+	 * recorded, and the turn's events come back as the engine's own SSE text —
+	 * one block per text message — read on the same socket. `HELLO` opens the
+	 * session (the rate the client's own context runs at, the voice, the
+	 * endpoint window); `TURN` opens a turn with the ordered transcript
+	 * **before** the audio; `TEXT` is a typed turn that skips the ears
+	 * entirely; `AUDIO`/`COMMIT`/`CANCEL`/`SPEAKING` are the rest of the
+	 * uplink. Nothing is awaited turn-by-turn: `onmessage` runs for the life of
+	 * the socket, and every event lands in the open turn.
 	 *
-	 * **The uplink is a request stream, and one browser refuses those.**
-	 * `fetch` with a `ReadableStream` body is the only way a page can send a
-	 * chunked body it keeps writing, and chromium allows one only where it can
-	 * speak http/2 (over plain `http:` it fails before a socket opens —
-	 * `ERR_ALPN_NEGOTIATION_FAILED`, measured on chromium 153 and chrome 140),
-	 * while firefox sends the same body chunked over http/1.1. A connect that
-	 * dies that way is named as that, not as "unreachable": the page never lies
-	 * about what it is dialling.
+	 * **The socket itself says when the session is gone.** There is no response
+	 * status here. A handshake that is refused (a wrong path, an engine that is
+	 * not there) fires `error` and then `close` with code 1006 and no reason,
+	 * and the page names the socket it dialled rather than a status it never
+	 * saw. A refusal the engine makes *after* the handshake — a HELLO that is
+	 * not JSON, a rate outside its band, a first frame that is not HELLO —
+	 * arrives as an `error` event on the socket, followed by a clean close
+	 * (1000); that in-band error is the session's own refusal. Either way the
+	 * bar stops saying "session live" the moment the socket is gone.
 	 *
 	 * **Three roads, all first-class.** A typed turn needs no microphone and no
 	 * permission, so it is the deterministic one and sits first; the microphone
@@ -40,25 +41,38 @@
 	 * `t_audio_first_recv`, a `COMMIT`ed turn has no `t_end_of_turn_at`, and
 	 * the difference between "instant" and "not on this road" is the fact.
 	 *
-	 * **Barge-in is the engine's own way**: `SPEAKING`(4) says the client's
-	 * speaker is not silent (a speech start is then a barge-in, not a fresh
-	 * turn), and `CANCEL`(3) stops the turn — one flag, all three stages — with
-	 * `interrupted` and a `turn.done` still closing it. Both are shown, not
-	 * described.
+	 * **One press of `● record` is a conversation, not a turn.** The mode is
+	 * `endpoint`: the engine's own detector closes each turn after its
+	 * `silence_ms` window of quiet, and with the microphone still up the page
+	 * opens the next turn the instant `turn.done` lands — question, answer,
+	 * question, without touching the button, and never a `COMMIT` inside the
+	 * loop.
+	 *
+	 * **No barge-in.** The session is half-duplex (`ready.half_duplex`; measured
+	 * 2026-10-17 on `tarak:4040`): it hears nothing between its own
+	 * `transcript.final` and the next `TURN`, a `SPEAKING`(1) speech start
+	 * produced no `interrupted` and a `CANCEL` cut nothing — the answer arrives
+	 * whole. The page then tried cutting it on its own microphone's energy, and
+	 * that gate false-positived on a room. It is gone: an answer plays to its
+	 * end, the microphone decides nothing but the brake below, and talking over
+	 * the engine is left to `✕ cancel` until the session can interrupt itself.
 	 *
 	 * The rules — the framing, the bodies, the vocabulary, the waterfall and
-	 * its gaps, the lamps `ready.stub` lights — are `pipeline.js`, celled in
-	 * `pipeline.test.js`; this file owns the DOM, the fetch, the audio context
-	 * and the wire's live state.
+	 * its gaps, the lamps `ready.stub` lights, the URL's scheme swap and the
+	 * close's own refusal — are `pipeline.js`, celled in `pipeline.test.js`;
+	 * this file owns the DOM, the socket, the audio context and the wire's
+	 * live state.
 	 */
 	import { onDestroy, onMount } from "svelte";
 	import Player from "@comps/Player.svelte";
-	import { mic_refusal, pcm_floats, refusal_of, roster_of, roster_url, sse_parse } from "./speech.js";
+	import { mic_refusal, pcm_floats, roster_of, roster_url, sse_parse } from "./speech.js";
 	import {
 		audio_frame,
 		cancel_frame,
 		chunks_of,
+		close_refusal,
 		commit_frame,
+		DEFAULT_INSTRUCTIONS,
 		DEFAULT_MAX_TOKENS,
 		DEFAULT_SILENCE_MS,
 		DEFAULT_SYSTEM_MODE,
@@ -69,9 +83,9 @@
 		mono_of,
 		ms_line,
 		pcm_s16,
+		peak_of,
 		ready_facts_of,
 		segments_of,
-		session_url,
 		silence_frames,
 		speaking_frame,
 		stage_lamps,
@@ -80,6 +94,7 @@
 		turns_to_history,
 		voice_frame,
 		waterfall_of,
+		ws_url,
 	} from "./pipeline.js";
 	import PipelineAdvanced from "./PipelineAdvanced.svelte";
 	import Refusal from "./Refusal.svelte";
@@ -95,22 +110,25 @@
 	let silence_ms = String(DEFAULT_SILENCE_MS);
 	let max_tokens = String(DEFAULT_MAX_TOKENS);
 	let system_mode = DEFAULT_SYSTEM_MODE;
-	let instructions = "";
+	let instructions = DEFAULT_INSTRUCTIONS;
 	let rate = "24000";
 	let frame_ms = "80";
-	let close = "commit";
+	let close = "endpoint";
 	let announce = true;
 
 	// the roster, for the voice picker's list (the field takes any id)
 	let roster = [];
 	let roster_note = "";
 
-	// the session — one connection, held open
-	let ctrl = null;
-	let abort = null;
+	// the session — one socket, held open
+	let wire = null; // the WebSocket, while its handshake holds
+	let buffer = ""; // SSE text still in flight, one block per message
 	let session = null; // {declared, sent, ready, facts, lamps}
 	let connecting = false;
 	let session_note = "";
+
+	/** The socket is there *and* open: the one test every send makes. */
+	const wire_open = () => !!wire && wire.readyState === WebSocket.OPEN;
 
 	// the turns: `open` is the live one, `turns` the closed ones, kept to compare
 	let turns = [];
@@ -132,6 +150,11 @@
 	let pacer = null;
 	let paced = 0;
 	let clip = null; // {name, pcm, seconds, rate}
+
+	// the listen loop — one press, turns that keep coming — see `heard`
+	const VOICE_FLOOR = 1200; // a frame's loudest sample (of 32768) that is a voice
+	const HOLD_MS = 500; // the beat a turn that heard nothing leaves before the next
+	let hold = 0; // when a `no_speech` turn closed — the loop's one brake
 
 	$: knob_rate = Number(rate) || 24000;
 	$: frame_bytes = frame_bytes_of(knob_rate, frame_ms);
@@ -159,16 +182,6 @@
 		};
 	}
 
-	/** A refusal body is JSON when it can be, plain text otherwise. */
-	async function read_json(res) {
-		const raw = await res.text();
-		try {
-			return JSON.parse(raw);
-		} catch {
-			return raw;
-		}
-	}
-
 	onMount(async () => {
 		await ask_roster();
 		await connect(knob_rate);
@@ -189,122 +202,105 @@
 		}
 	}
 
-	/** Open the session: one `HELLO` enqueued before the fetch, then the body
-	 *  is the live stream and the response is read on its own loop. The rate is
-	 *  the argument's — the microphone's own context rate when it is the source
-	 *  — so the declared rate is always the bytes' real one. */
-	async function connect(want) {
+	/** Open the session: a socket on the session's own URL, `HELLO` the first
+	 *  thing written once it opens, then one text message per event read for
+	 *  the life of the socket. The rate is the argument's — the microphone's
+	 *  own context rate when it is the source — so the declared rate is always
+	 *  the bytes' real one. Resolves `true` once `HELLO` is away, `false` when
+	 *  the socket never opened. */
+	function connect(want) {
 		close_session();
 		error = null;
+		session_note = "";
 		const want_rate = Number(want) || knob_rate;
-		const stream = new ReadableStream({
-			start(c) {
-				ctrl = c;
-			},
-		});
-		abort = new AbortController();
-		connecting = true;
 		const sent = sent_now(want_rate);
-		try {
-			ctrl.enqueue(
-				hello_frame({
-					rate: sent.rate,
-					voice: sent.voice,
-					voice_instructions: sent.voice_instructions,
-					system_mode: sent.system_mode,
-					silence_ms: sent.silence_ms,
-					t_client: Date.now(),
-				}),
-			);
-		} catch (e) {
-			ctrl = null;
-			connecting = false;
-			session_note = `the body would not start — ${e?.message ?? e}`;
-			return false;
-		}
-		try {
-			const res = await fetch(session_url(base), {
-				method: "POST",
-				headers: { "Content-Type": "application/octet-stream" },
-				body: stream,
-				duplex: "half",
-				signal: abort.signal,
-			});
-			if (!res.ok) {
-				error = refusal_of(res.status, await read_json(res));
-				ctrl = null;
-				abort = null;
+		connecting = true;
+		return new Promise((resolve) => {
+			let sock;
+			try {
+				sock = new WebSocket(ws_url(base));
+			} catch (e) {
 				connecting = false;
-				return false;
+				error = close_refusal(1006, "", ws_url(base));
+				session_note = `${ws_url(base)} — the socket would not open (${e?.message ?? e})`;
+				resolve(false);
+				return;
 			}
-			session = { declared: sent.rate, sent, ready: null, facts: null, lamps: [] };
-			read_stream(res);
-			return true;
-		} catch (e) {
-			if (e?.name !== "AbortError") error = unreachable_of(e);
-			ctrl = null;
-			abort = null;
-			connecting = false;
-			return false;
-		}
-	}
-
-	/** A fetch that never left. The uplink is a *request stream* (`fetch` with a
-	 *  `ReadableStream` body), and chromium only sends one where it can speak
-	 *  http/2 — over plain `http:` it fails before a socket is opened
-	 *  (`ERR_ALPN_NEGOTIATION_FAILED`, measured), while firefox sends the same
-	 *  body chunked over http/1.1. That is a fact about the browser, not the
-	 *  box, so the page says which one it is instead of "unreachable". */
-	function unreachable_of(e) {
-		const said = `${session_url(base)} — ${e?.message ?? e}`;
-		if (e?.name !== "TypeError") return { status: 0, code: "unreachable", message: said };
-		return {
-			status: 0,
-			code: "stream_upload",
-			message: `${said} · the uplink is a request stream — chromium sends one only over https (http/2); firefox sends it chunked over plain http`,
-		};
-	}
-
-	/** The session's own reader, alive for the life of the connection: SSE
-	 *  frames split by `speech.js::sse_parse`, typed by
-	 *  `pipeline.js::voice_frame`. Nothing here awaits the next turn. */
-	async function read_stream(res) {
-		const reader = res.body.getReader();
-		const decoder = new TextDecoder();
-		let buffer = "";
-		try {
-			for (;;) {
-				const { value, done } = await reader.read();
-				if (done) break;
-				buffer += decoder.decode(value, { stream: true });
+			wire = sock;
+			// binary uplink (the framed HELLO/AUDIO/…), text downlink (SSE)
+			sock.binaryType = "arraybuffer";
+			let settled = false;
+			const settle = (v) => {
+				if (settled) return;
+				settled = true;
+				resolve(v);
+			};
+			sock.onopen = () => {
+				if (wire !== sock) return settle(false);
+				session = { declared: sent.rate, sent, ready: null, facts: null, lamps: [] };
+				buffer = "";
+				settle(
+					send(
+						hello_frame({
+							rate: sent.rate,
+							voice: sent.voice,
+							voice_instructions: sent.voice_instructions,
+							system_mode: sent.system_mode,
+							silence_ms: sent.silence_ms,
+							t_client: Date.now(),
+						}),
+					),
+				);
+			};
+			/** One websocket message is one SSE block; the buffer keeps the
+			 *  parser honest even if a block ever arrives split. */
+			sock.onmessage = (ev) => {
+				if (wire !== sock) return;
+				buffer += typeof ev.data === "string" ? ev.data : "";
 				const parsed = sse_parse(buffer);
 				buffer = parsed.rest;
-				for (const ev of parsed.events) take(voice_frame(ev));
-			}
-			for (const ev of sse_parse(`${buffer}\n\n`).events) take(voice_frame(ev));
-		} catch (e) {
-			if (e?.name !== "AbortError") session_note = `the session's stream ended — ${e?.message ?? e}`;
-		}
-		// The box closed the connection (an idle timeout, a restart): say it
-		// once, and let a turn that was still open be closed as abandoned.
-		if (session) {
-			session_note = session_note || "the session closed — connect again";
-			if (open) abandon("the session closed");
-		}
-		ctrl = null;
+				for (const e of parsed.events) take(voice_frame(e));
+			};
+			// Never opened (a refused handshake, no engine): name it now, so the
+			// bar cannot keep saying "session live" while `close` is on its way.
+			sock.onerror = () => {
+				if (wire !== sock) return;
+				connecting = false;
+				error = close_refusal(1006, "", ws_url(base));
+				session_note = error.message;
+				settle(false);
+			};
+			sock.onclose = (ev) => {
+				if (wire !== sock) return;
+				settle(false);
+				on_closed(ev);
+			};
+		});
+	}
+
+	/** The socket went away under the page: the engine closed it (an idle
+	 *  timeout, a restart, its own refusal read above), or it dropped. The bar
+	 *  must stop saying "session live" and the note must say which it was. A
+	 *  turn that was still open is closed as abandoned. */
+	function on_closed(ev) {
+		wire = null;
+		buffer = "";
+		connecting = false;
+		const said = close_refusal(ev?.code, ev?.reason, ws_url(base));
+		if (!session_note) session_note = said.message;
+		if (!error && ev?.code !== 1000 && ev?.code !== 1005) error = said;
+		if (open) abandon("the session closed");
 		session = null;
 		note = "";
 	}
 
 	function close_session() {
+		const sock = wire;
+		wire = null; // detach first: a deliberate close says nothing
+		buffer = "";
 		try {
-			ctrl?.close();
+			sock?.close();
 		} catch {}
-		try {
-			abort?.abort();
-		} catch {}
-		ctrl = null;
-		abort = null;
 		session = null;
 		connecting = false;
 		if (open) abandon("a new session was opened");
@@ -321,14 +317,15 @@
 		turns = [...turns, open].slice(-12);
 		open = null;
 		stop_pacer();
+		hold = 0;
 		mic_stop();
 		player?.release();
 	}
 
 	function send(bytes) {
-		if (!ctrl) return false;
+		if (!wire_open()) return false;
 		try {
-			ctrl.enqueue(bytes);
+			wire.send(bytes);
 			return true;
 		} catch (e) {
 			error = { status: 0, code: "session_closed", message: `the session is not taking frames — ${e?.message ?? e}` };
@@ -376,7 +373,9 @@
 			case "audio.delta":
 				open.audio_bytes += frame.pcm.byteLength;
 				open.frames += 1;
-				player?.push(pcm_floats(frame.pcm));
+				// an engine that does barge in still cuts the answer here; the frames
+				// after the cut are dropped rather than played into the next turn
+				if (!open.interrupted) player?.push(pcm_floats(frame.pcm));
 				if (announce && !open.speaking) {
 					open.speaking = true;
 					send(speaking_frame(true));
@@ -390,6 +389,7 @@
 				break;
 			case "interrupted":
 				open.interrupted = frame;
+				player?.release();
 				break;
 			case "turn.done":
 				close_turn(frame);
@@ -436,12 +436,52 @@
 		open.wf = waterfall_of(done);
 		// the ears' final is what the person said on the microphone road
 		if (!open.said) open.said = open.final;
-		open.state = done.t_interrupted != null ? "interrupted" : open.cancelled ? "cancelled" : "done";
+		open.state = done.t_interrupted != null || open.interrupted ? "interrupted" : open.cancelled ? "cancelled" : "done";
 		open.spoken_bytes = open.response?.spoken_bytes ?? open.audio_bytes;
+		const closed = open;
 		turns = [...turns, open].slice(-12);
 		open = null;
 		stop_pacer();
-		mic_stop();
+		// the microphone survives a turn end while recording: the next turn opens
+		// on the spot, with the transcript so far. That is the listen loop.
+		if (!mic.on) {
+			mic_stop();
+			return;
+		}
+		next_turn(closed);
+	}
+
+	/**
+	 * The loop's next turn — no second press, and no `mic_stop()`. One brake: a
+	 * turn that heard nothing (`response.done.reason === "no_speech"`) is not
+	 * reopened on the instant, because a silent room or a fake capture device
+	 * would otherwise close and open turns back to back forever; `hold` waits
+	 * for the person's voice again, plus a beat.
+	 */
+	function next_turn(closed = null) {
+		if (!mic.on || open || !wire_open()) return;
+		if (closed?.response?.reason === "no_speech") {
+			hold = Date.now();
+			return;
+		}
+		const { id, history } = open_turn("mic", "");
+		if (!send(turn_frame({ turn_id: id, history, max_tokens: Number(max_tokens) || DEFAULT_MAX_TOKENS, t_client: Date.now() }))) {
+			open = null;
+			return;
+		}
+	}
+
+	/**
+	 * What the microphone is saying, one frame at a time. It decides exactly one
+	 * thing now — the brake: a held `no_speech` turn opens again on the first
+	 * frame that is a voice, never before, so a silent room cannot spin the loop.
+	 * The barge-in gate that used to live here is gone (see the file's header).
+	 */
+	function heard(frame) {
+		if (hold && Date.now() - hold >= HOLD_MS && peak_of(frame) >= VOICE_FLOOR) {
+			hold = 0;
+			next_turn();
+		}
 	}
 
 	// — the typed road: no microphone, no permission, deterministic —
@@ -450,7 +490,7 @@
 		const text = say.trim();
 		if (!text || open) return;
 		error = null;
-		if (!ctrl && !(await connect(knob_rate))) return;
+		if (!wire_open() && !(await connect(knob_rate))) return;
 		const { id, history } = open_turn("text", text);
 		if (!send(text_frame({ turn_id: id, text, history }))) {
 			open = null;
@@ -490,6 +530,16 @@ registerProcessor("voice-tap", VoiceTap);
 
 	const Ctx = () => window.AudioContext || window.webkitAudioContext;
 
+	/** One `AudioContext` at the rate asked for. The constructor is held in a
+	 *  local first because `new (Ctx())({...})` is rewritten by the parcel
+	 *  minifier to `new Ctx()({...})` — a different expression, which throws
+	 *  `not a constructor` in the built page (the dev lane's unminified bundle
+	 *  does not show it; the pixels lane does). */
+	const new_ctx = (opts) => {
+		const Ctor = Ctx();
+		return new Ctor(opts);
+	};
+
 	function tap_module() {
 		if (!tap_url) tap_url = URL.createObjectURL(new Blob([Tap], { type: "application/javascript" }));
 		return tap_url;
@@ -511,7 +561,7 @@ registerProcessor("voice-tap", VoiceTap);
 			return false;
 		}
 		try {
-			mic.ctx = new (Ctx())({ sampleRate: knob_rate });
+			mic.ctx = new_ctx({ sampleRate: knob_rate });
 			await mic.ctx.resume?.();
 			await mic.ctx.audioWorklet.addModule(tap_module());
 			mic.src = mic.ctx.createMediaStreamSource(mic.stream);
@@ -526,7 +576,10 @@ registerProcessor("voice-tap", VoiceTap);
 			mic.sink.connect(mic.ctx.destination);
 			mic.src.connect(mic.node);
 			mic.node.port.onmessage = (e) => {
-				if (mic.on && ctrl) send(audio_frame(new Uint8Array(e.data)));
+				if (!mic.on || !wire_open()) return;
+				const frame = new Uint8Array(e.data);
+				heard(frame);
+				send(audio_frame(frame));
 			};
 			mic.on = false;
 			return true;
@@ -556,16 +609,21 @@ registerProcessor("voice-tap", VoiceTap);
 		mic.stream = null;
 	}
 
-	/** Hold to talk: the mic's own rate is what `HELLO` declares, so the
-	 *  context comes up first and the session follows it. A release that lands
-	 *  while the mic is still opening is honoured rather than lost
-	 *  (`talk_want`). */
+	/** **Record**, not hold: one press opens the turn and turns the mic on, the
+	 *  next press stops it — and between them the loop runs itself: the engine's
+	 *  detector closes each turn, and `close_turn` opens the next one while the
+	 *  mic is up. A conversation is turn after turn, and a hold per turn is a
+	 *  hand that cannot take notes. The mic's own rate is what `HELLO` declares,
+	 *  so the context comes up first and the session follows it. A press that
+	 *  lands while the mic is still opening cancels it (`talk_want`) rather than
+	 *  being lost. */
 	let talk_want = false;
 
 	async function talk_down() {
 		if (open || connecting) return;
 		error = null;
 		stop_pacer();
+		hold = 0;
 		talk_want = true;
 		if (!mic.ctx && !(await mic_start())) return;
 		if (!(await ensure_session(mic.ctx?.sampleRate))) return;
@@ -582,13 +640,30 @@ registerProcessor("voice-tap", VoiceTap);
 		}
 	}
 
-	/** Release: stop the uplink, then close the turn the way the knob says —
-	 *  `COMMIT` now (push-to-talk) or a little silence for the detector. */
+	/** The button's one gesture: off → record, on → stop, and a press while the
+	 *  mic is still opening cancels the open instead of queueing a second turn. */
+	function toggle_talk() {
+		if (mic.on) return talk_up();
+		if (talk_want) {
+			talk_want = false;
+			return;
+		}
+		talk_down();
+	}
+
+	/** Stop: end the loop. The uplink's live frames stop here, then the turn in
+	 *  progress is closed the way the knob says — a little silence for the
+	 *  detector (`endpoint`, the loop's own mode) or `COMMIT` now — and
+	 *  `close_turn` puts the microphone down because `mic.on` is already false. */
 	function talk_up() {
 		talk_want = false;
 		if (!mic.on) return;
 		mic.on = false;
-		if (!open) return;
+		hold = 0;
+		if (!open) {
+			mic_stop();
+			return;
+		}
 		if (close === "commit") commit_now();
 		else flush_silence();
 	}
@@ -602,7 +677,7 @@ registerProcessor("voice-tap", VoiceTap);
 		error = null;
 		try {
 			const raw = await file.arrayBuffer();
-			const ctx = new (Ctx())({ sampleRate: knob_rate });
+			const ctx = new_ctx({ sampleRate: knob_rate });
 			const decoded = await ctx.decodeAudioData(raw);
 			const mono = mono_of(Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i)));
 			const at = ctx.sampleRate;
@@ -651,7 +726,7 @@ registerProcessor("voice-tap", VoiceTap);
 		let i = 0;
 		paced = 0;
 		pacer = setInterval(() => {
-			if (!open || !ctrl) {
+			if (!open || !wire_open()) {
 				stop_pacer();
 				return;
 			}
@@ -684,8 +759,9 @@ registerProcessor("voice-tap", VoiceTap);
 	}
 
 	/** Stop the turn — one flag, all three stages — and let the engine answer
-	 *  `interrupted` and a `turn.done` that still closes it. This is the
-	 *  page's own barge-in. */
+	 *  `interrupted` and a `turn.done` that still closes it. This is the page's
+	 *  own cancel; it is also the only way to talk over an answer the session
+	 *  will not interrupt (see the file's header). */
 	function cancel_now() {
 		if (!open) return;
 		open.cancelled = true;
@@ -699,7 +775,7 @@ registerProcessor("voice-tap", VoiceTap);
 	 *  a different rate gets a fresh `HELLO` — never a mid-turn one. */
 	async function ensure_session(want) {
 		const want_rate = Number(want) || knob_rate;
-		if (session && session.declared === want_rate && ctrl) return true;
+		if (session && session.declared === want_rate && wire_open()) return true;
 		if (open) return true;
 		return connect(want_rate);
 	}
@@ -775,12 +851,21 @@ registerProcessor("voice-tap", VoiceTap);
 				data-play="talk"
 				on:pointerdown={(e) => {
 					e.preventDefault();
-					talk_down();
+					// A press, not a hold: this very row re-lays-out the moment the
+					// turn opens (commit/cancel appear, the `ask` input gives up its
+					// `flex-grow`), so a gesture that waits for `pointerup` is a
+					// gesture the slide can swallow. `pointerdown` is always on the
+					// button, and the toggle does not care where the finger goes
+					// after that.
+					toggle_talk();
 				}}
-				on:pointerup={talk_up}
-				on:pointerleave={talk_up}
-				title="hold to talk: AUDIO up while held, then the close the knob names"
-				>{mic.on ? "● talking" : "● hold to talk"}</button
+				on:keydown={(e) => {
+					if (e.key !== "Enter" && e.key !== " ") return;
+					e.preventDefault();
+					toggle_talk();
+				}}
+				title={mic.on ? "stop recording — end the loop and close the turn the knob names" : "record — turns keep coming until you press stop"}
+				>{mic.on ? "■ stop" : "● record"}</button
 			>
 			<label class="clip" data-play="clip" title="a clip paced into AUDIO frames as if it were live">
 				▤ {clip ? `${clip.name} · ${clip.seconds.toFixed(1)} s` : "drop a clip"}
@@ -896,7 +981,7 @@ registerProcessor("voice-tap", VoiceTap);
 						{t.state}{#if t.done} · {ms_line(t.done.t)} since t0{/if}
 					</header>
 					{#if t.said}<p class="said quiet">said “{t.said}”</p>{/if}
-					{#if t.answer}<p class="answer">{t.answer}</p>{/if}
+					{#if t.answer}<p class="answer" data-play="answer">{t.answer}</p>{/if}
 					{#if t.wf}
 						<ol class="legs" data-play="legs">
 							{#each t.wf.legs as l}

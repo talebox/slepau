@@ -137,8 +137,14 @@
 	// here is what lets the no-query stage carry an honest srcset. Also the
 	// document stage's first page, shown without ever loading the PDF viewer
 	// — which renders every page and is jank each time ←/→ lands on one.
-	const stage_q = { type: "image/webp", max: "2000_2" };
+	const stage_q = { type: "image/webp", max: "4000_2" };
 	const doc_src_of = (id) => `/kurji/kurji/${id}?type=image/webp&max=2000_2`;
+	// **The stage's top rung is the zoom's, not the fit's.** `Details.svelte`
+	// makes `sizes` follow the zoom, so a magnified box is free to climb to
+	// 4000; at fit on a 1× screen the browser still takes the 1000 (the 2000
+	// on a dense one) and the 4000 candidate is never fetched. The document
+	// still's `src` stays at 2000 — it is the fallback for an element with no
+	// `srcset`, and the ladder above it is what a box wanting more picks from.
 	// The poster keys are the box's own pre-warmed ones, and `utils/media.js`'s
 	// `poster_q` is the one place the kind→key rule is spelled: the gallery's
 	// plain `500_2` for an audio waveform or a pdf page, and a video's own

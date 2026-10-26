@@ -29,6 +29,7 @@
 	import Pieces from "./Pieces.svelte";
 	import Strips from "./Strips.svelte";
 	import Audio from "./Audio.svelte";
+	import { PLAY_BASE } from "./room.js";
 	import Door from "./Door.svelte";
 
 	const rooms = [
@@ -49,7 +50,7 @@
 	const WHOLE = ["strips", "audio"];
 	let path = typeof location === "undefined" ? "" : location.pathname;
 	onMount(() => globalHistory.listen(({ location }) => (path = location.pathname)));
-	$: whole = WHOLE.some((r) => path.startsWith(`/play/${r}`));
+	$: whole = WHOLE.some((r) => path.startsWith(`${PLAY_BASE}/${r}`));
 </script>
 
 <Router basepath="/play">
@@ -69,7 +70,7 @@
 	<Route path="marks" component={Marks} />
 	<Route path="pieces" component={Pieces} />
 	<Route path="strips" component={Strips} />
-	<Route path="audio" component={Audio} />
+	<Route path="audio/:?section" component={Audio} />
 	<Route component={Door} {rooms} />
 </Router>
 

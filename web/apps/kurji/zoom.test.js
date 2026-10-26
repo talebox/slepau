@@ -7,7 +7,6 @@ import {
 	MAX_SCALE,
 	PAN_STEP,
 	TAP_SLOP,
-	ceiling,
 	clamp_view,
 	delta_px,
 	fit_scale,
@@ -21,11 +20,11 @@ import {
 	zoom_at,
 } from "./zoom.js"
 
-// A desk stage: 1000×800, and two pictures worth naming — one that the fit
-// shrinks (1:1 is an *above fit* ceiling) and one it enlarges (1:1 is below
-// fit, unreachable, so the cap is the ceiling).
+// A desk stage: 1000×800. The ceiling is `MAX_SCALE` × fit whatever the
+// picture's size, so a picture the fit shrinks may go well past its own
+// pixels, and one the fit enlarges reaches the same cap.
 const box = { x: 40, y: 60, width: 1000, height: 800 }
-const wide = [2000, 1000] // fit k = 0.5 → the 1:1 ceiling is relative scale 2
+const wide = [2000, 1000] // fit k = 0.5 → MAX_SCALE × fit is 4× native pixels
 const frame = [1000, 800] // fit k = 1: at fit the picture *is* the box
 const small = [200, 200] // fit k = 4 (the height rules) → smaller than the box
 
@@ -62,17 +61,17 @@ function pixel_at(b, natural, view, point) {
 	}
 }
 
-test("fit is the contain-fit `off_picture` reads, and the ceiling is 1:1", () => {
+test("fit is the contain-fit `off_picture` reads, and the ceiling is `MAX_SCALE`", () => {
 	assert.equal(fit_scale(box, wide), 0.5)
 	assert.equal(fit_scale(box, frame), 1)
 	assert.equal(fit_scale(box, small), 4)
-	// A picture the fit shrinks: 1:1 is where the screen stops inventing pixels
-	assert.equal(ceiling(box, wide), 2)
-	assert.equal(ceiling(box, [4000, 1000]), 4)
-	// A picture *smaller* than the box is already enlarged by the fit, so 1:1
-	// is below fit and unreachable — the cap is the ceiling
-	assert.equal(ceiling(box, small), MAX_SCALE)
-	assert.equal(ceiling(box, [1000, 800]), MAX_SCALE, "exactly the box: the cap")
+	// The ceiling is `MAX_SCALE` × fit whatever the picture's size — 1:1 is
+	// not a ceiling at all, and `wide` may go four times past its pixels
+	assert.equal(clamp_view({ scale: 1e6, x: 0, y: 0 }, box, wide).scale, MAX_SCALE)
+	assert.equal(clamp_view({ scale: 1e6, x: 0, y: 0 }, box, frame).scale, MAX_SCALE)
+	assert.equal(clamp_view({ scale: 1e6, x: 0, y: 0 }, box, small).scale, MAX_SCALE)
+	// A caller may cap lower still — the `max` every road threads through
+	assert.equal(clamp_view({ scale: 1e6, x: 0, y: 0 }, box, wide, 3).scale, 3)
 	// Nothing to look at (no natural pixels) or nothing to look into (no box):
 	// the only view that means anything is fit
 	assert.equal(fit_scale(box, [0, 0]), 1)
@@ -80,6 +79,20 @@ test("fit is the contain-fit `off_picture` reads, and the ceiling is 1:1", () =>
 	assert.deepEqual(clamp_view({ scale: 4, x: 300, y: 300 }, box, [0, 0]), FIT)
 	assert.deepEqual(clamp_view({ scale: 2, x: 9, y: 9 }, null, wide), FIT)
 	assert.deepEqual(clamp_view({ scale: 2, x: 9, y: 9 }, box, undefined), FIT)
+})
+
+test("the ceiling is max × fit, not native pixels: a big picture goes past 1:1", () => {
+	const point = { x: 500, y: 460 }
+	const view = zoom_at(FIT, box, wide, point, 1e6)
+	assert.equal(view.scale, MAX_SCALE, "the cap, not 1:1")
+	assert.ok(fit_scale(box, wide) * view.scale > 1, "past the picture's own pixels")
+	assert.equal(fit_scale(box, wide) * view.scale, 4, "drawn four screen pixels per picture pixel")
+	// …and the pan clamp still eats the overflow: it covers the stage
+	const r = drawn(box, wide, view)
+	assert.ok(r.x <= box.x && r.right >= box.x + box.width, "covers the box across")
+	assert.ok(r.y <= box.y && r.bottom >= box.y + box.height, "and down")
+	// A picture smaller than the box reaches the same cap
+	assert.equal(zoom_at(FIT, box, small, point, 1e6).scale, MAX_SCALE)
 })
 
 test("a zoom around a point keeps the point: what is under the cursor stays", () => {
@@ -162,7 +175,7 @@ test("a wheel: deltaY is a factor, and the modes are converted honestly", () => 
 	const lines = wheel_view(FIT, box, wide, { ...at, deltaY: -3, deltaMode: 1 })
 	assert.deepEqual(lines, wheel_view(FIT, box, wide, { ...at, deltaY: -48, deltaMode: 0 }))
 	const pages = wheel_view(FIT, box, wide, { ...at, deltaY: -1, deltaMode: 2 })
-	assert.equal(pages.scale, 2, "a page is 800px: two doublings, clamped by 1:1")
+	assert.equal(pages.scale, 4, "a page is 800px: two doublings, well inside the cap")
 
 	// The trackpad's ctrl+wheel (a pinch on a Mac or a Windows precision
 	// touchpad) is finer: the same deltaY moves the scale further
@@ -172,17 +185,22 @@ test("a wheel: deltaY is a factor, and the modes are converted honestly", () => 
 	// A wheel with no vertical travel (a horizontal scroll) is not ours
 	assert.deepEqual(wheel_view(FIT, box, wide, { clientX: 1, clientY: 2, deltaY: 0 }), FIT)
 	// …and neither is one that would only push past the ceiling
-	assert.deepEqual(wheel_view({ scale: 2, x: 0, y: 0 }, box, wide, at), { scale: 2, x: 0, y: 0 })
+	assert.deepEqual(wheel_view({ scale: MAX_SCALE, x: 0, y: 0 }, box, wide, at), {
+		scale: MAX_SCALE,
+		x: 0,
+		y: 0,
+	})
 })
 
 test("clamping: never below fit, never above the ceiling, never off the stage", () => {
 	assert.deepEqual(clamp_view({ scale: 0.2, x: 40, y: 40 }, box, wide), FIT)
-	assert.equal(zoom_at(FIT, box, wide, { x: 500, y: 460 }, 1e6).scale, 2)
+	assert.equal(zoom_at(FIT, box, wide, { x: 500, y: 460 }, 1e6).scale, MAX_SCALE)
 	assert.equal(zoom_at(FIT, box, small, { x: 500, y: 460 }, 1e6).scale, MAX_SCALE)
 
-	// Dragged hard in every direction, the picture still covers the box
+	// Dragged hard in every direction at the far end, the picture still covers
+	// the box — at `MAX_SCALE` on `wide` that is four times native pixels
 	for (const [dx, dy] of [[9000, 0], [-9000, 0], [0, 9000], [0, -9000]]) {
-		const view = pan_view({ scale: 2, x: 0, y: 0 }, box, wide, dx, dy)
+		const view = pan_view({ scale: MAX_SCALE, x: 0, y: 0 }, box, wide, dx, dy)
 		const r = drawn(box, wide, view)
 		assert.ok(r.x <= box.x + 1e-9 && r.right >= box.x + box.width - 1e-9, `x ${dx}: ${r.x}`)
 		assert.ok(r.y <= box.y + 1e-9 && r.bottom >= box.y + box.height - 1e-9, `y ${dy}: ${r.y}`)
@@ -206,11 +224,11 @@ test("clamping: never below fit, never above the ceiling, never off the stage", 
 test("a double tap toggles fit ↔ the ceiling, anchored where it was tapped", () => {
 	const point = { x: 260, y: 640 }
 	const inn = toggle_view(FIT, box, wide, point)
-	assert.equal(inn.scale, 2, "the ceiling: 1:1, the honest top for this picture")
-	assert.deepEqual(inn, zoom_at(FIT, box, wide, point, 2), "anchored at the tap")
+	assert.equal(inn.scale, MAX_SCALE, "the ceiling: MAX_SCALE × fit, past 1:1")
+	assert.deepEqual(inn, zoom_at(FIT, box, wide, point, MAX_SCALE), "anchored at the tap")
 	assert.deepEqual(toggle_view(inn, box, wide, point), FIT, "and back, pan and all")
 
-	// A picture the fit already enlarges: the ceiling is the cap, not 1:1
+	// A picture the fit already enlarges reaches the same cap
 	assert.equal(toggle_view(FIT, box, small, point).scale, MAX_SCALE)
 	// A double tap at the ceiling is a zoom out, never a doubled-in ceiling
 	assert.deepEqual(toggle_view({ scale: 1.0001, x: 3, y: 1 }, box, wide, point), FIT)
@@ -226,7 +244,8 @@ test("keys: a step in, a step out, fit, and arrows that pan", () => {
 	assert.equal(key_view(FIT, box, wide, "+").scale, KEY_STEP)
 	assert.deepEqual(key_view({ scale: 2, x: 10, y: 10 }, box, wide, "0"), FIT)
 	// A key's step is clamped by the same ceiling as every other road
-	assert.equal(key_view({ scale: 2, x: 0, y: 0 }, box, wide, "+").scale, 2)
+	assert.equal(key_view({ scale: 2, x: 0, y: 0 }, box, wide, "+").scale, 2 * KEY_STEP)
+	assert.equal(key_view({ scale: MAX_SCALE, x: 0, y: 0 }, box, wide, "+").scale, MAX_SCALE)
 
 	// An arrow pushes the view, so the picture moves the other way — the way
 	// a page scrolls — and an arrow at fit pans nothing at all

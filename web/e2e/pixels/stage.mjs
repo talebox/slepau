@@ -41,9 +41,10 @@
  *                                   other body one 48 kHz **stereo** WAV second
  *                                   — after a ~2 s dawdle, and `503
  *                                   no_yue2_stage` for a style naming `no-stage`
- *   POST   /v1/voice/session        the room's third page: one connection,
- *                                   `HELLO`-framed uplink read as it arrives,
- *                                   SSE events down (`session_door`, below)
+ *   WS     /v1/voice/session        the room's third page: an upgraded
+ *                                   socket, the framed uplink in binary
+ *                                   messages, SSE events down as text
+ *                                   (`session_wire`/`accept_session`, below)
  *
  * Every response carries `Access-Control-Allow-Origin: *` — the page fetches
  * this from another origin, and a `POST` with a JSON content type is not a
@@ -56,6 +57,7 @@
  * is the by-hand one, for pointing a browser at a stage you raised yourself.
  */
 import { createServer } from "node:http"
+import { createHash } from "node:crypto"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -383,19 +385,26 @@ function facets() {
 	return out
 }
 
-// ── the voice session (`POST /v1/voice/session`) ────────────────────────
+// ── the voice session (`ws://…/v1/voice/session`) ───────────────────────
 /**
- * The room's third page (`Pipeline.svelte`) holds **one connection open**, so
- * this is the one door the stage cannot answer from a collected body: the
- * uplink is `Transfer-Encoding: chunked` and read as it arrives — the
- * browser's `fetch` does not resolve until the response headers do, and the
- * body stays open for the whole conversation — and the downlink is
- * `text/event-stream` over chunked, the same connection. Both are
- * `pipeline.js`'s wire, byte for byte: every uplink message is
+ * The room's third page (`Pipeline.svelte`) holds **one websocket open**, so
+ * this is the one door the stage answers on an upgraded connection rather
+ * than a collected body: one **binary** message is one uplink frame, and the
+ * downlink is **one SSE block per text message**. Both are `pipeline.js`'s
+ * wire, byte for byte: every uplink message is
  * `[kind: u8][len: u32 BE][payload]` (`HELLO` opens the session, `TURN`
  * opens a turn with its transcript before the audio, `TEXT` types one that
  * skips the ears, `AUDIO`/`COMMIT`/`CANCEL`/`SPEAKING` are the rest), and
  * every event down is a real SSE frame.
+ *
+ * **The socket is hand-rolled**, the way `cdp.mjs` hand-rolls its own CDP
+ * plumbing: no websocket library is in the tree's dependencies, so the
+ * upgrade's `Sec-WebSocket-Accept` is computed here (`base64(sha1(key + the
+ * magic GUID))`) and the frames are read and written here. The reader handles
+ * the client's masked frames (unmasking them) and **continuation** (a message
+ * split across frames); it does not handle ping/pong control frames or any
+ * extension, and never fragments what it writes. Those are named in the
+ * module's prose rather than half-done.
  *
  * **Deterministic, and short.** One answer, always the same words, cut into
  * two clauses carrying the byte spans the wire's own `covers` means — so the
@@ -414,6 +423,14 @@ const SESSION_MAX_FRAME = 8 * 1024 * 1024
  *  browser sends no end-of-stream marker: a short idle is the honest proxy,
  *  and it is what makes a paced clip close itself. */
 const SESSION_IDLE_MS = 250
+/** **A window of audio, and the one place this stub is not the box.** The real
+ *  session's detector closes a turn after `endpoint.silence_ms` of quiet *in the
+ *  stream*. A headless browser's only capture device is a tone that never goes
+ *  quiet, so a stub that waited for silence would never close a turn — and the
+ *  page's listen loop (one press of `● record`, turns that keep coming) would
+ *  never take its second turn. So the stub closes a turn once it has heard this
+ *  much audio on it, which is walkable and says what it is. */
+const SESSION_TURN_MS = 1200
 
 /** The answer every run gets, and the deltas and clauses it arrives in. The
  *  clauses' spans are computed, never typed by hand: `covers` is a **byte**
@@ -448,6 +465,20 @@ const KIND = { hello: 0, audio: 1, commit: 2, cancel: 3, speaking: 4, turn: 5, t
 const KIND_NAMES = ["HELLO", "AUDIO", "COMMIT", "CANCEL", "SPEAKING", "TURN", "TEXT"]
 
 const b64 = (bytes) => Buffer.from(bytes).toString("base64")
+
+/** The loudest sample in a payload of s16le — `0` for silence, and `null` for
+ *  a payload that is not whole samples (a `HELLO` is JSON). It is one number
+ *  per frame and the only thing that tells "the client sent audio" from "the
+ *  client sent zeros", which is the fact a microphone walk is asked for. */
+function s16_peak(bytes) {
+	if (bytes.length < 2 || bytes.length % 2) return null
+	let peak = 0
+	for (let i = 0; i < bytes.length; i += 2) {
+		const v = Math.abs(bytes.readInt16LE(i))
+		if (v > peak) peak = v
+	}
+	return peak
+}
 
 /** `parts` as the wire's clauses: the text, the spoken text (markup stripped
  *  — here only the trailing space), and the byte span into the whole answer. */
@@ -505,12 +536,14 @@ const SESSION_LONG = session_road(
 )
 
 /**
- * One voice session, for the life of the connection. It answers the SSE head
- * as soon as `HELLO` has been read — never before, and never from a body it
- * waited to finish — then streams the turn's events with a small pace so the
- * page can be photographed mid-turn.
+ * One voice session's protocol, wired to whatever carries it: `sink.write`
+ * puts one SSE block on the wire and says whether it landed, `sink.alive()`
+ * says whether the carrier is still there. The websocket door below is the
+ * only carrier now — the handshake has happened by the time this runs, so a
+ * refusal is always an in-band `error` event (the engine's own shape: it
+ * answers a bad HELLO with `event: error` and then a clean close).
  */
-function session_door(req, res, { log = null, requests = [] } = {}) {
+function session_wire(sink, { log = null, requests = [], heard = null } = {}) {
 	const opened = Date.now()
 	const timers = new Set()
 	const state = { started: false, open: null, rate: RATE, voice: "jade", silence_ms: 500, turn_seq: 0 }
@@ -534,15 +567,7 @@ function session_door(req, res, { log = null, requests = [] } = {}) {
 		for (const t of timers) clearTimeout(t)
 		timers.clear()
 	}
-	const write = (chunk) => {
-		if (res.writableEnded || res.destroyed) return false
-		try {
-			res.write(chunk)
-			return true
-		} catch {
-			return false
-		}
-	}
+	const write = (chunk) => (sink.alive() ? sink.write(String(chunk)) : false)
 	/** One SSE frame; `t` is ms since the session opened, `turn_id` is echoed by
 	 *  the caller on every event of a turn. */
 	const event = (type, body) => write(`event: ${type}\ndata: ${JSON.stringify({ type, t: ms(), ...body })}\n\n`)
@@ -556,20 +581,8 @@ function session_door(req, res, { log = null, requests = [] } = {}) {
 				t: ms(),
 			})}\n\n`
 		)
-	const refuse = (code, message) => {
-		// A frame the head has already gone past is an in-band error, not a
-		// refusal: the room is reading SSE by then, and the wire has one door
-		// for each (`pipeline.js`).
-		if (res.headersSent) return in_band(code, message)
-		stop()
-		const body = Buffer.from(JSON.stringify({ error: { code, message } }))
-		res.writeHead(400, {
-			...CORS,
-			"content-type": "application/json",
-			"content-length": body.byteLength,
-		})
-		res.end(body)
-	}
+	/** The head is already past: every refusal is in-band, on the socket. */
+	const refuse = (code, message) => in_band(code, message)
 
 	// — the turn ————————————————————————————————————————————————
 
@@ -879,18 +892,13 @@ function session_door(req, res, { log = null, requests = [] } = {}) {
 		state.rate = Number(body.rate) || RATE
 		state.voice = String(body.voice ?? "jade")
 		state.silence_ms = Number(body.endpoint?.silence_ms) || 500
-		requests.push({ method: "POST", url: req.url, body })
+		requests.push({ method: "WS", url: "/v1/voice/session", body })
 		log?.(
 			`[stage] session HELLO rate ${state.rate} voice ${state.voice} ` +
 				`silence ${state.silence_ms} ms`
 		)
-		// The head goes out as soon as HELLO has been read — the page's fetch
-		// resolves here, and its body stream stays open for the conversation.
-		res.writeHead(200, {
-			...CORS,
-			"content-type": "text/event-stream; charset=utf-8",
-			"cache-control": "no-cache",
-		})
+		// The socket has been carrying SSE since the handshake; `ready` is the
+		// first block on it, once HELLO has been read — never before.
 		event("ready", {
 			v: 1,
 			sample_rate: state.rate,
@@ -926,13 +934,19 @@ function session_door(req, res, { log = null, requests = [] } = {}) {
 		if (kind === KIND.audio) {
 			const turn = state.open
 			if (!turn) return true
+			// the answer's road is already running: the engine hears nothing until
+			// the next `TURN`, so neither does this
+			if (turn.closed_by || turn.cancelled) return true
 			turn.last_audio_at = Date.now()
 			if (turn.t_audio_first_recv == null) {
 				turn.t_audio_first_recv = ms()
 				later(120, () => partial(turn))
 			}
 			if (Date.now() - turn.partial_at >= 240) partial(turn)
-			arm_idle(turn)
+			// the detector: a window of audio (see `SESSION_TURN_MS`), or the
+			// client going quiet (`arm_idle`)
+			if (ms() - turn.from_ms >= SESSION_TURN_MS) end_of_turn(turn)
+			else arm_idle(turn)
 			return true
 		}
 		if (kind === KIND.commit) {
@@ -970,7 +984,7 @@ function session_door(req, res, { log = null, requests = [] } = {}) {
 
 	const drain = () => {
 		for (;;) {
-			if (res.writableEnded || res.destroyed) return
+			if (!sink.alive()) return
 			if (buf.length < 5) return
 			const kind = buf[0]
 			const len = buf.readUInt32BE(1)
@@ -982,35 +996,202 @@ function session_door(req, res, { log = null, requests = [] } = {}) {
 			if (buf.length < 5 + len) return
 			const frame = buf.subarray(5, 5 + len)
 			buf = buf.subarray(5 + len)
+			const name = KIND_NAMES[kind] ?? `kind ${kind}`
+			// `heard` is the measurement a caller keeps; the log line is the same
+			// fact for a person reading a run. The voice room's uplink is the one
+			// door here where "the page sent nothing" and "the page sent silence"
+			// look alike from outside, and this is what tells them apart.
+			heard?.push({ name, bytes: len, at: ms(), peak: kind === KIND.audio ? s16_peak(frame) : null })
+			log?.(
+				`[stage] session heard ${name} ${len} bytes (+${ms()} ms)` +
+					(kind === KIND.audio ? ` peak ${s16_peak(frame)}` : "")
+			)
 			if (!take(kind, frame)) return
 		}
 	}
 
-	// A `Content-Length` body is refused by name: the session's uplink is a
-	// stream, and a collected body would mean the fetch could not resolve until
-	// the conversation was over.
-	if (String(req.headers["content-length"] ?? "").trim() !== "") {
-		refuse("invalid_request_error", "the session body must be chunked, not a Content-Length one")
+	// The carrier's own two acts, handed back to the websocket door: bytes in,
+	// and the socket gone. A truncated frame left in `buf` when the socket
+	// closes is logged (it is a client bug, not a session one).
+	return {
+		feed(chunk) {
+			buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
+			drain()
+		},
+		end() {
+			if (!state.started) return refuse("invalid_request_error", "the session ended before its HELLO")
+			if (buf.length)
+				log?.(
+					`[stage] session ended with ${buf.length} bytes of a truncated frame ` +
+						`(kind ${buf[0]}, said ${buf.length >= 5 ? buf.readUInt32BE(1) : "?"})`
+				)
+			stop()
+		},
+	}
+}
+
+// ── the websocket door: the handshake, and the frames ───────────────────
+//
+// No websocket library is in the tree's dependencies, so the upgrade and the
+// framing are hand-rolled here, the way `cdp.mjs` hand-rolls its own CDP
+// plumbing. **What is implemented:** the RFC 6455 handshake
+// (`Sec-WebSocket-Accept` is `base64(sha1(key + the magic GUID))`), the
+// client's **masked** frames read and unmasked, `continuation` frames joined
+// until `fin`, and unmasked text/close frames written. **What is not:** ping
+// and pong control frames (a browser never sends a ping), any extension or
+// subprotocol negotiation (`Sec-WebSocket-Protocol`/`-Extensions` are
+// ignored), and fragmentation on the write side (every block is one frame).
+
+/** The GUID RFC 6455 defines for `Sec-WebSocket-Accept`. */
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+const WS_CONT = 0x0
+const WS_TEXT = 0x1
+const WS_BINARY = 0x2
+const WS_CLOSE = 0x8
+
+/** base64(sha1(key + GUID)) — the whole handshake answer. */
+const ws_accept = (key) => createHash("sha1").update(`${key}${WS_GUID}`).digest("base64")
+
+/** One frame's header and payload out of `buf`, or `null` when `buf` does not
+ *  hold it whole yet. Client frames are masked, so the payload is unmasked. */
+function ws_read(buf) {
+	if (buf.length < 2) return null
+	const fin = (buf[0] & 0x80) !== 0
+	const opcode = buf[0] & 0x0f
+	const masked = (buf[1] & 0x80) !== 0
+	let len = buf[1] & 0x7f
+	let at = 2
+	if (len === 126) {
+		if (buf.length < 4) return null
+		len = buf.readUInt16BE(2)
+		at = 4
+	} else if (len === 127) {
+		if (buf.length < 10) return null
+		len = Number(buf.readBigUInt64BE(2))
+		at = 10
+	}
+	let key = null
+	if (masked) {
+		if (buf.length < at + 4) return null
+		key = buf.subarray(at, at + 4)
+		at += 4
+	}
+	if (buf.length < at + len) return null
+	let payload = buf.subarray(at, at + len)
+	if (masked) {
+		const out = Buffer.allocUnsafe(len)
+		for (let i = 0; i < len; i++) out[i] = payload[i] ^ key[i & 3]
+		payload = out
+	}
+	return { fin, opcode, payload, size: at + len }
+}
+
+/** One unmasked frame — the writer only ever sends server frames, and never
+ *  fragments: a text frame for an SSE block, a close to answer a close. */
+function ws_frame(opcode, payload = Buffer.alloc(0)) {
+	const len = payload.length
+	let head
+	if (len < 126) {
+		head = Buffer.from([0x80 | opcode, len])
+	} else if (len < 65536) {
+		head = Buffer.alloc(4)
+		head[0] = 0x80 | opcode
+		head[1] = 126
+		head.writeUInt16BE(len, 2)
+	} else {
+		head = Buffer.alloc(10)
+		head[0] = 0x80 | opcode
+		head[1] = 127
+		head.writeBigUInt64BE(BigInt(len), 2)
+	}
+	return Buffer.concat([head, payload])
+}
+
+/**
+ * The upgrade on the session's path: the handshake answer, then one voice
+ * session for the life of the socket. The client's binary messages are the
+ * framed uplink; the SSE blocks go back as text messages, one block each.
+ * A close frame (or the socket dropping) stops the session's timers.
+ */
+export function accept_session(
+	req,
+	socket,
+	head = Buffer.alloc(0),
+	{ log = null, requests = [], heard = null } = {}
+) {
+	const key = String(req.headers["sec-websocket-key"] ?? "").trim()
+	if (!key || String(req.headers["sec-websocket-version"] ?? "").trim() !== "13") {
+		socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
 		return
 	}
-
-	req.on("data", (chunk) => {
+	socket.write(
+		"HTTP/1.1 101 Switching Protocols\r\n" +
+			"Upgrade: websocket\r\n" +
+			"Connection: Upgrade\r\n" +
+			`Sec-WebSocket-Accept: ${ws_accept(key)}\r\n\r\n`
+	)
+	socket.setNoDelay?.(true)
+	let closed = false
+	const sink = {
+		alive: () => !closed && !socket.destroyed && socket.writable,
+		write: (text) => {
+			if (closed || socket.destroyed || !socket.writable) return false
+			try {
+				socket.write(ws_frame(WS_TEXT, Buffer.from(text, "utf8")))
+				return true
+			} catch {
+				return false
+			}
+		},
+	}
+	const session = session_wire(sink, { log, requests, heard })
+	let buf = Buffer.from(head)
+	// A message may be split across frames: the pieces are joined until `fin`,
+	// which is the one fragmentation shape handled.
+	let pending = null
+	let frag = WS_BINARY
+	const close = () => {
+		if (closed) return
+		closed = true
+		session.end()
+		try {
+			socket.end()
+		} catch {}
+	}
+	const frames = () => {
+		for (;;) {
+			const f = ws_read(buf)
+			if (!f) return
+			buf = buf.subarray(f.size)
+			if (f.opcode === WS_CLOSE) {
+				try {
+					socket.write(ws_frame(WS_CLOSE, f.payload))
+				} catch {}
+				return close()
+			}
+			if (f.opcode === 0x9 || f.opcode === 0xa) continue // ping/pong: not implemented
+			if (f.opcode === WS_CONT) {
+				if (!pending) continue
+				pending = Buffer.concat([pending, f.payload])
+			} else {
+				frag = f.opcode
+				pending = f.payload
+			}
+			if (!f.fin) continue
+			const message = pending
+			pending = null
+			if (frag === WS_BINARY) session.feed(message)
+			else log?.("[stage] session got a text message; the uplink is binary")
+		}
+	}
+	socket.on("data", (chunk) => {
 		buf = buf.length ? Buffer.concat([buf, chunk]) : chunk
-		drain()
+		frames()
 	})
-	req.on("end", () => {
-		if (!state.started) return refuse("invalid_request_error", "the session body ended before its HELLO")
-		if (buf.length)
-			log?.(
-				`[stage] session ended with ${buf.length} bytes of a truncated frame ` +
-					`(kind ${buf[0]}, said ${buf.length >= 5 ? buf.readUInt32BE(1) : "?"})`
-			)
-		stop()
-		res.end()
-	})
-	req.on("close", stop)
-	req.on("error", stop)
-	res.on("close", stop)
+	socket.on("close", close)
+	socket.on("end", close)
+	socket.on("error", close)
+	log?.("[stage] WS /v1/voice/session upgraded")
 }
 
 // ── the server ──────────────────────────────────────────────────────────
@@ -1044,20 +1225,15 @@ function json(res, status, payload) {
  * `{url, requests, close}`. `requests` is the evidence: every body the room
  * sent, in order, so a picture can say which request it came from.
  */
-export async function start_stage({ port = 0, log = null, pace = 70, song_delay = SONG_DELAY } = {}) {
+export async function start_stage({
+	port = 0,
+	log = null,
+	pace = 70,
+	song_delay = SONG_DELAY,
+	heard = null,
+} = {}) {
 	const requests = []
 	const server = createServer((req, res) => {
-		// **The one door that cannot be collected.** The voice session's body is
-		// chunked and read as it arrives, and its answer is a stream that stays
-		// open: routing it through `req.on("end")` would deadlock the page's
-		// fetch, which does not resolve until these headers do. The `OPTIONS`
-		// preflight (a `POST` with an `application/octet-stream` body is not a
-		// simple request) still falls through to the CORS answer below.
-		if (String(req.url ?? "/").split("?")[0] === "/v1/voice/session" && req.method !== "OPTIONS") {
-			log?.(`[stage] ${req.method} /v1/voice/session`)
-			session_door(req, res, { log, requests })
-			return
-		}
 		const chunks = []
 		req.on("data", (c) => chunks.push(c))
 		req.on("end", async () => {
@@ -1264,6 +1440,16 @@ export async function start_stage({ port = 0, log = null, pace = 70, song_delay 
 				error: { code: "not_found", message: `${req.method} ${path} is not a door this stage has` },
 			})
 		})
+	})
+	// The one door that is not a request/response: the voice session rides an
+	// upgraded socket, so it is answered here and never through `req.on("end")`.
+	server.on("upgrade", (req, socket, head) => {
+		const path = String(req.url ?? "/").split("?")[0]
+		if (path !== "/v1/voice/session") {
+			socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+			return
+		}
+		accept_session(req, socket, head, { log, requests, heard })
 	})
 	return new Promise((resolve, reject) => {
 		server.on("error", reject)

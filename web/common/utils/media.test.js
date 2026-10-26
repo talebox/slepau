@@ -80,7 +80,7 @@ test("an area bound is not a width", () => {
 	assert.equal(fit_width(0, 10, 500), undefined)
 })
 
-test("srcset only offers artifacts that are already pre-warmed", () => {
+test("srcset offers the pre-warmed rungs, and the stage's zoom rung last", () => {
 	const big = raster(4000, 3000)
 	const set = srcset_for(big.id, big, { type: "image/webp", max: "500_2" })
 	assert.equal(
@@ -88,9 +88,12 @@ test("srcset only offers artifacts that are already pre-warmed", () => {
 		"/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, " +
 			"/kurji/kurji/babab-babab?type=image/webp&max=500_2 577w, " +
 				"/kurji/kurji/babab-babab?type=image/webp&max=1000_2 1155w, " +
-				"/kurji/kurji/babab-babab?type=image/webp&max=2000_2 2309w"
+				"/kurji/kurji/babab-babab?type=image/webp&max=2000_2 2309w, " +
+				"/kurji/kurji/babab-babab?type=image/webp&max=4000_2 4000w"
 	)
-	// Every step is one the service pre-warms
+	// Every step is one the service pre-warms — bar `4000`, the stage's zoom
+	// rung, which a box only asks for once it is magnified past what the 2000
+	// candidate has pixels, and which it waits on (`202 + Retry-After`).
 	IMAGE_LADDER.forEach((step) => assert.ok(set.includes(`max=${step}_2`)))
 
 	// A small source: the steps above its own size resolve to the same
@@ -239,10 +242,12 @@ test("a dense cell's poster asks the rung its own box lands on", () => {
 	assert.equal(poster_q_box({ id: "babab-babab" }, 46, 46), VIDEO_POSTER_Q)
 
 	// A small ask still gets the climb: the first candidate *is* the ask, and
-	// the honest steps above it are the pre-warmed ones
+	// the honest steps above it are the pre-warmed ones — then the stage's zoom
+	// rung, which a tile's `sizes` never reaches
 	const set = srcset_for(pic.id, pic, { type: "image/webp", max: "125_2" })
 	assert.ok(set.startsWith("/kurji/kurji/babab-babab?type=image/webp&max=125_2 144w, "))
-	assert.ok(set.endsWith("max=2000_2 2309w"))
+	assert.ok(set.includes("max=2000_2 2309w"))
+	assert.ok(set.endsWith("max=4000_2 4000w"))
 
 	// The client's rungs are the planner's own (`plan::DIM_LADDER`): a subset,
 	// never a second ladder

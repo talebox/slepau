@@ -131,6 +131,14 @@
  *   switch_back         the switch comes back: `[data-play=composer]` returns
  *                       and the last page visited (`[data-play=pipeline]`, and
  *                       `[data-play=music]` before it) is gone
+ *   switch_writes_a_path  after the switch to Pipeline the URL is
+ *                       `/play/audio/pipeline` — **the section is in the path**,
+ *                       so a reload has somewhere to land (the owner,
+ *                       2026-10-16: *give each section speech|music|pipeline a
+ *                       path so a reload doesn't take me off the section*)
+ *   reload_keeps_the_section  a **cold load** of `/play/audio/pipeline` draws
+ *                       the pipeline page: the same URL a reload makes, without
+ *                       a click (`Audio.svelte` reads its route's own `section`)
  *   no_overflow         at **every** checkpoint: the document's own
  *                       `scrollWidth` must not exceed its `clientWidth` (the
  *                       room is `position: fixed`, so nothing may push the
@@ -861,6 +869,15 @@ ${BOX_IN_PAGE}
 			`${piped_shape.session}, the act ${piped_shape.act}, the player's host ` +
 			`${piped_shape.player}, the waterfall ${piped_shape.waterfall}`
 	)
+	// **The section is in the path** (the owner, 2026-10-16): the switch is a
+	// navigation now, so the page it opened has to be in the URL — that is what
+	// a reload has to land on, checked cold at the end of the walk.
+	const piped_url = await page.eval("location.pathname")
+	add(
+		"switch_writes_a_path",
+		String(piped_url).endsWith("/pipeline"),
+		`after the switch the URL is ${piped_url} — the section must be in it`
+	)
 	await page.settle()
 	no_overflow("pipeline", await shoot("pipeline", size))
 
@@ -902,9 +919,9 @@ ${BOX_IN_PAGE}
 	// which is exactly what a picture of the closed card cannot show.
 	//
 	// **Every step below is a named miss rather than a thrown walk.** A session
-	// the page never got up (a refusal from the stage, a browser that will not
-	// carry the uplink at all) leaves the facts to say so one by one — and the
-	// pictures of this size still land.
+	// the page never got up (a refusal from the stage, a socket the browser would
+	// not open) leaves the facts to say so one by one — and the pictures of this
+	// size still land.
 	if (!live)
 		console.log(
 			`[pixels]   no pipeline session at ${size.name}: the room never reached the stage, ` +
@@ -1042,6 +1059,10 @@ ${BOX_IN_PAGE}
 			typed_end: num(typed_card, "t_end_of_turn_at"),
 			typed_partial: num(typed_card, "t_first_partial"),
 			compare: !!document.querySelector("[data-play=compare]"),
+			clip_label: document.querySelector("[data-play=clip]")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+			note: document.querySelector("[data-play=session-note]")?.textContent.trim() ?? null,
+			refusal: document.querySelector("[data-play=refusal]")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+			errors: (window.__errors ?? []).slice(-4),
 		}
 	})()`)
 	add(
@@ -1057,7 +1078,10 @@ ${BOX_IN_PAGE}
 			`says end of turn ${end.end ?? "(absent)"} and first partial ${end.partial ?? "(absent)"}` +
 			` — the detector is the only road that fills them; the typed turn's card still says ` +
 			`${end.typed_end ?? "(absent)"} and ${end.typed_partial ?? "(absent)"}; ` +
-			`[data-play=compare] is ${end.compare ? "drawn" : "missing"} with ${end.cards} turns`
+			`[data-play=compare] is ${end.compare ? "drawn" : "missing"} with ${end.cards} turns; ` +
+			`the clip label reads “${end.clip_label ?? "(absent)"}”, the session note ` +
+			`“${end.note ?? "(none)"}”, the refusal strip ${end.refusal ? `“${end.refusal}”` : "(empty)"}` +
+			`${end.errors?.length ? `, page errors [${end.errors.join(" | ")}]` : ""}`
 	)
 	no_overflow("pipeline-endpoint", await shoot("pipeline-endpoint", size))
 
@@ -1195,6 +1219,22 @@ ${BOX_IN_PAGE}
 		`[data-play=composer] ${back == null ? "could not be read — the page stopped answering" : back ? "is back" : "never returned"}, ` +
 			`[data-play=music] ${left.music ? "is still drawn" : "is gone"}, [data-play=pipeline] ` +
 			`${left.pipeline ? "is still drawn" : "is gone"} — the last page visited must go too`
+	)
+
+	// ── a reload keeps the section (the owner, 2026-10-16) ──
+	// Cold-load the section's own path rather than clicking a fourth time: what
+	// was asked for is that a reload lands where the person was, and the 390px
+	// hang above is why every call here is bounded.
+	await bounded(page.goto(`${base}${PLAY}/pipeline`), 15000)
+	const kept = await bounded(
+		ok(`!!document.querySelector("[data-play=pipeline]")`, "the pipeline page on a cold load", 8000),
+		12000
+	)
+	const landed = (await bounded(page.eval("location.pathname"))) ?? "(unreadable)"
+	add(
+		"reload_keeps_the_section",
+		!!kept && String(landed).endsWith("/pipeline"),
+		`${PLAY}/pipeline, loaded cold: the pipeline page ${kept ? "is drawn" : "never landed"} at ${landed}`
 	)
 
 	if (bad.length)

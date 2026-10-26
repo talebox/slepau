@@ -135,7 +135,7 @@ const PROBE = `(() => {
 			? { w: r3(visualViewport.width), h: r3(visualViewport.height), scale: r3(visualViewport.scale) }
 			: null,
 		focus: document.activeElement?.tagName ?? null,
-		name: document.querySelector(".lightbox > .bar .name")?.value ?? null,
+		name: document.querySelector(".lightbox .inspector .name")?.value ?? null,
 	}
 })()`
 

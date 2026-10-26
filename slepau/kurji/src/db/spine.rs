@@ -2005,6 +2005,41 @@ mod test {
 		assert!(reloaded.get(id).is_none(), "no row on disk either");
 	}
 
+	/// **A statement that says nothing writes nothing.** A referrer re-states its
+	/// whole claims set on a clock (chunk's sweep, every 300 s); before the guard
+	/// in `DB::set_claims`, an idle box committed a `ClaimsSet` op per tick, and
+	/// the backup sealed the spine per tick — a log nobody was writing to grew
+	/// forever.
+	#[test]
+	fn a_repeated_claims_statement_grows_no_log() {
+		test_env::init();
+		let dir = tmp("claims-repeated");
+		let mut db = DB::default();
+		db.add(test_media(1, &vec![1u8, 2, 3]), "john".into());
+		adopt(&mut db, spine_at(&dir));
+
+		let note = claim("note1");
+		db.set_claims(note.clone(), [MediaId::from(1u64)].into());
+		db.persist_barrier();
+		let log = db.spine().unwrap().facts().len();
+
+		// Three ticks of the sweep, the same set each time
+		for _ in 0..3 {
+			let removed = db.set_claims(note.clone(), [MediaId::from(1u64)].into());
+			assert!(removed.is_empty(), "nothing lost a claim");
+			db.persist_barrier();
+		}
+		assert_eq!(
+			db.spine().unwrap().facts().len(),
+			log,
+			"the repeated statement grew no log"
+		);
+		assert!(
+			db.is_owner(1u64.into(), "john"),
+			"and the claim it already had still stands"
+		);
+	}
+
 	/// The date ladder and the public-claim grants ride the spine: the
 	/// import writes the taken index and the grants row, commits maintain
 	/// them, and a reload rebuilds the same state.

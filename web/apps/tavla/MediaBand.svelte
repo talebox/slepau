@@ -149,6 +149,13 @@
 	// from the strip below).
 	let lengths = {}
 
+	/** The player's own refusals, one per record (`{status, code, message}`).
+	 *  A strip whose play button does nothing is the bug the family player's
+	 *  `on_error` exists to catch — so the word is drawn under the transport
+	 *  rather than dropped. */
+	let refused = {}
+	const on_refusal = (id, refusal) => (refused = { ...refused, [id]: refusal })
+
 	/** What a tile's picture asks for: the record's own animation, a video's
 	 *  pre-warmed still, or a rung on the picture ladder — never the raw bytes
 	 *  of a still, which is a whole file down a chat's throat. */
@@ -250,7 +257,13 @@
 						label={row.file.name}
 						preload="metadata"
 						bind:total={lengths[row.file.id]}
+						on_error={(refusal) => on_refusal(row.file.id, refusal)}
 					/>
+					{#if refused[row.file.id]}
+						<span class="refused" title={refused[row.file.id].message}>
+							{refused[row.file.id].message}
+						</span>
+					{/if}
 				</div>
 			{:else}
 				<!-- A file whose kind no element can show: its family's own icon,
@@ -424,9 +437,21 @@
 		opacity: 0.65;
 		font-variant-numeric: tabular-nums;
 	}
+	/* The transport takes its own line. A chat column is too narrow for a name,
+	   a length, a seek bar, a clock and a download on one row: sharing it
+	   squeezed the bar to a stub (`@comps/Player.svelte` draws the transport;
+	   the width it is given is the band's). */
 	.audio :global(.player) {
-		flex: 1 1 14rem;
+		flex: 1 1 100%;
 		min-width: 0;
+	}
+	/* A refusal is a result to read: it wraps under the transport, never a
+	   button that swallows the click. */
+	.refused {
+		flex: 1 1 100%;
+		font-size: 0.8rem;
+		opacity: 0.8;
+		color: var(--tone-bad, #b4565f);
 	}
 
 	/* A card: the family's icon, the name, the facts. What the chip would have

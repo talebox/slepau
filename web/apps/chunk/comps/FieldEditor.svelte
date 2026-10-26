@@ -106,6 +106,20 @@
 	/** The version the box has already shown us, so an echo isn't a move */
 	let opened = undefined;
 	/**
+	 * **A save has landed and no view has named the version it made.** `base`
+	 * is then the version the box held *before* that save, and a patch on it is
+	 * not an edit: `DB::fast_forward_with` finds a base that is not the current
+	 * value and a value that differs from it, keeps the note and puts the words
+	 * in a **conflict copy** — answered with an ordinary `Ok`, so nothing here
+	 * ever learns (`slepau/chunk/src/socket.rs`, `Outcome::Conflict`). A save's
+	 * own reply names no version; only a view does. So while this stands,
+	 * `save()` asks the box where the note is (`resync`) instead of sending on
+	 * the base it has left behind. A view naming a different version clears it:
+	 * that is a version the box has had, either our own echo or an edit of
+	 * somebody else's the base is honestly stale against.
+	 */
+	let unconfirmed = false;
+	/**
 	 * Has the writer typed into this note? An echo must not eat their words —
 	 * but **a seed is not typing** (`!!seed` was the bug): a create's seed is
 	 * the fields the *box* was handed, not words the writer stood behind, so
@@ -127,6 +141,12 @@
 	// overwrite.
 	$: if (view) {
 		const hash = view.value_hash;
+		// A view naming a *different* version ends the wait for one: that is the
+		// version a save has to be measured against now — our own echo, or an
+		// edit of somebody else's that the base is honestly stale against. The
+		// block also re-runs when `saved` moves (`save()`'s confirmation), which
+		// is not a version arriving: `opened` is what tells the two apart.
+		if (hash !== opened) unconfirmed = false;
 		// The box has answered for this note, whatever branch below it takes:
 		// the create's draft has done its job and stops being a draft
 		// (`store.js`'s `draft_answered`). A create that was refused has no
@@ -542,9 +562,14 @@
 	function save(on_success) {
 		if (!may_write) return on_success?.();
 		if (!id || !dirty()) return on_success?.();
+		// **The base is a version the box has left behind.** A save landed and
+		// no view has named the version it made, so a patch now is not an edit
+		// of this note — it is a conflict copy the box answers with an `Ok`.
+		// Ask where the note is, and send against what it names (`resync`).
+		if (unconfirmed) return resync(() => save(on_success));
 		// A snapshot, for two reasons: a keystroke during the flight must not
-		// rewrite what was sent (the reread below compares the box's answer
-		// against `sent`), and the confirmation that lands on success is this
+		// rewrite what was sent (the box's answer is compared against `saved`,
+		// the confirmation that lands on success, never the live fields), and the confirmation that lands on success is this
 		// same object — a confirmation that still aliased the fields would
 		// swallow the next keystroke too.
 		const sent = snapshot_of(fields);
@@ -570,6 +595,9 @@
 				// retires `typed` only when the writer is still on what it
 				// confirmed.
 				saved = sent;
+				// The box holds what it confirmed — a version with no name here
+				// until a view names it (`unconfirmed`, `resync`).
+				unconfirmed = true;
 				if (same_fields(fields, sent)) typed = false;
 				setStatus(Promise.resolve("Saved"));
 				on_success?.();
@@ -582,28 +610,50 @@
 				// them can be ours: a save with no base against a note that
 				// *is* here (`Patch::apply`), which to a fresh editor is our own
 				// create landing between the keystroke and this save. One
-				// re-read decides: if the fields that come back are the ones we
-				// sent, nothing has moved and the write is ours to make; if they
-				// aren't, the server's sentence stands and nothing is
-				// overwritten.
+				// re-read decides: if the box still holds the version it last
+				// confirmed (`saved`), nothing of anybody else's has moved and
+				// the write is ours to make against it; if it doesn't, the
+				// server's sentence stands and nothing is overwritten.
 				const verdict = rejection_of(reason, { retried });
 				if (verdict === "resend") return retry_save(on_success);
 				if (verdict === "reread") {
 					retried = true;
 					base = undefined;
-					return db.send_promise({ resource: CHUNK.note(id) }).then(
-						([v]) => {
-							if (typeof v?.value_hash === "string" && same_fields(fields_of(v), sent)) {
-								base = v.value_hash;
-								return save(on_success);
-							}
-							refuse(reason);
-						},
-						() => refuse(reason),
-					);
+					return resync(() => save(on_success), () => refuse(reason));
 				}
 				refuse(reason);
 			},
+		);
+	}
+
+	/**
+	 * **The version the box names now, then the save that needs it.** The base
+	 * is only ever a view's `value_hash` (`$: if (view)` above) — a save's own
+	 * reply says the write landed and nothing about what the note is now — so
+	 * the two moments a save needs a version it does not have are answered by
+	 * asking for the note itself (`chunks/<id>`, the read the editor opens on,
+	 * fire-and-forget reads and all): a save that landed while no echo named its
+	 * version (`unconfirmed`), and a patch the box refused for naming no base at
+	 * all (`rejection_of`'s `"reread"` — a create whose view has not arrived).
+	 *
+	 * The version is adopted **only when the box still holds what it last
+	 * confirmed** (`saved`): that is this writer's own version, whatever they
+	 * have typed since, so the words go on to be an *edit* of it. A view of
+	 * somebody else's words is not ours to splice — `then` runs against the base
+	 * we had, and the write is the honest conflict copy a lost race earns
+	 * (`give_up` is the socket's own give-up: not the server saying no).
+	 */
+	function resync(then, give_up) {
+		return db.send_promise({ resource: CHUNK.note(id) }).then(
+			([v]) => {
+				unconfirmed = false;
+				if (typeof v?.value_hash === "string" && same_fields(fields_of(v), saved)) {
+					opened = v.value_hash;
+					base = v.value_hash;
+				}
+				return then();
+			},
+			() => give_up?.(),
 		);
 	}
 

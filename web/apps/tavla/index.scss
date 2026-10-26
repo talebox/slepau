@@ -1647,10 +1647,11 @@ textarea:focus {
 }
 
 // ── Files (FileChips: the composer's tray, and a message being edited) ──
-// A picture is its thumbnail; anything else is a name. Both are the link,
-// and nothing here is ever a broken image (FileChips drops the picture when
-// the box can't build one). A *message's* files are not these chips — they
-// are `MediaBand`'s band, above.
+// A chip says what a thing *is*, not the name the box gave it
+// (`lib/attach.js::chip_label`: `PDF · 1.2 MB`, `Voice note · 0:12`), and a
+// picture is its thumbnail. Both are the link, and nothing here is ever a
+// broken image (FileChips drops the picture when the box can't build one).
+// A *message's* files are not these chips — they are `MediaBand`'s band, above.
 .files {
 	display: flex;
 	flex-wrap: wrap;
@@ -1661,7 +1662,14 @@ textarea:focus {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.35rem;
-		max-width: 100%;
+		// **A chip cannot own the row.** One long name used to stretch a chip
+		// the full width of the composer, its label cropped mid-identifier by
+		// the old `max-width: 100%`. A quarter of the column (`$column`, 48rem)
+		// is the cap: three chips sit to a line at it and four share the row
+		// whenever their labels are the short ones this tray now shows, which
+		// is what a tray of `PDF · 1.2 MB` should be. The label ellipsises; the
+		// raw name is one hover (or one `title`) away.
+		max-width: min(12rem, 100%);
 		padding: 0.15rem 0.4rem 0.15rem 0.25rem;
 		border: 1px solid var(--border, #526980);
 		border-radius: 0.4rem;
@@ -1679,11 +1687,16 @@ textarea:focus {
 			border-color: #a05050;
 		}
 
+		// The link is the part that gives way: it shrinks and clips, so the
+		// chip's own ends (the thumbnail, the spinner, the failed mark, the ✕)
+		// stay whole and reachable.
 		a {
 			display: inline-flex;
 			align-items: center;
 			gap: 0.35rem;
+			flex: 0 1 auto;
 			min-width: 0;
+			overflow: hidden;
 			color: inherit;
 			text-decoration: none;
 
@@ -1693,6 +1706,7 @@ textarea:focus {
 		}
 
 		img {
+			flex-shrink: 0;
 			display: block;
 			width: 1.9rem;
 			height: 1.9rem;
@@ -1700,7 +1714,11 @@ textarea:focus {
 			border-radius: 0.25rem;
 		}
 
+		// One line, clipped with an ellipsis — and never the thumbnail's or the
+		// ✕'s room: the box is the chip's width minus what those two take.
 		.file-name {
+			flex: 0 1 auto;
+			min-width: 0;
 			white-space: nowrap;
 			overflow: hidden;
 			text-overflow: ellipsis;
@@ -1734,11 +1752,16 @@ textarea:focus {
 			line-height: 1;
 		}
 
+		// The ✕ is a real hit target and the chip's last word: it never shrinks
+		// (the link beside it gives way instead) and it keeps its own padding,
+		// so an overflowing label can't push it out of the pill.
 		button {
+			flex: 0 0 auto;
 			margin: 0;
-			padding: 0 0.15rem;
+			padding: 0.2rem 0.25rem;
 			background: transparent;
 			border: none;
+			border-radius: 0.25rem;
 			color: inherit;
 			opacity: 0.5;
 			font-size: 0.9rem;

@@ -377,13 +377,14 @@ async function measure_one(src) {
 	e.preload = "metadata";
 	e.src = src;
 	await new Promise((resolve) => {
+		let timer = 0;
 		const done = () => {
 			e.removeEventListener("loadedmetadata", done);
 			e.removeEventListener("error", done);
 			clearTimeout(timer);
 			resolve();
 		};
-		const timer = setTimeout(done, 8000);
+		timer = setTimeout(done, 8000);
 		e.addEventListener("loadedmetadata", done);
 		e.addEventListener("error", done);
 	});

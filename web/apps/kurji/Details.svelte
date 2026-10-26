@@ -543,6 +543,7 @@
 		>
 			<div
 				class="stage-media"
+				data-vt-stage
 				bind:this={surface}
 				on:pointerdown={on_pointer_down}
 				on:pointermove={on_pointer_move}

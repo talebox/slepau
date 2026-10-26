@@ -9,22 +9,22 @@
 	 * words, a call's ledger — `lib/gallery.js`), and a stage per place would be
 	 * three drawers of one lightbox.
 	 */
-	import { close_stage, stage$, walk_stage } from "./lib/gallery.js"
+	import { close_stage, load_stage, stage$, stage_component$, walk_stage } from "./lib/gallery.js"
 
-	/** Kurji's lightbox, until the first tap wants it. */
-	let Stage = null
-	let asked = false
-	$: if ($stage$ && !asked) {
-		asked = true
-		import("../kurji/stage.js")
-			.then((m) => (Stage = m.Stage))
+	/** Kurji's lightbox, until the first tap wants it. The component's own store
+	 *  (`lib/gallery.js`) is also what `lib/open_pictures.js` and the band's
+	 *  audio/card doors await, so the stage is mounted before a view transition
+	 *  takes its incoming snapshot (`@utils/expand`). */
+	$: if ($stage$ && !$stage_component$) {
+		load_stage().then((S) => {
 			// No stage to open: the tap leaves the chat as it was rather than
 			// pretending something happened (and nothing is left open).
-			.catch(close_stage)
+			if (!S) close_stage()
+		})
 	}
 </script>
 
-{#if $stage$ && Stage}
+{#if $stage$ && $stage_component$}
 	<!-- **Over the chat's own furniture** (the owner's eye, 2026-09-28: the day
 	     sticky hung at the top of the room for as long as its five seconds ran):
 	     the room is a takeover — it replaces the chat — but the log's furniture is
@@ -37,7 +37,7 @@
 	     sibling outside it. -->
 	<div class="viewer">
 		<svelte:component
-			this={Stage}
+			this={$stage_component$}
 			list={$stage$.list}
 			id={$stage$.id}
 			on_walk={walk_stage}

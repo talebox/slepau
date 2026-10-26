@@ -32,6 +32,7 @@
 	import { at } from "./base";
 	import Loading from "@comps/Loading.svelte";
 	import Modal from "@comps/Modal.svelte";
+	import Player from "@comps/Player.svelte";
 	import Empty from "./Empty.svelte";
 	import Tabs from "./Tabs.svelte";
 	import { fetchE } from "@utils/network";
@@ -404,11 +405,28 @@
 				{#if preview_said}<span class="pv-note">{preview_said}</span>{/if}
 			{:else if preview.kind === "video"}
 				<!-- The original bytes carry whatever they carry; there are no
-				     captions to offer. -->
-				<!-- svelte-ignore a11y-media-has-caption -->
-				<video controls src={preview.href} />
+				     captions to offer. The shell's one element plays it, so a
+				     second video element cannot talk over the family's sound. -->
+				<div class="pv-video">
+					<Player
+						src={preview.href}
+						kind="video"
+						title={preview.entry.name}
+						label={preview.entry.name}
+						name={preview.entry.name}
+					/>
+				</div>
 			{:else if preview.kind === "audio"}
-				<audio controls src={preview.href} />
+				<!-- The shell's element, not a bare `<audio controls>`: the Attic is
+				     a view of the sound, and the machine's corner draws its
+				     transport. -->
+				<Player
+					src={preview.href}
+					name={preview.entry.name}
+					title={preview.entry.name}
+					label={preview.entry.name}
+					preload="metadata"
+				/>
 			{:else if preview.kind === "text"}
 				{#if preview_text === undefined}
 					<Loading size="32px" />
@@ -566,13 +584,17 @@
 		font-size: 1em;
 		overflow-wrap: anywhere;
 	}
-	.preview img,
-	.preview video {
+	.preview img {
 		max-width: 100%;
 		max-height: 60vh;
 	}
-	.preview audio {
-		width: 100%;
+	/* The adopted picture has no scope class (`@comps/Player.svelte` styles it
+	   through `:global`); the modal gives it a box worth growing into. */
+	.pv-video {
+		width: min(88vw, 62rem);
+	}
+	.pv-video :global(.player) {
+		height: min(56vh, 32rem);
 	}
 	.preview pre {
 		max-height: 55vh;

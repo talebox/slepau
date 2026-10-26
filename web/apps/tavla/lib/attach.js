@@ -302,6 +302,33 @@ export function create_tray(upload) {
 	}
 
 	/**
+	 * **A saved draft's chips come back** (`lib/draft.js`): each one is a media
+	 * record that already landed, so *nothing is uploaded here* — the message it
+	 * rides carries the same reference it would have carried before the chat was
+	 * left. They take **fresh keys** (`next_key` is never re-used, so a restored
+	 * chip cannot collide with a live one) and are `ready` on arrival. A chip
+	 * without a record id is not one that can come back: it is dropped here
+	 * rather than drawn as a chip whose send would fail.
+	 */
+	function adopt(chips) {
+		const back = [...(chips || [])]
+			.filter((c) => c?.id)
+			.map((c) => ({
+				key: next_key++,
+				name: c.name || c.id,
+				type: c.type || "",
+				size: c.size,
+				duration: c.duration,
+				image: !!c.image,
+				state: "ready",
+				id: c.id,
+				url: c.url || media_url(c.id),
+			}))
+		if (back.length) files$.update((list) => [...list, ...back])
+		return back
+	}
+
+	/**
 	 * Drop one, landing or not. An upload already on its way keeps going:
 	 * nothing ends up referencing the record, so it is the collector's
 	 * (`claims.rs` — the registry is what keeps bytes alive).
@@ -320,5 +347,5 @@ export function create_tray(upload) {
 		files$.set([])
 	}
 
-	return { files$, add, hold, take, restore, remove, clear }
+	return { files$, add, hold, take, restore, adopt, remove, clear }
 }

@@ -39,6 +39,8 @@
 -->
 <script>
 	import { duration_pretty, fullscreen_of, time_readout } from "@utils/media";
+	import { onDestroy } from "svelte";
+	import { sound, play as sound_play, toggle as sound_toggle, pause as sound_pause, seek as sound_seek, stop as sound_stop, adopt, release as unadopt } from "@stores/sound";
 	import Scrub from "./Scrub.svelte";
 
 	export let media = undefined;
@@ -56,6 +58,8 @@
 	/** our own wrapper: the full-screen element, so the chrome we drew goes
 	 *  with the picture (`fullscreen_of`) */
 	let shell;
+	/** the box that adopts the shell's one element, and that element itself */
+	let screen;
 	let video;
 
 	let playing = false;
@@ -70,33 +74,76 @@
 
 	/** the clock the readout reads; the strip keeps its own for the head */
 	let now = 0;
+	/** the last refusal this view already handed up */
+	let told = null;
+	/** the box this view adopted the one element into */
+	let hosted = null;
 
-	$: length = media?.meta?.probe?.duration ?? 0;
+	/** Is this tile's body the one the shell holds? */
+	$: mine = !!src && $sound.src === src;
+	$: length = media?.meta?.probe?.duration ?? (mine ? $sound.duration : 0);
 	$: clock = time_readout(now, length);
 
-	async function toggle() {
-		if (!video) return;
-		if (video.paused) {
-			try {
-				await video.play();
-				// The element's own `play` event clears this too; a refusal
-				// that arrives as an exception has no event to lean on.
-				refused = "";
-			} catch (e) {
-				reason = e?.message ? String(e.message) : "the browser gave no reason";
-				refused = "This video wouldn't play — hover for why.";
-			}
-		} else {
-			video.pause();
-		}
+	/** The one element is the engine: its state is the store's, and this view is
+	 *  a chrome over it. It adopts the element only while its own body is the
+	 *  one held — a walk to another video gives it back (`@stores/sound`). */
+	$: if (screen && mine) {
+		video = adopt(screen);
+		hosted = screen;
+	} else if (hosted) {
+		unadopt(hosted);
+		hosted = null;
+		video = null;
+	}
+
+	$: if (mine) {
+		playing = $sound.playing;
+		waiting = $sound.waiting;
+		now = $sound.position;
+		muted = $sound.muted;
+		volume = $sound.volume;
+	} else {
+		playing = false;
+		waiting = false;
+		now = 0;
+	}
+
+	/** A refusal is the store's, and it is said once — and handed to the tile's
+	 *  own retry machinery (`Media.svelte`'s `on_error`). */
+	$: if (mine && $sound.error && $sound.error !== told) {
+		told = $sound.error;
+		reason = $sound.error.message || "";
+		refused = $sound.error.code === "autoplay"
+			? "The browser wouldn't start it — hover for why."
+			: "This video wouldn't play — hover for why.";
+		on_error?.($sound.error);
+	} else if (mine && !$sound.error) {
+		refused = "";
+		reason = "";
+	}
+
+	/** Start this body through the shell's one element — the picture appears in
+	 *  this view's own box because adoption follows `$sound.src` to `src`. */
+	function start() {
+		return sound_play({
+			src,
+			kind: "video",
+			title: title || media?.name || "",
+			poster,
+			preload: "none",
+		});
+	}
+
+	function toggle() {
+		if (!src) return;
+		if (mine) sound_toggle();
+		else start();
 	}
 
 	/** One seek, the same ±5 the timeline's own keys use. */
 	function seek(by, absolute = false) {
-		if (!video) return;
-		const want = absolute ? by : video.currentTime + by;
-		const top = length > 0 ? length : (video.duration || 0);
-		video.currentTime = Math.min(Math.max(want, 0), top > 0 ? top : want);
+		const from = mine ? $sound.position : 0;
+		sound_seek(absolute ? by : from + by);
 	}
 
 	function set_volume(v) {
@@ -158,54 +205,35 @@
 		e.preventDefault();
 		e.stopPropagation();
 	}
+
+	onDestroy(() => {
+		// A picture needs a stage. Leaving the room — or walking to another
+		// record — lets this one go, which is the one kind of media that may
+		// stop at a crossing (`@stores/sound`'s header).
+		if (hosted) unadopt(hosted);
+		if (mine) sound_stop();
+	});
 </script>
 
 <svelte:document on:fullscreenchange={() => (full = document.fullscreenElement === shell)} />
 
 <div class="player" bind:this={shell}>
-	<div class="screen">
-		<!-- `playsinline` and its old WebKit spelling: without them iOS takes the
-		     video out of the room into its own player on the first frame, which is
-		     the one thing our chrome cannot follow. `tabindex`: the keys above are
-		     this element's, and the lightbox's arrows stand aside for it. -->
-		<video
-			bind:this={video}
-			{poster}
-			{title}
-			preload="none"
-			playsinline
-			webkit-playsinline
-			tabindex="0"
-			on:click={toggle}
-			on:keydown={on_key}
-			on:play={() => {
-				playing = true;
-				refused = "";
-			}}
-			on:pause={() => (playing = false)}
-			on:ended={() => {
-				playing = false;
-				now = length;
-			}}
-			on:waiting={() => (waiting = true)}
-			on:playing={() => (waiting = false)}
-			on:canplay={() => (waiting = false)}
-			on:timeupdate={() => (now = video?.currentTime ?? 0)}
-			on:seeked={() => (now = video?.currentTime ?? 0)}
-			on:volumechange={() => {
-				muted = !!video?.muted;
-				volume = video?.volume ?? 1;
-			}}
-		>
-			<source {src} on:error={on_error} />
-			<track kind="captions" />
-		</video>
+	<!-- svelte-ignore a11y-no-noninteractive-tabindex a11y-no-noninteractive-element-interactions -->
+	<div class="screen" tabindex="0" role="group" aria-label={title || "video"}
+		on:click={toggle} on:keydown={on_key}>
+		<!-- The shell's one `<video>` is adopted here while this body is the
+		     held one (`@stores/sound`). It is created with `playsInline` and its
+		     old WebKit spelling, so iOS keeps the picture in the room instead of
+		     taking it into its own player — the one thing our chrome cannot
+		     follow. `tabindex`/keys: the keys below are the picture's, and the
+		     lightbox's arrows stand aside for it. -->
+		<div class="engine" bind:this={screen}></div>
 
 		<!-- The mark that says "press the picture" while it is paused, and the
 		     ring while it waits on bytes. Neither is a control of its own: the
 		     picture is. -->
 		{#if !playing && !waiting}
-			<button class="big" title="Play" aria-label="Play" on:click={toggle}>
+			<button class="big" title="Play" aria-label="Play" on:click|stopPropagation={toggle}>
 				<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg>
 			</button>
 		{/if}
@@ -339,7 +367,14 @@
 		position: relative;
 		min-height: 0;
 	}
-	video {
+	/* The adopted element is the shell's (`@stores/sound`), so it carries no
+	   Svelte scope class: the picture is styled through `:global`, in the box
+	   this view gave it. */
+	.engine {
+		position: absolute;
+		inset: 0;
+	}
+	.engine :global(video) {
 		display: block;
 		width: 100%;
 		height: 100%;
@@ -347,7 +382,7 @@
 		background: #000;
 	}
 	/* The picture is a control with no words on it: the hand-shaped hint. */
-	video:focus-visible,
+	.screen:focus-visible,
 	.big:focus-visible,
 	.mark:focus-visible,
 	.vol:focus-visible {

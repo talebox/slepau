@@ -111,8 +111,11 @@
 
 	// ── Leaving the chat you are in ─────────────────────────────────────
 	/** **A draft belongs to the chat it was typed in** (`lib/attach.js`'s tray
-	 *  holds the chips): the App's `on_leave` fans the wipe out — the transients
-	 *  of every surface, then `Composer.svelte`'s `drop()`. */
+	 *  holds the chips, `lib/draft.js` keeps them): the App's `on_leave` fans
+	 *  the wipe out — the transients of every surface, then `Composer.svelte`'s
+	 *  `drop()`, which files the draft under the old chat's id and blanks the
+	 *  box. It runs *before* `switch_chat`/`new_chat`, while the tray is still
+	 *  the old chat's, which is what lets the chips be saved. */
 	function open(id) {
 		clear_search()
 		on_leave()

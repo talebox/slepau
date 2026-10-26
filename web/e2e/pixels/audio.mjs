@@ -8,8 +8,8 @@
  * same four facts, per size:
  *
  *   player_present   the family player is really there — `[data-play=player]`
- *                    with a box, wrapping a real `<audio src>` — not the
- *                    browser's own controls
+ *                    with a box, wrapping a real media element (`<audio>` or the shell's
+ *                    one `<video>`) with a `src` — not the browser's own controls
  *   transport_works  pressing its own ▶ ends in sound: the element leaves
  *                    `paused` and its `currentTime` moves
  *   clock_reading    the clock is the element's own: it reads `m:ss / m:ss`
@@ -121,7 +121,7 @@ const WAV = "night-shift-notes.wav"
  *  player's own parent — plus the button's aria-label and the clock. */
 const PLAYER_STATE = `(() => {
 	const p = document.querySelector("[data-play=player]")
-	const el = p && p.parentElement && p.parentElement.querySelector("audio")
+	const el = p && p.parentElement && p.parentElement.querySelector("audio, video")
 	const go = p && p.querySelector("button.go")
 	const clock = p && p.querySelector("[data-play=clock]")
 	return p && {
@@ -174,7 +174,7 @@ async function press_player(page, add) {
 	// is for the head to actually move, not for an event.
 	try {
 		await page.waitFor(
-			`(() => { const el = document.querySelector("[data-play=player]")?.parentElement?.querySelector("audio"); return !!el && !el.paused })()`,
+			`(() => { const el = document.querySelector("[data-play=player]")?.parentElement?.querySelector("audio, video"); return !!el && !el.paused })()`,
 			"the transport to play",
 			8000
 		)
@@ -182,7 +182,7 @@ async function press_player(page, add) {
 		const why = await page
 			.eval(`(() => {
 				const p = document.querySelector("[data-play=player]")
-				const el = p && p.parentElement && p.parentElement.querySelector("audio")
+				const el = p && p.parentElement && p.parentElement.querySelector("audio, video")
 				const go = p && p.querySelector("button.go")
 				const at = go
 					? (() => { const r = go.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) })()
@@ -368,7 +368,7 @@ async function drive_tavla(page, size, shoot, { base, corpus }) {
 		add("length_arrived", false, e.message.split("\n")[0])
 	}
 	const el = await page.eval(
-		`(() => { const a = document.querySelector(".media .audio audio"); return a && { paused: a.paused, dur: a.duration, preload: a.getAttribute("preload") } })()`
+		`(() => { const a = document.querySelector(".media .audio audio, .media .audio video"); return a && { paused: a.paused, dur: a.duration, preload: a.getAttribute("preload") } })()`
 	)
 	add(
 		"length_arrived",

@@ -23,6 +23,7 @@ const {
 	kinds_of,
 	island_of,
 	landing_of,
+	row_landing,
 	caption_of,
 	bounded,
 	outcome,
@@ -132,14 +133,47 @@ test("a kind lands on its island's own page; a kind with no page keeps the link"
 	// is never re-derived here and the function stays import-free.
 	assert.equal(landing_of("note", NOTE, "/app/chunk"), `/app/chunk/well/${NOTE}`)
 	assert.equal(landing_of("conversation", NOTE, "/app/tavla"), `/app/tavla?c=${NOTE}`)
-	// No page for one media id — the bytes are the page (SHELL-4's second
-	// half, reported not built) — and no base, no landing. A **message**
-	// keeps the universal href too: the door is what knows the chat that
-	// draws the key (`resolve.rs`, tavla's message face), so the link is the
-	// address and the door is the resolve.
-	assert.equal(landing_of("media", PHOTO, "/app/kurji"), undefined)
+	// **Media lands on kurji's stage** — one record at its own address, the
+	// viewer people already know, never a document of raw bytes (SHELL-4's
+	// second half).
+	assert.equal(landing_of("media", PHOTO, "/app/kurji"), `/app/kurji/k/${PHOTO}`)
+	// A **message** keeps the universal href: the door is what knows the chat
+	// that draws the key (`resolve.rs`, tavla's message face), so the link is
+	// the address and the door is the resolve.
 	assert.equal(landing_of("message", PHOTO, "/app/tavla"), undefined)
 	assert.equal(landing_of("conversation", NOTE, undefined), undefined)
+})
+
+/**
+ * The row's landing, worked out before the row is drawn (`@comps/Search.svelte`,
+ * `@utils/search::hit`): the app the hit came from plus the id's shape, no ask
+ * — which is what makes a row's click a path the shell owns, whatever row the
+ * hand reaches.
+ */
+test("a row's landing is known before it is drawn, and only where it is real", () => {
+	assert.equal(row_landing("tavla", NOTE, REGISTRY), `/app/tavla?c=${NOTE}`)
+	assert.equal(row_landing("chunk", NOTE, REGISTRY), `/app/chunk/well/${NOTE}`)
+	assert.equal(row_landing("kurji", PHOTO, REGISTRY), `/app/kurji/k/${PHOTO}`)
+	// Nothing the row's app cannot draw: a chat id on a media row, a media id
+	// on a chunk row, a message (no page of its own), a shape that is no id.
+	assert.equal(row_landing("tavla", PHOTO, REGISTRY), undefined, "a message has no page")
+	assert.equal(row_landing("kurji", NOTE, REGISTRY), undefined, "kurji draws no note")
+	assert.equal(row_landing("chunk", PHOTO, REGISTRY), undefined, "chunk draws no media")
+	assert.equal(row_landing("nobody", NOTE, REGISTRY), undefined, "an app no entry can be read")
+	assert.equal(row_landing("tavla", "hello_world", REGISTRY), undefined, "not an id at all")
+	// A federated id lands the same way — the node prefix rides along.
+	assert.equal(row_landing("tavla", `north-${NOTE}`, REGISTRY), `/app/tavla?c=north-${NOTE}`)
+})
+
+/**
+ * The landing a row is drawn with and the route the island actually serves
+ * are two files: `resolve.js` names `/k/{id}`, `kurji/Index.svelte` routes it.
+ * A sibling branch builds links from the registry, so the string is pinned
+ * here rather than left to whoever reads it next.
+ */
+test("kurji routes the media landing it is given", () => {
+	const index = readFileSync(new URL("../../apps/kurji/Index.svelte", import.meta.url), "utf8")
+	assert.match(index, /<Route path="k\/:id" component=\{Record\} \/>/, "kurji serves /k/{id}")
 })
 
 test("the registry says who renders a kind; nobody means a plain link", () => {
@@ -210,11 +244,6 @@ test("only 'ready' in time is the view; a timeout, an error or a fallback is the
 test("an anchor resolves when its href is a universal link and its content is words", () => {
 	assert.equal(resolvable(`/x/${NOTE}`, 0), NOTE)
 	assert.equal(resolvable(`/x/${PHOTO}`, 1), undefined, "a picture inside is the author's own")
-	assert.equal(
-		resolvable(`/x/${PHOTO}`, 1, undefined, true),
-		PHOTO,
-		"…unless it is a row, whose children are its own title and where",
-	)
 	assert.equal(resolvable(`/chunk/page/${NOTE}`, 0), undefined)
 	assert.equal(resolvable(`https://south.example/x/${NOTE}`, 0, "https://north.example"), undefined)
 	assert.equal(resolvable(`https://north.example/x/${NOTE}`, 0, "https://north.example"), NOTE)
@@ -239,27 +268,6 @@ const anchor = (href, text, children = 0) => {
 			this.textContent = ""
 		},
 	}
-}
-/**
- * One of the overlay's rows, as `Search.svelte` draws it: a title span, the
- * source's own `where` line under it, and the app the hit came from on the
- * anchor — the resolver's marker (`@utils/search::hit`).
- */
-const row = (href, app, title, where = "") => {
-	const el = anchor(href, title + where)
-	el.dataset.app = app
-	// The two spans `Search.svelte` draws, each able to leave when the view
-	// stands for the row.
-	const span = (text) => ({
-		textContent: text,
-		removed: false,
-		remove() {
-			this.removed = true
-		},
-	})
-	el.children = [span(title), ...(where ? [span(where)] : [])]
-	el.childElementCount = el.children.length
-	return el
 }
 /** `querySelectorAll("a[href]:not([data-resolve])")`, by hand */
 const page = (...anchors) => ({
@@ -310,8 +318,6 @@ test("the sweep dresses each universal link once, keeps its words, and lets it g
 		id: NOTE,
 		text: "the plan",
 		wrap: false,
-		app: undefined,
-		bare: false,
 	})
 	assert.equal(a.textContent, "", "the anchor's own text made way; the view shows the same words")
 	assert.ok("resolve" in a.dataset, "marked, so the next sweep skips it")
@@ -350,57 +356,6 @@ test("the sweep dresses each universal link once, keeps its words, and lets it g
 	action.destroy()
 	assert.equal(observers[0].watching, undefined)
 	assert.deepEqual(FakeView.destroyed, [a, d])
-})
-
-test("a row resolves in place: its app sizes the ask, its own words stand", () => {
-	FakeView.mounted.length = FakeView.destroyed.length = observers.length = 0
-	const a = row(`/x/${NOTE}`, "tavla", "the kitchen thread", "matched “kitchen”")
-	// …and an anchor merely *holding* elements is still the author's own view
-	const plain = anchor(`/x/${PHOTO}`, "", 1)
-	const action = resolve_links(page(a, plain), FakeView, "https://north.example")
-	assert.equal(FakeView.mounted.length, 1, "the row, and nothing else")
-	assert.deepEqual(FakeView.mounted[0].props, {
-		id: NOTE,
-		text: "the kitchen thread",
-		wrap: false,
-		app: "tavla",
-		bare: true,
-	})
-	assert.equal(a.children.length, 2, "the row's title and where are not eaten on the ask")
-	assert.ok(!("resolve" in plain.dataset), "no app, no row: an anchor with children stays")
-	// The edge the row's words give way on, and the link that keeps it in the
-	// shell: both are the same `resolved`.
-	FakeView.mounted[0].view.emit("resolved", { href: `/app/tavla?c=${NOTE}` })
-	assert.equal(a.getAttribute("href"), `/app/tavla?c=${NOTE}`)
-	assert.ok(
-		a.children.every((c) => c.removed),
-		"…and only then do the words stand down for the view",
-	)
-	action.destroy()
-})
-
-test("a row whose kind has no page keeps the words it was drawn with", () => {
-	FakeView.mounted.length = FakeView.destroyed.length = observers.length = 0
-	const a = row(`/x/${PHOTO}`, "kurji", "the kitchen", "matched “kitchen”")
-	const action = resolve_links(page(a), FakeView, "https://north.example")
-	// A kind with no page — media, a message — reports the universal href it
-	// was drawn with, and there is nowhere to repoint: so the row is left
-	// exactly as it was drawn (`Search.svelte`, `resolve_links`) rather than
-	// losing its title and `where` for a move that did not happen.
-	FakeView.mounted[0].view.emit("resolved", { href: `/x/${PHOTO}` })
-	assert.equal(a.getAttribute("href"), `/x/${PHOTO}`, "still the universal href")
-	assert.ok(
-		a.children.every((c) => !c.removed),
-		"…and its own words stand: nothing was eaten for nothing",
-	)
-	// A real landing is still the edge the words give way on
-	FakeView.mounted[0].view.emit("resolved", { href: `/app/tavla?c=${PHOTO}` })
-	assert.equal(a.getAttribute("href"), `/app/tavla?c=${PHOTO}`)
-	assert.ok(
-		a.children.every((c) => c.removed),
-		"…and then they stand down for the view",
-	)
-	action.destroy()
 })
 
 test("the inline loaders are the door's: provided once, read by name, nobody's is a link", () => {

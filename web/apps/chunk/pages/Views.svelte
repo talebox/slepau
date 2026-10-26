@@ -73,9 +73,9 @@
 	     every note at once, so it is the one that must page its draw. -->
 	<Route path="notes" component={Notes} />
 </Router>
-<!-- No Ctrl-F of chunk's own: the chrome's overlay answers it on every
+<!-- No search key of chunk's own: the chrome's overlay answers Ctrl-K on every
      island, scoped to this one (`@comps/Search.svelte`; chunk's source is
-     `../search.js`). -->
+     `../search.js`). Ctrl-F is the browser's find and nothing here takes it. -->
 
 <!-- No SyncStatus header here: in the shell the chrome shouts honesty for
      every island, and on the standalone door the widget has no bridge, so it

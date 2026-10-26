@@ -275,11 +275,15 @@
 	}
 	function on_key(e) {
 		if (e.key === "Escape" && open) close_overlay();
-		// Ctrl-F / ⌘F is the search, everywhere in the shell: the browser's
-		// find-in-page would comb the island's DOM, which is the wrong haystack
-		// for "where did I put it". Chunk's old private binding, now the
-		// chrome's — bound here, since the overlay only says whether it is open.
-		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key?.toLowerCase() === "f") {
+		// **Ctrl-K / ⌘K is the search, everywhere in the shell. Ctrl-F is not
+		// ours.** The browser's find asks the question a person actually has in
+		// front of them — "where is the word on this screen" — and answering
+		// that is not the chrome's job; the overlay answers a different one
+		// ("which record was it"), and it has its own key. Nothing here
+		// preventDefaults Ctrl-F, so the browser's find opens as it does on any
+		// page. Chunk's old private binding came here rather than to Ctrl-F, so
+		// one key means the chrome's search and the other is never taken.
+		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key?.toLowerCase() === "k") {
 			e.preventDefault();
 			e.stopPropagation();
 			searching = true;
@@ -289,9 +293,11 @@
 	// ── the search ──
 	/**
 	 * The chrome's search (`@comps/Search.svelte`, docs/ui/plan.md "Search"):
-	 * Ctrl-F anywhere, or the field the launcher shows. It takes the screen,
-	 * so the launcher stands down when it opens — two takeovers over one
-	 * island is one too many, and Escape has one thing to close.
+	 * **Ctrl-K anywhere, or the field the launcher shows** — and ⌘K for the same
+	 * chord on a Mac, since `metaKey` is read beside `ctrlKey`. Ctrl-F is the
+	 * browser's and stays the browser's (`on_key`). It takes the screen, so the
+	 * launcher stands down when it opens — two takeovers over one island is one
+	 * too many, and Escape has one thing to close.
 	 */
 	let searching = false;
 	$: if (searching) close_overlay();

@@ -165,6 +165,7 @@ Routes:
 - `BASE/views/*rest` → Views
 - `BASE/new` → Room
 - `BASE/v/:id` → Room
+- `BASE/k/:id` → Record (`@utils/resolve`'s `landing_of` for a media: the stage opens on that record, `editing_id$`, with the room behind; closing writes `BASE` back)
 - `BASE` → Room
 
 Always on (root + everything every screen drags in):

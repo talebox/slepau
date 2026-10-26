@@ -22,11 +22,15 @@
 	 *
 	 * **A link that resolved also knows where it goes.** The winning kind
 	 * lands on its island's own page (`@utils/resolve`, `landing_of`) —
-	 * chunk's well, tavla's room — and this component reports it (`resolved`)
-	 * so `resolve_links` can repoint the anchor: that is how a dressed row
-	 * stays *in the shell* instead of loading `/x/{id}` as a document
-	 * (SHELL-4; the dressing is `resolve_links`, the same one a note's links
-	 * get). A kind with no page (media) reports the universal link.
+	 * chunk's well, tavla's room, kurji's stage — and this component reports
+	 * it (`resolved`) so `resolve_links` can repoint the anchor: that is how a
+	 * dressed link stays *in the shell* instead of loading `/x/{id}` as a
+	 * document (SHELL-4; the dressing is `resolve_links`). A kind with no page
+	 * (a message) reports the universal link.
+	 *
+	 * **This dresses prose, not search rows**: a row's own href is where it
+	 * lands before it is drawn (`@comps/Search.svelte`, `row_landing`), so a
+	 * row has no verdict to wait on and never comes through here.
 	 *
 	 * Standalone it draws the `<a>` (`wrap`); mounted inside one by
 	 * `resolve_links` it draws only the inside.
@@ -65,18 +69,12 @@
 	export let href = undefined,
 		id = undefined,
 		text = undefined;
-	/** The island a row came from (`@utils/search`'s hit), when there is one;
-	 *  it settles which kind of a colliding shape this is. */
-	export let app = undefined;
 	/** Draw the `<a>` too. Off when mounted inside one (`resolve_links`). */
 	export let wrap = true;
-	/** Draw no words of your own: the anchor's own content is the words, and
-	 *  it stands until this view is ready (a search row, `resolve_links`). */
-	export let bare = false;
 
 	const dispatch = createEventDispatcher();
 	const the_id = id ?? parse_x(href, globalThis.location?.origin);
-	const kinds = kinds_of(the_id, app, REGISTRY);
+	const kinds = kinds_of(the_id, undefined, REGISTRY);
 	const words = text || the_id || href;
 
 	let View = undefined;
@@ -142,7 +140,7 @@
 	class:ready={phase === "ready"}
 	data-kind={kind}
 >
-	{#if !bare && phase !== "ready"}{words}{/if}
+	{#if phase !== "ready"}{words}{/if}
 	{#if View && phase !== "link"}
 		<svelte:component
 			this={View}

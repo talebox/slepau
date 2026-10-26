@@ -504,6 +504,17 @@ are in**: in People the rows are filtered by name locally
 (`lib/rooms.js::people_matching` — the household is all here, nobody to ask),
 in Lyra the box's own answers are narrowed to her threads (`lyra_hits`).
 
+**A hit is a conversation, and the excerpt is where in it** (`view::Hit`,
+`snippet` framed `SNIPPET_BEFORE`/`SNIPPET_AFTER` around the first matched word,
+`at` the instant of the message it was cut from). The chrome's overlay draws
+both — the excerpt as the row's context line with the matched word marked, and
+`at` as the row's date (`lib/rows.js`, `lib/time.js::stamp`) — so a person can
+tell *which part* of a chat matched before clicking. **What no hit carries is
+the message's own node key**, so a row lands on the chat and not on the message;
+the landing shape for a message already exists (`?c={id}&n={key}`, §6,
+`lib/landing.js`), and `view::hit` already holds the matched node in hand — one
+more field on `Hit` is the whole of the gap.
+
 ## 4. The box in the room
 
 **One pen per conversation.** `Turns` is keyed by **conversation alone** — two

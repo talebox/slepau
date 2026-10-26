@@ -418,11 +418,17 @@ test("the acts are marks behind the hand: the gutter ⋯, the menu that names th
 	assert.match(icon, /aria-hidden="true"/)
 })
 
-test("the press rules: a right-click anywhere, a finger's long-press only off prose", () => {
+test("the press rules: the browser's menu over a selection, the app's everywhere else", () => {
 	const press = read("./lib/press.js")
 	assert.match(press, /node\.addEventListener\("contextmenu", menu\)/)
-	assert.match(press, /pointer === "touch" && over_prose\(e\.target\)/, "a finger on prose is the platform's own")
-	assert.match(press, /e\.preventDefault\(\)/, "anywhere else the menu opens")
+	assert.match(
+		press,
+		/export function opens_menu/,
+		"the rule is one pure function, so a test can hold it without a browser"
+	)
+	assert.match(press, /if \(selected \|\| shift\) return "native"/, "a selection, and Shift, are the browser's own menu")
+	assert.match(press, /pointer === "touch" && prose/, "a finger on prose is the platform's own")
+	assert.match(press, /e\.preventDefault\(\)/, "anywhere else the app's menu opens")
 	assert.match(press, /export function over_prose/)
 	assert.match(press, /export function press/)
 	// Selection mode's tap, and the drag that is still a drag.

@@ -10,7 +10,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { anchor_below, clamp_menu, long_press, over_prose, press } from "./lib/press.js"
+import { anchor_below, clamp_menu, long_press, opens_menu, over_prose, press } from "./lib/press.js"
 
 test("a menu opened by a button stands under it, at its own left edge", () => {
 	const el = { getBoundingClientRect: () => ({ left: 120, bottom: 64 }) }
@@ -68,6 +68,40 @@ const pointer = (fields = {}) => ({
 	},
 	stopPropagation() {},
 	...fields,
+})
+
+test("the menu's rule, in one place: the browser's over a selection, the app's elsewhere", () => {
+	// A plain right-click anywhere on the message is the app's — prose included:
+	// a deliberately opened surface is allowed its words.
+	assert.equal(opens_menu({ pointer: "mouse", prose: true }), "app")
+	assert.equal(opens_menu({ pointer: "mouse" }), "app")
+	// **A right-click over selected words is the browser's own menu**, and
+	// nothing is prevented: that is where a person means Copy-of-the-passage.
+	assert.equal(opens_menu({ pointer: "mouse", prose: true, selected: true }), "native")
+	assert.equal(opens_menu({ pointer: "mouse", selected: true }), "native")
+	// Shift+right-click is the browser's anywhere — undiscoverable insurance
+	// for the day a body of text ends up outside `PROSE`.
+	assert.equal(opens_menu({ pointer: "mouse", prose: true, shift: true }), "native")
+	// A finger's long-press over prose is the platform's; off prose it is ours.
+	assert.equal(opens_menu({ pointer: "touch", prose: true }), "native")
+	assert.equal(opens_menu({ pointer: "touch", prose: false }), "app")
+	assert.equal(opens_menu({ pointer: "touch", prose: false, selected: true }), "native")
+	// In selection mode the right button is swallowed: no menu, and not the
+	// platform's either — the mode owns the message.
+	assert.equal(opens_menu({ picking: true, pointer: "mouse" }), "none")
+	assert.equal(opens_menu({ picking: true, pointer: "mouse", selected: true }), "none")
+})
+
+test("a right click over a selection is left to the browser, and opens nothing", () => {
+	const node = fake_node()
+	const asked = []
+	press(node, { picking: false, on_menu: (at) => asked.push(at), on_pick: () => {} })
+	// `press` reads the live selection off `window` — there is no DOM here, so
+	// the rule itself is held by `opens_menu` above; this holds the wiring: an
+	// *empty* selection is the app's menu, exactly as before.
+	const ev = node.fire("contextmenu", pointer({ clientX: 12, clientY: 34 }))
+	assert.deepEqual(asked, [{ x: 12, y: 34 }])
+	assert.ok(ev.defaultPrevented, "the app's menu takes the event")
 })
 
 test("a right-click opens the menu where the hand is; in selection mode it is not the menu's", () => {

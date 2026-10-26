@@ -36,7 +36,7 @@ const kurji = {
 }
 const broken = { name: "vreji", label: "Logs", search: async () => { throw new Error("502") } }
 
-test("a hit is a universal link, never an island's private route", () => {
+test("a hit with no landing is the universal link, and says so", () => {
 	assert.equal(x_href("babab_dabab"), "/x/babab_dabab")
 	const h = hit("chunk", { id: "babab_dabab", title: "Plumbing" })
 	assert.deepEqual(h, {
@@ -44,16 +44,49 @@ test("a hit is a universal link, never an island's private route", () => {
 		id: "babab_dabab",
 		title: "Plumbing",
 		href: "/x/babab_dabab",
+		lands: false,
 		where: "",
+		when: "",
 	})
 })
 
-test("a hit keeps the source's own where, and the app it belongs to", () => {
-	const h = hit("tavla", { id: "babab_dabab", title: "the lake photo", where: "…the lake photo please…" })
+/**
+ * **The row's href is where it lands, before it is drawn** — the whole of the
+ * reload fix: `land` is `@utils/resolve::row_landing`, and a row it settles is
+ * a path the shell's delegator owns (`/app/tavla?c=…`), so no click can load a
+ * document whichever row the hand reaches and however fast. `lands` is the
+ * same fact said out loud, for the rows it cannot settle.
+ */
+test("a hit is drawn with its own landing, or with the universal link and a mark", () => {
+	// The stub is `row_landing`'s shape: (app, id) → an in-shell path or nothing.
+	const land = (app, id) =>
+		app === "tavla" && id.split("_").length === 2 ? `/app/tavla?c=${id}` : undefined
+	const chat = hit("tavla", { id: "babab_dabab", title: "the lake" }, land)
+	assert.equal(chat.href, "/app/tavla?c=babab_dabab")
+	assert.equal(chat.lands, true, "a row that can land knows it")
+	// A message (four quints, on tavla's shape list but with no page) keeps the
+	// universal link and is marked as leaving the app.
+	const message = hit("tavla", { id: "babab_babab_babab_babab", title: "a message" }, land)
+	assert.equal(message.href, "/x/babab_babab_babab_babab")
+	assert.equal(message.lands, false)
+	// No lander at all (a caller that has no registry) is the universal link.
+	assert.equal(hit("chunk", { id: "babab_dabab" }).href, "/x/babab_dabab")
+})
+
+test("a hit keeps the source's own where and stamp, and the app it belongs to", () => {
+	const h = hit("tavla", {
+		id: "babab_dabab",
+		title: "the lake photo",
+		where: "…the lake photo please…",
+		when: "Yesterday",
+	})
 	assert.equal(h.where, "…the lake photo please…")
+	assert.equal(h.when, "Yesterday")
 	assert.equal(h.app, "tavla")
 	// A source that framed nothing leaves the row with its title alone.
-	assert.equal(hit("tavla", { id: "babab_dabab", title: "the lake photo" }).where, "")
+	const bare = hit("tavla", { id: "babab_dabab", title: "the lake photo" })
+	assert.equal(bare.where, "")
+	assert.equal(bare.when, "")
 })
 
 test("a hit with nothing to call it shows its id", () => {
@@ -92,6 +125,14 @@ test("ask waits for every source and decorates their hits", async () => {
 	assert.equal(answers[0].hits[0].href, "/x/babab_dabab")
 	assert.equal(answers[0].hits[0].app, "chunk")
 	assert.equal(answers[1].hits.length, 2)
+})
+
+test("ask hands the caller's landing rule to every row it decorates", async () => {
+	const land = (app, id) => (app === "kurji" ? `/app/kurji/k/${id}` : undefined)
+	const [c, k] = await ask([chunk, kurji], "a", land)
+	assert.equal(c.hits[0].href, "/x/babab_dabab")
+	assert.equal(k.hits[0].href, "/app/kurji/k/fufuf_gugug")
+	assert.equal(k.hits[0].lands, true)
 })
 
 test("a source that fails is an empty group, never a rejection", async () => {

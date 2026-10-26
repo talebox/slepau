@@ -6,8 +6,16 @@
  *
  * Three rules, and the ruling that shapes them ("lets do ii"):
  *
- * - **A right-click opens the menu** anywhere on the message — prose
- *   included: a deliberately opened surface is allowed its words.
+ * - **A right-click over selected words is the browser's own** — the one
+ *   place a person means *its* menu (Copy of the passage, Search the web for
+ *   it, Look up), and the one the app was taking. Nothing is prevented and
+ *   the app's menu stands down; the message-wide `Copy` act is a whole-message
+ *   copy, so the two Copy verbs never compete for the same gesture.
+ *   **Shift+right-click is the browser's too**, everywhere on the message:
+ *   undiscoverable insurance, for the day a body of text ends up outside
+ *   `PROSE` and this file no longer knows it is prose.
+ * - **A plain right-click opens the menu** anywhere else on the message —
+ *   prose included: a deliberately opened surface is allowed its words.
  * - **A finger's long-press opens it only where the press is *not* prose** —
  *   a media tile, the bubble's padding, the name row. Over prose the event is
  *   left alone, so the platform's own selection and its copy/speak menu stay
@@ -41,6 +49,25 @@ export function over_prose(target) {
 
 const selection_text = () =>
 	typeof window === "undefined" ? "" : String(window.getSelection?.() ?? "")
+
+/**
+ * **Does this press open the app's menu at all?** — the whole rule, pure, so
+ * `press.test.js` holds it without a browser.
+ *
+ * `selected` is the browser's selection at the moment of the press (the
+ * caller reads it off `window`), `pointer` is the press's own kind
+ * (`e.pointerType || "mouse"`), and `shift` is the modifier's one use here:
+ * **a right-click over selected words, or with Shift held, is the browser's
+ * menu**, and everything else on the message is the app's. In selection mode
+ * (`picking`) the right button is swallowed entirely — the mode owns the
+ * message and there is no menu to open.
+ */
+export function opens_menu({ picking = false, pointer = "mouse", prose = false, selected = false, shift = false } = {}) {
+	if (picking) return "none"
+	if (selected || shift) return "native"
+	if (pointer === "touch" && prose) return "native"
+	return "app"
+}
 
 /** Where a menu stands when a button opened it: under the button, at its own
  *  left edge. `App.svelte` clamps it into the window (`clamp_menu`). */
@@ -84,14 +111,16 @@ export function press(node, params) {
 	}
 
 	const menu = (e) => {
-		if (params.picking) {
-			e.preventDefault()
-			return
-		}
-		// A finger's long-press over prose is the platform's own.
-		if (pointer === "touch" && over_prose(e.target)) return
+		const asking = opens_menu({
+			picking: !!params.picking,
+			pointer,
+			prose: over_prose(e.target),
+			selected: !!selection_text(),
+			shift: !!e.shiftKey,
+		})
+		if (asking === "native") return
 		e.preventDefault()
-		params.on_menu({ x: e.clientX, y: e.clientY })
+		if (asking === "app") params.on_menu({ x: e.clientX, y: e.clientY })
 	}
 
 	const click = (e) => {

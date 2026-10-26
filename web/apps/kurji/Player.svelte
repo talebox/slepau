@@ -140,6 +140,12 @@
 	}
 
 	function on_key(e) {
+		// **A modifier's chord is never a player's key.** `k` plays, `m` mutes,
+		// `f` goes full screen — but with Ctrl/⌘/Alt held the event belongs to
+		// whoever the chord is: the browser's own find (Ctrl-F), the chrome's
+		// search (Ctrl-K), the OS. Without this the player ate the shell's
+		// keys and toggled playback on top of them.
+		if (e.ctrlKey || e.metaKey || e.altKey) return
 		const k = e.key;
 		if (k === " " || k === "k" || k === "K") toggle();
 		else if (k === "m" || k === "M") toggle_mute();

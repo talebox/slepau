@@ -179,6 +179,38 @@ test("chrome.md states the pitch @utils/chrome implements (SHELL-12)", () => {
 		assert.equal(n, KNOBS.pitch, "chrome.md says pitch " + n + ", @utils/chrome says " + KNOBS.pitch);
 });
 
+test("the chrome's search is Ctrl-K, and Ctrl-F stays the browser's", () => {
+	// `on_key` is the whole keymap, so read it whole: the mutation that matters
+	// is any handler that takes `f` back (a `preventDefault` on the browser's
+	// own find) or a key that does not open the overlay.
+	const on_key = shell.slice(shell.indexOf("function on_key"), shell.indexOf("// ── the search ──"));
+	assert.match(
+		on_key,
+		/\(e\.ctrlKey \|\| e\.metaKey\) && !e\.altKey && !e\.shiftKey && e\.key\?\.toLowerCase\(\) === "k"/,
+		"Ctrl-K (⌘K) opens the chrome's search"
+	);
+	assert.match(on_key, /searching = true/, "…which is the overlay's own flag");
+	assert.ok(
+		!/toLowerCase\(\)\s*===\s*"f"/.test(on_key) && !/key\s*===\s*"f"/.test(on_key),
+		"nothing in the shell answers f: the browser's find is not ours to take"
+	);
+	// …and the one other control that opens it is still the launcher's field.
+	assert.match(search, /on:click=\{\(\) => \(open = true\)\}/, "the field opens the overlay");
+	assert.match(search, /e\.key === "Escape"/, "Escape still closes it");
+	// No island keeps an `f` binding of its own either (chunk's private Ctrl-F
+	// was the one, and its comment says so where a reader would look).
+	const views = raw("../chunk/pages/Views.svelte");
+	assert.match(views, /Ctrl-K/, "chunk's note names the key that answers it");
+	// …and the docs say the same thing, in both places a person reads them.
+	for (const doc of [raw("../../../docs/ui/plan.md"), raw("../../../docs/ui/chrome.md")]) {
+		assert.match(doc, /Ctrl-K/, "the docs name Ctrl-K");
+		assert.ok(
+			!/Ctrl-F (anywhere|—|overlay|is the search|or the launcher)/.test(doc),
+			"no doc says Ctrl-F opens the chrome's search"
+		);
+	}
+});
+
 test("an outside landing keeps the island's front beneath it", () => {
 	// A notice's tap, a deep link and a shared link arrive with no history of
 	// their own — the bridge marks the anchor it clicks (`app/src/bridge.js`,

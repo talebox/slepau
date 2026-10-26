@@ -221,7 +221,7 @@ No chrome on home. The bar's old jobs, each landing natively:
 | Safety hue | The frame's hue: **ok** the app's, **warn/bad** the household's |
 | Sync tick / jam | Per-gear, on the machine |
 | Identity | The `Identity.svelte` card — Settings and **Sign out** inside it, so the way out is one component (SHELL-2) |
-| Search | The chrome's overlay — Ctrl-F, or the launcher's field |
+| Search | The chrome's overlay — Ctrl-K, or the launcher's field |
 
 **Per-gear state on the machine:** an app with unsaved or conflicted work
 shows as *its gear disengaged* — retracted off its bearing, off-pitch,

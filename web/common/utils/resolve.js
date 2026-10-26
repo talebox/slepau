@@ -120,27 +120,53 @@ export function kinds_of(full, app, registry) {
 /**
  * Where a kind *lands* when it is opened rather than shown in place: the
  * shell's own route for one record — chunk's well, tavla's room, which
- * `apps/tavla/lib/link.js::room_href` is the one spelling of. `base` is the
+ * `apps/tavla/lib/link.js::room_href` is the one spelling of, and kurji's
+ * stage, which `apps/kurji/Index.svelte` routes at `k/{id}`. `base` is the
  * island's route space in the shell (`@stores/registry`'s `entry.prefix`,
  * `island_prefix`), handed in rather than imported so this file stays
  * module-free — `node --test` reads it (resolve.test.js) and cannot resolve
- * the bundler's aliases. Nothing for a kind no island has a page for:
- * media's bytes are the page (SHELL-4's second half, reported not built), and
- * a **message** has no page either — the door is what knows the chat that
- * draws the key (`slepau/talebox/src/web/resolve.rs`), so both keep the
- * universal href and the door resolves the click. This is what keeps a
- * resolved row
- * *in the shell* (SHELL-4's first half): `/app/chunk/well/{id}` and
- * `/app/tavla?c={id}` are paths the shell's delegator swaps in place instead
- * of loading a document. The *shell's* only, and its caller says so: on a
- * standalone door the same `/x/{id}` is a page a guest may read, where
- * `/app/…` would be a login wall.
+ * the bundler's aliases.
+ *
+ * **Media lands on kurji's stage** (`/app/kurji/k/{id}`): the viewer draws
+ * every kind a record carries — a picture, a video, a recording, a document's
+ * own reader, a file's icon and its bytes — so an `Everything` hit stops
+ * throwing the shell away for a page of raw bytes (SHELL-4's second half).
+ * Nothing for a kind no island has a page for: a **message** has no page of
+ * its own — the door is what knows the chat that draws the key
+ * (`slepau/talebox/src/web/resolve.rs`), so it keeps the universal href and
+ * the door resolves the click.
+ *
+ * This is what keeps a resolved link *in the shell* (SHELL-4's first half):
+ * `/app/chunk/well/{id}`, `/app/tavla?c={id}` and `/app/kurji/k/{id}` are
+ * paths the shell's delegator swaps in place instead of loading a document.
+ * The *shell's* only, and its caller says so: on a standalone door the same
+ * `/x/{id}` is a page a guest may read, where `/app/…` would be a login wall.
  */
 export function landing_of(kind, id, base) {
 	if (!base) return undefined
 	if (kind === "note") return `${base}/well/${id}`
 	if (kind === "conversation") return `${base}?c=${id}`
+	if (kind === "media") return `${base}/k/${id}`
 	return undefined
+}
+
+/**
+ * **The landing a row knows before it draws** — the synchronous half of
+ * [`landing_of`], and the reason a search row no longer waits on a socket to
+ * know whether its click is an in-place move or a document load.
+ *
+ * A row carries the island its hit came from (`@utils/search`'s `hit().app`),
+ * and that island's `inline` list says which kinds it renders — so the id's
+ * shape plus the app settles the kind with no ask at all (`kinds_of`), and the
+ * kinds with a landing need nothing but the base. What is left unresolved is
+ * what genuinely cannot be settled here: a shape no kind of that app's, or a
+ * kind with no page (a message). Those keep the universal href — and the row
+ * says so, rather than wearing a landing it does not have.
+ */
+export function row_landing(app, id, registry) {
+	const entry = registry?.find?.((e) => e.name === app)
+	if (!entry?.prefix) return undefined
+	return landing_of(kinds_of(id, app, registry)[0], id, entry.prefix)
 }
 
 /** The registry entry whose `inline` lists `kind`, or nothing (a plain link). */
@@ -210,15 +236,12 @@ export const outcome = (r) => (r?.value === "ready" ? "ready" : "link")
  * content words — an anchor wrapping a picture (`[![alt](…)](/x/…)`) is
  * the author's own view and is left as written.
  *
- * **A row is the exception** (`row`: the anchor carries the app its hit came
- * from, `@utils/search`'s `hit().app`, put there by the overlay for exactly
- * this ask). A row draws a title and the source's own line of its own, and
- * the view stands for the whole row — so the app on the anchor is the
- * resolver's own marker, and it is the one anchor dressed without the
- * words-only question.
+ * A search row is not an anchor this asks about at all: its href is already
+ * where the hit lands ([`row_landing`]), so there is nothing to resolve and
+ * nothing to ask.
  */
-export const resolvable = (href, childElementCount, origin, row = false) =>
-	childElementCount && !row ? undefined : parse_x(href, origin)
+export const resolvable = (href, childElementCount, origin) =>
+	childElementCount ? undefined : parse_x(href, origin)
 
 /**
  * Svelte action: dress every `/x/{id}` link under `node` with `Component`
@@ -226,16 +249,10 @@ export const resolvable = (href, childElementCount, origin, row = false) =>
  * `use:resolve_links={Resolve}`), also after `{@html}` re-renders: the live
  * preview re-injects the note on every change.
  *
- * **The overlay's rows come through here too** (docs/ui/plan.md §Owed,
- * SHELL-4): a search hit is an `<a href="/x/{id}">` carrying the app it came
- * from (`data-app`), and dressing it is the *same* mechanism as dressing a
- * note's links — one rule, not a second resolver. What that buys is the row
- * staying in the shell: the mounted `Resolve` reports where the id lands
- * (`$on("resolved")`) and the anchor is repointed there, so the shell's own
- * delegator swaps the island instead of the browser loading `/x/{id}` as a
- * document. A row whose resolution fell back, or a kind with no page, keeps
- * the universal href *and* the title and `where` it was drawn with — exactly
- * the row it was.
+ * **This dresses prose, not rows.** A search row's href is its landing
+ * already ([`row_landing`], `@comps/Search.svelte`), so there is no `/x/` in
+ * it to dress and no verdict to wait on — a row that had to be *told* where it
+ * went was the row that could be clicked before it knew.
  *
  * The anchor stays — it is the click, the middle-click and the words — and
  * the view is mounted *inside* it, in place of its text: under `{@html}`
@@ -245,9 +262,6 @@ export const resolvable = (href, childElementCount, origin, row = false) =>
  * shows them until it has more, and again when it hasn't — so no state of
  * this is ever a hole. An anchor the re-render took with it takes its view
  * along on the next sweep.
- *
- * A row's words do not move: they stand (`bare`) until the view is ready,
- * and only then give way to it.
  */
 export function resolve_links(node, Component, origin = globalThis.location?.origin) {
 	const roots = new Map()
@@ -258,34 +272,23 @@ export function resolve_links(node, Component, origin = globalThis.location?.ori
 				roots.delete(a)
 			}
 		for (const a of node.querySelectorAll("a[href]:not([data-resolve])")) {
-			const row = a.dataset.app !== undefined
-			const id = resolvable(a.getAttribute("href"), a.childElementCount, origin, row)
+			const id = resolvable(a.getAttribute("href"), a.childElementCount, origin)
 			if (!id) continue
 			a.dataset.resolve = ""
-			// A row draws its own words — a title and the source's own line
-			// under it (`Search.svelte`) — and keeps them until a view stands
-			// for them: a row nothing settles is drawn exactly as it was drawn,
-			// where a note's plain-text link has nothing to keep. So the words
-			// the view is given are the row's title (its caption), and the
-			// view is `bare` — it draws no words of its own over the row's.
-			const words = row ? [...a.children] : []
-			const text = row ? (a.children[0]?.textContent ?? a.textContent) : a.textContent
-			if (!row) a.replaceChildren()
+			const text = a.textContent
+			a.replaceChildren()
 			const view = new Component({
 				target: a,
-				props: { id, text, wrap: false, app: a.dataset.app, bare: row },
+				props: { id, text, wrap: false },
 			})
 			// `resolved` is the resolution's other half (SHELL-4): where the id
-			// lands, once a kind won — and the edge the row's own words give way
-			// on. Repointing the anchor is what keeps a row — and a link in a
-			// note — inside the shell.
+			// lands, once a kind won. Repointing the anchor is what keeps a link
+			// in a note inside the shell.
 			view.$on?.("resolved", (e) => {
-				// Only a resolution that *moves* the anchor takes its words:
-				// a kind with no page (media, a message) reports the universal
-				// href it was drawn with, so the row keeps its title and `where`
-				// — exactly the row it was.
+				// Only a resolution that *moves* the anchor counts: a kind with
+				// no page (a message) reports the universal href it was drawn
+				// with, so the link keeps the words it was written with.
 				if (e.detail.href === a.getAttribute("href")) return
-				for (const el of words) el.remove()
 				a.setAttribute("href", e.detail.href)
 			})
 			roots.set(a, view)

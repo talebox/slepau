@@ -33,6 +33,7 @@
 	import Albums from "./Albums.svelte";
 	import Attic from "./Attic.svelte";
 	import Views from "./Views.svelte";
+	import Record from "./Record.svelte";
 	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, snap$, blank_question, own_drops } from "./store";
 	import Details from "./Details.svelte";
 	import Ingest from "./Ingest.svelte";
@@ -357,6 +358,11 @@
 		     scratch at `new` (nothing minted until it is named). -->
 		<Route path="new" component={Room} scratch={true} />
 		<Route path="v/:id" component={Room} />
+		<!-- One record at its own address (`@utils/resolve`'s `landing_of`):
+		     `/k/{media id}` — the page a search hit or a pasted `/x/{id}`
+		     lands on, which opens the record in the viewer (`Record.svelte`)
+		     with the room behind it, never a document of raw bytes. -->
+		<Route path="k/:id" component={Record} />
 		<Route component={Room} />
 	</Router>
 

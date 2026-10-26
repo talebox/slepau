@@ -96,18 +96,29 @@ defaults and `hue.test.js` holds the two files token for token.
 
 ## Search — one overlay, scoped by island
 
-`web/common/comps/Search.svelte`, mounted once by the shell: Ctrl-F anywhere
-in it, or the field the launcher shows — closed, it costs no pixels. It opens
+`web/common/comps/Search.svelte`, mounted once by the shell: **Ctrl-K** anywhere
+in it (⌘K on a Mac), or the field the launcher shows — closed, it costs no
+pixels. **Ctrl-F is never taken**: the browser's own find is the right tool for
+"where is the word in front of me", and the shell binds no key for it
+(`Shell.svelte`'s `on_key` answers `k` and nothing else). It opens
 scoped to the island you stand on when that island has a source, and one tap
 flips to everything. Sources are declared in the manifest and loaded lazily
-through the `island.js` seam, so the guest door's bundle is untouched; every
-row is an `<a href="/x/{id}">` and results group by app, a row showing the
+through the `island.js` seam, so the guest door's bundle is untouched; a row's
+`href` is where it lands, worked out before it is drawn — `/app/tavla?c=…`,
+`/app/chunk/well/…`, `/app/kurji/k/…`, paths the shell's delegator owns, so a
+click swaps the island in place and can never load a document — and the
+universal `/x/{id}` is only the row nothing can land in the shell (a message,
+an id no island claims), which says so on the row itself. Results group by
+app, a row showing the
 one-line excerpt the source's own server framed around the match when it made
-one. One matching rule serves every source — `@utils/match` (`words`,
+one, the matched word marked by weight (`@utils/match::split`) and the hit's
+stamp beside it where the source dates it. One matching rule serves every
+source — `@utils/match` (`words`,
 `holds`), the JS half of `common/src/search.rs`: the query is cut into words,
 every word must land as the start of a word of the field, case folded — so a
 query means the same thing to notes, media and chats. The rules — scope,
-grouping, the cursor, which ask counts — are `@utils/search` under
+grouping, the cursor, which ask counts, where a row lands — are `@utils/search`
+under
 `search.test.js`; the matching rule is under `match.test.js`. Back closes it
 the launcher's way (push on open, `popstate`
 reads it — SHELL-6, fixed 2026-09-21).
@@ -141,12 +152,14 @@ that opens the shell on that chat **at that message**
 
 It mounts through the `resolve_links` action on chunk's pages, and a link
 that resolved is repointed to where its kind *lands* (`landing_of`: chunk's
-well, tavla's room) — which is what keeps a hit in the shell (SHELL-4).
-**The overlay's rows are the same mechanism, and built** (SHELL-4):
-a row is an `<a href="/x/{id}">` with the app it came from (`@utils/search`'s
-`hit().app`) on it, and the hits list takes the same `resolve_links` — a row
-whose kind won is repointed to its island's own page, so the shell's delegator
-swaps it in place instead of the browser loading a document.
+well, tavla's room, kurji's stage) — which is what keeps a link in a note in the
+shell (SHELL-4).
+**Search rows do not come through it** (SHELL-4, rebuilt 2026-10-11): a row's
+`href` is its landing *before it is drawn* (`@utils/resolve`'s `row_landing`,
+from the app the hit came from and the id's shape), so there is no verdict to
+wait on and no race to lose — the old dressing repointed a `/x/{id}` a moment
+later, and a click that arrived first threw the page away. The rows are plain
+links; the shell's delegator does the move.
 
 ## The front door — the island where the machine shows whole
 
@@ -358,11 +371,15 @@ cycle, and **never a day word**: the day is said once, above the day's first
 message (the owner's ruling, above); nothing else stands under a message (the
 `MsgLine` row is gone); the acts are behind the hand — a
 small `⋯` at the message's own block's top corner on a desk (the side that faces
-the middle of the conversation, ~10px out), a right-click, and the
+the middle of the conversation, ~10px out), a plain right-click, and the
 header's **selection mode** for a finger — in a menu that names its items; a
 state takes the time's slot as a mark (a clock, a red `!`) with its sentence a
 `title` away, and a failed send's `!` opens the acts that fix it (Send again /
-Delete). `web/apps/tavla/silence.test.js` pins the places that used to talk
+Delete). **The right-click is the app's only where nothing is selected**: over
+selected words it is the browser's own menu (Copy of the passage, Search the
+web for it, Look up) and Shift+right-click is the browser's anywhere —
+`web/apps/tavla/lib/press.js::opens_menu`, the one rule.
+`web/apps/tavla/silence.test.js` pins the places that used to talk
 and now don't.
 
 **Character, and the one threshold that speaks** (the same pass): the pane
@@ -712,7 +729,17 @@ deleted, one line each: id, what, where. A finding whose fix landed is marked
 - **SHELL-1** no visible door: an invisible corner hitbox, a resting chrome with no readable name — `web/common/comps/Machine.svelte`
 - **SHELL-2** identity and the way out are unreachable from an island — `web/common/comps/Identity.svelte`
 - **SHELL-3** every crossing costs ≥1.06 s; revisits should be instant — `web/apps/talebox/shell.js`
-- **SHELL-4** a shell search hit leaves the shell — **built**: a `/x/{id}` that resolves is repointed to its island's own page (`@utils/resolve`'s `landing_of`, through `resolve_links`), so the shell swaps in place instead of the browser loading a document, the overlay dresses its rows with that same `resolve_links` (with `hit().app` riding the anchor), and the fallback is the plain link exactly as before (`docs/ui/plan.md` §Resolve). **A media hit lands on raw bytes** stands: one media id has no kurji page to land on (the bytes *are* the page, and a per-record page is kurji's own reach) — reported, not built — `web/common/utils/search.js`
+- **SHELL-4** a shell search hit leaves the shell — **built** (rebuilt 2026-10-11):
+  a row's `href` is its landing *synchronously* (`@utils/resolve`'s
+  `row_landing`, from `hit().app` and the id's shape), so the shell's own
+  delegator moves it in place and a document load is impossible whichever row
+  the hand reaches (`@utils/search`, `@comps/Search.svelte`); a row nothing can
+  land in the shell — a message, an id no island claims — keeps the universal
+  link and says so on the row. Notes' prose links still resolve through
+  `resolve_links` and are repointed by `landing_of` as before. **A media hit
+  lands on kurji's stage now** (`/app/kurji/k/{id}`, `web/apps/kurji/Record.svelte`),
+  so the raw-bytes page is gone for every media kind the viewer draws —
+  `web/common/utils/resolve.js`
 - **SHELL-5** an `/app` URL the shell cannot honour shows a different room — `web/common/stores/registry.js`
 - **SHELL-6 fixed 2026-09-21**: Back closes search — `web/common/comps/Search.svelte`
 - **SHELL-7** the launcher is announced as an empty dialog and Tab walks out of it — `web/apps/talebox/Shell.svelte`

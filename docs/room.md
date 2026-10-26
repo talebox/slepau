@@ -23,6 +23,7 @@ BASE/v/{id}          → Room.svelte    same room, that saved question loaded
 BASE/new             → Room.svelte    the `+` scratch: blank question, rail open, nothing minted
 BASE/views           → Views.svelte   the shelf: manage/rename/delete (the room's head line links here, never the bar)
 BASE/albums/*rest    → Albums.svelte  unchanged — chunk notes are not questions
+BASE/k/{id}          → Record.svelte  one record at its own address: the stage opens on it, the room behind
 BASE/attic/*rest     → Attic.svelte   unchanged — a tree walk is not a question
 BASE/views/new       → redirect       BASE/new
 BASE/views/{id}      → redirect       BASE/v/{id}
@@ -506,8 +507,9 @@ parked gear's top-left corner as one `.notch-clear` block (`Room.svelte`: the sh
 `--gear-notch-w` plus its 12px of air).
 
 Search lives in the rail's Words tail: one box, one direction, instant
-literal, settling semantic. The chrome's Ctrl-F overlay
-(`@comps/Search.svelte`) is the other search — filenames, one island or all.
+literal, settling semantic. The chrome's overlay
+(`@comps/Search.svelte`, on Ctrl-K) is the other search — filenames, one
+island or all.
 **The room keeps no second box**: a tab switch replaces `question$` and the
 tail reads that `q` directly, so text can never outlive the question it was
 asking.

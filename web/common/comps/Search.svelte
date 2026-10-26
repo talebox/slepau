@@ -11,28 +11,34 @@
 	 * berths while this is up — the house default, the bottom border. It is
 	 * a *tool you open*, never ambient chrome: closed, it costs no pixels at
 	 * all; the one control that opens it is the field the launcher shows,
-	 * because the launcher is where the bar's on-demand jobs went. Ctrl-F is
-	 * the shell's binding (`Shell.svelte`) — this component only says whether
-	 * it is open.
+	 * because the launcher is where the bar's on-demand jobs went. **Ctrl-K is
+	 * the shell's binding** (`Shell.svelte`) — Ctrl-F is the browser's find and
+	 * this overlay never touches it — and this component only says whether it
+	 * is open.
 	 *
 	 * Every rule below is `@utils/search`'s — scope, grouping, the cursor,
-	 * which ask counts — so what this file decides is what to paint. Every
-	 * hit is an ordinary `<a href>` to its universal link: the shell's
-	 * delegator, a middle-click and a new tab all treat it as one, which is
-	 * why Enter *clicks* the active row rather than navigating on its behalf.
-	 * A row tells a person enough to choose: its title, its group's app, and
-	 * — when the source framed one — the server's own one-line `where` under
-	 * it (`@utils/search::hit`), never a value the web parsed.
+	 * which ask counts, where a hit lands — so what this file decides is what
+	 * to paint. Every hit is an ordinary `<a href>`: a middle-click and a new
+	 * tab treat it as one, which is why Enter *clicks* the active row rather
+	 * than navigating on its behalf. A row tells a person enough to choose: its
+	 * title, its group's app, and — when the source framed one — the server's
+	 * own one-line `where` under it (`@utils/search::hit`), never a value the
+	 * web parsed, with the matched word marked (`@utils/match::split`) and the
+	 * hit's stamp beside it when the source carries one. One line of context,
+	 * cut to one line: a search row is a list row, not a page.
 	 *
-	 * **And a row resolves in place, so a hit no longer leaves the shell**
-	 * (docs/ui/plan.md §Owed, SHELL-4): the hits list is dressed by
-	 * `resolve_links`, the *same* action a note's links get, and each row
-	 * carries the app its hit came from (`data-app`, `hit().app`) for the
-	 * resolver's ask. A row the resolution settles is repointed to its
-	 * island's own page — the shell's delegator swaps it in — and the view
-	 * it was dressed with replaces the row's words; a row nothing settles,
-	 * or a kind with no page (media), keeps the universal link and its own
-	 * title and `where` exactly as drawn.
+	 * **A row's href is where it lands, worked out before it is drawn**
+	 * (`@utils/resolve::row_landing`, from the app the hit came from and the
+	 * id's shape): `/app/tavla?c=…`, `/app/chunk/well/…`, `/app/kurji/k/…` —
+	 * paths the shell's own delegator owns, so a click swaps the island in
+	 * place and a document load is impossible by construction, whichever row
+	 * the hand reaches and however fast. That is the fix for the flow that used
+	 * to throw the page away (docs/ui/plan.md §Owed, SHELL-4): the row used to
+	 * be a `/x/{id}` that a *later* verdict repointed, and an early click lost
+	 * the conversation, the socket and the search box. A row nothing can land
+	 * in the shell — a message, an id no island claims — keeps the universal
+	 * link and **says so** (the `↗` below), because a row that cannot land must
+	 * not look like one that can.
 	 *
 	 * **Back closes it.** Opening pushes one history entry and `popstate`
 	 * reads it — the launcher's contract (`Shell.svelte`), copied here
@@ -43,8 +49,9 @@
 	import { onDestroy } from "svelte";
 	import Takeover from "./Takeover.svelte";
 	import Loading from "./Loading.svelte";
-	import Resolve from "@comps/Resolve.svelte";
-	import { resolve_links } from "@utils/resolve";
+	import { REGISTRY } from "@stores/registry";
+	import { row_landing } from "@utils/resolve";
+	import { split } from "@utils/match";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import {
 		HERE,
@@ -60,7 +67,7 @@
 		clean,
 	} from "@utils/search";
 
-	/** whether the overlay is up. Bindable: the shell opens it on Ctrl-F, the
+	/** whether the overlay is up. Bindable: the shell opens it on Ctrl-K, the
 	 *  launcher's field opens it by tap, and both close it the same way. */
 	export let open = false;
 	/** the sources to ask — a function, read when the overlay opens, because
@@ -75,6 +82,10 @@
 	const KEY = "chrome-search";
 	/** how long a keystroke waits for the next before asking */
 	const SETTLE_MS = 250;
+	/** Where a hit lands, handed to `@utils/search::ask` so a row is drawn with
+	 *  its own address: the registry is the one table of prefixes and inline
+	 *  kinds, and `@utils/resolve` is the one rule that reads them. */
+	const land = (app, id) => row_landing(app, id, REGISTRY);
 
 	let query = "";
 	let scope = ALL;
@@ -92,7 +103,7 @@
 	$: at = new Map(rows.map((r, i) => [r, i]));
 
 	// The open edge: read the sources, pick where to look, and put the caret
-	// in the field with whatever was there selected — a second Ctrl-F is
+	// in the field with whatever was there selected — a second Ctrl-K is
 	// usually a new search, and typing replaces; an arrow key keeps it.
 	let was_open = false;
 	$: {
@@ -171,7 +182,7 @@
 		}
 		const t = tickets.take();
 		pending = true;
-		ask(scoped(srcs, here, scope), q).then((answers) => {
+		ask(scoped(srcs, here, scope), q, land).then((answers) => {
 			if (!tickets.current(t)) return;
 			groups = group(answers, here);
 			rows = flatten(groups);
@@ -211,7 +222,12 @@
 	     jobs live (docs/ui/chrome.md, "The overlay"). Top-right, off the
 	     racks and the ring on either shape; above the veil, which would
 	     otherwise take the tap as a dismiss. -->
-	<button type="button" class="field" on:click={() => (open = true)}>
+	<button
+		type="button"
+		class="field"
+		title="Search — Ctrl-K"
+		on:click={() => (open = true)}
+	>
 		<svg fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
 			<path
 				d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
@@ -263,22 +279,17 @@
 				>
 			</div>
 
-			<div
-				class="hits"
-				id="chrome-search-hits"
-				role="listbox"
-				bind:this={list}
-				use:resolve_links={Resolve}
-			>
+			<div class="hits" id="chrome-search-hits" role="listbox" bind:this={list}>
 				{#each groups as g (g.name)}
 					<section>
 						<h3>{g.label}</h3>
 						{#each g.hits as h (h.app + h.id)}
 							{@const i = at.get(h)}
+							{@const t = split(h.title, answered)}
+							{@const w = split(h.where, answered)}
 							<a
 								id="chrome-search-hit-{i}"
 								data-i={i}
-								data-app={h.app}
 								role="option"
 								aria-selected={i === cursor}
 								class="hit"
@@ -287,10 +298,35 @@
 								on:mouseenter={() => (cursor = i)}
 								on:click={close}
 							>
-								<span class="title">{h.title}</span>
-								{#if h.where}<span class="where">{h.where}</span>{/if}
-							</a
-							>
+								<!-- The title, cut to one line; the match in it marked by weight
+								     and the accent, never by brackets. -->
+								<span class="line">
+									<span class="title"
+										>{t.before}{#if t.hit}<b>{t.hit}</b>{/if}{t.after}</span
+									>
+									<!-- The one row that cannot land in the shell says so, in the
+									     one place that knows: a message (no page of its own) or an
+									     id no island claims. A row that leaves the app must not
+									     look like one that stays. -->
+									{#if !h.lands}<span
+											class="elsewhere"
+											title="Opens as its own page"
+											aria-label="Opens as its own page"
+											>↗</span
+										>{/if}
+								</span>
+								{#if h.where || h.when}
+									<!-- The context line: the source's own excerpt, the match in it
+									     marked, and the hit's stamp at the end where the source
+									     dates it. One line, always. -->
+									<span class="where">
+										{#if h.where}<span class="ctx"
+												>{w.before}{#if w.hit}<b>{w.hit}</b>{/if}{w.after}</span
+											>{/if}
+										{#if h.when}<time class="when">{h.when}</time>{/if}
+									</span>
+								{/if}
+							</a>
 						{/each}
 						{#if g.more}
 							<p class="more">…and {g.more} more</p>
@@ -429,11 +465,21 @@
 		overflow: hidden;
 	}
 	/* The row's own two lines, each cut to one — the title a person reads,
-	   then the source's where under it in the quiet ink. */
-	.title,
+	   then the source's where under it in the quiet ink. A flex line each, so
+	   the mark at the end (a row that leaves the app) and the stamp stay on
+	   the line while the words ellipsise: the context is never the reason a
+	   row grows, and four rows still fit above the fold. */
+	.line,
 	.where {
-		display: block;
+		display: flex;
+		align-items: baseline;
+		gap: 0.4em;
 		white-space: nowrap;
+		overflow: hidden;
+	}
+	.title,
+	.ctx {
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
@@ -441,6 +487,27 @@
 		margin-top: 0.1em;
 		font-size: 0.85em;
 		color: var(--text-muted);
+	}
+	/* **The match, marked by weight and ink** — never brackets (`docs/ui/plan.md`:
+	   form carries the meaning): bold, and lifted out of the row's own ink (a
+	   title's bright, a context line's muted) to the text a person reads. The
+	   same cut the drawer's own rows take (`@utils/match::split`). */
+	.hit b {
+		font-weight: bold;
+		color: var(--text-bright);
+	}
+	/* …and a row whose click leaves the app for a page of its own. Quiet, a
+	   mark rather than a word: the title says what it is on hover, and a person
+	   who never hovers is not told a lie either. */
+	.elsewhere {
+		flex: none;
+		font-size: 0.85em;
+		color: var(--text-muted);
+	}
+	.when {
+		flex: none;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.8;
 	}
 	.hit.active {
 		background: var(--selection);

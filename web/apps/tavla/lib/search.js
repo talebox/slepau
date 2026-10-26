@@ -12,8 +12,13 @@
  * (`@utils/match::words`) — and the three rules the chrome's own overlay
  * already keeps (`@utils/search`): trim the query, newest answer wins, never
  * wrap the cursor.
+ *
+ * **Where the match sits is not this island's rule**: `find`/`split` live in
+ * `@utils/match` beside `words`/`holds`, and this file re-exports them, so the
+ * drawer's chips and the chrome's overlay cut a row the same way
+ * (`apps/tavla/Sidebar.svelte`, `common/comps/Search.svelte`).
  */
-import { words } from "../../../common/utils/match.js"
+export { find, split } from "../../../common/utils/match.js"
 
 /** The query as the box should hear it. Whitespace is nothing to look for, so
  *  an empty one is not asked at all. */
@@ -62,62 +67,3 @@ export function latest() {
 /** Move the cursor `d` rows. It never leaves the list: no wrap, and `-1` only
  *  when there is nothing to stand on. */
 export const step = (i, n, d) => (n ? Math.min(n - 1, Math.max(0, i + d)) : -1)
-
-/**
- * A string as search compares it: lowercased character by character.
- *
- * Doing the fold ourselves — one character at a time — is what lets a match be
- * cut back out of the original: a character's lowercase can be longer than the
- * character (`İ` folds to two of them), so a byte offset into the fold is not
- * one into the text. The box folds the same way
- * (`slepau/tavla/src/conversation/view.rs::fold`), so a word it matched is a
- * word cut on the same boundary here.
- */
-const fold = (s) => [...String(s ?? "")].map((c) => c.toLowerCase()).join("")
-
-/**
- * Where the first of the query's own words sits in `text`, case folded:
- * `{ start, end }` in `text`'s own indices, or `null`. The box frames its
- * excerpt around the first word it matched (`common/src/search.rs`), so the
- * drawer highlights that same word — the whole phrase is not a word, and a
- * row holding `stale` and `bread` apart would never show a literal
- * `stale bread`. An empty query is nothing to find.
- */
-export function find(text, q) {
-	const t = String(text ?? "")
-	if (!t) return null
-	const folded = fold(t)
-	const word = words(q).find((w) => folded.includes(w))
-	if (!word) return null
-	const at = folded.indexOf(word)
-	const ends = at + word.length
-	// Walk the text and its fold together, one character at a time, so the
-	// folded span lands back on what a person reads.
-	let f = 0
-	let start = null
-	let i = 0
-	for (const c of t) {
-		if (f >= ends) return { start, end: i }
-		if (start === null && f >= at) start = i
-		f += fold(c).length
-		i += c.length
-	}
-	return start === null ? null : { start, end: t.length }
-}
-
-/**
- * A row's text, cut into the three pieces a renderer needs: what came before
- * the match, the match itself, and what follows. No match — a title that does
- * not hold the query, an excerpt the box framed around it but the query has
- * been typed past — is one piece, shown whole.
- */
-export function split(text, q) {
-	const t = String(text ?? "")
-	const at = find(t, q)
-	if (!at) return { before: t, hit: "", after: "" }
-	return {
-		before: t.slice(0, at.start),
-		hit: t.slice(at.start, at.end),
-		after: t.slice(at.end),
-	}
-}

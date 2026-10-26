@@ -149,8 +149,10 @@
 			})
 		}
 		held = draft?.chips ?? []
-		if (held.length) restore_attachments(held)
-		else clear_attachments()
+		// The tray hands back the chips it adopted — fresh keys and `ready` — so
+		// the snapshot this box saves from is the *tray's*, not the stored JSON's
+		// (a stored chip has no `state`, and a later save would drop it).
+		held = held.length ? restore_attachments(held) : (clear_attachments(), [])
 		queueMicrotask(() => quiet--)
 	}
 
@@ -388,6 +390,9 @@
 	restore(bound)
 
 	onDestroy(() => {
+		// A crossing destroys this island, not the chat: a pause still waiting on
+		// the debounce is saved as it stands before the box goes.
+		flush()
 		clearTimeout(tray_timer)
 		clearTimeout(save_timer)
 		unwatch_tray()

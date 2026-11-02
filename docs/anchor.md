@@ -165,6 +165,19 @@ media rides along under the same quota); **backlinks** (*which notes use this
 image?* on any `/x/{id}`); **delete safety** (`rm` answers "two notes and an
 album still point here" *before* acting).
 
+**Backlinks, as built** (`web/apps/kurji/refs.js`): the inspector's "Used by"
+row names **every place** a record sits, not just the notes — a note is its
+title and its editor (`/app/chunk/edit/{id}`), a chat is the name tavla's
+drawer gives it and the chat itself (`/app/tavla?c={id}`) — because the two
+services that claim are chunk and tavla, and a count with nothing to press is
+a dead end (owner, 2026-09-22: "2 places" under a record, no names, no way to
+go). The row keeps the cap's promise and drops its silence: the count is every
+place (`6 places`), the first four are named, and the rest open in place on
+one press (the tags row's `+N`/`less`). A claim whose name the member cannot
+read still gets its door and an honest label ("a note you can't see", "a chat
+you can't see"). The **delete ask keeps its own question**: it names notes
+only and counts the rest, because its sentence says "notes" (`named_notes`).
+
 The registry is the **edge table of the household's graph**: an owner grants
 gallery, quota and delete; a claim only keeps bytes alive and answers "who
 points here" (M0d built that distinction); a tree entry is a name. Every

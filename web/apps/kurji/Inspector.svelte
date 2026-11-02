@@ -38,7 +38,7 @@ gone). Text that may be any length is a Clamped, never a wall.
 	import Download from "@comps/Download.svelte"
 	import { actions, make_query, snap$ } from "./store"
 	import { at } from "./base"
-	import { spot_path, spot_label } from "./refs"
+	import { places_label, spot_path, spot_label } from "./refs"
 	import { facts_of, builds_of } from "./facts"
 	import {
 		taken_label,
@@ -68,6 +68,9 @@ gone). Text that may be any length is a Clamped, never a wall.
 	export let pending = false
 	/** Asks the librarian again about the item on show — a told word lands without a reload */
 	export let relook = () => Promise.resolve()
+	/** A placed ref's name, for the row's fold — asked when the fold opens,
+	 *  so a record used in fifty chats is four asks, not fifty (`Details`) */
+	export let name_of = () => Promise.resolve(null)
 	/** The picture has turned and these facts are the last one's: fade until the new ones land */
 	export let stale = false
 
@@ -116,11 +119,45 @@ gone). Text that may be any length is a Clamped, never a wall.
 	/** Tags past this many wait behind a "+N" */
 	const TAGS = 8
 	let all_tags = false
-	$: used_tail = !used_by?.more
-		? ""
-		: used_by.named.length
-			? ` …and ${used_by.more} more`
-			: `${used_by.more} ${used_by.more === 1 ? "place" : "places"}`
+
+	/* "Used by" — every place a record sits, in the tags row's own idiom:
+	   the count, the first few named, and the rest behind a `+N` that opens
+	   them in place (`less` folds again). The names are asked when the fold
+	   opens, not on the walk: a record used in fifty chats is four socket
+	   asks, not fifty (`viewer.js::place_name`). `names` holds the ones this
+	   panel asked; a place's own `title` is what `gather` named up front. */
+	let all_places = false
+	let naming = false
+	let names = {}
+	const key_of = (p) => `${p.service}\n${p.id}`
+	$: places = all_places
+		? [...(used_by?.shown ?? []), ...(used_by?.folded ?? [])]
+		: (used_by?.shown ?? [])
+	async function more_places() {
+		all_places = !all_places
+		if (!all_places || naming) return
+		const asking = (used_by?.folded ?? []).filter((p) => !(key_of(p) in names))
+		if (!asking.length) return
+		naming = true
+		const got = await Promise.all(asking.map(async (p) => [key_of(p), await name_of(p)]))
+		names = { ...names, ...Object.fromEntries(got) }
+		naming = false
+	}
+	/** A place's words: its name, a name still being asked for, or the honest
+	 *  admission that it isn't yours to see — never nothing. */
+	const label_of = (p, title) =>
+		title === undefined
+			? `a ${p.kind}`
+			: title === null
+				? `a ${p.kind} you can't see`
+				: `“${title}”`
+	/* The row's entries, label and all — a reactive statement, so a folded
+	   name landing re-renders the row (the template only tracks values the
+	   compiler can see this statement read: `names`, `places`, `used_by`). */
+	$: entries = places.map((p) => {
+		const title = key_of(p) in names ? names[key_of(p)] : p.title
+		return { ...p, label: label_of(p, title) }
+	})
 
 	// Telling the librarian in your words, behind a word — the field opens
 	// when you mean it. Where the words name something the box already
@@ -452,12 +489,19 @@ gone). Text that may be any length is a Clamped, never a wall.
 					{/if}
 				</dd>
 			{/if}
-			{#if used_by?.named.length || used_by?.more}
+			{#if used_by?.count}
 				<dt>Used by</dt>
-				<dd>
-					{#each used_by.named as n, i (n.id)}{i ? ", " : ""}{#if n.title}<a
-								href={app_href("chunk", `/app/edit/${n.id}`)}>“{n.title}”</a
-							>{:else}a note you can't see{/if}{/each}{used_tail}
+				<dd class="used">
+					<span class="count">{places_label(used_by.count)}</span>
+					{#each entries as p, i (key_of(p))}{i ? ", " : ""}{#if p.path}<a
+								href={app_href(p.service, p.path)}
+								title="Open this {p.kind}">{p.label}</a
+							>{:else}{p.label}{/if}{/each}
+					{#if used_by.folded.length}
+						<button class="quiet act" on:click={more_places}
+							>{all_places ? "less" : `+${used_by.folded.length}`}</button
+						>
+					{/if}
 				</dd>
 			{/if}
 			{#if spots.length > 1}
@@ -796,6 +840,18 @@ gone). Text that may be any length is a Clamped, never a wall.
 		background: var(--tone-bad);
 	}
 
+	/* "Used by": the count first — how many places, before which — then every
+	   place as its own door, and the fold's own press in the tags' idiom. */
+	.used .count {
+		margin-right: 0.35em;
+		color: var(--text-muted);
+	}
+	.used .count::after {
+		content: " —";
+	}
+	.used button {
+		margin-left: 0.35em;
+	}
 	.tags {
 		display: flex;
 		flex-wrap: wrap;

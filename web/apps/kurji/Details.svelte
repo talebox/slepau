@@ -28,7 +28,8 @@
 	import Inspector from "./Inspector.svelte"
 	import { zoomable } from "./lens"
 	import { editing_id$, db, actions, view_list$ } from "./store"
-	import { Walker, off_picture } from "./viewer"
+	import { Walker, off_picture, place_name } from "./viewer"
+	import { chat_title } from "./chats"
 	import { lanli, paced } from "./lanli"
 	import {
 		DOUBLE_MS,
@@ -125,7 +126,13 @@
 		spots: actions.media.spots_of,
 		refs: actions.media.refs_of,
 		title: actions.media.note_title,
+		// A tavla claim's id is a conversation's, and its name is the drawer's
+		// own row (`chats.js`, one lazy list read on tavla's socket).
+		chat: chat_title,
 	}
+	/** A placed ref's name, for the row's fold — the same door `gather` used
+	 *  for the four it names up front, and only asked when the fold opens. */
+	const name_of = (place) => place_name(doors, place)
 
 	// The walks — which item, which ask, the shelf, the neighbours ahead,
 	// and the pacing a refusal buys — live in `viewer.js`'s `Walker`, so a
@@ -740,6 +747,7 @@
 					item={shown}
 					id={_id}
 					{stale}
+					{name_of}
 					bind:query
 					bind:pending
 					{relook}

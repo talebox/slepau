@@ -26,6 +26,16 @@
  * the engine, not a view: it is detached until a view **adopts** it (a video
  * stage), and it is never paused by leaving an island.
  *
+ * **A hidden page is the device's call, not the crossing's.** Leaving an
+ * island keeps the sound; leaving the *page* — a tab switched away from, an
+ * app put in the background — is governed by `@stores/background`, the
+ * account page's switch, **on unless this device says no**. Where it says no
+ * the element pauses on the way out: the position and the held item stay (the
+ * pill is still that record, so one tap resumes), and nothing resumes on the
+ * way back — a pause is an interruption the person owns, and restarting the
+ * sound by itself is a surprise in a room. The rule is the element's, so a
+ * video stage is governed exactly as an audio one is.
+ *
  * **One sound at a time is structural**: there is one element, and `play()`
  * replaces whatever it held. Nothing overlaps, ever. A live `AudioContext`
  * stream (the play room's frames) is not an element and is not this file's;
@@ -58,6 +68,7 @@
 import { get, writable } from "svelte/store";
 import { record_id } from "../utils/record.js";
 import { poster_at } from "../utils/media.js";
+import { background$ } from "./background.js";
 
 /** Nothing playing. `id` — the *record*, when the src names one — is the
  *  identity of the item: one record has several URL spellings (a bare route, a
@@ -176,6 +187,10 @@ function element() {
 	el.addEventListener("timeupdate", () => {
 		set({ position: el.currentTime });
 		session_position();
+		// The tick is also the re-read of `document.hidden` (`gate` below): it
+		// only fires while the element is playing, so it costs nothing when the
+		// page is idle, and it is what catches a hide whose event never came.
+		gate();
 	});
 	el.addEventListener("seeked", () => set({ position: el.currentTime }));
 	el.addEventListener("volumechange", () =>
@@ -194,7 +209,36 @@ function element() {
 	});
 
 	session_wire();
+	// The hide itself, for the engines that do report it: an event is a pause
+	// within a frame rather than at the next tick.
+	globalThis.document?.addEventListener?.("visibilitychange", gate);
 	return el;
+}
+
+/**
+ * **May the sound keep going now that this page is in the background?**
+ *
+ * `@stores/background` is this device's wish, and it is **on** unless the
+ * person turned it off. Where it is off and `document.hidden` is true while
+ * the element plays, the element pauses — the item and its position stay, so
+ * the pill is still that record and one tap resumes it. **Nothing resumes on
+ * the way back**: a pause is an interruption the person owns, and a sound
+ * coming back by itself is a surprise in a room. This is the element's rule,
+ * so a video stage follows it too.
+ *
+ * **`document.hidden` is read, never latched.** Android's WebView drops
+ * visibility events in both directions (`Chrome.svelte`, `Machine.svelte`,
+ * `Gears.svelte` all note it), so the event above is only the fast path: the
+ * state is asked again on the element's own `timeupdate` — which
+ * only ticks while playing, so nothing runs on a quiet page — and a hide that
+ * never announced itself is caught there. Because the value is read rather
+ * than remembered, a dropped *visible-again* event cannot strand the element
+ * believing it is hidden either.
+ */
+function gate() {
+	if (!el || el.paused || get(background$)) return;
+	if (globalThis.document?.hidden !== true) return;
+	el.pause();
 }
 
 /** Remember a measured length once (a second measurement of the same body

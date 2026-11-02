@@ -113,6 +113,14 @@ The one media element is the shell's (`@stores/sound`); the OS's persistent half
 is `navigator.mediaSession` — metadata, a throttled position, and the
 play/pause/seek handlers.
 
+**A hidden page is the device's switch, not the crossing's.** The element is
+never paused by leaving an island, and it goes on playing when the tab is put
+away — unless *this device* says otherwise: **Background sound**, the row on the
+account page beside Chat alerts (`@stores/background`), **on by default**. Where
+it is off, the element pauses on the way out, keeps its place and the held item
+(the pill is still that record, so one tap resumes), and never resumes by
+itself: a pause is an interruption the person owns.
+
 ### The serration tells
 
 A sound that is **playing** is drawn by the top edge itself, in the one channel

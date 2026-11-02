@@ -67,6 +67,7 @@
 	import { is_set, summary } from "./claims.js";
 	import { parseDate } from "chrono-node";
 	import { shown, turn_off, turn_on } from "@stores/alerts";
+	import { background$, turn as turn_background } from "@stores/background";
 
 	/**
 	 * **Chat alerts** (`@stores/alerts`): tavla's tab can bubble a
@@ -494,6 +495,36 @@
 				</div>
 			</section>
 		{/if}
+
+		<!-- **Background sound** (`@stores/background`): whether *this device*
+		     keeps the family's one media element playing while the page is hidden —
+		     a device fact, not an account one (a browser holds the tab, a phone
+		     holds the app, and the same person's other phone keeps its own word).
+		     Not `in_app`-gated: a webview has a hidden state too. ON by default, so
+		     nobody's session changes until they say so; where it is off,
+		     `@stores/sound` pauses on the way out and keeps the position. -->
+		<section class="strip fc">
+			<h2>Background sound</h2>
+			<p class="hint">
+				{#if $background$}
+					Audio keeps playing when you switch away from this tab or put the app in the
+					background. This is this device's word — another phone keeps its own.
+				{:else}
+					Audio pauses when you switch away from this tab or put the app in the
+					background, keeping its place for one tap. This device only.
+				{/if}
+			</p>
+			<div class="row">
+				<span>{$background$ ? "Keeps playing" : "Pauses away"}</span>
+				<button
+					role="switch"
+					aria-checked={$background$}
+					on:click={() => turn_background(!$background$)}
+				>
+					{$background$ ? "On" : "Off"}
+				</button>
+			</div>
+		</section>
 
 		<!-- The system strip: where home is, what build you carry, and the way
 		     out. In a browser only the first and last rows mean anything, so

@@ -150,6 +150,7 @@
 		smooth_teeth: +s.smooth_teeth,
 		rate: +s.rate,
 		hue: +s.hue,
+		turn: +s.turn,
 		taper: +s.taper,
 		curve: s.curve,
 		attack: +s.attack,
@@ -203,6 +204,11 @@
 	/** the tone the edge wears — the three the shell has (`Chrome.svelte`'s
 	 *  `tone-ok/warn/bad`), so the bend can be judged on each of them */
 	let s_tone = "ok";
+	/** the door's own hue (`--h`) — **not shipped**: what the room is judging is
+	 *  an island's edge, and the whole reason the ink is a rotation is that a
+	 *  green door (150) and tavla's blue (195) are different problems. One slider
+	 *  is the cheapest way to put both on the stage. */
+	let s_hue = 150;
 	const fetch_face = () => {
 		const id = face_id.trim();
 		if (!id) return;
@@ -498,10 +504,16 @@
 		the tips ride it: <b>the tooth is always the same tooth</b>, height untouched,
 		only where it sits moved. The head sits a little in from the left, so the edge
 		shows what is <b>coming</b>, and a pause holds the shape where the ear is. The
-		one hue it borrows is <b>a lean</b>: the derivative mixes the tone toward the
-		family's sound ink <i>at each point of the curve</i> — a passage standing still
-		takes none of it, and the strike's own teeth flush while their neighbours keep
-		the tone.
+		one hue it borrows is <b>a turn</b>: at each point of the curve the tone leans
+		toward <i>itself rotated</i> — the palette's lightness and chroma, the hue
+		<code>turn</code> degrees on — by how hard the record is changing <i>there</i>,
+		normalised against the window's own hardest change. So the wash <b>travels</b>:
+		the teeth that straddled a strike flush toward a colour of that door's own and
+		the steady ones keep the tone. A passage standing still takes none of it. It is
+		a rotation and not a fixed ink colour because a fixed hue is a neighbour of
+		some door's own (a 265 ink in tavla's 195 edge is another blue, which is how #71
+		shipped "the same shit blue"); and <b>warn and bad take no ink at all</b> — the
+		edge keeps its alarm colour and only its shape tells the sound.
 	</p>
 	<p class="note">
 		This is <b>the shipped component</b> — <code>@comps/Serration.svelte</code>,
@@ -535,6 +547,10 @@
 					{#each TONES as t}<option value={t}>{t}</option>{/each}
 				</select>
 			</label>
+			<label class="flat">
+				Door hue <code>{s_hue}</code>
+				<input type="range" min="0" max="360" step="5" bind:value={s_hue} />
+			</label>
 			{#if s.source === "peaks"}
 				<label class="flat">
 					<input type="text" placeholder="kurji record id" bind:value={face_id} />
@@ -558,7 +574,7 @@
 		</span>
 	</div>
 
-	<div class="stage edge tone-{s_tone}" style="width:{+s.width}px">
+	<div class="stage edge tone-{s_tone}" style="width:{+s.width}px;--h:{s_hue}">
 		<svg class="serr" width="100%" height="64" viewBox="0 0 {+s.width} 64">
 			<g transform="scale({s_pxmu})">
 				<Serration
@@ -567,6 +583,7 @@
 					knobs={s_knobs}
 					source={s.source}
 					face={s.source === "peaks" ? face : null}
+					safety={s_tone}
 					reduce={s.still ? true : undefined}
 				/>
 			</g>
@@ -575,7 +592,7 @@
 	</div>
 
 	<!-- the loupe: the same component, three times the size, top-left -->
-	<div class="stage edge loupe tone-{s_tone}" style="width:{Math.min(+s.width, 320)}px">
+	<div class="stage edge loupe tone-{s_tone}" style="width:{Math.min(+s.width, 320)}px;--h:{s_hue}">
 		<div class="zoom" style="width:{+s.width}px">
 			<svg class="serr" width={+s.width} height="64" viewBox="0 0 {+s.width} 64">
 				<g transform="scale({s_pxmu})">
@@ -584,6 +601,7 @@
 						knobs={s_knobs}
 						source={s.source}
 						face={s.source === "peaks" ? face : null}
+						safety={s_tone}
 						reduce={s.still ? true : undefined}
 					/>
 				</g>
@@ -607,14 +625,19 @@
 			<input type="range" min="0" max="1" step="0.05" bind:value={s.rate} />
 			<small>{+s.rate > 0 ? `a hit buys ${Math.round(+s.rate * 100)}% of a tooth` : "the level alone"}</small>
 		</label>
-		<label title="how much of the family's sound ink a hard change may take — the derivative's own channel, mixed into the tone at each point of the curve">
+		<label title="how much of the ink a hard change may take — the derivative's own channel, mixed into the tone at each point of the curve">
 			Hue <code>{s.hue}</code>
-			<input type="range" min="0" max="0.4" step="0.01" bind:value={s.hue} />
+			<input type="range" min="0" max="1" step="0.01" bind:value={s.hue} />
 			<small
 				>{+s.hue > 0
-					? `a hard change takes ${Math.round(+s.hue * 100)}% of the sound's ink`
+					? `the window's hardest change takes ${Math.round(+s.hue * 100)}% of the turn`
 					: "the tone alone"}</small
 			>
+		</label>
+		<label title="how far round the palette's wheel the ink sits from the tone — a rotation, so every door leans somewhere of its own">
+			Turn <code>{s.turn}°</code>
+			<input type="range" min="30" max="240" step="5" bind:value={s.turn} />
+			<small>the ink is the tone at +{s.turn}° hue, same lightness and chroma</small>
 		</label>
 		<label title="where the play head sits across the edge, from the left">
 			Lead <code>{s.lead}</code>
@@ -666,13 +689,14 @@
 
 	<pre class="readout"><code>{as_code("SWELL", s_knobs)}</code></pre>
 	<p class="note">
-		<b>Shipped:</b> everything but the last two — <code>per_tooth</code>,
+		<b>Shipped:</b> every number the readout prints — <code>per_tooth</code>,
 		<code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>, <code>rate</code>,
-		<code>hue</code>, <code>taper</code>, <code>curve</code>, <code>attack</code>,
-		<code>release</code>, <code>settle</code>. <b>Not
-		shipped:</b> the width, the level source, the tone and the reduced-motion
-		switch — this page's own. Under <i>reduced motion</i> the bend is <b>nothing at
-		all</b>, not a slower one: the straight resting rack is what that audience gets,
+		<code>hue</code>, <code>turn</code>, <code>taper</code>, <code>curve</code>,
+		<code>attack</code>, <code>release</code>, <code>settle</code>. <b>Not
+		shipped:</b> the width, the level source, the tone, the door hue and the
+		reduced-motion switch — this page's own. Under <i>reduced motion</i> the bend
+		is <b>nothing at all</b>, not a slower one: the straight resting rack is what
+		that audience gets,
 		because a top edge that moves on its own is exactly what they asked not to
 		have. The taper is not decoration either — the corner gear meshes the rack at
 		its resting height, and at <code>0</code> it would ride the bend and grind.

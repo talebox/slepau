@@ -24,16 +24,23 @@
  * it only ever dips **down** (`dy ≥ 0`): the root may never rise above the
  * frame's top edge, because that is the box the whole page hangs from.
  *
- * **And one small borrow of hue**, at the owner's word (2026-11-02: *lets have
- * the derivative affect the hue of the serration slightly*). A tone is not a
- * warning by itself — an amber hairline is — so each **point of the curve**
- * takes a little of the family's own sound ink ([`SOUND_INK`]), in proportion to
- * how hard the record is *changing there* ([`tint_field`]). The edge does not
- * change colour and its neighbours do not follow it: a passage standing still
- * keeps the tone it has, the strike's own teeth flush, and the most a hard
- * change may take is the `hue` knob. Mixed, never replaced, and faded with the
- * meter — so the top edge you're in is still the top edge you're in, and an
- * alarm still reads as one.
+ * **And the hue turns along the curve**, at the owner's word (2026-11-02:
+ * *lets have the derivative affect the hue of the serration slightly*, then
+ * *no i don't mean the color of the entire serration but of points along the
+ * curve*). Each **point of the curve** leans toward the tone itself **rotated
+ * round the palette's own wheel** — its lightness and chroma untouched, its hue
+ * a fixed turn on ([`ink_of`]) — in proportion to how hard the record is
+ * *changing there* ([`tint_field`]), the most a hard change may take being the
+ * `hue` knob. A tone is not a warning by itself, so the ink is never a colour of
+ * its own: a *fixed* ink hue is another blue when mixed into a blue door's 195
+ * (measured, and exactly the "same shit blue" the owner saw) while a rotation
+ * is a distant colour on every door. The edge does not change colour and its
+ * neighbours do not follow it: a passage standing still keeps the tone it has,
+ * the strike's own teeth flush, and the ink is mixed under the tone, never over
+ * it. **Safety is exempt**: in warn/bad the edge takes no ink at all
+ * (`Serration`'s `safety` prop — its parents already know the household's
+ * answer), because an amber hairline leaning violet is the one reading the top
+ * edge may not make in trouble.
  *
  * The knobs below are the shipped values; `/play/gears` is where they were
  * turned (`docs/ui/plan.md` — `/play` is the gate these settle in), and the room
@@ -100,11 +107,15 @@ export const SWELL = {
 	 *  1 is the shipped set — the level *plus* the hit or fade (`struck`,
 	 *  [`RATE_FULL`]), so a steady passage is still the level's own shape */
 	rate: 1,
-	/** how much of the family's sound ink a hard change may take, `0..0.4` of the
-	 *  tone — the hue the derivative buys **at a point of the curve**
-	 *  ([`tint_field`]). Never the whole tone: a sound leans the edge's colour,
-	 *  it does not replace it, and the safety hue has to survive the lean */
-	hue: 0.3,
+	/** how much of the ink a hard change may take, `0..1` of the tone — the hue
+	 *  the derivative buys **at a point of the curve** ([`tint_field`]). Never
+	 *  the whole edge: a sound leans the colour of the teeth that moved, it does
+	 *  not replace the tone they sit in (and warn/bad take none of it at all) */
+	hue: 0.6,
+	/** how far round the palette's own wheel the ink sits from the tone it leans
+	 *  in — degrees. A rotation and not a colour, because a fixed ink hue is a
+	 *  neighbour of some door's own hue ([`ink_of`]) */
+	turn: 120,
 	/** the fraction of each end the bend tapers to nothing over, so the gear
 	 *  parked in a corner keeps its exact mesh (the resting rack, exactly) */
 	taper: 0.05,
@@ -234,37 +245,72 @@ export function struck(levels, per_tooth, K = SWELL) {
 }
 
 /**
- * **The family's sound ink.** A sound already wears one hue in this tree — the
- * audio family's, `apps/kurji/file_icons.js`'s `audio.hue = 265` — so the edge
- * leans toward *that* and not toward an invention of its own: one colour means
- * "a sound" whether it is a file's glyph or the band along the top. Stated in
- * the palette's own ladder (`oklch`, the tone's lightness and chroma), because
- * a mix between two colours of the same weight keeps the edge's weight: only
- * the colour leans, never the line's thickness or darkness. Pinned to the icon
- * sheet by `serration.test.js`.
+ * **The sound's ink is the tone rotated, not a colour of its own.**
  *
- * The component mixes it in **oklab**, not `oklch` — the one place this tree
- * leaves oklch, and for safety's sake: an oklch mix interpolates *hue*, and an
- * amber (`warn`, 85) leaning on a 265 ink takes the hue arc toward green —
- * which is the one reading the top edge may not make while something is wrong.
- * oklab blends the colours without carrying the hue round, so an amber stays
- * amber (a little duller) and its alarm survives the lean.
+ * The tone along the top edge is `oklch(0.55 0.16 var(--h))` (`--serration`,
+ * water.css) — each island's own hue, or the household's amber/red in trouble.
+ * The ink is that same ladder (the same lightness and chroma, so the lean
+ * changes nothing about the line's weight) with **the tone's own hue turned by
+ * [`SWELL.turn`]**.
+ *
+ * Why a rotation and not a fixed ink — the measurement that wrote this: #71
+ * shipped one ink, `oklch(0.55 0.16 265)`, the audio family's hue. On a green
+ * door (150) that is a different colour and it read. On **tavla's** edge (195)
+ * 265 is *another blue*, so at `hue: 0.3` the edge looked untouched and at
+ * `hue: 1` it went uniformly blue — "the same shit blue". A colour cannot be
+ * distant from a hue it has not met; a fixed turn on the tone's own hue is a
+ * distant colour on every door, and the distance is a number
+ * ([`ink_hue`], pinned by `serration.test.js`).
+ *
+ * The component mixes it in **oklch**, which interpolates *hue*: a stop is then
+ * a colour on the arc between the tone and its turn, at the palette's chroma,
+ * so the lean is a colour and not a wash toward grey. (oklab — what this used
+ * when the ink was a fixed hue — blends along the chord and loses chroma at
+ * every intermediate point.) oklch's hazard was an amber leaning on a 265 ink
+ * taking the arc through green; that hazard is gone at its root, because
+ * **warn/bad take no ink at all** ([`SWELL.hue`] says why).
  */
-export const SOUND_INK = "oklch(0.55 0.16 265)";
+export const INK_L = 0.55;
+export const INK_C = 0.16;
+
+/** the ink's hue for a tone's own hue: a fixed turn round the wheel, wrapped */
+export const ink_hue = (hue, turn = SWELL.turn) => {
+	const h = Number(hue);
+	const t = Number(turn);
+	const at = (Number.isFinite(h) ? h : 0) + (Number.isFinite(t) ? t : SWELL.turn);
+	return ((at % 360) + 360) % 360;
+};
 
 /**
- * **What counts as a hard change**, for the ink: half of [`RATE_FULL`] — a
- * quarter of the level scale across one tooth (a quarter second), a level a
- * second.
+ * …as CSS: the palette's ladder, the tone's own `--h` turned by `turn`.
  *
- * The geometry's strike saturates at [`RATE_FULL`] because its *size* is the
- * reading; the ink's job is only to say *here*, so it reaches its ceiling
- * sooner and stays there — the shape still carries how big the change was. At
- * the geometry's own full rate the ink would barely show on real material
- * (measured: a punchy record peaks near half), which is a channel nobody can
- * see.
+ * The turn is added as a **number, not an angle**, because that is what `--h`
+ * is (`calc(var(--hue) + var(--hue-offset))`, water.css — a plain number, which
+ * an `oklch` hue accepts). `calc(150 + 120deg)` is a type error, and a colour
+ * function that fails at computed-value time is *invalid*: the stop paints
+ * black, which is how the first cut of this looked like nothing at all again —
+ * found by reading the rendered pixels, not the code.
  */
-export const HIT_FULL = RATE_FULL / 2;
+export const ink_of = (turn = SWELL.turn) =>
+	`oklch(${INK_L} ${INK_C} calc(var(--h) + ${ink_hue(0, turn)}))`;
+
+/** the shipped ink, for the prose and the tests that pin it */
+export const SOUND_INK = ink_of();
+
+/**
+ * **The least a window's own peak must reach before the ink is at full.**
+ *
+ * The ink is normalised against **the window's own hardest change**
+ * ([`tint_field`]), not one absolute rate, so on any material the points that
+ * moved most are fully inked and the steady ones are not — the edge shows
+ * *where* the record moved, not *that* it moved. But a window with nothing in it
+ * must not be amplified into a full flush by its own silence: below this floor
+ * the divider stays the floor, and the ink is proportionally quieter. A
+ * `RATE_FULL/8` = 0.25 level/s window is a soft passage; real material peaks
+ * near 0.9/s, where the window's own peak is the divider and the hardest point
+ * takes the knob's whole amount.
+ */
+export const HIT_FLOOR = RATE_FULL / 8;
 
 /**
  * **The hue a change buys, as a field along the edge** — one value per tooth,
@@ -275,14 +321,17 @@ export const HIT_FULL = RATE_FULL / 2;
  * component paints it as a stroke gradient, so the ink follows the picture
  * rather than sitting over it.
  *
- * The size is the derivative's, at the grain the edge is drawn at (`|d| /
- * [`HIT_FULL`], clamped), so a plateau tints nothing at all — the honest answer,
- * and the one that keeps a quiet passage quiet — while a hit flushes the teeth
- * that straddle it and leaves the flat before it alone. **The sign is the
- * geometry's, not the ink's**: a rise dips the root and a fall lifts it
- * (`struck`), and both are "the record is moving here", which is what a hue
- * can say. Two hues for the two directions would be a second vocabulary for a
- * fact the shape already spells.
+ * The size is the derivative's, **against this window's own peak** (`|d| /
+ * max(peak, [`HIT_FLOOR`])`, clamped): one absolute rate meant that on real
+ * material (which peaks near half of it) almost every stop hit the ceiling at
+ * `hue: 1`, and the edge flushed as one tint instead of a wash that travels.
+ * Normalised, the hardest point of the window is always fully inked and a
+ * plateau still tints nothing at all — the honest answer, and the one that keeps
+ * a quiet passage quiet — while a hit flushes the teeth that straddle it and
+ * leaves the flat before it alone. **The sign is the geometry's, not the ink's**:
+ * a rise dips the root and a fall lifts it (`struck`), and both are "the record
+ * is moving here", which is what a hue can say. Two hues for the two directions
+ * would be a second vocabulary for a fact the shape already spells.
  *
  * It is taken of the **levels**, never of `struck`'s output: a derivative of
  * the strike would be measuring its own echo.
@@ -296,9 +345,13 @@ export function tint_field(levels, per_tooth, K = SWELL) {
 	if (!n) return [];
 	if (!(most > 0)) return new Array(n).fill(0);
 	const d = slopes(levels, per_tooth);
+	// the window's own peak is the divider, floored so silence cannot buy ink
+	let peak = 0;
+	for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(d[i] ?? 0));
+	const full = Math.max(HIT_FLOOR, peak);
 	const out = new Array(n);
 	for (let i = 0; i < n; i++) {
-		const hard = Math.min(1, Math.abs(d[i] ?? 0) / HIT_FULL);
+		const hard = Math.min(1, Math.abs(d[i] ?? 0) / full);
 		out[i] = hard * most;
 	}
 	return out;
@@ -308,23 +361,35 @@ export function tint_field(levels, per_tooth, K = SWELL) {
  * **How many stops the ink's field is drawn with** — the resolution of the hue
  * along the edge, in stops per tooth of the record rather than pixels.
  *
- * A stop every few teeth is enough: the gradient interpolates between them, so
- * a hit is a smooth flush and not a band, and the count is the teeth's (never
- * the screen's) for the same reason `smooth_teeth` is — the same record gives
- * the same field on a phone and on a desk. The bounds are the frame's: below
- * four it is a wash, above 32 a frame is more style writes than it is a
- * picture.
+ * **One stop per two teeth**, so the field is drawn at (nearly) the grain the
+ * record was measured at: a strike is a point of the curve a couple of stops
+ * wide, which is what the eye can see, and not the quarter of the edge a coarser
+ * brush smeared it over. The count is the teeth's (never the screen's) for the
+ * same reason `smooth_teeth` is — the same record gives the same field on a
+ * phone and on a desk. The bounds are the frame's: below four it is a wash,
+ * above 32 a frame is more style writes than it is a picture (a desk edge's 93
+ * teeth ask for 46 and get 32, still a stop every three teeth).
  */
 export const stops_for = (teeth) =>
-	Math.max(4, Math.min(32, Math.round((Number(teeth) || 0) / 4) || 4));
+	Math.max(4, Math.min(32, Math.round((Number(teeth) || 0) / 2) || 4));
 
 /**
  * **The field, as the stops a gradient can hold** — `count` values, each the
- * *hardest change in the span of teeth that stop stands for* (never the nearest
- * tooth alone: a one-tooth hit that fell between two sample points would be an
- * ink nobody sees). The gradient interpolates between stops, so what the eye
- * gets is still the field, widened by at most one stop's span — and the whole
- * thing stays at the teeth's resolution, whatever the screen's width.
+ * hardest change among **the teeth of its own cell**: the stretch of the edge
+ * nearer to that stop than to the one before or after it, which is `spacing`
+ * teeth wide and no wider.
+ *
+ * No dilation: a stop used to take the maximum over `ceil(spacing / 2)` teeth
+ * *either side* of its point — a window `spacing + 2` teeth wide, overlapping its
+ * neighbours' by two, so one tooth's strike inked a fifth of the edge and a hard
+ * enough window inked all of it: a uniform tint, not a travelling wash. A stop
+ * may now speak only for the teeth it is the nearest stop to, which is exactly
+ * the span it stands for. At the shipped resolution (a stop every two teeth) a
+ * one-tooth flare inks one stop, or two where it falls on a boundary — a couple
+ * of teeth, a few percent of the edge — and every other stop is exactly the
+ * tone. A flare keeps its full height instead of being averaged into its
+ * neighbours, and the whole thing stays at the teeth's resolution, whatever the
+ * screen's width.
  */
 export function tint_stops(field, count) {
 	const m = field?.length ?? 0;
@@ -332,13 +397,14 @@ export function tint_stops(field, count) {
 	if (!m) return new Array(n).fill(0);
 	if (n === 1) return [Math.max(0, ...field)];
 	const spacing = (m - 1) / (n - 1);
-	const r = Math.max(0, Math.ceil(spacing / 2));
+	const half = spacing / 2;
 	const out = new Array(n);
 	for (let k = 0; k < n; k++) {
-		const at = Math.round(k * spacing);
+		const at = k * spacing;
+		const lo = Math.max(0, Math.ceil(at - half));
+		const hi = Math.min(m - 1, Math.floor(at + half));
 		let v = 0;
-		for (let i = Math.max(0, at - r); i <= Math.min(m - 1, at + r); i++)
-			v = Math.max(v, Number(field[i]) || 0);
+		for (let i = lo; i <= hi; i++) v = Math.max(v, Number(field[i]) || 0);
 		out[k] = v;
 	}
 	return out;

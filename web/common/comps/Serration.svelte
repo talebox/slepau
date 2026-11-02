@@ -22,21 +22,32 @@
 	 * the `d` `@utils/chrome::parts` solved before, so nothing about the gear's
 	 * seat or the travel (`--slide`) moves.
 	 *
-	 * **And the hue leans, slightly, while it moves** (`tint_field`): the
-	 * derivative of the record is a **field along the edge** (owner's word:
-	 * *i don't mean the color of the entire serration but of points along the
-	 * curve*), so each point of the curve takes a little of the family's own
-	 * sound ink (`SOUND_INK`) in proportion to how hard the level is changing
-	 * *there*, the most a hard change may take being the `hue` knob.
+	 * **And the hue turns along the curve** (`tint_field`): the derivative of the
+	 * record is a **field along the edge** (owner's word: *i don't mean the color
+	 * of the entire serration but of points along the curve*), so each point of
+	 * the curve leans toward **the tone rotated** — the palette's own lightness
+	 * and chroma, its hue turned by `turn` (`ink_of`) — in proportion to how hard
+	 * the level is changing *there*, the most a hard change may take being the
+	 * `hue` knob. Not toward a fixed ink colour: mixed into a blue door's own 195
+	 * a fixed 265 is another blue (the owner's "same shit blue"), while a
+	 * rotation is a distant colour on every door.
 	 *
 	 * One path has one stroke colour, so the field is painted as a **gradient
-	 * along the edge**: a stop every few teeth, each mixed toward the ink by its
+	 * along the edge**: a stop every two teeth, each mixed toward the ink by its
 	 * own derivative. A frame writes the `d` *and* the stops that moved — and
 	 * nothing at all on a plateau, where every stop already says the tone. At
 	 * rest every stop **is** the tone and the path wears the plain `var(--tone)`
 	 * (the gradient is not even referenced), so a door with no sound in it draws
-	 * the colour it always drew, and a warning tone still reads as a warning
-	 * because the ink is mixed under it.
+	 * the colour it always drew.
+	 *
+	 * **Safety is exempt.** `safety` is the household's answer, handed down by the
+	 * two components that already know it (`Chrome.svelte`, `Machine.svelte`) and
+	 * by the room's tone switch. In warn/bad the ink is not mixed at all: the
+	 * edge keeps its alarm colour and only its *shape* tells the sound, because an
+	 * amber hairline leaning violet is the one reading the top edge may not make
+	 * in trouble. A prop and not a `--tone`-derived test at paint time: the answer
+	 * is already a prop of both parents, and asking the DOM what colour something
+	 * is would put a style read in the frame loop.
 	 *
 	 * The loop is per-frame **only while there is something to read** and while
 	 * the bend is still settling: no peaks means the resting hairline and no
@@ -48,11 +59,11 @@
 	import { sound } from "@stores/sound";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import {
-		SOUND_INK,
 		SWELL,
 		bent_rack,
 		follow,
 		frame_clock,
+		ink_of,
 		normalized,
 		peak_of,
 		reader,
@@ -72,6 +83,12 @@
 	export let span = 0;
 	/** the bend's numbers — `SWELL`'s shipped set unless the room is turning it */
 	export let knobs = SWELL;
+	/** the household's answer, and the ink's exemption: "ok" is the only tone
+	 *  that takes a sound's ink. This is a prop rather than a read of `--tone`
+	 *  because both parents already decide it (`Chrome.svelte`,
+	 *  `Machine.svelte`) and a style read in the frame loop would be the second
+	 *  place that knows what trouble looks like */
+	export let safety = "ok";
 	/** where the level comes from: `"sound"` (the shell's one element), `"idle"`
 	 *  (nothing — the resting rack), `"envelope"` (the room's synthetic record,
 	 *  so the bend can be watched with no sound at all) or `"peaks"` (a record
@@ -109,15 +126,24 @@
 	let zones = 4;
 	$: zones = stops_for(teeth_on_edge(span));
 	/** the stop nodes themselves (bound in the markup), and the mix each one was
-	 *  last written with, in whole percent: a frame writes only what moved */
+	 *  last written with, in whole percent: a frame writes only what moved.
+	 *
+	 *  `nodes` is maintained **by the bindings alone** and never reallocated: a
+	 *  fresh array on a width change would be filled with `null`s, because
+	 *  `bind:this` only fires for the stops being created or destroyed — the
+	 *  surviving ones would keep painting their last mix and the ink would freeze
+	 *  at whatever the last width left (a door is resized, or the phone turns). So
+	 *  a width change resets the *write* cache and leaves the nodes where they
+	 *  are; `ink` walks `zones`, not the array's length. */
 	let nodes = [];
 	let inked = [];
-	/** a change of width changes the stop count; the old nodes are gone */
+	/** a change of width changes the stop count: the mixes must be written again */
 	let made = 0;
 	$: if (zones !== made) {
 		made = zones;
-		nodes = new Array(zones).fill(null);
-		inked = new Array(zones).fill(0);
+		// `-1` is "not written yet": a surviving stop still wears the mix the last
+		// width gave it, so a zeroed cache would leave it there (`pct === inked[k]`)
+		inked = new Array(zones).fill(-1);
 	}
 	/** is the path wearing the gradient right now — at rest it wears the plain
 	 *  `var(--tone)` its stylesheet names, exactly as every door always has */
@@ -221,23 +247,32 @@
 	}
 
 	/** one mix string per whole percent, built once — a frame writes a value, not
-	 *  a new sentence, for every stop that moved. **oklab**, not oklch: an oklch
-	 *  mix interpolates hue, and an amber leaning on a 265 ink would take the arc
-	 *  toward green — the one reading a top edge may not make in trouble
-	 *  (`SOUND_INK` says the same, at length). */
+	 *  a new sentence, for every stop that moved. **oklch**, so the stop is a
+	 *  colour on the arc between the tone and its turn at the palette's own
+	 *  chroma (oklab would blend along the chord and lose it); the oklch hazard —
+	 *  an amber leaning on a fixed ink taking the arc through green — cannot
+	 *  happen because warn/bad take no ink at all (`safety`). */
 	const MIX = [];
-	const mix = (pct) =>
-		(MIX[pct] ??= `color-mix(in oklab, var(--tone) ${100 - pct}%, ${SOUND_INK} ${pct}%)`);
+	let mixed_for = null;
+	const mix = (pct) => {
+		if (mixed_for !== K.turn) {
+			MIX.length = 0;
+			mixed_for = K.turn;
+		}
+		return (MIX[pct] ??=
+			`color-mix(in oklch, var(--tone) ${100 - pct}%, ${ink_of(K.turn)} ${pct}%)`);
+	};
 
-	/** **The ink, as the brush's stops.** Each stop takes `SOUND_INK` by the
-	 *  hardest change in the teeth it stands for (`tint_stops`), faded in with the
-	 *  bend it belongs to (`lvl / 0.2`: once the edge is a fifth deep the ink
-	 *  is at its own magnitude, and below that — on the way in, and while a
-	 *  stopped sound settles flat — it leans with it), and the tone alone where
-	 *  nothing moves. `0` is a plain `var(--tone)`, the resting edge's own colour,
-	 *  so a plateau costs no write at all after the first frame that says so. */
+	/** **The ink, as the brush's stops.** Each stop takes the tone *turned*
+	 *  (`ink_of`) by the hardest change between the two teeth it sits between
+	 *  (`tint_stops`), faded in with the bend it belongs to (`lvl / 0.2`: once the
+	 *  edge is a fifth deep the ink is at its own magnitude, and below that — on
+	 *  the way in, and while a stopped sound settles flat — it leans with it), and
+	 *  the tone alone where nothing moves. `0` is a plain `var(--tone)`, the
+	 *  resting edge's own colour, so a plateau costs no write at all after the
+	 *  first frame that says so. */
 	function ink(tints, lvl) {
-		const n = nodes.length;
+		const n = Math.min(nodes.length, zones);
 		if (!n) return;
 		const m = tints?.length ?? 0;
 		const live = m ? Math.min(1, Math.max(0, Number(lvl) || 0) / 0.2) : 0;
@@ -294,7 +329,10 @@
 		const levels = read?.levels ?? null;
 		if (read) {
 			held = levels;
-			held_tints = tint_stops(tint_field(read.plain, read.per, K), zones);
+			// the ink is the ok tone's alone: in warn/bad the edge keeps its alarm
+			// colour and only the shape tells the sound (`safety`)
+			held_tints =
+				safety === "ok" ? tint_stops(tint_field(read.plain, read.per, K), zones) : null;
 		}
 		// the depth is the window's loudest tooth, through the curve; the shape is
 		// the record's, divided by its own peak (`normalized`) so the two recombine
@@ -378,7 +416,7 @@
 			x2={span > 0 ? span : 1}
 			y2="0"
 		>
-			{#each nodes as _, i}
+			{#each Array(zones) as _, i}
 				<stop
 					offset={zones > 1 ? i / (zones - 1) : 0}
 					style="stop-color: var(--tone)"
@@ -396,11 +434,12 @@
 	   the colour you're in when all is well, and the one thing that overrides it
 	   is trouble.
 
-	   **A playing sound leans that tone point by point; it never replaces it.**
+	   **A playing sound turns that tone point by point; it never replaces it.**
 	   The path wears this stylesheet's `var(--tone)` at rest, and the ink's
-	   gradient (`ink`) only while a record is moving — its stops mixed under the
-	   tone, three tenths of the sound's ink at the very hardest change, so an amber
-	   hairline still reads as trouble. */
+	   gradient (`ink`) only while a record is moving — its stops a mix of the
+	   tone and *the tone rotated* (`ink_of`), the hardest change of the window
+	   taking the `hue` knob's fraction of the turn. In warn/bad no stop is mixed
+	   at all: an amber hairline that leaned violet would stop reading as trouble. */
 	.serration {
 		fill: var(--tone);
 		fill-opacity: 0.2;

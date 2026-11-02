@@ -178,8 +178,29 @@ export function poster_q_box(media, w, h, dpr = 2) {
 	return `type=image/webp&max=${poster_rung(w, h, dpr)}_2`
 }
 
+/**
+ * **A record's poster, as the URL an element wears.** A poster *key* — what
+ * the facts door answers (`ends.rs::Facts::poster`) and what every ladder
+ * function here returns — is not a URL: assigned to a media element's
+ * `poster` it resolves against whatever route the page happens to be on, and
+ * no cover ever loads (the owner's report, 2026-11-02: *videos showing up
+ * without a cover at all*). So the record and the key are joined here, the one
+ * place, and every path that hands a sound its poster asks this.
+ *
+ * A caller that already holds a whole URL — the twins' markup carries one, and
+ * so does any composed ask — keeps it; a caller with a key but no record has
+ * nothing to join it to, so it gets none. No key at all names the ladder's own
+ * ([`poster_q`]), which is what a caller that has only an id can ask for.
+ */
+export const poster_at = (id, poster = "") => {
+	const p = String(poster ?? "").trim()
+	if (/^([a-z][\w+.-]*:|\/)/i.test(p)) return p
+	if (!id) return ""
+	return `/kurji/kurji/${id}?${p || poster_q({ id })}`
+}
+
 /** The URL a record's poster lives at, from the record (or its id alone). */
-export const poster_url = (media) => `/kurji/kurji/${media?.id}?${poster_q(media)}`
+export const poster_url = (media) => poster_at(media?.id, poster_q(media))
 
 /**
  * Did a warm-up `<img>` land? `decode()` rejects for some content that

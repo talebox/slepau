@@ -111,6 +111,24 @@ test("the door's poster keys are the client's own, one spelling", () => {
 	assert.equal(VIDEO_POSTER_Q, "type=image/webp&max=500_2&ss=1");
 });
 
+// **The door names the key; a player wears a URL** (`@utils/media::poster_at`).
+// A reader that hands this answer's `poster` straight to an element's `poster`
+// hands it a bare `type=…&max=…`, which resolves against the page's own route —
+// no cover at all, everywhere a video can be played (the owner's report,
+// 2026-11-02). The join is the store's, once, where the record's id is in hand.
+test("the door's poster key comes back as the record's poster URL", async () => {
+	door({
+		"*": answer(200, facts({ id: "vid", kind: "video", mime: "video/mp4", poster: VIDEO_POSTER_Q })),
+	});
+	const clip = await facts_of("a-video");
+	assert.equal(clip.poster, `/kurji/kurji/a-video?${VIDEO_POSTER_Q}`);
+	assert.ok(clip.poster.startsWith("/kurji/kurji/"), "absolute: an element's poster loads or it does not");
+
+	door({ "*": answer(200, facts({ id: "song", poster: POSTER_Q })) });
+	const tune = await facts_of("an-audio");
+	assert.equal(tune.poster, `/kurji/kurji/an-audio?${POSTER_Q}`, "the waveform's own rung composes too");
+});
+
 test("a name is a name only when it is not the record's id", () => {
 	// the caller's own word first — a real filename in a chat's attachment
 	assert.equal(as_named("morning_song.wav", "ganud_navuv_nohok_fosug"), "morning_song.wav");

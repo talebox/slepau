@@ -237,6 +237,20 @@
 		     taking it into its own player — the one thing our chrome cannot
 		     follow. `tabindex`/keys: the keys below are the picture's, and the
 		     lightbox's arrows stand aside for it. -->
+		<!-- **The cover, under the picture.** The shell's one element is only in
+		     this box while this body is the one held, so a video nobody had pressed
+		     was a black rectangle with a play mark — the cover was the element's
+		     `poster`, and the element was elsewhere (the owner's report,
+		     2026-11-02). The still is the record's poster (`@utils/media::poster_at`,
+		     composed by the caller); the element paints over it once it is here. -->
+		{#if poster}
+			<img
+				class="still"
+				src={poster}
+				alt=""
+				on:error={(e) => (e.currentTarget.hidden = true)}
+			/>
+		{/if}
 		<div class="engine" bind:this={screen}></div>
 
 		<!-- The mark that says "press the picture" while it is paused, and the
@@ -383,6 +397,18 @@
 	.engine {
 		position: absolute;
 		inset: 0;
+	}
+	/* The cover: the record's poster still, until the shell's element has the
+	   picture (`poster_at` composed the URL — a bare key would load nothing).
+	   Absolute, so it neither sizes nor moves the box the stage gave this
+	   player. */
+	.still {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+		background: #000;
 	}
 	.engine :global(video) {
 		display: block;

@@ -49,6 +49,7 @@
 		kind_of,
 		landed,
 		poster_q,
+		poster_at,
 		probe_of,
 		srcset_for,
 		VIDEO_STAGE_Q,
@@ -163,8 +164,8 @@
 	// `ss=1` rung — never a plain frame 0, and never a key nothing builds.
 	// The *stage*'s video poster is a rung up (`VIDEO_STAGE_Q`): the player's
 	// own still, with room for a player.
-	const video_poster_of = (id) => `/kurji/kurji/${id}?${VIDEO_STAGE_Q}`;
-	const poster_of = (media) => `/kurji/kurji/${media?.id}?${poster_q(media)}`;
+	const video_poster_of = (id) => poster_at(id, VIDEO_STAGE_Q);
+	const poster_of = (media) => poster_at(media?.id, poster_q(media));
 
 	$: src = url_of(m?.id, mq);
 	// A bare stage URL serves the image default — the same rungs an explicit

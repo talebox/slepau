@@ -156,6 +156,75 @@ body {
   --select-arrow: url("data:image/svg+xml;charset=utf-8,%3C?xml version='1.0' encoding='utf-8'?%3E %3Csvg version='1.1' xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' height='62.5' width='116.9' fill='%23161f27'%3E %3Cpath d='M115.3,1.6 C113.7,0 111.1,0 109.5,1.6 L58.5,52.7 L7.4,1.6 C5.8,0 3.2,0 1.6,1.6 C0,3.2 0,5.8 1.6,7.4 L55.5,61.3 C56.3,62.1 57.3,62.5 58.4,62.5 C59.4,62.5 60.5,62.1 61.3,61.3 L115.2,7.4 C116.9,5.8 116.9,3.2 115.3,1.6Z'/%3E %3C/svg%3E");
 }
 
+/* ── The ladder ─────────────────────────────────────────────────────────
+
+   **One plane, named levels** (docs/ui/chrome.md, "The ladder"). Every
+   element that paints *over* something in this house asks for its level
+   here, by name; the number is never written at the call site, because a
+   number at a call site is a claim about every other file in the tree and
+   nobody can keep that claim true.
+
+   The names are one surface each, in the order they must lose to one
+   another. It is `:root` and not a component's `<style>` because the whole
+   island shares it — and it is this sheet and not `index.css` because
+   `water.css` is the one stylesheet every door links (`kurji/home.html`,
+   `tavla/index.html` and `emojis/index.html` never load the utility
+   layer), so a token missing here is a token missing on a standalone door.
+
+   **The chrome is not on this ladder.** `#chrome` is a sibling of `#island`
+   and outside its `contain: layout paint` (shell.scss, docs/ui/chrome.md),
+   so its own 5/10/11/12 are a *higher* wall with its own order — an island
+   that raised a menu to 12 would still be under the parked gear, and a
+   sheet that read `--z-veil` hoping to reach the launcher would be reading
+   a different ladder. Islands lay out under the wall; the wall keeps its
+   numbers to itself.
+
+   **And the one surface with no number here is the modal** — it is in the
+   browser's top layer (`Modal.svelte`). `--z-modal` is what a browser
+   without `showModal()` falls back to: the top of the island's ladder, and
+   nothing more. Read the section's paragraph in docs/ui/chrome.md for why
+   a modal cannot be expressed as a number at all. */
+:root {
+  /* a descendant stacked over its own box: a tile's face over its mark, a
+     fence's copy button over the fence. One is the smallest number that
+     beats a later sibling's `auto`, and it is all these ever need. */
+  --z-lift: 1;
+  /* what stays put over its own flow: the log's day sticky, a message's
+     gutter `⋯`, a sticky toolbar. Three leaves room for a lift inside one
+     of them (1 and 2 are spent) without reaching the first thing that
+     covers the pane. */
+  --z-furniture: 3;
+  /* a notice (`Notifications.svelte`): above the furniture that would hide
+     it, under the veil, because a drag you are finishing is not something
+     a toast argues with. */
+  --z-toast: 4;
+  /* a full-pane veil with no controls of its own (`#island`'s drop veil,
+     kurji's): it covers furniture and loses to anything you can act on. */
+  --z-veil: 5;
+  /* a menu or a tooltip: above furniture and a veil (you must be able to
+     read what you opened while a veil is up), and below anything that
+     replaces the room. */
+  --z-menu: 10;
+  /* a takeover hosted *inside* the island that replaces the room: the
+     chat's own stage (Gallery.svelte), kurji's lightbox, the chrome
+     search when it is an island's. Above a menu, because a menu that
+     outlived the room it belonged to must not be painted on the room. */
+  --z-room: 20;
+  /* a panel or sheet that covers part of the island and holds surfaces of
+     its own (a drawer, a phone's field sheet): opened *from* a room, so it
+     is above one. */
+  --z-sheet: 30;
+  /* the phone's whole-screen list (`main.tavla`'s drawer): the island's
+     screen, above everything the island paints. */
+  --z-drawer: 100;
+  /* the family's dialog, and the only level whose answer is the top layer
+     (`Modal.svelte`). This number is the fallback for a browser without
+     `showModal()`: above every level above, and still capped by whatever
+     stacking context the caller mounted it in — which is exactly why a
+     number cannot be the real answer. */
+  --z-modal: 200;
+}
+
 @media (prefers-color-scheme: dark) {
   :root,
   .hue-scope {

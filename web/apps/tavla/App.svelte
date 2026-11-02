@@ -613,25 +613,27 @@
 			     `Settings` item is its one door. -->
 			<ChatSettings bind:this={settings} on_close={close_settings} />
 		{/if}
+		<!-- A message's acts, deliberately opened (`MsgMenu.svelte`): the gutter
+		     `⋯`, a right-click or a long-press on the message, and the state mark
+		     that needs sending again all land here. One menu for the log, placed
+		     where the hand asked — the state is `App`'s, by the node key it was
+		     asked of (`menu_key`). **Inside the pane, not beside it**: the chat is
+		     its own plane (`isolation`, above), and the stage (`Gallery`) and every
+		     menu are compared in it — mounted outside, this menu would be measured
+		     against the pane as a whole and would paint over a room it outlived. -->
+		{#if menu_msg && menu_items.length}
+			<MsgMenu
+				items={menu_items}
+				where={menu_where}
+				say={stamp_said(menu_msg, {
+					in_room: $in_room,
+					mine: mine_of(menu_msg, { in_room: $in_room, me: $me$ }),
+					assistant_name: $assistant_name,
+				})}
+				said={menu_said}
+				on_run={run_menu}
+			/>
+		{/if}
 	</div>
-
-	<!-- A message's acts, deliberately opened (`MsgMenu.svelte`): the gutter
-	     `⋯`, a right-click or a long-press on the message, and the state mark
-	     that needs sending again all land here. One menu for the log, placed
-	     where the hand asked — the state is `App`'s, by the node key it was
-	     asked of (`menu_key`). -->
-	{#if menu_msg && menu_items.length}
-		<MsgMenu
-			items={menu_items}
-			where={menu_where}
-			say={stamp_said(menu_msg, {
-				in_room: $in_room,
-				mine: mine_of(menu_msg, { in_room: $in_room, me: $me$ }),
-				assistant_name: $assistant_name,
-			})}
-			said={menu_said}
-			on_run={run_menu}
-		/>
-	{/if}
 </main>
 

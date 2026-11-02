@@ -9,7 +9,9 @@
 }
 
 #loading {
-	z-index: 10;
+	/* The first paint's cover is a takeover of the door it is standing on
+	   (`--z-room`, `water.css`): the app replaces it when the app arrives. */
+	z-index: var(--z-room);
 	background: var(--background-body);
 	color: var(--text-main); 
 	transition: all 200ms;

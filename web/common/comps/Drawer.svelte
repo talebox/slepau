@@ -58,7 +58,9 @@
 		position: fixed;
 		top: 0;
 		left: 0;
-		z-index: 6;
+		/* The ladder's sheet level (`--z-sheet`, `water.css`): a panel that
+		   covers part of the island and holds surfaces of its own. */
+		z-index: var(--z-sheet);
 		font-size: 1.3em;
 
 		overscroll-behavior: contain;
@@ -108,7 +110,9 @@
 	}
 
 	.toggle {
-		z-index: 5;
+		/* The ladder's furniture (`--z-furniture`, `water.css`): the door stands
+		   over the page it opens, under the drawer it opens. */
+		z-index: var(--z-furniture);
 
 		bottom: 0;
 		left: 0;

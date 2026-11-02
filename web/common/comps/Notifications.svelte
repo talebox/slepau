@@ -51,7 +51,9 @@
 <style>
 	.container {
 		position: fixed;
-		z-index: 4;
+		/* The ladder's toast level (`--z-toast`, `water.css`): above the furniture
+		   it would otherwise hide behind, under the veil. */
+		z-index: var(--z-toast);
 		left: 0;
 		bottom: calc(var(--button-icon-size) + 30px);
 		width: 10rem;

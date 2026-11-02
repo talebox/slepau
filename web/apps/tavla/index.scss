@@ -291,7 +291,7 @@ textarea:focus {
 	@media (pointer: coarse) {
 		position: absolute;
 		inset: 0;
-		z-index: 100;
+		z-index: var(--z-drawer);
 		width: auto;
 		padding-top: calc(0.9rem + env(safe-area-inset-top, 0px));
 	}
@@ -925,7 +925,9 @@ textarea:focus {
 	// Pinned to the log's own top edge while its flow position is above it: a
 	// zero-height standee, so it costs the conversation nothing, only the words
 	// hang into the pane. A fade, not a re-mount — the same element stands there
-	// and its opacity answers the timer.
+	// and its opacity answers the timer. Its level is the ladder's furniture
+	// (`--z-furniture`, `water.css`): over the conversation's own flow, under the
+	// veil, every menu and the chat's stage.
 	position: sticky;
 	top: 0;
 	height: 0;
@@ -940,7 +942,7 @@ textarea:focus {
 	// the standee still costs the log nothing.
 	align-items: flex-start;
 	pointer-events: none;
-	z-index: 3;
+	z-index: var(--z-furniture);
 	opacity: 0;
 	transition: opacity 0.25s ease;
 
@@ -1361,7 +1363,7 @@ textarea:focus {
 					opacity: 0;
 					cursor: pointer;
 					transition: opacity 0.15s ease;
-					z-index: 10;
+					z-index: var(--z-lift);
 
 					&:hover {
 						opacity: 1;
@@ -2124,7 +2126,7 @@ footer .files,
 // `.plate`, `.edit-box`).
 .msg .gutter-act {
 	position: absolute;
-	z-index: 3;
+	z-index: var(--z-furniture);
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -2639,11 +2641,13 @@ footer {
 	}
 }
 
-// A drag is over the chat: let go anywhere and the files are in
+// A drag is over the chat: let go anywhere and the files are in. The veil's
+// level is the ladder's (`--z-veil`, `water.css`): over the furniture it covers,
+// under every surface you can act on.
 .drop-veil {
 	position: absolute;
 	inset: 0.5rem;
-	z-index: 5;
+	z-index: var(--z-veil);
 	display: grid;
 	place-items: center;
 	border: 2px dashed var(--links, #41adff);

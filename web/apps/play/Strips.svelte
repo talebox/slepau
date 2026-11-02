@@ -2391,7 +2391,9 @@
 		border-radius: 6px;
 		padding: 0.6em 0.7em;
 		box-shadow: 0 8px 24px #0008;
-		z-index: 10;
+		/* The ladder's menu level (`--z-menu`, `water.css`): a reveal is a
+		   tooltip over the panel it names. */
+		z-index: var(--z-menu);
 		pointer-events: none;
 	}
 	.resolve-head {
@@ -2475,7 +2477,9 @@
 			background: var(--bg, #0d1a18);
 			border-top: 1px solid var(--border, #2a3a38);
 			padding: 0.6em;
-			z-index: 5;
+			/* The ladder's furniture (`--z-furniture`, `water.css`): a panel low
+			   in the page's own flow, under the reveal that points at it. */
+			z-index: var(--z-furniture);
 			box-shadow: 0 -8px 24px #0006;
 		}
 		.resolve {

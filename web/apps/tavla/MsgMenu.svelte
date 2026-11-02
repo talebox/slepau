@@ -43,9 +43,17 @@
 </div>
 
 <style>
+	/* Its level is the ladder's (`--z-menu`, `water.css`): above the log's
+	   furniture and the drop veil, under the chat's own stage — a menu that
+	   outlived the picture it was opened on must not be painted on it. It
+	   used to say `40` here, which was above *everything* in the pane,
+	   including a room and a modal; the one number it needed was never its
+	   own to pick (docs/ui/chrome.md §The ladder). It is also mounted by
+	   `App.svelte` inside `.chat-area`, so it is compared in the same plane
+	   the stage is. */
 	.msg-menu {
 		position: fixed;
-		z-index: 40;
+		z-index: var(--z-menu);
 		display: flex;
 		flex-direction: column;
 		min-width: 10rem;

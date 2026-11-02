@@ -213,7 +213,9 @@
 	   stands. */
 	.menu {
 		position: fixed;
-		z-index: 50;
+		/* The ladder's menu level (`--z-menu`, `water.css`) — see
+		   `MsgMenu.svelte`'s comment; the number is the ladder's to say. */
+		z-index: var(--z-menu);
 		display: flex;
 		flex-direction: column;
 		min-width: 9.5rem;

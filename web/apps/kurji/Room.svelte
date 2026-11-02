@@ -1670,7 +1670,9 @@
 	.toolbar {
 		position: sticky;
 		top: 0;
-		z-index: 1;
+		/* The ladder's furniture (`--z-furniture`, `water.css`): a row that
+		   stands over the pane's own scroll. */
+		z-index: var(--z-furniture);
 		background: var(--background-body);
 		/* The notch discipline (docs/ui/chrome.md): `.serration-pad` owns
 		   the top, so only the bottom is ours to set — and it is 0: the
@@ -1786,7 +1788,9 @@
 			   103.5). The pane's ground still covers the sheet; only its
 			   content moves. */
 			padding: 0.6em;
-			z-index: 5;
+			/* A sheet over the field (`--z-sheet`, `water.css`): a panel that
+			   covers part of the island and holds its own surface. */
+			z-index: var(--z-sheet);
 		}
 		.split.phone-field .drawer {
 			display: none;
@@ -1808,7 +1812,9 @@
 			left: 0;
 			right: 0;
 			bottom: 0;
-			z-index: 4;
+			/* The ladder's furniture (`--z-furniture`, `water.css`): the bar
+			   stands over the field's own grid, under the drawer it opens. */
+			z-index: var(--z-furniture);
 			display: flex;
 			align-items: center;
 			gap: 0.6em;
@@ -2093,7 +2099,8 @@
 	.drop-overlay {
 		position: fixed;
 		inset: 0;
-		z-index: 10;
+		/* A drag's veil, on the ladder (`--z-veil`, `water.css`). */
+		z-index: var(--z-veil);
 		display: flex;
 		align-items: center;
 		justify-content: center;

@@ -67,18 +67,8 @@
 	 *  the editor owns: one drop is one batch is one card. */
 	export let on_upload;
 	export let on_close;
-	/** **The editor's own X is standing in this sheet's top-right corner** — a
-	 *  finger, on the editor's takeover door (`Edit.svelte`'s `editor_close`).
-	 *  Then the head pads that corner clear of the title, the upload door and
-	 *  the `Insert`, and draws no close of its own: the editor's X is it (its
-	 *  `close` asks `all_off` first, so a tap there puts this sheet away and
-	 *  leaves the note). On a desk, and on the `/edit/{id}` route (where the
-	 *  editor has no X), this stays false and the head keeps its own ×. */
-	export let editor_close = false;
-	/** The pose's own question in JS, where CSS cannot ask it: **does a
-	 *  thumb land here** — `(pointer: coarse)`, `Modal`'s `full` axis and the
-	 *  one `Emojis.svelte` reads. It decides one thing only: whether the field
-	 *  takes the caret on open. */
+	/** Files for the one upload door (`@stores/media`'s `post_many`), which
+	 *  the editor owns: one drop is one batch is one card. */
 	const coarse = () => globalThis.matchMedia?.("(pointer: coarse)")?.matches ?? false;
 
 	/** The field's own settle — one key, this surface (`Search.svelte`'s own
@@ -271,10 +261,8 @@
 
 <Modal {on_close} full>
 	<div class="picker">
-	<header class="head" class:corner={editor_close}>
-		{#if !editor_close}
-			<button class="icon" title="Close" aria-label="Close" on:click={on_close}>×</button>
-		{/if}
+	<header class="head">
+		<button class="icon" title="Close" aria-label="Close" on:click={on_close}>×</button>
 		<h2>Insert media</h2>
 		<button class="icon" title="Upload" aria-label="Upload" on:click={() => file?.click()}>
 			<svg fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
@@ -288,8 +276,9 @@
 		</button>
 		<!-- **The whole of it is one row now** (owner, 2026-10-08): the insert
 		     moves up here beside the upload, and the bottom action row is gone —
-		     `Cancel` with it (the head's own × on a desk, the editor's X on a
-		     finger). That is also what keeps the surface off the machine's berth
+		     `Cancel` with it (the head's own × is the way out; it stands in the
+		     same corner of the screen a finger's editor X does, one layer up).
+		     That is also what keeps the surface off the machine's berth
 		     at the screen's bottom middle: nothing of the picker's is drawn
 		     there. -->
 		<button class="insert" disabled={!selected.length} on:click={() => on_insert?.(selected)}>
@@ -442,13 +431,6 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-	}
-	/* **The corner the editor's X owns** (`editor_close`): the row's own
-	   content — the title, the upload door, `Insert` — stops short of it, so
-	   none of them sits under the X. The X is a square off the screen's own
-	   edge (`--button-icon-size`), which is what fits here. */
-	.head.corner {
-		padding-right: var(--button-icon-size);
 	}
 	.head h2 {
 		flex: 1;

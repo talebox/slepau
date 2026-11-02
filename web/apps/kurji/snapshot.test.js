@@ -1174,6 +1174,14 @@ test("an ingest ping is never a snapshot trigger — the store routes it to its 
 	assert.match(msg, /if \(eff\.snapshot\) this\.maybe_refresh_snapshot\(\)/)
 	assert.match(msg, /if \(eff\.facts\) this\.maybe_refresh_facts\(\)/)
 	assert.match(msg, /if \(eff\.runs\) this\.maybe_refresh_runs\(\)/)
-	assert.match(store_src, /if \(pull_wanted\) refresh_facts\(\)/, "the facts refresh is its own door")
-	assert.match(store_src, /if \(pull_wanted\) refresh_runs\(\)/, "and the runs ask is the card's one door")
+	assert.match(
+		store_src,
+		/if \(pull_wanted && no_box\.allowed\(\)\)\s*\n\s*refresh_facts\(\)/,
+		"the facts refresh is its own door",
+	)
+	assert.match(
+		store_src,
+		/if \(pull_wanted && no_box\.allowed\(\)\)\s*\n\s*refresh_runs\(\)/,
+		"and the runs ask is the card's one door",
+	)
 })

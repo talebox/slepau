@@ -199,6 +199,21 @@ app notifications for the rare things that strictly need words. Canonical wordin
   and its stats. The core caches no HTTP page, so these say the one offline
   sentence and stop; they do not invent rows, and they do not offer a retry
   that can only fail.
+
+### A poll that found no box backs off
+
+A page that reads the box is not a person asking — a poll is a courtesy, and
+being told "there is no box" is not a reason to ask again at the online
+cadence. Kurji's room is the shape of it (`web/apps/kurji/backoff.js`): after
+each consecutive "nothing answered" the wait grows **2 s → 5 s → 15 s → 30 s**,
+and the fourth wait is every one after it, so the box coming back at a minute
+is still noticed without four requests and one `snapshot "503 …"` a round in
+logcat. Only *automatic* asks ride that clock: a person's own retry (Try again)
+never waits, and the first thing that answers — a landed pull, a view read, a
+resumed page, the shell's wire leaving `offline`, a socket opening — puts the
+fast cadence back at once, with the room's owed read asked then rather than at
+the end of the wait. A *person-initiated* read may still answer in words; a
+background poll that is refused because the box isn't there says nothing.
 - Media bytes never seen from this device — and any file past the cache's 32 MiB
   per-entry ceiling, or one that was only ever heard from its first minute
   (`## kurji`, "Media").

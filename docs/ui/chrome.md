@@ -395,8 +395,8 @@ No chrome on home. The bar's old jobs, each landing natively:
 | Switcher + wordmark | The machine *is* the switcher; the name is already etched on the rim |
 | Safety hue | The frame's hue: **ok** the app's, **warn/bad** the household's |
 | Sync tick / jam | Per-gear, on the machine |
-| Identity | The `Identity.svelte` card — Settings and **Sign out** inside it, so the way out is one component (SHELL-2) |
-| Search | The chrome's overlay — Ctrl-K, or the launcher's field |
+| Identity | The `Identity.svelte` card — Settings and the search's magnifier inside it, so search is one tap from any island |
+| Search | The chrome's overlay — Ctrl-K, or the magnifier in the identity card |
 
 **Per-gear state on the machine:** an app with unsaved or conflicted work
 shows as *its gear disengaged* — retracted off its bearing, off-pitch,
@@ -439,8 +439,10 @@ than argued with: the ring is already labelled and state-truthful.
   strips fade in; the machine *settles*.
 - **Back closes it** — one history state pushed on open, the launcher's
   contract; miserable retrofitted, so it ships with it. The bar's on-demand
-  jobs land here too: the identity card beside the search field, and search
-  itself — the top-right field opens `Search.svelte`, a takeover.
+  jobs land here too: the identity card in the top corner, and search with it
+  — the card's magnifier opens `Search.svelte`, a takeover. It used to be two
+  controls (the card beside a search field of its own); the field went, because
+  the card grew the button, and the corner is one control now.
 - **A move closes it.** The pose belongs to the page it was opened over, so a
   door taken from inside the launcher — the card's Settings, a gear, the frame
   — closes it as the URL moves under it (`shell.js`'s `move` announces,
@@ -547,7 +549,7 @@ a jam with the stop — the question `escape.js` leaves here.
 - **The family list and the reach line → the account page.** The families
   this install holds rode the identity card, and "which road reaches this
   box" was a strip on home. Neither is about arriving: the card is identity
-  — face, standing, the gear, the way out — and the road is a fact about the
+  — face, standing, the gear, the search — and the road is a fact about the
   box, so both sit behind the gear (`Account.svelte`), with the list's `Add a
   family` key and `@utils/reach`'s one sentence.
 - **Safety: ambient everywhere, detail in auth.** The frame's hue *is* the

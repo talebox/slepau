@@ -1,9 +1,25 @@
 <script>
 	import { IN_SHELL } from "@utils/base";
+	import { user_promise } from "@stores/user";
+	import { logout } from "@utils/utils";
 	import Takeover from "./Takeover.svelte";
 	import Identity from "./Identity.svelte";
 
 	export let open = false;
+
+	/**
+	 * **The key the card used to carry.** Behind an app's own door there is no
+	 * chrome and no launcher, so this drawer is where `Identity` stands — and
+	 * the card's two doors are Settings and the search, and a door has no
+	 * overlay to open. So signing out moves here, one tap, in the panel: a
+	 * session you cannot leave is the one thing a drawer must not ship.
+	 *
+	 * Inside the shell this is absent and stays absent: the card lives in the
+	 * launcher there, and the way out is the account page (`Account.svelte`),
+	 * which every island can reach through the card's Settings.
+	 */
+	let signed_in = false;
+	if (!IN_SHELL) user_promise.then((v) => (signed_in = !!v.logged_in)).catch(() => {});
 </script>
 
 <button
@@ -31,12 +47,13 @@
 	<Takeover />
 	<div class="back" on:click={() => (open = false)} />
 	<div class="container fc">
-		<!-- Who you are is the chrome's, and Settings and Sign out go with it:
-		     they are the same in every island, and a drawer is no place to keep
-		     a second answer to them. Inside the shell the launcher carries the
+		<!-- Who you are is the chrome's, and Settings goes with it: they are the
+		     same in every island, and a drawer is no place to keep a second
+		     answer to who you are. Inside the shell the launcher carries the
 		     card (Shell.svelte); behind an app's own door there is no chrome, so
 		     the very same card mounts here instead — once, for every drawer, so
-		     no island has to carry its own copy of this block. -->
+		     no island has to carry its own copy of this block. The key, though,
+		     only exists here: see `signed_in` above. -->
 		{#if !IN_SHELL}
 			<div class="who">
 				<Identity />
@@ -47,6 +64,9 @@
 
 		<div class="fr">
 			<button style="flex-grow:1" on:click={() => (open = false)}>Close</button>
+			{#if signed_in}
+				<button on:click={logout}>Sign out</button>
+			{/if}
 			<slot name="drawer_actions"/>
 		</div>
 	</div>

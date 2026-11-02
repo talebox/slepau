@@ -45,7 +45,7 @@
 	import SoundPill from "@comps/SoundPill.svelte";
 	import { DIALECTS } from "@utils/atoms";
 	import { island$, search_sources } from "@stores/islands";
-	import { berth$ } from "@stores/chrome";
+	import { berth$, search$, open_search } from "@stores/chrome";
 	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
 	import { cover$, leaving$, leaving_dark$, arriving$, raised, UP, DOWN } from "@stores/cover";
 	import { CALM } from "@utils/calm";
@@ -350,21 +350,25 @@
 		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key?.toLowerCase() === "k") {
 			e.preventDefault();
 			e.stopPropagation();
-			searching = true;
+			open_search();
 		}
 	}
 
 	// ── the search ──
 	/**
 	 * The chrome's search (`@comps/Search.svelte`, docs/ui/plan.md "Search"):
-	 * **Ctrl-K anywhere, or the field the launcher shows** — and ⌘K for the same
-	 * chord on a Mac, since `metaKey` is read beside `ctrlKey`. Ctrl-F is the
-	 * browser's and stays the browser's (`on_key`). It takes the screen, so the
-	 * launcher stands down when it opens — two takeovers over one island is one
-	 * too many, and Escape has one thing to close.
+	 * **Ctrl-K anywhere, or the identity card's magnifier** — and ⌘K for the
+	 * same chord on a Mac, since `metaKey` is read beside `ctrlKey`. Ctrl-F is
+	 * the browser's and stays the browser's (`on_key`). It takes the screen, so
+	 * the launcher stands down when it opens — two takeovers over one island is
+	 * one too many, and Escape has one thing to close.
+	 *
+	 * The flag is **not** local (`@stores/chrome::search$`): the card that opens
+	 * it is worn by every island, and an island is its own root, so a local
+	 * `searching` was a door only the shell's own tree could knock on. One
+	 * store, bound here, and the overlay's close writes it back.
 	 */
-	let searching = false;
-	$: if (searching) close_overlay();
+	$: if ($search$) close_overlay();
 
 	/**
 	 * While a takeover owns the screen the island behind it is out of the tree:
@@ -374,7 +378,7 @@
 	 * own modal keeps its own books.
 	 */
 	$: if (typeof document !== "undefined")
-		document.getElementById("island")?.toggleAttribute("inert", open || searching);
+		document.getElementById("island")?.toggleAttribute("inert", open || $search$);
 
 	// A dive, or a frame-tap home, navigates without closing by history: the
 	// launcher entry stays on the stack on purpose, so Back from wherever you
@@ -508,9 +512,13 @@
 	/>
 
 	{#if !home && open}
-		<!-- SHELL-2: the way out, in the launcher. Identity is one card — home's
-		     first strip, a standalone door's drawer, and here — so "sign out"
-		     is two taps from any island: the corner, then the key.
+		<!-- The launcher's corner: who you are. Identity is one card — home's
+		     first strip, a standalone door's drawer, and here — and its second
+		     door is the chrome's search, so **the launcher's top corner and the
+		     search are the same tap** (docs/ui/chrome.md, "The overlay"). Sign
+		     out is not here any more: it kept the card when that card was the
+		     only thing every island wore, and it lives on the account page now
+		     (`Account.svelte`) — one door, in the room all of yours is in.
 
 		     **…and the sound under it.** The launcher's corner is one column: who
 		     you are, and what is playing. The pill is `@comps/SoundPill` — the very
@@ -540,16 +548,9 @@
 	<!-- The search, over the island and under the cover. Sources are read when
 	     it opens, so it sees whichever islands this box turned out to carry;
 	     `here` is the island on screen, whose hits come first and whose name
-	     "Here" means. Inside the dialog wrapper because the field it shows
-	     while the launcher is up is the launcher's other control — and its own
-	     `role="dialog"` never meets this one (opening the search closes the
-	     launcher in the same flush). -->
-	<Search
-		bind:open={searching}
-		sources={search_sources}
-		here={entry.name}
-		launcher={open && !home}
-	/>
+	     "Here" means. Its open flag is the chrome's store, not a local — the
+	     identity card's magnifier sets it from outside this tree. -->
+	<Search bind:open={$search$} sources={search_sources} here={entry.name} />
 </div>
 
 <!-- …and over all of it, the shell's cover (`@stores/cover`), which every
@@ -633,18 +634,18 @@
 	.takeover {
 		/* a static box with only fixed children: nothing to declare */
 	}
-	/* SHELL-2: the way out, in the launcher. It shares the corner with the
-	   search field (`Search.svelte`'s .field), one field-height lower — over
-	   the veil, above the machine's raised layer, and after `Machine` in the
-	   DOM so it wins a tie. `pointer-events: auto` is load-bearing: #chrome is
-	   transparent to the pointer by decree (shell.scss) and this card is a
-	   div, so without it a tap on the card's own surface would fall through to
-	   the veil and close the launcher. The runner-up rack side
-	   (`localStorage.machine_side = "right"`) is the one pose this corner does
-	   not clear; it is a reload away and judged by eye. */
+	/* The launcher's corner: the identity card, where the search field used to
+	   stand (docs/ui/chrome.md, "The overlay"). Over the veil, above the
+	   machine's raised layer, and after `Machine` in the DOM so it wins a tie.
+	   `pointer-events: auto` is load-bearing: #chrome is transparent to the
+	   pointer by decree (shell.scss) and this card is a div, so without it a tap
+	   on the card's own surface would fall through to the veil and close the
+	   launcher. The runner-up rack side (`localStorage.machine_side = "right"`)
+	   is the one pose this corner does not clear; it is a reload away and judged
+	   by eye. */
 	.corner-stack {
 		position: fixed;
-		top: calc(env(safe-area-inset-top, 0px) + 3.4em);
+		top: calc(env(safe-area-inset-top, 0px) + 0.75em);
 		right: calc(env(safe-area-inset-right, 0px) + 0.75em);
 		z-index: 11;
 		/* the card's own width, and the pill's: one column, so the sound hangs

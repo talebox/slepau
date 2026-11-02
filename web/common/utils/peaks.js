@@ -268,3 +268,32 @@ export function index_at(position, secs, buckets) {
 	if (!(total > 0) || !Number.isFinite(at) || at <= 0) return 0;
 	return Math.min(n - 1, Math.floor((at / total) * n));
 }
+
+/**
+ * **The level at an instant**, read *between* the two buckets that straddle it —
+ * 0..255, on the same grid as [`index_at`] (bucket `i` owns the middle of its
+ * own slice, so the two agree wherever the head lands on a bucket).
+ *
+ * A bucket is a quarter second of the record (`buckets_for`), and the surfaces
+ * that draw by *time* — the chrome's serration reads one level per tooth — are
+ * finer than that: a 900px edge holds ~90 teeth over a 15s window, so a tooth
+ * is a fraction of a bucket. Reading the nearest bucket there makes every
+ * tooth tick over a bucket boundary at its own moment, and the whole edge
+ * *crawls* — a staircase that slides (owner's eye, 2026-11-02: *this is still
+ * jittery*). Interpolating makes the level continuous in time, so a tooth
+ * moves instead of stepping; the payload's resolution is unchanged, only its
+ * seams stop being visible.
+ */
+export function level_at(position, secs, peaks) {
+	const n = peaks?.length ?? 0;
+	if (!n) return 0;
+	const total = Number(secs);
+	const at = Number(position);
+	if (!(total > 0) || !Number.isFinite(at)) return 0;
+	// bucket `i` centred on its own slice: (i + 0.5) / n
+	const x = Math.max(0, Math.min(n - 1, (at / total) * n - 0.5));
+	const i = Math.floor(x);
+	const a = Number(peaks[i]) || 0;
+	const b = Number(peaks[Math.min(n - 1, i + 1)]) || a;
+	return a + (b - a) * (x - i);
+}

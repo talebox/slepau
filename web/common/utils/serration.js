@@ -30,7 +30,7 @@
  * passes its own copy of this object so a number tried there is a number that
  * lands here verbatim.
  */
-import { index_at } from "./peaks.js";
+import { level_at } from "./peaks.js";
 import { ADD, DED, P, rack_h } from "./gears.js";
 
 /** the band the teeth live in: root line on the top edge, tips a tooth below */
@@ -113,7 +113,7 @@ export function follow(now, want, dt, attack = SWELL.attack, release = SWELL.rel
 export function reader(peaks, secs) {
 	const n = peaks?.length ?? 0;
 	if (!n || !(Number(secs) > 0)) return null;
-	return (t) => (peaks[index_at(t, secs, n)] ?? 0) / 255;
+	return (t) => level_at(t, secs, peaks) / 255;
 }
 
 /** How many teeth the edge holds — the unit the smoothing width is stated in,

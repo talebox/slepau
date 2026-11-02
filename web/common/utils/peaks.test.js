@@ -21,6 +21,7 @@ import {
 	columns_used,
 	fold,
 	index_at,
+	level_at,
 	ring_n_for,
 	ring_path,
 	ring_points,
@@ -145,8 +146,29 @@ test("the head sits on a bucket, clamped at both ends of the clip", () => {
 	assert.equal(index_at(12, 100, 0), 0);
 });
 
-test("a recording's bucket count is its own length's answer", () => {
-	// One bucket per quarter second, floored at 200: a five-second voice note
+test("a level read between buckets moves instead of stepping", () => {
+	// 200 buckets over 50 s: one every quarter second, a rising ramp so every
+	// bucket's value is its own index. The head is exactly on a bucket at the
+	// middle of its slice, and the seam between two is the two buckets' own line
+	// — so a tooth of the serration slides instead of ticking over
+	const ramp = Array.from({ length: 200 }, (_, i) => i)
+	const secs = 50
+	assert.equal(level_at(0.125, secs, ramp), 0, "the middle of the first slice is its bucket")
+	assert.equal(level_at(0.375, secs, ramp), 1, "and the middle of the next is the next")
+	assert.equal(level_at(0.25, secs, ramp), 0.5, "the seam is half way between two buckets")
+	// a hundredth of a bucket past the seam: a hundredth of a step, not a whole one
+	assert.ok(Math.abs(level_at(0.25 + 0.0025, secs, ramp) - 0.51) < 1e-9)
+	// …where the head's own read jumps a whole bucket across that same seam
+	assert.equal(index_at(0.25 - 1e-9, secs, 200), 0)
+	assert.equal(index_at(0.25, secs, 200), 1)
+	// and the ends are clamped, like the head's own
+	assert.equal(level_at(-5, secs, ramp), 0)
+	assert.equal(level_at(999, secs, ramp), 199)
+	assert.equal(level_at(1, 0, ramp), 0, "no length, no level")
+	assert.equal(level_at(1, secs, []), 0, "no payload, no level")
+})
+
+test("a recording's bucket count is its own length's answer", () => {	// One bucket per quarter second, floored at 200: a five-second voice note
 	// is not twenty sticks
 	assert.equal(buckets_for(5), MIN_BUCKETS);
 	assert.equal(buckets_for(20), MIN_BUCKETS);

@@ -228,8 +228,8 @@
 		     keeps, so safety is never *absent* — the day it turns amber it turns
 		     amber everywhere. Its root line is on the top edge, so all you ever
 		     see of it is a tooth, and the bend that says a sound is playing
-		     (`@comps/Serration`). -->
-		<Serration span={w_mu} />
+		     (`@comps/Serration`), whose ink is exempt in warn/bad. -->
+		<Serration span={w_mu} {safety} />
 		<!-- …and the app's own gear, meshing it. Same tooth count and, in the
 		     shell, the same DOM node it has on the machine — which is what makes
 		     the dive phase-continuous. -->

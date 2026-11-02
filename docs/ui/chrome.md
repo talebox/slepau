@@ -136,16 +136,28 @@ module units along the whole bend. The derivative of the envelope is blended
 into that shape too (`rate`): a hit dips deeper than its level, a fade lifts
 back toward the resting edge.
 
-The one hue it takes is **lent, not spent**: the derivative mixes the edge's
-tone toward the family's own sound ink (`SOUND_INK` — the audio family's 265, the
-same colour a sound's file glyph wears) by *how hard the record is changing*, the
-most a hard change may take being the `hue` knob. It is a **field along the
-edge**, not a colour for the whole thing: a passage standing still takes none of
-it (a plateau has no derivative, which is why the term exists), the teeth that
-straddle a strike flush while their flat neighbours keep the tone, and the lean
-fades out with the meter rather than snapping. Mixed underneath the tone — at a
-three tenths of the ink at the very hardest change — so an amber hairline still
-reads as trouble, and the colour you're in is still the colour you're in.
+The one hue it takes is **lent, not spent**, and it is a **turn** rather than a
+colour: at each point of the curve the tone leans toward *itself rotated* — the
+palette's own lightness and chroma, its hue turned by `turn` (`ink_of`) — by *how
+hard the record is changing there*, normalised against that window's own hardest
+change so the wash **travels** instead of flushing the whole edge, the most a hard
+change may take being the `hue` knob. It is a **field along the edge**, not a
+colour for the whole thing: a passage standing still takes none of it (a plateau
+has no derivative, which is why the term exists), the teeth that straddle a
+strike flush while their flat neighbours keep the tone, and the lean fades out
+with the meter rather than snapping. `hue: 0` is the shape alone.
+
+A rotation and not a fixed ink, because a fixed colour cannot be distant from a
+hue it has not met: #71 shipped one (`oklch(0.55 0.16 265)`, the audio family's)
+and it read on a green door while on **tavla's** 195 it was another blue — at
+`hue: 1` the edge went one uniform blue, "the same shit blue". A rotation is a
+distant colour on every door and its distance is a number. The mix is `oklch`
+(hue interpolates, so every stop is a colour of the palette's chroma; `oklab`
+lost chroma along the chord), and **safety is exempt**: in warn/bad the edge takes
+no ink at all — the ink is a prop (`Serration`'s `safety`, handed down by
+`Chrome.svelte` and `Machine.svelte`, which already know the household's answer)
+and not a test of `--tone`, because an amber hairline leaning violet is the one
+reading the top edge may not make in trouble.
 
 The shape is **the record's own**: `@stores/peaks` keeps one bucket per instant
 of a recording, a window of the clip (ten seconds, by default) is mapped across

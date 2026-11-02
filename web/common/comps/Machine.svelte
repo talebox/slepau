@@ -1772,11 +1772,12 @@
 	>
 		<!-- the serration: the parked frame, in the household's hue. Its root
 		     line is the top edge, so all that ever shows is a tooth — and, while a
-		     sound plays, the bend that says so (`@comps/Serration`). -->
+		     sound plays, the bend that says so (`@comps/Serration`), whose ink is
+		     exempt in warn/bad. -->
 		<g class="serr-layer" style="opacity:var(--serr-op, 1)">
 			{#if p}
 				<g transform="scale({pxmu})">
-					<Serration span={edge_mu} />
+					<Serration span={edge_mu} {safety} />
 				</g>
 			{/if}
 		</g>

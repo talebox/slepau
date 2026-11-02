@@ -1408,6 +1408,12 @@
 		ent = null;
 		drop_plate();
 		mode = "parked";
+		// the dive is over, every way it can end — and the shell has a pose to
+		// clear (`Shell.svelte`'s `data-dive`, home's paper withdrawn for the
+		// trip). Announced from here rather than from the arrival because a trip
+		// whose island never announced recedes anyway (`step`'s `LOST`), and a
+		// paper that never came back is a sheet-less home.
+		dispatch("dived");
 	}
 
 	function on_lead(e) {

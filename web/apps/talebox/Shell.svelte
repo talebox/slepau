@@ -274,9 +274,41 @@
 	 *  because the thing that would have covered it is the gear it just
 	 *  declined to fly. */
 	function on_dive_from_home(e) {
-		if (!machine?.dive_from?.(e.detail))
-			dispatchEvent(new CustomEvent("shell:cross", { detail: e.detail.href }));
+		// the pose is the shell's, and only a dive that really started takes it:
+		// a refusal is just the crossing (the gear it would have flown is the very
+		// thing it declined), and home's paper must not blink out for it.
+		if (machine?.dive_from?.(e.detail)) diving = true;
+		else dispatchEvent(new CustomEvent("shell:cross", { detail: e.detail.href }));
 	}
+
+	/**
+	 * **A dive is the shell's pose**, so the shell owns the state (`shell.scss`,
+	 * `body[data-dive]`): home's sheet is *in front* of the machine by design
+	 * there (the ground and the paper), and a dive is the one moment that is
+	 * wrong — the machine is taking the screen, and the strips, the cards and
+	 * the sheet's top edge would sit over the part of the growing gear that had
+	 * reached them, at whatever offset the paper happened to be. So the paper
+	 * is withdrawn for the length of the trip and put back the moment it ends.
+	 *
+	 * Three ends, and all three are here because a paper that never came back
+	 * is a sheet-less home:
+	 *
+	 *   arrival   the island changed (`!home` below) — the swap is the end
+	 *   landing   `Machine`'s `dived`, when the gear is on its seat — the road
+	 *             for a dive whose island never announced (a mount that was lost
+	 *             recedes anyway, and home is still home)
+	 *   refusal   never set: `dive_from` answering false leaves the pose alone,
+	 *             so the ordinary crossing behind the shell's cover runs over a
+	 *             home that never lost its paper
+	 *
+	 * Not a hack inside `Home.svelte`: the sheet is home's, but the dive is not
+	 * — it starts in this file, ends in `Machine.svelte`, and the one element
+	 * both roots can agree on is <body> (`@stores/islands` writes `data-island`
+	 * there for the same reason).
+	 */
+	let diving = false;
+	$: if (typeof document !== "undefined") document.body.toggleAttribute("data-dive", diving);
+	$: if (!home) diving = false;
 
 	function open_overlay() {
 		if (open) return;
@@ -472,6 +504,7 @@
 		on:close={close_overlay}
 		on:covered={() => (open = false)}
 		on:depart={(e) => (handoff = e.detail)}
+		on:dived={() => (diving = false)}
 	/>
 
 	{#if !home && open}

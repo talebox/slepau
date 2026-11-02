@@ -918,6 +918,13 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/ingest/end"),
 			post(ingest::end).layer(short_timeout()),
 		)
+		// The card's own word (`docs/ingest_status.md` §4b): *I have been shown
+		// this run* — kept per member and per run, so an end announces once
+		// across reloads and devices. Not a call of the run; idempotent.
+		.route(
+			&format!("{prefix}/ingest/shown"),
+			post(ingest::shown).layer(short_timeout()),
+		)
 		// The tree/ write doors (docs/anchor.md M3): the canonical,
 		// human-owned root, organized by hand from a mount. Logged-in,
 		// short — every op is one or two B-tree rows.
@@ -1221,6 +1228,7 @@ mod test {
 			("GET", "/breakdown", ""),
 			("POST", "/refs", r#"{"ids":[]}"#),
 			("POST", "/ingest/have", r#"{"hashes":[]}"#),
+			("POST", "/ingest/shown", ""),
 			("GET", "/tree/babab_babab", ""),
 			("GET", "/tree/babab_babab/versions", ""),
 			("POST", "/tree/restore", r#"{"id":"babab_babab"}"#),

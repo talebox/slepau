@@ -8,6 +8,7 @@ import {
 	beat_wanted,
 	duration_word,
 	fold_runs,
+	finished,
 	is_own_drop,
 	pretty_bytes,
 	quiet_line,
@@ -19,6 +20,8 @@ import {
 	runs_news,
 	RUN_NEWS_SECS,
 	RUN_TIMEOUT_MS,
+	SHOWN_PATH,
+	shown_call,
 	state_line,
 	title_of,
 } from "./ingest.js"
@@ -75,6 +78,7 @@ test("the door's run view folds onto the snap, canonical and whole", () => {
 			verdict: "live",
 			seen: null,
 			receipt: null,
+			shown: false,
 		},
 		{
 			run: "takeout_a_b",
@@ -88,6 +92,7 @@ test("the door's run view folds onto the snap, canonical and whole", () => {
 			verdict: "live",
 			seen: null,
 			receipt: null,
+			shown: false,
 		},
 	])
 	assert.equal(before.runs, undefined, "the caller's snap is untouched")
@@ -236,10 +241,84 @@ test("a verdict that turned and a seen that moved are events; the same row is no
 	)
 })
 
+// ── shown once: the box keeps the member's own word ───────────────────────
+
+test("a run whose card was shown is not news again — across a reload and a device", () => {
+	const now = 1_790_120_360
+	// The box heard from the run 30 s ago and its receipt landed: fresh by
+	// every stamp it wears, and quiet — because this member's screen has
+	// already shown it. `seen()` is a mount that never saw the run at all,
+	// which is exactly the reload (and the second device).
+	const shown = ROW({
+		run: "ingest_shown_x9y8z7",
+		last: now - 30,
+		verdict: "done",
+		seen: now - 30,
+		shown: true,
+	})
+	assert.deepEqual(runs_news(seen(), page(shown), now), [], "shown once, never again")
+	assert.deepEqual(
+		runs_news(seen(), page({ ...shown, shown: false }), now).map((r) => r.run),
+		[shown.run],
+		"an end nobody has shown announces — that is the receipt's point",
+	)
+	// A live run is never marked (the card that narrates the wait is the
+	// page's own business), so it stays news while the box hears from it and
+	// its end still gets its one card
+	const live = ROW({ run: "ingest_live_x9y8z7", last: now - 30, verdict: "live", seen: now - 20 })
+	assert.deepEqual(
+		runs_news(seen(), page(live), now).map((r) => r.run),
+		[live.run],
+		"a run that is not finished still announces",
+	)
+})
+
+test("the card's own ack is never an event: a row whose shown moved is quiet", () => {
+	const now = 1_790_120_360
+	const done = ROW({ verdict: "done", seen: now - 30, last: now - 30 })
+	// The first look carded it and said so; the box answers with the mark.
+	// `shown` is absent from `MOVED` for this reason alone: read back as an
+	// event it would re-card the run it just quieted, on every ask, forever.
+	const before = seen(done)
+	assert.deepEqual(
+		runs_news(before, page({ ...done, shown: true }), now),
+		[],
+		"the ack is not the run moving",
+	)
+	// …while a real move is still an event, mark or no mark: within the
+	// session the card narrates (the naming leg landing after the receipt)
+	assert.deepEqual(
+		runs_news(before, page({ ...done, shown: true, crossing: 0 }), now).map((r) => r.run),
+		[done.run],
+	)
+})
+
 test("one event, one notice: the run's own id, replacing, 60 s after the last", () => {
 	const row = page(ROW())[0]
 	assert.equal(RUN_TIMEOUT_MS, 60_000, "the owner's clock, 2026-09-23")
 	assert.deepEqual(run_notice(row), { id: row.run, value: row, timeout: RUN_TIMEOUT_MS })
+})
+
+test("the end is said back to the box at its own door, and only an end is", () => {
+	const row = (over) => page(ROW(over))[0]
+	assert.equal(finished(row({ verdict: "live" })), false, "a live run is the wait, not an end")
+	for (const verdict of ["sent", "done", "stopped"]) {
+		assert.equal(finished(row({ verdict })), true, `${verdict} is over`)
+	}
+	assert.equal(finished(undefined), false, "no row, nothing shown")
+	// The call is `end_call`'s shape (`utils/uploads.js`): the run's own id in
+	// `X-Batch`, keepalive so a page that navigates still delivers it, quiet
+	// so a bookkeeping line never ticks the gear
+	assert.equal(SHOWN_PATH, "/kurji/ingest/shown")
+	assert.deepEqual(shown_call("ingest_1a2b3c_x9y8z7"), [
+		SHOWN_PATH,
+		{
+			method: "POST",
+			headers: { "X-Batch": "ingest_1a2b3c_x9y8z7" },
+			keepalive: true,
+			quiet: true,
+		},
+	])
 })
 
 test("the stack replaces by id, and hides the card 60 s after its last event", (t) => {
@@ -266,8 +345,10 @@ test("an old box's row canonicalises to live, and its silence stays silent", () 
 	assert.equal(r.verdict, "live", "no verdict is an old box: live until the box says otherwise")
 	assert.equal(r.seen, null)
 	assert.equal(r.receipt, null)
+	assert.equal(r.shown, false, "nobody has said the card was shown")
 	assert.equal(run_row(ROW({ verdict: "nonsense", seen: "junk" })).verdict, "live")
 	assert.equal(run_row(ROW({ seen: 0 })).seen, null, "zero is not a stamp")
+	assert.equal(run_row(ROW({ shown: true })).shown, true, "the member's own word")
 	assert.equal(
 		run_row(ROW({ receipt: { host: "anna" } })).receipt,
 		null,

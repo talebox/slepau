@@ -14,6 +14,15 @@
  * view is the box's own count, recomputed per request, so a missed ping
  * self-heals on the next ask.
  *
+ * **An end announces once, and the box keeps the word.** The island's own
+ * memory (`runs_index`) dies with the mount, so "new" cannot live there: a
+ * finished run the person has already been shown would card again on every
+ * visit, and on their other device too. So the row carries `shown` — the
+ * box's own stamp, per member, set by the card's acknowledgement
+ * (`shown_call`, `POST /kurji/ingest/shown`) and never cleared — and a row
+ * that says so is not news. A run that is still **live** is the wait itself
+ * and is never marked: its end is still owed its one card.
+ *
  * **The box's clock, never the browser's.** A new box sends a `verdict` it
  * has already decided (`live`/`sent`/`done`/`stopped`), the box clock at the
  * run's last door call (`seen`) and the receipt when one landed; the runs
@@ -89,8 +98,9 @@ const receipt_of = (v) =>
  * builds new objects. `fold_runs` keeps only rows that carry a run id — a row
  * with none is not a run. The box's end state rides the row now: `verdict`
  * (the box's own decision, never the browser's inference), `seen` (the box
- * clock at the run's last door call) and the `receipt` once one landed. An
- * old box sends none of the three and behaves exactly as it did. */
+ * clock at the run's last door call), the `receipt` once one landed, and
+ * `shown` once this member's own screen has shown the run. An old box sends
+ * none of them and behaves exactly as it did. */
 export const run_row = (r) => ({
 	run: String(r?.run),
 	files: count(r?.files),
@@ -103,6 +113,7 @@ export const run_row = (r) => ({
 	verdict: verdict_of(r?.verdict),
 	seen: stamp(r?.seen),
 	receipt: receipt_of(r?.receipt),
+	shown: !!r?.shown,
 })
 
 const runs_of = (rows) => (rows ?? []).filter((r) => r?.run).map(run_row)
@@ -129,7 +140,9 @@ export const runs_index = (rows) => new Map((rows ?? []).map((r) => [r.run, r]))
  * `live` to `sent`/`done`/`stopped` **is** the event the card exists for;
  * `seen` is here because the box hearing from a run again re-arms its 60 s
  * clock (a live card must not outlive the run it narrates), and a row whose
- * `seen` moved is the box saying so. */
+ * `seen` moved is the box saying so. `shown` is **deliberately absent**: the
+ * card's own acknowledgement moves it, and an ack read back as an event
+ * would re-card the run it just quieted, forever. */
 const MOVED = [
 	"files",
 	"crossing",
@@ -153,22 +166,28 @@ const same_run = (a, b) => MOVED.every((k) => a?.[k] === b?.[k])
  * `crossing > 0` resurrected those runs' cards on every reload — an "empty
  * ingestion" with no plan to fill either lane (owner, 2026-09-23). Crossing
  * still keeps a card alive once the run has moved: an update is news by its
- * own numbers, never by this first-sight test. */
+ * own numbers, never by this first-sight test.
+ *
+ * **A run whose end was shown is not news, ever again** — the window is a
+ * guess at "the person has not seen this yet", and the box no longer has to
+ * guess: `shown` is the member's own acknowledgement, and it outlives the
+ * mount, the reload and the device. */
 const is_news = (r, now) => {
+	if (r.shown) return false
 	if (now == null) return false
 	const heard = r.seen ?? r.last
 	return heard != null && now - heard <= RUN_NEWS_SECS
 }
 
 /** Which rows in this run view are **news**: a run the last look never saw
- * (and the box heard from inside the window), or a run whose own numbers
- * moved since. `seen` is the last look's `runs_index`; `now` is the **box's**
- * clock (`snap.now`, the runs door's answer; `null` when the answer carried
- * none) — the browser's clock is never consulted, because the row's stamps
- * are the box's and a skew must not invent or erase an event. An ask that
- * repeats a row is not an event, so one that changed nothing does not
- * restart the card's 60 s clock. Pure, so the lifecycle is held by a test
- * rather than by the store. */
+ * (and the box heard from inside the window, and nobody has said it was
+ * shown), or a run whose own numbers moved since. `seen` is the last look's
+ * `runs_index`; `now` is the **box's** clock (`snap.now`, the runs door's
+ * answer; `null` when the answer carried none) — the browser's clock is
+ * never consulted, because the row's stamps are the box's and a skew must
+ * not invent or erase an event. An ask that repeats a row is not an event,
+ * so one that changed nothing does not restart the card's 60 s clock. Pure,
+ * so the lifecycle is held by a test rather than by the store. */
 export const runs_news = (seen, rows, now) =>
 	(rows ?? []).filter((r) => {
 		const before = seen?.get(r.run)
@@ -182,6 +201,26 @@ export const runs_news = (seen, rows, now) =>
  * id — the stack mutates its entry in place, so the card must not depend on a
  * prop the keyed `{#each}` never saw change. */
 export const run_notice = (row) => ({ id: row.run, value: row, timeout: RUN_TIMEOUT_MS })
+
+/** Whether the box says the run is over — one of its three ends, never
+ * `live`. The end is what announces once (the receipt's own card); a live
+ * run is the wait, and nothing about showing it is worth remembering. */
+export const finished = (row) => !!row && row.verdict !== "live"
+
+/** The door a shown card says so at (`docs/ingest_status.md` §4): the
+ * member's own word, per run, kept by the box — the island's memory dies
+ * with the mount, and the same member reads the same library from a phone. */
+export const SHOWN_PATH = "/kurji/ingest/shown"
+
+/** That word, as a `[path, init]` pair for `fetchE` (`uploads.js`'s
+ * `end_call` shape): the run's own id in `X-Batch`, empty body, `keepalive`
+ * so a page that navigates away still delivers it, and `quiet: true` — a
+ * bookkeeping line the card has already narrated. Idempotent by
+ * construction (the box keeps the first stamp), so a duplicate is free. */
+export const shown_call = (run) => [
+	SHOWN_PATH,
+	{ method: "POST", headers: { "X-Batch": String(run) }, keepalive: true, quiet: true },
+]
 
 /** Whether a run is one this page itself started. The browser's own drop
  * already has a card (`media.ts`'s `post_many`), and the box keeps the same

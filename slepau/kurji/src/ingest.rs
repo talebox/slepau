@@ -231,6 +231,46 @@ pub async fn end(
 }
 
 #[derive(Serialize)]
+pub struct ShownOut {
+	/// The run whose card was shown.
+	run: String,
+	/// The **server** clock of the first time it was, unix seconds — the same
+	/// number a duplicate call answers with.
+	shown: u64,
+}
+
+/// The run's card was shown (`docs/ingest_status.md` §4): one authenticated
+/// request with the run's `X-Batch` and an empty body, and the box keeps the
+/// member's own word about it — **once**, for that member and that run,
+/// whichever of their devices says it first.
+///
+/// This is what makes an announcement an announcement: the island's memory
+/// dies with the mount, and one person reads the same library from a phone
+/// and a laptop, so "I have seen this" cannot live in the page that saw it.
+/// It is **not a call of the run** ([`DB::note_run_shown`]): a glance moves no
+/// lease, and a run whose end has been shown is news no more. Idempotent and
+/// safe to lose — a lost ack costs one more card, never a run.
+///
+/// A missing run id is not a run: there is nothing to mark, and guessing one
+/// would quiet somebody else's card.
+pub async fn shown(
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+	headers: axum::http::HeaderMap,
+) -> Result<Json<ShownOut>, (StatusCode, String)> {
+	logged_in(&user_claims, "ingest")?;
+	let run = crate::db::Arrival::batch_of(&headers);
+	if run.is_empty() {
+		return Err((
+			StatusCode::BAD_REQUEST,
+			"Tell me which run's card — its X-Batch, please.".into(),
+		));
+	}
+	let shown = db.wlock().note_run_shown(&user_claims.user, &run);
+	Ok(Json(ShownOut { run, shown }))
+}
+
+#[derive(Serialize)]
 pub struct Refused {
 	hash: String,
 	why: String,
@@ -2414,6 +2454,60 @@ mod tests {
 
 		// No run id, nothing to end — and never a guess at somebody's run
 		let err = end(
+			State(db.clone()),
+			Extension(user("keeper")),
+			axum::http::HeaderMap::new(),
+		)
+		.await
+		.err()
+		.map(|(s, _)| s);
+		assert_eq!(err, Some(StatusCode::BAD_REQUEST));
+	}
+
+	/// The shown door (`docs/ingest_status.md` §4): the member says their
+	/// screen showed this run's card, and the box keeps it — once, with the
+	/// first stamp, and without hearing from the run (a glance moves no lease).
+	/// A missing run id is a 400, never a guess at somebody else's card.
+	#[tokio::test]
+	async fn the_shown_door_keeps_the_members_word_once() {
+		let db = new_db();
+		let run = "ingest_t1h69s_shown1";
+		let call = |run: &str| {
+			let mut h = axum::http::HeaderMap::new();
+			h.insert("x-batch", run.parse().unwrap());
+			h
+		};
+		let data = b"shown: one part";
+		post_blobs_with(&db, "keeper", call(run), &[(&hex_of(data), None, data)]).await;
+		let heard = db.rlock().run_state("keeper", run).cloned().unwrap().seen;
+
+		let Json(out) = shown(State(db.clone()), Extension(user("keeper")), call(run))
+			.await
+			.unwrap();
+		assert_eq!(out.run, run);
+		assert!(out.shown >= heard, "stamped at the box's clock");
+		let state = db.rlock().run_state("keeper", run).cloned().unwrap();
+		assert_eq!(state.shown, Some(out.shown));
+		assert_eq!(state.seen, heard, "a glance is not a call of the run");
+
+		// A duplicate — the same member's other device — answers the first
+		// stamp and moves nothing
+		let Json(again) = shown(State(db.clone()), Extension(user("keeper")), call(run))
+			.await
+			.unwrap();
+		assert!(again.shown >= out.shown);
+		assert_eq!(
+			db.rlock().run_state("keeper", run).cloned().unwrap().shown,
+			Some(out.shown),
+			"shown once, never again"
+		);
+
+		// …and another member walking the same id has shown nothing
+		let theirs = db.rlock().run_state("other", run).cloned();
+		assert!(theirs.is_none(), "the word is per member, per run");
+
+		// No run id, nothing to mark — and never a guess
+		let err = shown(
 			State(db.clone()),
 			Extension(user("keeper")),
 			axum::http::HeaderMap::new(),

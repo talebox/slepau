@@ -140,6 +140,14 @@ pub struct RunRow {
 	/// why, so a `done` card has somewhere to send a person.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub receipt: Option<ReceiptRow>,
+	/// **This member's** own word that the run's card was shown
+	/// (`plans::RunState::shown`), which is what makes an end announce once:
+	/// the client's news window is a guess at "not seen yet", and this is the
+	/// fact, kept by the box so it outlives the page and follows the member
+	/// to their other devices. `false` is an answer too — an old box simply
+	/// omits it.
+	#[serde(default)]
+	pub shown: bool,
 }
 
 /// The receipt a run's own card points at, as the wire carries it: a
@@ -292,6 +300,7 @@ fn fold_runs(
 						verdict: plans::Verdict::Live,
 						seen: None,
 						receipt: None,
+						shown: false,
 					});
 					at.insert(batch.to_owned(), runs.len() - 1);
 					if at.len() >= sweep_at {
@@ -333,6 +342,7 @@ fn fold_runs(
 			row.plan_bytes = state.bytes;
 			row.seen = (state.seen > 0).then_some(state.seen);
 			row.receipt = state.receipt.as_ref().map(ReceiptRow::from);
+			row.shown = state.shown.is_some();
 		}
 		row.verdict = plans::verdict(state, now, row.files, row.last, quiet);
 	}
@@ -778,6 +788,40 @@ mod test {
 		assert!(nobody.now > 0);
 	}
 
+	/// A run row carries **this member's** own word that the card was shown
+	/// (`docs/ingest_status.md` §4) — the box keeps it, so the same run is
+	/// quiet on the member's phone after their laptop has seen it. Unsaid is
+	/// `false`, an answer of its own; the same run id under another owner is
+	/// another person's card and shares none of it.
+	#[test]
+	fn the_run_view_carries_each_members_own_shown_word() {
+		let mut db = DB::default();
+		let now = get_secs();
+		for (id, owner) in [(1u64, "anna"), (2u64, "bob")] {
+			db.add(
+				Media {
+					id: id.into(),
+					name: format!("{id}.bin"),
+					meta: FileMeta::from(&id.to_le_bytes().to_vec()),
+					arrival: Some(Box::new(Arrival::ingested("run"))),
+					..Default::default()
+				},
+				owner.into(),
+			)
+			.wlock()
+			.created = now - 10;
+		}
+
+		// Nobody has said anything yet: the row says so
+		assert!(!db.runs_page("anna").runs[0].shown);
+
+		// anna's own screen saw it: her row is marked…
+		db.note_run_shown("anna", "run");
+		assert!(db.runs_page("anna").runs[0].shown);
+		// …and bob, walking the very same id, has shown nothing
+		assert!(!db.runs_page("bob").runs[0].shown);
+	}
+
 	/// The run view is the records folded, never a counter: the arithmetic
 	/// (`files`, `crossing`, `bytes`, `first`, `last`), the window, the
 	/// order (newest first) and the cap (8) all fall out of the runs door's
@@ -1012,7 +1056,9 @@ mod test {
 	}
 
 	/// The wire shape, pinned: the plan's fields are **omitted** when absent
-	/// — never a zero, which the room would draw as a finished run.
+	/// — never a zero, which the room would draw as a finished run — while
+	/// `shown` is always there, because `false` is an answer (nobody has said
+	/// the card was shown) and not a missing field.
 	#[test]
 	fn a_run_row_omits_the_plan_it_does_not_have() {
 		let bare = RunRow {
@@ -1027,6 +1073,7 @@ mod test {
 			verdict: plans::Verdict::Live,
 			seen: None,
 			receipt: None,
+			shown: false,
 		};
 		assert_eq!(
 			serde_json::to_value(&bare).unwrap(),
@@ -1038,6 +1085,7 @@ mod test {
 				"first": 10,
 				"last": 20,
 				"verdict": "live",
+				"shown": false,
 			})
 		);
 
@@ -1045,6 +1093,7 @@ mod test {
 			plan_files: Some(3412),
 			plan_bytes: Some(138412032000u64),
 			seen: Some(1_758_096_000),
+			shown: true,
 			..bare
 		};
 		assert_eq!(
@@ -1060,6 +1109,7 @@ mod test {
 				"plan_bytes": 138412032000u64,
 				"verdict": "live",
 				"seen": 1_758_096_000,
+				"shown": true,
 			})
 		);
 

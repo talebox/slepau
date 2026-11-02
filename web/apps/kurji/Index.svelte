@@ -45,7 +45,7 @@
 	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { drops_from_data_transfer } from "./drop_paths";
-	import { beat_wanted, is_own_drop, run_notice, runs_index, runs_news } from "./ingest";
+	import { beat_wanted, finished, is_own_drop, run_notice, runs_index, runs_news, shown_call } from "./ingest";
 	import { Filing } from "./librarian";
 	import { lanli, may_poll, paced, is_refusal, wait_ms_of } from "./lanli";
 	import { fetchE } from "@utils/network";
@@ -198,6 +198,12 @@
 	 * clock the diff measures against is the **box's own** (`snap.now`, the
 	 * runs door's answer): a browser clock skew must not invent or erase an
 	 * event.
+	 *
+	 * **A finished run is shown once.** This map dies with the mount, so it
+	 * can only say what *this visit* has looked at; the run's **end** is said
+	 * back to the box instead (`shown_call`), and every later visit — on this
+	 * device or another — finds the row marked and stays quiet. A live run is
+	 * never marked: its end is still owed its one card.
 	 */
 	/** The runs the last look carded, by id — what makes a refresh an event
 	 * only when something moved. */
@@ -232,12 +238,22 @@
 			if (is_own_drop(row.run, own_drops)) continue;
 			carded.add(row.run);
 			notifications.add({ ...run_notice(row), card: "ingest" });
+			if (finished(row)) tell_shown(row.run);
 		}
 		clearTimeout(run_beat);
 		run_beat = beat_wanted(rows) ? setTimeout(() => db.maybe_refresh_runs(), RUN_BEAT_MS) : undefined;
 	}
 
 	$: if ($snap$) card_runs($snap$);
+
+	/** Say the card was shown, at the box's own door (`ingest.js`'s
+	 * `shown_call`) — fire and forget, like the drop's goodbye: the card is
+	 * already on screen, and a lost word costs one more card on the next
+	 * visit, never a run. */
+	function tell_shown(run) {
+		const [path, init] = shown_call(run);
+		fetchE(path, init).catch(() => {});
+	}
 
 	// What only media knows about you, for the chrome's identity popover: the
 	// quota card that used to be a drawer of its own (plan.md, step 5).

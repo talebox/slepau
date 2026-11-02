@@ -96,6 +96,15 @@
   budget this borrows). While any listed run is live the island re-pulls on a
   slow beat (`web/apps/kurji/Index.svelte`'s `RUN_BEAT_MS`), so the turn to
   `sent`/`done`/`stopped` is *seen* in a room that otherwise went quiet.
+- **An end announces once, and the box keeps the word.** The news window is a
+  guess at "not seen yet"; a finished run the person has already been shown
+  used to card again on every visit (and on the same person's other device),
+  because the only memory was the island's, and that dies with the mount. So
+  the card says so at the box (`ingest.js`'s `shown_call`,
+  `POST /kurji/ingest/shown`) when it draws an **end**, and the row carries
+  `shown` from then on: a marked run is news no more, for that member, on any
+  of their devices. A **live** run is never marked — the card narrating the
+  wait is the page's business, and the run's end is still owed its one card.
 - **Its own drop stays the page's.** The browser's upload card already
   narrates a drop the page started (`web/common/stores/media.ts`'s
   `post_many`), and the id it mints is the same string the box keeps as
@@ -233,7 +242,8 @@ unchanged — `stopped`/`done` are what a row *says* while listed.
         "host": "anna-laptop",
         "path": "hosts/anna-laptop/.receipts/1a2b3c.txt",
         "hash": "<64hex blake3 of the receipt's bytes>",
-        "size": 111 } }
+        "size": 111 },
+      "shown": false }                // has THIS member's screen shown the card?
     // …newest first, at most 8
   ],
   "now": 1758096000 }                 // the box's clock, unix seconds
@@ -302,6 +312,26 @@ body) answers `{ "run": "ingest_1a2b3c_x9y8z7", "ended": 1758096000 }`:
   finished-but-silent run gets — and a run that speaks again after its lease
   ran out is `live` again at once.
 
+**The shown door** (`POST /kurji/ingest/shown`, logged-in, `X-Batch: <run>`,
+empty body) answers `{ "run": "ingest_1a2b3c_x9y8z7", "shown": 1758096000 }`:
+
+- **The member's own word**, kept per `(owner, run)`
+  (`slepau/kurji/src/ingest.rs`'s `shown`, `plans.rs`'s `note_run_shown`): the
+  first stamp wins, and a duplicate — the same person's phone after their
+  laptop — is a no-op that answers the first. Idempotent, and safe to lose: a
+  lost word costs one more card, never a run.
+- **It is not a call of the run.** `seen` stays where the run's own doors left
+  it and `ended` is not cleared, because a glance is not the run speaking; on
+  the client's side the same rule has a second half — the stamp must move
+  nothing the card's diff reads (`web/apps/kurji/ingest.js`'s `MOVED`), or the
+  acknowledgement would re-card the very run it quieted, on every ask.
+- **The callers.** `web/apps/kurji/Index.svelte`'s `card_runs` fires it once
+  per **end** it draws (`ingest.js`'s `shown_call`, a fire-and-forget
+  `keepalive` POST, `quiet` like the drop's `end_call`). A live run's card is
+  never acknowledged. Nothing requires the call: an unanswered one costs one
+  more card, an old box has no such door, and a row the box never marks stays
+  quiet on the news window's own terms.
+
 **The receipt is kept with the run** (the rich end; the bytes are already on the node):
 
 - **Minted** in the tree door's `.receipts` branch
@@ -323,7 +353,10 @@ body) answers `{ "run": "ingest_1a2b3c_x9y8z7", "ended": 1758096000 }`:
 **What stays untouched.** No stored notification, no run table, no dacru
 status file (`dacru/src/status.rs`), no change to `facts/mine`'s record rows,
 no new client socket, no `lanli` door, and nothing about the ingest doors'
-request/response shapes.
+request/response shapes. The one thing kept is a **field on the run's own
+state** — `shown`, a stamp the reader writes — beside the plan, the clock and
+the receipt the state already held: the run view is still derived per request,
+and nothing about a run's *progress* is stored.
 
 ## 6. What was built, and what stays open
 

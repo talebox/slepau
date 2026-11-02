@@ -1,8 +1,9 @@
 //! The run's own state, keyed by `(owner, run)`
 //! (`docs/ingest_status.md` §5): the plan its caller announced, when the
-//! box last heard from it, the end it announced, and the receipt its tail
-//! left — **one entry per owner and run id**, written whole on the rare
-//! write and mirrored in memory for the run view's read pass. The owner is
+//! box last heard from it, the end it announced, the receipt its tail
+//! left, and the member's own word that the card was **shown** — **one
+//! entry per owner and run id**, written whole on the rare write and
+//! mirrored in memory for the run view's read pass. The owner is
 //! the authenticated caller, never anything the id itself says: an
 //! `X-Batch` is whoever sent it, so two accounts walking the same id are
 //! two runs and can never stamp, re-open or end each other's.
@@ -56,8 +57,9 @@
 //! same first-sight rule does not hold for the clocks: `seen` moves on
 //! every call, `ended` is stamped by the end door and cleared by the
 //! next call (the last word wins — a run that speaks again is live
-//! again), and a receipt is written when its tree leg lands, on its own
-//! durable key.
+//! again), a receipt is written when its tree leg lands, on its own
+//! durable key, and `shown` is written by the card's acknowledgement and
+//! never moves again ([`DB::note_run_shown`]).
 
 use std::collections::BTreeMap;
 
@@ -157,6 +159,13 @@ pub struct RunState {
 	/// be `done` while its records are still crossing names.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub receipt: Option<Receipt>,
+	/// The server clock when **this member's own screen** said the run's card
+	/// was shown ([`DB::note_run_shown`]), seconds since epoch — absent until
+	/// one does, and never moved after (the first word wins). The one stamp
+	/// the *reader* writes: an end announces once, on every device, because
+	/// this is the box's record of it and not the page's memory.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub shown: Option<u64>,
 }
 
 /// A receipt that landed under `hosts/<host>/.receipts/…`
@@ -447,6 +456,44 @@ impl DB {
 		}
 	}
 
+	/// The member's own screen says it showed this run's card
+	/// (`docs/ingest_status.md` §4): stamps `shown` with the server clock —
+	/// **first word wins** — and answers it. The reader's half of the run's
+	/// state, and the only write in this file a person's glance makes.
+	///
+	/// **It is not a call of the run.** `seen` stays where the run's own doors
+	/// left it and `ended` is not cleared: looking at a card is not the run
+	/// speaking, and a finished run must not be kept looking live by its own
+	/// notice. The same rule has a second half — the stamp must move nothing
+	/// the card's diff reads (`web/apps/kurji/ingest.js`'s `MOVED`) — or the
+	/// acknowledgement would re-card the very run it quieted, on every ask,
+	/// forever.
+	///
+	/// Idempotent, and safe to lose: a lost ack costs one more card, never a
+	/// run.
+	pub(crate) fn note_run_shown(&mut self, owner: &str, run: &str) -> u64 {
+		let now = get_secs();
+		let fresh = self.run_states.get(owner, run).is_none();
+		let stamped = self
+			.run_states
+			.get(owner, run)
+			.is_some_and(|s| s.shown.is_some());
+		let shown = {
+			let entry = self.run_states.entry(owner, run);
+			if fresh {
+				entry.at = now;
+			}
+			*entry.shown.get_or_insert(now)
+		};
+		let due = now.saturating_sub(self.run_states_flushed) >= SEEN_FLUSH_SECS;
+		// Written at once when it is new: the whole point is that it survives
+		// the page that said it.
+		if fresh || !stamped || due {
+			self.persist_run_states(now);
+		}
+		shown
+	}
+
 	/// The caller said the run was done: stamps `ended` with the server
 	/// clock and answers it. **Idempotent** — a duplicate end is a no-op on
 	/// the state (only `seen` moves, because the call is still a call). A
@@ -710,6 +757,42 @@ mod test {
 		let state = db.run_state("anna", run).unwrap();
 		assert_eq!(state.ended, None, "the later call cleared the end");
 		assert_eq!((state.files, state.bytes), (Some(3), Some(30)));
+	}
+
+	/// The member's own word that the card was shown (`docs/ingest_status.md`
+	/// §4): stamped once — the first sight wins, whatever a second device says
+	/// later — and **not a call of the run**: the lease's clock and the end stay
+	/// where the run's own doors left them, because a glance is not the run
+	/// speaking (a `seen` that moved would also re-card the run it just
+	/// quieted, on every ask).
+	#[test]
+	fn a_shown_stamp_is_written_once_and_is_not_a_call_of_the_run() {
+		let mut db = DB::default();
+		let run = "ingest_t1_shown01";
+		db.note_run_call("anna", run, Some(3), Some(30));
+		let ended = db.note_run_end("anna", run);
+		let heard = db.run_state("anna", run).unwrap().seen;
+
+		let shown = db.note_run_shown("anna", run);
+		assert!(shown >= ended, "stamped on the box's own clock");
+		let state = db.run_state("anna", run).unwrap().clone();
+		assert_eq!(state.shown, Some(shown));
+		assert_eq!(state.seen, heard, "a glance is not the run speaking");
+		assert_eq!(state.ended, Some(ended), "…and it does not re-open the run");
+
+		// The second device (or the next visit) finds the stamp and leaves it
+		let again = db.note_run_shown("anna", run);
+		assert!(again >= shown);
+		assert_eq!(
+			db.run_state("anna", run).unwrap().shown,
+			Some(shown),
+			"first word wins: shown once, never again"
+		);
+
+		// Per member, never per id: the same run id under another owner is
+		// another person's card, and nobody has shown them anything
+		db.note_run_call("bob", run, None, None);
+		assert_eq!(db.run_state("bob", run).unwrap().shown, None);
 	}
 
 	/// The verdict, rule by rule: a receipt is `done` even with records

@@ -1043,6 +1043,11 @@
 	.binary .size {
 		white-space: nowrap;
 	}
+	/* **The mark is a fraction of its cell, never a fixed box.** A grid cell
+	   in the field is 34–46px; a 48px circle overflowed it and the 22px
+	   triangle filled it, so the tile read as a play button with a picture
+	   behind it. At a browse cell's 170px+ the cap restores the old mark
+	   exactly — this only changes what a small cell gets. */
 	.play-glyph {
 		position: absolute;
 		left: 50%;
@@ -1051,18 +1056,21 @@
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 48px;
-		height: 48px;
+		width: 62%;
+		max-width: 48px;
+		aspect-ratio: 1;
 		border-radius: 50%;
 		background: #000a;
 		color: #fff;
 		pointer-events: none;
 	}
 	/* A drawn triangle, never the `▶` glyph it used to be (a dingbat renders in
-	   whatever face the platform picks); the same path tavla's band draws. */
+	   whatever face the platform picks); the same path tavla's band draws.
+	   Same fraction, same cap: 46% of the circle is the old 22px at 48px. */
 	.play-glyph svg {
-		width: 22px;
-		height: 22px;
+		width: 46%;
+		max-width: 22px;
+		height: auto;
 		margin-left: 3px;
 		fill: currentColor;
 	}
@@ -1079,5 +1087,20 @@
 		color: #fff;
 		background: #000a;
 		pointer-events: none;
+	}
+	/* **Words need a box to be read in.** The cell that mounts this tile sets
+	   `container-type: inline-size` (`Field.svelte`), so the marks are judged
+	   by the cell's own width, not the window's: below 96px the duration, the
+	   page count, the filename and the document's own button word are dropped
+	   and the picture (plus its kind) carries the cell. Nothing else sets a
+	   container, so a stage or a shelf keeps every word — the big view is not
+	   touched by this rule. */
+	@container (max-width: 96px) {
+		.badge,
+		.pages-badge,
+		.filename,
+		.doc-pill {
+			display: none;
+		}
 	}
 </style>

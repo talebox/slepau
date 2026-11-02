@@ -436,11 +436,30 @@
 		/* a cell with no picture wears its kind's hue, faintly — a fact
 		   the row carries, and enough surface for the wash to read on */
 		background: hsl(var(--kh, 220) 30% 45% / 0.25);
+		/* the cell is the box a tile's own chrome is measured against
+		   (`Media.svelte`'s `@container`: at 34–46px the duration, pages
+		   and filename have no room, so they are dropped, not clipped) */
+		container-type: inline-size;
 		box-shadow: 0 0 0 2px var(--ring, transparent);
 		opacity: calc(1 - var(--dim, 0) * 0.7);
 		transition:
 			opacity 200ms ease,
 			box-shadow 120ms ease;
+	}
+	/* **A picture that landed is the cell** — the kind's plate and glyph are
+	   the placeholder, not a frame. A transparent drawing (a logo, a chart, a
+	   phone mock) would otherwise sit on its kind's hue and read as a grey box
+	   with art floating on it. The browse flow fixed exactly this
+	   (`Room.svelte`'s `.element:has(img.shown) .own`); `img.shown` is the
+	   latch both roads keep (`Media`'s grid `<img>` and `Thumb`'s `.look`), so
+	   nothing new has to be told to the cell. `:global` has to reach through,
+	   or Svelte's hash would never match their element. */
+	:global(.field .cell:has(img.shown)) {
+		background: transparent;
+	}
+	:global(.field .cell:has(img.shown)) .glyph,
+	:global(.field .cell:has(img.shown)) .ext {
+		visibility: hidden;
 	}
 	.tap {
 		width: 100%;

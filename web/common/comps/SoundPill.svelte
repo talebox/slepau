@@ -200,6 +200,15 @@
 	   transparent around it, so the capsule is the one thing you see. */
 	.pill {
 		position: relative;
+		/* **The capsule's layers are its own.** `.door` and the three layers over it
+		   are positioned with a z-index, and this box carries none — so without a
+		   context of its own they answer to the nearest ancestor that has one (the
+		   chat pane), and the wave outranks a *dialog's* fixed background and paints
+		   over the media picker (owner's eye, 2026-11-02). `isolate`, not
+		   `z-index: 0`: the same reason `FaceStack` says it — the pill has no
+		   business in the host's ladder, and the whole capsule then sits where its
+		   box does in the tree, under whatever the host puts later. */
+		isolation: isolate;
 		display: flex;
 		/* **The size is the caller's** (`--strip-scale`): the same capsule stands in
 		   a note, the launcher and a viewer's tile, and only the caller knows which

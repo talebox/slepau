@@ -12,9 +12,9 @@
  * **What it pins, and why a source read would not do.** The owner's ask is a
  * *behaviour*: on a narrow row the clip's long-press opens the emoji surface,
  * on a wide row a mark of its own does, and a hold **never also fires the
- * clip's tap** (`lib/press.js::long_press` owns the click, or the file door
- * would open under the emoji surface). A wide/narrow string match proves none
- * of that; a mount and a press does.
+ * clip's tap** (`lib/press.js::long_press` owns the click, or the media
+ * picker would open under the emoji surface). A wide/narrow string match
+ * proves none of that; a mount and a press does.
  *
  * The emoji surface itself (`@comps/Emojis.svelte`) is stood in for by a
  * one-line component: this cell is about the *door*, not the picker's own

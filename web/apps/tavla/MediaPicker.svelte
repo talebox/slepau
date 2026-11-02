@@ -10,7 +10,18 @@
 	 * family's dialog, phone-`full`), a grid of the library's records drawn
 	 * from the record alone, and the two roads a record can leave by — a
 	 * chosen one becomes an attachment (`on_insert`), and a file can go up
-	 * through the composer's own file door (`on_pick_files`).
+	 * through the one upload door (`@stores/media`'s `post_many`).
+	 *
+	 * **The Upload button is the library's door, not the draft's.** It used to
+	 * open the composer's hidden `<input type=file>`, whose files became
+	 * attachments on the message at once: three files crossed, nothing was
+	 * listed, and the picker never said a word (owner, 2026-11-08 — *shouldn't
+	 * they show up in the picker first THEN allow me to pick them?*). Now the
+	 * picker uploads through the one batch door every other uploader in the
+	 * tree uses (`@stores/media::post_many` — one batch, one card, one
+	 * `X-Batch`) and **nothing touches the draft**: the batch's own records
+	 * land in the library, the listing on screen is asked again, and the
+	 * just-landed tiles are selected — the person's next tap is Insert.
 	 *
 	 * The wire is `lib/library.js`, a small socket of tavla's own against
 	 * kurji's listing stream — **not** kurji's store, which carries a snapshot,
@@ -29,8 +40,13 @@
 		first_ask,
 		land,
 		next_ask,
+		refused_line,
+		select_landed,
 		toggle,
+		unseen_line,
 	} from "@comps/picker.js"
+	import media from "@stores/media"
+	import { uploaded_ids } from "@utils/uploads"
 	import { poster_url } from "@utils/media"
 	import { debounce, debounce_clear } from "@utils/timeout"
 
@@ -41,8 +57,6 @@
 	/** The chosen records, whole and in the order they were tapped — what the
 	 *  composer turns into attachments (`attach_records`). */
 	export let on_insert = () => {}
-	/** The composer's own file door (its hidden `<input type=file>`). */
-	export let on_pick_files = () => {}
 	export let on_close = () => {}
 
 	/** The field's own settle — one key, this surface (`Search.svelte`'s own
@@ -63,10 +77,22 @@
 	let said = ""
 	let query = ""
 	let selected = []
+	/** The batch's own records (**ids only**: a page hands equal records, not
+	 *  the same objects) while the fresh page that will carry them is out.
+	 *  `take` turns them into a selection the moment that page lands. */
+	let pending = []
+	/** The last batch's refusals, `{name, why}` — the picker says which file
+	 *  the card only counted (`refused_line`). */
+	let failed = []
+	/** What the batch's page said when it did not carry all of it. */
+	let unseen = ""
 	/** Records the box could not picture: the family mark stands instead of a
 	 *  torn-image glyph (`UserImg.svelte`'s rule, one component over). */
 	let broken = []
 	let unsub
+	/** The library's own file door — this picker's hidden input, which is the
+	 *  Upload button's whole of it. */
+	let file
 
 	/** The person's own saved questions, the home view first (`pin_home`, the
 	 *  tabs' own rule) — the picker browses views, not a second kind of shelf. */
@@ -96,6 +122,11 @@
 		asking = false
 		said = ""
 		query = ""
+		// The listing is a new question; the batch's own news is not. A batch
+		// still waiting for its page keeps waiting (its records are chosen out of
+		// whatever page answers), and a refusal stays true wherever the person
+		// browses — only the note about *this* listing goes.
+		unseen = ""
 		if (!keep) selected = []
 		unsub = db
 			.subscribeTo(`views/${asked}/paged`, {
@@ -117,6 +148,14 @@
 		// presented as the page, and the silence is never presented as an end.
 		said = page.complete === false ? (page.reason ?? "") : ""
 		asking = false
+		// **The batch's page is here.** The records it carries are chosen, the
+		// way a tap would have chosen them, and what the page could not carry
+		// says why above the grid (`unseen_line`).
+		if (pending.length) {
+			selected = select_landed(selected, items, pending)
+			unseen = unseen_line(pending, items, query)
+			pending = []
+		}
 	}
 
 	/** Ask the question the picker is showing — its first page (`reset`: the
@@ -127,6 +166,10 @@
 		const ask = reset ? first_ask(query) : next_ask(items, done, query)
 		if (!ask) return
 		said = ""
+		// A change of question is not the batch's page any more: the note about
+		// what it could not show was about the old one. A refusal stays — the
+		// file really did not land — until the next batch.
+		if (reset && !pending.length) unseen = ""
 		asking = true
 		db.send(
 			{ resource: `views/${asked}/paged`, value: JSON.stringify(ask) },
@@ -147,6 +190,39 @@
 
 	function settle() {
 		debounce(() => ask(true), SETTLE_MS, KEY)
+	}
+
+	/**
+	 * **The picker's own Upload: the one batch door, and the library — never the
+	 * draft.** `post_many` is what every other uploader in the tree calls
+	 * (`apps/kurji/Index.svelte`, `apps/chunk/pages/Edit.svelte`): one batch,
+	 * one card in the notification stack, one `X-Batch`, and the records that
+	 * landed as its answer. Nothing here is attached to the message; the batch
+	 * is the library's, and the person's next act is a tap on a tile.
+	 *
+	 * The listing is asked again — **exactly what the stream's own ping would
+	 * do** (`lib/library.js`'s `maybe_request_update` re-asks the
+	 * subscription's own first page), so the order is the box's and a second
+	 * ordering rule is never invented here. The batch is then selected by
+	 * `select_landed`, out of that page.
+	 */
+	function upload(e) {
+		const files = Array.from(e.target.files ?? [])
+		// Clearing it lets the same file be picked twice in a row.
+		e.target.value = ""
+		if (!files.length) return
+		failed = []
+		unseen = ""
+		// The door's per-file report: the drop it was handed back by identity, so
+		// a failure names its own file (`@stores/media`'s `on_file`). A failed
+		// file is never silent — the card counts it, this says which and why.
+		const report = (drop, _record, error) => {
+			if (error) failed = [...failed, { name: drop?.file?.name ?? drop?.name ?? "", why: error }]
+		}
+		media.post_many(files, undefined, report).then((records) => {
+			pending = uploaded_ids(records)
+			if (pending.length) ask(true)
+		})
 	}
 
 	/** The grid's floor: another page when the hand reaches the end. */
@@ -183,7 +259,7 @@
 		<header class="head">
 			<button class="icon" title="Close" aria-label="Close" on:click={on_close}>×</button>
 			<h2>Insert media</h2>
-			<button class="icon" title="Upload" aria-label="Upload" on:click={on_pick_files}>
+			<button class="icon" title="Upload" aria-label="Upload" on:click={() => file?.click()}>
 				<svg fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
 					<path
 						d="M.5 9.9a.5.5 0 0 1 .5.5v2.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2.5a.5.5 0 0 1 1 0v2.5a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2v-2.5a.5.5 0 0 1 .5-.5z"
@@ -193,6 +269,18 @@
 					/>
 				</svg>
 			</button>
+			<!-- The library's own file door: this button opens it, and a picked
+			     batch crosses through `@stores/media::post_many` (`upload`). The
+			     draft is not on this road at all. -->
+			<input
+				class="file"
+				type="file"
+				multiple
+				bind:this={file}
+				on:change={upload}
+				tabindex="-1"
+				aria-hidden="true"
+			/>
 			<button class="insert" disabled={!selected.length} on:click={() => on_insert(selected)}>
 				Insert{selected.length ? ` ${selected.length}` : ""}
 			</button>
@@ -235,9 +323,13 @@
 		{/if}
 
 		<!-- The door's own sentence keeps its home above the grid, and the count
-		     rides with it; a refusal is never silence (`empty_line`). -->
-		{#if said || items.length}
-			<p class="hint" class:bad={!!said}>{said || `${items.length} shown`}</p>
+		     rides with it; a refusal is never silence (`empty_line`). The
+		     batch's own news comes first: a file that never landed, then a
+		     landed record the listing on screen does not carry. -->
+		{#if refused_line(failed) || unseen || said || items.length}
+			<p class="hint" class:bad={!!(refused_line(failed) || unseen || said)}>
+				{refused_line(failed) || unseen || said || `${items.length} shown`}
+			</p>
 		{/if}
 
 		<div class="tiles" on:scroll={more}>
@@ -349,6 +441,16 @@
 	}
 	button.icon:hover {
 		color: var(--text-bright);
+	}
+	/* The upload door's own control, never painted: the button above is the
+	   only hand that reaches it, and the files it carries go out as one batch
+	   (`@stores/media`'s `post_many`) — to the library, never to the draft. */
+	.file {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		opacity: 0;
+		pointer-events: none;
 	}
 
 	.find {

@@ -4,9 +4,10 @@
 	 *
 	 * One slot, two verbs, and **width decides which emoji door there is**
 	 * (`lib/emoji.js` says why width and not pointer). Tapped, the clip opens
-	 * the attach surface (the media picker, whose own Upload door is the file
-	 * picker); held on a screen too narrow for a fifth box, it opens the emoji
-	 * surface — `@comps/Emojis.svelte`, already the family's phone-`full`
+	 * the attach surface (the media picker, whose own Upload is the
+	 * **library's** door — a batch there becomes records to pick, never
+	 * attachments); held on a screen too narrow for a fifth box, it opens the
+	 * emoji surface — `@comps/Emojis.svelte`, already the family's phone-`full`
 	 * share (`Modal`'s `full`). On a wide screen the emoji door is a mark of
 	 * its own beside the clip, and the long-press does nothing.
 	 *

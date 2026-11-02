@@ -356,6 +356,50 @@ export const rejection_of = (reason, { retried = false } = {}) => {
 }
 
 /**
+ * **Is this save still only a promise here?**
+ *
+ * A save's reply names no version (only a view does), so after a save the
+ * editor has to ask the box where the note is before its next patch — that is
+ * `unconfirmed` in `FieldEditor.svelte`, and it is right *when the write left
+ * the device*: the box may now hold a version this page doesn't know, and a
+ * patch on the old base would be a conflict copy.
+ *
+ * **Offline it is not.** The write is sitting in this device's own queue
+ * (`client/src/journal.rs` inside the app, `SocketDB.messages` in a browser),
+ * the box has seen nothing, and the base still names the version of record —
+ * which is exactly what `Log::push_at` keeps when the next patch coalesces
+ * onto the queued one (oldest base, newest value). Asking a box that isn't
+ * there for a version is how a save goes nowhere: the read has no answer, and
+ * the words never leave the editor.
+ *
+ * Two lists, because there are two queues: the shell's journal (`pending`,
+ * `@stores/bridge`'s `pending$`, which names the resources it holds) and a
+ * real socket's own unsent queue (`messages`). `socket_down` is the browser's
+ * edge — a carried socket reports open from birth, so there the journal's
+ * state is the one that says whether a box is there.
+ *
+ * Pure, so `fields.test.js` pins the rule without a store.
+ */
+export const still_queued = ({ id, pending, messages, socket_down } = {}) => {
+	if (!id) return false
+	const patch = `chunks/${id}/patch`
+	const here =
+		(Array.isArray(pending?.resources) && pending.resources.includes(patch)) ||
+		(Array.isArray(messages) && messages.some((m) => resource_of(m) === patch))
+	const no_box = !!socket_down || (!!pending && pending.state === "offline")
+	return here && no_box
+}
+
+/** The resource a queued message names, or nothing if it isn't a message */
+const resource_of = (message) => {
+	try {
+		return JSON.parse(message?.text)?.resource
+	} catch {
+		return undefined
+	}
+}
+
+/**
  * The fields an editor opens on when the box has not answered for the note
  * yet: the create's draft, when it is *this* note's (`store.js`'s
  * `actions.chunks.new`). `undefined` for any other note — an id is a

@@ -166,6 +166,8 @@ export const db = {
 	},
 	maybe_request_views() {}, maybe_request_update() {}, status: 0,
 }
+/** A save that has left the device, always: this page stubs no queue */
+export const parked = () => false
 export const local_settings$ = globalThis.__edit_settings
 export const editing_id$ = globalThis.__edit_editing_id
 export const draft$ = globalThis.__edit_draft

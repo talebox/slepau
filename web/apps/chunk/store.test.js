@@ -106,7 +106,9 @@ registerHooks({
 	},
 })
 
-const { db, queued_patch, view_id, view_with_patch } = await import("./store.js")
+const { db, parked, queued_patch, view_id, view_with_patch } = await import("./store.js")
+const { forget, owe } = await import("./owed.js")
+const { level_of } = await import("./pages/fields.js")
 const { actions, draft$, editing_id$, draft_answered } = await import("./store.js")
 /** The recording notifications stand-in: `['error', {id, value}]` per call */
 const { said } = await import("@stores/notifications")
@@ -412,4 +414,111 @@ test("the width and the pointer are asked separately", () => {
 		/\$is_phone\$/,
 		"the width question stays where it really is a width",
 	)
+})
+
+/**
+ * **Three saves, one patch.** A run of saves in one editor session is three
+ * writes to `chunks/<id>/patch`, and the queue they wait in coalesces on the
+ * resource alone — `Log::push_at` keeps the newest value, and `patch_of` sends
+ * **all four fields** every time precisely so nothing an earlier save said is
+ * lost by the newest winning. What the queue holds is therefore the last of
+ * each field, and the read after them is the writer's whole note.
+ */
+test("three saves in one session are one patch carrying the last of each field", () => {
+	// The shape `patch_of` sends: the writer's body, the frame's terminator off
+	// (`body_to_box` puts it back where the bytes are)
+	const first = JSON.stringify({ title: "THINGS TO DO!", body: "- contact paper", parents: [], access: [], base: NODE_HASH })
+	const second = JSON.stringify({ title: "THINGS TO DO!", body: "- contact paper\n- milk", parents: ["losab_badub"], access: [], base: NODE_HASH })
+	const third = JSON.stringify({ title: "THINGS TO DO!!", body: "- contact paper\n- milk", parents: ["losab_badub"], access: [], base: NODE_HASH })
+	const messages = [first, second, third].map((value, i) => ({
+		id: i + 1,
+		text: JSON.stringify({ resource: CHUNK.patch(ID), value, id: i + 1 }),
+	}))
+	// What the socket still holds is the writer's whole session; the resource is
+	// one, and the newest save is the one that travels
+	const read = view_with_patch(view(), queued_patch(messages, ID))
+	assert.deepEqual(fields_of(read), {
+		title: "THINGS TO DO!!",
+		body: "- contact paper\n- milk",
+		parents: ["losab_badub"],
+		access: [],
+	})
+	// …and the base is still the version of record, never a hash of what was typed
+	assert.equal(read.value_hash, NODE_HASH)
+	// The re-save is byte for byte the patch that was last queued: coalescing
+	// loses nothing, because every save names every field
+	assert.equal(JSON.stringify(patch_of(fields_of(read), read.value_hash)), third)
+})
+
+/**
+ * **A card is drawn from this device's own words** (`owed.js`).
+ *
+ * `views/well/<id>` and `views/notes` are the box's rows, and the socket is
+ * what repaints them — no socket, no repaint, which is why the owner's cards
+ * kept showing the pre-edit text minutes after he typed (`"it didn't even
+ * update on the cards back in Well"`). So every list view the page hands out
+ * is folded over the fields this device saved and the box has not answered
+ * for. The box's answer retires the fold — the row is the box's again.
+ */
+test("a list view answers with this device's own words on top", (t) => {
+	quiet(t)
+	forget(ID)
+	const father = { ...view(), id: "losab_badub" }
+	const well = [father, [[view(), []]]]
+	const well$ = db.subscribeTo(CHUNK.view_well("losab_badub"))
+	db.on_message(JSON.stringify({ resource: CHUNK.view_well("losab_badub"), value: JSON.stringify(well) }))
+	const card = () => get(well$)[1][0][0]
+	assert.equal(card().props.title, "THINGS TO DO", "the box's row, before anything is typed")
+
+	// The member types offline: the save is queued, and every card follows it
+	owe(ID, { title: "THINGS TO DO!", body: "- contact paper\n- milk", parents: [], access: [] }, NODE_HASH)
+	assert.equal(card().props.title, "THINGS TO DO!", "the card shows the typed title")
+	assert.equal(card().body, "- contact paper\n- milk", "and the typed words")
+	// …while the row's own facts stay the box's, `value_hash` most of all
+	assert.equal(card().value_hash, NODE_HASH)
+	assert.equal(card().modified, 7)
+
+	// The box answers with a version holding those words: the row is the box's
+	// again, and nothing is owed
+	db.on_message(
+		JSON.stringify({
+			resource: CHUNK.note(ID),
+			value: JSON.stringify({
+				...view(),
+				props: { ...view().props, title: "THINGS TO DO!" },
+				body: "- contact paper\n- milk\n",
+				value_hash: "h2",
+			}),
+		}),
+	)
+	assert.equal(shifted(), "THINGS TO DO")
+	forget(ID)
+})
+
+/** What the well card says now (the same subscription, read again) */
+const shifted = () => get(db.subs[CHUNK.view_well("losab_badub")])[1][0][0].props.title
+
+/**
+ * **A save that never left the device is not a version the box made** — the
+ * app's journal names it (`pending$`) and a browser's socket keeps it
+ * (`db.messages`). `FieldEditor.save()` asks the box for a version only when
+ * the write may have left; while it has not, the base is still the version of
+ * record and the next save coalesces onto the same patch
+ * (`pages/fields.js`'s `still_queued` is the rule, this is it wired).
+ */
+test("a save still in this device's queue is parked while the socket is down", (t) => {
+	quiet(t)
+	db.messages = []
+	db.status = undefined
+	assert.equal(parked(ID), false, "nothing queued and a live socket: nothing is parked")
+
+	db.send({ resource: CHUNK.patch(ID), value: queued })
+	assert.equal(parked(ID), false, "a queued save with a socket that is up is the drain's, not ours")
+
+	db.status = "Connection lost, reconnecting…"
+	assert.equal(parked(ID), true, "the same save with the socket down is parked here")
+
+	db.messages = []
+	assert.equal(parked(ID), false, "the drain has it: ask the box where the note is")
+	db.status = undefined
 })

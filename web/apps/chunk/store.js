@@ -9,12 +9,14 @@ import { setStatus } from "@stores/status"
 import { report } from "@stores/chrome"
 import { SocketDB } from "@stores/socket"
 import { CHUNK } from "@stores/resources/chunk.ts"
-import { make_socket, in_app, on_resume } from "@stores/bridge"
+import { make_socket, in_app, on_resume, pending$ } from "@stores/bridge"
 import notifications from "@stores/notifications"
 import media from "@stores/media"
 import { SECONDS } from "/common/utils/utils"
 import { restore_path } from "./pages/history.js"
 import { is_transient } from "./pages/autosave.js"
+import { still_queued } from "./pages/fields.js"
+import { owed$, settle, with_owed } from "./owed.js"
 import { create_marks } from "./read.js"
 
 class ChunkDB extends SocketDB {
@@ -50,12 +52,23 @@ class ChunkDB extends SocketDB {
 	 *
 	 * Nothing queued, or nothing held to fold it over: the view is handed over
 	 * exactly as it was.
+	 *
+	 * **A list view is handed over with this device's own words on it too**
+	 * (`owed.js`): a card is a row of `views/well/<id>` or `views/notes`, and
+	 * the socket is what repaints it — which is no repaint at all with no box,
+	 * so the words the person just typed never reached the card. The fold is a
+	 * store, not a snapshot: a save made *after* the row arrived is what the
+	 * card repaints on, without a message from anywhere.
 	 */
 	subscribeTo(resource, opts) {
 		const sub = super.subscribeTo(resource, opts)
 		const id = view_id(resource)
 		const held = id ? this.subs[resource] : undefined
-		if (held) held.set(view_with_patch(get(held), queued_patch(this.messages, id)))
+		if (held) {
+			held.set(view_with_patch(get(held), queued_patch(this.messages, id)))
+			return sub
+		}
+		if (String(resource).startsWith("views")) return owed_view(sub)
 		return sub
 	}
 
@@ -105,6 +118,12 @@ class ChunkDB extends SocketDB {
 				// the bare `chunks/<id>` view qualifies.
 				const parts = m.resource.split("/")
 				if (parts[0] === "chunks" && parts.length === 2) {
+					// **The box has named a version holding the words**, so the
+					// local echo has done its job and the card is the box's again
+					// (`owed.js`'s `settle` — it ignores a view that only names the
+					// version of record, which is the core's own fold, not an
+					// answer)
+					settle(parts[1], m.value)
 					this.maybe_request_views()
 					// Every write is one more step back: an open history page
 					// (`chunks/<id>/history`) re-lists on the note's broadcast
@@ -139,6 +158,43 @@ class ChunkDB extends SocketDB {
 }
 
 export const db = new ChunkDB()
+
+/**
+ * A list view, folded over this device's own saved words (`owed.js`) — the
+ * one place every card is made current, whether or not a socket is alive to
+ * repaint it.
+ */
+const owed_view = (view) =>
+	derived([view, owed$], ([value]) => with_owed(value))
+
+/**
+ * **Is this save still only a promise here?** — the one question a save asks
+ * before it goes hunting for a version (`pages/fields.js`'s `still_queued`,
+ * which is the rule; this is it wired to the two queues there are).
+ *
+ * In the app the journal holds the write and `pending$` is the shell's own
+ * word for it (`app/src-tauri/src/core/mod.rs`'s `Shell::pending`, which is
+ * what the grey check draws); in a browser nothing is pending and a save
+ * that hasn't left waits in the socket's own queue (`db.messages`), while
+ * `db.status` is the socket saying it is down.
+ */
+export const parked = (id) =>
+	still_queued({
+		id,
+		pending: shell_queue,
+		messages: db.messages,
+		socket_down: db.status,
+	})
+
+/**
+ * The shell's queue, kept warm for the length of this island's life: a save
+ * asks it (`parked`), and a store nobody listens to never hears the shell —
+ * a `get` on it would read the default and then start listening a turn too
+ * late. It is the bridge's event listener, not a connection (the same kind of
+ * thing `on_resume` below is), and a browser has no shell to hear from.
+ */
+let shell_queue
+pending$.subscribe((v) => (shell_queue = v))
 
 /**
  * The page came back after the shell froze it, and the shell's socket never

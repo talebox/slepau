@@ -29,6 +29,7 @@ import {
 	share_names,
 	shares_in_order,
 	snapshot_of,
+	still_queued,
 	titles_of,
 	write_denied_sentence,
 } from "./fields.js"
@@ -682,4 +683,60 @@ test("the row's fit: the leading chips that stand before the +N cut", () => {
 		{ visible: 0, hidden: 0 },
 		"nothing to hide",
 	)
+})
+
+/**
+ * **A save that never left the device is not a version the box made.**
+ *
+ * `FieldEditor.svelte` asks the box where a note is before its next patch when
+ * a save landed and no view has named the version it made (`unconfirmed`) —
+ * without it the next patch rides a base the box has left behind, and
+ * `fast_forward_with` puts the words in a conflict copy. Offline that question
+ * has no answer: the write is in this device's own queue, the box has seen
+ * nothing, and the base is still the version of record — which is exactly what
+ * `Log::push_at` keeps when the next patch coalesces onto the queued one. Ask
+ * anyway, and the save goes nowhere at all: the read has no answer, and the
+ * words never leave the editor.
+ *
+ * The rule reads two queues, because there are two: the shell's journal (the
+ * app, `pending$`, which names every resource it holds) and a real socket's
+ * own unsent messages (the browser, `SocketDB.messages`).
+ */
+test("a save is only stranded when it is queued and no box is there", () => {
+	const ID = "babab_dabab"
+	const patch = `chunks/${ID}/patch`
+	const journal = (resources, state) => ({ count: resources.length, resources, state })
+	const unsent = (resource) => [{ id: 1, text: JSON.stringify({ resource, id: 1 }) }]
+
+	// The app, offline: the journal holds this note's patch, and the core says
+	// there is no box to ask
+	assert.equal(still_queued({ id: ID, pending: journal([patch], "offline") }), true)
+	// …and the same in a browser, where the socket's queue says it and the
+	// socket's own status says nobody is listening
+	assert.equal(
+		still_queued({ id: ID, pending: { resources: [], state: "ok" }, messages: unsent(patch), socket_down: "Connection lost, reconnecting…" }),
+		true,
+	)
+
+	// **A box that is there is asked**, even with the write still queued: the
+	// drain is about to hand it over, and a version it names is worth waiting a
+	// read for
+	assert.equal(still_queued({ id: ID, pending: journal([patch], "syncing") }), false)
+	assert.equal(still_queued({ id: ID, pending: journal([patch], "ok") }), false)
+	assert.equal(
+		still_queued({ id: ID, pending: { resources: [], state: "ok" }, messages: unsent(patch) }),
+		false,
+		"socket_down is what says nobody is there in a browser",
+	)
+
+	// Anything else is not this note's business: another note's patch, a whole
+	// value, no id at all
+	assert.equal(still_queued({ id: ID, pending: journal([`chunks/other_note/patch`], "offline") }), false)
+	assert.equal(
+		still_queued({ id: ID, pending: journal([`chunks/${ID}/value`], "offline") }),
+		false,
+	)
+	assert.equal(still_queued({ id: undefined, pending: journal([patch], "offline") }), false)
+	// …and no state at all is a browser with no shell: nothing is ever stranded
+	assert.equal(still_queued({ id: ID }), false)
 })

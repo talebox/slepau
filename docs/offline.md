@@ -57,9 +57,25 @@ text, and a household's worth is megabytes. Rules the walk keeps:
   it is the patch's own fields against the same base — it coalesces onto the
   resource and loses nothing (`client/src/journal.rs`, `Log::push_at`). Both field
   clients fold where they answer a cached read: the app's core (`Shell::cached`) and
-  the web (`view_with_patch`, `web/apps/chunk/store.js`). Creates have no such gap.
+  the web (`view_with_patch`, `web/apps/chunk/store.js`). **A save whose patch is
+  still queued asks no box for a version** — the base is still the version of
+  record, and `Log::push_at` keeps the oldest base while the newest value wins, so
+  N edits in one session are N fields on one patch
+  (`web/apps/chunk/pages/fields.js`'s `still_queued`). Asking anyway is how a save
+  went nowhere: offline the read has no answer, and the words never left the
+  editor. Creates have no such gap.
 - **A pending create is never "dead".** An id the box's list doesn't know is only
   removed if the journal isn't carrying it.
+- **A card is the words this device typed.** A list view (`views/well/<id>`,
+  `views/notes`) is the box's rows, and the socket is what repaints them — which
+  is no repaint at all with no box, so a card kept showing the pre-edit text long
+  after the person had typed new words (the owner, offline on the phone: *"it
+  didn't even update on the cards back in Well"*). The note's own read is the
+  patch fold above; a **list** is folded by the field editor's own echo: the save
+  records the fields it made (`web/apps/chunk/owed.js`), every list view the page
+  hands out is folded over them, and a version the box names that holds those
+  words retires the echo — the row is the box's again. Only words move: the
+  `value_hash`, the counts, the unread mark and the owner stay the box's.
 
 ## Creates — client-minted, journaled
 

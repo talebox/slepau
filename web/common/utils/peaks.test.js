@@ -12,14 +12,19 @@ import {
 	COLUMNS_MAX,
 	COLUMNS_MIN,
 	FLOOR,
+	MAX_BUCKETS,
+	MIN_BUCKETS,
 	RING_MAX,
 	RING_MIN,
+	buckets_for,
 	columns_for,
+	columns_used,
 	fold,
 	index_at,
 	ring_n_for,
 	ring_path,
 	ring_points,
+	ring_used,
 	strip_columns,
 	strip_path,
 	turn_at,
@@ -140,14 +145,41 @@ test("the head sits on a bucket, clamped at both ends of the clip", () => {
 	assert.equal(index_at(12, 100, 0), 0);
 });
 
-test("the drawing is as fine as the screen it is drawn on", () => {
-	// one column per device pixel: a phone at 2x draws the buckets it has
-	assert.equal(columns_for(390, 2), 780)
-	assert.equal(columns_for(300, 1), 300)
-	// …bounded both ways: a tiny tile is not a handful of sticks, and a 4K desk
-	// does not pay for a shape nobody can see
+test("a recording's bucket count is its own length's answer", () => {
+	// One bucket per quarter second, floored at 200: a five-second voice note
+	// is not twenty sticks
+	assert.equal(buckets_for(5), MIN_BUCKETS);
+	assert.equal(buckets_for(20), MIN_BUCKETS);
+	assert.equal(buckets_for(50), 200, "the floor's edge: forty seconds' worth");
+	assert.equal(buckets_for(60), 240, "one per quarter second above the floor");
+	assert.equal(buckets_for(100), 400);
+	// …and capped at 2000: twenty minutes stops paying for shape nobody sees
+	assert.equal(buckets_for(20 * 60), MAX_BUCKETS);
+	assert.equal(buckets_for(500), MAX_BUCKETS);
+	assert.equal(buckets_for(4 * 3600), MAX_BUCKETS);
+	// Deterministic: the same duration is always the same count — this is the
+	// rule the server's `peaks::buckets` names, spelled once on each side
+	for (const secs of [5, 60.04, 279.32, 1200]) assert.equal(buckets_for(secs), buckets_for(secs));
+	assert.equal(buckets_for(279.32), 1117, "a 4m39s recording: 1117 quarter-seconds");
+	// A duration nobody measured is the floor, never a throw
+	assert.equal(buckets_for(0), MIN_BUCKETS);
+	assert.equal(buckets_for(-9), MIN_BUCKETS);
+	assert.equal(buckets_for(undefined), MIN_BUCKETS);
+	assert.equal(buckets_for(NaN), MIN_BUCKETS);
+	assert.equal(buckets_for(Infinity), MAX_BUCKETS);
+});
+
+test("the drawing is as fine as the screen it is drawn on, and never finer than the data", () => {
+	// one column per TWO device pixels: 240 was too coarse, one-per-pixel read
+	// as a hairy line
+	assert.equal(columns_for(390, 2), 390)
+	assert.equal(columns_for(300, 1), 150)
+	// …bounded both ways
+	assert.equal(COLUMNS_MIN, 120)
+	assert.equal(COLUMNS_MAX, 800)
 	assert.equal(columns_for(40, 1), COLUMNS_MIN)
 	assert.equal(columns_for(4000, 2), COLUMNS_MAX)
+	assert.equal(columns_for(1600, 1), COLUMNS_MAX)
 	// nothing measured yet is the floor, not a crash
 	assert.equal(columns_for(0), COLUMNS_MIN)
 	assert.equal(columns_for(undefined, 2), COLUMNS_MIN)
@@ -159,11 +191,25 @@ test("the drawing is as fine as the screen it is drawn on", () => {
 		last = n
 	}
 	assert.ok(columns_for(500, 2) > columns_for(500, 1))
-	// a strip drawn at the column count a phone asks for is finer than the old
-	// fixed 240, and keeps every peak the coarse fold would have lost
+
+	// **Never upsample**: a staircase of repeated buckets is a lie about the
+	// data's resolution, so the payload's own count is the ceiling
+	const short = new Uint8Array(buckets_for(20)) // 200 buckets
+	assert.equal(short.length, 200)
+	assert.equal(columns_used(900, 2, short.length), 200, "no more columns than buckets")
+	assert.equal(columns_used(390, 2, short.length), 200)
+	assert.equal(columns_used(300, 1, short.length), 150, "the box may still ask for fewer")
+	const long = new Uint8Array(buckets_for(20 * 60)) // 2000 buckets
+	assert.equal(columns_used(390, 2, long.length), 390)
+	assert.equal(columns_used(4000, 2, long.length), COLUMNS_MAX, "the box's own rail still wins")
+	// A face with no numbers keeps the box's count — it is drawn as a hairline
+	assert.equal(columns_used(900, 2, 0), columns_for(900, 2))
+	assert.equal(columns_used(900, 2, null), columns_for(900, 2))
+
+	// …and the strip keeps every peak a coarse fold would have lost
 	const tall = new Uint8Array(2000)
 	tall[1234] = 255
-	const fine = strip_columns(tall, columns_for(390, 2), 40)
+	const fine = strip_columns(tall, columns_used(390, 2, tall.length), 40)
 	const coarse = strip_columns(tall, 240, 40)
 	assert.ok(fine.length > coarse.length, `${fine.length} vs ${coarse.length}`)
 	assert.equal(Math.max(...coarse.map((p) => 40 - p.y)) > 0, true)
@@ -178,4 +224,8 @@ test("the dial's rim gets the same treatment, from its circumference", () => {
 	assert.equal(ring_n_for(0), RING_MIN)
 	// and it only ever grows with the face
 	for (const [a, b] of [[200, 300], [300, 600]]) assert.ok(ring_n_for(b, 1) >= ring_n_for(a, 1))
+	// **and never exceeds the payload**, exactly like the strip's columns
+	assert.equal(ring_used(700, 2, buckets_for(20)), 200, "a short clip's dial is its own 200")
+	assert.equal(ring_used(700, 2, buckets_for(20 * 60)), ring_n_for(700, 2))
+	assert.equal(ring_used(0, 1, 0), RING_MIN, "no payload keeps the box's count")
 })

@@ -2103,8 +2103,9 @@ fn artifact_name(record: Option<&str>, id: MediaId, mime: &str) -> String {
 const PEAKS_RETRY_SECS: f32 = 3.0;
 
 /// `GET /{id}/peaks` — **a recording's waveform, as numbers**
-/// (`derive::peaks`): 2000 bytes, one per bucket, for the UI to draw with
-/// whatever colour and geometry it likes.
+/// (`derive::peaks`): one byte per bucket, for the UI to draw with whatever
+/// colour and geometry it likes. How many buckets is the recording's own
+/// length's answer (`peaks::buckets`), not a constant.
 ///
 /// The answer is the artifact's own contract (`{v, buckets, secs, scale,
 /// peaks}`), immutable under its key, so a client may keep it.
@@ -2155,17 +2156,26 @@ pub async fn peaks(
 	// A row under the key says a build was asked for; only the artifact's own
 	// bytes are the answer. A row whose file went missing is not one — the
 	// pass folds it anew ([`DB::peaks_owed`]).
+	//
+	// **And neither is a file whose length is not this recording's own.** The
+	// bucket count is not carried in the bytes; it is recomputed from the same
+	// probed duration the fold cut its edges from (`peaks::sized_for`), so a
+	// length that disagrees is an artifact drawn by an older rule, or for a
+	// recording whose length has since changed — stale, and owed. It is never
+	// served as if it were the contract: the owner's road below re-queues the
+	// row (the pass overwrites the file in place), everybody else gets "nothing
+	// there", exactly as for a face that was never drawn.
 	if state.db.rlock().version_meta(id, &key).is_some() {
 		let path = VersionReference::from((id, key.clone())).path_out();
-		if let Ok(bytes) = tokio::fs::read(&path).await
-			&& bytes.len() == crate::derive::peaks::BUCKETS
+		if let Some(secs) = secs
+			&& let Ok(bytes) = tokio::fs::read(&path).await
+			&& crate::derive::peaks::sized_for(bytes.len(), secs)
 		{
 			// `secs` is the same probed duration the fold cut its bucket edges
 			// from, so the client's playhead and the envelope measure one
 			// recording
 			return Ok(cors(
-				Json(crate::derive::peaks::body(&bytes, secs.unwrap_or_default()))
-					.into_response(),
+				Json(crate::derive::peaks::body(&bytes, secs)).into_response(),
 			));
 		}
 	}
@@ -3771,13 +3781,12 @@ mod tests {
 		let key = crate::derive::pass::peaks_key();
 		let path = VersionReference::from((id, key.clone())).path_out();
 		fs::create_dir_all(path.parent().unwrap()).unwrap();
-		fs::write(&path, vec![7u8; crate::derive::peaks::BUCKETS]).unwrap();
-		db.rlock().record_derived(
-			id,
-			key,
-			crate::derive::peaks::BUCKETS as u64,
-			"application/json",
-		);
+		// The seeded record's own probed length, and nothing else, decides the
+		// artifact's size
+		let n = crate::derive::peaks::buckets(12.5);
+		fs::write(&path, vec![7u8; n]).unwrap();
+		db.rlock()
+			.record_derived(id, key, n as u64, "application/json");
 	}
 
 	/// One ask at the real waveform door, as `as_user`.
@@ -3888,7 +3897,7 @@ mod tests {
 					.unwrap(),
 			)
 			.unwrap();
-			assert_eq!(body["buckets"], serde_json::json!(2000), "the contract");
+			assert_eq!(body["buckets"], serde_json::json!(200), "the contract");
 			assert_eq!(body["secs"], serde_json::json!(12.5), "the probed length");
 			assert!(
 				body.get("name").is_none(),
@@ -3906,6 +3915,67 @@ mod tests {
 			);
 		}
 		assert!(!db.rlock().version_meta(picture, &key).is_some());
+	}
+
+	/// **A face of the wrong length is owed, never served.** The bucket count is
+	/// not carried in the artifact's bytes — it is recomputed from the record's
+	/// own probed duration ([`crate::derive::peaks::sized_for`]) — so an
+	/// artifact drawn by an older rule (2000 bytes for a twelve-and-a-half
+	/// second clip, whose own count is the 200 floor) is **stale**: the owner's
+	/// ask re-queues it (`202`, and the row goes back to owed) and everybody
+	/// else gets the same "nothing there" as a face that was never drawn. Once
+	/// the pass lands the right length, all three read it again.
+	#[tokio::test]
+	async fn a_face_of_another_length_is_owed_never_served() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let shared = seeded_sound(&db, 73, true);
+		let key = crate::derive::pass::peaks_key();
+		let want = crate::derive::peaks::buckets(12.5);
+		assert_eq!(want, crate::derive::peaks::MIN_BUCKETS, "a short clip");
+
+		// An older formula's artifact: the bytes and a row claiming them
+		let path = VersionReference::from((shared, key.clone())).path_out();
+		fs::create_dir_all(path.parent().unwrap()).unwrap();
+		fs::write(&path, vec![7u8; 2000]).unwrap();
+		db.rlock()
+			.record_derived(shared, key.clone(), 2000, "application/json");
+
+		// A member who may read the record may not read a lie about it
+		let r = ask_face(&db, shared, "nadia").await;
+		assert_eq!(r.status(), StatusCode::NOT_FOUND, "stale is not an answer");
+		assert_eq!(cors_of(&r).as_deref(), Some("*"), "…said cross-origin");
+		assert!(
+			db.rlock().version_meta(shared, &key).is_some(),
+			"a read never deletes the artifact: the pass owns the bytes"
+		);
+
+		// The owner's ask is the queue it always was — the row goes back to
+		// owed (no bytes), so `DB::peaks_owed` hands it to the pass
+		let r = ask_face(&db, shared, "alice").await;
+		assert_eq!(r.status(), StatusCode::ACCEPTED, "the owner re-queues it");
+		assert!(r.headers().contains_key(header::RETRY_AFTER));
+		assert_eq!(
+			db.rlock().version_meta(shared, &key).map(|m| m.size),
+			Some(0),
+			"the row *is* the queue, and a stale face is not a drawn one"
+		);
+
+		// …and the pass's own drawing is the answer everybody reads
+		land_face(&db, shared);
+		for who in ["public", "nadia", "alice"] {
+			let r = ask_face(&db, shared, who).await;
+			assert_eq!(r.status(), StatusCode::OK, "{who} reads the redrawn face");
+			let body = json_of(r).await;
+			assert_eq!(body["buckets"], serde_json::json!(want), "{who}: {body}");
+			assert_eq!(body["secs"], serde_json::json!(12.5), "{who}: {body}");
+		}
+		assert_eq!(
+			fs::metadata(&path).unwrap().len(),
+			want as u64,
+			"the file is the length its record asks for"
+		);
 	}
 
 	/// One ask at the real facts door, as `as_user`.

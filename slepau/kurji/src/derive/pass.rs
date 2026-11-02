@@ -2220,10 +2220,11 @@ pub(crate) fn text_key(full: bool) -> VersionString {
 	VersionString::derived("hear-text", &hear::version_of(full))
 }
 
-/// **A recording's waveform, as numbers** (`derive::peaks`): the 2000 bytes
-/// a client draws with. The key names the **recipe and its version** — `s1`
-/// is the fold's own (rate, bucket count, peak, sqrt), so changing the maths
-/// invalidates rather than inherits (`peaks::RECIPE`).
+/// **A recording's waveform, as numbers** (`derive::peaks`): one byte per
+/// bucket (`peaks::buckets` of the record's own length), which a client draws
+/// with. The key names the **recipe and its version** — `s1`
+/// is the fold's own (rate, peak, sqrt, and the length's bucket rule), so
+/// changing the maths invalidates rather than inherits (`peaks::RECIPE`).
 pub(crate) fn peaks_key() -> VersionString {
 	VersionString::derived("peaks", peaks::RECIPE)
 }
@@ -2363,8 +2364,9 @@ fn land_listen(
 }
 
 /// **The waveform, as numbers** (`derive::peaks`): one decode per recording,
-/// folded into [`peaks::BUCKETS`] bytes and landed as a version of the
-/// record ([`land_artifact`]).
+/// folded into the bucket count the recording's own length asks for
+/// ([`peaks::buckets`]) and landed as a version of the record
+/// ([`land_artifact`]).
 ///
 /// The rows it walks are the ones a door or a page's pre-warm asked for
 /// ([`crate::db::DB::request_peaks`]) — **the row is the queue**, exactly as

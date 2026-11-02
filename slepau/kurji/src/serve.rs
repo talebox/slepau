@@ -809,8 +809,9 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/{{id}}/spots"),
 			get(attic::spots).layer(short_timeout()),
 		)
-		// A recording's waveform, as numbers (`derive::peaks`): the 2000
-		// bytes a client draws with, behind its own small door. Additive to
+		// A recording's waveform, as numbers (`derive::peaks`): one byte per
+		// bucket (as many as the recording's own length asks for) behind its own
+		// small door. Additive to
 		// the baked PNG the gallery's poster rung still asks — the PNG stays
 		// for the no-JS page and `mediaSession` artwork.
 		.route(

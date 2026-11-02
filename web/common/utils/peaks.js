@@ -9,11 +9,14 @@
  * for every width, every screen, every theme. This is the client half of that
  * contract — `GET /kurji/kurji/{id}/peaks` answers
  *
- *     { "v": 1, "buckets": 2000, "secs": 279.32, "scale": "sqrt-peak",
- *       "peaks": "<base64 of 2000 uint8>" }
+ *     { "v": 1, "buckets": 200, "secs": 279.32, "scale": "sqrt-peak",
+ *       "peaks": "<base64 of 200 uint8>" }
  *
  * one byte per bucket, sqrt-scaled peak amplitude, `0..255` = `0..1` — and
- * everything below turns those bytes into a shape.
+ * everything below turns those bytes into a shape. **How many buckets is the
+ * recording's own length's answer** ([`buckets_for`]: one per quarter second,
+ * floored at 200 and capped at 2000), and the body's `buckets` is that
+ * payload's real count, never a constant.
  *
  * **One resampling rule.** [`fold`] is the only place a bucket count changes.
  * Down it takes the *loudest* bucket in each window, because a mean would erase
@@ -33,9 +36,12 @@
  *  quiet", and a fade to nothing would look like a broken face. */
 export const FLOOR = 0.06;
 
-/** The most a payload may ask us to draw — not a contract limit, a sanity
- *  limit: this is the client's own ceiling on a path's size. */
-export const MAX_BUCKETS = 8192;
+/** The fewest and the most buckets an artifact holds — the floor that gives a
+ *  short clip the detail it can use, and the cap past which a long recording
+ *  pays for shape nobody can see. Also the client's own sanity ceiling on a
+ *  payload's size: no artifact, old or new, holds more than this. */
+export const MIN_BUCKETS = 200;
+export const MAX_BUCKETS = 2000;
 
 /** base64 → the peak bytes. A payload whose length is not the `buckets` the
  *  door promised is a payload we cannot place time along, so it is refused
@@ -90,25 +96,57 @@ export function fold(peaks, n) {
 const px = (v) => Math.round(v * 100) / 100;
 
 /**
- * **How many columns the strip draws: one per device pixel.** A recording is
- * 2000 buckets (`derive::peaks`), and a fixed column count threw most of them
- * away — 240 columns on a 390px phone is one column per *CSS* pixel and a fold
- * of eight buckets into each, so the drawing showed the sound an eighth as
- * finely as the numbers know it (owner, 2026-11-02: *we have 2000 buckets, no?*).
+ * **How many buckets a recording's artifact holds** — one per quarter second,
+ * floored at 200 (a short clip deserves the detail) and capped at 2000 (a long
+ * recording stops paying for shape nobody can see), deterministic in the
+ * record's own duration. This is the client's spelling of the server's rule,
+ * `slepau/kurji/src/derive/peaks.rs::buckets`, and the two move together: the
+ * count is not carried in the payload's bytes, so each side recomputes it from
+ * the same duration and a stale artifact is one whose length disagrees.
  *
- * A column per device pixel is the most a screen can show and no more: below it
- * is faceting, above it is invisible and costs path bytes on every rebuild.
- * The bounds are the sanity rails — a 4K desk wants 3840 columns of shape for a
- * 40-pixel-tall strip, which is past what a person can see and what a phone
- * should pay for, so it stops at 1600; the floor keeps a tiny tile from being a
- * handful of sticks.
+ * A client that cached an older payload still holds a coherent one: the body's
+ * `buckets` is that payload's real count, so its shape and its playhead are
+ * one recording's — only denser than today's server would draw.
  */
-export const COLUMNS_MIN = 160;
-export const COLUMNS_MAX = 1600;
+export function buckets_for(secs) {
+	const want = Math.round(Math.max(0, Number(secs) || 0) * 4);
+	return Math.max(MIN_BUCKETS, Math.min(MAX_BUCKETS, want));
+}
+
+/**
+ * **How many columns the strip draws: one per two device pixels.** A column per
+ * device pixel was the other extreme and it read as a hairy line — the owner's
+ * verdict (*dial it back a bit*) after the fixed 240 was too coarse: two device
+ * pixels is the middle, the finest a screen shows without drawing noise, and
+ * the bounds keep a tile from being sticks and a 4K desk from paying for a
+ * shape nobody sees.
+ *
+ * The count is only half the rule — see [`columns_used`], which never draws
+ * more columns than the payload has buckets.
+ */
+export const COLUMNS_MIN = 120;
+export const COLUMNS_MAX = 800;
 export function columns_for(width, dpr = 1) {
 	const px = Math.max(0, Number(width) || 0) * Math.max(1, Number(dpr) || 1);
 	if (!(px > 0)) return COLUMNS_MIN;
-	return Math.max(COLUMNS_MIN, Math.min(COLUMNS_MAX, Math.round(px)));
+	return Math.max(COLUMNS_MIN, Math.min(COLUMNS_MAX, Math.round(px / 2)));
+}
+
+/** **Never finer than the data.** A column count the space allows is a cap,
+ *  not a plan: a payload of `buckets` buckets drawn at more columns is a
+ *  staircase of repeats, which is not detail — it is a lie about the data's
+ *  resolution. The one rule both poses obey: the strip through
+ *  [`columns_used`], the dial through [`ring_used`]. An empty payload keeps
+ *  the space's count (the flat hairline a face with no numbers is drawn as). */
+function capped(want, buckets) {
+	const have = Math.max(0, Math.floor(Number(buckets) || 0));
+	return have ? Math.min(want, have) : want;
+}
+
+/** The strip's column count: the box's ask ([`columns_for`]), capped by the
+ *  payload's own bucket count. */
+export function columns_used(width, dpr = 1, buckets = 0) {
+	return capped(columns_for(width, dpr), buckets);
 }
 
 /**
@@ -125,12 +163,19 @@ export function ring_n_for(width, dpr = 1) {
 	return Math.max(RING_MIN, Math.min(RING_MAX, Math.round(rim / 2)));
 }
 
+/** The dial's point count, capped by the payload's own bucket count — the
+ *  same rule as [`columns_used`], one pose over. */
+export function ring_used(width, dpr = 1, buckets = 0) {
+	return capped(ring_n_for(width, dpr), buckets);
+}
+
 /**
  * The strip, as data: **one point per column**, `{x, y}` in the SVG's user
  * units. `w` and `h` are the *drawing's* units, not the box's — the element is
  * stretched to whatever the layout gives it (`preserveAspectRatio="none"`), so
- * the column count is the caller's to choose ([`columns_for`]), and the same
- * drawing at a wider column count is the same sound drawn finer.
+ * the column count is the caller's to choose ([`columns_used`]: the box's ask,
+ * capped by the payload), and the same drawing at a wider column count is the
+ * same sound drawn finer.
  *
  * A column is centred in its own unit (`x = i + 0.5`); its height is the
  * amplitude, measured **the full height of the drawing and up from the floor**,

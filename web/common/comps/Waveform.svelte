@@ -24,11 +24,11 @@
 	caller's, not this drawing's).
 
 	**What is cheap.** The path is derived from `peaks` alone, so it is built
-	once per payload — five seconds of a voice note is 2000 buckets, folded to
-	240 columns (strip) or 180 points (ring) and then never touched again. The
-	played portion is **one attribute per frame**: a clip rect's width over the
-	strip, a wedge path over the ring — a two-line path, not the band. Nothing
-	here animates on its own: `position` is the shell's clock
+	once per payload — a five-second voice note is its own 200 buckets, folded to
+	the box's columns (or the box's points, for the ring) and then never touched
+	again. The played portion is **one attribute per frame**: a clip rect's width
+	over the strip, a wedge path over the ring — a two-line path, not the band.
+	Nothing here animates on its own: `position` is the shell's clock
 	(`@stores/sound`), the component follows it, and a sound that is not playing
 	costs no frames at all.
 
@@ -44,12 +44,12 @@
 	import { createEventDispatcher } from "svelte";
 	import { onDestroy, onMount } from "svelte";
 	import {
-		columns_for,
+		columns_used,
 		fold,
 		index_at,
-		ring_n_for,
 		ring_path,
 		ring_points,
+		ring_used,
 		strip_columns,
 		strip_path,
 		turn_at,
@@ -75,11 +75,17 @@
 	/** The strip's user units. The SVG is stretched to its box
 	 *  (`preserveAspectRatio="none"`), so these are the *drawing's* units — and
 	 *  `W` is the column count, which is why it is measured rather than fixed:
-	 *  one column per **device pixel** (`@utils/peaks::columns_for`), so a phone
-	 *  draws the 2000 buckets it has instead of folding them into 240 sticks.
-	 *  `H` stays a constant: the strip is a band, not a picture, and its height
-	 *  is the line's range. */
-	let W = 240;
+	 *  one column per two **device pixels** (`@utils/peaks::columns_for`), and
+	 *  never more columns than the payload has buckets
+	 *  (`@utils/peaks::columns_used`) — a staircase of repeated buckets is not
+	 *  detail, it is a lie about the data's resolution. A phone therefore draws
+	 *  the recording's own 200..2000 buckets instead of folding them into 240
+	 *  sticks, and a 4K desk stops at 800. `H` stays a constant: the strip is a
+	 *  band, not a picture, and its height is the line's range. */
+	let box_w = 0;
+	let box_dpr = 1;
+	/** the strip's column count — the box's ask, capped by the payload */
+	let W = 120;
 	const H = 40;	/** The ring's loudest radius, its silent (floor) radius, and its bucket
 	 *  count. The floor is most of the radius on purpose: a dial is a *rim* —
 	 *  the owner's sketch is a serrated circle with a wide hollow, not a
@@ -88,7 +94,8 @@
 	const R = 90;
 	const IN = 64;
 	const BAND = (R + IN) / 2;
-	/** the dial's point count, measured the same way (per rim, not per width) */
+	/** the dial's point count, measured the same way (per rim, not per width),
+	 *  and capped by the payload the same way */
 	let RING_N = 180;
 	/** Room outside `R` for the head's tick and a hair of breathing space. */
 	const PAD = 8;
@@ -124,20 +131,25 @@
 
 	/**
 	 * **How fine this drawing is, taken from the box it is drawn in.** One column
-	 * per device pixel for the strip, one point per two of the dial's rim — the
-	 * numbers the screen can actually show, and the reason a 2000-bucket payload
-	 * is no longer folded eight-to-one into 240 sticks. Measured, not guessed:
-	 * the same component stands in a 300px pill, a 900px card and a full-bleed
-	 * dial, and the column count belongs to the box, not the component. A box
-	 * nobody has measured yet keeps the old 240, which is a drawing, not a wait.
+	 * per two device pixels for the strip, one point per two of the dial's rim —
+	 * the numbers the screen can actually show — and never more than the payload
+	 * has buckets (`columns_used` / `ring_used`): the same recording in a 300px
+	 * pill and on a 900px card looks equally dense, because neither draws more
+	 * columns than the data knows. Measured, not guessed: the count belongs to
+	 * the box and to the payload, not to the component. A box nobody has
+	 * measured yet is the floor, which is a drawing, not a wait.
 	 */
 	function measure() {
 		const w = box_el?.getBoundingClientRect?.().width ?? 0;
-		const dpr = globalThis.devicePixelRatio ?? 1;
 		if (!(w > 0)) return;
-		W = columns_for(w, dpr);
-		RING_N = ring_n_for(w, dpr);
+		box_w = w;
+		box_dpr = globalThis.devicePixelRatio ?? 1;
 	}
+
+	// Recomputed when the box or the payload changes: a face that arrives after
+	// the first paint is drawn at the resolution its own numbers allow
+	$: W = columns_used(box_w, box_dpr, peaks?.length ?? 0);
+	$: RING_N = ring_used(box_w, box_dpr, peaks?.length ?? 0);
 
 	let watcher = null;
 	onMount(() => {

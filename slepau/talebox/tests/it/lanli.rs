@@ -2260,16 +2260,20 @@ fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
 }
 
 /// **A recording's face is numbers now** (`slepau/kurji/src/derive/peaks.rs`):
-/// the door hands out 2000 bytes, one per bucket, and the UI draws them —
-/// instead of a baked PNG that decoded the track again for every cell size.
-/// What must hold:
+/// the door hands out one byte per bucket and the UI draws them — instead of a
+/// baked PNG that decoded the track again for every cell size. **How many
+/// buckets is the recording's own length's answer** (`peaks::buckets`: one per
+/// quarter second, floored at 200 and capped at 2000), never a constant. What
+/// must hold:
 ///
 /// - a **cold record queues and answers `202 + Retry-After`** rather than
 ///   `404` (the row *is* the queue — a recording that is simply not drawn yet
 ///   is not a recording that isn't there), and the artifact follows on the
 ///   client's next ask;
-/// - the body is the contract: `v`, `buckets: 2000`, `scale`, `secs` the
-///   fixture's own length, and `peaks` decoding to exactly 2000 bytes;
+/// - the body is the contract: `v`, `buckets` the artifact's **real** count,
+///   `scale`, `secs` the fixture's own length, and `peaks` decoding to exactly
+///   that many bytes — 200 for the twenty-second clip (the floor) and 2000 for
+///   the eight-minute one (the cap), both from `buckets(secs)` alone;
 /// - a crescendo draws a **rising envelope**, not a flat line: every bucket
 ///   carries signal;
 /// - a record nobody may read, and a record that is not a recording, answer
@@ -2282,7 +2286,12 @@ fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
 ///   that asks is sandboxed and its fetch is cross-origin;
 /// - **no anonymous builds**: a guest on a published recording whose face is
 ///   not drawn gets `404`, not a queue — the artifact appears the moment the
-///   owner's own ask draws it, never in a guest's name.
+///   owner's own ask draws it, never in a guest's name;
+/// - **an artifact of another length is stale, not the contract**: the count is
+///   not in the bytes, so the box recomputes it from the record's probed
+///   duration, and an older formula's 2000 bytes over a nine-second clip are
+///   never served — the row goes back to owed and the pass redraws it at the
+///   length `buckets(secs)` asks for.
 #[test]
 fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 	let spawn = box_deriving("peaks");
@@ -2292,15 +2301,18 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 	let root = scratch.join("home");
 	fs::create_dir_all(&root).unwrap();
 	// Twenty seconds of a rising tone, a picture for the kind that has no
-	// waveform at all, and a second recording nobody asks a face of — the
-	// published-but-unbuilt one
+	// waveform at all, a second recording nobody asks a face of — the
+	// published-but-unbuilt one — and a long silence whose face is the cap
 	let sound = crescendo_wav(20, 8_000);
 	let later = crescendo_wav(9, 8_000);
+	let long = silent_wav(500, 800);
 	put(&root, "sound/rise.wav", &sound);
 	put(&root, "sound/later.wav", &later);
+	put(&root, "sound/long.wav", &long);
 	put(&root, "photos/one.png", PIXEL);
 	let sound_b3 = blake3::hash(&sound).to_hex().to_string();
 	let later_b3 = blake3::hash(&later).to_hex().to_string();
+	let long_b3 = blake3::hash(&long).to_hex().to_string();
 	let picture_b3 = blake3::hash(PIXEL).to_hex().to_string();
 	let data = scratch.join("dacru");
 	sign_in(&data, &box_, &cookie);
@@ -2328,7 +2340,12 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 	};
 	let sound_id = about_of(&sound_b3);
 	let later_id = about_of(&later_b3);
+	let long_id = about_of(&long_b3);
 	let picture_id = about_of(&picture_b3);
+	// The count the short fixtures' faces must have, from the one function
+	// that decides it: 20 s is eighty quarter-seconds, so the floor holds it
+	let want = kurji::derive::peaks::buckets(20.0);
+	assert_eq!(want, 200, "a short clip is the floor, not twenty sticks");
 
 	// The first ask is the cold one: nothing has queued a waveform, and a
 	// client's `building` road is the answer it expects
@@ -2366,7 +2383,7 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 			box_.output()
 		)
 	};
-	assert_eq!(body["buckets"], json!(2000), "{body}");
+	assert_eq!(body["buckets"], json!(want), "the contract: {body}");
 	assert_eq!(
 		body["v"],
 		json!(1),
@@ -2381,7 +2398,7 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 	let peaks = base64::engine::general_purpose::STANDARD
 		.decode(body["peaks"].as_str().expect("peaks is a base64 string"))
 		.expect("the peaks decode");
-	assert_eq!(peaks.len(), 2000, "one byte per bucket, exactly");
+	assert_eq!(peaks.len(), want, "one byte per bucket, exactly");
 	assert!(
 		peaks.iter().all(|b| *b > 0),
 		"a crescendo carries signal in every bucket: {:?}",
@@ -2468,7 +2485,7 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 	);
 	let guest_body =
 		serde_json::from_str::<Value>(&published.text()).expect("the peaks answer");
-	assert_eq!(guest_body["buckets"], json!(2000), "{guest_body}");
+	assert_eq!(guest_body["buckets"], json!(want), "{guest_body}");
 	assert_eq!(guest_body["scale"], json!("sqrt-peak"), "{guest_body}");
 
 	// **No anonymous builds.** The second recording is published with no face
@@ -2542,7 +2559,7 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 	// delete unlinks it exactly as it unlinks a thumbnail — which a loose
 	// file in the cache would not be
 	let waveforms =
-		|files: &[(String, Vec<u8>)]| files.iter().filter(|(_, b)| b.len() == 2000).count();
+		|files: &[(String, Vec<u8>)]| files.iter().filter(|(_, b)| b.len() == want).count();
 	assert_eq!(
 		waveforms(&cache_files(&box_)),
 		2,
@@ -2563,6 +2580,81 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 			.map(|(n, b)| (n.as_str(), b.len()))
 			.collect::<Vec<_>>()
 	);
+	// **The count is the recording's own length's answer**, and the cap is the
+	// other half of the rule: eight minutes of silence is 2000 buckets — the
+	// same `buckets(secs)` the 200 above came from, with no 2000 in between
+	let (status, body) = door(&box_, "GET", &format!("/{long_id}/peaks"), None, &cookie);
+	assert_eq!(status, 202, "the long record's cold ask queues: {body}");
+	let drawn = poll(SETTLE, Duration::from_millis(250), || {
+		let (status, body) = request(
+			box_.ports.kurji,
+			"GET",
+			&format!("/kurji/{long_id}/peaks"),
+			None,
+			Some(&cookie),
+		);
+		(status == 200).then(|| node::json(&body))
+	});
+	let Some(body) = drawn else {
+		panic!("the long waveform never landed:\n{}", box_.output())
+	};
+	assert_eq!(kurji::derive::peaks::buckets(500.0), 2000, "the cap");
+	assert_eq!(body["buckets"], json!(2000), "the cap, from the length: {body}");
+	let long_peaks = base64::engine::general_purpose::STANDARD
+		.decode(body["peaks"].as_str().expect("peaks is a base64 string"))
+		.expect("the peaks decode");
+	assert_eq!(
+		long_peaks.len(),
+		2000,
+		"one byte per bucket, exactly: the cap, not a constant"
+	);
+
+	// **An artifact of another length is stale, and stale is owed.** The bucket
+	// count is not carried in the bytes — the box recomputes it from the
+	// record's own probed duration — so an older formula's 2000 bytes over this
+	// nine-second clip must never be served as if they were its contract. (The
+	// door's answers either side of the pass's own tick — `202` to the owner,
+	// `404` to a member — are pinned without that race in `ends.rs`'s cells.)
+	let (face, _) = cache_files(&box_)
+		.into_iter()
+		.find(|(n, b)| !n.ends_with(".part") && b.len() == want)
+		.expect("a drawn face for the nine-second clip");
+	let face_path = box_.file("cache/derived").join(&face);
+	fs::write(&face_path, vec![9u8; 2000]).unwrap();
+	// Whichever side of the pass's tick this lands on, the stale bytes are
+	// never the answer: either the owner is told to come back, or the box has
+	// already redrawn it at the right length
+	let (status, body) = door(&box_, "GET", &format!("/{later_id}/peaks"), None, &cookie);
+	assert!(
+		status == 202 || status == 200,
+		"a stale face is owed, never served as if it were the contract: {status} {body}"
+	);
+	let rebuilt = poll(SETTLE, Duration::from_millis(250), || {
+		let (status, body) = request(
+			box_.ports.kurji,
+			"GET",
+			&format!("/kurji/{later_id}/peaks"),
+			None,
+			Some(&cookie),
+		);
+		if status != 200 {
+			return None;
+		}
+		let body = node::json(&body);
+		// The file itself is the length `buckets(secs)` asks for again — the
+		// pass redrew it in place rather than leaving the stale bytes to look
+		// like an artifact
+		let len = fs::metadata(&face_path).ok().map(|m| m.len());
+		(len == Some(want as u64)).then_some(body)
+	});
+	let Some(body) = rebuilt else {
+		panic!(
+			"the stale face was never redrawn at {} bytes:\n{}",
+			want,
+			box_.output()
+		)
+	};
+	assert_eq!(body["buckets"], json!(want), "the redrawn contract: {body}");
 	box_.shut_down();
 }
 
@@ -2693,9 +2785,11 @@ fn a_records_facts_answer_a_player_in_one_ask() {
 		"a facts ask queued a waveform: {again}"
 	);
 	// The cache's other artifacts are the embed pass's own rows (512 B each,
-	// every record gets one); a waveform is the peaks fold's 2000 bytes
+	// every record gets one); a waveform is the peaks fold's own count for a
+	// twenty-second recording (`peaks::buckets`), not a constant
+	let want = kurji::derive::peaks::buckets(20.0);
 	let waveforms =
-		|files: &[(String, Vec<u8>)]| files.iter().filter(|(_, b)| b.len() == 2000).count();
+		|files: &[(String, Vec<u8>)]| files.iter().filter(|(_, b)| b.len() == want).count();
 	assert_eq!(
 		waveforms(&cache_files(&box_)),
 		0,

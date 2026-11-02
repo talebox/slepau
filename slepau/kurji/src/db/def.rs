@@ -51,6 +51,21 @@ pub(crate) struct PeaksOwed {
 	pub secs: Option<f32>,
 }
 
+/// **Is the waveform on disk the one this recording's length asks for?**
+///
+/// The bucket count is not written into the artifact's bytes, so both sides
+/// recompute it from the record's own probed duration — the same number the
+/// fold cut its edges from ([`crate::derive::peaks::sized_for`]). A missing
+/// file, an unmeasurable record, or a length that disagrees is **not fresh**:
+/// stale is owed, never served as if it were the contract.
+fn peaks_fresh(id: MediaId, key: &VersionString, secs: Option<f32>) -> bool {
+	let Some(secs) = secs else { return false };
+	let path = VersionReference::from((id, key.clone())).path_out();
+	std::fs::metadata(&path)
+		.map(|meta| crate::derive::peaks::sized_for(meta.len() as usize, secs))
+		.unwrap_or(false)
+}
+
 /// What a door says when the write it already decided on didn't reach the
 /// disk (the hardening plan's R7).
 ///
@@ -1894,12 +1909,32 @@ impl DB {
 	/// ([`DB::request_full_listen`]); the pass draws every row that still has
 	/// none ([`DB::peaks_owed`]).
 	///
-	/// **Idempotent**: a row already standing — owed or drawn — is left alone,
-	/// so a page's pre-warm, a door's ask and a client's re-ask cost one
-	/// insert between them. Answers whether *this* ask is the one that queued
-	/// it, which is when a door owes the loop a nudge.
+	/// **Idempotent**: a row already standing over a **fresh** artifact is left
+	/// alone, and so is a row already owed — a client polling every few seconds
+	/// must not buy a derivation round a second. A row standing over a *stale*
+	/// artifact (a length that disagrees with the record's own duration, or a
+	/// file gone from under it: [`peaks_fresh`]) is as owed as one that never
+	/// landed, and is re-queued **once**: it is put back to zero bytes here, so
+	/// the row *is* the queue again and the pass redraws it. Answers whether
+	/// *this* ask queued (or re-queued) it, which is when a door owes the loop a
+	/// nudge.
 	pub(crate) fn request_peaks(&self, id: MediaId, key: &VersionString) -> bool {
-		if self.get(id).is_none() || self.version_meta(id, key).is_some() {
+		let Some(media) = self.get(id) else {
+			return false;
+		};
+		let secs = media
+			.rlock()
+			.meta
+			.probe
+			.as_ref()
+			.and_then(|p| p.duration);
+		let Some(row) = self.version_meta(id, key) else {
+			self.record_derived(id, key.clone(), 0, "application/json");
+			return true;
+		};
+		// No bytes on record: already owed, and the pass finds it on its own
+		// cadence ([`DB::peaks_owed`]) — a poll is not a nudge.
+		if row.size == 0 || peaks_fresh(id, key, secs) {
 			return false;
 		}
 		self.record_derived(id, key.clone(), 0, "application/json");
@@ -1908,7 +1943,10 @@ impl DB {
 
 	/// **The recordings a waveform is owed for**: a row under `key` whose
 	/// artifact has no bytes yet — or whose file went missing under a row that
-	/// claims some — with the record's own bytes and the probed duration.
+	/// claims some — **or whose file is not the length this record's own
+	/// duration asks for** (an older formula's artifact, or a record whose
+	/// length changed since it was drawn: [`peaks_fresh`]), with the record's
+	/// own bytes and the probed duration.
 	///
 	/// Walked the whole-listen queue's own way ([`DB::for_each_record`]), so
 	/// the cost is the corpus' row count and one stat apiece; only the owed
@@ -1919,14 +1957,14 @@ impl DB {
 			let Some(row) = media.versions.get(key) else {
 				return;
 			};
-			let path = VersionReference::from((media.id, key.clone())).path_out();
-			if row.meta.size > 0 && path.is_file() {
+			let secs = media.meta.probe.as_ref().and_then(|p| p.duration);
+			if row.meta.size > 0 && peaks_fresh(media.id, key, secs) {
 				return;
 			}
 			out.push(PeaksOwed {
 				id: media.id,
 				path: media.original_path(),
-				secs: media.meta.probe.as_ref().and_then(|p| p.duration),
+				secs,
 			});
 		});
 		out

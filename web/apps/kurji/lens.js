@@ -128,8 +128,18 @@ export const kind_css = (k) =>
  * thing), and an unknown's stage is a grid of tiles. No geometry to zoom
  * into, and nothing to pan: the viewer still shows them, its hands just
  * belong to what is drawn (`Details.svelte`).
+ *
+ * **A camera raw is a picture** (the owner's report, 2026-11-02: *why can't I
+ * zoom into these* — a `.CR2` and a `.DNG`). The probe names its own kind
+ * (`"raw"`, `db/probe.rs`), which this list did not carry, so every zoom road
+ * refused and `Details.svelte::natural_of` answered `[0, 0]`, pinning the view
+ * at fit. What the stage paints for one is the record's own derived raster
+ * (`lens.js::as_of` falls through to `"image"` for any kind that is not a
+ * video, a sound or a document), and those pixels are worth magnifying like
+ * any other picture's: `MAX_SCALE` already says past native is allowed.
  */
-export const zoomable = (kind) => kind === "raster" || kind === "vector" || kind === "video"
+export const zoomable = (kind) =>
+	kind === "raster" || kind === "vector" || kind === "video" || kind === "raw"
 
 /** Old to new, blue to warm, over the **visible** span — never red→green,
  * and never a hue that collides with the anchor legend's own reading. A

@@ -290,12 +290,16 @@ test("which tile a record draws: a picture keeps its poster, a record with none 
 // document its cover and for an unknown a tile. Those hands belong to what is
 // drawn, so the kind is the question `Details.svelte` asks first.
 test("a picture zooms; a waveform, a reader and a tile grid do not", () => {
-	for (const kind of ["raster", "vector", "video"]) assert.ok(zoomable(kind), kind)
-	for (const kind of ["audio", "document", "unknown", undefined, ""]) assert.ok(!zoomable(kind), String(kind))
-	// The kinds `kind_of` can answer, and nothing it cannot name
+	for (const kind of ["raster", "vector", "video", "raw"]) assert.ok(zoomable(kind), kind)
+	for (const kind of ["audio", "document", "unknown", undefined, ""])
+		assert.ok(!zoomable(kind), String(kind))
+	// The kinds `kind_of` can answer, and nothing it cannot name. **A camera
+	// raw is a picture** (owner, 2026-11-02: a `.CR2` and a `.DNG` refused every
+	// zoom hand): the probe names it `"raw"`, and what the stage draws for it is
+	// the record's own derived raster, so the geometry is a picture's.
 	assert.deepEqual(
-		["raster", "vector", "video", "audio", "document", "unknown"].filter(zoomable),
-		["raster", "vector", "video"]
+		["raster", "vector", "video", "raw", "audio", "document", "unknown"].filter(zoomable),
+		["raster", "vector", "video", "raw"]
 	)
 })
 

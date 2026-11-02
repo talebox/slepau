@@ -14,11 +14,12 @@
 	 * back to a card: a band is never a broken image.
 	 *
 	 * **Tapping a picture opens kurji's own deep screen** over the chat, with this
-	 * message's own pictures as the walk — and the tap is not this file's
+	 * message's own records as the walk — and the tap is not this file's
 	 * (`lib/open_pictures.js`, `use:`d by the message itself, so a picture she
 	 * wrote into her words and a call's picture in the ledger open the same
-	 * way). A card is a link to the record, because a pdf's reader is the
-	 * browser, not us.
+	 * way). **The band's other doors open that same walk**: a sound's strip and
+	 * a card's link stand in the album too, so a message of pictures, sounds and
+	 * a pdf is one album (below, `open_plain`/`open_media`).
 	 */
 	import { OUTLINE } from "../kurji/file_icons.js"
 	import Player from "@comps/Player.svelte"
@@ -51,19 +52,22 @@
 	 *  composer's tray shape while a ghost is still on its way. */
 	export let files = []
 
-	/** The one tap that opens a record's deep screen. Pictures go through the
-	 *  message's own `lib/open_pictures.js`; an audio strip and a file's card
-	 *  use this door. Both mark the touched element and let the viewer's stage
-	 *  take the same `view-transition-name`, so every media kind grows into the
-	 *  stage instead of cutting (`@utils/expand`). */
+	/** The one tap that opens a record's deep screen from a card (a sound's strip
+	 *  has its own, `open_plain`, because a transport opens plainly). Pictures go
+	 *  through the message's own `lib/open_pictures.js`. **This door opens the
+	 *  message's walk at the record, never a list of one** (`walk`): what a hand
+	 *  lands on says where the stage starts, not how far it may go. It marks the
+	 *  touched element and lets the viewer's stage take the same
+	 *  `view-transition-name`, so a card grows into the stage instead of cutting
+	 *  (`@utils/expand`). */
 	async function open_media(file, el) {
 		if (!file?.id) return;
 		// No `startViewTransition` (or reduced motion): today's open, now.
-		if (!can()) return open_stage([file.id], file.id);
+		if (!can()) return open_stage(walk, file.id);
 		mark(el);
 		await run(async () => {
 			await load_stage();
-			open_stage([file.id], file.id);
+			open_stage(walk, file.id);
 		});
 	}
 
@@ -74,9 +78,11 @@
 	 *  box has nothing in common with the stage's, so all the morph could do is
 	 *  slide the stage out of wherever the strip happened to stand — on a
 	 *  right-aligned row, in from the right. A transport is a door, not a
-	 *  thumbnail: it opens at once. */
+	 *  thumbnail: it opens at once. **The walk is the message's**, so the sound
+	 *  the hand pressed is where the album starts, not the album's whole extent
+	 *  (`walk`). */
 	const open_plain = (file) => {
-		if (file?.id) open_stage([file.id], file.id);
+		if (file?.id) open_stage(walk, file.id);
 	};
 
 	const key_of = (file) => file.key ?? file.id ?? file.name
@@ -99,13 +105,20 @@
 	$: band = band_of(files || [], $kinds$, sized)
 
 	/** **The album this band declares to the walk** (`lib/media_band.js::album_ids`):
-	 *  every picture the message sent, in its own order, whether or not the
-	 *  collage below had room to draw it. `lib/open_pictures.js` reads it back at
-	 *  a tap, so a `+N` is no longer where the walk ends (the owner's ask,
-	 *  2026-10-09: *I should be able to scroll through all of them, even if
-	 *  they're hidden behind a +6*). The tiles themselves are a *view* of this
-	 *  list, not the list. */
-	$: album = album_ids(band.tiles)
+	 *  every record the message sent — the collage's pictures (whether or not it
+	 *  had room to draw them) and then the rows under it: its sounds and any
+	 *  card that is a record — in the message's own order. One album whatever
+	 *  the kinds, so ←/→ walks a picture onto a sound and back, in the order the
+	 *  message reads. `lib/open_pictures.js` reads it back at a tap (so a `+N`
+	 *  is not where the walk ends — the owner's ask, 2026-10-09: *I should be
+	 *  able to scroll through all of them, even if they're hidden behind a +6*),
+	 *  and the band's own doors below hand it to the stage with the id the hand
+	 *  pressed. The tiles and rows themselves are a *view* of this list, not the
+	 *  list. */
+	$: album = album_ids(band)
+	/** The same declaration as the walk takes it (`lib/gallery.js::open_stage`'s
+	 *  `list`, record ids in order) — `data-album` is one string for the DOM. */
+	$: walk = album.split(" ").filter(Boolean)
 
 	// A poster the box couldn't serve drops the picture and keeps the name
 	// (`FileChips`' own guarantee, kept where the pictures went): the record is
@@ -284,9 +297,11 @@
 					<!-- **The name lives in the strip, in the wave** (`Player`'s own
 					     `under_name`), because a heading over a waveform makes the waveform
 					     a thumbnail (the owner's sketch). **The pill is the door into the
-					     record's deep screen**: `open` is its words, and the `open` event
-					     carries the box a stage grows out of (`open_media`) — a press on the
-					     wave or the play button is not that press, and the player says so. -->
+					     record's deep screen**, and the deep screen is this message's album
+					     (`open_plain`): `open` is the door's words, and a press on the wave
+					     or the play button is not that press — the player says so
+					     (`@comps/SoundPill`'s own `door`, a sibling under its two
+					     controls). -->
 					<Player
 						src={row.file.url}
 						label={row.file.name}

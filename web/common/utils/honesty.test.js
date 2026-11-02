@@ -60,7 +60,19 @@ test("offline says where the writes are", () => {
 	})
 	assert.equal(r.tone, "bad")
 	assert.equal(r.busy, false)
-	assert.match(r.detail, /2 waiting/)
+	// One line, and the journal's count inside it — not a second "2 waiting"
+	// detail saying the same fact twice (`@utils/offline`).
+	assert.equal(r.label, "Offline — 2 saved here")
+	assert.equal(r.detail, undefined)
+})
+
+test("offline with nothing held is the box that isn't there", () => {
+	const r = honesty_status({
+		in_app: true,
+		pending: { count: 0, resources: [], state: "offline" },
+	})
+	assert.equal(r.label, "Offline — the box isn't here.")
+	assert.equal(r.detail, undefined)
 })
 
 test("in-app and drained reads like the browser; queued writes show a count", () => {

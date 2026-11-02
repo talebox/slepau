@@ -30,7 +30,8 @@
 	 */
 	import { slide } from "svelte/transition";
 	import { actions, db, editing_id$ } from "../store";
-	import { fetchE } from "@utils/network";
+	import { fetchE, is_offline } from "@utils/network";
+	import Offline from "@comps/Offline.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
 	import notifications from "@stores/notifications";
 	import PassedSince from "@comps/PassedSince.svelte";
@@ -76,6 +77,9 @@
 	// `chunks/<id>/history` on every broadcast of the note's view, so a
 	// write from anywhere is a new row here.
 	let steps, none, problem;
+	/** The listing can't be read because there is no box: one sentence, not
+	 * the wire's status, and no "Asking the server…" left waiting. */
+	let offline = false;
 	let open = {};
 	/** One step's text, by `n`, once fetched */
 	let values = {};
@@ -83,6 +87,7 @@
 		steps = undefined;
 		none = false;
 		problem = undefined;
+		offline = false;
 		open = {};
 		values = {};
 		ask(id);
@@ -94,6 +99,7 @@
 		} catch (e) {
 			if (id_ !== id) return;
 			if (/NotFound/.test(String(e ?? ""))) none = true;
+			else if (is_offline(e)) offline = true;
 			else problem = e;
 		}
 	}
@@ -154,7 +160,8 @@
 			const newer = at_n(n - 1);
 			if (newer) await load(newer);
 		} catch (e) {
-			notifications.addError(`Couldn't read that version — ${e}`);
+			if (!is_offline(e))
+				notifications.addError(`Couldn't read that version — ${e}`);
 			open[n] = false;
 		}
 	}
@@ -213,7 +220,9 @@
 		{#if deleted}This note is in the trash — restoring a version brings it back.{/if}
 	</p>
 
-	{#if problem}
+	{#if offline}
+		<Offline />
+	{:else if problem}
 		<p class="detail">Couldn't load the history — {problem}.</p>
 	{:else if !steps}
 		<p class="detail">Asking the server…</p>

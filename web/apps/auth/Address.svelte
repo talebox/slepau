@@ -18,6 +18,7 @@
 	 */
 	import Confirm from "@comps/Confirm.svelte";
 	import { notifications } from "/common/stores/notifications";
+	import { is_offline } from "@utils/network";
 	import { actions, refusal } from "./store";
 	import { NOT_A_KNOB, CONSEQUENCE, ENV_VS_RECORD, SIGN } from "./address.js";
 
@@ -42,7 +43,11 @@
 				if (!typed) typed = (mine?.addrs ?? []).join(", ");
 			});
 	}
-	load().catch((e) => notifications.addError(refusal(e)));
+	load().catch((e) => {
+		// The settings page says "no box" once (`Offline.svelte`); a second
+		// red card from this row would be the same fact twice.
+		if (!is_offline(e)) notifications.addError(refusal(e));
+	});
 
 	/** Ask the server what this would do — the same reader, the same refusals. */
 	function preview() {

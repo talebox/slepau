@@ -62,8 +62,17 @@ const wire_file = (f) => ({ id: f.id, name: f.name })
  * with `"<status> <body>"` — and a silent transport failure carries
  * `"Couldn't reach …"` (`@utils/network`). Everything that is not a status is
  * the transport: the one failure a queue can help with.
+ *
+ * **The core's own offline `503` is the transport, not the box.** Inside the
+ * shell every request goes through the core, and with no box it answers a
+ * fabricated `503 Offline` (`@utils/network`'s `is_offline` marks it) — the
+ * same "nobody to answer" a browser's failed `fetch` is. Read as a refusal it
+ * would hand the words back to the composer and drop the message; read as
+ * what it is, the message is owed and drains when a box comes back
+ * (`docs/tavla.md` §9, P8; docs/offline.md).
  */
 export function refused(error) {
+	if (error?.offline === true) return false
 	return /^\d{3}\b/.test(String(error))
 }
 
@@ -251,6 +260,38 @@ export function create_sync(post, { mint = mint_id } = {}) {
 	const owed = (id) => get(owed$)?.get(id) ?? []
 
 	/**
+	 * **Adopt the outbox a previous boot left behind** (`lib/storage.js`'s
+	 * `owed`). Called once, the moment the cache blob is known to be the
+	 * signed-in person's — a queue is somebody's words, so it is read no
+	 * earlier than their conversations are (`store/views.js`'s `trusted$`).
+	 *
+	 * Only entries this build can send are kept: a half-entry would send a
+	 * broken message, and the blob is device state, never the truth. A
+	 * restored `queued` entry drains by the same rules as a live one; a
+	 * `sent` one dies on its view's `seq`; a `refused` one stays shown as
+	 * refused. Nothing is re-minted — the `client_id` is the id the box
+	 * dedupes on, and it rides the blob for exactly that reason.
+	 */
+	function restore(held) {
+		const next = new Map()
+		for (const [id, list] of Object.entries(held ?? {})) {
+			const entries = (Array.isArray(list) ? list : []).filter(
+				(e) =>
+					e &&
+					typeof e === "object" &&
+					typeof e.client_id === "string" &&
+					typeof e.text === "string" &&
+					typeof e.door === "string" &&
+					!!e.body &&
+					typeof e.body === "object" &&
+					["queued", "sent", "refused"].includes(e.state),
+			)
+			if (entries.length) next.set(id, entries)
+		}
+		owed$.set(next)
+	}
+
+	/**
 	 * Send everything the transport dropped, oldest first, room by room. Called
 	 * when there is somewhere to send it: the socket's own reconnect, the
 	 * browser's `online`, and the moment a room stops answering (a queued
@@ -335,5 +376,5 @@ export function create_sync(post, { mint = mint_id } = {}) {
 		return refused_here.find((r) => r.entry === entry)?.error ?? null
 	}
 
-	return { views$, ghosts$, owed$, owed, view, send, drain, forget, drop_owed, again }
+	return { views$, ghosts$, owed$, owed, restore, view, send, drain, forget, drop_owed, again }
 }

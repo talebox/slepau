@@ -16,8 +16,10 @@
 	 * will stand — the island's one loading moment, because one gather means
 	 * one of them. When the data lands the trace crossfades into the three
 	 * lines: same place, same paint language, not a component swap. It plays
-	 * once. `first` is false forever after the first gather, so the 30s
-	 * repoll can neither blank nor re-perform.
+	 * once. `first` is false forever after the first gather — landed **or
+	 * failed** (`store.js`: a first gather with no box ends the wait and says
+	 * so) — so the 30s repoll can neither blank nor re-perform, and a spinner
+	 * is never the last word.
 	 */
 	import Atoms from "@comps/Atoms.svelte";
 	import Controls from "./Controls.svelte";

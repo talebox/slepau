@@ -186,7 +186,11 @@ let decided = false
  *  with nothing to drop says nothing; a dropped blob is said on the console,
  *  never silently. */
 function drop_blob(name) {
-	const held = !!cache.user || cache.conversations.length > 0 || Object.keys(cache.transcripts).length > 0
+	const held =
+		!!cache.user ||
+		cache.conversations.length > 0 ||
+		Object.keys(cache.transcripts).length > 0 ||
+		Object.keys(cache.owed ?? {}).length > 0
 	boot_owned = false
 	forget_cache()
 	Object.assign(cache, empty_cache(), { user: name })
@@ -326,6 +330,20 @@ trusted$.subscribe(($trusted) => {
 		schedule_cache()
 	}
 	booted = true
+	// **What this device still owes the box survives a reload.** The blob is
+	// known to be this person's now, so the queue comes back with their
+	// conversations (`lib/sync.js`'s `restore`), and every later change is
+	// written back a beat after it happens — a message typed with no box is
+	// never a thing a restart can lose (docs/offline.md, docs/tavla.md §9).
+	sync.restore(cache.owed)
+	sync.owed$.subscribe(($owed) => {
+		cache.owed = Object.fromEntries($owed)
+		schedule_cache()
+	})
+	// Ask the box for the queue now: a boot that is already online should not
+	// wait for the next turn to send what yesterday's radio dropped. A refusal
+	// still shows on the message itself (`failed`), so nothing is swallowed.
+	sync.drain()
 })
 
 /**

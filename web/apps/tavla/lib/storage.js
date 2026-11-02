@@ -9,7 +9,15 @@
  *
  * One JSON blob under `tavla:cache`, stamped with the shape that wrote it:
  *
- *   { v: SHAPE, conversations, transcripts: { id: read }, user, current_id }
+ *   { v: SHAPE, conversations, transcripts: { id: read }, owed: { id: [entry] }, user, current_id }
+ *
+ * **`owed` is the device's outbox** (`lib/sync.js`'s queue, docs/tavla.md §9):
+ * a message the transport dropped is the person's words, so it is written here
+ * the moment it is owed and read back the moment the blob is known to be the
+ * signed-in person's — a reload with no box must not lose what was typed. It
+ * is *not* evicted by `trim_cache`: a queued message is a write the device
+ * promised to deliver, and dropping bytes of cache is cheaper than dropping a
+ * person's sentence.
  *
  * **A `read` is a transcript answer as it arrived**, plus `at` — the box's own
  * seams ride it (`view.rs::Window`: `before`/`has_before`/`has_after`), so the
@@ -77,11 +85,12 @@ export const CACHE_BYTES = 1_000_000
 const encoder = new TextEncoder()
 const byte_len = (s) => encoder.encode(s).length
 
-/** The four fields and the shape stamp, and nothing beside them. */
+/** The five fields and the shape stamp, and nothing beside them. */
 export const empty_cache = () => ({
 	v: SHAPE,
 	conversations: [],
 	transcripts: {},
+	owed: {},
 	user: null,
 	current_id: null,
 })
@@ -90,6 +99,32 @@ export const empty_cache = () => ({
  *  its messages and a `seq`; anything else is not one, and is not read. */
 const is_read = (r) =>
 	!!r && typeof r === "object" && Array.isArray(r.messages) && typeof r.seq === "number"
+
+/**
+ * Is this a queue entry this build can send (`lib/sync.js`'s `owed$`)? One
+ * that cannot say what it is — its words, the id it is retried under, the
+ * door and the body — is not read: a half-entry would send a broken message,
+ * and a cache miss is honest where that is not.
+ */
+const is_owed = (e) =>
+	!!e &&
+	typeof e === "object" &&
+	typeof e.client_id === "string" &&
+	typeof e.text === "string" &&
+	typeof e.door === "string" &&
+	!!e.body &&
+	typeof e.body === "object" &&
+	["queued", "sent", "refused"].includes(e.state)
+
+/** The queue, as the blob keeps it: `{ id: [entry] }`, empty rooms dropped. */
+const owed_of = (owed) => {
+	const out = {}
+	for (const [id, list] of Object.entries(owed ?? {})) {
+		const entries = (Array.isArray(list) ? list : []).filter(is_owed)
+		if (entries.length) out[id] = entries
+	}
+	return out
+}
 
 /** The blob's own fields, and a read under `transcripts` only where one was
  *  written: a blob of another shape is the empty cache, and an entry that is
@@ -106,6 +141,7 @@ export function load_cache() {
 			v: SHAPE,
 			conversations: Array.isArray(c.conversations) ? c.conversations : [],
 			transcripts,
+			owed: owed_of(c.owed),
 			user: typeof c.user === "string" ? c.user : null,
 			current_id: typeof c.current_id === "string" ? c.current_id : null,
 		}

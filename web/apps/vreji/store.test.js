@@ -45,3 +45,39 @@ test("the marks question comes back keyed by record", () => {
 	assert.ok(call.includes('group: "key"'), "one group per record key");
 	assert.ok(call.includes('agg: "count"'), "a mark is a count of records");
 });
+
+// ── The room with no box (docs/offline.md) ─────────────────────────────
+// `store.js`'s gather goes out over HTTP, so the app's socket split never
+// covered it: with no box eight of the nine asks rejected and the room said
+// "The log isn't answering: 503 Couldn't reach your family's boxes: …" over a
+// threshold atom animation that never stopped. Offline is the core's own 503
+// (`@utils/network`'s `is_offline`), and it is not the log refusing.
+
+test("the room's first gather failing ends the wait, and offline says so", () => {
+	const src = readFileSync(new URL("./store.js", import.meta.url), "utf8");
+	assert.match(src, /import \{ fetchE, is_offline \} from "@utils\/network"/);
+	// The state carries the distinction, so Room.svelte can pick the words.
+	assert.match(src, /offline: false,/);
+	assert.match(src, /first: false,\s*stale: false,\s*offline: is_offline\(err\)/);
+});
+
+test("the room renders the house's one sentence, not the log's refusal", () => {
+	const src = readFileSync(new URL("./Room.svelte", import.meta.url), "utf8");
+	assert.match(src, /import Offline from "@comps\/Offline\.svelte"/);
+	assert.match(
+		src,
+		/\{#if \$room\$\.offline\}[\s\S]*?<Offline \/>\s*\{:else if \$room\$\.err\}\s*<Error err=\{\$room\$\.err\}>The log isn't answering: <\/Error>/,
+	);
+});
+
+test("the threshold spinner keys off `first`, which a failure now clears", () => {
+	const head = readFileSync(new URL("./Head.svelte", import.meta.url), "utf8");
+	// The atom trace is the room's one loading moment; it may not outlive a
+	// gather that ended with no data.
+	assert.match(head, /\$: if \(!\$room\$\.first && threshold\)/)
+	assert.match(
+		readFileSync(new URL("./store.js", import.meta.url), "utf8"),
+		/first: false,/,
+		"a failed first gather sets it",
+	);
+});

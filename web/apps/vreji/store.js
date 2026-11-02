@@ -1,4 +1,4 @@
-import { fetchE } from "@utils/network";
+import { fetchE, is_offline } from "@utils/network";
 import { plural } from "@utils/utils";
 import { door_of } from "@stores/registry";
 import { get, writable } from "svelte/store";
@@ -231,18 +231,22 @@ const PHRASES = {
 };
 
 /**
- * `{first, stale, err, data}` — the whole room, one shape.
+ * `{first, stale, err, offline, data}` — the whole room, one shape.
  *
  * `first` is true only until the very first gather lands: it is what the
  * loading line and the atoms threshold key off, so neither can re-perform on
  * a repoll. `stale` says the paint on screen no longer answers the question
  * being asked — set by a chip or window change, never by the heartbeat, which
- * asks the same question again and has nothing to dim.
+ * asks the same question again and has nothing to dim. `offline` is the
+ * gather's failure being the core's own "there is no box" 503
+ * (`@utils/network`'s `is_offline`), not the log refusing: the room says one
+ * sentence and stops rather than dressing the wire's status as a verdict.
  */
 export const room$ = writable({
 	first: true,
 	stale: false,
 	err: "",
+	offline: false,
 	data: null,
 });
 
@@ -253,11 +257,20 @@ async function load(view, asked_anew) {
 	try {
 		const data = await gather(view);
 		if (mine !== token) return;
-		room$.set({ first: false, stale: false, err: "", data });
+		room$.set({ first: false, stale: false, err: "", offline: false, data });
 	} catch (err) {
 		if (mine !== token) return;
-		// The old paint holds: an error is a line, never an empty room.
-		room$.update((r) => ({ ...r, stale: false, err }));
+		// The old paint holds: an error is a line, never an empty room. The
+		// first gather failing ends the wait too (`first: false`) — a room
+		// that never heard a word must not keep spinning below the line that
+		// says why.
+		room$.update((r) => ({
+			...r,
+			first: false,
+			stale: false,
+			offline: is_offline(err),
+			err,
+		}));
 	}
 }
 

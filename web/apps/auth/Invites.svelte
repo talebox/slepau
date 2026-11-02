@@ -7,6 +7,8 @@
 	import { user_promise } from "@stores/user";
 	import { is_super } from "@utils/standing";
 	import { second_to_pretty } from "@utils/utils";
+	import { is_offline } from "@utils/network";
+	import Offline from "@comps/Offline.svelte";
 	import { actions, INVITE_AGES } from "./store";
 	import Duration from "./Duration.svelte";
 	import InviteLink from "./InviteLink.svelte";
@@ -15,6 +17,9 @@
 	import { bytes_to_pretty } from "@utils/utils";
 
 	let slice;
+	/** No box to list the links from — one line, no toast, and the mint form
+	 * stays (a mint is a write, and the next one says what a write does). */
+	let offline = false;
 	/** The one mint whose secret we still have in memory. */
 	let minted;
 	let user = "";
@@ -55,8 +60,14 @@
 		return actions
 			.get_invites()
 			.then((v) => v.json())
-			.then((v) => (slice = v))
-			.catch(notifications.addError);
+			.then((v) => {
+				slice = v;
+				offline = false;
+			})
+			.catch((e) => {
+				if (is_offline(e)) offline = true;
+				else notifications.addError(e);
+			});
 	}
 	function create() {
 		actions
@@ -127,6 +138,10 @@
 		once. Whoever opens it picks their own password and lands logged in —
 		you never see it, and there is nothing to read back out later.
 	</p>
+
+	{#if offline}
+		<Offline />
+	{/if}
 
 	<details class="slice" open>
 		<summary><b>Mint one</b></summary>

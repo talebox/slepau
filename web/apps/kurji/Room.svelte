@@ -67,11 +67,13 @@
 	import ConfirmDelete from "./ConfirmDelete.svelte";
 	import Modal from "@comps/Modal.svelte";
 	import Loading from "@comps/Loading.svelte";
+	import Offline from "@comps/Offline.svelte";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
 	import notifications from "@stores/notifications";
 	import { covering } from "@stores/cover";
 	import { drop_id } from "@stores/media";
 	import { bytes_to_pretty } from "@utils/utils";
+	import { is_offline } from "@utils/network";
 	import { AR_MIN, AR_MAX, poster_q } from "@utils/media";
 	import { fence_line, uploaded_ids } from "@utils/uploads";
 	import {
@@ -154,6 +156,9 @@
 	 * answer and the view may still be there. Only a 404 sets `gone`
 	 * (`load_state`): a paced or broken door is weather, not a deletion. */
 	let load_refused = "";
+	/** …and the failure being the core's own "there is no box" 503, which is
+	 * not this view's refusal: one sentence, and no retry that can only fail. */
+	let load_offline = false;
 	let edge;
 	let edge_for; // which view the edge on hand belongs to
 	let saving = ""; // "" | "saving" | "saved" | "error"
@@ -241,6 +246,7 @@
 		view = undefined;
 		gone = false;
 		load_refused = "";
+		load_offline = false;
 		edge = undefined;
 		saving = "";
 		let v;
@@ -251,6 +257,7 @@
 			// the route has moved on, and this failure is not its news.
 			if (s !== stamp || route_id !== view_id) return;
 			if (load_state(e) === "gone") gone = true;
+			else if (is_offline(e)) load_offline = true;
 			else load_refused = load_line("this view", e);
 			return;
 		}
@@ -1362,6 +1369,10 @@
 		<div class="tip fc">
 			<span>This view is gone — it may have been deleted.</span>
 		</div>
+	{:else if load_offline}
+		<!-- The box isn't there: one sentence, no retry (there is nothing to
+		     retry against until a box answers). -->
+		<Offline />
 	{:else if load_refused}
 		<!-- K1: the read failed, the view didn't. Only the door's own 404
 		     may say "gone" (`load_state`); anything else — a paced door, a
@@ -1380,8 +1391,12 @@
 		     so — a wordless spinner was the session, once. -->
 		{#if $pull$.state === "failed"}
 			<div class="tip fc">
-				<span>{$pull$.err}</span>
-				<button on:click={() => retry_room()}>Try again</button>
+				{#if $pull$.offline}
+					<Offline />
+				{:else}
+					<span>{$pull$.err}</span>
+					<button on:click={() => retry_room()}>Try again</button>
+				{/if}
 			</div>
 		{:else}
 			<div class="scroll-hint"><Loading size="48px" /></div>

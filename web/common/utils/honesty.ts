@@ -19,6 +19,7 @@
  */
 
 import type { PendingState } from "../stores/bridge.ts"
+import { saved_here } from "./offline.js"
 
 export interface HonestyStatus {
 	/** The frame's hue (`safety` on the machine); busy = work, not a colour */
@@ -95,10 +96,13 @@ export const honesty_status = ({
 				busy: true,
 			}
 		case "offline":
+			// One line, and the count inside it (`@utils/offline`): the standing
+			// fact is the machine's hue, and if this ever reaches words what is
+			// here is the one useful thing left to say. Saying it twice — label
+			// *and* a "N waiting" detail — is the same fact in two places.
 			return {
 				tone: "bad",
-				label: "Offline — saved here",
-				detail: waiting(count),
+				label: saved_here(count),
 				actionable: false,
 				busy: false,
 			}

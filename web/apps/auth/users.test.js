@@ -16,9 +16,11 @@ import { compile } from "svelte/compiler"
 
 const src = readFileSync(new URL("./Users.svelte", import.meta.url), "utf8")
 
-/** The `{#if !done}` foot, sliced from the markup. */
+/** The `{#if !done && !offline}` foot, sliced from the markup. Offline is
+ *  not a wait (`docs/offline.md`): a read that came back with no box must not
+ *  leave this spinner as the page's last word. */
 const foot_of = (s) => {
-	const start = s.indexOf("{#if !done}")
+	const start = s.indexOf("{#if !done && !offline}")
 	assert.ok(start >= 0, "the list still has a foot")
 	const end = s.indexOf("{/if}", start)
 	return s.slice(start, end + "{/if}".length)
@@ -42,6 +44,9 @@ test("the instruction is gone; the spinner is the whole foot", () => {
 	assert.ok(!src.includes("Scroll for more"), "the instruction is gone")
 	const foot = foot_of(src)
 	assert.ok(!foot.includes("{:else}"), "one foot, not two branches")
+	// The foot is a wait, so it is never the last word offline: the read that
+	// found no box says its one sentence and this stops mounting.
+	assert.match(src, /\{#if offline\}\s*<Offline \/>\s*\{\/if\}/)
 	assert.match(
 		foot,
 		/\{#key fetching_more\}/,

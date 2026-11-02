@@ -45,11 +45,16 @@
 	 * the guest door — but a member without `status:read` sees exactly the
 	 * strips they have answers for.
 	 *
-	 * **Refused and unreachable are not the same thing**, and this screen must
-	 * not confuse them. A 4xx is "none of your business", and the answer to
-	 * that is silence. A 502 is "nobody is home" — and staying silent about
-	 * *that* means an absent safety strip reads as a safe one, which is the one
-	 * lie this page cannot tell. Unknown says so, in one line.
+	 * **Refused, unreachable and offline are three different things**, and this
+	 * screen must not confuse them. A 4xx is "none of your business", and the
+	 * answer to that is silence. A 502 is "nobody is home" — and staying silent
+	 * about *that* means an absent safety strip reads as a safe one, which is
+	 * the one lie this page cannot tell. Unknown says so, in one line.
+	 * **Offline** is not unknown: the core answered the core's own 503
+	 * (`@utils/network`'s `is_offline`), the machine's hue already wears it
+	 * (docs/offline.md), and no strip is owed a word — the capability-gating
+	 * rule above applies to an absent box exactly as it does to an absent
+	 * grant.
 	 *
 	 * The conflicts strip asks **chunk** — the service that owns the inbox —
 	 * for the caller's own live count (`GET /chunk/conflicts`). It used to
@@ -67,7 +72,7 @@
 	 * there is `/release/latest`, the node's own — the budget holds.
 	 */
 	import { onMount } from "svelte";
-	import { fetchE } from "@utils/network";
+	import { fetchE, is_offline } from "@utils/network";
 	import { plural } from "@utils/utils";
 	import { app_href, HOME, SIZES } from "@stores/registry";
 	import { user_promise } from "@stores/user";
@@ -116,17 +121,28 @@
 
 	/** The service is there, it just won't say. See the header. */
 	const UNREACHABLE = Symbol("unreachable");
+	/**
+	 * The core's own "there is no box" (`is_offline`) — not the service's
+	 * refusal and not a state of our knowledge about the family's data. It is
+	 * the machine's standing state (docs/offline.md, "The honesty state is the
+	 * machine's"), so a strip answers silence and nothing is *fabricated* from
+	 * it: no record means no family line, no safety line, no household.
+	 */
+	const OFFLINE = Symbol("offline");
 
 	/**
 	 * Every strip's fetch: the answer, silence when refused, or `UNREACHABLE`
-	 * when there was nobody to refuse it. `fetchE` rejects with `"<status>
-	 * <body>"`, so the status is the first thing in the string; a network error
-	 * or a timeout has no status at all, and is unreachable by the same token.
+	 * when there was nobody to refuse it — and `OFFLINE` when the core said so
+	 * (there is no box at all). `fetchE` rejects with `"<status> <body>"`, so
+	 * the status is the first thing in the string; a network error or a
+	 * timeout has no status at all, and is unreachable by the same token.
 	 */
 	const quiet = (path) =>
 		fetchE(path)
 			.then((r) => r.json())
-			.catch((e) => (/^4\d\d/.test(String(e)) ? undefined : UNREACHABLE));
+			.catch((e) =>
+				is_offline(e) ? OFFLINE : /^4\d\d/.test(String(e)) ? undefined : UNREACHABLE,
+			);
 
 	onMount(() => {
 		if (door) return;
@@ -177,29 +193,39 @@
 	} else clearTimeout(retiring);
 
 	$: safety_down = safety === UNREACHABLE;
+	// Offline is not a verdict on the data: the strip is silent for it, the
+	// same as a refusal, because the machine's hue is already saying it.
+	$: safety_answer =
+		safety && safety !== UNREACHABLE && safety !== OFFLINE ? safety : undefined;
 	// Unreachable stays silent here (unlike safety): a chunk that isn't
 	// answering has already broken every screen that matters more than a
 	// badge, and "can't count your conflicts" is not a line anybody needs.
-	$: conflicts = inbox === UNREACHABLE ? 0 : (inbox?.copies ?? 0);
+	$: conflicts =
+		inbox === UNREACHABLE || inbox === OFFLINE ? 0 : (inbox?.copies ?? 0);
 	// The family, out of one payload — **shown, not spelled**. "2 people · one
 	// box" is a sentence about people you could just look at, so the strip is
 	// their faces and their names, and the boxes are the marks the federation
 	// map already draws. The sentence survives as the row's label: it is what
 	// a screen reader hears and what a hover says, because a picture that
 	// can't be read aloud has told half the family nothing.
-	$: family = !doc
-		? undefined
-		: [
-				// a doc seen from outside a session may not carry the count — an
-				// unknown is left unsaid, not printed as "undefined people"
-				doc.people != null ? plural(doc.people, "person", "people") : undefined,
-				doc.nodes?.length
-					? plural(doc.nodes.length, "box", "boxes")
-					: "one box, on its own",
-				doc.waiting ? `${doc.waiting} waiting` : undefined,
-		  ]
-				.filter(Boolean)
-				.join(" · ");
+	// A stripped answer is only spoken for when it is a real payload. Offline
+	// (`OFFLINE`) and unreachable (`UNREACHABLE`) are symbols, not docs — and a
+	// symbol read as a doc fabricated a household ("one box, on its own",
+	// "Just you, so far") out of a box that never answered.
+	$: family =
+		!doc || typeof doc !== "object"
+			? undefined
+			: [
+					// a doc seen from outside a session may not carry the count — an
+					// unknown is left unsaid, not printed as "undefined people"
+					doc.people != null ? plural(doc.people, "person", "people") : undefined,
+					doc.nodes?.length
+						? plural(doc.nodes.length, "box", "boxes")
+						: "one box, on its own",
+					doc.waiting ? `${doc.waiting} waiting` : undefined,
+			  ]
+					.filter(Boolean)
+					.join(" · ");
 
 	/** How many faces fit before the row is a crowd rather than a family. */
 	const FACES = 6;
@@ -282,8 +308,8 @@
 
 			{#if safety_down}
 				<div class="strip"><Safety down /></div>
-			{:else if safety}
-				<div class="strip"><Safety {safety} /></div>
+			{:else if safety_answer}
+				<div class="strip"><Safety safety={safety_answer} /></div>
 			{/if}
 
 			<!-- The app updating itself, half two: *acting*. A desktop's bundle

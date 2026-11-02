@@ -27,7 +27,7 @@ globalThis.__talebox__ = {
 	on_pending: () => () => {},
 }
 
-const { post_progress, fetchE } = await import("./network.ts")
+const { post_progress, fetchE, is_offline, core_offline } = await import("./network.ts")
 const { work$ } = await import("../stores/chrome.js")
 const { get } = await import("svelte/store")
 
@@ -130,4 +130,78 @@ test("a refusal keeps its sentence and the answer's own status and headers", asy
 	assert.equal(e.status, 429)
 	assert.equal(e.headers.get("retry-after"), "5")
 	assert.equal(e.headers.get("x-ratelimit-after"), "5")
+})
+
+// ── The core's own "there is no box" 503 (`@utils/network`'s `is_offline`) ──
+// The app's whole split used to be socket vs HTTP: a page request that found
+// no node was a 503 like any other, and its status was thrown away by the
+// sentence. This marker is how a page tells "nobody to ask" from "it said
+// no" — and it must never light on a real service's 503.
+
+const nothing_answered = "Couldn't reach your family's boxes: nothing answered"
+const core_offline_answer = () =>
+	new Response(nothing_answered, { status: 503, statusText: "Offline" })
+
+const caught = async (input = "/auth/desk") => {
+	try {
+		await fetchE(input)
+	} catch (e) {
+		return e
+	}
+	assert.fail("the door should have refused")
+}
+
+test("the core's own 503 Offline is the one marked offline", async () => {
+	answer = core_offline_answer
+	const e = await caught()
+	// The sentence every caller already renders is unchanged…
+	assert.equal(String(e), `503 ${nothing_answered}`)
+	// …and it now says what it is: not a service's refusal.
+	assert.equal(e.status, 503)
+	assert.equal(e.statusText, "Offline")
+	assert.equal(is_offline(e), true)
+})
+
+test("a real service's 503 is a refusal, never an absent box", async () => {
+	// Its own canonical statusText, and whatever body it chose.
+	answer = () =>
+		new Response("Service Unavailable", {
+			status: 503,
+			statusText: "Service Unavailable",
+		})
+	assert.equal(is_offline(await caught()), false)
+
+	// Even the core's own wording on a service's status is not the fabricated
+	// one: a proxy echoing it does not get to claim the box is gone.
+	answer = () =>
+		new Response(nothing_answered, {
+			status: 503,
+			statusText: "Service Unavailable",
+		})
+	assert.equal(is_offline(await caught()), false)
+
+	// …nor the core's statusText on another status.
+	answer = () =>
+		new Response(nothing_answered, { status: 502, statusText: "Offline" })
+	assert.equal(is_offline(await caught()), false)
+})
+
+test("a browser's transport failure has no status at all, so it is not the marker", async () => {
+	// Outside the shell `fetch` rejects with an exception: the guest door has
+	// no cache to read and queues nothing, so it stays an ordinary failure.
+	answer = () => {
+		throw new Error("Failed to fetch")
+	}
+	const e = await caught()
+	assert.equal(String(e), "Couldn't reach /auth/desk: Failed to fetch")
+	assert.equal(e.status, undefined)
+	assert.equal(is_offline(e), false)
+})
+
+test("core_offline asks all three facts together", () => {
+	const r = (status, statusText) => new Response(nothing_answered, { status, statusText })
+	assert.equal(core_offline(r(503, "Offline"), nothing_answered), true)
+	assert.equal(core_offline(r(503, "Service Unavailable"), nothing_answered), false)
+	assert.equal(core_offline(r(502, "Offline"), nothing_answered), false)
+	assert.equal(core_offline(r(503, "Offline"), "<html>upstream</html>"), false)
 })

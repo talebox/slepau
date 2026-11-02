@@ -40,7 +40,23 @@ serde_json = "1"
 # The one routing table (config/routes.toml), read by src-tauri's build.rs.
 # Same version the root workspace pins, so the two halves of the repo agree.
 toml = "1"
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+# `net` is the media origin's listener (`src-tauri/src/media_origin.rs`): the
+# loopback port is bound at setup and its accept loop rides this runtime.
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net"] }
+# The loopback origin's server, from the root workspace's pin. `default-features
+# = false` because this is one fallback handler answering raw bytes: no JSON
+# extractor, no form, no routing table to match — `http1` and `tokio` (which is
+# what brings `axum::serve`) are the whole of it.
+axum = { version = "0.8.9", default-features = false, features = [
+	"http1",
+	"tokio",
+] }
+# The tee that keeps a whole media answer as it streams past (`media_origin.rs`)
+# — `StreamExt::inspect` and nothing else, on the version root already pins.
+futures-util = "0.3"
+# The media origin's per-launch secret. Already in the graph through `client`,
+# on the same pin the root workspace holds.
+rand = "0.10"
 log = "0.4"
 # Level + style only (`lib.rs`/`headless.rs` call `filter_or` and
 # `write_style_or`, never a `format_timestamp*`): `humantime` would be
@@ -56,6 +72,9 @@ base64 = "0.23"
 reqwest = { version = "0.13", default-features = false, features = [
 	"rustls-no-provider",
 	"webpki-roots",
+	# `bytes_stream`: the media origin hands a node's body to the webview as it
+	# arrives. Nothing else here reads a response as a stream.
+	"stream",
 ] }
 rustls = { version = "0.23", default-features = false, features = [
 	"ring",

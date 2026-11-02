@@ -501,21 +501,31 @@ pub async fn fetch_bytes(
 }
 
 /// The media cache's key for a request, or `None` for one that has no
-/// business in it: only GETs of media content, and never a `Range` — a
-/// window of a stream is not the file. Path and query, origin-independent,
-/// because a version (`?max=500`) is its own bytes.
-fn media_key(
+/// business in it.
+///
+/// Only GETs of media content, and never a `Range` — a window of a stream is
+/// not the file. Path and query, origin-independent, because a version
+/// (`?max=500`) is its own bytes. Two doors call it: this one, which keeps what
+/// it read, and [`crate::media_origin`], which keeps a whole answer as it
+/// streams past and answers a range from what it holds.
+///
+/// `/kurji/kurji/…` is the viewer's road and `/kurji/blob/…` the attic's —
+/// originals, which are what a camping trip needs, and both content-addressed
+/// under their url, so both are safe to keep for ever.
+pub(crate) fn media_key(
 	method: &reqwest::Method,
 	url: &str,
 	headers: &[(String, String)],
 ) -> Option<String> {
-	if method != reqwest::Method::GET || !path_of(url).starts_with("/kurji/kurji/") {
+	let path = path_of(url);
+	if method != reqwest::Method::GET
+		|| !(path.starts_with("/kurji/kurji/") || path.starts_with("/kurji/blob/"))
+	{
 		return None;
 	}
 	if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("range")) {
 		return None;
 	}
-	let path = path_of(url);
 	let query = url
 		.split_once('?')
 		.map(|(_, q)| q.split('#').next().unwrap_or(q))
@@ -948,7 +958,7 @@ fn auth_cookie(line: &str) -> CookieAction {
 }
 
 /// Human-readable, because this ends up in front of a member
-fn reason(err: &reqwest::Error) -> String {
+pub(crate) fn reason(err: &reqwest::Error) -> String {
 	if err.is_timeout() {
 		return "it didn't answer in time".into();
 	}

@@ -184,8 +184,9 @@ cells); a phone owes these exact taps:
   down the Rust window.
 - `NODE_PATH`/`GUEST_PATH` twins pinned to `config/routes.toml` by
   `bridge.test.js`; capabilities stay `core:default`; version wiring
-  tauri.conf → workspace; `usesCleartextTraffic=false` doesn't block an
-  `http://` node (rustls is exempt).
+  tauri.conf → workspace; the release's cleartext ban (a network security config
+  that permits 127.0.0.1 only) doesn't block an `http://` node (rustls is
+  exempt).
 - hosts.js under `tauri.localhost` → path-shaped `HOSTS`; `app_href`
   stays relative; no FormData to node paths; no service worker
   registers in-app; only Chunk/Media DBs open sockets, both pass

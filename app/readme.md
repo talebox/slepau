@@ -33,6 +33,8 @@ app/
 		src/protocol.rs     the front door: tauri://localhost, routed the way
 		                    nginx routes (see "The front door")
 		src/blob_cache.rs   viewed media bytes, a capped disk LRU (docs/offline.md)
+		src/media_origin.rs element media's own road: a loopback HTTP origin that
+		                    streams instead of buffering (see "The front door")
 		src/notify.rs       notices: a projection of the views, budgeted and
 		                    spoken locally (docs/notifications.md)
 		src/wake.rs         the doorbell: what a push rings for, and the one look
@@ -343,6 +345,31 @@ both sides (`protocol.rs`'s `the_door_routes_what_nginx_routes` and
 `bridge.test.js`'s `the patched global routes the table the front door
 routes`). A path only one of them claims is a request that behaves differently
 depending on which element made it.
+
+### Element media does not come through here
+
+A door that answers in one piece is a video that cannot be scrubbed: the
+handler's answer is buffered whole, and what reaches the webview when the
+scheme is `tauri` on Android is a body with no `content-length` on it — so
+`duration` stays `NaN`, `seekable` is empty and the player plays a window and
+stops (`MEDIA_WINDOW` here is the door's own cap on that). `<img>`, `<audio>`,
+`<video>` and `<object>` therefore load from a **loopback HTTP origin**
+(`media_origin.rs`): a real server on `127.0.0.1`, one ephemeral port, which
+forwards the same node paths with the same cookie and streams the answer back
+with its status, its length and its ranges intact.
+
+The paths carry a per-launch secret (`http://127.0.0.1:<port>/m/<32 hex>/…`)
+because a loopback port is reachable by every app on the phone; a request
+without it is a plain 404. The page learns the url — prefix and all — as
+`__talebox__.media_origin`, appended to the bridge; an empty string means the
+port couldn't be taken and the web falls back to the door. `[media] serving
+…` in logcat is which origin this launch serves.
+
+The door keeps everything else, and it is still the road for a `fetch`, a
+download, and any path the web has not moved. Deciding to keep both is what
+lets media stop being buffered without the rest of the door growing a second
+lifetime: a media answer may only be trickled, and everything else is small
+enough to hold.
 
 ## The bridge
 
@@ -738,7 +765,8 @@ from the browser.
   instead of showing the last one, and the front door answers an `<img>` with
   a `503` rather than the bytes it fetched last week.~~ Fixed by giving kurji
   its own cache namespace (`kurji_cache.json`) and viewed bytes a capped disk
-  LRU (`blob_cache.rs`, keyed by path + query, 256 MiB, ranges never cached) —
+  LRU (`blob_cache.rs`, keyed by path + query, 256 MiB; a `Range` is never a
+  cache entry — a whole answer is kept and sliced here instead) —
   see docs/offline.md. Bytes never seen from this device still need the node.
 - **The guest face.** `/page/<id>`, chunk's logged-out shared page, is on the
   front door's table in `config/routes.toml` but not on the app's: neither

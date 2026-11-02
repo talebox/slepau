@@ -37,7 +37,6 @@ android {
     ndkVersion = "27.2.12479018"
     namespace = "dev.talebox.app"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "dev.talebox.app"
         minSdk = 24
         targetSdk = 36
@@ -46,7 +45,6 @@ android {
     }
     buildTypes {
         getByName("debug") {
-            manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false

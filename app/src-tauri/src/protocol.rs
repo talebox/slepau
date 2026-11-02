@@ -38,11 +38,12 @@ pub mod routing {
 }
 
 /// The origin the webview sees us as, which is the only one allowed to read
-/// what we hand back.
+/// what we hand back — and the one [`crate::media_origin`] grants a loopback
+/// port's answers to.
 #[cfg(any(windows, target_os = "android"))]
-const ORIGIN: &str = "http://tauri.localhost";
+pub(crate) const ORIGIN: &str = "http://tauri.localhost";
 #[cfg(not(any(windows, target_os = "android")))]
-const ORIGIN: &str = "tauri://localhost";
+pub(crate) const ORIGIN: &str = "tauri://localhost";
 
 /// Request headers that describe *this* hop, or that we set ourselves.
 /// `accept-encoding` is dropped deliberately: this client doesn't decompress
@@ -65,6 +66,13 @@ const SKIP_REPLY: [&str; 2] = ["set-cookie", "access-control-allow-origin"];
 
 /// How much of a video one hop through this door may carry.
 ///
+/// **Element media no longer comes this way.** An `<img>`, `<audio>`, `<video>`
+/// or `<object>` load reaches the loopback origin instead
+/// ([`crate::media_origin`]), which streams the node's answer with its length
+/// on it and so needs no window. What is left here is the door's fallback for
+/// the paths the web has not moved yet — and a whole-file download, which gets
+/// a plain `200` and never asks.
+///
 /// This tauri answers a custom-scheme request in one piece —
 /// [`UriSchemeResponder::respond`] takes a complete `Response<Vec<u8>>`, and
 /// wry offers nothing chunked to hand it — so a body only reaches the webview
@@ -82,6 +90,10 @@ const MEDIA_WINDOW: u64 = 4 * 1024 * 1024;
 /// open-ended: an `<img>` or a download sends no `Range` at all and expects
 /// the whole answer it always got, and a bounded range is the player already
 /// asking for exactly what it wants.
+///
+/// The fallback road, since [`crate::media_origin`] took the element loads:
+/// what still arrives here is a path the web has not moved, so the cap stays
+/// exactly as it was rather than growing with the origin's.
 fn cap_media_range(method: &str, path: &str, headers: &mut [(String, String)]) {
 	if method != "GET" || !path.starts_with("/kurji/") {
 		return;

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A debug build talks to `cargo tauri android dev`'s bundle server, which is
+     plain http on the machine's own LAN address — an address no config can name
+     in advance. So debug keeps what the release manifest used to say for it
+     (`usesCleartextTraffic="true"`), and the loopback-only narrowing in
+     `src/main/res/xml/network_security_config.xml` is what ships.
+
+     Two files of one name in one module is how Gradle says "this build type
+     overrides that one": the debug source set wins for debug, main for
+     release. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

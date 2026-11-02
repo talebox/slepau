@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext, but only to this phone's own loopback.
+
+     Element media reaches the shell over a plain-HTTP origin on 127.0.0.1
+     (`app/src-tauri/src/media_origin.rs`): the webview's custom-scheme door
+     answers in one piece and hands a body over with no length on it, which is
+     an `<audio>`/`<video>` that cannot be scrubbed. A loopback port has no
+     certificate any phone could verify — a port the OS picked a millisecond ago
+     has no name — so the one road that is not https is the one that never
+     leaves the device.
+
+     Everything else stays as it was, which for a release build means no
+     cleartext at all: a node's address still has to be https, and a family's
+     box cannot be talked to in the clear by adding a line here. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

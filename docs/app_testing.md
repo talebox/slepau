@@ -11,7 +11,11 @@ nothing — the tavla flows' `drop-middle` checkpoint is the first that fails a
 run (2026-09-27). The
 webview-engine differences (the asset protocol, `tauri://localhost` storage,
 wry's `pushState`) stay outside every lane — only `app run --bundled` on a real
-device can speak to them.
+device can speak to them. The same goes for element media: it is served from a
+loopback HTTP origin (`app/src-tauri/src/media_origin.rs`) that the lanes never
+touch, so a video that plays here and stops there is a phone's answer, not this
+harness's — its unit tests cover the forwarding, the prefix and the range
+slicing, and nothing covers what wry does with the answer.
 
 Why the lanes exist: the offline work shipped green at every layer — unit
 tests, `app check`, `agent web`, clippy — and still arrived broken at the
@@ -19,7 +23,8 @@ seams (offline creates missing from the notes list, queued deletes lingering,
 kurji hanging on loading, degraded panels reading like error pages). Every
 other layer has a headless double (`client_headless`, `stack.nu`,
 `bridge.test.js`, `SocketDB`'s injectable `make_socket`); the app shell
-(`app/src-tauri`'s `core/`, `commands.rs`, `http.rs`, `protocol.rs`) had none,
+(`app/src-tauri`'s `core/`, `commands.rs`, `http.rs`, `protocol.rs`,
+`media_origin.rs`) had none,
 and that is exactly where all four bugs lived.
 
 Every lane boots **key first**: `stack up` mints the stack's family (root key

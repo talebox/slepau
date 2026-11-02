@@ -108,11 +108,27 @@ asked.
 
 ### Media
 
-`GET /kurji/media/<id>…` is content-addressed and immutable per `(id, version)` —
-kurji dedups by blake3 — so viewed media goes into a capped disk LRU (256 MiB,
-entries ≤ 32 MiB, evicted oldest-first) and offline the same GET answers from it.
-Range requests (video playback) are never cached: a window of a stream is not the
-file. Uploads spool, unchanged.
+`GET /kurji/kurji/<id>…` and `GET /kurji/blob/<hash>` are content-addressed and
+immutable per `(id, version)` — kurji dedups by blake3 — so viewed media goes into
+a capped disk LRU (256 MiB, entries ≤ 32 MiB, evicted oldest-first) and offline
+the same GET answers from it, **windows and all**: a `Range` is cut from the held
+file (`206`, `content-range`, `accept-ranges: bytes`), so a track played from the
+cache scrubs rather than merely plays.
+
+What is held is only ever a *whole* answer: a `200` whose every byte passed
+through the shell, which is why a window is never the start of an entry and a
+half-downloaded file never becomes one. A file past 32 MiB is not kept either —
+one of those would evict half the cache for a single listen. So what a camping
+trip does **not** have is a track that was stopped a minute in (its body was cut
+short, so nothing was kept) and an original over 32 MiB; both want a deliberate
+download, which the app does not have yet.
+
+Element loads (`<img>`, `<audio>`, `<video>`, `<object>`) reach all of this
+through a **loopback HTTP origin**, not the `tauri://` door
+(`app/src-tauri/src/media_origin.rs`): the door answers in one piece and hands
+the body over with no `content-length` on it, which is a media element that
+cannot seek. Range requests still travel to the node — and to the cache's own
+slicing — only now with the length on the answer. Uploads spool, unchanged.
 
 ### Views
 
@@ -142,8 +158,9 @@ app notifications for the rare things that strictly need words. Canonical wordin
 
 ## What still needs a box
 
-- Media bytes never seen from this device.
-- Video seeking (ranges pass through).
+- Media bytes never seen from this device — and any file past the cache's 32 MiB
+  per-entry ceiling, or one that was only ever heard from its first minute
+  (`## kurji`, "Media").
 - Share/access changes, settings (`auth` PATCHes) — honest failures.
 - Conflict resolution keeps its own rules (the losing op folds into a named copy on
   every replica, never a machine merge — `docs/replication.md`).

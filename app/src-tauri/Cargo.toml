@@ -43,6 +43,10 @@ client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+# The media origin's server (`src/media_origin.rs`)
+axum.workspace = true
+futures-util.workspace = true
+rand.workspace = true
 log.workspace = true
 env_logger.workspace = true
 reqwest.workspace = true

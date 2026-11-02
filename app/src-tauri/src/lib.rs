@@ -22,6 +22,10 @@ pub mod core;
 pub mod deeplink;
 pub mod http;
 pub mod marks;
+// Element media's road (`<img>`, `<audio>`, `<video>`, `<object>`), which is a
+// loopback HTTP origin and not the scheme door: a door that answers in one
+// piece is a video that cannot be scrubbed.
+pub mod media_origin;
 pub mod notify;
 pub mod protocol;
 // A phone has a launcher and a task switcher; only a desktop needs telling
@@ -269,6 +273,18 @@ The webview renders; the core owns the network.\n\n"
 			// second core over the same journal.
 			core::attach(&shell);
 
+			// Element media's own origin, before the window exists so the url is
+			// true when the first bundle boots. A custom-scheme handler buffers a
+			// whole body and hands it over with no length on it, which is a video
+			// that cannot be scrubbed, so `<img>`/`<audio>`/`<video>`/`<object>`
+			// load from a loopback port with real HTTP semantics instead
+			// (`media_origin.rs`). Held in managed state for as long as the app
+			// runs; a launch that could not take the port says so in the script
+			// below and the web stays on the door.
+			let media = media_origin::Origin::start(shell.clone());
+			let script = media_origin::script(BRIDGE, media.as_deref());
+			app.manage(media);
+
 			// The window is built here rather than in tauri.conf.json so the
 			// bridge can ride along as an init script
 			let window =
@@ -280,7 +296,7 @@ The webview renders; the core owns the network.\n\n"
 					// putting a window in front of whatever they meant to do.
 					// Answered again below — with no tray there is no hiding.
 					.visible(!started_hidden())
-					.initialization_script(BRIDGE);
+					.initialization_script(script);
 			// The browser this webview replaces had an address bar and a
 			// Back-to-safety; we have neither, so an external link in a note
 			// must not take the whole app with it — it opens in the system

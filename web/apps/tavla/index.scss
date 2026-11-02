@@ -1830,6 +1830,22 @@ footer .files,
 	}
 }
 
+// **A sound takes the band a picture would take.** A pill is content-sized —
+// one capsule of transport, wave, clock and save — so a band carrying only a
+// strip shrink-wraps to it (~14rem), and the pill shrank to a stub on the
+// right of a row with room for a picture (owner, 2026-11-02: *we reverted back
+// with that 60 child to the small width audio player*). The row states the
+// width it wants instead: the band's whole share of the message column, capped
+// by the `max-width` above — the box a picture's band takes. Stated, and not
+// grown back through the wave's intrinsic size (`Waveform.svelte` measures the
+// box and draws one column per two device pixels; sizing the box off that is
+// the feedback loop `7889d42d` ended). `.audio` is `MediaBand.svelte`'s own
+// row, so a note's inline strip (a plain body, never a `.band`) and the
+// viewer's tile keep the size their own box gives them.
+.band:has(.audio) {
+	width: 100%;
+}
+
 // The caption is the band's own width — never a narrower bubble floating
 // under a wide picture, and never a bubble capped *twice* (the band's 75%
 // of the column, then a 75% of that). The message has to stand in the

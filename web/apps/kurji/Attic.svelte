@@ -418,8 +418,8 @@
 				</div>
 			{:else if preview.kind === "audio"}
 				<!-- The shell's element, not a bare `<audio controls>`: the Attic is
-				     a view of the sound, and the machine's corner draws its
-				     transport. -->
+				     a view of the sound, and this strip is its transport (the same
+				     pill the launcher carries under the identity card). -->
 				<Player
 					src={preview.href}
 					name={preview.entry.name}

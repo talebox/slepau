@@ -27,9 +27,14 @@
 	 */
 	import Chrome from "@comps/Chrome.svelte";
 	import Gears from "@comps/Gears.svelte";
+	import Serration from "@comps/Serration.svelte";
+	import { onMount } from "svelte";
 	import { KNOBS } from "@utils/chrome";
 	import { KNOBS as ENT } from "@utils/entrance";
-	import { ADD } from "@utils/gears";
+	import { ADD, DED, P } from "@utils/gears";
+	import { mu, KNOBS as CK } from "@utils/chrome";
+	import { SWELL, teeth_on_edge } from "@utils/serration";
+	import { peaks_of } from "@stores/peaks";
 	import { landed, failed, resolved, remote, work$ } from "@stores/chrome";
 
 	/** a knob set, remembered between reloads */
@@ -41,11 +46,12 @@
 		return { ...defaults };
 	};
 	/** …and the paste-back, which is the only output this page has */
-	const clip = (name, knobs, then) => {
-		const body = Object.entries(knobs)
+	const as_code = (name, knobs) =>
+		`export const ${name} = {\n${Object.entries(knobs)
 			.map(([n, v]) => `\t${n}: ${JSON.stringify(v)},`)
-			.join("\n");
-		navigator.clipboard.writeText(`export const ${name} = {\n${body}\n};\n`).then(then);
+			.join("\n")}\n};\n`;
+	const clip = (name, knobs, then) => {
+		navigator.clipboard.writeText(as_code(name, knobs)).then(then);
 	};
 
 	// ── scene 1: the chrome ──
@@ -105,6 +111,103 @@
 	const reset = () => {
 		localStorage.removeItem(KEY);
 		k = { ...DEFAULTS };
+	};
+
+	// ── scene 2: the serration's bend ──
+	/**
+	 * **The one thing this page exists for now** (the owner, 2026-11-02: *we're to
+	 * build a play section /play/gears for the serration so its look can be tuned*).
+	 *
+	 * It mounts `@comps/Serration` — the very component `Chrome.svelte` and
+	 * `Machine.svelte` draw — so the rack, the loop and the one `d` write are the
+	 * shipped ones, and **the numbers below are `SWELL`'s own names**: the readout
+	 * prints exactly the object to paste into `@utils/serration`. That is the whole
+	 * contract of a gate: a number tried here lands in the source verbatim, and
+	 * nothing is re-implemented to preview it.
+	 *
+	 * What is *not* shipped, and is this page's own: the stage's width, the level
+	 * source (a synthetic record, or a real one's peaks, so the bend can be watched
+	 * with no sound playing at all), the reduced-motion switch, the loupe — a
+	 * magnified second copy of the same component, because a 3px bend on a 9px
+	 * hairline is what a person is judging and a phone cannot show it — and the
+	 * **frame-time readout**, which turns "a bent rack is performant" into a number:
+	 * the component clocks its own rebuild plus `setAttribute`, and this page prints
+	 * the mean and the worst frame over the last 120.
+	 */
+	// a *new* key: the old room's knobs (`ink`, `soft`, `cross`, `reach`) name a
+	// swell that no longer exists, and merging them over these defaults would leave
+	// a person tuning numbers the component ignores
+	const S_KEY = "serration-bend-playground";
+	const S_DEFAULTS = { ...SWELL, width: 700, source: "envelope", still: false };
+	let s = kept(S_KEY, S_DEFAULTS);
+	$: localStorage.setItem(S_KEY, JSON.stringify(s));
+
+	/** the knobs `Serration` takes, coerced — the paste-back's own shape */
+	$: s_knobs = {
+		window: +s.window,
+		lead: +s.lead,
+		amp: +s.amp,
+		smooth_teeth: +s.smooth_teeth,
+		taper: +s.taper,
+		curve: s.curve,
+		attack: +s.attack,
+		release: +s.release,
+		settle: +s.settle,
+	};
+	$: s_moved = Object.entries(s_knobs).filter(([n, v]) => SWELL[n] !== v);
+	/** px per module unit — `KNOBS.pitch` is the one scale the serration has */
+	$: s_pxmu = CK.pitch / P;
+	$: s_w_mu = mu(+s.width || 700, CK);
+	/** how many teeth this edge holds — the unit the smoothing width is stated in */
+	$: s_teeth = teeth_on_edge(s_w_mu);
+	/** the band's own height, in px — so the bend can be read as a number a person
+	 *  can check against the picture (a band is DED + ADD module units) */
+	$: s_band_px = ((DED + ADD) * s_pxmu).toFixed(1);
+	$: s_amp_px = ((DED + ADD) * s_pxmu * +s.amp).toFixed(1);
+	/** …and what `smooth_teeth` comes to in seconds of this window, which is the
+	 *  number a person cannot see and the reason the width is stated in teeth */
+	$: s_smooth_s = (((+s.window || 0) / s_teeth) * +s.smooth_teeth).toFixed(2);
+
+	/** the stage's own component, so its frame clock can be read */
+	let s_serr = null;
+	let s_perf = null;
+	onMount(() => {
+		const iv = setInterval(() => {
+			const c = s_serr?.cost?.();
+			s_perf = c && c.n ? c : null;
+		}, 250);
+		return () => clearInterval(iv);
+	});
+
+	let s_copied = false;
+	const s_copy = () =>
+		clip("SWELL", s_knobs, () => {
+			s_copied = true;
+			setTimeout(() => (s_copied = false), 1500);
+		});
+	const s_reset = () => {
+		localStorage.removeItem(S_KEY);
+		s = { ...S_DEFAULTS };
+	};
+
+	/** A real record's peaks, for watching the bend against a sound that exists
+	 *  (`@stores/peaks` — one ask per record for the whole session, so this costs
+	 *  the page nothing after the first fetch). */
+	let face = null;
+	let face_id = "";
+	let face_ask = "";
+	/** the tone the edge wears — the three the shell has (`Chrome.svelte`'s
+	 *  `tone-ok/warn/bad`), so the bend can be judged on each of them */
+	let s_tone = "ok";
+	const fetch_face = () => {
+		const id = face_id.trim();
+		if (!id) return;
+		face_ask = "…";
+		face = null;
+		peaks_of(id).then((v) => {
+			face = v;
+			face_ask = v ? `${v.peaks.length} buckets, ${v.secs.toFixed(1)}s` : "no peaks for that record";
+		});
 	};
 
 	// ── scene 2: the machine ──
@@ -211,9 +314,9 @@
 <header>
 	<h1>Chrome playground</h1>
 	<p>
-		The serration, the visiting gear, and the machine's poses.<br />
-		Turn the knobs until the tick, the visit and the jam feel right — then copy them
-		into <code>KNOBS</code>.
+		The serration's bend, the visiting gear, and the machine's poses.<br />
+		Turn the knobs until the bend, the tick, the visit and the jam feel right —
+		then copy them into <code>SWELL</code> and <code>KNOBS</code>.
 	</p>
 </header>
 
@@ -382,7 +485,179 @@
 </section>
 
 <section>
-	<h2>2 — the machine</h2>
+	<h2>2 — the serration's bend</h2>
+	<p class="note">
+		A playing sound, told in the top edge — and only in the channels the machine
+		has left: the edge's colour is safety (an amber hairline already means
+		trouble), so a sound spends <b>shape</b>. The toothed band's <b>root line
+		bends</b> along the record's own envelope over a window of the clip, and the
+		tips ride it: <b>the tooth is always the same tooth</b>, height untouched,
+		only where it sits moved. The head sits a little in from the left, so the edge
+		shows what is <b>coming</b>, and a pause holds the shape where the ear is.
+	</p>
+	<p class="note">
+		This is <b>the shipped component</b> — <code>@comps/Serration.svelte</code>,
+		the same one <code>Chrome.svelte</code> and <code>Machine.svelte</code> draw,
+		at the shipped pitch and tooth count. The loupe is the same component again at
+		3×, because the bend is three pixels on a nine-pixel hairline and no phone
+		screen will show you that. The readout below is the object as
+		<code>@utils/serration</code> spells it: <b>paste it in and the shipped
+		serration changes by exactly what you see here.</b> The frame-time readout is
+		the other half of that contract: a rebuilt path and one <code>d</code> write,
+		measured rather than claimed.
+	</p>
+
+	<div class="controls">
+		<span class="toggles">
+			<label class="flat">
+				Level
+				<select bind:value={s.source}>
+					<option value="envelope">synthetic record</option>
+					<option value="peaks">a real record's peaks</option>
+					<option value="sound">this page's own element</option>
+					<option value="idle">idle — nothing playing</option>
+				</select>
+			</label>
+			<label class="flat">
+				<input type="checkbox" bind:checked={s.still} /> Reduced motion
+			</label>
+			<label class="flat">
+				Tone
+				<select bind:value={s_tone}>
+					{#each TONES as t}<option value={t}>{t}</option>{/each}
+				</select>
+			</label>
+			{#if s.source === "peaks"}
+				<label class="flat">
+					<input type="text" placeholder="kurji record id" bind:value={face_id} />
+					<button on:click={fetch_face}>Fetch</button>
+				</label>
+				<span class="counts">{face_ask}</span>
+			{/if}
+		</span>
+		<span class="counts">
+			band <code>{s_band_px}px</code> · bend at full level
+			<code>{s_amp_px}px</code> · {s_teeth} teeth · smoothing
+			<code>{s_smooth_s}s</code> of the window
+		</span>
+		<span class="counts">
+			{#if s_perf}
+				frame <code>{s_perf.mean.toFixed(2)}ms</code> mean · max
+				<code>{s_perf.max.toFixed(2)}ms</code> over {s_perf.n}
+			{:else}
+				<code>no frames</code> — nothing to bend
+			{/if}
+		</span>
+	</div>
+
+	<div class="stage edge tone-{s_tone}" style="width:{+s.width}px">
+		<svg class="serr" width="100%" height="64" viewBox="0 0 {+s.width} 64">
+			<g transform="scale({s_pxmu})">
+				<Serration
+					bind:this={s_serr}
+					span={s_w_mu}
+					knobs={s_knobs}
+					source={s.source}
+					face={s.source === "peaks" ? face : null}
+					reduce={s.still ? true : undefined}
+				/>
+			</g>
+		</svg>
+		<div class="under">a page under the edge — the band is 20% ink; the bend is shape</div>
+	</div>
+
+	<!-- the loupe: the same component, three times the size, top-left -->
+	<div class="stage edge loupe tone-{s_tone}" style="width:{Math.min(+s.width, 320)}px">
+		<div class="zoom" style="width:{+s.width}px">
+			<svg class="serr" width={+s.width} height="64" viewBox="0 0 {+s.width} 64">
+				<g transform="scale({s_pxmu})">
+					<Serration
+						span={s_w_mu}
+						knobs={s_knobs}
+						source={s.source}
+						face={s.source === "peaks" ? face : null}
+						reduce={s.still ? true : undefined}
+					/>
+				</g>
+			</svg>
+		</div>
+	</div>
+
+	<div class="knobs">
+		<label title="how far the root may dip at full level, as a fraction of the band">
+			Amplitude <code>{s.amp}</code>
+			<input type="range" min="0" max="1" step="0.05" bind:value={s.amp} />
+			<small>{s_amp_px}px of band at full level</small>
+		</label>
+		<label title="seconds of the clip mapped across the edge — a window, not a duration">
+			Window <code>{s.window}s</code>
+			<input type="range" min="1" max="30" step="0.5" bind:value={s.window} />
+		</label>
+		<label title="where the play head sits across the edge, from the left">
+			Lead <code>{s.lead}</code>
+			<input type="range" min="0" max="0.5" step="0.01" bind:value={s.lead} />
+			<small>the head sits {Math.round(+s.lead * 100)}% in</small>
+		</label>
+		<label title="the smoothing width in *teeth* — the same lumps at every width">
+			Smooth <code>{s.smooth_teeth} teeth</code>
+			<input type="range" min="0" max="30" step="1" bind:value={s.smooth_teeth} />
+			<small>{s_smooth_s}s of this window</small>
+		</label>
+		<label title="the fraction of each end the bend tapers to nothing over — the corner gear's mesh needs it">
+			Taper <code>{s.taper}</code>
+			<input type="range" min="0" max="0.3" step="0.01" bind:value={s.taper} />
+			<small>{(+s.taper * +s.width).toFixed(0)}px at each end</small>
+		</label>
+		<label title="how the level becomes depth">
+			Curve
+			<select bind:value={s.curve}>
+				<option value="linear">linear</option>
+				<option value="soft">soft (sqrt)</option>
+				<option value="square">square</option>
+			</select>
+		</label>
+		<label title="seconds to rise toward a louder window">
+			Attack <code>{s.attack}s</code>
+			<input type="range" min="0.01" max="0.5" step="0.01" bind:value={s.attack} />
+		</label>
+		<label title="seconds to fall while the sound plays on — a meter that drops like a stone is the glitch">
+			Release <code>{s.release}s</code>
+			<input type="range" min="0.01" max="1" step="0.01" bind:value={s.release} />
+		</label>
+		<label title="seconds to settle back to the resting straight rack when the sound stops">
+			Settle <code>{s.settle}s</code>
+			<input type="range" min="0" max="2" step="0.05" bind:value={s.settle} />
+		</label>
+		<label class="wide">
+			Edge width <code>{+s.width}px</code>
+			<input type="range" min="320" max="1100" step="10" bind:value={s.width} />
+		</label>
+
+		<span class="actions">
+			<button class="accent" on:click={s_copy}>{s_copied ? "Copied!" : "Copy SWELL"}</button>
+			<button on:click={s_reset} disabled={!s_moved.length}>
+				Reset{s_moved.length ? ` (${s_moved.length} moved)` : ""}
+			</button>
+		</span>
+	</div>
+
+	<pre class="readout"><code>{as_code("SWELL", s_knobs)}</code></pre>
+	<p class="note">
+		<b>Shipped:</b> everything but the last two — <code>window</code>,
+		<code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>,
+		<code>taper</code>, <code>curve</code>, <code>attack</code>,
+		<code>release</code>, <code>settle</code>. <b>Not shipped:</b> the width, the
+		level source, the tone and the reduced-motion switch — this page's own. Under
+		<i>reduced motion</i> the bend is <b>nothing at all</b>, not a slower one: the
+		straight resting rack is what that audience gets, because a top edge that
+		moves on its own is exactly what they asked not to have. The taper is not
+		decoration either — the corner gear meshes the rack at its resting height, and
+		at <code>0</code> it would ride the bend and grind.
+	</p>
+</section>
+
+<section>
+	<h2>3 — the machine</h2>
 	<p class="note">
 		The jam's vocabulary, scaled up. An island with work that isn't saved shows
 		as <b>its gear disengaged</b> — off its bearing, off pitch, still — while the
@@ -742,6 +1017,55 @@
 		height: 520px;
 		max-width: 100%;
 		background: var(--background-body);
+	}
+
+	/* the edge: a strip of page under the serration, the way a door has one */
+	.edge {
+		height: 64px;
+		background: var(--background-body);
+	}
+	.serr {
+		display: block;
+	}
+	.under {
+		position: absolute;
+		left: 0.8em;
+		top: 22px;
+		color: var(--text-muted);
+		font-size: 0.8em;
+		pointer-events: none;
+	}
+	/* the loupe: the same component at 3×, clipped to the stage */
+	.loupe {
+		height: 96px;
+		overflow: hidden;
+	}
+	.loupe .zoom {
+		transform: scale(3);
+		transform-origin: 0 0;
+	}
+	/* the three tones, as `Chrome.svelte` names them — the bend may not borrow a
+	   hue, so this only decides which edge it is drawn on */
+	.tone-ok {
+		--tone: var(--serration);
+	}
+	.tone-warn {
+		--tone: var(--tone-warn);
+	}
+	.tone-bad {
+		--tone: var(--tone-bad);
+	}
+	.readout {
+		max-width: 46em;
+		padding: 0.8em 1em;
+		background: var(--background-alt, var(--background));
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		overflow-x: auto;
+	}
+	.readout code {
+		background: none;
+		padding: 0;
 	}
 
 	/* the island's own furniture, laying out around the shell's intrusion the

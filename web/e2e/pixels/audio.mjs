@@ -12,10 +12,10 @@
  *                    one `<video>`) with a `src` — not the browser's own controls
  *   transport_works  pressing its own ▶ ends in sound: the element leaves
  *                    `paused` and its `currentTime` moves
- *   clock_reading    the clock is the element's own: it reads `m:ss / m:ss`
- *                    off a `total` that arrived (kurji's `preload="none"`
- *                    tile earns the length by playing, tavla's
- *                    `preload="metadata"` strip by loading)
+ *   clock_reading    the clock is the element's own — a real `m:ss`, never
+ *                    `—:—`: the strip reads the *length* while paused and the
+ *                    *head* while playing (the owner's sketch, `@comps/Player`),
+ *                    and the viewer's ring keeps the pair `m:ss / m:ss`
  *   no_overflow      the document's own `scrollWidth` must not exceed its
  *                    `clientWidth` at either size
  *
@@ -46,9 +46,9 @@ export const AUDIO_FLOWS = ["kurji-audio", "tavla-audio"]
  * selector is skipped, so a kurji picture and a tavla picture share it.
  */
 export const AUDIO_NAMED = [
-	// kurji: the stage's audio tile — the waveform, then the family transport
+	// kurji: the stage's audio tile — the drawn ring, then the family transport
 	".lightbox .stage-media .audio",
-	".lightbox .stage-media .audio img",
+	".lightbox .stage-media .audio [data-scrub]",
 	".lightbox .stage-media .audio [data-play=player]",
 	".lightbox .stage-media .audio [data-play=player] .go",
 	".lightbox .stage-media .audio [data-play=clock]",
@@ -137,9 +137,10 @@ const PLAYER_STATE = `(() => {
 	}
 })()`
 
-/** The clock must read a real pair: `m:ss / m:ss`, and the second one is the
- *  length the element earned (never `—:—`). */
-const CLOCK = /^\d+:\d\d \/ \d+:\d\d$/
+/** The clock must read a real time: the strip's `m:ss` (the length while
+ *  paused, the head while playing), or the ring's and the timeline's pair
+ *  `m:ss / m:ss`. “—:—” and `unavailable` are the two answers this refuses. */
+const CLOCK = /^\d+:\d\d(?: \/ \d+:\d\d)?$/
 
 /**
  * Drive one audio flow, one size. `ctx` is shoot.mjs's own: the stack's base
@@ -222,7 +223,7 @@ async function press_player(page, add) {
 	add(
 		"clock_reading",
 		CLOCK.test(st?.clock ?? ""),
-		`the clock reads “${st?.clock ?? "(absent)"}” (wants m:ss / m:ss, total ${st?.duration ?? "?"})`
+		`the clock reads “${st?.clock ?? "(absent)"}” (wants m:ss, or m:ss / m:ss — total ${st?.duration ?? "?"})`
 	)
 	return st
 }
@@ -297,11 +298,13 @@ async function drive_kurji(page, size, shoot, { base, token }) {
 	)
 	await page.settle()
 
-	// The waveform is the tile's own picture, drawn behind the transport.
+	// **The face is drawn, not fetched** (`@comps/Waveform`): the stage's audio
+	// tile carries a `[data-scrub]` region, which is the shape a person sees and
+	// drags. The old baked-waveform `<img>` is gone.
 	await wait_for(
 		page,
-		`(() => { const im = document.querySelector(".lightbox .stage-media .audio img"); return !!im && (im.complete || im.naturalWidth > 0) })()`,
-		"the waveform"
+		`!!document.querySelector(".lightbox .stage-media .audio [data-scrub]")`,
+		"the drawn waveform"
 	).catch(() => {})
 
 	const st = await press_player(page, add)
@@ -313,7 +316,7 @@ async function drive_kurji(page, size, shoot, { base, token }) {
 			`documentElement scrollWidth ${m.doc.scrollW} vs clientWidth ${m.doc.clientW} ` +
 				`(overflow ${m.doc.overflowX})`
 		)
-		const img = m.named[".lightbox .stage-media .audio img"]
+		const face = m.named[".lightbox .stage-media .audio [data-scrub]"]
 		const player = m.named[".lightbox .stage-media .audio [data-play=player]"]
 		const tile = m.named[".lightbox .stage-media .audio"]
 		add(
@@ -321,7 +324,7 @@ async function drive_kurji(page, size, shoot, { base, token }) {
 			!!tile && !!player && player.bottom <= tile.bottom + 1 && player.right <= tile.right + 1,
 			`the transport ${player ? `${player.x}..${player.right} x ${player.y}..${player.bottom}` : "is absent"}, ` +
 				`the tile ${tile ? `${tile.x}..${tile.right} x ${tile.y}..${tile.bottom}` : "is absent"} ` +
-				`(waveform ${img ? "drawn" : "absent"})`
+				`(the face ${face ? "drawn" : "absent"})`
 		)
 	}
 	// Leave the lightbox for the next size: Escape is `Details.svelte`'s own.

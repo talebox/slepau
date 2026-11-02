@@ -21,11 +21,23 @@ class FakeVideo {
 		this.muted = false;
 		this.error = null;
 		this.poster = "";
+		/** every URL the store pointed the element at, in order (`src` writes) */
+		this.srcs = [];
+		this._src = "";
 		this.preload = "";
 		this.className = "";
 		this.classList = { add() {} };
 		this.parentNode = null;
 		this.playsInline = false;
+	}
+	get src() {
+		return this._src;
+	}
+	/** A write here is the element being re-pointed — the thing the store must
+	 *  not do to a record it already holds. */
+	set src(v) {
+		this._src = String(v);
+		this.srcs.push(this._src);
 	}
 	setAttribute(k, v) {
 		this.attrs[k] = String(v);
@@ -56,9 +68,31 @@ class FakeVideo {
 }
 
 const fake = new FakeVideo();
-globalThis.document = { createElement: () => fake };
+/** A stand-in for anything that is not the video: the store's roost is a plain
+ *  element holding the one video while no view has it (`sound.js`'s `roost`). */
+class FakeNode {
+	constructor() {
+		this.attrs = {};
+		this.style = {};
+		this.children = [];
+		this.parentNode = null;
+	}
+	setAttribute(k, v) {
+		this.attrs[k] = String(v);
+	}
+	appendChild(node) {
+		this.children.push(node);
+		node.parentNode = this;
+		return node;
+	}
+}
+const body = new FakeNode();
+globalThis.document = {
+	createElement: (tag) => (tag === "video" ? fake : new FakeNode()),
+	body,
+};
 
-const { sound, measured, play, toggle, pause, seek, stop, adopt, release, EMPTY } =
+const { sound, measured, play, reload, resume, toggle, pause, seek, stop, adopt, release, toggle_mute, measure, EMPTY } =
 	await import("./sound.js");
 
 const state = () => get(sound);
@@ -82,7 +116,7 @@ test("one element, one item: play() replaces, and the state follows the element"
 	fake.duration = 10;
 	fake.emit("loadedmetadata");
 	assert.equal(state().duration, 10, "a measured length is kept for the strip");
-	assert.equal(get(measured)["/kurji/a?audio"], 10);
+	assert.equal(get(measured)["a"], 10, "the length is remembered by record, not by URL");
 
 	// One sound at a time is structural: the next play replaces the body.
 	await play({ src: "/kurji/b?audio", kind: "audio", title: "second" });
@@ -118,7 +152,13 @@ test("adopt and release move the one element, and never pause it", async () => {
 	assert.equal(fake.parentNode, box, "the view's box holds the picture");
 	assert.equal(state().playing, true, "adoption is not a pause");
 	release(box);
-	assert.equal(fake.parentNode, null, "and release only lets go");
+	// **Not `null`**: an element out of the document is a *paused* element
+	// (HTML pauses a media element removed from its document), and a view's
+	// unmount is exactly that event — the chat switch that used to silence a
+	// voice note mid-sentence (`sound.js::roost`).
+	assert.notEqual(fake.parentNode, null, "release never leaves the element in the void");
+	assert.equal(fake.parentNode.attrs["data-sound-roost"], "", "it goes back to the roost");
+	assert.equal(fake.parentNode.parentNode, body, "and the roost is in the document");
 	assert.equal(state().playing, true);
 });
 
@@ -130,4 +170,146 @@ test("stop() pauses and forgets; the next play starts clean", async () => {
 	assert.equal(state().src, "/kurji/c?audio");
 	assert.equal(state().playing, true);
 	assert.equal(state().error, null);
+});
+
+test("mute is not a trap: a new thing plays out loud", async () => {
+	await play({ src: "/kurji/d?video", kind: "video", title: "clip" });
+	toggle_mute();
+	assert.equal(fake.muted, true, "the one element is muted");
+	assert.equal(state().muted, true, "and the state says so");
+
+	// The trap: only kurji's video chrome draws a mute, so the next voice note
+	// in a strip went on silently with nothing on screen able to undo it.
+	await play({ src: "/kurji/e?audio", kind: "audio", title: "note" });
+	assert.equal(fake.muted, false, "a new item is a new listen");
+	assert.equal(state().muted, false, "the state follows the element");
+	assert.equal(state().volume, fake.volume, "and the volume shown is the one heard");
+
+	// A slider dragged to zero is the same bug from the other side: the new
+	// item is not left playing into silence.
+	fake.volume = 0;
+	toggle_mute();
+	await play({ src: "/kurji/f?audio", title: "next" });
+	assert.equal(fake.muted, false);
+	assert.equal(fake.volume > 0, true, "a new listen is not a silent one");
+	assert.equal(fake.volume, state().volume);
+
+	// The transport honours a mute; it does not decide one.
+	pause();
+	fake.muted = true;
+	toggle();
+	assert.equal(fake.muted, true, "resuming the held item stays muted");
+});
+
+// §4.3 of `.tmp/media-viewer-audit.md`: a decode or an HTTP failure was
+// reported as an *autoplay* refusal ("the browser would not start it"), which
+// is a lie about the body — and a retry then offered the element a src it had
+// already given up on, so the second answer was the same lie again.
+test("a body that would not load says so in its own words, and a retry re-asks it", async () => {
+	fake.error = { code: 4, message: "no supported source was found" };
+	fake.play = () => Promise.reject(new Error("NotSupportedError"));
+	await play({ src: "/kurji/gone?audio", kind: "audio", title: "gone" });
+	assert.equal(state().error?.code, "media", "the element's own refusal, never `autoplay`");
+	assert.match(state().error.message, /no supported source/, "…in the element's own words");
+	assert.doesNotMatch(state().error.message, /would not start playback/);
+
+	// Asking again is `load()`: re-assigning the same src is not a re-ask
+	// browsers agree on, and an errored element has already given up on it.
+	let loaded = 0;
+	const was_load = fake.load;
+	fake.load = () => {
+		loaded++;
+	};
+	fake.play = () => {
+		fake.error = null;
+		fake.paused = false;
+		fake.emit("play");
+		return Promise.resolve();
+	};
+	reload();
+	assert.equal(loaded, 1, "the one element was asked again, not just the chrome around it");
+	assert.equal(state().error, null, "and the refusal went with the ask that produced it");
+	await resume();
+	assert.equal(state().playing, true, "the same item, fetched again, plays");
+	fake.load = was_load;
+});
+
+// ── the identity is the record, not the URL ───────────────────────────
+// The owner's report: a sound started in a conversation, opened in that
+// record's own viewer, drew a paused stage at `0:00` — because every view asked
+// `$sound.src === src`, and one record has several spellings (a note's
+// rendition, the viewer's own query, the bare route). A press there re-pointed
+// the one element (restart from zero) and replaced the store's `src`, so
+// walking back made the conversation's strip look dead while the sound played.
+
+test("one record, several spellings: the id is read off every URL the product emits", async () => {
+	const spellings = [
+		["/kurji/kurji/abc", "abc"],
+		["/kurji/kurji/abc?max=1000x", "abc"],
+		["/kurji/kurji/abc?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k", "abc"],
+		["https://box.example/kurji/kurji/abc?type=audio/mpeg", "abc"],
+		["/kurji/abc", "abc"],
+	];
+	for (const [src, id] of spellings) {
+		stop();
+		await play({ src, kind: "audio", title: id });
+		assert.equal(state().id, id, `${src} names one record`);
+		assert.equal(state().src, src, "…and the bytes are the ones this caller asked for");
+	}
+
+	// A body nothing can name is still an item — by its src, and with no id.
+	stop();
+	await play({ src: "blob:https://box/1234", title: "still uploading" });
+	assert.equal(state().id, "", "a blob names no record");
+	assert.equal(state().src, "blob:https://box/1234");
+});
+
+test("the same record again: one element, the clock kept, no src written", async () => {
+	stop();
+	fake.srcs.length = 0;
+	await play({ src: "/kurji/kurji/abc", kind: "audio", title: "note" });
+	assert.deepEqual(fake.srcs, ["/kurji/kurji/abc"], "the first load points the element once");
+	fake.duration = 12;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 7.5;
+	fake.emit("timeupdate");
+	assert.equal(state().position, 7.5);
+
+	// The viewer asks the same record by another spelling: the note's rendition
+	// is kept, the clock is not thrown away, and nothing is re-pointed.
+	await play({
+		src: "/kurji/kurji/abc?type=audio/mpeg&max=1000x",
+		kind: "audio",
+		title: "viewer name",
+		href: "/app/kurji?m=abc",
+	});
+	assert.deepEqual(fake.srcs, ["/kurji/kurji/abc"], "the element was not re-pointed");
+	assert.equal(fake.src, "/kurji/kurji/abc", "…it still holds the spelling that started it");
+	assert.equal(fake.currentTime, 7.5, "the element's clock survived — no restart from zero");
+	assert.equal(state().position, 7.5, "…and the state reads the element");
+	assert.equal(state().duration, 12, "with the length it already knew");
+	assert.equal(state().src, "/kurji/kurji/abc", "the bytes are the ones loaded");
+	assert.equal(state().id, "abc", "the record is the identity of the item");
+	assert.equal(state().title, "viewer name", "only the presentation is refreshed");
+	assert.equal(state().href, "/app/kurji?m=abc");
+	assert.equal(state().kind, "audio", "and the loaded body's own kind, which the chrome draws");
+	assert.equal(state().playing, true, "it went on playing");
+});
+
+test("a different record is a new item: the element is re-pointed, from zero", async () => {
+	fake.srcs.length = 0;
+	await play({ src: "/kurji/kurji/zzz?type=audio/mpeg", kind: "audio", title: "next" });
+	assert.deepEqual(fake.srcs, ["/kurji/kurji/zzz?type=audio/mpeg"], "the one element follows the record");
+	assert.equal(state().src, "/kurji/kurji/zzz?type=audio/mpeg");
+	assert.equal(state().id, "zzz");
+	assert.equal(state().position, 0, "a new record starts at zero");
+	assert.equal(state().duration, 0, "and is not the old record's length");
+});
+
+test("a measured length belongs to the record, so another spelling asks nothing", async () => {
+	stop();
+	assert.equal(get(measured)["abc"], 12, "the note's spelling measured it");
+	const before = fake.srcs.length;
+	await measure("/kurji/kurji/abc?type=audio/mpeg&max=1000x");
+	assert.equal(fake.srcs.length, before, "a record already measured is not loaded again");
 });

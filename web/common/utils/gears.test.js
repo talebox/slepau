@@ -720,6 +720,41 @@ test("the racks span the whole box", () => {
 	}
 });
 
+// ── the bent rack ────────────────────────────────────────────────────────────
+
+test("a rack's bend moves every point it emits, and nothing else", () => {
+	// The serration bends its root line while a sound plays (`@utils/serration`),
+	// and it does it through this one spelling — so what a bend may touch is
+	// pinned here rather than in the caller: the height coordinate only, never the
+	// coordinate the gear's seat is solved along (that is the mesh).
+	const y = DED;
+	const [a, b] = [0, 200];
+	const flat = rack_h(y, 1, 0, a, b);
+	const pts = (d) =>
+		d
+			.split(/[MLZ]/)
+			.map((s) => s.trim())
+			.filter(Boolean)
+			.map((s) => s.split(/\s+/).map(Number));
+	// optional in the strict sense: absent, past the end, or explicitly null, it
+	// is the rack every existing caller and cell already had, byte for byte
+	assert.equal(flat, rack_h(y, 1, 0, a, b, null));
+	assert.equal(flat, rack_h(y, 1, 0, a, b, undefined));
+
+	const f = pts(flat);
+	const slid = pts(rack_h(y, 1, 0, a, b, () => 0.5));
+	assert.equal(slid.length, f.length, "a bend adds and removes no point");
+	for (let i = 0; i < f.length; i++) {
+		assert.equal(slid[i][0], f[i][0], `point ${i} moved along the rack`);
+		assert.ok(Math.abs(slid[i][1] - (f[i][1] + 0.5)) < 1e-12, `point ${i} did not bend`);
+	}
+	// every emitted point is offered to the bend — root, tip and backing — so a
+	// caller cannot leave one tooth behind
+	let n = 0;
+	rack_h(y, 1, 0, a, b, () => (n++, 0));
+	assert.equal(n, f.length);
+});
+
 // ── the curve's bargains ─────────────────────────────────────────────────────
 
 test("the curve is a shape you give it, and the scale is what gives", () => {

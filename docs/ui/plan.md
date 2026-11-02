@@ -670,6 +670,11 @@ once, in `web/common/comps/Drawer.svelte`.
 1. **Hue playground** — built and harvested: `web/apps/play/hue.js` holds the
    one recipe table, its defaults are the locked values, `Copy CSS` emits the
    shipped shape, and `hue.test.js` holds the two files token for token.
+   **`/play/gears` is the same bargain for the chrome's motion, and it is where
+   anything that moves must settle first** — its knobs tune the *shipped*
+   components (`Chrome`, `Gears`, `Serration`) and its readout prints the
+   object to paste back, so the page can go once the knobs stop moving. The
+   serration's bend (`@utils/serration`) is the current occupant.
 2. **Shell skeleton + registry + home island** — built: chrome masthead,
    router, whoami bounce from `home.html`.
 3. **The gear component, rebuilt** — built: computed n-gear layout, live

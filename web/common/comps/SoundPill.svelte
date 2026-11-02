@@ -1,0 +1,317 @@
+<script>
+	/**
+	 * **SoundPill** — a sound, as the family draws it: `▶ 〰 3:20` over its name.
+	 *
+	 * One capsule, three things and a whisper: play/pause, the wave itself (a
+	 * scrub surface), one clock — **the length while paused, the head while
+	 * playing or scrubbing** (the owner's sketch) — and the sound's own name,
+	 * small and faint, woven through the wave rather than heading it.
+	 *
+	 * **Why it is a component.** It has two callers and they must never drift:
+	 * `@comps/Player`'s strip pose (a chat, a note, a tile) and the shell's
+	 * launcher, where the machine carries it **under the identity card** while a
+	 * sound is held. Two spellings of a pill would be two shapes the owner has to
+	 * look at twice, so the capsule, the door, the clock's rule and the name are
+	 * all here, and the callers only hand over state.
+	 *
+	 * **The pill is the door where it has one.** A press anywhere but the wave
+	 * and the play button dispatches `open` with the pill's own element — a
+	 * caller that grows the pill into a stage marks that one (`@utils/expand`).
+	 * With no `open` there is no door: the launcher's pill is a transport, and
+	 * the record it plays is not a place the launcher can go.
+	 *
+	 * **The face is asked for here.** `@stores/peaks` is one ask per record for
+	 * the whole session, so a pill beside a pill costs nothing — and the numbers
+	 * a strip draws are the same numbers the viewer's dial draws.
+	 */
+	import { createEventDispatcher } from "svelte";
+	import Waveform from "./Waveform.svelte";
+	import Download from "./Download.svelte";
+	import { id_of, peaks_of } from "@stores/peaks";
+
+	/** the whole body — the download's href, and the record the face is asked of */
+	export let src = "";
+	/** which record these bytes are, when `src` does not name one */
+	export let id = "";
+	/** is the shell's element playing *this* body */
+	export let playing = false;
+	/** the head, seconds */
+	export let position = 0;
+	/** the element's length, seconds — `0` while it is not known */
+	export let length = 0;
+	/** the sound's own name, small and faint, inside the wave */
+	export let under = "";
+	/** a refusal, `{message}`: the clock says `unavailable` instead of a time */
+	export let refused = null;
+	/** the door's words — `""` for a sound with nowhere to go */
+	export let open = "";
+	/** the download's filename; `""` draws none */
+	export let name = "";
+	/** the capsule's size, in em — `1` is the shell's pill, and a body in a
+	 *  conversation is sized by its own length (`@utils/media::strip_scale`) */
+	export let scale = 1;
+
+	const dispatch = createEventDispatcher();
+
+	/** the pill itself, for a door that has to hand its own box to the caller */
+	let root = null;
+	/** a hand on the wave: the clock reads the head while one is */
+	let scrubbing = false;
+	/** `{peaks, secs}` once `@stores/peaks` answers, `null` until */
+	let face = null;
+	let face_of = null;
+
+	$: rid = id || id_of(src);
+	$: if (rid && rid !== face_of) {
+		face_of = rid;
+		face = null;
+		peaks_of(rid).then((v) => {
+			// a later pill for another record already replaced this one
+			if (face_of === rid) face = v;
+		});
+	}
+
+	/** the shape's own timeline: the payload's, so the head and the wave agree
+	 *  before the element has measured anything */
+	$: wave_secs = face?.secs > 0 ? face.secs : length;
+	/** the clock's total, and the payload's when the element has none — a body
+	 *  nobody may fetch (`preload="none"`) still knows how long it is */
+	$: total = length > 0 ? length : face?.secs || 0;
+	/** **Total while paused, current while playing or scrubbing** (the owner's
+	 *  sketch): an idle strip is a thing's length, a live one is where you are. */
+	$: clock = refused
+		? "unavailable"
+		: playing || scrubbing
+			? mss(position)
+			: total > 0
+				? mss(total)
+				: "—:—";
+
+	const mss = (s) => {
+		const n = Number(s);
+		if (!Number.isFinite(n) || n < 0) return "0:00";
+		return `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}`;
+	};
+</script>
+
+<div class="pill" bind:this={root} style={`--strip-scale:${scale}`} data-play="pill" aria-label={under || "audio"}>
+	{#if open}
+		<!-- **The pill is the door**: one transparent button under the row, and the
+		     wave and the play button painted above it with their own handlers — so
+		     the two controls that mean something keep their press and everything
+		     else (the clock, the name, the quiet) is the way in. A sibling overlay,
+		     not a wrapper: a slider inside a button is neither valid nor one
+		     control. -->
+		<button
+			type="button"
+			class="door"
+			aria-label={open}
+			title={open}
+			on:click={() => dispatch("open", { el: root })}></button>
+	{/if}
+	<button
+		class="go"
+		type="button"
+		on:click={() => dispatch("toggle")}
+		aria-label={playing ? "pause" : "play"}
+		title={playing ? "pause" : "play"}
+	>
+		{#if playing}<span class="pause" aria-hidden="true"></span>{:else}<span
+				class="play"
+				aria-hidden="true"
+			></span>{/if}
+	</button>
+	<div class="wavebox">
+		<Waveform
+			pose="strip"
+			peaks={face?.peaks ?? null}
+			secs={wave_secs}
+			{position}
+			{playing}
+			on:seek={(e) => dispatch("seek", e.detail)}
+			on:scrub={(e) => {
+				scrubbing = e.detail;
+				dispatch("scrub", e.detail);
+			}}
+		/>
+		{#if under}
+			<div class="under" title={under}>{under}</div>
+		{/if}
+	</div>
+	<span class="clock" class:refused data-play="clock" title={refused?.message ?? ""}
+		>{clock}</span
+	>
+	{#if name}
+		<!-- The mark alone, in a chip: the pill has no room for a word, and the
+		     chip's own title and accessible name say what it saves. -->
+		<span class="get">
+			<Download href={src} {name} title={`save ${name}`} />
+		</span>
+	{/if}
+</div>
+
+<style>
+	/* **The pill is the box** (the owner's sketch): one small capsule around the
+	   transport, the wave and the clock, with the name woven through the wave.
+	   The band that carries it (a chat's row, the launcher's corner) is
+	   transparent around it, so the capsule is the one thing you see. */
+	.pill {
+		position: relative;
+		display: flex;
+		/* **The size is the caller's** (`--strip-scale`): the same capsule stands in
+		   a note, the launcher and a viewer's tile, and only the caller knows which
+		   of those it is. It multiplies the room's own type, so a phone and a
+		   desktop keep their proportions. */
+		font-size: calc(var(--strip-scale, 1) * 1em);
+		align-items: center;
+		gap: 0.42em;
+		min-width: 0;
+		width: 100%;
+		padding: 0.25em 0.5em 0.25em 0.35em;
+		/* **No outline** (owner, 2026-11-01): the capsule is its own surface, and a
+		   hairline around it drew a second box inside whatever box it stood in — a
+		   card's edge, a band's row. The fill is the shape. */
+		border: 0;
+		/* The radius is a *number of the capsule's own ems*, so a bigger strip would
+		   get a rounder corner with it — the corner is the same hand's corner at
+		   every size, so it is stated smaller than the one the launcher's pill wears
+		   and lands at about the same pixels (owner, 2026-11-01). */
+		border-radius: 0.5em;
+		background: var(--background-alt, #1a242f);
+	}
+	/* the door: the pill's own box, under everything it draws */
+	.door {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		width: 100%;
+		height: 100%;
+		padding: 0;
+		border: 0;
+		border-radius: inherit;
+		background: none;
+		cursor: pointer;
+	}
+	/* Everything the pill draws sits above the door — and everything except the
+	   wave and the play button *falls through* to it, so the clock, the name and
+	   the quiet between them are the way into the record (the sketch's rule). */
+	.go,
+	.wavebox,
+	.clock,
+	.get {
+		position: relative;
+		z-index: 1;
+	}
+	.clock {
+		pointer-events: none;
+	}
+	/* …but the download *is* a control, and it stays one above the door: it is
+	   how a sound with no viewer (a note's inline embed) is fetched at all. */
+	.get {
+		z-index: 2;
+		pointer-events: auto;
+	}
+	.wavebox {
+		pointer-events: none;
+	}
+	.wavebox :global(.face) {
+		pointer-events: auto;
+	}
+	/* **A glyph, not a button-shaped button.** The sketch's transport is a bare ▷
+	   on the pill's ink: a filled circle inside a capsule is a second shape
+	   competing with the one that means something. The box stays (a thumb needs a
+	   target, a keyboard a focus ring), it just stops being *drawn*. */
+	.go {
+		flex: 0 0 auto;
+		display: grid;
+		place-items: center;
+		width: 1.75em;
+		height: 1.75em;
+		padding: 0;
+		margin: 0;
+		border: 0;
+		border-radius: 50%;
+		background: none;
+		color: inherit;
+		cursor: pointer;
+	}
+	.go:focus-visible {
+		outline: 2px solid currentColor;
+		outline-offset: 1px;
+	}
+	/* the two glyphs, drawn rather than typed: one ink, no font to drift */
+	.play {
+		width: 0;
+		height: 0;
+		border-left: 0.62em solid currentColor;
+		border-top: 0.4em solid transparent;
+		border-bottom: 0.4em solid transparent;
+		margin-left: 0.15em;
+	}
+	.pause {
+		width: 0.55em;
+		height: 0.7em;
+		border-left: 0.2em solid currentColor;
+		border-right: 0.2em solid currentColor;
+	}
+	/* **The wave is the row's elastic part**, and its height is stated here rather
+	   than left to the drawing's `100%`: the pill's two lines are a *rhythm*, and
+	   `@comps/Waveform` fills whatever box it is given (right for a tile, wrong for
+	   a capsule). The `:global` is load-bearing — a component's scoped
+	   `height: 100%` has the same weight as a scoped rule here. */
+	.wavebox {
+		flex: 1 1 auto;
+		min-width: 4em;
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+	}
+	.pill .wavebox :global(.face) {
+		flex: 0 0 auto;
+		height: 1.6em;
+		min-height: 0;
+	}
+	/* **The name is in the wave, not under it** (the owner: *centred and almost
+	   intertwined with the path itself, low alpha*). It is the sound's identity
+	   rather than a heading, so it is out of the layout entirely: placed across
+	   the wave's box, low, faint, and never a target — the pill is the door
+	   (`open`), so no button. */
+	.under {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0.05em;
+		/* **A label, not the control** (owner, 2026-11-01): the name and the clock
+		   are the room's type, so they are divided back out of the strip's own
+		   scale — a bigger capsule carries a bigger wave, not bigger words. */
+		font-size: calc(0.7em / var(--strip-scale, 1));
+		line-height: 1;
+		text-align: center;
+		opacity: 0.42;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.clock {
+		flex: 0 0 auto;
+		/* the same rule as the name: the time is a reading, and it stays at the
+		   room's size however big the capsule it stands in */
+		font-size: calc(0.95em / var(--strip-scale, 1));
+		opacity: 0.7;
+		font-variant-numeric: tabular-nums;
+	}
+	/* A refusal is a word, not a number, and it is the one thing on the strip that
+	   is not a measurement — so it leans and does not pretend to a clock. */
+	.clock.refused {
+		font-style: italic;
+		font-variant-numeric: normal;
+	}
+	/* The download is the *one* thing beyond the sketch's three, and it is here
+	   because a sound with no door has no other way to fetch its body — a note
+	   cannot open a viewer. It is a chip now (`@comps/Download`), kept at the
+	   clock's size so the pill still reads as `▶ 〰 3:20` over its name. */
+	.get {
+		flex: 0 0 auto;
+		font-size: 0.7em;
+	}
+</style>

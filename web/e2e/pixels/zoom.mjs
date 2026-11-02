@@ -16,8 +16,8 @@
  * and judged on what a person can see.
  *
  * **What is asserted, and what the red proof is.** One function, `grew`,
- * judges every zooming checkpoint: the picture is zoomed at all, the 1:1
- * ceiling (`zoom.js::ceiling`) was never broken, the view landed where the
+ * judges every zooming checkpoint: the picture is zoomed at all, the flat
+ * ceiling (`zoom.js::MAX_SCALE`) was never broken, the view landed where the
  * gesture asked it to (or on the ceiling, where the geometry capped it), and
  * the *painted* picture's own box — the contain-fit `viewer.js::off_picture`
  * reads, the width and height a person sees — grew by exactly what the
@@ -38,13 +38,20 @@
  * own width. And the door's own answers vary (see below), so that apparent
  * width moves: measured on this proof picture, the desk's stage read
  * 3187×1992 (the original under the rung's descriptor, fit width-limited) and
- * 2023×1264 (a legacy artifact, fit also width-limited) on two runs, and the
- * ceilings the app computed from them were ×2.529 and ×1.606. A *portrait*
- * picture is the worse case: the fit is height-limited instead, and a
- * 2000×4000 proof picture before this one read 1782×3564 / 1103×2206 at the
- * two sizes and capped the phone at ×3.081. **The ceiling is read off the
- * page at every step, never assumed from the upload** — that is the whole
- * reason this flow measures what it measures.
+ * 2023×1264 (a legacy artifact, fit also width-limited) on two runs. A
+ * *portrait* picture is the other case: the fit is height-limited instead,
+ * and a 2000×4000 proof picture before this one read 1782×3564 / 1103×2206
+ * at the two sizes. **Every one of those numbers moves `fit_scale`, and so
+ * the painted box and every `pan_view` comparison** — which is why this flow
+ * reads the stage's natural size at every step and re-derives the fit from
+ * it, never assuming it from the upload.
+ *
+ * **What the ceiling is *not*.** The old rule was an absolute picture scale,
+ * with a ceiling computed from the natural pixels and the stage's box; that
+ * function no longer exists. A view's `scale` is now a multiple of
+ * `fit_scale(box, natural)`, clamped to `[1, MAX_SCALE]` (`zoom.js`), so the
+ * ceiling is a flat `MAX_SCALE` (×8) in view-scale units: no stage box and no
+ * rung's natural size moves it, and nothing here computes one off the page.
  *
  * **And the rung's bytes are not the upload's.** A rung is derived on demand
  * (`INITIAL_VERSIONS` queues the ladder at arrival): until it lands the door
@@ -55,14 +62,14 @@
  * the phone for one 2000×4000 upload, against 1260×788 and 390×244 once the
  * rungs are there. So the flow asks the ladder first and waits out a build
  * the door admits to (`rungs`), and then reads the stage's own natural size at
- * every step and computes the ceiling from *that* (`zoom.js::ceiling`) — no
- * number here is assumed from the upload, because the door's answers vary run
- * to run and so do the ceilings they make.
+ * every step and re-derives the fit from *that* — no number here is assumed
+ * from the upload, because the door's answers vary run to run and so does the
+ * fit they make.
  *
  * The flow holds no state between sizes beyond the uploaded record's id: the
  * phone is a second walk over the same picture, not a second upload.
  */
-import { ceiling, fit_scale, pan_view } from "../../apps/kurji/zoom.js"
+import { MAX_SCALE, fit_scale, pan_view } from "../../apps/kurji/zoom.js"
 import { sample_png, upload } from "./seed.mjs"
 
 /** The shell's own route for the kurji island (`island_prefix`, @utils/base),
@@ -172,21 +179,22 @@ async function wait_for(page, expression, what) {
 /** The stage box as `zoom.js` reads one — a `getBoundingClientRect` shape. */
 const box_of = (p) => ({ x: p.box.x, y: p.box.y, width: p.box.w, height: p.box.h })
 
-/** How much the picture may still grow from where it stands: the ceiling over
- *  the view's own scale — `zoom.js`'s number, computed from the stage box and
- *  the natural size the page *landed* (a rung of the door's ladder, never the
- *  upload, and not always the artifact its descriptor promises). */
-const reach = (p) => ceiling(box_of(p), p.natural) / p.view.scale
+/** How much the picture may still grow from where it stands: the flat ceiling
+ *  over the view's own scale, `MAX_SCALE / view.scale`. There is no stage box
+ *  and no natural size in it — the ceiling is ×8 of the fit whatever the rung
+ *  or the box turn out to be. */
+const reach = (p) => MAX_SCALE / p.view.scale
 
 /** `r3`: the component writes `translate(...) scale(...)` rounded to three
  *  decimals, so a computed scale may sit a thousandth either side of the exact
  *  view it was asked for. Every compare below carries this, and no more. */
 const EPS = 0.002
 
-/** The floor below which a step proves nothing. A gesture with a hairline of
- *  room — a ceiling a thousandth above fit, which a picture whose apparent
- *  size is a hair under the stage's would give — is a fact about the *picture*,
- *  not about the hand, and the run refuses to call it a pass. */
+/** The floor below which a step proves nothing. The ceiling is flat, so a step
+ *  from fit always has the whole ×8 of room and this guard never bites there;
+ *  it bites on a step taken from a view already near the ceiling, whose room
+ *  is a hairline no gesture can be judged against. That would be a fact about
+ *  where the walk stood, not about the hand, so the run refuses it as a pass. */
 const VISIBLE = 1.05
 
 /**
@@ -194,32 +202,33 @@ const VISIBLE = 1.05
  * runs, and the one the red proof runs against the un-zoomed page.
  *
  * `asked` is what the gesture asked the view to become (a wheel's own factor,
- * a pinch's distance ratio, the ceiling's own factor): the ceiling may cap it
- * and nothing else may. So a step that asks for ×1.231 and lands on ×1.231
- * passes, a step that asks for ×1.231 and lands on ×1.1 fails (a gesture that
- * was swallowed or cancelled), and a step that asks for ×6 where the ceiling
- * is ×2.529 must land on ×2.529 exactly.
+ * a pinch's distance ratio, `MAX_SCALE`): the ceiling may cap it and nothing
+ * else may. So a step that asks for ×1.231 and lands on ×1.231 passes, a step
+ * that asks for ×1.231 and lands on ×1.1 fails (a gesture that was swallowed
+ * or cancelled), and a step that asks for ×9 with only ×8 of room must land
+ * on ×8 exactly.
  *
  * The last clause is the one a person can check: the painted picture's box —
  * not the matrix, the *picture* — must grow by exactly the transform's ratio.
  */
 function grew(before, after, asked) {
 	if (!after.there) throw new Error("the lightbox has no stage picture to measure")
-	const cap = ceiling(box_of(before), before.natural)
 	const want = Math.min(asked, reach(before))
 	if (!(after.view.scale > 1))
 		throw new Error(`the picture is not zoomed: scale ${after.view.scale}`)
 	if (want < VISIBLE)
 		throw new Error(
-			`this step would prove nothing: the ceiling leaves ×${r3(want)} of room at scale ${before.view.scale} `+
-				`(asked ×${r3(asked)}, ceiling ×${r3(reach(before))}) — the picture is already as large as the screen can show it`
+			`this step would prove nothing: the view is already at the ceiling, only ×${r3(want)} of room left ` +
+				`at scale ${before.view.scale} (asked ×${r3(asked)}, ceiling ×${r3(MAX_SCALE)})`
 		)
-	if (!(after.view.scale <= cap + EPS))
-		throw new Error(`the zoom went past the ceiling: scale ${after.view.scale} > ${r3(cap)} (zoom.js::ceiling)`)
+	if (!(after.view.scale <= MAX_SCALE + EPS))
+		throw new Error(
+			`the zoom went past the ceiling: scale ${after.view.scale} > ${r3(MAX_SCALE)} (zoom.js::MAX_SCALE)`
+		)
 	if (!(after.view.scale >= before.view.scale * want - EPS))
 		throw new Error(
 			`the gesture did not land where it asked: scale ${before.view.scale} → ${after.view.scale}, ` +
-				`wanted ×${r3(want)} (asked ×${r3(asked)}, ceiling ×${r3(reach(before))})`
+				`wanted ×${r3(want)} (asked ×${r3(asked)}, room ×${r3(reach(before))})`
 		)
 	const k = after.view.scale / before.view.scale
 	const dw = after.painted.w - before.painted.w * k
@@ -244,12 +253,13 @@ function at_fit(p, what) {
 }
 
 /** **A road driven past the ceiling must land on it, not near it.** The
- *  ceiling is the only thing between a gesture and invented pixels, and it is
- *  the one number a maxed road can be held to exactly. */
+ *  ceiling is the one number a maxed road can be held to exactly, and it is
+ *  the same ×8 of fit for every picture and every stage (`zoom.js`). */
 function at_ceiling(p, what) {
-	const cap = ceiling(box_of(p), p.natural)
-	if (Math.abs(p.view.scale - cap) > EPS)
-		throw new Error(`${what}: the view is not on the ceiling — scale ${p.view.scale}, ceiling ${r3(cap)}`)
+	if (Math.abs(p.view.scale - MAX_SCALE) > EPS)
+		throw new Error(
+			`${what}: the view is not on the ceiling — scale ${p.view.scale}, ceiling ${r3(MAX_SCALE)}`
+		)
 }
 
 /** **The red proof.** The same `grew` the zooming steps run, against the fit
@@ -395,12 +405,14 @@ async function proof_id(base, token) {
  * stage then stands on is read off the page at every step regardless:
  * measured, one 3200×2000 upload's desk stage read 3187×1992 with the original
  * served under the rung's descriptor and 2023×1264 with a legacy `1600_2`
- * artifact answering it (ceilings ×2.529 and ×1.606), and its phone stage read
- * 1974×1234 (ceiling ×5.062). The derived rung itself — whose bytes match the
- * descriptor, so the density correction makes the apparent width exactly
- * `sizes` and `zoom.js::ceiling` takes its `MAX_SCALE` branch — was not served
- * once across these runs. The assertions ride whatever the run actually got,
- * which is the only honest thing a walk about *this screen* can do.
+ * artifact answering it, and its phone stage read 1974×1234. The derived rung
+ * itself — whose bytes match the descriptor, so the density correction makes
+ * the apparent width exactly `sizes` — was not served once across these runs.
+ * The assertions ride whatever the run actually got, which is the only honest
+ * thing a walk about *this screen* can do: each apparent width sets its own
+ * `fit_scale` (and so its own painted box), while the ceiling stays ×8 of
+ * whichever fit the rung gives — which is why the ladder is still worth
+ * asking and why the stage's natural size is read at every step.
  */
 let ladder = null
 async function rungs(base, token, id) {
@@ -496,13 +508,12 @@ export async function drive_zoom(page, size, shoot, ctx) {
 
 	const fit = await stable(page)
 	at_fit(fit, "the lightbox's first frame")
-	const cap = ceiling(box_of(fit), fit.natural)
 	const k0 = fit_scale(box_of(fit), fit.natural)
 	const stage_at = { x: fit.box.x + fit.box.w / 2, y: fit.box.y + fit.box.h / 2 }
 	console.log(
 		`[pixels]   kurji-zoom ${size.name}: stage ${r1(fit.box.w)}×${r1(fit.box.h)} at (${fit.box.x}, ${fit.box.y}); ` +
 			`picture ${fit.natural[0]}×${fit.natural[1]} (${fit.src}) paints ${r1(fit.natural[0] * k0)}×${r1(fit.natural[1] * k0)} at fit; ` +
-			`ceiling ×${r3(cap)} (zoom.js::ceiling, from that stage and that rung); focus ${fit.focus}; ` +
+			`ceiling ×${MAX_SCALE} of that fit (zoom.js::MAX_SCALE, the same for every stage and rung); focus ${fit.focus}; ` +
 			`the library drew ${titles.length} cells, ${PICTURE} among them`
 	)
 	await evidence(`picture-${size.name}`, {
@@ -512,7 +523,7 @@ export async function drive_zoom(page, size, shoot, ctx) {
 		natural: fit.natural,
 		rung: fit.src,
 		stage: fit.box,
-		ceiling: r3(cap),
+		ceiling: MAX_SCALE,
 	})
 
 	const read = () => page.eval(PROBE)
@@ -525,12 +536,13 @@ export async function drive_zoom(page, size, shoot, ctx) {
 		if (after.natural[0] !== fit.natural[0] || after.natural[1] !== fit.natural[1])
 			throw new Error(
 				`the stage's rung changed under the walk: ${fit.natural[0]}×${fit.natural[1]} at fit, ` +
-					`${after.natural[0]}×${after.natural[1]} after ${name} (${after.src}) — the ceiling moved with it`
+					`${after.natural[0]}×${after.natural[1]} after ${name} (${after.src}) — ` +
+					"the painted size and the fit move with it, so every measurement here is void"
 			)
 		const k = after.view.scale / before.view.scale
 		console.log(
 			`[pixels]   ${name}-${size.name}: ${why}\n` +
-				`[pixels]     ${said(before)} → ${said(after)} (paint ×${r3(k)}, ceiling ×${r3(cap)})${tail}\n` +
+				`[pixels]     ${said(before)} → ${said(after)} (paint ×${r3(k)}, ceiling ×${MAX_SCALE} of fit)${tail}\n` +
 				`[pixels]     rung ${after.natural[0]}×${after.natural[1]} ${after.src}; ` +
 				`stage ${r1(after.box.w)}×${r1(after.box.h)} at (${after.box.x}, ${after.box.y}); ` +
 				`viewport ${after.viewport ? `${after.viewport.w}×${after.viewport.h}@${after.viewport.scale}` : "–"}`
@@ -540,7 +552,7 @@ export async function drive_zoom(page, size, shoot, ctx) {
 			before: nums(before),
 			after: nums(after),
 			paint_grew: r3(k),
-			ceiling: r3(cap),
+			ceiling: MAX_SCALE,
 		})
 		return after
 	}
@@ -684,19 +696,22 @@ export async function drive_zoom(page, size, shoot, ctx) {
 	stayed(view, pinch, "the pinch")
 	view = pinch
 
-	// …and again from fit, asked for more than the screen can show: a road
-	// driven past the ceiling must land on it, not near it.
+	// …and again from fit, asked for more than the ceiling allows: a road
+	// driven past ×8 of fit must land *on* ×8, not near it. The fingers start
+	// 20px either side of the stage's centre and spread to 20 × 9 = 180px
+	// either side — 15…375 across the phone's 390, and nowhere near the desk's
+	// edges — one spread past the cap, so the clamp is what lands it.
 	const again = await act(() => wheel_at(page, stage_at, { deltaY: 4000 }))
 	at_fit(again, "the wheel back out before the maxed pinch")
 	view = again
-	const maxed = await act(() => pinch_at(page, stage_at, 6), 250)
+	const maxed = await act(() => pinch_at(page, stage_at, 9), 250)
 	await say(
 		"pinch-ceiling",
-		"the same two fingers spread ×6 from fit — past what this stage can show",
+		"the same two fingers spread ×9 from fit — past ×8, the ceiling of every view",
 		view,
 		maxed
 	)
-	grew(view, maxed, 6)
+	grew(view, maxed, 9)
 	at_ceiling(maxed, "a pinch driven past the ceiling")
 	view = maxed
 
@@ -729,7 +744,7 @@ export async function drive_zoom(page, size, shoot, ctx) {
 		touch ? "a double tap at the stage's centre" : "a double click at the stage's centre",
 		view,
 		toggled,
-		"; fit ↔ the ceiling, and this size's ceiling is the whole of it"
+		"; fit ↔ the ceiling, and the ceiling is ×8 of fit at every size"
 	)
 	grew(view, toggled, reach(view))
 	at_ceiling(toggled, "the double tap")

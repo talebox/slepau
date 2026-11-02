@@ -293,8 +293,31 @@ export const reads_label = (text) => {
 	return /^(none|null|n\/a|nothing|no text|-)$/i.test(t) ? "" : t
 }
 
-/** Chars of a transcript the inspector shows before "All of it". */
+/** Chars of a transcript's head the inspector shows before "more of it". */
 export const HEARD_EXCERPT = 220
+
+/**
+ * Where the **whole** transcript downloads from, given a record's id.
+ *
+ * The row's `heard` head is only its first `hear::TEXT_MAX` = 1500 chars
+ * (`slepau/lanli/src/hear.rs`) — two spoken minutes of a nine-minute video —
+ * while the artifact these two doors serve carries every word: the WebVTT
+ * with its timings, and the plain-text projection off that same canonical
+ * (never a second model call).
+ *
+ * `GET /kurji/{id}/transcript.{vtt,txt}` (`slepau/kurji/src/ends.rs`) answer
+ * with the **fullest listen the box holds** — the whole recording once that
+ * listen has landed whole, the automatic ten-minute excerpt until then — and
+ * `404` for a record nobody heard, so a caller needs neither a key nor a
+ * flag. `/kurji/` is the front door's service prefix, the spelling
+ * `@utils/formatting`'s embeds already use (`config/routes.toml` fronts
+ * `/kurji/*` to this island); the app's `BASE` is where its *pages* live,
+ * not where the records are.
+ */
+export const transcript_urls = (id) => ({
+	vtt: `/kurji/${id}/transcript.vtt`,
+	txt: `/kurji/${id}/transcript.txt`,
+})
 
 /**
  * The first words of a transcript, cut at a word so the ellipsis never

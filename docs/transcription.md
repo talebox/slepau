@@ -4,11 +4,12 @@
 > first **ten minutes**, and by a person's own ask for the whole of it. The
 > words live as a **derived version** of the recording
 > (`<home>/cache/derived/`), the canonical is **WebVTT with cues**, plain
-> text is a projection off it, and both **download** off the artifact's own
-> URL. What owns what: `docs/lanli.md` is the library's record,
-> `docs/kurji.md` the loop and the store, `docs/kurji_planner.md` the
-> conversion planner; this owns the one artifact the listen lands and the
-> projection owed off it.
+> text is a projection off it, and both **download** — the generic road is
+> the artifact's own keyed URL, the human one is
+> `/kurji/{id}/transcript.{vtt,txt}`. What owns what: `docs/lanli.md` is the
+> library's record, `docs/kurji.md` the loop and the store,
+> `docs/kurji_planner.md` the conversion planner; this owns the one artifact
+> the listen lands and the projection owed off it.
 
 A recording is heard once, and what comes back is kept whole; every other
 shape a person or a model is shown — plain text, markdown, subtitles — is a
@@ -148,7 +149,37 @@ serves any derived version under the record's own id: the row's own
 **content type** and a filename carrying the right extension — `.vtt` for a
 transcript, `.txt` for its projection. A projection is served by the same
 rule as any version; the bytes never change under a key, so the answer is
-immutable and owner-scoped like every read of the record.
+immutable — and **readable by whoever may read the record**
+(`slepau/kurji/src/ends.rs::may_read`, the record door's own rule): a
+guest reads the words of a record whose owner published it, a logged-in
+member reads any record's, and "not yours" answers as "not there".
+(`?key=` itself still asks for a login — a key is an artifact's spelling,
+not a record's, so the generic door keeps its older gate; the two names
+below are the reader's road.)
+
+**The human road is two names, not a key:** `GET /kurji/{id}/transcript.vtt`
+and `GET /kurji/{id}/transcript.txt` answer with the **fullest listen the box
+holds** — the whole recording once that listen has landed **whole**, the
+automatic excerpt until then. So a reader never picks a key, and there is no
+`?full=`: a whole full listen is a superset of the excerpt (same recording,
+more of it), so nobody wants the shorter one when both stand, and asking for
+more than the box has heard is `POST /kurji/derive`'s job, not a query
+param's. **Whole, not merely on record**, because a full listen's row stands
+from the moment a person asks (`DB::request_full_listen`) and grows a span at
+a time — the door reads `VersionInfo::complete`, so a queued or half-heard
+ask never stands in for the recording while the excerpt is what was heard. A
+record nobody heard is `404` on both — never a made-up empty transcript. The
+`?key=` door stays the **generic** one, the road any derived version is
+served from.
+
+Both names answer with `Access-Control-Allow-Origin: *` on both their
+shapes, bytes and `404`: the page that asks is sandboxed
+(`chunk::ends::PAGE_CSP`), so its fetch is cross-origin and the browser
+refuses a response without the header before the gate is ever consulted.
+`*` is safe — a cross-origin request carries no cookie, so the visibility
+rule above still answers "not there" for anything private. The doors also
+**never build**: a transcript is a row the pass landed, and a record nobody
+heard is nothing rather than a queued listen.
 
 ## Once per (record, capability, box)
 
@@ -183,7 +214,7 @@ knows — no `around`, and the description is silent on ears.
 
 | piece | would touch |
 |---|---|
-| the button — a viewer that asks for the whole recording and offers the two downloads (kurji's viewer is another agent's right now; the seam is one line: `GET /kurji/{id}/artifact?key=@hear:lanli-hear-v2` and `?key=@hear-text:lanli-hear-v2`, `:full` for the whole recording) | `web/apps/kurji/` |
+| the button — a viewer that asks for the whole recording (`POST /kurji/derive` with the record's `b3`). The **two downloads are wired** (2026-10-27): the inspector's "Heard as" row carries `GET /kurji/{id}/transcript.vtt` and `.txt` beside the row's bounded head, gated on `look.heard` being non-empty — the artifact and the head land together | `web/apps/kurji/` |
 | `around=<mm:ss>` and the "no ears" sentence in `read` | `slepau/tavla/src/tools/read.rs` |
 | the `<track>` src — wiring the caption seam to the artifact | `web/apps/kurji/Player.svelte` |
 | markdown and srt projections off the same canonical | `pass::land_listen`'s sibling |

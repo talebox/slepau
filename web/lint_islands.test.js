@@ -19,7 +19,9 @@ import {
 	island_of,
 	lint_source,
 	lint_tree,
+	missing_exports,
 	strip_comments,
+	unresolved_imports,
 } from "./lint_islands.js"
 
 const only = (findings) => {
@@ -179,4 +181,58 @@ test("Link.svelte still compiles", () => {
 		[],
 		"a warning here is what a dev's watch would print"
 	)
+})
+
+/**
+ * **The bundler's graph, which no other gate sees.** `node --test` resolves
+ * nothing, and Svelte compiles a bad *path* happily, so a module that moved
+ * broke `parcel watch` while every cell stayed green — twice in one merge on
+ * 2026-10-26 (`../kurji/stage.js` from `apps/tavla/lib/`, and
+ * `../../../common/…` from `apps/tavla/MediaBand.svelte`). A path that does
+ * not land on a file is a build that fails on the human's live lane.
+ */
+test("every relative import in the bundled trees lands on a file", () => {
+	const bad = unresolved_imports()
+	assert.deepEqual(bad, [], "a moved module must not break the bundler")
+})
+
+/**
+ * **The names, not the paths.** `unresolved_imports` asks whether the target
+ * exists at all; `missing_exports` asks whether the name asked for is still
+ * one it exports. 2026-10-26: `zoom.js` deleted `ceiling`, every pixel flow
+ * kept importing it, and nothing in `node --test` — which never resolves the
+ * module graph — noticed. The fixtures are sources in memory, so a fixture
+ * *file* under apps/ cannot become a violation the tree lint must then skip.
+ */
+test("a named import the target does not export is reported, and one it does is not", () => {
+	const Target = `export const here = 1
+	export function also() {}
+	export { here as there }
+	export default 0
+`
+	const files = (uses) => ({
+		"web/apps/kurji/Target.js": Target,
+		"web/apps/kurji/Uses.js": uses,
+	})
+	assert.deepEqual(
+		missing_exports(files(`import { here, also as again, there, default as D } from "./Target.js"\n`)),
+		[],
+		"every name it asks for is exported (including a default, renamed)"
+	)
+	assert.match(
+		only(missing_exports(files(`import { here, gone } from "./Target.js"\n`))),
+		/^web\/apps\/kurji\/Uses\.js:1: "\.\/Target\.js" exports no "gone" /
+	)
+	// A blind spot is a skip, never a false error: `export * from` hides the
+	// names from a text linter, and a component is a different shape
+	assert.deepEqual(
+		missing_exports({ "web/apps/kurji/S.js": `export * from "./Elsewhere.js"\n`, "web/apps/kurji/U.js": `import { x } from "./S.js"\n` }),
+		[]
+	)
+	assert.deepEqual(missing_exports({ "web/apps/kurji/U.js": `import { x } from "./Thing.svelte"\n` }), [])
+})
+
+test("every named import in the bundled trees names something its target exports", () => {
+	const bad = missing_exports()
+	assert.deepEqual(bad, [], "a deleted export must not be a module that fails to link")
 })

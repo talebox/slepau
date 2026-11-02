@@ -1,0 +1,286 @@
+/**
+ * **The serration's bend** — a playing sound, told in the chrome's own teeth.
+ *
+ * The standing rent on the top edge is a rack (`gears.js::rack_h`). While a
+ * sound plays, that rack is **bent**: its root line follows the record's own
+ * envelope over a window of the clip, and the teeth ride the curve — the tooth
+ * itself never changes shape, it only moves. Nothing here draws:
+ * `@comps/Serration.svelte` paints what this file computes, the same split the
+ * rest of the chrome keeps (`chrome.js` ↔ `Chrome.svelte`, `gears.js` ↔
+ * `Gears.svelte`) — because this is arithmetic a person tuning the look has to
+ * be able to read, and a cell test has to be able to pin.
+ *
+ * **Why a bend and not a swell.** The edge used to deepen uniformly under an
+ * anisotropic `scaleY` plus a travelling crest of ink. The scale smeared the
+ * stroke — a line that is supposed to be 0.25 module units everywhere was not —
+ * and two paths under a mask was a lot of machinery for "a sound is playing".
+ * A bend spends the one dimension the band has, says *which part of the sound*
+ * as well as *how loud* (the shape is the record's, not a generic pulse), and
+ * costs one `d` write a frame.
+ *
+ * **The channels it may not take.** Motion is sync and colour is safety
+ * (`docs/ui/chrome.md`), so a playing sound may not borrow a hue — an amber top
+ * edge means trouble and would go on meaning it. The bend is in the tone the
+ * edge already wears, and it only ever dips **down** (`dy ≥ 0`): the root may
+ * never rise above the frame's top edge, because that is the box the whole page
+ * hangs from.
+ *
+ * The knobs below are the shipped values; `/play/gears` is where they were
+ * turned (`docs/ui/plan.md` — `/play` is the gate these settle in), and the room
+ * passes its own copy of this object so a number tried there is a number that
+ * lands here verbatim.
+ */
+import { index_at } from "./peaks.js";
+import { ADD, DED, P, rack_h } from "./gears.js";
+
+/** the band the teeth live in: root line on the top edge, tips a tooth below */
+export const BAND = DED + ADD;
+
+/**
+ * The shipped bend. Lengths are expressed so the same numbers hold on a phone
+ * and on a wide screen: `amp` and `taper` as fractions of the edge's own
+ * geometry, `window` in seconds of the clip, and the smoothing **in teeth** —
+ * never in pixels or seconds, which is the one decision that keeps the bend the
+ * same shape at every width and pitch.
+ */
+export const SWELL = {
+	/** seconds of the clip mapped across the edge. A window, not a duration:
+	 *  nothing animates over it, it is how much of the record the edge shows */
+	window: 10,
+	/** where the play head sits across the edge, as a fraction from the left —
+	 *  a little in, so the edge leans on what is *coming*, not what has gone */
+	lead: 0.05,
+	/** how far the root may dip at full level, as a fraction of the band. 0.35
+	 *  is ±3px on the ~9px hairline: a bend you can see, never a bar */
+	amp: 0.35,
+	/** the smoothing width, **in teeth** (one sample per tooth, so a width of 9
+	 *  is ~10 lumps across any edge, whatever its width or pitch). In seconds or
+	 *  pixels this number would mean a different shape on every screen */
+	smooth_teeth: 9,
+	/** the fraction of each end the bend tapers to nothing over, so the gear
+	 *  parked in a corner keeps its exact mesh (the resting rack, exactly) */
+	taper: 0.08,
+	/** how the level becomes depth: `linear`, `soft` (a square-root lift, so a
+	 *  quiet passage still moves) or `square` (only the loud peaks move) */
+	curve: "soft",
+	/** s to rise, and to fall — a meter's own manners. The fall is slower: a
+	 *  bend that drops like a stone is the glitch this exists to avoid */
+	attack: 0.07,
+	release: 0.2,
+	/** s to settle back to the resting straight rack when the sound stops */
+	settle: 0.45,
+};
+
+/** The curves `curve` may name, as maths — a string in a knob is not a shape. */
+export const CURVES = {
+	linear: (v) => v,
+	soft: (v) => Math.sqrt(Math.max(0, v)),
+	square: (v) => v * v,
+};
+
+/** …and through a named curve. An unknown name is `linear` — a typo in a knob
+ *  must not be a blank top edge. */
+export function shaped(level, curve = SWELL.curve) {
+	const v = Math.max(0, Math.min(1, Number(level) || 0));
+	return (CURVES[curve] ?? CURVES.linear)(v);
+}
+
+/**
+ * One frame of the meter: `now` eased toward `want`, at `attack`/`release`
+ * seconds. `dt` is the frame's own seconds, so a dropped frame or a 30Hz screen
+ * moves the same distance in time (the loop may not assume 60).
+ *
+ * It is a one-pole filter, not a timer: it never overshoots and it never has an
+ * epoch, so a pause and a resume land on the same picture as one long play. It
+ * eases the bend's *depth* — the curve's shape is the record's and is redrawn
+ * every frame — which is what makes the edge rise and fall like a meter and
+ * settle back flat when the sound stops.
+ */
+export function follow(now, want, dt, attack = SWELL.attack, release = SWELL.release) {
+	const t = want > now ? attack : release;
+	if (!(t > 0)) return want;
+	const k = 1 - Math.exp(-Math.max(0, Number(dt) || 0) / t);
+	return now + (want - now) * k;
+}
+
+/**
+ * A record's bytes as **a level at any time** — the one thing this file needs
+ * from `@stores/peaks`, so the same code reads a real recording and the room's
+ * synthetic one. `null` when there is nothing measured: a sound nobody has
+ * counted is not a sound at level zero, and the caller draws the resting rack
+ * rather than a straight line pretending to be a quiet one.
+ */
+export function reader(peaks, secs) {
+	const n = peaks?.length ?? 0;
+	if (!n || !(Number(secs) > 0)) return null;
+	return (t) => (peaks[index_at(t, secs, n)] ?? 0) / 255;
+}
+
+/** How many teeth the edge holds — the unit the smoothing width is stated in,
+ *  and the number of samples the envelope is read at (one per tooth). */
+export const teeth_on_edge = (span) => Math.max(1, Math.round((Number(span) || 0) / P));
+
+/**
+ * The window, sampled **where the teeth are**: one level per tooth across the
+ * edge, from `from` (the clip's seconds) at one tooth per `secs_per_tooth`.
+ * `secs_per_tooth = window / teeth_on_edge`, which is what turns the smoothing
+ * width from a fraction of the edge into a number of teeth.
+ */
+export function tooth_levels(read, from, secs_per_tooth, teeth) {
+	const n = Math.max(1, Math.round(Number(teeth) || 0));
+	const step = Number(secs_per_tooth) || 0;
+	const out = new Array(n + 1);
+	for (let i = 0; i <= n; i++) {
+		const v = read ? read((Number(from) || 0) + i * step) : 0;
+		out[i] = Math.max(0, Math.min(1, Number(v) || 0));
+	}
+	return out;
+}
+
+/**
+ * …and smoothed, with the width **in teeth**. One sample per tooth, so a width
+ * of `w` is a tent `w` samples wide: on a 400px edge and a 1400px one that is
+ * the same *number of teeth*, and therefore the same number of lumps — measured
+ * across the record's own window, not across the screen.
+ *
+ * A tent, not a box: two box passes in one, and it leaves no square shoulders
+ * where a lump meets flat. The ends are clamped, not wrapped — an edge has two
+ * ends, and the taper puts the bend at zero there anyway.
+ */
+export function smoothed(levels, width = SWELL.smooth_teeth) {
+	const n = levels?.length ?? 0;
+	if (n < 3) return Array.from(levels ?? []);
+	const r = Math.max(0, Number(width) || 0) / 2;
+	if (r < 0.5) return Array.from(levels);
+	const hi = Math.ceil(r);
+	const out = new Array(n);
+	for (let i = 0; i < n; i++) {
+		let sum = 0;
+		let wsum = 0;
+		for (let k = -hi; k <= hi; k++) {
+			const w = 1 - Math.abs(k) / (r + 1);
+			const j = i + k;
+			if (w <= 0 || j < 0 || j >= n) continue;
+			sum += levels[j] * w;
+			wsum += w;
+		}
+		out[i] = wsum ? sum / wsum : 0;
+	}
+	return out;
+}
+
+/** The window's loudest tooth — the depth the meter eases toward. */
+export const peak_of = (levels) =>
+	(levels ?? []).reduce((m, v) => (v > m ? v : m), 0);
+
+/**
+ * …and the shape *alone*: the levels over their own peak, so the depth (a meter,
+ * eased in time) and the shape (the record, redrawn every frame) can be held
+ * apart and put back together exactly. Every curve here is a power law, so
+ * `shaped(u) · shaped(m) = shaped(u·m)` — at rest of the meter the picture is
+ * the record's own, and a bend on the way up is the same picture shallower.
+ * A silent window normalizes to zeroes: silence is flat, not undefined.
+ */
+export function normalized(levels) {
+	const n = levels?.length ?? 0;
+	const p = peak_of(levels);
+	const out = new Array(n);
+	for (let i = 0; i < n; i++) out[i] = p > 0 ? levels[i] / p : 0;
+	return out;
+}
+
+/**
+ * The taper, `0→1→0` across the edge and smooth (a kink at the taper's shoulder
+ * would read as a second, hard tooth). It is **exactly 0** at both ends, which
+ * is the whole point: the gear parked in a corner meshes the rack it has always
+ * meshed, so no gear code has to know that the edge bends at all.
+ *
+ * `taper` is the fraction of the edge each side; `0` is no taper (the room's
+ * other end of the knob, where the corner gear rides the bend and grinds).
+ */
+export function taper_at(u, taper = SWELL.taper) {
+	const t = Math.max(0, Math.min(0.5, Number(taper) || 0));
+	const x = Number(u) || 0;
+	if (!(t > 0)) return x >= 0 && x <= 1 ? 1 : 0;
+	const f = Math.max(0, Math.min(1, Math.min(x, 1 - x) / t));
+	return f * f * (3 - 2 * f);
+}
+
+/**
+ * **The bend at a point of the edge**, as a fraction of the band's height
+ * (`BAND * this` is module units). `s` is the tooth's own x, so a point's depth
+ * is a function of where it is, not of which tooth it belongs to — which is what
+ * makes the tips ride the root instead of the teeth staying square.
+ *
+ * `levels` are one level per tooth (`tooth_levels`), `span` the edge's length in
+ * module units, and `lvl` the meter's eased depth, `0..1`. Feed it `normalized`
+ * levels and a `lvl` in the shaped curve's own units (see `normalized`: the two
+ * recombine to exactly the record's own depth). Never negative: the root dips,
+ * it never rises out of the frame.
+ */
+export function bend_at(s, span, levels, K = SWELL, lvl = 1) {
+	const w = Number(span) || 0;
+	const n = levels?.length ?? 0;
+	if (!(w > 0) || n < 2) return 0;
+	const u = Math.max(0, Math.min(1, (Number(s) || 0) / w));
+	const i = u * (n - 1);
+	const j = Math.floor(i);
+	const a = levels[j] ?? 0;
+	const b = levels[Math.min(n - 1, j + 1)] ?? a;
+	const level = a + (b - a) * (i - j);
+	const amp = Math.max(0, Number(K.amp) || 0);
+	const g = Math.max(0, Math.min(1, Number(lvl) || 0));
+	return amp * taper_at(u, K.taper) * shaped(level, K.curve) * g;
+}
+
+/** …and as `rack_path` takes it: `(s) => dy`, module units, positive down. */
+export const bend_of = (span, levels, K = SWELL, lvl = 1) => (s) =>
+	bend_at(s, span, levels, K, lvl) * BAND;
+
+/**
+ * The serration's whole path for this frame — `rack_h` with the bend baked into
+ * the `d`, so the teeth's travel (`--slide`) carries the bend with them and the
+ * frame costs one string and one write. With no levels it is the straight rack,
+ * passed as no bend at all: the resting hairline is byte for byte the one every
+ * door has always drawn.
+ */
+export const bent_rack = (span, levels, K = SWELL, lvl = 1) =>
+	rack_h(DED, 1, 0, 0, Number(span) || 0, levels ? bend_of(span, levels, K, lvl) : null);
+
+/**
+ * **What a frame costs**, over a rolling window — the room prints these numbers
+ * instead of claiming the edge is cheap (docs/ui/chrome.md, "The playground").
+ * A rebuild plus one `setAttribute`: 90–105 teeth, a ~6KB string.
+ */
+export function frame_clock(size = 120) {
+	const ring = new Float64Array(Math.max(1, Math.round(Number(size) || 120)));
+	let n = 0;
+	let at = 0;
+	return {
+		size: ring.length,
+		get n() {
+			return n;
+		},
+		push(ms) {
+			ring[at] = Math.max(0, Number(ms) || 0);
+			at = (at + 1) % ring.length;
+			if (n < ring.length) n++;
+		},
+		get mean() {
+			if (!n) return 0;
+			let s = 0;
+			for (let i = 0; i < n; i++) s += ring[i];
+			return s / n;
+		},
+		/** the worst frame *still in the window* — a spike leaves after `size` */
+		get max() {
+			let m = 0;
+			for (let i = 0; i < n; i++) if (ring[i] > m) m = ring[i];
+			return m;
+		},
+		clear() {
+			n = 0;
+			at = 0;
+		},
+	};
+}

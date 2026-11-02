@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import {
 	DOUBLE_MS,
 	FIT,
@@ -279,4 +280,40 @@ test("the numbers a finger's own gesture is judged by", () => {
 	assert.ok(KEY_STEP > 1)
 	assert.ok(PAN_STEP > 0)
 	assert.deepEqual(FIT, { scale: 1, x: 0, y: 0 })
+})
+
+// `Details.svelte` is read as text, like `lint_islands.test.js` reads
+// `Link.svelte`: a component cannot be imported here, but the one thing this
+// rule is about — that both gestures stand down on the *same* set of controls
+// — is a fact about the source.
+const details = readFileSync(new URL("./Details.svelte", import.meta.url), "utf8")
+const body_of = (from, to) =>
+	details.slice(details.indexOf(`function ${from}(`), details.indexOf(`function ${to}(`))
+
+/**
+ * **One arbiter for "this press belongs to a control".** The pointers road
+ * refused `button, a, input, select, textarea, video, audio` and the
+ * swipe-to-walk road only `video, audio, button`, so a sideways drag on a
+ * video's scrub (`[role="slider"]`) or on the volume field both scrubbed and
+ * walked to the next record. One constant, read by both, is the fix — and the
+ * second list drifting back in is what this cell stops.
+ */
+test("one arbiter: both gestures stand down on the same controls", () => {
+	const decls = [...details.matchAll(/const CONTROL = (["'])(.*)\1/g)]
+	assert.equal(decls.length, 1, "one selector, spelled once")
+	const parts = decls[0][2].split(",").map((s) => s.trim())
+	for (const part of ["button", "a", "input", "select", "textarea", "video", "audio", '[role="slider"]'])
+		assert.ok(parts.includes(part), `CONTROL covers ${part}`)
+
+	for (const [what, from, to] of [
+		["the pointers road", "on_pointer_down", "on_pointer_move"],
+		["the swipe-to-walk road", "on_touch_start", "on_touch_end"],
+	]) {
+		const body = body_of(from, to)
+		assert.match(body, /closest\?\.\(CONTROL\)/, `${what} reads CONTROL`)
+		assert.ok(
+			!/closest\?\.\(\s*["']/.test(body),
+			`${what} still carries a selector list of its own`
+		)
+	}
 })

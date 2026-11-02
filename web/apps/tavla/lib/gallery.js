@@ -32,7 +32,7 @@ export function load_stage() {
 	const already = get(stage_component$)
 	if (already) return Promise.resolve(already)
 	if (!loading)
-		loading = import("../kurji/stage.js")
+		loading = import("../../kurji/stage.js")
 			.then((m) => {
 				stage_component$.set(m.Stage)
 				return m.Stage

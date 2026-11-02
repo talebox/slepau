@@ -35,6 +35,7 @@ gone). Text that may be any length is a Clamped, never a wall.
 	import { user_claims } from "@stores/user"
 	import notifications from "@stores/notifications"
 	import Clamped from "./Clamped.svelte"
+	import Download from "@comps/Download.svelte"
 	import { actions, make_query, snap$ } from "./store"
 	import { at } from "./base"
 	import { spot_path, spot_label } from "./refs"
@@ -49,6 +50,7 @@ gone). Text that may be any length is a Clamped, never a wall.
 		heard_excerpt,
 		heard_rows,
 		HEARD_EXCERPT,
+		transcript_urls,
 		when_of,
 		when_in,
 		without,
@@ -76,6 +78,8 @@ gone). Text that may be any length is a Clamped, never a wall.
 	$: spots = item.spots ?? []
 	$: used_by = item.used_by
 	$: ready = media?.id === id
+	// The whole transcript's two downloads — the row only ever holds the head
+	$: transcripts = transcript_urls(media?.id)
 	const me = user_claims.user
 	// The name, the first field and the one always open. The input isn't
 	// bound: while you type, it is the truth — the debounced patch's own
@@ -401,7 +405,12 @@ gone). Text that may be any length is a Clamped, never a wall.
 				<dd><Clamped text={reads} lines={4} /></dd>
 			{/if}
 			{#if look?.heard}
-				<!-- The first minute's words: an excerpt, and all of it on request -->
+				<!-- The row keeps only the **head** — `hear::TEXT_MAX` = 1500 chars,
+				     two spoken minutes of a long video — while the artifact beside it
+				     carries every word. A non-empty head is therefore the honest test
+				     that a listen happened: the artifact and the head land together
+				     (`pass::land_listen`), so no head, no words to offer. The two
+				     downloads are the whole thing; this row is the head of it. -->
 				<dt>Heard as</dt>
 				<dd class="heard">
 					{#if heard_open}
@@ -409,10 +418,37 @@ gone). Text that may be any length is a Clamped, never a wall.
 					{:else}
 						<i>“{heard_excerpt(look.heard)}”</i>
 					{/if}
-					{#if look.heard.length > HEARD_EXCERPT}
-						<button class="quiet act" on:click={() => (heard_open = !heard_open)}
-							>{heard_open ? "less" : "all of it"}</button
-						>
+					<div class="acts">
+						{#if look.heard.length > HEARD_EXCERPT}
+							<button class="quiet act" on:click={() => (heard_open = !heard_open)}
+								>{heard_open ? "less" : "more of it"}</button
+							>
+						{/if}
+					</div>
+					<!-- The whole transcript, one strip with both saves in it: a save is a
+					     control, and the pair stands apart from the row of words above so
+					     neither is read as another way to open the head they are the rest
+					     of. One box, two sides, one hairline between them — two boxes side
+					     by side would be two buttons that look like a mistake.
+					     (Real links, not a `window.open`: a save-as, a right-click and a
+					     new tab are the browser's, and the doors answer with the record's
+					     own name, so the file lands spelled.) -->
+					<div class="gets">
+						<Download
+							boxed={false}
+							href={transcripts.vtt}
+							label="vtt"
+							title="The whole transcript, cues and all"
+						/>
+						<Download
+							boxed={false}
+							href={transcripts.txt}
+							label="txt"
+							title="The whole transcript, as plain words"
+						/>
+					</div>
+					{#if heard_open}
+						<small class="hint">That is the head the record keeps — the downloads carry the rest.</small>
 					{/if}
 				</dd>
 			{/if}
@@ -772,6 +808,26 @@ gone). Text that may be any length is a Clamped, never a wall.
 		border-radius: 999px;
 		color: var(--text-muted);
 		white-space: nowrap;
+	}
+	/* The two transcript saves: **one** strip with both in it (`@comps/Download`
+	   bare, one hairline between), in the quiet register — a save is a control
+	   here, not a word that happens to be a link. */
+	.gets {
+		display: flex;
+		align-items: stretch;
+		width: 100%;
+		box-sizing: border-box;
+		margin-top: 0.45em;
+		border: 1px solid currentColor;
+		border-radius: 6px;
+		color: var(--text-muted);
+		font-size: 0.88em;
+	}
+	.gets :global(a + a) {
+		border-left: 1px solid currentColor;
+	}
+	.gets:hover {
+		color: var(--text-main);
 	}
 	.heard textarea {
 		display: block;

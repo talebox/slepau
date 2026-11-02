@@ -476,6 +476,14 @@ fn page_of(
 /// one way to warm a page and it is the one with no write lock in it.
 pub(crate) fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
 	let mut queue: Vec<VersionReference> = Vec::new();
+	// The recordings a **waveform** is owed for: a derived artifact, not a
+	// conversion, so it cannot ride `INITIAL_VERSIONS` (a derived key never
+	// parses as a media version — `VersionString`'s own note). It is marked
+	// here, where the audio's poster rung is queued, so a drop's own demand
+	// signal is what asks for it and the drawing never waits for someone to
+	// open the stage (`DB::request_peaks`, `derive::peaks`).
+	let peaks_key = crate::derive::pass::peaks_key();
+	let mut peaks: Vec<MediaId> = Vec::new();
 	{
 		let db = db.rlock();
 		for id in ids {
@@ -484,6 +492,9 @@ pub(crate) fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
 			// own read guard scoped to that decision.
 			let wanted: Vec<_> = {
 				let m = media.rlock();
+				if m.is_audio() {
+					peaks.push(*id);
+				}
 				INITIAL_VERSIONS
 					.iter()
 					.filter(|(criteria, _)| criteria.matches(&m))
@@ -510,10 +521,15 @@ pub(crate) fn prewarm_page(db: &LockedAtomic<DB>, ids: &[MediaId]) {
 			}
 		}
 	}
-	if queue.is_empty() {
+	if queue.is_empty() && peaks.is_empty() {
 		return;
 	}
 	let mut db = db.wlock();
+	for id in peaks {
+		// Idempotent: a recording already drawn (or already owed) is left
+		// alone, so a warm page costs one lookup per audio record
+		db.request_peaks(id, &peaks_key);
+	}
 	for _ref in queue {
 		// Priority `0`: nobody is waiting on any of these. A page of a
 		// hundred records queued at the viewer-is-waiting priority would sit

@@ -39,6 +39,18 @@ pub(crate) struct FullListen {
 	pub done: u32,
 }
 
+/// One recording a waveform is owed for, as the media store knows it: where
+/// its own bytes are, and the duration the probe measured — the number the
+/// fold's bucket edges are cut from ([`DB::peaks_owed`]).
+///
+/// `secs` is `None` for a record no probe has measured; the pass leaves that
+/// one owed rather than drawing against an invented length.
+pub(crate) struct PeaksOwed {
+	pub id: MediaId,
+	pub path: PathBuf,
+	pub secs: Option<f32>,
+}
+
 /// What a door says when the write it already decided on didn't reach the
 /// disk (the hardening plan's R7).
 ///
@@ -1875,6 +1887,51 @@ impl DB {
 		out
 	}
 
+	/// **A waveform's numbers are owed for this recording**, and the durable
+	/// mark is the version row itself: the artifact is not written yet, so the
+	/// row carries no bytes ([`DB::record_derived`] with `size = 0`). The same
+	/// road a person's whole-listen ask takes
+	/// ([`DB::request_full_listen`]); the pass draws every row that still has
+	/// none ([`DB::peaks_owed`]).
+	///
+	/// **Idempotent**: a row already standing — owed or drawn — is left alone,
+	/// so a page's pre-warm, a door's ask and a client's re-ask cost one
+	/// insert between them. Answers whether *this* ask is the one that queued
+	/// it, which is when a door owes the loop a nudge.
+	pub(crate) fn request_peaks(&self, id: MediaId, key: &VersionString) -> bool {
+		if self.get(id).is_none() || self.version_meta(id, key).is_some() {
+			return false;
+		}
+		self.record_derived(id, key.clone(), 0, "application/json");
+		true
+	}
+
+	/// **The recordings a waveform is owed for**: a row under `key` whose
+	/// artifact has no bytes yet — or whose file went missing under a row that
+	/// claims some — with the record's own bytes and the probed duration.
+	///
+	/// Walked the whole-listen queue's own way ([`DB::for_each_record`]), so
+	/// the cost is the corpus' row count and one stat apiece; only the owed
+	/// ones are ever decoded.
+	pub(crate) fn peaks_owed(&self, key: &VersionString) -> Vec<PeaksOwed> {
+		let mut out = Vec::new();
+		let _ = self.for_each_record(|media| {
+			let Some(row) = media.versions.get(key) else {
+				return;
+			};
+			let path = VersionReference::from((media.id, key.clone())).path_out();
+			if row.meta.size > 0 && path.is_file() {
+				return;
+			}
+			out.push(PeaksOwed {
+				id: media.id,
+				path: media.original_path(),
+				secs: media.meta.probe.as_ref().and_then(|p| p.duration),
+			});
+		});
+		out
+	}
+
 	/// One version's own metadata — the mime a serving door answers with,
 	/// and what the planner's resolve would hand back. `None` for a key the
 	/// record doesn't carry.
@@ -1886,6 +1943,21 @@ impl DB {
 		let media = self.get(id)?;
 		let media = media.rlock();
 		media.versions.get(key).map(|row| row.meta.clone())
+	}
+
+	/// The row's own **span-wise progress** ([`VersionInfo::complete`]) — the
+	/// one thing [`Self::version_meta`] can't say, and the thing a serving
+	/// door needs before it hands a long listen over as the whole recording:
+	/// `request_full_listen` writes the row the moment a person asks, so the
+	/// row is not the words. `None` for a key the record doesn't carry.
+	pub(crate) fn version_complete(
+		&self,
+		id: MediaId,
+		key: &VersionString,
+	) -> Option<bool> {
+		let media = self.get(id)?;
+		let media = media.rlock();
+		media.versions.get(key).map(|row| row.complete)
 	}
 
 	/// The running conversion-byte total, moved by `added - freed`.

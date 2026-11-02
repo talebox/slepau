@@ -12,7 +12,13 @@
  * So this file owns exactly one detached `<video>` — `playsInline`, because a
  * phone must not take it into its own player — and a single state:
  *
- *     {src, kind, title, href, playing, position, duration, waiting, error}
+ *     {id, src, kind, title, href, playing, position, duration, waiting, error}
+ *
+ * `id` is the **record** (`@utils/record::record_id`) and `src` is only which
+ * spelling of it was asked for: one record has several (a note's rendition, a
+ * viewer's own query, the bare route), and every view that decides "is this
+ * mine?" compares the id. Two spellings of one record are one item — the
+ * element keeps the body and the clock it already has.
  *
  * A `<video>` plays an audio-only body perfectly well, so **one element serves
  * both kinds** and only the chrome differs (`@comps/Player.svelte` for the
@@ -26,13 +32,21 @@
  * the room pauses this store when its own audition starts (`apps/play/Audio`).
  *
  * The OS half is `navigator.mediaSession`: metadata, a throttled position, and
- * the five transport actions. The in-app half is the machine's corner
- * (`@comps/Machine.svelte`), which paints this state and calls back.
+ * the five transport actions. The in-app half is **the pill**
+ * (`@comps/SoundPill`) wherever a sound is drawn — a chat's strip, and the
+ * shell's launcher under the identity card (`Shell.svelte`) — plus the
+ * serration's swell along the top edge (`@comps/Serration`), which is how every
+ * door says a sound is playing (`docs/ui/chrome.md`, "The sound, once").
  *
  * The API is small on purpose:
  *
- *     play(item)   replace whatever played, and start this — `{src, kind,
- *                  title, href?, poster?, artist?, artwork?, preload?}`
+ *     play(item)   replace whatever played, and start this — `{src, id?, kind,
+ *                  title, href?, poster?, artist?, artwork?, preload?}`. `id`
+ *                  is the record when the caller has it; absent, it is read off
+ *                  the src. A new item **unmutes**: mute is this device's word
+ *                  about the thing held, never a trap a later sound falls into
+ *                  silently (nothing in the shell draws a mute control except
+ *                  kurji's video chrome).
  *     toggle()     play/pause the current item
  *     pause()
  *     seek(seconds)  absolute, clamped to the item when its length is known
@@ -42,9 +56,15 @@
  *     set_volume(v) / toggle_mute()
  */
 import { get, writable } from "svelte/store";
+import { record_id } from "../utils/record.js";
 
-/** Nothing playing. `src` is the identity of the item: a new `src` is a new item. */
+/** Nothing playing. `id` — the *record*, when the src names one — is the
+ *  identity of the item: one record has several URL spellings (a bare route, a
+ *  rendition's query, an absolute URL), and a view asking "is this mine?" has
+ *  to compare the record, never the string. `src` is only which *bytes* were
+ *  asked for. */
 export const EMPTY = {
+	id: "",
 	src: "",
 	kind: "",
 	title: "",
@@ -62,14 +82,41 @@ export const EMPTY = {
 export const sound = writable(EMPTY);
 
 /**
- * Lengths this device has measured, by `src` — a strip wants its `0:12`
- * before anyone presses it, and one element can only hold one body at a time.
- * A measurement is not playback: it is the element's metadata and nothing
- * else (`preload="metadata"`). It is never household state.
+ * Lengths this device has measured, by **record** (`record_id(src)`, or the
+ * `src` itself for a body nothing can name: a `blob:`, a stream) — a strip
+ * wants its `0:12` before anyone presses it, and one element can only hold one
+ * body at a time. Keyed by record and not by URL so a strip does not re-measure
+ * the same bytes under a spelling another view happened to use. A measurement
+ * is not playback: it is the element's metadata and nothing else
+ * (`preload="metadata"`). It is never household state.
  */
 export const measured = writable({});
 
+/** The key a body's length is remembered under — the record when the src names
+ *  one, the whole src when it does not. */
+const key_of = (src) => record_id(src) || String(src ?? "");
+
 let el = null;
+/**
+ * **Where the one element lives when no view holds it.** A media element that
+ * is *out of the document* is **paused by the browser** at the next stable
+ * state (HTML, the media element's own removal step) — so handing it back to
+ * nobody, which is what a view's unmount does, used to silence the sound the
+ * whole store exists to keep. The roost is a hidden box that stays in the
+ * document for exactly that reason: `adopt()` moves the element into a view,
+ * and `release()` moves it back here instead of letting it go.
+ */
+let roost_el = null;
+function roost() {
+	if (roost_el) return roost_el;
+	roost_el = document.createElement("div");
+	roost_el.setAttribute("data-sound-roost", "");
+	roost_el.setAttribute("aria-hidden", "true");
+	roost_el.style.cssText =
+		"position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none";
+	(document.body ?? document.documentElement)?.appendChild(roost_el);
+	return roost_el;
+}
 /** what the element was last pointed at — not necessarily the current item */
 let load_src = "";
 /** a measure overtaken by a play/stop throws its late answer away */
@@ -91,6 +138,15 @@ function refuse(code, message) {
 	set({ error: { status: 0, code, message } });
 }
 
+/** **The element's own refusal, in the element's own words** — one spelling, for
+ *  the `error` event and for a `play()` that rejected because of it. An element
+ *  that carries an `error` has a load failure (a `404` body, a codec this
+ *  browser lacks, a truncated file), and calling that an *autoplay* refusal
+ *  invents a cause: the browser's play policy is about a gesture, not bytes. */
+function refuse_element(e) {
+	refuse("media", `${load_src} — ${e.error?.message || "the element would not play it"}`);
+}
+
 /** The element, born on first use. Detached: a view adopts it when it has a
  *  picture to show, and audio plays from nowhere just as well. */
 function element() {
@@ -102,6 +158,9 @@ function element() {
 	el.preload = "metadata";
 	el.className = "sound";
 	el.setAttribute("data-sound", "");
+	// In the document from the first breath, and back here whenever a view lets
+	// go (`roost`): an element nobody holds must still *be* somewhere.
+	roost().appendChild(el);
 
 	el.addEventListener("play", () => set({ playing: true, waiting: false }));
 	el.addEventListener("pause", () =>
@@ -130,7 +189,7 @@ function element() {
 	el.addEventListener("error", () => {
 		// Clearing the src is the store's own doing, not a refusal.
 		if (!get(sound).src || !el.error) return;
-		refuse("media", `${load_src} — ${el.error.message || "the element would not play it"}`);
+		refuse_element(el);
 	});
 
 	session_wire();
@@ -141,7 +200,8 @@ function element() {
  *  says nothing new). */
 function remember(src, length) {
 	if (!src || !finite(length)) return;
-	measured.update((m) => (m[src] === length ? m : { ...m, [src]: length }));
+	const key = key_of(src);
+	measured.update((m) => (m[key] === length ? m : { ...m, [key]: length }));
 }
 
 // ── the OS's half ──────────────────────────────────────────────────────
@@ -206,10 +266,59 @@ function session_position() {
 }
 
 // ── playback ──────────────────────────────────────────────────────────
+/**
+ * **Ask a body from the top** — the one spelling of it, and the reason it is a
+ * function: re-assigning a `src` the element already holds is not a re-ask
+ * browsers agree on, and an element that carries an `error` has given up on
+ * that URL altogether. `load()` is the element's own way of starting resource
+ * selection over, so a retry is that — not a second `play()` offered a src that
+ * already failed.
+ */
+function re_ask(src, item) {
+	const e = element();
+	const same = load_src === src;
+	load_src = src;
+	// the old refusal was about the old ask; the new one will say its own word
+	set({ error: null });
+	if (item) {
+		e.preload = item.preload;
+		e.poster = item.poster || "";
+	}
+	if (same) {
+		try {
+			e.load();
+		} catch {
+			/* nothing loaded to unload */
+		}
+	} else {
+		e.src = src;
+	}
+	return e;
+}
+
+/** **Ask the held body again** — a tile's retry, for the kinds whose bytes are
+ *  this one element (`apps/kurji/Media.svelte`). A view calling it is saying
+ *  "the same item, fetched again": the item is not replaced, so the clock and
+ *  the title stay, and the refusal goes with the ask that produced it. */
+export function reload() {
+	const s = get(sound);
+	if (!el || !s.src) return;
+	re_ask(s.src);
+}
+
 /** Replace whatever was playing and start this item. **One sound at a time
- *  is structural**: `play()` is the only door, and it owns the one element. */
+ *  is structural**: `play()` is the only door, and it owns the one element.
+ *
+ *  **The identity is the record, not the URL.** `id` is the caller's own answer
+ *  when it has one, or `record_id(src)`'s — and when it is the record already
+ *  held, this is the *same item*, whichever spelling the caller has: the
+ *  element keeps the body it loaded and its clock, and no `src` is written
+ *  (that would restart it from zero, and replace the rendition a note started
+ *  with the bare route a viewer asks for). The URL only matters for the first
+ *  load of a record. */
 export async function play(item = {}) {
 	if (!item.src) return;
+	const id = item.id || record_id(item.src) || "";
 	const next = {
 		kind: item.kind || "audio",
 		title: item.title || "",
@@ -223,31 +332,62 @@ export async function play(item = {}) {
 	const e = element();
 	gen += 1;
 	const current = get(sound);
-	const same = current.src === item.src;
-	if (!same || load_src !== item.src || current.error) {
-		load_src = item.src;
-		e.preload = next.preload;
-		e.poster = next.poster || "";
-		e.src = item.src;
+	// A body nothing can name (`blob:`, a live stream) is still an item by its
+	// src; anything a record names is that record, however it is spelled.
+	const same = id ? current.id === id : current.src === item.src;
+	if (!same) {
+		// A new record: the element is pointed at this caller's spelling.
+		re_ask(item.src, next);
+		// **A new item plays out loud.** Mute is a device preference about the
+		// thing held, never a trap: a session muted on one video used to silence
+		// every later voice note, and neither the strip nor the pill draws a mute
+		// to undo it with. The transport still honours a mute (`toggle`/`resume`);
+		// a *new* thing starts clean, and the state is told what the element did.
+		e.muted = false;
+		// Unmuting into a silent slider would be the same bug from the other side.
+		if (e.volume === 0) e.volume = get(sound).volume || 0.6;
 		sound.set({
 			...EMPTY,
 			...next,
+			id,
 			src: item.src,
-			duration: get(measured)[item.src] ?? 0,
+			duration: get(measured)[id || key_of(item.src)] ?? 0,
+			volume: e.volume,
+			muted: false,
 		});
 	} else {
-		// the same body again: keep the clock where the hand left it
-		set({ ...next, error: null });
+		// **The same record again: adopt the clock, never re-point.** The element
+		// already holds a body for this record — whichever spelling started it —
+		// so the bytes, the rendition, `currentTime` and the refusal's absence all
+		// stay; only the presentation (a viewer's title, its record link) is
+		// refreshed. `kind` stays the loaded body's: it says which face the chrome
+		// must draw, and the bytes did not change.
+		//
+		// A body this element already refused is *not* "the same body again": it
+		// gave up on that URL, so the ask starts over (`re_ask` — `load()`, never a
+		// re-point). Without that, `play()` is offered a src the element will
+		// reject, and the refusal below would blame the browser's play policy for
+		// a decode or an HTTP failure.
+		if (current.error) re_ask(load_src || current.src, next);
+		set({ ...next, kind: current.kind, src: current.src, id, error: null });
 	}
 	session_metadata({ ...next, position: undefined });
 	try {
 		await e.play();
 	} catch (err) {
-		refuse(
-			"autoplay",
-			`${err?.name ?? "the browser"} would not start playback — ${err?.message ?? "no reason given"}`,
-		);
+		refuse_play(e, err);
 	}
+}
+
+/** **Why a `play()` did not start** — the element's own error when it has one
+ *  (a decode or an HTTP failure is about the body, not about a gesture), and
+ *  the browser's play policy only when it does not. */
+function refuse_play(e, err) {
+	if (e.error) return refuse_element(e);
+	refuse(
+		"autoplay",
+		`${err?.name ?? "the browser"} would not start playback — ${err?.message ?? "no reason given"}`,
+	);
 }
 
 /** Play/pause the current item — the transport's one tap. */
@@ -256,17 +396,19 @@ export function toggle() {
 	else resume();
 }
 
-/** Start what is already loaded (the current item). */
+/** Start what is already loaded (the current item) — and **pressing play again
+ *  is asking again**: an element that carries an `error` would reject at once,
+ *  so the body is re-pointed first (`re_ask`) and the refusal it gave is not
+ *  reported as a gesture the browser declined. */
 export async function resume() {
-	if (!get(sound).src) return;
+	const s = get(sound);
+	if (!s.src) return;
 	const e = element();
+	if (e.error) re_ask(s.src);
 	try {
 		await e.play();
 	} catch (err) {
-		refuse(
-			"autoplay",
-			`${err?.name ?? "the browser"} would not start playback — ${err?.message ?? "no reason given"}`,
-		);
+		refuse_play(e, err);
 	}
 }
 
@@ -330,10 +472,12 @@ export function adopt(node) {
 	return e;
 }
 
-/** Take the element out of a view's box without touching the sound. */
+/** Take the element out of a view's box without touching the sound: it goes
+ *  back to `roost()`, never out of the document — a detached playing element
+ *  is a paused one. */
 export function release(node) {
 	if (!el) return;
-	if (node && el.parentNode === node) node.removeChild(el);
+	if (node && el.parentNode === node) roost().appendChild(el);
 }
 
 /** Volume is a device preference and rides the one element across items. */
@@ -347,7 +491,8 @@ export function set_volume(v) {
 export function toggle_mute() {
 	const e = element();
 	// Unmuting into a silent slider would be the same bug from the other side:
-	// the volume shown is the volume heard.
+	// the volume shown is the volume heard. A *new* item clears the mute itself
+	// (`play`).
 	if (e.muted && e.volume === 0) e.volume = get(sound).volume || 0.6;
 	e.muted = !e.muted;
 	set({ muted: !!e.muted, volume: e.volume });
@@ -370,7 +515,7 @@ export function measure(src) {
 async function measure_one(src) {
 	const s = get(sound);
 	if (s.src || s.playing) return;
-	if (get(measured)[src] != null) return;
+	if (get(measured)[key_of(src)] != null) return;
 	const e = element();
 	const g = ++gen;
 	load_src = src;

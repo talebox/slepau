@@ -42,9 +42,11 @@
 	import Atoms from "@comps/Atoms.svelte";
 	import Search from "@comps/Search.svelte";
 	import Identity from "@comps/Identity.svelte";
+	import SoundPill from "@comps/SoundPill.svelte";
 	import { DIALECTS } from "@utils/atoms";
 	import { island$, search_sources } from "@stores/islands";
 	import { berth$ } from "@stores/chrome";
+	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
 	import { cover$, leaving$, leaving_dark$, arriving$, raised, UP, DOWN } from "@stores/cover";
 	import { CALM } from "@utils/calm";
 	import { HOME, SIZES } from "@stores/registry";
@@ -58,6 +60,33 @@
 
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;
+
+	/**
+	 * **The sound, once** — `@stores/sound` holds the family's one element, and
+	 * this is the chrome that shows it. The pill is `@comps/SoundPill`, the same
+	 * component a chat's strip is, and it lives **under the identity card** in
+	 * the launcher (`docs/ui/chrome.md`, "The sound, once"): the two things the
+	 * launcher's corner is for are *who you are* and *what is playing*, in that
+	 * order.
+	 *
+	 * It appears while an item is **held — playing or paused**, because a pause
+	 * is an interruption and not a dismissal: hiding it on pause would strand the
+	 * position with no control able to resume it. It goes when the item is **let
+	 * go** (`stop()`, above) or when it **finishes** — a finished item is nobody's
+	 * six seconds later, and the machine's old corner pill was the thing that
+	 * said so. Nothing here is home's: home has no chrome by decree.
+	 */
+	$: held = !!$sound.src;
+	$: finished =
+		held &&
+		!$sound.playing &&
+		$sound.duration > 0 &&
+		$sound.position >= $sound.duration - 0.25;
+	let retiring;
+	$: if (finished) {
+		clearTimeout(retiring);
+		retiring = setTimeout(() => sound_stop(), 6000);
+	} else clearTimeout(retiring);
 
 	/**
 	 * **The islands with something to say** — home's news, and the whole of
@@ -445,8 +474,29 @@
 	{#if !home && open}
 		<!-- SHELL-2: the way out, in the launcher. Identity is one card — home's
 		     first strip, a standalone door's drawer, and here — so "sign out"
-		     is two taps from any island: the corner, then the key. -->
-		<div class="identity"><Identity /></div>
+		     is two taps from any island: the corner, then the key.
+
+		     **…and the sound under it.** The launcher's corner is one column: who
+		     you are, and what is playing. The pill is `@comps/SoundPill` — the very
+		     one a chat's strip draws — so there is no second shape to learn, and it
+		     hangs off the card's own height rather than a guessed offset. -->
+		<div class="corner-stack">
+			<div class="identity"><Identity /></div>
+			{#if held}
+				<div class="sound">
+					<SoundPill
+						src={$sound.src}
+						under={$sound.title}
+						playing={$sound.playing}
+						position={$sound.position}
+						length={$sound.duration}
+						refused={$sound.error}
+						on:toggle={() => sound_toggle()}
+						on:seek={(e) => sound_seek(e.detail, true)}
+					/>
+				</div>
+			{/if}
+		</div>
 	{/if}
 
 	<!-- The search, over the island and under the cover. Sources are read when
@@ -554,13 +604,22 @@
 	   the veil and close the launcher. The runner-up rack side
 	   (`localStorage.machine_side = "right"`) is the one pose this corner does
 	   not clear; it is a reload away and judged by eye. */
-	.identity {
+	.corner-stack {
 		position: fixed;
 		top: calc(env(safe-area-inset-top, 0px) + 3.4em);
 		right: calc(env(safe-area-inset-right, 0px) + 0.75em);
 		z-index: 11;
-		pointer-events: auto;
+		/* the card's own width, and the pill's: one column, so the sound hangs
+		   off the identity rather than floating in the corner */
 		width: min(16em, 62vw);
+		display: flex;
+		flex-direction: column;
+		gap: 0.5em;
+		/* #chrome is transparent to the pointer; the card and the pill opt in */
+		pointer-events: none;
+	}
+	.identity {
+		pointer-events: auto;
 		/* As tall as it has to be, and no taller than the screen it is standing
 		   on. It used to cap itself at `min(60vh, 30em)` and scroll inside —
 		   which made a card that is nothing but a face, a gear and the facts
@@ -569,10 +628,10 @@
 		   The corner is the card's to use; the scroll is left as the last
 		   resort, for a window with less room than the card's own height. */
 		max-height: calc(
-			100vh - 4.6em - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+			100vh - 9em - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
 		);
 		max-height: calc(
-			100dvh - 4.6em - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+			100dvh - 9em - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
 		);
 		overflow-y: auto;
 		padding: 0.6em;
@@ -580,6 +639,11 @@
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		box-shadow: 0 8px 24px #0004;
+	}
+	/* the sound under the card: the card's full width, and a target */
+	.sound {
+		pointer-events: auto;
+		min-width: 0;
 	}
 	/* The shell's cover. Above the machine's raised layer (11), which is the
 	   only z in this root above the veil — while this is up it is the whole

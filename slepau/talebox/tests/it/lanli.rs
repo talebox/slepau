@@ -51,6 +51,7 @@ use std::{
 	time::Duration,
 };
 
+use base64::Engine as _;
 use common::utils::MutexRecover;
 use serde_json::{Value, json};
 
@@ -592,6 +593,17 @@ fn last_cue(vtt: &str) -> Option<f32> {
 		}
 	}
 	last
+}
+
+/// The words of a WebVTT body, one cue a line — exactly what the txt
+/// projection must be, because the projection is that canonical with the
+/// timings dropped (`hear::text_of`), never a second listen.
+fn words_of(vtt: &str) -> String {
+	vtt
+		.lines()
+		.filter(|l| !l.is_empty() && !l.starts_with("WEBVTT") && !l.contains("-->"))
+		.map(|l| format!("{l}\n"))
+		.collect()
 }
 
 /// One OpenAI-shaped upstream on an ephemeral port — chat and embeddings,
@@ -1965,6 +1977,40 @@ fn silent_wav(secs: u32, rate: u32) -> Vec<u8> {
 	out
 }
 
+/// `secs` seconds of a **crescendo** as a WAV at `rate` Hz mono 16-bit: a
+/// 1 kHz sine whose amplitude climbs from a whisper to full scale, so a
+/// drawn waveform has something to be *right* about — every bucket carries
+/// signal (a flat line of zeroes is all a silent fixture could prove), the
+/// envelope rises, and 1 kHz is fast enough that even the shortest bucket
+/// spans whole cycles (a bucket's peak is its amplitude, never a phase
+/// accident).
+fn crescendo_wav(secs: u32, rate: u32) -> Vec<u8> {
+	let n = (secs * rate) as usize;
+	let mut data = Vec::with_capacity(n * 2);
+	for i in 0..n {
+		let t = i as f32 / rate as f32;
+		let amplitude = 0.05 + 0.95 * (i as f32 / n as f32);
+		let sample =
+			((t * 1_000.0 * std::f32::consts::TAU).sin() * amplitude * 32_767.0) as i16;
+		data.extend_from_slice(&sample.to_le_bytes());
+	}
+	let mut out = Vec::with_capacity(44 + data.len());
+	out.extend_from_slice(b"RIFF");
+	out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+	out.extend_from_slice(b"WAVEfmt ");
+	out.extend_from_slice(&16u32.to_le_bytes());
+	out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+	out.extend_from_slice(&1u16.to_le_bytes()); // mono
+	out.extend_from_slice(&rate.to_le_bytes());
+	out.extend_from_slice(&(rate * 2).to_le_bytes()); // byte rate
+	out.extend_from_slice(&2u16.to_le_bytes()); // block align
+	out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+	out.extend_from_slice(b"data");
+	out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+	out.extend_from_slice(&data);
+	out
+}
+
 /// Every file kurji's *derived-artifact* cache holds right now, name and
 /// bytes — where a derived version lands, so where a test looks for one.
 /// (`cache/kurji` is the conversions' own cache; a derived artifact is not
@@ -2209,6 +2255,313 @@ fn a_boot_keeps_a_live_artifact_and_clears_a_part() {
 	assert!(
 		!names.contains(&"nobody"),
 		"a file no version references goes: {names:?}"
+	);
+	box_.shut_down();
+}
+
+/// **A recording's face is numbers now** (`slepau/kurji/src/derive/peaks.rs`):
+/// the door hands out 2000 bytes, one per bucket, and the UI draws them —
+/// instead of a baked PNG that decoded the track again for every cell size.
+/// What must hold:
+///
+/// - a **cold record queues and answers `202 + Retry-After`** rather than
+///   `404` (the row *is* the queue — a recording that is simply not drawn yet
+///   is not a recording that isn't there), and the artifact follows on the
+///   client's next ask;
+/// - the body is the contract: `v`, `buckets: 2000`, `scale`, `secs` the
+///   fixture's own length, and `peaks` decoding to exactly 2000 bytes;
+/// - a crescendo draws a **rising envelope**, not a flat line: every bucket
+///   carries signal;
+/// - a record nobody may read, and a record that is not a recording, answer
+///   "nothing there" — never a `202` for work nobody may ask for;
+/// - **a derived artifact follows its source's visibility**
+///   (`ends::may_read`): a guest reads the face of a record its owner
+///   published, a member reads any record's (one household, and the record
+///   door has never had a per-record owner check), and every answer — bytes
+///   or refusal — carries `Access-Control-Allow-Origin: *`, because the page
+///   that asks is sandboxed and its fetch is cross-origin;
+/// - **no anonymous builds**: a guest on a published recording whose face is
+///   not drawn gets `404`, not a queue — the artifact appears the moment the
+///   owner's own ask draws it, never in a guest's name.
+#[test]
+fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
+	let spawn = box_deriving("peaks");
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "peaks_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	// Twenty seconds of a rising tone, a picture for the kind that has no
+	// waveform at all, and a second recording nobody asks a face of — the
+	// published-but-unbuilt one
+	let sound = crescendo_wav(20, 8_000);
+	let later = crescendo_wav(9, 8_000);
+	put(&root, "sound/rise.wav", &sound);
+	put(&root, "sound/later.wav", &later);
+	put(&root, "photos/one.png", PIXEL);
+	let sound_b3 = blake3::hash(&sound).to_hex().to_string();
+	let later_b3 = blake3::hash(&later).to_hex().to_string();
+	let picture_b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// Both records' own ids, at the door a person's app reads them by
+	let about_of = |b3: &str| -> String {
+		let found = poll(SETTLE, Duration::from_millis(250), || {
+			let (status, about) = request(
+				box_.ports.kurji,
+				"GET",
+				&format!("/kurji/about?b3={b3}"),
+				None,
+				Some(&cookie),
+			);
+			(status == 200).then(|| node::json(&about))
+		});
+		let about = found
+			.unwrap_or_else(|| panic!("`/about` never answered for {b3}:\n{}", box_.output()));
+		about["media"]
+			.as_str()
+			.expect("the fact carries its media id")
+			.to_owned()
+	};
+	let sound_id = about_of(&sound_b3);
+	let later_id = about_of(&later_b3);
+	let picture_id = about_of(&picture_b3);
+
+	// The first ask is the cold one: nothing has queued a waveform, and a
+	// client's `building` road is the answer it expects
+	let (status, first) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{sound_id}/peaks"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(
+		status, 202,
+		"a cold record queues rather than 404s:\n{first}"
+	);
+	assert!(
+		first.to_ascii_lowercase().contains("retry-after:"),
+		"a `202` says when to come back:\n{first}"
+	);
+
+	// …and the artifact lands: the loop is the box's own task, wound to a
+	// two-second cadence here ([`DERIVE`])
+	let drawn = poll(SETTLE, Duration::from_millis(250), || {
+		let (status, body) = request(
+			box_.ports.kurji,
+			"GET",
+			&format!("/kurji/{sound_id}/peaks"),
+			None,
+			Some(&cookie),
+		);
+		(status == 200).then(|| node::json(&body))
+	});
+	let Some(body) = drawn else {
+		panic!(
+			"the waveform never landed.\n— the box said —\n{}",
+			box_.output()
+		)
+	};
+	assert_eq!(body["buckets"], json!(2000), "{body}");
+	assert_eq!(
+		body["v"],
+		json!(1),
+		"the recipe's version rides the body: {body}"
+	);
+	assert_eq!(body["scale"], json!("sqrt-peak"), "{body}");
+	let secs = body["secs"].as_f64().unwrap_or_default();
+	assert!(
+		(secs - 20.0).abs() < 0.05,
+		"the duration is the wav's own: {secs}"
+	);
+	let peaks = base64::engine::general_purpose::STANDARD
+		.decode(body["peaks"].as_str().expect("peaks is a base64 string"))
+		.expect("the peaks decode");
+	assert_eq!(peaks.len(), 2000, "one byte per bucket, exactly");
+	assert!(
+		peaks.iter().all(|b| *b > 0),
+		"a crescendo carries signal in every bucket: {:?}",
+		&peaks[..8]
+	);
+	// The envelope **rises**: a mean would draw it flat, and zeroes would
+	// draw nothing at all
+	let (first_byte, last_byte) = (peaks[0], *peaks.last().unwrap());
+	assert!(
+		last_byte > first_byte + 100,
+		"the envelope rises from {first_byte} to {last_byte}"
+	);
+
+	// A picture's face is itself: no waveform is owed for one, and the ask
+	// answers as if it weren't there — which for a waveform it isn't
+	let (status, body) = door(&box_, "GET", &format!("/{picture_id}/peaks"), None, &cookie);
+	assert_eq!(status, 404, "an image has no waveform: {body}");
+
+	// …and a member reads any record's: one household, no per-record owner
+	// check for a person — the record door's own rule, which the derived doors
+	// now follow (`ends::may_read`)
+	node::new_member(&box_, &cookie, "nadia7", "nadia7");
+	let nadia = node::login(&box_, "nadia7", "nadia7");
+	let hers = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{sound_id}/peaks"),
+		None,
+		Some(&nadia),
+	);
+	assert_eq!(
+		(hers.status, hers.header("access-control-allow-origin")),
+		(200, Some("*")),
+		"a member reads the drawing, and a sandboxed page may read the answer: {}",
+		hers.text()
+	);
+
+	// A guest is the record's own visibility, so this one is not published yet:
+	// the same "nothing there" as an id nobody holds, made readable
+	// cross-origin so a sandboxed page's fetch resolves instead of throwing
+	let refused = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{sound_id}/peaks"),
+		None,
+		None,
+	);
+	assert_eq!(
+		(refused.status, refused.text().as_str()),
+		(404, "Nothing there."),
+		"a guest reads only what was published — not yours is not there"
+	);
+	assert_eq!(
+		refused.header("access-control-allow-origin"),
+		Some("*"),
+		"even a refusal is readable cross-origin"
+	);
+
+	// The owner publishes it — the hand's own two words (on the counter, then
+	// shared) — and the guest reads the very same drawing
+	let (code, body) = door(
+		&box_,
+		"PATCH",
+		&format!("/{sound_id}"),
+		Some(r#"{"counted":true,"shared":true}"#),
+		&cookie,
+	);
+	assert_eq!(code, 200, "the owner publishes the record: {body}");
+	let published = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{sound_id}/peaks"),
+		None,
+		None,
+	);
+	assert_eq!(
+		(
+			published.status,
+			published.header("access-control-allow-origin")
+		),
+		(200, Some("*")),
+		"a published record's face is the guest's too: {}",
+		published.text()
+	);
+	let guest_body =
+		serde_json::from_str::<Value>(&published.text()).expect("the peaks answer");
+	assert_eq!(guest_body["buckets"], json!(2000), "{guest_body}");
+	assert_eq!(guest_body["scale"], json!("sqrt-peak"), "{guest_body}");
+
+	// **No anonymous builds.** The second recording is published with no face
+	// drawn, and a guest's ask is "nothing there" — and it *stays* that way:
+	// had the ask queued a row (`DB::request_peaks`), the loop would have drawn
+	// it within a cadence or two and answered 200. The queue is the owner's.
+	let (code, body) = door(
+		&box_,
+		"PATCH",
+		&format!("/{later_id}"),
+		Some(r#"{"counted":true,"shared":true}"#),
+		&cookie,
+	);
+	assert_eq!(code, 200, "the second record is published: {body}");
+	let unbuilt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{later_id}/peaks"),
+		None,
+		None,
+	);
+	assert_eq!(
+		(unbuilt.status, unbuilt.text().as_str()),
+		(404, "Nothing there."),
+		"a published face that is not drawn is nothing yet"
+	);
+	assert_eq!(
+		unbuilt.header("access-control-allow-origin"),
+		Some("*"),
+		"the refusal is readable cross-origin"
+	);
+	// Longer than the lane's derive cadence ([`DERIVE`]): a queued build would
+	// have landed by now
+	std::thread::sleep(Duration::from_secs(DERIVE.parse::<u64>().unwrap() * 3));
+	let still = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{later_id}/peaks"),
+		None,
+		None,
+	);
+	assert_eq!(
+		still.status,
+		404,
+		"a guest's ask queued a build in somebody else's name: {}",
+		still.text()
+	);
+	// The owner's ask is the queue it always was — and the guest's answer
+	// improves the moment the owner's build lands
+	let (status, body) = door(&box_, "GET", &format!("/{later_id}/peaks"), None, &cookie);
+	assert_eq!(status, 202, "the owner's cold ask queues: {body}");
+	let drawn = poll(SETTLE, Duration::from_millis(250), || {
+		node::request_bytes(
+			box_.ports.kurji,
+			"GET",
+			&format!("/kurji/{later_id}/peaks"),
+			None,
+			None,
+		)
+		.status
+		.eq(&200)
+		.then_some(())
+	});
+	assert!(
+		drawn.is_some(),
+		"the owner's build never landed for the guest's ask:\n{}",
+		box_.output()
+	);
+
+	// **A delete takes it**: the waveform is a version of the record, so the
+	// delete unlinks it exactly as it unlinks a thumbnail — which a loose
+	// file in the cache would not be
+	let waveforms =
+		|files: &[(String, Vec<u8>)]| files.iter().filter(|(_, b)| b.len() == 2000).count();
+	assert_eq!(
+		waveforms(&cache_files(&box_)),
+		2,
+		"both drawn faces live in the derived cache: {:?}",
+		cache_files(&box_)
+			.iter()
+			.map(|(n, b)| (n.as_str(), b.len()))
+			.collect::<Vec<_>>()
+	);
+	let (code, body) = door(&box_, "DELETE", &format!("/{sound_id}"), None, &cookie);
+	assert_eq!(code, 200, "the record is gone: {body}");
+	assert_eq!(
+		waveforms(&cache_files(&box_)),
+		1,
+		"a delete takes its own waveform with it — and only its own: {:?}",
+		cache_files(&box_)
+			.iter()
+			.map(|(n, b)| (n.as_str(), b.len()))
+			.collect::<Vec<_>>()
 	);
 	box_.shut_down();
 }
@@ -2609,6 +2962,353 @@ fn the_downloads_are_versions_and_a_delete_takes_them() {
 	assert!(
 		left.is_empty(),
 		"a delete takes the transcript and its projection: {left:?}"
+	);
+	box_.shut_down();
+}
+
+/// **The two human transcript URLs answer with the words, or with
+/// nothing.** `transcript.vtt` and `transcript.txt`
+/// (`slepau/kurji/src/ends.rs`) are the names a reader can spell: no key, no
+/// `?full=` — the box answers with the **fullest** listen it holds. The
+/// projection is the canonical's own words cue for cue, never a second
+/// listen; a record nobody heard is `404` on both (never a made-up empty
+/// transcript); and a record's words follow the **record's** visibility
+/// (`ends::may_read`): a member reads any record's, a guest reads a
+/// published one's, and a private one answers exactly what an id nobody
+/// holds answers — the same "nothing", readable cross-origin because the
+/// page that asks is sandboxed.
+#[test]
+fn the_transcript_urls_answer_the_words_or_nothing() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("hear_urls");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "hear_urls_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let sound = silent_wav(20, 8_000);
+	put(&root, "sound/note.wav", &sound);
+	// …and a record no listen ever touches: a note has no ears to hear it,
+	// so it is the "nobody heard this" the doors must answer nothing about.
+	let quiet = b"# the list\n\n- pears\n";
+	put(&root, "notes/list.md", quiet);
+	let b3 = blake3::hash(&sound).to_hex().to_string();
+	let quiet_b3 = blake3::hash(quiet).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	let landed = poll(SETTLE, Duration::from_millis(500), || {
+		transcript_of(&cache_files(&box_))
+	});
+	assert!(landed.is_some(), "a transcript landed: {}", box_.output());
+
+	let id_of = |b3: &str| {
+		let (status, about) = request(
+			box_.ports.kurji,
+			"GET",
+			&format!("/about?b3={b3}"),
+			None,
+			Some(&cookie),
+		);
+		assert_eq!(status, 200, "{about}");
+		node::json(&about)["media"].as_str().unwrap().to_string()
+	};
+	let media_id = id_of(&b3);
+	let quiet_id = id_of(&quiet_b3);
+
+	// The canonical: WebVTT, downloaded under the record's own name.
+	let vtt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/transcript.vtt"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(vtt.status, 200, "{}", vtt.text());
+	assert_eq!(vtt.header("content-type"), Some("text/vtt"));
+	assert!(
+		vtt
+			.header("content-disposition")
+			.is_some_and(|d| d.contains("note.vtt")),
+		"named after the record, not the hash: {:?}",
+		vtt.header("content-disposition")
+	);
+	assert!(vtt.text().starts_with("WEBVTT"));
+	assert!(vtt.text().contains(HEARD_WORDS));
+
+	// The projection: the canonical's own words, one cue a line.
+	let txt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/transcript.txt"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(txt.status, 200, "{}", txt.text());
+	assert_eq!(txt.header("content-type"), Some("text/plain"));
+	assert!(
+		txt
+			.header("content-disposition")
+			.is_some_and(|d| d.contains("note.txt")),
+		"named .txt: {:?}",
+		txt.header("content-disposition")
+	);
+	assert_eq!(
+		txt.text(),
+		words_of(&vtt.text()),
+		"the txt is the vtt's own words — a projection, never a second listen"
+	);
+
+	// A record nobody heard: nothing on either door.
+	for shape in ["vtt", "txt"] {
+		let none = node::request_bytes(
+			box_.ports.kurji,
+			"GET",
+			&format!("/kurji/{quiet_id}/transcript.{shape}"),
+			None,
+			Some(&cookie),
+		);
+		assert_eq!(none.status, 404, "an unheard .{shape}: {}", none.text());
+		assert_eq!(
+			none.text(),
+			"Nothing there.",
+			"never a made-up empty transcript"
+		);
+	}
+
+	// **A member reads any record's** — the words are the record's own
+	// visibility (`ends::may_read`), and one household has no per-record owner
+	// check for a person. A sandboxed page may read the answer, so it carries
+	// CORS.
+	node::new_member(&box_, &cookie, "nadia1", "nadia1");
+	let nadia = node::login(&box_, "nadia1", "nadia1");
+	let hers = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/transcript.vtt"),
+		None,
+		Some(&nadia),
+	);
+	assert_eq!(
+		(hers.status, hers.header("access-control-allow-origin")),
+		(200, Some("*")),
+		"a member reads the words: {}",
+		hers.text()
+	);
+
+	// A guest reads only what was published: this one is not, so both shapes
+	// answer exactly what an id nobody holds answers — the same "nothing",
+	// readable cross-origin so a sandboxed fetch resolves
+	let gone = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		// A real id's spelling for a record nobody holds — the shape is the
+		// door's, the record isn't.
+		&format!(
+			"/kurji/{}/transcript.vtt",
+			kurji::db::MediaId::from(u64::MAX - 1).to_quint()
+		),
+		None,
+		None,
+	);
+	let stranger = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/transcript.vtt"),
+		None,
+		None,
+	);
+	assert_eq!(
+		(stranger.status, stranger.text()),
+		(gone.status, gone.text()),
+		"not yours answers as not there"
+	);
+	assert_eq!(
+		(
+			stranger.status,
+			stranger.header("access-control-allow-origin")
+		),
+		(404, Some("*")),
+		"the refusal is readable cross-origin"
+	);
+
+	// Published, the words are the guest's too — on both shapes, named, and
+	// cross-origin
+	let (code, body) = door(
+		&box_,
+		"PATCH",
+		&format!("/{media_id}"),
+		Some(r#"{"counted":true,"shared":true}"#),
+		&cookie,
+	);
+	assert_eq!(code, 200, "the owner publishes the record: {body}");
+	for (shape, kind) in [("vtt", "note.vtt"), ("txt", "note.txt")] {
+		let shared = node::request_bytes(
+			box_.ports.kurji,
+			"GET",
+			&format!("/kurji/{media_id}/transcript.{shape}"),
+			None,
+			None,
+		);
+		assert_eq!(
+			(shared.status, shared.header("access-control-allow-origin")),
+			(200, Some("*")),
+			"a published record's .{shape} is the guest's: {}",
+			shared.text()
+		);
+		assert!(
+			shared
+				.header("content-disposition")
+				.is_some_and(|d| d.contains(kind)),
+			"still named after the record: {:?}",
+			shared.header("content-disposition")
+		);
+	}
+	box_.shut_down();
+}
+
+/// **A recording past the cap answers the excerpt, and the whole of it once
+/// a person asked.** There is no `?full=` on the human doors on purpose:
+/// the *box* knows which listen is fullest, and a full listen is the same
+/// recording heard further, so the very same URL moves from the excerpt to
+/// the whole thing — asking for it is `POST /kurji/derive`'s job.
+#[test]
+fn a_long_recording_answers_its_excerpt_and_then_the_whole_of_it() {
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.unwrap();
+	let (_stub, upstream) = stub_upstream(&rt);
+
+	let spawn = box_deriving("hear_urls_full");
+	node::models(spawn.dir(), &[
+		("models.embed", "household-embed", &upstream),
+		(
+			"models.hear",
+			"household-hear",
+			&format!("{upstream}/inference"),
+		),
+	]);
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "hear_urls_full_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	// 601 seconds: past the ten-minute cap, six 120-second spans whole.
+	let sound = silent_wav(601, 8_000);
+	put(&root, "sound/hearing.wav", &sound);
+	let b3 = blake3::hash(&sound).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	let excerpt = poll(SETTLE, Duration::from_millis(500), || {
+		transcripts(&cache_files(&box_))
+			.into_iter()
+			.find(|v| last_cue(v).is_some_and(|e| e > 590.0 && e <= 600.5))
+	});
+	let Some(excerpt) = excerpt else {
+		panic!(
+			"no ten-minute excerpt landed: {}\n— the box said —\n{}",
+			transcripts(&cache_files(&box_)).len(),
+			box_.output()
+		);
+	};
+	let (status, about) = request(
+		box_.ports.kurji,
+		"GET",
+		&format!("/about?b3={b3}"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(status, 200, "{about}");
+	let media_id = node::json(&about)["media"].as_str().unwrap().to_string();
+
+	// Only an excerpt heard so far: the door answers **with it** — a 200
+	// carrying ten minutes of words, not a 404 and not an empty body.
+	let vtt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/transcript.vtt"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(vtt.status, 200, "{}", vtt.text());
+	let excerpt_end = last_cue(&vtt.text()).expect("the excerpt has cues");
+	assert!(
+		(599.0..=600.5).contains(&excerpt_end),
+		"the ten-minute excerpt, whole: last cue at {excerpt_end}s"
+	);
+	assert!(vtt.text().contains(HEARD_WORDS));
+
+	// The ask: the whole recording, by its owner.
+	let (code, body) = door(
+		&box_,
+		"POST",
+		"/derive",
+		Some(&json!({ "b3": b3 }).to_string()),
+		&cookie,
+	);
+	assert_eq!(code, 202, "the ask queues: {body}");
+	let whole = poll(SETTLE, Duration::from_millis(500), || {
+		transcripts(&cache_files(&box_))
+			.into_iter()
+			.find(|v| last_cue(v).is_some_and(|e| e > 600.5))
+	});
+	assert!(
+		whole.is_some(),
+		"the whole recording never landed: {}\n— the box said —\n{}",
+		transcripts(&cache_files(&box_)).len(),
+		box_.output()
+	);
+
+	// The very same URL, now the whole recording — and still one canonical:
+	// the txt beside it is that longer VTT's own words.
+	let vtt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/transcript.vtt"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(vtt.status, 200, "{}", vtt.text());
+	let whole_end = last_cue(&vtt.text()).expect("the whole recording has cues");
+	assert!(
+		(600.5..=602.5).contains(&whole_end),
+		"the whole recording, not the excerpt: last cue at {whole_end}s"
+	);
+	let txt = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{media_id}/transcript.txt"),
+		None,
+		Some(&cookie),
+	);
+	assert_eq!(txt.status, 200, "{}", txt.text());
+	assert_eq!(
+		txt.text(),
+		words_of(&vtt.text()),
+		"the projection follows the fullest listen too"
+	);
+	assert!(
+		vtt.text().matches(HEARD_WORDS).count() > excerpt.matches(HEARD_WORDS).count(),
+		"the whole recording carries more of the words than the excerpt"
 	);
 	box_.shut_down();
 }

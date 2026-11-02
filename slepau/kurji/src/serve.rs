@@ -790,11 +790,32 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/{{id}}/artifact"),
 			get(ends::artifact).layer(short_timeout()),
 		)
+		// …and the two a person actually bookmarks (`docs/transcription.md`
+		// §"Both shapes download"): the same bytes at a name anyone can
+		// spell, answering the **fullest** listen the box holds rather than
+		// making a reader choose a key. Asking for more than that is
+		// `POST /derive`'s job, so there is no `?full=` here.
+		.route(
+			&format!("{prefix}/{{id}}/transcript.vtt"),
+			get(ends::transcript_vtt).layer(short_timeout()),
+		)
+		.route(
+			&format!("{prefix}/{{id}}/transcript.txt"),
+			get(ends::transcript_txt).layer(short_timeout()),
+		)
 		// Where a record's bytes sit in your machines' trees — the
 		// lightbox's provenance line. Owner-scoped inside, like the refs read.
 		.route(
 			&format!("{prefix}/{{id}}/spots"),
 			get(attic::spots).layer(short_timeout()),
+		)
+		// A recording's waveform, as numbers (`derive::peaks`): the 2000
+		// bytes a client draws with, behind its own small door. Additive to
+		// the baked PNG the gallery's poster rung still asks — the PNG stays
+		// for the no-JS page and `mediaSession` artwork.
+		.route(
+			&format!("{prefix}/{{id}}/peaks"),
+			get(ends::peaks).layer(short_timeout()),
 		)
 		// The caretaker's numbers: household bytes by place, person and
 		// machine. Admin-gated inside.

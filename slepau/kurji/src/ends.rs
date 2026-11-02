@@ -185,13 +185,14 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 	let path;
 	let mut version = query.version;
 	let wants_raw = query.raw.as_deref() == Some("true");
-	// The public tier: a share link, a public-claim grant, or nothing. An
-	// id is not a credential, so a logged-out request only reaches media
-	// its owner published (`Media::shared`) — or that a publicly shared
-	// referrer (a shared note) claims: `DB::public_readable`. 404 and not
-	// 403: whether an id exists is itself the owner's business.
+	// The public tier: a share link, a public-claim grant, or nothing — the
+	// one access rule ([`may_read`]), the same one every derived door beside
+	// this one answers by. An id is not a credential, so a logged-out request
+	// only reaches media its owner published (`Media::shared`) — or that a
+	// publicly shared referrer (a shared note) claims: `DB::public_readable`.
+	// 404 and not 403: whether an id exists is itself the owner's business.
 	let is_guest = user_claims.user == "public";
-	if is_guest && !db.rlock().public_readable(id) {
+	if !may_read(&db.rlock(), id, &user_claims.user) {
 		return Err(
 			(
 				StatusCode::NOT_FOUND,
@@ -204,9 +205,9 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 	// The bytes half's record facts, read once: where the original lives
 	// here, and the two names that can answer for it elsewhere — the
 	// content's b3 and the sealed manifest's address — plus the document's
-	// own page count and the record's own drawn shape, both facts about the
-	// record and not about any one version of it (the headers below).
-	let (original, pages, dims) = {
+	// own page count, the record's own drawn shape, and its own name (what
+	// a save lands as, and what a view calls it).
+	let (original, pages, dims, name) = {
 		let db = db.rlock();
 		match db.get(id) {
 			Some(media) => {
@@ -219,9 +220,10 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 					}),
 					media.meta.probe.as_ref().and_then(|p| p.pages),
 					media.meta.probe.as_ref().and_then(|p| p.dims()),
+					media.name.clone(),
 				)
 			},
-			None => (None, None, None),
+			None => (None, None, None, String::new()),
 		}
 	};
 	// The record in force and the peers the wire last saw quiet — the same
@@ -470,6 +472,21 @@ pub async fn media_get(get: MediaGet) -> Result<impl IntoResponse, Response> {
 		headers.insert(X_MEDIA_WIDTH, HeaderValue::from(width));
 		headers.insert(X_MEDIA_HEIGHT, HeaderValue::from(height));
 	}
+	// **A save goes out under the record's own name.** Without this the
+	// browser names a saved record after the URL's path — its id, a spelling
+	// nobody keeps — because the bytes arrive from `/kurji/kurji/{id}` and
+	// carry nothing else. The derived doors already name a download this way
+	// ([`artifact_name`]); an original is the record itself, so its own name
+	// (or the id when it has none) is the whole answer.
+	let named = if name.is_empty() {
+		id.to_string()
+	} else {
+		name
+	};
+	headers.insert(
+		header::CONTENT_DISPOSITION,
+		crate::attic::content_disposition(&named),
+	);
 	// Version URLs are content-hashed, so a resolved artifact can be pinned
 	// forever (`immutable` also skips revalidation on back/forward). A
 	// fallback-while-building must not be cached at all — `no-store`,
@@ -859,6 +876,54 @@ pub(crate) fn logged_in(
 		));
 	}
 	Ok(())
+}
+
+/// **A record's visibility is the one access rule**, stated here once and
+/// used by the record door and every derived door beside it
+/// (`media_get`, `peaks`, `transcript`, `serve_version`): a derived artifact
+/// follows its source's visibility.
+///
+/// A guest (`"public"` is the one identity every logged-out visitor shares)
+/// may read a record its owner published (`Media::shared`) — or one a publicly
+/// shared referrer claims ([`DB::public_readable`]). A logged-in member may
+/// read it, full stop: this is **one household**, and the record door has
+/// never had a per-record owner check for a person. No record id is a
+/// credential, so a guest asking about a private id learns nothing here; the
+/// caller answers that as "not there" ([`crate::attic::nothing`]) rather than
+/// "not yours", because whether an id exists is the owner's business.
+fn may_read(db: &DB, id: MediaId, user: &str) -> bool {
+	user != "public" || db.public_readable(id)
+}
+
+/// **Cross-origin by construction**, and so the derived doors say so.
+///
+/// `GET /page/{id}` is served with `Content-Security-Policy: sandbox`
+/// (`chunk::ends::PAGE_CSP`), so a `fetch()` from it has an **opaque origin**:
+/// the browser treats the ask as cross-origin and refuses the *response*
+/// before any gate of ours runs. `*` is safe and is not a weakening — a
+/// cross-origin request carries no cookie, so [`may_read`] still answers
+/// "not there" for anything private, exactly the bargain the record door
+/// already makes when it serves a shared record's bytes to a cookie-less
+/// request.
+fn cors(mut response: Response) -> Response {
+	response.headers_mut().insert(
+		header::ACCESS_CONTROL_ALLOW_ORIGIN,
+		HeaderValue::from_static("*"),
+	);
+	response
+}
+
+/// [`crate::attic::nothing`] in the shape a sandboxed page can read: the same
+/// 404 and the same sentence, plus the CORS header — a client's `fetch` must
+/// *resolve* so it can act on a refusal, instead of throwing where the gate
+/// cannot even be seen.
+fn nothing_cors() -> Response { cors(crate::attic::nothing().into_response()) }
+
+/// [`cors`] on both halves of a derived read: the bytes with the header, or
+/// the refusal with it. The status and sentence are the door's own; only the
+/// header is added.
+fn cors_result(r: Result<Response, (StatusCode, String)>) -> Result<Response, Response> {
+	r.map(cors).map_err(|e| cors(e.into_response()))
 }
 
 /// A build we predict will take a while: queued, with an honest "come back in N".
@@ -1849,7 +1914,10 @@ pub async fn media_post(
 /// `.txt`, and a projection is served by the same rule as any version.
 ///
 /// The bytes never change under a key (the contract is in the key), so the
-/// answer is immutable. Owner-scoped, like every read of the record.
+/// answer is immutable. Readable by whoever may read the record
+/// ([`may_read`]) — which, since this door still asks for a login
+/// ([`logged_in`]), is every member; the two human names below are the
+/// roads a guest has to a record that was published.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ArtifactQuery {
@@ -1877,10 +1945,109 @@ pub async fn artifact(
 			"that isn't a derived artifact's key.".to_string(),
 		));
 	}
-	let key = VersionString(query.key.clone());
+	serve_version(&db, id, &user_claims.user, VersionString(query.key.clone())).await
+}
+
+/// `GET /{id}/transcript.vtt` — **the words, at a name a person can
+/// spell**.
+///
+/// The artifact door above is the generic road (any derived version, by its
+/// own key); this one answers the question a reader actually has: *this
+/// recording's transcript*. Which listen that is, is the box's answer and
+/// not a query param's — a whole full listen is a **superset of the
+/// excerpt** (same recording, more of it), so there is no reader who wants
+/// the short one when both stand, and asking for more than the box has
+/// heard is `POST /kurji/derive`'s job, not a flag's. A record nobody heard
+/// is [`crate::attic::nothing`]: never a made-up empty transcript.
+pub async fn transcript_vtt(
+	Path(id): Path<MediaId>,
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, Response> {
+	cors_result(
+		transcript(&db, id, &user_claims, crate::derive::pass::transcript_key).await,
+	)
+}
+
+/// `GET /{id}/transcript.txt` — the same words as their plain-text
+/// projection, off the very same canonical (`docs/transcription.md`: a
+/// projection is never a second model call).
+pub async fn transcript_txt(
+	Path(id): Path<MediaId>,
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, Response> {
+	cors_result(transcript(&db, id, &user_claims, crate::derive::pass::text_key).await)
+}
+
+/// The work behind the two transcript doors: the record's own visibility, the
+/// best listen this box holds, then the very bytes a derived version is always
+/// served with. The two doors differ in one thing — the key grammar they ask
+/// for — so neither copies the other's plumbing.
+async fn transcript(
+	db: &LockedAtomic<DB>,
+	id: MediaId,
+	user_claims: &UserClaims,
+	key: fn(bool) -> VersionString,
+) -> Result<Response, (StatusCode, String)> {
+	// The gate before the selection, on purpose: a stranger learns nothing
+	// about whether words exist — the same "not there" as an id nobody holds.
+	// It is the record's own rule ([`may_read`]), so whoever may read the
+	// recording may read what was heard in it, guest or member.
+	let key = {
+		let db = db.rlock();
+		if !may_read(&db, id, &user_claims.user) {
+			return Err(crate::attic::nothing());
+		}
+		best_transcript(&db, id, key)
+	};
+	let Some(key) = key else {
+		return Err(crate::attic::nothing());
+	};
+	serve_version(db, id, &user_claims.user, key).await
+}
+
+/// The **best** transcript on record: the whole recording's once that listen
+/// has landed **whole**, the automatic ten-minute excerpt otherwise. Decided
+/// by the version's own rows, never by a file's presence — a row is what
+/// every reader trusts.
+///
+/// Whole, not merely on record, for the full listen: its row stands from the
+/// moment a person asks (`DB::request_full_listen`) and grows a span at a
+/// time, so a row alone can be a queued ask with no words yet or two minutes
+/// of them — either of which is *less* than the excerpt the box already
+/// heard. The canonical's `complete` is the fact that the full is the
+/// superset the excerpt yields to; the projection pair is decided by the same
+/// fact, because they land together (`pass::land_listen`).
+fn best_transcript(
+	db: &DB,
+	id: MediaId,
+	key: fn(bool) -> VersionString,
+) -> Option<VersionString> {
+	let full = key(true);
+	let whole =
+		db.version_complete(id, &crate::derive::pass::transcript_key(true)) == Some(true);
+	if whole && db.version_meta(id, &full).is_some() {
+		return Some(full);
+	}
+	let excerpt = key(false);
+	db.version_meta(id, &excerpt).is_some().then_some(excerpt)
+}
+
+/// One derived version's bytes under the record's own id: the row's own
+/// content type, a filename carrying the right extension, and the cache
+/// path a key hashes to (`VersionReference::path_out`) so no key can name a
+/// file outside the cache. Readable by whoever may read the record
+/// ([`may_read`]); a key with no row is nothing.
+async fn serve_version(
+	db: &LockedAtomic<DB>,
+	id: MediaId,
+	user: &str,
+	key: VersionString,
+) -> Result<Response, (StatusCode, String)> {
 	let (meta, name) = {
 		let db = db.rlock();
-		if !db.is_owner(id, &user_claims.user) {
+		if !may_read(&db, id, user) {
 			return Err(crate::attic::nothing());
 		}
 		let name = db.get(id).map(|media| media.rlock().name.clone());
@@ -1927,6 +2094,94 @@ fn artifact_name(record: Option<&str>, id: MediaId, mime: &str) -> String {
 	format!("{stem}.{ext}")
 }
 
+/// How long a client is asked to wait for a waveform's build. One decode of
+/// the recording at 8 kHz mono is seconds for anything a household holds —
+/// short enough that the client's own `building` road re-asks and finds the
+/// artifact rather than a queue, long enough not to hammer a box that is
+/// already busy decoding.
+const PEAKS_RETRY_SECS: f32 = 3.0;
+
+/// `GET /{id}/peaks` — **a recording's waveform, as numbers**
+/// (`derive::peaks`): 2000 bytes, one per bucket, for the UI to draw with
+/// whatever colour and geometry it likes.
+///
+/// The answer is the artifact's own contract (`{v, buckets, secs, scale,
+/// peaks}`), immutable under its key, so a client may keep it.
+///
+/// **The record's own visibility** ([`may_read`]), because a derived artifact
+/// follows its source's: a guest reads the face of anything the owner
+/// published, a member reads any record's. The `404` is the one answer a
+/// refusal gets — no such record, a record that is not a recording (a
+/// picture's face is itself), and one nobody may read — so an id is never a
+/// credential.
+///
+/// **Only the owner buys a build.** The record door's own bargain
+/// ([`DB::public_version_path`]): a read that is not the owner's is originals
+/// and *already-built* artifacts, never new work. So the owner's cold ask
+/// queues and answers **`202` + `Retry-After`** (the version row *is* the
+/// queue, [`DB::request_peaks`]), while an asker who may read but does not own
+/// the record gets the artifact when it is drawn and the honest `404` when it
+/// is not — never a queue request in somebody else's name.
+///
+/// Every shape carries `Access-Control-Allow-Origin: *` ([`cors`]): the page
+/// that asks is sandboxed (`chunk::ends::PAGE_CSP`), so its fetch is
+/// cross-origin and the browser would otherwise refuse the answer unseen.
+pub async fn peaks(
+	Path(id): Path<MediaId>,
+	State(state): State<crate::serve::AppState>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, Response> {
+	let key = crate::derive::pass::peaks_key();
+	// The record's facts and the asker's standing, read once under one lock
+	let (secs, mine) = {
+		let db = state.db.rlock();
+		if !may_read(&db, id, &user_claims.user) {
+			return Err(nothing_cors());
+		}
+		let Some(media) = db.get(id) else {
+			return Err(nothing_cors());
+		};
+		let mine = db.is_owner(id, &user_claims.user);
+		let media = media.rlock();
+		if !media.is_audio() {
+			return Err(nothing_cors());
+		}
+		(
+			media.meta.probe.as_ref().and_then(|probe| probe.duration),
+			mine,
+		)
+	};
+	// A row under the key says a build was asked for; only the artifact's own
+	// bytes are the answer. A row whose file went missing is not one — the
+	// pass folds it anew ([`DB::peaks_owed`]).
+	if state.db.rlock().version_meta(id, &key).is_some() {
+		let path = VersionReference::from((id, key.clone())).path_out();
+		if let Ok(bytes) = tokio::fs::read(&path).await
+			&& bytes.len() == crate::derive::peaks::BUCKETS
+		{
+			// `secs` is the same probed duration the fold cut its bucket edges
+			// from, so the client's playhead and the envelope measure one
+			// recording
+			return Ok(cors(
+				Json(crate::derive::peaks::body(&bytes, secs.unwrap_or_default()))
+					.into_response(),
+			));
+		}
+	}
+	// Not drawn yet, and not the owner's to ask for: "nothing there" — a
+	// shared read never queues work
+	if !mine {
+		return Err(nothing_cors());
+	}
+	// The owner's road: queue it, and nudge the loop only for the ask that
+	// made the row — a client polling every few seconds must not buy a
+	// derivation round a second.
+	if state.db.wlock().request_peaks(id, &key) {
+		state.derive.ask().await;
+	}
+	Ok(cors(building_response(PEAKS_RETRY_SECS)))
+}
+
 pub async fn stats(
 	State(db): State<LockedAtomic<DB>>,
 	// Extension(user_claims): Extension<UserClaims>,
@@ -1945,7 +2200,7 @@ mod tests {
 	use common::utils::MutexRecover;
 
 	use super::*;
-	use crate::db::{meta::FileMeta, version::VersionString};
+	use crate::db::{VersionInfo, meta::FileMeta, version::VersionString};
 
 	fn test_ip() -> ClientIp { ClientIp(IpAddr::V4(Ipv4Addr::LOCALHOST)) }
 
@@ -3309,11 +3564,214 @@ mod tests {
 		assert_eq!(db.rlock().tasks_len(), queued);
 	}
 
+	/// A recording owned by `alice`, its original on disk, and a probed
+	/// length — a record a waveform door can answer about.
+	fn seeded_sound(db: &LockedAtomic<DB>, id: u64, shared: bool) -> MediaId {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let data = vec![id as u8, 9, 9, 9];
+		let mut meta = FileMeta::from(&data);
+		meta._type = "audio/wav".into();
+		meta.probe = Some(Box::new(crate::db::probe::Probe {
+			duration: Some(12.5),
+			kind: crate::db::probe::SourceKind::Audio,
+			..Default::default()
+		}));
+		let media = db.wlock().add(
+			Media {
+				id: id.into(),
+				shared,
+				name: format!("song_{id}.wav"),
+				meta,
+				..Default::default()
+			},
+			"alice".into(),
+		);
+		let id = media.rlock().id;
+		let path = db.rlock().original_path(id);
+		fs::create_dir_all(path.parent().unwrap()).unwrap();
+		fs::write(&path, &data).unwrap();
+		id
+	}
+
+	/// Land a drawn face the way the pass does — the bytes, then the row.
+	fn land_face(db: &LockedAtomic<DB>, id: MediaId) {
+		let key = crate::derive::pass::peaks_key();
+		let path = VersionReference::from((id, key.clone())).path_out();
+		fs::create_dir_all(path.parent().unwrap()).unwrap();
+		fs::write(&path, vec![7u8; crate::derive::peaks::BUCKETS]).unwrap();
+		db.rlock().record_derived(
+			id,
+			key,
+			crate::derive::peaks::BUCKETS as u64,
+			"application/json",
+		);
+	}
+
+	/// One ask at the real waveform door, as `as_user`.
+	async fn ask_face(db: &LockedAtomic<DB>, id: MediaId, as_user: &str) -> Response {
+		let (tx, _rx) = tokio::sync::broadcast::channel(4);
+		peaks(
+			Path(id),
+			State(crate::serve::AppState::for_test(db.clone(), tx)),
+			Extension(user(as_user)),
+		)
+		.await
+		.unwrap_or_else(|e| e)
+	}
+
+	/// The waveform door every derived door now follows:
+	/// **a derived artifact follows its source's visibility** ([`may_read`]).
+	///
+	/// A guest reads a published record's face and nothing else — the same
+	/// `404` for a private id as for one nobody holds, so an id is not a
+	/// credential; a member reads any record's; and **only the owner buys a
+	/// build**, so a published-but-undrawn face is "nothing there" to everybody
+	/// else with no row queued (`DB::request_peaks` never called), where the
+	/// owner's ask is the `202` it always was. Every shape carries the CORS
+	/// header the sandboxed page needs.
+	#[tokio::test]
+	async fn a_face_follows_its_records_visibility_and_only_the_owner_buys_a_build() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let shared = seeded_sound(&db, 70, true);
+		let private = seeded_sound(&db, 71, false);
+		let key = crate::derive::pass::peaks_key();
+		let cors = |r: &Response| {
+			r.headers()
+				.get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+				.map(|v| v.to_str().unwrap().to_owned())
+		};
+
+		// The rule itself, stated once: a guest only what was published, a
+		// member anything (this is one household)
+		{
+			let db = db.rlock();
+			assert!(
+				!may_read(&db, private, "public"),
+				"an id is not a credential"
+			);
+			assert!(may_read(&db, shared, "public"), "published is readable");
+			assert!(
+				may_read(&db, private, "nadia"),
+				"a member reads any record's"
+			);
+		}
+
+		// A guest, private: not there, and it says so in the shape a sandboxed
+		// page can read
+		let r = ask_face(&db, private, "public").await;
+		assert_eq!(r.status(), StatusCode::NOT_FOUND);
+		assert_eq!(cors(&r).as_deref(), Some("*"), "the 404 carries CORS too");
+		assert_eq!(
+			String::from_utf8_lossy(
+				&axum::body::to_bytes(r.into_body(), usize::MAX)
+					.await
+					.unwrap()
+			),
+			"Nothing there.",
+			"not yours is not there"
+		);
+
+		// A guest, published but **not drawn**: nothing there — and no row was
+		// written, so the queue is the owner's alone
+		let r = ask_face(&db, shared, "public").await;
+		assert_eq!(r.status(), StatusCode::NOT_FOUND);
+		assert_eq!(cors(&r).as_deref(), Some("*"));
+		assert!(
+			!db.rlock().version_meta(shared, &key).is_some(),
+			"a guest's ask queued a build: `request_peaks` was called"
+		);
+
+		// A member who is not the owner: may read, may not buy a build
+		let r = ask_face(&db, shared, "nadia").await;
+		assert_eq!(r.status(), StatusCode::NOT_FOUND);
+		assert!(!db.rlock().version_meta(shared, &key).is_some());
+
+		// The owner's cold ask is the queue it always was
+		let r = ask_face(&db, shared, "alice").await;
+		assert_eq!(r.status(), StatusCode::ACCEPTED);
+		assert_eq!(cors(&r).as_deref(), Some("*"), "a `202` is readable too");
+		assert!(r.headers().contains_key(header::RETRY_AFTER));
+		assert!(db.rlock().version_meta(shared, &key).is_some());
+
+		// The face lands: everybody who may read the record may read it
+		land_face(&db, shared);
+		for who in ["public", "nadia", "alice"] {
+			let r = ask_face(&db, shared, who).await;
+			assert_eq!(r.status(), StatusCode::OK, "{who} may read the drawing");
+			assert_eq!(
+				cors(&r).as_deref(),
+				Some("*"),
+				"{who} may read it cross-origin"
+			);
+			assert_eq!(
+				r.headers().get(header::CONTENT_TYPE).unwrap(),
+				"application/json"
+			);
+			let body: serde_json::Value = serde_json::from_slice(
+				&axum::body::to_bytes(r.into_body(), usize::MAX)
+					.await
+					.unwrap(),
+			)
+			.unwrap();
+			assert_eq!(body["buckets"], serde_json::json!(2000), "the contract");
+			assert_eq!(body["secs"], serde_json::json!(12.5), "the probed length");
+			assert!(
+				body.get("name").is_none(),
+				"the face is the artifact's: a record's name is its facts door's"
+			);
+		}
+
+		// A picture's face is itself: no waveform is owed, for anybody
+		let picture = seed(&db, 72, true);
+		for who in ["public", "alice"] {
+			assert_eq!(
+				ask_face(&db, picture, who).await.status(),
+				StatusCode::NOT_FOUND,
+				"an image has no waveform"
+			);
+		}
+		assert!(!db.rlock().version_meta(picture, &key).is_some());
+	}
+
+	/// **A save lands under the record's own name**, not the URL's path: the
+	/// bytes of an original arrive from `/kurji/kurji/{id}`, so without a
+	/// disposition a browser names a saved record after its id — a spelling
+	/// nobody keeps. The derived doors already name a download
+	/// ([`artifact_name`]); this is the original's own.
+	#[tokio::test]
+	async fn an_original_names_itself_on_the_way_out() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 73, false);
+
+		// A record with no name answers its id
+		let r = get(&db, id, "alice", Default::default()).await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			r.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+			format!("inline; filename=\"{id}\"").as_str()
+		);
+
+		// …and one with a name wears it
+		db.wlock()
+			.patch(id, Some("morning_song.png".into()), None, None, "alice")
+			.unwrap();
+		let r = get(&db, id, "alice", Default::default()).await;
+		assert_eq!(
+			r.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+			"inline; filename=\"morning_song.png\"",
+			"the record's own name, not the URL's path"
+		);
+	}
+
 	/// The player's resume-after-the-switch request: this URL served the big
 	/// original while the default version built, then the same URL became the
 	/// smaller finished artifact — so offsets past its end really arrive.
-	/// `satisfiable_ranges` (headers 0.4) only vets suffix ranges, and the old
-	/// mapping underflowed: a panic, a dead connection, nginx's 502.
+	/// `satisfiable_ranges` (headers 0.4) only vets suffix ranges, and the old	/// mapping underflowed: a panic, a dead connection, nginx's 502.
 	#[tokio::test]
 	async fn a_range_past_the_end_answers_416_not_a_dead_connection() {
 		crate::test_env::init();
@@ -4208,5 +4666,82 @@ mod tests {
 			.unwrap();
 		let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		assert_eq!(v["commit_failures"], 1, "the refusal is on the door");
+	}
+
+	/// **The transcript doors hand over the fullest listen the box holds, and
+	/// nothing at all for a record nobody heard.** The choice is the box's
+	/// answer, not a query param's: a **whole** full listen is the same
+	/// recording heard further, so with it on record there is no reader who
+	/// wants the excerpt. A full listen's row is *not* that fact — it stands
+	/// from the ask (`DB::request_full_listen`) — so the cell walks the three
+	/// states: an ask queued and no span landed, the excerpt alone, then the
+	/// recording heard whole.
+	#[test]
+	fn the_best_transcript_is_the_fullest_one_on_record() {
+		use crate::derive::pass::{text_key, transcript_key};
+
+		crate::test_env::init();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let id = seed(&db, 5, false);
+		let land = |key: VersionString, row: VersionInfo| {
+			let media = db.rlock().get(id).unwrap();
+			let mut media = media.wlock();
+			media.versions.insert(key, row);
+		};
+		let plain = |_type: &str| VersionInfo::derived(1, _type);
+
+		assert_eq!(best_transcript(&db.rlock(), id, transcript_key), None);
+		assert_eq!(best_transcript(&db.rlock(), id, text_key), None);
+
+		// A person asked, no span has landed: a row and no words — and the
+		// excerpt, if there is one, is still the answer.
+		land(
+			transcript_key(true),
+			VersionInfo::hear_spans(0, "text/vtt", 0, false),
+		);
+		assert_eq!(
+			best_transcript(&db.rlock(), id, transcript_key),
+			None,
+			"a queued ask with no words is not a transcript"
+		);
+
+		land(transcript_key(false), plain("text/vtt"));
+		land(text_key(false), plain("text/plain"));
+		assert_eq!(
+			best_transcript(&db.rlock(), id, transcript_key),
+			Some(transcript_key(false)),
+			"a queued ask does not outrank the excerpt the box heard"
+		);
+		assert_eq!(
+			best_transcript(&db.rlock(), id, text_key),
+			Some(text_key(false))
+		);
+
+		// Two spans of sixty landed: more words, still not the recording.
+		land(
+			transcript_key(true),
+			VersionInfo::hear_spans(2, "text/vtt", 2, false),
+		);
+		assert_eq!(
+			best_transcript(&db.rlock(), id, transcript_key),
+			Some(transcript_key(false)),
+			"a half-heard full listen is not the whole recording"
+		);
+
+		// Whole at last: the longest thing the box holds, on both doors.
+		land(
+			transcript_key(true),
+			VersionInfo::hear_spans(6, "text/vtt", 6, true),
+		);
+		land(text_key(true), plain("text/plain"));
+		assert_eq!(
+			best_transcript(&db.rlock(), id, transcript_key),
+			Some(transcript_key(true)),
+			"once the whole recording is heard, that is what a reader gets"
+		);
+		assert_eq!(
+			best_transcript(&db.rlock(), id, text_key),
+			Some(text_key(true))
+		);
 	}
 }

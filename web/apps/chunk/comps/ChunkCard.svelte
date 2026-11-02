@@ -4,11 +4,13 @@
 	import { afterUpdate, getContext, onDestroy } from "svelte";
 	import { navigate } from "routing";
 	import { bodyToHtml } from "@utils/formatting";
+	import { media_html } from "@utils/media_html";
 	import { passed_since_pretty, stringToColour } from "@utils/utils";
 	import { has_news } from "@utils/news";
 	import { freshness } from "./freshness";
 
 	import FaceStack from "@comps/FaceStack.svelte";
+	import Player from "@comps/Player.svelte";
 	import { user_data } from "../store";
 	import { user_claims } from "@stores/user";
 	import { owner_face } from "./faces";
@@ -131,8 +133,13 @@
 		     in a card's hands (`docs/notes.md`). -->
 		{#if chunk?.body || chunk?.value}
 			<!-- The body's own box, watched: more words make it taller, which is
-			     one of the two ways `cut` can change. -->
-			<div class="words" use:watch>
+			     one of the two ways `cut` can change. **A note's media is dressed
+			     here** (`@utils/media_html`): the formatter's native `<audio>`/
+			     `<video>`/`<img>` are drawn in the house's ink and asked at the
+			     ladder's own rungs, so a card is the same object the note is. A
+			     sound lives on the shell's one element (`@stores/sound`), so
+			     recycling this card cannot cut it. -->
+			<div class="words" use:watch use:media_html={{ Player, inert: true }}>
 				{@html bodyToHtml(chunk.body ?? chunk.value)}
 			</div>
 		{/if}
@@ -242,6 +249,21 @@
 		right: var(--pad);
 		bottom: 0;
 		overflow: hidden;
+	}
+	/* **A body's player owns its band, and offers nothing to press** (owner,
+	   2026-11-01). The card's two halves are absolutely positioned siblings over
+	   the whole card, so they painted *across* the strip — the pencil and the
+	   children mark crossed the pill's own edge, and the save chip read as if it
+	   were behind them. So the dressed body is lifted above them for painting.
+	   And it is **inert**: a card in a well is a door into the note, and its
+	   sound is a picture of the note's body until the note is opened — the
+	   preview and a rendered page are where a player is played (`media_html`'s
+	   `inert` does the same thing for a keyboard, which `pointer-events` alone
+	   cannot). */
+	.words :global([data-media-view]) {
+		position: relative;
+		z-index: 1;
+		pointer-events: none;
 	}
 	/* **A cut is a fade, not an edge** — the house's own idiom
 	   (`apps/tavla/index.scss` masks the fold the same way, and for the same

@@ -62,7 +62,7 @@ use crate::{
 	},
 	derive::{
 		bytes::{Fetch, Media},
-		witness,
+		peaks, witness,
 	},
 };
 
@@ -767,6 +767,18 @@ pub async fn pass_once(
 	// The settle window: **one** reading of the environment for the whole
 	// pass, handed to every gate that asks ([`settled`]'s own note).
 	let settle = lanli::arrivals::settle_secs();
+
+	if let Some(media_db) = env.media.clone() {
+		let drawn = tokio::task::spawn_blocking(move || peaks_pass(&media_db))
+			.await
+			.unwrap_or_else(|err| {
+				warn!("The waveforms didn't finish ({err}); the next pass draws them.");
+				0
+			});
+		if drawn > 0 {
+			log::info!("Drew {drawn} waveform(s) from the recordings' own bytes.");
+		}
+	}
 
 	if let Some(chat) = &env.chat {
 		moved |= look_pass(
@@ -2204,8 +2216,16 @@ pub(crate) fn transcript_key(full: bool) -> VersionString {
 /// **inherits the base's contract** (`docs/transcription.md`), so it
 /// carries no capability of its own and never parses as a media version.
 /// Built once, off the read path — a read never re-projects.
-fn text_key(full: bool) -> VersionString {
+pub(crate) fn text_key(full: bool) -> VersionString {
 	VersionString::derived("hear-text", &hear::version_of(full))
+}
+
+/// **A recording's waveform, as numbers** (`derive::peaks`): the 2000 bytes
+/// a client draws with. The key names the **recipe and its version** — `s1`
+/// is the fold's own (rate, bucket count, peak, sqrt), so changing the maths
+/// invalidates rather than inherits (`peaks::RECIPE`).
+pub(crate) fn peaks_key() -> VersionString {
+	VersionString::derived("peaks", peaks::RECIPE)
 }
 
 /// The built-in embedder's artifact, keyed by **the embedded model's own
@@ -2340,6 +2360,48 @@ fn land_listen(
 		"text/plain",
 		None,
 	);
+}
+
+/// **The waveform, as numbers** (`derive::peaks`): one decode per recording,
+/// folded into [`peaks::BUCKETS`] bytes and landed as a version of the
+/// record ([`land_artifact`]).
+///
+/// The rows it walks are the ones a door or a page's pre-warm asked for
+/// ([`crate::db::DB::request_peaks`]) — **the row is the queue**, exactly as
+/// the whole-listen ask's is — so nothing here decodes a recording nobody
+/// asked about, and a second pass over a drawn one is a stat and no work.
+///
+/// No model and no network: the box's own ffmpeg over its own bytes, so it
+/// answers to no household server's wakefulness (it rides beside the free
+/// rungs, in the blocking tail, because a whole recording's decode must not
+/// hold the async runtime). A recording the probe could not measure is left
+/// owed for a later pass: the bucket edges *are* the duration, and drawing
+/// against an invented one is a waveform that lies.
+fn peaks_pass(media: &LockedAtomic<crate::db::DB>) -> u64 {
+	let key = peaks_key();
+	let owed = media.rlock().peaks_owed(&key);
+	let mut drawn = 0;
+	for request in owed {
+		let Some(secs) = request.secs else { continue };
+		match peaks::build(&request.path, secs) {
+			Ok(bytes) => {
+				land_artifact(
+					media,
+					request.id,
+					key.clone(),
+					&bytes,
+					"application/json",
+					None,
+				);
+				drawn += 1;
+			},
+			Err(why) => warn!(
+				"Couldn't draw the waveform for {} ({why}); the next pass asks again.",
+				request.id
+			),
+		}
+	}
+	drawn
 }
 
 /// The cues already landed in a whole listen's artifact, read back so a

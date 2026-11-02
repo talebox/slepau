@@ -24,7 +24,7 @@
 	import Player from "@comps/Player.svelte"
 	import { app_base } from "@utils/base"
 	import { bytes_to_pretty } from "@utils/utils"
-	import { duration_pretty, poster_q, VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "@utils/media"
+	import { poster_q, VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "@utils/media"
 	import { band_url, media_url, raw_url, record_id, thumb_url } from "./lib/media.js"
 	import { kinds, dims_of } from "./lib/kinds.js"
 	import {
@@ -40,7 +40,7 @@
 	import { current_id } from "./store/views.js"
 	import { room_href } from "./lib/link.js"
 	import { load_stage, open_stage } from "./lib/gallery.js"
-	import { can, mark, run } from "../../../common/utils/expand.js"
+	import { can, mark, run } from "../../common/utils/expand.js"
 
 	/** Tavla's own route space, for the transport's second affordance: the chat
 	 *  this record was sent in — the one place a tap can go that keeps the sound
@@ -265,31 +265,24 @@
 
 		{#each rows as row (row.key)}
 			{#if row.shape === "audio"}
-				<!-- The strip: the family's player (`@comps/Player.svelte`) with the
-				     name above it and the length off its own bound `total`. The row wraps,
-				     so a narrow band drops the transport under the name instead of
-				     squeezing both. `preload="metadata"`: the length is the point, the
-				     body is not. -->
+				<!-- The strip: the family's player (`@comps/Player.svelte`) — the pill,
+				     with the name in its wave and the length off its own bound `total`.
+				     `preload="metadata"`: the length is the point, the body is not. -->
 				<div class="audio">
-					<div class="strip">
-						<button
-							type="button"
-							class="strip-name strip-open"
-							title={row.file.name}
-							on:click={(e) => open_media(row.file, e.currentTarget.closest(".audio") ?? e.currentTarget)}
-						>{row.file.name}</button
-						>
-						{#if lengths[row.file.id]}
-							<span class="strip-time">{duration_pretty(lengths[row.file.id])}</span>
-						{/if}
-					</div>
+					<!-- **The name lives in the strip, in the wave** (`Player`'s own
+					     `under_name`), because a heading over a waveform makes the waveform
+					     a thumbnail (the owner's sketch). **The pill is the door into the
+					     record's deep screen**: `open` is its words, and the `open` event
+					     carries the box a stage grows out of (`open_media`) — a press on the
+					     wave or the play button is not that press, and the player says so. -->
 					<Player
 						src={row.file.url}
-						name={row.file.name}
 						label={row.file.name}
 						artwork={thumb_url(row.file.url)}
 						href={$current_id ? room_href(BASE, $current_id) : null}
 						preload="metadata"
+						open="open the record"
+						on:open={(e) => open_media(row.file, e.detail.el)}
 						bind:total={lengths[row.file.id]}
 						on_error={(refusal) => on_refusal(row.file.id, refusal)}
 					/>
@@ -446,57 +439,25 @@
 		line-height: 1;
 	}
 
-	/* Audio: the name and the player (and the length once the bytes arrived).
-	   One **wrapping** row: a wide band shares it, a narrow one drops the
-	   transport under the name instead of squeezing both. */
+	/* Audio: **the pill is the thing you see** (`@comps/Player.svelte` draws it —
+	   border, radius, padding, the name under the wave). The band is the row
+	   that carries it and nothing else: chrome here would be a block around a
+	   capsule, and its own padding would put a second margin inside the pill.
+	   The player is elastic (`flex-basis` 14rem) because the wave is: a capsule
+	   sized by its own content would collapse to a stub in a narrow chat. */
 	.audio {
 		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.25rem 0.6rem;
-		min-width: 0;
-		padding: 0.4rem 0.5rem;
-		border: 1px solid var(--border, #526980);
-		border-radius: 0.4rem;
-		background: var(--background-alt, #1a242f);
-	}
-	.strip {
-		display: flex;
-		align-items: baseline;
-		gap: 0.5rem;
-		min-width: 0;
-		flex: 1 1 10rem;
-		font-size: 0.85rem;
-	}
-	.strip-name {
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.strip-time {
-		margin-left: auto;
-		opacity: 0.65;
-		font-variant-numeric: tabular-nums;
-	}
-	/* The strip's name is the door into the record's deep screen (`open_media`):
-	   a button drawn as the word it always was, so the hand has a target that
-	   is not the transport. */
-	.strip-open {
-		padding: 0;
-		border: 0;
-		background: none;
-		color: inherit;
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
 		min-width: 0;
 	}
-	/* The transport takes its own line. A chat column is too narrow for a name,
-	   a length, a seek bar, a clock and a download on one row: sharing it
-	   squeezed the bar to a stub (`@comps/Player.svelte` draws the transport;
-	   the width it is given is the band's). */
+	/* The strip's name is the pill's own line now (`Player` draws it in the wave,
+	   centred and faint), and the pill is the door — so there is no second target
+	   in the band and nothing here to style. */
+	/* **One row when there is room** (`▶ 〰 3:20`, the owner's own sketch of
+	   this strip): the player takes the band's width and its wave is the elastic
+	   part (`@comps/Player.svelte`); the name is *inside* the player now, under
+	   the wave, so nothing competes with it for the row. */
 	.audio :global(.player) {
-		flex: 1 1 100%;
+		flex: 1 1 14rem;
 		min-width: 0;
 	}
 	/* A refusal is a result to read: it wraps under the transport, never a

@@ -34,9 +34,9 @@
  * (chunk's Drawer) is not a live one.
  */
 
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
-import { resolve } from "node:path"
+import { dirname, posix, resolve } from "node:path"
 import { island_prefix } from "./common/utils/base.js"
 
 const WEB = new URL("./", import.meta.url)
@@ -162,7 +162,151 @@ function* sources(dir = WEB, rel = "web/") {
 export function lint_tree() {
 	const findings = []
 	for (const [path, src] of sources()) findings.push(...lint_source(path, src))
+	findings.push(...missing_exports())
 	return findings
+}
+
+/**
+ * **The bundler's graph, checked.** Every relative import in the two bundled
+ * trees has to land on a file — `node --test` never resolves the module graph,
+ * so a moved module used to break `parcel watch` while every cell stayed green
+ * (2026-10-26: twice in one merge, `../kurji/stage.js` from `apps/tavla/lib/`
+ * and `../../../common/…` from `apps/tavla/MediaBand.svelte`). Comments are
+ * blanked first, so a path quoted in prose (`imports.js` explains a lint with
+ * one) is not a finding.
+ *
+ * `[]` is clean. Advisory in the same way as the rest of this file: it prints,
+ * and the cell beside it is what makes it fail a suite.
+ */
+export function unresolved_imports() {
+	const findings = []
+	const extensions = ["", ".js", ".ts", ".svelte", "/index.js", "/index.ts"]
+	for (const [path, raw] of sources()) {
+		const src = strip_comments(raw)
+		const dir = dirname(fileURLToPath(new URL(path.replace(/^web\//, ""), WEB)))
+		const re = /(?:\bfrom\s+|\bimport\(\s*)["']([^"']+)["']/g
+		let m
+		while ((m = re.exec(src))) {
+			const spec = m[1]
+			if (!spec.startsWith(".")) continue
+			const base = resolve(dir, spec)
+			if (!extensions.some((ext) => existsSync(base + ext)))
+				findings.push(`${path}: cannot resolve "${spec}"`)
+		}
+	}
+	return findings
+}
+
+/**
+ * **The names, not just the paths.** `unresolved_imports` above checks that
+ * `import { x } from "./y.js"` lands on a *file*; this one checks that `y.js`
+ * still *exports* `x`. A deleted export is the same class of break — the
+ * bundler cannot link the module, so `parcel watch` dies on the human's live
+ * lane while every `node --test` cell stays green (2026-10-26: `zoom.js`
+ * dropped `ceiling` and every pixel flow stopped linking at module load).
+ * Node's own test run never resolves the graph, so nothing else here sees it.
+ *
+ * Textual and best-effort, like the rest of this file, and **a blind spot is
+ * a skip, never a false error**: a target that says `export * from`, exports
+ * a destructured binding (`export const { a } = …`) or that cannot be read
+ * answers `null` from `exports_of` and is left alone; only relative imports
+ * resolving to a `.js` file are checked (a `.svelte`'s exports are a
+ * component shape, a `.ts`'s need a parser). `import type { … }` is not a
+ * runtime import and is skipped too. Today's skips, so the next reader knows
+ * what the guard is not seeing: `common/utils/utils.js` and
+ * `common/utils/gears.js` (they re-export with `export * from`), the islands'
+ * `base.js` and chunk's `store.js` (`export const { … } = …`), and every
+ * `.svelte`/`.ts` target.
+ *
+ * `files` is a `{ "web/apps/…/x.js": source }` map for a test fixture; absent,
+ * the real tree is walked. `[]` is clean.
+ */
+export function missing_exports(files = null) {
+	const findings = []
+	const known = files ? new Map(Object.entries(files)) : null
+	const cache = new Map()
+	/** A web-relative path's source, or `null` when it is not a file we can read */
+	const read = (rel) => {
+		if (cache.has(rel)) return cache.get(rel)
+		let src = null
+		if (known) src = known.get(rel) ?? null
+		else {
+			const disk = fileURLToPath(new URL(rel.replace(/^web\//, ""), WEB))
+			if (existsSync(disk)) src = readFileSync(disk, "utf8")
+		}
+		cache.set(rel, src)
+		return src
+	}
+	const NAME = String.raw`[A-Za-z_$][\w$]*`
+	// `import { a, b as c } from "…"`, a default binding before the braces allowed
+	const NAMED = new RegExp(
+		String.raw`\bimport\s+(?!type\b)[^;{}'"]*?\{([^}]*)\}\s*from\s*["']([^"']+)["']`,
+		"g"
+	)
+	// A part of `{ a, b as c, type T }` — what it asks the target to export
+	const PART = new RegExp(String.raw`^(?:(${NAME})\s+as\s+)?(${NAME})$`)
+
+	for (const [path, raw] of known ?? sources()) {
+		const src = strip_comments(raw)
+		const dir = posix.dirname(path)
+		for (const m of src.matchAll(NAMED)) {
+			const spec = m[2]
+			if (!spec.startsWith(".")) continue
+			const want = posix.normalize(posix.join(dir, spec.split(/[?#]/)[0]))
+			if (want.endsWith(".svelte")) continue
+			// The target: a `.js` file, by the bare spec or with the extension
+			// a bundler would add. Anything else is a blind spot, not a claim.
+			let names
+			for (const rel of [want, `${want}.js`, `${want}/index.js`]) {
+				if (!rel.endsWith(".js")) continue
+				const text = read(rel)
+				if (text == null) continue
+				names = exports_of(text)
+				break
+			}
+			// Unresolvable (the other guard's finding) or a blind spot: no claim
+			if (names == null) continue
+			const at = src.slice(0, m.index).split("\n").length
+			for (const part of m[1].split(",")) {
+				const asked = PART.exec(part.trim())
+				if (!asked) continue
+				const name = asked[1] ?? asked[2]
+				if (names.has(name)) continue
+				findings.push(
+					`${path}:${at}: "${spec}" exports no "${name}" — this import would fail to link`
+				)
+			}
+		}
+	}
+	return findings
+}
+
+/**
+ * The names one JS module exports, as far as text can say — a `Set`, or
+ * **`null` for "cannot tell"**: the file lists `export * from` (its names
+ * live in a file this linter did not follow) or exports a destructured
+ * binding whose names are not on the line as written. A caller treats `null`
+ * as a skip, never as "exports nothing".
+ */
+export function exports_of(src) {
+	const decl = strip_comments(src)
+	if (/\bexport\s*\*\s*(?:as\s+[\w$]+\s*)?from\b/.test(decl)) return null
+	if (/\bexport\s+(?:const|let|var)\s*[{\[]/.test(decl)) return null
+	const NAME = String.raw`[A-Za-z_$][\w$]*`
+	const names = new Set()
+	if (/\bexport\s+default\b/.test(decl)) names.add("default")
+	const decls = new RegExp(
+		String.raw`\bexport\s+(?:(?:async\s+)?function\s*\*?\s*|const\s+|let\s+|var\s+|class\s+|type\s+|interface\s+|enum\s+)(${NAME})`,
+		"g"
+	)
+	for (const m of decl.matchAll(decls)) names.add(m[1])
+	const braces = new RegExp(String.raw`\bexport\s*\{([^}]*)\}`, "g")
+	for (const m of decl.matchAll(braces))
+		for (const part of m[1].split(",")) {
+			const asked = new RegExp(String.raw`^(${NAME})(?:\s+as\s+(${NAME}))?$`).exec(part.trim())
+			if (asked) names.add(asked[2] ?? asked[1])
+		}
+	return names
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

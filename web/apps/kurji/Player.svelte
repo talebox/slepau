@@ -41,6 +41,7 @@
 	import { duration_pretty, fullscreen_of, time_readout } from "@utils/media";
 	import { onDestroy } from "svelte";
 	import { sound, play as sound_play, toggle as sound_toggle, pause as sound_pause, seek as sound_seek, stop as sound_stop, adopt, release as unadopt } from "@stores/sound";
+	import { record_id } from "@utils/record";
 	import Scrub from "./Scrub.svelte";
 
 	export let media = undefined;
@@ -79,8 +80,16 @@
 	/** the box this view adopted the one element into */
 	let hosted = null;
 
-	/** Is this tile's body the one the shell holds? */
-	$: mine = !!src && $sound.src === src;
+	/** **The record this stage's bytes are** — the snapshot's own id, or the
+	 *  URL's when a caller handed us one with no record beside it. */
+	$: rid = media?.id || record_id(src);
+	/** Is this stage's body the one the shell holds? **The record is the item**: a
+	 *  note plays the formatter's rendition and the viewer asks its own query, and
+	 *  the two strings are one record — comparing them drew a sound playing from a
+	 *  conversation as a paused stage at `0:00`, and a press there re-pointed the
+	 *  one element and restarted it. A body nothing can name is its own item by
+	 *  its `src`. */
+	$: mine = !!src && (rid ? $sound.id === rid : $sound.src === src);
 	$: length = media?.meta?.probe?.duration ?? (mine ? $sound.duration : 0);
 	$: clock = time_readout(now, length);
 
@@ -126,6 +135,7 @@
 	 *  this view's own box because adoption follows `$sound.src` to `src`. */
 	function start() {
 		return sound_play({
+			id: rid || "",
 			src,
 			kind: "video",
 			title: title || media?.name || "",

@@ -44,7 +44,7 @@ use std::{
 	collections::{HashMap, HashSet},
 	path::PathBuf,
 	sync::{
-		Arc, Mutex,
+		Arc, LazyLock, Mutex,
 		atomic::{AtomicBool, Ordering},
 	},
 	time::Duration,
@@ -306,9 +306,107 @@ pub struct Item {
 	pub me_face: Option<String>,
 }
 
+/// **What a message's file is**, as the box that holds the bytes says it
+/// ([`kind_of`]): the one honest source, because the tree deliberately keeps
+/// no kind (`ViewMessage::attachments`) — a name is the uploader's word, and
+/// an extension guess would be a second, worse answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+	/// `image/*` — drawn as the line's picture.
+	Photo,
+	/// `video/*` — drawn as its still, one millisecond in ([`Media::poster_key`]).
+	Video,
+	/// `audio/*` — no picture: the line says what it is instead.
+	Audio,
+	/// Anything else — a document, an archive, a type nobody taught us to draw.
+	File,
+}
+
+impl MediaKind {
+	/// The words a person uses for one and for several — the bubble's body when
+	/// the message carried no words of its own ([`Media::said`]).
+	fn nouns(self) -> (&'static str, &'static str) {
+		match self {
+			Self::Photo => ("a photo", "photos"),
+			Self::Video => ("a video", "videos"),
+			Self::Audio => ("an audio", "audios"),
+			Self::File => ("a file", "files"),
+		}
+	}
+}
+
+/// **The files one message carried** ([`tail_lines`]): the newest attachment —
+/// the one a glance can show — and enough to say what arrived when the message
+/// itself said nothing. A working field like [`Bubble::image`]: never in the
+/// record, whose line already carries the composed words and the local picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Media {
+	/// The newest attachment's own id — the record's `/kurji/<id>`
+	/// (`ViewMessage::attachments`), and the key the kind's `HEAD` ([`kind`])
+	/// and the picture's fetch ([`blob`]) name it by.
+	pub id: String,
+	/// The newest attachment's name, as the uploader wrote it: what a single
+	/// file is called when the member is told of it ("sent you a file:
+	/// report.pdf"), and the line's own words when nothing could be resolved.
+	pub name: Option<String>,
+	/// How many files the message carried — a count is what a person says for
+	/// several ("sent you 4 photos"), where a list of names is a scroll.
+	pub count: usize,
+	/// **Did the message say words of its own?** Then they stand, the picture
+	/// rides along with them, and the file is never described in the body.
+	pub words: bool,
+	/// **What the box says it is** ([`kind`], [`kind_of`]): `None` until looked
+	/// up, and still `None` when the box answered nothing — the line then keeps
+	/// the file's own name and shows no picture, exactly as it did before.
+	pub kind: Option<MediaKind>,
+}
+
+impl Media {
+	/// **What this line says once its kind is known**: a person's sentence for
+	/// what arrived, in the bubble's body where the speaker is already in the
+	/// title ("milo wrote in the kitchen. / sent you a photo"). A single file
+	/// carries its own name, because that is the useful thing about it; several
+	/// are counted, because names are a scroll. Only a message that said nothing
+	/// of its own is ever described ([`Media::words`]) — words the member wrote
+	/// are never replaced by a caption about their attachment.
+	fn said(&self, kind: MediaKind) -> String {
+		let (one, many) = kind.nouns();
+		match (self.count, kind) {
+			(n, MediaKind::File) if n <= 1 => match &self.name {
+				Some(name) => format!("sent you a file: {name}"),
+				None => "sent you a file".to_owned(),
+			},
+			(n, _) if n <= 1 => format!("sent you {one}"),
+			(n, _) => format!("sent you {n} {many}"),
+		}
+	}
+
+	/// **The key the box pre-warms a record's picture at** ([`blob`]), for the
+	/// kinds that have one: a picture's 500 rung, and a video's still one
+	/// millisecond in (`ss=1`) — frame zero of real-world video is routinely
+	/// black, which is why the store pre-warms that key instead of the plain rung
+	/// (`web/common/utils/media.js::VIDEO_POSTER_Q`). Audio and a file have no
+	/// picture to show: the words are what the member gets.
+	fn poster_key(&self) -> Option<String> {
+		match self.kind? {
+			MediaKind::Photo => Some(format!(
+				"/kurji/kurji/{}?type=image/webp&max={IMAGE_MAX}_2",
+				self.id
+			)),
+			MediaKind::Video => Some(format!(
+				"/kurji/kurji/{}?type=image/webp&max={IMAGE_MAX}_2&ss=1",
+				self.id
+			)),
+			MediaKind::Audio | MediaKind::File => None,
+		}
+	}
+}
+
 /// **One line a chat bubble shows** — a message in the room, as the record
 /// carries it to the phone (`Notices.kt` folds these into a `MessagingStyle`).
-/// The words are the view's own and are never rewritten here.
+/// The words are the view's own and are never rewritten here — except that a
+/// message which carried files and said nothing of its own is given the words
+/// a person would use ([`speak`]), because a file's name is no sentence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bubble {
 	/// Who said it, in the view's own spelling (`ViewMessage::name`).
@@ -333,9 +431,10 @@ pub struct Bubble {
 	/// [`Bubble::media`] — the record's tail carries `at` and never this, and
 	/// [`Notice::node`] is the one place it surfaces.
 	pub node: Option<String>,
-	/// The media id the line's picture is under, before the bytes are looked
-	/// up ([`tail_lines`]) — a working field, never in the record.
-	pub media: Option<String>,
+	/// **The files the line's message carried** ([`Media`]), before the box is
+	/// asked what they are ([`tail_lines`], [`kind`]) — a working field, never
+	/// in the record: the composed words ride `text`, the picture `image`.
+	pub media: Option<Media>,
 	/// **Where the picture's bytes are on this device**, when we hold them —
 	/// the record's `image`. `None` shows no picture.
 	pub image: Option<String>,
@@ -1625,6 +1724,13 @@ pub async fn chats<R: Runtime>(app: &AppHandle<R>) {
 /// expanded one a glance, not a scrollback). A failed read leaves the bubble its
 /// sentence and nothing more; failures say nothing, ever.
 ///
+/// **A line's files are described the way a person would** ("sent you a photo")
+/// once the box that holds them says what they are ([`kind`]) — the tree keeps
+/// no kind on purpose — and a photo or a video also becomes the line's picture,
+/// at the pre-warmed poster key ([`Media::poster_key`], [`blob`]). Both are
+/// silent when nothing answers: the line keeps the file's own name and shows no
+/// picture, which is what it said before.
+///
 /// **Each line then wears what this phone can draw for its sender**: their own
 /// picture where the roster names one, and otherwise the **mark** the rule gives
 /// them ([`crate::marks::worn`]) — the box's lyre, or the four glyphs and the
@@ -1684,12 +1790,27 @@ pub(crate) async fn tails(shell: &Arc<Shell>, mut items: Vec<Item>) -> Vec<Item>
 				// new **empties** it, so the bubble falls back to its one
 				// sentence ([`tail_of`]).
 				tail_of(&mut item, &transcript);
-				// **One picture, the newest the tail carries**: the fetches a
-				// wake spends are bounded the same way the words are — what a
-				// bubble shows, and nothing it doesn't.
-				if let Some(shot) = item.tail.iter_mut().rev().find(|b| b.media.is_some()) {
-					let id = shot.media.clone().unwrap_or_default();
-					shot.image = picture(shell, &id, IMAGE_MAX).await;
+				// **What the lines' files are** ([`learn`], [`kind`]): the box says
+				// what it holds each record to be — one `HEAD` per id, kept for the
+				// process — so a media-only line can say a person's words instead of
+				// a filename ([`speak`]), and the picture knows which pre-warmed
+				// poster to ask for.
+				learn(shell, &mut item.tail).await;
+				speak(&mut item.tail);
+				// **One picture, the newest the tail draws**
+				// ([`Media::poster_key`]): the fetches a wake spends are bounded
+				// the same way the words are — what a collapsed bubble and a lock
+				// screen show, and nothing it doesn't. Audio and files have no
+				// picture by design: their words are what the member gets, and the
+				// lines above already composed them.
+				let drawn = item
+					.tail
+					.iter()
+					.rposition(|line| line.media.as_ref().and_then(Media::poster_key).is_some());
+				if let Some(at) = drawn
+					&& let Some(key) = item.tail[at].media.as_ref().and_then(Media::poster_key)
+				{
+					item.tail[at].image = blob(shell, &key).await;
 				}
 				// **Every line its own sender's face** ([`speakers`]): the people
 				// the tail shows and the roster names, one picture fetch each
@@ -1896,8 +2017,9 @@ fn tail_of(item: &mut Item, transcript: &str) { item.tail = tail_lines(transcrip
 /// `content` would show `**` and `#` as written (the owner's report). An older
 /// box that carries no `preview` **falls back to `content`**, so the line is
 /// never lost, only unstripped; a message that carried a file but said nothing
-/// shows the file's own name, which the box's `preview` already is — and one
-/// that said neither is not a line.
+/// shows the file's own name, which the box's `preview` already is, **until the
+/// box says what the file is** and [`speak`] gives the line the words a person
+/// would use — and one that said neither is not a line.
 pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 	let Ok(view) = serde_json::from_str::<Value>(transcript) else {
 		return Vec::new();
@@ -1930,20 +2052,35 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 				.or_else(|| message.get("content").and_then(Value::as_str))
 				.unwrap_or("")
 				.trim();
-			let file = message
-				.get("attachments")
-				.and_then(Value::as_array)
-				.and_then(|files| files.first());
-			let media = file
+			// **The files the message carried** ([`Media`]): the newest
+			// attachment — the one a glance can show — with its own name and how
+			// many there were. The box is asked what it *is* later ([`kind`]), off
+			// the tail's own decoration, because the tree keeps no kind on purpose
+			// and a name's extension would be a second, worse answer.
+			let files = message.get("attachments").and_then(Value::as_array);
+			let newest = files.and_then(|files| files.last());
+			let name = newest
+				.and_then(|f| f.get("name"))
+				.and_then(Value::as_str)
+				.map(str::trim)
+				.filter(|name| !name.is_empty())
+				.map(str::to_owned);
+			let media = newest
 				.and_then(|f| f.get("id"))
 				.and_then(Value::as_str)
-				.map(str::to_owned);
+				.map(|id| Media {
+					id: id.to_owned(),
+					name: name.clone(),
+					count: files.map_or(1, Vec::len),
+					words: !words.is_empty(),
+					kind: None,
+				});
 			let text = if words.is_empty() {
-				match file.and_then(|f| f.get("name")).and_then(Value::as_str) {
-					Some(name) if !name.trim().is_empty() => name.trim().to_owned(),
+				match name {
+					Some(name) => name,
 					// Neither words nor a file is nothing said — a blank step
 					// the transcript still keeps.
-					_ => return None,
+					None => return None,
 				}
 			} else {
 				words.to_owned()
@@ -1972,27 +2109,143 @@ pub fn tail_lines(transcript: &str) -> Vec<Bubble> {
 /// business pulling a 105 kB, 1735×2305 original, and a bubble can wear several.
 const FACE_MAX: u16 = 125;
 /// The line's own picture is drawn across the message, so it takes the ladder's
-/// largest rung — the same artifact a home-screen hero asks for.
+/// largest rung — the same artifact a home-screen hero asks for, and the rung
+/// kurji pre-warms a poster at ([`Media::poster_key`]).
 const IMAGE_MAX: u16 = 500;
 
-/// The bytes a bubble's picture points at, on this device: the blob the app
-/// already kept, or one fetched now for the bubble that shows it — and then the
-/// local path the phone renders from (`Notices.kt`). A picture that answers
-/// nothing is no picture, never a broken one.
-async fn picture(shell: &Arc<Shell>, id: &str, max: u16) -> Option<String> {
-	// The media proxy's own route (`web/common/utils/media.js`): the service
-	// segment, then kurji's, then the record's id — and the rung the surface
-	// actually draws at (`?max=<side>_2`). Media bytes are immutable under the
-	// URL, a rung is its own bytes under its own key ([`crate::blob_cache`]), so
-	// asking for the shape the shade shows is a cache win and never a lie.
-	let key = format!("/kurji/kurji/{id}?max={max}_2");
-	if let Some(path) = shell.blob_path(&key) {
+/// The bytes under one media key on this device: the blob the app already kept,
+/// or one fetched now for the bubble that shows it — and then the local path the
+/// phone renders from (`Notices.kt`). A picture that answers nothing is no
+/// picture, never a broken one.
+async fn blob(shell: &Arc<Shell>, key: &str) -> Option<String> {
+	// Media bytes are immutable under the URL, and a rung is its own bytes under
+	// its own key ([`crate::blob_cache`]), so asking for exactly the shape the
+	// surface draws is a cache win and never a lie.
+	if let Some(path) = shell.blob_path(key) {
 		return Some(path);
 	}
-	crate::http::fetch_bytes(shell, reqwest::Method::GET, &key, Vec::new(), Vec::new())
+	crate::http::fetch_bytes(shell, reqwest::Method::GET, key, Vec::new(), Vec::new())
 		.await
 		.ok()?;
-	shell.blob_path(&key)
+	shell.blob_path(key)
+}
+
+/// A person's own picture at the rung the surface draws it: the media proxy's
+/// route (`web/common/utils/media.js`) — the service segment, then kurji's,
+/// then the record's id — and `?max=<side>_2`.
+async fn picture(shell: &Arc<Shell>, id: &str, max: u16) -> Option<String> {
+	blob(shell, &format!("/kurji/kurji/{id}?max={max}_2")).await
+}
+
+/// **What the box has already said a record is, by media id** ([`kind`]): a
+/// record's bytes never change type under their own id, and one message can
+/// rise in room after room and wake after wake — so an answer is kept for the
+/// process, a refusal too, and the same record is never asked about twice (the
+/// web's own `web/apps/tavla/lib/kinds.js` cache, by id, for the same reason).
+/// It is not a store: nothing survives the process, so a restart asks its own one
+/// `HEAD` per record rather than keeping a derivation we would have to trust
+/// (docs/notifications.md, "What this refuses").
+static KINDS: LazyLock<Mutex<HashMap<String, Option<MediaKind>>>> =
+	LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// **What a record is, as the box that holds the bytes says**: one `HEAD` on the
+/// record's own bytes — `?raw=true`, the uploader's own type and the door the
+/// web knocks on (`web/apps/tavla/lib/kinds.js`) and the box itself uses for an
+/// attachment's type (`slepau/tavla/src/attachments.rs`) — over the app's own
+/// authenticated road ([`crate::http::fetch_bytes`], the same one the roster's
+/// pictures take). `None` when nobody answered, or answered without a
+/// `Content-Type`: the line keeps its file's own name and shows no picture, and
+/// nothing is said about it (failures say nothing, ever).
+///
+/// **Why not stamp a kind into the tree** (`AttachmentView`) instead? Because
+/// that is a derivation frozen into every view for the sake of one surface's
+/// wording: the box already answers, the web already asks this same door by id
+/// (`web/apps/tavla/lib/kinds.js`), and a mime in the tree would be a second
+/// answer that could drift from it — the tree carries no kind on purpose.
+async fn kind(shell: &Arc<Shell>, id: &str) -> Option<MediaKind> {
+	if let Some(known) = KINDS.mlock().get(id) {
+		return *known;
+	}
+	let reply = crate::http::fetch_bytes(
+		shell,
+		reqwest::Method::HEAD,
+		&format!("/kurji/kurji/{id}?raw=true"),
+		Vec::new(),
+		Vec::new(),
+	)
+	.await
+	.ok()
+	.filter(|reply| (200..300).contains(&reply.status));
+	let answer = reply.as_ref().and_then(|reply| {
+		reply
+			.headers
+			.iter()
+			.find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+			.map(|(_, value)| value.as_str())
+			.and_then(kind_of)
+	});
+	KINDS.mlock().insert(id.to_owned(), answer);
+	answer
+}
+
+/// **What a `Content-Type` names** ([`kind`]) — never the file's extension: a
+/// name is the uploader's word, which is the whole reason the tree carries no
+/// kind (`conversation::view::AttachmentView`). An answer that says no type is
+/// no kind at all, which leaves the line exactly as it was.
+fn kind_of(content_type: &str) -> Option<MediaKind> {
+	let type_ = content_type
+		.split(';')
+		.next()
+		.unwrap_or_default()
+		.trim()
+		.to_ascii_lowercase();
+	match type_.as_str() {
+		"" => None,
+		t if t.starts_with("image/") => Some(MediaKind::Photo),
+		t if t.starts_with("video/") => Some(MediaKind::Video),
+		t if t.starts_with("audio/") => Some(MediaKind::Audio),
+		_ => Some(MediaKind::File),
+	}
+}
+
+/// **What the box says each line's files are** ([`kind`]): one ask per distinct
+/// record however many lines carry it ([`KINDS`]), and none for a line that
+/// carries nothing. Only two things need the answer — the **words** of a line
+/// that said nothing itself ([`speak`]), and the **picture** of the newest line
+/// that carries files, since that is the one a collapsed bubble and a lock
+/// screen draw — so an older line that wrote its own words is never asked about.
+/// A record nobody answered for keeps `kind` `None`, and [`speak`] then changes
+/// nothing.
+async fn learn(shell: &Arc<Shell>, tail: &mut [Bubble]) {
+	let newest = tail.iter().rposition(|line| line.media.is_some());
+	for (at, line) in tail.iter_mut().enumerate() {
+		let Some(media) = &mut line.media else {
+			continue;
+		};
+		if media.words && Some(at) != newest {
+			continue;
+		}
+		media.kind = kind(shell, &media.id).await;
+	}
+}
+
+/// **A media-only line says what a person would say** ([`Media::said`]), once
+/// the box has said what its files are: "sent you a photo", not a filename. A
+/// line that had words of its own keeps them — the picture rides with them and
+/// nothing is captioned — and a line whose kind nobody resolved keeps the name
+/// the tree gave it, which is the silent degradation this whole road falls back
+/// on.
+fn speak(tail: &mut [Bubble]) {
+	for line in tail {
+		let Some(media) = &mut line.media else {
+			continue;
+		};
+		if let Some(kind) = media.kind
+			&& !media.words
+		{
+			line.text = media.said(kind);
+		}
+	}
 }
 
 /// [`chats`] with nobody to speak through: the re-read, the diff, and both
@@ -3489,7 +3742,13 @@ mod tests {
 				text: "got it".to_owned(),
 				at: 6,
 				node: Some("bafab_zumiv".to_owned()),
-				media: Some("kajad_dokot".to_owned()),
+				media: Some(Media {
+					id: "kajad_dokot".to_owned(),
+					name: Some("cat.jpg".to_owned()),
+					count: 1,
+					words: true,
+					kind: None,
+				}),
 				image: Some("/blobs/x.bin".to_owned()),
 				face: Some("/blobs/face.bin".to_owned()),
 				mark: None,
@@ -3612,7 +3871,10 @@ mod tests {
 		let tail = tail_lines(&shot);
 		assert_eq!(tail.len(), 1);
 		assert_eq!(tail[0].text, "cat.jpg", "a picture says its file's name");
-		assert_eq!(tail[0].media.as_deref(), Some("kajad_dokot"));
+		assert_eq!(
+			tail[0].media.as_ref().map(|media| media.id.as_str()),
+			Some("kajad_dokot")
+		);
 		assert!(tail[0].image.is_none(), "the image is looked up later");
 		// A message with neither words nor a file is nothing said.
 		assert!(tail_lines(r#"{"messages":[{"name":"x","content":" "}]}"#).is_empty());
@@ -3640,6 +3902,222 @@ mod tests {
 		assert_eq!(
 			tail[1].text, "# a heading",
 			"with no preview the raw content stands, so an old box loses nothing"
+		);
+	}
+
+	/// **A line that carried files knows what it carried** ([`tail_lines`]): the
+	/// newest attachment — an album's last upload is the one a glance can show —
+	/// its own name, and how many there were. The kind is `None` here: it is the
+	/// box's to say ([`kind`]), and a name's extension never answers.
+	#[test]
+	fn a_line_carries_the_files_its_message_had() {
+		let transcript = serde_json::json!({
+			"messages": [{
+				"name": "milo", "content": "", "at": 9,
+				"attachments": [
+					{"id": "hobab", "name": "one.jpg", "url": "/kurji/hobab"},
+					{"id": "kajad", "name": "two.jpg", "url": "/kurji/kajad"},
+					{"id": "dokot", "name": "three.jpg", "url": "/kurji/dokot"},
+				]
+			}]
+		})
+		.to_string();
+		let tail = tail_lines(&transcript);
+		let media = tail[0]
+			.media
+			.as_ref()
+			.expect("the files stay with the line");
+		assert_eq!(media.id, "dokot", "the newest attachment is the one shown");
+		assert_eq!(media.name.as_deref(), Some("three.jpg"));
+		assert_eq!(media.count, 3);
+		assert!(!media.words, "the message said nothing of its own");
+		assert_eq!(media.kind, None, "the box has not been asked yet");
+		assert_eq!(
+			tail[0].text, "three.jpg",
+			"the name stands until the box says what it is"
+		);
+	}
+
+	/// **A `Content-Type` names a kind, and nothing else does** ([`kind_of`]) —
+	/// never the extension on the name (the tree carries no kind on purpose,
+	/// `conversation::view::AttachmentView`).
+	#[test]
+	fn a_content_type_names_what_a_file_is() {
+		assert_eq!(kind_of("image/jpeg"), Some(MediaKind::Photo));
+		assert_eq!(
+			kind_of("image/webp; charset=binary"),
+			Some(MediaKind::Photo),
+			"a parameter is not part of the type"
+		);
+		assert_eq!(kind_of(" VIDEO/mp4"), Some(MediaKind::Video));
+		assert_eq!(kind_of("audio/wav"), Some(MediaKind::Audio));
+		assert_eq!(kind_of("application/pdf"), Some(MediaKind::File));
+		assert_eq!(kind_of(""), None, "an answer with no type says nothing");
+	}
+
+	/// **A message that carried files and said nothing says what a person
+	/// would** ([`speak`], [`Media::said`]): the words instead of a filename,
+	/// counted when there are several, and naming the one file where a name is
+	/// the useful thing about it.
+	#[test]
+	fn a_media_only_line_says_what_a_person_would() {
+		let line = |kind: Option<MediaKind>, count: usize, name: Option<&str>| {
+			let mut tail = [Bubble {
+				who: "milo".to_owned(),
+				by_box: false,
+				text: "morning_song.wav".to_owned(),
+				at: 1,
+				node: None,
+				media: Some(Media {
+					id: "kajad_dokot".to_owned(),
+					name: name.map(str::to_owned),
+					count,
+					words: false,
+					kind,
+				}),
+				image: None,
+				face: None,
+				mark: None,
+			}];
+			speak(&mut tail);
+			tail
+		};
+		let said = |kind, count, name| line(kind, count, name)[0].text.clone();
+		assert_eq!(
+			said(Some(MediaKind::Photo), 1, Some("cat.jpg")),
+			"sent you a photo"
+		);
+		assert_eq!(said(Some(MediaKind::Photo), 4, None), "sent you 4 photos");
+		assert_eq!(
+			said(Some(MediaKind::Video), 1, Some("clip.mp4")),
+			"sent you a video"
+		);
+		assert_eq!(said(Some(MediaKind::Video), 2, None), "sent you 2 videos");
+		assert_eq!(
+			said(Some(MediaKind::Audio), 1, Some("morning_song.wav")),
+			"sent you an audio"
+		);
+		assert_eq!(
+			said(Some(MediaKind::File), 1, Some("report.pdf")),
+			"sent you a file: report.pdf",
+			"one file's name is the useful thing about it"
+		);
+		assert_eq!(said(Some(MediaKind::File), 4, None), "sent you 4 files");
+	}
+
+	/// **A line's own words are never replaced, and an unresolved kind changes
+	/// nothing** ([`speak`]): the picture still rides with the words, and a box
+	/// that answered nothing leaves the file's own name where it stood — the
+	/// silent degradation this road falls back on.
+	#[test]
+	fn a_line_keeps_its_words_and_an_unresolved_kind_changes_nothing() {
+		let bubble = |words: bool, kind: Option<MediaKind>, text: &str| Bubble {
+			who: "milo".to_owned(),
+			by_box: false,
+			text: text.to_owned(),
+			at: 1,
+			node: None,
+			media: Some(Media {
+				id: "kajad_dokot".to_owned(),
+				name: Some("cat.jpg".to_owned()),
+				count: 1,
+				words,
+				kind,
+			}),
+			image: None,
+			face: None,
+			mark: None,
+		};
+		let mut wrote = [bubble(true, Some(MediaKind::Photo), "look at this")];
+		speak(&mut wrote);
+		assert_eq!(
+			wrote[0].text, "look at this",
+			"the member's own words stand, the picture rides along"
+		);
+		assert!(
+			wrote[0]
+				.media
+				.as_ref()
+				.and_then(Media::poster_key)
+				.is_some(),
+			"a known photo still gets its picture"
+		);
+
+		let mut unknown = [bubble(false, None, "report.pdf")];
+		speak(&mut unknown);
+		assert_eq!(unknown[0].text, "report.pdf", "the filename, as before");
+		assert_eq!(
+			unknown[0].media.as_ref().and_then(Media::poster_key),
+			None,
+			"no kind, no picture"
+		);
+	}
+
+	/// **A photo and a video have a picture; audio and a file do not**
+	/// ([`Media::poster_key`]): the poster rung the box pre-warms, and for a
+	/// video the `ss=1` key — frame zero of real-world video is routinely black
+	/// (`web/common/utils/media.js::VIDEO_POSTER_Q`).
+	#[test]
+	fn the_picture_is_the_pre_warmed_poster() {
+		let key = |kind| {
+			Media {
+				id: "kajad_dokot".to_owned(),
+				name: Some("clip.mp4".to_owned()),
+				count: 1,
+				words: false,
+				kind: Some(kind),
+			}
+			.poster_key()
+		};
+		assert_eq!(
+			key(MediaKind::Photo).as_deref(),
+			Some("/kurji/kurji/kajad_dokot?type=image/webp&max=500_2")
+		);
+		assert_eq!(
+			key(MediaKind::Video).as_deref(),
+			Some("/kurji/kurji/kajad_dokot?type=image/webp&max=500_2&ss=1"),
+			"a video's still is one millisecond in, not frame zero"
+		);
+		assert_eq!(key(MediaKind::Audio), None, "words, not a waveform");
+		assert_eq!(key(MediaKind::File), None, "words, not a file glyph");
+	}
+
+	/// **The record the phone reads carries the composed words and the picture**
+	/// — the only two things Kotlin needs for a media message — and never the
+	/// media id or kind themselves: the words already said what it is, and the
+	/// phone composes nothing (docs/notifications.md, "The record").
+	#[test]
+	fn a_media_record_speaks_and_shows_its_picture() {
+		let mut item = chat("c", "the kitchen", "milo", &["me", "milo", "anna"]);
+		item.tail = vec![Bubble {
+			who: "milo".to_owned(),
+			by_box: false,
+			text: "cat.jpg".to_owned(),
+			at: 9,
+			node: Some(NODE.to_owned()),
+			media: Some(Media {
+				id: "kajad_dokot".to_owned(),
+				name: Some("cat.jpg".to_owned()),
+				count: 1,
+				words: false,
+				kind: Some(MediaKind::Photo),
+			}),
+			image: Some("/blobs/poster.bin".to_owned()),
+			face: None,
+			mark: None,
+		}];
+		speak(&mut item.tail);
+		let printed = chat_notice(&item).record();
+		assert_eq!(printed["title"], "milo wrote in the kitchen.");
+		assert_eq!(
+			printed["body"], "sent you a photo",
+			"the bubble's body says what arrived"
+		);
+		assert_eq!(printed["tail"][0]["text"], "sent you a photo");
+		assert_eq!(printed["tail"][0]["image"], "/blobs/poster.bin");
+		assert!(
+			printed["tail"][0].get("media").is_none(),
+			"the id and the kind stay on this side of the door"
 		);
 	}
 

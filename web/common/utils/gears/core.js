@@ -125,8 +125,17 @@ export const seat_h = (n, x, q = 0) => rack_seat(n, [x, 0], { axis: 1, dir: 1 },
  * centres at s = P·(j + q). Drawn well past [s0, s1] so the travel loop
  * never shows an end. `axis` turns the same path a quarter (the serration's
  * shape, docs/ui/chrome.md, "The anatomy").
+ *
+ * `bend` is the optional **bent rack**: `bend(s) → dy`, in module units,
+ * offsetting the height coordinate at the tooth's own place along the rack
+ * (`y` on the serration, the axis the teeth grow on for any rail). Every
+ * point gets it, root and tip alike — so the tooth's *height* is untouched and
+ * only where it sits moves. Absent, it is the straight rack, byte for byte
+ * what this always drew: every existing caller and cell is unaffected.
+ * Nothing here decides *how* a rack bends (that is `@utils/serration`'s job);
+ * this is only the one place a rack's shape is spelled.
  */
-export function rack_path(rail, q, s0, s1) {
+export function rack_path(rail, q, s0, s1, bend) {
 	const dir = rail.dir;
 	const root = rail.x - dir * DED;
 	const tip = rail.x + dir * ADD;
@@ -135,18 +144,22 @@ export function rack_path(rail, q, s0, s1) {
 	const over = (STEP + 2) * P;
 	const [a, b] = [s0 - over, s1 + over];
 	const pt = (rail.axis ?? 0) ? (s, v) => `${s} ${v}` : (s, v) => `${v} ${s}`;
-	let d = `M ${pt(a, back)} L ${pt(a, root)}`;
+	const hv = bend ? (s, v) => v + bend(s) : (s, v) => v;
+	let d = `M ${pt(a, hv(a, back))} L ${pt(a, hv(a, root))}`;
 	for (let j = Math.ceil(a / P - q); P * (j + q) - w / 2 < b; j++) {
 		const c = P * (j + q);
-		d += ` L ${pt(c - w / 2, root)} L ${pt(c - w / 4, tip)}`;
-		d += ` L ${pt(c + w / 4, tip)} L ${pt(c + w / 2, root)}`;
+		const [l, r] = [c - w / 2, c + w / 2];
+		const [ql, qr] = [c - w / 4, c + w / 4];
+		d += ` L ${pt(l, hv(l, root))} L ${pt(ql, hv(ql, tip))}`;
+		d += ` L ${pt(qr, hv(qr, tip))} L ${pt(r, hv(r, root))}`;
 	}
-	return d + ` L ${pt(b, root)} L ${pt(b, back)} Z`;
+	return d + ` L ${pt(b, hv(b, root))} L ${pt(b, hv(b, back))} Z`;
 }
 /** the train's vertical racks */
 export const rack = (x, dir, q, y0, y1) => rack_path({ axis: 0, x, dir }, q, y0, y1);
-/** the chrome's horizontal serration */
-export const rack_h = (y, dir, q, x0, x1) => rack_path({ axis: 1, x: y, dir }, q, x0, x1);
+/** the chrome's horizontal serration — `bend` as `rack_path` takes it */
+export const rack_h = (y, dir, q, x0, x1, bend) =>
+	rack_path({ axis: 1, x: y, dir }, q, x0, x1, bend);
 
 // ── the chain algebra ────────────────────────────────────────────────────────
 

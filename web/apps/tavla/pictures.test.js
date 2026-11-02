@@ -108,7 +108,7 @@ test("one stage is mounted, and it is nobody's but the chat's", () => {
 	// The loader lives in the store now, not the host: `@utils/expand` has to
 	// await it *before* it opens the stage (the incoming snapshot needs a mounted
 	// stage element), so it is a door beside `open_stage`, not a `$:` in the host.
-	assert.match(gallery_store, /import\("\.\.\/kurji\/stage\.js"\)/, "loaded on the first tap")
+	assert.match(gallery_store, /import\("\.\.\/\.\.\/kurji\/stage\.js"\)/, "loaded on the first tap")
 	assert.match(gallery, /list=\{\$stage\$\.list\}/, "the album the tap came from")
 	assert.match(gallery, /on_walk=\{walk_stage\}/)
 

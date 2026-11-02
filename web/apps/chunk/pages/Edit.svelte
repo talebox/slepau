@@ -22,7 +22,9 @@
 	import { bodyToHtml, bodyTransform, mdToHtml } from "@utils/formatting";
 	import { diagrams } from "@utils/diagrams";
 	import { resolve_links } from "@utils/resolve";
+	import { media_html } from "@utils/media_html";
 	import Resolve from "@comps/Resolve.svelte";
+	import Player from "@comps/Player.svelte";
 	import {
 		applyDiff,
 		fnv1a,
@@ -1092,7 +1094,7 @@
 
 		<div class="preview-c" class:showing_preview>
 			<div class="preview">
-				<div class="page" use:diagrams use:resolve_links={Resolve}>
+				<div class="page" use:diagrams use:resolve_links={Resolve} use:media_html={Player}>
 					<!-- The heading is the title *field* in both doors — line 1's
 					     words, set as prose rather than read out of the text. -->
 					{#if preview_title}<h1>{preview_title}</h1>{/if}

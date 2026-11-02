@@ -5,7 +5,9 @@
 	import { bodyToHtml } from "@utils/formatting";
 	import { diagrams } from "@utils/diagrams";
 	import { resolve_links } from "@utils/resolve";
+	import { media_html } from "@utils/media_html";
 	import Resolve from "@comps/Resolve.svelte";
+	import Player from "@comps/Player.svelte";
 	import { get } from "svelte/store";
 
 	export let id = undefined;
@@ -47,7 +49,7 @@
 {#if view}
 	<h1>{view.props?.title ?? ""}</h1>
 	{#if preview}
-		<div class="page" use:diagrams use:resolve_links={Resolve}>
+		<div class="page" use:diagrams use:resolve_links={Resolve} use:media_html={Player}>
 			{@html preview}
 		</div>
 	{/if}

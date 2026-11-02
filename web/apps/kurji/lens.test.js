@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import {
 	ASK_MARGIN,
+	AUTO_RETRY_CAP,
 	CELL_ROWS,
 	KIND_GLYPH,
 	KIND_HUE,
@@ -13,6 +14,7 @@ import {
 	TINT_BROWSE,
 	TINT_BUILD,
 	as_of,
+	auto_retry,
 	best_shelf,
 	cell_paint,
 	cell_sizes,
@@ -39,7 +41,9 @@ import {
 	strip_tile,
 	tile_wait,
 	tree_of,
+	waits_for_bytes,
 	word_conf_css,
+	zoomable,
 } from "./lens.js"
 import { POSTER_Q, VIDEO_POSTER_Q, poster_rung } from "../../common/utils/media.js"
 import { person_hues } from "./anchors.js"
@@ -277,6 +281,21 @@ test("which tile a record draws: a picture keeps its poster, a record with none 
 	assert.equal(as_of(media_of(fact("doc", { kind: "document" })), q, true), "image")
 })
 
+// **Only a picture zooms.** The stage's zoom, its pan and its "click the
+// black beside the picture" dismissal read the first `<img>` in the stage —
+// which for an audio record is the waveform under the transport, for a
+// document its cover and for an unknown a tile. Those hands belong to what is
+// drawn, so the kind is the question `Details.svelte` asks first.
+test("a picture zooms; a waveform, a reader and a tile grid do not", () => {
+	for (const kind of ["raster", "vector", "video"]) assert.ok(zoomable(kind), kind)
+	for (const kind of ["audio", "document", "unknown", undefined, ""]) assert.ok(!zoomable(kind), String(kind))
+	// The kinds `kind_of` can answer, and nothing it cannot name
+	assert.deepEqual(
+		["raster", "vector", "video", "audio", "document", "unknown"].filter(zoomable),
+		["raster", "vector", "video"]
+	)
+})
+
 test("strip_tile is the shelf's whole ask: the row, its kind's pre-warmed key, and grid", () => {
 	const odd = fact("odd", { kind: "other", name: "notes.txt" })
 	const tile = strip_tile(odd)
@@ -308,7 +327,7 @@ test("strip_tile is the shelf's whole ask: the row, its kind's pre-warmed key, a
 // middle branches is the policy: a build the door has admitted to outranks
 // an error the client hit meanwhile (a cut request, a fetch that missed).
 test("a slow answer is not a failure: the tile's wait is a wait, not a retry", () => {
-	assert.equal(tile_wait({ loaded: true, building: true, error: true }), "none", "a picture that is up says nothing")
+	assert.equal(tile_wait({ loaded: true }), "none", "a tile that is up says nothing")
 	assert.equal(tile_wait({}), "quiet", "a wait still short of `SLOW_MS` is just a tile")
 	assert.equal(tile_wait({ slow: true }), "deriving", "a wait that outlasted the clock says so")
 	assert.equal(tile_wait({ building: true }), "deriving", "the door's own `202` + Retry-After is a derive in progress")
@@ -318,6 +337,55 @@ test("a slow answer is not a failure: the tile's wait is a wait, not a retry", (
 		"a healthy derive outranks a client-side miss — `Couldn't load — retry` is never spoken over a build",
 	)
 	assert.equal(tile_wait({ error: true }), "refused", "only a real refusal offers the retry")
+})
+
+// The bug §4.3 of `.tmp/media-viewer-audit.md` names: refusals were per-kind.
+// `tile_wait` answered `"none"` whenever `loaded`, and `Media.svelte` called
+// every non-image "loaded" before a byte arrived — so an audio's `error` was
+// set and rendered nowhere, and a person pressed play on a refused body and
+// heard silence. The latch the tile got wrong may never swallow the words.
+test("a refusal is said by every kind, whatever the tile's own latch believes", () => {
+	assert.equal(
+		tile_wait({ loaded: true, error: true }),
+		"refused",
+		"a sound's (or a video's) refusal is a refusal, not `none` — the placeholder is its only road",
+	)
+	assert.equal(
+		tile_wait({ loaded: true, building: true, error: true }),
+		"deriving",
+		"and a build the door admitted to still outranks it",
+	)
+	assert.equal(tile_wait({ loaded: true }), "none", "nothing was refused: the tile says nothing")
+})
+
+// Which kinds wait for bytes of their own — the other half of the same fix.
+// A picture's raster is the one fetch a tile makes before it can draw; a
+// sound's face is drawn from the peaks door's numbers (a face that has not
+// landed is a hairline, not a wait) and a video's body is the shell's one
+// element, asked when a hand presses play.
+test("only a picture fetches bytes of its own; a sound and a video are their transport", () => {
+	assert.deepEqual(
+		["image"].map(waits_for_bytes),
+		[true],
+		"a raster lands, and until it does the tile is a placeholder",
+	)
+	assert.deepEqual(
+		["video", "audio", "document", "binary"].map(waits_for_bytes),
+		[false, false, false, false],
+		"a player holds its own bytes (`preload=\"none\"`), a sound's face is drawn rather than fetched, a document's button is its state, a card has nothing behind it",
+	)
+})
+
+// The retry cap: only the automatic road is a budget. A person's ask is not —
+// a record refused twenty times while its build was broken must still open the
+// moment the build lands.
+test("the automatic retry budget is one number with one meaning, and a hand's ask is not it", () => {
+	assert.equal(AUTO_RETRY_CAP, 20, "the number `on_error` has always used")
+	assert.equal(auto_retry(0), true, "a fresh tile has its whole budget")
+	assert.equal(auto_retry(AUTO_RETRY_CAP - 1), true, "the last ask is still the road's")
+	assert.equal(auto_retry(AUTO_RETRY_CAP), false, "and the cap is where the polling loop would start")
+	assert.equal(auto_retry(1e9), false, "a stale count stays capped")
+	assert.equal(auto_retry(undefined), true, "a tile that never asked has asked nothing")
 })
 
 test("the ask margin is one screen above and below — three screens of pictures, at most", () => {

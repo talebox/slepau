@@ -7,6 +7,8 @@
 	import { create_reveal } from "./lib/reveal.js"
 	import { inline_charts } from "./lib/inline_charts.js"
 	import { inline_sizes } from "./lib/inline_sizes.js"
+	import { media_html } from "@utils/media_html"
+	import Player from "@comps/Player.svelte"
 	import { chart_ids_of } from "./lib/work.js"
 	import { copy_code } from "./lib/copy_code.js"
 	import MediaBand from "./MediaBand.svelte"
@@ -237,7 +239,7 @@
 					     Keyed by where the block starts: a finished block keeps its DOM
 					     (an inlined chart, a copy button) while the text grows; only the
 					     block whose html changed is re-injected. -->
-					<div class="bubble md" use:inline_charts={charts} use:inline_sizes use:copy_code>
+					<div class="bubble md" use:inline_charts={charts} use:inline_sizes use:copy_code use:media_html={Player}>
 						{#each render_md_blocks(part) as block (block.key)}
 							{#if part.fence && block.key === part.fence.at}
 								<!-- **The fence being written, drawn and not injected**: its text child is

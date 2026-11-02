@@ -14,6 +14,7 @@ import { reads_label,
 	heard_excerpt,
 	heard_rows,
 	HEARD_EXCERPT,
+	transcript_urls,
 	filed_delta,
 	progress_line,
 	ago,
@@ -113,6 +114,16 @@ test("a transcript's excerpt ends at a word and the whole fits when short", () =
 	assert.equal(heard_rows(""), 4)
 	assert.equal(heard_rows("x".repeat(600)), 10)
 	assert.equal(heard_rows("x".repeat(6000)), 14)
+})
+
+test("the whole transcript's downloads sit at the record's own id", () => {
+	// The row keeps the head; these two are the rest of the words, at the
+	// front door's service prefix — no key, because the door answers with the
+	// fullest listen the box holds.
+	assert.deepEqual(transcript_urls("abcde_fghij"), {
+		vtt: "/kurji/abcde_fghij/transcript.vtt",
+		txt: "/kurji/abcde_fghij/transcript.txt",
+	})
 })
 
 /** A `/kurji/librarian` answer, the way `slepau/lanli/src/db/data.rs` writes

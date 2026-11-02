@@ -47,6 +47,7 @@
 	 */
 	import { onMount, onDestroy } from "svelte";
 	import { work$ } from "@stores/chrome";
+	import Serration from "./Serration.svelte";
 	import { TEXT_DY } from "@utils/gears";
 	import {
 		KNOBS,
@@ -226,10 +227,9 @@
 		<!-- the frame, in the household's hue. It is the one surface every screen
 		     keeps, so safety is never *absent* — the day it turns amber it turns
 		     amber everywhere. Its root line is on the top edge, so all you ever
-		     see of it is a tooth. -->
-		<g class="serration">
-			<path d={p.serration} />
-		</g>
+		     see of it is a tooth, and the bend that says a sound is playing
+		     (`@comps/Serration`). -->
+		<Serration span={w_mu} />
 		<!-- …and the app's own gear, meshing it. Same tooth count and, in the
 		     shell, the same DOM node it has on the machine — which is what makes
 		     the dive phase-continuous. -->
@@ -296,17 +296,8 @@
 		fill: var(--background);
 		stroke: var(--text-main);
 	}
-	/* The serration carries safety: warn/bad are the household's alarm
-	   colours, and ok is themed to the app's own hue (the tilt this island
-	   took) — so the colour along the top edge is the colour you're in when
-	   all is well, and the one thing that overrides it is trouble. */
-	.serration {
-		fill: var(--tone);
-		fill-opacity: 0.2;
-		stroke: var(--tone);
-		transform: translateX(calc(var(--slide) * 1px));
-		will-change: transform;
-	}
+	/* The serration carries safety (`@comps/Serration` owns its ink, its travel
+	   and its bend). Nothing is left of it here. */
 	.tone-ok {
 		--tone: var(--serration);
 	}
@@ -372,7 +363,6 @@
 	}
 	/* Reduced motion: the schedule already cuts instead of rolling, so all that
 	   is left is to stop paying for compositor layers nothing is moving on. */
-	.still .serration,
 	.still .gear {
 		will-change: auto;
 	}

@@ -283,7 +283,7 @@ test("one answer is one plate, however many parts it was said in", () => {
 	assert.match(wrapped, /<div class="plate">/, "the one plate")
 	assert.match(
 		wrapped,
-		/<div class="bubble md" use:inline_charts=\{charts\} use:inline_sizes use:copy_code>/,
+		/<div class="bubble md" use:inline_charts=\{charts\} use:inline_sizes use:copy_code use:media_html=\{Player\}>/,
 		"the parts keep their own injections, exactly as they were"
 	)
 	assert.match(wrapped, /\{#each words as part\}/, "…one per part, inside the plate")

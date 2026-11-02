@@ -315,10 +315,17 @@ object Notices {
         if (at > 0) at * 1000L else System.currentTimeMillis(),
         person,
       )
-      // A picture the wake fetched to disk (`notify::picture`), shown on the
-      // message itself. **It rides the member's lock-screen privacy setting**,
-      // not ours: the owner is fine with pictures there, and a member who has
-      // turned lock-screen content off sees none.
+      // **The message's own picture** — a photo, or a video's own still: a
+      // poster the wake fetched to disk (`notify::Media::poster_key`,
+      // `notify::blob`), shown on the message itself. This is the platform's
+      // inline-image road (`Notification.MessagingStyle.Message.setData`,
+      // API 24 through androidx's compat), and **it rides the member's
+      // lock-screen privacy setting**, not ours: the owner is fine with
+      // pictures there, and a member who has turned lock-screen content off
+      // sees none. No `BigPictureStyle` fallback is wanted: it would replace a
+      // room's whole conversation with its newest picture, and where a shade
+      // declines the image the words the wake composed ("sent you a photo")
+      // still stand.
       val image = word(line, "image")
       if (image.isNotEmpty()) message.setData("image/*", picture(context, image))
       style.addMessage(message)

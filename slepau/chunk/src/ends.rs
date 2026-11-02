@@ -113,6 +113,13 @@ fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
 /// private embeds ever matter, the upgrade is a cookie-less pages origin of
 /// its own in `config/routes.toml` — not `allow-same-origin`, which would
 /// undo all of this.
+///
+/// **A sandboxed page can draw a shared record's waveform**: kurji's derived
+/// doors (`peaks`, `transcript.vtt`/`.txt`) answer the page's cookie-less
+/// requests under the record's own visibility, and carry
+/// `Access-Control-Allow-Origin: *` for exactly this reason — a fetch from
+/// an opaque origin is cross-origin, and without the header the browser
+/// refuses the response before kurji's gate is ever consulted.
 pub const PAGE_CSP: &str = "sandbox allow-scripts";
 
 /// An html page, in its sandbox

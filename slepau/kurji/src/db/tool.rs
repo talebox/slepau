@@ -121,6 +121,88 @@ pub fn run(mut command: Command, timeout: Duration) -> Result<Output, String> {
 	})
 }
 
+/// Runs a command whose **stdout is folded as it arrives**, never captured.
+///
+/// [`run`] keeps [`OUT_CAP`] bytes, which is right for a tool that *talks*
+/// about its work and wrong for one that emits it: a three-hour recording is
+/// ~170 MB of s16le, and the caller wants a running number, not the bytes
+/// (`docs/best_practices.md` §6). `state` is the folder's own and `fold` its
+/// step; the state comes back when the pipe reaches EOF, so a caller keeps
+/// its accumulator instead of a share of it.
+///
+/// Everything else is [`run`]'s: niced stdin-less spawn, stderr captured
+/// under the cap, and a wall-clock deadline that kills a wedged tool rather
+/// than holding the caller for ever.
+pub fn fold_stdout<S, F>(
+	mut command: Command,
+	timeout: Duration,
+	state: S,
+	mut fold: F,
+) -> Result<S, String>
+where
+	S: Send + 'static,
+	F: FnMut(&mut S, &[u8]) + Send + 'static,
+{
+	command
+		.stdin(Stdio::null())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped());
+	let mut child = command.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+
+	// The fold runs on its own thread, so this one is free to watch the
+	// clock: a blocking read cannot also be a deadline.
+	let stdout = child.stdout.take().map(|mut out| {
+		std::thread::spawn(move || {
+			let mut state = state;
+			let mut chunk = [0u8; 16 * 1024];
+			loop {
+				match out.read(&mut chunk) {
+					Ok(0) => break,
+					Ok(n) => fold(&mut state, &chunk[..n]),
+					Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+					// A failed read is the child's exit, which the status below
+					// answers with its own sentence
+					Err(_) => break,
+				}
+			}
+			state
+		})
+	});
+	let stderr = child.stderr.take().map(drain);
+
+	let start = Instant::now();
+	let status = loop {
+		match child.try_wait() {
+			Ok(Some(status)) => break status,
+			Ok(None) => {},
+			Err(e) => return Err(format!("wait failed: {e}")),
+		}
+		if start.elapsed() > timeout {
+			child.kill().ok();
+			child.wait().ok();
+			return Err(format!("timed out after {}s", timeout.as_secs()));
+		}
+		std::thread::sleep(Duration::from_millis(100));
+	};
+
+	let state = stdout
+		.and_then(|h| h.join().ok())
+		.ok_or_else(|| "the tool had no stdout to fold".to_string())?;
+	let said = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+	if !status.success() {
+		return Err(format!(
+			"{}{}",
+			String::from_utf8_lossy(&said.bytes),
+			if said.truncated {
+				" (output truncated)"
+			} else {
+				""
+			}
+		));
+	}
+	Ok(state)
+}
+
 /// One stream's bounded capture.
 #[derive(Default)]
 struct Capture {

@@ -105,6 +105,32 @@ export const TINT_BUILD = 0.85
 export const kind_css = (k) =>
 	`hsl(${KIND_HUE[k] ?? KIND_HUE.other} ${KIND_SAT[k] ?? KIND_SAT.other}% 55%)`
 
+/**
+ * **Which kinds are painted as a picture — and so may be zoomed.**
+ *
+ * `raster`, `vector` and `video` are what the stage's `object-fit: contain`
+ * actually draws: one image-shaped thing, with a letterbox around it that is
+ * the frame. Those get the zoom, the pan and the "click the black beside it"
+ * dismissal.
+ *
+ * A `video` is the reader's own kind of picture (`zoom.js::MAX_SCALE` is the
+ * rule that a video's pixels are worth magnifying too) — but the *reading* of
+ * the stage's geometry is still `Details.svelte`'s `natural_of`, which finds an
+ * `<img>`, and a video's element arrives through the sound store's adoption
+ * instead. So a video stays at fit today: the kind allows the zoom, the
+ * element does not yet offer one.
+ *
+ * `audio`, `document` and `unknown` do not. An audio's stage is a waveform
+ * backdrop under *its own transport*, so its first `<img>` is not the picture
+ * a hand came to look at — a pinch on the transport must not scale the strip,
+ * a drag must not slide it, and a click in the black beside it is not a
+ * dismissal. A document's still opens its own reader (the button is the
+ * thing), and an unknown's stage is a grid of tiles. No geometry to zoom
+ * into, and nothing to pan: the viewer still shows them, its hands just
+ * belong to what is drawn (`Details.svelte`).
+ */
+export const zoomable = (kind) => kind === "raster" || kind === "vector" || kind === "video"
+
 /** Old to new, blue to warm, over the **visible** span — never red→green,
  * and never a hue that collides with the anchor legend's own reading. A
  * one-day span sits mid-ramp, like the play room's. */
@@ -461,11 +487,49 @@ export function flow_step(win, { rows = [], top = 0, view = 0 } = {}) {
 }
 
 /**
- * What a grid tile says while its picture isn't up yet — **pure**, so the
+ * **Does this kind have bytes of its own to wait for?** — pure, and the other
+ * half of `tile_wait`'s honesty. A **picture** waits for its raster: it is a
+ * fetch the tile itself makes, and until one lands the tile is a placeholder
+ * with a wait on it. The rest are up the moment they are drawn — a binary is a
+ * card with nothing behind it, a document's button *is* its state (and its
+ * still hides itself), a **video is its player** (the body belongs to the
+ * shell's one element and is asked when a hand presses play,
+ * `preload="none"`), and a **sound is its transport too**: its face is drawn
+ * from the peaks door's numbers (`@stores/peaks`), and a face that has not
+ * landed is a flat hairline over a working player, never a wait
+ * (`@comps/Waveform`'s own note).
+ *
+ * This is only the *initial* answer — what a lane may assert before any element
+ * has spoken. `Media.svelte`'s `loaded` is the element's word after that, and
+ * a refusal is never "loaded" for any kind: `tile_wait` says it whatever the
+ * latch claims. A sound's refusal is a *word* over its transport, never a sheet
+ * (`Media.svelte`'s `.place.soft`): the body is the shell's, and a hand may
+ * press play before it has ever been fetched.
+ */
+export const waits_for_bytes = (as) => as === "image"
+
+/**
+ * How many times the **automatic** road may re-ask, and the rule it is spent
+ * by — pure, so the cap is one number with one meaning.
+ *
+ * Only the automatic road is capped. `Media.svelte`'s `reask` has two callers:
+ * a person pressing "Couldn't load — retry", whose ask is not a budget (a
+ * record refused twenty times while its build was broken must still open the
+ * moment the build lands), and the automatic pair — the timer the door's own
+ * `Retry-After` sets and `push_upgrade`'s socket word — which spend from here,
+ * because a build that keeps failing must not become a polling loop. Past the
+ * cap the tile says the refusal instead of "Building…" forever: the words
+ * stay, and the person's own retry still works.
+ */
+export const AUTO_RETRY_CAP = 20
+export const auto_retry = (tries) => (tries ?? 0) < AUTO_RETRY_CAP
+
+/**
+ * What a grid tile says while its content isn't up yet — **pure**, so the
  * one rule a slow answer may never cross is pinned in a test: a derive in
  * progress is not a failure.
  *
- * `"none"` — the picture is up (or the tile never asked), nothing to say.
+ * `"none"` — the kind is up (or the tile never asked), nothing to say.
  * `"deriving"` — the door is building it (`building`: its `202` +
  * `Retry-After`, `Media.svelte`'s own path) or the wait has outlasted
  * `SLOW_MS`; the cell wears the member's own tile and this quiet word, and
@@ -473,16 +537,23 @@ export function flow_step(win, { rows = [], top = 0, view = 0 } = {}) {
  * failure, and only then may the retry be offered. `"quiet"` — a wait that
  * is still short; a tile under it is just a tile.
  *
- * The order of the two middle branches *is* the policy: a build the door
- * has admitted to outranks an error the client hit meanwhile (a cut
- * request, a fetch that missed) — the read-side wave's own rule, which the
- * shelf learned in K4 of `docs/ui/plan.md` §Owed and the room lives by
- * here.
+ * **A refusal is asked about before the latch, for every kind.** `loaded` is
+ * each kind's own word about its bytes, and a word the tile got wrong — an
+ * audio "loaded" before a byte arrived, a video whose only bytes are its
+ * player's — used to swallow the refusal whole: `error` was set and rendered
+ * nowhere, so a person pressed play on a body that had already refused and got
+ * silence. The placeholder is the one road those words have, so `error` comes
+ * first. What still outranks it is `building`, and the order of those two *is*
+ * the policy: a build the door has admitted to outranks an error the client
+ * hit meanwhile (a cut request, a fetch that missed) — the read-side wave's
+ * own rule, which the shelf learned in K4 of `docs/ui/plan.md` §Owed and the
+ * room lives by here.
  */
 export const tile_wait = ({ loaded, building, slow, error } = {}) => {
-	if (loaded) return "none"
-	if (building || slow) return "deriving"
+	if (building) return "deriving"
 	if (error) return "refused"
+	if (loaded) return "none"
+	if (slow) return "deriving"
 	return "quiet"
 }
 

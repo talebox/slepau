@@ -41,6 +41,7 @@
 
 <script>
 	import { createEventDispatcher, onDestroy } from "svelte";
+	import { get } from "svelte/store";
 	import { retry_after, upgrade_eta } from "@utils/network";
 	import {
 		dims_of,
@@ -54,8 +55,14 @@
 	} from "@utils/media";
 	import { bytes_to_pretty } from "@utils/utils";
 	import { FAMILIES, OUTLINE, family_of, label_of } from "./file_icons";
-	import { as_of, tile_wait } from "./lens";
+	import { as_of, auto_retry, tile_wait, waits_for_bytes } from "./lens";
 	import { make_query, query_from_uri } from "./store";
+	// A video's and a sound's bytes are the shell's one element
+	// (`@stores/sound`), so re-asking them after a refusal is a store call —
+	// `reload` is the one spelling of it (`reask` below). Read with `get` and
+	// not `$sound`: a grid mounts one of these per cell, and a subscription per
+	// cell would wake every tile on a playing sound's every tick.
+	import { reload as sound_reload, sound } from "@stores/sound";
 	// Two players, two names: `./Player.svelte` is the *video* chrome (drawn in
 	// the house's ink, `Scrub.svelte` its timeline); `@comps/Player.svelte` is
 	// the family's audio player, which the audio tile below adopts.
@@ -73,6 +80,11 @@
 		 * (duration/play/filename), and a text tile for binaries. Details
 		 * passes no `grid` and gets the real player, untouched. */
 		grid = false,
+		/** **Which face a sound wears here.** `"strip"` — play, the wave, the
+		 * clock — is a chat's, a note's and a tile's; `"ring"` is the viewer's
+		 * dial (`Details.svelte`, the only stage). A picture and a document
+		 * never read it: they are not sounds. */
+		face = "strip",
 		...rest
 	} = $$props;
 
@@ -181,17 +193,22 @@
 	$: poster = poster_of(m);
 
 	const dispatch = createEventDispatcher();
-	// The raster's own bytes-up latch — and the tile's placeholder flag:
-	// `wait` says its wait, and a failure puts the element down with it.
-	let loaded = tile_of(media, query, grid) !== "image";
+	// **Is this kind up?** — the latch `wait` reads, and it means what it says
+	// for every kind: a picture is up when its raster has landed (`lens.js`'s
+	// `waits_for_bytes`), and the kinds that fetch nothing of their own — a
+	// player, a document's still, **a sound** — are up the moment they are
+	// drawn. It used to be `as !== "image"`, which called every sound and video
+	// "loaded" before a byte arrived — and that lie is what made an audio's
+	// refusal render nowhere (the placeholder is the only road the words have).
+	// A refusal clears it (`on_error`) whatever the kind.
+	let loaded = !waits_for_bytes(tile_of(media, query, grid));
 	/**
 	 * The picture element's own latch for the tiles whose content is *not*
-	 * the tile's picture: an audio's waveform (its player stays usable while
-	 * a cold one builds) and a document's still (the reader button is the
-	 * tile's state, and no placeholder may cover it). Set by the element's
-	 * `load`, cleared by its `error` — and by the tile's turn (`commit`,
-	 * `retry`) — so a failed ask hides its element instead of wearing the
-	 * browser's torn-image mark and the file's name.
+	 * the tile's picture: a document's still (the reader button is the tile's
+	 * state, and no placeholder may cover it). Set by the element's `load`,
+	 * cleared by its `error` — and by the tile's turn (`commit`, `reask`) — so
+	 * a failed ask hides its element instead of wearing the browser's
+	 * torn-image mark and the file's name.
 	 */
 	let shown = false;
 	let error;
@@ -208,13 +225,13 @@
 	let slow_timer;
 	const SLOW_MS = 400;
 
-	// What this tile says while its picture isn't up yet — the rule is
+	// What this tile says while its content isn't up yet — the rule is
 	// `lens.js`'s `tile_wait` (pure, pinned there): a build in progress says
-	// `deriving…` and never a retry, a real refusal says the retry, and a
-	// wait still short of the clock says nothing at all. In `grid` the
-	// placeholder is transparent — the cell's own ground and the member's
-	// own mark show through, so a slow tile is the member's tile plus a
-	// quiet word, never a hole.
+	// `deriving…` and never a retry, a real refusal says the retry (for every
+	// kind — a sound's and a video's included), and a wait still short of the
+	// clock says nothing at all. In `grid` the placeholder is transparent — the
+	// cell's own ground and the member's own mark show through, so a slow tile
+	// is the member's tile plus a quiet word, never a hole.
 	$: wait = tile_wait({ loaded, building, slow, error });
 
 	// A walk lands here first: warm the incoming media's first paint — the
@@ -257,9 +274,10 @@
 			upgrades = 0;
 			standin_url = undefined;
 			// A warm landing paints on ready bytes — no placeholder over the
-			// swap. A cold one keeps its placeholder for the raster; a player
-			// and a document's still latch per element (`shown`).
-			loaded = warmed || tile_of(next, next_q, next_g) !== "image";
+			// swap. A cold one keeps its placeholder for the kinds that fetch
+			// bytes of their own (a picture); a player, a document's still and a
+			// sound's drawn face are their own elements' business (`shown`).
+			loaded = warmed || !waits_for_bytes(tile_of(next, next_q, next_g));
 			doc_opened = false;
 		};
 		// Same media, or nothing on stage worth holding — land it now. Still
@@ -285,7 +303,10 @@
 	 */
 	function warm(next, next_q, next_g) {
 		const a = tile_of(next, next_q, next_g);
-		if (a === "binary") return Promise.resolve();
+		// A binary has no picture and a sound has nothing *to* warm: its face is
+		// drawn from the peaks door's numbers (asked by the player itself) and its
+		// body is `preload="none"`, so there is no first paint to have ready.
+		if (a === "binary" || a === "audio") return Promise.resolve();
 		const im = new Image();
 		if (a === "image") {
 			const qn = query_from_uri(next_q) ?? {};
@@ -320,9 +341,9 @@
 				im.src = doc_src_of(next.id);
 			}
 		} else {
-			// Video and audio paint their poster first; the element itself is
+			// A video paints its poster first; the element itself is
 			// preload="none" either way.
-			im.src = a === "video" ? video_poster_of(next.id) : poster_of(next);
+			im.src = video_poster_of(next.id);
 		}
 		// decode() rejects for some content that renders fine (SVG on WebKit,
 		// say) — trust the load events before calling the landing cold. A
@@ -447,7 +468,7 @@
 			try_upgrade(standin_url);
 		} else {
 			clearTimeout(timer);
-			retry();
+			reask();
 		}
 	}
 	/**
@@ -459,8 +480,11 @@
 	 * a document's own first page — never the tile's base URL: the door can
 	 * answer `200` for the base while the rung the browser picked is still
 	 * queued. And a raster that failed is no longer up (`loaded` is its
-	 * latch; the placeholder then says the wait), while a waveform and a
-	 * still put their own element down (`shown`).
+	 * latch, and a kind that fetches bytes of its own loses it here too, so
+	 * its placeholder may say the wait and then the refusal); a document's
+	 * still puts its own element down (`shown`), and a refused body —
+	 * a sound's or a video's — is a refused tile like any other, said by the
+	 * placeholder over its player.
 	 */
 	async function on_error(event) {
 		// **Two refusal vocabularies, one road.** An `<img>`/`<source>` hands an
@@ -468,33 +492,79 @@
 		// refusal (`{status, code, message}`, `@comps/Player.svelte`) with no
 		// target, so the tile's own `src` is the ask to take to the door. A
 		// `play()` the browser refused is no fetch to retry — the bytes are
-		// already here — so that code stops at the seam.
+		// already here — so that code stops at the seam (`@stores/sound` now
+		// reports a decode or HTTP failure as its own `media` code, never as an
+		// autoplay refusal, so this does not swallow a body that would not load).
 		if (event?.code === "autoplay") return;
 		const asked = event?.target?.currentSrc || event?.target?.src || src;
-		if (as === "image") loaded = false;
-		const wait = attempt < 20 ? await retry_after(asked) : undefined;
+		if (waits_for_bytes(as)) loaded = false;
+		const wait = auto_retry(attempt) ? await retry_after(asked) : undefined;
 		if (!wait) {
 			building = false;
 			error = true;
 			return;
 		}
-		attempt++;
 		building = true;
 		error = undefined;
 		// The snapshot the push compares against — a versions change while
 		// building means the build (or its error) just landed
 		standin_mark = JSON.stringify(m?.versions ?? null);
 		clearTimeout(timer);
-		timer = setTimeout(retry, wait * 1000);
+		timer = setTimeout(() => reask(), wait * 1000);
 	}
-	function retry() {
+	/**
+	 * Ask this record's bytes again, from the top — and **two roads lead here,
+	 * only one of which is capped** (`lens.js`'s `auto_retry`).
+	 *
+	 * `by_hand` is a person pressing "Couldn't load — retry". A person's ask is
+	 * not the automatic retry budget: a record that refused twenty times while
+	 * its build was broken must still open the moment the build lands.
+	 *
+	 * The automatic road is the timer `on_error` sets from the door's own
+	 * `Retry-After` and `push_upgrade`'s socket word. It spends the budget,
+	 * because a build that keeps failing must not become a polling loop — and
+	 * when the budget is gone it says the refusal rather than leaving
+	 * `Building…` standing over a record nothing will ask again (a dead end is
+	 * the bug, so the words stay and the hand's retry still works).
+	 */
+	function reask(by_hand = false) {
+		if (by_hand) attempt = 0;
+		else if (!auto_retry(attempt)) {
+			building = false;
+			error = true;
+			return;
+		} else attempt++;
 		error = undefined;
 		building = false;
 		shown = false;
-		loaded = as !== "image";
+		// Which kinds are "up" again is `lens.js`'s rule: a raster has to land
+		// again; a player's picture, a sound's drawn face and a document's
+		// still are their own elements' business.
+		loaded = !waits_for_bytes(as);
 		doc_opened = false;
+		// **The body is re-asked, not just the chrome.** A video's and a sound's
+		// bytes live in the shell's one element, which still holds the src that
+		// just failed: remounting the chrome re-points nothing, and `play()` on an
+		// errored element rejects. `@stores/sound`'s `reload` is the one spelling
+		// of "ask this body again" — and only this tile's own body, because the
+		// shell may well be holding another record's sound.
+		//
+		// **Only this tile's own *record***, which is not the same test as its own
+		// string: the strip that started these bytes may be spelled by a note's
+		// href, and this `src` is the URI's own query (`url_of`) — one record, two
+		// URLs (`@stores/sound`'s `id`). The string is the test only for a body
+		// nothing can name.
+		if (as === "audio" || as === "video") {
+			const held = get(sound);
+			const rid = m?.id || record_id(src);
+			if (rid ? held.id === rid : held.src === src) sound_reload();
+		}
 		// Recreates the element so the browser refetches
 		retry_n++;
+	}
+	/** The placeholder's own word: a person's ask. */
+	function retry() {
+		reask(true);
 	}
 	onDestroy(() => {
 		clearTimeout(timer);
@@ -519,30 +589,28 @@
 	{/key}
 {:else if as === "audio"}
 	{#key `${key}#${retry_n}`}
-		<!-- What `<video>` gets from a poster, `<audio>` has to be given: the
-		     waveform (or the file's own cover art) is the tile's backdrop, with
-		     the *family's* player (`@comps/Player.svelte`) as its transport. The
-		     wrapper is the seam the waveform is drawn behind — no player prop for
-		     a backdrop — and `preload="none"` because this tile's body may be a
-		     large file nobody has asked for yet. -->
+		<!-- **A sound's face is drawn, not fetched.** It used to be a PNG of the
+		     wave (`convert.rs::waveform`): one full decode per width, one colour,
+		     nothing to scrub. The numbers behind it are one artifact per record
+		     now (`@stores/peaks`) and the family player draws them in the tile's
+		     own ink — `face` picks which pose (the viewer's dial, or the strip).
+
+		     **The poster is still asked for — once, and only when it plays.**
+		     `navigator.mediaSession` is the OS's own control surface and it takes
+		     an image URL and nothing else, so the artwork survives on a sound
+		     that has no picture to show: it is the *only* image an audio still
+		     asks for, and a press on play is what makes a browser fetch it. Nothing
+		     here paints it.
+
+		     `preload="none"` because this tile's body may be a large file nobody
+		     has asked for yet — the peaks payload carries the length, so the strip
+		     can say how long the sound is before a byte of it is fetched. -->
 		<div class="audio">
-			<!-- The waveform is the tile's own state; `shown` its bytes-up latch —
-			     a failed poster hides itself rather than painting the browser's torn
-			     mark over the tile. -->
-			<img
-				class="fade"
-				class:shown
-				alt={m?.name ?? ""}
-				src={poster}
-				loading="lazy"
-				on:load={on_load}
-				on:error={(event) => {
-					shown = false;
-					on_error(event);
-				}}
-			/>
 			<AudioPlayer
 				src={src}
+				id={m?.id}
+				pose={face}
+				artwork={poster}
 				name={m?.name ?? ""}
 				label={m?.name ?? ""}
 				preload="none"
@@ -682,7 +750,8 @@
 	<div
 		class="place"
 		class:grid={g}
-		class:sweep={g ? wait === "deriving" : wait === "quiet"}
+		class:soft={as === "audio"}
+		class:sweep={(g ? wait === "deriving" : wait === "quiet") && as !== "audio"}
 		aria-hidden={g && wait !== "refused" ? "true" : undefined}
 	>
 		{#if wait === "refused"}
@@ -699,28 +768,25 @@
 
 <style>
 	/* The video is not here any more: `Player.svelte` owns the element and its
-	   own box, so this list is the pictures, the reader, and the audio's
-	   waveform (the family player's element is never drawn). */
+	   own box, so this list is the pictures and the reader. A sound has no
+	   element of its own to draw at all — its face is `@comps/Waveform`'s. */
 	img,
 	object {
 		object-fit: contain;
 		width: 100%;
 		height: 100%;
 	}
+	/* A sound's tile is its transport, filling the cell: the strip's wave is the
+	   elastic part of that row (`@comps/Player`'s `.wavebox`). */
 	.audio {
-		display: grid;
-		grid-template-rows: 1fr auto;
+		display: block;
 		width: 100%;
 		height: 100%;
 		min-height: 0;
 	}
-	.audio img {
-		min-height: 0;
-	}
-	/* the transport row: the player's own `.player` box, full width under the
-	   waveform. The element itself is never drawn (`@comps/Player.svelte`). */
 	.audio :global(.player) {
 		width: 100%;
+		height: 100%;
 	}
 	.doc-open {
 		position: relative;
@@ -816,6 +882,19 @@
 	   member's own tile, not an opaque sheet over the cell. */
 	.place.grid {
 		background: transparent;
+	}
+	/* **A sound's wait is a word, never a sheet.** Its tile is its *transport*,
+	   and the face is drawn in it: taking the one control a cold sound still
+	   has — to be played — because its peaks are being built would be a worse
+	   bug than the silence this placeholder exists to end. So the wait is drawn
+	   over, not put down: nothing behind it is hidden, and only the retry (the
+	   refusal's own ask) takes the pointer. */
+	.place.soft {
+		background: transparent;
+		pointer-events: none;
+	}
+	.place.soft .retry {
+		pointer-events: auto;
 	}
 	/* …and the member's own mark sits at the cell's centre, so the wait word
 	   takes the foot of the tile: the two are a tile and a word, never a word

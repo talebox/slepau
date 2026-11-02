@@ -41,6 +41,14 @@
 	 * chrome's schedule, the flight, the dive and the entrance, and everything
 	 * painted is a pure function of those readings.
 	 *
+	 * **The sound is not in this machine's hand.** A held item's transport is the
+	 * family's pill (`@comps/SoundPill`), and the shell carries it **under the
+	 * identity card** while the launcher is up (`Shell.svelte`;
+	 * docs/ui/chrome.md, "The sound, once"). What the machine keeps of a playing
+	 * sound is the **serration's bend** — the top edge bending along the record while
+	 * one plays
+	 * (`@comps/Serration`), which every door draws.
+	 *
 	 *		Which edge the *launcher* happens on is `side`, and the machine moves as one
 	 *		piece — column and curve. The parked *corner* is the island's own, from its
 	 *		registry entry (`corner`), and is only left for every island that does not
@@ -59,7 +67,6 @@
 	} from "svelte";
 	import { fade } from "svelte/transition";
 	import { work$ } from "@stores/chrome";
-	import { sound, toggle as sound_toggle } from "@stores/sound";
 	import { teeth_of, label_of, BASE_TEETH, carried } from "@stores/registry";
 	import { user_promise } from "@stores/user";
 	import {
@@ -114,49 +121,13 @@
 		lerp,
 	} from "@utils/flight";
 	import Frame from "./gears/Frame.svelte";
+	import Serration from "./Serration.svelte";
 	import Rack from "./gears/Rack.svelte";
 	import Grain from "./gears/Grain.svelte";
 	import Gears from "./Gears.svelte";
 	import Atoms from "./Atoms.svelte";
 	import { DIALECTS } from "@utils/atoms";
 	import { BOLD } from "@utils/news";
-
-	/**
-	 * **The sound's corner** — a transport, not a status light.
-	 *
-	 * `@stores/sound` owns the family's one media element; this is its in-app
-	 * half (the OS's is `navigator.mediaSession`). It appears **only while
-	 * something is playing**, and only in the two settled poses where the corner
-	 * exists at all: parked, and berthed on a takeover's edge. Home has no chrome
-	 * by decree, and the launcher's poses are the machine's own.
-	 *
-	 * One tap is play/pause — the human was explicit: a transport, not a status
-	 * light — with the progress hairline under the mark and the title in the
-	 * `title` attribute. The second affordance (the `›`) follows `item.href`
-	 * when one was given: an in-shell path, so the sound keeps playing while the
-	 * island swaps. It sits on the **opposite** end of the top edge from the
-	 * parked gear, below the serration (so it never sits on the gear or the
-	 * frame), and it is an overlay child of this layer: no island lays anything
-	 * out around it (`pointer-events` is the only thing it claims). A berth on
-	 * the top edge moves it to the other end, because the detached gear is the
-	 * one thing it may not cover.
-	 */
-	$: progress =
-		$sound.duration > 0
-			? Math.max(0, Math.min(100, ($sound.position / $sound.duration) * 100))
-			: 0;
-	$: transport =
-		!!$sound.src && $sound.playing && (mode === "parked" || mode === "berthed");
-	/** The side opposite this island's gear, unless a top-edge berth is already
-	 *  there — then the other end. */
-	$: transport_side = (() => {
-		let side = entry?.corner === "right" ? "left" : "right";
-		if (mode === "berthed" && berth?.edge === "top") {
-			const end = berth.align === "end" ? "right" : berth.align === "start" ? "left" : null;
-			if ((end ?? side) === side) side = side === "left" ? "right" : "left";
-		}
-		return side;
-	})();
 
 	/** the island this screen is — the registry's entry */
 	export let entry = null;
@@ -345,7 +316,9 @@
 
 	// ── the chrome's own numbers (px per mu, the serration, the schedule) ──
 	$: pxmu = CK.pitch / P;
-	$: p = traveler ? parts(traveler.teeth, mu(W || 800, CK)) : null;
+	/** the edge's own length, module units — the serration is solved across it */
+	$: edge_mu = mu(W || 800, CK);
+	$: p = traveler ? parts(traveler.teeth, edge_mu) : null;
 	/** the baked-phase difference between the traveler's path (wound by the
 	 * curve) and the path the chrome's seat equation assumes — degrees */
 	$: dbake = traveler
@@ -1798,13 +1771,14 @@
 		bind:this={svg}
 	>
 		<!-- the serration: the parked frame, in the household's hue. Its root
-		     line is the top edge, so all that ever shows is a tooth. -->
+		     line is the top edge, so all that ever shows is a tooth — and, while a
+		     sound plays, the bend that says so (`@comps/Serration`). -->
 		<g class="serr-layer" style="opacity:var(--serr-op, 1)">
-			<g transform="scale({pxmu})" stroke-width="0.25">
-				{#if p}
-					<g class="serration"><path d={p.serration} /></g>
-				{/if}
-			</g>
+			{#if p}
+				<g transform="scale({pxmu})">
+					<Serration span={edge_mu} />
+				</g>
+			{/if}
 		</g>
 
 		<!-- the overlay's machine, mapped into its anchored column (`tx`, which
@@ -1984,36 +1958,6 @@
 		></button>
 	{/if}
 
-	<!-- The sound: a transport while something is playing (`@stores/sound`).
-	     One tap is play/pause; the hairline is the position; the `›` follows
-	     the item's own home when it has one. It is an overlay, not furniture:
-	     the island lays nothing out around it. -->
-	{#if transport}
-		<div class="transport" class:right={transport_side === "right"} data-play="transport">
-			<button
-				class="tp-go"
-				type="button"
-				on:click={() => sound_toggle()}
-				aria-label={$sound.playing ? "Pause" : "Play"}
-				title={$sound.title || "Playing"}
-			>
-				{#if $sound.playing}<span class="tp-pause" aria-hidden="true"></span>{:else}<span class="tp-play" aria-hidden="true"></span>{/if}
-				<span class="tp-rail" aria-hidden="true"
-					><i style={`width:${progress}%`}></i></span
-				>
-			</button>
-			{#if $sound.href}
-				<a
-					class="tp-open"
-					href={$sound.href}
-					title={$sound.title ? `Open ${$sound.title}` : "Open"}
-					aria-label={$sound.title ? `Open ${$sound.title}` : "Open"}
-					><span aria-hidden="true">›</span></a
-				>
-			{/if}
-		</div>
-	{/if}
-
 	<!-- the box the curve declined: the old overlay, whole, as a crossfade -->
 	{#if !crv && fb_open}
 		<div class="stage" class:mirror transition:fade={{ duration: 200 }}>
@@ -2090,17 +2034,11 @@
 		text-anchor: middle;
 		pointer-events: none;
 	}
-	/* The serration carries safety: warn/bad are the household's alarm
-	   colours, and ok is themed to the app's own hue (the tilt this island
-	   took) — so the colour along the top edge is the colour you're in when
-	   all is well, and the one thing that overrides it is trouble. */
-	.serration {
-		fill: var(--tone);
-		fill-opacity: 0.2;
-		stroke: var(--tone);
-		transform: translateX(calc(var(--slide) * 1px));
-		will-change: transform;
-	}
+	/* The serration carries safety (`@comps/Serration` owns its ink and its
+	   bend): warn/bad are the household's alarm colours, and ok is themed to the
+	   app's own hue (the tilt this island took) — so the colour along the top
+	   edge is the colour you're in when all is well, and the one thing that
+	   overrides it is trouble. */
 	.tone-ok {
 		--tone: var(--serration);
 	}
@@ -2299,87 +2237,6 @@
 		left: auto;
 		right: 0;
 	}
-	/* **The sound's corner** (`@stores/sound`): a pill on the end of the top
-	   edge the parked gear does not own, under the serration. It is an overlay
-	   — no island pays for it — and its colours are the island's own ground and
-	   ink, so it reads on both the light and the darkroom pages. Only its two
-	   controls answer the pointer; the wrapper lets taps through. */
-	.transport {
-		position: absolute;
-		top: calc(var(--serration-h, 6px) + 8px);
-		left: 10px;
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		pointer-events: none;
-	}
-	.transport.right {
-		left: auto;
-		right: 10px;
-	}
-	.transport :is(button, a) {
-		pointer-events: auto;
-	}
-	.tp-go {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		height: 26px;
-		padding: 0 10px;
-		margin: 0;
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		background: var(--background-transparent, var(--background));
-		color: var(--text-main);
-		cursor: pointer;
-		-webkit-tap-highlight-color: transparent;
-	}
-	.tp-play {
-		width: 0;
-		height: 0;
-		border-left: 0.5em solid currentColor;
-		border-top: 0.32em solid transparent;
-		border-bottom: 0.32em solid transparent;
-		margin-left: 0.1em;
-	}
-	.tp-pause {
-		width: 0.45em;
-		height: 0.6em;
-		border-left: 0.17em solid currentColor;
-		border-right: 0.17em solid currentColor;
-	}
-	.tp-rail {
-		width: 42px;
-		height: 2px;
-		border-radius: 1px;
-		background: var(--border);
-		overflow: hidden;
-	}
-	.tp-rail i {
-		display: block;
-		height: 100%;
-		background: currentColor;
-		opacity: 0.75;
-	}
-	.tp-open {
-		display: grid;
-		place-items: center;
-		width: 26px;
-		height: 26px;
-		border: 1px solid var(--border);
-		border-radius: 50%;
-		background: var(--background-transparent, var(--background));
-		color: var(--text-main);
-		text-decoration: none;
-		font-size: 1rem;
-		line-height: 1;
-		-webkit-tap-highlight-color: transparent;
-	}
-	@media (max-width: 360px) {
-		.tp-rail {
-			width: 28px;
-		}
-	}
 	/* the dive's stage: centered on the covering disc (the gear's center is
 	   W/2, H/2 in this pose) — the shell slab's box, on the machine's cover */
 	.dive-atoms {
@@ -2404,7 +2261,6 @@
 		left: 0;
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.serration,
 		.gear,
 		.metal,
 		.lead,

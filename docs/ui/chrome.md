@@ -84,23 +84,63 @@ appearing in that corner is the thing you learn to tap. The corner hitbox
 opens the overlay; 6px of serration is no tap target, so home is reached
 from the overlay's ring anchor.
 
-### The sound in the corner
+### The sound, once
 
-While something is playing, the machine's corner also carries a **transport**:
-a small pill on the top edge at the end **opposite** the parked gear, under
-the serration. It is a transport, not a status light — one tap is play/pause,
-a hairline under the mark is the position, the item's name rides the
-`title` attributes, and a second affordance (the `›`) follows `item.href`
-when the item has a home inside the shell (the chat a voice note came from),
-so following it keeps the sound playing across the swap. It appears only
-while playing, and only in the two settled poses — parked and `berthed`.
-Home has no chrome by decree, and the launcher's poses are the machine's own.
-A berth on the top edge moves it to the other end, because the detached gear
-is the one thing it may not cover. It is an overlay child of the machine
-layer: no island lays anything out around it, and it never sits on the gear.
-The one media element is the shell's (`@stores/sound`); the OS's persistent
-half is `navigator.mediaSession` — metadata, a throttled position, and the
+There is **one pill**, not a corner transport. `@comps/SoundPill` is a sound's
+whole face — `▶ 〰 3:20` over the sound's own name, faint and woven through the
+wave (the owner's sketch) — and it is the *same component* in a chat's band, a
+note's embed, a tile, and the shell. Two spellings of a transport would be two
+shapes to learn, so there is one, and `@comps/Player`'s strip pose is a thin
+view of it.
+
+**Where it stands.** In the launcher — the machine's pose with all the household
+gears out — it hangs **under the identity card**, in that card's own column and
+its own width. The launcher's corner is two facts in that order: *who you are*,
+and *what is playing*. It is not in the parked pose, not over the serration, and
+never on home: home has no chrome by decree.
+
+**When it is there.** While an item is **held — playing or paused**, because a
+pause is an interruption and not a dismissal: hiding it on pause would strand
+the position with no control able to resume it. It goes when the item **finishes**
+(nothing held is worth showing six seconds after the end) or when it is **let
+go**. One tap is play/pause; the wave is a scrub surface of its own; the clock is
+a fact, whether it says the length (paused) or the head (playing, scrubbing);
+and where the pill has somewhere to go — a record, a viewer — **the pill is the
+door**: a press anywhere but the wave and the play button opens it
+(`@utils/expand` grows that box into the stage).
+
+The one media element is the shell's (`@stores/sound`); the OS's persistent half
+is `navigator.mediaSession` — metadata, a throttled position, and the
 play/pause/seek handlers.
+
+### The serration tells
+
+A sound that is **playing** is drawn by the top edge itself, in the one channel
+the machine has left. Motion is sync and colour is safety, so a sound spends
+**shape**: the toothed band's **root line bends** along the record's own
+envelope and the tips ride with it — *the tooth is always the same tooth*, its
+height untouched, only where it sits moved (`@comps/Serration`,
+`@utils/serration`). One path, rebuilt each frame, so the stroke is a true 0.25
+module units along the whole bend.
+
+The shape is **the record's own**: `@stores/peaks` keeps one bucket per instant
+of a recording, a window of the clip (ten seconds, by default) is mapped across
+the edge with the play head a little in from the left — the edge shows what is
+*coming* — and the envelope is smoothed over a width counted **in teeth**, so it
+is the same shape at every width and pitch. A **pause holds the shape where the
+ear is** and a seek drops it where you went. It only ever dips *down*, and it
+tapers to exactly nothing at both ends, so the gear parked in a corner still
+meshes the rack it always meshed: no gear code knows the edge bends.
+
+It is one `requestAnimationFrame` **while there is something to read**, stopping
+when the bend has settled flat — a sound nobody has measured (no peaks yet) is
+the resting hairline and *no loop at all*. Under `prefers-reduced-motion` there
+is **no bend at all**, not a slower one: that audience keeps the straight edge.
+
+Pose hand-offs are not fought: the serration fades out under the rack during a
+berth or a launch (`--serr-op`) and the bend rides along invisibly, so nothing
+pops when the edge comes back. The numbers were turned at `/play/gears` (below),
+and the room draws this same component, so a value tuned there lands verbatim.
 
 ### The gear is the status
 
@@ -352,11 +392,32 @@ coalescing cap, disengage gap, safety states, reduced motion) plus **Save**
 and **Fail**; scene 2 mounts the machine (disengage vs. whole-machine stop,
 the train's half-stop, the frozen frame).
 
-The knobs were turned by a person and landed in `@utils/chrome`: pitch 15,
-sliver 40, visit depth 30, roll 0.2s — the values that moved got bigger,
-the one that shrank was time. The playground stays until its second finding
-is answered: the train often cannot disengage at all, so narrow may have to
-answer a jam with the stop — the question `escape.js` leaves here.
+**Scene 2 is the serration's bend** — the newest thing this gate exists for
+(the owner: *we're to build a play section /play/gears for the serration so its
+look can be tuned*). It mounts `@comps/Serration`, the component every door
+draws, with knobs for the window of the clip mapped across the edge, the lead,
+the amplitude, the smoothing width **in teeth**, the taper, the level→depth
+curve and the attack/release/settle — plus a **fake level** (a synthetic record,
+or a real one's peaks fetched by id) so the bend can be watched with no sound
+playing at all, a reduced-motion switch, and a loupe at 3× because the bend is
+three pixels on a nine-pixel hairline. Its readout prints `SWELL` as
+`@utils/serration` spells it: paste it in and the shipped serration changes by
+exactly what the room shows.
+
+It also prints **what a frame costs** — the component clocks its own path
+rebuild plus `setAttribute`, and the room shows the mean and the worst frame
+over the last 120. That number is the point of the machinery being one string
+and one write: on a 700px edge (47 teeth, ~8.6KB of `d`) it measures ~0.3ms a
+frame, and a 1400px one is still under a millisecond.
+
+The numbers that landed there: window 10s, lead 0.05, amp 0.35, smooth 9 teeth,
+taper 0.08, curve `soft`, attack 0.07s, release 0.2s, settle 0.45s.
+
+**Scene 1's knobs** were turned by a person and landed in `@utils/chrome`: pitch
+15, sliver 40, visit depth 30, roll 0.2s — the values that moved got bigger, the
+one that shrank was time. The playground stays until its second finding is
+answered: the train often cannot disengage at all, so narrow may have to answer
+a jam with the stop — the question `escape.js` leaves here.
 
 ## Relocations
 

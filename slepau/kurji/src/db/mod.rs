@@ -544,6 +544,19 @@ impl From<(MediaId, &PathBuf)> for Media {
 }
 
 impl Media {
+	/// Is this record a **recording** — the one kind a waveform is drawn for?
+	///
+	/// A video with a soundtrack is a video: its face is a frame, and its
+	/// sound is a player's business, not an envelope's. A record no probe has
+	/// measured yet answers off its mime, the same fallback the listen's own
+	/// ask takes (`library_ends::full_listen`).
+	pub fn is_audio(&self) -> bool {
+		match self.meta.probe.as_ref() {
+			Some(probe) => probe.kind == probe::SourceKind::Audio,
+			None => probe::SourceKind::from_mime(&self.meta._type) == probe::SourceKind::Audio,
+		}
+	}
+
 	/// The original's on-disk home: the blob store, named by the record's
 	/// own full hash — see [`blobs`]. A record from before the store knows
 	/// no hash: its original is still flat in [`crate::media_folder`], named

@@ -604,7 +604,15 @@ test("a grid's placeholder is wordless; the field's is the still glyph", () => {
 		!/deriving…/.test(markup_of(media)),
 		"a grid cell's wait is the sweep, not a word"
 	)
-	assert.match(media, /class:sweep=\{g \? wait === "deriving" : wait === "quiet"\}/)
+	assert.match(
+		media,
+		/class:sweep=\{\(g \? wait === "deriving" : wait === "quiet"\) && as !== "audio"\}/
+	)
+	// A sound's wait is a word over its transport, never a sheet: the waveform
+	// may build behind a hand that presses play (`.place.soft`)
+	assert.match(media, /class:soft=\{as === "audio"\}/)
+	assert.match(media, /\.place\.soft \{\s*background: transparent;\s*pointer-events: none;/)
+	assert.match(media, /\.place\.soft \.retry \{\s*pointer-events: auto;\s*\}/)
 	// Hundreds of 34–46px cells: no animation at all there
 	assert.match(media, /:global\(\.field\) \.place\.grid\.sweep::before \{\s*animation: none;/)
 })
@@ -628,7 +636,10 @@ test("every picture Media mounts hides itself until its own bytes are up", () =>
 	// Prose is not markup — these comments name `<img>` too
 	const tags = markup.replace(/<!--[\s\S]*?-->/g, "")
 	const imgs = [...tags.matchAll(/<img\b[\s\S]*?\/>/g)].map((m) => m[0])
-	assert.equal(imgs.length, 4, "raster, waveform, still, the reader's fallback")
+	// A sound has no `<img>` any more: its face is drawn from the peaks door's
+	// numbers, so the pictures left are the raster, the document's still and
+	// the reader's fallback.
+	assert.equal(imgs.length, 3, "raster, still, the reader's fallback")
 	for (const img of imgs) {
 		const where = img.slice(0, 64).replace(/\s+/g, " ")
 		// A content image keeps the file's name — that alt belongs there —
@@ -636,15 +647,17 @@ test("every picture Media mounts hides itself until its own bytes are up", () =>
 		assert.match(img, /alt=/, `${where}: keeps the file's name`)
 		assert.match(img, /on:error=/, `${where}: a failure is answered for`)
 	}
-	// The three that paint a picture are the `fade` pattern, and the ask's
+	// The two that paint a picture are the `fade` pattern, and the ask's
 	// own latch is what shows them
-	assert.equal(imgs.filter((i) => /class="fade"/.test(i)).length, 3)
-	assert.equal(imgs.filter((i) => /class:shown/.test(i)).length, 3)
-	assert.equal([...tags.matchAll(/class:shown(?!\s*=)/g)].length, 2, "audio + still latch")
+	assert.equal(imgs.filter((i) => /class="fade"/.test(i)).length, 2)
+	assert.equal(imgs.filter((i) => /class:shown/.test(i)).length, 2)
+	assert.equal([...tags.matchAll(/class:shown(?!\s*=)/g)].length, 1, "the still's latch")
 	assert.match(tags, /class:shown=\{loaded\}/, "the raster's is the tile's")
-	// A failed raster is no longer up (the placeholder says the wait), and
-	// the hide is instant: a fading-out mark is still a mark
-	assert.match(media, /if \(as === "image"\) loaded = false;/)
+	// A failed ask is no longer up (the placeholder says the wait, then the
+	// refusal): the kinds that fetch bytes of their own lose their latch — a
+	// raster's (`lens.js`'s `waits_for_bytes`) — and the hide is instant: a
+	// fading-out mark is still a mark
+	assert.match(media, /if \(waits_for_bytes\(as\)\) loaded = false;/)
 	assert.match(media, /shown = false;/)
 	assert.match(
 		media,

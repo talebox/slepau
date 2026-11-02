@@ -159,6 +159,9 @@ tokio = { workspace = true, features = ["test-util"] }
 dacru.workspace = true
 # …and the suite re-verifies every landed blob against its content address.
 blake3.workspace = true
+# `tests/it/lanli.rs` decodes a recording's waveform: the door hands the
+# 2000 bucket bytes over as base64, so the cell holds the artifact itself.
+base64.workspace = true
 # `tests/it/lanli.rs` is the loop's gate: the real box (one binary, one
 # process since stage 3) deriving over its real media doors.
 lanli.workspace = true

@@ -393,8 +393,11 @@ uses only its sentence — the richness below is the phone's.
   markers gone) is what a line says, not the raw `content` the web renders as
   markdown — Android's shade takes a plain `CharSequence` and can render none —
   and a line that carried a file but said nothing shows the file's name, which
-  the box's `preview` already is (`conversation::view::preview_of`'s rule). A
-  room whose tail
+  the box's `preview` already is (`conversation::view::preview_of`'s rule),
+  **until the box says what the file is** (`notify::kind`): then the line says
+  what a person would — `sent you a photo`, `sent you 4 photos`, `sent you a
+  video`, `sent you an audio`, `sent you a file: report.pdf` — and a line that
+  had words of its own keeps them. A room whose tail
   was not fetched still has one line: `chat_item` seeds the tail from the row's
   own `last`, so **a later message in a spell changes what the bubble says**
   even though `alert` is false and nothing buzzes a second time — the owner's
@@ -403,9 +406,14 @@ uses only its sentence — the richness below is the phone's.
   see the same change.
 - **`image` is a local path, not a URL.** A line whose picture the app can show
   carries the file the wake fetched into the media blob cache; the poster turns
-  it into a content URI. **No word or URL is built in Kotlin**, and the lock
-  screen is where the member's own privacy setting, not ours, decides whether
-  a picture shows.
+  it into a content URI. **Only a photo and a video have one**: the picture's
+  pre-warmed 500 rung (`?type=image/webp&max=500_2`), and for a video its own
+  still one millisecond in (`&ss=1`) — frame zero of real-world video is
+  routinely black, which is why the store pre-warms that key
+  (`web/common/utils/media.js::VIDEO_POSTER_Q`). An audio or a file has no
+  picture to show, and the words above are what the member gets. **No word or
+  URL is built in Kotlin**, and the lock screen is where the member's own
+  privacy setting, not ours, decides whether a picture shows.
 - **`face` is the sender's own picture, when the wake found one.** `Notice::face`
   is the bubble's own speaker's (`Notice::who`) — the **notification's own face**,
   which the phone draws as the shade's large icon (`Notices.kt::say`) — and
@@ -454,7 +462,14 @@ Nothing bubbles → no request; the app is in front → no request (the look is
 hushed, and nobody reads it). A failed read leaves the bubble its sentence and
 nothing more: failures say nothing, ever. One picture is fetched per room — the
 newest the tail carries — because that is the picture a collapsed bubble and a
-lock screen show. **The family's faces** (`GET /auth/fed`, `notify::roster`)
+lock screen show. **What the files are** is the box's to say, never the name's
+extension (`notify::kind`): one `HEAD` on the record's own bytes
+(`/kurji/kurji/<id>?raw=true`, the door `web/apps/tavla/lib/kinds.js` knocks on)
+per id, kept for the process by `notify::KINDS` — a record never changes type
+under its id — so a record is never asked about twice in one run, and a refusal
+is kept too. A record nobody answered for leaves the file's own name and no
+picture, which is exactly what the bubble said before.
+**The family's faces** (`GET /auth/fed`, `notify::roster`)
 ride the same wake: one request, only where a room is rising, and **one picture
 per distinct person the lines show** (`notify::speakers`) — however many lines
 they said, or of the wake's rooms they said in — so rubend's words wear rubend's

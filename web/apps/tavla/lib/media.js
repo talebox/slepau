@@ -15,7 +15,10 @@
  * 1.9rem chip, an album tile, or the one picture that is the message.
  */
 
-/** The route that serves a record. */
+import { record_id } from "../../../common/utils/record.js"
+
+/**
+ * The route that serves a record. */
 export const media_url = (id) => `/kurji/${id}`
 
 /** **The record a picture's src names** — the inverse of `media_url`, and the
@@ -28,11 +31,15 @@ export const media_url = (id) => `/kurji/${id}`
  *  hotlink, a blob still uploading are none of them records, and a stage that
  *  offered to walk them would be offering a black screen. (A chart made since
  *  *is* one — the box keeps it in kurji like a picture, `tools/gen_chart.rs` —
- *  and `chart_svg_url` below is where that shows.) */
-export function record_id(src) {
-	const m = /\/kurji\/([^/?#]+)(?:[?#]|$)/.exec(src ?? "")
-	return m ? decodeURIComponent(m[1]) : null
-}
+ *  and `chart_svg_url` below is where that shows.)
+ *
+ *  The parse is `common/utils/record.js`'s — one rule for the whole client, the
+ *  same one `@stores/sound` keeps a record's `id` by. (Imported by its path and
+ *  not as `@utils/record`, because this file's cells are read by `node --test`,
+ *  which knows no aliases.) It was spelled here first, when a picture's route
+ *  was the only one and a shared module could not hold it; re-exported so this
+ *  file's importers (and its cells) still ask it here. */
+export { record_id }
 
 /** The bytes the uploader sent. The one door that still animates: kurji's
  *  derived rasters are frame 0 (`convert.rs`'s ImageMagick selector), so a

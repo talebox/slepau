@@ -41,6 +41,7 @@ Kinds used below:
 | `docs/kurji.md` | record | the caretaker: the four-door mount, views, the honesty rule, churn and watch discipline. §Hardening carries the 2026-09-09 audit's id ledger. |
 | `docs/kurji_planner.md` | record | the media conversion planner: probe → plan → execute, transforms, extractors, the serving edge. |
 | `docs/transcription.md` | record | the transcription payload: one listen, the canonical WebVTT with cues, the projections owed off it, and the artifact's home under `cache/derived/`. §What is not built names every remaining piece. |
+| `docs/peaks.md` | record | the waveform, as numbers: `@peaks:s1`'s 2000-byte fold, the row-as-queue road that draws it, and the `/{id}/peaks` door (200 / 202 / 404). The drawing surface is the client's. |
 | `docs/lanli.md` | record | the library: the ask's contracts, the cap→row resolution, the parsers and refusal names, the judgment keys, the floor, groups, evidence, judgment and told — plus §The bench (open). |
 | `docs/smuni.md` | record | derivable meaning, portable: the floor rules, the near-dup ladder, vectors, the embedded model. Seam 5 (search's semantic rank) is deliberately parked. |
 | `docs/dacru.md` | record | the filesystem door: the mount, grace names, the four doors, `ingest`/`adopt`/`watch`. |

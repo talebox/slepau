@@ -26,6 +26,7 @@
 	import Takeover from "@comps/Takeover.svelte"
 	import Media from "./Media.svelte"
 	import Inspector from "./Inspector.svelte"
+	import { zoomable } from "./lens"
 	import { editing_id$, db, actions, view_list$ } from "./store"
 	import { Walker, off_picture } from "./viewer"
 	import { lanli, paced } from "./lanli"
@@ -194,7 +195,9 @@
 	 *
 	 * Only a picture gets that reading: a video's own controls live in the
 	 * bottom of *its* box, so its whole box belongs to the player, and a
-	 * document's cover is a button of its own (`Media.svelte`).
+	 * document's cover is a button of its own (`Media.svelte`). Nor is every
+	 * `<img>` on the stage the picture — an audio's waveform is one, sitting
+	 * behind its transport — so the kind decides first (`lens.js::zoomable`).
 	 */
 	function on_stage(e) {
 		// A click that follows a gesture is the gesture's own — a pan, a pinch, a
@@ -207,7 +210,7 @@
 			if (on_picture) return
 		}
 		if (e.target === e.currentTarget) return close()
-		if (!(e.target instanceof HTMLImageElement)) return
+		if (!zoomable(kind) || !(e.target instanceof HTMLImageElement)) return
 		const box = e.target.getBoundingClientRect()
 		if (off_picture(box, [e.target.naturalWidth, e.target.naturalHeight], { x: e.clientX, y: e.clientY }))
 			close()
@@ -238,17 +241,25 @@
 		if (e.key === "ArrowLeft") go(-1)
 		else if (e.key === "ArrowRight") go(1)
 	}
+	/**
+	 * **A press that lands on a control is that control's** — one spelling for
+	 * both gestures, because two lists drift and did: the swipe-to-walk road
+	 * refused only `video, audio, button`, so a sideways drag on the video's
+	 * scrub (`[role="slider"]`) or on the volume field both scrubbed and walked
+	 * to the next record. `zoom.test.js` pins that both handlers read this one
+	 * constant and neither carries a list of its own.
+	 */
+	const CONTROL = 'button, a, input, select, textarea, video, audio, [role="slider"]'
 	// A swipe across the stage walks too — the phone has no arrow keys.
 	// Judged at the lift, not while moving: mostly sideways and far enough.
-	// Not starting on a control — a player's own buttons, the `✕`, the walk
-	// arrows — because a finger that lands on one of those is pressing it, and
-	// a press must not also walk the page out from under itself; and a second
-	// finger is a pinch, not a swipe.
+	// Not starting on a control (`CONTROL`) — because a finger that lands on
+	// one of those is pressing it, and a press must not also walk the page out
+	// from under itself; and a second finger is a pinch, not a swipe.
 	let touch
 	function on_touch_start(e) {
 		const t = e.touches[0]
 		touch =
-			e.touches.length === 1 && !e.target.closest("video, audio, button")
+			e.touches.length === 1 && !e.target.closest?.(CONTROL)
 				? { x: t.clientX, y: t.clientY }
 				: undefined
 	}
@@ -281,12 +292,18 @@
 	let surface
 	const box_of = () => surface?.getBoundingClientRect() ?? { x: 0, y: 0, width: 0, height: 0 }
 	const natural_of = () => {
+		// An audio's waveform, a document's cover and an unknown's tile are
+		// `<img>`s too, but they are not the picture: no natural size, so
+		// `can_zoom` is false and every road into `zoom.js` (a pinch, a drag, a
+		// wheel, a double tap, a key, a resize) is stillborn rather than
+		// dragging a transport around (`lens.js::zoomable`).
+		if (!zoomable(kind)) return [0, 0]
 		const im = surface?.querySelector("img")
 		return [im?.naturalWidth ?? 0, im?.naturalHeight ?? 0]
 	}
-	/** Only a *picture* zooms: a player's controls and a reader's cover belong
-	 *  to their own hands, and a record whose bytes have not landed has no
-	 *  geometry to zoom into at all. */
+	/** Only a *picture* zooms: its kind is one the stage paints as a picture,
+	 *  and its pixels have landed (a record still in flight has no geometry to
+	 *  zoom into at all). */
 	const can_zoom = () => {
 		const [w, h] = natural_of()
 		return !!(w && h)
@@ -355,9 +372,10 @@
 
 	function on_pointer_down(e) {
 		// A right-click is a context menu's, and a control inside the picture
-		// keeps its own hand (a player's bar, a document's cover button)
+		// keeps its own hand (a player's bar, a document's cover button, the
+		// video's scrub): the same `CONTROL` the swipe road reads
 		if (e.pointerType === "mouse" && e.button !== 0) return
-		if (e.target.closest?.("button, a, input, select, textarea, video, audio")) return
+		if (e.target.closest?.(CONTROL)) return
 		if (!can_zoom()) return
 		swallow = false
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -564,12 +582,19 @@
 					     watching, exactly like a crop. `sizes` mirrors the layout
 					     (the inspector takes 340px past 900px) times the zoom: it's what lets the
 					     browser take the 1000 rung off the stage's srcset when that's
-					     all this screen actually needs. -->
+					     all this screen actually needs.
+
+					     **A sound's face here is the ring.** The stage used to give an
+					     audio the same baked waveform PNG the tile did; the viewer is the
+					     one place a sound has room to be a *shape* — its buckets round a
+					     dial, the transport in the hollow (`@comps/Waveform`, and
+					     `@comps/Player`'s `pose="ring"`). Only the audio branch reads it. -->
 					<Media
 						{media}
 						{query}
 						sizes={sizes_attr}
 						scrub
+						face="ring"
 						grid={kind === "unknown"}
 						on:land={on_land}
 					/>

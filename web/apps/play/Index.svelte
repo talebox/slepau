@@ -34,7 +34,7 @@
 
 	const rooms = [
 		["hue", "Hue", "The palette — one main hue, a small offset per app."],
-		["gears", "Gears", "The chrome's motion — the tick, the visit, the jam."],
+		["gears", "Gears", "The chrome's motion — the serration's swell, the tick, the visit, the jam."],
 		["atoms", "Atoms", "The islands' motion — thresholds, the identity animation."],
 		["fed", "Fed", "The family map — the doc on knobs, and the morph by hand."],
 		["marks", "Marks", "The no-photo face — four marks, a wheel of hues, one hash."],

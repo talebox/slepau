@@ -26,6 +26,7 @@
 
 pub mod bytes;
 pub mod pass;
+pub mod peaks;
 pub mod sweep;
 pub mod witness;
 

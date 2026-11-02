@@ -422,3 +422,90 @@ test("a hidden page pauses only where the device said no, keeps its place, and n
 	turn(true);
 	assert.equal(get(background$), true);
 });
+
+// ── the body's own origin ──────────────────────────────────────────────
+// **The element's spelling and the item's identity are two different
+// things.** Inside the app the core serves node paths on a loopback HTTP
+// origin (`__talebox__.media_origin`), and that is where a body has to be
+// fetched from: the webview's scheme door buffers a whole file, caps a range
+// at 4 MiB and answers no `content-length`, which is why an `<audio>` could
+// not be scrubbed. So `@utils/origin::media_url` goes on at the element (and
+// on the cover, and on the OS's artwork) — while the store keeps the door path
+// it was handed, because that is the record's identity (`record_id`,
+// `load_src`, the retry).
+const LOOP = "http://127.0.0.1:51234/m/0123456789abcdef0123456789abcdef";
+
+test("with an origin up, the element asks over it while the item keeps its door path", async () => {
+	globalThis.__talebox__ = { media_origin: LOOP };
+	try {
+		stop();
+		fake.srcs.length = 0;
+		await play({ src: "/kurji/kurji/abc?type=audio/mpeg", kind: "audio", title: "note" });
+		assert.equal(fake.src, `${LOOP}/kurji/kurji/abc?type=audio/mpeg`, "the body rides the origin");
+		assert.equal(state().src, "/kurji/kurji/abc?type=audio/mpeg", "…and the item is still the path");
+		assert.equal(state().id, "abc", "which is what makes it a record");
+
+		// A retry asks the same body again, and the origin is not a node path
+		// of its own (idempotent), so nothing doubles.
+		fake.srcs.length = 0;
+		reload();
+		assert.deepEqual(fake.srcs, [], "a reload re-asks in place, it does not re-point");
+		assert.equal(fake.src, `${LOOP}/kurji/kurji/abc?type=audio/mpeg`, "the ask is unchanged");
+
+		// A video's cover is fetched by the element too
+		await play({ src: "/kurji/kurji/zzz?type=video/mp4", kind: "video", title: "clip" });
+		assert.equal(fake.poster, `${LOOP}/kurji/kurji/zzz?${VIDEO_POSTER_Q}`, "the cover rides it too");
+
+		// …and a measured length is a range read like any other
+		stop();
+		fake.srcs.length = 0;
+		await measure("/kurji/kurji/unmeasured?type=audio/mpeg&max=1000x");
+		assert.deepEqual(
+			fake.srcs,
+			[`${LOOP}/kurji/kurji/unmeasured?type=audio/mpeg&max=1000x`],
+			"metadata is asked over the origin as well"
+		);
+	} finally {
+		stop();
+		delete globalThis.__talebox__;
+	}
+	fake.srcs.length = 0;
+});
+
+test("the OS's artwork is a body fetched on its own clock, so it rides the origin too", async () => {
+	// `navigator.mediaSession` is the lock screen's control surface. It is
+	// stubbed here because the artwork is the one URL this store hands to a
+	// fetcher that is not our element (and the file's cells run without a DOM).
+	const seen = [];
+	Object.defineProperty(globalThis, "navigator", {
+		value: { mediaSession: { set metadata(v) { seen.push(v); } } },
+		configurable: true,
+	});
+	globalThis.MediaMetadata = class MediaMetadata {
+		constructor(init) {
+			Object.assign(this, init);
+		}
+	};
+	globalThis.__talebox__ = { media_origin: LOOP };
+	try {
+		stop();
+		seen.length = 0;
+		await play({
+			src: "/kurji/kurji/abc?type=audio/mpeg",
+			kind: "audio",
+			title: "note",
+			artwork: `/kurji/kurji/abc?type=image/webp&max=500_2`,
+		});
+		const last = seen[seen.length - 1];
+		assert.deepEqual(
+			last.artwork,
+			[{ src: `${LOOP}/kurji/kurji/abc?type=image/webp&max=500_2` }],
+			"the cover the OS fetches is the one the element would"
+		);
+	} finally {
+		stop();
+		delete globalThis.__talebox__;
+		delete globalThis.MediaMetadata;
+		delete globalThis.navigator;
+	}
+});

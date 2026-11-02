@@ -153,7 +153,10 @@ test("every message is tappable, and a call's pictures are not links", () => {
 	// markdown — the owner's report, 2026-10-04, *twice now it's given milo a
 	// broken image with just the id*). The alt is deliberately empty: the answer
 	// carries nothing a reader could use, and her words beside it say what it is.
-	assert.match(work, /<img src=\{img\.url\} alt="" \/>/)
+	//
+	// The url is an element's ask, so it wears the media origin (`@utils/origin`)
+	// — the core's loopback HTTP rather than the scheme door's buffered whole.
+	assert.match(work, /<img src=\{media_url\(img\.url\)\} alt="" \/>/)
 	assert.match(
 		scss,
 		/\.pictures \{[\s\S]*?button \{\n\t\t\tdisplay: block;\n\t\t\tpadding: 0;/,
@@ -189,4 +192,24 @@ test("a picture is a thing you open, and nothing wears a corner mark", () => {
 	// (`lib/media.js::record_id`), read off the src so a picture that arrives
 	// mid-stream is dressed the frame it lands.
 	assert.match(scss, /img \{[\s\S]{0,900}?\[src\*="\/kurji\/"\] \{\n\t\t\t\t\tcursor: pointer;/)
+})
+
+/**
+ * **A tile's picture, a chip's face, a picker's poster and a call's picture are
+ * all element asks** — so each wears the core's loopback origin
+ * (`@utils/origin::media_url`), which serves the same node path with real HTTP
+ * semantics. The webview's scheme door buffers a whole body and answers no
+ * `content-length`; a picture survives that, a body a person means to scrub
+ * does not.
+ */
+test("every picture a message draws asks the loopback origin", () => {
+	// The band maps one place — the function every tile's `src` comes through —
+	// and its own record-route builder keeps its name, so the import is aliased.
+	assert.match(band, /import \{ media_url as media_at \} from "@utils\/origin"/)
+	assert.match(band, /function src_of\(file, big\) \{\s*return media_at\(picture_of\(file, big\)\)/)
+	// A tray chip's face: a thumbnail, or the blob the upload is showing while it
+	// lands (`media_url` leaves a `blob:` alone, which is why one call does both)
+	assert.match(read("./FileChips.svelte"), /src=\{media_at\(shown\[of\(file\)\] \?\? src\)\}/)
+	// A picker's poster rung
+	assert.match(read("./MediaPicker.svelte"), /src=\{media_url\(poster_url\(item\)\)\}/)
 })

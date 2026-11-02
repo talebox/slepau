@@ -30,6 +30,10 @@
 	 */
 	import { fade } from "svelte/transition";
 	import { user_claims, user_promise } from "@stores/user";
+	// A face is an `<img>` — so its rungs are asked over the core's loopback origin
+	// (`@utils/origin::media_url`, and `media_srcset` for the ladder's candidates),
+	// not the webview's scheme door.
+	import { media_srcset, media_url } from "@utils/origin";
 
 	/** Pixel size for both axes. The masthead wants ~28; the identity card
 	 *  keeps 52 — it is a corner card, not a portrait. */
@@ -72,10 +76,10 @@
 		in:fade
 		alt={subject.user ?? "user"}
 		style={`width:${size}px;height:${size}px;--mark-h:${hue};`}
-		src={`/kurji/kurji/${subject.photo}?max=125_2`}
-		srcset={`/kurji/kurji/${subject.photo}?max=125_2,
+		src={media_url(`/kurji/kurji/${subject.photo}?max=125_2`)}
+		srcset={media_srcset(`/kurji/kurji/${subject.photo}?max=125_2,
 			/kurji/kurji/${subject.photo}?max=250_2 2x,
-			/kurji/kurji/${subject.photo}?max=500_2 3x`}
+			/kurji/kurji/${subject.photo}?max=500_2 3x`)}
 		on:error={() => (missed = subject.photo)}
 	/>
 {:else}

@@ -2,10 +2,13 @@
  * **The note upgrade's decisions** (`@utils/media_html`): what an element in a
  * note body is, the body to hand `Player`, and the ladder rewrite of a
  * picture's src. Pure, so a plain cell holds them — the DOM half is the sweep in
- * `media_html` and is proven in the lane, not here.
+ * `media_html` and is proven in the lane. The one cell that reads the source
+ * here pins what the sweep *writes*: a picture's `src` is an element's ask, so
+ * it rides the media origin (`@utils/origin`).
  */
 import test from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import {
 	dress_of,
 	dress_spec_of,
@@ -117,4 +120,17 @@ test("a body is dressed live, or dressed to be looked at", () => {
 	assert.deepEqual(dress_spec_of({ Player, inert: true }), { Player, inert: true })
 	// nothing handed in is not an inert dress, it is no dress
 	assert.deepEqual(dress_spec_of(undefined), { Player: undefined, inert: false })
+})
+
+test("the picture this action writes is an element's ask, so it wears the media origin", () => {
+	// **The DOM half is a sweep** (no DOM here), so what a cell can hold is what
+	// it writes: `el.setAttribute("src", …)` goes through `@utils/origin`'s
+	// `media_url`, on both roads a picture comes by — the twins' off-ladder ask,
+	// *and* the bare record a person writes into a note (`![duck](/kurji/<id>)`),
+	// which has no rung of ours to rewrite but is still an `<img>` the scheme
+	// door would buffer whole. The rung rewrite stays the ladder's own decision.
+	const source = readFileSync(new URL("./media_html.js", import.meta.url), "utf8")
+	assert.match(source, /import \{ media_url \} from "\.\/origin\.js"/)
+	assert.match(source, /if \(next\) el\.setAttribute\("src", media_url\(next\)\)/)
+	assert.match(source, /else if \(was\) el\.setAttribute\("src", media_url\(was\)\)/)
 })

@@ -99,6 +99,10 @@
 	import { peaks_of } from "@stores/peaks";
 	import { record_id } from "@utils/record";
 	import { poster_at } from "@utils/media";
+	// The cover is the one thing this strip fetches through an element of its
+	// own, so it wears the loopback origin (`@utils/origin::media_url`); the body
+	// it covers is the shell's element, mapped there.
+	import { media_url } from "@utils/origin";
 	import {
 		sound,
 		measured,
@@ -205,7 +209,7 @@
 	 *  (`kind="video"`): the caller's key or whole URL joined to the record —
 	 *  and, when the caller had neither, the ladder's own key, so a video is
 	 *  never a black box (the owner's report, 2026-11-02). */
-	$: still = kind === "video" ? poster_at(rid, poster) : "";
+	$: still = kind === "video" ? media_url(poster_at(rid, poster)) : "";
 	/** Is this strip's item the one the shell holds? **The record is the item**:
 	 *  one record has several spellings (a note's rendition, the URI's own
 	 *  query, the bare route), so a strip that compared the string drew a sound

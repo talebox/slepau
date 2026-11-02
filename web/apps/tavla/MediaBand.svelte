@@ -27,6 +27,11 @@
 	import { bytes_to_pretty } from "@utils/utils"
 	import { poster_q, VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "@utils/media"
 	import { band_url, media_url, raw_url, record_id, thumb_url } from "./lib/media.js"
+	// `media_url` is this app's own record route builder (above); this is the
+	// *element's* spelling of it — the core's loopback origin (`@utils/origin`),
+	// which serves the same path with real HTTP instead of the scheme door's
+	// buffered whole-body answer. Aliased, because both names are true.
+	import { media_url as media_at } from "@utils/origin"
 	import { kinds, dims_of } from "./lib/kinds.js"
 	import {
 		album_ids,
@@ -207,10 +212,15 @@
 	let refused = {}
 	const on_refusal = (id, refusal) => (refused = { ...refused, [id]: refusal })
 
-	/** What a tile's picture asks for: the record's own animation, a video's
+	/** **What a tile's picture asks for** — the record's own animation, a video's
 	 *  pre-warmed still, or a rung on the picture ladder — never the raw bytes
-	 *  of a still, which is a whole file down a chat's throat. */
+	 *  of a still, which is a whole file down a chat's throat. The `<img>` is
+	 *  what fetches it, so the answer is an element URL (`media_at`). */
 	function src_of(file, big) {
+		return media_at(picture_of(file, big))
+	}
+
+	function picture_of(file, big) {
 		const kind = known(file)
 		const url = media_url(file.id)
 		if (shape_of(file, kind) === "video")

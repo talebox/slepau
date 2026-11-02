@@ -62,6 +62,11 @@
 	} from "./attic";
 	// The refused-read distinction is `views.js`'s own rule, spelled once
 	import { load_state } from "./views";
+	// A row's thumb and a picture's preview are `<img>` bodies — the element asks
+	// for them, so they ride the core's loopback origin (`@utils/origin`); the
+	// `<a download>` beside them keeps its door path, because a save sheet is the
+	// core's errand and no element's.
+	import { media_url } from "@utils/origin";
 
 	/** The walk, from the route's splat (`attic/*rest`, `/machines` aliased), names joined by `/`.
 	 * (The Route also passes `location`; like `All`, we don't declare it —
@@ -339,7 +344,7 @@
 						{#if wants_thumb(e) && !no_thumb.has(e.blake3) && !missed.has(e.blake3)}
 							<img
 								class="glyph thumb"
-								src={thumb_href(e, THUMB_SMALL)}
+								src={media_url(thumb_href(e, THUMB_SMALL))}
 								alt=""
 								loading="lazy"
 								on:error={(event) => thumb_miss(event, e.blake3)}
@@ -398,7 +403,7 @@
 				     they land) — never the browser's torn glyph and the file's
 				     name over the modal. -->
 				<img
-					src={preview.href}
+					src={media_url(preview.href)}
 					alt={preview.entry.name}
 					on:error={(event) => preview_miss(event, preview)}
 				/>

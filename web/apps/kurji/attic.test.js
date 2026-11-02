@@ -674,8 +674,15 @@ test("every picture Media mounts hides itself until its own bytes are up", () =>
 	)
 	// The door is asked about the ask the element *really* made (a srcset
 	// candidate, a document's own page): the base URL can answer 200 while
-	// the rung the browser picked is still queued
-	assert.match(media, /const asked = event\?\.target\?\.currentSrc \|\| event\?\.target\?\.src \|\| src;/)
+	// the rung the browser picked is still queued. The ask is normalized to the
+	// door's own path first — an element's `currentSrc` carries the loopback
+	// origin once the body rides it (`@utils/origin::media_url`), and the door
+	// is what can answer "building, come back".
+	assert.match(
+		media,
+		/const asked = key_of\(event\?\.target\?\.currentSrc \|\| event\?\.target\?\.src \|\| src\);/
+	)
+	assert.match(media, /const raw = media_path\(url\);/, "and the origin comes off that ask")
 	// …and a broken warm landing stays cold (a broken image is `complete`)
 	assert.match(media, /landed\(im\.complete, im\.naturalWidth\) \? yes\(\) : no\(\)/)
 })
@@ -719,4 +726,47 @@ test("a failed walk says why, and only a refusal gets a retry", () => {
 	const unreachable = walk_failure("Couldn't reach /kurji/tree/root/lookup?name=hosts: offline", [])
 	assert.match(unreachable.line, /^Couldn't load the attic — it's still there\./)
 	assert.equal(unreachable.retry, true)
+})
+
+test("Media's own elements ask over the media origin; a player keeps the door path", () => {
+	// **The webview's scheme door is not a body server**: it buffers a whole
+	// file, caps a range at 4 MiB and answers no `content-length`, which is why
+	// an element's ask goes to the core's loopback origin (`@utils/origin`).
+	// Everything *above* the attribute stays a door path — the tile's keys, its
+	// srcset rungs and its upgrade list are the record's identity.
+	const media = src_of("./Media.svelte")
+	const markup = markup_of(media)
+	assert.match(markup, /<object data=\{media_url\(src\)\}/, "the reader's document")
+	assert.match(markup, /src=\{media_url\(poster\)\}/, "the reader's fallback still")
+	assert.match(markup, /src=\{doc_up \?\? media_url\(doc_src\)\}/, "a document's first page")
+	assert.match(markup, /srcset=\{doc_up \? undefined : media_srcset\(doc_srcset\)\}/)
+	assert.match(markup, /src=\{up \?\? media_url\(src\)\}/, "a picture, unless the upgrade landed")
+	assert.match(markup, /srcset=\{up \? undefined : media_srcset\(srcset\)\}/)
+	// A player hands its `src` to the shell's one element, and that is where the
+	// body is mapped (`@stores/sound`) — the props stay the door path, because
+	// the store compares them (`$sound.src` vs this `src`) to know its own item.
+	assert.match(markup, /src=\{src\}/)
+	// …and the walk's pre-paint is an `<Image>` element too: one spelling, or it
+	// fetches the same picture twice (`warm`'s whole reason).
+	assert.match(media, /im\.src = media_url\(url_of\(next\.id, next_q\)\)/)
+	assert.match(media, /im\.srcset = media_srcset\(ss\)/)
+})
+
+test("the attic's pictures and covers ask the origin; a download is not an element", () => {
+	const attic = src_of("./Attic.svelte")
+	const markup = markup_of(attic)
+	assert.match(markup, /src=\{media_url\(thumb_href\(e, THUMB_SMALL\)\)\}/, "a row's look")
+	assert.match(markup, /src=\{media_url\(preview\.href\)\}/, "a preview's original bytes")
+	// **A save is the core's errand**, not an element's fetch: the scheme door
+	// is what a save sheet hands the bytes back to, so the path stays as it is.
+	assert.match(
+		markup,
+		/<a href=\{preview\.href\} download=\{preview\.entry\.name\}>Download<\/a>/
+	)
+	// The tree's minis and a video's cover are bare `<img>`s of their own.
+	assert.match(src_of("./TreeBox.svelte"), /src=\{media_url\(thumb\(fact\)\)\}/)
+	assert.match(src_of("./Player.svelte"), /src=\{media_url\(poster\)\}/)
+	// The scrub sheet is an off-document `<Image>` — an element, mapped; its
+	// retry is a `HEAD` for the door's status, which stays the door path.
+	assert.match(src_of("./Scrub.svelte"), /im\.src = media_url\(u\);/)
 })

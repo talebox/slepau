@@ -48,6 +48,9 @@
 	import media from "@stores/media"
 	import { uploaded_ids } from "@utils/uploads"
 	import { poster_url } from "@utils/media"
+	// A picker's face is an `<img>`, so its poster rung is asked over the core's
+	// loopback origin (`@utils/origin::media_url`), not the scheme door.
+	import { media_url } from "@utils/origin"
 	import { debounce, debounce_clear } from "@utils/timeout"
 
 	import { FAMILIES, OUTLINE, family_of } from "../kurji/file_icons.js"
@@ -371,7 +374,7 @@
 					{#if !broken.includes(item.id)}
 						<div class="face" class:strip={strip_of(item)}>
 							<img
-								src={poster_url(item)}
+								src={media_url(poster_url(item))}
 								alt={item.name ?? item.id}
 								loading="lazy"
 								on:error={() => (broken = [...broken, item.id])}

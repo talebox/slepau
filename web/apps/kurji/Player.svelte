@@ -39,6 +39,10 @@
 -->
 <script>
 	import { duration_pretty, fullscreen_of, time_readout } from "@utils/media";
+	// The cover under the picture is an `<img>`, so it is fetched by an element
+	// and wears the loopback origin (`@utils/origin::media_url`) — the body it
+	// covers does, through `@stores/sound`.
+	import { media_url } from "@utils/origin";
 	import { onDestroy } from "svelte";
 	import { sound, play as sound_play, toggle as sound_toggle, pause as sound_pause, seek as sound_seek, stop as sound_stop, adopt, release as unadopt } from "@stores/sound";
 	import { record_id } from "@utils/record";
@@ -246,7 +250,7 @@
 		{#if poster}
 			<img
 				class="still"
-				src={poster}
+				src={media_url(poster)}
 				alt=""
 				on:error={(e) => (e.currentTarget.hidden = true)}
 			/>

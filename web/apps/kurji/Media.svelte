@@ -1,5 +1,18 @@
 <script context="module">
 	import { writable } from "svelte/store";
+	// **Which origin an element's body is asked on** (`@utils/origin`): the core's
+	// loopback origin serves the same node paths with real HTTP semantics, and the
+	// webview's own door does not — it buffers a whole body and caps a range at 4
+	// MiB, so an `<audio>` never learns its length and a picture is a document.
+	// Every write *to an element* (a `src`, a `srcset`, the off-document `Image`
+	// the walk warms into the cache) goes through these; everything above them
+	// keeps its door paths, because the tile's keys, its `srcset` rungs and its
+	// upgrade list are the *record's* identity, not the wire's.
+	//
+	// Here in the module block, not the instance one: `key_of` below is module
+	// scope and `media_path` is what takes a mapped `currentSrc` back to the
+	// path the door serves.
+	import { media_path, media_srcset, media_url } from "@utils/origin";
 	// The browser reuses a same-document image by URL without consulting
 	// HTTP semantics — `no-store` included — so once stand-in pixels have
 	// painted under the canonical URL, that URL means the stand-in for the
@@ -11,11 +24,18 @@
 	// Keys are path+query: `currentSrc` reports absolute URLs, our src
 	// attributes are relative.
 	const key_of = (url) => {
+		// A mapped URL (`@utils/origin`) is a node path with the loopback origin
+		// in front of it — the key is the *path* the door serves, so the origin
+		// comes off first (`media_path`), exactly as the page's own does when the
+		// browser absolutizes a relative src. The probes below (`retry_after`,
+		// `upgrade_eta`) then ask the door, which is the machine that can answer
+		// "building, come back" rather than a second spelling of the same bytes.
+		const raw = media_path(url);
 		try {
-			const u = new URL(url, location.origin);
+			const u = new URL(raw, location.origin);
 			return u.pathname + u.search;
 		} catch {
-			return url;
+			return raw;
 		}
 	};
 	// The element's pick is whichever candidate loaded (`currentSrc`), so
@@ -308,6 +328,11 @@
 		// drawn from the peaks door's numbers (asked by the player itself) and its
 		// body is `preload="none"`, so there is no first paint to have ready.
 		if (a === "binary" || a === "audio") return Promise.resolve();
+		// **The warm is an element too** — an off-document `<Image>`, which fetches
+		// and decodes like the one the stage will paint. So it asks through the
+		// same origin the stage's own attributes do (`media_url`, `media_srcset`):
+		// warming one spelling and painting another is two bodies over the wire,
+		// which is the one thing this pre-paint exists to avoid.
 		const im = new Image();
 		if (a === "image") {
 			const qn = query_from_uri(next_q) ?? {};
@@ -324,10 +349,10 @@
 				im.src = u;
 			} else {
 				if (ss) {
-					im.srcset = ss;
+					im.srcset = media_srcset(ss);
 					if (sizes) im.sizes = sizes;
 				}
-				im.src = url_of(next.id, next_q);
+				im.src = media_url(url_of(next.id, next_q));
 			}
 		} else if (a === "document") {
 			const ss = srcset_for(next.id, next, stage_q);
@@ -336,15 +361,15 @@
 				im.src = u;
 			} else {
 				if (ss) {
-					im.srcset = ss;
+					im.srcset = media_srcset(ss);
 					im.sizes = sizes ?? "100vw";
 				}
-				im.src = doc_src_of(next.id);
+				im.src = media_url(doc_src_of(next.id));
 			}
 		} else {
 			// A video paints its poster first; the element itself is
 			// preload="none" either way.
-			im.src = video_poster_of(next.id);
+			im.src = media_url(video_poster_of(next.id));
 		}
 		// decode() rejects for some content that renders fine (SVG on WebKit,
 		// say) — trust the load events before calling the landing cold. A
@@ -382,7 +407,7 @@
 		// would be a hundred pointless round trips. The stage is one element.
 		// A blob: src is the upgrade itself landing — nothing left to ask.
 		const url = e?.target?.currentSrc || e?.target?.src;
-		if (!g && url && !url.startsWith("blob:")) check_upgrade(url);
+		if (!g && url && !url.startsWith("blob:")) check_upgrade(key_of(url));
 	}
 	/**
 	 * A cached image is `complete` the moment the element exists, and its
@@ -497,7 +522,10 @@
 		// reports a decode or HTTP failure as its own `media` code, never as an
 		// autoplay refusal, so this does not swallow a body that would not load).
 		if (event?.code === "autoplay") return;
-		const asked = event?.target?.currentSrc || event?.target?.src || src;
+		// **The ask is the door's own spelling of it** (`key_of`): `currentSrc` is
+		// absolute, and on the app it carries the loopback origin — while the door
+		// that can answer "building, come back" is the one at the path behind it.
+		const asked = key_of(event?.target?.currentSrc || event?.target?.src || src);
 		if (waits_for_bytes(as)) loaded = false;
 		const wait = auto_retry(attempt) ? await retry_after(asked) : undefined;
 		if (!wait) {
@@ -624,13 +652,13 @@
 		{#if doc_opened}
 			<!-- The native reader, on demand only: it renders every page, so it's
 			     not something to spring on each ←/→ landing. -->
-			<object data={src} type={m?.meta?.type} title={m?.name ?? ""}>
+			<object data={media_url(src)} type={m?.meta?.type} title={m?.name ?? ""}>
 				<!-- The reader couldn't open: back to the still, whose own
 				     machinery says why — the fallback image must never be the
 				     browser's torn glyph and the file's name. -->
 				<img
 					alt={m?.name ?? ""}
-					src={poster}
+					src={media_url(poster)}
 					loading="lazy"
 					on:error={() => (doc_opened = false)}
 				/>
@@ -653,8 +681,8 @@
 					class="fade"
 					class:shown
 					alt={m?.name ?? ""}
-					src={doc_up ?? doc_src}
-					srcset={doc_up ? undefined : doc_srcset}
+					src={doc_up ?? media_url(doc_src)}
+					srcset={doc_up ? undefined : media_srcset(doc_srcset)}
 					sizes={doc_up ? undefined : (sizes ?? "100vw")}
 					loading="lazy"
 				/>
@@ -703,8 +731,8 @@
 			class:tiny={tiny}
 			style={stack_style}
 			alt={m?.name ?? ""}
-			src={up ?? src}
-			srcset={up ? undefined : srcset}
+			src={up ?? media_url(src)}
+			srcset={up ? undefined : media_srcset(srcset)}
 			sizes={up ? undefined : sizes}
 			loading="lazy"
 			{...rest}

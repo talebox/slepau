@@ -69,6 +69,13 @@
 import { get, writable } from "svelte/store";
 import { record_id } from "../utils/record.js";
 import { poster_at } from "../utils/media.js";
+// **The element's spelling, not the item's** (`@utils/origin::media_url`): the
+// one `<video>` is where every sound and every picture's *body* is fetched, so
+// the loopback origin belongs here and nowhere else in this file — the store's
+// own `src` stays the door path, because that is the item's identity
+// (`record_id`, the retry's `load_src`) and a mapped URL would be a second
+// spelling of one record.
+import { media_url } from "../utils/origin.js";
 import { background$ } from "./background.js";
 
 /** Nothing playing. `id` — the *record*, when the src names one — is the
@@ -279,7 +286,11 @@ function session_wire() {
 function session_metadata(item) {
 	const session = globalThis.navigator?.mediaSession;
 	if (!session || typeof MediaMetadata === "undefined") return;
-	const artwork = item.artwork ? [{ src: item.artwork }] : [];
+	// The OS fetches this one, on its own clock and over its own socket — which
+	// makes it the kind of URL the loopback origin exists for (`media_url`): a
+	// lock screen's cover is a body, and the scheme door would hand the whole
+	// of it over in one buffer.
+	const artwork = item.artwork ? [{ src: media_url(item.artwork) }] : [];
 	try {
 		session.metadata = new MediaMetadata({
 			title: item.title || "",
@@ -328,7 +339,10 @@ function re_ask(src, item) {
 	set({ error: null });
 	if (item) {
 		e.preload = item.preload;
-		e.poster = item.poster || "";
+		// The cover is fetched by the element too, so it wears the same origin
+		// the body does (`media_url` — idempotent, so a caller that already
+		// mapped its poster is left alone).
+		e.poster = media_url(item.poster || "");
 	}
 	if (same) {
 		try {
@@ -337,7 +351,11 @@ function re_ask(src, item) {
 			/* nothing loaded to unload */
 		}
 	} else {
-		e.src = src;
+		// **The body is asked over the loopback origin** (`@utils/origin`): the
+		// webview's scheme door buffers a whole file and caps a range at 4 MiB,
+		// which is why a sound could not be scrubbed and a video could not seek.
+		// Everything upstream of this line stays on the door path.
+		e.src = media_url(src);
 	}
 	return e;
 }
@@ -574,7 +592,9 @@ async function measure_one(src) {
 	const g = ++gen;
 	load_src = src;
 	e.preload = "metadata";
-	e.src = src;
+	// Metadata is a range read like any other — the same origin as a play
+	// (`re_ask` says why), so a length is measured off real HTTP.
+	e.src = media_url(src);
 	await new Promise((resolve) => {
 		let timer = 0;
 		const done = () => {

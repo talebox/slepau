@@ -38,6 +38,16 @@ export function unattach(key) {
 	tray.remove(key)
 }
 
+/** **The tray's order, changed by hand** (`FileChips.svelte`'s drag and its
+ *  arrow keys): `at` is where the tile landed, counted among the other files
+ *  (`lib/attach.js::move_to`). The order is the attachment order a send carries
+ *  — the store's list *is* the message's list — and because a tray change is
+ *  what the composer saves a draft from, the new order survives a chat switch
+ *  and a reload like the rest of the tray. */
+export function reorder_attachments(key, at) {
+	tray.move(key, at)
+}
+
 /** **A library record becomes an attachment** (`lib/attach.js::record_chip`):
  *  a record the media picker chose is already in kurji, so nothing crosses —
  *  the chip is ready at once and the send carries its id. The same tray and

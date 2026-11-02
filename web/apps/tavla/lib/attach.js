@@ -34,7 +34,7 @@ import { get, writable } from "svelte/store"
 
 import { PASTED, decide, refine } from "../../../common/clipboard.js"
 import { duration_pretty } from "../../../common/utils/media.js"
-import { label_of } from "../../kurji/file_icons.js"
+import { FAMILIES, family_of, label_of } from "../../kurji/file_icons.js"
 import { media_url } from "./media.js"
 
 /**
@@ -99,22 +99,31 @@ const KIND = [
 ]
 
 /**
- * **What a chip says** — the label a tray chip wears, from what the record
- * *is* and never from parsing its name.
+ * **What a tile whispers** — the tray's one word about a file, from what the
+ * record *is* and never from parsing its name.
  *
- * A chip is a glance, not a datasheet. The name is the label only when a
+ * The picture outranks the name (`FileChips.svelte`): a tile is the media — a
+ * thumbnail, a poster, a waveform, a family's glyph — and this is the small,
+ * ellipsised line over its foot, not the tile's reason to exist. The owner's
+ * report of the old chip (2026-11-03) is the rule now: *the names are taking up
+ * MORE space than the media itself, the media isn't speaking*. So the label
+ * still has to be honest (a box-named record says its kind, a person's name
+ * says its own), but it is read second, and the raw name is the whole tile's
+ * `title`.
+ *
+ * A tile is a glance, not a datasheet. The name is the whisper only when a
  * person's hand wrote it (clipped around the extension, above); a name the box
- * minted says nothing a reader can use, so the chip says the kind and the one
- * honest fact instead:
+ * minted says nothing a reader can use, so the tile whispers the kind and the
+ * one honest fact instead:
  *
- *   - a picture is its thumbnail, so its label is only the size (`1.2 MB`) —
+ *   - a picture is its thumbnail, so its whisper is only the size (`1.2 MB`) —
  *     never a word beside a picture — or `Picture` before a record answers,
- *     because a chip is never empty (the ✕ would stand alone);
+ *     because a tile is never empty (the ✕ would stand alone);
  *   - `Voice note · 0:12` (the duration when the record has one, else its
  *     size), `Video · 1:04`, `PDF · 1.2 MB`;
  *   - anything else is the size and the extension: `1.2 MB · .zip`.
  *
- * The raw name is not lost — it is the chip's `title` (`FileChips.svelte`).
+ * The raw name is not lost — it is the tile's `title` (`FileChips.svelte`).
  *
  * `bytes` is the caller's formatter (`@utils/utils`'s `bytes_to_pretty`),
  * handed in so this file stays importable by `node --test` — the shape of a
@@ -134,6 +143,109 @@ export function chip_label(file, bytes = String) {
 	const ext = word && word !== "file" ? `.${word}` : ""
 	return [size, ext].filter(Boolean).join(" · ") || "file"
 }
+
+// ── what a tile draws (`FileChips.svelte`) ──
+//
+// The tray's tiles are the media, so a tile's face is a rule and not a template
+// branch: sound is its waveform, a picture its thumbnail, a video its `ss=1`
+// poster, and anything else its family's glyph and hue
+// (`apps/kurji/file_icons.js`). The rule is here — pure, and beside the chip's
+// whisper — because it is the same question the whisper asks ("what *is* this
+// file?") answered with a picture instead of a word.
+
+/** The extensions a **name** can still answer when the record said nothing.
+ *  The edit box's files are a message's view (`{id, name, url}`, no mime —
+ *  `slepau/tavla/src/types.rs`), so the only word about a picture there is the
+ *  uploader's own name. `file_icons.js` has no image/video families (a picture
+ *  is its bytes, never a glyph), so the two kinds it cannot spell are spelled
+ *  here — the one place that needs them. */
+const PICTURE_EXT = /\.(png|jpe?g|gif|webp|avif|heic|heif|bmp|tiff?|svg)$/i
+const MOVIE_EXT = /\.(mp4|m4v|mov|webm|mkv|avi|ogv)$/i
+
+/**
+ * **What a tray tile shows**: `"image"`, `"video"`, `"audio"` or `"doc"`.
+ *
+ * The record's own answer first (`type`, which a landing patches on from
+ * `meta.type`), the picked file's `image` hint beside it, and — only where both
+ * are silent — the uploader's extension. A held library record
+ * (`record_chip`) and a landed one always carry the type; the edit box's files
+ * carry none, which is why the fallback exists at all.
+ */
+export function tray_face(file) {
+	const type = `${file?.type ?? ""}`.toLowerCase()
+	const name = `${file?.name ?? ""}`
+	if (type.startsWith("image/") || file?.image || PICTURE_EXT.test(name)) return "image"
+	if (type.startsWith("video/") || MOVIE_EXT.test(name)) return "video"
+	if (type.startsWith("audio/") || family_of(type, name) === "audio") return "audio"
+	return "doc"
+}
+
+/** **A document's tile**: its family, the hue and glyph that family draws
+ *  (`family_of`/`FAMILIES`, the same pair kurji's library tiles and the chat's
+ *  cards wear), so a zip is never a generic square. `hue` undefined is the
+ *  plain family (`file`), which the tile draws muted. */
+export const doc_face = (file) => {
+	const family = family_of(`${file?.type ?? ""}`, `${file?.name ?? ""}`)
+	const face = FAMILIES[family] ?? FAMILIES.file
+	return { family, hue: face.hue, glyph: face.glyph }
+}
+
+/**
+ * **Move one attachment to `at`** — the order a drag or an arrow key asked for.
+ *
+ * `at` is the position in the list **with the moved file taken out** (0..n-1),
+ * which is exactly what a drop position is: the strip computes where the tile
+ * lands among the *other* tiles (`drop_slot`), so no caller has to reason about
+ * whether the hole it opened is before or after the thing it is moving. The
+ * list is the attachment order — the order the files go out in — so this is
+ * the tray's own order, never a drawing's. Ids and keys ride with their chip;
+ * nothing is re-made, and a key that is not in the list changes nothing.
+ */
+export function move_to(files, key, at) {
+	const list = [...(files || [])]
+	const from = list.findIndex((f) => f?.key === key)
+	if (from < 0) return list
+	const [moved] = list.splice(from, 1)
+	const to = Number.isFinite(at) ? Math.max(0, Math.min(list.length, Math.trunc(at))) : from
+	list.splice(to, 0, moved)
+	return list
+}
+
+/**
+ * **Where a dragged tile would land**, as a position among the *stationary*
+ * boxes — the argument [`move_to`] takes.
+ *
+ * `boxes` are the other tiles' boxes in reading order (`{x, y, w, h}`, viewport
+ * px), and `x`/`y` are the pointer. The scan is the one a wrapped grid needs:
+ * a pointer above a row lands before it, a pointer inside a row lands before
+ * the first tile whose middle it has not passed, and a pointer past every box
+ * lands at the end. It is monotone — moving right or down never moves the
+ * answer left or up — which is what keeps a drag from shivering between two
+ * slots under one finger.
+ */
+export function drop_slot(boxes, x, y) {
+	const list = boxes || []
+	for (let i = 0; i < list.length; i++) {
+		const b = list[i]
+		if (y < b.y) return i
+		if (y <= b.y + b.h && x < b.x + b.w / 2) return i
+	}
+	return list.length
+}
+
+/**
+ * **How the tray moves, and the still version of it.** One place the durations
+ * live, so a cell can pin them and `FileChips.svelte` can hand them to Svelte's
+ * transitions: a tile flies in, a taken-off tile flies out, and a hand's lift is
+ * a shadow and a scale. Under `prefers-reduced-motion: reduce` every duration is
+ * **0** — that audience gets the still version, never a slower one
+ * (`common/utils/expand.js` makes the same call for the viewer's expansion).
+ */
+export const tray_motion = (reduced) => ({
+	enter: reduced ? 0 : 180,
+	exit: reduced ? 0 : 140,
+	lift: !reduced,
+})
 
 /**
  * **A library record, already in kurji, as a tray chip.** The attach path's
@@ -338,6 +450,18 @@ export function create_tray(upload) {
 	}
 
 	/**
+	 * **The order the files go out in, changed by hand.** A drag or an arrow key
+	 * on a tile (`FileChips.svelte`) lands here: `at` is the place the tile was
+	 * dropped, counted among the *other* files ([`move_to`]). The tray's order
+	 * is the attachment order a send carries (`take`), so this is not cosmetic —
+	 * it is which picture the message puts first. Nothing is uploaded, nothing
+	 * is re-keyed; the list is the same attachments, re-spelled.
+	 */
+	function move(key, at) {
+		files$.update((list) => move_to(list, key, at))
+	}
+
+	/**
 	 * Drop everything, landing or not — the tray leaving with the chat it was
 	 * filled in. An upload already on its way keeps going: nothing ends up
 	 * referencing the record, so it is the collector's (`claims.rs`), exactly as
@@ -347,5 +471,5 @@ export function create_tray(upload) {
 		files$.set([])
 	}
 
-	return { files$, add, hold, take, restore, adopt, remove, clear }
+	return { files$, add, hold, take, restore, adopt, remove, move, clear }
 }

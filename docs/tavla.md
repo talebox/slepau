@@ -216,15 +216,32 @@ aspect, fitted to the column, no filename), several collapse into one collage
 — a wide tile on top, the rest under it, four at most and the fifth a `+N` on
 the last tile — a video is its own `ss=1` still with a play mark, an audio is a
 strip (player, name, length), and anything else is a card: kurji's file icon,
-the name, and the facts the record answered with (size, a pdf's pages). The
-composer's tray keeps the chip shape (`FileChips.svelte`); a *chat* was never
-a tray.
+the name, and the facts the record answered with (size, a pdf's pages).
+
+**The composer's tray is the media too** (`web/apps/tavla/FileChips.svelte`,
+2026-11-03). It was a wrapped row of text pills — right-aligned, half the row
+dead to their left, every pill spending its width on a filename (the owner:
+*the names are taking up MORE space than the media itself, the media isn't
+speaking*). It is now a strip of square tiles that owns the composer's width
+from its left edge, and the tile **is** the file: a picture is its thumbnail, a
+video its poster with a play mark, a sound its waveform (`@stores/peaks` +
+`@comps/Waveform`, over the audio family's hue) which also plays from the tray,
+and anything else its family's glyph and hue (`apps/kurji/file_icons.js`). The
+name is demoted to an ellipsised whisper over the tile's foot, with the whole
+name in the tile's `title`; `lib/attach.js::chip_label` is that whisper and
+nothing else. **A tile is a door**: a tap opens the record in kurji's stage
+over the chat (`lib/gallery.js`), with the tray's own pictures as the walk. The
+strip's order **is** the attachment order a send carries, so a drag (pointer or
+touch) or ←/→ on a focused tile re-orders the tray itself and a draft stores
+that order like the rest of the tray. A *chat* was never a tray.
 
 **A draft outlives the chat it was typed in.** Leaving a conversation keeps the
-composer's words and the chips that landed, under that conversation's own id in
+composer's words and the files that landed, under that conversation's own id in
 this device's storage (`web/apps/tavla/lib/draft.js` — device state, never
-household state), and coming back to it puts them in the box again. A chip is a
-landed record's id, so nothing is uploaded a second time; a chip that never
+household state), and coming back to it puts them in the box again — in the
+order they were left in, drag-re-ordered or not (`create_tray`'s list is the
+order a send carries). A tray file is a
+landed record's id, so nothing is uploaded a second time; a file that never
 landed (`sending`, `error`) has no record to come back as and is not kept. A
 chat with no id yet — a fresh one, before its first send mints it — has no key
 and so no draft: nothing typed there can leak into the next chat.
@@ -256,7 +273,8 @@ file's own, and no planner rung is queued. `raw` is also the animation door:
 kurji's derived rasters are frame 0 of a multi-frame source, so a gif's moving
 bytes only exist in the original, and that is what a message shows. A message
 from before this — or a box that refuses — falls back to the extension reading
-the chips always had, and nothing else changed.
+the tray's tiles carry (`lib/attach.js::tray_face`: the record's type first, the
+uploader's name only where both are silent), and nothing else changed.
 
 **The deep screen stays kurji's — and every picture in a message opens it.** A
 tap on any of them opens kurji's own lightbox over the chat (`Details.svelte`,

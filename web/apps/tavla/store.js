@@ -84,6 +84,7 @@ export {
 	attach_records,
 	attachments,
 	clear_attachments,
+	reorder_attachments,
 	restore_attachments,
 	unattach,
 	uploading,

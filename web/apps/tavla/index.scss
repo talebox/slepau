@@ -1674,141 +1674,323 @@ textarea:focus {
 	color: #d9a441;
 }
 
-// ── Files (FileChips: the composer's tray, and a message being edited) ──
-// A chip says what a thing *is*, not the name the box gave it
-// (`lib/attach.js::chip_label`: `PDF · 1.2 MB`, `Voice note · 0:12`), and a
-// picture is its thumbnail. Both are the link, and nothing here is ever a
-// broken image (FileChips drops the picture when the box can't build one).
-// A *message's* files are not these chips — they are `MediaBand`'s band, above.
+// ── **The tray** (`FileChips.svelte`: the composer's, and a message being
+// edited) ────────────────────────────────────────────────────────────────
+// **The media, not the names.** The tray was a wrapped row of text pills,
+// right-aligned, with half the row dead to their left and every pill spending
+// its width on a filename (owner, 2026-11-03: *there's a LOT of wasted space to
+// the left AND literally the names are taking up MORE space than the media
+// itself, the media isn't speaking the names are YUK*). So it is a strip of
+// square tiles that **starts at the composer's own left edge and owns its
+// width**: a thumbnail, a poster, a waveform or a family's glyph is the tile,
+// and `chip_label`'s word (`lib/attach.js`) is a small, ellipsised line over its
+// foot — the whole name is the tile's `title`.
+//
+// A tile is a fixed rhythm (square, `0.4rem` gap) that **grows to share the
+// row** instead of leaving a hole: `flex: 1 1 5.5rem` with `max-width: 7rem`,
+// so a phone's three-across and a desk's six-across both sit flush from the left
+// and a short tray is a short row, never a dead band. A *message's* files are
+// not these tiles — they are `MediaBand`'s band, above.
 .files {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 0.35rem;
+	gap: 0.4rem;
 	justify-content: flex-start;
+	width: 100%;
+
+	// **A drag that starts on a tile belongs to the tray** (`FileChips`'s
+	// pointer work): `touch-action: none` is what keeps a finger on a tile from
+	// scrolling the chat out from under its own re-order. Only the editable
+	// tray (the composer's) pays it — the edit box's tiles are not draggable and
+	// a scroll may start anywhere on them.
+	&.editable .file {
+		touch-action: none;
+	}
 
 	.file {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.35rem;
-		// **A chip cannot own the row.** One long name used to stretch a chip
-		// the full width of the composer, its label cropped mid-identifier by
-		// the old `max-width: 100%`. A quarter of the column (`$column`, 48rem)
-		// is the cap: three chips sit to a line at it and four share the row
-		// whenever their labels are the short ones this tray now shows, which
-		// is what a tray of `PDF · 1.2 MB` should be. The label ellipsises; the
-		// raw name is one hover (or one `title`) away.
-		max-width: min(12rem, 100%);
-		padding: 0.15rem 0.4rem 0.15rem 0.25rem;
+		position: relative;
+		flex: 1 1 5.5rem;
+		min-width: 4.5rem;
+		max-width: 7rem;
+		aspect-ratio: 1;
+		padding: 0;
 		border: 1px solid var(--border, #526980);
-		border-radius: 0.4rem;
+		border-radius: 0.55rem;
 		background: var(--background-alt, #1a242f);
-		font-size: 0.85rem;
-		line-height: 1.3;
+		box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
 		overflow: hidden;
+		line-height: 0;
 
 		&.plain {
-			padding-left: 0.4rem;
-			opacity: 0.8;
+			opacity: 0.72;
 		}
 
 		&.error {
 			border-color: #a05050;
 		}
 
-		// The link is the part that gives way: it shrinks and clips, so the
-		// chip's own ends (the thumbnail, the spinner, the failed mark, the ✕)
-		// stay whole and reachable.
-		a {
-			display: inline-flex;
-			align-items: center;
-			gap: 0.35rem;
-			flex: 0 1 auto;
-			min-width: 0;
-			overflow: hidden;
-			color: inherit;
-			text-decoration: none;
+		// **The hand's own feedback**: a dragged tile leaves the flow
+		// (`left`/`top`/`transform` come inline from the drag) with a shadow
+		// that says it is off the table. The *displacement* is the gap that
+		// opens where it will land (`.ghost`), not an animation of the
+		// neighbours.
+		&.lift {
+			position: fixed;
+			z-index: 40;
+			margin: 0;
+			pointer-events: none;
+			box-shadow: 0 10px 24px rgb(0 0 0 / 0.45);
+			border-color: var(--links, #41adff);
+			cursor: grabbing;
+		}
+	}
 
-			&:hover .file-name {
-				text-decoration: underline;
-			}
+	// The tile's face is the whole tile: picture, waveform or glyph, then the
+	// whisper at its foot. A <button> so a hand and a keyboard both have it.
+	.face {
+		position: relative;
+		display: block;
+		width: 100%;
+		height: 100%;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		cursor: pointer;
+		line-height: 0;
+		overflow: hidden;
+
+		&:disabled {
+			cursor: default;
 		}
 
 		img {
-			flex-shrink: 0;
 			display: block;
-			width: 1.9rem;
-			height: 1.9rem;
+			width: 100%;
+			height: 100%;
 			object-fit: cover;
-			border-radius: 0.25rem;
 		}
 
-		// One line, clipped with an ellipsis — and never the thumbnail's or the
-		// ✕'s room: the box is the chip's width minus what those two take.
-		.file-name {
-			flex: 0 1 auto;
-			min-width: 0;
-			white-space: nowrap;
-			overflow: hidden;
-			text-overflow: ellipsis;
+		// **A sound is its wave** (`@stores/peaks` + `@comps/Waveform`), over
+		// the family's hue (`apps/kurji/file_icons.js`: audio 265) — the one
+		// kind whose "picture" is a reading of the bytes themselves.
+		&.audio {
+			background:
+				radial-gradient(120% 90% at 50% 0%, oklch(0.42 0.07 265 / 0.55), transparent 65%),
+				oklch(0.27 0.045 265);
+			color: oklch(0.87 0.07 265);
+
+			.wave {
+				position: absolute;
+				inset: 0.55rem 0.45rem 1.15rem;
+			}
+
+			&:hover,
+			&:focus-visible {
+				color: oklch(0.94 0.06 265);
+			}
 		}
 
-		.spinner {
-			flex-shrink: 0;
-			width: 0.7rem;
-			height: 0.7rem;
-			border: 2px solid #b8860b;
-			border-top-color: transparent;
-			border-radius: 50%;
-			animation: spin 0.7s linear infinite;
-		}
-
-		// A file that never landed: a mark, not a word. A disc on the chip's own
-		// end, at the size of the thumbnail it stands beside — the red outline
-		// alone is a colour, and a person's glance catches a shape before it
-		// reads anything. The reason is the chip's `title`.
-		.failed {
-			flex-shrink: 0;
+		// **A document is its family** (`doc_face`): the hue and the glyph the
+		// library's tiles and the chat's cards draw, never a generic square.
+		&.doc {
 			display: grid;
 			place-items: center;
-			width: 1rem;
-			height: 1rem;
-			border-radius: 50%;
-			background: var(--tone-bad, #c0392b);
-			color: #fff;
-			font-size: 0.72rem;
-			font-weight: 700;
-			line-height: 1;
-		}
+			background:
+				radial-gradient(120% 100% at 50% 0%, rgb(255 255 255 / 0.07), transparent 62%),
+				oklch(0.31 0.05 var(--hue, 250) / 0.6);
+			color: oklch(0.8 0.12 var(--hue, 250));
 
-		// The ✕ is a real hit target and the chip's last word: it never shrinks
-		// (the link beside it gives way instead) and it keeps its own padding,
-		// so an overflowing label can't push it out of the pill.
-		button {
-			flex: 0 0 auto;
-			margin: 0;
-			padding: 0.2rem 0.25rem;
-			background: transparent;
-			border: none;
-			border-radius: 0.25rem;
-			color: inherit;
-			opacity: 0.5;
-			font-size: 0.9rem;
-			line-height: 1;
-			cursor: pointer;
+			&.muted {
+				background: var(--background-alt, #1a242f);
+				color: inherit;
+				opacity: 0.75;
+			}
 
-			&:hover {
-				opacity: 1;
+			.glyph {
+				width: 2.4rem;
+				height: 2.4rem;
+				margin-bottom: 0.55rem;
 			}
 		}
 	}
-}
 
-// The composer's tray, and the edit box's own list, put their files on the
-// right — they stand where a bubble does. (A message's band is its own block
-// and is placed by `.msg`'s own alignment.)
-footer .files,
-.msg .edit-box .files {
-	justify-content: flex-end;
+	// **The whisper.** One line, small and faint, over a scrim at the tile's
+	// foot — the name is the second thing read and the first thing asked for on
+	// hover (the whole name is the tile's `title`). A gradient rather than a
+	// solid plate so a picture keeps its own bottom edge.
+	.name {
+		position: absolute;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		padding: 0.7rem 0.35rem 0.25rem;
+		background: linear-gradient(to top, rgb(0 0 0 / 0.8), rgb(0 0 0 / 0.32) 58%, transparent);
+		color: #fff;
+		font-size: 0.63rem;
+		font-weight: 500;
+		line-height: 1.2;
+		letter-spacing: 0.01em;
+		text-align: left;
+		text-shadow: 0 1px 1px rgb(0 0 0 / 0.6);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		pointer-events: none;
+	}
+
+	// A video's still is a frame grab: the mark says a tap plays it (in kurji's
+	// stage, where a video belongs), exactly as the band's tiles say it.
+	.play {
+		position: absolute;
+		inset: 0;
+		margin: auto;
+		width: 1.9rem;
+		height: 1.9rem;
+		border-radius: 50%;
+		background: rgb(0 0 0 / 0.45) no-repeat center / 0.85rem 0.85rem
+			url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23fff'%3E%3Cpath d='M8 5.5v13l11-6.5z'/%3E%3C/svg%3E");
+		pointer-events: none;
+	}
+
+	// **A sound plays from the tray** (`FileChips::play`): the disc is the
+	// transport, the tile's face is the door — one meaning per control.
+	.go {
+		position: absolute;
+		inset: 0;
+		margin: auto;
+		display: grid;
+		place-items: center;
+		width: 1.7rem;
+		height: 1.7rem;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: rgb(0 0 0 / 0.38);
+		color: #fff;
+		cursor: pointer;
+
+		svg {
+			width: 0.9rem;
+			height: 0.9rem;
+			fill: currentColor;
+		}
+
+		&:hover {
+			background: rgb(0 0 0 / 0.55);
+		}
+	}
+
+	// The box's own thumbnail wait (`FileChips`'s `waiting`), never the upload
+	// — the batch's `Upload` card owns that (`common/comps/Upload.svelte`).
+	.spinner {
+		position: absolute;
+		left: 0.35rem;
+		bottom: 0.35rem;
+		width: 0.7rem;
+		height: 0.7rem;
+		border: 2px solid #b8860b;
+		border-top-color: transparent;
+		border-radius: 50%;
+		animation: spin 0.7s linear infinite;
+	}
+
+	// A file that never landed: a mark, not a word (the reason is the tile's
+	// `title`). It takes the whisper's corner; the ✕ still has the other.
+	.failed {
+		position: absolute;
+		left: 0.35rem;
+		bottom: 0.35rem;
+		display: grid;
+		place-items: center;
+		width: 1rem;
+		height: 1rem;
+		border-radius: 50%;
+		background: var(--tone-bad, #c0392b);
+		color: #fff;
+		font-size: 0.72rem;
+		font-weight: 700;
+		line-height: 1;
+	}
+
+	// One tap takes a file back off. A disc in the tile's corner with its own
+	// dark backdrop, so it reads over any picture, and a real hit target on a
+	// thumb; pointerdown on it is not a drag (`FileChips::on_down`).
+	.drop {
+		position: absolute;
+		top: 0.2rem;
+		right: 0.2rem;
+		display: grid;
+		place-items: center;
+		width: 1.15rem;
+		height: 1.15rem;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: rgb(0 0 0 / 0.5);
+		color: #fff;
+		font-size: 0.62rem;
+		line-height: 1;
+		cursor: pointer;
+
+		&:hover {
+			background: var(--tone-bad, #c0392b);
+		}
+	}
+
+	// **Where a dragged tile will land**: an empty slot of the same rhythm,
+	// opened in the row so the strip makes room rather than animating.
+	.ghost {
+		flex: 1 1 5.5rem;
+		min-width: 4.5rem;
+		max-width: 7rem;
+		aspect-ratio: 1;
+		border: 1px dashed var(--links, #41adff);
+		border-radius: 0.55rem;
+		background: rgb(65 173 255 / 0.08);
+	}
+
+	audio {
+		display: none;
+	}
+
+	// **Hover and focus lift, and reduced motion gets the still version** — the
+	// lift is a transform, so it is the thing this audience asked not to have.
+	@media (prefers-reduced-motion: no-preference) {
+		.file {
+			transition:
+				border-color 140ms ease,
+				box-shadow 140ms ease;
+
+			&:hover:not(.lift),
+			&:focus-within:not(.lift) {
+				border-color: var(--links, #41adff);
+				box-shadow: 0 3px 10px rgb(0 0 0 / 0.32);
+			}
+
+			&:hover:not(.lift) .face,
+			&:focus-within:not(.lift) .face {
+				transform: translateY(-1px);
+			}
+
+			.face {
+				transition: transform 140ms ease;
+			}
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.file,
+		.face {
+			transition: none;
+		}
+
+		.spinner {
+			animation: none;
+			border-top-color: #b8860b;
+			background: #b8860b;
+		}
+	}
 }
 
 // ── **A message's band** ──────────────────────────────────────────────

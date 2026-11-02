@@ -46,6 +46,12 @@
 <script>
 	import { onDestroy } from "svelte";
 	import { retry_after } from "@utils/network";
+	// **The sheet is an `<img>` nobody sees**, fetched and decoded by an
+	// off-document `Image` — so it rides the core's loopback origin
+	// (`@utils/origin::media_url`) like every other element's body. The
+	// retry's own ask stays a door path: it is a `HEAD`, not a fetch of the
+	// picture (`on_error`).
+	import { media_url } from "@utils/origin";
 	import { begin, end } from "./drag.js";
 	import {
 		SPRITE_COLS,
@@ -118,7 +124,7 @@
 			read_sheet(im);
 		};
 		im.onerror = () => on_error();
-		im.src = u;
+		im.src = media_url(u);
 	}
 	// Every attempt is a fresh load: the retry's cache-buster (`&_=n`) is a new
 	// value of `sheet_src`, so it asks again.

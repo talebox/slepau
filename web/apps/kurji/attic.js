@@ -28,6 +28,11 @@
  */
 import { load_line, load_state } from "./views.js"
 import { rung_at_most } from "../../common/utils/media.js"
+// **The probe is a `fetch`, not an element** (`@utils/origin::media_path`): the
+// `<img>` fetches its thumb off the loopback origin, but asking the door *why*
+// a load failed is a request the shell's own transport answers — so a URL the
+// element reports comes back to its node path before the probe knocks.
+import { media_path } from "../../common/utils/origin.js"
 
 /** One page of a listing — a comfortable phone screenful times a few,
  * so a 100k-file folder is a few hundred taps of "Show more", not one
@@ -398,7 +403,10 @@ export async function thumb_probe(href, opts = {}) {
  */
 export async function thumb_missed(event, opts = {}) {
 	const img = event?.target
-	const href = img?.src ?? img?.getAttribute?.("src")
+	// The element's URL is the loopback's (`media_url`); the probe's is the
+	// door's — the same node path, asked by the one transport that can report a
+	// status (`media_path`).
+	const href = media_path(img?.src ?? img?.getAttribute?.("src"))
 	if (!href) return "failed"
 	const make_url = opts.make_url ?? ((blob) => URL.createObjectURL(blob))
 	// A failed image paints the browser's broken-image mark (or its alt

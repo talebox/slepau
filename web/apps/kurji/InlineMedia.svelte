@@ -1,6 +1,9 @@
 <script>
 	import { createEventDispatcher } from "svelte";
 	import { poster_url } from "@utils/media";
+	// The tile is an `<img>`, so its rung is asked over the core's loopback origin
+	// (`@utils/origin::media_url`) rather than the scheme door.
+	import { media_url } from "@utils/origin";
 
 	/**
 	 * A media as a tile inside a note's link (`@comps/Resolve.svelte`): the
@@ -19,7 +22,7 @@
 	// gallery rung otherwise (pre-warmed for every kind, so a tile never
 	// queues a build) — and one a guest may fetch, since it was built before
 	// they came.
-	const src = poster_url({ id });
+	const src = media_url(poster_url({ id }));
 	let loaded = false;
 </script>
 

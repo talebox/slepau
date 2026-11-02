@@ -166,6 +166,10 @@
 	import Waveform from "@comps/Waveform.svelte"
 	import { peaks_of } from "@stores/peaks"
 	import { poster_at } from "@utils/media"
+	// The chip's face is an `<img>`, so its thumbnail rides the core's loopback
+	// origin (`@utils/origin`) — the same path, fetched as HTTP. Aliased: this
+	// app already has a `media_url` (below), and it builds the record route.
+	import { media_url as media_at } from "@utils/origin"
 	import { ask_derive } from "@utils/derives"
 	import { bytes_to_pretty } from "@utils/utils"
 	import { OUTLINE } from "../kurji/file_icons.js"
@@ -630,7 +634,7 @@
 							     tile was going to ride is gone (measured in Firefox 157; the
 							     owner's *it isn't really letting me move images around*). -->
 							<img
-								src={shown[of(file)] ?? src}
+								src={media_at(shown[of(file)] ?? src)}
 								alt=""
 								draggable="false"
 								data-file={of(file)}

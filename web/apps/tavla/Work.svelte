@@ -42,6 +42,10 @@
 	 */
 	import LyraMark from "./LyraMark.svelte"
 	import { inline_sizes } from "./lib/inline_sizes.js"
+	// **A picture a call made is a picture in this message** — an `<img>`, so its
+	// url is asked over the core's loopback origin (`@utils/origin::media_url`)
+	// rather than the webview's scheme door.
+	import { media_url } from "@utils/origin"
 	import { landed } from "./store.js"
 	import { TICK_MS, detail_of, doing_of, has_work, label_of, ledger_of, line_of, spent_text } from "./lib/work.js"
 
@@ -218,7 +222,7 @@
 								<div class="pictures" use:inline_sizes={{ width: false }}>
 									{#each images_of(item.tool) as img}
 										<button type="button">
-											<img src={img.url} alt="" />
+											<img src={media_url(img.url)} alt="" />
 										</button>
 									{/each}
 								</div>

@@ -55,6 +55,12 @@
  */
 import { IMAGE_LADDER, poster_need } from "./media.js"
 import { record_id } from "./record.js"
+// A note's picture is an `<img>` in the end, and an `<img>`'s body is fetched
+// by the element itself — so the rung it asks for is spelled through the media
+// origin (`media_url` says why at length). The *decisions* below keep their
+// door paths: `off_rung`, `ladder_src` and `dress_of` are string arithmetic on
+// what the twins wrote, and the origin goes on at the one attribute write.
+import { media_url } from "./origin.js"
 
 /** …and it is re-exported, because this action's callers and their cells have
  *  always asked this file for it. */
@@ -160,12 +166,23 @@ function box_of(el, root) {
 	return [w, h]
 }
 
-/** A picture on the ladder the box actually asks for. */
+/** A picture on the ladder the box actually asks for — and, on every picture
+ *  this action touches, the loopback origin (`@utils/origin::media_url`).
+ *
+ *  The two are not the same question. A rung is ours to rewrite only for the
+ *  twins' off-ladder ask (`?max=1000x`); a picture an author or a model wrote as
+ *  a bare record (`![duck](/kurji/<id>)`) is already the display default and is
+ *  left at its own key. Both are fetched by an **element**, though, so both get
+ *  the origin — the scheme door buffers a whole body and hands back no
+ *  `content-length`, which is the one thing a picture survives and a sound does
+ *  not. */
 function dress_picture(el, root) {
 	const [w, h] = box_of(el, root)
-	const next = ladder_src(el.getAttribute("src"), w, h, globalThis.devicePixelRatio ?? 2)
+	const was = el.getAttribute("src")
+	const next = ladder_src(was, w, h, globalThis.devicePixelRatio ?? 2)
+	if (next) el.setAttribute("src", media_url(next))
+	else if (was) el.setAttribute("src", media_url(was))
 	if (!next) return
-	el.setAttribute("src", next)
 	// One rung, not a `srcset`: the twins' candidates are `w` descriptors on keys
 	// that are not this ladder, and a bare record cannot offer an honest `w` at
 	// all (no probe). `sizes` had nothing left to size.

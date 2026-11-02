@@ -33,6 +33,10 @@
 	import { THUMB_SMALL, thumb_href, thumb_missed } from "./attic";
 	import { KIND_HUE, fact_label, media_of, on_counter } from "./lens";
 	import { poster_url } from "@utils/media";
+	// A mini is a bare `<img>`: its body is the element's ask, so it wears the
+	// loopback origin (`@utils/origin::media_url`) — the counter's poster rung and
+	// the attic's thumb door alike.
+	import { media_url } from "@utils/origin";
 
 	/** A laid-out node from `build_tree`: `{span, across, kids, minis, …}`. */
 	export let node;
@@ -105,7 +109,7 @@
 			>
 				{#if thumb(fact)}
 					<img
-						src={thumb(fact)}
+						src={media_url(thumb(fact))}
 						alt=""
 						loading="lazy"
 						on:error={thumb_missed}

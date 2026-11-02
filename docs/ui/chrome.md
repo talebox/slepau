@@ -115,13 +115,26 @@ play/pause/seek handlers.
 
 ### The serration tells
 
-A sound that is **playing** is drawn by the top edge itself, in the one channel
-the machine has left. Motion is sync and colour is safety, so a sound spends
+A sound that is **playing** is drawn by the top edge itself, in the channels the
+machine has left. Motion is sync and colour is safety, so a sound spends
 **shape**: the toothed band's **root line bends** along the record's own
 envelope and the tips ride with it — *the tooth is always the same tooth*, its
 height untouched, only where it sits moved (`@comps/Serration`,
 `@utils/serration`). One path, rebuilt each frame, so the stroke is a true 0.25
-module units along the whole bend.
+module units along the whole bend. The derivative of the envelope is blended
+into that shape too (`rate`): a hit dips deeper than its level, a fade lifts
+back toward the resting edge.
+
+The one hue it takes is **lent, not spent**: the derivative mixes the edge's
+tone toward the family's own sound ink (`SOUND_INK` — the audio family's 265, the
+same colour a sound's file glyph wears) by *how hard the record is changing*, the
+most a hard change may take being the `hue` knob. It is a **field along the
+edge**, not a colour for the whole thing: a passage standing still takes none of
+it (a plateau has no derivative, which is why the term exists), the teeth that
+straddle a strike flush while their flat neighbours keep the tone, and the lean
+fades out with the meter rather than snapping. Mixed underneath the tone — at a
+three tenths of the ink at the very hardest change — so an amber hairline still
+reads as trouble, and the colour you're in is still the colour you're in.
 
 The shape is **the record's own**: `@stores/peaks` keeps one bucket per instant
 of a recording, a window of the clip (ten seconds, by default) is mapped across

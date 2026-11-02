@@ -79,10 +79,19 @@ test("the serration is one component: no door draws the teeth by hand", () => {
 	assert.match(serration, /prefers-reduced-motion/);
 	assert.match(serration, /requestAnimationFrame/);
 	// one path, and one `d` written a frame: the anisotropic scale that smeared the
-	// stroke, the mask, the gradient and the travelling crest all went with the
-	// swell — a second path would be a second edge nobody tuned (docs/ui/chrome.md)
+	// stroke, the mask and the travelling crest all went with the swell — a second
+	// path would be a second edge nobody tuned (docs/ui/chrome.md).
+	//
+	// `linearGradient` is no longer banned. It was, when a gradient meant the
+	// retired crest of ink travelling the edge as a second shape; the one this
+	// component draws now is the **hue's field** (`tint_field`): stops along the
+	// edge, each a tone mixed toward the family's sound ink by the derivative *at
+	// that point*, referenced only while a record is moving and never at rest.
+	// The mark is still one path with one colour; the ink is the colour, not a
+	// second shape. Pinned in `serration.test.js` ("the sound's ink is the
+	// family's own…").
 	assert.equal((serration.match(/<path\b/g) ?? []).length, 1, "the serration is one path");
 	assert.match(serration, /setAttribute\(\s*"d"/, "the bend is written into the `d`");
-	assert.doesNotMatch(serration, /scaleY|linearGradient|<mask|--swell-k|--crest-x/);
+	assert.doesNotMatch(serration, /scaleY|<mask|--swell-k|--crest-x/);
 	assert.doesNotMatch(serration, /crest_at|window_of|\bgrow\(|\bweight\(/);
 });

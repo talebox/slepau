@@ -16,14 +16,24 @@
  * and two paths under a mask was a lot of machinery for "a sound is playing".
  * A bend spends the one dimension the band has, says *which part of the sound*
  * as well as *how loud* (the shape is the record's, not a generic pulse), and
- * costs one `d` write a frame.
+ * costs one `d` write a frame — plus, while the ink leans, the stops whose
+ * derivative actually moved.
  *
- * **The channels it may not take.** Motion is sync and colour is safety
- * (`docs/ui/chrome.md`), so a playing sound may not borrow a hue — an amber top
- * edge means trouble and would go on meaning it. The bend is in the tone the
- * edge already wears, and it only ever dips **down** (`dy ≥ 0`): the root may
- * never rise above the frame's top edge, because that is the box the whole page
- * hangs from.
+ * **The channels it may take.** Motion is sync and colour is safety
+ * (`docs/ui/chrome.md`), so the bend is in the tone the edge already wears and
+ * it only ever dips **down** (`dy ≥ 0`): the root may never rise above the
+ * frame's top edge, because that is the box the whole page hangs from.
+ *
+ * **And one small borrow of hue**, at the owner's word (2026-11-02: *lets have
+ * the derivative affect the hue of the serration slightly*). A tone is not a
+ * warning by itself — an amber hairline is — so each **point of the curve**
+ * takes a little of the family's own sound ink ([`SOUND_INK`]), in proportion to
+ * how hard the record is *changing there* ([`tint_field`]). The edge does not
+ * change colour and its neighbours do not follow it: a passage standing still
+ * keeps the tone it has, the strike's own teeth flush, and the most a hard
+ * change may take is the `hue` knob. Mixed, never replaced, and faded with the
+ * meter — so the top edge you're in is still the top edge you're in, and an
+ * alarm still reads as one.
  *
  * The knobs below are the shipped values; `/play/gears` is where they were
  * turned (`docs/ui/plan.md` — `/play` is the gate these settle in), and the room
@@ -87,8 +97,14 @@ export const SWELL = {
 	 *  pixels this number would mean a different shape on every screen */
 	smooth_teeth: 2,
 	/** how much of a strike a change of level buys, `0..1` of the band:
-	 *  0 is the level alone (`struck`, [`RATE_FULL`]) */
-	rate: 0,
+	 *  1 is the shipped set — the level *plus* the hit or fade (`struck`,
+	 *  [`RATE_FULL`]), so a steady passage is still the level's own shape */
+	rate: 1,
+	/** how much of the family's sound ink a hard change may take, `0..0.4` of the
+	 *  tone — the hue the derivative buys **at a point of the curve**
+	 *  ([`tint_field`]). Never the whole tone: a sound leans the edge's colour,
+	 *  it does not replace it, and the safety hue has to survive the lean */
+	hue: 0.3,
 	/** the fraction of each end the bend tapers to nothing over, so the gear
 	 *  parked in a corner keeps its exact mesh (the resting rack, exactly) */
 	taper: 0.05,
@@ -213,6 +229,117 @@ export function struck(levels, per_tooth, K = SWELL) {
 	for (let i = 0; i < n; i++) {
 		const strike = Math.max(-1, Math.min(1, d[i] / RATE_FULL)) * gain;
 		out[i] = Math.max(0, Math.min(1, (Number(levels[i]) || 0) + strike));
+	}
+	return out;
+}
+
+/**
+ * **The family's sound ink.** A sound already wears one hue in this tree — the
+ * audio family's, `apps/kurji/file_icons.js`'s `audio.hue = 265` — so the edge
+ * leans toward *that* and not toward an invention of its own: one colour means
+ * "a sound" whether it is a file's glyph or the band along the top. Stated in
+ * the palette's own ladder (`oklch`, the tone's lightness and chroma), because
+ * a mix between two colours of the same weight keeps the edge's weight: only
+ * the colour leans, never the line's thickness or darkness. Pinned to the icon
+ * sheet by `serration.test.js`.
+ *
+ * The component mixes it in **oklab**, not `oklch` — the one place this tree
+ * leaves oklch, and for safety's sake: an oklch mix interpolates *hue*, and an
+ * amber (`warn`, 85) leaning on a 265 ink takes the hue arc toward green —
+ * which is the one reading the top edge may not make while something is wrong.
+ * oklab blends the colours without carrying the hue round, so an amber stays
+ * amber (a little duller) and its alarm survives the lean.
+ */
+export const SOUND_INK = "oklch(0.55 0.16 265)";
+
+/**
+ * **What counts as a hard change**, for the ink: half of [`RATE_FULL`] — a
+ * quarter of the level scale across one tooth (a quarter second), a level a
+ * second.
+ *
+ * The geometry's strike saturates at [`RATE_FULL`] because its *size* is the
+ * reading; the ink's job is only to say *here*, so it reaches its ceiling
+ * sooner and stays there — the shape still carries how big the change was. At
+ * the geometry's own full rate the ink would barely show on real material
+ * (measured: a punchy record peaks near half), which is a channel nobody can
+ * see.
+ */
+export const HIT_FULL = RATE_FULL / 2;
+
+/**
+ * **The hue a change buys, as a field along the edge** — one value per tooth,
+ * `0..K.hue`: how much of [`SOUND_INK`] the tone takes **at that point of the
+ * curve**. The edge does not change colour; its *points* do (owner,
+ * 2026-11-02: *i don't mean the color of the entire serration but of points
+ * along the curve*), which is why this is an array and not a number: the
+ * component paints it as a stroke gradient, so the ink follows the picture
+ * rather than sitting over it.
+ *
+ * The size is the derivative's, at the grain the edge is drawn at (`|d| /
+ * [`HIT_FULL`], clamped), so a plateau tints nothing at all — the honest answer,
+ * and the one that keeps a quiet passage quiet — while a hit flushes the teeth
+ * that straddle it and leaves the flat before it alone. **The sign is the
+ * geometry's, not the ink's**: a rise dips the root and a fall lifts it
+ * (`struck`), and both are "the record is moving here", which is what a hue
+ * can say. Two hues for the two directions would be a second vocabulary for a
+ * fact the shape already spells.
+ *
+ * It is taken of the **levels**, never of `struck`'s output: a derivative of
+ * the strike would be measuring its own echo.
+ *
+ * `hue: 0` returns a flat zero field, so the whole term is one knob away from
+ * gone.
+ */
+export function tint_field(levels, per_tooth, K = SWELL) {
+	const most = Math.max(0, Math.min(1, Number(K.hue) || 0));
+	const n = levels?.length ?? 0;
+	if (!n) return [];
+	if (!(most > 0)) return new Array(n).fill(0);
+	const d = slopes(levels, per_tooth);
+	const out = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const hard = Math.min(1, Math.abs(d[i] ?? 0) / HIT_FULL);
+		out[i] = hard * most;
+	}
+	return out;
+}
+
+/**
+ * **How many stops the ink's field is drawn with** — the resolution of the hue
+ * along the edge, in stops per tooth of the record rather than pixels.
+ *
+ * A stop every few teeth is enough: the gradient interpolates between them, so
+ * a hit is a smooth flush and not a band, and the count is the teeth's (never
+ * the screen's) for the same reason `smooth_teeth` is — the same record gives
+ * the same field on a phone and on a desk. The bounds are the frame's: below
+ * four it is a wash, above 32 a frame is more style writes than it is a
+ * picture.
+ */
+export const stops_for = (teeth) =>
+	Math.max(4, Math.min(32, Math.round((Number(teeth) || 0) / 4) || 4));
+
+/**
+ * **The field, as the stops a gradient can hold** — `count` values, each the
+ * *hardest change in the span of teeth that stop stands for* (never the nearest
+ * tooth alone: a one-tooth hit that fell between two sample points would be an
+ * ink nobody sees). The gradient interpolates between stops, so what the eye
+ * gets is still the field, widened by at most one stop's span — and the whole
+ * thing stays at the teeth's resolution, whatever the screen's width.
+ */
+export function tint_stops(field, count) {
+	const m = field?.length ?? 0;
+	const n = Math.max(1, Math.round(Number(count) || 0));
+	if (!m) return new Array(n).fill(0);
+	if (n === 1) return [Math.max(0, ...field)];
+	const spacing = (m - 1) / (n - 1);
+	const r = Math.max(0, Math.ceil(spacing / 2));
+	const out = new Array(n);
+	for (let k = 0; k < n; k++) {
+		const at = Math.round(k * spacing);
+		let v = 0;
+		for (let i = Math.max(0, at - r); i <= Math.min(m - 1, at + r); i++)
+			v = Math.max(v, Number(field[i]) || 0);
+		out[k] = v;
 	}
 	return out;
 }
@@ -347,7 +474,8 @@ export const bent_rack = (span, levels, K = SWELL, lvl = 1) =>
 /**
  * **What a frame costs**, over a rolling window — the room prints these numbers
  * instead of claiming the edge is cheap (docs/ui/chrome.md, "The playground").
- * A rebuild plus one `setAttribute`: 90–105 teeth, a ~6KB string.
+ * A rebuild, one `setAttribute` (90–105 teeth, a ~6KB string), and the handful
+ * of gradient stops the ink moved (never the ones that stood still).
  */
 export function frame_clock(size = 120) {
 	const ring = new Float64Array(Math.max(1, Math.round(Number(size) || 120)));

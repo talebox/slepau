@@ -11,11 +11,13 @@
  */
 import test from "node:test";
 import assert from "node:assert";
+import { readFileSync } from "node:fs";
 
 import {
 	BAND,
 	PER_TOOTH,
 	CURVES,
+	SOUND_INK,
 	SWELL,
 	bend_at,
 	bend_of,
@@ -27,10 +29,13 @@ import {
 	reader,
 	shaped,
 	slopes,
+	stops_for,
 	struck,
 	smoothed,
 	taper_at,
 	teeth_on_edge,
+	tint_field,
+	tint_stops,
 	tooth_levels,
 	window_for,
 } from "./serration.js";
@@ -296,6 +301,104 @@ test("the shipped knobs are inside their own ranges", () => {
 	assert.ok(SWELL.taper > 0 && SWELL.taper <= 0.5, "a taper is what the corner gear meshes");
 	assert.ok(SWELL.attack > 0 && SWELL.release > 0 && SWELL.settle >= 0);
 	assert.ok(SWELL.curve in CURVES);
+	// the strike shipped on (owner's set, 2026-11-02): the geometry is the level
+	// *plus* the hit or fade, so a steady passage is still its own shape
+	assert.equal(SWELL.rate, 1);
+	// …and the hue is a *lean*: three tenths of the family's ink at the very hardest
+	// change, never the whole tone — the tone is where safety speaks
+	assert.ok(SWELL.hue > 0 && SWELL.hue <= 0.4, `${SWELL.hue} is not slight`);
+});
+
+test("a change of level buys hue — at that point of the curve, not along all of it", () => {
+	// The derivative's own channel, as a **field**: a plateau is exactly nothing
+	// (which keeps a quiet passage quiet — the level can be full and the ink
+	// untouched), and the teeth that straddle a change take the ink while their
+	// flat neighbours take none. This is the owner's correction, pinned: *not the
+	// colour of the entire serration, but of points along the curve*.
+	const flat = new Array(40).fill(0.8);
+	assert.deepEqual(tint_field(flat, 0.25, K()), new Array(40).fill(0), "a plateau takes none");
+	const step = [...new Array(20).fill(0.3), ...new Array(20).fill(0.65)];
+	const t = tint_field(step, 0.25, K());
+	assert.ok(t[20] > 0, "the tooth that straddles a hit tints");
+	assert.equal(t[5], 0, "a tooth on the plateau before it does not");
+	assert.equal(t[35], 0, "and neither does one after it");
+	// so one edge shows two inks at once, which is the whole point of a gradient
+	assert.ok(t[20] > 0 && t[35] === 0, "the field is not one number for the edge");
+	// the knob is the ceiling, and a change bigger than `RATE_FULL` is a full one
+	assert.ok(Math.max(...t) <= SWELL.hue + 1e-12, "the knob is the most it may take");
+	const hard = [...new Array(20).fill(0), ...new Array(20).fill(1)];
+	assert.ok(tint_field(hard, 0.25, K())[20] > t[20], "a harder change tints more");
+	// …up to the ceiling: the hardest change takes the knob's whole amount, and
+	// nothing past it (the shape is what carries how big the change was)
+	assert.equal(tint_field(hard, 0.25, K())[20], SWELL.hue);
+	// a coarser tooth spans more time, so it sees a slower change
+	assert.ok(tint_field(step, 0.5, K())[20] < t[20], "the grain is the knob's, as the slopes are");
+	// …and the whole channel is one knob away from gone
+	assert.deepEqual(tint_field(step, 0.25, K({ hue: 0 })), new Array(40).fill(0), "hue: 0 is the tone alone");
+	// the ink is the *movement's* — both directions, never two hues: a fall is
+	// the same channel as a rise (the geometry already spells the sign)
+	const fall = [...new Array(20).fill(0.65), ...new Array(20).fill(0.3)];
+	assert.deepEqual(tint_field(fall, 0.25, K()), t, "a fade tints exactly as a hit does");
+});
+
+test("the field is drawn at the teeth's resolution, never the screen's", () => {
+	// A stop every few teeth: the gradient interpolates between them, so a hit is a
+	// flush and not a band, and the same record gives the same field at any width.
+	assert.equal(stops_for(93), 23);
+	assert.equal(stops_for(26), 7);
+	assert.equal(stops_for(1000), 32, "bounded above: a frame is style writes too");
+	assert.equal(stops_for(0), 4, "and bounded below, so a wash cannot happen");
+	// a stop takes the hardest change in the teeth it stands for, so a one-tooth
+	// hit cannot fall between two stops and vanish
+	const field = new Array(40).fill(0);
+	field[21] = 0.2;
+	const stops = tint_stops(field, 7);
+	assert.equal(stops.length, 7, "exactly the count the brush has");
+	assert.ok(Math.max(...stops) === 0.2, "the hit survived the coarser sampling");
+	assert.equal(stops.filter((v) => v > 0).length, 1, "and is still a point of the curve, not a coat");
+	assert.deepEqual(tint_stops(new Array(40).fill(0), 7), new Array(7).fill(0), "a plateau is still nothing");
+	assert.deepEqual(tint_stops([], 7), new Array(7).fill(0), "no field, no ink");
+});
+
+test("the room's knob is the shipped one: the paste-back cannot drop it", () => {
+	// A new number needs all three or the room lies about what it tuned: the
+	// object its readout prints (the paste-back's shape), the slider that turns it,
+	// and the "Shipped:" note a person reads to know what lands.
+	const room = readFileSync(new URL("../../apps/play/Gears.svelte", import.meta.url), "utf8");
+	assert.match(room, /\bhue: \+s\.hue,/);
+	assert.match(room, /bind:value=\{s\.hue\}/);
+	assert.match(room, /<code>hue<\/code>/);
+});
+
+test("the sound's ink is the family's own, mixed under the tone, and inert at rest", () => {
+	// One colour means "a sound" in this tree, whether it is a file's glyph or the
+	// band along the top — so the leaned-on ink is the icon sheet's audio hue and
+	// not an invention beside it.
+	const icons = readFileSync(new URL("../../apps/kurji/file_icons.js", import.meta.url), "utf8");
+	const hue = Number(/audio:\s*\{\s*hue:\s*(\d+)/.exec(icons)?.[1]);
+	assert.ok(hue > 0, "the icon sheet still names the audio family's hue");
+	assert.match(
+		SOUND_INK,
+		new RegExp(`\\(\\s*[\\d.]+\\s+[\\d.]+\\s+${hue}\\s*\\)`),
+		`${SOUND_INK} does not wear the family's ${hue}`
+	);
+	// and the component mixes it in, under the tone: `color-mix` doing the brush,
+	// a stop per few teeth, and **nothing at rest** — the gradient is only
+	// referenced while a record is moving, and every stop starts as the tone, so
+	// a door with no sound in it draws exactly the pixels it always drew
+	const comp = readFileSync(new URL("../comps/Serration.svelte", import.meta.url), "utf8");
+	assert.match(comp, /color-mix\(in oklab, var\(--tone\)/);
+	// oklch would interpolate *hue*, and an amber leaning on a 265 ink takes that
+	// arc toward green — the one reading a top edge may not make in trouble
+	assert.doesNotMatch(comp, /color-mix\(in oklch/);
+	assert.match(comp, /<linearGradient/);
+	assert.match(comp, /style="stop-color: var\(--tone\)"/, "every stop starts as the tone");
+	assert.match(comp, /tint_field\(/);
+	assert.match(comp, /tint_stops\(/);
+	assert.match(comp, /washed = show;/, "the wash is worn only while there is a picture");
+	assert.match(comp, /strip\.style\.stroke = brush;/, "and written imperatively, both ways");
+	// the tone is still the stylesheet's, not a colour this component invented
+	assert.match(comp, /stroke: var\(--tone\);/);
 });
 
 test("the window is the teeth's, so a wider edge shows more of the record", () => {
@@ -337,8 +440,8 @@ test("a derivative is what moves the edge where the level stands still", () => {
 	// up is the resting line, never past it: the root may not leave the frame
 	for (let i = 0; i < down.length; i++) assert.ok(down[i] >= 0, "never above the edge");
 	for (let i = 0; i < up.length; i++) assert.ok(up[i] <= 1, "and never past the scale");
-	// `rate: 0` — the shipped set — is the level's own shape, byte for byte
-	assert.deepEqual(struck(step, 0.25, K()), step);
+	// `rate: 0` is the level's own shape, byte for byte
+	assert.deepEqual(struck(step, 0.25, K({ rate: 0 })), step);
 	// a tooth's rate is per *second*, so the grain is the knob's: the same levels
 	// at twice the grain are half the rate
 	assert.ok(slopes(step, 0.25)[20] > slopes(step, 0.5)[20], "a coarser tooth spans more time");

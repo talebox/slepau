@@ -1,8 +1,8 @@
 /**
  * The shell's surface, pinned where it can be (docs/ui/plan.md §Owed):
  *
- *   SHELL-2   the way out is live, and the launcher is where an island
- *             can reach it
+ *   SHELL-2   identity is live, and the launcher is where an island reaches
+ *             both of its doors — Settings, and the search
  *   SHELL-6   Back closes the search, like it closes the launcher
  *   SHELL-7   the launcher's dialog contains the machine, and the island
  *             behind a takeover is `inert`
@@ -37,16 +37,32 @@ const shell = code("./Shell.svelte");
 const shelljs = code("./shell.js");
 const home = code("./Home.svelte");
 
-test("the way out is live, and the launcher is where an island can reach it (SHELL-2)", () => {
-	// The card's sign-out is a <button> wired to logout(), not the masthead
-	// icon `1da19815` commented out. The mutation that matters: re-comment the
-	// button and `strip_comments` blanks its handler, so this stops matching.
-	assert.match(identity, /<button\b[^>]*on:click=\{logout\}/, "Identity has a live sign-out");
-	assert.match(identity, /aria-label="Sign out"/, "…and it says what it is");
-	// A <button>, never an <a>: the shell's delegator intercepts `a[href]`, and
-	// `logout()` navigates itself (`utils.js`), so an anchor would cross an
-	// island instead of ending the session.
-	assert.ok(!/<a\b[^>]*logout/.test(identity), "sign-out is not an anchor");
+test("identity's doors are live, and the launcher is where an island reaches them (SHELL-2)", () => {
+	// The card's second door is the search now, wired to the store the shell
+	// binds (`@stores/chrome::search$`) — not the key it used to carry. The
+	// mutation that matters: a card with no live act, or one that sets a flag
+	// nothing reads.
+	assert.match(
+		identity,
+		/<button\b[^>]*on:click=\{open_search\}/,
+		"the card opens the chrome's search"
+	);
+	assert.match(identity, /aria-label="Search"/, "…and it says what it is");
+	// A <button>, never an <a>: there is no page to go to.
+	assert.ok(!/<a\b[^>]*open_search/.test(identity), "the search is not an anchor");
+
+	// **Absent where there is nothing to open.** Only the shell mounts the
+	// overlay, so a card behind an app's own door must not draw a dead button.
+	assert.match(
+		identity,
+		/\{#if IN_SHELL\}(?:(?!\{\/if\})[\s\S])*?aria-label="Search"(?:(?!\{\/if\})[\s\S])*?\{\/if\}/,
+		"the search act is drawn only inside the shell"
+	);
+
+	// …and the way out left the card, which had become the one place every
+	// island wore a key. It lives on the account page now (checked next door,
+	// in `identity.test.js`).
+	assert.ok(!/logout/.test(identity), "no sign-out on the card");
 
 	// Shell mounts the card inside the launcher's open branch; the bounded gap
 	// keeps it from matching some later, unrelated `<Identity />`.
@@ -139,12 +155,12 @@ test("the launcher's dialog contains the machine, not just its backdrop (SHELL-7
 	const close_at = shell.indexOf("</div>", shell.indexOf("<Search"));
 	const inside = shell.slice(open_at, close_at);
 	assert.match(inside, /<Machine\b/, "the machine is inside the wrapper");
-	assert.match(inside, /<Search\b/, "…and the search field the launcher shows");
+	assert.match(inside, /<Search\b/, "…and the chrome's search, over it");
 
 	// The page behind comes out of the tree while a takeover is up.
 	assert.match(
 		shell,
-		/getElementById\("island"\)\?\.toggleAttribute\("inert", open \|\| searching\)/,
+		/getElementById\("island"\)\?\.toggleAttribute\("inert", open \|\| \$search\$\)/,
 		"#island is inert while the launcher or the search owns the screen"
 	);
 });
@@ -189,13 +205,17 @@ test("the chrome's search is Ctrl-K, and Ctrl-F stays the browser's", () => {
 		/\(e\.ctrlKey \|\| e\.metaKey\) && !e\.altKey && !e\.shiftKey && e\.key\?\.toLowerCase\(\) === "k"/,
 		"Ctrl-K (⌘K) opens the chrome's search"
 	);
-	assert.match(on_key, /searching = true/, "…which is the overlay's own flag");
+	assert.match(on_key, /open_search\(\)/, "…which is the chrome's search store");
 	assert.ok(
 		!/toLowerCase\(\)\s*===\s*"f"/.test(on_key) && !/key\s*===\s*"f"/.test(on_key),
 		"nothing in the shell answers f: the browser's find is not ours to take"
 	);
-	// …and the one other control that opens it is still the launcher's field.
-	assert.match(search, /on:click=\{\(\) => \(open = true\)\}/, "the field opens the overlay");
+	// …and the other door that opens it is the identity card's magnifier, which
+	// writes that same store: the shell binds it, and the overlay itself draws
+	// no field of its own (`Search.svelte` lost the launcher's).
+	assert.match(shell, /bind:open=\{\$search\$\}/, "the shell binds the store to the overlay");
+	assert.ok(!/\blauncher=/.test(shell + search), "nothing passes a launcher flag any more");
+	assert.ok(!/class="field"/.test(search), "the launcher draws no search field");
 	assert.match(search, /e\.key === "Escape"/, "Escape still closes it");
 	// No island keeps an `f` binding of its own either (chunk's private Ctrl-F
 	// was the one, and its comment says so where a reader would look).

@@ -97,7 +97,8 @@ defaults and `hue.test.js` holds the two files token for token.
 ## Search — one overlay, scoped by island
 
 `web/common/comps/Search.svelte`, mounted once by the shell: **Ctrl-K** anywhere
-in it (⌘K on a Mac), or the field the launcher shows — closed, it costs no
+in it (⌘K on a Mac), or the magnifier on the identity card in the launcher's
+corner (`Identity.svelte` → `@stores/chrome::search$`) — closed, it costs no
 pixels. **Ctrl-F is never taken**: the browser's own find is the right tool for
 "where is the word in front of me", and the shell binds no key for it
 (`Shell.svelte`'s `on_key` answers `k` and nothing else). It opens

@@ -4,7 +4,10 @@
 	 * then the things a member actually asks when they land.
 	 *
 	 *   the machine        — hero-sized and alive. The launcher.
-	 *   you                — who you're signed in as, and the way out.
+	 *   you                — who you're signed in as, with Settings and the
+	 *                        search on the card. Sign out lives on the account
+	 *                        page now, with the rest of what is yours
+	 *                        (`Account.svelte`).
 	 *   the sound          — the family's one pill, under *you*, while an item is
 	 *                        held — playing or paused, the shell's rule. It is a
 	 *                        *strip* here, not chrome: the machine, the corner

@@ -27,6 +27,29 @@ import { derived, get, writable } from "svelte/store";
 export const identity$ = writable(null);
 
 /**
+ * The chrome's search, as a door an island can knock on.
+ *
+ * `identity$` above is the island talking to the chrome; this is the other
+ * way, and it exists for one reason — the way into the search is a magnifier
+ * on the identity card (`@comps/Identity.svelte`), and that card is worn by
+ * islands that have no shell tree to reach into. Ctrl-K and that button are
+ * the same act.
+ *
+ * The flag **is** the overlay's open state rather than a request to open it:
+ * the shell binds `Search.svelte`'s `open` to it (`Shell.svelte`), so the
+ * overlay's own close — Escape, the ×, a row — writes `false` back and
+ * nothing has to be cleared afterwards.
+ *
+ * **And it is a door, not a decoration.** Only the shell mounts the overlay,
+ * so a card behind an app's own door must not draw the button at all
+ * (`Identity.svelte` guards it with `IN_SHELL`).
+ */
+export const search$ = writable(false);
+
+/** open the chrome's search — the identity card's magnifier, Ctrl-K's twin */
+export const open_search = () => search$.set(true);
+
+/**
  * The tick contract (docs/ui/chrome.md, "The tick contract").
  *
  * The other thing only the island knows: whether its work is landing. The

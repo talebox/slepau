@@ -10,11 +10,12 @@
 	 * instead"): the field is autofocused and full width, so the machine
 	 * berths while this is up — the house default, the bottom border. It is
 	 * a *tool you open*, never ambient chrome: closed, it costs no pixels at
-	 * all; the one control that opens it is the field the launcher shows,
-	 * because the launcher is where the bar's on-demand jobs went. **Ctrl-K is
-	 * the shell's binding** (`Shell.svelte`) — Ctrl-F is the browser's find and
-	 * this overlay never touches it — and this component only says whether it
-	 * is open.
+	 * all, and **it is opened from outside itself** — Ctrl-K in the shell
+	 * (`Shell.svelte`) or the identity card's magnifier, which is the same
+	 * flag (`@stores/chrome::search$`). The launcher used to draw a field of
+	 * its own; the card carries that job now. **Ctrl-K is the shell's
+	 * binding** — Ctrl-F is the browser's find and this overlay never touches
+	 * it — and this component only says whether it is open.
 	 *
 	 * Every rule below is `@utils/search`'s — scope, grouping, the cursor,
 	 * which ask counts, where a hit lands — so what this file decides is what
@@ -67,16 +68,15 @@
 		clean,
 	} from "@utils/search";
 
-	/** whether the overlay is up. Bindable: the shell opens it on Ctrl-K, the
-	 *  launcher's field opens it by tap, and both close it the same way. */
+	/** whether the overlay is up. Bound: the shell owns this flag, because two
+	 *  doors open it — Ctrl-K and the identity card's magnifier
+	 *  (`@stores/chrome`) — and both close it the same way. */
 	export let open = false;
 	/** the sources to ask — a function, read when the overlay opens, because
 	 *  which islands this box carries is settled after load (`HOSTS`) */
 	export let sources = () => [];
 	/** the island on screen — its hits come first, and "Here" means it */
 	export let here = undefined;
-	/** the launcher is up: show the field that opens this */
-	export let launcher = false;
 
 	/** the debounce key — one overlay, one timer */
 	const KEY = "chrome-search";
@@ -217,26 +217,6 @@
 
 <svelte:window on:keydown={on_window_key} on:popstate={on_pop} />
 
-{#if launcher && !open}
-	<!-- The one control: a field in the launcher, where the bar's on-demand
-	     jobs live (docs/ui/chrome.md, "The overlay"). Top-right, off the
-	     racks and the ring on either shape; above the veil, which would
-	     otherwise take the tap as a dismiss. -->
-	<button
-		type="button"
-		class="field"
-		title="Search — Ctrl-K"
-		on:click={() => (open = true)}
-	>
-		<svg fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
-			<path
-				d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
-			/>
-		</svg>
-		<span>Search…</span>
-	</button>
-{/if}
-
 {#if open}
 	<Takeover />
 	<div class="search" role="dialog" aria-modal="true" aria-label="Search">
@@ -342,36 +322,6 @@
 {/if}
 
 <style>
-	/* The launcher's field. Fixed to the viewport like the veil it sits over,
-	   and above it (10) — a tap here is a tap on this, not a dismiss. The
-	   raised machine shares 11; this is rendered after it and holds the one
-	   corner neither pose reaches. */
-	.field {
-		position: fixed;
-		top: calc(env(safe-area-inset-top, 0px) + 0.75em);
-		right: calc(env(safe-area-inset-right, 0px) + 0.75em);
-		z-index: 11;
-		pointer-events: auto;
-		display: flex;
-		align-items: center;
-		gap: 0.5em;
-		margin: 0;
-		padding: 0.45em 0.9em;
-		font-size: 0.9rem;
-		border: 1px solid var(--border);
-		border-radius: 999px;
-		color: var(--text-muted);
-		background: var(--background);
-		cursor: text;
-	}
-	.field svg {
-		width: 1em;
-		height: 1em;
-	}
-	.field:hover {
-		color: var(--text-bright);
-	}
-
 	/* The surface. A takeover replaces the room: the whole viewport, over the
 	   island (the chrome's layer is above it) and under the shell's cover.
 	   `pointer-events` opts back in — the chrome's host is transparent to the
@@ -440,8 +390,7 @@
 	   carry the signal, and the global button:active translate reads as the
 	   bar shifting under a tap. */
 	.scope button:active,
-	.close:active,
-	.field:active {
+	.close:active {
 		transform: none;
 	}
 

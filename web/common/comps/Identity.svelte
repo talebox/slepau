@@ -7,19 +7,27 @@
 	 * Chunk and kurji each grew a `User.svelte` and a drawer block around it,
 	 * with their own photo, their own Settings and their own Logout. Those are
 	 * system concerns wearing an app's clothes: the answer to "who am I" cannot
-	 * differ per island, and the door to sign out must not be somewhere
+	 * differ per island, and the doors off this card must not be somewhere
 	 * different in each one.
+	 *
+	 * **The two doors are Settings and Search.** Sign out was the second one and
+	 * moved to the account page (`apps/auth/Account.svelte`), where the rest of
+	 * what is yours already lives: this card is what you reach for while you are
+	 * in an island, and leaving is not (owner's ask: "replace the sign out
+	 * button in the identity by a search button"). A standalone door's drawer
+	 * keeps a key of its own (`Drawer.svelte`), so no island is without one.
 	 *
 	 * One card, three mounts:
 	 *
 	 *   home      the first strip of the sheet (`Home.svelte`)
-	 *   launcher  beside the search field, so the way out is two taps from any
-	 *             island (`Shell.svelte`; docs/ui/plan.md §Owed, SHELL-2)
+	 *   launcher  the top corner, so the search is one tap from any island
+	 *             (`Shell.svelte`)
 	 *   a door    inline in a standalone app's drawer, which has no chrome to
-	 *             put this in (`Drawer.svelte`)
+	 *             put this in (`Drawer.svelte`) — where the search button is
+	 *             absent, because a door has no overlay to open
 	 *
 	 * The last is why this is shared rather than shell-only: a standalone door
-	 * still has to let you out (plan: "an island reachable only through the
+	 * still has to say who you are (plan: "an island reachable only through the
 	 * shell is an island the shell can sink").
 	 *
 	 * Nothing here opens a socket: the destroy contracts of auth and home are
@@ -31,8 +39,9 @@
 	 */
 	import { user_promise } from "@stores/user";
 	import { standing } from "@utils/standing";
-	import { identity$ } from "@stores/chrome";
-	import { logout, login, bytes_to_pretty } from "@utils/utils";
+	import { identity$, open_search } from "@stores/chrome";
+	import { login, bytes_to_pretty } from "@utils/utils";
+	import { IN_SHELL } from "@utils/base";
 	import { app_href } from "@stores/registry";
 	import UserImg from "@comps/UserImg.svelte";
 
@@ -113,7 +122,7 @@
 		<span class="pending">…</span>
 	{:else if logged_in}
 		<!-- The two doors ride the head row: the space beside your face was
-		     empty, and a gear and a way out are icons everywhere else in the
+		     empty, and a gear and a magnifier are icons everywhere else in the
 		     system. `title` carries the words. -->
 		<div class="head">
 			<UserImg size={narrow ? 34 : tight ? 40 : 52} />
@@ -138,34 +147,30 @@
 						/>
 					</svg>
 				</a>
-				<!-- The way out, in the one card that reaches every island
-				     (SHELL-2): a <button>, never an <a> — `logout()` navigates
-				     itself (`@utils/utils`), and an <a> would hand the click to
-				     the shell's delegator, which would cross an island instead
-				     of ending the session. -->
-				<button
-					class="act"
-					on:click={logout}
-					title="Sign out"
-					aria-label="Sign out"
-				>
-					<!-- auth's broken key (its Home masthead): the house's own
-					     sign for "signed out". -->
-					<svg class="key" viewBox="0 0 16 16" aria-hidden="true">
-						<path
-							d="M 14.633702,8.7984413 14.946791,10.89653 12.848702,11.209619 12.639977,9.8108929 11.241251,10.019619 11.037463,8.4949426 12.138341,6.98981"
-						/>
-						<path
-							d="M 10.890849,8.4166433 10,9.4999998 l -1,-1 -1,1 H 6.663 C 6.0835085,10.721675 4.8521471,11.500279 3.5,11.5 0.74267715,11.499431 -0.93112019,8.4590312 0.5429231,6.1288963 2.0169664,3.7987613 5.48129,4.0087369 6.663,6.4999998 l 4.21517,0.024896 z M 2.5,8.9999998 c 1.3333328,0 1.3333328,-2 0,-2 -1.3333328,0 -1.3333328,2 0,2 z"
-						/>
-						<path
-							class="spark"
-							d="M 10.911796,6.0556381 C 9.8437819,4.6813918 9.8437819,4.6813918 9.8437819,4.6813918"
-						/>
-						<path class="spark" d="M 11.640449,6.1528371 12.440783,4.6549865" />
-						<path class="spark" d="M 12.246231,6.6612931 13.592026,6.3991949" />
-					</svg>
-				</button>
+				<!-- **Search**, in the one card that reaches every island: Ctrl-K is
+				     the shell's binding, and this is the same act by tap. A
+				     <button>, never an <a> — there is no page to go to; the flag
+				     it writes is the overlay's own open state (`@stores/chrome`
+				     `search$`, bound by `Shell.svelte`).
+
+				     **Only where there is an overlay to open.** Behind an app's own
+				     door there is no shell, so no `Search.svelte` — a button that
+				     cannot open anything is worse than no button. -->
+				{#if IN_SHELL}
+					<button
+						class="act"
+						on:click={open_search}
+						title="Search — Ctrl-K"
+						aria-label="Search"
+					>
+						<!-- the launcher's own magnifier, moved here with the job -->
+						<svg class="lens" viewBox="0 0 16 16" aria-hidden="true">
+							<path
+								d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"
+							/>
+						</svg>
+					</button>
+				{/if}
 			</div>
 		</div>
 
@@ -303,7 +308,7 @@
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		padding: 0;
-		/* One rule, two elements: Settings is an <a>, Sign out a <button>, and
+		/* One rule, two elements: Settings is an <a>, Search a <button>, and
 		   water.css hands buttons 6px right/bottom margins the anchor never
 		   gets — without this the pair render different widths. */
 		margin: 0;
@@ -323,14 +328,11 @@
 		stroke-linecap: round;
 		stroke-linejoin: round;
 	}
-	/* The key is drawn, not outlined — only its three sparks are strokes. */
-	.act svg.key {
+	/* The magnifier is drawn, not outlined — the same filled glyph the
+	   launcher's field used to carry. */
+	.act svg.lens {
 		fill: currentColor;
 		stroke: none;
-	}
-	.act svg.key .spark {
-		stroke: currentColor;
-		stroke-width: 0.5;
 	}
 	.act:hover {
 		background: var(--button-hover);

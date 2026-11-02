@@ -149,6 +149,7 @@
 		amp: +s.amp,
 		smooth_teeth: +s.smooth_teeth,
 		rate: +s.rate,
+		hue: +s.hue,
 		taper: +s.taper,
 		curve: s.curve,
 		attack: +s.attack,
@@ -490,13 +491,17 @@
 <section>
 	<h2>2 — the serration's bend</h2>
 	<p class="note">
-		A playing sound, told in the top edge — and only in the channels the machine
-		has left: the edge's colour is safety (an amber hairline already means
-		trouble), so a sound spends <b>shape</b>. The toothed band's <b>root line
-		bends</b> along the record's own envelope over a window of the clip, and the
-		tips ride it: <b>the tooth is always the same tooth</b>, height untouched,
+		A playing sound, told in the top edge — and mostly in the one channel the
+		machine has left: the edge's colour is safety (an amber hairline already
+		means trouble), so a sound spends <b>shape</b>. The toothed band's <b>root
+		line bends</b> along the record's own envelope over a window of the clip, and
+		the tips ride it: <b>the tooth is always the same tooth</b>, height untouched,
 		only where it sits moved. The head sits a little in from the left, so the edge
-		shows what is <b>coming</b>, and a pause holds the shape where the ear is.
+		shows what is <b>coming</b>, and a pause holds the shape where the ear is. The
+		one hue it borrows is <b>a lean</b>: the derivative mixes the tone toward the
+		family's sound ink <i>at each point of the curve</i> — a passage standing still
+		takes none of it, and the strike's own teeth flush while their neighbours keep
+		the tone.
 	</p>
 	<p class="note">
 		This is <b>the shipped component</b> — <code>@comps/Serration.svelte</code>,
@@ -602,6 +607,15 @@
 			<input type="range" min="0" max="1" step="0.05" bind:value={s.rate} />
 			<small>{+s.rate > 0 ? `a hit buys ${Math.round(+s.rate * 100)}% of a tooth` : "the level alone"}</small>
 		</label>
+		<label title="how much of the family's sound ink a hard change may take — the derivative's own channel, mixed into the tone at each point of the curve">
+			Hue <code>{s.hue}</code>
+			<input type="range" min="0" max="0.4" step="0.01" bind:value={s.hue} />
+			<small
+				>{+s.hue > 0
+					? `a hard change takes ${Math.round(+s.hue * 100)}% of the sound's ink`
+					: "the tone alone"}</small
+			>
+		</label>
 		<label title="where the play head sits across the edge, from the left">
 			Lead <code>{s.lead}</code>
 			<input type="range" min="0" max="0.5" step="0.01" bind:value={s.lead} />
@@ -653,15 +667,15 @@
 	<pre class="readout"><code>{as_code("SWELL", s_knobs)}</code></pre>
 	<p class="note">
 		<b>Shipped:</b> everything but the last two — <code>per_tooth</code>,
-		<code>rate</code>, <code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>,
-		<code>taper</code>, <code>curve</code>, <code>attack</code>,
-		<code>release</code>, <code>settle</code>. <b>Not shipped:</b> the width, the
-		level source, the tone and the reduced-motion switch — this page's own. Under
-		<i>reduced motion</i> the bend is <b>nothing at all</b>, not a slower one: the
-		straight resting rack is what that audience gets, because a top edge that
-		moves on its own is exactly what they asked not to have. The taper is not
-		decoration either — the corner gear meshes the rack at its resting height, and
-		at <code>0</code> it would ride the bend and grind.
+		<code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>, <code>rate</code>,
+		<code>hue</code>, <code>taper</code>, <code>curve</code>, <code>attack</code>,
+		<code>release</code>, <code>settle</code>. <b>Not
+		shipped:</b> the width, the level source, the tone and the reduced-motion
+		switch — this page's own. Under <i>reduced motion</i> the bend is <b>nothing at
+		all</b>, not a slower one: the straight resting rack is what that audience gets,
+		because a top edge that moves on its own is exactly what they asked not to
+		have. The taper is not decoration either — the corner gear meshes the rack at
+		its resting height, and at <code>0</code> it would ride the bend and grind.
 	</p>
 </section>
 

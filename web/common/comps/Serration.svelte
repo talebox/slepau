@@ -1,3 +1,9 @@
+<script context="module">
+	/** how many serrations this page has drawn — the brush ids' one source, so a
+	 *  page with a stage and a loupe has two gradients and not one owned twice */
+	let brushed = 0;
+</script>
+
 <script>
 	/**
 	 * **The serration** — the top edge's standing rent, and the one thing that
@@ -16,12 +22,21 @@
 	 * the `d` `@utils/chrome::parts` solved before, so nothing about the gear's
 	 * seat or the travel (`--slide`) moves.
 	 *
-	 * **The bend** (`@utils/serration`): while a sound plays, the root line
-	 * follows that record's own envelope over a window of the clip, and the tips
-	 * ride it — the tooth's height is untouched. One path, one `d` written a
-	 * frame, so the stroke is a true 0.25 module units everywhere; the edge only
-	 * ever dips down, in the tone it already wears (a crest of ink would be a
-	 * second shape, and a hue would be safety, which a sound may not spend).
+	 * **And the hue leans, slightly, while it moves** (`tint_field`): the
+	 * derivative of the record is a **field along the edge** (owner's word:
+	 * *i don't mean the color of the entire serration but of points along the
+	 * curve*), so each point of the curve takes a little of the family's own
+	 * sound ink (`SOUND_INK`) in proportion to how hard the level is changing
+	 * *there*, the most a hard change may take being the `hue` knob.
+	 *
+	 * One path has one stroke colour, so the field is painted as a **gradient
+	 * along the edge**: a stop every few teeth, each mixed toward the ink by its
+	 * own derivative. A frame writes the `d` *and* the stops that moved — and
+	 * nothing at all on a plateau, where every stop already says the tone. At
+	 * rest every stop **is** the tone and the path wears the plain `var(--tone)`
+	 * (the gradient is not even referenced), so a door with no sound in it draws
+	 * the colour it always drew, and a warning tone still reads as a warning
+	 * because the ink is mixed under it.
 	 *
 	 * The loop is per-frame **only while there is something to read** and while
 	 * the bend is still settling: no peaks means the resting hairline and no
@@ -33,6 +48,7 @@
 	import { sound } from "@stores/sound";
 	import { id_of, peaks_of } from "@stores/peaks";
 	import {
+		SOUND_INK,
 		SWELL,
 		bent_rack,
 		follow,
@@ -42,8 +58,11 @@
 		reader,
 		shaped,
 		smoothed,
+		stops_for,
 		struck,
 		teeth_on_edge,
+		tint_field,
+		tint_stops,
 		tooth_levels,
 		window_for,
 	} from "@utils/serration";
@@ -75,6 +94,34 @@
 	/** the one path — its `d` is written imperatively while the edge bends, so a
 	 *  frame is a string and an attribute, not a component update */
 	let strip = null;
+
+	// ── the ink's field ──
+
+	/** a page may hold two serrations (the room draws a stage and a loupe), and a
+	 *  gradient is addressed by id — so each instance owns its own brush. The
+	 *  counter is the module's, not the instance's: two instances each starting at
+	 *  `1` is two brushes with one id, and the second one paints with the first
+	 *  one's stops. */
+	const uid = `serration-ink-${++brushed}`;
+
+	/** how many stops the field is drawn with — the teeth's count, never the
+	 *  screen's (`stops_for`) */
+	let zones = 4;
+	$: zones = stops_for(teeth_on_edge(span));
+	/** the stop nodes themselves (bound in the markup), and the mix each one was
+	 *  last written with, in whole percent: a frame writes only what moved */
+	let nodes = [];
+	let inked = [];
+	/** a change of width changes the stop count; the old nodes are gone */
+	let made = 0;
+	$: if (zones !== made) {
+		made = zones;
+		nodes = new Array(zones).fill(null);
+		inked = new Array(zones).fill(0);
+	}
+	/** is the path wearing the gradient right now — at rest it wears the plain
+	 *  `var(--tone)` its stylesheet names, exactly as every door always has */
+	let washed = false;
 
 	$: K = { ...SWELL, ...(knobs || {}) };
 	/** the resting rack: the straight one, and the `d` every door has always had */
@@ -161,20 +208,62 @@
 	/** the window as one level per tooth, then smoothed over a width **in teeth**
 	 *  (`per_tooth` is the whole decision: how much of the clip a tooth shows),
 	 *  and the strike blended in on top of it (`struck`: the level alone stands
-	 *  still on a steady passage) */
+	 *  still on a steady passage).
+	 *
+	 *  The smoothed levels are kept beside the struck ones: the hue is the
+	 *  derivative's own reading (`tint_field`), and a derivative taken *of the
+	 *  strike* would be measuring its own echo. */
 	function levels_of(win) {
 		const teeth = teeth_on_edge(span);
 		const per = Math.max(0, Number(K.per_tooth) || 0);
-		const levels = smoothed(tooth_levels(win.read, win.from, per, teeth), K.smooth_teeth);
-		return struck(levels, per, K);
+		const plain = smoothed(tooth_levels(win.read, win.from, per, teeth), K.smooth_teeth);
+		return { levels: struck(plain, per, K), plain, per };
 	}
 
-	function draw(levels, depth) {
-		if (!strip) return;
-		strip.setAttribute(
-			"d",
-			levels ? bent_rack(span, normalized(levels), K, depth) : rest
-		);
+	/** one mix string per whole percent, built once — a frame writes a value, not
+	 *  a new sentence, for every stop that moved. **oklab**, not oklch: an oklch
+	 *  mix interpolates hue, and an amber leaning on a 265 ink would take the arc
+	 *  toward green — the one reading a top edge may not make in trouble
+	 *  (`SOUND_INK` says the same, at length). */
+	const MIX = [];
+	const mix = (pct) =>
+		(MIX[pct] ??= `color-mix(in oklab, var(--tone) ${100 - pct}%, ${SOUND_INK} ${pct}%)`);
+
+	/** **The ink, as the brush's stops.** Each stop takes `SOUND_INK` by the
+	 *  hardest change in the teeth it stands for (`tint_stops`), faded in with the
+	 *  bend it belongs to (`lvl / 0.2`: once the edge is a fifth deep the ink
+	 *  is at its own magnitude, and below that — on the way in, and while a
+	 *  stopped sound settles flat — it leans with it), and the tone alone where
+	 *  nothing moves. `0` is a plain `var(--tone)`, the resting edge's own colour,
+	 *  so a plateau costs no write at all after the first frame that says so. */
+	function ink(tints, lvl) {
+		const n = nodes.length;
+		if (!n) return;
+		const m = tints?.length ?? 0;
+		const live = m ? Math.min(1, Math.max(0, Number(lvl) || 0) / 0.2) : 0;
+		for (let k = 0; k < n; k++) {
+			const v = m ? Math.max(0, Math.min(1, (tints[k] ?? 0) * live)) : 0;
+			const pct = Math.round(v * 100);
+			if (pct === inked[k]) continue;
+			inked[k] = pct;
+			nodes[k]?.style.setProperty("stop-color", pct > 0 ? mix(pct) : "var(--tone)");
+		}
+	}
+
+	/** One place writes the frame: the `d`, the brush the path wears (the gradient
+	 *  while there is a picture, the stylesheet's own tone at rest), and the ink. */
+	function draw(levels, depth, tints) {
+		const show = !!levels;
+		if (strip) {
+			strip.setAttribute("d", show ? bent_rack(span, normalized(levels), K, depth) : rest);
+			if (show !== washed) {
+				washed = show;
+				const brush = show ? `url(#${uid})` : "";
+				strip.style.stroke = brush;
+				strip.style.fill = brush;
+			}
+		}
+		ink(show ? tints : null, show ? depth : 0);
 	}
 
 	// ── the loop ──
@@ -192,6 +281,8 @@
 	 *  report, 2026-11-02: *the serration doesn't settle over 2s after the sound
 	 *  stops*) */
 	let held = null;
+	/** the field that came with the held shape — the ink fades with the bend */
+	let held_tints = null;
 
 	function frame(t) {
 		raf = requestAnimationFrame(frame);
@@ -199,8 +290,12 @@
 		last = t;
 		const t0 = performance.now();
 		const win = on && !still ? window_now(t / 1000, dt, t) : null;
-		const levels = win ? levels_of(win) : null;
-		if (levels) held = levels;
+		const read = win ? levels_of(win) : null;
+		const levels = read?.levels ?? null;
+		if (read) {
+			held = levels;
+			held_tints = tint_stops(tint_field(read.plain, read.per, K), zones);
+		}
 		// the depth is the window's loudest tooth, through the curve; the shape is
 		// the record's, divided by its own peak (`normalized`) so the two recombine
 		const want = levels ? shaped(peak_of(levels), K.curve) : 0;
@@ -210,7 +305,8 @@
 		// reduced-motion audience gets the resting rack and nothing else
 		const shape = levels ?? (still ? null : held);
 		const show = !!shape && lvl > 0.004;
-		draw(show ? shape : null, lvl);
+		const tints = levels ? held_tints : show ? held_tints : null;
+		draw(show ? shape : null, show ? lvl : 0, show ? tints : null);
 		clock.push(performance.now() - t0);
 		if (show !== live) live = show;
 		// settled, and nothing asked for: stop paying for a frame nobody sees
@@ -256,8 +352,9 @@
 		last = 0;
 		lvl = 0;
 		held = null;
+		held_tints = null;
 		live = false;
-		draw(null, 0);
+		draw(null, 0, null);
 	}
 
 	onDestroy(() => {
@@ -268,8 +365,28 @@
 
 <!-- One path, and the bend is inside its `d`: the teeth's travel carries it
      along, and a tooth is always the same tooth — the root moves, the tips ride
-     with it. -->
+     with it. The gradient is the ink's field (`ink`): every stop starts at the
+     tone, so at rest it is inert, and while a record moves the frame writes the
+     stops whose derivative changed. -->
 <g class="serration" class:live>
+	<defs>
+		<linearGradient
+			id={uid}
+			gradientUnits="userSpaceOnUse"
+			x1="0"
+			y1="0"
+			x2={span > 0 ? span : 1}
+			y2="0"
+		>
+			{#each nodes as _, i}
+				<stop
+					offset={zones > 1 ? i / (zones - 1) : 0}
+					style="stop-color: var(--tone)"
+					bind:this={nodes[i]}
+				/>
+			{/each}
+		</linearGradient>
+	</defs>
 	<path class="strip" d={rest} bind:this={strip} />
 </g>
 
@@ -277,7 +394,13 @@
 	/* The serration carries safety: warn/bad are the household's alarm colours,
 	   and ok is themed to the app's own hue — so the colour along the top edge is
 	   the colour you're in when all is well, and the one thing that overrides it
-	   is trouble. A playing sound may not touch it (see the header). */
+	   is trouble.
+
+	   **A playing sound leans that tone point by point; it never replaces it.**
+	   The path wears this stylesheet's `var(--tone)` at rest, and the ink's
+	   gradient (`ink`) only while a record is moving — its stops mixed under the
+	   tone, three tenths of the sound's ink at the very hardest change, so an amber
+	   hairline still reads as trouble. */
 	.serration {
 		fill: var(--tone);
 		fill-opacity: 0.2;

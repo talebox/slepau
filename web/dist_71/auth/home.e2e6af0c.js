@@ -1,0 +1,1 @@
+let e=new IntersectionObserver(e=>{e.forEach(e=>{e.isIntersecting&&e.target.classList.add("visible")})});document.querySelectorAll(".when-visible").forEach(r=>{e.observe(r)});

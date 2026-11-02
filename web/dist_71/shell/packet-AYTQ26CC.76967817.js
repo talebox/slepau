@@ -1,0 +1,1 @@
+var e=("u">typeof globalThis?globalThis:"u">typeof self?self:"u">typeof window?window:"u">typeof global?global:{}).parcelRequire0086;(0,e.register)("8CPGA",function(t,o){Object.defineProperty(t.exports,"createPacketServices",{get:function(){return e("eFf8R").createPacketServices},set:void 0,enumerable:!0,configurable:!0}),e("eFf8R"),e("6MXVx")});

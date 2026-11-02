@@ -1,0 +1,1 @@
+var e=("u">typeof globalThis?globalThis:"u">typeof self?self:"u">typeof window?window:"u">typeof global?global:{}).parcelRequire0086;(0,e.register)("1qEMW",function(r,t){Object.defineProperty(r.exports,"createArchitectureServices",{get:function(){return e("frcay").createArchitectureServices},set:void 0,enumerable:!0,configurable:!0}),e("frcay"),e("6MXVx")});

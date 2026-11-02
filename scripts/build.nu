@@ -146,8 +146,13 @@ export def seeded_binary [bare: string]: nothing -> string { $"($bare).seeded" }
 # Tauri shell's `app/dist`). `web/package.json` targets `dist_watch` (the
 # dev HMR lane); this is the one-off that retargets `distDir` to `dist`,
 # because `--dist-dir` can't override a per-target `distDir`. Skipped when
-# `web/dist` is already newer than every source — a no-op rebuild still
-# costs ~5s and cascades into `app_dist` + a cargo rebuild.
+# `web/dist` **and a finished build's own mark** both say so: a no-op rebuild
+# still costs ~5s and cascades into `app_dist` + a cargo rebuild, and the mtime
+# test alone shipped a node with no `shell.html` (2026-11-02 — a dist left over
+# from an older build is newer than every source it is not made of). The skip
+# asks the stamp this function writes as its *last* act (`web/.dist_stamp`,
+# carrying the target list a build really finished) and that every one of those
+# targets still holds a page. A build killed mid-flight leaves no stamp.
 #
 # The default set is `web/targets.js`'s: every target but the demo-only ones
 # (`zarci`, a store nothing uses yet). `--all` carries them, which is the
@@ -195,6 +200,9 @@ export def "build web" [--all] {
 		error make --unspanned {msg: "build web: web/targets.js named no targets"}
 	}
 	let want_store = ("zarci" in $names)
+	# the finished build's own mark, beside the dist it describes (and outside it:
+	# the dist's files are embedded into the node binary, and a stamp is not a page)
+	let stamp = "web/.dist_stamp"
 
 	if ("web/dist" | path exists) {
 		let newest_src = ([(glob web/apps/**/*) (glob web/common/**/*)] | flatten
@@ -204,12 +212,16 @@ export def "build web" [--all] {
 			| last)
 		let dist_built = (ls -af web/dist | get modified | sort | last)
 		let have_store = ("web/dist/zarci" | path exists)
-		if (($dist_built | into datetime) >= ($newest_src | into datetime)) and ($want_store == $have_store) {
+		# …and a build said it finished, for this very target list, with a page
+		# inside each of its targets
+		let marked = ($stamp | path exists) and (((open $stamp) | str trim) == ($names | str join " "))
+		let pages = ($names | all {|t| (glob $"web/dist/($t)/*.html" | is-not-empty) })
+		if $marked and $pages and (($dist_built | into datetime) >= ($newest_src | into datetime)) and ($want_store == $have_store) {
 			# "Up to date" is a claim about sources, and the heal is in *this*
 			# file: a dist built by an older heal is untouched by every source
-			# mtime and still 404s (the emoji index). Cheap as the
-			# gate is, it is what tells the two apart — a dist it refuses is
-			# rebuilt rather than served to a release.
+			# mtime and still 404s (the emoji index). Cheap as the gate is, it
+			# is what tells the two apart — a dist it refuses is rebuilt rather
+			# than served to a release.
 			if (^python3 scripts/gates/dist_refs.py . | complete).exit_code == 0 {
 				print "web/dist is up to date."
 				return
@@ -218,6 +230,8 @@ export def "build web" [--all] {
 		}
 	}
 	rm -rf web/dist web/.prod_build
+	# no stamp while nothing has been built: a run that dies from here is not fresh
+	rm -f $stamp
 	mkdir web/.prod_build
 
 	# Symlink source, deps, and config into the temp project.
@@ -261,6 +275,11 @@ export def "build web" [--all] {
 	# This touch is what flips the page chunk bakes from the placeholder to
 	# the real bundle.
 	touch slepau/chunk/page.placeholder.html
+	# **The mark of a finished build** — the last thing this function does, and the
+	# only thing that may call this dist fresh (see the header). The target list
+	# travels in it: a default build of a dist carrying the store is still not up
+	# to date for `--all`.
+	$names | str join " " | save --force $stamp
 	print "web/dist built."
 }
 

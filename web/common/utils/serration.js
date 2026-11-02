@@ -75,29 +75,31 @@ export const SWELL = {
 	 *  holds (`window_for`): the artifact's own bucket, so one tooth is one number
 	 *  the box measured, on every screen. As a *window* this was a different
 	 *  picture per width — see [`PER_TOOTH`]. */
-	per_tooth: PER_TOOTH,
+	per_tooth: 0.25,
 	/** where the play head sits across the edge, as a fraction from the left —
 	 *  a little in, so the edge leans on what is *coming*, not what has gone */
-	lead: 0.05,
-	/** how far the root may dip at full level, as a fraction of the band. 0.35
-	 *  is ±3px on the ~9px hairline: a bend you can see, never a bar */
-	amp: 0.35,
+	lead: 0.12,
+	/** how far the root may dip at full level, as a fraction of the band — the
+	 *  whole tooth height, so a loud passage is the deepest the edge can be */
+	amp: 1,
 	/** the smoothing width, **in teeth** (one sample per tooth, so a width of 9
 	 *  is ~10 lumps across any edge, whatever its width or pitch). In seconds or
 	 *  pixels this number would mean a different shape on every screen */
-	smooth_teeth: 9,
+	smooth_teeth: 2,
+	/** how much of a strike a change of level buys, `0..1` of the band:
+	 *  0 is the level alone (`struck`, [`RATE_FULL`]) */
+	rate: 0,
 	/** the fraction of each end the bend tapers to nothing over, so the gear
 	 *  parked in a corner keeps its exact mesh (the resting rack, exactly) */
-	taper: 0.08,
+	taper: 0.05,
 	/** how the level becomes depth: `linear`, `soft` (a square-root lift, so a
 	 *  quiet passage still moves) or `square` (only the loud peaks move) */
-	curve: "soft",
-	/** s to rise, and to fall — a meter's own manners. The fall is slower: a
-	 *  bend that drops like a stone is the glitch this exists to avoid */
-	attack: 0.07,
-	release: 0.2,
+	curve: "linear",
+	/** s to rise, and to fall — a meter's own manners */
+	attack: 0.5,
+	release: 0.5,
 	/** s to settle back to the resting straight rack when the sound stops */
-	settle: 0.45,
+	settle: 2,
 };
 
 /** The curves `curve` may name, as maths — a string in a knob is not a shape. */
@@ -148,6 +150,66 @@ export function reader(peaks, secs) {
 /** How many teeth the edge holds — the unit the smoothing width is stated in,
  *  and the number of samples the envelope is read at (one per tooth). */
 export const teeth_on_edge = (span) => Math.max(1, Math.round((Number(span) || 0) / P));
+
+/** how much of a level change counts as a strike: this many levels a second is
+ *  `1` of the `rate` knob. A bucket is a quarter second, so a level that climbs
+ *  half the scale between two of them is 2/s — a hit, at the grain the box
+ *  measured. */
+export const RATE_FULL = 2;
+
+/**
+ * **The edge's own rate of change**, one value per tooth, in levels a second —
+ * a central difference over the sampled teeth divided by how much clip a tooth
+ * is (`per_tooth`).
+ *
+ * This is the term a level alone cannot give: a *sustained* passage is the same
+ * number over and over, so a bend made of the level alone stands still there,
+ * and a hit and a fade are only different depths. A derivative says what the
+ * record is *doing* — and unlike a level, it is zero on a plateau and loudest
+ * at a strike, which is the movement the eye wants (owner, 2026-11-02: *it
+ * would be helpful to blend in some sort of derivative of the wave*).
+ *
+ * The sign is folded away (`|slope|`): a dip is a dip — a hit and a drop-out
+ * both strike the edge, and the root line may never rise out of the frame
+ * anyway. The ends are one-sided, so the first and last teeth read the change
+ * they have.
+ */
+export function slopes(levels, per_tooth) {
+	const n = levels?.length ?? 0;
+	const step = Math.max(1e-6, Number(per_tooth) || 0);
+	const out = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const a = levels[Math.max(0, i - 1)] ?? 0;
+		const b = levels[Math.min(n - 1, i + 1)] ?? a;
+		const span = (Math.min(n - 1, i + 1) - Math.max(0, i - 1)) * step;
+		out[i] = span > 0 ? Math.abs((b - a) / span) : 0;
+	}
+	return out;
+}
+
+/**
+ * **The levels with the strike blended in** — `level + rate · |slope|/RATE_FULL`,
+ * clamped to `0..1`, one value per tooth. Fed to the same `normalized` →
+ * `bend_at` path as a plain level, so the strike costs no second picture: a
+ * steady passage is exactly the level's own shape, and a hit dips deeper than
+ * the level it lands on.
+ *
+ * `rate: 0` returns the levels untouched, which is what the shipped set says —
+ * the shipped edge is the level's alone.
+ */
+export function struck(levels, per_tooth, K = SWELL) {
+	const gain = Math.max(0, Number(K.rate) || 0);
+	const n = levels?.length ?? 0;
+	if (!n) return [];
+	if (!(gain > 0)) return Array.from(levels);
+	const d = slopes(levels, per_tooth);
+	const out = new Array(n);
+	for (let i = 0; i < n; i++) {
+		const strike = Math.min(1, d[i] / RATE_FULL) * gain;
+		out[i] = Math.max(0, Math.min(1, (Number(levels[i]) || 0) + strike));
+	}
+	return out;
+}
 
 /**
  * The window, sampled **where the teeth are**: one level per tooth across the

@@ -148,6 +148,7 @@
 		lead: +s.lead,
 		amp: +s.amp,
 		smooth_teeth: +s.smooth_teeth,
+		rate: +s.rate,
 		taper: +s.taper,
 		curve: s.curve,
 		attack: +s.attack,
@@ -591,11 +592,16 @@
 			<input type="range" min="0" max="1" step="0.05" bind:value={s.amp} />
 			<small>{s_amp_px}px of band at full level</small>
 		</label>
-			<label title="how much of the record one tooth shows — the window follows the teeth, so a wider edge shows more of the clip">
-				Per tooth <code>{s.per_tooth}s</code>
-				<input type="range" min="0.02" max="1" step="0.01" bind:value={s.per_tooth} />
-				<small>a {s_window_s}s window on this edge</small>
-			</label>
+		<label title="how much of the record one tooth shows — the window follows the teeth, so a wider edge shows more of the clip">
+			Per tooth <code>{s.per_tooth}s</code>
+			<input type="range" min="0.02" max="1" step="0.01" bind:value={s.per_tooth} />
+			<small>a {s_window_s}s window on this edge</small>
+		</label>
+		<label title="how much of a strike a change of level buys — 0 is the level alone, and a steady passage is the level's own shape either way">
+			Rate <code>{s.rate}</code>
+			<input type="range" min="0" max="1" step="0.05" bind:value={s.rate} />
+			<small>{+s.rate > 0 ? `a hit buys ${Math.round(+s.rate * 100)}% of a tooth` : "the level alone"}</small>
+		</label>
 		<label title="where the play head sits across the edge, from the left">
 			Lead <code>{s.lead}</code>
 			<input type="range" min="0" max="0.5" step="0.01" bind:value={s.lead} />
@@ -647,7 +653,7 @@
 	<pre class="readout"><code>{as_code("SWELL", s_knobs)}</code></pre>
 	<p class="note">
 		<b>Shipped:</b> everything but the last two — <code>per_tooth</code>,
-		<code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>,
+		<code>rate</code>, <code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>,
 		<code>taper</code>, <code>curve</code>, <code>attack</code>,
 		<code>release</code>, <code>settle</code>. <b>Not shipped:</b> the width, the
 		level source, the tone and the reduced-motion switch — this page's own. Under

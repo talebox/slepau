@@ -42,6 +42,7 @@
 		reader,
 		shaped,
 		smoothed,
+		struck,
 		teeth_on_edge,
 		tooth_levels,
 		window_for,
@@ -158,11 +159,14 @@
 	}
 
 	/** the window as one level per tooth, then smoothed over a width **in teeth**
-	 *  (`per_tooth` is the whole decision: how much of the clip a tooth shows) */
+	 *  (`per_tooth` is the whole decision: how much of the clip a tooth shows),
+	 *  and the strike blended in on top of it (`struck`: the level alone stands
+	 *  still on a steady passage) */
 	function levels_of(win) {
 		const teeth = teeth_on_edge(span);
 		const per = Math.max(0, Number(K.per_tooth) || 0);
-		return smoothed(tooth_levels(win.read, win.from, per, teeth), K.smooth_teeth);
+		const levels = smoothed(tooth_levels(win.read, win.from, per, teeth), K.smooth_teeth);
+		return struck(levels, per, K);
 	}
 
 	function draw(levels, depth) {

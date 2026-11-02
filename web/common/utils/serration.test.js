@@ -26,6 +26,8 @@ import {
 	peak_of,
 	reader,
 	shaped,
+	slopes,
+	struck,
 	smoothed,
 	taper_at,
 	teeth_on_edge,
@@ -251,13 +253,17 @@ test("the meter eases in *seconds*: a 30Hz screen and a 60Hz one land together",
 	// a dropped frame is not a jump, and never overshoots
 	const one = follow(0, 1, 0.1, 0.07, 0.2);
 	assert.ok(one > 0 && one < 1);
-	// the fall is slower than the rise, which is what stops a bend dropping like
-	// a stone — the glitch the whole easing exists for
-	assert.ok(follow(0, 1, 1 / 60) > 1 - follow(1, 0, 1 / 60));
+	// a slower fall than rise is what stops a bend dropping like a stone — the
+	// glitch the easing exists for, and one the knobs may still ask for (the
+	// shipped set gives both halves the same 0.5s: a meter, not a strike)
+	assert.ok(follow(0, 1, 1 / 60, 0.07, 0.2) > 1 - follow(1, 0, 1 / 60, 0.07, 0.2));
+	assert.equal(follow(0, 1, 1 / 60, SWELL.attack, SWELL.release), 1 - follow(1, 0, 1 / 60, SWELL.attack, SWELL.release));
 	assert.equal(follow(0, 1, 1 / 60, 0, 0), 1, "no time constant, no waiting");
-	// and it settles *to* the target, flat, rather than orbiting it
+	// and it settles *to* the target, flat, rather than orbiting it — its own
+	// `settle` gives the frame count, because the knob may be seconds long
 	let v = 0.3;
-	for (let i = 0; i < 600; i++) v = follow(v, 0, 1 / 60, 0.07, SWELL.settle);
+	for (let i = 0; i < Math.ceil(60 * 20 * SWELL.settle); i++)
+		v = follow(v, 0, 1 / 60, 0.07, SWELL.settle);
 	assert.ok(v < 1e-6, `${v} never settled`);
 });
 
@@ -303,4 +309,42 @@ test("the window is the teeth's, so a wider edge shows more of the record", () =
 	assert.equal(window_for(0), PER_TOOTH, "an edge with no teeth still asks for a window");
 	assert.equal(window_for(60, { per_tooth: 0 }), 0, "a tooth may show an instant");
 	assert.equal(window_for(60, { per_tooth: "nonsense" }), 15, "a knob that is not a number is the default");
+});
+
+test("a derivative is what moves the edge where the level stands still", () => {
+	// A steady loud passage: the level alone is one number over and over, so its
+	// bend stands still. The strike term reads zero there too — which is the
+	// honest answer (a constant is a constant) — and it is loudest at a step.
+	const flat = new Array(40).fill(0.8);
+	assert.deepEqual(slopes(flat, 0.25), new Array(40).fill(0), "a plateau has no rate");
+	assert.deepEqual(struck(flat, 0.25, K({ rate: 1 })), flat, "…and the strike adds nothing");
+	// a step in the middle: rate at the two teeth that straddle it, none elsewhere
+	const step = [...new Array(20).fill(0.2), ...new Array(20).fill(0.9)];
+	const d = slopes(step, 0.25);
+	// the two teeth that straddle the step see it; a plateau sees none
+	assert.ok(d[19] > 0 && d[20] > 0, "the step's own teeth see the change");
+	assert.equal(d[19], d[20], "and both see the same one");
+	assert.equal(d[5], 0, "a tooth on the plateau sees nothing");
+	assert.equal(d[35], 0);
+	// the strike is `|slope|/RATE_FULL` of the knob, clamped, and it only ever
+	// deepens — the root may not rise out of the frame
+	const slow = slopes(new Array(10).fill(0.1), 0.25);
+	assert.deepEqual(slow, new Array(10).fill(0));
+	const strucked = struck(step, 0.25, K({ rate: 0.5 }));
+	for (let i = 0; i < step.length; i++) {
+		assert.ok(strucked[i] >= step[i] - 1e-12, "a strike never lifts the root");
+		assert.ok(strucked[i] <= 1, "and never past the scale");
+	}
+	assert.deepEqual([...strucked.slice(0, 19)], [...step.slice(0, 19)], "a plateau is untouched");
+	// `rate: 0` — the shipped set — is the level's own shape, byte for byte
+	assert.deepEqual(struck(step, 0.25, K()), step);
+	// a fall strikes as hard as a rise: the sign is folded away
+	const rise = [...new Array(9).fill(0.1), 0.9, ...new Array(10).fill(0.9)];
+	const fall = [...new Array(9).fill(0.9), 0.1, ...new Array(10).fill(0.1)];
+	assert.deepEqual(slopes(rise, 0.25), slopes(fall, 0.25));
+	// and a tooth's rate is per *second*, so the grain is the knob's: the same
+	// levels at twice the grain are half the rate
+	const fine = slopes(step, 0.25).map((v) => +v.toFixed(6));
+	const coarse = slopes(step, 0.5).map((v) => +v.toFixed(6));
+	assert.ok(fine[20] > coarse[20], "a coarser tooth spans more time, so less rate");
 });

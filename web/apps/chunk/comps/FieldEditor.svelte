@@ -1435,7 +1435,8 @@
 		top: 100%;
 		left: 0;
 		margin-top: 0.3em;
-		z-index: 5;
+		/* The ladder's menu level (`--z-menu`, `water.css`). */
+		z-index: var(--z-menu);
 		display: flex;
 		flex-direction: column;
 		min-width: 14em;

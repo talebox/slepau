@@ -272,11 +272,78 @@ home.
 An island's z-indexes are local to it (`#island` is `contain: layout paint`),
 so a room that is mounted *inside a message* — tavla hosting kurji's lightbox
 in a chat's media band — is laid out against whatever the chat already
-layers over the conversation: the log's day sticky and a message's `⋯` stand
-at 3, and a room that comes in at 2 hangs under them (the owner's eye,
-2026-09-28: the day plate stood at the top of the lightbox for as long as its
-five seconds ran). The host gives it the top of its own ladder
-(`MediaBand.svelte`'s `.viewer`).
+layers over the conversation: the log's day sticky and a message's `⋯` take
+the ladder's furniture level, and a room that came in below them hung under
+them (the owner's eye, 2026-09-28: the day plate stood at the top of the
+lightbox for as long as its five seconds ran). The host gives it the room's
+level (`Gallery.svelte`'s `.viewer`) — see §The ladder, next.
+
+## The ladder
+
+**One plane, named levels** — `web/common/optics/styles/water.css`'s `:root`
+block, and the only place a level is written as a number. Every surface that
+paints over another asks for its level by name; `water.css` is the sheet
+every door links (a standalone island page does not load `index.css`), and
+`docs/ui/chrome.md` is where the order is argued.
+
+| token | number | who |
+|---|---|---|
+| `--z-lift` | 1 | a descendant over its own box: a tile's face over its mark, a fence's copy button |
+| `--z-furniture` | 3 | what stays put over its own flow: the log's day sticky, a message's gutter `⋯`, a sticky toolbar, kurji's field bar |
+| `--z-toast` | 4 | `Notifications.svelte` |
+| `--z-veil` | 5 | a drag's veil (`index.scss`'s `.drop-veil`, kurji's `.drop-overlay`) |
+| `--z-menu` | 10 | every menu and tooltip: `MsgMenu`, the header's menu, `Effort`, `FieldEditor`'s, kurji's and play's reveals |
+| `--z-room` | 20 | a takeover hosted inside the island: the chat's stage (`Gallery.svelte`), kurji's lightbox (`Details.svelte`), the first-paint cover (`preload.css`) |
+| `--z-sheet` | 30 | a panel that covers part of the island and holds surfaces of its own: `common/comps/Drawer.svelte`, kurji's phone field drawer |
+| `--z-drawer` | 100 | the phone's whole-screen list (`main.tavla`'s drawer) |
+| `--z-modal` | 200 | the family's dialog — **and see below; the number is only the fallback** |
+
+**Why the order is that order.** Furniture is the least because it must lose
+to anything you can act on. A menu is above a veil because a menu is what
+you opened on purpose. A room is above a menu because a takeover replaces
+the chat and a menu that outlived the picture it was opened on must not be
+painted on the room. A sheet is above a room because it is opened *from*
+one. The drawer is the island's whole screen. And a modal is above
+*everything the island can express* — because it has to be, and because a
+number cannot say so.
+
+### Why the modal outranks a menu, and why that is not a number
+
+A `z-index` is only comparable among siblings of one stacking context. An
+island is full of contexts that exist for good reasons (`main.tavla
+.chat-area`'s `isolation`, a `.log` scroller, a sticky header), so **a picker
+mounted by a composer is not in the same plane as a menu mounted by the app
+root**. No number on the picker can win that comparison: it is measured
+against the composer's siblings, not against the menu. Tavla's media picker
+and its message menu were exactly this pair (the owner's screenshot,
+2026-11-05: *the … from messages is showing in media picker*): the menu said
+`z-index: 40` at the island's root, and the picker had no level at all.
+
+So the modal does not take a level; it takes the **top layer**. A
+`<dialog>` opened with `showModal()` (what `web/common/comps/Modal.svelte`
+is) is painted above every stacking context on the page, in every browser
+of this house's baseline — nothing a caller, an island or a future
+`z-index: 9999` does can land on it. That is the whole contract, and it is
+structural: `--z-modal` is only what a browser without `showModal()` falls
+back to.
+
+The costs are real and are the reason the rule is written here rather than
+implied: a modal dialog makes the rest of the document **inert** (it was
+`aria-modal` by decree before; now it is true), so a caller's control can no
+longer be lifted above a dialog (`apps/chunk/pages/Edit.svelte`'s X used to
+be: each embedded surface now draws its own close). Escape closes the
+**top-most** dialog only (`cancel`), which is what makes `Confirm` over a
+modal behave. And a menu cannot be a popover for the same reason the modal
+is: it would be in the top layer too, and a menu opened before a picker
+would then paint over the picker's dim — so menus stay on the ladder, in the
+island's plane, and lose to the top layer by construction.
+
+**The chrome is not on this ladder.** `#chrome` is a sibling of `#island`
+and outside its `contain: layout paint` (shell.scss), so its own levels
+(5 the chrome, 10 the veil/search, 11 the raised machine and its field, 12
+the crossing cover) are a *higher* wall with its own order, and an island
+that read them would be reading someone else's ladder. Islands lay out
+under the wall.
 
 Search is the standing example: `Search.svelte` goes over the machine and
 berths it while it is up; `docs/ui/plan.md` owns its scoping and keys.

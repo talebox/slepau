@@ -21,8 +21,8 @@
 	 * (`pages/Trash.svelte`) — and the editor opens this same component in the
 	 * house dialog (`pages/Edit.svelte`'s `open_history`: a left plate on a
 	 * desk, the screen on a finger). That is `embedded`: the panel draws no
-	 * arrow of its own (the editor's own X, or its wash, puts it away —
-	 * `Edit.svelte`'s `editor_close`), "Open the note" is not offered (you never
+	 * arrow of its own (its own ×, or the plate's wash, puts it away —
+	 * `on_close`), "Open the note" is not offered (you never
 	 * left it), and the page's own bottom air, serration pad and notch
 	 * arithmetic give way to the plate's (the `.history.embedded` rules below),
 	 * which already pads — so on a desk the guest adds none of its own, and on
@@ -58,10 +58,12 @@
 	 * serration pad and notch arithmetic.
 	 */
 	export let embedded = false;
-	/** **The editor's own X is standing in the top-right corner** (a finger, on
-	 *  the takeover door — `Edit.svelte`'s `editor_close`). The head keeps the
-	 *  corner clear for it; the panel draws no close of its own either way. */
-	export let editor_close = false;
+	/** **The way out, when this is a panel and not a page.** The editor's own X
+	 *  cannot stand over the house dialog (`Modal` is in the browser's top
+	 *  layer — `pages/Edit.svelte`'s comment says why), so an embedded listing
+	 *  draws its own × in the corner that X used to own. Omitted on the
+	 *  `/history/:id` page, whose way out is the arrow and the browser's back. */
+	export let on_close = undefined;
 
 	const user$ = db.subscribeToUser();
 	$: me = $user$?.user;
@@ -181,9 +183,10 @@
 <!-- The page pads the serration and says how far in it stands; the head row
      is the one line that would hit the corner (docs/ui/chrome.md). The
      editor's panel is not the page: `.embedded` hands both to the plate
-     (`Modal` pads), and keeps only the corner the editor's X owns. -->
+     (`Modal` pads), and keeps only the room for its own ×, which is the way
+     out when no page stands under it. -->
 <div class="history page serration-pad" class:embedded>
-	<div class="head fr fac notch-clear" class:corner={editor_close}>
+	<div class="head fr fac notch-clear">
 		{#if !embedded}
 			<button class="back" title="Back" on:click={() => history.back()}>
 				<svg fill="currentColor" viewBox="0 0 16 16">
@@ -198,6 +201,11 @@
 		<div style="flex-grow:1" />
 		{#if !deleted && !embedded}
 			<button class="quiet" on:click={() => ($editing_id$ = id)}>Open the note</button>
+		{/if}
+		{#if embedded && on_close}
+			<button class="quiet" title="Close" aria-label="Close" on:click={on_close}
+				>×</button
+			>
 		{/if}
 	</div>
 	<p class="detail">
@@ -331,11 +339,6 @@
 	.head {
 		gap: 0.5em;
 		margin-bottom: 0.5em;
-	}
-	/* **The corner the editor's X owns** (`editor_close`): the title stops short
-	   of it, beside the X rather than under it. */
-	.head.corner {
-		padding-right: var(--button-icon-size);
 	}
 	.head h2 {
 		margin: 0;

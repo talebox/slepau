@@ -66,7 +66,9 @@
 		bottom: 0;
 		left: 50%;
 		transform: translateX(-50%);
-		z-index: 5;
+		/* The ladder's furniture (`--z-furniture`, `water.css`): the status
+		   line stands over the page it belongs to, under a menu or a veil. */
+		z-index: var(--z-furniture);
 	}
 	.text-container,
 	.status-container {

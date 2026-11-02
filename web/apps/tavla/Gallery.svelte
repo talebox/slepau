@@ -27,14 +27,14 @@
 {#if $stage$ && $stage_component$}
 	<!-- **Over the chat's own furniture** (the owner's eye, 2026-09-28: the day
 	     sticky hung at the top of the room for as long as its five seconds ran):
-	     the room is a takeover — it replaces the chat — but the log's furniture is
-	     layered above the conversation (`.day-sticky` and a message's `⋯` both
-	     stand at 3), so the room's own `z-index: 2` loses to them. This wrapper is
-	     the room's layer in the host's ladder: above everything the chat paints
-	     (3 the log's furniture, 5 the drop veil, 10 a menu) and under the phone's
-	     drawer (100), which is the app's and not the chat's. The machine stays
-	     above all of it: `#island` is `contain: layout paint`, and `#chrome` is a
-	     sibling outside it. -->
+	     the room is a takeover — it replaces the chat — so it takes the
+	     ladder's room level (`--z-room`, `water.css`), above the log's furniture
+	     and the drop veil and above a menu (a menu that outlived the picture it
+	     was opened on must not be painted on the room), and under the phone's
+	     whole-screen drawer and the family's dialog. The machine stays above all
+	     of it: `#island` is `contain: layout paint`, and `#chrome` is a sibling
+	     outside it. `docs/ui/chrome.md` §The ladder is the one place the levels
+	     are said. -->
 	<div class="viewer">
 		<svelte:component
 			this={$stage_component$}
@@ -51,6 +51,6 @@
 	   takeover (see the comment above). */
 	.viewer {
 		position: relative;
-		z-index: 20;
+		z-index: var(--z-room);
 	}
 </style>

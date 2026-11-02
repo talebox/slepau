@@ -862,19 +862,16 @@
 	let showing_emojis = false;
 	let showing_media = false;
 	/**
-	 * **Does the editor's own X own the top-right corner?** On a finger this X
-	 * stands above whichever surface the editor pulls up — the pickers and the
-	 * history panel (`close` asks `all_off` first, so a tap there puts the
-	 * layer away and leaves the note: the double duty). A desk's plate never
-	 * reaches the corner, so nothing reserves it there and the pickers' own ×
-	 * (and their wash) stay the way out. `!id` is the takeover door the X lives
-	 * behind: on the `/edit/{id}` route there is no X, so a picker keeps a
-	 * close of its own.
-	 */
-	$: editor_close = $is_touch$ && !id;
-	/**
-	 * Is the note's history panel up? Nothing leaves the editor for it
-	 * (`open_history`), so it is the editor's own state and not a route.
+	 * **The editor's own X is the way out of the editor, not of its layers.** It
+	 * used to stand *above* whichever surface the editor pulled up — the
+	 * pickers and the history panel — by a `z-index` (the double duty: a tap
+	 * there put the layer away and left the note). It cannot any more: the
+	 * house dialog is in the browser's top layer (`Modal.svelte`), which no
+	 * number on this page can outbid — and that is the point of the move. So
+	 * every embedded surface draws its own close (`History`'s ×, the pickers'
+	 * own), and this X closes the note when nothing is over it. Escape still
+	 * drops one layer at a time: the dialog takes its own `cancel` first, and
+	 * `close`'s `all_off` is the keyboard's road out of the rest.
 	 */
 	let showing_history = false;
 	/**
@@ -1123,15 +1120,16 @@
 			     wash — and the note stays open behind it, with its editor's words and
 			     its editor's timer (`open_history`). `History` is the same component
 			     `/history/:id` mounts — `embedded` is the difference: no arrow of its
-			     own and no "Open the note", since the editor's X, or its wash, is
-			     already the way out. The pose is the pointer's (`is_touch$`), never
-			     the width. -->
+			     own and no "Open the note", and an × of its own, because the
+			     editor's X stands *under* the browser's top layer and cannot be the
+			     way out of it (`Modal.svelte`). The pose is the pointer's
+			     (`is_touch$`), never the width. -->
 			<Modal
 				full={$is_touch$}
 				left={!$is_touch$}
 				on_close={() => (showing_history = false)}
 			>
-				<History id={_id} embedded {editor_close} />
+				<History id={_id} embedded on_close={() => (showing_history = false)} />
 			</Modal>
 		{/if}
 
@@ -1181,14 +1179,13 @@
 		     front — the field editor a phone sees gets them without an anchor of
 		     its own — and neither is placed by a rule of this sheet. -->
 		{#if showing_emojis}
-			<Emojis
-				on_emoji_selected={(emoji) => {
-					editor_typeout(emoji);
-					showing_emojis = false;
-				}}
-				on_close={() => (showing_emojis = false)}
-				{editor_close}
-			/>
+				<Emojis
+					on_emoji_selected={(emoji) => {
+						editor_typeout(emoji);
+						showing_emojis = false;
+					}}
+					on_close={() => (showing_emojis = false)}
+				/>
 		{/if}
 		{#if showing_table}
 			<div>
@@ -1204,7 +1201,6 @@
 			     `post_many`): a batch lands as tiles to pick, never as note text
 			     typed in behind the person's back. -->
 			<MediaPicker
-				{editor_close}
 				on_insert={(items) => {
 					add_media_from_selected(items);
 					showing_media = false;
@@ -1294,19 +1290,10 @@
 		right: 0;
 		border-radius: 0 0 0 24px;
 	}
-	/* **A finger's X stands above what it closes.** On a coarse pointer the
-	   pickers *are* the screen (`Modal`'s `full`) and, mounted after the X in
-	   this container, paint over it; `z-index` lifts the X back, so it is the
-	   close with the double duty (`close` drops the open layer first,
-	   `all_off`). They reserve the corner for it in their own heads
-	   (`editor_close`, passed to each). The history dialog is mounted *before*
-	   the X, so it never covers it, and a desk's plates never reach the corner
-	   — their own ×, or the wash, is the way out there. */
-	@media (pointer: coarse) {
-		.close {
-			z-index: 3;
-		}
-	}
+	/* **A finger's X is the editor's own again.** On a coarse pointer the
+	   pickers *are* the screen (`Modal`'s `full`) and sit in the browser's top
+	   layer, so nothing here can stand over them any more — each one draws its
+	   own ×, and its own component says which. */
 	.preview-btn {
 		right: 0;
 		bottom: 0;

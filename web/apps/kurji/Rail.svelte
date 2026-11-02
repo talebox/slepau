@@ -1573,7 +1573,9 @@
 		border-radius: 6px;
 		padding: 0.6em 0.7em;
 		box-shadow: 0 8px 24px #0008;
-		z-index: 10;
+		/* The ladder's menu level (`--z-menu`, `water.css`): a reveal is a
+		   tooltip, and it must lose to the lightbox it points into. */
+		z-index: var(--z-menu);
 		pointer-events: none;
 	}
 	.resolve-head {

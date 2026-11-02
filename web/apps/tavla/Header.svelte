@@ -414,7 +414,11 @@
 		position: absolute;
 		top: calc(100% + 0.3rem);
 		right: 0;
-		z-index: 50;
+		/* The ladder's menu level (`--z-menu`, `water.css`): above the log's
+		   furniture and the veil, under the chat's stage and the family's
+		   dialog. It used to say 50, which would have painted this menu on the
+		   room a picture opens. */
+		z-index: var(--z-menu);
 		display: flex;
 		flex-direction: column;
 		min-width: 9.5rem;

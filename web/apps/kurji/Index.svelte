@@ -377,7 +377,9 @@
 	.drop-overlay {
 		position: fixed;
 		inset: 0;
-		z-index: 10;
+		/* A drag's veil, on the ladder (`--z-veil`, `water.css`): over the
+		   island's furniture, under anything you can act on. */
+		z-index: var(--z-veil);
 		display: flex;
 		align-items: center;
 		justify-content: center;

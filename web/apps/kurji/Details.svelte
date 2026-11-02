@@ -757,7 +757,11 @@
 	.lightbox {
 		position: fixed;
 		inset: 0;
-		z-index: 2;
+		/* The ladder's room level (`--z-room`, `water.css`): a takeover that
+		   replaces the island. It said 2, which is under a menu and under the
+		   reveal tooltip in the room beside it — a stale menu painted on the
+		   picture. */
+		z-index: var(--z-room);
 		--peek: 128px;
 		color-scheme: dark;
 		--background-body: #000;
@@ -893,7 +897,9 @@
 	.close {
 		top: 12px;
 		right: 12px;
-		z-index: 3;
+		/* A local lift, inside the stage (`--z-lift`): over the sheet that
+		   rides up across it on a phone, never a level of its own. */
+		z-index: var(--z-lift);
 		font-size: 1.2em;
 		line-height: 1;
 	}

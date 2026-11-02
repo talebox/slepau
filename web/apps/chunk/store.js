@@ -425,7 +425,25 @@ export const actions = {
 			}),
 		// `quiet`: a POST because it carries a body, but a *read* — nothing was
 		// saved, so the chrome's gear must not visit on every search.
-		search: (term) => setStatus(fetchJson("/chunk/search", { body: term, quiet: true, headers: { 'content-type': "text/plain" } }).then((v) => v.json())),
+		search: (term) =>
+			setStatus(
+				fetchJson("/chunk/search", {
+					body: term,
+					quiet: true,
+					headers: { "content-type": "text/plain" },
+				}).then(async (v) => {
+					const rows = await v.json()
+					// **A cached answer says it is cached.** With no box to ask, the
+					// core walks the mirror and marks the reply `x-talebox-cached`
+					// (`http.rs::local_search`); drop the header and a row from here
+					// reads as the box's own index. The marker rides each row to the
+					// overlay's source (`search_rows.js`), which also gives the row
+					// the words the fallback does carry.
+					if (v.headers.get("x-talebox-cached") !== "1" || !Array.isArray(rows))
+						return rows
+					return rows.map((row) => ({ ...row, cached: true }))
+				}),
+			),
 		/**
 		 * **A create is a field patch** (`docs/notes.md`, "Writes are
 		 * field-shaped"): a freshly minted id in the path, the fields in the

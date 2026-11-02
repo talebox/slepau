@@ -23,6 +23,8 @@
 	import notifications from "@stores/notifications";
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
+	import { in_app, pending$ } from "@stores/bridge";
+	import Offline from "@comps/Offline.svelte";
 	import { change_line, fold_diff, line_diff } from "./history.js";
 	import {
 		copies_line,
@@ -47,6 +49,15 @@
 	let views = {};
 	/** A card mid-write, so its buttons can't be pressed twice */
 	let working = undefined;
+
+	/** **Conflicts are server-side by design** (`docs/offline.md`, "What still
+	 *  needs a box"): the box recognises a copy and lists it in
+	 *  `views/conflicts`, and the mirror never invents one. Fetched online the
+	 *  view is cached and answers last-known, so an answered inbox keeps its
+	 *  rows however stale; a device that never visited it waits on nobody, and
+	 *  "Asking the server…" for ever reads as a page still loading. One
+	 *  sentence for that, on the state the machine has already declared. */
+	$: offline = in_app && $pending$?.state === "offline";
 
 	$: groups = group_copies($conflicts$);
 
@@ -192,7 +203,9 @@
 		Conflicts {groups.length ? `(${$conflicts$?.length ?? 0})` : ""}
 	</h2>
 
-	{#if !$conflicts$}
+	{#if !$conflicts$ && offline}
+		<Offline />
+	{:else if !$conflicts$}
 		<p class="detail">Asking the server…</p>
 	{:else if !groups.length}
 		<div class="tip fc">

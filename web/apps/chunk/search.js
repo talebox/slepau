@@ -9,19 +9,14 @@
  * row with no title is named by its id — a proquint is a name a person can
  * read back — and nothing here reads a note's text (`docs/notes.md`).
  *
+ * **With no box the answer comes from the mirror**, and `store.js` marks it
+ * `cached` off the core's `x-talebox-cached`: `rows_of` gives such a row the
+ * ten-line preview the core sends and says so (`search_rows.js`).
+ *
  * Loaded through `island.js` beside the root, so a member searching
  * "Everything" from kurji pays chunk's bundle once, not on every keystroke.
  */
 import { actions } from "./store";
+import { rows_of } from "./search_rows.js";
 
-export const search = (query) =>
-	actions.chunks.search(query).then((rows) =>
-		(Array.isArray(rows) ? rows : []).map((c) => ({
-			id: c.id,
-			// `props.title` is the field; `hit()` shows the id when there is none.
-			title: c.props?.title,
-			// The server's excerpt, when it framed one: absent on a title-only
-			// hit, because the title is the where then.
-			where: c.snippet,
-		})),
-	);
+export const search = (query) => actions.chunks.search(query).then(rows_of);

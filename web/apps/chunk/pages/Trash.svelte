@@ -22,12 +22,24 @@
 	import { at } from "../base";
 	import { actions, db } from "../store";
 	import notifications from "@stores/notifications";
+	import { in_app, pending$ } from "@stores/bridge";
+	import Offline from "@comps/Offline.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
+	import { is_offline } from "@utils/network";
 	import { TRASH_LINE, name_of, quoted, step_of } from "./history.js";
 
 	const rows$ = db.subscribeTo("views/trash");
 	$: rows = Array.isArray($rows$) ? $rows$ : undefined;
+
+	/** **The trash has no mirror of its own.** `views/trash` is a page only the
+	 *  box answers (`docs/offline.md`, "What still needs a box"): fetched online
+	 *  it is cached and answers last-known, so a listing that answered keeps its
+	 *  rows however stale. A device that never visited it waits on a request
+	 *  nobody will answer, and "Asking the server…" for ever reads as a page
+	 *  still loading. One sentence for that, and only for the state the machine
+	 *  has already declared (`@stores/bridge`'s `pending$`). */
+	$: offline = in_app && $pending$?.state === "offline";
 
 	let busy = {};
 	async function restore(row) {
@@ -37,7 +49,15 @@
 			await actions.chunks.restore(row.id, step_of(row));
 			notifications.add(`${quoted(row)} is back.`);
 		} catch (e) {
-			notifications.addError(`Couldn't bring back ${name_of(row)} — ${e}`);
+			// **Offline, a restore is a refusal, not a status.** The wire's own
+			// words (`503 Couldn't reach your family's boxes: …`) name a code and a
+			// box a person cannot act on; the true sentence names the note and the
+			// fact (`@utils/offline`). A box that answered "no" still says why.
+			notifications.addError(
+				is_offline(e)
+					? `Couldn't bring back ${name_of(row)} — the box isn't here.`
+					: `Couldn't bring back ${name_of(row)} — ${e}`,
+			);
 		}
 		delete busy[row.id];
 		busy = busy;
@@ -60,7 +80,9 @@
 		<h2>Trash</h2>
 	</div>
 
-	{#if !rows}
+	{#if !rows && offline}
+		<Offline />
+	{:else if !rows}
 		<p class="detail">Asking the server…</p>
 	{:else if !rows.length}
 		<div class="tip fc">

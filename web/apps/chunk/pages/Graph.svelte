@@ -5,6 +5,8 @@
 	import { navigate } from "routing";
 	import { db, local_settings$, editing_id$, actions } from "../store";
 	import SelectedButtons from "@comps/SelectedButtons.svelte";
+	import Offline from "@comps/Offline.svelte";
+	import { in_app, pending$ } from "@stores/bridge";
 	import { setContext } from "svelte";
     import { passed_since_pretty } from "@utils/utils";
 
@@ -19,6 +21,15 @@
 	// bounded re-ask (`@stores/socket`), the app's one net for a lost view.
 	// `nodes = []` plus `nodes_flat` draw nothing until the graph answers.
 	$: view$ = db.subscribeTo(CHUNK.view_graph(id || null));
+
+	/** **The graph is the box's map as much as the well's list is.**
+	 *  `views/graph` is asked from the socket and only a box answers it;
+	 *  fetched online it is cached and answers last-known, but with no box and
+	 *  no cache this page drew one lone "Root" node — the map of an empty
+	 *  household rather than a map that never arrived. One sentence instead,
+	 *  for the state the machine has already declared (`@stores/bridge`'s
+	 *  `pending$`), and only when nothing was ever held. */
+	$: offline = in_app && $pending$?.state === "offline";
 
 	$: {
 		if ($view$) {
@@ -103,42 +114,46 @@
 </script>
 
 <div class="container">
-	{#each nodes_flat as node (node.id)}
-		<!-- `out:slide|local`, the trash's rule (`Trash.svelte`): the nodes land
-		     *after* the page is on screen (`views/graph` is asked for on mount), so a
-		     bidirectional slide unfolded every one of them on arrival (measured: 16
-		     of 48 frames with the tallest node under its full height) — and a plain
-		     `out:` would hold this page's DOM while the next one mounts over the
-		     nodes sliding away. A node whose data went is the block's own removal,
-		     so that one still slides. -->
-		<div
-			class="node"
-			class:selected={selected?.includes(node.id)}
-			class:selectable={!!selected && node.id}
-			out:slide|local
-			animate:flip={{ duration: 500 }}
-			style={`left: calc(50% ${offset_to_em(
-				node.o[0]
-			)}); bottom: calc(50% ${offset_to_em(node.o[1])}`}
-			on:click={() => on_click(node)}
-		>
-			{#if node.id}
-				<div
-					class="edit"
-					on:click|stopPropagation={() => {
-						$editing_id$ = node.id;
-					}}
-				>
-					<svg fill="currentColor" viewBox="0 0 16 16" class="icon">
-						<path
-							d="M12.854.146a.5.5 0 0 0-.707 0L10.5 1.793 14.207 5.5l1.647-1.646a.5.5 0 0 0 0-.708l-3-3zm.646 6.061L9.793 2.5 3.293 9H3.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.207l6.5-6.5zm-7.468 7.468A.5.5 0 0 1 6 13.5V13h-.5a.5.5 0 0 1-.5-.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.5-.5V10h-.5a.499.499 0 0 1-.175-.032l-.179.178a.5.5 0 0 0-.11.168l-2 5a.5.5 0 0 0 .65.65l5-2a.5.5 0 0 0 .168-.11l.178-.178z"
-						/>
-					</svg>
-				</div>
-			{/if}
-			<div class="content">{node.props?.title ??  "<" + passed_since_pretty (node?.props_dynamic?.modified)?.[0] + ">"}</div>
-		</div>
-	{/each}
+	{#if offline && !$view$}
+		<div class="absent"><Offline /></div>
+	{:else}
+		{#each nodes_flat as node (node.id)}
+			<!-- `out:slide|local`, the trash's rule (`Trash.svelte`): the nodes land
+			     *after* the page is on screen (`views/graph` is asked for on mount), so a
+			     bidirectional slide unfolded every one of them on arrival (measured: 16
+			     of 48 frames with the tallest node under its full height) — and a plain
+			     `out:` would hold this page's DOM while the next one mounts over the
+			     nodes sliding away. A node whose data went is the block's own removal,
+			     so that one still slides. -->
+			<div
+				class="node"
+				class:selected={selected?.includes(node.id)}
+				class:selectable={!!selected && node.id}
+				out:slide|local
+				animate:flip={{ duration: 500 }}
+				style={`left: calc(50% ${offset_to_em(
+					node.o[0]
+				)}); bottom: calc(50% ${offset_to_em(node.o[1])}`}
+				on:click={() => on_click(node)}
+			>
+				{#if node.id}
+					<div
+						class="edit"
+						on:click|stopPropagation={() => {
+							$editing_id$ = node.id;
+						}}
+					>
+						<svg fill="currentColor" viewBox="0 0 16 16" class="icon">
+							<path
+								d="M12.854.146a.5.5 0 0 0-.707 0L10.5 1.793 14.207 5.5l1.647-1.646a.5.5 0 0 0 0-.708l-3-3zm.646 6.061L9.793 2.5 3.293 9H3.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.207l6.5-6.5zm-7.468 7.468A.5.5 0 0 1 6 13.5V13h-.5a.5.5 0 0 1-.5-.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.5-.5V10h-.5a.499.499 0 0 1-.175-.032l-.179.178a.5.5 0 0 0-.11.168l-2 5a.5.5 0 0 0 .65.65l5-2a.5.5 0 0 0 .168-.11l.178-.178z"
+							/>
+						</svg>
+					</div>
+				{/if}
+				<div class="content">{node.props?.title ??  "<" + passed_since_pretty (node?.props_dynamic?.modified)?.[0] + ">"}</div>
+			</div>
+		{/each}
+	{/if}
 
 	<div class="side-actions">
 		<button
@@ -177,6 +192,11 @@
 		top: 0;
 		height: 100%;
 		width: 100%;
+	}
+	/* The sentence stands where the map would have: the container is the whole
+	   screen (`position: fixed`, no page padding), so it keeps its own. */
+	.absent {
+		padding: 2em 1em;
 	}
 	.node {
 		position: absolute;

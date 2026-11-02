@@ -314,37 +314,32 @@ test("the window is the teeth's, so a wider edge shows more of the record", () =
 test("a derivative is what moves the edge where the level stands still", () => {
 	// A steady loud passage: the level alone is one number over and over, so its
 	// bend stands still. The strike term reads zero there too — which is the
-	// honest answer (a constant is a constant) — and it is loudest at a step.
+	// honest answer (a constant is a constant) — and it is loudest on a change.
 	const flat = new Array(40).fill(0.8);
 	assert.deepEqual(slopes(flat, 0.25), new Array(40).fill(0), "a plateau has no rate");
 	assert.deepEqual(struck(flat, 0.25, K({ rate: 1 })), flat, "…and the strike adds nothing");
-	// a step in the middle: rate at the two teeth that straddle it, none elsewhere
+	// a step in the middle: the two teeth that straddle it see it; a plateau none
 	const step = [...new Array(20).fill(0.2), ...new Array(20).fill(0.9)];
 	const d = slopes(step, 0.25);
-	// the two teeth that straddle the step see it; a plateau sees none
 	assert.ok(d[19] > 0 && d[20] > 0, "the step's own teeth see the change");
 	assert.equal(d[19], d[20], "and both see the same one");
 	assert.equal(d[5], 0, "a tooth on the plateau sees nothing");
 	assert.equal(d[35], 0);
-	// the strike is `|slope|/RATE_FULL` of the knob, clamped, and it only ever
-	// deepens — the root may not rise out of the frame
-	const slow = slopes(new Array(10).fill(0.1), 0.25);
-	assert.deepEqual(slow, new Array(10).fill(0));
-	const strucked = struck(step, 0.25, K({ rate: 0.5 }));
-	for (let i = 0; i < step.length; i++) {
-		assert.ok(strucked[i] >= step[i] - 1e-12, "a strike never lifts the root");
-		assert.ok(strucked[i] <= 1, "and never past the scale");
-	}
-	assert.deepEqual([...strucked.slice(0, 19)], [...step.slice(0, 19)], "a plateau is untouched");
+	// **the sign is kept**: the strike swings both ways round the level's depth,
+	// so a hit dips and a fade lifts — and a passage that changes nothing keeps
+	// exactly the depth the level gave it
+	const fall = [...new Array(20).fill(0.9), ...new Array(20).fill(0.2)];
+	const up = struck(step, 0.25, K({ rate: 0.5 }));
+	const down = struck(fall, 0.25, K({ rate: 0.5 }));
+	assert.ok(up[20] > step[20], "a rise dips deeper than its level");
+	assert.ok(down[20] < fall[20], "and a fall lifts toward the edge");
+	assert.equal(up[35], step[35], "the plateau after a hit is untouched");
+	// up is the resting line, never past it: the root may not leave the frame
+	for (let i = 0; i < down.length; i++) assert.ok(down[i] >= 0, "never above the edge");
+	for (let i = 0; i < up.length; i++) assert.ok(up[i] <= 1, "and never past the scale");
 	// `rate: 0` — the shipped set — is the level's own shape, byte for byte
 	assert.deepEqual(struck(step, 0.25, K()), step);
-	// a fall strikes as hard as a rise: the sign is folded away
-	const rise = [...new Array(9).fill(0.1), 0.9, ...new Array(10).fill(0.9)];
-	const fall = [...new Array(9).fill(0.9), 0.1, ...new Array(10).fill(0.1)];
-	assert.deepEqual(slopes(rise, 0.25), slopes(fall, 0.25));
-	// and a tooth's rate is per *second*, so the grain is the knob's: the same
-	// levels at twice the grain are half the rate
-	const fine = slopes(step, 0.25).map((v) => +v.toFixed(6));
-	const coarse = slopes(step, 0.5).map((v) => +v.toFixed(6));
-	assert.ok(fine[20] > coarse[20], "a coarser tooth spans more time, so less rate");
+	// a tooth's rate is per *second*, so the grain is the knob's: the same levels
+	// at twice the grain are half the rate
+	assert.ok(slopes(step, 0.25)[20] > slopes(step, 0.5)[20], "a coarser tooth spans more time");
 });

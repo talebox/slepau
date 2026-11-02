@@ -186,6 +186,12 @@
 	/** the meter's depth, `0..1` in the shaped curve's own units */
 	let lvl = 0;
 	let live = false;
+	/** **the last shape a source gave**, held while the meter settles — a sound
+	 *  that stops has not un-drawn the window, it has stopped feeding it: the
+	 *  edge keeps the picture it had and flattens back over `settle` (owner's
+	 *  report, 2026-11-02: *the serration doesn't settle over 2s after the sound
+	 *  stops*) */
+	let held = null;
 
 	function frame(t) {
 		raf = requestAnimationFrame(frame);
@@ -194,13 +200,17 @@
 		const t0 = performance.now();
 		const win = on && !still ? window_now(t / 1000, dt, t) : null;
 		const levels = win ? levels_of(win) : null;
+		if (levels) held = levels;
 		// the depth is the window's loudest tooth, through the curve; the shape is
 		// the record's, divided by its own peak (`normalized`) so the two recombine
 		const want = levels ? shaped(peak_of(levels), K.curve) : 0;
 		const rate = want > lvl ? K.attack : on ? K.release : K.settle;
 		lvl = follow(lvl, want, dt, rate, rate);
-		const show = !!levels && lvl > 0.004;
-		draw(show ? levels : null, lvl);
+		// a stopped sound keeps its last picture and flattens it (`settle`); a
+		// reduced-motion audience gets the resting rack and nothing else
+		const shape = levels ?? (still ? null : held);
+		const show = !!shape && lvl > 0.004;
+		draw(show ? shape : null, lvl);
 		clock.push(performance.now() - t0);
 		if (show !== live) live = show;
 		// settled, and nothing asked for: stop paying for a frame nobody sees
@@ -245,6 +255,7 @@
 		raf = 0;
 		last = 0;
 		lvl = 0;
+		held = null;
 		live = false;
 		draw(null, 0);
 	}

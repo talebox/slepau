@@ -160,19 +160,19 @@ export const RATE_FULL = 2;
 /**
  * **The edge's own rate of change**, one value per tooth, in levels a second —
  * a central difference over the sampled teeth divided by how much clip a tooth
- * is (`per_tooth`).
+ * is (`per_tooth`), **signed**: a rise in the record is positive, a fall
+ * negative.
  *
  * This is the term a level alone cannot give: a *sustained* passage is the same
  * number over and over, so a bend made of the level alone stands still there,
  * and a hit and a fade are only different depths. A derivative says what the
- * record is *doing* — and unlike a level, it is zero on a plateau and loudest
- * at a strike, which is the movement the eye wants (owner, 2026-11-02: *it
- * would be helpful to blend in some sort of derivative of the wave*).
+ * record is *doing* — zero on a plateau, loudest at a strike (owner,
+ * 2026-11-02: *it would be helpful to blend in some sort of derivative*).
  *
- * The sign is folded away (`|slope|`): a dip is a dip — a hit and a drop-out
- * both strike the edge, and the root line may never rise out of the frame
- * anyway. The ends are one-sided, so the first and last teeth read the change
- * they have.
+ * The **sign is kept**, so the strike swings both ways round the level's own
+ * depth — a hit pushes the root down, a fade lifts it back toward the edge —
+ * and a passage that changes nothing stays exactly where the level put it. The
+ * ends are one-sided, so the first and last teeth read the change they have.
  */
 export function slopes(levels, per_tooth) {
 	const n = levels?.length ?? 0;
@@ -182,17 +182,23 @@ export function slopes(levels, per_tooth) {
 		const a = levels[Math.max(0, i - 1)] ?? 0;
 		const b = levels[Math.min(n - 1, i + 1)] ?? a;
 		const span = (Math.min(n - 1, i + 1) - Math.max(0, i - 1)) * step;
-		out[i] = span > 0 ? Math.abs((b - a) / span) : 0;
+		out[i] = span > 0 ? (b - a) / span : 0;
 	}
 	return out;
 }
 
 /**
- * **The levels with the strike blended in** — `level + rate · |slope|/RATE_FULL`,
+ * **The levels with the strike blended in** — `level + rate · slope/RATE_FULL`,
  * clamped to `0..1`, one value per tooth. Fed to the same `normalized` →
  * `bend_at` path as a plain level, so the strike costs no second picture: a
- * steady passage is exactly the level's own shape, and a hit dips deeper than
- * the level it lands on.
+ * steady passage is exactly the level's own shape, a hit dips deeper than the
+ * level it lands on, and a fade lifts back toward the resting edge.
+ *
+ * **Up is the resting line, never past it.** The root may not rise above the
+ * frame's top edge — that is the box the whole page hangs from — so the lift a
+ * fade buys is clamped at `0`, where the edge already stands at rest. A
+ * passage at full level therefore has the whole swing to strike into; one at
+ * `0.5` has half of it up and all of it down.
  *
  * `rate: 0` returns the levels untouched, which is what the shipped set says —
  * the shipped edge is the level's alone.
@@ -205,7 +211,7 @@ export function struck(levels, per_tooth, K = SWELL) {
 	const d = slopes(levels, per_tooth);
 	const out = new Array(n);
 	for (let i = 0; i < n; i++) {
-		const strike = Math.min(1, d[i] / RATE_FULL) * gain;
+		const strike = Math.max(-1, Math.min(1, d[i] / RATE_FULL)) * gain;
 		out[i] = Math.max(0, Math.min(1, (Number(levels[i]) || 0) + strike));
 	}
 	return out;

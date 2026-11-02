@@ -41,6 +41,38 @@ function rule(text, selector) {
 	assert.fail(`${selector}'s rule closes`)
 }
 
+/**
+ * **A sound's band is a picture's width.** `@comps/SoundPill` is one capsule
+ * sized by its own contents (transport, wave, clock, save), so a band carrying
+ * only a strip shrink-wrapped to that capsule (~14rem) and the pill collapsed
+ * to a stub on the right of a column with room for a picture (owner,
+ * 2026-11-02: *we reverted back with that 60 child to the small width audio
+ * player*). The sheet states the width the row wants instead — the band's whole
+ * share of the message column, capped by the `max-width` `.band` already wears
+ * — and the capsule follows it. **Nothing may size the box off the wave again**:
+ * the strip draws one column per two device pixels from its own width
+ * (`Waveform.svelte::columns_used`), so a width taken back *from* that drawing
+ * is the feedback loop `7889d42d` ended.
+ */
+test("a sound's band takes a picture's width, and the capsule fills it", () => {
+	// The cap stays the band's own, in both shapes.
+	const band = flat(rule(scss, ".band"))
+	assert.match(band, /max-width: 75%;/)
+	assert.match(band, /@media \(max-width: 40rem\) \{ max-width: 90%; \}/)
+
+	// The row states the width; the cap above is what keeps it a band.
+	assert.match(flat(rule(scss, ".band:has(.audio)")), /width: 100%;/)
+
+	// …and every box between the band and the wave's ink is elastic.
+	const media = readFileSync(new URL("./MediaBand.svelte", import.meta.url), "utf8")
+	const player = flat(rule(media.split("<style>")[1], ".audio :global(.player)"))
+	assert.match(player, /flex: 1 1 14rem;/, "the player grows into the band")
+	assert.match(player, /min-width: 0;/, "and may shrink into a narrow one")
+
+	const pill = readFileSync(new URL("../../common/comps/SoundPill.svelte", import.meta.url), "utf8")
+	assert.match(flat(rule(pill.split("<style>")[1], ".pill")), /width: 100%;/)
+})
+
 test("a phone's video player is capped by the screen, and never cropped", () => {
 	// **The knob is one number, and it is under half the screen**: a share of the
 	// viewport's height, so the cap grows with the device rather than the message.

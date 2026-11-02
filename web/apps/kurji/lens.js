@@ -239,18 +239,6 @@ export const strip_tile = (fact) => ({
 })
 
 /**
- * How far from the viewport a cell may still ask the picture door — one
- * screen above and below, so at most three screens' worth of pictures are
- * ever wanted at once. The room's own number (`docs/room.md` §1/§6): a
- * browse slice is up to `STEP` tiles, and a first screen that paints 25 of
- * them must not ask for 142 (`docs/ui/plan.md` §Owed — on the owner's
- * box, 356 thumb asks in one second). `Near.svelte` reads it as the
- * `rootMargin` of its observer; a cell outside it keeps its own box and
- * asks nothing until the hand brings it near.
- */
-export const ASK_MARGIN = "100% 0px"
-
-/**
  * The flat field's render window (`docs/room.md` §6, FEEL-3) — **which rows
  * of the grid exist**, pure so the rule that a field renders what is on
  * screen can be held without a DOM.

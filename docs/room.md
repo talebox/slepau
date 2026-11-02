@@ -88,11 +88,24 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   justified photo flow, big cells); rail open = **build** (the dense measured
   field, 34/40/46 px cells). The ✎ on the active tab toggles.
 - **Pictures ask late, and a wait is not a failure.** A browse slice is up to
-  `FLOW_STEP` — 240 tiles. A cell's picture mounts only when it comes near the
-  screen: `Near.svelte` holds a tile's `Media`/attic `Thumb` back until an
-  `IntersectionObserver` at `ASK_MARGIN` (`lens.js`: `"100% 0px"`, one screen
-  each way) says it is near, then latches — until then the cell wears **the
-  member's own tile**, never a hole.
+  `FLOW_STEP` — 240 tiles. A cell's picture mounts only when **the cell's own
+  box is on screen**: `Near.svelte` holds a tile's `Media`/attic `Thumb` back
+  until an `IntersectionObserver` (no margin — see the next note) says it is
+  there, then latches — until then the cell wears **the member's own tile**,
+  never a hole.
+- **A screen asks one picture per picture it shows, and that is the number.**
+  The band used to be a screen each way (`lens.js`'s `ASK_MARGIN`). Counted on
+  the `+` scratch's wall (`BASE/new`, 1,441 records, 1400×933, cache
+  disabled): **340 cells visible, 340 latched, none latched above or below** —
+  the same at `100%`, at 144px and at `0`. A pane that scrolls (`.main`,
+  `.gridwrap`) clips the observer's expanded root, so the margin never asked
+  for a cell nobody could see; the band is gone rather than tuned. What the
+  room costs is its density: the build field's 34–46px cells put ~340 tiles in
+  one desk box (one ask each, at the door's bottom rung), where the browse
+  flow's 170–270px rows put ~16. The levers past that are a *sparser* wall or
+  one ask for many pictures — not a window and not a cache (`/app/kurji/new`
+  asks 340 distinct poster URLs, so a per-id cache buys nothing; the doors'
+  `cache-control: immutable` already makes a second look free).
 - **The lens's marks ride over the picture, and the picture rides in a layer
   of its own**: `Near.svelte`'s wrapper says `z-index: 1`, so a mark the lens
   paints on the cell must out-rank it (`Field.svelte`'s `z-index: 2`) or it

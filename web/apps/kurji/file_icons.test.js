@@ -10,6 +10,12 @@ test("a binary's family comes from the name first, then the mime", () => {
 	assert.equal(family_of("application/json", ""), "code")
 	assert.equal(family_of("text/x-nonsense", ""), "text")
 	assert.equal(family_of("font/woff2", ""), "font")
+	// A sound is its own family, whichever road knows it: the mime, or the name
+	// of a file the box could only sniff as `octet-stream`
+	assert.equal(family_of("audio/x-wav", ""), "audio")
+	assert.equal(family_of("audio/mpeg", "song"), "audio")
+	assert.equal(family_of("application/octet-stream", "take.FLAC"), "audio")
+	assert.equal(family_of("", "voice note.ogg"), "audio")
 	// Unrecognized stays the plain file, and never throws on missing fields
 	assert.equal(family_of("application/x-mystery", "blob"), "file")
 	assert.equal(family_of(undefined, undefined), "file")

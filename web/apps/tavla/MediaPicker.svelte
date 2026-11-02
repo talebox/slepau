@@ -162,6 +162,11 @@
 
 	/** The record's own family mark and hue (`file_icons.js`'s one map). */
 	const family_of_item = (item) => FAMILIES[family_of(item?.meta?.type, item?.name)]
+	/** A recording's picture is a **strip** (the waveform's own 5:2) and the cell
+	 *  is a square: cropping it to fit was a zoom into a few bars of wave — the
+	 *  clip's shape became a sawtooth nobody could read (owner's eye, 2026-11-02).
+	 *  The strip keeps its own shape inside the cell instead. */
+	const strip_of = (item) => family_of(item?.meta?.type, item?.name) === "audio"
 	const tint_of = (item) => {
 		const hue = family_of_item(item).hue
 		return hue == null ? "" : `color: oklch(0.68 0.14 ${hue})`
@@ -272,7 +277,7 @@
 						{#each family_of_item(item).glyph as d}<path {d} />{/each}
 					</svg>
 					{#if !broken.includes(item.id)}
-						<div class="face">
+						<div class="face" class:strip={strip_of(item)}>
 							<img
 								src={poster_url(item)}
 								alt={item.name ?? item.id}
@@ -471,6 +476,11 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
+	}
+	/* A recording keeps the shape of its wave: the strip is 5:2 and the cell is a
+	   square, so `cover` was a crop into the middle of the envelope. */
+	.face.strip img {
+		object-fit: contain;
 	}
 
 	.empty {

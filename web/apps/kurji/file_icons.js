@@ -25,6 +25,13 @@ export const OUTLINE = [
 
 /** Glyph paths live inside the 24×24 file outline (body ≈ x 7–17, y 10–18). */
 export const FAMILIES = {
+	/* **A sound is a ▷ in a file**, the same bare transport the pill draws
+	   (`@comps/SoundPill.svelte`): the wave is the picture a sound gets when the
+	   box has one, and this is the mark for when it has none. Without this entry
+	   a recording landed in `file` with every other unknown binary — a muted sheet
+	   with nothing in it (owner's eye, 2026-11-02: *do we not have a proper icon
+	   for audio?*). */
+	audio: { hue: 265, glyph: ["M10.2 11.6l4.2 2.6-4.2 2.6z"] },
 	archive: { hue: 85, glyph: ["M12 10.2v1.4", "M12 13.1v1.4", "M12 16v1.4"] },
 	code: { hue: 250, glyph: ["M9.8 11.8 7.8 14l2 2.2", "M14.2 11.8l2 2.2-2 2.2"] },
 	text: { hue: 145, glyph: ["M8 11.5h8", "M8 14h8", "M8 16.5h5"] },
@@ -36,6 +43,9 @@ export const FAMILIES = {
 // Extensions first: the files that land here often wear
 // `application/octet-stream`, where only the name still knows.
 const EXT = {
+	wav: "audio", mp3: "audio", flac: "audio", ogg: "audio", oga: "audio",
+	opus: "audio", m4a: "audio", m4b: "audio", aac: "audio", aif: "audio",
+	aiff: "audio", wma: "audio", mid: "audio", midi: "audio", amr: "audio",
 	zip: "archive", gz: "archive", tgz: "archive", tar: "archive",
 	bz2: "archive", "7z": "archive", rar: "archive", xz: "archive", zst: "archive",
 	js: "code", ts: "code", json: "code", xml: "code", html: "code", css: "code",
@@ -59,6 +69,7 @@ export function family_of(type = "", name = "") {
 	const ext = ext_of(name)
 	if (ext && EXT[ext]) return EXT[ext]
 	const t = (type ?? "").toLowerCase()
+	if (t.startsWith("audio/")) return "audio"
 	if (t.startsWith("font/")) return "font"
 	if (t.startsWith("text/")) return "text"
 	const subtype = t.split("/").pop() ?? ""

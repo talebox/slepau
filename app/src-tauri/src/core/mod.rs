@@ -520,6 +520,14 @@ impl Shell {
 	/// open the editor on stale words — and a save from there coalesces onto
 	/// the same patch and replaces the queued edit (docs/offline.md, "A queued
 	/// patch is what the editor reopens on").
+	///
+	/// **A list's rows get it too.** A card is a row of `views/notes` or a
+	/// well's child, and the node's row is the pre-edit words: the socket is
+	/// what repaints it, so with no box a cold start would keep showing them
+	/// long after the person had typed new ones. The web's own echo covers the
+	/// session that typed it (`web/apps/chunk/owed.js`); the journal is what
+	/// covers the next cold start, so it is folded here (`docs/offline.md`,
+	/// "A card is the words this device typed").
 	pub fn cached(&self, resource: &str) -> Option<String> {
 		if resource == "views/notes" {
 			return self.cached_notes();
@@ -535,25 +543,60 @@ impl Shell {
 	}
 
 	/// A note's view with the patch the journal still holds for it folded over
-	/// the fields — title, body, parents. Everything else stays the node's
-	/// word, **`value_hash` most of all**: that names the version of record a
-	/// save is measured against, and the patch has not landed (see
+	/// the fields — title, body, parents, access. Everything else stays the
+	/// node's word, **`value_hash` most of all**: that names the version of
+	/// record a save is measured against, and the patch has not landed (see
 	/// [`fold_patch`]).
 	fn with_queued_patch(&self, id: &str, view: &str) -> String {
-		let resource = format!("chunks/{id}/patch");
-		if !self.live.mlock().resources.contains(&resource) {
-			return view.to_owned();
-		}
-		let patch = self.cache.mlock().get(&resource).map(str::to_owned);
-		match patch.as_deref().and_then(|p| fold_patch(view, p)) {
+		match self.queued_patch(id).and_then(|p| fold_patch(view, &p)) {
 			Some(folded) => folded,
 			None => view.to_owned(),
 		}
 	}
 
+	/// The queued patch the journal still holds for `id`, if any. A resource the
+	/// queue has drained is nobody's: the node's answer is the truth again.
+	fn queued_patch(&self, id: &str) -> Option<String> {
+		let resource = format!("chunks/{id}/patch");
+		if !self.live.mlock().resources.contains(&resource) {
+			return None;
+		}
+		self.cache.mlock().get(&resource).map(str::to_owned)
+	}
+
+	/// Fold the queued patch over one **row** of a view — a card's words, one
+	/// level up from the note's own read. A field the patch doesn't name is the
+	/// row's, and everything a patch never touches — `value_hash`, the counts,
+	/// the unread mark, the owner — stays the box's (`docs/offline.md`).
+	fn with_queued_row(&self, row: &mut serde_json::Value) {
+		let Some(id) = row.get("id").and_then(|v| v.as_str()).map(str::to_owned) else {
+			return;
+		};
+		let Some(patch) = self.queued_patch(&id) else {
+			return;
+		};
+		let Ok(patch) = serde_json::from_str::<serde_json::Value>(&patch) else {
+			return;
+		};
+		fold_patch_into(row, &patch);
+	}
+
+	/// [`with_queued_row`] wherever a view keeps a row: a list of them
+	/// (`views/notes`, and the same shape other lists answer with), or a well's
+	/// `[note, children]` tree where every child is a `[view, children]` pair.
+	fn with_queued_rows(&self, view: &mut serde_json::Value) {
+		if let Some(items) = view.as_array_mut() {
+			for item in items {
+				self.with_queued_rows(item);
+			}
+			return;
+		}
+		self.with_queued_row(view);
+	}
+
 	/// The cached notes list with queued creates on top and queued deletes
 	/// gone. A create's row is synthesized from the **fields** the journal
-	/// holds — a patch is `{title, body, parents}`, and the box assembles the
+	/// holds — a patch is `{title, body, parents, access}`, and the box assembles the
 	/// note, so the fields are all this side ever has (`docs/notes.md`) — and
 	/// prepended, the way the node sorts (newest first).
 	///
@@ -569,6 +612,13 @@ impl Shell {
 			.unwrap_or_default();
 		let deleted = self.deleted_ids();
 		rows.retain(|row| row_id(row).is_none_or(|id| !deleted.contains(id)));
+		// A **listed** note this device edited offline is the node's old words in
+		// the box's list, and a cold start has opened no editor to fold it: the
+		// journal is the only thing that still knows what was typed. A create's
+		// row below carries its patch's fields already.
+		for row in rows.iter_mut() {
+			self.with_queued_row(row);
+		}
 		let listed: HashSet<String> = rows
 			.iter()
 			.filter_map(|r| row_id(r).map(str::to_owned))
@@ -606,18 +656,26 @@ impl Shell {
 		serde_json::to_string(&fresh).ok()
 	}
 
-	/// A cached view without the notes this device deleted offline. Anything
-	/// that isn't a list of rows passes through untouched.
+	/// A cached view with the notes this device deleted offline gone, and with
+	/// the queued patches it typed folded over every row the view still keeps —
+	/// a list's rows and a well's children both. Anything that isn't JSON passes
+	/// through untouched.
 	fn without_deleted(&self, raw: &str) -> String {
 		let deleted = self.deleted_ids();
-		if deleted.is_empty() {
+		let writing = self.live.mlock().resources.iter().any(|r| is_patch(r));
+		if deleted.is_empty() && !writing {
 			return raw.to_owned();
 		}
-		let Ok(mut rows) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
+		let Ok(mut view) = serde_json::from_str::<serde_json::Value>(raw) else {
 			return raw.to_owned();
 		};
-		rows.retain(|row| row_id(row).is_none_or(|id| !deleted.contains(id)));
-		serde_json::to_string(&rows).unwrap_or_else(|_| raw.to_owned())
+		if !deleted.is_empty()
+			&& let Some(rows) = view.as_array_mut()
+		{
+			rows.retain(|row| row_id(row).is_none_or(|id| !deleted.contains(id)));
+		}
+		self.with_queued_rows(&mut view);
+		serde_json::to_string(&view).unwrap_or_else(|_| raw.to_owned())
 	}
 
 	fn deleted_ids(&self) -> HashSet<String> {
@@ -1717,53 +1775,76 @@ fn view_id(resource: &str) -> Option<&str> {
 /// editor gets offline, where the queue holds what was typed and the mirror
 /// holds what the node last said (`docs/offline.md`).
 ///
-/// Title, body and parents are the patch's — **when it carries them**: a
-/// patch's fields are all optional, and a field it doesn't name is left as
-/// the node has it. Everything else is the node's, and **`value_hash` is not
-/// a field a patch touches**: it names the *version of record*, which is what
-/// the next save is measured against. Hashing the patched text instead would
-/// hand the node a version no note ever had, and every save made from this
-/// view would be refused — or land as a phantom conflict copy.
+/// Title, body, parents and access are the patch's — **when it carries them**:
+/// a patch's fields are all optional, and a field it doesn't name is left as
+/// the node has it. Those four are the whole of a patch (`Patch`:
+/// `{title?, body?, parents?, access?, base}`), and `base` is not a field a
+/// view keeps: it names the *version of record*, which is what the next save
+/// is measured against. Hashing the patched text instead would hand the node a
+/// version no note ever had, and every save made from this view would be
+/// refused — or land as a phantom conflict copy. **`value_hash` is the
+/// node's, as are the counts, the unread mark and the owner.**
 ///
 /// `None` when there is nothing to fold: bytes that aren't JSON objects, or
 /// a patch that names no field at all.
 fn fold_patch(view: &str, patch: &str) -> Option<String> {
 	let mut out: serde_json::Value = serde_json::from_str(view).ok()?;
 	let patch: serde_json::Value = serde_json::from_str(patch).ok()?;
-	let fields = patch.as_object()?;
+	fold_patch_into(&mut out, &patch).then(|| serde_json::to_string(&out).ok())?
+}
+
+/// [`fold_patch`] over values already parsed — the same rule for a note's own
+/// view and for a list row folded one level up ([`Shell::with_queued_row`]).
+///
+/// A view's title, parents and access are three of its props, so those are
+/// edited where they live; the rest of the map (the ref, the shares' expansion,
+/// whatever else the node extracted) is left exactly as it was, and `body` is
+/// the view's own field. `false` when there is nothing to fold: a view that is
+/// no object, or a patch that names no field.
+fn fold_patch_into(view: &mut serde_json::Value, patch: &serde_json::Value) -> bool {
+	let Some(fields) = patch.as_object() else {
+		return false;
+	};
 	let body = fields.get("body").and_then(|b| b.as_str());
 	let title = fields.get("title").and_then(|t| t.as_str());
 	let parents = fields.get("parents").filter(|p| p.is_array());
-	if body.is_none() && title.is_none() && parents.is_none() {
-		return None;
+	let access = fields.get("access").filter(|a| a.is_array());
+	if body.is_none() && title.is_none() && parents.is_none() && access.is_none() {
+		return false;
 	}
-
-	let view = out.as_object_mut()?;
+	let Some(view) = view.as_object_mut() else {
+		return false;
+	};
 	if let Some(body) = body {
 		view.insert("body".into(), serde_json::json!(body));
 	}
-	// A view's title and parents are two of its props, so those are edited
-	// where they live — the rest of the map (the ref, the shares, whatever
-	// else the node extracted) is left exactly as it was.
+	// A view's title, parents and access are props, so those are edited where
+	// they live — the rest of the map (the ref, the shares, whatever else the
+	// node extracted) is left exactly as it was.
 	let props = view.entry("props").or_insert_with(|| serde_json::json!({}));
 	if !props.is_object() {
 		*props = serde_json::json!({});
 	}
-	let props = props.as_object_mut()?;
-	if let Some(title) = title {
-		props.insert("title".into(), serde_json::json!(title));
-	}
-	if let Some(parents) = parents {
-		props.insert("parents".into(), parents.clone());
+	if let Some(props) = props.as_object_mut() {
+		if let Some(title) = title {
+			props.insert("title".into(), serde_json::json!(title));
+		}
+		if let Some(parents) = parents {
+			props.insert("parents".into(), parents.clone());
+		}
+		if let Some(access) = access {
+			props.insert("access".into(), access.clone());
+		}
 	}
 
 	// `value_hash` is not among them, on purpose: it is the version of record.
-	serde_json::to_string(&out).ok()
+	true
 }
 
-/// The fields a **patch** carries — `{title?, body?, parents?, base}`
+/// The fields a **patch** carries — `{title?, body?, parents?, access?, base}`
 /// (`slepau/chunk/src/db/dbchunk.rs`), the one shape an editor's save and a
-/// create both speak (`docs/notes.md`, "Writes are field-shaped").
+/// create both speak (`docs/notes.md`, "Writes are field-shaped"). [`Fields`]
+/// holds the two a preview needs; a fold reads all four (`fold_patch`).
 struct Fields {
 	title: String,
 	body: String,
@@ -1819,8 +1900,8 @@ pub fn value_short(value: &str) -> String {
 ///
 /// chunk has two socket writes, and both are the web's: `chunks/<id>/value`
 /// carries a whole note, and `chunks/<id>/patch` carries the *fields* —
-/// `{title?, body?, parents?, base}` — which the node assembles into one
-/// (`docs/notes.md`, "Writes are field-shaped"). The patch is what the field
+/// `{title?, body?, parents?, access?, base}` — which the node assembles into
+/// one (`docs/notes.md`, "Writes are field-shaped"). The patch is what the field
 /// editor and every create speak, so a core that didn't journal it would
 /// lose exactly the writes offline exists for. `views/*`, `user` and a bare
 /// `chunks/<id>` are reads; everything else would be a write we invented, so
@@ -2598,6 +2679,120 @@ mod tests {
 			field(&view["props"]["parents"]),
 			field(&view["value_hash"]),
 		)
+	}
+
+	/// **A cold start's card is the words this device typed.** The owner,
+	/// offline: he edited a note twice and the card in Well kept the old words.
+	/// The web's echo (`web/apps/chunk/owed.js`) only lives for the session that
+	/// typed them; a restart has nothing but the journal, and the box's
+	/// `views/notes` row still holds the pre-edit words. So the row a list read
+	/// answers with is folded exactly as the note's own view is
+	/// (`docs/offline.md`, "A card is the words this device typed").
+	#[test]
+	fn a_queued_patch_is_folded_over_the_listed_row_a_cold_start_reads() {
+		let shell = shell("cold_start_card");
+		let id = "niloj_muruz";
+		// What the box last said: the old words, and the facts that are its own.
+		shell.cache_set(
+			"views/notes",
+			r#"[{"id":"niloj_muruz","modified":7,"value":"- contact paper","body":"- contact paper\n","props":{"title":"THINGS TO DO"},"owner":"john","unread":true}]"#,
+		);
+		// What he typed offline, still in the journal, and no editor has opened
+		// in this process to fold it anywhere else.
+		shell.cache_set(
+			&format!("chunks/{id}/patch"),
+			r#"{"title":"THINGS TO DO!","body":"- contact paper\n- milk\n","access":[{"user":"ana","access":"Write"}],"base":"8811"}"#,
+		);
+		shell.set_queue(1, vec![format!("chunks/{id}/patch")]);
+
+		let rows: Vec<serde_json::Value> =
+			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
+		assert_eq!(rows.len(), 1, "a listed row, not a second one");
+		assert_eq!(rows[0]["props"]["title"], "THINGS TO DO!");
+		assert_eq!(rows[0]["body"], "- contact paper\n- milk\n");
+		assert_eq!(
+			rows[0]["props"]["access"],
+			serde_json::json!([{"user": "ana", "access": "Write"}]),
+			"a row's shares are the editor's own, from the same patch"
+		);
+		// **Only the fields are ours.** The age, the unread mark and the owner
+		// stay the box's, and a row carries no version for the patch to touch.
+		assert_eq!(rows[0]["modified"], 7);
+		assert_eq!(rows[0]["unread"], true);
+		assert_eq!(rows[0]["owner"], "john");
+
+		// The queue drained: the row is the box's again.
+		shell.set_queue(0, vec![]);
+		let rows: Vec<serde_json::Value> =
+			serde_json::from_str(&shell.cached("views/notes").unwrap()).unwrap();
+		assert_eq!(rows[0]["props"]["title"], "THINGS TO DO");
+	}
+
+	/// **A well's child is a row too.** `views/well/<id>` is `[this note, its
+	/// children]`, each child a `[view, children]` pair; the note's own read
+	/// never reaches them and the socket that would repaint them is dead air
+	/// offline. The journal's patch is folded wherever the tree keeps a row, and
+	/// the well's shape — who is whose child — stays the box's.
+	#[test]
+	fn a_queued_patch_is_folded_over_a_well_child() {
+		let shell = shell("cold_start_well");
+		let child = "niloj_muruz";
+		shell.cache_set(
+			"views/well/babab_dabab",
+			r#"[{"id":"babab_dabab","modified":5,"props":{"title":"Groceries"},"body":"milk\n","children":1,"unread":false},[[{"id":"niloj_muruz","modified":7,"props":{"title":"THINGS TO DO","parents":["babab_dabab"]},"body":"- contact paper\n","parents":1,"children":0,"unread":true,"owner":"john"},[]]]]"#,
+		);
+		shell.cache_set(
+			&format!("chunks/{child}/patch"),
+			r#"{"title":"THINGS TO DO!","body":"- contact paper\n- milk\n","base":"8811"}"#,
+		);
+		shell.set_queue(1, vec![format!("chunks/{child}/patch")]);
+
+		let well: serde_json::Value =
+			serde_json::from_str(&shell.cached("views/well/babab_dabab").unwrap()).unwrap();
+		// The parent's card is the box's: nothing is queued for it.
+		assert_eq!(well[0]["props"]["title"], "Groceries");
+		// The child's is this device's words.
+		assert_eq!(well[1][0][0]["props"]["title"], "THINGS TO DO!");
+		assert_eq!(well[1][0][0]["body"], "- contact paper\n- milk\n");
+		// …and its facts are still the box's.
+		assert_eq!(well[1][0][0]["modified"], 7);
+		assert_eq!(well[1][0][0]["unread"], true);
+		assert_eq!(well[1][0][0]["parents"], 1);
+		assert_eq!(well[1][0][0]["children"], 0);
+		assert_eq!(well[1][0][0]["owner"], "john");
+	}
+
+	/// **`access` rides the fold like the other three fields.** A save that
+	/// moves the shares is `{title, body, parents, access}`
+	/// (`docs/offline.md`), so an offline reopen — and an editor's share picker,
+	/// which reads names off these rows — must see the shares that save named,
+	/// not the box's old ones. The view's `value_hash` and every prop the patch
+	/// didn't name are still the box's.
+	#[test]
+	fn access_travels_with_the_fold() {
+		let shell = shell("patch_access");
+		let id = "niloj_muruz";
+		let view = format!(
+			r#"{{"id":"{id}","modified":7,"props":{{"title":"THINGS TO DO","ref":"things-to-do","parents":["babab_dabab"],"access":[{{"user":"ana","access":"Read"}}]}},"body":"- contact paper\n","value_hash":"8811"}}"#
+		);
+		shell.cache_set(&format!("chunks/{id}"), &view);
+		let patch = r#"{"title":"THINGS TO DO","body":"- contact paper\n","parents":["babab_dabab"],"access":[{"user":"ana","access":"Write"},{"user":"public","access":"Read"}],"base":"8811"}"#;
+		shell.cache_set(&format!("chunks/{id}/patch"), patch);
+		shell.set_queue(1, vec![format!("chunks/{id}/patch")]);
+
+		let read: serde_json::Value =
+			serde_json::from_str(&shell.cached(&format!("chunks/{id}")).unwrap()).unwrap();
+		assert_eq!(
+			read["props"]["access"],
+			serde_json::json!([
+				{"user": "ana", "access": "Write"},
+				{"user": "public", "access": "Read"},
+			]),
+			"the shares that save named are the ones the editor reopens on"
+		);
+		// …and what the patch doesn't name is the node's still.
+		assert_eq!(read["props"]["ref"], "things-to-do");
+		assert_eq!(read["value_hash"], "8811");
 	}
 
 	#[test]

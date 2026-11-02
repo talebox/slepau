@@ -74,8 +74,12 @@ text, and a household's worth is megabytes. Rules the walk keeps:
   patch fold above; a **list** is folded by the field editor's own echo: the save
   records the fields it made (`web/apps/chunk/owed.js`), every list view the page
   hands out is folded over them, and a version the box names that holds those
-  words retires the echo — the row is the box's again. Only words move: the
-  `value_hash`, the counts, the unread mark and the owner stay the box's.
+  words retires the echo — the row is the box's again. That echo is the session
+  it was typed in; **the cold start is the journal's**, so the core folds the
+  queued patch over every row a cached view still carries — a list's rows and a
+  well's children alike (`Shell::cached` → `with_queued_row`) — before any
+  editor has reopened. Only words move: the `value_hash`, the counts, the unread
+  mark and the owner stay the box's.
 
 ## Creates — client-minted, journaled
 

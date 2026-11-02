@@ -71,6 +71,26 @@ fn page_template() -> Cow<'static, str> {
 	}
 	Cow::Borrowed(include_str!(concat!(env!("OUT_DIR"), "/page.html")))
 }
+/// **A title is a field a person typed, and it lands in markup.** The template
+/// carries `PAGE_TITLE` twice — in `<title>` and in the page's `<h1>` — and a
+/// note's name may hold anything, including `</title><script>`; a served page
+/// runs its own raw HTML on purpose, but the *name* is not the body and is not
+/// opt-in. Escaped here, once, for both slots.
+fn esc(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	for c in text.chars() {
+		match c {
+			'&' => out.push_str("&amp;"),
+			'<' => out.push_str("&lt;"),
+			'>' => out.push_str("&gt;"),
+			'"' => out.push_str("&quot;"),
+			'\'' => out.push_str("&#39;"),
+			c => out.push(c),
+		}
+	}
+	out
+}
+
 /// Fills the template's slots: `PAGE_TITLE`, `PAGE_BODY`, and the edit
 /// button's `PAGE_EDIT_CLASS` / `PAGE_EDIT_HREF`. Slots are bare tokens, not
 /// markup, because the prod build's minifier rewrites markup (`class="x"`
@@ -91,7 +111,7 @@ fn fill_page(template: &str, title: &str, body: &str, edit: Option<&str>) -> Str
 	template
 		.replace("PAGE_EDIT_CLASS", class)
 		.replace("PAGE_EDIT_HREF", &href)
-		.replace("PAGE_TITLE", title)
+		.replace("PAGE_TITLE", &esc(title))
 		.replace("PAGE_BODY", body)
 }
 fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
@@ -1229,6 +1249,25 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	/// **A name is escaped into both slots, and the page draws it.** A note's
+	/// title is a field a person typed; the template puts it in `<title>` *and*
+	/// in the `<h1>` the page now leads with, and raw markup there would be a
+	/// title that can close its own tag.
+	#[test]
+	fn a_note_s_name_is_escaped_into_the_page_and_its_h1() {
+		let page = fill_page(
+			r#"<title>PAGE_TITLE</title><h1 class="page-title">PAGE_TITLE</h1>PAGE_BODY"#,
+			"Chark & <b>F</b> \"quoted\"",
+			"<p>body</p>",
+			None,
+		);
+		assert!(!page.contains("<b>"), "the name is not markup: {page}");
+		assert!(page.contains("Chark &amp; &lt;b&gt;F&lt;/b&gt; &quot;quoted&quot;"), "{page}");
+		// the body is the one slot that IS markup (`format.rs` lets a note's raw
+		// html through on purpose), so escaping must not reach it
+		assert!(page.contains("<p>body</p>"), "{page}");
 	}
 
 	/// The page is served from the front door, where `/app/…` is the shell:

@@ -16,6 +16,14 @@
 </head>
 
 <body>
+	<!-- **The note's name, on the page** (owner, 2026-11-02: *the page is
+	     rendering without a title*). It used to live only in `<title>`, so a
+	     shared link opened looking like an untitled fragment: the body is the
+	     note's words, and the words are not what the note is called. `PAGE_TITLE`
+	     is escaped by the server (`ends.rs::esc`) — a title is a field a person
+	     typed, and it lands in markup. -->
+	<h1 class="page-title">PAGE_TITLE</h1>
+
 	<!-- Slots the server fills, like PAGE_TITLE and PAGE_BODY: `visible` and the edit route for a member, blank for a guest -->
 	<a class="edit-button PAGE_EDIT_CLASS" href="PAGE_EDIT_HREF">
 		Edit

@@ -246,6 +246,14 @@ textarea:focus {
 			display: flex;
 			flex-direction: column;
 			gap: 0.12rem;
+			/* **The name hangs from the row's top, never from its middle.** A row
+			   with one line in it — a person you have no chat with yet — has no
+			   second line to fill the reserved block, and once that block collapses
+			   the centred text drifts down the row and the names stop lining up
+			   (owner's eye, 2026-11-02: *their names are weirdly aligned up*).
+			   Stated on the block, so no row's height can decide where a name
+			   sits. */
+			align-self: flex-start;
 			// **Both lines are always there, and the name sits at the top of
 			// them.** A chat that has said nothing yet — `conv.last` absent, which
 			// is exactly a chat Lyra is still answering — keeps the preview's line

@@ -18,12 +18,13 @@
 	 */
 	import { CHUNK } from "@stores/resources/chunk.ts";
 	import { onDestroy, tick } from "svelte";
-	import { actions, db, draft_answered } from "../store";
+	import { actions, db, draft_answered, parked } from "../store";
 	import { user_claims } from "@stores/user";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import { fetchE } from "@utils/network";
 	import { report } from "@stores/chrome";
 	import { setStatus } from "@stores/status";
+	import { owe } from "../owed.js";
 	import { splice_selection } from "../pages/editor.js";
 	import * as keys from "../pages/keys.js";
 	import { type_edit } from "../pages/type_edit.js";
@@ -566,13 +567,32 @@
 		// no view has named the version it made, so a patch now is not an edit
 		// of this note — it is a conflict copy the box answers with an `Ok`.
 		// Ask where the note is, and send against what it names (`resync`).
-		if (unconfirmed) return resync(() => save(on_success));
+		// **Unless the save never left the device.** Then the box has nothing
+		// to name: the write is in this device's own queue (the app's journal,
+		// or a socket's unsent messages), the base is still the version of
+		// record, and the next patch is the same resource against the same
+		// base — which is exactly the coalesce `Log::push_at` makes, newest
+		// value and all four fields, the oldest base kept. Asking a box that
+		// isn't there for a version is how an offline edit goes nowhere: the
+		// read has no answer, and the words never leave the editor (the
+		// owner's phone: *"it only saved the first edit I made after opening
+		// the editor"*). `pages/fields.js`'s `still_queued` is the rule;
+		// `store.js`'s `parked` is it wired to the two queues there are.
+		//
+		// A read that fails on the road that *is* open retries the save rather
+		// than dropping it: the words stay in the editor and go out when the
+		// box can be asked (`retry_save`, the give-up path below).
+		if (unconfirmed && !parked(id))
+			return resync(() => save(on_success), () => retry_save(on_success));
 		// A snapshot, for two reasons: a keystroke during the flight must not
 		// rewrite what was sent (the box's answer is compared against `saved`,
 		// the confirmation that lands on success, never the live fields), and the confirmation that lands on success is this
 		// same object — a confirmation that still aliased the fields would
 		// swallow the next keystroke too.
 		const sent = snapshot_of(fields);
+		/** The version this save is measured against — what `owe` keeps, so the
+		 *  local echo can tell the box's answer from a read that folded it back */
+		const at = base;
 		const patch = patch_of(sent, base);
 		setStatus(
 			report(
@@ -595,6 +615,12 @@
 				// retires `typed` only when the writer is still on what it
 				// confirmed.
 				saved = sent;
+				// **The cards follow the words, not the box** (`owed.js`): a list
+				// view is the box's rows, and with no socket there is nothing that
+				// repaints them — so what was just saved is what every view draws,
+				// until a version of the box holds it (`settle`, reached from
+				// `store.js`'s `on_message`).
+				owe(id, sent, at);
 				// The box holds what it confirmed — a version with no name here
 				// until a view names it (`unconfirmed`, `resync`).
 				unconfirmed = true;

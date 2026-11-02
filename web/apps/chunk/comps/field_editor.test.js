@@ -129,6 +129,11 @@ globalThis.__field_editor_reject = undefined
 globalThis.__field_editor_box = undefined
 /** The viewer's claims (`@stores/user`), stubbed like the store next to it */
 globalThis.__field_editor_claims = {}
+/**
+ * Is the save the editor is making still only a promise here — in this
+ * device's queue, with no box to name a version? (store.js's `parked`.)
+ */
+globalThis.__field_editor_parked = false
 
 /**
  * `FieldEditor`'s two seams: `../store` (a socket, a bridge, an island's
@@ -174,6 +179,13 @@ export const db = {
 	},
 	status: 0,
 }
+/**
+ * store.js's parked(id) — is this save still only a promise here? The real one
+ * reads the shell's journal (pending$) and a socket's own queue; the rule it
+ * applies is pinned by itself (pages/fields.test.js), and a test here says
+ * which side of it the editor stands on.
+ */
+export const parked = (id) => globalThis.__field_editor_parked === true
 export const actions = { chunks: { search: () => Promise.resolve([]) } }
 export const draft_answered = (id) => globalThis.__field_editor_answered.push(id)
 export default { db, actions, draft_answered }
@@ -220,6 +232,9 @@ const FieldEditor_dom = (await import("./FieldEditor.svelte?dom")).default
 // all): where a typeout lands, and the sentence a refusal stands in.
 const { typeout_target } = await import("./typeout.js")
 const { refusal_sentence } = await import("./refusal.js")
+// The local echo the cards are drawn from — the real module, so a cell can
+// read back what the editor saved (`owed.js`)
+const { forget, owed_of } = await import("../owed.js")
 
 /**
  * The viewer these tests write as by default: the note's owner. The island is
@@ -2106,4 +2121,120 @@ test("one refusal is said once: the editor's banner, never the stack too", async
 	assert.match(src, /refused = reason;/, "the banner is set, once")
 	component.$destroy()
 	globalThis.__field_editor_reject = undefined
+})
+
+// ── a session with no box (the owner's phone, offline) ───────────────────
+/**
+ * **A box that isn't there, and a journal that is.** What the app's own doors
+ * do offline: a write answers the way `commands.rs::queue` does — the journal
+ * took it, and in the app that is the `Ok` — while a read of the note is
+ * `Offline` because the core's cache has nothing to answer with
+ * (`commands.rs::read`; a cache that *does* hold the note takes the same road,
+ * with a version instead of a refusal).
+ *
+ * The queue coalesces the way `client/src/journal.rs::Log::push_at` does: one
+ * entry per resource, the newest value, and the oldest base kept.
+ */
+const open_offline_box = () => {
+	const box = { queue: new Map(), writes: [], reads: 0 }
+	globalThis.__field_editor_box = ({ resource, value }) => {
+		if (resource === `chunks/${ID}`) {
+			box.reads += 1
+			return Promise.reject(["Offline"])
+		}
+		box.writes.push({ resource, fields: JSON.parse(value) })
+		box.queue.set(resource, value)
+		return Promise.resolve([{ outcome: "Queued" }])
+	}
+	return box
+}
+
+/** The queue's one patch for this note, parsed */
+const queued_patch_of = (box) =>
+	[...box.queue.entries()].map(([, value]) => JSON.parse(value))
+
+/** Waits for the journal to have taken `n` patches (the debounce is half a second) */
+const writes_within = async (box, n, ms = 4000) => {
+	const until = Date.now() + ms
+	while (box.writes.length < n && Date.now() < until)
+		await new Promise((resume) => setTimeout(resume, 25))
+	return box.writes
+}
+
+test("three edits with no box are one patch, and the cards are told", async (t) => {
+	// **The owner's report, offline** (2026-10-26): *"it seems like it only
+	// saved the first edit I made after opening the editor"*. After the first
+	// save the editor wants a version before its next patch (`unconfirmed`), and
+	// offline nothing answers that read — so the save was dropped where it
+	// stood, silently, and the journal kept the first edit alone.
+	//
+	// With the write still in this device's own queue (`parked`), the base is
+	// still the version of record: every edit is the same patch against the
+	// same base, `Log::push_at` coalesces them, and what travels is the last of
+	// each field — which `pages/fields.js`'s `patch_of` sends whole for exactly
+	// this reason.
+	const box = open_offline_box()
+	globalThis.__field_editor_parked = true
+	t.after(() => {
+		globalThis.__field_editor_box = undefined
+		globalThis.__field_editor_parked = false
+		forget(ID)
+	})
+	globalThis.__field_editor_sends = []
+	globalThis.__field_editor_views.set(`chunks/${ID}`, view())
+	const { component, control } = mount({ id: ID })
+	const title = control("input")
+	const body = control("textarea")
+
+	title.type("Packing")
+	await writes_within(box, 1)
+	body.type("socks")
+	await writes_within(box, 2)
+	title.type("Packing list")
+	await writes_within(box, 3)
+	await settle()
+
+	assert.equal(box.writes.length, 3, "every edit reached the door")
+	assert.equal(box.queue.size, 1, "one note, one queued patch")
+	assert.deepEqual(
+		queued_patch_of(box)[0],
+		{
+			title: "Packing list",
+			body: "socks",
+			parents: [],
+			access: [],
+			// The box's own version, never a hash of what was typed
+			base: "8811",
+		},
+		"the queue carries the last of each field, measured on the version of record",
+	)
+	assert.equal(box.reads, 0, "no read was asked of a box that isn't there")
+
+	// …and the cards behind this editor are told, with no socket to tell them
+	assert.equal(owed_of(ID).fields.title, "Packing list")
+	assert.equal(owed_of(ID).fields.body, "socks")
+	component.$destroy()
+})
+
+test("a save with a box is still an edit of the version the box named", async (t) => {
+	// **The control, and it must stay green**: the guard above is about a save
+	// that has not left the device. With a box that answers, nothing changes —
+	// one edit is one patch, on the version the view named, and it lands on the
+	// note rather than beside it.
+	const box = open_box()
+	t.after(() => (globalThis.__field_editor_box = undefined))
+	globalThis.__field_editor_sends = []
+	box.note({ title: "New Chunk", body: "", parents: [] })
+	const { component, control } = mount({ id: ID, seed: seed() })
+	const title = control("input")
+
+	title.type("Chark")
+	const sends = await sends_within(1)
+	await settle()
+	const patches = sends.filter((s) => s.resource === `chunks/${ID}/patch`)
+	assert.equal(patches.length, 1, "one edit, one patch")
+	assert.equal(JSON.parse(patches[0].value).base, "h1", "on the version the view named")
+	assert.equal(box.current().title, "Chark", "the words landed on the note")
+	assert.deepEqual(box.conflicts, [], "and not in a copy beside it")
+	component.$destroy()
 })

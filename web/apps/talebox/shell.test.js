@@ -454,3 +454,53 @@ test("the stylesheet answers the dive pose, on home only, and trades no layers",
 		"…and so is the island's"
 	);
 });
+
+test("the shell's height has a floor, so an island can never be shorter than the screen", () => {
+	// The owner's report (2026-11-02): *the desktop talebox-app cannot scroll
+	// at all* — connected, while the same build scrolls in Firefox. Every
+	// island scrolls a box that is `position: absolute; inset: 0;
+	// overflow: auto` — chunk's `.main`, `.doc` (`index.css`), vreji's
+	// `.room`, `main.tavla` — and such a box is *exactly as tall as the island
+	// it fills*, so it scrolls if and only if the island is the screen. Which
+	// makes one chain the whole of the app's scroll: the viewport → `body` →
+	// `#island` → the island's own scroller. The link that keeps it from
+	// resolving *short* is `body`'s `min-height: 100dvh` over `height: 100%`:
+	// the percentage is a guess about `html` (the first thing an embedded view
+	// can disagree with — the app builds its own window, `visible` off on the
+	// autostart road), and the `dvh` floor is the answer that owes no other
+	// element anything. Delete it and a webview that laid the page out too
+	// early leaves `#island` no height to be `flex: 1` of, every scroller in
+	// every island at `0`, and only `overflow: hidden` between the eye and the
+	// content. Measured in webkit2gtk 2.54 with the app's own page: the chain
+	// resolves, `#island` is 800 of an 800px viewport and `.doc` scrolls
+	// 5169/800 by a real wheel — so this test is the sentence a next reader
+	// would delete, and `web/e2e/pixels/scroll.mjs` is the same claim in a
+	// browser.
+	const sheet = code("./shell.scss");
+	const body = sheet.match(/\nbody \{(?=\n\tdisplay: flex;)([\s\S]*?)\n\}/);
+	assert.ok(body, "the shell's body rule is still one block");
+	assert.match(body[1], /display: flex;/, "the page is a column");
+	assert.match(body[1], /height: 100%;/, "…whose height is the viewport's by percentage");
+	assert.match(
+		body[1],
+		/min-height: 100dvh;/,
+		"…with the viewport as a floor no other element has to have resolved"
+	);
+	assert.match(body[1], /overflow: hidden;/, "and the page itself never scrolls");
+	const island = sheet.match(/\n#island \{([\s\S]*?)\n\}/);
+	assert.ok(island, "the island is still one block");
+	assert.match(island[1], /flex: 1;/, "the island takes the rest of the column");
+	assert.match(island[1], /min-height: 0;/, "…and may shrink below its content");
+	assert.match(island[1], /overflow: hidden;/, "…and clips rather than scrolls");
+	// The other end of the chain: the box each island actually scrolls. A
+	// document island's is `index.css`'s `.doc`; it is `absolute` precisely
+	// because "the percentage-height chain from `#island`'s flex height" must
+	// not collapse (`index.css`'s own words) — the same chain this test pins.
+	assert.match(
+		optics,
+		/\.doc \{\s*position: absolute;\s*inset: 0;\s*overflow: auto;/,
+		"a document island scrolls a full-island box"
+	);
+	// …and home is the one pose where the *document* is the scroller
+	assert.match(sheet, /body\[data-island="talebox"\] \{\s*overflow-y: auto;/, "home scrolls the page");
+});

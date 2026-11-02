@@ -111,7 +111,7 @@ export const SWELL = {
 	 *  the derivative buys **at a point of the curve** ([`tint_field`]). Never
 	 *  the whole edge: a sound leans the colour of the teeth that moved, it does
 	 *  not replace the tone they sit in (and warn/bad take none of it at all) */
-	hue: 0.6,
+	hue: 0.55,
 	/** how far round the palette's own wheel the ink sits from the tone it leans
 	 *  in — degrees. A rotation and not a colour, because a fixed ink hue is a
 	 *  neighbour of some door's own hue ([`ink_of`]) */
@@ -122,9 +122,11 @@ export const SWELL = {
 	/** how the level becomes depth: `linear`, `soft` (a square-root lift, so a
 	 *  quiet passage still moves) or `square` (only the loud peaks move) */
 	curve: "linear",
-	/** s to rise, and to fall — a meter's own manners */
-	attack: 0.5,
-	release: 0.5,
+	/** s to rise, and to fall — a meter's own manners. A quarter second each: the
+	 *  bend is the shape of what was *just* heard, so it leans on the last bucket
+	 *  rather than averaging the last second (owner's turn, 2026-11-02) */
+	attack: 0.25,
+	release: 0.25,
 	/** s to settle back to the resting straight rack when the sound stops */
 	settle: 2,
 };

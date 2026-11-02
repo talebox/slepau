@@ -358,3 +358,99 @@ test("the sheet covers the machine while it moves, too (SHELL-13)", () => {
 		"the raise itself stays"
 	);
 });
+
+test("a dive takes home's paper with it — the shell owns the pose", () => {
+	// The owner's report (2026-11-02): *the zoom in animation from home is not
+	// covering the .sheet sometimes*. Home's layers are inverted on purpose
+	// (`shell.scss`, `body[data-island="talebox"]`): the machine is the ground
+	// and the sheet is the paper that scrolls up over it — so at whatever
+	// offset the paper happens to be, its edge, its cards and its shadow sit in
+	// front of the part of the growing gear that has reached them. A dive is
+	// the one moment that is wrong, and a dive is the shell's event, so the
+	// shell owns the state: `data-dive` on <body>, the one element both roots
+	// agree on (`@stores/islands` writes `data-island` there for the same
+	// reason).
+	//
+	// The mutations that matter: drop the pose and the paper stays over the
+	// gear; set it on a *refused* dive and home's sheet blinks out for a trip
+	// that never happened; fail to clear it and a lost mount leaves a
+	// sheet-less home for good.
+	assert.match(shell, /let diving = false;/, "the shell holds the pose");
+	assert.match(
+		shell,
+		/document\.body\.toggleAttribute\("data-dive", diving\)/,
+		"…and writes it where the stylesheet can read it"
+	);
+	assert.equal(
+		(shell.match(/diving = true/g) ?? []).length,
+		1,
+		"one place starts a dive — a second would be a second dive"
+	);
+	const on_dive = shell.slice(
+		shell.indexOf("function on_dive_from_home"),
+		shell.indexOf("let diving")
+	);
+	assert.match(
+		on_dive,
+		/if \(machine\?\.dive_from\?\.\(e\.detail\)\) diving = true;/,
+		"only a dive that really started takes the paper"
+	);
+	assert.match(on_dive, /shell:cross/, "a refusal is still the ordinary crossing");
+	// The two ends. The arrival is the ordinary one; the landing is the one a
+	// lost mount has (the gear recedes even when the island never announced).
+	assert.match(shell, /\$: if \(!home\) diving = false;/, "arrival clears the pose");
+	assert.match(machine, /dispatch\("dived"\)/, "the machine announces the landing");
+	assert.match(
+		shell,
+		/on:dived=\{\(\) => \(diving = false\)\}/,
+		"…and the shell clears the pose on it"
+	);
+});
+
+test("the stylesheet answers the dive pose, on home only, and trades no layers", () => {
+	// `shell.scss`'s `body[data-island="talebox"][data-dive]` block: the sheet
+	// is withdrawn on the dive's own clock (`Machine`'s `dv.T`) so there is
+	// nothing left to be painted over the gear, at any sheet offset — the
+	// owner's *sometimes*, made impossible rather than less likely.
+	const sheet = code("./shell.scss");
+	const rule = sheet.match(/body\[data-island="talebox"\]\[data-dive\][^{]*\{([^}]*)\}/);
+	assert.ok(rule, "the dive pose has a rule");
+	assert.match(rule[0], /#island \.sheet/, "…and it is home's sheet it withdraws");
+	assert.match(rule[0], /opacity: 0;/, "the paper goes");
+	assert.match(
+		rule[0],
+		/transition: opacity var\(--dive-t\)/,
+		"…on the dive's own clock, not a timer of its own"
+	);
+	assert.match(sheet, /--dive-t: 0\.4s;/, "the clock is declared once");
+	assert.match(machine, /T: reduce\.matches \? 0 : 0\.4,/, "…and it is the dive's own 0.4s");
+	// Reduced motion: the dive is a cut there, so the paper cuts with it. A
+	// fade would be the only thing moving, and a paper dissolving out from
+	// under a still machine is a flash of the strips.
+	assert.match(
+		sheet,
+		/@media \(prefers-reduced-motion: reduce\) \{\s*body\[data-island="talebox"\]\[data-dive\] #island \.sheet \{\s*transition: none;/,
+		"reduced motion cuts, never fades"
+	);
+	// **No z-orders are traded**, and that is the point of the seam: the
+	// machine is still under home's paper at rest (`#chrome` static, the hero's
+	// raise pinned back to `auto`), and every dive selector is guarded by both
+	// the home pose and the dive pose, so no other island can inherit one.
+	for (const m of sheet.matchAll(/[^{}\n]*\[data-dive\][^{]*\{/g))
+		assert.match(m[0], /body\[data-island="talebox"\]\[data-dive\]/, `unguarded: ${m[0]}`);
+	const home = sheet.match(/body\[data-island="talebox"\] \{([\s\S]*?)\n\}/);
+	assert.ok(home, "home's pose is still declared as one block");
+	assert.match(home[1], /#chrome \{\s*position: static;/, "the chrome is still home's ground");
+	assert.match(home[1], /z-index: auto;/, "…with no z of its own to trap the machine in");
+	// …and the base, non-home layering is exactly what it was
+	assert.match(
+		sheet,
+		/#chrome \{\s*position: fixed;\s*inset: 0 0 auto 0;\s*z-index: 5;/,
+		"the non-home chrome layer is untouched"
+	);
+	assert.match(
+		sheet,
+		/#island \{\s*position: relative;\s*flex: 1;\s*min-height: 0;\s*contain: layout paint;/,
+		"…and so is the island's"
+	);
+});

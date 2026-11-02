@@ -57,6 +57,11 @@ body {
 	// component because two elements in two roots have to agree on it: this
 	// layer's height, and where the home island's strips begin.
 	--machine-h: min(72vh, 34rem);
+	// The dive's clock, and the only place CSS is told it: `Machine.svelte`
+	// grows the picked gear over `dv.T` (0.4s, and 0 under reduced motion), and
+	// home's paper leaves on the same clock (`body[data-dive]` below) so the
+	// two motions end together and neither outlives the other.
+	--dive-t: 0.4s;
 }
 
 // A phone is mostly machine at 72vh, and the strips would be reading through a
@@ -87,6 +92,13 @@ body {
 // already — because a `fixed` (or `sticky`) host is a stacking context, and one
 // that closed its children in would put the gears and the disc on the same side
 // of the sheet.
+//
+// **A dive is this pose's one exception, and it is a withdrawal, not a
+// re-order**: the paper leaves for the length of the trip (`body[data-dive]`,
+// the block after this one) so that the machine growing over home is not
+// covered by whatever the sheet had reached. The z-orders here do not move,
+// and the non-home rules are untouched — see that block for why trading them
+// is the wrong answer twice over.
 //
 // …and the island is transparent to the pointer, because the band above the
 // sheet is the machine's: a gear takes its own tap there (the `:is(a, button)`
@@ -134,6 +146,50 @@ body[data-island="talebox"] {
 	}
 }
 
+// **A dive takes the paper with it.** Home's layering above is the point of
+// home: the machine is the ground and the sheet is the paper that scrolls up
+// over it, so the paper is *in front* of the machine and is meant to be. A
+// dive (`Machine.svelte`'s `mode === "dive"`, entered from a gear on home) is
+// the one moment that rule is wrong: the machine is not the ground any more,
+// it is the thing taking the screen, and the one thing home puts in front of
+// it is the one thing whose position the dive does not control — the sheet is
+// wherever the member left it, and its strips, its cards and the shadow along
+// its top edge are between the eye and the part of the growing gear that has
+// reached them, until the disc is big enough to swallow them (the owner's
+// *not covering the .sheet sometimes*). So the shell withdraws the sheet for
+// exactly the trip — `body[data-dive]`, written by `Shell.svelte` when
+// `Machine.dive_from` accepts the gear and cleared when the gear lands
+// (`on:dived`) or the island arrives — and the paper fades out on the dive's
+// own clock (`--dive-t`) while the gear grows through where it was, leaving
+// the machine's own ground to be the thing the new island lands on.
+//
+// It is the *sheet* that leaves, not the layers that move, and that is
+// deliberate: raising `#chrome` over `#island` for the trip would put home's
+// other gears on top of the strips for the same 400ms — a gear pasted on the
+// cards is exactly what `&.above` above exists to prevent (SHELL-13) — and the
+// machine's dive layer is in front of the paper already (`.mach-layer`, z 3,
+// 11 raised; `Machine.svelte`). Withdrawing the paper is the one change that
+// makes the question moot in every engine and at every offset: home has
+// nothing left to put in front of the gear.
+body[data-island="talebox"][data-dive] #island .sheet {
+	opacity: 0;
+	// …and it takes no taps on the way out: the paper is on its way out from the
+	// moment the dive starts, and a strip under the finger must not be the thing
+	// that answers.
+	pointer-events: none;
+	transition: opacity var(--dive-t) ease-in-out;
+}
+
+// **A reduced-motion dive is a cut**, so the paper cuts with it: `dv.T` is 0
+// there and the gear is the screen in one frame, so a fade would be the only
+// thing moving — and a paper dissolving out from under a still machine is a
+// flash of the strips, which is the one thing that path may not do.
+@media (prefers-reduced-motion: reduce) {
+	body[data-island="talebox"][data-dive] #island .sheet {
+		transition: none;
+	}
+}
+
 // **A takeover doesn't move the layers — it moves the machine.** The notch
 // discipline is for an island's standing furniture (a breadcrumb, a toolbar, a
 // heading), which lays out around the machine because the machine is the room's
@@ -149,6 +205,15 @@ body[data-island="talebox"] {
 // it. The surface names a berth instead (`@comps/Takeover.svelte` → `berth$` →
 // `Machine.svelte`) and the gear goes and sits on that border, off everything,
 // still ticking. Nothing about the layers has to change, so nothing here does.
+//
+// **A dive may take the paper where a takeover may not take the z-orders**,
+// and the difference is who is making the news. A takeover replaces the room
+// and the machine is a bystander that must go on ticking in it, so it must not
+// be buried. A dive *is* the machine — home's ground becoming the new island's
+// wall — and what it needs is for the screen to be the gear, which is why it
+// withdraws home's sheet (`body[data-dive]` above) rather than being painted
+// under it. Still no z-orders are traded: the machine stays where home put it,
+// and only the paper that was in front of it leaves.
 
 
 // The island is the rest of the page, and it is a *box*: positioned, with a

@@ -29,7 +29,21 @@ launcher, the home hero and the transition are poses of it:
    a slot, and home is the machine.
 4. **Diving (transient).** The chosen gear grows to cover the screen — the
    cheap view swap — then recedes into the corner as the parked pose of the
-   *new* island.
+   *new* island. **On home the sheet is withdrawn for the trip**
+   (`body[data-dive]`, `shell.scss`): the paper is in front of the machine
+   there by design — it is the whole of home's layering — so it is the one
+   thing home puts between the eye and the gear, and the dive does not control
+   where it is: at whatever offset it happens to stand, its edge, its cards and
+   its shadow are what the part of the growing gear below them is behind, until
+   the disc is big enough to swallow them (the owner's *not covering the .sheet
+   sometimes*). The pose is the shell's (`Shell.svelte` sets it from
+   `Machine.dive_from`'s answer and clears it on the landing or the arrival),
+   and it takes **nothing but the paper**: no z-order moves, the machine stays
+   home's ground right up until it is the screen, and the non-home layering is
+   untouched. A takeover may not trade z-orders for the opposite reason — it
+   must not bury the machine it is reporting to (§ *and what a takeover does
+   instead*) — but a dive *is* the machine, so what it may take is the paper
+   that was in front of it.
 
 `Machine.svelte` is the one component and one DOM node for every pose —
 parked, opening, open, closing, dive, berthed — so a gear keeps its node

@@ -230,10 +230,41 @@ and anything else its family's glyph and hue (`apps/kurji/file_icons.js`). The
 name is demoted to an ellipsised whisper over the tile's foot, with the whole
 name in the tile's `title`; `lib/attach.js::chip_label` is that whisper and
 nothing else. **A tile is a door**: a tap opens the record in kurji's stage
-over the chat (`lib/gallery.js`), with the tray's own pictures as the walk. The
-strip's order **is** the attachment order a send carries, so a drag (pointer or
-touch) or ←/→ on a focused tile re-orders the tray itself and a draft stores
-that order like the rest of the tray. A *chat* was never a tray.
+over the chat (`lib/gallery.js`), with **the tray itself as the walk** — every
+record it holds, in tray order and whatever its kind (2026-11-04, the owner's
+second report: *if I click on images the viewer comes up but doesn't let me
+scroll through the rest of the audio attachments*). A sound is a stop like any
+other, drawn there as its ring; a document is its first page with the reader
+behind a button; a file with no viewer of its own is its card. A chip still
+going up has no record and is no stop. The strip's order **is** the attachment
+order a send carries, so a drag (pointer or touch) or ←/→ on a focused tile
+re-orders the tray itself and a draft stores that order like the rest of the
+tray. A *chat* was never a tray.
+
+**The tray is a strip of the things being sent, and it is handled as one**
+(2026-11-04, the owner's reference being WhatsApp's attachment preview: *lets
+take a bit of inspiration from whatsapp's design*). Three things were borrowed
+and two refused. Borrowed: **the order is on the tile** — a small number in the
+corner, the picker's numbered picks, read here as the send order a drag can
+change (while a tile is held, the numbers read the order the strip *would*
+have); **large round controls** with room around them — the ✕ and a sound's
+play are a `44px` box (`lib/attach.js::TRAY_HIT`) standing off the tile's
+corners with a smaller disc drawn inside, never a disc that is its own 1rem
+target; and **the one item being worked on owns the surface** — the held tile
+leaves the flow, grows and casts the row's only shadow, while everyone else
+closes around the gap. The tile grew with them (`6.5rem` floor, three across a
+390 px phone, six across the composer's desk column) because a stamp is not
+something a finger moves. Refused: the clip's full-screen single-preview and its
+editor toolbar — the composer is a footer, the conversation stays on screen,
+and a picture's own deep screen is kurji's stage, one tap from the tile.
+
+**A drag begins only after the hand has moved** (`TRAY_GRAB`, 8 px): below that
+a press is a tap, so the tile's door and a sound's play still work, and a
+finger's own wobble is not a re-order. The pointer is captured once the tile is
+up, and the tile's picture is `draggable="false"` — **Gecko drags an `<img>`
+natively**, and that drag was what silently ate every attempt to move a picture
+in Firefox (`dragstart`, then `pointercancel`, and no pointer stream left for
+the tray).
 
 **A draft outlives the chat it was typed in.** Leaving a conversation keeps the
 composer's words and the files that landed, under that conversation's own id in

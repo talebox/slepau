@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
 import {
 	ANIMATED,
@@ -17,6 +18,7 @@ import {
 import { FAMILIES } from "../kurji/file_icons.js"
 
 const file = (id, name) => ({ id, name, url: `/kurji/${id}` })
+const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
 const PIC = file("hobab_dabab_kizuz_bogab", "cat.png")
 const GIF = file("hobab_dabab_kizuz_bogag", "party gif.gif")
 const MOV = file("hobab_dabab_kizuz_bogaz", "clip.mov")
@@ -177,20 +179,91 @@ test("four tiles are a collage; the fifth is a +N", () => {
 // the pictures the `+N` hides (`lib/open_pictures.js`, the owner's ask,
 // 2026-10-09: *I should be able to scroll through all of them, even if they're
 // hidden behind a +6*).
+//
+// **And the album is the whole band, not its pictures** (the owner's report,
+// 2026-11-03: *if I click on images the viewer comes up but doesn't let me
+// scroll through the rest of the audio attachments*). The declaration takes the
+// band `band_of` split — `tiles` then `others` — so a sound's strip and a
+// record's card stand on the walk in the order the message reads them.
 test("a band declares its own album: the tiles' records, in order", () => {
-	assert.equal(album_ids([]), "")
-	assert.equal(album_ids([PIC, GIF, MOV]), `${PIC.id} ${GIF.id} ${MOV.id}`)
+	assert.equal(album_ids(), "")
+	assert.equal(album_ids({}), "")
+	assert.equal(
+		album_ids({ tiles: [PIC, GIF, MOV] }),
+		`${PIC.id} ${GIF.id} ${MOV.id}`
+	)
 
 	// Only records: a foreign hotlink and a chart the box rendered into
 	// `/tavla/charts/` are tiles no stage could open, so they are no part of the
 	// walk and none of the declaration either (`lib/media.js::record_id`).
 	assert.equal(
-		album_ids([PIC, { url: "https://example.com/cat.png" }, { url: "/tavla/charts/old.svg" }]),
+		album_ids({
+			tiles: [PIC, { url: "https://example.com/cat.png" }, { url: "/tavla/charts/old.svg" }],
+		}),
 		PIC.id
 	)
 	// A tile is drawn with a *version* of the bytes; the record is what the
 	// declaration names, exactly as the walk reads it off an `<img>`.
-	assert.equal(album_ids([{ url: `${PIC.url}?type=image/webp&max=500_2` }]), PIC.id)
+	assert.equal(album_ids({ tiles: [{ url: `${PIC.url}?type=image/webp&max=500_2` }] }), PIC.id)
+})
+
+test("a mixed message is one album: its pictures, then its rows", () => {
+	// Two pictures, two sounds and a pdf — in that order — through the band's own
+	// split, so what is declared is what the band draws (`band_of`).
+	const SONG2 = file("hobab_dabab_kizuz_bodak", "song two.m4a")
+	const KINDS = {
+		[PIC.id]: { type: "image/png", size: 1 },
+		[GIF.id]: { type: "image/gif", size: 2 },
+		[SONG.id]: { type: "audio/mpeg", size: 3 },
+		[SONG2.id]: { type: "audio/mpeg", size: 4 },
+		[PDF.id]: { type: "application/pdf", size: 5, pages: 1 },
+	}
+	const order = [PIC, SONG, GIF, SONG2, PDF]
+	const band = band_of(order, KINDS)
+	assert.deepEqual(band.tiles, [PIC, GIF], "the pictures make the collage")
+	assert.equal(band.others.length, 3, "the sounds and the pdf keep their rows")
+	assert.deepEqual(
+		album_ids(band).split(" "),
+		[PIC.id, GIF.id, SONG.id, SONG2.id, PDF.id],
+		"one walk: the collage's pictures, then the rows under it"
+	)
+
+	// A row that is no record (a card of a file the box does not serve) is no
+	// part of the walk either — the same rule, on the other half of the band.
+	assert.equal(album_ids({ others: [{ url: "https://example.com/x.zip" }] }), "")
+})
+
+// ── a strip's door, and the transport's own presses ─────────────────
+// The band hands the walk to its doors with the album it declared, so a press
+// on a sound opens the *message*, not a list of one — and the transport keeps
+// its presses (the play button and the wave are the player's, `@comps/SoundPill`).
+// Source pins: what a tap does is wired in the components, not in a pure helper.
+test("the band's doors open the message's album, and the transport opens nothing", () => {
+	const band = read("./MediaBand.svelte")
+	const pill = read("../../common/comps/SoundPill.svelte")
+
+	// The declaration is the whole band (`tiles` *and* `others`), not its tiles.
+	assert.match(band, /\$: album = album_ids\(band\)/)
+	assert.ok(!/album_ids\(band\.tiles\)/.test(band), "not the pictures alone")
+
+	// Every door opens `walk` — the album as the stage takes it — at the record
+	// the hand pressed. `[file.id]` is the one-item album this replaced.
+	assert.match(band, /open_stage\(walk, file\.id\)/, "the strip's door")
+	assert.ok(!/open_stage\(\[file\.id\]/.test(band), "never a list of one")
+
+	// The strip's door is the player's own `open`, not its play or its wave: the
+	// band binds `open`/`on:open` and nothing of the transport.
+	assert.match(band, /open="open the record"/)
+	assert.match(band, /on:open=\{\(\) => open_plain\(row\.file\)\}/)
+	assert.ok(!/on:toggle=\{[^}]*open_plain/.test(band), "a play press is not a door")
+	assert.ok(!/on:seek=\{[^}]*open_plain/.test(band), "nor is a scrub")
+
+	// …and the pill keeps them: one transparent `door` under the row, the play
+	// button dispatching `toggle` and the wave its own `seek`, so a control is a
+	// control wherever the pill stands (the launcher, a note, this chat).
+	assert.match(pill, /class="door"[\s\S]{0,200}dispatch\("open", \{ el: root \}\)/)
+	assert.match(pill, /on:click=\{\(\) => dispatch\("toggle"\)\}/)
+	assert.match(pill, /on:seek=\{\(e\) => dispatch\("seek", e\.detail\)\}/)
 })
 
 test("a card wears its family's icon and the facts the record answered", () => {

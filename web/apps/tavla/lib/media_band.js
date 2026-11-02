@@ -147,9 +147,15 @@ export function band_of(files = [], kinds = {}, sized = () => false) {
 export const COLLAGE_MAX = 4
 
 /**
- * **A band's own album**, as it declares it to the walk: the records behind
- * its tiles, in the message's own order — *every* picture the message sent,
- * not only the four the collage had room to draw.
+ * **A band's own album**, as it declares it to the walk: **every record the
+ * band draws, in the message's own order** — the pictures behind its tiles
+ * first (*every* picture the message sent, not only the four the collage had
+ * room to draw), then the rows it draws under them: an audio strip's record,
+ * and any card that is one. A message's media is one album whatever the kinds,
+ * so ←/→ walks from a picture onto a sound and back in the order the message
+ * reads (the owner's report, 2026-11-03: *when attaching images and audio
+ * together if I click on images the viewer comes up but doesn't let me scroll
+ * through the rest of the audio attachments*).
  *
  * This is what `MediaBand.svelte` writes on the container it renders
  * (`data-album`), and `lib/open_pictures.js` reads back at a tap: the collage
@@ -158,9 +164,13 @@ export const COLLAGE_MAX = 4
  * foreign hotlink — a tile no stage could open — is no part of the album
  * either. (The owner's ask, 2026-10-09: *I should be able to scroll through
  * all of them, even if they're hidden behind a +6*.)
+ *
+ * The split is [`band_of`]'s own (`tiles` then `others`), so the album is *the
+ * band* and not a second reading of the message: what the collage holds back
+ * still comes before what the rows draw.
  */
-export function album_ids(tiles = []) {
-	return tiles
+export function album_ids({ tiles = [], others = [] } = {}) {
+	return [...tiles, ...others]
 		.map((file) => record_id(file?.url))
 		.filter(Boolean)
 		.join(" ")

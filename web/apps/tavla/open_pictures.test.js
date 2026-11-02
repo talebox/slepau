@@ -150,6 +150,66 @@ test("the hidden six stand in place, before whatever the message draws after the
 	assert.equal(list[10], "kohuf_sohul_gazam_rasaz", "and her words' picture is drawn after them")
 })
 
+// ── one album, whatever the kinds ───────────────────────────────────
+// A band declares **every** record it draws (the owner's report, 2026-11-03:
+// *if I click on images the viewer comes up but doesn't let me scroll through
+// the rest of the audio attachments*): its collage's pictures first — hidden
+// ones included — and then its rows, the sounds and the cards. So a tap on a
+// picture walks onto the sounds of the same message and back.
+test("a picture and its message's sounds are one walk, in the order it reads", () => {
+	close_stage()
+	const pics = ["kohuf_sohul_gazam_rasat", "kohuf_sohul_gazam_rasap"]
+	const sounds = ["kohuf_sohul_gazam_rasas", "kohuf_sohul_gazam_rasan"]
+	const pdf = "kohuf_sohul_gazam_rasad"
+	const declared = [...pics, ...sounds, pdf]
+	// What the band draws: the collage's tiles, and the rows under them — a strip
+	// per sound, a card for the pdf. Only the declaration is read; the rows are
+	// DOM the walk must not count a second time.
+	const media = el("div", { class: "media", "data-album": declared.join(" ") }, [
+		...pics.map(picture),
+		el("div", { class: "audio" }, [el("div", { class: "pill" })]),
+		el("div", { class: "audio" }, [el("div", { class: "pill" })]),
+		el("a", { class: "card" }, [el("svg", { class: "icon" })]),
+	])
+	const root = el("article", {}, [media])
+
+	open_pictures(root)
+	assert.equal(tap(root, media.children[0]), true, "the tap is the stage's")
+	assert.deepEqual(get(stage$), { list: declared, id: pics[0] }, "one album of five")
+
+	// ←/→ walks from a picture onto the first sound and on to the second, then
+	// the card — the order the message reads, not the kinds' own order.
+	walk_stage(sounds[0])
+	assert.deepEqual(get(stage$), { list: declared, id: sounds[0] })
+	walk_stage(sounds[1])
+	walk_stage(pdf)
+	assert.equal(get(stage$).id, pdf, "and on to the pdf")
+	assert.deepEqual(get(stage$).list, declared, "the walk never shrinks to the row it stands on")
+
+	// A sound's strip and a card are **not** this action's: pressing one falls to
+	// the band's own doors (`MediaBand.svelte`), which open the same declaration.
+	assert.equal(tap(root, media.children[2]), false, "a strip is nobody's picture")
+	assert.equal(tap(root, media.children[4]), false, "nor is a card")
+})
+
+test("a mixed band stands whole, in place, before whatever the message draws after it", () => {
+	close_stage()
+	const pics = ["kohuf_sohul_gazam_rasat", "kohuf_sohul_gazam_rasap"]
+	const sound = "kohuf_sohul_gazam_rasas"
+	const media = el("div", { class: "media", "data-album": [...pics, sound].join(" ") }, [
+		picture(pics[0]),
+		picture(pics[1]),
+		el("div", { class: "audio" }, [el("div", { class: "pill" })]),
+	])
+	const inline = picture("kohuf_sohul_gazam_rasaz")
+	const root = el("article", {}, [media, inline])
+
+	open_pictures(root)
+	tap(root, inline)
+	assert.deepEqual(get(stage$).list, [...pics, sound, "kohuf_sohul_gazam_rasaz"])
+	assert.equal(get(stage$).id, "kohuf_sohul_gazam_rasaz", "her words' picture is last")
+})
+
 // ── the seams that must not move ────────────────────────────────────
 test("a message with no band is its inline pictures, exactly as before", () => {
 	close_stage()

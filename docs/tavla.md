@@ -320,29 +320,45 @@ from before this — or a box that refuses — falls back to the extension readi
 the tray's tiles carry (`lib/attach.js::tray_face`: the record's type first, the
 uploader's name only where both are silent), and nothing else changed.
 
-**The deep screen stays kurji's — and every picture in a message opens it.** A
-tap on any of them opens kurji's own lightbox over the chat (`Details.svelte`,
-dialed lazily through `apps/kurji/stage.js`), with **the message's own pictures,
-in the order it draws them**, as the walk list: ←/→ moves through the album you
-tapped in, the inspector and the download are the room's, and the chat stays
-behind the frame. The three places a message wears a picture are one behaviour,
-because the tap is the message's own (`lib/open_pictures.js`) and the album is
-read off the DOM when the hand lands — so a band that arrived a frame later, a
-block the letter reveal re-injected (`AssistantMessage.svelte`) and a ledger
-unfolded by a tap need no wiring of their own. `lib/media.js::record_id` is the
-rule for *which* pictures the walk holds: the records kurji serves, so a chart
-the box rendered (`/tavla/charts/…`) and a foreign hotlink are not in it. One
-store and one host (`lib/gallery.js`, `Gallery.svelte`, mounted once by
-`App.svelte`) is the one stage, however many places draw a picture: a tile of
-what was sent (`MediaBand.svelte`), a picture she wrote into her own words —
+**The deep screen stays kurji's — and a message's media is one album, whatever
+its kinds.** A tap on any picture in a message opens kurji's own lightbox over
+the chat (`Details.svelte`, dialed lazily through `apps/kurji/stage.js`), with
+**the message's own records, in the order it draws them**, as the walk list:
+←/→ moves through the album you tapped in, the inspector and the download are
+the room's, and the chat stays behind the frame. The three places a message
+wears a picture are one behaviour, because the tap is the message's own
+(`lib/open_pictures.js`) and the album is read off the DOM when the hand lands —
+so a band that arrived a frame later, a block the letter reveal re-injected
+(`AssistantMessage.svelte`) and a ledger unfolded by a tap need no wiring of
+their own. `lib/media.js::record_id` is the rule for *which* records the walk
+holds: the records kurji serves, so a chart the box rendered
+(`/tavla/charts/…`) and a foreign hotlink are not in it. One store and one host
+(`lib/gallery.js`, `Gallery.svelte`, mounted once by `App.svelte`) is the one
+stage, however many places draw a picture: a tile of what was sent
+(`MediaBand.svelte`), a picture she wrote into her own words —
 `![creepy duck](/kurji/kohuf_…)`, which is what `gen_image` tells her to do, and
-what she does — or a picture a call made, in the ledger (`Work.svelte`). **A
-referenced library video draws its first frame the same way**: `find_photos`
+what she does — or a picture a call made, in the ledger (`Work.svelte`).
+
+**A band's album is every record it draws, not only its pictures.** The band
+declares it on its container (`data-album`, `lib/media_band.js::album_ids`): the
+collage's pictures first — *all* of them, so the ones a `+N` hides are on the
+walk, standing where the band stands — and then the rows under them, a sound's
+strip and any card that is a record. So a message of two pictures, two sounds
+and a pdf is one album of five in the order it reads: → from a picture lands on
+the first sound in the viewer's **ring** pose, on again to the second, on to the
+pdf (its first page, with `Open document` handing it to the browser's own
+reader — `Media.svelte`), and back with ←. **A sound's strip is a door too**:
+pressing it anywhere the transport is not (the pill's `@comps/SoundPill` puts a
+transparent `door` under its controls) opens that same album at that record, and
+the play button and the wave keep their own presses — a transport is a
+transport. A card's link does the same. Both used to open a list of one, which
+is the bug the owner reported (2026-11-03: *if I click on images the viewer
+comes up but doesn't let me scroll through the rest of the audio attachments*).
+**A referenced library video draws its first frame the same way**: `find_photos`
 hands a video row the still kurji pre-warms (`?ss=1`, the embed's own poster
 route — a bare `/kurji/<id>` is the mp4 an `<img>` cannot draw), so her
 `![…](url)` draws a frame instead of the filename it drew before (the owner's
-report, 2026-10-07), and the tap opens the same player. A card
-stays a plain link to the record: a pdf's reader is the browser.
+report, 2026-10-07), and the tap opens the same player.
 
 **And no mark stands over a picture** (the owner's ruling, 2026-10-04: *each media
 item doesn't have the cursor change — and they still show the corner download

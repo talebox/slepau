@@ -11,6 +11,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import fs from "node:fs";
+import { strip_comments } from "../../lint_islands.js";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -25,9 +26,10 @@ test("the corner transport is gone, and the machine says a sound is playing anot
 	assert.match(machine, /<Serration\b/);
 });
 
-test("the pill is one component: the player's strip pose is it, and the launcher carries it", () => {
+test("the pill is one component: the player's strip pose is it, and both launchers carry it", () => {
 	const player = read("./Player.svelte");
-	const shell = read("../../apps/talebox/Shell.svelte");
+	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
+	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
 	const pill = read("./SoundPill.svelte");
 
 	// the strip pose does not draw its own capsule any more — it renders the pill
@@ -40,6 +42,18 @@ test("the pill is one component: the player's strip pose is it, and the launcher
 	assert.ok(card > -1, "the launcher still shows the identity card");
 	assert.ok(sound > card, "the pill comes after the identity card, so it hangs under it");
 
+	// …and home is the second mount of the same column (the owner, 2026-11-…:
+	// "it should be under you strip"). Identity first, the sound directly after
+	// it inside home's own `.strips` — so home's sheet and the launcher's corner
+	// say one order rather than two.
+	const strips = home.slice(home.indexOf('<div class="strips">'));
+	const home_card = strips.indexOf("<Identity />");
+	const home_sound = strips.indexOf("<SoundPill", home_card + 1);
+	assert.ok(home_card > -1, "home still opens with the identity strip");
+	assert.ok(home_sound > home_card, "home's pill stands under the identity strip");
+	const safety = strips.indexOf("<Safety");
+	assert.ok(home_sound < safety, "…and above the safety strip, not among the later ones");
+
 	// the three things the sketch asks for, and the door that is the pill itself
 	assert.match(pill, /pose="strip"/);
 	assert.match(pill, /data-play="clock"/);
@@ -47,6 +61,55 @@ test("the pill is one component: the player's strip pose is it, and the launcher
 	assert.match(pill, /class="door"/);
 	// one clock, one rule: the length while paused, the head while playing
 	assert.match(pill, /playing \|\| scrubbing\s*\?\s*mss\(position\)/);
+});
+
+test("home's pill is the store's held item, with the shell's props and its finish rule", () => {
+	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
+	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
+
+	// **Held, not playing** — the same word as the shell's: `$sound.src`, so a
+	// pause keeps the strip (and the position a control can resume from) and a
+	// `stop()` takes it away. A second rule here would be a second answer.
+	assert.match(home, /\$: held = !!\$sound\.src;/);
+	assert.match(home, /\{#if held\}[\s\S]*?<SoundPill\b/);
+
+	// **The exact mount the shell makes** — one component, so the caller only
+	// hands over state. Comparing the normalised tags keeps the two from
+	// drifting prop by prop: a new prop added to one pill would show here.
+	const mount = (src) =>
+		(src.match(/<SoundPill\b[\s\S]*?\/>/) ?? [""])[0]
+			.replace(/\s+/g, " ")
+			.trim();
+	assert.equal(mount(home), mount(shell), "home mounts the launcher's pill, prop for prop");
+	// **and no `open`**: the launcher's pill is a transport (the record it plays
+	// is not a place the launcher can go), and home has no record room either.
+	assert.doesNotMatch(mount(home), /\bopen=/, "home's pill is a transport, not a door");
+
+	// **The finish rule, copied on purpose.** A finished item is nobody's six
+	// seconds later; home draws the same pill, so it retires it the same way.
+	// `sound_stop()` is idempotent, so the shell's timer and this one can both
+	// fire on home without a second thought. Comparing the block, not its
+	// pieces: the day one of them is tuned, the other has to be tuned with it.
+	const retire = (src) =>
+		(src.match(/\$: finished =[\s\S]*?else clearTimeout\(retiring\);/) ?? [""])[0]
+			.replace(/\s+/g, " ")
+			.trim();
+	assert.equal(retire(home), retire(shell), "home copies the shell's finish/retire block");
+	assert.match(retire(home), /setTimeout\(\(\) => sound_stop\(\), 6000\)/);
+});
+
+test("the guest door draws no transport: a guest is never handed a sound", () => {
+	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
+	// Home's `door` path is served without the shell (`home.js`): there is no
+	// machine, no identity card and no one signed in — so the guest branch must
+	// draw `Gears` and nothing of the store's. The pill lives in the `{:else}`
+	// branch, and this is the assertion that keeps it there.
+	const open = home.indexOf("{#if door}");
+	const else_at = home.indexOf("{:else}", open);
+	assert.ok(open > -1 && else_at > open, "home still branches on `door`");
+	const guest = home.slice(open, else_at);
+	assert.match(guest, /<Gears\b/, "a guest still gets the machine");
+	assert.doesNotMatch(guest, /<SoundPill|\$sound|sound_toggle/, "a guest draws no transport");
 });
 
 test("the pill asks the record for its own name, and an id is not a name", () => {

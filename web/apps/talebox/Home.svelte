@@ -5,6 +5,10 @@
 	 *
 	 *   the machine        — hero-sized and alive. The launcher.
 	 *   you                — who you're signed in as, and the way out.
+	 *   the sound          — the family's one pill, under *you*, while an item is
+	 *                        held — playing or paused, the shell's rule. It is a
+	 *                        *strip* here, not chrome: the machine, the corner
+	 *                        and the serration still have no business on home.
 	 *   safety             — one line; for a super it's the door into vreji,
 	 *                        where the verdict table lives now.
 	 *   conflicts          — copies waiting for a human. Zero shows nothing.
@@ -27,7 +31,10 @@
 	 * The machine itself never moves — the page does, and only home's
 	 * (`shell.scss`). Home is the one island that doesn't wear the chrome,
 	 * because home *is* the machine and a chrome there would be a second slice
-	 * of a thing already on screen.
+	 * of a thing already on screen — that still holds. The sound's pill is the
+	 * one card that sounds like chrome and isn't: it is an island strip, in the
+	 * same column as Safety's and the family's, because a screen a sound is
+	 * still on has to draw its own transport (`SoundPill.svelte`).
 	 *
 	 * The guest door below (`door`) still mounts its own: that page is served
 	 * without the shell, so there is no machine to belong to.
@@ -70,8 +77,10 @@
 	import { share_origin } from "@utils/origin";
 	import Gears from "@comps/Gears.svelte";
 	import Identity from "@comps/Identity.svelte";
+	import SoundPill from "@comps/SoundPill.svelte";
 	import UserImg from "@comps/UserImg.svelte";
 	import Safety from "./Safety.svelte";
+	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
 
 	/** true on the guest door: the train snaps to the top and fades below */
 	export let door = false;
@@ -131,6 +140,41 @@
 		// one quiet line, no nagging, silent when nothing was ever published.
 		if (in_app) check_update().then((u) => (update = u && !u.current ? u : undefined));
 	});
+
+	/**
+	 * **The sound, once** — the store is the shell's (`@stores/sound`, one
+	 * detached element for the whole session), and home is where a crossing
+	 * lands with it still playing, so home draws the pill too. The owner
+	 * overruled the old "never on home" clause: it stands **under the identity
+	 * strip**, the launcher's order (who you are, then what is playing), and
+	 * only while an item is **held — playing or paused**: a pause is an
+	 * interruption, not a dismissal, and hiding it would strand the position.
+	 *
+	 * `open` is deliberately not handed over. In the launcher the pill is a
+	 * transport with nowhere to go — the record it plays is not a place the
+	 * launcher can be — and home is the same: there is no record room here to
+	 * grow into, so the pill is the transport and nothing else.
+	 */
+	$: held = !!$sound.src;
+	/**
+	 * **…and a finished item retires itself**, six seconds after the end — the
+	 * shell's own rule, copied here as a local (`Shell.svelte`'s block, and the
+	 * owner's ask was home's strip, not a shared timer). With both mounted on
+	 * home they each arm one, and `sound_stop()` is idempotent: the second fire
+	 * finds nothing held. If this ever wants one owner, the clean seam is a
+	 * `retire()` in `@stores/sound` — but that is a third file and a rule moved
+	 * out of the chrome that says it, so the copy stands until it is asked for.
+	 */
+	$: finished =
+		held &&
+		!$sound.playing &&
+		$sound.duration > 0 &&
+		$sound.position >= $sound.duration - 0.25;
+	let retiring;
+	$: if (finished) {
+		clearTimeout(retiring);
+		retiring = setTimeout(() => sound_stop(), 6000);
+	} else clearTimeout(retiring);
 
 	$: safety_down = safety === UNREACHABLE;
 	// Unreachable stays silent here (unlike safety): a chunk that isn't
@@ -215,6 +259,26 @@
 			     search field and the standalone doors mount in a drawer, so
 			     there is exactly one answer to "how do I get out". -->
 			<div class="strip"><Identity /></div>
+
+			<!-- The sound, directly under *you* — the same order and the same
+			     component as the launcher's corner, mounted here as an island
+			     strip because home is a screen the sound is still on while you
+			     stand here. No `open`: the pill is a transport, and home has no
+			     record room for it to grow into. -->
+			{#if held}
+				<div class="strip sound">
+					<SoundPill
+						src={$sound.src}
+						under={$sound.title}
+						playing={$sound.playing}
+						position={$sound.position}
+						length={$sound.duration}
+						refused={$sound.error}
+						on:toggle={() => sound_toggle()}
+						on:seek={(e) => sound_seek(e.detail, true)}
+					/>
+				</div>
+			{/if}
 
 			{#if safety_down}
 				<div class="strip"><Safety down /></div>
@@ -404,6 +468,14 @@
 		border: 1px solid var(--border);
 		border-radius: 8px;
 		padding: 0.7em 1em;
+	}
+	/* The sound is a capsule *in* a strip card, so the card gives back most of
+	   the padding the text strips want: the capsule is already its own shape,
+	   and the row's width is the column's — 44em on a desk, `100%` of the
+	   strips on a 390px phone — so the wave and the clock get the room that is
+	   left rather than a guessed one. */
+	.strip.sound {
+		padding: 0.45em;
 	}
 	/* one row, one question, one way out of it — `.line` not `a.line`,
 	   because a member's family strip is the same row with no door on it */

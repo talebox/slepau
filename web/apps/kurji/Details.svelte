@@ -310,7 +310,12 @@
 	}
 	const r3 = (n) => Math.round(n * 1000) / 1000
 	const set_zoom = (next) => {
-		if (next && !same(next, zoom)) zoom = next
+		if (!next || same(next, zoom)) return
+		// **The first frame that actually rescales** is the one that needs the
+		// held raster: a pan paints the same pixels at the same size, so a hold
+		// there would only cost the copy.
+		if (gesturing && next.scale !== zoom.scale) hold_raster()
+		zoom = next
 	}
 	$: zoom_style =
 		zoom.scale === 1 && zoom.x === 0 && zoom.y === 0
@@ -323,21 +328,32 @@
 	 *  **`ask_scale` is a high-water mark, not the live zoom — and that is the
 	 *  whole trick.** `sizes` is not a hint the browser can take or leave: a
 	 *  change to it re-selects the source, and re-selecting re-*decodes* the
-	 *  picture even when the bytes are cached. Driving it off `zoom.scale`
-	 *  directly meant a rewrite on every integer crossing, an ask that fell
-	 *  back to a smaller rung as you zoomed *out* (fetch + decode again for
-	 *  pixels already on screen), and a stall in the middle of a pinch. So:
-	 *  it only ever climbs, and only once the gesture has settled. Zooming out
-	 *  changes nothing at all; `IMAGE_LADDER`'s 4000 is the top of the climb. */
+	 *  picture even when the bytes are cached (measured on this record: a
+	 *  75 ms frame, on the main thread). Driving it off `zoom.scale` directly
+	 *  meant a rewrite on every integer crossing, an ask that fell back to a
+	 *  smaller rung as you zoomed *out* (fetch + decode again for pixels already
+	 *  on screen), and a stall in the middle of a pinch. So: it only ever
+	 *  climbs, it **never climbs while a gesture is live** (`gesturing` below),
+	 *  and the climb waits for the hand to let go. Zooming out changes nothing
+	 *  at all; `IMAGE_LADDER`'s 4000 is the top of the climb. */
 	let ask_scale = 1
 	let ask_timer
+	/** **A gesture is live** — fingers on the surface, or a wheel/gesture change
+	 *  less than `HOLD_MS` old. Two readers: the ladder's climb below, which
+	 *  must not re-select a source under a hand, and the raster hold (the block
+	 *  after the pointers). */
+	let gesturing = false
 	const ask = (scale) => {
+		if (gesturing) return
 		const want = Math.ceil(scale)
 		if (want <= ask_scale) return
 		clearTimeout(ask_timer)
 		ask_timer = setTimeout(() => (ask_scale = want), 250)
 	}
-	onDestroy(() => clearTimeout(ask_timer))
+	onDestroy(() => {
+		clearTimeout(ask_timer)
+		clearTimeout(hold_timer)
+	})
 	$: ask(zoom.scale)
 	// A new picture starts the climb again: the last one's high-water mark is
 	// its own, and carrying it over would ask the 4000 rung for a fresh, cold
@@ -368,6 +384,90 @@
 		pointers.clear()
 		drag = pinch = tap = undefined
 		pulled = swallow = false
+		end()
+	}
+
+	// ── the raster a gesture holds ──────────────────────────────────────────
+	// **Why the picture is a canvas while the hand is on it.** An `<img>` under
+	// a growing transform is re-rasterised by the engine at each new painted
+	// size, and Gecko does it *synchronously inside the paint*: measured on
+	// this record (3072×4080, the 2000 rung, a 940×814 stage), `Image Paint`
+	// held the main thread for 100–120 ms the moment the painted size crossed
+	// one of the engine's resample steps — the ×2 crossing is the owner's
+	// 1.9–2.2 band, and it is symmetric, because the step is a property of the
+	// painted size and not of the direction. A `will-change`/`translateZ(0)`
+	// layer of the picture's own changes nothing: the decode is demanded by the
+	// display list, not by the layer.
+	//
+	// A **canvas copy** is a texture: the same transform scales it for free.
+	// One `drawImage` at the rung's own pixel size is a copy (~8 ms on the 2000
+	// rung), not a resample — measured, the resample is what costs (drawing at
+	// the *painted* size is the same 100 ms the engine spends). So a gesture
+	// draws the canvas, the picture's own layer is hidden, and the engine's
+	// sharp pass runs once, when the hand lets go — the trade a map makes.
+	let held
+	let holding = false
+	/** A wheel burst has no `pointerup`: it ends this long after its last notch */
+	const HOLD_MS = 250
+	let hold_timer
+
+	/** The picture's `<img>`, or `undefined` when nothing is zoomable */
+	const raster = () => (can_zoom() ? surface?.querySelector("img") : undefined)
+
+	/** The candidate's own pixel width: its `w` descriptor (`srcset` spells
+	 *  relative URLs, `currentSrc` an absolute one), else the bitmap's own. */
+	const rung_px = (im) => {
+		const src = im.currentSrc
+		const hit = (im.getAttribute("srcset") || "")
+			.split(",")
+			.map((part) => part.trim().split(/\s+/))
+			.find(([url]) => url && new URL(url, location.href).href === src)
+		return Number((hit?.[1] ?? "").replace("w", "")) || im.naturalWidth
+	}
+
+	/** Copy the picture into the canvas at the rung's own pixels, and hide the
+	 *  `<img>` behind it. A hold that is already up is left alone: the picture
+	 *  cannot move under a gesture except by the transform. */
+	const hold_raster = () => {
+		const im = raster()
+		if (!im?.naturalWidth || holding || !held) return
+		const w = rung_px(im)
+		const h = Math.round(w * (im.naturalHeight / im.naturalWidth))
+		if (held.width !== w || held.height !== h) {
+			held.width = w
+			held.height = h
+		}
+		held.getContext("2d")?.drawImage(im, 0, 0, w, h)
+		im.style.visibility = "hidden"
+		holding = true
+	}
+
+	const drop_raster = () => {
+		clearTimeout(hold_timer)
+		if (!holding) return
+		holding = false
+		raster()?.style.removeProperty("visibility")
+		// The pixels belong to the gesture that asked for them: at rest the
+		// `<img>` is the picture again, and 16–50 MB is not worth keeping for
+		// a pinch nobody has started.
+		held.width = 1
+		held.height = 1
+	}
+
+	const begin = () => {
+		gesturing = true
+	}
+	const end = () => {
+		if (!gesturing) return
+		gesturing = false
+		drop_raster()
+		ask(zoom.scale)
+	}
+	/** A wheel's own end: no `pointerup` will come for a trackpad pinch */
+	const end_later = () => {
+		begin()
+		clearTimeout(hold_timer)
+		hold_timer = setTimeout(end, HOLD_MS)
 	}
 
 	function on_pointer_down(e) {
@@ -378,6 +478,7 @@
 		if (e.target.closest?.(CONTROL)) return
 		if (!can_zoom()) return
 		swallow = false
+		begin()
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
 		try {
 			surface.setPointerCapture(e.pointerId)
@@ -426,6 +527,7 @@
 		pointers.delete(id)
 		if (!pointers.size) {
 			drag = pinch = undefined
+			end()
 			return pulled
 		}
 		pinch = undefined
@@ -487,6 +589,7 @@
 	function on_wheel(e) {
 		if (!can_zoom()) return
 		e.preventDefault()
+		end_later()
 		set_zoom(wheel_view(zoom, box_of(), natural_of(), e))
 	}
 
@@ -521,6 +624,7 @@
 		let from
 		const start = (e) => {
 			if (!can_zoom()) return
+			begin()
 			from = { view: zoom, x: e.clientX, y: e.clientY }
 		}
 		const change = (e) => {
@@ -530,14 +634,17 @@
 			e.preventDefault()
 			set_zoom(zoom_at(from.view, box_of(), natural_of(), { x: e.clientX, y: e.clientY }, e.scale))
 		}
-		const end = () => (from = undefined)
+		const finish = () => {
+			from = undefined
+			end()
+		}
 		addEventListener("gesturestart", start)
 		addEventListener("gesturechange", change)
-		addEventListener("gestureend", end)
+		addEventListener("gestureend", finish)
 		return () => {
 			removeEventListener("gesturestart", start)
 			removeEventListener("gesturechange", change)
-			removeEventListener("gestureend", end)
+			removeEventListener("gestureend", finish)
 		}
 	})
 </script>
@@ -598,6 +705,10 @@
 						grid={kind === "unknown"}
 						on:land={on_land}
 					/>
+					<!-- The gesture's raster: the picture copied at the rung's own
+					     pixels, shown only while a hand is on it (see `hold_raster`). -->
+					<canvas class="held" class:shown={holding} bind:this={held} aria-hidden="true"
+					></canvas>
 				</div>
 			</div>
 			{#if can_walk}
@@ -721,6 +832,20 @@
 		inset: 0;
 		transform-origin: 50% 50%;
 		will-change: transform;
+	}
+	/* The gesture's held raster: the picture's own box and fit, so the two are
+	   one picture — the canvas is a copy of the `<img>`, not a second layout. */
+	.held {
+		display: none;
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+		pointer-events: none;
+	}
+	.held.shown {
+		display: block;
 	}
 
 	/* Under: the room scrolls, the stage sticks, the sheet after it rides

@@ -317,3 +317,50 @@ test("one arbiter: both gestures stand down on the same controls", () => {
 		)
 	}
 })
+
+// The two rules the stutter was made of (owner, 2026-11-02: "not JUST 1
+// point, it's an entire range … as if there was a hot loop there"). Both are
+// text facts about `Details.svelte`, like `CONTROL` above: an engine that
+// re-rasterises a scaled `<img>` mid-paint cannot be read here, but *when* we
+// let it, and *when* a rung is allowed to re-select, can.
+
+/** One named arrow's body, from its declaration to the next `\n\t}` */
+const arrow = (name) => {
+	const at = details.indexOf(`const ${name} = `)
+	assert.ok(at > 0, `${name} is declared`)
+	return details.slice(at, details.indexOf("\n\t}", at))
+}
+
+test("the ladder never climbs under a hand, and climbs when it lets go", () => {
+	const ask = arrow("ask")
+	assert.match(
+		ask,
+		/if \(gesturing\) return/,
+		"a `sizes` rewrite re-selects and re-decodes the picture; it must not happen mid-gesture"
+	)
+	const end = arrow("end")
+	assert.match(end, /gesturing = false/)
+	assert.match(
+		end,
+		/ask\(zoom\.scale\)/,
+		"the climb the gesture froze is asked again on the way out, or the picture never sharpens"
+	)
+	// Every road into a gesture that has no `pointerup` of its own is closed
+	// by a timer: a wheel burst, or Safari's `gestureend`.
+	assert.match(arrow("end_later"), /setTimeout\(end, HOLD_MS\)/)
+	assert.match(details, /addEventListener\("gestureend", finish\)/)
+})
+
+test("a gesture that rescales holds one raster of the picture", () => {
+	const set = arrow("set_zoom")
+	assert.match(
+		set,
+		/if \(gesturing && next\.scale !== zoom\.scale\) hold_raster\(\)/,
+		"only a scale change needs the hold: a pan paints the same pixels at the same size"
+	)
+	const hold = arrow("hold_raster")
+	assert.match(hold, /drawImage\(im, 0, 0, w, h\)/, "the picture copied once, at its rung's own pixels")
+	assert.match(hold, /im\.style\.visibility = "hidden"/, "the `<img>` stands down behind the copy")
+	assert.match(arrow("drop_raster"), /removeProperty\("visibility"\)/, "and comes back sharp on release")
+	assert.match(details, /class:shown=\{holding\}/, "the copy is only on screen while the hand is")
+})

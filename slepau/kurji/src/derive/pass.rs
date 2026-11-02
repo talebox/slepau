@@ -1583,8 +1583,16 @@ trait SpendKind {
 	) -> Asked<Self::Reply>;
 	/// The kind's own reading of a reply: parse it into a judgment, or say
 	/// why it wasn't one ([`look::parse_reply`], [`hear::parse_reply`]).
+	/// It sees the snapshot it asked from, because what a reply may *answer
+	/// with* depends on what was read: a track's read has no `text`
+	/// ([`look::no_readable_text`]).
 	/// An `Err` is refused by name like any other.
-	fn land(model: &str, reply: &Self::Reply, now: u64) -> Result<Judgment, String>;
+	fn land(
+		model: &str,
+		reply: &Self::Reply,
+		snapshot: &Self::Snapshot,
+		now: u64,
+	) -> Result<Judgment, String>;
 	/// **The artifact a landed judgment keeps.** The listen's is the
 	/// transcript, a version of its recording (`docs/lanli_plan.md` §3):
 	/// the row keeps the head, this writes the words beside it — canonical
@@ -1695,7 +1703,7 @@ async fn spend_pass<K: SpendKind>(
 			Asked::Reply(reply) => {
 				dial.answered();
 				steadied(&key);
-				match K::land(&model, &reply, now) {
+				match K::land(&model, &reply, &snapshot, now) {
 					Ok(judgment) => {
 						write_db(db).remember(key, judgment.clone());
 						K::keep(env, db, &b3, &judgment, &reply);
@@ -1752,7 +1760,9 @@ async fn spend_pass<K: SpendKind>(
 struct LookSpend;
 
 /// What a look's own request reads off a fact, snapshotted beside its key
-/// under one read guard: the kind, and the words the listen heard.
+/// under one read guard: the kind, and the words the listen heard — which
+/// for a track is also the read's input and so half of its key
+/// ([`look::key_of`]).
 #[derive(Default)]
 struct LookFact {
 	kind: String,
@@ -1802,7 +1812,7 @@ impl SpendKind for LookSpend {
 				heard: f.heard.clone(),
 			})
 			.unwrap_or_default();
-		(look::key_of(&looked.kind, b3), looked)
+		(look::key_of(&looked.kind, b3, &looked.heard), looked)
 	}
 
 	fn cooldown(reason: &str) -> Option<u64> {
@@ -1937,7 +1947,12 @@ impl SpendKind for LookSpend {
 		chat_asked(client, chat, &body, meter).await
 	}
 
-	fn land(model: &str, reply: &Value, now: u64) -> Result<Judgment, String> {
+	fn land(
+		model: &str,
+		reply: &Value,
+		looked: &LookFact,
+		now: u64,
+	) -> Result<Judgment, String> {
 		let tokens = reply["usage"]["total_tokens"].as_u64().unwrap_or(0);
 		// **A reply the cap stopped is not an answer, and it says so.** The
 		// body is cut mid-JSON, so `parse_reply` would fail with a sentence
@@ -1950,18 +1965,25 @@ impl SpendKind for LookSpend {
 				look::LOOK_MAX_TOKENS
 			));
 		}
-		let content = answer_text(reply);
-		content
+		let mut out = answer_text(reply)
 			.ok_or("the reply had no content".to_string())
-			.and_then(|c| look::parse_reply(&c))
-			.map(|out| look::judgment_of(model, &out, tokens, now))
+			.and_then(|c| look::parse_reply(&c))?;
+		if looked.kind == "audio" {
+			// The words of a song are what was *heard*, and the row carries
+			// them already: a read of sound answers with no `text`, however
+			// the model echoed what it was shown ([`look::no_readable_text`]).
+			look::no_readable_text(&mut out);
+		}
+		Ok(look::judgment_of(model, &out, tokens, now))
 	}
 }
 
 /// Show unseen content to the small model: kurji's JPEG thumb for
 /// anything with a picture, the head of the bytes for a text, the words
-/// the listen heard for sound — a caption and tags out, cached by
-/// content hash forever. The order is the
+/// the listen heard for sound — a caption and tags out. A picture and a
+/// text are cached by content hash for ever; a track's read is cached by
+/// the **words** it read ([`look::key_of`]), so a re-hear asks again and
+/// no caption outlives its transcript. The order is the
 /// candidates' (nudged, spoken about, the gallery, the biggest, the
 /// newest); a thumb the door won't give (415) stands as a refusal for a
 /// day, one that won't fit ([`look::THUMB_BYTES_MAX`]) forever; a thumb
@@ -2114,7 +2136,12 @@ impl SpendKind for HearSpend {
 		}
 	}
 
-	fn land(model: &str, heard: &hear::Heard, now: u64) -> Result<Judgment, String> {
+	fn land(
+		model: &str,
+		heard: &hear::Heard,
+		_snapshot: &(),
+		now: u64,
+	) -> Result<Judgment, String> {
 		Ok(hear::judgment_of(model, heard, now))
 	}
 
@@ -3506,6 +3533,11 @@ mod tests {
 		/// The `group:` line of every judgment asked, in the order asked —
 		/// the judge queue itself, observable.
 		asked: RwLock<Vec<String>>,
+		/// The whole user turn of every words-look — a text's head, a
+		/// track's transcript — in the order asked. `asked` above keeps one
+		/// line (a group id); this keeps the input, so a cell can say *which
+		/// words* a read was shown (the look's own question, observable).
+		reads: RwLock<Vec<String>>,
 		/// Statuses answered instead of a reply, one popped per call — how
 		/// a test poisons exactly the first N questions of a kind and then
 		/// watches what the queue behind them does.
@@ -3575,6 +3607,7 @@ mod tests {
 		if !looking && let Some(input) = body["messages"][1]["content"].as_str() {
 			let head = input.lines().next().unwrap_or_default().to_string();
 			up.asked.wlock().push(head);
+			up.reads.wlock().push(input.to_string());
 		}
 		if let Some(status) = poisoned(queue) {
 			return (
@@ -4960,7 +4993,7 @@ mod tests {
 			let db = db.rlock();
 			let b3 = *db.facts_iter().next().expect("one record").0;
 			(
-				look::key_of("text", &b3),
+				look::key_of("text", &b3, ""),
 				db.lease(&b3, env.blob_max).map(|l| l.why.clone()),
 			)
 		};
@@ -5571,7 +5604,7 @@ mod tests {
 		let looked = look::parse_reply(LOOKED).expect("the fixture parses");
 		for b3 in facts.keys() {
 			db.remember(
-				look::key_of("text", b3),
+				look::key_of("text", b3, ""),
 				look::judgment_of("fake-small", &looked, 42, 1000),
 			);
 			db.remember_lease(*b3, Lease {
@@ -5869,6 +5902,136 @@ mod tests {
 				.refused(),
 			Some(hear::NOTHING_HEARD)
 		);
+		std::fs::remove_dir_all(&dir).ok();
+	}
+
+	/// **A re-heard track is read again, with its new words.** The read of
+	/// sound is keyed by the transcript it read ([`look::key_of`]), so a
+	/// listen that lands different words — a hear contract's bump, or a
+	/// full recording widening the excerpt's ten minutes — makes the caption
+	/// the old words earned a miss rather than an answer. This is the cell
+	/// for the 2026-11-02 report: the right lyrics under "Heard as",
+	/// whisper.cpp's hallucination still under "Read as", because the
+	/// read's key had never held a word.
+	#[tokio::test]
+	async fn a_reheard_track_is_read_again_with_its_new_words() {
+		let up = Arc::new(Upstream::default());
+		let base = fake_box(up.clone()).await;
+		let source = fake_media(&up);
+		let dir = scratch("reheard");
+		let mut env = env_at(&base, &dir);
+		(env.upstream, env.hear) = (None, None); // the read alone
+		let track = b3("44");
+		let old = "I'm gonna go to the next step, let me help you tie the rope";
+		let new = "This is the real lyric, and its words are its own";
+		let mut db = DB::default();
+		db.replace_facts(BTreeMap::from([(
+			track,
+			fact("audio", "Mudvayne - Dig.flac", 1000),
+		)]));
+		// The excerpt's words, and the read they earned.
+		db.remember(
+			hear::input_hash(&track, false),
+			hear::judgment_of(
+				"fake-ears",
+				&hear::Heard {
+					text: old.into(),
+					cues: vec![],
+				},
+				1,
+			),
+		);
+		db.remember(
+			look::key_of("audio", &track, old),
+			look::judgment_of(
+				&env.small_model,
+				&look::Look {
+					caption: "the hallucination's caption".into(),
+					..Default::default()
+				},
+				1,
+				1,
+			),
+		);
+		assert!(
+			db.adopt_looks(),
+			"the derive fills the row's words and look"
+		);
+		assert_eq!(db.get(&track).unwrap().heard, old);
+		// **The words land first and the read follows on the next derive**
+		// — one `adopt_looks` fills `heard` from the listen's cache, and the
+		// look is refilled from a key that now has the words in it.
+		assert!(db.adopt_looks());
+		assert_eq!(
+			db.get(&track).unwrap().caption,
+			"the hallucination's caption"
+		);
+		let db = Arc::new(RwLock::new(db));
+		let client = reqwest::Client::new();
+
+		// Nothing to ask: the words haven't moved.
+		let (p, _) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
+		assert_eq!(p.look_calls, 0, "read already: {p:?}");
+		assert_eq!(up.chat_calls.load(Ordering::SeqCst), 0);
+
+		// The full listen lands where the excerpt stood: `heard_of` prefers
+		// the whole recording, so the row's words widen under the *same*
+		// hear contract — the exact case a version-only lever would miss.
+		{
+			let mut db = db.wlock();
+			db.remember(
+				hear::input_hash(&track, true),
+				hear::judgment_of(
+					"fake-ears",
+					&hear::Heard {
+						text: new.into(),
+						cues: vec![],
+					},
+					2,
+				),
+			);
+			assert!(
+				db.adopt_looks(),
+				"the next derive refreshes the row's words"
+			);
+			assert_eq!(db.get(&track).unwrap().heard, new);
+			assert_eq!(
+				db.get(&track).unwrap().caption,
+				"the hallucination's caption",
+				"and the old words' caption is still standing — the bug's own shape"
+			);
+		}
+
+		// The read is asked again, and asked with the new words.
+		*up.chat_reply.wlock() = r#"{"caption": "Mudvayne's Dig, off The End of All Things to Come", "tags": ["metal", "mudvayne"], "text": "This is the real lyric", "kind": "other"}"#.into();
+		let (p, _) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
+		assert_eq!((p.look_calls, p.look_hits), (1, 0), "{p:?}");
+		{
+			let reads = up.reads.rlock().clone();
+			assert_eq!(reads.len(), 1, "one read of sound, and it went as text");
+			assert!(
+				reads[0].contains(new),
+				"asked with the new words: {reads:?}"
+			);
+			assert!(
+				!reads[0].contains(old),
+				"and never with the old ones: {reads:?}"
+			);
+		}
+		{
+			let db = db.rlock();
+			let f = db.get(&track).unwrap();
+			assert_eq!(
+				f.caption,
+				"Mudvayne's Dig, off The End of All Things to Come"
+			);
+			assert_eq!(f.tags, ["metal", "mudvayne"]);
+			assert_eq!(f.seen_text, "", "a track has no readable text");
+		}
+
+		// And once read, the new answer stands: no third call.
+		let (p, _) = pass_once(&env, &*source, &client, &db, &Nudges::default()).await;
+		assert_eq!(p.look_calls, 0, "the new words are read once: {p:?}");
 		std::fs::remove_dir_all(&dir).ok();
 	}
 
@@ -6287,7 +6450,7 @@ mod tests {
 		{
 			let db = db.rlock();
 			assert_eq!(
-				db.judgment(&look::key_of("text", &gone[0]))
+				db.judgment(&look::key_of("text", &gone[0], ""))
 					.unwrap()
 					.refused(),
 				Some(NO_BYTES),
@@ -6975,7 +7138,7 @@ mod tests {
 		let mut db = DB::default();
 		let env = PassEnv::default();
 		let content = b3("aa");
-		let look_key = look::key_of("image", &content);
+		let look_key = look::key_of("image", &content, "");
 		db.remember(
 			look_key,
 			look::judgment_of(

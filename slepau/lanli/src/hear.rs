@@ -57,6 +57,13 @@ use crate::db::B3;
 /// while the thing that heard them is the thing that would hear them now, so v3
 /// re-asks every recording rather than leaving a hallucination standing under a
 /// door that would not have said it.
+///
+/// **And a bump here re-reads every track it re-heard.** A sound read's
+/// key carries the words it read (`crate::look::key_of`'s sound arm), so
+/// the caption, tags and "Read as" a record wears follow its transcript
+/// instead of outliving it — v3's real lyrics took the whisper-era
+/// caption with them, which is what v1 of the read's key could not do.
+/// A re-hear that answers the very same words re-reads nothing.
 pub const HEAR_VERSION: &str = "lanli-hear-v3";
 
 /// Seconds from the top the transcriber hears, automatically. Part of the

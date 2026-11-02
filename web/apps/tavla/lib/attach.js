@@ -216,12 +216,21 @@ export function move_to(files, key, at) {
  * boxes — the argument [`move_to`] takes.
  *
  * `boxes` are the other tiles' boxes in reading order (`{x, y, w, h}`, viewport
- * px), and `x`/`y` are the pointer. The scan is the one a wrapped grid needs:
- * a pointer above a row lands before it, a pointer inside a row lands before
- * the first tile whose middle it has not passed, and a pointer past every box
- * lands at the end. It is monotone — moving right or down never moves the
+ * px), and `x`/`y` are the pointer. The scan is a strip's: a pointer left of a
+ * tile's middle lands before it, and a pointer past every box lands at the
+ * end. The row test that a wrapped grid also needed (`y < b.y` lands before the
+ * row) survives on purpose and is now only *slack* — the tray is one row, and a
+ * hand that drifts off it vertically still gets the answer it was reaching for
+ * instead of nothing. It is monotone — moving right or down never moves the
  * answer left or up — which is what keeps a drag from shivering between two
  * slots under one finger.
+ *
+ * **`boxes` is read at the moment of the question, never at the press**
+ * (`FileChips.svelte::boxes`). A one-row tray scrolls under the hand — by its
+ * own edge ([`autoscroll_dx`]), by a sweep's momentum, or because the browser
+ * moved it — and a snapshot taken at `pointerdown` would place the gap where the
+ * row *was* (up to twenty tiles away by the end of a long drag, which is the
+ * whole of what the one-row scroller broke about the drag).
  */
 export function drop_slot(boxes, x, y) {
 	const list = boxes || []
@@ -277,6 +286,125 @@ export function tray_walk(files, file) {
 	const id = record_of(file)
 	if (!id) return []
 	return ids.includes(id) ? ids : [id]
+}
+
+/**
+ * **The one-row scroller's own numbers**, in CSS px — the drag and the scroll
+ * sharing a strip.
+ */
+
+/**
+ * **How long a finger must hold a tile still before it is picked up.** A
+ * one-row tray has one axis, and both of the things a thumb does on it are
+ * sideways: sweep to scroll twenty-one attachments, or carry one tile to
+ * another place. Nothing in a pointer's first 8 px tells those apart, so the
+ * strip takes the sweep (`FileChips.svelte::on_drag` pans the row itself, 1:1
+ * under the finger) and **the hold is what says "this one, not the row"** —
+ * the gesture every phone's own photo strip uses for the same reason. It is
+ * long enough not to fire on a tap (a tap on glass is 60–120 ms), short enough
+ * not to feel like a wait.
+ */
+export const TRAY_HOLD = 300
+
+/** **How near the row's edge the hand starts moving it**, in CSS px: inside this
+ *  band the strip scrolls itself, so a tile can be carried to a place that is
+ *  not on screen — which is the only way the twenty-first attachment is
+ *  reachable by a drag that began at the first. */
+export const TRAY_EDGE = 64
+
+/** **How fast the row runs at the very edge**: CSS px per frame at 60 fps (about
+ *  1200 px/s), ramped down to nothing at `TRAY_EDGE` so the row *yields* to the
+ *  hand rather than jumping — see [`autoscroll_dx`]. */
+export const TRAY_SCROLL = 20
+
+/** **The most a released sweep can hand the row**, in px/frame: a flick's speed
+ *  as the finger measured it, clamped so a fast one cannot throw the strip past
+ *  the place a person was aiming at. */
+export const TRAY_FLING_MAX = 42
+
+/** **When a fling has stopped**: below half a pixel a frame there is nothing left
+ *  to see, and a frame loop that runs for a fraction of a pixel is a loop that
+ *  never ends. */
+export const TRAY_FLING_MIN = 0.5
+
+/** **What a frame of a fling keeps**: an exponential decay, the same shape the
+ *  log's own ease uses (`lib/autoscroll.js`), so a throw reads as one gesture
+ *  rather than as a coast on rails. */
+export const TRAY_FLING_DECAY = 0.92
+
+/**
+ * **The row yielding at its edge** — how many px the strip scrolls this frame,
+ * signed for `scrollLeft` (positive runs toward the end). `x` is the hand, `left`
+ * and `right` the row's own edges, all in viewport px.
+ *
+ * Nothing in the middle of the row, and inside the band the speed ramps with the
+ * **square** of how deep the hand is: a px inside the band is a crawl, half way
+ * in is a quarter of `max`, and at (or past) the edge is all of it. That ramp is
+ * the whole difference between a row that yields and a row that lurches, and it
+ * makes the last stretch of a long strip — the part a hand cannot see — a place
+ * the hand still controls.
+ *
+ * Total: no row (`left`/`right` missing) answers 0, and a hand outside the row
+ * entirely is past one edge and gets that edge's full speed.
+ */
+export function autoscroll_dx({ x, left, right, edge = TRAY_EDGE, max = TRAY_SCROLL } = {}) {
+	if (!Number.isFinite(x) || !Number.isFinite(left) || !Number.isFinite(right)) return 0
+	// how far *inside* each band the hand is; 0 when it is outside it
+	const from_left = Math.max(0, edge - (x - left))
+	const from_right = Math.max(0, edge - (right - x))
+	if (from_left <= 0 && from_right <= 0) return 0
+	// a row narrower than two bands answers both: the deeper one wins, and a tie
+	// (the exact middle of a strip too short to scroll) answers the start.
+	const deeper = Math.max(from_left, from_right)
+	const step = max * Math.min(1, deeper / edge) ** 2
+	return from_right > from_left ? step : -step
+}
+
+/** **A sweep's hand-off to the row**: the finger's own px/frame, clamped to
+ *  [`TRAY_FLING_MAX`] and killed under [`TRAY_FLING_MIN`]. Total — a still finger
+ *  hands over nothing. */
+export const fling_of = (vx) =>
+	Math.abs(Number(vx) || 0) < TRAY_FLING_MIN
+		? 0
+		: Math.max(-TRAY_FLING_MAX, Math.min(TRAY_FLING_MAX, vx))
+
+/** **One frame of a fling**: the same throw, a little slower. */
+export const fling_next = (vx) => {
+	const next = (Number(vx) || 0) * TRAY_FLING_DECAY
+	return Math.abs(next) < TRAY_FLING_MIN ? 0 : next
+}
+
+/** **The breath of room a revealed tile keeps from the row's edge**, in CSS px:
+ *  a tile brought flush against the edge reads as cut off. */
+export const TRAY_PEEK = 12
+
+/**
+ * **The `scrollLeft` that shows a tile** — what a keyboard move is worth when the
+ * tile lands past the edge of the strip.
+ *
+ * `left`/`right` are the tile's, `view_left`/`view_right` the row's, all viewport
+ * px; the answer is the row's own scroll, moved the **least it can** and only
+ * when the tile is not wholly inside the row's own edge band (`margin`, see
+ * [`TRAY_PEEK`]). Already visible answers `scroll_left` unchanged, which is what
+ * keeps a keyboard re-order from scrolling a row that did not need it: ←/→ on a
+ * visible tile moves the tile and leaves the strip where the person put it.
+ * Clamped at 0 — there is no scroll above the start of a strip.
+ */
+export function reveal_scroll({
+	left,
+	right,
+	view_left,
+	view_right,
+	scroll_left = 0,
+	margin = TRAY_PEEK,
+} = {}) {
+	if (![left, right, view_left, view_right].every(Number.isFinite)) return scroll_left
+	const lo = view_left + margin
+	const hi = view_right - margin
+	if (left >= lo && right <= hi) return scroll_left
+	// a tile wider than the row (never, at a tile's size) is pinned by its start
+	if (left < lo) return Math.max(0, scroll_left - (lo - left))
+	return scroll_left + (right - hi)
 }
 
 /**

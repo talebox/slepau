@@ -222,7 +222,10 @@
 								<div class="pictures" use:inline_sizes={{ width: false }}>
 									{#each images_of(item.tool) as img}
 										<button type="button">
-											<img src={media_url(img.url)} alt="" />
+											<!-- A ledger's pictures are in the DOM whether or not the call
+											     that drew them was unfolded, so they are asked for like
+											     the band's: near the eye, and off the paint's thread. -->
+											<img src={media_url(img.url)} alt="" loading="lazy" decoding="async" />
 										</button>
 									{/each}
 								</div>

@@ -156,7 +156,10 @@ test("every message is tappable, and a call's pictures are not links", () => {
 	//
 	// The url is an element's ask, so it wears the media origin (`@utils/origin`)
 	// — the core's loopback HTTP rather than the scheme door's buffered whole.
-	assert.match(work, /<img src=\{media_url\(img\.url\)\} alt="" \/>/)
+	assert.match(
+		work,
+		/<img src=\{media_url\(img\.url\)\} alt="" loading="lazy" decoding="async" \/>/
+	)
 	assert.match(
 		scss,
 		/\.pictures \{[\s\S]*?button \{\n\t\t\tdisplay: block;\n\t\t\tpadding: 0;/,
@@ -212,4 +215,33 @@ test("every picture a message draws asks the loopback origin", () => {
 	assert.match(read("./FileChips.svelte"), /src=\{media_at\(shown\[of\(file\)\] \?\? src\)\}/)
 	// A picker's poster rung
 	assert.match(read("./MediaPicker.svelte"), /src=\{media_url\(poster_url\(item\)\)\}/)
+})
+
+/**
+ * **A message's pictures are fetched and decoded off the scroll's own frames.**
+ *
+ * A log draws a **window** of `PAGE` rows (`lib/messages.js::around`, fifty) and
+ * a page fill re-slices it (the next page centred on the seam's key), so a hard
+ * scroll mounts half a window of pictures in one frame. Eager, every one of
+ * them is fetched and decoded inside that frame — which on an engine that
+ * decodes an image on the main thread (Firefox's own) is the scroll stopping
+ * under them, while Chromium hands the same work off. That is the owner's
+ * report (2026-11-02: *on web firefox the jank is almost unusable … mostly hard
+ * scrolls through the touchpad, where I give it a lot of speed*) — and the two
+ * attributes are the whole fix: `lazy` asks only for what is near the eye,
+ * `async` lets the decode leave the frame. Nothing moves for a picture that
+ * lands a frame later: its box was reserved before its bytes
+ * (`lib/sizes.js::reserve_style`), exactly as the collage's tiles were already
+ * (`loading="lazy"`, the band's own older choice).
+ */
+test("every picture a message draws is fetched and decoded off the scroll's frames", () => {
+	const tags = [...band.matchAll(/<img\b[^>]*\/>/g)].map((m) => m[0])
+	assert.equal(tags.length, 3, "the band's three pictures: the one, a collage's top, its tiles")
+	for (const tag of tags) {
+		assert.match(tag, /loading="lazy"/)
+		assert.match(tag, /decoding="async"/)
+	}
+	// A call's pictures are in the DOM whether or not their ledger was unfolded:
+	// the same ask, and the same frame.
+	assert.match(work, /<img src=\{media_url\(img\.url\)\} alt="" loading="lazy" decoding="async" \/>/)
 })

@@ -182,13 +182,19 @@ function dress_picture(el, root) {
 	const next = ladder_src(was, w, h, globalThis.devicePixelRatio ?? 2)
 	if (next) el.setAttribute("src", media_url(next))
 	else if (was) el.setAttribute("src", media_url(was))
-	if (!next) return
-	// One rung, not a `srcset`: the twins' candidates are `w` descriptors on keys
-	// that are not this ladder, and a bare record cannot offer an honest `w` at
-	// all (no probe). `sizes` had nothing left to size.
-	el.removeAttribute("srcset")
-	el.removeAttribute("sizes")
+	if (next) {
+		// One rung, not a `srcset`: the twins' candidates are `w` descriptors on
+		// keys that are not this ladder, and a bare record cannot offer an honest
+		// `w` at all (no probe). `sizes` had nothing left to size.
+		el.removeAttribute("srcset")
+		el.removeAttribute("sizes")
+	}
+	// **Every picture this dresses, at the same cost as any other**: a note can
+	// be a long body of them, and an image's fetch and decode are work the
+	// scroll's own frames pay for. Near the eye only, and off the thread that
+	// paints — the two attributes are the whole of it.
 	el.setAttribute("loading", "lazy")
+	el.setAttribute("decoding", "async")
 }
 
 /** A sound's chrome: the house's player in the element's place, the element

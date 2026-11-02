@@ -248,11 +248,24 @@
 			{#if !collage.rest.length}
 				<!-- One picture is the message: its own aspect, fitted to the band. -->
 				<button class="tile one" aria-label={collage.top.file.name}>
+					<!-- **The bytes, off the scroll's own frames.** A log draws a
+					     window of `PAGE` rows and a page fill re-slices it, so a hard
+					     scroll mounts half a window of pictures in one frame: eager,
+					     every one of them is fetched and decoded in that frame, and on
+					     an engine that decodes on the main thread (Firefox) the scroll
+					     stalls under them while Chromium hands the same work off.
+					     `lazy` asks only for what is near the eye — the collage's own
+					     choice below — and `async` lets the decode leave the frame;
+					     the box is reserved already
+					     (`lib/sizes.js::reserve_style`), so a picture landing a frame
+					     later moves nothing. -->
 					<img
 						src={src_of(collage.top.file, true)}
 						alt=""
 						data-file={collage.top.file.id}
 						style={collage.top.reserve}
+						loading="lazy"
+						decoding="async"
 						on:load={landed(collage.top.file)}
 						on:error={no_picture}
 					/>
@@ -267,6 +280,7 @@
 							data-file={collage.top.file.id}
 							style={collage.top.width}
 							loading="lazy"
+							decoding="async"
 							on:load={landed(collage.top.file)}
 							on:error={no_picture}
 						/>
@@ -280,6 +294,7 @@
 								data-file={tile.file.id}
 								style={tile.width}
 								loading="lazy"
+								decoding="async"
 								on:load={landed(tile.file)}
 								on:error={no_picture}
 							/>

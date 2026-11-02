@@ -134,3 +134,12 @@ test("the picture this action writes is an element's ask, so it wears the media 
 	assert.match(source, /if \(next\) el\.setAttribute\("src", media_url\(next\)\)/)
 	assert.match(source, /else if \(was\) el\.setAttribute\("src", media_url\(was\)\)/)
 })
+
+test("a note's picture is asked for near the eye, and decoded off the thread that paints", () => {
+	// The DOM half is the sweep (above), so the cell reads what it writes — on
+	// both roads a picture comes by. A note can be a long body of pictures, and a
+	// decode is work the scroll's own frames pay for.
+	const source = readFileSync(new URL("./media_html.js", import.meta.url), "utf8")
+	assert.match(source, /el\.setAttribute\("loading", "lazy"\)/)
+	assert.match(source, /el\.setAttribute\("decoding", "async"\)/)
+})

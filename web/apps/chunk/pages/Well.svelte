@@ -19,6 +19,8 @@
 	import { setContext } from "svelte";
 	import { passed_since_pretty } from "@utils/utils";
 	import { Link } from "routing";
+	import { in_app, pending$ } from "@stores/bridge";
+	import Offline from "@comps/Offline.svelte";
 
 	// VVVVV This is Common to Views VVVVV
 	export let id = "";
@@ -33,6 +35,15 @@
 	// and a `null` seed would switch it off. `{#if nodes}` is the guard that
 	// keeps the empty well's ghost off the screen either way.
 	$: view$ = db.subscribeTo(CHUNK.view_well(id || null));
+
+	/** **The well has no mirror of its own.** The walk fetches `views/notes`
+	 *  (`core::resync_walk`), never `views/well/{id}`, so with no box this view
+	 *  arrives only if the page once read it online — and a device that never
+	 *  did draws an empty page, which reads as *you have no notes*. One
+	 *  sentence instead, and only for the state the machine has already
+	 *  declared: a well that answered, however stale, is last-known, not a
+	 *  sentence (`docs/offline.md`). */
+	$: offline = in_app && $pending$?.state === "offline";
 
 	$: {
 		if ($view$) {
@@ -258,6 +269,8 @@
 				</button>
 			</div>
 		{/if}
+	{:else if offline}
+		<Offline />
 	{/if}
 </div>
 

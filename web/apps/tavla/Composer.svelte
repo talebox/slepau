@@ -40,6 +40,7 @@
 		composer_wait,
 		current_id,
 		people$,
+		reorder_attachments,
 		restore_attachments,
 		send,
 		stop,
@@ -417,7 +418,20 @@
 			<span>{hello}</span>
 		</div>
 	{/if}
-	<FileChips files={$attachments} editable on_remove={unattach} />
+	<!-- **The tray, above the words** (`FileChips.svelte`): the tiles *are* the
+	     media — a thumbnail, a video's poster, a sound's wave, a file's family
+	     glyph — and the name is the small line over each tile's foot. The strip
+	     owns the composer's width from its left edge (the old chips were
+	     right-aligned pills spending the row on filenames), `editable` because
+	     this is the tray a file can be taken back off, and `on_move` because the
+	     order it draws is the order the send carries — a drag or ←/→ writes the
+	     new order into the same store a draft is saved from. -->
+	<FileChips
+		files={$attachments}
+		editable
+		on_remove={unattach}
+		on_move={reorder_attachments}
+	/>
 	{#if chip}
 		<!-- **The reply chip** — the reference above the input (`lib/reply.js`):
 		     the author's mark, the author's name and one line of the message being

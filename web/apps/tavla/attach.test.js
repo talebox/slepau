@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
 import { compile } from "svelte/compiler"
 
-import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip } from "./lib/attach.js"
+import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip, tray_face, doc_face, move_to, drop_slot, tray_motion } from "./lib/attach.js"
+import { draft_of, read as read_draft } from "./lib/draft.js"
 import { GUARD, read_clipboard } from "../../common/clipboard.js"
 
 /** The real `bytes_to_pretty` — the label's 1024-based half — comes off
@@ -349,7 +350,7 @@ test("a chip whose thumbnail fails drops the picture", async () => {
 	const { js } = compile(src, { generate: "dom", filename: "FileChips.svelte" })
 	assert.match(
 		js.code,
-		/dirty & \/\*[^*]*\bbroken\b[^*]*\*\//,
+		/dirty(?:\[\d+\])? & \/\*[^*]*\bbroken\b[^*]*\*\//,
 		"the picture goes when `broken` changes"
 	)
 })
@@ -363,9 +364,9 @@ test("the chip's waiting state is read in the template, never behind a helper", 
 	// spinner" for ever (the defect the `@utils/derives` ask exists to cure).
 	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
 	const { js } = compile(src, { generate: "dom", filename: "FileChips.svelte" })
-	assert.match(js.code, /dirty & \/\*[^*]*\basking\b[^*]*\*\//, "the picture's block sees the ask")
-	assert.match(js.code, /dirty & \/\*[^*]*\bwaiting\b[^*]*\*\//, "the spinner sees the wait")
-	assert.match(js.code, /dirty & \/\*[^*]*\bshown\b[^*]*\*\//, "the src sees the bytes the ask brought")
+	assert.match(js.code, /dirty(?:\[\d+\])? & \/\*[^*]*\basking\b[^*]*\*\//, "the picture's block sees the ask")
+	assert.match(js.code, /dirty(?:\[\d+\])? & \/\*[^*]*\bwaiting\b[^*]*\*\//, "the spinner sees the wait")
+	assert.match(js.code, /dirty(?:\[\d+\])? & \/\*[^*]*\bshown\b[^*]*\*\//, "the src sees the bytes the ask brought")
 })
 
 // ── a library record becomes an attachment (the media picker's door) ──
@@ -502,18 +503,21 @@ test("landing a file carries the record's own facts onto the chip", async () => 
 	assert.equal(chip_label(ready, bytes_to_pretty), "Voice note · 0:12")
 })
 
-test("the chip wears that label, and its raw name is the title", () => {
-	// The template is the pin: the label is `chip_label` (a function of the
-	// chip, so Svelte re-runs it when the chip's own fields change), the raw
-	// name is the `title` — where a person's own file name is still read whole
-	// — and the ✕ is the chip's own end, drawn whether or not a link is.
+test("a tile whispers that label, and its raw name is the title", () => {
+	// The template is the pin: the whisper is `chip_label` (a function of the
+	// file, so Svelte re-runs it when the file's own fields change), laid over
+	// the *media* — a thumbnail, a poster, a waveform, a family's glyph — and
+	// the raw name is the `title`, where a person's own file name is still read
+	// whole. The name is never a text node of its own: a tile spends its width
+	// on the media (the owner's report, this file's header).
 	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
 	assert.equal(
 		(src.match(/\{chip_label\(file, bytes_to_pretty\)\}/g) ?? []).length,
-		2,
-		"both roads (linked and plain) wear the label"
+		1,
+		"one whisper per tile"
 	)
-	assert.ok(!/\{file\.name\}/.test(src), "the raw name is never the chip's text")
+	assert.match(src, /<span class="name">\{chip_label/, "and it is the tile's small line")
+	assert.ok(!/>\s*\{file\.name\}\s*</.test(src), "the raw name is never a text node")
 	assert.match(src, /title=\{file\.error \|\| file\.name\}/, "the raw name is the title")
 })
 
@@ -666,4 +670,216 @@ test("a pasted record is taken back off like any chip", async () => {
 	const [chip] = get(tray.files$)
 	tray.remove(chip.key)
 	assert.deepEqual(get(tray.files$), [], "a paste is the person's to take back")
+})
+
+// ── the tray is the media, not the names ─────────────────────────────
+//
+// The owner's report of the old chip row (2026-11-03): *there's a LOT of
+// wasted space to the left AND literally the names are taking up MORE space
+// than the media itself, the media isn't speaking*. A tile is the file's
+// *face* — a thumbnail, a poster, a waveform, a family's glyph — and the word
+// is a whisper (`chip_label`, above). These cells are that rule, and the
+// source pins are what a template can be held to.
+
+test("a tile's face is the record's kind, and the name only where nothing said", () => {
+	// The record's own answer first (the landing patches `meta.type` on), the
+	// picked file's `image` hint beside it, the uploader's extension last.
+	assert.equal(tray_face({ type: "image/png" }), "image")
+	assert.equal(tray_face({ type: "image/gif" }), "image")
+	assert.equal(tray_face({ image: true, type: "" }), "image", "the picker's own hint")
+	assert.equal(tray_face({ name: "IMG_8689.JPG" }), "image", "a view carries no mime")
+	assert.equal(tray_face({ type: "video/mp4" }), "video")
+	assert.equal(tray_face({ name: "clip.mov" }), "video")
+	assert.equal(tray_face({ type: "audio/wav" }), "audio")
+	assert.equal(tray_face({ name: "Mudvayne - Dig.flac" }), "audio", "the family reads the extension")
+	assert.equal(tray_face({ name: "the lake.pdf", type: "application/pdf" }), "doc")
+	assert.equal(tray_face({ name: "archive.zip", type: "application/zip" }), "doc")
+	assert.equal(tray_face({}), "doc", "nothing to go on is the plain file")
+	// A `doc` face is the family's hue and glyph (`apps/kurji/file_icons.js`),
+	// never a generic square — and a family that has no hue draws muted.
+	assert.deepEqual(doc_face({ name: "archive.zip" }), {
+		family: "archive",
+		hue: 85,
+		glyph: ["M12 10.2v1.4", "M12 13.1v1.4", "M12 16v1.4"],
+	})
+	assert.equal(doc_face({ name: "the lake.pdf", type: "application/pdf" }).family, "file", "a pdf has no family of its own")
+	assert.equal(doc_face({ name: "notes.txt" }).hue, 145)
+	assert.equal(doc_face({ name: "voice.flac" }).hue, 265, "a sound's family is the audio one")
+	assert.equal(doc_face({ name: "mystery" }).hue, undefined, "the plain family has no hue")
+})
+
+test("a re-order moves one file and nothing else", () => {
+	const list = [
+		{ key: 1, id: "a", name: "a.png" },
+		{ key: 2, id: "b", name: "b.wav" },
+		{ key: 3, id: "c", name: "c.pdf" },
+		{ key: 4, id: "d", name: "d.txt" },
+	]
+	const order = (l) => l.map((f) => f.key)
+	// `at` is the position among the *other* files — what a drop position is.
+	assert.deepEqual(order(move_to(list, 2, 0)), [2, 1, 3, 4], "to the front")
+	assert.deepEqual(order(move_to(list, 2, 3)), [1, 3, 4, 2], "to the end")
+	assert.deepEqual(order(move_to(list, 2, 1)), [1, 2, 3, 4], "one place is no place")
+	assert.deepEqual(order(move_to(list, 1, 2)), [2, 3, 1, 4], "right past two neighbours")
+	// The chips themselves ride through untouched: keys and record ids are the
+	// attachment's identity (`take` sends the ids, the keys are the tray's).
+	const moved = move_to(list, 3, 0)
+	assert.deepEqual(moved[0], { key: 3, id: "c", name: "c.pdf" })
+	assert.deepEqual(new Set(moved.map((f) => f.key)), new Set([1, 2, 3, 4]), "no duplicates")
+	assert.deepEqual(order(list), [1, 2, 3, 4], "the list handed in is not the list written to")
+	// Out of range clamps, and a key that is not there changes nothing.
+	assert.deepEqual(order(move_to(list, 1, -5)), [1, 2, 3, 4])
+	assert.deepEqual(order(move_to(list, 1, 99)), [2, 3, 4, 1])
+	assert.deepEqual(order(move_to(list, 99, 0)), [1, 2, 3, 4])
+	assert.deepEqual(order(move_to([], 1, 0)), [])
+	assert.deepEqual(order(move_to(null, 1, 0)), [])
+})
+
+test("a drop lands where the hand put it, row by row", () => {
+	// Four tiles, two rows of two, 100px square at x 0/120, y 0/120: the strip
+	// a wrap draws. `boxes` are the *other* tiles, in reading order.
+	const boxes = [
+		{ x: 0, y: 0, w: 100, h: 100 },
+		{ x: 120, y: 0, w: 100, h: 100 },
+		{ x: 0, y: 120, w: 100, h: 100 },
+		{ x: 120, y: 120, w: 100, h: 100 },
+	]
+	assert.equal(drop_slot(boxes, 10, 10), 0, "before the first")
+	assert.equal(drop_slot(boxes, 40, 50), 0, "left of a tile's middle")
+	assert.equal(drop_slot(boxes, 60, 50), 1, "past its middle")
+	assert.equal(drop_slot(boxes, 180, 50), 2, "past the row's last")
+	assert.equal(drop_slot(boxes, 40, 150), 2, "the second row's first tile")
+	assert.equal(drop_slot(boxes, 300, 160), 4, "past every box lands at the end")
+	assert.equal(drop_slot(boxes, 0, 110), 2, "between the rows belongs to the row below")
+	assert.equal(drop_slot([], 5, 5), 0)
+	assert.equal(drop_slot(null, 5, 5), 0)
+	// Monotone: a hand moving right never moves the answer left.
+	let was = -1
+	for (let x = -40; x <= 360; x += 7) {
+		const at = drop_slot(boxes, x, 50)
+		assert.ok(at >= was, `no shiver at x=${x} (${was} → ${at})`)
+		was = at
+	}
+})
+
+test("reduced motion gets the still tray, not a slower one", () => {
+	assert.deepEqual(tray_motion(false), { enter: 180, exit: 140, lift: true })
+	assert.deepEqual(tray_motion(true), { enter: 0, exit: 0, lift: false }, "no flight, no lift")
+	// The component reads the setting before its first paint (a tile must not
+	// fly in for that audience even on the first mount) and keeps it live; the
+	// transforms themselves are inside a `no-preference` query in the sheet.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /matchMedia\?\.\("\(prefers-reduced-motion: reduce\)"\)/, "the setting is read")
+	assert.match(src, /tray_motion\(reduced\)/, "and the durations come from the one rule")
+	assert.match(src, /in:fly=\{\{[^}]*duration: motion\.enter/, "the entrance is that duration")
+	assert.match(src, /out:fly=\{\{[^}]*duration: motion\.exit/, "so is the exit")
+	const css = readFileSync(new URL("./index.scss", import.meta.url), "utf8")
+	const tray = css.slice(css.indexOf("\n.files {"), css.indexOf("\n// ── **A message's band**"))
+	assert.match(tray, /@media \(prefers-reduced-motion: no-preference\)/, "motion is opt-in in CSS")
+	assert.match(tray, /@media \(prefers-reduced-motion: reduce\)/, "and stilled for the audience")
+	assert.match(tray, /\.file,[\s\S]{0,40}\.face\s*\{\s*transition: none;/, "no transition at all")
+})
+
+test("a tile's face is drawn from the media: thumb, poster, wave, family", () => {
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /import \{ peaks_of \} from "@stores\/peaks"/, "the sound's numbers")
+	assert.match(src, /import Waveform from "@comps\/Waveform\.svelte"/, "the sound's drawing")
+	assert.match(src, /face === "audio"[\s\S]{0,600}<Waveform/, "a sound is its wave")
+	assert.match(src, /thumb_url\(url_of\(file\)\)/, "a picture is its thumbnail")
+	assert.match(src, /poster_at\(id\)/, "a video is its `ss=1` poster (@utils/media)")
+	assert.match(src, /<span class="play" aria-hidden="true" \/>/, "a video wears the band's play mark")
+	assert.match(src, /\{#each OUTLINE as d\}/, "a document wears the family outline")
+	assert.match(src, /\{#each doc\.glyph as d\}/, "…and the family's glyph")
+	assert.match(src, /doc_face\(file\)/, "the family's hue and mark, never a generic square")
+	assert.match(src, /class="wave" inert/, "the wave is a face, not a second slider in a button")
+})
+
+test("a tile is a door into the chat's own stage, and a sound plays in place", () => {
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /import \{ load_stage, open_stage \} from "\.\/lib\/gallery\.js"/, "the one stage")
+	assert.match(src, /open_stage\(list, id\)/, "a tap opens the record")
+	assert.match(src, /tray_face\(file\) === "audio" \|\| !can\(\)/, "a sound opens plainly")
+	assert.match(src, /mark\(el\)/, "a picture grows into the stage (`@utils/expand`)")
+	assert.match(src, /walk_of/, "the tray's own pictures are the walk")
+	assert.match(src, /<audio[\s\S]{0,200}src=\{url_of\(file\)\}/, "a sound is audible from the tray")
+	assert.match(src, /document\.querySelectorAll\("\.files audio"\)/, "one sound at a time")
+	assert.match(src, /class="go"/, "the play disc")
+})
+
+test("a drag re-orders the tray itself, and the store is written back", async () => {
+	// The template computes the drop with the pure rule, calls `on_move` with
+	// the raw key, and the store's own `move` re-spells the list (`move_to`) —
+	// the list a send takes is the list the tiles draw.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /drop_slot\(armed\.boxes, e\.clientX, e\.clientY\)/, "the drop scan")
+	assert.match(src, /on_move\?\.\(was\.raw, was\.to\)/, "a drop writes the order back")
+	assert.match(src, /e\.key === "ArrowLeft"/, "and a keyboard moves left")
+	assert.match(src, /e\.key === "ArrowRight"/, "…and right")
+	assert.match(src, /class="ghost"/, "the gap that says where it lands")
+	assert.match(src, /pointerdown=\{\(e\) => on_down\(e, file\)\}/, "pointer and touch are the same road")
+
+	const door = batch_door()
+	const tray = create_tray(door.upload)
+	const going = tray.add([file("a.png", "image/png"), file("b.wav", "audio/wav"), file("c.pdf", "application/pdf")])
+	door.calls[0].forEach((g) => g.land({ id: `id_${g.drop.file.name}`, name: g.drop.file.name }))
+	await going
+	const [a, b, c] = get(tray.files$)
+	tray.move(c.key, 0)
+	const order = (list) => list.map((f) => f.name)
+	assert.deepEqual(order(get(tray.files$)), ["c.pdf", "a.png", "b.wav"], "the tray is re-spelled")
+	assert.deepEqual(
+		order(tray.take()),
+		["c.pdf", "a.png", "b.wav"],
+		"and the send carries that order — this is the attachment order",
+	)
+	assert.deepEqual(get(tray.files$), [], "the taken files are gone")
+
+	// The store's door is the one the composer hands the tray (`on_move`).
+	const store = readFileSync(new URL("./store/tray.js", import.meta.url), "utf8")
+	assert.match(store, /export function reorder_attachments\(key, at\) \{\s*tray\.move\(key, at\)/, "one door")
+	const exports = readFileSync(new URL("./store.js", import.meta.url), "utf8")
+	assert.match(exports, /\treorder_attachments,/, "the composer reaches it like every other verb")
+	const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "utf8")
+	assert.match(composer, /on_move=\{reorder_attachments\}/, "the tray is handed the door")
+})
+
+test("the new order survives a chat switch and a reload", () => {
+	// What the composer saves a draft from is the tray's list (`draft_of`), in
+	// the tray's order — and the draft comes back in that order (`create_tray`'s
+	// `adopt` appends what it is handed). So a drag is kept like the rest.
+	const list = [
+		{ key: 3, id: "c", name: "c.pdf", type: "application/pdf", state: "ready", url: "/kurji/c" },
+		{ key: 1, id: "a", name: "a.png", type: "image/png", state: "ready", url: "/kurji/a" },
+		{ key: 2, id: "b", name: "b.wav", type: "audio/wav", state: "ready", url: "/kurji/b" },
+	]
+	const saved = draft_of({ text: "", files: list })
+	assert.deepEqual(saved.chips.map((c) => c.id), ["c", "a", "b"], "the saved order is the tray's")
+	// A stored draft read back (the `localStorage` round trip is JSON)…
+	const back = read_draft(JSON.stringify(saved))
+	assert.deepEqual(back.chips.map((c) => c.id), ["c", "a", "b"], "…keeps it")
+	// …and the tray adopts it in that order, under fresh keys.
+	const tray = create_tray(() => Promise.resolve([]))
+	const adopted = tray.adopt(back.chips)
+	assert.deepEqual(adopted.map((c) => c.id), ["c", "a", "b"], "adopt is the same order")
+	assert.deepEqual(get(tray.files$).map((c) => c.id), ["c", "a", "b"])
+	// A not-yet-landed file is not kept (the tray's old rule, unchanged).
+	assert.deepEqual(
+		draft_of({ files: [{ key: 9, name: "x", state: "sending" }] }).chips,
+		[],
+		"nothing without a record",
+	)
+})
+
+test("both wearers still mount the one tray", () => {
+	// The composer's tray (the media, removable, re-orderable) and the edit box
+	// (the same tiles, no ✕, no drag: a message's order was sent) are one
+	// component with one prop between them — never a forked second one.
+	const composer = readFileSync(new URL("./Composer.svelte", import.meta.url), "utf8")
+	assert.match(composer, /<FileChips[\s\S]{0,200}files=\{\$attachments\}[\s\S]{0,200}editable/, "the tray")
+	const message = readFileSync(new URL("./UserMessage.svelte", import.meta.url), "utf8")
+	assert.match(message, /<FileChips files=\{msg\.attachments\} \/>/, "the edit box's files")
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /export let editable = false/, "one prop, both poses")
+	assert.match(src, /\{#if editable\}\s*<button\s+class="drop"/, "the ✕ is the editable pose's own")
+	assert.match(src, /if \(!editable \|\| e\.button !== 0/, "and so is the drag")
 })

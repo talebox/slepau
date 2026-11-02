@@ -205,8 +205,16 @@ export def "build web" [--all] {
 		let dist_built = (ls -af web/dist | get modified | sort | last)
 		let have_store = ("web/dist/zarci" | path exists)
 		if (($dist_built | into datetime) >= ($newest_src | into datetime)) and ($want_store == $have_store) {
-			print "web/dist is up to date."
-			return
+			# "Up to date" is a claim about sources, and the heal is in *this*
+			# file: a dist built by an older heal is untouched by every source
+			# mtime and still 404s (the emoji index). Cheap as the
+			# gate is, it is what tells the two apart — a dist it refuses is
+			# rebuilt rather than served to a release.
+			if (^python3 scripts/gates/dist_refs.py . | complete).exit_code == 0 {
+				print "web/dist is up to date."
+				return
+			}
+			print "web/dist is newer than its sources but not servable — rebuilding it."
 		}
 	}
 	rm -rf web/dist web/.prod_build
@@ -240,6 +248,12 @@ export def "build web" [--all] {
 	cd ../..
 	rm -rf web/.prod_build
 	heal_web_dist
+	# The heal above is advisory by nature — it skips what it cannot copy — and
+	# the deployed 404 that cost the emoji picker shipped under a heal message
+	# nobody read. This is the same question asked as a gate: every hashed
+	# reference a target's js/html names must exist in that same folder, or the
+	# build is not a bundle anyone can serve.
+	^python3 scripts/gates/dist_refs.py .
 	# chunk's build script watches this file as the proxy for "the bundle may
 	# have appeared" — a `rerun-if-changed` on `web/dist/...` itself would be
 	# always-dirty until the bundle exists, which costs every dev checkout a
@@ -256,6 +270,31 @@ export def "build web" [--all] {
 # Hashed names are content-addressed, so copying the emitted one in is
 # byte-exact — and looped to a fixpoint, because the copy can carry hashed
 # references of its own.
+#
+# **A reference is any hashed asset, not just a script or a stylesheet.** A
+# `url:` import (`import db_url from "url:./emoji_index2.db"`,
+# `web/common/comps/emoji_db/index.js`) is emitted as a hashed asset and is
+# deduped across targets exactly like a chunk — and the emoji index is the
+# one this lane learned the hard way: the deployed shell's
+# `island.b04b1e4a.js` asked for `emoji_index2.<hash>.db` beside itself, no
+# such file was ever copied there, and the picker died on sql.js reading an
+# empty body ("read past end"). So the name is *parsed out of the bundle*,
+# never constructed, and matched on the suffixes Parcel emits for an asset:
+# what this dist references today (js, css, png, svg, db, gif) plus the ones
+# a `url:` import obviously produces (wasm, the fonts, webmanifest, media).
+# The `<stem>[._]<8 hex>` spelling is both: this host's Parcel writes
+# `emoji_index2.ba6c2796.db`, the deployed build wrote
+# `emoji_index2_ba6c2796.db`, and a lane that knew only one separator would
+# miss exactly the release it is meant to heal. The extensions go
+# longest-first and the match must end on a non-word character: `json` is
+# never read as `js`, and `x.<hash>.pngx` is not a name at all rather than a
+# copy attempt on a file that does not exist.
+#
+# A name no target holds is prose in a JS string as often as it is a parcel
+# bug — it cannot be copied from anywhere — so it stays reported and skipped.
+# `scripts/gates/dist_refs.py` is the lane that counts those and refuses a
+# dist where any hashed reference would 404; `build web` runs it below, so
+# the report above is a hint and the gate is the refusal.
 def heal_web_dist [] {
 	mut passes = 0
 	loop {
@@ -265,9 +304,11 @@ def heal_web_dist [] {
 				glob $"($dir)/*.{js,html}"
 				| each {|f|
 					open --raw $f
-					# A stem may carry dots (`mermaid.core.<hash>.js`); a name cut
-					# at the last one is a bundle no target holds — falsely.
-					| parse --regex '(?<name>[\w-]+(?:\.[\w-]+)*\.[0-9a-f]{8}\.(?:js|css))'
+					# A stem may carry dots (`mermaid.core.<hash>.js`) and the
+					# hash may be joined by `.` or `_`; the extensions go
+					# longest-first and the match ends on a boundary, so `json` is
+					# never read as `js`.
+					| parse --regex '(?<name>[\w-]+(?:\.[\w-]+)*[._][0-9a-f]{8}\.(?:webmanifest|woff2|woff|jpeg|json|jpe?g|html|wasm|webm|webp|avif|png|gif|svg|ico|css|ttf|otf|eot|mp3|mp4|vtt|pdf|js|db))(?<end>[^A-Za-z0-9]|$)'
 					| get name
 				}
 				| flatten | uniq

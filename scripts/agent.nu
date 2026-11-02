@@ -391,6 +391,20 @@ export def "agent atlas check" [] {
 # `Notices.kt`'s `lyre`) rides the same lane: every path the web draws must be
 # in the phone's, and the same stroke width. Prints `marks_draw OK (4 glyphs +
 # the lyre)`.
+#
+# The dist lane (`scripts/gates/dist_refs.py`): every hashed name a target's
+# js or html asks for must sit in that same folder, because the loader
+# resolves it beside itself and the node serves `web/dist` as it is. Parcel
+# dedups a shared bundle into one target only and `heal_web_dist` copies it
+# into the rest — a fixpoint over a regex, so it sees only the suffixes it
+# was taught. The deployed release shipped `emoji_index2.<hash>.db` in
+# `emojis/` only, the `shell/` island 404'd on it, and the picker died on an
+# empty body: one advisory heal line nobody read. This counts them and
+# refuses, naming the file, the name and the folder that holds it. It skips
+# in a tree with no `web/dist` (one line saying so), so a checkout between
+# builds is not red — and `build web` runs it right after the heal, so a
+# broken bundle cannot leave the build green. Prints
+# `dist_refs OK (N hashed references, each in its own target)`.
 export def "agent guards" [] {
 	ok_when "guards OK" { python3 scripts/gates/guard_scan.py . }
 	ok_when "conflict markers OK" { python3 scripts/gates/conflict_scan.py . }
@@ -398,4 +412,5 @@ export def "agent guards" [] {
 	ok_when "scripts parse OK" { python3 scripts/gates/nu_parse.py . }
 	ok_when "versions agree" { python3 scripts/gates/version_scan.py . }
 	ok_when "marks draw OK" { python3 scripts/gates/marks_draw.py . }
+	ok_when "dist refs OK" { python3 scripts/gates/dist_refs.py . }
 }

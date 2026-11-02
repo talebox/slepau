@@ -16,6 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
 	PAGE,
 	accepts,
@@ -24,7 +25,10 @@ import {
 	first_ask,
 	land,
 	next_ask,
+	refused_line,
+	select_landed,
 	toggle,
+	unseen_line,
 } from "./picker.js";
 
 /** One page as the door answers it: the ask echoed, the rows under it. */
@@ -113,4 +117,132 @@ test("the door's refusal wins, a search that reached nothing says so", () => {
 		empty_line("lake", "At most 200 characters of search per ask."),
 		"At most 200 characters of search per ask.",
 	);
+});
+
+// ── an upload is the listing's news ─────────────────────────────────────────
+
+test("a batch's records are selected out of the page that carries them", () => {
+	// The page the fresh ask landed is the box's own answer, in the box's own
+	// order (newest first). The batch's records in it are the taps the person
+	// would have made — after whatever they had already chosen.
+	const D = row("ddd");
+	const page_after = [D, A, B];
+	assert.deepEqual(select_landed([], page_after, [D.id]), [D]);
+	assert.deepEqual(select_landed([C], page_after, [A.id, D.id]), [C, D, A]);
+	// A record the page did not carry — a view whose question leaves it out, a
+	// search that does not match — is **not** selected: Insert may only carry
+	// what the person can see.
+	assert.deepEqual(select_landed([], page_after, ["zzz"]), []);
+	// A record already chosen (the same bytes, deduplicated by the box, or a
+	// second tap on a tile) is not chosen twice.
+	assert.deepEqual(select_landed([A], page_after, [A.id]), [A]);
+	assert.deepEqual(select_landed([], page_after, [A.id, A.id]), [A]);
+});
+
+test("a landed record the listing does not carry says why", () => {
+	assert.equal(unseen_line([A.id], [A, B], ""), "", "it is right there");
+	assert.equal(unseen_line([], [A], ""), "", "nothing landed, nothing to say");
+	// Two records, one page: the view's own question kept one out.
+	assert.equal(unseen_line([A.id, "zzz"], [A], ""), "1 uploaded isn't in this view.");
+	assert.equal(
+		unseen_line(["zzz", "yyy"], [A], ""),
+		"2 uploaded aren't in this view.",
+	);
+	// …and while a search is up, the field's words are the reason.
+	assert.equal(unseen_line(["zzz"], [A], "lake"), "1 uploaded don't match “lake”.");
+});
+
+test("a refused file is said by name and by the door's own reason", () => {
+	assert.equal(refused_line([]), "", "the card already says every file landed");
+	assert.equal(
+		refused_line([{ name: "big.mov", why: "413 Payload Too Large" }]),
+		"“big.mov” didn't land — 413 Payload Too Large",
+	);
+	assert.equal(
+		refused_line([{ name: "a.zip", why: "Network error" }, { name: "b.zip" }]),
+		"2 files didn't land — Network error",
+	);
+	assert.equal(
+		refused_line([{ why: "Network error" }]),
+		"“A file” didn't land — Network error",
+		"a drop the browser would not name still says something",
+	);
+	// **An HTML refusal is one plain line.** nginx's 413 says its sentence in
+	// the page's own `<title>`; a grid full of markup is a debug dump, not a
+	// person's sentence.
+	assert.equal(
+		refused_line([
+			{
+				name: "huge.bin",
+				why:
+					'413 <html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n' +
+					'<body>\r\n<center><h1>413 Request Entity Too Large</h1></center>\r\n</body>\r\n</html>\r\n',
+			},
+		]),
+		"“huge.bin” didn't land — 413 Request Entity Too Large",
+	);
+	// …and a sentence with no title is its first line, tags stripped.
+	assert.equal(
+		refused_line([{ name: "x", why: "502 Bad Gateway\nproxy says no" }]),
+		"“x” didn't land — 502 Bad Gateway",
+	);
+});
+
+// ── the two surfaces ask the same door (their source, read as text) ────────
+//
+// The rules above are pure and tested as rules; **who calls them and with
+// what** is the components' half, and these files reach for Svelte, a socket
+// and the DOM, so plain `node --test` reads them instead of importing them
+// (`apps/kurji/listing_door.test.js`'s shape). The bug these pin: the picker's
+// Upload opened the composer's own file input, whose files became attachments
+// on the draft at once — the library never heard of them, the listing never
+// changed, and the person had nothing to pick.
+
+const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const TAVLA_PICKER = source("../../apps/tavla/MediaPicker.svelte");
+const TAVLA_COMPOSER = source("../../apps/tavla/Composer.svelte");
+const CHUNK_PICKER = source("../../apps/chunk/comps/MediaPicker.svelte");
+const CHUNK_EDIT = source("../../apps/chunk/pages/Edit.svelte");
+
+test("tavla's picker uploads through the one batch door, never to the draft", () => {
+	assert.match(TAVLA_PICKER, /import media from "@stores\/media"/);
+	assert.match(TAVLA_PICKER, /media\.post_many\(files/, "one batch, one card");
+	assert.match(TAVLA_PICKER, /uploaded_ids\(records\)/, "the records that landed");
+	assert.match(TAVLA_PICKER, /if \(pending\.length\) ask\(true\)/, "the ping's own re-ask");
+	// …and that re-ask is the subscription's own question — the first page of
+	// the field's words, no cursor — so the order stays the box's.
+	assert.match(TAVLA_PICKER, /reset \? first_ask\(query\) : next_ask\(items, done, query\)/);
+	assert.match(TAVLA_PICKER, /selected = select_landed\(selected, items, pending\)/);
+	assert.match(TAVLA_PICKER, /refused_line\(failed\)/, "a refused file is not swallowed");
+	// The old road is gone whole: no prop handed in for the composer to open
+	// its input, and no attachment call anywhere in the picker.
+	assert.doesNotMatch(TAVLA_PICKER, /on_pick_files/);
+	assert.doesNotMatch(TAVLA_PICKER, /attach_records\(/);
+});
+
+test("tavla's composer keeps the attach door and hands nothing to the picker", () => {
+	assert.doesNotMatch(TAVLA_COMPOSER, /on_pick_files/, "the draft-attach prop is gone");
+	assert.doesNotMatch(TAVLA_COMPOSER, /<input type="file"/, "the composer has no file input");
+	// The draft's own door is still the paste/drop one, and Insert is still the
+	// only way a picked record becomes an attachment.
+	assert.match(TAVLA_COMPOSER, /attach\(list\)/);
+	assert.match(TAVLA_COMPOSER, /if \(records\?\.length\) attach_records\(records\)/);
+});
+
+test("chunk's picker behaves the same way: upload, land, pick", () => {
+	assert.match(CHUNK_PICKER, /import media from "@stores\/media"/);
+	assert.match(CHUNK_PICKER, /media\.post_many\(files/);
+	assert.match(CHUNK_PICKER, /uploaded_ids\(records\)/);
+	assert.match(CHUNK_PICKER, /if \(pending\.length\) ask\(true\)/);
+	assert.match(CHUNK_PICKER, /reset \? first_ask\(query\) : next_ask\(items, done, query\)/);
+	assert.match(CHUNK_PICKER, /selected = select_landed\(selected, items, pending\)/);
+	assert.match(CHUNK_PICKER, /refused_line\(failed\)/);
+	// The editor no longer owns the picker's upload, and no upload anywhere
+	// types a record into the note before the person inserts it.
+	assert.doesNotMatch(CHUNK_PICKER, /on_upload/);
+	assert.doesNotMatch(CHUNK_PICKER, /add_media_from_files\(|editor_typeout\(/);
+	assert.doesNotMatch(CHUNK_EDIT, /on_upload=/);
+	// Insert is still the one road from a tile into the note.
+	assert.match(CHUNK_PICKER, /on:click=\{\(\) => on_insert\?\.\(selected\)\}/);
+	assert.match(CHUNK_EDIT, /add_media_from_selected\(items\)/);
 });

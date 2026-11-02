@@ -28,6 +28,21 @@
 	 * Nothing is filtered here: the door greps the names itself
 	 * (`picker.js`'s head says which rule that is, and what is owed).
 	 *
+	 * **The Upload button is the library's door, not the note's** (owner,
+	 * 2026-11-08: *shouldn't they show up in the picker first THEN allow me to
+	 * pick them?*). It used to hand its files to the editor, which posted them
+	 * and typed them straight into the note — so a batch uploaded from inside
+	 * the picker never appeared as tiles and was already inserted before the
+	 * person could pick anything. Now the picker posts the batch itself through
+	 * the one road (`@stores/media::post_many` — one batch, one card, one
+	 * `X-Batch`), asks the listing again (what the stream's own ping would do,
+	 * so the order stays the box's), and selects the records that landed. The
+	 * note is touched only by Insert, exactly as a picked tile always has been.
+	 * That also means a record uploaded here is inserted **as the record**, the
+	 * same rule a library pick gets: the words of a text file are not inlined
+	 * (`comps/insert.js` needs the `File` for that, and only a drop or a paste
+	 * into the editor has it).
+	 *
 	 * **A tile is the library's own record drawer**, asked the cell's own box:
 	 * `Media.svelte` in `grid` mode — the room field's own idiom — draws the
 	 * pre-warmed poster, a video's play mark, an audio waveform, a document's
@@ -49,6 +64,8 @@
 	import Media from "../../kurji/Media.svelte";
 	import Loading from "@comps/Loading.svelte";
 	import { poster_q_box } from "@utils/media";
+	import media from "@stores/media";
+	import { uploaded_ids } from "@utils/uploads";
 	import { debounce, debounce_clear } from "@utils/timeout";
 	import {
 		accepts,
@@ -57,15 +74,15 @@
 		first_ask,
 		land,
 		next_ask,
+		refused_line,
+		select_landed,
 		toggle,
+		unseen_line,
 	} from "@comps/picker.js";
 
 	/** The chosen records, whole and in the order they were tapped — what the
 	 *  editor inserts (`Edit.svelte::add_media_from_selected`). */
 	export let on_insert;
-	/** Files for the one upload door (`@stores/media`'s `post_many`), which
-	 *  the editor owns: one drop is one batch is one card. */
-	export let on_upload;
 	export let on_close;
 	/** **The editor's own X is standing in this sheet's top-right corner** — a
 	 *  finger, on the editor's takeover door (`Edit.svelte`'s `editor_close`).
@@ -107,6 +124,15 @@
 	/** The field's words, as typed, and the selection */
 	let query = "";
 	let selected = [];
+	/** The batch's own records (**ids only**: a page hands equal records, not
+	 *  the same objects) while the fresh page that will carry them is out.
+	 *  `take` turns them into a selection the moment that page lands. */
+	let pending = [];
+	/** The last batch's refusals, `{name, why}` — the picker says which file
+	 *  the card only counted (`refused_line`). */
+	let failed = [];
+	/** What the batch's page said when it did not carry all of it. */
+	let unseen = "";
 
 	let unsub;
 	/** The person's own saved questions, the home view first (`pin_home`, the
@@ -145,6 +171,11 @@
 		asking = false;
 		said = "";
 		query = "";
+		// The listing is a new question; the batch's own news is not. A batch
+		// still waiting for its page keeps waiting (its records are chosen out of
+		// whatever page answers), and a refusal stays true wherever the person
+		// browses — only the note about *this* listing goes.
+		unseen = "";
 		if (!keep) selected = [];
 		unsub = db
 			.subscribeTo(`views/${asked}/paged`, {
@@ -168,6 +199,14 @@
 		// subset as the page, and this never presents the silence as an end.
 		said = page.complete === false ? (page.reason ?? "") : "";
 		asking = false;
+		// **The batch's page is here.** The records it carries are chosen, the
+		// way a tap would have chosen them, and what the page could not carry
+		// says why above the grid (`unseen_line`).
+		if (pending.length) {
+			selected = select_landed(selected, items, pending);
+			unseen = unseen_line(pending, items, query);
+			pending = [];
+		}
 	}
 
 	/**
@@ -184,6 +223,10 @@
 		const ask = reset ? first_ask(query) : next_ask(items, done, query);
 		if (!ask) return;
 		said = "";
+		// A change of question is not the batch's page any more: the note about
+		// what it could not show was about the old one. A refusal stays — the
+		// file really did not land — until the next batch.
+		if (reset && !pending.length) unseen = "";
 		asking = true;
 		db.send(
 			{ resource: `views/${asked}/paged`, value: JSON.stringify(ask) },
@@ -233,12 +276,31 @@
 		return hue == null ? "" : `color: oklch(0.68 0.14 ${hue})`;
 	};
 
-	/** The file door: the shared upload road, which the editor owns (one
-	 *  batch, one card, the landed records typed into the note). */
+	/**
+	 * **The file door: the library's, through the one batch road.** `post_many`
+	 * is what every other uploader in the tree calls — one batch, one card in
+	 * the notification stack, one `X-Batch` — and it answers with the records
+	 * that landed. They are the library's, not the note's: the listing is asked
+	 * again (what the stream's own ping does, so the order stays the box's) and
+	 * the new tiles are selected, which leaves the person a tap from Insert.
+	 */
 	function upload(e) {
 		const files = Array.from(e.target.files ?? []);
+		// Clearing it lets the same file be picked twice in a row.
 		e.target.value = "";
-		if (files.length) on_upload?.(files);
+		if (!files.length) return;
+		failed = [];
+		unseen = "";
+		// The door's per-file report: the drop it was handed back by identity, so
+		// a failure names its own file (`@stores/media`'s `on_file`). A failed
+		// file is never silent — the card counts it, this says which and why.
+		const report = (drop, _record, error) => {
+			if (error) failed = [...failed, { name: drop?.file?.name ?? drop?.name ?? "", why: error }];
+		};
+		media.post_many(files, undefined, report).then((records) => {
+			pending = uploaded_ids(records);
+			if (pending.length) ask(true);
+		});
 	}
 
 	// ── the cells: measured, never guessed ──────────────────────────────
@@ -349,11 +411,13 @@
 	<!-- **The door's own sentence keeps its home above the grid.** A refusal
 	     at the bottom of a full grid is still a refusal, and silence is the one
 	     thing it may never be (`picker.js::empty_line` says the rest); the
-	     count rides with it. The action row that used to hold it is gone
-	     (owner, 2026-10-08: the whole bottom row, `Cancel` with it), so the
-	     sentence stands where the grid does — its own line, before it. -->
-	{#if said || items.length}
-		<p class="hint" class:bad={!!said}>{said || `${items.length} shown`}</p>
+	     count rides with it, and the batch's own news comes first — a file that
+	     never landed, then a landed record the listing on screen does not
+	     carry. -->
+	{#if refused_line(failed) || unseen || said || items.length}
+		<p class="hint" class:bad={!!(refused_line(failed) || unseen || said)}>
+			{refused_line(failed) || unseen || said || `${items.length} shown`}
+		</p>
 	{/if}
 
 	<div

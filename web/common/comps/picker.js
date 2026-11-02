@@ -91,6 +91,81 @@ export const toggle = (selected, item) =>
 		? selected.filter((m) => m.id !== item.id)
 		: [...(selected ?? []), item]
 
+/** **An upload is a listing's news too, and the picker takes it as a tap.**
+ *
+ * A batch that crosses the picker's own Upload door lands in the library
+ * (`POST /kurji/kurji` writes a record whose `created` is now and whose
+ * `arrival` is the drop); the box files it in **every view whose question
+ * admits it**, never in one view of its own — the home view's blank
+ * membership is the widest of them, and `added`/`recent` admit a hand's drop
+ * by their own filters (`slepau/kurji/src/db/views.rs::birth_set`). So the
+ * listing updates the way the stream's own ping would: the page is asked
+ * again, and what came back is what the view really holds.
+ *
+ * The three rules below are that half — what the fresh page does to the
+ * selection, and what the picker says when the person's own question (or the
+ * view) leaves a landed record out, or when a file never landed at all. They
+ * are pure for the same reason every rule here is: both pickers read them,
+ * and `node --test` holds them without a DOM.
+ */
+
+/** The selection after a batch's page lands: every record **on the page**
+ *  that the batch landed is chosen — the tap the person would have made, after
+ *  whatever they had already chosen — and a landed record the view or the
+ *  field's words leave out is not. Insert may only carry what the person can
+ *  see, so a record off-screen is never silently attached. `ids` is the
+ *  batch's own answer (`post_many` returns one record per file that crossed;
+ *  a refused file returns none). */
+export const select_landed = (selected, items, ids) => {
+	const chosen = new Set((selected ?? []).map((m) => m.id))
+	const landed = new Set(ids ?? [])
+	const added = (items ?? []).filter((m) => landed.has(m.id) && !chosen.has(m.id))
+	return added.length ? [...(selected ?? []), ...added] : [...(selected ?? [])]
+}
+
+/** What the picker says when a batch landed and the listing on screen does
+ *  not carry all of it. The person's own question is the reason, and which
+ *  one is the whole answer: the field's words, or the view's own membership.
+ *  `""` when every landed record is here, and when nothing landed (a refused
+ *  file has its own sentence). */
+export const unseen_line = (ids, items, query = "") => {
+	const here = new Set((items ?? []).map((m) => m.id))
+	const missing = (ids ?? []).filter((id) => !here.has(id))
+	if (!missing.length) return ""
+	const words = String(query ?? "").trim()
+	if (words) return `${missing.length} uploaded don't match “${words}”.`
+	return `${missing.length} uploaded ${missing.length === 1 ? "isn't" : "aren't"} in this view.`
+}
+
+/** A refusal's reason as **one plain line**: a door that answers an HTML page
+ *  — nginx's 413, a proxy's 502 — says its sentence in the page's `<title>`,
+ *  and a browser's own failure is already a sentence. Tags never reach the
+ *  hint line: the grid is a person's, not a debug dump. */
+const reason_of = (why) => {
+	const text = String(why ?? "")
+	const title = /<title[^>]*>([^<]+)<\/title>/i.exec(text)?.[1]
+	const line = title ?? (text.split(/[\r\n]+/).find((l) => l.trim()) ?? "")
+	const plain = line.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()
+	return plain.length > 90 ? plain.slice(0, 90).trimEnd() + "…" : plain
+}
+
+/** What the picker says when a file was refused: the shared upload card says
+ *  **how many** landed and failed (`@utils/uploads::uploaded_line`), and the
+ *  picker says **which one and why** — the door's own words, never a second
+ *  guess at them. `failed` is the per-file report the batch door hands back
+ *  (`post_many`'s `on_file(file, result, error)`), read as `{name, why}`.
+ *  `""` when every file landed: the card already says so, and the new tiles
+ *  are the news. */
+export const refused_line = (failed = []) => {
+	const list = (failed ?? []).filter(Boolean)
+	if (!list.length) return ""
+	const why = reason_of(list[0].why)
+	const who = list.length === 1
+		? `“${list[0].name || "A file"}”`
+		: `${list.length} files`
+	return `${who} didn't land${why ? ` — ${why}` : "."}`
+}
+
 /** What a list with nothing to show says. The door's own refusal is a
  *  sentence and wins, so a refusal is never silence; a search that reached
  *  nothing is not a library with nothing in it. */

@@ -371,7 +371,7 @@ test("the chip's waiting state is read in the template, never behind a helper", 
 // ── a library record becomes an attachment (the media picker's door) ──
 
 test("a library record is a ready chip with no upload asked", () => {
-	// **The picker's door, and it is not the file door.** A record the media
+	// **The picker's door, and it is not an upload.** A record the media
 	// picker chose is already in kurji — that is what a record is — so holding
 	// it must not mint a batch, not cross the wire, and not wait: the chip is
 	// `ready` the moment it is held, and the same `take` sends its id.

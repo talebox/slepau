@@ -166,8 +166,8 @@ test("a held clip opens the second verb, and the click that follows is swallowed
 	assert.deepEqual(presses, [1], "a hold that outlasts the delay is the press")
 
 	// The browser lands a click on release even after a long press; it must not
-	// also fire the tap's verb (the composer's clip would open its file door on
-	// top of the emoji surface).
+	// also fire the tap's verb (the composer's clip would open the media picker
+	// on top of the emoji surface).
 	const after = node.fire("click", pointer())
 	assert.ok(after.defaultPrevented, "the trailing click is swallowed")
 	assert.deepEqual(clicks, [], "…and is not a second verb")

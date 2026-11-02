@@ -1198,17 +1198,16 @@
 		{#if showing_media}
 			<!-- **The media picker is a component of its own now**
 			     (`comps/MediaPicker.svelte`): it owns its listing, its search, its
-			     selection and its pose, and the editor keeps the two roads into a
-			     note — the chosen records through `add_media_from_selected`, and an
-			     upload through the one batch door. -->
+			     selection and its pose, and the editor keeps the one road into a
+			     note — the chosen records through `add_media_from_selected`. The
+			     picker's own Upload is the **library's** door (`@stores/media`'s
+			     `post_many`): a batch lands as tiles to pick, never as note text
+			     typed in behind the person's back. -->
 			<MediaPicker
 				{editor_close}
 				on_insert={(items) => {
 					add_media_from_selected(items);
 					showing_media = false;
-				}}
-				on_upload={(files) => {
-					add_media_from_files(files).then(() => (showing_media = false));
 				}}
 				on_close={() => (showing_media = false)}
 			/>

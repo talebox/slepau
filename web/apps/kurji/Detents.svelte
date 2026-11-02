@@ -39,7 +39,7 @@
 <div class="sure" class:idle={!tuning && !hover}>
 	{#if hover}
 		<span class="sw">{hover.label}</span>
-		<em>{(hover.n ?? 0).toLocaleString()} of these</em>
+		<em>{(hover.n ?? 0).toLocaleString()} of the rest</em>
 	{:else if tuning}
 		<span class="sw" title={tuning.word}>{tuning.word}</span>
 		{#each tuning.detents as d (d.name)}

@@ -291,7 +291,12 @@ exclude  = fence.out    // the view's own subtraction
 
 - **The grammar is `views.js`'s, exactly**: `all_of` AND, one `any_of` OR
   owned by one dimension, `none_of` NOT, `folders` union on top, `folders_out`
-  subtracted (§5).
+  subtracted (§5). **A strip's legend says which its own chips got**
+  (`composition_word`: `any of` when another tap widens, `all of` when the one
+  OR is another dimension's), so a second Place word that must AND says so
+  rather than leaving a person to read an empty grid as a bug; a hovered
+  slab's number is `of the rest` — the question without its own dimension —
+  never "of these" on a grid it was not scoped to.
 - **The live tail is a filter the moment it's typed** — it gates the grid,
   carries its own detent row, prices every strip; Enter only buys it a durable
   pill.

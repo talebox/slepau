@@ -941,6 +941,20 @@ export const group_for = (membership, filter) => {
 	return any.length ? "all_of" : "any_of"
 }
 
+/** Which way this dimension's chips compose **once another is tapped** —
+ * `any of` widens, `all of` narrows — in the grammar's own words, for a
+ * strip's legend. `any_of` is one group owned by one dimension
+ * (`docs/room.md` §3), so a second dimension's words can only ever AND;
+ * without this the panel reads `music 1 of these` and a person finds out
+ * which from an empty grid. `""` when the dimension holds no chip: there
+ * is nothing to compose yet. */
+export const composition_word = (membership, dimension) =>
+	["all_of", "any_of"].some((g) =>
+		group_list(membership, g).some((f) => dimension_of(f) === dimension),
+	)
+		? GROUP_WORD[group_for(membership, { type: dimension })]
+		: ""
+
 /** Whether tapping this chip would **widen** the answer — which is when
  * the counts door's `add` is the honest number to show, with a `+`. It
  * widens exactly when the tap lands in `any_of`; an AND never lets

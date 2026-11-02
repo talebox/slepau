@@ -68,6 +68,7 @@ import {
 	detent_word,
 	toggle_filter,
 	or_mode,
+	composition_word,
 	widens,
 	set_filter_min,
 	set_date_filter,
@@ -1340,6 +1341,28 @@ test("only one dimension can be a choice at a time; the next one ANDs", () => {
 		{ type: "kind", value: "image" },
 		{ type: "kind", value: "video" },
 	])
+})
+
+// `music 1 of these` never said which the second tap would be; the strip's
+// legend does now (`composition_word`), in the grammar's own words.
+test("a strip's legend can say which its own chips compose", () => {
+	assert.equal(composition_word(empty_membership(), "label"), "", "nothing chosen, nothing to compose")
+	let m = toggle_filter(empty_membership(), make_filter("label", "music"))
+	assert.equal(composition_word(m, "label"), "any of", "a second place-word widens")
+	m = toggle_filter(m, make_filter("label", "product demos"))
+	assert.equal(composition_word(m, "label"), "any of")
+	// Occupied by another dimension, the one OR is not the labels' — a
+	// second place-word must AND, and the legend says so before the tap.
+	let taken = toggle_filter(empty_membership(), make_filter("kind", "image"))
+	taken = toggle_filter(taken, make_filter("kind", "video"))
+	taken = toggle_filter(taken, make_filter("label", "music"))
+	assert.equal(composition_word(taken, "kind"), "any of")
+	assert.equal(composition_word(taken, "label"), "all of")
+	// A typed word's dimension is never a choice; it stays a condition.
+	assert.equal(
+		composition_word(toggle_filter(empty_membership(), make_filter("text", "hi")), "text"),
+		"all of",
+	)
 })
 
 // Item 9: several typed words are several *conditions*, so one can be

@@ -4,7 +4,9 @@ import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
 import { compile } from "svelte/compiler"
 
-import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip, tray_face, doc_face, move_to, drop_slot, tray_motion, tray_walk, TRAY_GRAB, TRAY_HIT } from "./lib/attach.js"
+import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip, tray_face, doc_face, move_to, drop_slot, tray_motion, tray_walk, TRAY_GRAB, TRAY_HIT,
+	autoscroll_dx, fling_of, fling_next, reveal_scroll,
+	TRAY_EDGE, TRAY_SCROLL, TRAY_HOLD, TRAY_FLING_MAX, TRAY_FLING_MIN, TRAY_FLING_DECAY, TRAY_PEEK } from "./lib/attach.js"
 import { draft_of, read as read_draft } from "./lib/draft.js"
 import { GUARD, read_clipboard } from "../../common/clipboard.js"
 
@@ -859,7 +861,8 @@ test("a drag re-orders the tray itself, and the store is written back", async ()
 	// the raw key, and the store's own `move` re-spells the list (`move_to`) —
 	// the list a send takes is the list the tiles draw.
 	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
-	assert.match(src, /drop_slot\(armed\.boxes, e\.clientX, e\.clientY\)/, "the drop scan")
+	assert.match(src, /drop_slot\(boxes\(\), x, y\)/, "the drop scan, against the boxes as they stand")
+	assert.ok(!/armed\.boxes/.test(src), "no snapshot of the row taken at the press")
 	assert.match(src, /on_move\?\.\(was\.raw, was\.to\)/, "a drop writes the order back")
 	assert.match(src, /e\.key === "ArrowLeft"/, "and a keyboard moves left")
 	assert.match(src, /e\.key === "ArrowRight"/, "…and right")
@@ -961,14 +964,21 @@ test("a control's box is hand-sized, and the disc inside it is only a drawing", 
 		const block = tray.slice(at, tray.indexOf("\n\t}", at) + 3)
 		assert.match(block, /width: var\(--tray-hit\)/, `the ${control} owns the box`)
 		assert.match(block, /height: var\(--tray-hit\)/, `the ${control} owns the box`)
-		assert.ok(
-			!/width: 1\.15rem|width: 1\.7rem/.test(block),
-			`the ${control}'s target is not its drawing (measured before this fix: 18.4 px, 27.2 px)`
-		)
+		// the target is the 44 px box and the drawing inside it is smaller —
+		// pinned on the drawing itself below (the old ✕ was 18.4 px and its own
+		// target: *the remove buttons are too tiny*)
 	}
-	// The drawn disc, which is what a person sees: still smaller than the box so
-	// the picture keeps its room.
-	assert.match(tray, /\.drop \{[\s\S]{0,700}> span \{[\s\S]{0,200}width: 1\.75rem/, "the ✕'s disc")
+	// **The ✕ is the tile's corner** (owner, 2026-11-05: *make the X button part
+	// of the corner not a separate floating circle inside*). The target is still
+	// the 44 px box at the tile's own (0, 0); what it draws is an ear smaller than
+	// the box, wearing the tile's own outer radius, with the mark in the point.
+	const corner = tray.slice(tray.indexOf("\n\t.drop {"), tray.indexOf("\n\t.ghost {"))
+	const ear = corner.slice(corner.indexOf("> span {"))
+	assert.match(corner, /\n\t\.drop \{\s*\n\t\tposition: absolute;\s*\n\t\ttop: 0;\s*\n\t\tleft: 0;/, "the ✕ owns the tile's corner")
+	assert.match(ear, /\{[\s\S]{0,160}width: 1\.7rem;/, "the ear is smaller than the box it is hit in")
+	assert.match(ear, /border-radius: 0\.6rem 0 0\.6rem 0/, "…and wears the tile's own outer radius")
+	assert.doesNotMatch(ear, /border-radius: 50%/, "no disc floating in the picture")
+	assert.doesNotMatch(ear, /box-shadow/, "and nothing lifted off the tile's surface")
 	// …and it answers a hand and a keyboard both.
 	assert.match(tray, /&:hover > span/, "the ✕ lights on hover")
 	assert.match(tray, /&:focus-visible > span/, "and on focus")
@@ -1000,7 +1010,7 @@ test("a press is a tap until the hand has moved, and the drag's own click is not
 	)
 	// The flag outlives the pointerup (a touch's click arrives later) and the
 	// *next* press is what clears it — never a timer.
-	assert.match(src, /dragged = false\n\t\twindow\.addEventListener\("pointermove", on_drag\)/, "cleared on the next press")
+	assert.match(src, /dragged = false\n\t\t\/\/ a sweep's coast ends where a new press begins\n\t\tstop_frame\(\)/, "cleared on the next press (and a coast ends there too)")
 })
 
 test("a picture in the tray is not the browser's to drag", () => {
@@ -1020,7 +1030,7 @@ test("a picture in the tray is not the browser's to drag", () => {
 	// browser keeps its selection (`acts.test.js`), and the fix here is that the
 	// *picture* is not a draggable thing — not that the tray disarms text.
 	assert.ok(!/user-select/.test(tray_css()), "the tray takes no selection away")
-	assert.match(tray_css(), /\.editable \.file \{\s*touch-action: none/, "and a finger on one does not scroll the chat")
+	assert.match(tray_css(), /\.editable \.file \{\s*touch-action: pan-y/, "the row keeps the horizontal axis, the page the vertical one")
 })
 
 test("each tile says where it stands, and a held one says where it is going", () => {
@@ -1061,6 +1071,14 @@ test("a phone lays three across, and no tile is a stamp", () => {
 	assert.match(tray, /\.file \{[\s\S]{0,400}max-width: 8rem/, "and a desk's six-across is capped")
 	// The gap that opened for a drop is the tile's own rhythm, not a second one.
 	assert.match(tray, /\.ghost \{[\s\S]{0,120}min-width: 6\.5rem/, "the gap is a tile's size")
+	// **No frame around the media** (owner, 2026-11-05: *remove those borders
+	// around the items*): the hairline the tile used to wear is gone, and the
+	// states that used it answer with an outline instead — the tile is the picture.
+	const tile = tray.slice(tray.indexOf("\n\t.file {"), tray.indexOf("\n\t// The tile's face"))
+	assert.match(tile, /\n\t\tborder: 0;/, "a tile wears no frame")
+	assert.doesNotMatch(tile, /border: 1px solid/, "and no hairline anywhere in its block")
+	assert.match(tile, /&\.error \{[\s\S]{0,80}box-shadow: 0 0 0 2px/, "a failed file still says so")
+	assert.match(tile, /&\.lift \{[\s\S]{0,400}box-shadow:[\s\S]{0,80}0 10px 24px/, "and a held one still lifts")
 })
 
 test("the tray is one row that scrolls, however many files are on it", () => {
@@ -1075,4 +1093,176 @@ test("the tray is one row that scrolls, however many files are on it", () => {
 	assert.match(tray, /\.files \{[\s\S]{0,700}overflow-x: auto/, "and it scrolls instead")
 	assert.match(tray, /\.file \{[\s\S]{0,400}flex: 1 0 7rem/, "a tile grows, and never shrinks")
 	assert.doesNotMatch(tray, /\.files \{[\s\S]{0,300}flex-wrap: wrap/, "no wrap anywhere")
+})
+
+// ── the one-row scroller's own drag (2026-11-05: *drag and drop now are
+// compromised … send it to a child NOW to do it properly*) ────────────
+
+test("the tiles' boxes are read live, never kept from the press", () => {
+	// **What the one-row tray broke.** The drag kept every other tile's
+	// `getBoundingClientRect` from the `pointerdown` and scanned that snapshot.
+	// In a strip that scrolls under the hand the snapshot is stale from the
+	// first pixel the row moves — measured in Firefox 158 at 1280: the same drag
+	// that lands the first tile at place 1 with a still row lands it at place 23
+	// when the row is allowed to run, and only a live scan follows it.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /const boxes = \(\) => \{/, "one function, one answer")
+	assert.match(src, /for \(const n of row\?\.querySelectorAll\("\.file"\) \?\? \[\]\)/, "read off the row as it stands")
+	assert.match(src, /const r = n\.getBoundingClientRect\(\)/, "…with the live rect of every tile")
+	assert.match(src, /if \(n\.dataset\.key === armed\?\.key\) continue/, "the lifted tile is no box")
+	assert.ok(!/armed\.boxes/.test(src), "nothing of the press's geometry is kept")
+	// asked again on every move, on the pick-up, and on every frame the row
+	// scrolls (the tiles under the hand are new ones by then)
+	assert.equal(
+		(src.match(/drop_slot\(boxes\(\)/g) ?? []).length,
+		3,
+		"the pick-up, the carry and the autoscroll all ask the row again"
+	)
+	// the pure rule it asks is `drop_slot`, and its answer is a place among the
+	// other tiles — the argument `move_to` takes
+	const others = [
+		{ x: 0, y: 0, w: 100, h: 100 },
+		{ x: 110, y: 0, w: 100, h: 100 },
+		{ x: 220, y: 0, w: 100, h: 100 },
+	]
+	assert.equal(drop_slot(others, 5, 50), 0, "before the first")
+	assert.equal(drop_slot(others, 105, 50), 1, "at the seam between two")
+	assert.equal(drop_slot(others, 330, 50), 3, "past the last is the end")
+})
+
+test("the row yields at its edge, and the ramp is the yielding", () => {
+	// **A hand inside the edge band scrolls the row** — that is how a tile is
+	// carried to a place that is not on screen. The ramp is the whole of "the row
+	// yields rather than jumping": nothing at the band's inner edge, all of
+	// `TRAY_SCROLL` at the edge, and the square of the depth between them.
+	assert.equal(TRAY_EDGE, 64, "a hand's band, in px")
+	assert.equal(TRAY_SCROLL, 20, "twenty px a frame at 60 fps is ~1200 px/s")
+	const row = { left: 0, right: 1000 }
+	assert.equal(autoscroll_dx({ x: 500, left: row.left, right: row.right }), 0, "the middle does not move the row")
+	assert.equal(autoscroll_dx({ x: 936, left: row.left, right: row.right }), 0, "nor does the band's own inner edge")
+	assert.equal(autoscroll_dx({ x: 1000, left: row.left, right: row.right }), TRAY_SCROLL, "the edge is all of it")
+	assert.equal(autoscroll_dx({ x: 1040, left: row.left, right: row.right }), TRAY_SCROLL, "a hand past the edge is the edge")
+	assert.equal(autoscroll_dx({ x: 968, left: row.left, right: row.right }), 5, "half way in is a quarter of it (t²)")
+	assert.ok(autoscroll_dx({ x: 30, left: row.left, right: row.right }) < 0, "the left edge runs the row back")
+	assert.equal(autoscroll_dx({ x: 0, left: row.left, right: row.right }), -TRAY_SCROLL, "and the left edge is all of it")
+	// the ramp never jumps and never reverses: deeper is faster, and a hand
+	// crossing the row crosses one edge band at a time
+	let was = Infinity
+	for (let x = 1000; x >= 930; x -= 2) {
+		const dx = autoscroll_dx({ x, left: 0, right: 1000 })
+		assert.ok(dx <= was, `the row only ever yields less as the hand leaves the edge (x=${x}: ${was} → ${dx})`)
+		was = dx
+	}
+	assert.equal(was, 0, "and it has let go before the band's inner edge")
+	// Total: no row, no answer.
+	assert.equal(autoscroll_dx(), 0)
+	assert.equal(autoscroll_dx({ x: 5 }), 0)
+
+	// **And the loop that applies it**: one frame handle, stopped by everything
+	// that ends a press, re-deciding the gap each frame because the tiles under
+	// the hand have changed (`FileChips::step`).
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /const dx = autoscroll_dx\(\{ x: lift\.hx, left: r\.left, right: r\.right \}\) \* k/, "the band, against the frame's own dt")
+	assert.match(src, /row\.scrollLeft = was \+ dx/, "the row moves")
+	assert.match(src, /if \(row\.scrollLeft !== was\) lift = \{ \.\.\.lift, to: drop_slot\(boxes\(\), lift\.hx, lift\.hy\) \}/, "and the place under the hand is re-decided")
+})
+
+test("a sweep hands the row its momentum, and the throw runs out", () => {
+	// A pan that stopped dead under the finger would read as the tray resisting,
+	// so the release hands the row the finger's own speed (`fling_of`, clamped)
+	// and the loop eases it away (`fling_next`), stopping under half a px/frame so
+	// no frame loop runs for a fraction of a pixel. Measured at 390 through the
+	// harness: a 160 px sweep scrolled the row 160 px under the hand and coasted a
+	// further ~160 px in 420 ms, each frame slower than the last.
+	assert.equal(TRAY_FLING_MAX, 42, "a throw is clamped, so it cannot overshoot the place aimed at")
+	assert.equal(fling_of(0), 0, "a still finger hands over nothing")
+	assert.equal(fling_of(0.4), 0, "…and neither does a hair's movement")
+	assert.equal(fling_of(12), 12, "a gentle sweep is its own speed")
+	assert.equal(fling_of(-12), -12, "either way")
+	assert.equal(fling_of(400), TRAY_FLING_MAX, "a flick is clamped")
+	assert.equal(fling_of(undefined), 0)
+	assert.equal(TRAY_FLING_DECAY, 0.92)
+	assert.ok(Math.abs(fling_next(10) - 9.2) < 1e-9, "each frame is 8% slower")
+	assert.ok(Math.abs(fling_next(-10) + 9.2) < 1e-9, "the same the other way")
+	assert.equal(fling_next(0.5), 0, "and it stops where it can no longer be seen")
+	assert.equal(fling_next(fling_next(fling_next(10))) < 10, true, "the throw only ever slows")
+	// A hundred frames of the same throw never turns around and never grows.
+	let v = fling_of(30)
+	for (let i = 0; i < 100; i++) {
+		const next = fling_next(v)
+		assert.ok(Math.abs(next) <= Math.abs(v), `no faster at frame ${i}`)
+		v = next
+	}
+	assert.equal(v, 0, "and a hundred frames is enough to stop")
+
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /const sweep = armed && !was && armed\.tou?ch \? fling_of\(armed\.vx\) : 0/, "only a sweep that carried nothing coasts")
+	assert.match(src, /const dx = armed\.ax - e\.clientX/, "a sweep is measured move by move")
+	assert.match(src, /armed\.vx = armed\.vx \* 0\.75 \+ dx \* 0\.25/, "and smoothed, because one move can be jitter")
+})
+
+test("a finger sweeps the row, a hold carries the tile — the one axis, divided", () => {
+	// **The division a one-row scroller forces.** Both of a thumb's sideways
+	// gestures on this row are the same gesture until something divides them: the
+	// tray is mostly tiles, so `touch-action: none` meant the row could only be
+	// scrolled from the gaps between tiles (a sliver), while `auto` would hand the
+	// sweep to the browser and the re-order would lose the pointer mid-gesture
+	// (`pointercancel`). So the axis is split and the *time* is the division: the
+	// row keeps the horizontal axis and takes the sweep itself (1:1 under the
+	// finger), the page keeps the vertical one, and a finger that holds the tile
+	// still for `TRAY_HOLD` has picked it up instead.
+	assert.ok(TRAY_HOLD >= 250 && TRAY_HOLD <= 400, `a hold a thumb can make, and a tap cannot (${TRAY_HOLD}ms)`)
+	assert.equal(TRAY_HOLD, 300)
+	const tray = tray_css()
+	assert.match(tray, /&\.editable \.file \{\s*\n\t\ttouch-action: pan-y;/, "the row's axis, and the page's")
+	assert.doesNotMatch(tray, /touch-action: none/, "no axis is taken away from the page")
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /touch: e\.pointerType !== "mouse"/, "a finger and a pen sweep; a mouse does not")
+	assert.match(src, /if \(armed\.touch\) armed\.hold = setTimeout\(pick_up, TRAY_HOLD\)/, "the hold is what picks a finger's tile up")
+	assert.match(src, /if \(!armed\.touch\) return pick_up\(\)/, "a mouse's press-and-move is the drag at once")
+	assert.match(src, /if \(row\) row\.scrollLeft \+= dx/, "the row scrolls under the finger by itself")
+	// **A sweep is not a hold**: a thumb scrolling slowly must not have a tile
+	// jump into its hand when the hold's own 300 ms lands mid-sweep.
+	assert.match(src, /if \(!armed\.panning\) \{/, "the sweep marks the press")
+	assert.match(src, /if \(!armed \|\| lift \|\| armed\.panning\) return/, "and a swept press cannot be picked up")
+	// The touch is measured through the harness too: a 160 px sweep of a tile at
+	// 390 scrolled the row exactly 160 px and re-ordered nothing, and the gap
+	// between two tiles is the row's (`touch-action: auto`) and not a tile's.
+})
+
+test("the row shows the tile a keyboard just moved", () => {
+	// A move that lands past the edge of the strip is a tile the keyboard lost, so
+	// ←/→ moves the tile and then the row scrolls the **least it can** to show it:
+	// a tile already in view leaves the strip where the person put it.
+	assert.equal(TRAY_PEEK, 12, "a tile brought flush to the edge reads as cut off")
+	const view = { view_left: 0, view_right: 390 }
+	const tile = (left, right) => ({ left, right, ...view })
+	assert.equal(reveal_scroll(tile(100, 212)), 0, "a visible tile moves no scroll")
+	assert.equal(reveal_scroll(tile(378, 490)), 112, "a tile off the right edge is scrolled just into view, with its breath of room")
+	assert.equal(reveal_scroll({ ...tile(-50, 62), scroll_left: 100 }), 38, "…and one off the left, the same way")
+	assert.equal(reveal_scroll({ ...tile(-300, -188), scroll_left: 10 }), 0, "never past the start of the strip")
+	assert.equal(reveal_scroll({ ...tile(100, 212), scroll_left: 640 }), 640, "and a scroll that is not needed is the scroll it was")
+	assert.equal(reveal_scroll(), 0, "Total: nothing to show is no scroll")
+	// the rule the component calls, after the re-order has been drawn
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /await tick\(\)/, "the tile is drawn in its new place first")
+	assert.match(src, /row\.scrollLeft = reveal_scroll\(\{/, "and then the row shows it")
+	assert.match(src, /const at = e\.key === "ArrowLeft" \? i - 1 : e\.key === "ArrowRight" \? i \+ 1 : null/, "the move is the arrow's")
+})
+
+test("every way a press ends settles everything", () => {
+	// `pointerup`, `pointercancel` and the component going away all come through
+	// `settle`: the hold's timer, the pointer capture and the frame loop never
+	// outlive the gesture — measured in Firefox at both widths through the
+	// harness (a destroyed tray went from 22 frames asked for to 22, and stayed
+	// there), and a cancelled gesture commits no move at all.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /function on_up\(\) \{\s*\n\t\tsettle\(true\)/, "a release settles, and can be a drop")
+	assert.match(src, /function on_cancel\(\) \{[\s\S]{0,300}settle\(false\)/, "a cancel settles, and drops nothing")
+	assert.match(src, /onDestroy\(\(\) => settle\(false\)\)/, "and so does the tray going away")
+	assert.match(src, /if \(moved && commit && was && was\.to !== was\.from\) on_move\?\.\(was\.raw, was\.to\)/, "only a committed move writes the order")
+	assert.match(src, /if \(armed\.hold\) clearTimeout\(armed\.hold\)/, "the hold's timer goes")
+	assert.match(src, /armed\.el\.releasePointerCapture\(armed\.pointer\)/, "the pointer goes back")
+	assert.match(src, /function stop_frame\(\) \{[\s\S]{0,120}cancelAnimationFrame\(frame\)/, "and the frame loop stops")
+	assert.match(src, /if \(frame != null\) return\n\t\tlast_t = 0\n\t\tframe = requestAnimationFrame\(step\)/, "one loop, never two")
 })

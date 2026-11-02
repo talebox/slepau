@@ -55,10 +55,45 @@
 	 * **Order is the message's.** Attachments carry an order (`create_tray`'s
 	 * list is the order the files go out in), so a drag re-orders the tray
 	 * itself — pointer and touch, lifted under the hand with a gap opened where
-	 * it will land — and a focused tile moves with **←/→**. The store's change
-	 * is what the composer saves a draft from (`lib/draft.js`), so a re-order
-	 * survives a chat switch and a reload like the rest of the tray. Removing
-	 * stays one tap: the ✕ on the tile's own corner.
+	 * it will land — and a focused tile moves with **←/→**, which also brings the
+	 * tile back into view. The store's change is what the composer saves a draft
+	 * from (`lib/draft.js`), so a re-order survives a chat switch and a reload
+	 * like the rest of the tray. Removing stays one tap: the ✕ on the tile's own
+	 * corner.
+	 *
+	 * **A drag and a scroll share one row** (owner, 2026-11-05, after the tray
+	 * became a single scrolling strip: *drag and drop now are compromised … do it
+	 * properly*). The one-row tray broke three things about the drag, and each of
+	 * them is a rule here:
+	 *
+	 *   - **The boxes are read live.** The old drag kept every other tile's
+	 *     `getBoundingClientRect` from the `pointerdown` and scanned that. In a
+	 *     strip that scrolls under the hand the snapshot goes stale the moment the
+	 *     row moves — by the end of a long drag, most of a strip away — so `boxes`
+	 *     is asked again on every move and every frame, and the gap is
+	 *     `drop_slot`'s answer against the tiles where they *are*.
+	 *   - **The row runs at its edges.** A hand inside `TRAY_EDGE` px of the row's
+	 *     left or right edge scrolls it, ramped by `autoscroll_dx` (a px inside the
+	 *     band is a crawl, the edge is `TRAY_SCROLL` per frame), frame by frame
+	 *     against the frame's own `dt`, re-deciding the gap under the hand as the
+	 *     tiles pass. A lifted tile is `position: fixed`, so it stays under the
+	 *     hand while the rope of tiles runs beneath it: that is how the first
+	 *     attachment is carried to the twenty-first, which no hand can see.
+	 *   - **A finger sweeps, a hold carries.** Both of a thumb's sideways gestures
+	 *     on this row are the same gesture until something divides them, and the
+	 *     division is the *hold* (`TRAY_HOLD`): a sweep of a tile scrolls the row —
+	 *     in this component, 1:1 under the finger, with the sweep's own momentum on
+	 *     release — and a finger that holds the tile still for a moment has picked
+	 *     it up. `touch-action: pan-y` leaves the horizontal axis to the tray and
+	 *     the vertical one to the page, so a swipe up or down on a tile is still the
+	 *     chat's. A mouse needs neither: its press-and-move is the drag at
+	 *     `TRAY_GRAB` px and its scroll is the wheel.
+	 *
+	 * **Every way a press ends settles everything** — `pointerup`, `pointercancel`
+	 * (a committed move is refused: the browser took the gesture), and the
+	 * component going away (`onDestroy`) all come through `settle`, which clears the
+	 * hold's timer, gives the pointer back and stops the frame loop. Nothing here
+	 * is on a clock while the tray is idle.
 	 *
 	 * **The hand's own numbers, and why the drag was broken.** The owner's
 	 * report of 2026-11-04 — *it isn't really letting me move images around, the
@@ -97,7 +132,16 @@
 	 * strip scrolls sideways instead of wrapping, so its height is one tile
 	 * whatever the tray holds; tiles grow into a row that has room and never
 	 * shrink out of one (a shrinking tile is what turned the wrap into a grid of
-	 * stamps). Owed: a drag that reaches the row's edge does not scroll it yet.
+	 * stamps).
+	 *
+	 * **No frame around a tile, and the corner is where a tile's marks live**
+	 * (owner, 2026-11-05: *remove those borders around the items* and *make the X
+	 * button part of the corner not a separate floating circle inside* … *same
+	 * with the sequence number … part of the corner itself*). The hairline that
+	 * boxed every tile went — a picture already has an edge — and the ✕ became an
+	 * ink ear cut from the tile's top-left corner (44 px of target, unchanged,
+	 * `--tray-hit`) with the sequence number's own fainter ear in the top-right,
+	 * the digit smaller than the ✕ because a reading is quieter than a control.
 	 *
 	 * **Both wearers are this one component.** The composer's tray (`editable`:
 	 * ✕ and re-order) and the edit box, where the files stay with the message
@@ -116,7 +160,7 @@
 	 * nothing re-flows the message box on a keystroke — the strip is its own
 	 * block above the words.
 	 */
-	import { onDestroy, onMount } from "svelte"
+	import { onDestroy, onMount, tick } from "svelte"
 	import { fly } from "svelte/transition"
 
 	import Waveform from "@comps/Waveform.svelte"
@@ -126,7 +170,23 @@
 	import { bytes_to_pretty } from "@utils/utils"
 	import { OUTLINE } from "../kurji/file_icons.js"
 	import { can, mark, run } from "../../common/utils/expand.js"
-	import { chip_label, doc_face, drop_slot, move_to, record_of, tray_face, tray_motion, tray_walk, TRAY_GRAB, TRAY_HIT } from "./lib/attach.js"
+	import {
+		autoscroll_dx,
+		chip_label,
+		doc_face,
+		drop_slot,
+		fling_next,
+		fling_of,
+		move_to,
+		record_of,
+		reveal_scroll,
+		tray_face,
+		tray_motion,
+		tray_walk,
+		TRAY_GRAB,
+		TRAY_HIT,
+		TRAY_HOLD,
+	} from "./lib/attach.js"
 	import { load_stage, open_stage } from "./lib/gallery.js"
 	import { media_url, thumb_url } from "./lib/media.js"
 
@@ -239,133 +299,299 @@
 	}
 
 	// ── order, by hand ─────────────────────────────────────────────────
-	/** What a pointer is doing before it becomes a drag: which tile, where it
-	 *  started, the other tiles' boxes (the drop scan's ground), and the slot it
-	 *  came from. */
+	/** **The strip itself** — the row that scrolls, and so the ground every
+	 *  measurement in here is taken on (`boxes`, the edge's own band, a reveal). */
+	let row = null
+	/** What a pointer is doing before it becomes a drag: which tile, where the
+	 *  hand took it, how far the digit has carried its sweep, and (on a finger)
+	 *  the hold's own timer. */
 	let armed = null
-	/** The tile under the hand: it leaves the flow (`position: fixed`), follows
-	 *  the pointer, and a gap opens at `to` (`ghost_at`). */
+	/** The tile under the hand: it leaves the flow (`position: fixed`), rides the
+	 *  pointer by the corner the hand took it by, and a gap opens at `to`
+	 *  (`ghost_at`) — re-measured every frame. */
 	let lift = null
 	/** A real drag is not a tap: the click the browser fires after a pointerup
 	 *  must not also open the record. */
 	let dragged = false
+	/** **The one loop a strip ever runs** — the edge's autoscroll while a tile is
+	 *  up, a sweep's momentum once it is down — and `null` whenever the tray is
+	 *  idle. Every way a press can end goes through `settle`, which stops it. */
+	let frame = null
+	let last_t = 0
+	let flung = 0
 	/** Where the gap stands in the *array* — the lifted tile is still in it, out
-	 *  of flow, so everything after the hole it came from sits one place later. */
+	 * of flow, so everything after the hole it came from sits one place later. */
 	$: ghost_at = lift ? (lift.to <= lift.from ? lift.to : lift.to + 1) : -1
 	/** **The order the strip would read if the hand let go now** — the same list
-	 *  `move_to` writes on the drop, so a tile's number is the place it would
-	 *  hold: the held tile says where it is going and its neighbours close up
-	 *  around it, which is the gap (`.ghost`) said in numbers. */
+	 * `move_to` writes on the drop, so a tile's number is the place it would
+	 * hold: the held tile says where it is going and its neighbours close up
+	 * around it, which is the gap (`.ghost`) said in numbers. */
 	$: placement = lift ? move_to(files, lift.raw, lift.to) : null
 	$: lift_style = lift
 		? `left:${lift.x}px;top:${lift.y}px;width:${lift.w}px;height:${lift.h}px;` +
-			`transform:translate(-50%,-50%)${motion.lift ? " scale(1.1)" : ""}`
+			`transform:${motion.lift ? "scale(1.1)" : "none"}`
 		: ""
+
+	/** **The tiles' boxes, as they stand now** — asked afresh every time and
+	 *  never kept. This is the fix for what the one-row tray broke: the strip
+	 *  scrolls under the hand (its own edge, a sweep's coast, the browser moving
+	 *  it), and a set of boxes read once at `pointerdown` puts the gap where the
+	 *  row *was* — by the end of a long drag, most of a strip away. */
+	const boxes = () => {
+		const out = []
+		for (const n of row?.querySelectorAll(".file") ?? []) {
+			if (n.dataset.key === armed?.key) continue
+			const r = n.getBoundingClientRect()
+			out.push({ key: n.dataset.key, x: r.x, y: r.y, w: r.width, h: r.height })
+		}
+		return out
+	}
 
 	function on_down(e, file) {
 		if (!editable || e.button !== 0 || e.target.closest(".drop")) return
 		const el = e.currentTarget
+		const r = el.getBoundingClientRect()
 		const key = of(file)
-		const all = [...el.parentElement.querySelectorAll(".file")]
-		const box = (n) => {
-			const r = n.getBoundingClientRect()
-			return { key: n.dataset.key, x: r.x, y: r.y, w: r.width, h: r.height }
-		}
 		armed = {
 			raw: file.key,
 			key,
 			el,
 			pointer: e.pointerId,
+			// A finger and a pen can sweep a row; a mouse scrolls with its wheel.
+			touch: e.pointerType !== "mouse",
 			sx: e.clientX,
 			sy: e.clientY,
-			from: all.findIndex((n) => n.dataset.key === key),
-			boxes: all.filter((n) => n.dataset.key !== key).map(box),
-			w: el.getBoundingClientRect().width,
-			h: el.getBoundingClientRect().height,
+			// the hand, and the x the sweep is measured from
+			hx: e.clientX,
+			hy: e.clientY,
+			ax: e.clientX,
+			vx: 0,
+			// a sweep is not a hold: once the row has moved, the tile stays put
+			panning: false,
+			// **The corner the hand took the tile by**: the lifted copy keeps this
+			// point under the pointer, so a tile does not jump when it leaves the
+			// flow, and a finger on glass is never asked to re-aim.
+			ox: e.clientX - r.left,
+			oy: e.clientY - r.top,
+			w: r.width,
+			h: r.height,
+			from: [...(row ?? el.parentElement).querySelectorAll(".file")].findIndex(
+				(n) => n.dataset.key === key
+			),
 		}
 		dragged = false
+		// a sweep's coast ends where a new press begins
+		stop_frame()
 		window.addEventListener("pointermove", on_drag)
 		window.addEventListener("pointerup", on_up)
-		window.addEventListener("pointercancel", on_up)
+		window.addEventListener("pointercancel", on_cancel)
+		// **A finger holds to lift** (`lib/attach.js::TRAY_HOLD`): the strip keeps
+		// the sideways sweep — that is how a thumb crosses twenty-one attachments —
+		// so a tile is picked up by holding it still, and let go where it is put
+		// down. The page keeps the vertical axis (`touch-action: pan-y` in the
+		// sheet), so a swipe up or down is still the chat's, and every horizontal
+		// `pointermove` stays this component's.
+		if (armed.touch) armed.hold = setTimeout(pick_up, TRAY_HOLD)
 	}
 
-	function on_drag(e) {
-		if (!armed) return
-		// **A press is not yet a drag**: `TRAY_GRAB` px of travel is what turns
-		// one into the other, so a tap (and the wobble of a finger on glass)
-		// still opens the tile or plays the sound instead of re-ordering the row.
-		if (!lift && Math.hypot(e.clientX - armed.sx, e.clientY - armed.sy) < TRAY_GRAB) return
+	/** **The tile leaves the row**: the capture, the lift, and the first gap. */
+	function pick_up() {
+		if (!armed || lift || armed.panning) return
+		if (armed.hold) armed.hold = null
+		// **The hand keeps the pointer** once the tile is up: without capture a
+		// fast drag can hand it to whatever is under it (another window, an
+		// iframe, the edge of the screen) and the release is never heard. Only
+		// after the grab — a tap must still click the face's own button.
+		try {
+			armed.el.setPointerCapture(armed.pointer)
+		} catch {}
 		dragged = true
-		if (!lift) {
-			// **The hand keeps the pointer** once the tile is up: without capture a
-			// fast drag can hand it to whatever is under it (another window, an
-			// iframe, the edge of the screen) and the release is never heard. Only
-			// after the grab — a tap must still click the face's own button.
-			try {
-				armed.el.setPointerCapture(armed.pointer)
-			} catch {}
-		}
 		lift = {
 			// **The attachment's own key rides with the lift** (`file.key`, the
 			// store's identity), beside the DOM key the tiles are drawn by.
 			raw: armed.raw,
 			key: armed.key,
 			from: armed.from,
-			to: drop_slot(armed.boxes, e.clientX, e.clientY),
-			x: e.clientX,
-			y: e.clientY,
+			to: drop_slot(boxes(), armed.hx, armed.hy),
+			hx: armed.hx,
+			hy: armed.hy,
+			x: armed.hx - armed.ox,
+			y: armed.hy - armed.oy,
 			w: armed.w,
 			h: armed.h,
 		}
+		wake()
+	}
+
+	/** The lifted copy follows the hand, and the gap is measured again under it. */
+	function carry(x, y) {
+		if (!armed || !lift) return
+		armed.hx = x
+		armed.hy = y
+		lift = { ...lift, hx: x, hy: y, x: x - armed.ox, y: y - armed.oy, to: drop_slot(boxes(), x, y) }
+		wake()
+	}
+
+	function on_drag(e) {
+		if (!armed) return
+		if (lift) return carry(e.clientX, e.clientY)
+		armed.hx = e.clientX
+		armed.hy = e.clientY
+		// **A press is not yet a drag**: `TRAY_GRAB` px of travel is what turns one
+		// into the other, so a tap (and the wobble of a finger on glass) still
+		// opens the tile.
+		if (Math.hypot(e.clientX - armed.sx, e.clientY - armed.sy) < TRAY_GRAB) return
+		// A mouse's press-and-move *is* the drag (its scroll is the wheel); a
+		// finger's is a sweep of the row until the hold has picked the tile up.
+		if (!armed.touch) return pick_up()
+		// **A sweep is not a hold**: once the digit has carried the row the tile is
+		// no longer being picked up, so the hold's timer goes — a thumb scrolling
+		// slowly down a strip must not have a tile jump into its hand at 300 ms.
+		if (!armed.panning) {
+			armed.panning = true
+			if (armed.hold) {
+				clearTimeout(armed.hold)
+				armed.hold = null
+			}
+		}
+		const dx = armed.ax - e.clientX
+		armed.ax = e.clientX
+		// a light smoothing, because one move's `dx` can be jitter and not a throw
+		armed.vx = armed.vx * 0.75 + dx * 0.25
+		// **The row yields to the thumb**: 1:1 under the finger, the same distance
+		// a native scroll of this row would have travelled.
+		if (row) row.scrollLeft += dx
 	}
 
 	function on_up() {
+		settle(true)
+	}
+
+	function on_cancel() {
+		// **A cancelled gesture commits nothing**: the browser has taken the
+		// pointer for its own (a page pan, the window losing it), so where the hand
+		// had got to is not where the person meant to put the tile.
+		settle(false)
+	}
+
+	/** **Every way a press ends comes through here** — a release, a cancel, the
+	 *  component going away (`onDestroy`) — so the hold's timer, the capture and
+	 *  the frame loop never outlive the gesture. */
+	function settle(commit = false) {
 		window.removeEventListener("pointermove", on_drag)
 		window.removeEventListener("pointerup", on_up)
-		window.removeEventListener("pointercancel", on_up)
-		if (armed?.el?.hasPointerCapture?.(armed.pointer))
-			try {
-				armed.el.releasePointerCapture(armed.pointer)
-			} catch {}
+		window.removeEventListener("pointercancel", on_cancel)
 		const was = lift
 		const moved = dragged
+		// a swept row keeps its own momentum — never after a tile was carried
+		const sweep = armed && !was && armed.touch ? fling_of(armed.vx) : 0
+		if (armed) {
+			if (armed.hold) clearTimeout(armed.hold)
+			if (armed.el?.hasPointerCapture?.(armed.pointer))
+				try {
+					armed.el.releasePointerCapture(armed.pointer)
+				} catch {}
+		}
 		armed = null
 		lift = null
-		if (was && moved && was.to !== was.from) on_move?.(was.raw, was.to)
+		stop_frame()
+		if (moved && commit && was && was.to !== was.from) on_move?.(was.raw, was.to)
+		// **A swept row keeps going** (`lib/attach.js::fling_next`): a pan that
+		// stopped dead under the finger reads as the tray resisting, and the thing
+		// that should still be moving is the row.
+		if (sweep) {
+			flung = sweep
+			wake()
+		}
 		// **`dragged` outlives the pointerup on purpose**: a touch's click arrives
 		// in a later task than the release, so a flag cleared on a timer would let
-		// the drag's own click open the record or start the sound. It is cleared by
-		// the *next* pointerdown (`on_down`) instead, and a click a keyboard made
+		// the drag's own click open the record. It is cleared by the *next*
+		// pointerdown (`on_down`) instead, and a click a keyboard made
 		// (`detail === 0`) never asks it at all.
 	}
 
-	/** **A keyboard is a hand too**: the focused tile moves with ←/→ (no
-	 *  modifiers), which is the whole re-order a keyboard needs; Enter/Space on
-	 *  the same button is the door (the button's own click). */
-	function on_key(e, file, i) {
-		if (!editable) return
-		if (e.key === "ArrowLeft" && i > 0) {
-			e.preventDefault()
-			on_move?.(file.key, i - 1)
-		} else if (e.key === "ArrowRight" && i < (files?.length ?? 0) - 1) {
-			e.preventDefault()
-			on_move?.(file.key, i + 1)
+	/** Start the strip's one loop, if it is not already running. */
+	function wake() {
+		if (frame != null) return
+		last_t = 0
+		frame = requestAnimationFrame(step)
+	}
+
+	function stop_frame() {
+		if (frame != null) cancelAnimationFrame(frame)
+		frame = null
+		flung = 0
+		last_t = 0
+	}
+
+	/** **The row yields at its edge** (owner, 2026-11-05: *drag and drop now are
+	 *  compromised … do it properly*). While a tile is up and the hand is inside
+	 *  the row's edge band the strip scrolls itself — at `autoscroll_dx`'s ramp,
+	 *  frame by frame and against the frame's own `dt`, so a slow machine moves the
+	 *  row as far per second as a fast one — and the gap is measured again each
+	 *  frame, because the tiles under the hand are new ones. That is how the hand
+	 *  carries a tile to a place it cannot see. Released, the loop is the sweep's
+	 *  coast instead; with neither, it is not running at all. */
+	function step(t) {
+		frame = null
+		const dt = last_t ? Math.min(t - last_t, 34) : 16.7
+		last_t = t
+		const k = dt / 16.7
+		if (lift && row) {
+			const r = row.getBoundingClientRect()
+			const dx = autoscroll_dx({ x: lift.hx, left: r.left, right: r.right }) * k
+			if (dx) {
+				const was = row.scrollLeft
+				row.scrollLeft = was + dx
+				// the row moved under the hand: the place under it is a new place
+				if (row.scrollLeft !== was) lift = { ...lift, to: drop_slot(boxes(), lift.hx, lift.hy) }
+			}
+			wake()
+			return
 		}
+		if (flung && row) {
+			row.scrollLeft += flung * k
+			flung = fling_next(flung)
+			if (flung) wake()
+		}
+	}
+
+	/** **A keyboard is a hand too**: the focused tile moves with ←/→ (no
+	 * modifiers), which is the whole re-order a keyboard needs — and the row then
+	 * **shows** the tile it moved, because a move that lands past the edge of the
+	 * strip is a tile the keyboard just lost. Enter/Space on the same button is
+	 * the door (the button's own click). */
+	async function on_key(e, file, i) {
+		if (!editable) return
+		const at = e.key === "ArrowLeft" ? i - 1 : e.key === "ArrowRight" ? i + 1 : null
+		if (at == null || at < 0 || at >= (files?.length ?? 0)) return
+		e.preventDefault()
+		on_move?.(file.key, at)
+		// the store's write is not this component's to await: one tick is enough
+		// for the tile to be drawn in its new place
+		await tick()
+		const el = row?.querySelector(`.file[data-key="${of(file)}"]`)
+		if (!el || !row) return
+		const tile = el.getBoundingClientRect()
+		const view = row.getBoundingClientRect()
+		row.scrollLeft = reveal_scroll({
+			left: tile.left,
+			right: tile.right,
+			view_left: view.left,
+			view_right: view.right,
+			scroll_left: row.scrollLeft,
+		})
 	}
 
 	function take_off(file, button) {
 		on_remove?.(file.key)
 	}
 
-	onDestroy(() => {
-		window.removeEventListener("pointermove", on_drag)
-		window.removeEventListener("pointerup", on_up)
-		window.removeEventListener("pointercancel", on_up)
-	})
+	onDestroy(() => settle(false))
 </script>
 
 {#if files?.length}
-	<div class="files" class:editable style="--tray-hit:{TRAY_HIT}px">
+	<div class="files" class:editable style="--tray-hit:{TRAY_HIT}px" bind:this={row}>
 		{#each files as file, i (of(file))}
 			{@const id = id_of(file)}
 			{@const face = id ? tray_face(file) : "doc"}

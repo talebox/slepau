@@ -1705,8 +1705,11 @@ textarea:focus {
 	overflow-x: auto;
 	overflow-y: hidden;
 	// …and it takes the wheel's own sideways travel without a scrollbar gutter
-	// opening under a short row on the platforms that draw one.
+	// opening under a short row on the platforms that draw one. **The bar is the
+	// room's, not the page's**: without a colour it came out the island's light
+	// grey bar on the wall of a dark room (a bright line under the tiles).
 	scrollbar-width: thin;
+	scrollbar-color: var(--border, #526980) transparent;
 	gap: 0.6rem;
 	justify-content: flex-start;
 	width: 100%;
@@ -1715,13 +1718,19 @@ textarea:focus {
 	// A control's *disc* is drawn smaller than this — see `.drop`.
 	--tray-hit: 44px;
 
-	// **A drag that starts on a tile belongs to the tray** (`FileChips`'s
-	// pointer work): `touch-action: none` is what keeps a finger on a tile from
-	// scrolling the chat out from under its own re-order. Only the editable
-	// tray (the composer's) pays it — the edit box's tiles are not draggable and
-	// a scroll may start anywhere on them.
+	// **The row keeps the horizontal axis and the page keeps the vertical one**
+	// (owner, 2026-11-05: *drag and drop now are compromised … do it properly*).
+	// `pan-y` says: a swipe up or down on a tile is the chat's (the browser may
+	// pan the page, and it takes the gesture with the usual `pointercancel`),
+	// and nothing sideways is the browser's — so a sideways sweep of a tile is
+	// *this* tray's, 1:1 under the finger (`FileChips::on_drag`), and a finger
+	// that holds the tile still for `TRAY_HOLD` has picked it up instead.
+	// `none` would have taken the page's vertical swipe away as well; `auto`
+	// would have handed the sweep to the browser and the re-order would lose it
+	// mid-gesture. Only the editable tray (the composer's) pays it — the edit
+	// box's tiles are not draggable and a scroll may start anywhere on them.
 	&.editable .file {
-		touch-action: none;
+		touch-action: pan-y;
 	}
 
 	.file {
@@ -1735,7 +1744,13 @@ textarea:focus {
 		max-width: 8rem;
 		aspect-ratio: 1;
 		padding: 0;
-		border: 1px solid var(--border, #526980);
+		// **No frame around the media** (owner, 2026-11-05: *remove those borders
+		// around the items*): a tile is a picture, a wave or a family's glyph, and a
+		// hairline around it drew a second edge around the one the media already
+		// has. What separates a tile from the row is its own ground and its shadow;
+		// hover, focus, a file in the hand and a file that failed answer with an
+		// *outline* of their own, not with a frame every tile wears all the time.
+		border: 0;
 		border-radius: 0.6rem;
 		background: var(--background-alt, #1a242f);
 		box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
@@ -1747,7 +1762,7 @@ textarea:focus {
 		}
 
 		&.error {
-			border-color: #a05050;
+			box-shadow: 0 0 0 2px #a05050;
 		}
 
 		// **The hand's own feedback**: a dragged tile leaves the flow
@@ -1763,8 +1778,10 @@ textarea:focus {
 			z-index: var(--z-menu);
 			margin: 0;
 			pointer-events: none;
-			box-shadow: 0 10px 24px rgb(0 0 0 / 0.45);
-			border-color: var(--links, #41adff);
+			transform-origin: center;
+			box-shadow:
+				0 0 0 2px var(--links, #41adff),
+				0 10px 24px rgb(0 0 0 / 0.45);
 			cursor: grabbing;
 		}
 	}
@@ -1875,21 +1892,24 @@ textarea:focus {
 	// **The order is read off the strip** (`FileChips.svelte`, the composer's
 	// tray only): the row is the order the send carries, so each tile says where
 	// it stands — WhatsApp's numbered picks (`f1`), borrowed for the one thing
-	// this tray has that a picker does not: a sequence a drag can change. Small
-	// and quiet over the picture's top-right corner, and never a control.
+	// this tray has that a picker does not: a sequence a drag can change. It is
+	// **the tile's other corner** (owner, 2026-11-05: *same with the sequence
+	// number … but ALSO part of the corner itself*): the mirror of the ✕'s ear,
+	// the same ink a good deal fainter, the digit smaller and quieter than the ✕
+	// — the sequence is a reading, the ✕ is a control. Never a pointer's.
 	.order {
 		position: absolute;
-		top: 0.3rem;
-		right: 0.3rem;
+		top: 0;
+		right: 0;
 		display: grid;
 		place-items: center;
 		min-width: 1.15rem;
 		height: 1.15rem;
-		padding: 0 0.2rem;
-		border-radius: 999px;
-		background: rgb(0 0 0 / 0.48);
-		color: #fff;
-		font-size: 0.62rem;
+		padding: 0 0.22rem;
+		border-radius: 0 0.6rem 0 0.6rem;
+		background: rgb(0 0 0 / 0.3);
+		color: rgb(255 255 255 / 0.86);
+		font-size: 0.56rem;
 		font-variant-numeric: tabular-nums;
 		font-weight: 600;
 		line-height: 1;
@@ -1933,18 +1953,21 @@ textarea:focus {
 		line-height: 1;
 	}
 
-	// One tap takes a file back off. **The clip's big round ✕** (WhatsApp's
-	// preview, `f4`): the *button* is the 44 px hit box standing off the tile's
-	// top-left corner, the disc drawn inside it is 1.75rem — so a thumb lands on
-	// it and the picture keeps its room. The old ✕ was a 1.15rem disc that was
-	// also the whole target: the owner's *the remove buttons are too tiny*.
-	// pointerdown on it is not a drag (`FileChips::on_down`).
+	// **The ✕ is the tile's own corner** (owner, 2026-11-05: *make the X button
+	// part of the corner not a separate floating circle inside*). The *button* is
+	// still the 44 px target (`--tray-hit`) — a thumb's number, unchanged, and the
+	// reason `TRAY_HIT` exists at all (the old ✕ was a 1.15rem disc that was also
+	// the whole target: *the remove buttons are too tiny*) — but what it *draws* is
+	// no longer a disc standing off the picture: it is an ink ear cut from the
+	// tile's top-left, its outer radius the tile's own, the mark in the point of
+	// it. The picture keeps every other pixel. pointerdown on it is not a drag
+	// (`FileChips::on_down`).
 	.drop {
 		position: absolute;
 		top: 0;
 		left: 0;
 		display: grid;
-		place-items: center;
+		place-items: start;
 		width: var(--tray-hit);
 		height: var(--tray-hit);
 		padding: 0;
@@ -1953,15 +1976,16 @@ textarea:focus {
 		color: #fff;
 		cursor: pointer;
 
+		// the ear: the tile's own top-left radius, carried by the ink
 		> span {
 			display: grid;
-			place-items: center;
-			width: 1.75rem;
-			height: 1.75rem;
-			border-radius: 50%;
-			background: rgb(0 0 0 / 0.55);
-			box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
-			font-size: 0.78rem;
+			place-items: start;
+			width: 1.7rem;
+			height: 1.7rem;
+			padding: 0.24rem 0 0 0.26rem;
+			border-radius: 0.6rem 0 0.6rem 0;
+			background: rgb(0 0 0 / 0.5);
+			font-size: 0.72rem;
 			font-weight: 600;
 			line-height: 1;
 		}
@@ -1976,7 +2000,7 @@ textarea:focus {
 
 		&:focus-visible > span {
 			outline: 2px solid var(--links, #41adff);
-			outline-offset: 2px;
+			outline-offset: -2px;
 		}
 	}
 
@@ -2000,14 +2024,13 @@ textarea:focus {
 	// lift is a transform, so it is the thing this audience asked not to have.
 	@media (prefers-reduced-motion: no-preference) {
 		.file {
-			transition:
-				border-color 140ms ease,
-				box-shadow 140ms ease;
+			transition: box-shadow 140ms ease;
 
 			&:hover:not(.lift),
 			&:focus-within:not(.lift) {
-				border-color: var(--links, #41adff);
-				box-shadow: 0 3px 10px rgb(0 0 0 / 0.32);
+				box-shadow:
+					0 0 0 2px var(--links, #41adff),
+					0 3px 10px rgb(0 0 0 / 0.32);
 			}
 
 			&:hover:not(.lift) .face,

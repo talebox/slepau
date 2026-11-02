@@ -262,6 +262,16 @@ the clip's full-screen single-preview and its editor toolbar — the composer is
 footer, the conversation stays on screen, and a picture's own deep screen is
 kurji's stage, one tap from the tile.
 
+**A tile wears no frame, and its two marks are its two corners** (2026-11-05: the
+owner asked for *no borders around the items*, then for the ✕ to be *part of the
+corner not a separate floating circle inside*, then for the sequence number to be
+the same *… but ALSO part of the corner itself*). The hairline around every tile
+went — a picture already has an edge, and hover, focus, a held tile and a failed
+one answer with an outline instead. The ✕ is an ink ear cut from the tile's
+top-left, its outer radius the tile's own, the mark in the point of it, over the
+same 44 px target; the number is the mirror ear in the top-right in a fainter
+ink with a smaller digit, because a reading is quieter than a control.
+
 **The tray is one row that scrolls, never a grid** (2026-11-02, a phone holding
 twenty-one files: the wrap made seven rows and pushed the conversation and the
 input off the screen — the owner's *a very simple to catch bug … shameful
@@ -269,15 +279,44 @@ really*). Tiles grow into a row with room and never shrink out of one, and what
 does not fit is a sideways scroll — so the tray is one tile tall whatever it
 holds. Nothing is drawn over a tile: no play disc on a sound, no mark over a
 video's poster, because a tile is one door and a thing is played in the stage
-that door opens. The only control is the ✕, and only on the composer's tray.
+that door opens. The only control is the ✕, and only on the composer's tray —
+which is the tile's own corner, not a disc floating in it (2026-11-05). The
+keyboard is a hand too: ←/→ on a focused tile moves it, and the row scrolls the
+least it can to show the tile it just moved (`reveal_scroll`, `TRAY_PEEK`).
 
 **A drag begins only after the hand has moved** (`TRAY_GRAB`, 8 px): below that
-a press is a tap, so the tile's door and a sound's play still work, and a
-finger's own wobble is not a re-order. The pointer is captured once the tile is
-up, and the tile's picture is `draggable="false"` — **Gecko drags an `<img>`
-natively**, and that drag was what silently ate every attempt to move a picture
-in Firefox (`dragstart`, then `pointercancel`, and no pointer stream left for
-the tray).
+a press is a tap, so the tile's door still works and a finger's own wobble is not
+a re-order. The pointer is captured once the tile is up, and the tile's picture is
+`draggable="false"` — **Gecko drags an `<img>` natively**, and that drag was what
+silently ate every attempt to move a picture in Firefox (`dragstart`, then
+`pointercancel`, and no pointer stream left for the tray).
+
+**A drag and a sideways scroll share the row, and the row wins the sweep** (the
+one-row strip broke the drag, 2026-11-05: *drag and drop now are compromised … do
+it properly*). Three rules, because a strip is not a grid:
+
+- **The boxes are read live.** A lifted tile is `position: fixed`, but the row
+  under it scrolls, so the other tiles' boxes are asked for again on every move
+  and every frame (`FileChips.svelte::boxes` → `drop_slot`) — a snapshot taken at
+  `pointerdown` put the gap where the row *had been*, which by the end of a long
+  drag is most of a strip away.
+- **The row runs at its edges.** A hand inside `TRAY_EDGE` (64 px) of either end
+  scrolls the strip itself, from nothing at the band's inner edge to
+  `TRAY_SCROLL` (20 px a frame, ~1200 px/s) at the edge, ramped by the square of
+  the depth (`autoscroll_dx`) so the row yields rather than lurches, and applied
+  frame by frame against the frame's own `dt`. The gap is re-decided each frame
+  as the tiles pass under the hand — which is how the first attachment is carried
+  to the twenty-first, a place no hand can see.
+- **A finger sweeps, a hold carries.** On a strip the two things a thumb does are
+  both sideways, so the *hold* is the division (`TRAY_HOLD`, 300 ms): a sweep of a
+  tile scrolls the row — in this component, 1:1 under the finger, with a fling
+  (`fling_of`/`fling_next`) when it is let go — and a finger that holds a tile
+  still has picked it up. `touch-action: pan-y` gives the horizontal axis to the
+  tray and keeps the vertical one for the page, so a swipe up or down on a tile
+  is still the chat's. A mouse needs neither: its press-and-move is the drag at 8
+  px, and its scroll is the wheel. `pointerup`, `pointercancel` and the component
+  going away all settle everything — the hold's timer, the capture, the frame
+  loop — and a cancelled gesture commits no move.
 
 **A draft outlives the chat it was typed in.** Leaving a conversation keeps the
 composer's words and the files that landed, under that conversation's own id in

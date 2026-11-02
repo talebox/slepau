@@ -1,1 +1,0 @@
-var e=("u">typeof globalThis?globalThis:"u">typeof self?self:"u">typeof window?window:"u">typeof global?global:{}).parcelRequire0086;(0,e.register)("hw7Tj",function(n,o){Object.defineProperty(n.exports,"createCynefinServices",{get:function(){return e("9fWnh").createCynefinServices},set:void 0,enumerable:!0,configurable:!0}),e("9fWnh"),e("6MXVx")});

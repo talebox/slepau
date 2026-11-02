@@ -13,3 +13,4 @@ node_modules
 /tests
 src/icons
 *.log
+dist_*

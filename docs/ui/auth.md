@@ -226,6 +226,13 @@ arriving — the card is identity, the road is a fact about the box, and the
 page behind the gear is where the rest of what is yours lives
 (docs/ui/chrome.md, "Relocations"; docs/family_client.md, "Multi-family").
 
+The page is also where the *device's* switches stand — facts about this
+browser or phone, not about the account: **Chat alerts** (`@stores/alerts`,
+tavla's tab voice, a browser only) and **Background sound**
+(`@stores/background`, on by default — whether the family's one media element
+keeps playing while the page is hidden; `docs/ui/chrome.md`, "The sound,
+once").
+
 ## Users
 
 The deep screen — sessions, revoke-with-watermark, claims — with the claims

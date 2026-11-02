@@ -91,6 +91,18 @@ const body = new FakeNode();
 globalThis.document = {
 	createElement: (tag) => (tag === "video" ? fake : new FakeNode()),
 	body,
+	// The gate reads `hidden` and listens for the event (`sound.js::gate`):
+	// the wish is read, never latched, so a stand-in document must be able to
+	// be hidden and to announce it — and to stay silent, which is what
+	// Android's WebView does.
+	hidden: false,
+	listeners: {},
+	addEventListener(type, fn) {
+		(this.listeners[type] ??= []).push(fn);
+	},
+	emit(type) {
+		for (const fn of this.listeners[type] ?? []) fn();
+	},
 };
 
 const { sound, measured, play, reload, resume, toggle, pause, seek, stop, adopt, release, toggle_mute, measure, EMPTY } =
@@ -344,4 +356,69 @@ test("a video's element wears the composed poster, whatever the caller had", asy
 	// an audio has no picture to wear one: its image is `artwork`, the OS's
 	await play({ src: "/kurji/kurji/xxx", kind: "audio", title: "note" });
 	assert.equal(fake.poster, "", "a sound is not given a cover");
+});
+
+// ── the device's word about a hidden page ──────────────────────────────
+// `@stores/sound` is one element for the whole session and a crossing never
+// pauses it. A *hidden page* is a different question — a tab switched away
+// from, an app in the background — and it is the device's (`@stores/background`,
+// ON unless this browser says no). The default must change nobody's session;
+// the OFF must pause, keep the place and the held item, and never resume by
+// itself. The hide is simulated (`document.hidden`) on both roads, because
+// that is the one thing a headless test cannot do for real.
+test("a hidden page pauses only where the device said no, keeps its place, and never resumes itself", async () => {
+	const { background$, turn } = await import("./background.js");
+	assert.equal(get(background$), true, "ON unless this device said otherwise");
+
+	stop();
+	await play({ src: "/kurji/kurji/keep", kind: "audio", title: "note" });
+	fake.duration = 60;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 12;
+	fake.emit("timeupdate");
+
+	// Hidden with the wish ON: the sound is the point, so it goes on. Both roads
+	// are tried — the event, and the re-read on the element's own tick.
+	globalThis.document.hidden = true;
+	globalThis.document.emit("visibilitychange");
+	fake.currentTime = 13;
+	fake.emit("timeupdate");
+	assert.equal(fake.paused, false, "the default keeps playing");
+	assert.equal(state().playing, true);
+
+	assert.equal(turn(false), false, "the device says no");
+	assert.equal(get(background$), false, "…and the element reads the live store");
+	// **No `visibilitychange` here**: Android's WebView drops it, so the hide is
+	// read off the element's own `timeupdate` — the same answer, one tick later.
+	fake.currentTime = 14;
+	fake.emit("timeupdate");
+	assert.equal(fake.paused, true, "the wish is read, never latched from the event");
+	assert.equal(state().position, 14, "the pause keeps the place, so one tap resumes");
+	assert.equal(state().src, "/kurji/kurji/keep", "the item is still held — the pill is that record");
+	assert.equal(state().duration, 60, "and its length is still known");
+
+	// Back in front: no auto-resume. A pause in a room is the person's.
+	globalThis.document.hidden = false;
+	globalThis.document.emit("visibilitychange");
+	fake.emit("timeupdate");
+	assert.equal(fake.paused, true, "coming back does not restart the sound");
+	assert.equal(state().playing, false);
+	await resume();
+	assert.equal(fake.paused, false, "one tap does");
+	assert.equal(fake.currentTime, 14, "…from where it stopped");
+
+	// A video stage is the same element, so the same rule governs it.
+	globalThis.document.hidden = true;
+	await play({ src: "/kurji/kurji/clip?type=video/mp4", kind: "video", title: "clip" });
+	assert.equal(fake.paused, false, "a play is a person's act, and it starts");
+	fake.currentTime = 3;
+	fake.emit("timeupdate");
+	assert.equal(fake.paused, true, "but a hidden page with the wish off stops the picture too");
+	assert.equal(state().position, 3);
+
+	// Leave the device as it was found: ON is the default the rest of the
+	// suite (and the next test file) must see.
+	globalThis.document.hidden = false;
+	turn(true);
+	assert.equal(get(background$), true);
 });

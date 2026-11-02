@@ -12,6 +12,7 @@ const doors = () => ({
 	spots: () => later({ spots: [{ host: "laptop", dirs: [], entry: "e1" }] }),
 	refs: () => later([{ service: "chunk", id: "n1" }, { service: "tavla", id: "x" }]),
 	title: (cid) => later(cid === "n1" ? "Summer" : null),
+	chat: (cid) => later(cid === "x" ? "a chat" : null),
 })
 
 test("the live view is adopted, so a walk's own ask isn't made twice", () => {
@@ -84,7 +85,14 @@ test("a whole bundle: the view, the word asked with its hash, spots, used by", a
 	assert.deepEqual(asked, ["b3a"])
 	assert.equal(b.look.caption, "a pond")
 	assert.equal(b.spots.length, 1)
-	assert.deepEqual(b.used_by, { named: [{ id: "n1", title: "Summer" }], more: 1 })
+	assert.deepEqual(b.used_by, {
+		count: 2,
+		shown: [
+			{ service: "chunk", id: "n1", room: "n1", kind: "note", path: "/app/edit/n1", title: "Summer" },
+			{ service: "tavla", id: "x", room: "x", kind: "chat", path: "/app?c=x", title: "a chat" },
+		],
+		folded: [],
+	})
 })
 
 test("a door's silence is a hole, never a rejection", async () => {
@@ -123,16 +131,44 @@ test("a word about other bytes is not this item's word", async () => {
 	assert.equal(b.look, undefined)
 })
 
-test("used by names what it can and counts the rest", async () => {
+test("used by names what it can and leaves the fold's names for the press", async () => {
 	const u = await used_by_of(
 		[
 			{ service: "chunk", id: "n1" },
 			{ service: "chunk", id: "n2" },
 			{ service: "chunk", id: "n1" },
+			{ service: "tavla", id: "c1" },
+			{ service: "tavla", id: "c2" },
+			{ service: "chunk", id: "n3" },
 		],
-		(cid) => (cid === "n1" ? "Summer" : Promise.reject("not yours"))
+		{
+			title: (cid) => (cid === "n1" ? "Summer" : Promise.reject("not yours")),
+			chat: (cid) => (cid === "c1" ? "A chat" : Promise.reject("not yours")),
+		}
 	)
-	assert.deepEqual(u, { named: [{ id: "n1", title: "Summer" }, { id: "n2", title: null }], more: 0 })
+	// Four shown with their names — a rejecting door is a `null` name, not a
+	// row that never lands; the fifth waits behind the fold, unnamed
+	assert.equal(u.count, 5)
+	assert.deepEqual(
+		u.shown.map((p) => [p.kind, p.id, p.title]),
+		[
+			["note", "n1", "Summer"],
+			["note", "n2", null],
+			["chat", "c1", "A chat"],
+			["chat", "c2", null],
+		]
+	)
+	assert.deepEqual(
+		u.folded.map((p) => [p.kind, p.id]),
+		[["note", "n3"]]
+	)
+})
+
+test("a name door that hangs is a name you can't see, not a row that never lands", async () => {
+	const u = await used_by_of([{ service: "tavla", id: "slow" }], { chat: never }, 20)
+	assert.deepEqual(u.shown, [
+		{ service: "tavla", id: "slow", room: "slow", kind: "chat", path: "/app?c=slow", title: null },
+	])
 })
 
 /** Every door, counting the asks in order — the request count a walk owes */

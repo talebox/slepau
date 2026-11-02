@@ -10,7 +10,7 @@
  * (which item, which neighbour ahead, what a refusal holds) live here so a
  * count can be asserted; `Details.svelte` keeps the stage.
  */
-import { used_by_shape } from "./refs.js"
+import { short_name, used_by_shape } from "./refs.js"
 import { is_refusal, wait_ms_of } from "./lanli.js"
 
 /** How long a gather may take before the panel goes with what it has */
@@ -96,23 +96,51 @@ export const with_live = (bundle, live) =>
 /** A door knocked on quietly: a throw or a refusal is `undefined`, never a rejection */
 const quiet = (ask) => Promise.resolve().then(ask).catch(() => undefined)
 
+/** How long one name may take before the row calls it one you can't see */
+export const NAME_WAIT_MS = 1500
+
 /**
- * The "Used by" line's shape from `refs.js`, with a title per named note
- * through `title(cid)` — `null` when it isn't yours to see.
+ * The "Used by" row's shape from `refs.js`, with a name per shown place
+ * through the doors — a note's `title(cid)`, a chat's `chat(cid)`, `null`
+ * where the door refuses or the service has no name to ask for. The places
+ * past the fold keep an empty `title`: the panel asks for those names when
+ * the fold opens (`place_name` below), so a record used in fifty chats is
+ * four socket asks, not fifty.
  */
-export async function used_by_of(refs, title) {
+export async function used_by_of(refs, doors, wait = NAME_WAIT_MS) {
 	const shape = used_by_shape(refs)
-	const named = await Promise.all(
-		shape.named.map((cid) => quiet(() => title(cid)).then((t) => ({ id: cid, title: t ?? null })))
+	const shown = await Promise.all(
+		shape.shown.map((p) =>
+			place_name(doors, p, wait).then((title) => ({ ...p, title }))
+		)
 	)
-	return { named, more: shape.more }
+	return { ...shape, shown }
+}
+
+/**
+ * One place's name, through the doors — the same question `used_by_of` asks
+ * for the shown four, and the one the fold asks for the rest. `null` when
+ * the door refuses, the service has no name door, or the wait runs out: the
+ * row still gets its door and an honest label, never silence.
+ */
+export function place_name(doors, place, wait = NAME_WAIT_MS) {
+	const ask = place.kind === "note" ? doors.title : place.kind === "chat" ? doors.chat : null
+	if (!ask) return Promise.resolve(null)
+	return new Promise((yes) => {
+		const timer = setTimeout(() => yes(null), wait)
+		quiet(() => ask(place.room)).then((name) => {
+			clearTimeout(timer)
+			yes(short_name(name))
+		})
+	})
 }
 
 /**
  * One item's bundle, through the doors handed in: `view(id)` (the record),
  * `about(b3)` (the librarian's word, asked with the view's hash), `spots(id)`,
- * `refs(id)` and `title(cid)`. A door's silence is a hole in the bundle,
- * never a rejection — except the librarian's own "not now" (`lanli.js`'s
+ * `refs(id)`, and the two name doors a "Used by" row asks — `title(cid)`
+ * for a note, `chat(cid)` for a chat. A door's silence is a hole in the
+ * bundle, never a rejection — except the librarian's own "not now" (`lanli.js`'s
  * `is_refusal`), which is kept as `refused` (ms of the wait it named) so the
  * panel can say the word is missing *because it was refused*, never as an
  * empty hole. Past `settle` the bundle goes with what has answered;
@@ -145,7 +173,7 @@ export function gather(id, doors, settle = SETTLE_MS) {
 			}),
 		quiet(() => doors.spots(id)).then((v) => (got.spots = v?.spots ?? [])),
 		quiet(() => doors.refs(id))
-			.then((refs) => refs && quiet(() => used_by_of(refs, doors.title)))
+			.then((refs) => refs && quiet(() => used_by_of(refs, doors)))
 			.then((u) => (got.used_by = u || undefined)),
 	]
 	let timer

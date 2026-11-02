@@ -178,6 +178,14 @@
 		display: flex;
 		align-items: center;
 		gap: 0.6em;
+		/* **The doors give way before the words do** (owner's eye, 2026-11-02: the
+		   card had to be scrolled sideways to reach the key on a phone). The row is
+		   the face, the name and two fixed-size doors; in a narrow drawer the two
+		   together are wider than the card, and clipping a door is the one thing it
+		   cannot do. So the row wraps: the acts take a line of their own, right
+		   aligned, and nothing hangs past the card's edge at any width. */
+		flex-wrap: wrap;
+		row-gap: 0.4em;
 	}
 	.name {
 		font-size: 1.05em;
@@ -213,6 +221,9 @@
 	.acts {
 		display: flex;
 		gap: 0.4em;
+		/* …and on the line they wrap to, they stand at the card's right edge
+		   (`grow` is what does it on the single-line row). */
+		margin-left: auto;
 	}
 	.act {
 		font: inherit;

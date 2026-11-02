@@ -787,23 +787,33 @@ test("a tile's face is drawn from the media: thumb, poster, wave, family", () =>
 	assert.match(src, /face === "audio"[\s\S]{0,600}<Waveform/, "a sound is its wave")
 	assert.match(src, /thumb_url\(url_of\(file\)\)/, "a picture is its thumbnail")
 	assert.match(src, /poster_at\(id\)/, "a video is its `ss=1` poster (@utils/media)")
-	assert.match(src, /<span class="play" aria-hidden="true" \/>/, "a video wears the band's play mark")
+	// **No play mark over it** (owner, 2026-11-02: *the videos still have them*):
+	// a tile is one door, and nothing is drawn on top of the picture.
+	assert.doesNotMatch(src, /class="play"/, "a video wears no play mark")
 	assert.match(src, /\{#each OUTLINE as d\}/, "a document wears the family outline")
 	assert.match(src, /\{#each doc\.glyph as d\}/, "…and the family's glyph")
 	assert.match(src, /doc_face\(file\)/, "the family's hue and mark, never a generic square")
 	assert.match(src, /class="wave" inert/, "the wave is a face, not a second slider in a button")
 })
 
-test("a tile is a door into the chat's own stage, and a sound plays in place", () => {
+test("a tile is a door into the chat's own stage, and no tile is a transport", () => {
 	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
 	assert.match(src, /import \{ load_stage, open_stage \} from "\.\/lib\/gallery\.js"/, "the one stage")
 	assert.match(src, /open_stage\(list, id\)/, "a tap opens the record")
 	assert.match(src, /tray_face\(file\) === "audio" \|\| !can\(\)/, "a sound opens plainly")
 	assert.match(src, /mark\(el\)/, "a picture grows into the stage (`@utils/expand`)")
-	assert.match(src, /walk_of/, "the tray's own pictures are the walk")
-	assert.match(src, /<audio[\s\S]{0,200}src=\{url_of\(file\)\}/, "a sound is audible from the tray")
-	assert.match(src, /document\.querySelectorAll\("\.files audio"\)/, "one sound at a time")
-	assert.match(src, /class="go"/, "the play disc")
+	assert.match(
+		src,
+		/import \{[^}]*tray_walk[^}]*\} from "\.\/lib\/attach\.js"/,
+		"the tray itself is the walk (`lib/attach.js::tray_walk`)"
+	)
+	// **No play button of any kind on a draft tile** (owner, 2026-11-02: *lets not
+	// have any kind of play button in the draft media section* … *the videos
+	// still have them*). A sound's disc and a video's overlaid mark both go: the
+	// tile is one door, and the stage is where a thing is played.
+	assert.doesNotMatch(src, /class="go"/, "no play disc on a sound")
+	assert.doesNotMatch(src, /<audio[\s>]/, "the tray holds no element of its own to play")
+	assert.doesNotMatch(src, /let heard = |heard_of\(/, "and no head for a tile to follow")
 })
 
 test("the stage walks the whole tray, in tray order, whatever the kind", () => {
@@ -945,7 +955,7 @@ test("a control's box is hand-sized, and the disc inside it is only a drawing", 
 
 	const tray = tray_css()
 	assert.match(tray, /--tray-hit: 44px/, "the sheet has the same number as its fallback")
-	for (const control of ["drop", "go"]) {
+	for (const control of ["drop"]) {
 		const at = tray.indexOf(`\n\t.${control} {`)
 		assert.ok(at > -1, `the ${control} has its own block`)
 		const block = tray.slice(at, tray.indexOf("\n\t}", at) + 3)
@@ -956,21 +966,22 @@ test("a control's box is hand-sized, and the disc inside it is only a drawing", 
 			`the ${control}'s target is not its drawing (measured before this fix: 18.4 px, 27.2 px)`
 		)
 	}
-	// The drawn discs, which are what a person sees: still smaller than the box
-	// so the picture keeps its room, and still big enough to read.
+	// The drawn disc, which is what a person sees: still smaller than the box so
+	// the picture keeps its room.
 	assert.match(tray, /\.drop \{[\s\S]{0,700}> span \{[\s\S]{0,200}width: 1\.75rem/, "the ✕'s disc")
-	assert.match(tray, /\.go \{[\s\S]{0,700}&::before \{[\s\S]{0,200}inset: 0\.35rem/, "the play's disc")
-	// And they answer a hand and a keyboard both.
+	// …and it answers a hand and a keyboard both.
 	assert.match(tray, /&:hover > span/, "the ✕ lights on hover")
 	assert.match(tray, /&:focus-visible > span/, "and on focus")
-	assert.match(tray, /&:hover::before/, "the play lights on hover")
-	assert.match(tray, /&:focus-visible::before/, "and on focus")
+	// **Nothing left that draws a play control in the tray** (owner, 2026-11-02:
+	// *the videos still have them* — the mark over a poster went with the disc).
+	assert.doesNotMatch(tray, /\n\t\.go \{/, "the play disc's block is gone")
+	assert.doesNotMatch(tray, /\n\t\.play \{/, "the video's play mark is gone")
 })
 
 test("a press is a tap until the hand has moved, and the drag's own click is not a tap", () => {
-	// **The grab threshold** (`TRAY_GRAB`): a tile is a door and a sound plays
-	// from its corner, so the re-order must not begin on a press that was meant
-	// as a tap — and a finger on glass wobbles a few px by itself.
+	// **The grab threshold** (`TRAY_GRAB`): a tile is a door, so the re-order must
+	// not begin on a press that was meant as a tap — and a finger on glass wobbles
+	// a few px by itself.
 	assert.ok(TRAY_GRAB >= 5 && TRAY_GRAB <= 12, `a threshold a finger can clear (${TRAY_GRAB}px)`)
 	assert.equal(TRAY_GRAB, 8)
 	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
@@ -979,12 +990,13 @@ test("a press is a tap until the hand has moved, and the drag's own click is not
 		/Math\.hypot\(e\.clientX - armed\.sx, e\.clientY - armed\.sy\) < TRAY_GRAB/,
 		"the lift waits for the threshold, and the number is the rule's"
 	)
-	// Both doors a tile has (the record, the sound's transport) refuse the
-	// release that ended a drag — a drag is not a tap.
+	// The door refuses the release that ended a drag — a drag is not a tap. (It was
+	// two doors while a sound had a play disc in its corner; there is one now, and
+	// the ✕ never opens anything.)
 	assert.equal(
 		(src.match(/if \(from_pointer && dragged\) return/g) ?? []).length,
-		2,
-		"the door and the transport both know a drag from a tap"
+		1,
+		"the door knows a drag from a tap"
 	)
 	// The flag outlives the pointerup (a touch's click arrives later) and the
 	// *next* press is what clears it — never a timer.

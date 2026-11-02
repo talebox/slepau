@@ -282,11 +282,13 @@ export function tray_walk(files, file) {
 /**
  * **The tray's hand-sized numbers**, in CSS px — what a control *owns*, never
  * what it draws. `FileChips.svelte` hands `TRAY_HIT` to the sheet as
- * `--tray-hit`, and every control's box (the ✕, a sound's play disc) is that
- * number wide: a 44 px target is the smallest a thumb hits reliably, and the
- * drawn disc inside it stays small enough to leave the picture its room. The
- * old discs were the target and the disc at once (1.15 rem, 1.7 rem), which is
- * the owner's report of 2026-11-04: *the play and remove buttons are too tiny*.
+ * `--tray-hit`, and the one control a tile wears (the ✕) is that number wide: a
+ * 44 px target is the smallest a thumb hits reliably, and the drawn disc inside
+ * it stays small enough to leave the picture its room. The old disc was the
+ * target and the disc at once (1.15 rem), which is the owner's report of
+ * 2026-11-04: *the play and remove buttons are too tiny*. The play disc he named
+ * in the same breath is gone entirely (`FileChips`'s header): a tile is one
+ * door, and a sound is played in the stage it opens.
  */
 export const TRAY_HIT = 44
 

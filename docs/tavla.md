@@ -224,9 +224,13 @@ dead to their left, every pill spending its width on a filename (the owner:
 *the names are taking up MORE space than the media itself, the media isn't
 speaking*). It is now a strip of square tiles that owns the composer's width
 from its left edge, and the tile **is** the file: a picture is its thumbnail, a
-video its poster with a play mark, a sound its waveform (`@stores/peaks` +
-`@comps/Waveform`, over the audio family's hue) which also plays from the tray,
-and anything else its family's glyph and hue (`apps/kurji/file_icons.js`). The
+video its poster, a sound its waveform (`@stores/peaks` + `@comps/Waveform`, over
+the audio family's hue), and anything else its family's glyph and hue
+(`apps/kurji/file_icons.js`). **Nothing is drawn on top of a tile** (owner,
+2026-11-02: *lets not have any kind of play button in the draft media section* …
+*the videos still have them*): there is no play disc on a sound and no play mark
+over a video's poster — one door per tile, and a thing is *played* in the stage
+that door opens. The one control is the ✕, and only on an editable tray. The
 name is demoted to an ellipsised whisper over the tile's foot, with the whole
 name in the tile's `title`; `lib/attach.js::chip_label` is that whisper and
 nothing else. **A tile is a door**: a tap opens the record in kurji's stage

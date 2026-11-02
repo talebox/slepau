@@ -1702,7 +1702,7 @@ textarea:focus {
 	width: 100%;
 	// **The hand's own number, and only one owner of it** (`lib/attach.js`'s
 	// `TRAY_HIT`, written inline by `FileChips.svelte`): the box a control owns.
-	// A control's *disc* is drawn smaller than this — see `.drop` and `.go`.
+	// A control's *disc* is drawn smaller than this — see `.drop`.
 	--tray-hit: 44px;
 
 	// **A drag that starts on a tile belongs to the tray** (`FileChips`'s
@@ -1801,11 +1801,13 @@ textarea:focus {
 			}
 		}
 
-		// **A sound's whisper steps around its transport** (the play disc sits in
-		// the tile's bottom-right): the word starts at the wave's own left and
-		// stops before the disc, so neither covers the other.
+		// **The wave is the whole face** (owner, 2026-11-02: *lets not have any
+		// kind of play button in the draft media section*). It used to stop
+		// short of a play disc in the bottom-right; with no control drawn on a
+		// tile, the wave gets the corner back and the whisper runs the full
+		// width.
 		&.audio .name {
-			right: calc(var(--tray-hit) - 0.3rem);
+			right: 0.45rem;
 		}
 
 		// **A document is its family** (`doc_face`): the hue and the glyph the
@@ -1883,66 +1885,7 @@ textarea:focus {
 	// A video's still is a frame grab: the mark says a tap plays it (in kurji's
 	// stage, where a video belongs), exactly as the band's tiles say it. A mark,
 	// not a control: the whole tile is the transport's door.
-	.play {
-		position: absolute;
-		inset: 0;
-		margin: auto;
-		width: 2.2rem;
-		height: 2.2rem;
-		border-radius: 50%;
-		background: rgb(0 0 0 / 0.45) no-repeat center / 1rem 1rem
-			url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23fff'%3E%3Cpath d='M8 5.5v13l11-6.5z'/%3E%3C/svg%3E");
-		pointer-events: none;
-	}
 
-	// **A sound plays from the tray** (`FileChips::play`): the disc is the
-	// transport, the tile's face is the door — one meaning per control. The
-	// button is the *hit box* (`--tray-hit`, 44 px, the corner's own cell) and
-	// the disc inside it is the drawing, so a thumb has something to land on
-	// without the mark eating the waveform. The clip's big round controls.
-	.go {
-		position: absolute;
-		right: 0;
-		bottom: 0;
-		display: grid;
-		place-items: center;
-		width: var(--tray-hit);
-		height: var(--tray-hit);
-		padding: 0;
-		border: 0;
-		background: none;
-		color: #fff;
-		cursor: pointer;
-
-		&::before {
-			content: "";
-			position: absolute;
-			inset: 0.35rem;
-			border-radius: 50%;
-			background: rgb(0 0 0 / 0.45);
-			box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
-		}
-
-		svg {
-			position: relative;
-			width: 1.05rem;
-			height: 1.05rem;
-			fill: currentColor;
-		}
-
-		&:hover::before {
-			background: rgb(0 0 0 / 0.66);
-		}
-
-		&:focus-visible {
-			outline: none;
-		}
-
-		&:focus-visible::before {
-			outline: 2px solid var(--links, #41adff);
-			outline-offset: 2px;
-		}
-	}
 
 	// The box's own thumbnail wait (`FileChips`'s `waiting`), never the upload
 	// — the batch's `Upload` card owns that (`common/comps/Upload.svelte`).

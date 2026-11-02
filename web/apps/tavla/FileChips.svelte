@@ -14,15 +14,12 @@
 	 * the strip starts at the composer's own left edge:
 	 *
 	 *   - **a picture is its thumbnail, a video its `ss=1` poster** (kurji's
-	 *     gallery key and `@utils/media::poster_at`), a video wearing the same
-	 *     play mark the transcript's band does;
+	 *     gallery key and `@utils/media::poster_at`) — nothing drawn over either:
 	 *   - **a sound is its waveform** — `@stores/peaks` + `@comps/Waveform`,
 	 *     drawn as the tile's own face over the sound's family hue
 	 *     (`apps/kurji/file_icons.js`, audio 265), not a square with a name in
 	 *     it. A cold record draws the flat hairline `Waveform` promises (a face
-	 *     with no numbers is still a face); a *playing* sound wears the head and
-	 *     a pause mark, so the tray answers "is this the take I meant?" without
-	 *     opening anything;
+	 *     with no numbers is still a face);
 	 *   - **anything else is its family's glyph and hue** (`doc_face`), the same
 	 *     pair kurji's library tiles and the band's cards wear.
 	 *
@@ -31,11 +28,16 @@
 	 * every record it holds, in tray order, whatever the kind (a picture, a
 	 * video, a sound's ring, a document's first page, a file's card) — grown out
 	 * of the tile by `@utils/expand` except where there is no picture to carry: a
-	 * sound opens plainly, the owner's own ruling for the band's strip. A *sound*
-	 * also plays in place: the tray is where a person checks which of three takes
-	 * is the one they meant, and leaving the composer to hear it would be a
-	 * guess. Tap opens the record, the play disc plays it — one meaning per
-	 * control, everywhere.
+	 * sound opens plainly, the owner's own ruling for the band's strip.
+	 *
+	 * **No control is drawn on a tile** (owner, 2026-11-02: *lets not have any
+	 * kind of play button in the draft media section*). The tray had a play disc
+	 * in the corner of a sound so the take could be heard without opening it,
+	 * and a play mark over a video's poster; two meanings on one box — a corner
+	 * that plays, a face that opens — read as a target too small to find and a
+	 * tile that does two things. What a sound gets is its face: the wave is the
+	 * picture, a tap opens the record in the stage and the stage plays it. Only
+	 * the ✕ is a control, and only where the tray is editable.
 	 *
 	 * **A tile whose picture the box can't serve drops the picture and keeps its
 	 * name.** A *cold* thumbnail is answered `202` while the box builds it, and
@@ -228,25 +230,6 @@
 		})
 	}
 
-	// ── the sound, played from the tray ─────────────────────────────────
-	/** `{key, position, playing}` of the tile whose own `<audio>` is the sound
-	 *  being heard — one at a time, and the tile's face follows it. */
-	let heard = null
-	const heard_of = (file) => (e) => {
-		const a = e.currentTarget
-		heard = { key: of(file), position: a.currentTime, playing: !a.paused }
-	}
-	function play(file, button, from_pointer = false) {
-		// A drag that began on the disc is not a press of it (`on_down` opens the
-		// drag from anywhere but the ✕).
-		if (from_pointer && dragged) return
-		const audio = button.parentElement?.querySelector("audio")
-		if (!audio) return
-		if (!audio.paused) return audio.pause()
-		for (const other of document.querySelectorAll(".files audio")) if (other !== audio) other.pause()
-		audio.play().catch(() => {})
-	}
-
 	// ── order, by hand ─────────────────────────────────────────────────
 	/** What a pointer is doing before it becomes a drag: which tile, where it
 	 *  started, the other tiles' boxes (the drop scan's ground), and the slot it
@@ -363,7 +346,6 @@
 	}
 
 	function take_off(file, button) {
-		button.closest(".file")?.querySelector("audio")?.pause()
 		on_remove?.(file.key)
 	}
 
@@ -399,7 +381,6 @@
 				<button
 					class="face {face}"
 					class:muted={face === "doc" && doc.hue == null}
-					class:playing={face === "audio" && heard?.key === of(file) && heard.playing}
 					style={face === "doc" && doc.hue != null ? `--hue:${doc.hue}` : null}
 					disabled={!id}
 					aria-label={file.name}
@@ -429,12 +410,7 @@
 						     input at once — no pointer, no focus, no second slider
 						     inside a button. -->
 						<div class="wave" inert>
-							<Waveform
-								peaks={peaks[id]?.peaks ?? null}
-								secs={peaks[id]?.secs ?? file.duration ?? 0}
-								position={heard?.key === of(file) ? heard.position : 0}
-								playing={heard?.key === of(file) && heard.playing}
-							/>
+							<Waveform peaks={peaks[id]?.peaks ?? null} secs={peaks[id]?.secs ?? file.duration ?? 0} />
 						</div>
 					{:else}
 						<svg
@@ -452,33 +428,7 @@
 						</svg>
 					{/if}
 					<span class="name">{chip_label(file, bytes_to_pretty)}</span>
-					{#if face === "video"}<span class="play" aria-hidden="true" />{/if}
 				</button>
-				{#if face === "audio" && id}
-					<button
-						class="go"
-						type="button"
-						title={heard?.key === of(file) && heard.playing ? "Pause" : "Play"}
-						aria-label={heard?.key === of(file) && heard.playing ? "Pause" : "Play"}
-						on:click={(e) => play(file, e.currentTarget, e.detail > 0)}
-					>
-						<svg viewBox="0 0 24 24" aria-hidden="true">
-							{#if heard?.key === of(file) && heard.playing}
-								<path d="M9 6h2.2v12H9zM12.8 6H15v12h-2.2z" />
-							{:else}
-								<path d="M8 5.5v13l11-6.5z" />
-							{/if}
-						</svg>
-					</button>
-					<audio
-						src={url_of(file)}
-						preload="metadata"
-						on:timeupdate={heard_of(file)}
-						on:play={heard_of(file)}
-						on:pause={heard_of(file)}
-						on:ended={heard_of(file)}
-					/>
-				{/if}
 				{#if waiting.includes(of(file))}
 					<span class="spinner" />
 				{/if}

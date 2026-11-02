@@ -111,6 +111,23 @@ export function absorb(copy, answer) {
 	}
 }
 
+/**
+ * **Does an answer hold the tail?** — the one fact that tells the conversation
+ * from a page of it. A whole read (`transcript`) and a tail window both say
+ * `has_after: false`: nothing displayed lies below their last message. A page
+ * says `true`, because the path goes on below what it drew.
+ *
+ * It matters because **the log's tail is a state, not an address**
+ * (`Log.svelte::check_seams`): `close_window` draws the conversation again the
+ * moment a reader reaches the bottom, so what is *held* as the conversation
+ * must be the newest page. A page read for the window is history — weighed
+ * into the copy where the window draws it (`store/views.js::on_view`), never
+ * the view. A device that swapped its tail for a page drew old history at the
+ * very end of every walk down, which is the loop the owner reported
+ * (2026-11-02).
+ */
+export const holds_tail = (answer) => !answer?.has_after
+
 /** Does a run of this copy hold `key`? */
 export const holds = (copy, key) => !!run_of(copy, key)
 

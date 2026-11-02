@@ -240,6 +240,13 @@
 	 * own list again and follows a turn as it always did
 	 * (`lib/autoscroll.js`'s parked state — left the moment `$anchor` falls back to
 	 * null). The two drawings are the same rows, so nothing moves.
+	 *
+	 * **…which is only true while the list it falls back to *is* the tail**, not a
+	 * page of history the log happened to ask for last. The store keeps it true
+	 * (`store/views.js::on_view`: a page is weighed into the copy and never the
+	 * transcript, through `lib/messages.js::holds_tail`); a device that lost that
+	 * would close its window onto history and throw the reader back up it — the
+	 * walk down that could never arrive (the owner's report, 2026-11-02).
 	 */
 	function check_seams() {
 		if (!log_el || filling) return

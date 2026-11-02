@@ -139,6 +139,42 @@ re-asks too). The excerpt WAV's key names the **renderer's own recipe**
 (`hear::EXCERPT_VERSION`), so changing how an excerpt is rendered re-renders
 instead of serving the old bytes.
 
+## A re-hear re-reads the track
+
+The words are the listen's fact, and they are also the **read's whole
+input**: the look pass reads a track by handing the small model its
+transcript for a caption, tags and a year. That read is keyed by the words it
+read (`lanli::look::key_of`, `READ_VERSION` = `lanli-look-sound-v2`), so a
+transcript that moves — a new `HEAR_VERSION`, a full listen widening the
+excerpt's ten minutes — is a **new question**: the caption the old words
+earned is a miss, never an answer.
+
+That is what v1 of the read's key got wrong. It held the content hash and
+nothing else, on the reasoning that a look is exact under its hash — true of
+a picture, false of a transcript, which belongs to the listen rather than to
+the bytes. On 2026-11-02 the v3 re-hear put the real lyrics under "Heard
+as" and the sheet kept whisper.cpp's invented line, its caption, its tags
+and its year: the read was found at the same key it had always been at, and
+`Facts::set_look` refilled them from it on every derive, so no re-hear and no
+re-sweep could ever move them.
+
+**"Read as" is never a track's.** `Look::text` is what a *picture* has
+written in it; a song's words are what was *heard*, and the row already
+carries them (`Facts.heard`, the sheet's "Heard as"). Asked for anything
+readable beside the caption, a model echoes the transcript it was handed
+straight back into `text` — which is how a hallucinated lyric came to be
+drawn under "Read as". `HEARD_PROMPT` asks for `null` there and the read
+drops the field whatever the model says (`look::no_readable_text`), so
+`Facts.seen_text` stays empty for sound.
+
+**What a member sees after a restart** on a corpus heard and read before
+this: the first sweep drops the stale read on sight — the v1 key is not
+found, so the old caption, tags, year and "Read as" go rather than being
+served — and that same sweep re-hears the track, so "Heard as" is right
+again. The sweep after that asks the read with the new words and the
+caption, tags and year fill from them. Nothing is ever shown from the old
+words in between: a miss is a miss.
+
 ## Projections inherit the base's capability constraint
 
 A projection — plain text today, markdown and subtitles owed — is a cheap

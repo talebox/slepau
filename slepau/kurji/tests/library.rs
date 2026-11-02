@@ -118,7 +118,7 @@ async fn the_household_reader_answers_from_kurjis_own_store() {
 		// behind, and where a caption really comes from: the sweep refills
 		// every row's look fields from it (`db::cache::fill_looks`).
 		db.remember(
-			lanli::look::key_of("image", &id),
+			lanli::look::key_of("image", &id, ""),
 			lanli::look::judgment_of(
 				"test-model",
 				&lanli::look::Look {

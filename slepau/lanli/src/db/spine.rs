@@ -981,7 +981,7 @@ mod tests {
 		// What the model answered once, in the cache…
 		let id = b3("aa");
 		db.remember(
-			look::key_of("image", &id),
+			look::key_of("image", &id, ""),
 			look::judgment_of(
 				"m",
 				&look::Look {

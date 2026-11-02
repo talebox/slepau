@@ -374,7 +374,7 @@ fn a_read_of_one_kind_does_not_answer_for_the_other() {
 	let mut db = DB::default();
 	let b3 = b3("aa");
 	db.remember(
-		crate::look::key_of("text", &b3),
+		crate::look::key_of("text", &b3, ""),
 		crate::look::judgment_of(
 			"m",
 			&crate::look::Look {
@@ -390,6 +390,62 @@ fn a_read_of_one_kind_does_not_answer_for_the_other() {
 		db.look_of("audio", &b3).is_none(),
 		"a document's caption is not a song's transcript"
 	);
+}
+
+/// **A re-heard track is read again, on its new words.** A track's read is
+/// keyed by the transcript it read (`look::key_of`'s sound arm), so the
+/// caption, tags and "Read as" a row wears can never outlive the words
+/// they were written from — which is exactly what the old content-only
+/// key let happen (whisper.cpp's invented lyrics standing over a v3
+/// re-hear, `docs/transcription.md`).
+#[test]
+fn a_reheard_track_is_read_again() {
+	let id = b3("aa");
+	let old = "I'm gonna go to the next step";
+	let new = "This is the real lyric";
+	let heard = |db: &mut DB, words: &str| {
+		db.replace_facts(BTreeMap::from([(id, Facts {
+			kind: "audio".into(),
+			name: "Mudvayne - Dig.flac".into(),
+			media: "id_a".into(),
+			heard: words.into(),
+			owners: ["anna".to_string()].into(),
+			..Default::default()
+		})]));
+	};
+	let read = |caption: &str| crate::look::Look {
+		caption: caption.into(),
+		..Default::default()
+	};
+	let mut db = DB::default();
+	heard(&mut db, old);
+	db.remember(
+		crate::look::key_of("audio", &id, old),
+		crate::look::judgment_of("m", &read("the hallucination's caption"), 0, 1),
+	);
+	assert_eq!(
+		db.look_of("audio", &id).unwrap().caption,
+		"the hallucination's caption"
+	);
+	assert!(!db.look_candidates().contains(&id), "read: nothing to ask");
+
+	// The same content, re-heard: the words move, and the answer moves
+	// with them — not the other way round.
+	heard(&mut db, new);
+	assert!(
+		db.look_of("audio", &id).is_none(),
+		"the old words' caption is no answer to the new words"
+	);
+	assert!(
+		db.look_candidates().contains(&id),
+		"…so the track is a candidate again"
+	);
+	db.remember(
+		crate::look::key_of("audio", &id, new),
+		crate::look::judgment_of("m", &read("the real song"), 0, 2),
+	);
+	assert_eq!(db.look_of("audio", &id).unwrap().caption, "the real song");
+	assert!(!db.look_candidates().contains(&id));
 }
 
 /// **D3's gate.** A caption is lent *downhill* only — from a

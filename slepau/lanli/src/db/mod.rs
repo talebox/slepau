@@ -699,6 +699,11 @@ impl DB {
 	/// the capability and never the row behind it, so a look another model
 	/// wrote is no look ([`Self::answer`]) — the picture goes back in the
 	/// queue and is looked at again.
+	///
+	/// **And a track's words are part of "hasn't seen" too.** A read of
+	/// sound is keyed by the transcript it read ([`look::key_of`]), so a
+	/// re-heard recording is a miss again — the caption its old words
+	/// earned is not an answer to the new ones.
 	pub fn look_candidates(&self) -> Vec<B3> {
 		let told: BTreeSet<&B3> = self.told.values().flat_map(|t| t.b3s.iter()).collect();
 		let mut out: Vec<(&B3, &Facts)> = self
@@ -708,7 +713,7 @@ impl DB {
 				(look::looks_at(&f.kind) || look::reads_sound(&f.kind, &f.heard))
 					&& !f.owners.is_empty()
 					&& self
-						.answer(models::QUICK, &look::key_of(&f.kind, b3))
+						.answer(models::QUICK, &look::key_of(&f.kind, b3, &f.heard))
 						.and_then(|j| j.look())
 						.is_none()
 					&& !self.borrows_a_look(b3)

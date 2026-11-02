@@ -79,6 +79,9 @@ pub struct Facts {
 	pub tagged: String,
 	/// The listen (`crate::hear`): the words in the first minute, from
 	/// the judgment cache like the look. Empty until a transcriber heard it.
+	/// **Also the sound read's key** ([`crate::look::key_of`]): a track's
+	/// read is of these words, so a re-hear that moves them asks the small
+	/// model again.
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub heard: String,
 	// ── the look (`crate::look`) — filled from the judgment cache on every
@@ -87,7 +90,9 @@ pub struct Facts {
 	pub caption: String,
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub tags: Vec<String>,
-	/// Readable text in the picture.
+	/// Readable text in the picture, or the head of a document — never a
+	/// track's: a song's words are what was *heard* (`heard`), so a read of
+	/// sound leaves this empty (`crate::look::no_readable_text`).
 	#[serde(skip_serializing_if = "String::is_empty")]
 	pub seen_text: String,
 	#[serde(skip_serializing_if = "Option::is_none")]

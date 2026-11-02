@@ -102,9 +102,21 @@ impl DB {
 	/// never the row behind it, so a look the quick model used to answer is
 	/// found under the same key after a swap — and is not read: the row is
 	/// a miss, and the picture is looked at again ([`Self::answer`]).
+	///
+	/// **And the row's words choose a track's answer.** A read of sound is
+	/// keyed by the transcript it read ([`look::key_of`]'s sound arm), and
+	/// the words are the row's own `heard` — the column the derive fills
+	/// from the listen's cache ([`Self::fill_look`]), which is also what the
+	/// pass snapshots its key from. So a re-heard recording asks a new
+	/// question and never wears the caption its old words earned.
 	pub fn look_of(&self, kind: &str, b3: &B3) -> Option<Look> {
+		let heard = self
+			.facts
+			.get(b3)
+			.map(|f| f.heard.as_str())
+			.unwrap_or_default();
 		if let Some(look) = self
-			.answer(models::QUICK, &look::key_of(kind, b3))
+			.answer(models::QUICK, &look::key_of(kind, b3, heard))
 			.and_then(|j| j.look())
 		{
 			return Some(look);
@@ -357,7 +369,7 @@ mod tests {
 	fn a_row_another_model_answered_is_not_read() {
 		let mut db = DB::default();
 		let content = b3("aa");
-		let key = look::key_of("image", &content);
+		let key = look::key_of("image", &content, "");
 		db.remember(key, look::judgment_of("small-a", &Look::default(), 1, 7));
 
 		// **Nothing in force bites nobody**: a box with no mind for a

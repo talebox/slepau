@@ -12,8 +12,11 @@
 //! a track's transcript, a text's head ([`READ_VERSION`]). Splitting
 //! them is what keeps a reworded picture prompt from re-reading every
 //! document in the house, and a change to how words are read from
-//! re-looking at a single photo. What each key does *not* carry is
-//! named at [`READ_VERSION`], because the two answers differ.
+//! re-looking at a single photo. A read *of sound* carries its words in
+//! its key ([`sound_key`]), because a track's read is of its transcript
+//! and a transcript can change under the content hash; what a read's key
+//! still does *not* carry is named at [`READ_VERSION`], because the two
+//! answers differ.
 //!
 //! The honesty rules, same as the tiers before it:
 //!
@@ -114,29 +117,51 @@ pub fn refills(kind: &str) -> bool { looks_at(kind) || kind == "audio" }
 /// a reworded picture prompt never re-reads a word and a reworded read
 /// never re-looks at a photo.
 ///
-/// The string is the one the sound read was minted under, and it stays:
-/// renaming a constant is free, renaming the *string* would re-key every
-/// transcript read in the house to buy nothing.
+/// **A sound read's key carries the words it read.** A look is exact
+/// under its content hash because the input *is* the picture, and a
+/// picture cannot change under its hash. A track's read is not exact the
+/// same way: its input is the **transcript**, and a transcript belongs to
+/// the listen rather than to the bytes — the same FLAC is heard again
+/// under a new [`crate::hear::HEAR_VERSION`], or heard whole where only
+/// its excerpt stood, and the words come back different. Keyed on content
+/// alone, that read answered the new transcript with the caption the old
+/// words earned. That is not a thought experiment: on 2026-11-02 the
+/// house's v3 re-hear replaced whisper.cpp's invented lyrics over a 41 MB
+/// FLAC with the real ones, the sheet showed the right words under "Heard
+/// as" — and "Read as", the caption, the tags and the year all still
+/// carried the whisper-era answer, under a key that had never held a word.
+/// [`sound_key`] is the spelling now; [`key_of`] is where it is chosen.
 ///
-/// **What a read's key does not carry, deliberately.** A look's key is
-/// the content hash and nothing else, and there that is exact — the
-/// input *is* the picture, and a picture cannot change under its hash. A
-/// read's input is not: [`HEARD_PROMPT`] shows the file's name and the
-/// track's own tags beside the transcript, [`READ_PROMPT`] shows the
-/// name beside the head, and `slepau/kurji/src/derive/pass.rs`'s
-/// `READ_HEAD_BYTES` decides how much head there is. None of the three is in the key. So a rename
-/// never re-reads, a corrected ID3 tag never re-reads, and neither does
-/// a larger head.
+/// So **new words are a new question**, whatever moved them: a hear
+/// contract's bump, a full listen widening the excerpt's ten minutes, a
+/// re-rendered excerpt. A text's read is not: its input is the file's own
+/// head, and no listen touches it. A picture's look is not even in this
+/// namespace.
 ///
-/// That is the trade, taken on purpose: a rename is the commonest edit a
-/// library sees and the weakest evidence in the prompt, and keying on it
-/// would re-read a whole corpus every time somebody tidied their
-/// filenames, for a caption that comes back the same. Nothing re-reads
-/// on its own — a nudge only reorders spend, and a cached read is a hit
-/// however loudly it is asked for — so a bump here is the one lever, and
-/// it is meant to be pulled deliberately. Raising `READ_HEAD_BYTES` is
-/// the change that earns one.
-pub const READ_VERSION: &str = "lanli-look-sound-v1";
+/// **What a read's key still does not carry, deliberately.**
+/// [`HEARD_PROMPT`] shows the file's name and the track's own tags beside
+/// the transcript, [`READ_PROMPT`] shows the name beside the head, and
+/// `slepau/kurji/src/derive/pass.rs`'s `READ_HEAD_BYTES` decides how much
+/// head there is. None of the three is in the key. So a rename never
+/// re-reads, a corrected ID3 tag never re-reads, and neither does a
+/// larger head. That is the trade, taken on purpose: a rename is the
+/// commonest edit a library sees and the weakest evidence in the prompt,
+/// and keying on it would re-read a whole corpus every time somebody
+/// tidied their filenames, for a caption that comes back the same. The
+/// words are the exception the trade is drawn around — a different
+/// transcript is new evidence about what the recording *is*.
+///
+/// Nothing re-reads on its own — a nudge only reorders spend, and a
+/// cached read is a hit however loudly it is asked for — so a bump here
+/// is the one lever. It re-reads every text in the house too, so it is
+/// pulled deliberately: raising `READ_HEAD_BYTES` is the change that
+/// earns one, and **v2** below was the sound read's own.
+///
+/// **v2** (2026-11-02): a track's read keys on its words, and a read of
+/// sound answers with no `text` ([`no_readable_text`]) — two halves of one
+/// correction. Keys written under v1, or under the kind-blind spelling
+/// before it, are not read: the queue asks the content again.
+pub const READ_VERSION: &str = "lanli-look-sound-v2";
 
 /// Does this kind get **read** rather than looked at — words in, words
 /// out, with no picture anywhere near the request?
@@ -166,12 +191,45 @@ pub fn reads(kind: &str) -> bool { matches!(kind, "audio" | "text") }
 /// answer stood for the other question, forever, and only a version bump
 /// could take it back. Keys written under either older spelling are not
 /// read: the queue reads the content again under this one.
-pub fn key_of(kind: &str, b3: &B3) -> B3 {
-	if reads(kind) {
+///
+/// **And a track's read names its words** ([`sound_key`]). The words are
+/// that read's whole input, so they ride the key; a picture and a text
+/// never see `heard` at all. That is what makes a re-heard recording a
+/// new question and a re-looked photo not — [`READ_VERSION`] is the
+/// story.
+///
+/// `heard` must be the very head the request will carry
+/// ([`request_body_heard`]'s), never a re-cut or a prefix of it: a key
+/// hashed over one spelling of the words and a body sent another answers
+/// a question nobody asked. The row's own column is that head
+/// (`crate::db::Facts::heard`, cut by `crate::hear::TEXT_MAX`), and the
+/// pass and [`crate::db::DB::look_of`] both read it from there.
+pub fn key_of(kind: &str, b3: &B3, heard: &str) -> B3 {
+	if kind == "audio" {
+		// the words are that read's whole input, so they ride its key
+		sound_key(b3, heard)
+	} else if reads(kind) {
 		input_hash_versioned(&format!("{READ_VERSION}/{kind}"), b3)
 	} else {
 		input_hash(b3)
 	}
+}
+
+/// The key of a read of **sound**: the content and the words the read was
+/// of, hashed under the read's version and the kind.
+///
+/// This is the whole of the fix that spelling needed. A picture cannot
+/// change under its hash, but a transcript is not the bytes: the same file
+/// re-heard — under a new [`crate::hear::HEAR_VERSION`], or heard whole
+/// where only an excerpt stood — comes back with other words, and a read
+/// keyed on content alone answered them with the caption the old words
+/// earned. A key with the words in it is a new question the moment they
+/// move, and the same question while they don't — so a re-hear that
+/// repeats a transcript exactly re-reads nothing, which is the exactness
+/// a version-only lever cannot give.
+fn sound_key(b3: &B3, heard: &str) -> B3 {
+	let words = blake3::hash(heard.as_bytes());
+	input_hash_versioned(&format!("{READ_VERSION}/audio/{}", words.to_hex()), b3)
 }
 
 /// The thumb content types the model decodes for real. Anything else —
@@ -307,7 +365,15 @@ pub const READ_PROMPT: &str = "Read the head of this file and record what it is:
 /// A read of a track's words. Part of the contract [`READ_VERSION`]
 /// versions, together with the `file:`/`tagged:` lines
 /// [`request_body_heard`] wraps them in.
-pub const HEARD_PROMPT: &str = "These are the words heard in the first minute of an audio file. Record what the recording is: the caption says what it is in one plain sentence (a song and its singer if you know it, a voice memo, a hearing, a lecture, a podcast, a sound effect), tags say what it is about, kind is other.";
+///
+/// **And it asks for no `text`.** The tool's `text` is what a *picture*
+/// has written in it; a track has no readable text, and a model handed a
+/// transcript with a `text` field on offer echoes the transcript back
+/// into it — the whisper-era hallucination that stood under "Read as" on
+/// a record sheet. The words of a song are what was *heard*, and the row
+/// already carries them in their own field; the prompt says so here and
+/// [`no_readable_text`] is what makes it so whatever the model says.
+pub const HEARD_PROMPT: &str = "These are the words heard in the first minute of an audio file. Record what the recording is: the caption says what it is in one plain sentence (a song and its singer if you know it, a voice memo, a hearing, a lecture, a podcast, a sound effect), tags say what it is about, kind is other, and text is null — a track has no readable text in it.";
 
 /// The request for a read of sound — the same tool, the words a
 /// transcriber heard instead of a picture, with the track's own tags
@@ -358,7 +424,10 @@ pub struct Look {
 	/// Lowercased, at most [`TAGS_MAX`] of at most [`TAG_LEN_MAX`] chars.
 	pub tags: Vec<String>,
 	pub people: Option<u32>,
-	/// Readable text in the picture, capped at [`TEXT_MAX`] chars.
+	/// Readable text in the picture, capped at [`TEXT_MAX`] chars — or the
+	/// head of a document. **Never a track's**: the words of a song are
+	/// what was *heard* ([`crate::db::Facts::heard`]), so a read of sound
+	/// clears this ([`no_readable_text`]).
 	pub text: Option<String>,
 	/// `YYYY` or `YYYYs`.
 	pub when: Option<String>,
@@ -418,6 +487,18 @@ pub fn parse_reply(text: &str) -> Result<Look, String> {
 		kind,
 	})
 }
+
+/// **A track has no readable text, so a read of sound records none.**
+/// `text` is what a *picture* has written in it (or a document's head);
+/// a song's words are what was *heard*, and the row already carries them
+/// in their own field (`crate::db::Facts::heard`, drawn as "Heard as").
+/// Handed a transcript and asked for anything it can read, a model echoes
+/// the words back into `text` — which is how whisper.cpp's invented
+/// lyrics came to be drawn under "Read as" on a record sheet
+/// (`docs/transcription.md`): a quote of the words wearing the name of
+/// something read. The prompt asks for `null` there; this is what makes
+/// it so, whatever the reply says.
+pub fn no_readable_text(look: &mut Look) { look.text = None; }
 
 /// `YYYY` or `YYYYs` — a year or a decade, nothing looser.
 fn is_when(w: &str) -> bool {
@@ -621,39 +702,132 @@ mod tests {
 	#[test]
 	fn a_read_and_a_look_are_versioned_apart() {
 		let b3 = b3("ab");
+		let words = "may it please the court";
 		assert_ne!(READ_VERSION, LOOK_VERSION, "two contracts, two versions");
 		assert_ne!(
-			key_of("audio", &b3),
-			key_of("image", &b3),
+			key_of("audio", &b3, words),
+			key_of("image", &b3, ""),
 			"the same file's words and its picture are two questions"
 		);
 		assert_ne!(
-			key_of("audio", &b3),
-			key_of("text", &b3),
+			key_of("audio", &b3, words),
+			key_of("text", &b3, ""),
 			"a track's transcript and a document's head are two questions too"
-		);
-		assert_eq!(
-			key_of("audio", &b3),
-			input_hash_versioned(&format!("{READ_VERSION}/audio"), &b3),
-			"a read keys under the read's own version and the kind it read"
 		);
 		// A picture-prompt bump moves every look and no read…
 		assert_ne!(
 			input_hash_versioned("lanli-look-v99", &b3),
-			key_of("image", &b3)
+			key_of("image", &b3, "")
 		);
 		assert_ne!(
 			input_hash_versioned("lanli-look-v99", &b3),
-			key_of("audio", &b3),
+			key_of("audio", &b3, words),
 			"…which is the whole point of keeping them apart"
 		);
 		// …and a read is not one of the look's keys, so neither contract
 		// can ever borrow the other's answer
 		assert_ne!(
-			key_of("audio", &b3),
+			key_of("audio", &b3, words),
 			input_hash(&b3),
 			"a look never stands on a read"
 		);
+	}
+
+	/// **A track's read is a new question whenever its words are new
+	/// words.** The old spelling keyed the content and nothing else, so a
+	/// re-hear — the real lyrics where whisper.cpp had invented them — was
+	/// answered by the caption the old words earned, for ever
+	/// ([`READ_VERSION`]).
+	#[test]
+	fn a_tracks_read_moves_with_the_words_it_read() {
+		let b3 = b3("ab");
+		let old = "I'm gonna go to the next step";
+		let new = "This is the real lyric, and its words are its own";
+		assert_eq!(
+			key_of("audio", &b3, new),
+			key_of("audio", &b3, new),
+			"the same words are the same question, however often asked"
+		);
+		assert_ne!(
+			key_of("audio", &b3, old),
+			key_of("audio", &b3, new),
+			"a re-heard track is a new read"
+		);
+		assert_ne!(
+			key_of("audio", &b3, new),
+			key_of("audio", &b3, ""),
+			"…and no words at all is another"
+		);
+		// A full listen widens the head; the head is the key, so hearing
+		// more of the recording re-reads it too — no version bump needed.
+		assert_ne!(
+			key_of("audio", &b3, "the first line"),
+			key_of("audio", &b3, "the first line\nand the second"),
+		);
+		// The spellings before this one held no word, so neither is this
+		// question: what they answered is never served over real lyrics.
+		assert_ne!(
+			key_of("audio", &b3, new),
+			input_hash_versioned("lanli-look-sound-v1/audio", &b3)
+		);
+		assert_ne!(
+			key_of("audio", &b3, new),
+			input_hash_versioned("lanli-look-sound-v1", &b3),
+			"nor the kind-blind key before it"
+		);
+	}
+
+	/// **A hear moves tracks and nothing else.** A picture's look is the
+	/// content hash — no listen can re-look at the household's photographs —
+	/// and a text's read is the file's own head, which no listen touches.
+	/// Only the `audio` arm reads the words at all.
+	#[test]
+	fn a_hear_bump_re_looks_at_no_picture_and_re_reads_no_text() {
+		let b3 = b3("cd");
+		let words = "the words a listen would have heard";
+		assert_eq!(
+			key_of("image", &b3, words),
+			key_of("image", &b3, ""),
+			"a picture is looked at once, whatever was heard"
+		);
+		assert_eq!(
+			key_of("text", &b3, words),
+			key_of("text", &b3, ""),
+			"a document's read is its head, not a transcript"
+		);
+		assert_eq!(key_of("image", &b3, words), input_hash(&b3));
+		assert_eq!(
+			key_of("text", &b3, words),
+			input_hash_versioned(&format!("{READ_VERSION}/text"), &b3),
+			"and the words never reach the text's key"
+		);
+	}
+
+	/// **A read of sound answers with no readable text.** `text` is a
+	/// picture's (or a document head's); a track's words are what was
+	/// *heard*, and a model handed the transcript echoes it back into
+	/// `text` — the quote the record sheet drew under "Read as".
+	#[test]
+	fn a_sound_read_records_no_readable_text() {
+		let mut look = parse_reply(
+			r#"{"caption": "Mudvayne - Dig, a song", "tags": ["metal"],
+			    "text": "I'm gonna go to the next step", "when": "2000",
+			    "kind": "other"}"#,
+		)
+		.unwrap();
+		assert_eq!(look.text.as_deref(), Some("I'm gonna go to the next step"));
+		no_readable_text(&mut look);
+		assert_eq!(look.text, None, "a song has nothing written in it");
+		let j = judgment_of("small", &look, 1, 1);
+		assert!(
+			j.output.get("text").is_none(),
+			"and the row carries no text either: {j:?}"
+		);
+		assert_eq!(j.look().unwrap().text, None);
+		// What the words do support is kept whole.
+		assert_eq!(look.caption, "Mudvayne - Dig, a song");
+		assert_eq!(look.tags, ["metal"]);
+		assert_eq!(look.when.as_deref(), Some("2000"));
 	}
 
 	/// **An older spelling is not read.** A look cached under a previous
@@ -689,13 +863,13 @@ mod tests {
 			"the previous contract's key is not read"
 		);
 		db.remember(
-			input_hash_versioned(READ_VERSION, &b3),
+			input_hash_versioned("lanli-look-sound-v1", &b3),
 			judgment_of("small", &look, 1, 1),
 		);
 		assert_eq!(
 			db.look_of("text", &b3),
 			None,
-			"the kind-blind read key is not read"
+			"the kind-blind read key before the kind was in it is not read"
 		);
 		assert!(
 			db.look_candidates().contains(&b3),

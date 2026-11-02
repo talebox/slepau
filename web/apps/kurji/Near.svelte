@@ -9,9 +9,19 @@
 	 * second, 5,433 over four days). `Near` is the room's answer: **a cell
 	 * keeps its own box** — the flow's `--ar` and the field's measured tracks
 	 * are the layout, and a cell's picture is not — while the picture itself
-	 * (a `Media` tile, an attic `Thumb`) mounts only when the cell comes
-	 * within `ASK_MARGIN` of the viewport (`lens.js`: one screen above and
-	 * below, so at most three screens' worth of pictures are wanted at once).
+	 * (a `Media` tile, an attic `Thumb`) mounts only when **the cell's own box
+	 * comes into the viewport**.
+	 *
+	 * **No margin, and that is measured, not assumed.** The band used to be a
+	 * screen each way (`lens.js`'s `ASK_MARGIN`, `"100% 0px"`, "at most three
+	 * screens' worth of pictures"); with `root: null` over a pane that scrolls
+	 * (`.main`, `.gridwrap`) the browser clips the expanded root to the
+	 * scroller, so the band never asked for a cell the person could not see.
+	 * Counted on the `+` scratch's wall (`/app/kurji/new`, 1,441 records, a
+	 * 1400×933 box, cache disabled): 340 cells visible, 340 latched, 0
+	 * latched above or below — at `100%`, at a 144px band and at `0`. The
+	 * number the audit goes looking for is the box's own picture count, and a
+	 * margin here only renames it.
 	 *
 	 * Latched on purpose: once a cell has asked, scrolling away and back does
 	 * not ask again, and the elements keep their own `loading="lazy"` as the
@@ -35,13 +45,12 @@
 	 * `root: null` — the viewport, with the scroller's own clip applied — so a
 	 * cell deep in a scroll container (`.main`, `.gridwrap`) is measured
 	 * against the screen the person is actually looking at, never against the
-	 * box's scroll offset. The observer is only ever about the *ask*: nothing
+	 * box's scroll offset. That clip is the whole band: a cell asks when its
+	 * own box is on screen. The observer is only ever about the *ask*: nothing
 	 * here paints, animates, or moves a box.
 	 */
 	import { onDestroy } from "svelte";
-	import { ASK_MARGIN } from "./lens";
 
-	export let margin = ASK_MARGIN;
 	/** The picture box's accessible name — `""` when this box is not one. */
 	export let said = "";
 
@@ -67,8 +76,7 @@
 					io = undefined;
 					return;
 				}
-			},
-			{ rootMargin: margin }
+			}
 		);
 		io.observe(node);
 	}

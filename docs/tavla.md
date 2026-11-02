@@ -251,16 +251,25 @@ take a bit of inspiration from whatsapp's design*). Three things were borrowed
 and two refused. Borrowed: **the order is on the tile** — a small number in the
 corner, the picker's numbered picks, read here as the send order a drag can
 change (while a tile is held, the numbers read the order the strip *would*
-have); **large round controls** with room around them — the ✕ and a sound's
-play are a `44px` box (`lib/attach.js::TRAY_HIT`) standing off the tile's
-corners with a smaller disc drawn inside, never a disc that is its own 1rem
-target; and **the one item being worked on owns the surface** — the held tile
-leaves the flow, grows and casts the row's only shadow, while everyone else
-closes around the gap. The tile grew with them (`6.5rem` floor, three across a
-390 px phone, six across the composer's desk column) because a stamp is not
-something a finger moves. Refused: the clip's full-screen single-preview and its
-editor toolbar — the composer is a footer, the conversation stays on screen,
-and a picture's own deep screen is kurji's stage, one tap from the tile.
+have); **large round controls** with room around them — the ✕ is a `44px` box
+(`lib/attach.js::TRAY_HIT`) standing off the tile's corner with a smaller disc
+drawn inside, never a disc that is its own 1rem target; and **the one item being
+worked on owns the surface** — the held tile leaves the flow, grows and casts
+the row's only shadow, while everyone else closes around the gap. The tile grew
+with them (`6.5rem` floor, three across a 390 px phone, six across the
+composer's desk column) because a stamp is not something a finger moves. Refused:
+the clip's full-screen single-preview and its editor toolbar — the composer is a
+footer, the conversation stays on screen, and a picture's own deep screen is
+kurji's stage, one tap from the tile.
+
+**The tray is one row that scrolls, never a grid** (2026-11-02, a phone holding
+twenty-one files: the wrap made seven rows and pushed the conversation and the
+input off the screen — the owner's *a very simple to catch bug … shameful
+really*). Tiles grow into a row with room and never shrink out of one, and what
+does not fit is a sideways scroll — so the tray is one tile tall whatever it
+holds. Nothing is drawn over a tile: no play disc on a sound, no mark over a
+video's poster, because a tile is one door and a thing is played in the stage
+that door opens. The only control is the ✕, and only on the composer's tray.
 
 **A drag begins only after the hand has moved** (`TRAY_GRAB`, 8 px): below that
 a press is a tap, so the tile's door and a sound's play still work, and a

@@ -91,6 +91,14 @@
 	 * under the hand: it leaves the flow, grows and casts the only shadow on the
 	 * row.
 	 *
+	 * **One row, always** (owner, 2026-11-02, a phone holding twenty-one files:
+	 * the tray wrapped to seven rows and pushed the conversation and the input
+	 * off the screen — *a very simple to catch bug … shameful really*). The
+	 * strip scrolls sideways instead of wrapping, so its height is one tile
+	 * whatever the tray holds; tiles grow into a row that has room and never
+	 * shrink out of one (a shrinking tile is what turned the wrap into a grid of
+	 * stamps). Owed: a drag that reaches the row's edge does not scroll it yet.
+	 *
 	 * **Both wearers are this one component.** The composer's tray (`editable`:
 	 * ✕ and re-order) and the edit box, where the files stay with the message
 	 * being edited — the same tiles, the same door, no ✕ and no drag, because a

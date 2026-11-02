@@ -1057,8 +1057,22 @@ test("a phone lays three across, and no tile is a stamp", () => {
 	assert.ok(three <= inner, `three across fit a phone (${three} ≤ ${inner})`)
 	assert.ok(four > inner, `four do not (${four} > ${inner})`)
 	const tray = tray_css()
-	assert.match(tray, /\.file \{[\s\S]{0,120}min-width: 6\.5rem/, "the floor is the sheet's")
-	assert.match(tray, /\.file \{[\s\S]{0,160}max-width: 8rem/, "and a desk's six-across is capped")
+	assert.match(tray, /\.file \{[\s\S]{0,400}min-width: 6\.5rem/, "the floor is the sheet's")
+	assert.match(tray, /\.file \{[\s\S]{0,400}max-width: 8rem/, "and a desk's six-across is capped")
 	// The gap that opened for a drop is the tile's own rhythm, not a second one.
 	assert.match(tray, /\.ghost \{[\s\S]{0,120}min-width: 6\.5rem/, "the gap is a tile's size")
+})
+
+test("the tray is one row that scrolls, however many files are on it", () => {
+	// **The owner's bug** (2026-11-02, a phone with twenty-one attachments): the
+	// tray wrapped, and seven rows of tiles pushed the conversation and the
+	// input off the screen — *a very simple to catch bug … shameful really*.
+	// A tray is a strip: one row, scrolled sideways, growing tiles while they
+	// fit and never shrinking them when they do not (a shrinking tile is what
+	// turned the wrap into a grid of stamps).
+	const tray = tray_css()
+	assert.match(tray, /\.files \{[\s\S]{0,700}flex-wrap: nowrap/, "one row, always")
+	assert.match(tray, /\.files \{[\s\S]{0,700}overflow-x: auto/, "and it scrolls instead")
+	assert.match(tray, /\.file \{[\s\S]{0,400}flex: 1 0 7rem/, "a tile grows, and never shrinks")
+	assert.doesNotMatch(tray, /\.files \{[\s\S]{0,300}flex-wrap: wrap/, "no wrap anywhere")
 })

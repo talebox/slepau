@@ -1696,7 +1696,17 @@ textarea:focus {
 // `MediaBand`'s band, above.
 .files {
 	display: flex;
-	flex-wrap: wrap;
+	// **One row, always** (owner, 2026-11-02, with 21 attachments on a phone:
+	// the tray wrapped to seven rows and ate the whole conversation — *a very
+	// simple to catch bug … shameful really*). A tray is a strip, not a grid: it
+	// scrolls sideways when the tiles stop fitting, so its height is one tile
+	// whatever the box holds, and the words under it stay on screen.
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	overflow-y: hidden;
+	// …and it takes the wheel's own sideways travel without a scrollbar gutter
+	// opening under a short row on the platforms that draw one.
+	scrollbar-width: thin;
 	gap: 0.6rem;
 	justify-content: flex-start;
 	width: 100%;
@@ -1716,7 +1726,11 @@ textarea:focus {
 
 	.file {
 		position: relative;
-		flex: 1 1 7rem;
+		// `1 0 …`: a tile **grows** into a row that has room and **never
+		// shrinks** — shrinking is what let a wrapped tray look tidy; in the one
+		// scrolling row it would squeeze twenty-one tiles into one screenful
+		// instead of scrolling past them.
+		flex: 1 0 7rem;
 		min-width: 6.5rem;
 		max-width: 8rem;
 		aspect-ratio: 1;

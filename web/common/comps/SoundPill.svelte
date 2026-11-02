@@ -23,11 +23,21 @@
 	 * **The face is asked for here.** `@stores/peaks` is one ask per record for
 	 * the whole session, so a pill beside a pill costs nothing — and the numbers
 	 * a strip draws are the same numbers the viewer's dial draws.
+	 *
+	 * **So is the name** (`@stores/facts`). A pill in a note has no filename: the
+	 * formatter emits a fallback `<a>` whose words are the record's *id*. So the
+	 * name in the wave and the name a save lands as are the record's own
+	 * (`facts.name`) whenever the caller has no better word — the caller's `under`
+	 * first (a chat's attachment carries a filename), then the record's, then
+	 * today's id. The store is imported here, not plumbed through `Player`: the
+	 * shell's launcher and a note's inline embed mount the same pill, and one
+	 * import means one ask.
 	 */
 	import { createEventDispatcher } from "svelte";
 	import Waveform from "./Waveform.svelte";
 	import Download from "./Download.svelte";
 	import { id_of, peaks_of } from "@stores/peaks";
+	import { as_named, facts_of } from "@stores/facts";
 
 	/** the whole body — the download's href, and the record the face is asked of */
 	export let src = "";
@@ -60,6 +70,12 @@
 	/** `{peaks, secs}` once `@stores/peaks` answers, `null` until */
 	let face = null;
 	let face_of = null;
+	/** the record's facts (`@stores/facts`): its own filename, its length, `null`
+	 *  until (and `null` is "as before", not a wait — every rung below it is
+	 *  today's behaviour) */
+	let facts = null;
+	/** the record `facts` were asked for, so a re-render asks nothing twice */
+	let facts_for = null;
 
 	$: rid = id || id_of(src);
 	$: if (rid && rid !== face_of) {
@@ -70,13 +86,31 @@
 			if (face_of === rid) face = v;
 		});
 	}
+	$: if (rid && rid !== facts_for) {
+		facts_for = rid;
+		facts = null;
+		facts_of(rid).then((v) => {
+			if (facts_for === rid) facts = v;
+		});
+	}
 
 	/** the shape's own timeline: the payload's, so the head and the wave agree
 	 *  before the element has measured anything */
 	$: wave_secs = face?.secs > 0 ? face.secs : length;
 	/** the clock's total, and the payload's when the element has none — a body
-	 *  nobody may fetch (`preload="none"`) still knows how long it is */
-	$: total = length > 0 ? length : face?.secs || 0;
+	 *  nobody may fetch (`preload="none"`) still knows how long it is; and the
+	 *  record's own probe behind both, so a strip whose body is never fetched
+	 *  at all still reads its length instead of `—:—` */
+	$: total = length > 0 ? length : face?.secs || facts?.duration || 0;
+	/** **The name in the wave**: the caller's word, then the record's own, then
+	 *  today's id — and an id is never a name (`as_named`), because that is
+	 *  exactly what a note's fallback anchor carries. */
+	$: titled = as_named(under, rid) || as_named(facts?.name, rid) || rid;
+	/** …and the name a save lands as: the caller's own filename, else the
+	 *  record's. **`""` when that is only the id** — `Download` passes nothing
+	 *  then, so the door's own `Content-Disposition` names the file, where an id
+	 *  would save `ganud_navuv_nohok_fosug` over a real name. */
+	$: filed = as_named(name, rid) || as_named(facts?.name, rid);
 	/** **Total while paused, current while playing or scrubbing** (the owner's
 	 *  sketch): an idle strip is a thing's length, a live one is where you are. */
 	$: clock = refused
@@ -94,7 +128,7 @@
 	};
 </script>
 
-<div class="pill" bind:this={root} style={`--strip-scale:${scale}`} data-play="pill" aria-label={under || "audio"}>
+<div class="pill" bind:this={root} style={`--strip-scale:${scale}`} data-play="pill" aria-label={titled || "audio"}>
 	{#if open}
 		<!-- **The pill is the door**: one transparent button under the row, and the
 		     wave and the play button painted above it with their own handlers — so
@@ -134,8 +168,8 @@
 				dispatch("scrub", e.detail);
 			}}
 		/>
-		{#if under}
-			<div class="under" title={under}>{under}</div>
+		{#if titled}
+			<div class="under" title={titled}>{titled}</div>
 		{/if}
 	</div>
 	<span class="clock" class:refused data-play="clock" title={refused?.message ?? ""}
@@ -143,9 +177,18 @@
 	>
 	{#if name}
 		<!-- The mark alone, in a chip: the pill has no room for a word, and the
-		     chip's own title and accessible name say what it saves. -->
+		     chip's own title and accessible name say what it saves. **The name
+		     is the record's own** (`@stores/facts`) — and `""` when all the
+		     caller had was the id, so `Download` passes no `download` name at all
+		     and the door's own `Content-Disposition` (which names the record)
+		     decides the saved filename, where an id would have saved as
+		     `ganud_navuv_nohok_fosug`. -->
 		<span class="get">
-			<Download href={src} {name} title={`save ${name}`} />
+			<Download
+				href={src}
+				name={filed}
+				title={filed ? `save ${filed}` : "save the record"}
+			/>
 		</span>
 	{/if}
 </div>
@@ -276,6 +319,21 @@
 	   rather than a heading, so it is out of the layout entirely: placed across
 	   the wave's box, low, faint, and never a target — the pill is the door
 	   (`open`), so no button. */
+	/* **The name arrives after the shape, in ink, not in words** (owner,
+	   2026-11-02): the wave stands up from the floor and the name fades in over
+	   it — the order a person learns the thing: the sound's body first, its
+	   name second. `both` so the resting frame is the resting opacity (0.42)
+	   and nothing depends on a fill mode being honoured mid-flight. */
+	@keyframes name-in {
+		from {
+			opacity: 0;
+			transform: translateY(0.12em);
+		}
+		to {
+			opacity: 0.42;
+			transform: none;
+		}
+	}
 	.under {
 		position: absolute;
 		left: 0;
@@ -291,6 +349,13 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+		/* …and it arrives after the shape does (`name-in` above). */
+		animation: name-in 520ms ease-out 160ms both;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.under {
+			animation: none;
+		}
 	}
 	.clock {
 		flex: 0 0 auto;

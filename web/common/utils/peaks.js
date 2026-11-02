@@ -85,16 +85,52 @@ export function fold(peaks, n) {
 	return out;
 }
 
-/** Two decimals is finer than a pixel of any strip, and keeps a 240-column path
- *  a few kilobytes instead of tens. */
+/** Two decimals is finer than a pixel of any strip, and keeps a few thousand
+ *  columns a few kilobytes instead of tens. */
 const px = (v) => Math.round(v * 100) / 100;
+
+/**
+ * **How many columns the strip draws: one per device pixel.** A recording is
+ * 2000 buckets (`derive::peaks`), and a fixed column count threw most of them
+ * away — 240 columns on a 390px phone is one column per *CSS* pixel and a fold
+ * of eight buckets into each, so the drawing showed the sound an eighth as
+ * finely as the numbers know it (owner, 2026-11-02: *we have 2000 buckets, no?*).
+ *
+ * A column per device pixel is the most a screen can show and no more: below it
+ * is faceting, above it is invisible and costs path bytes on every rebuild.
+ * The bounds are the sanity rails — a 4K desk wants 3840 columns of shape for a
+ * 40-pixel-tall strip, which is past what a person can see and what a phone
+ * should pay for, so it stops at 1600; the floor keeps a tiny tile from being a
+ * handful of sticks.
+ */
+export const COLUMNS_MIN = 160;
+export const COLUMNS_MAX = 1600;
+export function columns_for(width, dpr = 1) {
+	const px = Math.max(0, Number(width) || 0) * Math.max(1, Number(dpr) || 1);
+	if (!(px > 0)) return COLUMNS_MIN;
+	return Math.max(COLUMNS_MIN, Math.min(COLUMNS_MAX, Math.round(px)));
+}
+
+/**
+ * **The dial's point count**: one point per two device pixels *of rim*, since
+ * a ring is read along its circumference rather than across its width — 180
+ * points round a 700px face is a facet every twelve pixels, which the eye finds
+ * as a polygon (the same complaint, one pose over). Bounded like the strip's.
+ */
+export const RING_MIN = 180;
+export const RING_MAX = 1400;
+export function ring_n_for(width, dpr = 1) {
+	const rim = Math.PI * Math.max(0, Number(width) || 0) * Math.max(1, Number(dpr) || 1);
+	if (!(rim > 0)) return RING_MIN;
+	return Math.max(RING_MIN, Math.min(RING_MAX, Math.round(rim / 2)));
+}
 
 /**
  * The strip, as data: **one point per column**, `{x, y}` in the SVG's user
  * units. `w` and `h` are the *drawing's* units, not the box's — the element is
  * stretched to whatever the layout gives it (`preserveAspectRatio="none"`), so
- * the column count is the shape's, not the screen's, and every width of the
- * same strip is the same artifact.
+ * the column count is the caller's to choose ([`columns_for`]), and the same
+ * drawing at a wider column count is the same sound drawn finer.
  *
  * A column is centred in its own unit (`x = i + 0.5`); its height is the
  * amplitude, measured **the full height of the drawing and up from the floor**,

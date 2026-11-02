@@ -49,6 +49,23 @@ test("the pill is one component: the player's strip pose is it, and the launcher
 	assert.match(pill, /playing \|\| scrubbing\s*\?\s*mss\(position\)/);
 });
 
+test("the pill asks the record for its own name, and an id is not a name", () => {
+	const pill = read("./SoundPill.svelte");
+	// **One ask per record** (`@stores/facts`), imported here rather than plumbed
+	// through `Player`: a note's inline embed, a chat's strip and the shell's
+	// launcher all mount this component, and one import is one shared answer.
+	assert.match(pill, /from "@stores\/facts"/);
+	assert.match(pill, /facts_of\(rid\)/);
+	// the caller's word, then the record's own, then today's id — and a name that
+	// *is* the id falls through (`as_named`), which is the owner's bug fixed:
+	// a note's embedded sound read `ganud_navuv_nohok_fosug`
+	assert.match(pill, /as_named\(under, rid\) \|\| as_named\(facts\?\.name, rid\) \|\| rid/);
+	// …and the save chip is named the same way, `""` (nothing) when only an id is
+	// known, so the door's own `Content-Disposition` decides the saved filename
+	assert.match(pill, /name=\{filed\}/);
+	assert.match(pill, /as_named\(name, rid\) \|\| as_named\(facts\?\.name, rid\)/);
+});
+
 test("the serration is one component: no door draws the teeth by hand", () => {
 	for (const file of ["./Machine.svelte", "./Chrome.svelte"]) {
 		const src = read(file);

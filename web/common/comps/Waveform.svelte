@@ -42,9 +42,12 @@
 -->
 <script>
 	import { createEventDispatcher } from "svelte";
+	import { onDestroy, onMount } from "svelte";
 	import {
+		columns_for,
 		fold,
 		index_at,
+		ring_n_for,
 		ring_path,
 		ring_points,
 		strip_columns,
@@ -70,11 +73,14 @@
 	export let ink = null;
 
 	/** The strip's user units. The SVG is stretched to its box
-	 *  (`preserveAspectRatio="none"`), so the *column count* is the shape's,
-	 *  not the screen's: a 200px strip and a 900px strip draw the same columns. */
-	const W = 240;
-	const H = 40;
-	/** The ring's loudest radius, its silent (floor) radius, and its bucket
+	 *  (`preserveAspectRatio="none"`), so these are the *drawing's* units — and
+	 *  `W` is the column count, which is why it is measured rather than fixed:
+	 *  one column per **device pixel** (`@utils/peaks::columns_for`), so a phone
+	 *  draws the 2000 buckets it has instead of folding them into 240 sticks.
+	 *  `H` stays a constant: the strip is a band, not a picture, and its height
+	 *  is the line's range. */
+	let W = 240;
+	const H = 40;	/** The ring's loudest radius, its silent (floor) radius, and its bucket
 	 *  count. The floor is most of the radius on purpose: a dial is a *rim* —
 	 *  the owner's sketch is a serrated circle with a wide hollow, not a
 	 *  doughnut — so the sound has about a quarter of the radius to move in and
@@ -82,7 +88,8 @@
 	const R = 90;
 	const IN = 64;
 	const BAND = (R + IN) / 2;
-	const RING_N = 180;
+	/** the dial's point count, measured the same way (per rim, not per width) */
+	let RING_N = 180;
 	/** Room outside `R` for the head's tick and a hair of breathing space. */
 	const PAD = 8;
 
@@ -114,6 +121,32 @@
 	let box_el;
 	/** the pointer that is scrubbing, if any */
 	let grip = null;
+
+	/**
+	 * **How fine this drawing is, taken from the box it is drawn in.** One column
+	 * per device pixel for the strip, one point per two of the dial's rim — the
+	 * numbers the screen can actually show, and the reason a 2000-bucket payload
+	 * is no longer folded eight-to-one into 240 sticks. Measured, not guessed:
+	 * the same component stands in a 300px pill, a 900px card and a full-bleed
+	 * dial, and the column count belongs to the box, not the component. A box
+	 * nobody has measured yet keeps the old 240, which is a drawing, not a wait.
+	 */
+	function measure() {
+		const w = box_el?.getBoundingClientRect?.().width ?? 0;
+		const dpr = globalThis.devicePixelRatio ?? 1;
+		if (!(w > 0)) return;
+		W = columns_for(w, dpr);
+		RING_N = ring_n_for(w, dpr);
+	}
+
+	let watcher = null;
+	onMount(() => {
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		watcher = new ResizeObserver(measure);
+		if (box_el) watcher.observe(box_el);
+	});
+	onDestroy(() => watcher?.disconnect());
 
 	// The shape: from the buckets only, so it is built once per payload and
 	// never on a clock tick.
@@ -309,9 +342,15 @@
 			     `svg`'s own rather than a transparent rect's: the sound is one line,
 			     so a press anywhere over it lands on the drawing a hand was aiming
 			     at and bubbles here; the quiet around it is covered too, because the
-			     box *is* the shape's box. -->
+			     box *is* the shape's box.
+
+			     **The line rises from the floor** (owner, 2026-11-02): the class is
+			     added when the numbers land, not when the component mounts — a sound
+			     arrives after its peaks do, so an animation started at mount would
+			     grow an empty path and then pop the wave in. Once, on a real drawing. -->
 			<path
 				class="quiet"
+				class:risen={!!peaks}
 				d={strip_d}
 				vector-effect="non-scaling-stroke"
 				stroke={ink ? "currentColor" : `url(#${tint})`}
@@ -320,6 +359,7 @@
 			     only thing a tick changes -->
 			<path
 				class="loud"
+				class:risen={!!peaks}
 				d={strip_d}
 				vector-effect="non-scaling-stroke"
 				stroke={ink ? "currentColor" : `url(#${tint})`}
@@ -398,6 +438,33 @@
 		stroke-width: 1.5;
 		stroke-linecap: round;
 		opacity: 0.9;
+	}
+	/* **The strip stands up from its floor** (owner, 2026-11-02): a sound's face
+	   arrives growing out of the line it rests on, rather than appearing whole —
+	   the one gesture that says "this is a reading of something", and the same
+	   shape the eye already reads the head moving along.
+
+	   It is a one-shot on a *class the data adds* (`risen`), never on mount: the
+	   peaks land after the component does, and a rise over an empty path would
+	   pop the wave in at the end of it. `transform-box: fill-box` with the
+	   origin at the bottom measures from the drawing's own box — its lowest
+	   point is the sound's floor. The stroke stays a pixel: `non-scaling-stroke`
+	   is on the elements, and this is a transform in their own user space. */
+	@keyframes rise {
+		from {
+			transform: scaleY(0.04);
+			opacity: 0.4;
+		}
+	}
+	.bar path.risen {
+		transform-box: fill-box;
+		transform-origin: 50% 100%;
+		animation: rise 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.bar path.risen {
+			animation: none;
+		}
 	}
 	/* The strip: `preserveAspectRatio="none"` stretches the units; the stroke is
 	   exempt (`vector-effect`), so the shape is stretched and the line is not. */

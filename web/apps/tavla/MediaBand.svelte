@@ -67,6 +67,18 @@
 		});
 	}
 
+	/** **A sound opens plainly; a picture grows** (owner, 2026-11-02: *make the
+	 *  strip of the sound on the chat not grow from the right*). What a picture's
+	 *  open buys is `expand`'s view transition — the tile's box becomes the
+	 *  stage, so the media is not a cut. A strip has no picture to carry and its
+	 *  box has nothing in common with the stage's, so all the morph could do is
+	 *  slide the stage out of wherever the strip happened to stand — on a
+	 *  right-aligned row, in from the right. A transport is a door, not a
+	 *  thumbnail: it opens at once. */
+	const open_plain = (file) => {
+		if (file?.id) open_stage([file.id], file.id);
+	};
+
 	const key_of = (file) => file.key ?? file.id ?? file.name
 
 	// The door hands over both halves (`kinds.want` asks, `kinds.kinds$` is the
@@ -282,7 +294,7 @@
 						href={$current_id ? room_href(BASE, $current_id) : null}
 						preload="metadata"
 						open="open the record"
-						on:open={(e) => open_media(row.file, e.detail.el)}
+						on:open={() => open_plain(row.file)}
 						bind:total={lengths[row.file.id]}
 						on_error={(refusal) => on_refusal(row.file.id, refusal)}
 					/>

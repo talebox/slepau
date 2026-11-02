@@ -9,9 +9,15 @@ import test from "node:test";
 import assert from "node:assert";
 
 import {
+	COLUMNS_MAX,
+	COLUMNS_MIN,
 	FLOOR,
+	RING_MAX,
+	RING_MIN,
+	columns_for,
 	fold,
 	index_at,
+	ring_n_for,
 	ring_path,
 	ring_points,
 	strip_columns,
@@ -133,3 +139,43 @@ test("the head sits on a bucket, clamped at both ends of the clip", () => {
 	assert.equal(index_at(NaN, 100, 1000), 0);
 	assert.equal(index_at(12, 100, 0), 0);
 });
+
+test("the drawing is as fine as the screen it is drawn on", () => {
+	// one column per device pixel: a phone at 2x draws the buckets it has
+	assert.equal(columns_for(390, 2), 780)
+	assert.equal(columns_for(300, 1), 300)
+	// …bounded both ways: a tiny tile is not a handful of sticks, and a 4K desk
+	// does not pay for a shape nobody can see
+	assert.equal(columns_for(40, 1), COLUMNS_MIN)
+	assert.equal(columns_for(4000, 2), COLUMNS_MAX)
+	// nothing measured yet is the floor, not a crash
+	assert.equal(columns_for(0), COLUMNS_MIN)
+	assert.equal(columns_for(undefined, 2), COLUMNS_MIN)
+	// monotonic in width, and dpr only ever adds detail
+	let last = 0
+	for (const w of [200, 400, 700, 1000]) {
+		const n = columns_for(w, 1)
+		assert.ok(n > last, `${w}px should draw more than ${last}`)
+		last = n
+	}
+	assert.ok(columns_for(500, 2) > columns_for(500, 1))
+	// a strip drawn at the column count a phone asks for is finer than the old
+	// fixed 240, and keeps every peak the coarse fold would have lost
+	const tall = new Uint8Array(2000)
+	tall[1234] = 255
+	const fine = strip_columns(tall, columns_for(390, 2), 40)
+	const coarse = strip_columns(tall, 240, 40)
+	assert.ok(fine.length > coarse.length, `${fine.length} vs ${coarse.length}`)
+	assert.equal(Math.max(...coarse.map((p) => 40 - p.y)) > 0, true)
+})
+
+test("the dial's rim gets the same treatment, from its circumference", () => {
+	// a 700px face at 2x is a long rim, and 180 points read as a polygon on it
+	assert.ok(ring_n_for(700, 2) > 180)
+	assert.ok(ring_n_for(700, 2) <= RING_MAX)
+	// a tiny dial keeps the floor rather than a handful of segments
+	assert.equal(ring_n_for(62, 1), RING_MIN)
+	assert.equal(ring_n_for(0), RING_MIN)
+	// and it only ever grows with the face
+	for (const [a, b] of [[200, 300], [300, 600]]) assert.ok(ring_n_for(b, 1) >= ring_n_for(a, 1))
+})

@@ -77,10 +77,14 @@ fn page_template() -> Cow<'static, str> {
 /// comes out `class=x`) and a replace keyed on it misses without a sound.
 fn fill_page(template: &str, title: &str, body: &str, edit: Option<&str>) -> String {
 	// The member UI is a shell island, so the edit link is its route in the
-	// shell (`/app/chunk/edit/<id>`): right from the front door, where this
-	// page is served, and on chunk's own door nginx bounces `/app…` there.
+	// shell — and the editor's address there is a **query, not a path**
+	// (`web/apps/chunk/pages/edit_url.js`: the editor is an overlay mounted
+	// across every screen, so `?edit=<id>` on the well means "the well, with
+	// that note open"; the path form `/edit/<id>` named no route at all and
+	// landed on the island's home). Right from the front door, where this page
+	// is served, and on chunk's own door nginx bounces `/app…` there.
 	let (class, href) = match edit {
-		Some(id) => ("visible", format!("/app/{SERVICE}/edit/{id}")),
+		Some(id) => ("visible", format!("/app/{SERVICE}/?edit={id}")),
 		None => ("", String::new()),
 	};
 	// The body last: it is the one slot whose content someone else wrote.
@@ -120,7 +124,17 @@ fn make_page(title: &str, body: &str, edit: Option<&str>) -> String {
 /// `Access-Control-Allow-Origin: *` for exactly this reason — a fetch from
 /// an opaque origin is cross-origin, and without the header the browser
 /// refuses the response before kurji's gate is ever consulted.
-pub const PAGE_CSP: &str = "sandbox allow-scripts";
+///
+/// **`allow-downloads`, and why that is not the same as `allow-same-origin`.**
+/// A page's job is to show a shared note's media to a person, and a person may
+/// want the file: without this token a download started inside the sandbox is
+/// silently discarded (the strip's save chip had a right href and a dead
+/// press). The token buys only the *ask* — the reader's own press still makes
+/// it — and the origin stays opaque, the fetches cookie-less, storage absent,
+/// so a note's raw HTML can now offer a file but still cannot touch the
+/// reader's session or read a private record. `allow-same-origin` remains
+/// refused: that one would hand the origin back.
+pub const PAGE_CSP: &str = "sandbox allow-scripts allow-downloads";
 
 /// An html page, in its sandbox
 fn page_response(status: StatusCode, page: String) -> impl IntoResponse {
@@ -1200,7 +1214,7 @@ mod tests {
 				r.headers()
 					.get(CONTENT_SECURITY_POLICY)
 					.and_then(|v| v.to_str().ok()),
-				Some("sandbox allow-scripts"),
+				Some("sandbox allow-scripts allow-downloads"),
 				"{who} reading {id}"
 			);
 			if id == id_raw {
@@ -1218,7 +1232,9 @@ mod tests {
 	}
 
 	/// The page is served from the front door, where `/app/…` is the shell:
-	/// its edit link has to name chunk's island, or it lands on the home one.
+	/// its edit link has to name chunk's island, or it lands on the home one —
+	/// and it names it the way the editor is addressed there, as the `?edit=`
+	/// query on the well (`edit_url.js`), never as a path.
 	/// And it has to land however the build quoted the template — the prod
 	/// minifier drops the quotes the source has.
 	#[test]
@@ -1228,7 +1244,8 @@ mod tests {
 			r#"<a class="edit-button PAGE_EDIT_CLASS" href=PAGE_EDIT_HREF>"#,
 		] {
 			let page = fill_page(template, "t", "", Some("babab_babab"));
-			assert!(page.contains("/app/chunk/edit/babab_babab"), "{page}");
+			assert!(page.contains("/app/chunk/?edit=babab_babab"), "{page}");
+			assert!(!page.contains("/edit/"), "the editor is a query: {page}");
 			assert!(page.contains("edit-button visible"), "{page}");
 
 			let page = fill_page(template, "t", "", None);

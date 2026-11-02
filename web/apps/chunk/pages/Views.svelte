@@ -39,8 +39,15 @@
 	export let location;
 	$: {
 		// The app's root has no view of its own — land on the well.
+		//
+		// **With its query** (owner, 2026-11-02): `/app/chunk?edit=<id>` is a
+		// real address — a served page's edit button is one, and so is any link
+		// into a note — and the plain `at("/well/")` threw the query away, so the
+		// reader landed on the well with the editor shut. A landing that keeps
+		// only the path is a landing that loses what the link said.
 		if ([at(), at("/")].includes(location?.pathname)) {
-			setTimeout(() => navigate(at("/well/"), { replace: true }), 50);
+			const query = location?.search ?? "";
+			setTimeout(() => navigate(`${at("/well/")}${query}`, { replace: true }), 50);
 		}
 	}
 </script>

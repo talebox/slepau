@@ -41,7 +41,8 @@ use tokio_util::io::ReaderStream;
 use crate::db::{
 	ClaimSource, DB, DBStats, Media, MediaId, TierKind, blobs, extract,
 	meta::{BlobHash, Exif, FileMeta},
-	probe, taken,
+	probe::{self, Probe, SourceKind},
+	taken,
 	task::Task,
 	version::{ReadResolved, Version, VersionReference, VersionString},
 	wait::{self, Unbuilt, Waited},
@@ -2182,6 +2183,177 @@ pub async fn peaks(
 	Ok(cors(building_response(PEAKS_RETRY_SECS)))
 }
 
+/// The poster rung the client asks a record for — the **one** rule, spelled
+/// twice: `web/common/utils/media.js::POSTER_Q`. Nothing builds it here; this
+/// door only names the key a gallery tile would ask at.
+const POSTER_Q: &str = "type=image/webp&max=500_2";
+
+/// …and the video's rung, one millisecond in (`media.js::VIDEO_POSTER_Q`):
+/// frame 0 of real footage is routinely black, and the record's own policy
+/// pre-warms `ss=1` instead (`db::INITIAL_VERSIONS`).
+const VIDEO_POSTER_Q: &str = "type=image/webp&max=500_2&ss=1";
+
+/// One derived artifact's standing: **is there anything to ask for at all**.
+///
+/// A row, never a build: this door is a *fact* door, so it answers whether a
+/// client's ask would find something instead of queueing the work that would
+/// make it true (`DB::request_peaks` is nobody's business here).
+#[derive(Serialize)]
+pub struct Built {
+	pub built: bool,
+}
+
+/// **One record's facts, for a player** — `GET /{id}/facts`.
+///
+/// The owner's ask: *"there should be a door that answers the basic
+/// necessities of every media to be properly shown in any kind of player"*.
+/// Those necessities were scattered across a `HEAD` for its shape (tavla caches
+/// `X-MEDIA-WIDTH`/`-HEIGHT`/`X-DOC-PAGES` per id), the media element's own
+/// metadata load for its length (`@stores/sound`'s `measure`), a second door
+/// for its waveform, a client-composed poster key — and **the name from
+/// nowhere at all**, which is why a note's embedded sound and a served
+/// `/page/{id}` said `ganud_navuv_nohok_fosug` where a person reads
+/// `morning_song.wav`.
+///
+/// Only what the box already knows: a field the record has no fact for is
+/// `null` (never a guess, never a sniff, never a decode), and `peaks`/
+/// `transcript` say whether a derived artifact is on record so a client knows
+/// whether asking is worth a round trip.
+#[derive(Serialize)]
+pub struct Facts {
+	pub id: MediaId,
+	/// The record's stored filename — **the string a player shows and a save
+	/// lands as**. `""` when the record has none; never its id, which is not a
+	/// name a person gave anything.
+	pub name: String,
+	/// The family, in the client's own spelling (`media.js::kind_of`: the
+	/// probe's word, the mime's when the probe has none) — `"audio"`,
+	/// `"video"`, `"raster"`, `"raw"`, `"vector"`, `"document"` or
+	/// `"unknown"`.
+	pub kind: SourceKind,
+	pub mime: String,
+	pub bytes: u64,
+	/// Seconds, off `meta.probe.duration` — `null` for anything no probe
+	/// measured.
+	pub duration: Option<f32>,
+	/// Display-space dimensions (EXIF already applied), `null` for a document
+	/// (a page has no intrinsic pixel size) and for anything unmeasured.
+	pub width: Option<u32>,
+	pub height: Option<u32>,
+	/// A document's page count — the very fact `X-DOC-PAGES` rides a document's
+	/// responses with (`meta.probe.pages`) — `null` otherwise.
+	pub pages: Option<u32>,
+	/// The key a gallery tile would ask for this record's picture at
+	/// ([`poster_q`]).
+	pub poster: &'static str,
+	pub peaks: Built,
+	pub transcript: Built,
+	/// Does a logged-out reader reach this record ([`DB::public_readable`])?
+	pub public: bool,
+}
+
+/// Which family a record is, by the client's own rule (`media.js::kind_of`):
+/// **the probe's word when it has one, the mime's when it does not**.
+///
+/// The two lists are one list already — `SourceKind` serializes lowercase
+/// (`raster`, `raw`, `vector`, `video`, `audio`, `document`, `unknown`), which
+/// is exactly what the client's `kind_of` answers off a record's
+/// `meta.probe.kind`. The one place they are finer here is a heif/camera raw:
+/// `SourceKind::from_mime` says `raw` where the client's mime leg says
+/// `raster` — and a `raw` *is* the truer word, the probe's own.
+fn kind_of(probe: Option<&Probe>, mime: &str) -> SourceKind {
+	match probe.map(|p| p.kind) {
+		Some(kind) if kind != SourceKind::Unknown => kind,
+		_ => SourceKind::from_mime(mime),
+	}
+}
+
+/// The poster key a record of this kind lives at — the client's `poster_q`,
+/// mirrored ([`POSTER_Q`] / [`VIDEO_POSTER_Q`]).
+///
+/// **Mirrored, not recomputed from two facts**, because it is one line and the
+/// alternative is a second spelling of the rule on the client; the constants are
+/// pinned on both sides (`ends.rs`'s own cells assert the plain rung, and the
+/// it-suite's facts cell asserts the video's for a record the client calls
+/// `unknown`). Note the client's rule has **no null branch** — a record it
+/// cannot inspect still gets the video's key (`ss` is stripped by the planner
+/// for every other source kind, so the ask lands on the plain pre-warmed rung) —
+/// so this door has none either: a null here would be a third state no gallery
+/// knows how to read.
+fn poster_q(kind: SourceKind) -> &'static str {
+	match kind {
+		SourceKind::Video | SourceKind::Unknown => VIDEO_POSTER_Q,
+		_ => POSTER_Q,
+	}
+}
+
+/// `GET /{id}/facts` — **the record's necessities, in one answer**: its name,
+/// its family, its bytes, how long it is, how big it is, how many pages it has,
+/// where its poster lives, whether its waveform and its words are on record,
+/// and whether a logged-out reader may have it.
+///
+/// **The record's own visibility** ([`may_read`]), the same rule the record
+/// door and every derived door beside it answers by: a guest reads what was
+/// published, a member reads any record in this one household, and a refusal is
+/// [`crate::attic::nothing`] — "not there" and "not yours" are one answer, so
+/// an id is never a credential.
+///
+/// **Nothing here builds anything.** No version is requested, no file is
+/// sniffed, no queue row is written: `peaks`/`transcript` are read off the rows
+/// that already stand (`DB::version_meta`), so a page may ask this door on
+/// mount without buying a decode.
+///
+/// Every shape carries `Access-Control-Allow-Origin: *` ([`cors`]): a served
+/// `/page/{id}` is sandboxed (`chunk::ends::PAGE_CSP`), so its fetch is
+/// cross-origin and the browser would otherwise refuse the answer unseen — the
+/// same bargain `peaks` makes.
+pub async fn facts(
+	Path(id): Path<MediaId>,
+	State(db): State<LockedAtomic<DB>>,
+	Extension(user_claims): Extension<UserClaims>,
+) -> Result<Response, Response> {
+	let db = db.rlock();
+	if !may_read(&db, id, &user_claims.user) {
+		return Err(nothing_cors());
+	}
+	// The three map reads first, off what already stands, so no record guard is
+	// held while the same map is looked in again for the versions
+	let peaks = db
+		.version_meta(id, &crate::derive::pass::peaks_key())
+		.is_some();
+	let transcript = [
+		crate::derive::pass::transcript_key(false),
+		crate::derive::pass::transcript_key(true),
+	]
+	.iter()
+	.any(|key| db.version_meta(id, key).is_some());
+	let public = db.public_readable(id);
+	let Some(media) = db.get(id) else {
+		return Err(nothing_cors());
+	};
+	let media = media.rlock();
+	let probe = media.meta.probe.as_deref();
+	let kind = kind_of(probe, &media.meta._type);
+	Ok(cors(
+		Json(Facts {
+			id,
+			name: media.name.clone(),
+			kind,
+			mime: media.meta._type.to_string(),
+			bytes: media.meta.size,
+			duration: probe.and_then(|p| p.duration),
+			width: probe.and_then(|p| p.width),
+			height: probe.and_then(|p| p.height),
+			pages: probe.and_then(|p| p.pages),
+			poster: poster_q(kind),
+			peaks: Built { built: peaks },
+			transcript: Built { built: transcript },
+			public,
+		})
+		.into_response(),
+	))
+}
+
 pub async fn stats(
 	State(db): State<LockedAtomic<DB>>,
 	// Extension(user_claims): Extension<UserClaims>,
@@ -3734,6 +3906,285 @@ mod tests {
 			);
 		}
 		assert!(!db.rlock().version_meta(picture, &key).is_some());
+	}
+
+	/// One ask at the real facts door, as `as_user`.
+	async fn ask_facts(db: &LockedAtomic<DB>, id: MediaId, as_user: &str) -> Response {
+		facts(Path(id), State(db.clone()), Extension(user(as_user)))
+			.await
+			.unwrap_or_else(|e| e)
+	}
+
+	/// A response's JSON body.
+	async fn json_of(r: Response) -> serde_json::Value {
+		serde_json::from_slice(
+			&axum::body::to_bytes(r.into_body(), usize::MAX)
+				.await
+				.unwrap(),
+		)
+		.unwrap()
+	}
+
+	/// The CORS header a sandboxed page's fetch needs, whatever the answer.
+	fn cors_of(r: &Response) -> Option<String> {
+		r.headers()
+			.get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+			.map(|v| v.to_str().unwrap().to_owned())
+	}
+
+	/// **The facts door answers a player's necessities in one ask** — the
+	/// owner's *"a door that answers the basic necessities of every media to be
+	/// properly shown in any kind of player"*.
+	///
+	/// Pinned here: the JSON's shape and each fact for a recording with a probe,
+	/// and the facts that **do not apply** (a duration for a picture, a width for
+	/// a document, pages for a recording) answered `null` rather than guessed.
+	#[tokio::test]
+	async fn a_records_facts_are_one_answer_with_the_shape_a_player_reads() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let sound = seeded_sound(&db, 80, false);
+
+		let r = ask_facts(&db, sound, "alice").await;
+		assert_eq!(r.status(), StatusCode::OK);
+		assert_eq!(
+			cors_of(&r).as_deref(),
+			Some("*"),
+			"a sandboxed page reads it"
+		);
+		assert_eq!(
+			r.headers().get(header::CONTENT_TYPE).unwrap(),
+			"application/json"
+		);
+		let body = json_of(r).await;
+		assert_eq!(body["id"], serde_json::json!(sound.to_string()));
+		assert_eq!(
+			body["name"],
+			serde_json::json!("song_80.wav"),
+			"the record's own filename — the string a player shows"
+		);
+		assert_eq!(body["kind"], serde_json::json!("audio"));
+		assert_eq!(body["mime"], serde_json::json!("audio/wav"));
+		assert_eq!(body["bytes"], serde_json::json!(4), "the bytes on record");
+		assert_eq!(
+			body["duration"],
+			serde_json::json!(12.5),
+			"the probe's length, seconds"
+		);
+		for absent in ["width", "height", "pages"] {
+			assert_eq!(
+				body[absent],
+				serde_json::Value::Null,
+				"a recording has no {absent}"
+			);
+		}
+		assert_eq!(
+			body["poster"],
+			serde_json::json!(POSTER_Q),
+			"the gallery's own rung, mirrored from `poster_q`"
+		);
+		assert_eq!(body["peaks"]["built"], serde_json::json!(false));
+		assert_eq!(body["transcript"]["built"], serde_json::json!(false));
+		assert_eq!(body["public"], serde_json::json!(false));
+		// …and the shape is the whole of it — a field nobody reads is one the
+		// client has to learn to ignore
+		let mut keys: Vec<&str> = body
+			.as_object()
+			.unwrap()
+			.keys()
+			.map(String::as_str)
+			.collect();
+		keys.sort_unstable();
+		assert_eq!(keys, [
+			"bytes",
+			"duration",
+			"height",
+			"id",
+			"kind",
+			"mime",
+			"name",
+			"pages",
+			"peaks",
+			"poster",
+			"public",
+			"transcript",
+			"width",
+		]);
+	}
+
+	/// Each family answers its own half: a document its pages, a picture its
+	/// drawn shape, and neither borrows the other's fact.
+	#[tokio::test]
+	async fn a_documents_pages_and_a_pictures_shape_are_each_its_own() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+
+		// A pdf, counted by `pdfinfo` at probe time — the very fact `X-DOC-PAGES`
+		// rides a document's responses with
+		let doc = {
+			let mut meta = FileMeta::from(&vec![1u8, 2, 3]);
+			meta._type = "application/pdf".into();
+			meta.probe = Some(Box::new(crate::db::probe::Probe {
+				pages: Some(12),
+				kind: crate::db::probe::SourceKind::Document,
+				..Default::default()
+			}));
+			db.wlock()
+				.add(
+					Media {
+						id: 81u64.into(),
+						name: "lease.pdf".into(),
+						meta,
+						..Default::default()
+					},
+					"alice".into(),
+				)
+				.rlock()
+				.id
+		};
+		let body = json_of(ask_facts(&db, doc, "alice").await).await;
+		assert_eq!(body["kind"], serde_json::json!("document"));
+		assert_eq!(body["pages"], serde_json::json!(12));
+		for absent in ["width", "height", "duration"] {
+			assert_eq!(
+				body[absent],
+				serde_json::Value::Null,
+				"a page has no intrinsic {absent}"
+			);
+		}
+
+		// A picture: the display-space shape, no length, no pages
+		let picture = {
+			let mut meta = FileMeta::from(&vec![4u8, 5, 6]);
+			meta._type = "image/jpeg".into();
+			meta.probe = Some(Box::new(crate::db::probe::Probe {
+				width: Some(96),
+				height: Some(64),
+				kind: crate::db::probe::SourceKind::Raster,
+				..Default::default()
+			}));
+			db.wlock()
+				.add(
+					Media {
+						id: 82u64.into(),
+						meta,
+						..Default::default()
+					},
+					"alice".into(),
+				)
+				.rlock()
+				.id
+		};
+		let body = json_of(ask_facts(&db, picture, "alice").await).await;
+		assert_eq!(body["kind"], serde_json::json!("raster"));
+		assert_eq!(body["width"], serde_json::json!(96));
+		assert_eq!(body["height"], serde_json::json!(64));
+		for absent in ["duration", "pages"] {
+			assert_eq!(
+				body[absent],
+				serde_json::Value::Null,
+				"a picture has no {absent}"
+			);
+		}
+		assert_eq!(
+			body["name"],
+			serde_json::json!(""),
+			"a record with no name answers nothing — never its id"
+		);
+	}
+
+	/// **The facts door is a read, not a queue**: it answers from the rows that
+	/// stand, so asking it never builds a waveform, never prices a decode and
+	/// never writes a version row (`DB::request_peaks` is the *peaks* door's
+	/// bargain, and a page asking for a name must not buy one).
+	#[tokio::test]
+	async fn a_facts_ask_never_queues_a_build() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let sound = seeded_sound(&db, 83, true);
+		let peaks = crate::derive::pass::peaks_key();
+		let heard = crate::derive::pass::transcript_key(false);
+
+		// Asked by the owner (the only ask that may purchase a build), cold
+		let body = json_of(ask_facts(&db, sound, "alice").await).await;
+		assert_eq!(body["peaks"]["built"], serde_json::json!(false));
+		assert_eq!(body["transcript"]["built"], serde_json::json!(false));
+		assert!(
+			db.rlock().version_meta(sound, &peaks).is_none(),
+			"a facts ask wrote a waveform row"
+		);
+		assert!(
+			db.rlock().version_meta(sound, &heard).is_none(),
+			"a facts ask asked for a listen"
+		);
+		assert_eq!(db.rlock().tasks_len(), 0, "nothing was handed to a worker");
+
+		// …and once the pass has landed its rows, the same door says so, still
+		// without touching anything
+		land_face(&db, sound);
+		let body = json_of(ask_facts(&db, sound, "alice").await).await;
+		assert_eq!(body["peaks"]["built"], serde_json::json!(true));
+		assert_eq!(db.rlock().tasks_len(), 0, "still nobody's queue");
+	}
+
+	/// **The record door's own rule** ([`may_read`]), and CORS on every shape of
+	/// the answer: a guest reads what was published, a member reads any record
+	/// in this one household, and a refusal is the same "nothing there" as an id
+	/// nobody holds — readable cross-origin, so a sandboxed page's `fetch`
+	/// resolves instead of throwing.
+	#[tokio::test]
+	async fn a_records_facts_follow_its_visibility() {
+		crate::test_env::init();
+		crate::test_env::own_home();
+		let db: LockedAtomic<DB> = Arc::new(RwLock::new(DB::default()));
+		let private = seeded_sound(&db, 84, false);
+		let shared = seeded_sound(&db, 85, true);
+
+		let refused = ask_facts(&db, private, "public").await;
+		assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+		assert_eq!(cors_of(&refused).as_deref(), Some("*"), "the 404 too");
+		assert_eq!(
+			String::from_utf8_lossy(
+				&axum::body::to_bytes(refused.into_body(), usize::MAX)
+					.await
+					.unwrap()
+			),
+			"Nothing there.",
+			"not there and not yours are one answer"
+		);
+
+		let allowed = ask_facts(&db, shared, "public").await;
+		assert_eq!(allowed.status(), StatusCode::OK);
+		assert_eq!(cors_of(&allowed).as_deref(), Some("*"));
+		let body = json_of(allowed).await;
+		assert_eq!(
+			body["public"],
+			serde_json::json!(true),
+			"a published record"
+		);
+		assert_eq!(body["name"], serde_json::json!("song_85.wav"));
+
+		// A member reads any record's — one household, no per-record owner check
+		for who in ["nadia", "alice"] {
+			let r = ask_facts(&db, private, who).await;
+			assert_eq!(r.status(), StatusCode::OK, "{who} may read it");
+			assert_eq!(cors_of(&r).as_deref(), Some("*"));
+			let body = json_of(r).await;
+			assert_eq!(
+				body["public"],
+				serde_json::json!(false),
+				"readable by a member is not the same fact as published"
+			);
+		}
+
+		// An id nobody holds is the same 404, never a hint that it once existed
+		let missing = MediaId::from(9999u64);
+		let absent = ask_facts(&db, missing, "alice").await;
+		assert_eq!(absent.status(), StatusCode::NOT_FOUND);
+		assert_eq!(cors_of(&absent).as_deref(), Some("*"));
 	}
 
 	/// **A save lands under the record's own name**, not the URL's path: the

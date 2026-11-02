@@ -139,7 +139,11 @@ export const sound_src = (own, source) =>
 
 /** What a note's sound is called. The twins carry no filename — their fallback
  *  anchor's words *are* the record's id — and an id is a better name than the
- *  bare URL the browser would announce. */
+ *  bare URL the browser would announce. **It is only the `name` prop's trigger
+ *  and the element's accessible word here**: `@comps/SoundPill` filters an id
+ *  out of the name it shows and the name it saves as (`@stores/facts`,
+ *  `as_named`) — handing an id on unread is what made a note's sound save
+ *  `ganud_navuv_nohok_fosug` over the name it was uploaded under. */
 export const sound_name = (words, href, src) =>
 	String(words ?? "").trim() || record_id(href) || record_id(src) || ""
 
@@ -175,6 +179,16 @@ function dress_picture(el, root) {
 function mount_sound(el, src, kind, Player, inert = false) {
 	if (!el.parentNode) return null
 	const said = el.querySelector("a")
+	// **The name the markup carries, and the pill's own ask** — the twins'
+	// fallback anchor says the record's id, and `@comps/SoundPill` asks the
+	// record itself (`@stores/facts`) for the word it was uploaded under. The id
+	// handed on here is what the pill *filters out* (so a save lands as the
+	// record's name, or as the door's own `Content-Disposition` when none is
+	// known) — it is no longer the label.
+	//
+	// The probe paths this file still reads (`poster` off the markup, the
+	// ladder's asks for pictures) are the next deletion: the facts door answers
+	// the poster key and the drawn shape, and a request-census audit decides it.
 	const name = sound_name(said?.textContent, said?.getAttribute("href"), src)
 	const box = el.parentNode.insertBefore(document.createElement("div"), el)
 	box.setAttribute(VIEW, "")

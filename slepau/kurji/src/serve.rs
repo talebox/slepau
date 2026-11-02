@@ -817,6 +817,16 @@ fn user_routes(prefix: &str) -> Router<AppState> {
 			&format!("{prefix}/{{id}}/peaks"),
 			get(ends::peaks).layer(short_timeout()),
 		)
+		// **The facts door**: one ask for what a player needs to show a record —
+		// its name, family, bytes, length, shape, pages, poster key, whether its
+		// waveform and words are on record, and who may read it. Every fact off
+		// the box's own rows, never a build (see `ends::facts`), and the same
+		// `may_read` rule and CORS header as `/peaks` beside it — the served
+		// page that asks is sandboxed, so its fetch is cross-origin.
+		.route(
+			&format!("{prefix}/{{id}}/facts"),
+			get(ends::facts).layer(short_timeout()),
+		)
 		// The caretaker's numbers: household bytes by place, person and
 		// machine. Admin-gated inside.
 		.route(

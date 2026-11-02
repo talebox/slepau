@@ -2566,6 +2566,262 @@ fn a_recordings_face_is_numbers_and_follows_its_records_visibility() {
 	box_.shut_down();
 }
 
+/// **The facts door** — one ask for what a player needs (`ends::facts`):
+/// the record's own name (the owner's complaint: a note's embedded sound said
+/// `ganud_navuv_nohok_fosug` where a person reads `morning_song.wav`), its
+/// family, its bytes, its length, its drawn shape, its pages, its poster key,
+/// whether its waveform and its words are on record, and who may read it.
+///
+/// What must hold here, on a real box:
+///
+/// - every fact off the record's own rows, and every fact that does **not**
+///   apply answered `null` rather than guessed;
+/// - **nothing is built**: a facts ask writes no version row, so a whole
+///   derive cadence later the loop still has no waveform to draw — the proof
+///   is `peaks.built` still false and an empty derived cache, not a promise;
+/// - the record door's own visibility (`ends::may_read`), a refusal carrying
+///   `Access-Control-Allow-Origin: *` because the page that asks is sandboxed;
+/// - a record with no name answers `""`, never its id.
+#[test]
+fn a_records_facts_answer_a_player_in_one_ask() {
+	let spawn = box_deriving("facts");
+	let mut box_ = spawn.env("SETTLE_SECS", "0").start();
+	let cookie = node::super_cookie(&box_);
+	let scratch = TmpDir::new("lanli", "facts_home");
+	let root = scratch.join("home");
+	fs::create_dir_all(&root).unwrap();
+	let sound = silent_wav(20, 8_000);
+	let note = b"# the list\n\n- pears\n";
+	put(&root, "sound/note.wav", &sound);
+	put(&root, "photos/one.png", PIXEL);
+	put(&root, "notes/list.md", note);
+	let sound_b3 = blake3::hash(&sound).to_hex().to_string();
+	let picture_b3 = blake3::hash(PIXEL).to_hex().to_string();
+	let note_b3 = blake3::hash(note).to_hex().to_string();
+	let data = scratch.join("dacru");
+	sign_in(&data, &box_, &cookie);
+	let (ok, out) = dacru_at(&data, &root.canonicalize().unwrap()).wait_out();
+	assert!(ok, "the ingest finishes clean:\n{out}");
+
+	// Each record's id, at the door a person's app reads it by
+	let about_of = |b3: &str| -> String {
+		let found = poll(SETTLE, Duration::from_millis(250), || {
+			let (status, about) = request(
+				box_.ports.kurji,
+				"GET",
+				&format!("/kurji/about?b3={b3}"),
+				None,
+				Some(&cookie),
+			);
+			(status == 200).then(|| node::json(&about))
+		});
+		let about = found.unwrap_or_else(|| panic!("`/about` never answered for {b3}"));
+		about["media"]
+			.as_str()
+			.expect("the fact carries its id")
+			.to_owned()
+	};
+	let sound_id = about_of(&sound_b3);
+	let picture_id = about_of(&picture_b3);
+	let note_id = about_of(&note_b3);
+
+	// **One answer, the whole shape**, off the record's own rows
+	let (status, body) = door(&box_, "GET", &format!("/{sound_id}/facts"), None, &cookie);
+	assert_eq!(status, 200, "a record's facts: {body}");
+	assert_eq!(
+		body["id"],
+		serde_json::json!(sound_id),
+		"the fact names the record it is about: {body}"
+	);
+	assert_eq!(
+		body["name"],
+		serde_json::json!("note.wav"),
+		"the record's own filename — the string a player shows and a save lands as: {body}"
+	);
+	assert_eq!(body["kind"], serde_json::json!("audio"), "{body}");
+	assert!(
+		body["mime"]
+			.as_str()
+			.is_some_and(|m| m.starts_with("audio/")),
+		"the sniffed type: {body}"
+	);
+	assert_eq!(
+		body["bytes"],
+		serde_json::json!(sound.len()),
+		"the record's own size: {body}"
+	);
+	let secs = body["duration"].as_f64().unwrap_or_default();
+	assert!(
+		(secs - 20.0).abs() < 0.05,
+		"the probed length, seconds: {body}"
+	);
+	for absent in ["width", "height", "pages"] {
+		assert_eq!(
+			body[absent],
+			serde_json::Value::Null,
+			"a recording has no {absent}: {body}"
+		);
+	}
+	assert_eq!(
+		body["poster"],
+		serde_json::json!("type=image/webp&max=500_2"),
+		"the gallery's own rung (`media.js::poster_q`), mirrored: {body}"
+	);
+	assert_eq!(
+		body["peaks"]["built"],
+		serde_json::json!(false),
+		"nothing has drawn this record's face: {body}"
+	);
+	assert_eq!(body["transcript"]["built"], serde_json::json!(false));
+	assert_eq!(
+		body["public"],
+		serde_json::json!(false),
+		"not published: {body}"
+	);
+
+	// **A facts ask builds nothing.** The lane's loop runs every [`DERIVE`]
+	// seconds; a version row written by this door would have been drawn by
+	// now — so a whole cadence later the answer is unchanged and the derived
+	// cache is still empty. (The row itself is pinned in `ends.rs`'s own cells,
+	// which can look at `version_meta`; this is the same fact from outside the
+	// process, where a build would be a file.)
+	std::thread::sleep(Duration::from_secs(DERIVE.parse::<u64>().unwrap() * 3));
+	let (_, again) = door(&box_, "GET", &format!("/{sound_id}/facts"), None, &cookie);
+	assert_eq!(
+		again["peaks"]["built"],
+		serde_json::json!(false),
+		"a facts ask queued a waveform: {again}"
+	);
+	// The cache's other artifacts are the embed pass's own rows (512 B each,
+	// every record gets one); a waveform is the peaks fold's 2000 bytes
+	let waveforms =
+		|files: &[(String, Vec<u8>)]| files.iter().filter(|(_, b)| b.len() == 2000).count();
+	assert_eq!(
+		waveforms(&cache_files(&box_)),
+		0,
+		"a facts ask left a waveform in the cache: {:?}",
+		cache_files(&box_)
+			.iter()
+			.map(|(n, b)| (n.as_str(), b.len()))
+			.collect::<Vec<_>>()
+	);
+
+	// A picture: the drawn shape, and no length or pages
+	let (status, body) = door(&box_, "GET", &format!("/{picture_id}/facts"), None, &cookie);
+	assert_eq!(status, 200, "a picture's facts: {body}");
+	assert_eq!(body["kind"], serde_json::json!("raster"), "{body}");
+	assert_eq!(
+		body["width"],
+		serde_json::json!(1),
+		"the probe's own pixels: {body}"
+	);
+	assert_eq!(body["height"], serde_json::json!(1));
+	assert_eq!(body["duration"], serde_json::Value::Null);
+	assert_eq!(body["pages"], serde_json::Value::Null);
+
+	// …and a note: the client's `unknown`, which `poster_q` answers with the
+	// video's key (`ss` is stripped for every other kind, so the ask still lands
+	// on a pre-warmed rung) — the mirror pinned, so the two cannot drift
+	let (status, body) = door(&box_, "GET", &format!("/{note_id}/facts"), None, &cookie);
+	assert_eq!(status, 200, "a note's facts: {body}");
+	assert_eq!(body["kind"], serde_json::json!("unknown"), "{body}");
+	assert_eq!(
+		body["poster"],
+		serde_json::json!("type=image/webp&max=500_2&ss=1"),
+		"the client's own rule for a record it cannot inspect: {body}"
+	);
+
+	// **The record door's own visibility**, and every shape readable
+	// cross-origin: a served `/page/{id}` is sandboxed, so its fetch is
+	// cross-origin and a refusal must *resolve* rather than throw
+	let refused = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{sound_id}/facts"),
+		None,
+		None,
+	);
+	assert_eq!(
+		(refused.status, refused.text().as_str()),
+		(404, "Nothing there."),
+		"a guest reads only what was published — not yours is not there"
+	);
+	assert_eq!(
+		refused.header("access-control-allow-origin"),
+		Some("*"),
+		"even a refusal is readable cross-origin"
+	);
+
+	// The owner publishes it, and the guest reads the very same facts
+	let (code, body) = door(
+		&box_,
+		"PATCH",
+		&format!("/{sound_id}"),
+		Some(r#"{"counted":true,"shared":true}"#),
+		&cookie,
+	);
+	assert_eq!(code, 200, "the owner publishes the record: {body}");
+	let published = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{sound_id}/facts"),
+		None,
+		None,
+	);
+	assert_eq!(
+		(
+			published.status,
+			published.header("access-control-allow-origin")
+		),
+		(200, Some("*")),
+		"a published record's facts are the guest's too: {}",
+		published.text()
+	);
+	let guest: Value = serde_json::from_str(&published.text()).expect("the facts answer");
+	assert_eq!(guest["public"], serde_json::json!(true), "{guest}");
+	assert_eq!(
+		guest["name"],
+		serde_json::json!("note.wav"),
+		"the name a served page's pill shows: {guest}"
+	);
+
+	// A member reads any record's — one household, no per-record owner check
+	node::new_member(&box_, &cookie, "nadia3", "nadia3");
+	let nadia = node::login(&box_, "nadia3", "nadia3");
+	let hers = node::request_bytes(
+		box_.ports.kurji,
+		"GET",
+		&format!("/kurji/{note_id}/facts"),
+		None,
+		Some(&nadia),
+	);
+	assert_eq!(
+		(hers.status, hers.header("access-control-allow-origin")),
+		(200, Some("*")),
+		"a member reads any record's facts: {}",
+		hers.text()
+	);
+
+	// **A record with no name answers `""`** — never its id, because an id is
+	// not what anybody called the file
+	let (code, body) = door(
+		&box_,
+		"PATCH",
+		&format!("/{note_id}"),
+		Some(r#"{"name":""}"#),
+		&cookie,
+	);
+	assert_eq!(code, 200, "the name is cleared: {body}");
+	let (_, body) = door(&box_, "GET", &format!("/{note_id}/facts"), None, &cookie);
+	assert_eq!(
+		body["name"],
+		serde_json::json!(""),
+		"a nameless record answers nothing, not its id: {body}"
+	);
+
+	box_.shut_down();
+}
+
 /// **A recording under the cap is heard whole, into a WebVTT artifact with
 /// cues.** The old listen asked for the first minute, so a 90-second
 /// recording was described by its first 60; this cell reads the canonical

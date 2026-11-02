@@ -6,6 +6,15 @@
          a phone with none will never be woken, and a permission sheet
          about nothing is worse than no bubble. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- The media notification's process: while a sound is out the app is a
+         player, and a cached process is a frozen one — a frozen WebView is a
+         paused sound. `mediaPlayback` is the type Android 14+ asks for from
+         anything that keeps playing in the background, and the
+         MEDIA_PLAYBACK permission is what that type requires; both are
+         normal permissions, granted at install (`NowPlayingService`, in
+         `NowPlaying.kt`). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
     <!-- The scanner's camera. ML Kit's bundled detector turns a frame into
          barcodes but shows no UI, so the preview and the frame loop are ours
@@ -79,6 +88,17 @@
                 <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
             </intent-filter>
         </service>
+
+        <!-- The media notification's own service (`NowPlaying.kt`): it owns
+             nothing but the foreground claim — the session and the card are
+             `Playing`'s — and it exists so the system leaves a playing app
+             alone instead of freezing the WebView out from under the sound.
+             Not exported: every intent it receives is a PendingIntent of
+             ours, from the card's own buttons. -->
+        <service
+            android:name=".NowPlayingService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- The bubble's own door (`Bubbles.kt`): a `Mark as read` action is a
              `PendingIntent.getBroadcast` that `Notices` aims at this class by

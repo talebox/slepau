@@ -1,0 +1,668 @@
+// The sound, as the phone's own: a media session, and the notification that
+// stands for it in the shade.
+//
+// A browser already has this half. `stores/sound.js` speaks
+// `navigator.mediaSession` — metadata, a throttled position, five transport
+// actions — and Chrome turns that into a lock screen, media keys, and the
+// shade's own player. Android's WebView has no media-session surface at all:
+// the same calls there are a page talking to nobody, and a sound playing from
+// the app is invisible to the system. So this is the surface, spelled out.
+//
+// Three pieces, one each:
+//
+//   - `NowPlaying`, the Tauri plugin: the door Rust reaches
+//     (`commands::now_playing`, from `bridge.js`'s `now_playing`). It decides
+//     nothing — every word is the page's (`stores/sound.js`'s state).
+//   - `Playing`, the engine: one `android.media.session.MediaSession` and the
+//     `Notification.MediaStyle` that draws it, plus the artwork cache. There
+//     is exactly one sound in the app (`sound.js`: one element, one item), so
+//     there is exactly one session, for the life of the process.
+//   - `NowPlayingService`, the foreground service: **a cached app is a frozen
+//     app**, and a frozen app's WebView is a paused sound. While a sound is
+//     out the process is playing, and the system must be told so
+//     (`mediaPlayback`) or it will take the process back a few minutes into
+//     the first song.
+//
+// **The transport keys go back to the page**, never pressed here: the page
+// owns the element, the seek rule, and the one handler table
+// `session_wire()` builds for `navigator.mediaSession` — the notification must
+// press *that* table or the two worlds drift (a seek that clamps differently,
+// a pause that leaves the pill lying). A key travels `MediaSession.Callback` →
+// `Playing.report` (JNI, `commands::media`) → `talebox://media` →
+// `bridge.js`'s `on_media` → `sound.js`. `evaluateJavascript` would have done
+// it too (`Downloads.kt` does), but the event road is the app's own
+// (`notify::open`): it reaches a page that is mounted, it needs no WebView
+// handle on this side, and it is the one road every other shell→page edge
+// already takes.
+//
+// Only platform classes (`android.media.session`, `android.app.Notification`)
+// — no `androidx.media`: `MediaStyle` and `MediaSession` are both in the
+// framework, and the release APK grows no dependency for this.
+package dev.talebox.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import android.util.LruCache
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.Plugin
+import androidx.core.app.NotificationManagerCompat
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+/**
+ * One sound, as `stores/sound.js` holds it — the page's own state, carried
+ * whole. `key` is the item's identity (the record's id, or the `src` when a
+ * body names no record): the same key is the same sound and updates in place,
+ * a new one is a new sound.
+ *
+ * `artwork` is an absolute URL this side can fetch with no credential, or ""
+ * — the page composes it (`stores/bridge.ts`), because only the page knows
+ * whether the shell has a credential-free origin to offer.
+ */
+@InvokeArg
+class PlayingArgs {
+  var key: String = ""
+  var title: String = ""
+  var artist: String = ""
+  var album: String = ""
+  var artwork: String = ""
+  var playing: Boolean = false
+  var position: Double = 0.0
+  var duration: Double = 0.0
+}
+
+/**
+ * The door (`commands::now_playing`). Rust-only in the sense that matters: the
+ * webview reaches it through the shell's own command (which is in the app's
+ * `invoke_handler`, not a plugin door), so the ACL stays `core:default`.
+ *
+ * A refusal is a sentence and never a stopped sound: the notification is the
+ * accessory, the page is the player. Everything here is called off the main
+ * thread (Tauri's IPC thread) and touches no UI of ours, so it does its work
+ * where it is called.
+ */
+@TauriPlugin
+class NowPlaying(private val host: Activity) : Plugin(host) {
+  @Command
+  fun update(invoke: Invoke) {
+    val args = try {
+      invoke.parseArgs(PlayingArgs::class.java)
+    } catch (err: Throwable) {
+      invoke.reject("The notification's arguments made no sense: $err")
+      return
+    }
+    try {
+      Playing.show(host, args)
+      invoke.resolve()
+    } catch (err: Throwable) {
+      invoke.reject("The sound plays, but its notification would not go up: $err")
+    }
+    ask()
+  }
+
+  @Command
+  fun clear(invoke: Invoke) {
+    try {
+      Playing.clear(host)
+    } catch (err: Throwable) {
+      Log.d(TAG, "NowPlaying: couldn't take the notification down ($err)")
+    }
+    invoke.resolve()
+  }
+
+  /**
+   * **Android 13 and up shows nothing that wasn't asked for**, the media card
+   * included. Asked when a sound first needs one — the member pressed play, so
+   * they are looking at the app — and once per process: a refusal is an
+   * answer, and a sheet about nothing is worse than a card that never came.
+   *
+   * `MainActivity.askToSpeak` asks the same permission for bubbles, but only
+   * once a UnifiedPush distributor exists; somebody with none is still owed
+   * their transport.
+   */
+  private fun ask() {
+    if (asked || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    asked = true
+    val allowed = host.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+    if (allowed == PackageManager.PERMISSION_GRANTED) return
+    host.runOnUiThread {
+      try {
+        host.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), ASKED)
+      } catch (err: Throwable) {
+        Log.d(TAG, "NowPlaying: couldn't ask for the notification ($err)")
+      }
+    }
+  }
+
+  private var asked = false
+
+  companion object {
+    private const val TAG = "Talebox"
+    private const val ASKED = 8211
+  }
+}
+
+/**
+ * One session, one notification, one sound.
+ *
+ * **Idempotent by `key`**: a tick of the clock is the same sound again and
+ * must not rebuild the world; a new key resets the session (no artwork, the
+ * page's position, the page's length). The notification itself is only posted
+ * when what it draws changes (`face`) — a position tick is a `PlaybackState`
+ * write and nothing else, so a phone in a pocket is not redrawing a
+ * notification every second.
+ *
+ * State is written by the IPC thread, the artwork thread, and the session's
+ * own callbacks, so each field below is `@Volatile` and nothing is read twice
+ * across a check.
+ */
+object Playing {
+  private const val TAG = "Talebox"
+
+  /** The shade's own channel: a media card must never buzz. */
+  private const val CHANNEL = "talebox-media"
+
+  /** One id: `notify` updates the service's own foreground notification. */
+  const val NOTICE = 0x7462
+
+  /** The actions the system may offer for this session. There is no
+   *  `onSeekForward` on the platform's `Callback` (only `onFastForward` and
+   *  `onRewind`), so the ±10 s steps below are declared as those two and the
+   *  page is what makes each step ten seconds. */
+  private const val ACTIONS = PlaybackState.ACTION_PLAY or
+    PlaybackState.ACTION_PAUSE or
+    PlaybackState.ACTION_PLAY_PAUSE or
+    PlaybackState.ACTION_FAST_FORWARD or
+    PlaybackState.ACTION_REWIND or
+    PlaybackState.ACTION_SEEK_TO
+
+  /** What a cover may weigh before it is not worth decoding (a poster, not a
+   *  record: the shade draws it at 512 px). */
+  private const val ART_BYTES = 8 * 1024 * 1024
+  private const val ART_MAX = 512
+
+  init {
+    // The same library the activity loads (`Wake`'s reason): this object may
+    // be touched before the activity ever calls it.
+    System.loadLibrary("talebox_app_lib")
+  }
+
+  @Volatile private var session: MediaSession? = null
+  @Volatile private var row: PlayingArgs? = null
+  @Volatile private var art: Bitmap? = null
+  @Volatile private var art_url: String = ""
+  @Volatile private var face: String = ""
+  @Volatile private var serving = false
+
+  /** The last few covers, by URL: a replay of the same record asks the
+   *  loopback origin for nothing, and a scrub back to a picture costs nothing. */
+  private val art_cache = LruCache<String, Bitmap>(4)
+
+  /** Cover fetches, one at a time and off the IPC thread. */
+  private val artwork = Executors.newSingleThreadExecutor()
+
+  // ── the door ───────────────────────────────────────────────────────────
+  /** The page says what the sound is now. */
+  fun show(context: Context, args: PlayingArgs) {
+    val same = row?.key == args.key
+    row = args
+    if (!same) {
+      art = null
+      art_url = ""
+    }
+    val live = session(context)
+    describe(live, args)
+    paint(live, args)
+    val now = drawn(args)
+    if (now != face) {
+      face = now
+      post(context)
+    }
+    // The sound is out: the process must be foreground, or the system freezes
+    // the WebView out from under it.
+    serve(context)
+    // The face last: it arrives from the network and repaints on its own.
+    fetch(context, args.artwork)
+  }
+
+  /** The sound is over (the page stopped it, or it played to its end). */
+  fun clear(context: Context) {
+    row = null
+    art = null
+    art_url = ""
+    face = ""
+    session?.let { session ->
+      try {
+        session.isActive = false
+        session.release()
+      } catch (err: Throwable) {
+        Log.d(TAG, "NowPlaying: the session would not let go ($err)")
+      }
+    }
+    session = null
+    try {
+      NotificationManagerCompat.from(context).cancel(NOTICE)
+    } catch (err: Throwable) {
+      Log.d(TAG, "NowPlaying: nothing in the shade to take down ($err)")
+    }
+    hush(context)
+  }
+
+  /** Is the service holding the process up? The service answers, not us. */
+  fun foreground(up: Boolean) {
+    serving = up
+  }
+
+  /**
+   * **A transport key, from the shade or a headset or the lock screen.** The
+   * page presses it (`commands::media` → `talebox://media`): it owns the
+   * element and the one handler table, and two transports that each seeked
+   * their own way would be two players by the end of the week.
+   */
+  fun transport(action: String, position: Double = 0.0) {
+    try {
+      report(action, position)
+    } catch (err: Throwable) {
+      Log.d(TAG, "NowPlaying: the page won't hear $action ($err)")
+    }
+  }
+
+  /** `commands::media`'s other end: one action, and where a scrub landed. */
+  @JvmStatic private external fun report(action: String, position: Double)
+
+  // ── the session ────────────────────────────────────────────────────────
+  private fun session(context: Context): MediaSession {
+    session?.let { return it }
+    val made = MediaSession(context.applicationContext, TAG)
+    made.setCallback(
+      object : MediaSession.Callback() {
+        override fun onPlay() = transport("play")
+        override fun onPause() = transport("pause")
+        override fun onFastForward() = transport("seekforward")
+        override fun onRewind() = transport("seekbackward")
+        override fun onSeekTo(position: Long) = transport("seekto", position / 1000.0)
+      }
+    )
+    // Required on 24–25 for media buttons to be routed at all; a no-op from
+    // 26 (where the session's playback state says what it takes).
+    @Suppress("DEPRECATION")
+    made.setFlags(
+      MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+    )
+    made.isActive = true
+    session = made
+    return made
+  }
+
+  /** What the system draws: the words, and how long the sound is. */
+  private fun describe(session: MediaSession, args: PlayingArgs) {
+    val meta = MediaMetadata.Builder()
+      .putString(MediaMetadata.METADATA_KEY_TITLE, args.title)
+      .putString(MediaMetadata.METADATA_KEY_ARTIST, args.artist)
+      .putString(MediaMetadata.METADATA_KEY_ALBUM, args.album)
+      .putLong(MediaMetadata.METADATA_KEY_DURATION, millis(args.duration))
+    art?.let { bitmap ->
+      // Both keys: the lock screen reads `ART`, some shades read `ALBUM_ART`
+      meta.putBitmap(MediaMetadata.METADATA_KEY_ART, bitmap)
+      meta.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bitmap)
+    }
+    session.setMetadata(meta.build())
+  }
+
+  /** Where the sound is — and it is the only thing written on a tick. A paused
+   *  state that claimed speed 1 would keep the shade's clock running. */
+  private fun paint(session: MediaSession, args: PlayingArgs) {
+    val state = PlaybackState.Builder()
+      .setActions(ACTIONS)
+      .setState(
+        if (args.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+        millis(args.position),
+        if (args.playing) 1f else 0f,
+      )
+      .build()
+    session.setPlaybackState(state)
+  }
+
+  // ── the notification ───────────────────────────────────────────────────
+  /** What the shade shows, or null when no sound is held (a service with
+   *  nothing to draw must stop, not stand). */
+  fun notification(context: Context): Notification? {
+    val args = row ?: return null
+    channel(context)
+    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Notification.Builder(context, CHANNEL)
+    } else {
+      @Suppress("DEPRECATION")
+      Notification.Builder(context).setPriority(Notification.PRIORITY_LOW)
+    }
+    builder
+      .setSmallIcon(R.drawable.ic_notice)
+      .setContentTitle(args.title.ifBlank { context.getString(R.string.app_name) })
+      .setContentText(if (args.artist.isBlank()) null else args.artist)
+      .setSubText(if (args.album.isBlank()) null else args.album)
+      // The whole card is the button: tapping it opens the app, and the app is
+      // already showing the sound (`sound.js` is the shell's, not a page's).
+      .setContentIntent(open(context))
+      .setLargeIcon(art)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setCategory(Notification.CATEGORY_TRANSPORT)
+      .setShowWhen(false)
+      .setOnlyAlertOnce(true)
+      .setOngoing(args.playing)
+      .addAction(
+        action(
+          context,
+          NowPlayingService.ACTION_BACK,
+          android.R.drawable.ic_media_rew,
+          R.string.media_back,
+        )
+      )
+      .addAction(
+        if (args.playing) {
+          action(
+            context,
+            NowPlayingService.ACTION_PAUSE,
+            android.R.drawable.ic_media_pause,
+            R.string.media_pause,
+          )
+        } else {
+          action(
+            context,
+            NowPlayingService.ACTION_PLAY,
+            android.R.drawable.ic_media_play,
+            R.string.media_play,
+          )
+        }
+      )
+      .addAction(
+        action(
+          context,
+          NowPlayingService.ACTION_FORWARD,
+          android.R.drawable.ic_media_ff,
+          R.string.media_forward,
+        )
+      )
+    // The style is what makes this the system's media notification rather than
+    // a card with three buttons: the session's own controls (lock screen,
+    // quick settings, a watch) are routed from the same token.
+    builder.setStyle(
+      Notification.MediaStyle()
+        .setMediaSession(session(context).sessionToken)
+        .setShowActionsInCompactView(0, 1, 2)
+    )
+    return builder.build()
+  }
+
+  private fun post(context: Context) {
+    val notice = notification(context) ?: return
+    try {
+      // The same id the service called `startForeground` with: this is an
+      // update of that one notification, never a second card beside it.
+      NotificationManagerCompat.from(context).notify(NOTICE, notice)
+    } catch (err: Throwable) {
+      // Turned off in Settings, or never allowed: an answer for the member,
+      // not a reason to stop the sound.
+      Log.d(TAG, "NowPlaying: no room in the shade ($err)")
+    }
+  }
+
+  private fun action(
+    context: Context,
+    what: String,
+    icon: Int,
+    label: Int,
+  ): Notification.Action =
+    Notification.Action.Builder(
+      Icon.createWithResource(context, icon),
+      context.getString(label),
+      // `getForegroundService` on O and up: the system knows this intent is a
+      // media service talking to itself, so a press in the shade is never
+      // refused as a background service start.
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        PendingIntent.getForegroundService(context, what.hashCode(), order(context, what), flags())
+      } else {
+        @Suppress("DEPRECATION")
+        PendingIntent.getService(context, what.hashCode(), order(context, what), flags())
+      },
+    ).build()
+
+  private fun flags(): Int =
+    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+  private fun order(context: Context, what: String): Intent =
+    Intent(context, NowPlayingService::class.java).setAction(what)
+
+  /** The card's tap: the app, as it stands. No extra to read — the sound is
+   *  already the shell's, so being brought forward *is* the whole answer. */
+  private fun open(context: Context): PendingIntent =
+    PendingIntent.getActivity(
+      context,
+      0,
+      Intent(context, MainActivity::class.java)
+        .setAction(Intent.ACTION_VIEW)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+      flags(),
+    )
+
+  /**
+   * **The foreground half, and why there is one.** A cached process is frozen
+   * (`ActivityManager`'s cached-app freezer, and Doze before it), and a frozen
+   * WebView is a paused sound — the page cannot even see its own clock. With a
+   * `mediaPlayback` foreground service the process is playing, which is what
+   * the system asks of a player: it is also why Android 14 wants
+   * `FOREGROUND_SERVICE_MEDIA_PLAYBACK` in the manifest.
+   *
+   * `startForegroundService` is only legal from the front (Android 12+), and a
+   * sound starts under a hand on the page, so the first `show` is the legal
+   * moment. A refusal is logged and not argued with: the notification still
+   * stands, and the sound plays for as long as the process lives.
+   */
+  private fun serve(context: Context) {
+    if (serving) return
+    val intent = order(context, NowPlayingService.ACTION_START)
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        context.startForegroundService(intent)
+      } else {
+        context.startService(intent)
+      }
+      serving = true
+    } catch (err: Throwable) {
+      Log.d(TAG, "NowPlaying: the sound will play without a service ($err)")
+    }
+  }
+
+  private fun hush(context: Context) {
+    if (!serving) return
+    serving = false
+    try {
+      context.stopService(Intent(context, NowPlayingService::class.java))
+    } catch (err: Throwable) {
+      Log.d(TAG, "NowPlaying: the service wouldn't stop ($err)")
+    }
+  }
+
+  private fun channel(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    if (manager.getNotificationChannel(CHANNEL) != null) return
+    val channel = NotificationChannel(
+      CHANNEL,
+      context.getString(R.string.media_channel),
+      NotificationManager.IMPORTANCE_LOW,
+    )
+    channel.description = context.getString(R.string.media_channel_about)
+    channel.setShowBadge(false)
+    manager.createNotificationChannel(channel)
+  }
+
+  // ── the face ───────────────────────────────────────────────────────────
+  /**
+   * Fetch and decode the cover — and **`null` for every way that fails**: no
+   * URL (the shell has no credential-free origin to offer: `media_origin` is
+   * unset), no answer, a body that is not a picture, a build that refuses
+   * cleartext to a loopback address. An ornament is not worth a broken card.
+   */
+  private fun fetch(context: Context, url: String) {
+    if (url.isBlank() || url == art_url) return
+    art_url = url
+    art_cache.get(url)?.let { cached ->
+      art = cached
+      repaint(context, url)
+      return
+    }
+    val app = context.applicationContext
+    artwork.execute {
+      val bitmap = read(url)?.let { decode(it) }
+      if (bitmap == null) {
+        Log.d(TAG, "NowPlaying: no cover at $url.")
+        return@execute
+      }
+      art_cache.put(url, bitmap)
+      // Overtaken while it travelled: the next item's face is already asked for
+      if (art_url != url) return@execute
+      art = bitmap
+      repaint(app, url)
+    }
+  }
+
+  /** The cover landed for the sound that is still held: redraw. */
+  private fun repaint(context: Context, url: String) {
+    val args = row ?: return
+    if (art_url != url) return
+    describe(session(context), args)
+    face = drawn(args)
+    post(context)
+  }
+
+  private fun read(url: String): ByteArray? = try {
+    val connection = URL(url).openConnection() as HttpURLConnection
+    connection.connectTimeout = 4000
+    connection.readTimeout = 8000
+    connection.instanceFollowRedirects = true
+    try {
+      val out = ByteArrayOutputStream()
+      val buffer = ByteArray(16 * 1024)
+      connection.inputStream.use { input ->
+        while (true) {
+          val read = input.read(buffer)
+          if (read < 0) break
+          out.write(buffer, 0, read)
+          if (out.size() > ART_BYTES) return null
+        }
+      }
+      out.toByteArray()
+    } finally {
+      connection.disconnect()
+    }
+  } catch (err: Throwable) {
+    Log.d(TAG, "NowPlaying: couldn't fetch $url ($err)")
+    null
+  }
+
+  /** Decoded at the shade's size, not the record's: bounds first, then a
+   *  sample step, so a 4000 px cover is never 64 MB in a phone's heap. */
+  private fun decode(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= ART_MAX) sample *= 2
+    return BitmapFactory.decodeByteArray(
+      bytes,
+      0,
+      bytes.size,
+      BitmapFactory.Options().apply { inSampleSize = sample },
+    )
+  }
+
+  /** What the notification draws, as one string: a position tick changes none
+   *  of it, so a tick repaints no notification. */
+  private fun drawn(args: PlayingArgs): String =
+    listOf(
+      args.key,
+      args.title,
+      args.artist,
+      args.album,
+      args.playing.toString(),
+      args.duration.toString(),
+      if (art == null) "-" else "+",
+    ).joinToString("\u0000")
+
+  private fun millis(seconds: Double): Long =
+    if (!seconds.isFinite() || seconds < 0) 0 else (seconds * 1000).toLong()
+}
+
+/**
+ * **The process, held up while a sound is out.** Nothing of the player lives
+ * here: the session and the notification are `Playing`'s, because the plugin
+ * talks to them from the IPC thread and a service is a lifecycle, not a store.
+ * This is the one thing only a service can do — `startForeground`, which is
+ * the system's word for "this process is playing, don't freeze it".
+ *
+ * Every action it receives comes from a `PendingIntent` of ours, so the intent
+ * is either the first `START` (the service was not up: draw, and be
+ * foreground) or a transport key pressed in the shade (the page answers it;
+ * the notification it redraws is already standing, and `startForeground` on an
+ * already-foreground service is how a `getForegroundService` intent is
+ * answered).
+ */
+class NowPlayingService : Service() {
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      NowPlayingService.ACTION_PLAY -> Playing.transport("play")
+      NowPlayingService.ACTION_PAUSE -> Playing.transport("pause")
+      NowPlayingService.ACTION_FORWARD -> Playing.transport("seekforward")
+      NowPlayingService.ACTION_BACK -> Playing.transport("seekbackward")
+      else -> {}
+    }
+    val notice = Playing.notification(this)
+    if (notice == null) {
+      // Nothing held (the page cleared between the tap and here): no card to
+      // stand for, so don't stand.
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    startForeground(Playing.NOTICE, notice)
+    Playing.foreground(true)
+    return START_NOT_STICKY
+  }
+
+  override fun onDestroy() {
+    Playing.foreground(false)
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    super.onDestroy()
+  }
+
+  companion object {
+    const val ACTION_START = "dev.talebox.app.nowplaying.START"
+    const val ACTION_PLAY = "dev.talebox.app.nowplaying.PLAY"
+    const val ACTION_PAUSE = "dev.talebox.app.nowplaying.PAUSE"
+    const val ACTION_FORWARD = "dev.talebox.app.nowplaying.FORWARD"
+    const val ACTION_BACK = "dev.talebox.app.nowplaying.BACK"
+  }
+}

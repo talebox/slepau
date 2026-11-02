@@ -114,6 +114,8 @@ test("the bridge is what stores/bridge.ts expects", () => {
 	assert.equal(bridge?.version, 1)
 	for (const seam of ["make_socket", "fetch", "pending", "on_pending", "on_resume"])
 		assert.equal(typeof bridge[seam], "function", seam)
+	for (const seam of ["now_playing", "now_playing_clear", "on_media"])
+		assert.equal(typeof bridge[seam], "function", seam)
 	for (const seam of ["family", "families", "switch_family"])
 		assert.equal(typeof bridge[seam], "function", seam)
 })
@@ -559,6 +561,30 @@ test("the shell saying it resumed reaches whoever is asking to be told", async (
 	off()
 	resumed({ payload: null })
 	assert.equal(came_back, 1, "released means released")
+})
+
+test("a sound reaches the phone's card, and the card's keys reach the page", async () => {
+	// The Android WebView has no media-session surface (`NowPlaying.kt`), so the
+	// page's `navigator.mediaSession` words go through the core instead — and
+	// the card's own transport keys come back on `talebox://media`
+	// (`commands::EV_MEDIA`) for `stores/sound.js` to press.
+	calls.length = 0
+	bridge.now_playing({ key: "abc", title: "note", playing: true, position: 3 })
+	bridge.now_playing_clear()
+	assert.deepEqual(calls, [
+		["now_playing", { args: { key: "abc", title: "note", playing: true, position: 3 } }],
+		["now_playing_clear", undefined],
+	])
+
+	const media = listeners.get("talebox://media")
+	assert.equal(typeof media, "function", "the bridge listens for it")
+	const pressed = []
+	const stop = bridge.on_media((cmd) => pressed.push(cmd))
+	media({ payload: { action: "seekforward", position: 0 } })
+	assert.deepEqual(pressed, [{ action: "seekforward", position: 0 }])
+	stop()
+	media({ payload: { action: "play", position: 0 } })
+	assert.equal(pressed.length, 1, "released means released")
 })
 
 test("a clicked notice becomes an <a> click, not a pushState", async () => {

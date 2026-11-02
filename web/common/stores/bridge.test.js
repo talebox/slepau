@@ -15,6 +15,10 @@ import {
 	make_socket,
 	make_path_reader,
 	read_path,
+	make_media_listener,
+	now_playing,
+	now_playing_clear,
+	on_media,
 	fetch as bridge_fetch,
 	family_info,
 	families,
@@ -270,5 +274,74 @@ test("a payload that isn't the promised shape is refused, never built into a Fil
 				e.message.includes(JSON.stringify(bad ?? null).slice(0, 40)),
 			`${JSON.stringify(bad)} must not become a File`
 		)
+	}
+})
+
+// ── the sound, on the phone's own surface ──────────────────────────────
+// A browser's `navigator.mediaSession` *is* the media notification
+// (`stores/sound.js` says all of it). Android's WebView has no such surface, so
+// the same words go through the shell — and the card's keys come back. In a
+// browser there is no shell at all: nothing may be called, ever.
+
+test("without a shell, a sound is said to nobody", async () => {
+	let heard = 0
+	assert.equal(now_playing({ key: "abc", title: "note" }), undefined)
+	assert.equal(now_playing_clear(), undefined)
+	now_playing_clear()
+	assert.equal(heard, 0)
+	const off = on_media(() => heard++)
+	assert.equal(typeof off, "function", "a listener with nobody behind it is still releasable")
+	off()
+	// …and the injectable seam agrees: a host with no media is silence
+	assert.equal(make_media_listener({})(() => heard++)(), undefined)
+	assert.equal(heard, 0)
+})
+
+test("with a shell, one sound reaches the card — with a picture only where the shell offers an origin", () => {
+	const said = []
+	const pressed = []
+	globalThis.__talebox__ = {
+		version: 1,
+		// The shell's credential-free loopback origin for the family's media
+		// (a node path needs the cookie; this needs nothing).
+		media_origin: "http://127.0.0.1:41009/m/s3cret/",
+		now_playing: (state) => said.push(state),
+		now_playing_clear: () => said.push({ clear: true }),
+		on_media: (cb) => {
+			pressed.push(cb)
+			return () => pressed.splice(pressed.indexOf(cb), 1)
+		},
+	}
+	try {
+		const state = { key: "abc", title: "note", artist: "anna", album: "room", playing: true, position: 3, duration: 12 }
+		now_playing({ ...state, artwork: "/kurji/kurji/abc?type=image/webp&max=500_2" })
+		assert.deepEqual(said.at(-1), {
+			...state,
+			artwork: "http://127.0.0.1:41009/m/s3cret/kurji/kurji/abc?type=image/webp&max=500_2",
+		})
+		// No picture: a card without a face, never a broken one
+		now_playing({ ...state, artwork: "" })
+		assert.equal(said.at(-1).artwork, "")
+		// A URL the origin cannot carry is not a picture either
+		now_playing({ ...state, artwork: "https://elsewhere.example/x.png" })
+		assert.equal(said.at(-1).artwork, "")
+		// …and with no origin up, a node path is nothing to fetch
+		globalThis.__talebox__.media_origin = ""
+		now_playing({ ...state, artwork: "/kurji/kurji/abc" })
+		assert.equal(said.at(-1).artwork, "")
+
+		now_playing_clear()
+		assert.deepEqual(said.at(-1), { clear: true }, "the sound is over, so is its card")
+
+		// The card's own transport keys, and releasing them
+		let stopped = 0
+		const off = on_media((cmd) => (stopped += cmd.action === "play" ? 1 : 0))
+		assert.equal(pressed.length, 1, "the page is listening")
+		pressed[0]({ action: "play" })
+		assert.equal(stopped, 1)
+		off()
+		assert.equal(pressed.length, 0, "released means released")
+	} finally {
+		delete globalThis.__talebox__
 	}
 })

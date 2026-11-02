@@ -42,7 +42,11 @@
  * the room pauses this store when its own audition starts (`apps/play/Audio`).
  *
  * The OS half is `navigator.mediaSession`: metadata, a throttled position, and
- * the five transport actions. The in-app half is **the pill**
+ * the five transport actions. In a browser that *is* the notification; in the
+ * app's Android WebView Chromium has no media-session surface at all, so the
+ * same words are carried to the phone's own card (`@stores/bridge`'s
+ * `now_playing`/`on_media`, `NowPlaying.kt`) — and the phone's keys come back
+ * onto the very same handler table. The in-app half is **the pill**
  * (`@comps/SoundPill`) wherever a sound is drawn — a chat's strip, the shell's
  * launcher under the identity card (`Shell.svelte`), and home's own strips,
  * under the identity strip (`Home.svelte`) — plus the serration's swell along
@@ -70,6 +74,7 @@ import { get, writable } from "svelte/store";
 import { record_id } from "../utils/record.js";
 import { poster_at } from "../utils/media.js";
 import { background$ } from "./background.js";
+import { now_playing, now_playing_clear, on_media } from "./bridge.ts";
 
 /** Nothing playing. `id` — the *record*, when the src names one — is the
  *  identity of the item: one record has several URL spellings (a bare route, a
@@ -158,6 +163,8 @@ function refuse(code, message) {
  *  invents a cause: the browser's play policy is about a gesture, not bytes. */
 function refuse_element(e) {
 	refuse("media", `${load_src} — ${e.error?.message || "the element would not play it"}`);
+	// A body that will not load is not a sound: the phone's card goes too.
+	now_playing_clear();
 }
 
 /** The element, born on first use. Detached: a view adopts it when it has a
@@ -175,13 +182,22 @@ function element() {
 	// go (`roost`): an element nobody holds must still *be* somewhere.
 	roost().appendChild(el);
 
-	el.addEventListener("play", () => set({ playing: true, waiting: false }));
-	el.addEventListener("pause", () =>
-		set({ playing: false, waiting: false, position: el.currentTime }),
-	);
-	el.addEventListener("ended", () =>
-		set({ playing: false, waiting: false, position: el.duration || 0 }),
-	);
+	el.addEventListener("play", () => {
+		set({ playing: true, waiting: false });
+		// The phone's own card says the same thing (`@stores/bridge`'s
+		// `now_playing`): one sound, two surfaces, and neither can drift.
+		media_update();
+	});
+	el.addEventListener("pause", () => {
+		set({ playing: false, waiting: false, position: el.currentTime });
+		media_update();
+	});
+	el.addEventListener("ended", () => {
+		set({ playing: false, waiting: false, position: el.duration || 0 });
+		// Played to its end is *over*: the card comes down with the sound
+		// (`NowPlaying.kt`'s `clear`), the way `stop()` takes it down.
+		now_playing_clear();
+	});
 	el.addEventListener("waiting", () => set({ waiting: true }));
 	el.addEventListener("playing", () => set({ waiting: false }));
 	el.addEventListener("canplay", () => set({ waiting: false }));
@@ -202,6 +218,10 @@ function element() {
 		if (load_src) remember(load_src, length);
 		if (get(sound).src === load_src) set({ duration: length });
 		session_position();
+		// The length is the card's scrubber: said now, not at the next tick — a
+		// sound paused before its first second would otherwise have no length at
+		// all.
+		media_update();
 	});
 	el.addEventListener("error", () => {
 		// Clearing the src is the store's own doing, not a refusal.
@@ -210,6 +230,8 @@ function element() {
 	});
 
 	session_wire();
+	// …and the phone's own transport onto the very same table
+	media_wire();
 	// The hide itself, for the engines that do report it: an event is a pause
 	// within a frame rather than at the next tick.
 	globalThis.document?.addEventListener?.("visibilitychange", gate);
@@ -251,29 +273,78 @@ function remember(src, length) {
 }
 
 // ── the OS's half ──────────────────────────────────────────────────────
+/** **The transport's five keys, written once.** `navigator.mediaSession` is the
+ *  browser's version of this and the app's Android notification is the phone's
+ *  (`@stores/bridge`'s `on_media`), and both must press the *same* table: two
+ *  transports that seeked their own way would be two players by the end of the
+ *  week. The details are the session's own shape (`seekOffset`, `seekTime`);
+ *  the shell sends `{action, position}`, which the two `??`s below read. */
+function handlers() {
+	return {
+		play: () => resume(),
+		pause: () => pause(),
+		seekbackward: (d) => seek(-(d?.seekOffset || 10), false),
+		seekforward: (d) => seek(d?.seekOffset || 10, false),
+		seekto: (d) => {
+			const to = d?.seekTime ?? d?.position ?? 0;
+			if (d?.fastSeek && el?.fastSeek) el.fastSeek(to);
+			else seek(to, true);
+		},
+	};
+}
+
 /** One set of handlers for the session; `navigator.mediaSession` is the phone's
  *  lock screen and the desktop's media key target. Guarded everywhere: a
  *  sandboxed frame may have no session at all. */
 function session_wire() {
 	const session = globalThis.navigator?.mediaSession;
 	if (!session) return;
-	const handlers = {
-		play: () => resume(),
-		pause: () => pause(),
-		seekbackward: (d) => seek(-(d?.seekOffset || 10), false),
-		seekforward: (d) => seek(d?.seekOffset || 10, false),
-		seekto: (d) => {
-			if (d?.fastSeek && el?.fastSeek) el.fastSeek(d.seekTime);
-			else seek(d?.seekTime || 0, true);
-		},
-	};
-	for (const [action, fn] of Object.entries(handlers)) {
+	for (const [action, fn] of Object.entries(handlers())) {
 		try {
 			session.setActionHandler(action, fn);
 		} catch {
 			/* an action this engine does not know */
 		}
 	}
+}
+
+/** **The phone's own transport, pressed on that same table.** A shell's media
+ *  notification (`NowPlaying.kt`) sends the session's five words back over
+ *  `talebox://media`; a plain browser hears nothing at all (`on_media` is a
+ *  no-op where no shell hosts the page). */
+function media_wire() {
+	on_media((cmd) => {
+		const table = handlers();
+		const action = typeof cmd === "string" ? cmd : cmd?.action;
+		if (typeof action !== "string") return;
+		if (!Object.prototype.hasOwnProperty.call(table, action)) return;
+		table[action](cmd);
+	});
+}
+
+/** **The sound as the phone's media card draws it** (`@stores/bridge`'s
+ *  `NowPlaying`): the item's own words, the element's clock, and `playing` read
+ *  off the element — it is the one thing that knows, since a `play()` promise
+ *  may still be in flight. */
+function media_state() {
+	const s = get(sound);
+	return {
+		key: s.id || s.src,
+		title: s.title || "",
+		artist: s.artist || "",
+		album: s.album || "",
+		artwork: s.artwork || "",
+		playing: !!el && !el.paused,
+		position: el ? el.currentTime : s.position,
+		duration: el && finite(el.duration) ? el.duration : 0,
+	};
+}
+
+/** Tell the shell what the one sound is now. Nothing held is nothing to draw:
+ *  `clear` rather than a card about silence. */
+function media_update() {
+	if (!get(sound).src) return now_playing_clear();
+	now_playing(media_state());
 }
 
 function session_metadata(item) {
@@ -293,13 +364,17 @@ function session_metadata(item) {
 }
 
 /** About once a second, and only with a length to speak of — `setPositionState`
- *  throws on `duration: 0`, so a live/unknown body simply says nothing. */
+ *  throws on `duration: 0`, so a live/unknown body simply says nothing. **The
+ *  one throttle is also the notification's**: its position tick is this tick,
+ *  never a second timer. */
 function session_position() {
-	const session = globalThis.navigator?.mediaSession;
-	if (!session || !el || !finite(el.duration)) return;
+	if (!el || !finite(el.duration)) return;
 	const now = Date.now();
 	if (now - last_position < 1000) return;
 	last_position = now;
+	media_update();
+	const session = globalThis.navigator?.mediaSession;
+	if (!session) return;
 	try {
 		session.setPositionState({
 			duration: el.duration,
@@ -426,6 +501,9 @@ export async function play(item = {}) {
 		set({ ...next, kind: current.kind, src: current.src, id, error: null });
 	}
 	session_metadata({ ...next, position: undefined });
+	// The card's own words change here too (a new title, or the same record
+	// under another one); its `playing` follows the element's events.
+	media_update();
 	try {
 		await e.play();
 	} catch (err) {
@@ -509,6 +587,8 @@ export function stop() {
 			/* no session to clear */
 		}
 	}
+	// Nothing is held any more, so the phone has nothing to draw
+	now_playing_clear();
 }
 
 // ── the view's half ───────────────────────────────────────────────────

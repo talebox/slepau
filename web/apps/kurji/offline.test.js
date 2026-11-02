@@ -23,7 +23,8 @@ test("the pull's state learns which failures are 'there is no box'", () => {
 	// The marker rides the state beside the sentence, so the screens can tell
 	// a failed pull from an absent box without re-parsing the wire.
 	assert.match(src, /pull\$ = writable\(\{ state: "idle", err: "", offline: false \}\)/)
-	assert.match(src, /pull_offline = is_offline\(err\)/)
+	assert.match(src, /pull_offline = absent/)
+	assert.match(src, /const absent = is_offline\(err\)/)
 	assert.match(src, /offline: pull_offline/)
 })
 
@@ -51,6 +52,9 @@ test("the shelf's spinner is not the page's last word offline", () => {
 
 test("a view read with no box is not the view's refusal", () => {
 	const src = read("Room.svelte")
-	assert.match(src, /else if \(is_offline\(e\)\) load_offline = true;/)
+	assert.match(src, /else if \(is_offline\(e\)\) \{\s*load_offline = true;/)
+	// …and it is the no-box clock's news too (`store.js`): a re-mount is not
+	// a person opening the view, so it waits with the poll.
+	assert.match(src, /load_offline = true;\s*\n\s*note_no_box\(\);/)
 	assert.match(src, /\{:else if load_offline\}\s*<!--[\s\S]*?-->\s*<Offline \/>/)
 })

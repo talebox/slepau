@@ -193,7 +193,7 @@
 					<Offline />
 				{:else}
 					<span>{$pull$.err}</span>
-					<button on:click={() => pull_snapshot()}>Try again</button>
+					<button on:click={() => pull_snapshot({ by: "person" })}>Try again</button>
 				{/if}
 			</div>
 		{/if}

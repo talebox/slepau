@@ -1,6 +1,7 @@
 import { SocketDB } from "../../common/stores/socket"
-import { make_socket, in_app, on_resume } from "../../common/stores/bridge"
+import { make_socket, in_app, on_resume, on_wire_back } from "../../common/stores/bridge"
 import { fetchE, is_offline } from "@utils/network"
+import { make_no_box } from "./backoff"
 import { writable, get, derived } from "svelte/store"
 import notifications from "../../common/stores/notifications"
 import { batch_upload } from "../../common/utils/utils"
@@ -115,6 +116,54 @@ let pull_timer
  * opened the room never pays for one. */
 let pull_wanted = false
 
+/**
+ * **The no-box clock** (`backoff.js`): a read that was told there is no box
+ * waits longer before the next one — 2 s → 5 → 15 → 30, and the cap holds —
+ * instead of asking at the online cadence for ever. Only *automatic* asks
+ * ride it; a person's own retry never waits. Anything answering again puts
+ * it straight back on the fast cadence (`note_answer`).
+ */
+const no_box = make_no_box()
+let no_box_timer
+
+/** A door answered "there is no box": step the wait, and arm the poll's own
+ * next round — a ping-driven poll would otherwise stop dead the moment the
+ * wire stopped pinging (`docs/offline.md`). */
+export const note_no_box = () => {
+	// **One step per round.** A pull, a view read and a run ask can all be
+	// told "no box" within the same breath — that is one answer from an
+	// absent box, not three, and the ladder must not skip its 2 s step.
+	if (!no_box.allowed()) return
+	const wait = no_box.refused()
+	clearTimeout(no_box_timer)
+	no_box_timer = setTimeout(() => {
+		no_box_timer = undefined
+		if (pull_wanted) pull_snapshot()
+	}, wait)
+}
+
+/** **The island is gone** (`Index.svelte`'s destroy): no poll is owed by a
+ * page nobody is on, and the clock starts from the fast cadence next time. */
+export const stop_asks = () => {
+	no_box.answered()
+	clearTimeout(no_box_timer)
+	no_box_timer = undefined
+}
+
+/** Something answered — a landed pull, a view read, a resumed page, the
+ * wire back, a socket opening: the online cadence, at once. A narrow read
+ * that lands while the library is still owed asks for it now — waiting for
+ * a ping would leave the room on its one sentence with nothing scheduled. */
+export const note_answer = () => {
+	stop_asks()
+	if (pull_wanted && !get(snap$)) pull_snapshot()
+}
+
+/** May an automatic page read leave now? The no-box clock's answer — a
+ * person's own read never asks (`Room.svelte`'s `load_view`: a re-mount or a
+ * listing re-arrival is not somebody opening the view). */
+export const auto_read = () => no_box.allowed()
+
 /** Say what the pull is doing, through the one pure rule (`snapshot.js`). */
 const publish_pull = () =>
 	pull$.set({
@@ -144,8 +193,12 @@ const publish_pull = () =>
  * with `sources.facts: partial` and its own sentence, and `pull_state`
  * says `ready`.
  */
-export async function pull_snapshot() {
+export async function pull_snapshot({ by = "auto" } = {}) {
 	const started = Date.now()
+	// An automatic ask that has just been told there is no box waits the
+	// clock's time (`backoff.js`); a person's own retry never does — they are
+	// standing in front of it, and the answer is theirs to read.
+	if (by === "auto" && !no_box.allowed()) return
 	if (!pull_open(pull_since, started)) return
 	pull_wanted = true
 	const n = ++pull_n
@@ -186,13 +239,21 @@ export async function pull_snapshot() {
 					: placed,
 			),
 		)
+		note_answer()
 	} catch (err) {
-		console.error("snapshot", err)
+		// **A poll that found no box is not an error the person must see**
+		// (`docs/offline.md`, "The honesty state is the machine's"): the
+		// standing state is already on the machine's hue, and a log line per
+		// round was the "strange offline" the owner read in logcat. A real
+		// refusal still says why, and still earns the retry.
+		const absent = is_offline(err)
+		if (absent) note_no_box()
+		else console.error("snapshot", err)
 		if (n !== pull_n) return
 		// A partial library is not a failure: what landed beats the error,
 		// and `pull_state` says so — only nothing-to-show earns a sentence.
 		if (!get(snap$)) {
-			pull_offline = is_offline(err)
+			pull_offline = absent
 			pull_err = refusal_line("Couldn't load the library", err)
 		}
 	} finally {
@@ -263,7 +324,8 @@ const snap_ask = coalesce(SNAP_COALESCE_MS, () => {
  * record still shows up without the room paying for a places walk or a
  * marks read. */
 const facts_ask = coalesce(SNAP_COALESCE_MS, () => {
-	if (pull_wanted) refresh_facts().then((snap) => snap && snap$.set(snap))
+	if (pull_wanted && no_box.allowed())
+		refresh_facts().then((snap) => snap && snap$.set(snap))
 })
 
 /** The run view's own one-ask door (`snapshot.js`'s `refresh_runs`): an
@@ -272,7 +334,8 @@ const facts_ask = coalesce(SNAP_COALESCE_MS, () => {
  * snapshot, and one number never has two sources
  * (`docs/ingest_status.md` §6). */
 const runs_ask = coalesce(SNAP_COALESCE_MS, () => {
-	if (pull_wanted) refresh_runs().then((snap) => snap && snap$.set(snap))
+	if (pull_wanted && no_box.allowed())
+		refresh_runs().then((snap) => snap && snap$.set(snap))
 })
 
 class MediaDB extends SocketDB {
@@ -293,6 +356,12 @@ class MediaDB extends SocketDB {
 		// otherwise turn the corner gear once per photo. A person's change
 		// pings `tree` or `ingest/*`, which stay news.
 		this.quiet_resources = ["media/"]
+	}
+	/** The wire opened — the first dial or any redial: somebody can answer
+	 * again, so the no-box clock is over (`backoff.js`). */
+	on_open() {
+		super.on_open()
+		note_answer()
 	}
 	/**
 	 * Request update for view subscribers with at least 1 listener.
@@ -372,8 +441,21 @@ export const db = new MediaDB()
  * `wake`). The browser's own edge — `visibilitychange` and `focus` — is the
  * same call, inside the store; where no shell hosts us this subscribes to
  * nothing (`on_resume`, stores/bridge.ts).
+ *
+ * **And a page or a wire coming back is a box answering again**: the no-box
+ * clock goes straight back to the fast cadence, and a room that was waiting
+ * out a backed-off pull asks now rather than at the end of the wait.
  */
-on_resume(() => db.wake())
+const back = () => {
+	const was_offline = no_box.refusals() > 0
+	note_answer()
+	db.wake()
+	if (was_offline && pull_wanted) pull_snapshot()
+}
+on_resume(back)
+// The shell's wire leaving `offline` is the reconnect a carried socket can
+// never see (`@stores/bridge`'s `on_wire_back`); the same move.
+on_wire_back(back)
 
 /**
  * The asker's views, as the socket's own list door answers them (`views`,

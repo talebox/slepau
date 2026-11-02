@@ -34,7 +34,7 @@
 	import Attic from "./Attic.svelte";
 	import Views from "./Views.svelte";
 	import Record from "./Record.svelte";
-	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, snap$, blank_question, own_drops } from "./store";
+	import { actions, db, editing_id$, view_list$, question$, view_id$, rail_open$, snap$, blank_question, own_drops, stop_asks } from "./store";
 	import Details from "./Details.svelte";
 	import Ingest from "./Ingest.svelte";
 	import { register_card } from "@comps/cards.js";
@@ -294,6 +294,9 @@
 		carded.clear();
 		runs_seen = new Map();
 		own_drops.clear();
+		// The offline poll is this island's too: a page nobody is on owes no
+		// ask, and the next visit starts from the fast cadence (`store.js`).
+		stop_asks();
 	});
 
 	let dragging = 0;

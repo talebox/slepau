@@ -90,6 +90,9 @@
 		ensure_snapshot,
 		own_drops,
 		pull_snapshot,
+		note_answer,
+		note_no_box,
+		auto_read,
 	} from "./store";
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, ask_wake_ms, cached, expire_asks, owed_sets, prime, refresh_marks } from "./snapshot";
@@ -194,6 +197,17 @@
 	 * yet. The screen is a spinner meanwhile, never the `+` scratch. */
 	let home_pending = false;
 
+	/** **The box is back, and the view on screen was answering "no box".**
+	 * A pull that lands again (`store.js`'s `pull$` `ready`) is a box that
+	 * answers, so the one sentence stops standing and the record is re-read
+	 * — once per landing (`asked_after`), never a loop: a read that fails
+	 * again leaves the pull to say so on its own beat. */
+	let asked_after = null;
+	$: if (load_offline && route_id && $pull$.state === "ready" && asked_after !== $pull$) {
+		asked_after = $pull$;
+		load_view(route_id);
+	}
+
 	$: sync_route(id ?? null, scratch, home_view);
 	function sync_route(rid, scr, home_view) {
 		flush_patch();
@@ -241,7 +255,7 @@
 		saving = "";
 	}
 
-	async function load_view(view_id) {
+	async function load_view(view_id, { by = "auto" } = {}) {
 		const s = ++stamp;
 		view = undefined;
 		gone = false;
@@ -249,6 +263,15 @@
 		load_offline = false;
 		edge = undefined;
 		saving = "";
+		// **A read that already found no box is not re-asked at the online
+		// beat** (`store.js`'s no-box clock): a re-mount, or a listing that
+		// arrived again, is not a person opening the view. The screen still
+		// says the one honest sentence, and asks again when the clock says a
+		// box may be back — or when the person's own Try again does.
+		if (by === "auto" && !auto_read()) {
+			load_offline = true;
+			return;
+		}
 		let v;
 		try {
 			v = await get_view(view_id, { count: false });
@@ -257,11 +280,16 @@
 			// the route has moved on, and this failure is not its news.
 			if (s !== stamp || route_id !== view_id) return;
 			if (load_state(e) === "gone") gone = true;
-			else if (is_offline(e)) load_offline = true;
-			else load_refused = load_line("this view", e);
+			else if (is_offline(e)) {
+				load_offline = true;
+				note_no_box();
+			} else load_refused = load_line("this view", e);
 			return;
 		}
 		if (s !== stamp || route_id !== view_id) return;
+		// The box answered a view read: whatever the no-box clock was waiting
+		// out is over (`store.js`'s `note_answer`).
+		note_answer();
 		// The question on hand may already be this record's — the mint-on-name
 		// walk lands here with the very question it just saved. Re-setting it
 		// would only force a spurious scene change.
@@ -1029,7 +1057,7 @@
 	/** The library's one retry (K2): the pull, and the listing the bare
 	 * route waits on — one button, both doors. */
 	function retry_room() {
-		pull_snapshot();
+		pull_snapshot({ by: "person" });
 		db.maybe_request_views();
 	}
 	/** The second quiet line: what the shape on the picker isn't doing —
@@ -1380,7 +1408,7 @@
 		     offers the one retry that can prove it. -->
 		<div class="tip fc">
 			<span>{load_refused}</span>
-			<button on:click={() => route_id && load_view(route_id)}>Try again</button>
+			<button on:click={() => route_id && load_view(route_id, { by: "person" })}>Try again</button>
 		</div>
 	{:else if route_id && !view}
 		<div class="scroll-hint"><Loading size="48px" /></div>

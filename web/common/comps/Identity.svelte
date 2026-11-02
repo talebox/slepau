@@ -84,9 +84,16 @@
 	 * 31px that a 219px drawer card was short. The wrap stays as the last
 	 * resort for a card narrower than any mount we know.
 	 */
-	const TIGHT = 250;
+	const TIGHT = 300;
+	/** …and a card narrower than this fits by giving up more: a 34px face and
+	 *  doors at 2.1em. Measured — a 202px drawer card still wrapped at 40/2.4em,
+	 *  because the row's own minimum is the face, the name's first word and two
+	 *  door targets. Two tiers, not a knob: below `NARROW` the card is a corner
+	 *  in a phone's drawer and nothing else. */
+	const NARROW = 215;
 	let card_w = 0;
 	$: tight = card_w > 0 && card_w < TIGHT;
+	$: narrow = card_w > 0 && card_w < NARROW;
 
 	$: stats = $identity$?.stats;	$: mine_line =
 		stats?.gallery || stats?.stowed
@@ -100,7 +107,7 @@
 			: "";
 </script>
 
-<div class="card fc" class:tight bind:clientWidth={card_w}>
+<div class="card fc" class:tight class:narrow bind:clientWidth={card_w}>
 	{#if pending}
 		<!-- One frame of "…" beats one frame of "Sign in" over a signed-in face. -->
 		<span class="pending">…</span>
@@ -109,7 +116,7 @@
 		     empty, and a gear and a way out are icons everywhere else in the
 		     system. `title` carries the words. -->
 		<div class="head">
-			<UserImg size={tight ? 40 : 52} />
+			<UserImg size={narrow ? 34 : tight ? 40 : 52} />
 			<div class="fc facs">
 				<code class="name">{claims.user}</code>
 				{#if standing(claims) !== "member"}<span class="tag"
@@ -219,6 +226,27 @@
 	}
 	.card.tight .facs {
 		min-width: 0;
+	}
+	/* …and the narrowest drawer card gives up the last of it: a 34px face, doors
+	   at 2.1em, and a head gap thin enough to read as one row still. */
+	/* …and the narrowest drawer card cannot hold a face, a name and two door
+	   targets in one line at any readable size (measured: a 177px card is ~24px
+	   short of the tight row). So the doors stack beside the name — one column
+	   of two, which costs one door's width instead of two, and reads as a
+	   deliberate corner rather than a wrapped row. */
+	.card.narrow .acts {
+		flex-direction: column;
+	}
+	.card.narrow .head {
+		gap: 0.3em;
+	}
+	.card.narrow .act {
+		width: 2.1em;
+		height: 2.1em;
+	}
+	.card.narrow .act svg {
+		width: 1.15em;
+		height: 1.15em;
 	}
 	.name {
 		font-size: 1.05em;

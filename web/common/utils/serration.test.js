@@ -14,6 +14,7 @@ import assert from "node:assert";
 
 import {
 	BAND,
+	PER_TOOTH,
 	CURVES,
 	SWELL,
 	bend_at,
@@ -29,6 +30,7 @@ import {
 	taper_at,
 	teeth_on_edge,
 	tooth_levels,
+	window_for,
 } from "./serration.js";
 import { ADD, DED, P, rack_h } from "./gears.js";
 
@@ -52,10 +54,10 @@ const K = (over) => ({ ...SWELL, ...(over || {}) });
 
 /** one level per tooth across the edge, smoothed, from a reader — the component's
  *  own composition, so the cells test the shipped path and not a cousin of it */
-const levels_of = (read, { from = 0, window = SWELL.window, span = 300, knobs } = {}) => {
+const levels_of = (read, { from = 0, span = 300, knobs } = {}) => {
 	const k = K(knobs);
 	const teeth = teeth_on_edge(span);
-	return smoothed(tooth_levels(read, from, window / teeth, teeth), k.smooth_teeth);
+	return smoothed(tooth_levels(read, from, k.per_tooth, teeth), k.smooth_teeth);
 };
 
 test("the resting rack is the rack every door already had", () => {
@@ -99,30 +101,25 @@ test("a bend moves every point by bend(s): same teeth, same places, same height"
 	assert.equal(BAND, DED + ADD);
 });
 
-test("the smoothing width is in *teeth*: the same lumps on a phone and a wide screen", () => {
-	// four lumps across the clip's window, whatever the edge's width is
+test("a tooth is the same slice of the record on a phone and on a wide screen", () => {
+	// The grain is the knob's (`per_tooth`), and the smoothing is in teeth — so
+	// two edges of different widths, asked for the same *first* stretch of the
+	// record, draw the same shape; the wide one simply holds more of it. That is
+	// what "the window is the teeth's" buys, and it is the whole reason the knob
+	// is not a window: stated as seconds, one tooth was 0.6s of a phone's edge
+	// and 0.17s of a desk's, i.e. a different picture per device.
 	const read = (t) => 0.5 + 0.5 * Math.sin((t / 10) * 4 * 2 * Math.PI);
-	const bumps = (span) => {
-		const levels = levels_of(read, { span, knobs: { smooth_teeth: 3 } });
-		const bend = normalized(levels);
-		let n = 0;
-		for (let i = 1; i < bend.length - 1; i++)
-			if (bend[i] > 0.25 && bend[i] >= bend[i - 1] && bend[i] > bend[i + 1]) n++;
-		return { n, teeth: teeth_on_edge(span) };
-	};
-	// 400px and 1400px at the shipped pitch (15px per module unit), in module units
 	const pxmu = 15 / P;
-	const phone = bumps(400 / pxmu);
-	const desk = bumps(1400 / pxmu);
-	assert.ok(phone.teeth < desk.teeth / 2, "the wide edge really does hold more teeth");
-	assert.ok(phone.n > 0, "a phone's edge is not smoothed to a straight line");
-	assert.equal(phone.n, desk.n, "the same window, the same number of lumps");
-	// …whereas a width in seconds would be a different shape on every screen: the
-	// smoothing is stated per tooth because one tooth is a different *time* at
-	// every width
-	const teeth = 100;
-	const per = SWELL.window / teeth;
-	assert.ok(Math.abs(per * SWELL.smooth_teeth - 0.9) < 1e-9, "9 teeth is 0.9s of a 10s window");
+	const phone = levels_of(read, { span: 400 / pxmu, knobs: { smooth_teeth: 3 } });
+	const desk = levels_of(read, { span: 1400 / pxmu, knobs: { smooth_teeth: 3 } });
+	const teeth = teeth_on_edge(400 / pxmu);
+	assert.ok(teeth < teeth_on_edge(1400 / pxmu) / 2, "the wide edge really does hold more teeth");
+	assert.ok(desk.length > phone.length * 2);
+	// the same numbers over the same teeth — not merely the same count of lumps
+	assert.deepEqual(desk.slice(0, teeth - 2), phone.slice(0, teeth - 2));
+	// …and the window each edge asks for is its own teeth, at that grain
+	assert.equal(window_for(teeth), teeth * SWELL.per_tooth);
+	assert.ok(window_for(teeth_on_edge(1400 / pxmu)) > window_for(teeth), "a desk shows more of the clip");
 });
 
 test("the bend is zero at rest, never negative, and never deeper than `amp`", () => {
@@ -287,10 +284,23 @@ test("the frame clock reports the work, over a rolling window", () => {
 
 test("the shipped knobs are inside their own ranges", () => {
 	assert.ok(SWELL.amp > 0 && SWELL.amp <= 1);
-	assert.ok(SWELL.window > 0);
+	assert.ok(SWELL.per_tooth > 0, "a tooth shows some of the clip");
 	assert.ok(SWELL.lead >= 0 && SWELL.lead < 1, "the head sits on the edge, not past it");
 	assert.ok(SWELL.smooth_teeth >= 0);
 	assert.ok(SWELL.taper > 0 && SWELL.taper <= 0.5, "a taper is what the corner gear meshes");
 	assert.ok(SWELL.attack > 0 && SWELL.release > 0 && SWELL.settle >= 0);
 	assert.ok(SWELL.curve in CURVES);
+});
+
+test("the window is the teeth's, so a wider edge shows more of the record", () => {
+	// One tooth is a quarter second — the artifact's own bucket — however wide
+	// the edge is: 26 teeth on a phone is a 6.5 s window, 93 on a desk one is
+	// 23 s. Stated as a window instead (`window: 15.5`), the *density* would be
+	// the screen's, and a phone's edge would fold three buckets into a tooth.
+	assert.equal(window_for(26), 6.5);
+	assert.equal(window_for(93), 23.25);
+	assert.equal(window_for(93, { per_tooth: 1 }), 93, "the knob is seconds per tooth");
+	assert.equal(window_for(0), PER_TOOTH, "an edge with no teeth still asks for a window");
+	assert.equal(window_for(60, { per_tooth: 0 }), 0, "a tooth may show an instant");
+	assert.equal(window_for(60, { per_tooth: "nonsense" }), 15, "a knob that is not a number is the default");
 });

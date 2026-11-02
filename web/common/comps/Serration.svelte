@@ -44,6 +44,7 @@
 		smoothed,
 		teeth_on_edge,
 		tooth_levels,
+		window_for,
 	} from "@utils/serration";
 
 	/** the edge's length, in module units — the rack is exactly this long, and
@@ -115,10 +116,32 @@
 	/** The frame's window: a level reader, and the clip's second the edge starts
 	 *  at — or `null` when there is nothing measured to bend, which is the
 	 *  resting rack and no loop. The head sits `lead` in from the left, so the
-	 *  edge leans on what is *coming*. */
-	function window_now(t, dt) {
+	 *  edge leans on what is *coming*.
+	 *
+	 *  **The window is the teeth's** (`window_for`), so a wider edge shows more of
+	 *  the record rather than the same stretch in finer pieces.
+	 *
+	 *  **And the head is a clock of this loop's own, not the element's.** The
+	 *  shell writes `$sound.position` on the element's `timeupdate`, which lands
+	 *  about four times a second — a quarter of a second per step is a whole
+	 *  bucket of a real recording, so a window that jumped on it shifted the
+	 *  entire edge sideways in steps while the synthetic record (read off the
+	 *  frame clock) slid smoothly (owner's eye, 2026-11-02: *on a real record
+	 *  there's jitter*). The store's number is the truth; this anchors to it
+	 *  whenever it moves and counts the seconds in between, so the edge moves
+	 *  the way the element actually plays. */
+	let anchor = { pos: 0, at: 0 };
+	function position_at(ms) {
+		const s = get(sound);
+		if (s.position !== anchor.pos) anchor = { pos: s.position, at: ms };
+		const pos = anchor.pos + (s.playing ? (ms - anchor.at) / 1000 : 0);
+		const secs = s.duration || 0;
+		return secs > 0 ? Math.min(pos, secs) : pos;
+	}
+
+	function window_now(t, dt, ms) {
 		const lead = Math.max(0, Math.min(1, Number(K.lead) || 0));
-		const w = Math.max(0, Number(K.window) || 0);
+		const w = window_for(teeth_on_edge(span), K);
 		if (source === "envelope") return { read: envelope, from: t - lead * w };
 		if (source === "idle") return null;
 		if (source === "peaks") {
@@ -131,14 +154,14 @@
 		if (!s.playing || !s.src) return null;
 		const secs = peaks?.secs || s.duration;
 		const read = reader(peaks?.peaks, secs);
-		return read ? { read, from: s.position - lead * w } : null;
+		return read ? { read, from: position_at(ms) - lead * w } : null;
 	}
 
 	/** the window as one level per tooth, then smoothed over a width **in teeth**
-	 *  (`seconds_per_tooth = window / teeth_on_edge` — the whole decision) */
+	 *  (`per_tooth` is the whole decision: how much of the clip a tooth shows) */
 	function levels_of(win) {
 		const teeth = teeth_on_edge(span);
-		const per = (Number(K.window) || 0) / teeth;
+		const per = Math.max(0, Number(K.per_tooth) || 0);
 		return smoothed(tooth_levels(win.read, win.from, per, teeth), K.smooth_teeth);
 	}
 
@@ -165,7 +188,7 @@
 		const dt = last ? Math.min(0.1, (t - last) / 1000) : 1 / 60;
 		last = t;
 		const t0 = performance.now();
-		const win = on && !still ? window_now(t / 1000, dt) : null;
+		const win = on && !still ? window_now(t / 1000, dt, t) : null;
 		const levels = win ? levels_of(win) : null;
 		// the depth is the window's loudest tooth, through the curve; the shape is
 		// the record's, divided by its own peak (`normalized`) so the two recombine

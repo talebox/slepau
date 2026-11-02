@@ -33,7 +33,7 @@
 	import { KNOBS as ENT } from "@utils/entrance";
 	import { ADD, DED, P } from "@utils/gears";
 	import { mu, KNOBS as CK } from "@utils/chrome";
-	import { SWELL, teeth_on_edge } from "@utils/serration";
+	import { SWELL, teeth_on_edge, window_for } from "@utils/serration";
 	import { peaks_of } from "@stores/peaks";
 	import { landed, failed, resolved, remote, work$ } from "@stores/chrome";
 
@@ -144,7 +144,7 @@
 
 	/** the knobs `Serration` takes, coerced — the paste-back's own shape */
 	$: s_knobs = {
-		window: +s.window,
+		per_tooth: +s.per_tooth,
 		lead: +s.lead,
 		amp: +s.amp,
 		smooth_teeth: +s.smooth_teeth,
@@ -166,7 +166,9 @@
 	$: s_amp_px = ((DED + ADD) * s_pxmu * +s.amp).toFixed(1);
 	/** …and what `smooth_teeth` comes to in seconds of this window, which is the
 	 *  number a person cannot see and the reason the width is stated in teeth */
-	$: s_smooth_s = (((+s.window || 0) / s_teeth) * +s.smooth_teeth).toFixed(2);
+	$: s_smooth_s = ((+s.per_tooth || 0) * +s.smooth_teeth).toFixed(2);
+	/** the window those teeth ask for — the number the knob used to *be* */
+	$: s_window_s = window_for(s_teeth, { per_tooth: +s.per_tooth }).toFixed(1);
 
 	/** the stage's own component, so its frame clock can be read */
 	let s_serr = null;
@@ -589,10 +591,11 @@
 			<input type="range" min="0" max="1" step="0.05" bind:value={s.amp} />
 			<small>{s_amp_px}px of band at full level</small>
 		</label>
-		<label title="seconds of the clip mapped across the edge — a window, not a duration">
-			Window <code>{s.window}s</code>
-			<input type="range" min="1" max="30" step="0.5" bind:value={s.window} />
-		</label>
+			<label title="how much of the record one tooth shows — the window follows the teeth, so a wider edge shows more of the clip">
+				Per tooth <code>{s.per_tooth}s</code>
+				<input type="range" min="0.02" max="1" step="0.01" bind:value={s.per_tooth} />
+				<small>a {s_window_s}s window on this edge</small>
+			</label>
 		<label title="where the play head sits across the edge, from the left">
 			Lead <code>{s.lead}</code>
 			<input type="range" min="0" max="0.5" step="0.01" bind:value={s.lead} />
@@ -643,7 +646,7 @@
 
 	<pre class="readout"><code>{as_code("SWELL", s_knobs)}</code></pre>
 	<p class="note">
-		<b>Shipped:</b> everything but the last two — <code>window</code>,
+		<b>Shipped:</b> everything but the last two — <code>per_tooth</code>,
 		<code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>,
 		<code>taper</code>, <code>curve</code>, <code>attack</code>,
 		<code>release</code>, <code>settle</code>. <b>Not shipped:</b> the width, the

@@ -37,16 +37,45 @@ import { ADD, DED, P, rack_h } from "./gears.js";
 export const BAND = DED + ADD;
 
 /**
+ * **How much of the record one tooth shows**, in seconds — the window, stated
+ * where it belongs.
+ *
+ * It used to be a `window` of N seconds mapped across whatever edge the screen
+ * had, which made the *density* the screen's: a 1400px edge is ~93 teeth over
+ * 10 s (2.4 teeth per bucket of a real recording — 4 buckets a second,
+ * `buckets_for`) while a 390px phone is ~26 teeth over the same 10 s (0.6 s per
+ * tooth: three buckets folded into one). The same knobs were then a different
+ * picture on every device, and the phone's was a staircase (owner's eye,
+ * 2026-11-02: *the window should probably be defined by the amount of teeth and
+ * the knob should be t per tooth*).
+ *
+ * A quarter second is the artifact's own bucket: one tooth, one number the box
+ * actually measured. A wider edge then shows *more of the record* instead of
+ * the same stretch in more pieces — which is what a window is.
+ */
+export const PER_TOOTH = 0.25;
+
+/** The window a given edge asks for: its teeth, at [`PER_TOOTH`] each. */
+export const window_for = (teeth, K = {}) => {
+	const per = Number(K.per_tooth ?? PER_TOOTH);
+	const each = Number.isFinite(per) && per >= 0 ? per : PER_TOOTH;
+	return Math.max(1, Math.round(Number(teeth) || 0)) * each;
+};
+
+/**
  * The shipped bend. Lengths are expressed so the same numbers hold on a phone
  * and on a wide screen: `amp` and `taper` as fractions of the edge's own
- * geometry, `window` in seconds of the clip, and the smoothing **in teeth** —
- * never in pixels or seconds, which is the one decision that keeps the bend the
- * same shape at every width and pitch.
+ * geometry, `per_tooth` in seconds of the clip (the window *follows* the
+ * teeth, `window_for`), and the smoothing **in teeth** — never in pixels or
+ * seconds, which is the one decision that keeps the bend the same shape at
+ * every width and pitch.
  */
 export const SWELL = {
-	/** seconds of the clip mapped across the edge. A window, not a duration:
-	 *  nothing animates over it, it is how much of the record the edge shows */
-	window: 10,
+	/** seconds of the clip one tooth shows, and so how much of the record the edge
+	 *  holds (`window_for`): the artifact's own bucket, so one tooth is one number
+	 *  the box measured, on every screen. As a *window* this was a different
+	 *  picture per width — see [`PER_TOOTH`]. */
+	per_tooth: PER_TOOTH,
 	/** where the play head sits across the edge, as a fraction from the left —
 	 *  a little in, so the edge leans on what is *coming*, not what has gone */
 	lead: 0.05,

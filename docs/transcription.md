@@ -112,20 +112,30 @@ came from (`slepau/kurji/src/db/version.rs::derived`). What a listen lands:
 
 | version key | holds | mime |
 |---|---|---|
-| `@hear:lanli-hear-v2` | the automatic excerpt's canonical VTT | `text/vtt` |
-| `@hear:lanli-hear-v2:full` | the whole recording's canonical VTT | `text/vtt` |
-| `@hear-text:lanli-hear-v2` | the excerpt's plain-text projection | `text/plain` |
-| `@hear-text:lanli-hear-v2:full` | the whole recording's projection | `text/plain` |
+| `@hear:lanli-hear-v3` | the automatic excerpt's canonical VTT | `text/vtt` |
+| `@hear:lanli-hear-v3:full` | the whole recording's canonical VTT | `text/vtt` |
+| `@hear-text:lanli-hear-v3` | the excerpt's plain-text projection | `text/plain` |
+| `@hear-text:lanli-hear-v3:full` | the whole recording's projection | `text/plain` |
 | `@hear:excerpt:lanli-excerpt-v1:<offset>:<secs>` | the listen's input WAV | `audio/wav` |
 
 **The key says which listen it is** (`hear::version_of`): the automatic
 excerpt and the whole recording are two artifacts, so a ten-minute excerpt is
-never read as a whole recording. And the contract itself was bumped —
-`HEAR_VERSION` is `lanli-hear-v2`, where v1 heard 60 seconds and landed the
-plain `{text}` reply under a `text/vtt` name with no cues: an old v1 artifact
-is **not** found under the v2 key, so it is re-asked rather than reused
-(`hear::input_hash` names the same contract, so the judgment cache re-asks
-too). The excerpt WAV's key names the **renderer's own recipe**
+never read as a whole recording. And the contract itself has been bumped twice
+— `HEAR_VERSION` is `lanli-hear-v3`:
+
+- **v2** was the ten-minute excerpt (v1 heard 60 seconds and landed the plain
+  `{text}` reply under a `text/vtt` name with no cues).
+- **v3 is the door.** The box's `models.hear` binding moved off a
+  whisper.cpp `/inference` machine and onto a `tiny-asr` transcription door —
+  and v2's artifacts are whisper's, including the ones it **invented** over
+  music (the same line repeated once per cue through an instrumental passage,
+  then fabricated lyrics). Words are only worth keeping while the thing that
+  heard them is the thing that would hear them now, so every recording is
+  re-asked under v3 rather than left with a hallucination standing.
+
+An old key is **not** found under a new one, so the artifact is re-asked rather
+than reused (`hear::input_hash` names the same contract, so the judgment cache
+re-asks too). The excerpt WAV's key names the **renderer's own recipe**
 (`hear::EXCERPT_VERSION`), so changing how an excerpt is rendered re-renders
 instead of serving the old bytes.
 

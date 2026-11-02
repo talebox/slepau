@@ -3313,15 +3313,17 @@ mod tests {
 
 	/// **A listen's keys say which listen and which shape.** The automatic
 	/// excerpt and the whole recording are two artifacts under two keys, and
-	/// the projection inherits the base's contract. The v2 bump is the
-	/// contract change: an old `lanli-hear-v1` key is not this one, so a
-	/// 60-second artifact is re-asked rather than read as a ten-minute one.
+	/// the projection inherits the base's contract. Each bump is a contract
+	/// change: v2 was the ten-minute excerpt (an old `lanli-hear-v1` key is a
+	/// 60-second artifact, re-asked rather than read as this one), and v3 is
+	/// the door (whisper.cpp's `/inference` → a `tiny-asr` transcription door),
+	/// so v2's words are re-asked rather than left standing.
 	#[test]
 	fn a_listens_keys_say_which_listen_and_which_shape() {
-		assert_eq!(transcript_key(false).to_string(), "@hear:lanli-hear-v2");
-		assert_eq!(transcript_key(true).to_string(), "@hear:lanli-hear-v2:full");
-		assert_eq!(text_key(false).to_string(), "@hear-text:lanli-hear-v2");
-		assert_eq!(text_key(true).to_string(), "@hear-text:lanli-hear-v2:full");
+		assert_eq!(transcript_key(false).to_string(), "@hear:lanli-hear-v3");
+		assert_eq!(transcript_key(true).to_string(), "@hear:lanli-hear-v3:full");
+		assert_eq!(text_key(false).to_string(), "@hear-text:lanli-hear-v3");
+		assert_eq!(text_key(true).to_string(), "@hear-text:lanli-hear-v3:full");
 		assert_ne!(transcript_key(false), transcript_key(true));
 		assert_ne!(
 			transcript_key(false),

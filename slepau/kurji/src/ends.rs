@@ -1922,8 +1922,8 @@ pub async fn media_post(
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ArtifactQuery {
-	/// The version key, e.g. `@hear:lanli-hear-v2` or
-	/// `@hear-text:lanli-hear-v2:full`.
+	/// The version key, e.g. `@hear:lanli-hear-v3` or
+	/// `@hear-text:lanli-hear-v3:full`.
 	key: String,
 }
 

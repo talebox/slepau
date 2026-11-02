@@ -3264,7 +3264,7 @@ fn the_downloads_are_versions_and_a_delete_takes_them() {
 	let vtt = node::request_bytes(
 		box_.ports.kurji,
 		"GET",
-		&format!("/kurji/{media_id}/artifact?key=@hear:lanli-hear-v2"),
+		&format!("/kurji/{media_id}/artifact?key=@hear:lanli-hear-v3"),
 		None,
 		Some(&cookie),
 	);
@@ -3284,7 +3284,7 @@ fn the_downloads_are_versions_and_a_delete_takes_them() {
 	let txt = node::request_bytes(
 		box_.ports.kurji,
 		"GET",
-		&format!("/kurji/{media_id}/artifact?key=@hear-text:lanli-hear-v2"),
+		&format!("/kurji/{media_id}/artifact?key=@hear-text:lanli-hear-v3"),
 		None,
 		Some(&cookie),
 	);

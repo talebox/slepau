@@ -48,7 +48,16 @@ use crate::db::B3;
 /// The contract's version — the cache key's first half. Changing the
 /// excerpt's length, the door's format or what counts as a word must bump
 /// this: an old artifact is not read as a new one.
-pub const HEAR_VERSION: &str = "lanli-hear-v2";
+///
+/// **v3 is the door's own change** (2026-11-02): the box's `models.hear` binding
+/// moved off the whisper.cpp `/inference` machine and onto a `tiny-asr` door, and
+/// the v2 artifacts are whisper's — including the ones it *invented* over music
+/// (a repeated line per cue through an instrumental passage, then fabricated
+/// lyrics; `docs/transcription.md`). A listen's words are only worth keeping
+/// while the thing that heard them is the thing that would hear them now, so v3
+/// re-asks every recording rather than leaving a hallucination standing under a
+/// door that would not have said it.
+pub const HEAR_VERSION: &str = "lanli-hear-v3";
 
 /// Seconds from the top the transcriber hears, automatically. Part of the
 /// contract [`HEAR_VERSION`] versions. Longer than this is heard only when

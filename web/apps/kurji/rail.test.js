@@ -623,6 +623,29 @@ test("each strip says its own legend", () => {
 	)
 	assert.equal(strip_of(asked, "words").legend, "how close, not just whether")
 	assert.equal(strip_of(asked, "kind").legend, "any of")
+	// `any_of` is one group owned by one dimension, so a second dimension's
+	// words AND — and the strip says which, rather than letting a person read
+	// an empty grid as a bug (`music 1 of these` never did).
+	const taken = rail_of(
+		snap_of(),
+		Q({
+			membership: M({
+				any_of: [make_filter("kind", "image"), make_filter("kind", "video")],
+				all_of: [make_filter("label", "dog"), make_filter("label", "finances/receipts")],
+			}),
+		}),
+	)
+	assert.equal(strip_of(taken, "kind").legend, "any of", "the kinds own the one OR")
+	assert.equal(strip_of(taken, "places").legend, "all of", "so the place-words AND, said plainly")
+	const free = rail_of(
+		snap_of(),
+		Q({
+			membership: M({
+				any_of: [make_filter("label", "dog"), make_filter("label", "finances/receipts")],
+			}),
+		}),
+	)
+	assert.equal(strip_of(free, "places").legend, "any of", "free, a second place-word widens")
 })
 
 test("the When legend reads the window, the dragged range, or any time", () => {

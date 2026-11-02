@@ -146,6 +146,17 @@ test("the browse foot fades instead of instructing, still gated on more_left", (
 	assert.match(room_src, /maybe_grow\(\)/, "the honest grow is untouched")
 })
 
+// ── a hovered word's number says what it counts ─────────────────────────
+
+test("a hovered word's number counts the rest of the question, not 'these'", () => {
+	// `music 1 of these` read as a claim about the grid, even when the strip's
+	// words had to AND and the grid was empty. Every slab's count is scoped to
+	// the question *without* its own dimension, so the footer says that; which
+	// way its words compose is the strip legend's word above it.
+	assert.match(clean("./Detents.svelte"), /of the rest/)
+	assert.ok(!/of these/.test(clean("./Detents.svelte")), "the ambiguous phrase left the row")
+})
+
 // ── the carriers still compile ──────────────────────────────────────────
 
 test("the carriers' components still compile", () => {

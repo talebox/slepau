@@ -58,6 +58,7 @@ import {
 	SHELF_FACETS,
 	WINDOWS,
 	chip_number,
+	composition_word,
 	count_word,
 	date_filter_of,
 	detent_row,
@@ -639,7 +640,12 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 			key: "places",
 			title: "Places",
 			dimension: "label",
-			legend: marks_in ? "… words" : `${labels.length} words`,
+			// The composition is the panel's word the moment it holds one: a
+			// second place-word widens only when `any_of` is free
+			// (`composition_word`), and the legend says which it got.
+			legend:
+				composition_word(membership, "label") ||
+				(marks_in ? "… words" : `${labels.length} words`),
 			chips: pin(labels, (r) => chosen_here(r.filter), SLOTS.places).map((r) =>
 				chip(r.filter, r.name, { corpus: r.corpus }),
 			),
@@ -669,7 +675,7 @@ export function strips_cold(sw, offer, question, sel = {}, snap = null) {
 			key: "kind",
 			title: "Kind",
 			dimension: "kind",
-			legend: filters_in(membership, "kind").length ? "any of" : "anything",
+			legend: composition_word(membership, "kind") || "anything",
 			chips: KIND_FACETS.map((k) =>
 				chip(make_filter("kind", k), `${KIND_GLYPH[k]} ${kind_word(k)}`),
 			),

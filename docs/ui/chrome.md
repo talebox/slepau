@@ -96,8 +96,11 @@ view of it.
 **Where it stands.** In the launcher — the machine's pose with all the household
 gears out — it hangs **under the identity card**, in that card's own column and
 its own width. The launcher's corner is two facts in that order: *who you are*,
-and *what is playing*. It is not in the parked pose, not over the serration, and
-never on home: home has no chrome by decree.
+and *what is playing*. In home it stands **under the identity strip too**, as an
+island strip of its own in home's `.strips` column: home draws the sound where
+home keeps everything else, and what home still has none of is *chrome* — the
+machine's corner, the serration and the launcher are not there. It is not in the
+parked pose and not over the serration.
 
 **When it is there.** While an item is **held — playing or paused**, because a
 pause is an interruption and not a dismissal: hiding it on pause would strand

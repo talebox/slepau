@@ -43,10 +43,11 @@
  *
  * The OS half is `navigator.mediaSession`: metadata, a throttled position, and
  * the five transport actions. The in-app half is **the pill**
- * (`@comps/SoundPill`) wherever a sound is drawn — a chat's strip, and the
- * shell's launcher under the identity card (`Shell.svelte`) — plus the
- * serration's swell along the top edge (`@comps/Serration`), which is how every
- * door says a sound is playing (`docs/ui/chrome.md`, "The sound, once").
+ * (`@comps/SoundPill`) wherever a sound is drawn — a chat's strip, the shell's
+ * launcher under the identity card (`Shell.svelte`), and home's own strips,
+ * under the identity strip (`Home.svelte`) — plus the serration's swell along
+ * the top edge (`@comps/Serration`), which is how every door says a sound is
+ * playing (`docs/ui/chrome.md`, "The sound, once").
  *
  * The API is small on purpose:
  *

@@ -7,12 +7,13 @@
 	 * playing or scrubbing** (the owner's sketch) — and the sound's own name,
 	 * small and faint, woven through the wave rather than heading it.
 	 *
-	 * **Why it is a component.** It has two callers and they must never drift:
-	 * `@comps/Player`'s strip pose (a chat, a note, a tile) and the shell's
+	 * **Why it is a component.** It has three callers and they must never drift:
+	 * `@comps/Player`'s strip pose (a chat, a note, a tile), the shell's
 	 * launcher, where the machine carries it **under the identity card** while a
-	 * sound is held. Two spellings of a pill would be two shapes the owner has to
-	 * look at twice, so the capsule, the door, the clock's rule and the name are
-	 * all here, and the callers only hand over state.
+	 * sound is held, and home's own strips, under the identity strip. Three
+	 * spellings of a pill would be three shapes the owner has to look at twice,
+	 * so the capsule, the door, the clock's rule and the name are all here, and
+	 * the callers only hand over state.
 	 *
 	 * **The pill is the door where it has one.** A press anywhere but the wave
 	 * and the play button dispatches `open` with the pill's own element — a

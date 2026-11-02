@@ -74,7 +74,10 @@
 	 * position with no control able to resume it. It goes when the item is **let
 	 * go** (`stop()`, above) or when it **finishes** — a finished item is nobody's
 	 * six seconds later, and the machine's old corner pill was the thing that
-	 * said so. Nothing here is home's: home has no chrome by decree.
+	 * said so. **Home draws its own copy** of this pill as an island strip, under
+	 * its identity strip (`Home.svelte`, and docs/ui/chrome.md "The sound,
+	 * once"): the owner put it there, and what home still has none of is the
+	 * *chrome* — the machine's corner, the serration, the launcher.
 	 */
 	$: held = !!$sound.src;
 	$: finished =
@@ -479,7 +482,9 @@
 		     **…and the sound under it.** The launcher's corner is one column: who
 		     you are, and what is playing. The pill is `@comps/SoundPill` — the very
 		     one a chat's strip draws — so there is no second shape to learn, and it
-		     hangs off the card's own height rather than a guessed offset. -->
+		     hangs off the card's own height rather than a guessed offset. Home
+		     carries the same pill as a strip of its own under its identity strip
+		     (`Home.svelte`); this is the launcher's mount, not home's. -->
 		<div class="corner-stack">
 			<div class="identity"><Identity /></div>
 			{#if held}

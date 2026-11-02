@@ -26,6 +26,7 @@
 	import Offline from "@comps/Offline.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { bytes_to_pretty } from "@utils/utils";
+	import { is_offline } from "@utils/network";
 	import { TRASH_LINE, name_of, quoted, step_of } from "./history.js";
 
 	const rows$ = db.subscribeTo("views/trash");
@@ -48,7 +49,15 @@
 			await actions.chunks.restore(row.id, step_of(row));
 			notifications.add(`${quoted(row)} is back.`);
 		} catch (e) {
-			notifications.addError(`Couldn't bring back ${name_of(row)} — ${e}`);
+			// **Offline, a restore is a refusal, not a status.** The wire's own
+			// words (`503 Couldn't reach your family's boxes: …`) name a code and a
+			// box a person cannot act on; the true sentence names the note and the
+			// fact (`@utils/offline`). A box that answered "no" still says why.
+			notifications.addError(
+				is_offline(e)
+					? `Couldn't bring back ${name_of(row)} — the box isn't here.`
+					: `Couldn't bring back ${name_of(row)} — ${e}`,
+			);
 		}
 		delete busy[row.id];
 		busy = busy;

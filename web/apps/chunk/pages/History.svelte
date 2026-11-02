@@ -180,7 +180,15 @@
 			db.maybe_request_update(`chunks/${id}/history`);
 			db.maybe_request_update(`chunks/${id}/value`);
 		} catch (e) {
-			notifications.addError(`Couldn't restore — ${e}`);
+			// **Offline, a restore is a refusal, not a status** (the trash's own
+			// branch): the wire's `503 Couldn't reach your family's boxes: …` names
+			// a code nobody can act on, so the sentence names the box instead. A
+			// box that answered "no" still says why.
+			notifications.addError(
+				is_offline(e)
+					? "Couldn't restore — the box isn't here."
+					: `Couldn't restore — ${e}`,
+			);
 		}
 		busy = false;
 	}

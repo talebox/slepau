@@ -58,7 +58,7 @@
 	 * where it is asked for on purpose (the rail's fence and the browse
 	 * selection's own `SelectedButtons`).
 	 */
-	import { onMount } from "svelte";
+	import { afterUpdate, onMount } from "svelte";
 	import Media from "./Media.svelte";
 	import Near from "./Near.svelte";
 	import Thumb from "./Thumb.svelte";
@@ -70,8 +70,10 @@
 		KIND_GLYPH,
 		KIND_HUE,
 		TINT_BUILD,
+		band_range,
 		cell_style,
 		clock_ts,
+		eager_band,
 		ext_word,
 		fact_title,
 		fmt_when,
@@ -209,6 +211,32 @@
 		return document.scrollingElement ?? document.documentElement;
 	};
 	let ro;
+	let cells_el;
+	/** Which of the mounted `cells` are inside the ask's band (`lens.js`'s
+	 * `eager_band`), as `[lo, hi)` indices: the rows a screen above and below
+	 * the box. The window mounts two screens each way, but a mounted cell does
+	 * not *ask* until an observer sees it — and the pane clips that observer's
+	 * margin, so without this the cells above and below are mounted-and-silent
+	 * until they scroll in. */
+	let eager = { lo: 0, hi: 0 };
+	/** The ask's band, over the flow's own children — two binary searches
+	 * (`band_range`), so a frame costs O(log cells) box reads however long the
+	 * list is. The leading spacer (a window that does not start at the first
+	 * row) is a child but not a cell, so the indices shift by it. */
+	function move_eager() {
+		if (tree || !cells_el || !scroller) return;
+		const band = eager_band(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight);
+		const base = scroller.getBoundingClientRect().top - scroller.scrollTop;
+		const [lo, hi] = band_range(cells_el.children, band, base);
+		const lead = start > 0 ? 1 : 0;
+		const next = { lo: Math.max(0, lo - lead), hi: Math.max(0, hi - lead) };
+		if (next.lo === eager.lo && next.hi === eager.hi) return;
+		eager = next;
+	}
+	// One reader for the scene's own events: a scroll frame, a re-slice, a
+	// resize — each lands here after the DOM is the one that moved, so the band
+	// is laid once per frame and never twice for the same positions.
+	afterUpdate(move_eager);
 	onMount(() => {
 		scroller = scroll_parent(field_el);
 		const read = () => {
@@ -305,7 +333,7 @@
 				<button class="quiet" on:click={() => on_clear?.()}>clear</button>
 			</div>
 		{:else}
-			<div class="cells" style="--cols:{cols}; --row:{row_px}px">
+			<div class="cells" bind:this={cells_el} style="--cols:{cols}; --row:{row_px}px">
 				{#if tree}
 					{#each tree.boxes as box (box.key)}
 						<TreeBox node={box} paint={tree_paint} on_open={on_open ? open_fact : undefined} />
@@ -316,7 +344,7 @@
 					     the rows they would have had unwindowed -->
 					<div class="gap" style="grid-row: span {win.first}" aria-hidden="true" />
 				{/if}
-				{#each cells as fact (fact.id)}
+				{#each cells as fact, i (fact.id)}
 					<div
 						class="cell"
 						class:clickable={on_open}
@@ -344,7 +372,7 @@
 								<span class="ext" aria-hidden="true">{ext_word(fact.name)}</span>
 							{/if}
 							{#if on_counter(fact) && MEDIA_KINDS.includes(fact.kind)}
-								<Near>
+								<Near eager={i >= eager.lo && i < eager.hi}>
 									<!-- The counted tile's ask is its own box's rung
 									     (`poster_q_box`: `cell_px` wide, the measured
 									     `row_px` track tall), with the same `sizes`
@@ -363,7 +391,7 @@
 								     cold look queues (`202`) and the cell keeps its
 								     glyph, never the browser's torn-image mark. A real
 								     `204` is the glyph still; so is a `404`. -->
-								<Near let:box>
+								<Near eager={i >= eager.lo && i < eager.hi} let:box>
 									<Thumb {box} b3={fact.b3} />
 								</Near>
 							{/if}

@@ -89,23 +89,34 @@ BASE/views/{id}/edit → redirect       BASE/v/{id}, rail open
   field, 34/40/46 px cells). The ✎ on the active tab toggles.
 - **Pictures ask late, and a wait is not a failure.** A browse slice is up to
   `FLOW_STEP` — 240 tiles. A cell's picture mounts only when it comes near the
-  screen: `Near.svelte` holds a tile's `Media`/attic `Thumb` back until an
-  `IntersectionObserver` at `ASK_MARGIN` (`lens.js`: `"100% 0px"`, **one screen
-  each way**) says it is near, then latches — until then the cell wears **the
-  member's own tile**, never a hole. The band is *optimism*: it fetches for the
-  hand that is about to scroll (owner, 2026-11-02: *bring back the optimistic
-  fetch for scrolling*), bounded at three screens' worth because a slice can
-  hold 240 tiles.
-- **…and in a scrolling pose the band may buy nothing, which is measured, not
-  assumed.** Counted on the `+` scratch's wall (`BASE/new`, 1,441 records,
-  1400×933, cache disabled): **340 cells visible, 340 latched, none latched
-  above or below** — the same at `100%`, at 144px and at `0` (mush #63). A pane
-  that scrolls (`.main`, `.gridwrap`) clips the observer's expanded root, so in
-  *that* pose the box is the band. Written down so the knob is not mistaken for
-  the fix: what the room costs is its density (the build field's 34–46px cells
-  put ~340 tiles in one desk box, one ask each; the browse flow's 170–270px rows
+  screen: `Near.svelte` holds a tile's `Media`/attic `Thumb` back until the cell
+  is *near*, then latches — until then the cell wears **the member's own tile**,
+  never a hole. *Near* is one latch with two roads, because a screen of lead is
+  worth having (owner, 2026-11-02: *bring back the optimistic fetch for
+  scrolling*) and one of the roads cannot see it:
+  - **the host's band** — `lens.js`'s `eager_band(scroll, view, content)`:
+    the visible box widened by one screen each way, cut to the content. `Room`
+    (the flow) and `Field` (the dense grid) compute it from their own
+    `scrollTop`/`clientHeight`/`scrollHeight` and name the cells inside it with
+    `band_range` — two binary searches over their own children, O(log cells) a
+    frame, never a walk of the slice. Those cells hand `Near`'s `eager` and ask
+    at once, so the row the hand is about to reach has its bytes.
+  - **the cell's own observer** — `IntersectionObserver` at `ASK_MARGIN`
+    (`"100% 0px"`, one screen each way), for what it can see; it stays because
+    a field that is not itself the scroller hands the observer the window.
+  The band is bounded at three screens' worth of cells, never the slice: what
+  the room costs is still its density (the field's 34–46px cells put a few
+  hundred tiles in one desk box, one ask each; the browse flow's 170–270px rows
   put ~16), and the levers past that are a *sparser* wall or one ask for many
   pictures.
+- **…and the observer's margin is not the road a scrolling pane takes.**
+  Counted on the `+` scratch's wall (`BASE/new`, 1,441 records, 1400×933, cache
+  disabled): **340 cells visible, 340 latched, none latched above or below** —
+  the same at `100%`, at 144px and at `0` (mush #63). A pane that scrolls
+  (`.main`, `.gridwrap`) clips the observer's expanded root, so *that* pose asks
+  nothing ahead of the hand; the host's band is the answer, and the margin is
+  kept for the poses the observer does get the window in. So the knob is not
+  mistaken for the fix: `ASK_MARGIN` is one road, `eager_band` the other.
 - **The lens's marks ride over the picture, and the picture rides in a layer
   of its own**: `Near.svelte`'s wrapper says `z-index: 1`, so a mark the lens
   paints on the cell must out-rank it (`Field.svelte`'s `z-index: 2`) or it

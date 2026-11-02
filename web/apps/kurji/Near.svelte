@@ -20,13 +20,20 @@
 	 * bounded because a browse slice is up to 240 tiles.
 	 *
 	 * **And it is optimism, not a promise**: with `root: null` over a pane that
-	 * scrolls (`.main`, `.gridwrap`) the browser may clip the expanded root to
-	 * the scroller, so in that pose the margin can buy nothing — measured on the
-	 * `+` scratch's wall (1,441 records, 1400×933, cache disabled): 340 visible,
+	 * scrolls (`.main`, `.gridwrap`) the browser clips the expanded root to the
+	 * scroller, so in that pose the margin asks nothing — measured on the `+`
+	 * scratch's wall (1,441 records, 1400×933, cache disabled): 340 visible,
 	 * 340 latched, none above or below, the same at `100%`, 144px and `0`
-	 * (mush #63). Kept because a field that is not itself the scroller hands the
-	 * observer the window, where the band is the whole point — and because the
-	 * rule a reader finds here should be the rule the room intends.
+	 * (mush #63). The margin stays for the poses where the observer does get
+	 * the window — and the host's own band is the road that works in a
+	 * scrolling pane: `eager` below.
+	 *
+	 * **`eager` is the host's word, and it is the one that carries a scroller.**
+	 * `Room.svelte`/`Field.svelte` know `scrollTop`, `clientHeight` and their
+	 * cells' px, so they compute `lens.js`'s `eager_band` and hand the cells
+	 * inside it `eager` — a screen above and below the visible box, which is
+	 * exactly the distance the observer's clip eats. Either road opens the same
+	 * latch: the observer for what it can see, the band for what it cannot.
 	 *
 	 * Latched on purpose: once a cell has asked, scrolling away and back does
 	 * not ask again, and the elements keep their own `loading="lazy"` as the
@@ -60,13 +67,31 @@
 	/** The picture box's accessible name — `""` when this box is not one. */
 	export let said = "";
 
+	/** The host says this cell is inside the ask's band (`lens.js`'s
+	 * `eager_band`): it asks now, without waiting to be seen. */
+	export let eager = false;
+
 	let near = false;
 	/** The wrapper, handed to the slot (`let:box`): the picture's own
 	 * measurement is taken against the box the flow really paints. */
 	let el;
 	let io;
 
+	function ask() {
+		if (near) return;
+		near = true;
+		io?.disconnect();
+		io = undefined;
+	}
+
+	// The host's band, and it wins the race with the observer (a cell the band
+	// covers may never intersect the clipped root at all).
+	$: eager && ask();
+
 	function watch(node) {
+		// Already asked (the band got there first, or there is no observer in
+		// this harness): nothing to watch for.
+		if (near) return;
 		// No observer (a test harness, an old browser): ask now rather than
 		// never — the honest degrade is the old behaviour, not an empty room.
 		if (typeof IntersectionObserver === "undefined") {
@@ -77,9 +102,7 @@
 			(entries) => {
 				for (const e of entries) {
 					if (!e.isIntersecting) continue;
-					near = true;
-					io.disconnect();
-					io = undefined;
+					ask();
 					return;
 				}
 			},

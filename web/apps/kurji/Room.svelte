@@ -92,7 +92,7 @@
 	import { sweep, offer } from "./engine";
 	import { need_sets, ask_sets, ask_wake_ms, cached, expire_asks, owed_sets, prime, refresh_marks } from "./snapshot";
 	import { lanli } from "./lanli";
-	import { KIND_GLYPH, KIND_HUE, FLOW_STEP, cell_sizes, ext_word, fact_label, fact_title, flow_step, flow_window, media_of } from "./lens";
+	import { KIND_GLYPH, KIND_HUE, FLOW_STEP, band_range, cell_sizes, eager_band, ext_word, fact_label, fact_title, flow_step, flow_window, media_of } from "./lens";
 	import { count_line, head_parts, head_text, settling_line } from "./rail";
 	import { create_album, album_path, ALBUM_FALLBACK } from "./albums";
 	import Thumb from "./Thumb.svelte";
@@ -682,6 +682,10 @@
 	// `flow_step`, pure): a 1,085-tile view mounts a window, not the library.
 	let shown_count = FLOW_STEP;
 	let flow_win = flow_window();
+	/** Which mounted cells are inside the ask's band (`lens.js`'s
+	 * `eager_band`), as `[lo, hi)` indices into `items_r`: the cells a screen
+	 * above and below the box, whose pictures the hand is about to reach. */
+	let eager = { lo: 0, hi: 0 };
 	/** True while a collapse/restore re-render is in flight: a window move is
 	 * the same scene, so it takes no view transition (`schedule_items`). */
 	let windowing = false;
@@ -926,11 +930,30 @@
 		flow_win = next;
 		tick().then(() => (windowing = false));
 	}
+	/** **The ask's band, laid over the flow's mounted cells.** The observer
+	 * cannot carry a screen of lead here (the pane clips its expanded root,
+	 * `lens.js`'s `ASK_MARGIN` note), so the host works the distance out itself:
+	 * `eager_band` from the scroller's own numbers, and two binary searches
+	 * (`band_range`) to name the cells inside it — O(log cells), never a walk
+	 * of the slice. */
+	function move_eager() {
+		if (field_mode || !flow_el || !scroller) return;
+		const band = eager_band(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight);
+		const base = scroller.getBoundingClientRect().top - scroller.scrollTop;
+		const [lo, hi] = band_range(flow_el.children, band, base);
+		if (lo === eager.lo && hi === eager.hi) return;
+		eager = { lo, hi };
+	}
+	// Scroll events are frame-aligned in the browser (`on:scroll` already here
+	// for the sticky chrome), so the band is one computation a frame; the
+	// other caller is the render itself, whose cells have just moved.
 	const on_scroll = () => {
 		maybe_grow();
 		recycle_flow();
+		move_eager();
 	};
 	afterUpdate(maybe_grow);
+	afterUpdate(move_eager);
 	let ro;
 	onMount(() => {
 		ro = new ResizeObserver(maybe_grow);
@@ -1491,7 +1514,7 @@
 			     out of the top, as exactly their own height, so every cell
 			     below keeps its y (`recycle_flow`). -->
 			<div class="flow" bind:this={flow_el} style="padding-top: {flow_win.head}px">
-				{#each items_r as item (item.key)}
+				{#each items_r as item, i (item.key)}
 					<div
 						style={item.fact
 							? `--ar: ${ar_of(item.fact)}; --kh: ${KIND_HUE[item.fact.kind] ?? KIND_HUE.other}`
@@ -1535,9 +1558,10 @@
 							{#if on_counter(item.fact)}
 								<!-- The counter wing: pre-warmed derives, an honest
 								     srcset (sizes ≈ the cell's real width). The ask waits
-								     until the cell is near the viewport (`Near`), so one
-								     open asks for the screen's tiles, not the slice's. -->
-								<Near>
+								     until the cell is near the box — its own observer, or the
+								     band the flow computes over the scroller (`eager`) — so
+								     one open asks for the screens around it, not the slice's. -->
+								<Near eager={i >= eager.lo && i < eager.hi}>
 									<Media
 										media={media_of(item.fact)}
 										query={poster_q(media_of(item.fact))}
@@ -1553,7 +1577,7 @@
 								     the browser's torn glyph or its alt. A real `204`
 								     is the still glyph (the door has nothing for this
 								     kind); a `404` dims the cell. -->
-								<Near said={picture_said(item.fact)} let:box>
+								<Near said={picture_said(item.fact)} eager={i >= eager.lo && i < eager.hi} let:box>
 									<Thumb {box} b3={item.fact.b3} on:state={on_thumb_state} />
 								</Near>
 							{:else}

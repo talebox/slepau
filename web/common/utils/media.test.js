@@ -16,6 +16,7 @@ import {
 	kind_of,
 	landed,
 	poster_need,
+	poster_at,
 	poster_q,
 	poster_q_box,
 	poster_rung,
@@ -295,6 +296,38 @@ test("poster_q asks each kind for a key the box pre-warms", () => {
 		undefined,
 		"the image ladder is not a video's"
 	)
+})
+
+/**
+ * **A poster key is not a URL** — and that is the owner's report (2026-11-02:
+ * *videos showing up without a cover at all everywhere they can be played*).
+ * The facts door answers a key (`ends.rs::Facts::poster`), every ladder
+ * function here answers a key, and a key assigned to an element's `poster`
+ * resolves against the page's own route: the cover never loads. `poster_at` is
+ * the one place a record and its key become the URL a player wears.
+ */
+test("a record and a poster key become the cover's URL, once", () => {
+	const id = "babab-babab-babab-babab"
+	const FORM = `/kurji/kurji/${id}`
+
+	// a facts answer: the door names the key, the record names the route
+	assert.equal(poster_at(id, VIDEO_POSTER_Q), `${FORM}?${VIDEO_POSTER_Q}`)
+	// …and a caller that has only an id asks the ladder's own key
+	assert.equal(poster_at(id), `${FORM}?${VIDEO_POSTER_Q}`)
+	// a whole URL is already one — the twins' markup carries the stage's rung,
+	// and a composed ask handed back in must not be joined twice
+	assert.equal(poster_at(id, `${FORM}?${VIDEO_STAGE_Q}`), `${FORM}?${VIDEO_STAGE_Q}`)
+	assert.equal(
+		poster_at(id, `https://box.example${FORM}?${VIDEO_POSTER_Q}`),
+		`https://box.example${FORM}?${VIDEO_POSTER_Q}`
+	)
+	// a key with no record has nothing to join to — the one honest answer is none
+	assert.equal(poster_at("", VIDEO_POSTER_Q), "")
+	assert.equal(poster_at(""), "")
+
+	// every composed answer is absolute: a relative one *is* the bug above
+	for (const p of [poster_at(id), poster_at(id, POSTER_Q), poster_url({ id })])
+		assert.ok(p.startsWith(FORM + "?"), p)
 })
 
 test("the scrub strip says why it has no previews, and only then", () => {

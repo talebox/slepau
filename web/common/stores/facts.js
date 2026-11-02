@@ -42,6 +42,7 @@
  * is additive until that lands and nothing asks it for a second time.
  */
 import { record_id } from "../utils/record.js";
+import { poster_at } from "../utils/media.js";
 
 /** The record route, as every other door in this product spells it. */
 export const FACTS_DOOR = "/kurji/kurji";
@@ -117,6 +118,11 @@ async function ask(id) {
  * A record's facts — `{name, kind, mime, bytes, duration, width, height, pages,
  * poster, peaks, transcript, public}` — or `null`. Always a promise; never
  * throws; one ask per id in flight, one answer per id remembered.
+ *
+ * `poster` is the **URL** the record's cover lives at: the door answers the
+ * *key* (a fact about where it is built), and this store joins it to the record
+ * (`@utils/media::poster_at`) — a bare key handed to an element's `poster` is a
+ * relative path and no cover at all (the owner's report, 2026-11-02).
  */
 export function facts_of(id) {
 	const key = String(id ?? "");
@@ -128,8 +134,15 @@ export function facts_of(id) {
 		.catch(() => null)
 		.then((v) => {
 			flight.delete(key);
-			if (v) cache.set(key, v);
-			return v;
+			if (!v) return null;
+			// **The door names the key; a player wears a URL** (`poster_at`). A
+			// reader that hands this answer's `poster` on uncomposed is handing an
+			// element a bare `type=…&max=…`, which resolves as a relative path and
+			// loads no cover at all — so the join happens here, once, where the
+			// record's own id is still in hand.
+			const facts = { ...v, poster: poster_at(key, v.poster) };
+			cache.set(key, facts);
+			return facts;
 		});
 	flight.set(key, p);
 	return p;

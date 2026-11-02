@@ -9,6 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { get } from "svelte/store";
+import { VIDEO_POSTER_Q, VIDEO_STAGE_Q } from "../utils/media.js";
 
 class FakeVideo {
 	constructor() {
@@ -312,4 +313,35 @@ test("a measured length belongs to the record, so another spelling asks nothing"
 	const before = fake.srcs.length;
 	await measure("/kurji/kurji/abc?type=audio/mpeg&max=1000x");
 	assert.equal(fake.srcs.length, before, "a record already measured is not loaded again");
+});
+
+// ── a picture's cover ─────────────────────────────────────────────────
+// The owner's report (2026-11-02): *videos showing up without a cover at all
+// everywhere they can be played*. A video's `poster` is the one picture it has
+// before its first frame, and every caller hands a **key** — the facts door's
+// answer, a ladder rung — or nothing at all. A bare key on the element is a
+// relative path (`type=image/webp&max=500_2&ss=1` under whatever route the page
+// is on), so the cover never loads: the join is `@utils/media::poster_at`'s,
+// and the element only ever wears the URL it answers.
+test("a video's element wears the composed poster, whatever the caller had", async () => {
+	stop();
+	// a caller that has only an id: the ladder's own key, joined to the record
+	await play({ src: "/kurji/kurji/abc?type=video/mp4", kind: "video", title: "clip" });
+	assert.equal(fake.poster, `/kurji/kurji/abc?${VIDEO_POSTER_Q}`, "an absolute record URL");
+
+	// a facts answer: the door's key, joined — never the key itself
+	await play({ src: "/kurji/kurji/zzz", kind: "video", poster: VIDEO_POSTER_Q });
+	assert.equal(fake.poster, `/kurji/kurji/zzz?${VIDEO_POSTER_Q}`);
+
+	// a caller that already holds a URL (the twins' markup, the stage's rung)
+	await play({
+		src: "/kurji/kurji/yyy",
+		kind: "video",
+		poster: `/kurji/kurji/yyy?${VIDEO_STAGE_Q}`,
+	});
+	assert.equal(fake.poster, `/kurji/kurji/yyy?${VIDEO_STAGE_Q}`, "a whole URL is kept");
+
+	// an audio has no picture to wear one: its image is `artwork`, the OS's
+	await play({ src: "/kurji/kurji/xxx", kind: "audio", title: "note" });
+	assert.equal(fake.poster, "", "a sound is not given a cover");
 });

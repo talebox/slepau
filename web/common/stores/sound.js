@@ -57,6 +57,7 @@
  */
 import { get, writable } from "svelte/store";
 import { record_id } from "../utils/record.js";
+import { poster_at } from "../utils/media.js";
 
 /** Nothing playing. `id` — the *record*, when the src names one — is the
  *  identity of the item: one record has several URL spellings (a bare route, a
@@ -315,15 +316,23 @@ export function reload() {
  *  element keeps the body it loaded and its clock, and no `src` is written
  *  (that would restart it from zero, and replace the rendition a note started
  *  with the bare route a viewer asks for). The URL only matters for the first
- *  load of a record. */
+ *  load of a record.
+ *
+ *  **A picture wears its cover composed** (`@utils/media::poster_at`): a
+ *  caller hands a key (the facts door's, a ladder rung) or a whole URL (the
+ *  twins' markup), and a caller that has only an id gets the ladder's own —
+ *  never a bare key on the element, which resolves as a relative path and is
+ *  no cover at all. An audio has no picture to wear one: its image is
+ *  `artwork`, the OS's. */
 export async function play(item = {}) {
 	if (!item.src) return;
 	const id = item.id || record_id(item.src) || "";
+	const kind = item.kind || "audio";
 	const next = {
-		kind: item.kind || "audio",
+		kind,
 		title: item.title || "",
 		href: item.href ?? null,
-		poster: item.poster ?? "",
+		poster: kind === "video" ? poster_at(id, item.poster) : "",
 		artist: item.artist || "",
 		album: item.album || "",
 		artwork: item.artwork ?? null,

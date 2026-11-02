@@ -71,8 +71,24 @@
 	// The server's field names are the tier's (gallery/stowed); the words
 	// here are the places a person knows — uploads, and the attic. Tier
 	// verbs never reach a screen (docs/anchor.md).
-	$: stats = $identity$?.stats;
-	$: mine_line =
+	/**
+	 * **How much room the card has** — measured, because the same card is a
+	 * corner on a desk and the whole drawer on a phone, and the row inside it
+	 * is not elastic: a face, a name and two doors.
+	 *
+	 * A narrow card used to wrap the doors onto a line of their own (my first
+	 * answer to the sideways scroll, 2026-11-02) and that read worse than the
+	 * scroll did — a row of two buttons alone under a gap (owner's eye, the
+	 * same day). So the row *fits* instead: below `TIGHT`, the face is 40px
+	 * rather than 52 and the doors are 2.4em rather than 2.8em, which is the
+	 * 31px that a 219px drawer card was short. The wrap stays as the last
+	 * resort for a card narrower than any mount we know.
+	 */
+	const TIGHT = 250;
+	let card_w = 0;
+	$: tight = card_w > 0 && card_w < TIGHT;
+
+	$: stats = $identity$?.stats;	$: mine_line =
 		stats?.gallery || stats?.stowed
 			? [
 					stats.gallery &&
@@ -84,7 +100,7 @@
 			: "";
 </script>
 
-<div class="card fc">
+<div class="card fc" class:tight bind:clientWidth={card_w}>
 	{#if pending}
 		<!-- One frame of "…" beats one frame of "Sign in" over a signed-in face. -->
 		<span class="pending">…</span>
@@ -93,7 +109,7 @@
 		     empty, and a gear and a way out are icons everywhere else in the
 		     system. `title` carries the words. -->
 		<div class="head">
-			<UserImg size={52} />
+			<UserImg size={tight ? 40 : 52} />
 			<div class="fc facs">
 				<code class="name">{claims.user}</code>
 				{#if standing(claims) !== "member"}<span class="tag"
@@ -182,10 +198,27 @@
 		   card had to be scrolled sideways to reach the key on a phone). The row is
 		   the face, the name and two fixed-size doors; in a narrow drawer the two
 		   together are wider than the card, and clipping a door is the one thing it
-		   cannot do. So the row wraps: the acts take a line of their own, right
-		   aligned, and nothing hangs past the card's edge at any width. */
+		   cannot do. A *tight* card shrinks them to fit (`.card.tight`, below); the
+		   wrap here is only for a card narrower than any mount we know. */
 		flex-wrap: wrap;
 		row-gap: 0.4em;
+	}
+	/* **A narrow card fits its row instead of wrapping it.** 40 + name + two
+	   2.4em doors + two tight gaps is 31px less than the desk's row — the exact
+	   room a 219px drawer card was short. */
+	.card.tight .head {
+		gap: 0.45em;
+	}
+	.card.tight .act {
+		width: 2.4em;
+		height: 2.4em;
+	}
+	.card.tight .act svg {
+		width: 1.3em;
+		height: 1.3em;
+	}
+	.card.tight .facs {
+		min-width: 0;
 	}
 	.name {
 		font-size: 1.05em;
@@ -194,6 +227,10 @@
 		   share a left edge. */
 		padding: 0;
 		background: none;
+		/* a long name in a tight card gives way rather than pushing the doors out */
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.tag {
 		font-size: 0.75em;

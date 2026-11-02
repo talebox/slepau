@@ -1736,7 +1736,10 @@ textarea:focus {
 		// neighbours.
 		&.lift {
 			position: fixed;
-			z-index: 40;
+			/* the ladder's menu rung: a tile in the hand is above the pane's
+			   furniture (3) and below nothing it can meet — a dialog is the top
+			   layer now (`docs/ui/chrome.md`, §The ladder) */
+			z-index: var(--z-menu);
 			margin: 0;
 			pointer-events: none;
 			box-shadow: 0 10px 24px rgb(0 0 0 / 0.45);

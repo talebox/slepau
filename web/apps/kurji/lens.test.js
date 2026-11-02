@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import {
+	ASK_LEAD,
 	ASK_MARGIN,
 	AUTO_RETRY_CAP,
 	CELL_ROWS,
@@ -15,12 +16,14 @@ import {
 	TINT_BUILD,
 	as_of,
 	auto_retry,
+	band_range,
 	best_shelf,
 	cell_paint,
 	cell_sizes,
 	cell_style,
 	clock_ts,
 	date_css,
+	eager_band,
 	ext_word,
 	window_of,
 	window_step,
@@ -403,6 +406,79 @@ test("the ask margin is one screen above and below — three screens of pictures
 	assert.match(near, /new IntersectionObserver\(/, "the ask is the cell's own observation")
 	assert.match(near, /rootMargin: ASK_MARGIN/, "and the band is the room's number, not a literal")
 	assert.match(near, /import \{ ASK_MARGIN \} from "\.\/lens\.js"/, "one band, one import")
+})
+
+test("the ask's band is one screen each way, cut to the content — never the slice", () => {
+	// The band a host lays over its own scroller: `[scroll, scroll + view]`
+	// widened by `ASK_LEAD` screens each way. At the top there is nothing above
+	// to ask for, so it is the screen and the one below it — two, not three.
+	assert.equal(ASK_LEAD, 1, "one screen of lead, the number `ASK_MARGIN` always meant")
+	assert.deepEqual(eager_band(0, 900, 6314), { from: 0, to: 1800 })
+	// One screen down: a screen of lead above, the screen, a screen below.
+	assert.deepEqual(eager_band(900, 900, 6314), { from: 0, to: 2700 })
+	// In the middle it is exactly three screens of cells — a browse slice can
+	// hold 240 tiles, so the band may never be the answer to "how many asks".
+	const mid = eager_band(2700, 900, 6314)
+	assert.deepEqual(mid, { from: 1800, to: 4500 })
+	assert.equal(mid.to - mid.from, 3 * 900, "bounded: three screens, whatever the slice")
+	// The last screen: the content's end is the cut, not a lead past it.
+	assert.deepEqual(eager_band(5414, 900, 6314), { from: 4514, to: 6314 })
+	// A pane nobody has measured yet is not a band the library fits in.
+	assert.deepEqual(eager_band(0, 0, 0), { from: 0, to: 0 })
+	// A caller may say another lead (0 is a cold screen: the visible box only).
+	assert.deepEqual(eager_band(2000, 500, 100000, 0), { from: 2000, to: 2500 })
+})
+
+test("the band names cells by two binary searches — O(log cells) a frame, not a walk", () => {
+	// The host's half of the rule, held on fakes: `kids` in layout order, tops
+	// never decreasing, boxes in viewport px and a `base` that lands them in the
+	// scroller's own pixels.
+	let reads = 0
+	const rows = (n, h, shift = 0) =>
+		Array.from({ length: n }, (_, i) => ({
+			getBoundingClientRect: () => {
+				reads++
+				return { top: shift + i * h, bottom: shift + i * h + h }
+			},
+		}))
+	assert.deepEqual(band_range(rows(10, 100), { from: 0, to: 300 }), [0, 3])
+	assert.deepEqual(band_range(rows(10, 100), { from: 250, to: 650 }), [2, 7])
+	// A band that falls between two rows (or past the end) is empty, not a guess.
+	assert.deepEqual(band_range(rows(10, 100), { from: 1000, to: 2000 }), [10, 10])
+	assert.deepEqual(band_range([], { from: 0, to: 900 }), [0, 0])
+	// `base` is the scroller's origin: a pane scrolled 1,000px down hands
+	// `rect.top - scrollTop` = -1,000, and the same rows land 1,000px lower.
+	assert.deepEqual(band_range(rows(10, 100, -1000), { from: 250, to: 650 }, -1000), [2, 7])
+	// The cost is the point: a 240-cell flow costs a handful of box reads a
+	// frame, so the band is never a pass over the slice.
+	reads = 0
+	band_range(rows(240, 100), { from: 5000, to: 7700 })
+	assert.ok(reads <= 2 * Math.ceil(Math.log2(240)) + 2, `read ${reads} boxes of 240`)
+})
+
+test("in a scrolling pane the host carries the band, and the observer keeps what it can see", () => {
+	// The measurement `ASK_MARGIN` cannot answer (mush #63: a pane clips the
+	// observer's expanded root), so the flow and the field each lay the band
+	// over their own scroller — and `Near` takes it as a second road to the
+	// same latch, the observer's own being the first.
+	for (const file of ["Room.svelte", "Field.svelte"]) {
+		const src = readFileSync(new URL(`./${file}`, import.meta.url), "utf8")
+		assert.match(
+			src,
+			/eager_band\(scroller\.scrollTop, scroller\.clientHeight, scroller\.scrollHeight\)/,
+			`${file} lays the band from its own scroller's numbers`
+		)
+		assert.match(src, /band_range\(/, `${file} names the cells the band covers`)
+		assert.match(
+			src,
+			/eager=\{i >= eager\.lo && i < eager\.hi\}/,
+			`${file} hands the band to the cell, as the cell's own comparison`
+		)
+	}
+	const near = readFileSync(new URL("./Near.svelte", import.meta.url), "utf8")
+	assert.match(near, /export let eager = false/, "the host's word is a prop, not a second observer")
+	assert.match(near, /\$: eager && ask\(\)/, "and it opens the same latch the observer opens")
+	assert.match(near, /if \(near\) return;\n\t\tnear = true;/, "one ask, two roads")
 })
 
 test("a dot is a told name, never a guess, and the first name holds still", () => {

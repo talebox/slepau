@@ -571,7 +571,13 @@ test("the placeholder states are the cell's existing paint: pseudo-elements and 
 test("Room's attic wing asks through Thumb, and no bare <img> can fail on screen", () => {
 	const room = src_of("./Room.svelte")
 	assert.match(room, /<Thumb \{box\} b3=\{item\.fact\.b3\} on:state=\{on_thumb_state\} \/>/)
-	assert.match(room, /<Near said=\{picture_said\(item\.fact\)\} let:box>/)
+	// The cell asks on the observer's word *or* the flow's band (`Near`'s
+	// `eager`, `lens.js`'s `eager_band`): the pane clips the observer's margin,
+	// so the host's own arithmetic is what carries a screen of lead.
+	assert.match(
+		room,
+		/<Near said=\{picture_said\(item\.fact\)\} eager=\{i >= eager\.lo && i < eager\.hi\} let:box>/
+	)
 	assert.ok(!room.includes("t-thumb"), "the bare img.t-thumb is gone")
 	assert.ok(!/src=\{thumb_href/.test(room), "and so is room-held door URL")
 })
@@ -581,7 +587,10 @@ test("the field's attic wing asks through the same Thumb, and no bare <img> can 
 	// The one ask path, the same shape Room uses: Near's own box handed to
 	// Thumb — so the door's `202` is a wait the cell already knows how to
 	// wear, never an element's error the browser gets to paint
-	assert.match(field, /<Near let:box>\s*<Thumb \{box\} b3=\{fact\.b3\} \/>\s*<\/Near>/)
+	assert.match(
+		field,
+		/<Near eager=\{i >= eager\.lo && i < eager\.hi\} let:box>\s*<Thumb \{box\} b3=\{fact\.b3\} \/>\s*<\/Near>/
+	)
 	assert.ok(!/src=\{thumb_href/.test(field), "the door's URL never reaches an element")
 	// The template, not the prose: no bare <img> the browser could paint a
 	// torn-image mark into

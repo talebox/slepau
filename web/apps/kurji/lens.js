@@ -247,11 +247,77 @@ export const as_of = (media, q = {}, grid = false) => {
  * `.gridwrap`) clips the observer's expanded root to the pane, so in a
  * scrolling pose the browser may never apply the margin — measured on the `+`
  * scratch's wall: 340 visible, 340 latched, none above or below (mush #63).
- * Kept because the pose is not the only one (a field that is not itself the
- * scroller hands the observer the window), and because the rule a reader finds
- * here should be the rule the room intends.
+ * Kept for the poses a field that is not itself the scroller hands the window
+ * (the margin is then the whole band), and because the rule a reader finds
+ * here should be the rule the room intends — but it is no longer the only
+ * road: `eager_band` below is the one that works in a scrolling pane, because
+ * the host knows its own scroll and the observer cannot see past the clip.
  */
 export const ASK_MARGIN = "100% 0px"
+
+/**
+ * **The ask's lead, in screens**: a cell within this much of the visible box
+ * still asks for its picture — the picture the hand is about to reach, fetched
+ * before the cell it lands on is on screen (owner, 2026-11-02: *bring back the
+ * optimistic fetch for scrolling*). One screen is the number `ASK_MARGIN`
+ * always meant, and it is *bounded*: three screens of cells, never the slice
+ * (`FLOW_STEP` is 240 tiles).
+ */
+export const ASK_LEAD = 1
+
+/**
+ * **Where the ask's band is, in the scroller's own pixels** — the visible box
+ * `[scroll, scroll + view]` widened by `lead` screens each way and cut to the
+ * content. Pure, so the rule is held without a DOM (`lens.test.js`).
+ *
+ * This exists because the observer cannot: a pane that scrolls (`.main`,
+ * `.gridwrap`) clips an `IntersectionObserver`'s expanded root to itself, so
+ * `ASK_MARGIN` asks for nothing above or below the box (mush #63: 340 visible,
+ * 340 latched, 0 beyond — at `100%`, 144px and `0`). The host knows its own
+ * scroll (`scrollTop`, `clientHeight`, `scrollHeight`) and the scroller px its
+ * cells sit at, so the distance is arithmetic, not observation.
+ */
+export const eager_band = (scroll = 0, view = 0, content = 0, lead = ASK_LEAD) => {
+	const s = Math.max(0, scroll)
+	const v = Math.max(0, view)
+	const to = s + v + lead * v
+	return { from: Math.max(0, s - lead * v), to: content > 0 ? Math.min(content, to) : to }
+}
+
+/**
+ * **Which of `kids` fall in `band`**, as `[lo, hi)` indices — the host's half
+ * of the rule: DOM-shaped (it reads boxes) but free of the browser, because it
+ * only ever calls `getBoundingClientRect` on what it is handed (`lens.test.js`
+ * passes fakes).
+ *
+ * `kids` are in layout order and their tops never decrease down the list (the
+ * flow lays its rows one after another, the field's grid packs them in order),
+ * which is what makes each edge a binary search instead of a walk: **O(log
+ * cells)** box reads a frame — the same on a 40-cell flow and a 240-cell one.
+ * `base` is the scroller's own origin (`rect.top - scrollTop`), so one read per
+ * probe lands a kid in the scroller's px.
+ */
+export function band_range(kids, band = {}, base = 0) {
+	const from = band.from ?? 0
+	const to = band.to ?? 0
+	let a = 0
+	let b = kids.length
+	// First kid whose bottom is past the band's top.
+	while (a < b) {
+		const m = (a + b) >> 1
+		if (kids[m].getBoundingClientRect().bottom - base > from) b = m
+		else a = m + 1
+	}
+	const lo = a
+	// …and the first one whose top is past the band's bottom.
+	b = kids.length
+	while (a < b) {
+		const m = (a + b) >> 1
+		if (kids[m].getBoundingClientRect().top - base < to) a = m + 1
+		else b = m
+	}
+	return [lo, a]
+}
 
 export const strip_tile = (fact) => ({
 	media: media_of(fact),

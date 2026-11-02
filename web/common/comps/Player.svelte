@@ -38,6 +38,11 @@
 	    `href`     where the title/chevron goes: the record, or the chat it came
 	               from — an in-shell path, so following it keeps the sound
 	    `artwork`  a small image for `navigator.mediaSession`, when cheap
+	    `poster`   **a video's cover**: the poster key it lives at, or a whole
+	               URL — `@utils/media::poster_at` joins the key to the record
+	               (`id`/`src`), and a caller with neither gets the ladder's own.
+	               It is the picture this box draws until the shell's element has
+	               it, and the `poster` that element wears when it plays
 	    `name`     the filename a save would land as; `""` draws no save chip
 	               (only the pill has one — `@comps/SoundPill`, `@comps/Download`)
 	    `label`    the element's own name (a voice, a file)
@@ -93,6 +98,7 @@
 	import SoundPill from "./SoundPill.svelte";
 	import { peaks_of } from "@stores/peaks";
 	import { record_id } from "@utils/record";
+	import { poster_at } from "@utils/media";
 	import {
 		sound,
 		measured,
@@ -115,6 +121,12 @@
 	 *  reads the store's clock whichever URL spelling either view holds) and the
 	 *  record the peaks door is asked for. */
 	export let id = "";
+	/** **A video's cover**: the key it lives at, or a whole URL (`poster_at`
+	 *  composes the first against `rid`, and a caller that has only an id may
+	 *  leave this empty for the ladder's own key). It is the picture this box
+	 *  draws until the shell's element takes it, so a video nobody has pressed
+	 *  is its cover rather than a black box. */
+	export let poster = "";
 	/** The audio's face: `"strip"` (a chat, a note, a tile) or `"ring"` (the viewer). */
 	export let pose = "strip";
 	/** What the machine and the OS call it. The label is the fallback. */
@@ -189,6 +201,11 @@
 	 *  URL's when it does not. Identity for every "is this mine?" below, and the
 	 *  key the dial's numbers are asked under. */
 	$: rid = id || record_id(src);
+	/** **The cover** this box draws until the shell's element takes the picture
+	 *  (`kind="video"`): the caller's key or whole URL joined to the record —
+	 *  and, when the caller had neither, the ladder's own key, so a video is
+	 *  never a black box (the owner's report, 2026-11-02). */
+	$: still = kind === "video" ? poster_at(rid, poster) : "";
 	/** Is this strip's item the one the shell holds? **The record is the item**:
 	 *  one record has several spellings (a note's rendition, the URI's own
 	 *  query, the bare route), so a strip that compared the string drew a sound
@@ -284,6 +301,7 @@
 			title: title || label || name,
 			href,
 			artwork,
+			poster,
 			preload,
 		});
 	}
@@ -423,10 +441,25 @@
 		class="player"
 		class:compact
 		class:ring={ring_face}
-		class:picture={mine && $sound.kind === "video"}
+		class:picture={kind === "video"}
 		data-play="player"
 		aria-label={label || "audio"}
 	>
+		<!-- **The cover, until the element has the picture.** A video's box is a
+		     picture before it is a transport: the record's poster is what a
+		     person sees of it, and the shell's element only enters this box once
+		     the body is the one held — so without this a video nobody had pressed
+		     was a black rectangle with a play mark. It goes the moment the
+		     element is here (the element paints over it, and two boxes in one row
+		     would fight for the height). -->
+		{#if still && !(mine && $sound.kind === "video")}
+			<img
+				class="still"
+				src={still}
+				alt=""
+				on:error={(e) => (e.currentTarget.hidden = true)}
+			/>
+		{/if}
 		<!-- The element is the engine, not the chrome: the store owns it, and
 		     this box only adopts it for as long as this strip's item is the one
 		     held. Sound is invisible; a picture (`kind="video"`) fills it. -->
@@ -737,6 +770,19 @@
 	}
 	.engine {
 		display: none;
+	}
+	/* **The cover** (`kind="video"`): the record's poster still, until the
+	   shell's element has the picture. A note lays a video out by the page, so
+	   the still is what gives the box its height — the element fills whatever it
+	   is given once it is here. */
+	.still {
+		display: block;
+		width: 100%;
+		height: auto;
+		min-height: 0;
+		object-fit: contain;
+		background: #000;
+		border-radius: 0.4em;
 	}
 	/* A video body: the picture takes the box, the transport is the row under
 	   it. The height is the caller's (a modal caps it), and the picture fills

@@ -29,10 +29,15 @@
 	import { summary } from "./claims.js";
 	import { rows_in_flight, wire_rows } from "./models.js";
 	import { second_to_pretty, bytes_to_pretty } from "@utils/utils";
+	import { is_offline } from "@utils/network";
+	import Offline from "@comps/Offline.svelte";
 	import { notifications } from "/common/stores/notifications";
 
 	/** `{ groups, knobs, claims_shape }`, as the door answered. */
 	let schema;
+	/** The core says there is no box: the schema can't be read, and one line
+	 * says so in place of the knobs it would have drawn. */
+	let offline = false;
 	/** What every knob would be after Save, seeded from what's in force. */
 	let values = {};
 	/** …and what it was, so Save sends only what changed. */
@@ -79,10 +84,19 @@
 	 * `.catch`, and `Saved.` waits on a re-read that worked.
 	 */
 	function refresh() {
-		return actions.get_settings().then((v) => v.json()).then(seed);
+		return actions
+			.get_settings()
+			.then((v) => v.json())
+			.then((v) => {
+				offline = false;
+				seed(v);
+			});
 	}
 
-	refresh().catch((e) => notifications.addError(refusal(e)));
+	refresh().catch((e) => {
+		if (is_offline(e)) offline = true;
+		else notifications.addError(refusal(e));
+	});
 
 	$: groups = schema?.groups ?? [];
 	$: in_group = groups.map((g) =>
@@ -241,6 +255,9 @@
 	     knows a knob by name — this card is the deliberate exception, and it is
 	     deliberately not one of the schema's rows. -->
 	<Address />
+	{#if offline}
+		<Offline />
+	{/if}
 	{#if schema}
 		{#each groups as g, i (g.name)}
 			<details class="slice">

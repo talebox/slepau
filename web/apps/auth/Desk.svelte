@@ -41,6 +41,8 @@
 	import { demo } from "@utils/demo";
 	import { user_promise } from "@stores/user";
 	import { is_super } from "@utils/standing";
+	import { is_offline } from "@utils/network";
+	import Offline from "@comps/Offline.svelte";
 	import { actions, refusal } from "./store";
 
 	/**
@@ -55,6 +57,15 @@
 	user_promise.then((u) => (keeper = is_super(u.claims))).catch(() => {});
 
 	let desk;
+	/**
+	 * The core answered "there is no box" (`is_offline`): the queue can't be
+	 * read, and saying so once is the whole of this screen's offline branch.
+	 * No toast per poll — a red card every 20 s is a page shouting a fact the
+	 * machine's hue already carries — and no spinner: `Having a look…` is for
+	 * a request that is *out*, never for one that came back with nobody home.
+	 * The poll keeps ticking; when a box answers, the desk simply lands.
+	 */
+	let offline = false;
 
 	/**
 	 * **Fiction, for looking at the page** (@utils/demo): `?demo` fills the
@@ -75,8 +86,14 @@
 		return actions
 			.get_desk()
 			.then((v) => v.json())
-			.then((v) => (desk = v))
-			.catch((e) => notifications.addError(refusal(e)));
+			.then((v) => {
+				desk = v;
+				offline = false;
+			})
+			.catch((e) => {
+				if (is_offline(e)) offline = true;
+				else notifications.addError(refusal(e));
+			});
 	}
 
 	/**
@@ -159,7 +176,11 @@
 <h1 class="notch-clear">Front desk</h1>
 
 <div class="container">
-	{#if !desk}
+	{#if offline}
+		<Offline />
+	{/if}
+
+	{#if !desk && !offline}
 		<p class="hint">Having a look…</p>
 	{/if}
 

@@ -31,9 +31,48 @@ const transport = bridge_fetch ?? ((input, init?) => fetch(input, init))
  * `x-ratelimit-after`, and nothing else on this side knows it (the pacing
  * in `web/apps/kurji/lanli.js` is the reader). A `String`, not an `Error`,
  * because the shape *is* the message.
+ *
+ * `offline` is the core's fabricated 503 (see below): a caller that has a
+ * page to keep honest asks `is_offline`, not the status — a real service
+ * answers 503 too, and "nobody to ask" is a different fact from "it said
+ * no".
  */
-const refused = (sentence: string, v: Response) =>
-	Object.assign(new String(sentence), { status: v.status, headers: v.headers })
+const refused = (sentence: string, v: Response, offline = false) =>
+	Object.assign(new String(sentence), {
+		status: v.status,
+		statusText: v.statusText,
+		headers: v.headers,
+		offline,
+	})
+
+/**
+ * **The core's own "there is no box" 503** — the one refusal that is not a
+ * service's answer at all.
+ *
+ * Inside the shell every request goes through the core's `http_fetch`
+ * (`app/src-tauri/src/http.rs`). A request that finds no box answers `Err`,
+ * and the bridge turns that into a `Response` with status `503`, statusText
+ * `Offline`, and the core's sentence as the body
+ * (`app/src/bridge.js`'s offline branch; the sentence is
+ * `Couldn't reach your family's boxes: …`). That is the *only* 503 in the
+ * system that means offline: a real service's 503 carries its own canonical
+ * statusText (`Service Unavailable`) and whatever body it chose.
+ *
+ * The test is all three facts, because any one alone can be imitated: the
+ * status by any service, the statusText by a proxy, the body by the core's
+ * own wording on another status. Together they are only ever the fabricated
+ * one. The bare-browser transport failure (`Couldn't reach …`, no status at
+ * all) is **not** this: a guest door queues nothing and has no cache to read,
+ * so it stays an ordinary failure.
+ */
+export const is_offline = (e: any): boolean => e?.offline === true
+
+export const CORE_OFFLINE_SAID = /^Couldn't reach your family's boxes:/
+
+export const core_offline = (v: Response, body: string): boolean =>
+	v.status === 503 &&
+	v.statusText === "Offline" &&
+	CORE_OFFLINE_SAID.test(body)
 
 /** 
  * Rejects with an "error string" if answer is not ok — with the answer's
@@ -56,7 +95,17 @@ export const fetchE = (input, _init: any = {}) => {
 		// as text, so it becomes the same shape an HTTP error does: a sentence.
 		.catch(e => Promise.reject(`Couldn't reach ${input}: ${e?.message ?? e}`))
 		.then(v => Promise.all([Promise.resolve(v), v.ok ? Promise.resolve("") : v.text()]))
-		.then(([v, body]) => v.ok ? Promise.resolve(v) : Promise.reject(refused(`${v.status} ${body ? body : v.statusText}`, v)))
+		.then(([v, body]) =>
+			v.ok
+				? Promise.resolve(v)
+				: Promise.reject(
+						refused(
+							`${v.status} ${body ? body : v.statusText}`,
+							v,
+							core_offline(v, body)
+						)
+				  )
+		)
 
 	// Reported here rather than at each island's call sites: this is the one
 	// door every write in the system already goes through, and a contract kept

@@ -15,6 +15,7 @@
 	import Canvas from "./Canvas.svelte";
 	import Ledger from "./Ledger.svelte";
 	import Error from "./Error.svelte";
+	import Offline from "@comps/Offline.svelte";
 	import { onDestroy } from "svelte";
 	import { room$, start, stop } from "./store";
 
@@ -28,7 +29,12 @@
 
 <Head />
 
-{#if $room$.err}
+{#if $room$.offline}
+	<!-- The box isn't there: one sentence, and the paint (last-known) if
+	     there is one under it. Not the log's refusal line — this isn't the
+	     log saying no (`Offline.svelte`, `@utils/offline`). -->
+	<Offline />
+{:else if $room$.err}
 	<Error err={$room$.err}>The log isn't answering: </Error>
 {/if}
 

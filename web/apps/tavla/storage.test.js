@@ -160,6 +160,7 @@ test("nothing at all reads as the empty cache", () => {
 		v: SHAPE,
 		conversations: [],
 		transcripts: {},
+		owed: {},
 		user: null,
 		current_id: null,
 	})
@@ -280,4 +281,58 @@ test("a device with no storage at all still boots", () => {
 		globalThis.localStorage = held
 		console.warn = warn
 	}
+})
+
+// ── the outbox rides the blob ─────────────────────────────────────────
+// `owed$` is a message the transport dropped (`lib/sync.js`), and a message is
+// a person's words: a reload with no box must not lose what was typed. The
+// queue is written beside the conversations under the same person stamp, and
+// it is never evicted for bytes — a queued write outranks cached history.
+const owed_entry = (over = {}) => ({
+	client_id: "d-1",
+	text: "are you there?",
+	attachments: [],
+	door: "turn",
+	body: { conversation: "c", messages: [{ role: "user", content: "are you there?" }], detach: true, client_id: "d-1" },
+	state: "queued",
+	seq: null,
+	...over,
+})
+
+test("a queued message survives the blob — same id, same words, same body", () => {
+	reset()
+	const entry = owed_entry()
+	save_cache({ ...empty_cache(), user: "rubend", owed: { c: [entry] } })
+	assert.deepEqual(load_cache().owed, { c: [entry] })
+})
+
+test("a half-entry is not read back as a message", () => {
+	reset()
+	localStorage.setItem(
+		"tavla:cache",
+		JSON.stringify({
+			...empty_cache(),
+			user: "rubend",
+			owed: {
+				c: [owed_entry(), { client_id: "d-2" }, { text: "no id" }, null],
+				empty: [],
+			},
+		}),
+	)
+	// Only what this build could send: a broken entry would send a broken
+	// message, and a cache miss is honest where that is not.
+	assert.deepEqual(load_cache().owed, { c: [owed_entry()] })
+})
+
+test("a queued message is not evicted for bytes", () => {
+	const entry = owed_entry()
+	const cache = {
+		...empty_cache(),
+		user: "rubend",
+		conversations: [{ id: "c" }],
+		transcripts: { c: { at: 1, ...read(1, 5000) } },
+		owed: { c: [entry] },
+	}
+	const squeezed = trim_cache(cache, 200)
+	assert.deepEqual(squeezed.owed, { c: [entry] }, "a write is never cache")
 })

@@ -16,6 +16,8 @@
 	import FedMap from "@comps/FedMap.svelte";
 	import PassedSince from "@comps/PassedSince.svelte";
 	import { demo } from "@utils/demo";
+	import { is_offline } from "@utils/network";
+	import Offline from "@comps/Offline.svelte";
 	import { share_origin } from "@utils/origin";
 	import { pair_blob, pair_link } from "@utils/pair";
 	import { qr_svg } from "@utils/qr";
@@ -26,6 +28,9 @@
 	import RootKey from "./RootKey.svelte";
 
 	let doc;
+	/** The record can't be read: the core says there is no box. One line, and
+	 * the page stops there — the ceremonies below all write to a box anyway. */
+	let offline = false;
 	// A joining node is a human staring at "Waiting for approval…", so the
 	// count must not be missable from here. It rides on the doc view rather
 	// than a second request: auth rate-limits 2/s per IP, and a page that asks
@@ -47,8 +52,12 @@
 			.then((v) => {
 				check_shape(v);
 				doc = v;
+				offline = false;
 			})
-			.catch((e) => notifications.addError(refusal(e)));
+			.catch((e) => {
+				if (is_offline(e)) offline = true;
+				else notifications.addError(refusal(e));
+			});
 	}
 
 	// The app once threw `TypeError: … 'i.length'` from this page — a doc
@@ -150,6 +159,9 @@
 <h1 class="notch-clear">Federation</h1>
 
 <div class="container">
+	{#if offline}
+		<Offline />
+	{/if}
 	{#if doc && !doc.federated}
 		<div class="slice plain">
 			<h2>Your box is on its own.</h2>

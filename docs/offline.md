@@ -7,6 +7,12 @@ story instead of a pile of special cases.
 > became per-family at F5 (2026-09-11); swept 2026-09-26 at `c79826f0` —
 > held by `client/src/family/store.rs` (the app half is
 > `docs/family_client.md` F5/F6).
+>
+> The **web layer** now holds the same rule: the core's own "there is no box"
+> `503` has one marker (`web/common/utils/network.ts`'s `is_offline`), every
+> page that reads a box answers it with one sentence and stops
+> (`web/common/comps/Offline.svelte`), and a tavla message typed with no box
+> survives a reload in the device's own blob (`tavla:cache`'s `owed`).
 
 ## The stance — decided
 
@@ -28,6 +34,8 @@ and "the box" below is whichever box of that family answered.
 | upload a photo | works | spool (unchanged) |
 | view a photo | works if seen before | media blob cache (below) |
 | kurji lists/stats | last-known | kurji's own cache namespace |
+| send a chat message | works, queued here | the device's outbox, written to `tavla:cache` (`lib/sync.js`) |
+| read a page only a box answers | fails honestly, in one sentence | the core's offline `503` → `is_offline` → `Offline — N saved here` |
 
 ## The mirror
 
@@ -121,6 +129,34 @@ services (`user`, `views/…` exist on both chunk and kurji) in one map. It now 
 its **own cache namespace** (`kurji_cache.json` per family), answering last-known
 offline like chunk's do.
 
+## HTTP reads — the hole the socket split left
+
+Everything above is a *socket* read or a *write*: the core answers those from the
+mirror, the kurji cache namespace, the journal or the spool, so the page never
+hears an outage. A **page request** is neither. It goes out through the core's
+`http_fetch` (`app/src-tauri/src/http.rs`), which caches exactly three HTTP
+answers — whoami, a media GET's bytes, and the local search fallback — and
+anything else with no box to ask comes back as the core's own **`503 Offline`**
+(`app/src/bridge.js`): status `503`, statusText `Offline`, body
+`Couldn't reach your family's boxes: …`. It is not a service refusing — it is
+nobody to refuse — and before this split the web threw the status away and
+rendered the body as a red card, or spun forever waiting for a request that had
+already come back.
+
+One marker now names it, and only it (`web/common/utils/network.ts`):
+`is_offline(e)` is true for a rejection whose answer was `503` **and**
+statusText `Offline` **and** the core's body; a real service's `503 Service
+Unavailable` — even one echoing the core's words — is an ordinary refusal. Every
+page that can meet it has one branch and says the same sentence
+(`web/common/utils/offline.js`, `web/common/comps/Offline.svelte`):
+
+> `Offline — N saved here` (the journal's own count), or `Offline — the box isn't there.`
+
+and stops. No raw status code reaches a person, no toast repeats once per poll,
+and no spinner is the last word. Home answers silence instead of a line: its
+strips are capability-gated, and offline is already the machine's hue — what it
+must not do is invent a household out of a read that never happened.
+
 ## The honesty state is the machine's
 
 "Offline" is a standing state, not news — so it lives on the machine's hue channel
@@ -142,6 +178,11 @@ app notifications for the rare things that strictly need words. Canonical wordin
 
 ## What still needs a box
 
+- **Any page that reads the box itself** — auth's front desk, People, invites,
+  settings, the family page; kurji's library and a view's listing; vreji's log
+  and its stats. The core caches no HTTP page, so these say the one offline
+  sentence and stop; they do not invent rows, and they do not offer a retry
+  that can only fail.
 - Media bytes never seen from this device.
 - Video seeking (ranges pass through).
 - Share/access changes, settings (`auth` PATCHes) — honest failures.

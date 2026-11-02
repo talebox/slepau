@@ -28,6 +28,7 @@
 	import Media from "./Media.svelte";
 	import Empty from "./Empty.svelte";
 	import Loading from "@comps/Loading.svelte";
+	import Offline from "@comps/Offline.svelte";
 	import ConfirmDelete from "./ConfirmDelete.svelte";
 	import notifications from "@stores/notifications";
 	import { db, snap$, rail_open$, ensure_snapshot, pull$, pull_snapshot } from "./store";
@@ -184,15 +185,21 @@
 		{#if pull_failed}
 			<!-- K2: the shelf's counts are swept off the snapshot, so a pull
 			     that ended with nothing to show is why they read a dash —
-			     and the same line carries the retry. -->
+			     and the same line carries the retry. With no box there is no
+			     retry worth offering: one sentence, the journal's own
+			     count, and the spinner below does not stand under it. -->
 			<div class="tip fc">
-				<span>{$pull$.err}</span>
-				<button on:click={() => pull_snapshot()}>Try again</button>
+				{#if $pull$.offline}
+					<Offline />
+				{:else}
+					<span>{$pull$.err}</span>
+					<button on:click={() => pull_snapshot()}>Try again</button>
+				{/if}
 			</div>
 		{/if}
 
 		{#if !shelf}
-			<div class="hint"><Loading size="48px" /></div>
+			{#if !pull_failed}<div class="hint"><Loading size="48px" /></div>{/if}
 		{:else if !cards.length}
 			<Empty
 				title="No views yet — a view is a question you keep: narrow the room, then name it."

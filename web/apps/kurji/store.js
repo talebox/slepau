@@ -1,6 +1,6 @@
 import { SocketDB } from "../../common/stores/socket"
 import { make_socket, in_app, on_resume } from "../../common/stores/bridge"
-import { fetchE } from "@utils/network"
+import { fetchE, is_offline } from "@utils/network"
 import { writable, get, derived } from "svelte/store"
 import notifications from "../../common/stores/notifications"
 import { batch_upload } from "../../common/utils/utils"
@@ -92,13 +92,20 @@ export const snap$ = writable(cached())
  * never be the last word: while a pull is out it is "loading", and when
  * one ends with nothing to show it is "failed", says why, and offers the
  * retry. (K2 of `docs/ui/plan.md` §Owed.) One writer: `pull_snapshot`.
+ *
+ * `offline` is the failure being the core's own "there is no box" 503
+ * (`@utils/network`'s `is_offline`): the library isn't refusing, there is
+ * nobody to ask — so the screen says one sentence and stops instead of
+ * offering a retry that can only fail (`Offline.svelte`).
  */
-export const pull$ = writable({ state: "idle", err: "" })
+export const pull$ = writable({ state: "idle", err: "", offline: false })
 
 /** When the pull in flight went out (ms), `null` when none is out. */
 let pull_since = null
 /** The current pull's own failure sentence, kept while it stands. */
 let pull_err = ""
+/** …and whether that failure was the core saying there is no box. */
+let pull_offline = false
 /** Which pull is the current one: an answer from a pull the room already
  * gave up on must not land over a newer one. */
 let pull_n = 0
@@ -113,6 +120,7 @@ const publish_pull = () =>
 	pull$.set({
 		state: pull_state({ snap: get(snap$), started: pull_since, err: pull_err }),
 		err: pull_err,
+		offline: pull_offline,
 	})
 
 /**
@@ -143,6 +151,7 @@ export async function pull_snapshot() {
 	const n = ++pull_n
 	pull_since = started
 	pull_err = ""
+	pull_offline = false
 	publish_pull()
 	clearTimeout(pull_timer)
 	pull_timer = setTimeout(() => {
@@ -182,7 +191,10 @@ export async function pull_snapshot() {
 		if (n !== pull_n) return
 		// A partial library is not a failure: what landed beats the error,
 		// and `pull_state` says so — only nothing-to-show earns a sentence.
-		if (!get(snap$)) pull_err = refusal_line("Couldn't load the library", err)
+		if (!get(snap$)) {
+			pull_offline = is_offline(err)
+			pull_err = refusal_line("Couldn't load the library", err)
+		}
 	} finally {
 		if (n === pull_n) {
 			clearTimeout(pull_timer)

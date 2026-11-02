@@ -59,3 +59,37 @@ test("the desk still compiles, and no export goes unused", () => {
 		warnings.map((w) => `${w.code}: ${w.message}`).join("; ")
 	)
 })
+
+/**
+ * **The desk with no box** (docs/offline.md): the core's own 503 is the one
+ * answer that is not the desk refusing, and the screen owes it one sentence
+ * and no spinner — never `Having a look…` forever under a red card every 20 s.
+ */
+const branch_of = (s, open) => {
+	const start = s.indexOf(open)
+	assert.ok(start >= 0, `the desk still has its ${open}`
+	)
+	const end = s.indexOf("{/if}", start)
+	return s.slice(start, end + "{/if}".length)
+}
+
+test("the desk's offline answer is one sentence, in the house's words", () => {
+	// The failure is classified: only the core's offline marker becomes the
+	// line; every other refusal still says its own sentence in the card.
+	assert.match(src, /if \(is_offline\(e\)\) offline = true;/)
+	assert.match(src, /catch\(\(e\) => \{\s*if \(is_offline\(e\)\) offline = true;\s*else notifications\.addError/)
+
+	const branch = branch_of(src, "{#if offline}")
+	const words = branch
+		.replace(/<!--[\s\S]*?-->/g, " ")
+		.replace(/<Offline \/>/, "OFFLINE")
+		.replace(/\{[^}]*\}/g, " ")
+		.replace(/<[^>]*>/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+	assert.equal(words, "OFFLINE", "the branch is the shared line and nothing else")
+})
+
+test("no spinner stands where the box never answered", () => {
+	assert.match(src, /\{#if !desk && !offline\}\s*<p class="hint">Having a look…<\/p>/)
+})

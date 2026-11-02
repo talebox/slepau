@@ -172,3 +172,20 @@ test("a write that lands while a step is open renumbers the steps, and what was 
 	assert.deepEqual(rekeyed(values, listing, listing.slice(0, 2)), { 1: "v1" })
 	assert.deepEqual(rekeyed({ 0: true }, undefined, listing), {}, "nothing to compare against, nothing kept")
 })
+
+// ── The history page with no box (docs/offline.md) ─────────────────────
+// The listing is one HTTP read (`GET /chunk/history/{id}`), so the app's
+// mirror never answered it. With no box the page said "Couldn't load the
+// history — 503 Couldn't reach your family's boxes: …" and left "Asking the
+// server…" underneath when the socket answer didn't come. Offline is the
+// core's own 503 (`@utils/network`'s `is_offline`): one sentence, and stop.
+const page = readFileSync(new URL("./History.svelte", import.meta.url), "utf8")
+
+test("the history page says 'no box' once instead of the wire's sentence", () => {
+	assert.match(page, /import \{ fetchE, is_offline \} from "@utils\/network"/)
+	assert.match(page, /import Offline from "@comps\/Offline\.svelte"/)
+	assert.match(page, /else if \(is_offline\(e\)\) offline = true;/)
+	assert.match(page, /\{#if offline\}\s*<Offline \/>\s*\{:else if problem\}/)
+	// A refused version read offline is not news the page already said.
+	assert.match(page, /if \(!is_offline\(e\)\)\s*notifications\.addError\(`Couldn't read that version/)
+})

@@ -466,3 +466,80 @@ test("pending renders exactly like a message, thinking and all", () => {
 	assert.equal(pending.pending, undefined, "the view's object is the socket's")
 	assert.equal(as_message(null), null)
 })
+
+// ── The queue across a reload, and the core's own "no box" 503 ────────
+// `owed$` is memory-only by nature, so the device's blob carries it
+// (`lib/storage.js`), and a boot adopts it before the socket speaks
+// (`store/views.js`'s `trusted$`). The core's fabricated offline 503 is the
+// transport, not the box: inside the shell every send goes through it, and
+// read as a refusal the words would come back to the composer instead of
+// being owed.
+test("a restored queue drains under the id it was minted with", async () => {
+	// What the blob holds after a reload: one queued message, its body and its
+	// `client_id` — the id the box dedupes on, so a first attempt that did
+	// land is a no-op rather than a second message.
+	const held = {
+		c: [
+			{
+				client_id: "d-9",
+				text: "yesterday's lake",
+				attachments: [{ id: "m1", name: "lake.jpg" }],
+				door: DOOR_TURN,
+				body: {
+					messages: [{ role: "user", content: "yesterday's lake" }],
+					conversation: "c",
+					detach: true,
+					client_id: "d-9",
+				},
+				state: "queued",
+				seq: null,
+			},
+		],
+	}
+	const posts = []
+	const sync = create_sync(async (body) => {
+		posts.push(body)
+		return { conversation: body.conversation, seq: 4 }
+	})
+	sync.restore(held)
+	assert.equal(sync.owed("c").length, 1)
+	assert.equal(sync.owed("c")[0].text, "yesterday's lake")
+	assert.deepEqual(await sync.drain(), [])
+	// The same POST the first boot would have sent — most of all the same id.
+	assert.equal(posts.length, 1)
+	assert.equal(posts[0].client_id, "d-9")
+	// …and the receipt's view is where it dies, exactly as a live send's does.
+	sync.view("c", { seq: 4, messages: [], pending: null })
+	assert.deepEqual(sync.owed("c"), [])
+})
+
+test("a restored queue with no box stays owed", async () => {
+	const sync = create_sync(async () => {
+		throw "Couldn't reach /tavla/conversations/c/messages: Failed to fetch"
+	})
+	sync.restore({ c: [{ client_id: "d-1", text: "hi", attachments: [], door: DOOR_PLAIN, body: {}, state: "queued", seq: null }], bad: "nope" })
+	assert.equal(sync.owed("c").length, 1)
+	assert.deepEqual(await sync.drain(), [])
+	assert.equal(sync.owed("c")[0].state, "queued", "still the device's to send")
+	assert.deepEqual(sync.owed("bad"), [], "a room that isn't a list is not a queue")
+})
+
+test("the core's offline 503 is no answer at all, so the message is owed", async () => {
+	// What `@utils/network` rejects with inside the shell: the fabricated 503,
+	// marked (`offline: true`). It is not the box saying no.
+	const no_box = () =>
+		Promise.reject(
+			Object.assign(
+				new String("503 Couldn't reach your family's boxes: nothing answered"),
+				{ status: 503, offline: true },
+			),
+		)
+	const sync = create_sync(no_box, { mint: () => "d-3" })
+	const r = await sync.send("c", "typed with no box")
+	assert.equal(r.ok, false)
+	assert.equal(r.queued, true, "owed, not handed back to the composer")
+	assert.equal(r.refused, undefined)
+	assert.equal(sync.owed("c")[0].client_id, "d-3")
+	assert.deepEqual(await sync.drain(), [], "still no box")
+	assert.equal(sync.owed("c")[0].state, "queued")
+})

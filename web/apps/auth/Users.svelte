@@ -10,6 +10,8 @@
 	import { second_to_pretty } from "@utils/utils";
 	import { ua_pretty } from "@utils/ua";
 	import { actions } from "./store";
+	import { is_offline } from "@utils/network";
+	import Offline from "@comps/Offline.svelte";
 	import { notifications } from "/common/stores/notifications";
 	import Loading from "@comps/Loading.svelte";
 	import InviteLink from "./InviteLink.svelte";
@@ -24,6 +26,10 @@
 	let items, total;
 	let selected;
 	let done = false;
+	/** No box to list the people from. The foot's spinner is a wait for a
+	 * page that may still come; a read that came back with nobody home is not
+	 * a wait, so this stops both the watching and the spinning. */
+	let offline = false;
 	// Showing delete confirm
 	let show_delete, show_new, show_reset_pass, show_reclaim;
 
@@ -60,6 +66,7 @@
 			.get_users({ any: filter, after })
 			.then((v) => v.json())
 			.then((v) => {
+				offline = false;
 				if (after) {
 					// Append
 					items = [...items, ...v.items];
@@ -80,7 +87,10 @@
 				// the hint re-renders, forever.
 				if (after && !v.items.length) done = true;
 			})
-			.catch(notifications.addError);
+			.catch((e) => {
+				if (is_offline(e)) offline = true;
+				else notifications.addError(e);
+			});
 	}
 	function reset() {
 		refresh().then(() => notifications.add("Changes reset."));
@@ -258,6 +268,9 @@
 	</button>
 </h1>
 <div class="container">
+	{#if offline}
+		<Offline />
+	{/if}
 	<div style="display:flex;align-items:center;" class="fw">
 		<input
 			class="search"
@@ -476,7 +489,7 @@
 		{/if}
 	</div>
 
-	{#if !done}
+	{#if !done && !offline}
 		<!-- The spinner is the whole foot. The observer watches this element, so
 		     it must stay mounted while another page is possible — that mount is
 		     what fetches it — and keying it on the fetch re-arms the watch: a

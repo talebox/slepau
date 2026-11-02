@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import {
+	ASK_MARGIN,
 	AUTO_RETRY_CAP,
 	CELL_ROWS,
 	KIND_GLYPH,
@@ -387,24 +388,21 @@ test("the automatic retry budget is one number with one meaning, and a hand's as
 	assert.equal(auto_retry(undefined), true, "a tile that never asked has asked nothing")
 })
 
-test("a cell asks for its picture when its own box is on screen — no band, because the clip is the band", () => {
-	// The band used to be a screen each way. Measured on the `+` scratch's wall
-	// (`/app/kurji/new`, 1,441 records, a 1400×933 box, cache disabled): 340
-	// cells visible, 340 latched, **0** latched above or below — at `100%`,
-	// at a 144px band and at `0`. A scroller clips the observer's expanded
-	// root (`.main`, `.gridwrap`), so a margin never asked for a cell the
-	// person could not see; the room's ask was always the box's own picture
-	// count (the audit's 411 asks were the wall's 400 tiles, one each).
-	// A component's props cannot be held by a pure test, so the observance is
-	// read back — the same mirror discipline as `Field.svelte`'s rung above.
+test("the ask margin is one screen above and below — three screens of pictures, at most", () => {
+	assert.equal(ASK_MARGIN, "100% 0px", "the room's own number (docs/room.md §1): one screen each way")
+	// …and the component hands it to the observer: a picture the hand is about to
+	// reach is worth fetching now (owner, 2026-11-02: *bring back the optimistic
+	// fetch for scrolling*), and the band stays bounded because a browse slice
+	// can hold 240 tiles. The measurement that argued the band away (mush #63:
+	// a scrolling pane clipped the expanded root, 0 latched off screen) is why
+	// this is *optimism* and not the count — in a pose where the field is not
+	// itself the scroller the observer gets the window and the band is the whole
+	// point. A component's props cannot be held by a pure test, so the observance
+	// is read back — the same mirror discipline as `Field.svelte`'s rung above.
 	const near = readFileSync(new URL("./Near.svelte", import.meta.url), "utf8")
 	assert.match(near, /new IntersectionObserver\(/, "the ask is the cell's own observation")
-	assert.doesNotMatch(near, /rootMargin/, "and it names no margin: the box is the band")
-	assert.doesNotMatch(
-		readFileSync(new URL("./lens.js", import.meta.url), "utf8"),
-		/ASK_MARGIN/,
-		"the screen-wide band is gone from the room's rules too, not just its reader"
-	)
+	assert.match(near, /rootMargin: ASK_MARGIN/, "and the band is the room's number, not a literal")
+	assert.match(near, /import \{ ASK_MARGIN \} from "\.\/lens\.js"/, "one band, one import")
 })
 
 test("a dot is a told name, never a guess, and the first name holds still", () => {

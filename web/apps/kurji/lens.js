@@ -232,6 +232,27 @@ export const as_of = (media, q = {}, grid = false) => {
  * instead of asking the image door for a poster it cannot serve (K4).
  * `Views.svelte`'s shelf strip renders this and nothing else, so the ask is
  * one function, not three props that can drift apart again. */
+/**
+ * How far from its own box a cell may still ask the picture door — one screen
+ * above and below, so the room asks for pictures the hand is *about* to reach
+ * rather than the ones it is on (owner, 2026-11-02: *bring back the optimistic
+ * fetch for scrolling*). A browse slice is up to `FLOW_STEP` tiles, and a
+ * first screen that paints 25 of them must not ask for 142 (`docs/ui/plan.md`
+ * §Owed — on the owner's box, 356 thumb asks in one second), so the band is
+ * bounded at three screens' worth and no more. `Near.svelte` reads it as the
+ * `rootMargin` of its observer; a cell outside it keeps its own box and asks
+ * nothing until the hand brings it near.
+ *
+ * **The band is optimism, not a promise.** A pane that scrolls (`.main`,
+ * `.gridwrap`) clips the observer's expanded root to the pane, so in a
+ * scrolling pose the browser may never apply the margin — measured on the `+`
+ * scratch's wall: 340 visible, 340 latched, none above or below (mush #63).
+ * Kept because the pose is not the only one (a field that is not itself the
+ * scroller hands the observer the window), and because the rule a reader finds
+ * here should be the rule the room intends.
+ */
+export const ASK_MARGIN = "100% 0px"
+
 export const strip_tile = (fact) => ({
 	media: media_of(fact),
 	query: poster_q(media_of(fact)),

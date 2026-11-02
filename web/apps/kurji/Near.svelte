@@ -12,16 +12,21 @@
 	 * (a `Media` tile, an attic `Thumb`) mounts only when **the cell's own box
 	 * comes into the viewport**.
 	 *
-	 * **No margin, and that is measured, not assumed.** The band used to be a
-	 * screen each way (`lens.js`'s `ASK_MARGIN`, `"100% 0px"`, "at most three
-	 * screens' worth of pictures"); with `root: null` over a pane that scrolls
-	 * (`.main`, `.gridwrap`) the browser clips the expanded root to the
-	 * scroller, so the band never asked for a cell the person could not see.
-	 * Counted on the `+` scratch's wall (`/app/kurji/new`, 1,441 records, a
-	 * 1400×933 box, cache disabled): 340 cells visible, 340 latched, 0
-	 * latched above or below — at `100%`, at a 144px band and at `0`. The
-	 * number the audit goes looking for is the box's own picture count, and a
-	 * margin here only renames it.
+	 * **One screen each way, asked early on purpose.** The band is
+	 * `lens.js`'s `ASK_MARGIN` (`"100% 0px"`, "at most three screens' worth of
+	 * pictures") — a picture the hand is about to reach is worth fetching now,
+	 * so the cell it lands on has bytes instead of a placeholder (owner,
+	 * 2026-11-02: *bring back the optimistic fetch for scrolling*). It is
+	 * bounded because a browse slice is up to 240 tiles.
+	 *
+	 * **And it is optimism, not a promise**: with `root: null` over a pane that
+	 * scrolls (`.main`, `.gridwrap`) the browser may clip the expanded root to
+	 * the scroller, so in that pose the margin can buy nothing — measured on the
+	 * `+` scratch's wall (1,441 records, 1400×933, cache disabled): 340 visible,
+	 * 340 latched, none above or below, the same at `100%`, 144px and `0`
+	 * (mush #63). Kept because a field that is not itself the scroller hands the
+	 * observer the window, where the band is the whole point — and because the
+	 * rule a reader finds here should be the rule the room intends.
 	 *
 	 * Latched on purpose: once a cell has asked, scrolling away and back does
 	 * not ask again, and the elements keep their own `loading="lazy"` as the
@@ -42,14 +47,15 @@
 	 *   inside never falls back to a file's name. Empty means the box is not
 	 *   an image (the field's counter cells ask for no such label).
 	 *
-	 * `root: null` — the viewport, with the scroller's own clip applied — so a
-	 * cell deep in a scroll container (`.main`, `.gridwrap`) is measured
-	 * against the screen the person is actually looking at, never against the
-	 * box's scroll offset. That clip is the whole band: a cell asks when its
-	 * own box is on screen. The observer is only ever about the *ask*: nothing
-	 * here paints, animates, or moves a box.
+	 * `root: null` — the viewport — so a cell deep in a scroll container
+	 * (`.main`, `.gridwrap`) is measured against the screen the person is
+	 * actually looking at, never against the box's scroll offset, and the
+	 * `rootMargin` band widens that by a screen each way. The observer is only
+	 * ever about the *ask*: nothing here paints, animates, or moves a box.
 	 */
 	import { onDestroy } from "svelte";
+
+	import { ASK_MARGIN } from "./lens.js";
 
 	/** The picture box's accessible name — `""` when this box is not one. */
 	export let said = "";
@@ -76,7 +82,12 @@
 					io = undefined;
 					return;
 				}
-			}
+			},
+			// **One screen each way** (`lens.js`'s `ASK_MARGIN`): a picture the
+			// hand is about to reach is worth asking for now, so the cell it lands
+			// on has its bytes. The band is bounded — three screens' worth of
+			// pictures at most — because a slice can hold 240 tiles.
+			{ rootMargin: ASK_MARGIN }
 		);
 		io.observe(node);
 	}

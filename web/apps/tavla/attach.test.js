@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { get } from "svelte/store"
 import { compile } from "svelte/compiler"
 
-import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip, tray_face, doc_face, move_to, drop_slot, tray_motion } from "./lib/attach.js"
+import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip, tray_face, doc_face, move_to, drop_slot, tray_motion, tray_walk, TRAY_GRAB, TRAY_HIT } from "./lib/attach.js"
 import { draft_of, read as read_draft } from "./lib/draft.js"
 import { GUARD, read_clipboard } from "../../common/clipboard.js"
 
@@ -806,6 +806,44 @@ test("a tile is a door into the chat's own stage, and a sound plays in place", (
 	assert.match(src, /class="go"/, "the play disc")
 })
 
+test("the stage walks the whole tray, in tray order, whatever the kind", () => {
+	// **The owner's second report** (2026-11-04): a picture and a sound in one
+	// tray, and the viewer would not leave the pictures — the walk was filtered
+	// to `tray_face` image/video, so every sound beside them was unreachable by
+	// ←/→. The stage already has a face for every kind (a sound's ring, a
+	// document's first page and reader, a file's card), so the list is the tray
+	// itself, in order, and nothing is dropped for being the wrong kind.
+	const list = [
+		{ key: 1, id: "a", url: "/kurji/a", type: "image/png" },
+		{ key: 2, id: "b", url: "/kurji/b", type: "audio/mp4" },
+		{ key: 3, id: "c", url: "/kurji/c", type: "application/pdf" },
+		{ key: 4, id: "d", url: "/kurji/d", type: "application/zip" },
+	]
+	assert.deepEqual(tray_walk(list, list[0]), ["a", "b", "c", "d"], "from a picture: the tray")
+	assert.deepEqual(tray_walk(list, list[1]), ["a", "b", "c", "d"], "from a sound: the same tray")
+	assert.deepEqual(tray_walk(list, list[3]), ["a", "b", "c", "d"], "and from a file")
+	// The order is the tray's own — the send's order — not a kind's.
+	const moved = move_to(list, 2, 3)
+	assert.deepEqual(tray_walk(moved, moved[0]), ["a", "c", "d", "b"])
+	// A chip that never landed has no record and is no stop.
+	assert.deepEqual(
+		tray_walk([...list, { key: 5, name: "slow.png", state: "sending" }], list[0]),
+		["a", "b", "c", "d"],
+		"nothing without a record"
+	)
+	// A record the tray does not hold opens alone, and one attached twice is one
+	// stop (the stage walks by id: a duplicate would be a stop already on screen).
+	assert.deepEqual(tray_walk(list, { key: 9, id: "z" }), ["z"])
+	assert.deepEqual(tray_walk(list, { key: 9, name: "nowhere.png" }), [])
+	assert.deepEqual(tray_walk([list[0], { ...list[0], key: 6 }], list[0]), ["a"])
+
+	// The component asks the rule, and keeps the plain-open/grow split.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /const walk_of = \(file\) => tray_walk\(files, file\)/, "one rule, the tray")
+	assert.ok(!/tray_face\(f\)/.test(src), "no kind filter left in the walk")
+	assert.match(src, /tray_face\(file\) === "audio" \|\| !can\(\)/, "a sound still opens plainly")
+})
+
 test("a drag re-orders the tray itself, and the store is written back", async () => {
 	// The template computes the drop with the pure rule, calls `on_move` with
 	// the raw key, and the store's own `move` re-spells the list (`move_to`) —
@@ -882,4 +920,133 @@ test("both wearers still mount the one tray", () => {
 	assert.match(src, /export let editable = false/, "one prop, both poses")
 	assert.match(src, /\{#if editable\}\s*<button\s+class="drop"/, "the ✕ is the editable pose's own")
 	assert.match(src, /if \(!editable \|\| e\.button !== 0/, "and so is the drag")
+})
+
+// ── the tray's hand (2026-11-04: *it isn't really letting me move images
+// around, the play and remove buttons are too tiny*) ──────────────────
+
+/** The tray's block of the sheet: everything between its own heading and the
+ *  message band's, so a cell reads the tray and never the whole island. */
+const tray_css = () => {
+	const css = readFileSync(new URL("./index.scss", import.meta.url), "utf8")
+	return css.slice(css.indexOf("\n.files {"), css.indexOf("\n// ── **A message's band**"))
+}
+
+test("a control's box is hand-sized, and the disc inside it is only a drawing", () => {
+	// The owner's report was a *size* report: the ✕ was a 1.15rem disc and the
+	// play a 1.7rem one, and each was its own hit area. One number now says what
+	// a control owns (`lib/attach.js::TRAY_HIT`), the component hands it to the
+	// sheet, and both controls are that wide with a smaller disc drawn inside.
+	assert.ok(TRAY_HIT >= 40, `a thumb-sized target (${TRAY_HIT}px)`)
+	assert.equal(TRAY_HIT, 44, "44 px is the house's number, measured at 1280 and 390")
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /import \{[^}]*TRAY_HIT[^}]*\} from "\.\/lib\/attach\.js"/, "one owner")
+	assert.match(src, /style="--tray-hit:\{TRAY_HIT\}px"/, "the component writes it into the sheet")
+
+	const tray = tray_css()
+	assert.match(tray, /--tray-hit: 44px/, "the sheet has the same number as its fallback")
+	for (const control of ["drop", "go"]) {
+		const at = tray.indexOf(`\n\t.${control} {`)
+		assert.ok(at > -1, `the ${control} has its own block`)
+		const block = tray.slice(at, tray.indexOf("\n\t}", at) + 3)
+		assert.match(block, /width: var\(--tray-hit\)/, `the ${control} owns the box`)
+		assert.match(block, /height: var\(--tray-hit\)/, `the ${control} owns the box`)
+		assert.ok(
+			!/width: 1\.15rem|width: 1\.7rem/.test(block),
+			`the ${control}'s target is not its drawing (measured before this fix: 18.4 px, 27.2 px)`
+		)
+	}
+	// The drawn discs, which are what a person sees: still smaller than the box
+	// so the picture keeps its room, and still big enough to read.
+	assert.match(tray, /\.drop \{[\s\S]{0,700}> span \{[\s\S]{0,200}width: 1\.75rem/, "the ✕'s disc")
+	assert.match(tray, /\.go \{[\s\S]{0,700}&::before \{[\s\S]{0,200}inset: 0\.35rem/, "the play's disc")
+	// And they answer a hand and a keyboard both.
+	assert.match(tray, /&:hover > span/, "the ✕ lights on hover")
+	assert.match(tray, /&:focus-visible > span/, "and on focus")
+	assert.match(tray, /&:hover::before/, "the play lights on hover")
+	assert.match(tray, /&:focus-visible::before/, "and on focus")
+})
+
+test("a press is a tap until the hand has moved, and the drag's own click is not a tap", () => {
+	// **The grab threshold** (`TRAY_GRAB`): a tile is a door and a sound plays
+	// from its corner, so the re-order must not begin on a press that was meant
+	// as a tap — and a finger on glass wobbles a few px by itself.
+	assert.ok(TRAY_GRAB >= 5 && TRAY_GRAB <= 12, `a threshold a finger can clear (${TRAY_GRAB}px)`)
+	assert.equal(TRAY_GRAB, 8)
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(
+		src,
+		/Math\.hypot\(e\.clientX - armed\.sx, e\.clientY - armed\.sy\) < TRAY_GRAB/,
+		"the lift waits for the threshold, and the number is the rule's"
+	)
+	// Both doors a tile has (the record, the sound's transport) refuse the
+	// release that ended a drag — a drag is not a tap.
+	assert.equal(
+		(src.match(/if \(from_pointer && dragged\) return/g) ?? []).length,
+		2,
+		"the door and the transport both know a drag from a tap"
+	)
+	// The flag outlives the pointerup (a touch's click arrives later) and the
+	// *next* press is what clears it — never a timer.
+	assert.match(src, /dragged = false\n\t\twindow\.addEventListener\("pointermove", on_drag\)/, "cleared on the next press")
+})
+
+test("a picture in the tray is not the browser's to drag", () => {
+	// **The bug behind the owner's report.** Gecko makes an `<img>` natively
+	// draggable: a mousedown-and-move on a tile started the browser's own image
+	// drag, which fired `dragstart`, cancelled the pointer (`pointercancel`) and
+	// took the stream the tray was riding. Measured in Firefox 157 through
+	// WebDriver BiDi: before the fix the log was
+	// `pointerdown, dragstart, pointercancel` and the order never changed; after
+	// it, `pointerdown, pointermove ×8, pointerup`.
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /draggable="false"/, "the picture says so")
+	assert.match(src, /on:dragstart\|preventDefault/, "and the tile refuses a dragstart outright")
+	assert.match(src, /setPointerCapture\(armed\.pointer\)/, "the hand keeps the pointer once the tile is up")
+	assert.match(src, /releasePointerCapture\(armed\.pointer\)/, "and gives it back")
+	// **Not a `user-select` blanket**: the message band's own rule is that the
+	// browser keeps its selection (`acts.test.js`), and the fix here is that the
+	// *picture* is not a draggable thing — not that the tray disarms text.
+	assert.ok(!/user-select/.test(tray_css()), "the tray takes no selection away")
+	assert.match(tray_css(), /\.editable \.file \{\s*touch-action: none/, "and a finger on one does not scroll the chat")
+})
+
+test("each tile says where it stands, and a held one says where it is going", () => {
+	// Borrowed from the reference (WhatsApp's numbered picks): the strip *is*
+	// the send order, so the order is on the tile — and while a tile is held its
+	// number is the place it would take, which is `move_to`'s answer and not a
+	// second arithmetic (`placement`).
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8")
+	assert.match(src, /class="order" aria-hidden="true"/, "a mark, on the composer's tray")
+	assert.match(
+		src,
+		/\$: placement = lift \? move_to\(files, lift\.raw, lift\.to\) : null/,
+		"the order the strip would have if the hand let go"
+	)
+	assert.match(
+		src,
+		/\{\(placement \?\? files\)\.findIndex\(\(f\) => f\.key === file\.key\) \+ 1\}/,
+		"and every number is read off that one list"
+	)
+	assert.match(src, /\{#if editable\}[\s\S]{0,400}<span class="order"/, "the edit box's pose stays quiet")
+	const tray = tray_css()
+	assert.match(tray, /\.order \{[\s\S]{0,700}pointer-events: none/, "never a control")
+})
+
+test("a phone lays three across, and no tile is a stamp", () => {
+	// The rhythm is the target: `4.5rem` tiles were four-across on a 390 px
+	// phone (a stamp under a finger). The floor is `6.5rem` now, with the
+	// composer's `0.6rem` phone padding and the strip's `0.6rem` gap — three
+	// must fit, four must not.
+	const rem = 16
+	const inner = 390 - 2 * 0.6 * rem
+	const three = 3 * 6.5 * rem + 2 * 0.6 * rem
+	const four = 4 * 6.5 * rem + 3 * 0.6 * rem
+	assert.ok(three <= inner, `three across fit a phone (${three} ≤ ${inner})`)
+	assert.ok(four > inner, `four do not (${four} > ${inner})`)
+	const tray = tray_css()
+	assert.match(tray, /\.file \{[\s\S]{0,120}min-width: 6\.5rem/, "the floor is the sheet's")
+	assert.match(tray, /\.file \{[\s\S]{0,160}max-width: 8rem/, "and a desk's six-across is capped")
+	// The gap that opened for a drop is the tile's own rhythm, not a second one.
+	assert.match(tray, /\.ghost \{[\s\S]{0,120}min-width: 6\.5rem/, "the gap is a tile's size")
 })

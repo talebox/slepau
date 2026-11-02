@@ -35,7 +35,7 @@ import { get, writable } from "svelte/store"
 import { PASTED, decide, refine } from "../../../common/clipboard.js"
 import { duration_pretty } from "../../../common/utils/media.js"
 import { FAMILIES, family_of, label_of } from "../../kurji/file_icons.js"
-import { media_url } from "./media.js"
+import { media_url, record_id } from "./media.js"
 
 /**
  * **The chat's own guard**, refined from the household base
@@ -246,6 +246,57 @@ export const tray_motion = (reduced) => ({
 	exit: reduced ? 0 : 140,
 	lift: !reduced,
 })
+
+/** **A tray or view file's record**: the picture's own url first (a chip's
+ *  `url` is the record's route), then the chip's `id`. `null` for a file that
+ *  has not landed — there is nothing to open, walk to, or ask about. */
+export const record_of = (file) => record_id(file?.url) ?? file?.id ?? null
+
+/**
+ * **The tray's walk — the stage's own list.** Every record the tray holds, in
+ * tray order, **whatever kind it is**: a picture, a video, a sound, a
+ * document, a file. A sound is a stop in the same walk as a picture — the
+ * stage draws it as its ring, with the transport in the hollow (`Media`'s
+ * `face="ring"`) — and a document is its first page with the reader behind a
+ * button. That is not a new surface: the stage already had a face for every
+ * kind, and the tray was the only place that pretended otherwise (the owner,
+ * 2026-11-04: *when attaching images and audio together if I click on images
+ * the viewer comes up but doesn't let me scroll through the rest of the audio
+ * attachments*).
+ *
+ * A chip still going up has no record and is no stop; a record the tray does
+ * not hold opens alone; and a record attached twice walks once (the stage
+ * walks by id, so a duplicate would be a stop that is already on screen).
+ */
+export function tray_walk(files, file) {
+	const ids = []
+	for (const f of files || []) {
+		const id = record_of(f)
+		if (id && !ids.includes(id)) ids.push(id)
+	}
+	const id = record_of(file)
+	if (!id) return []
+	return ids.includes(id) ? ids : [id]
+}
+
+/**
+ * **The tray's hand-sized numbers**, in CSS px — what a control *owns*, never
+ * what it draws. `FileChips.svelte` hands `TRAY_HIT` to the sheet as
+ * `--tray-hit`, and every control's box (the ✕, a sound's play disc) is that
+ * number wide: a 44 px target is the smallest a thumb hits reliably, and the
+ * drawn disc inside it stays small enough to leave the picture its room. The
+ * old discs were the target and the disc at once (1.15 rem, 1.7 rem), which is
+ * the owner's report of 2026-11-04: *the play and remove buttons are too tiny*.
+ */
+export const TRAY_HIT = 44
+
+/**
+ * **What makes a press a drag.** A pointer must travel this far (px, straight
+ * line) before the tile leaves the flow; less than that is a tap, and a tap on
+ * a tile is the door (or the sound's transport). A finger on glass wobbles a
+ * few px on its own, so 0 was never an option and 1 was a wrong tap waiting.
+ */
+export const TRAY_GRAB = 8
 
 /**
  * **A library record, already in kurji, as a tray chip.** The attach path's

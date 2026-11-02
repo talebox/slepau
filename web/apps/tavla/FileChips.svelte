@@ -27,14 +27,15 @@
 	 *     pair kurji's library tiles and the band's cards wear.
 	 *
 	 * **The tile is a door**, and the door is the chat's own: `lib/gallery.js`
-	 * opens kurji's stage over the chat with the tray's own pictures as the walk
-	 * (a mixed tray walks its pictures in tray order; a sound or a document opens
-	 * alone, exactly as the band's strip and cards do), grown out of the tile by
-	 * `@utils/expand` except where there is no picture to carry — a sound opens
-	 * plainly, the owner's own ruling for the band's strip. A *sound* also plays
-	 * in place: the tray is where a person checks which of three takes is the one
-	 * they meant, and leaving the composer to hear it would be a guess. Tap opens
-	 * the record, the play disc plays it — one meaning per control, everywhere.
+	 * opens kurji's stage over the chat with **the tray itself as the walk** —
+	 * every record it holds, in tray order, whatever the kind (a picture, a
+	 * video, a sound's ring, a document's first page, a file's card) — grown out
+	 * of the tile by `@utils/expand` except where there is no picture to carry: a
+	 * sound opens plainly, the owner's own ruling for the band's strip. A *sound*
+	 * also plays in place: the tray is where a person checks which of three takes
+	 * is the one they meant, and leaving the composer to hear it would be a
+	 * guess. Tap opens the record, the play disc plays it — one meaning per
+	 * control, everywhere.
 	 *
 	 * **A tile whose picture the box can't serve drops the picture and keeps its
 	 * name.** A *cold* thumbnail is answered `202` while the box builds it, and
@@ -56,6 +57,37 @@
 	 * is what the composer saves a draft from (`lib/draft.js`), so a re-order
 	 * survives a chat switch and a reload like the rest of the tray. Removing
 	 * stays one tap: the ✕ on the tile's own corner.
+	 *
+	 * **The hand's own numbers, and why the drag was broken.** The owner's
+	 * report of 2026-11-04 — *it isn't really letting me move images around, the
+	 * play and remove buttons are too tiny* — was two bugs. The controls were a
+	 * 1.15rem and a 1.7rem disc that were also their own hit areas
+	 * (`lib/attach.js::TRAY_HIT` is the answer: a 44 px box with a smaller disc
+	 * drawn inside it). And the drag never started in Firefox, because an
+	 * `<img>` is **natively draggable in Gecko**: a mousedown-and-move on the
+	 * tile began the browser's own image drag — `dragstart`, then
+	 * `pointercancel` — and the pointer stream the tile was riding was gone
+	 * (measured in Firefox 157 on the harness page; the `pointermove`s stop
+	 * dead). So the picture says `draggable="false"`, the tile refuses a
+	 * `dragstart` outright, and the pointer is captured only once `TRAY_GRAB` px
+	 * of travel have made the press a drag — a tap (and a finger's wobble) still
+	 * opens the tile or plays the sound. (The fix is *not* a `user-select`
+	 * blanket: this house keeps the browser's selection, `acts.test.js`.)
+	 *
+	 * **What the strip took from WhatsApp's preview** (the owner's reference):
+	 * the big round controls with room around them, the ✕ standing off the
+	 * picture's corner at the clip's own top-left, and a number on each item —
+	 * the picker's counted selections, borrowed for the one thing this tray has
+	 * that a picker does not: a **sequence a drag can change**. The number is the
+	 * tile's place in the order, and while a tile is held it reads the order the
+	 * strip *would* have if the hand let go (`placement`), so the gap is said in
+	 * numbers too. What was refused: the clip's full-screen single-preview (a
+	 * chat footer is not a picker — the conversation stays on screen and the
+	 * picture's own stage is one tap away through kurji), its editor toolbar
+	 * (this tray has no crop, no doodle and no caption of its own), and its
+	 * chrome. *One attachment owns a big surface* survives here as the tile
+	 * under the hand: it leaves the flow, grows and casts the only shadow on the
+	 * row.
 	 *
 	 * **Both wearers are this one component.** The composer's tray (`editable`:
 	 * ✕ and re-order) and the edit box, where the files stay with the message
@@ -84,9 +116,9 @@
 	import { bytes_to_pretty } from "@utils/utils"
 	import { OUTLINE } from "../kurji/file_icons.js"
 	import { can, mark, run } from "../../common/utils/expand.js"
-	import { chip_label, doc_face, drop_slot, tray_face, tray_motion } from "./lib/attach.js"
+	import { chip_label, doc_face, drop_slot, move_to, record_of, tray_face, tray_motion, tray_walk, TRAY_GRAB, TRAY_HIT } from "./lib/attach.js"
 	import { load_stage, open_stage } from "./lib/gallery.js"
-	import { media_url, record_id, thumb_url } from "./lib/media.js"
+	import { media_url, thumb_url } from "./lib/media.js"
 
 	/** `{key?, id, name, type?, size?, duration?, url?, image?, state?, error?}`
 	 *  — tray or view shape; the whisper is `chip_label(file, bytes_to_pretty)`
@@ -103,7 +135,7 @@
 	/** Keyed by whatever a tile is keyed by: ids repeat across messages, keys don't. */
 	const of = (file) => (file.key != null ? `k${file.key}` : file.id)
 	const url_of = (file) => file.url || (file.id ? media_url(file.id) : "")
-	const id_of = (file) => record_id(file?.url) ?? file?.id ?? null
+	const id_of = record_of
 	/** One `{peaks, secs}` ask per record for the session (`@stores/peaks`) —
 	 *  the sound's face. `asked` is not reactive on purpose: the answer arriving
 	 *  must not re-run the asking. */
@@ -172,20 +204,12 @@
 	})
 
 	// ── the door: kurji's stage, over the chat (`lib/gallery.js`) ───────
-	/** The tray's pictures, in tray order, as the stage's walk — the same rule
-	 *  the band's album follows (`lib/open_pictures.js`: the album is the
-	 *  message's pictures in the order it draws them). A sound or a document is
-	 *  not a picture to walk to; it opens alone, as a card does. */
-	const walk_of = (file) => {
-		const pictures = (files || [])
-			.filter((f) => {
-				const face = tray_face(f)
-				return (face === "image" || face === "video") && id_of(f)
-			})
-			.map(id_of)
-		const id = id_of(file)
-		return pictures.includes(id) ? pictures : [id]
-	}
+	/** **The tray's walk is the tray**, in its own order and whatever the
+	 *  kinds (`lib/attach.js::tray_walk`): a picture, a video, a sound, a
+	 *  document and a file are all stops the stage already has a face for, so
+	 *  ←/→ and the stage's own filmstrip carry a person from a picture onto the
+	 *  sounds beside it and back (the owner's second report, 2026-11-04). */
+	const walk_of = (file) => tray_walk(files, file)
 
 	function open(file, el, from_pointer = false) {
 		if (from_pointer && dragged) return
@@ -194,7 +218,8 @@
 		const list = walk_of(file)
 		// **A sound opens plainly; a picture grows** — the band's own ruling
 		// (`MediaBand.svelte`): a tile has a picture to carry into the stage, a
-		// strip has nothing the stage's box has in common with it.
+		// strip has nothing the stage's box has in common with it. The walk is
+		// the same list either way, so a sound's stop is one ←/→ from a picture.
 		if (tray_face(file) === "audio" || !can()) return open_stage(list, id)
 		mark(el)
 		run(async () => {
@@ -236,9 +261,14 @@
 	/** Where the gap stands in the *array* — the lifted tile is still in it, out
 	 *  of flow, so everything after the hole it came from sits one place later. */
 	$: ghost_at = lift ? (lift.to <= lift.from ? lift.to : lift.to + 1) : -1
+	/** **The order the strip would read if the hand let go now** — the same list
+	 *  `move_to` writes on the drop, so a tile's number is the place it would
+	 *  hold: the held tile says where it is going and its neighbours close up
+	 *  around it, which is the gap (`.ghost`) said in numbers. */
+	$: placement = lift ? move_to(files, lift.raw, lift.to) : null
 	$: lift_style = lift
 		? `left:${lift.x}px;top:${lift.y}px;width:${lift.w}px;height:${lift.h}px;` +
-			`transform:translate(-50%,-50%)${motion.lift ? " scale(1.04)" : ""}`
+			`transform:translate(-50%,-50%)${motion.lift ? " scale(1.1)" : ""}`
 		: ""
 
 	function on_down(e, file) {
@@ -253,6 +283,8 @@
 		armed = {
 			raw: file.key,
 			key,
+			el,
+			pointer: e.pointerId,
 			sx: e.clientX,
 			sy: e.clientY,
 			from: all.findIndex((n) => n.dataset.key === key),
@@ -268,8 +300,20 @@
 
 	function on_drag(e) {
 		if (!armed) return
-		if (!lift && Math.hypot(e.clientX - armed.sx, e.clientY - armed.sy) < 5) return
+		// **A press is not yet a drag**: `TRAY_GRAB` px of travel is what turns
+		// one into the other, so a tap (and the wobble of a finger on glass)
+		// still opens the tile or plays the sound instead of re-ordering the row.
+		if (!lift && Math.hypot(e.clientX - armed.sx, e.clientY - armed.sy) < TRAY_GRAB) return
 		dragged = true
+		if (!lift) {
+			// **The hand keeps the pointer** once the tile is up: without capture a
+			// fast drag can hand it to whatever is under it (another window, an
+			// iframe, the edge of the screen) and the release is never heard. Only
+			// after the grab — a tap must still click the face's own button.
+			try {
+				armed.el.setPointerCapture(armed.pointer)
+			} catch {}
+		}
 		lift = {
 			// **The attachment's own key rides with the lift** (`file.key`, the
 			// store's identity), beside the DOM key the tiles are drawn by.
@@ -288,6 +332,10 @@
 		window.removeEventListener("pointermove", on_drag)
 		window.removeEventListener("pointerup", on_up)
 		window.removeEventListener("pointercancel", on_up)
+		if (armed?.el?.hasPointerCapture?.(armed.pointer))
+			try {
+				armed.el.releasePointerCapture(armed.pointer)
+			} catch {}
 		const was = lift
 		const moved = dragged
 		armed = null
@@ -327,7 +375,7 @@
 </script>
 
 {#if files?.length}
-	<div class="files" class:editable>
+	<div class="files" class:editable style="--tray-hit:{TRAY_HIT}px">
 		{#each files as file, i (of(file))}
 			{@const id = id_of(file)}
 			{@const face = id ? tray_face(file) : "doc"}
@@ -344,6 +392,7 @@
 				title={file.error || file.name}
 				style={lift?.key === of(file) ? lift_style : null}
 				on:pointerdown={(e) => on_down(e, file)}
+				on:dragstart|preventDefault
 				in:fly={{ y: 6, opacity: 0, duration: motion.enter }}
 				out:fly={{ y: -6, opacity: 0, duration: motion.exit }}
 			>
@@ -360,9 +409,15 @@
 				>
 					{#if face === "image" || face === "video"}
 						{#if !asking.includes(of(file)) && !broken.includes(of(file))}
+							<!-- **Not a draggable thing**: Gecko's default for an <img> is its
+							     own image drag, and a mousedown-and-move on the tile starts it —
+							     `dragstart`, then `pointercancel`, and the pointer stream the
+							     tile was going to ride is gone (measured in Firefox 157; the
+							     owner's *it isn't really letting me move images around*). -->
 							<img
 								src={shown[of(file)] ?? src}
 								alt=""
+								draggable="false"
 								data-file={of(file)}
 								on:error={no_picture}
 							/>
@@ -426,6 +481,15 @@
 				{/if}
 				{#if waiting.includes(of(file))}
 					<span class="spinner" />
+				{/if}
+				{#if editable}
+					<!-- **The order, read off the strip** (borrowed from WhatsApp's
+					     picker, `f1`): the row *is* the order the files go out in, so a
+					     tile says where it stands — a drag is legible before and after
+					     because a number moved. A mark, never a control. -->
+					<span class="order" aria-hidden="true"
+						>{(placement ?? files).findIndex((f) => f.key === file.key) + 1}</span
+					>
 				{/if}
 				{#if file.state === "error"}
 					<!-- **A mark, not a word**: state is shape and colour in this house,

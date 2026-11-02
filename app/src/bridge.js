@@ -20,7 +20,10 @@
  *     click explains, through the core's own fetch and the member's sheet
  *     (the Android listener is the only caller; `Downloads.kt`);
  *   - `on_resume(cb)` -> the page came back after the shell froze it, which a
- *     socket the core carries can hear from nowhere else (see below).
+ *     socket the core carries can hear from nowhere else (see below);
+ *   - `now_playing(state)` / `now_playing_clear()` / `on_media(cb)` -> the
+ *     phone's media notification, both ways: one sound as the shade draws it,
+ *     and the keys it presses back (`NowPlaying.kt`, `commands::now_playing`).
  *
  * …and the family seam — `family()`, `families()`, `switch_family(root)` —
  * where `origin.js` and the identity card's switcher read and move between
@@ -700,6 +703,40 @@
 		}
 	})
 
+	// ── the sound's own transport ───────────────────────────────────────────
+	/**
+	 * **The phone's media notification, both ways** (`NowPlaying.kt`).
+	 *
+	 * `now_playing(state)` is one sound as the system's card draws it: the page
+	 * already says all of it to `navigator.mediaSession` (`stores/sound.js`),
+	 * which a browser turns into a lock screen by itself and the Android WebView
+	 * cannot hear at all. `now_playing_clear()` is the sound being over.
+	 *
+	 * The keys come back on `talebox://media` — `Playing.report` (JNI) →
+	 * `commands::media` → `core::emit` — because the page is the only thing that
+	 * can press its own transport: `stores/sound.js` registers its handler table
+	 * here, so the shade's play is the page's play.
+	 *
+	 * A notification is an ornament on the sound: a rejected invoke is logged and
+	 * never a reason for the page to stop.
+	 */
+	const now_playing = (state) =>
+		invoke("now_playing", { args: state }).catch((err) =>
+			console.warn("[talebox] no media notification:", err)
+		)
+	const now_playing_clear = () =>
+		invoke("now_playing_clear").catch(() => {})
+	const media_listeners = new Set()
+	listen("talebox://media", (cmd) => {
+		for (const cb of [...media_listeners]) {
+			try {
+				cb(cmd)
+			} catch (err) {
+				console.error("[talebox] media listener threw:", err)
+			}
+		}
+	})
+
 	globalThis.__talebox__ = {
 		version: 1,
 		// A download the WebView started and no click explains, handed back
@@ -749,6 +786,16 @@
 		on_resume(cb) {
 			resume_listeners.add(cb)
 			return () => resume_listeners.delete(cb)
+		},
+		// One sound, as the system's media card draws it, and the sound being
+		// over: `commands::now_playing` / `now_playing_clear` → Kotlin
+		// `Playing`. Silence on every platform whose browser already draws one.
+		now_playing,
+		now_playing_clear,
+		/** The card's own transport keys; no payload to hand a late subscriber */
+		on_media(cb) {
+			media_listeners.add(cb)
+			return () => media_listeners.delete(cb)
 		},
 		// Not part of the contract, and not needed by it: the shell's own
 		// screen (app/src/shell.js) is the only caller.

@@ -219,6 +219,23 @@ The webview renders; the core owns the network.\n\n"
 			.build(),
 	);
 
+	// The phone's media notification: the Kotlin half of what a browser already
+	// gives `navigator.mediaSession` for free (`NowPlaying.kt` — one
+	// `MediaSession`, the shade's card, and a `mediaPlayback` foreground service
+	// so a backgrounded app keeps playing). Android only; the page reaches it
+	// through `bridge.js`'s `now_playing` and the two commands below, never
+	// through the plugin door itself.
+	#[cfg(target_os = "android")]
+	let builder = builder.plugin(
+		tauri::plugin::Builder::<tauri::Wry, ()>::new("nowplaying")
+			.setup(|app, api| {
+				let playing = api.register_android_plugin("dev.talebox.app", "NowPlaying")?;
+				app.manage(commands::NowPlaying(playing));
+				Ok(())
+			})
+			.build(),
+	);
+
 	let app = builder
 		// The `talebox://` door. Registered after single-instance on
 		// purpose: that plugin's `deep-link` feature forwards a second
@@ -249,6 +266,12 @@ The webview renders; the core owns the network.\n\n"
 			commands::read_path,
 			commands::shell_state,
 			commands::scan,
+			// The phone's media notification: one sound said to the shade, and
+			// its own transport keys travelling back the way a tapped bubble
+			// does (`NowPlaying.kt`, `commands::EV_MEDIA`). Silence on every
+			// platform whose browser already draws one.
+			commands::now_playing,
+			commands::now_playing_clear,
 			deeplink::deep_link_current,
 			// A cold start's tap: the path a notice click left behind before the
 			// webview had a listener to hear it (`notify::open`).
@@ -366,6 +389,22 @@ The webview renders; the core owns the network.\n\n"
 			// Android taps arrive through the JNI door, on a thread that has
 			// none of this in its hand (`wake::android`).
 			notify::opens_with(open.clone());
+
+			// A transport key pressed in the phone's media notification comes back
+			// through the JNI door too, and goes out the same road: the shade's
+			// play is the page's play, pressed on the page's own handler table
+			// (`stores/sound.js`, `bridge.js`'s `on_media`).
+			#[cfg(target_os = "android")]
+			commands::media_with({
+				let handle = handle.clone();
+				Arc::new(move |action: &str, position: f64| {
+					core::emit(
+						&handle,
+						commands::EV_MEDIA,
+						serde_json::json!({ "action": action, "position": position }),
+					);
+				})
+			});
 
 			// How a notice reaches a person. The desktop has a service for
 			// it; a phone says nothing here on purpose — the OS channel

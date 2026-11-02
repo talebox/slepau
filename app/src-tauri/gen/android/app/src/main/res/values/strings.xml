@@ -16,4 +16,16 @@
     <string name="notice_reply_failed">Reply not sent</string>
     <!-- The scanner's one line of coaching, under the viewfinder. -->
     <string name="scan_hint">Point the camera at the box\u2019s invite code</string>
+    <!-- The media notification (`NowPlaying.kt`). Its own channel, because a
+         media card is not a bubble: it must never buzz, and a person who
+         turns one off is not asking to turn the other off. The four action
+         labels are the shade's buttons, and the ±10 s pair says the step
+         out loud — the page is what makes it ten seconds
+         (`stores/sound.js`'s handler table). -->
+    <string name="media_channel">Now playing</string>
+    <string name="media_channel_about">The sound playing right now, and its own controls.</string>
+    <string name="media_play">Play</string>
+    <string name="media_pause">Pause</string>
+    <string name="media_forward">Forward 10 seconds</string>
+    <string name="media_back">Back 10 seconds</string>
 </resources>

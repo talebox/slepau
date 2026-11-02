@@ -105,6 +105,29 @@ globalThis.document = {
 	},
 };
 
+/**
+ * **The shell, as a sound wants it** (`@stores/bridge`): every word the page
+ * says to the phone's media notification, and the transport keys the card
+ * sends back. Installed before the store is imported because the store
+ * registers its listener when its one element is born — and a browser, which
+ * is this suite's other half, has no shell at all (the cell at the end takes
+ * it away and proves nothing is said).
+ */
+const said = [];
+let pressed = null;
+const shell = {
+	version: 1,
+	now_playing: (state) => said.push(state),
+	now_playing_clear: () => said.push({ clear: true }),
+	on_media: (cb) => {
+		pressed = cb;
+		return () => {
+			pressed = null;
+		};
+	},
+};
+globalThis.__talebox__ = shell;
+
 const { sound, measured, play, reload, resume, toggle, pause, seek, stop, adopt, release, toggle_mute, measure, EMPTY } =
 	await import("./sound.js");
 
@@ -467,7 +490,7 @@ test("with an origin up, the element asks over it while the item keeps its door 
 		);
 	} finally {
 		stop();
-		delete globalThis.__talebox__;
+		globalThis.__talebox__ = shell;
 	}
 	fake.srcs.length = 0;
 });
@@ -504,8 +527,119 @@ test("the OS's artwork is a body fetched on its own clock, so it rides the origi
 		);
 	} finally {
 		stop();
-		delete globalThis.__talebox__;
+		globalThis.__talebox__ = shell;
 		delete globalThis.MediaMetadata;
 		delete globalThis.navigator;
 	}
+});
+// ── the phone's own surface ──────────────────────────────────────────
+// A browser's `navigator.mediaSession` *is* the media notification. The app's
+// Android WebView has no such surface at all, so the same words go to the
+// shell's card (`NowPlaying.kt`) — and the card's own keys come back onto the
+// very same handler table `session_wire()` builds. One table, two consumers.
+test("a sound is said to the phone, and the phone's keys press the same transport", async () => {
+	stop();
+	said.length = 0;
+	// This cell is the app on a phone *with* a media origin, which is what makes
+	// the face a URL the card can fetch with no cookie.
+	globalThis.__talebox__ = { ...shell, media_origin: "http://127.0.0.1:41009/m/s3cret" };
+	// a new body has no length until its metadata arrives
+	fake.duration = NaN;
+	await play({
+		src: "/kurji/kurji/abc?type=audio/mpeg",
+		kind: "audio",
+		title: "note",
+		artist: "anna",
+		album: "room",
+		artwork: "/kurji/kurji/abc?type=image/webp&max=500_2",
+	});
+	let heard = said.at(-1);
+	assert.equal(heard.key, "abc", "the record is the card's identity");
+	assert.equal(heard.title, "note");
+	assert.equal(heard.artist, "anna");
+	assert.equal(heard.album, "room");
+	assert.equal(heard.playing, true, "the element is the one that knows");
+	assert.equal(heard.duration, 0, "no length yet");
+	assert.equal(
+		heard.artwork,
+		"http://127.0.0.1:41009/m/s3cret/kurji/kurji/abc?type=image/webp&max=500_2",
+		"the shell's own origin is what makes a node path fetchable"
+	);
+
+	// A length is the card's scrubber, and it is said the moment it is known —
+	// a sound paused before its first second would otherwise have none.
+	fake.duration = 30;
+	fake.emit("loadedmetadata");
+	assert.equal(said.at(-1).duration, 30);
+	assert.equal(state().duration, 30);
+
+	// A pause is said, and so is the place it stopped
+	fake.currentTime = 12;
+	pause();
+	heard = said.at(-1);
+	assert.equal(heard.playing, false);
+	assert.equal(heard.position, 12);
+
+	// **The position tick is `session_position`'s own** — one throttle for both
+	// surfaces, never a second timer. A clock of the cell's own, so the second
+	// does not have to pass.
+	const real_now = Date.now;
+	let clock = real_now();
+	Date.now = () => clock;
+	fake.emit("timeupdate");
+	const before = said.length;
+	clock += 400;
+	fake.emit("timeupdate");
+	assert.equal(said.length, before, "inside the second, nothing is said twice");
+	clock += 1200;
+	fake.currentTime = 14;
+	fake.emit("timeupdate");
+	assert.equal(said.at(-1).position, 14, "once a second, where the sound is");
+	Date.now = real_now;
+
+	// ── the card's keys, pressed on the page's own table ──
+	assert.equal(typeof pressed, "function", "the store listens for them");
+	pressed({ action: "play" });
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(state().playing, true, "the card's play is the page's play");
+
+	pressed({ action: "seekforward" });
+	assert.equal(fake.currentTime, 24, "forward is ten seconds, from where it is");
+	pressed({ action: "seekbackward" });
+	assert.equal(fake.currentTime, 14, "back is the same ten");
+	pressed({ action: "seekto", position: 3 });
+	assert.equal(fake.currentTime, 3, "a scrub lands where it was put");
+	pressed({ action: "pause" });
+	assert.equal(state().playing, false);
+	pressed({ action: "nonsense" });
+	assert.equal(state().playing, false, "a word the table does not know is nothing");
+
+	// Played to its end is over: the card comes down with the sound
+	said.length = 0;
+	fake.emit("ended");
+	assert.deepEqual(said.at(-1), { clear: true });
+
+	// …and so does a stop
+	said.length = 0;
+	await play({ src: "/kurji/kurji/zzz?audio", kind: "audio", title: "next" });
+	assert.equal(said.at(-1).key, "zzz", "a new record is a new card");
+	stop();
+	assert.deepEqual(said.at(-1), { clear: true }, "nothing held, nothing drawn");
+
+	// **In a browser none of this exists.** The same calls must say nothing at
+	// all — not a warning, not a throw, not a call.
+	delete globalThis.__talebox__;
+	said.length = 0;
+	await play({ src: "/kurji/kurji/abc?audio", kind: "audio", title: "in a browser" });
+	fake.duration = 30;
+	fake.emit("loadedmetadata");
+	fake.currentTime = 5;
+	fake.emit("timeupdate");
+	seek(6);
+	pause();
+	stop();
+	assert.deepEqual(said, [], "a browser has no shell to tell");
+	// Leave the file as it was found (the fake is module state, like the element)
+	globalThis.__talebox__ = shell;
 });

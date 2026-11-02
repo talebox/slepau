@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use client::{
+	MutexRecover,
 	proto::{self, MessageType, SocketMessage},
 	secret::TokenStore,
 };
@@ -305,6 +306,156 @@ async fn rescan<R: Runtime>(app: &AppHandle<R>, uri: &str) {
 	{
 		Ok(()) => info!("Asked the system to rescan {uri}."),
 		Err(err) => warn!("Saved the file, but couldn't ask for a rescan: {err}"),
+	}
+}
+
+/// The phone's media notification (`NowPlaying.kt`), in a wrapper of its own:
+/// `PluginHandle` is one state per type, and the scanner and the media scanner
+/// already hold theirs.
+#[cfg(target_os = "android")]
+pub struct NowPlaying(pub tauri::plugin::PluginHandle<tauri::Wry>);
+
+/// One sound, as the phone's own player draws it — `Playing.kt`'s
+/// `PlayingArgs`, field for field.
+///
+/// Not one word here is composed: the page already tells
+/// `navigator.mediaSession` all of it (`stores/sound.js`), and the Android
+/// WebView's Chromium has no media-session surface to hear it. This is that
+/// half, carried across the door.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct Playing {
+	/// The item's identity — the record, or the `src` when a body names no
+	/// record. The same key updates the card in place; a new one resets the
+	/// session.
+	pub key: String,
+	pub title: String,
+	pub artist: String,
+	pub album: String,
+	/// An absolute URL the Kotlin side fetches with no credential, or "" — the
+	/// page composes it (`stores/bridge.ts`), from the shell's credential-free
+	/// origin when it has one, and "" when it has none.
+	pub artwork: String,
+	pub playing: bool,
+	/// Seconds.
+	pub position: f64,
+	pub duration: f64,
+}
+
+/// The sound the page is holding, said to the phone's notification.
+///
+/// Android draws it (`NowPlaying.kt`: one `MediaSession` and the media card
+/// standing for it, plus the foreground service that keeps the process
+/// playing). Everywhere else this is silence — a browser already turns
+/// `navigator.mediaSession` into the very same thing, and a desktop shell has
+/// no business inventing a second.
+#[tauri::command]
+pub async fn now_playing<R: Runtime>(
+	app: AppHandle<R>,
+	args: Playing,
+) -> Result<(), String> {
+	show_playing(&app, args).await
+}
+
+/// The sound is over — stopped by the page, or played to its end. The card
+/// comes down and the session is let go.
+#[tauri::command]
+pub async fn now_playing_clear<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+	hide_playing(&app).await
+}
+
+#[cfg(target_os = "android")]
+async fn show_playing<R: Runtime>(
+	app: &AppHandle<R>,
+	args: Playing,
+) -> Result<(), String> {
+	use tauri::Manager;
+
+	let plugin = app.state::<NowPlaying>();
+	plugin
+		.0
+		.run_mobile_plugin_async::<()>("update", args)
+		.await
+		.map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+async fn show_playing<R: Runtime>(
+	_app: &AppHandle<R>,
+	_args: Playing,
+) -> Result<(), String> {
+	Ok(())
+}
+
+#[cfg(target_os = "android")]
+async fn hide_playing<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+	use tauri::Manager;
+
+	let plugin = app.state::<NowPlaying>();
+	plugin
+		.0
+		.run_mobile_plugin_async::<()>("clear", ())
+		.await
+		.map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+async fn hide_playing<R: Runtime>(_app: &AppHandle<R>) -> Result<(), String> { Ok(()) }
+
+/// **A transport key, back from the notification.**
+///
+/// The shade has the key — play, pause, a ±10 s step, a scrub — and the page
+/// is the only thing that can press it: one element, one seek rule, one
+/// handler table (`stores/sound.js`'s `session_wire`), which the notification
+/// must press or the two transports drift apart. So the key travels the road
+/// a tapped bubble takes — a Tauri event into the webview ([`EV_MEDIA`]),
+/// which `bridge.js` hands to that same table.
+///
+/// The caller is Android's own thread, through JNI (`NowPlaying.kt`'s
+/// `Playing.report`), with no `AppHandle` and nothing of Tauri's in its hand —
+/// so the app says once, at setup, what saying it means.
+pub type Report = Arc<dyn Fn(&str, f64) + Send + Sync>;
+
+/// The event a notification's key arrives on: `{action, position}`.
+pub const EV_MEDIA: &str = "talebox://media";
+
+static MEDIA: std::sync::Mutex<Option<Report>> = std::sync::Mutex::new(None);
+
+/// Says what a notification's key means, once, from `setup`.
+pub fn media_with(report: Report) { *MEDIA.mlock() = Some(report); }
+
+/// One key from the shade, in the media session's own vocabulary (which is
+/// also the page's): `play`, `pause`, `seekbackward`, `seekforward`, `seekto`
+/// — and where a scrub landed, in seconds.
+pub fn media(action: &str, position: f64) {
+	if let Some(report) = MEDIA.mlock().clone() {
+		report(action, position);
+	}
+}
+
+/// Android's end of the notification's transport: one plain function, called
+/// from `Playing.kt` on whatever thread the session's callback runs on.
+#[cfg(target_os = "android")]
+pub mod android {
+	use std::panic::AssertUnwindSafe;
+
+	use tauri::wry::prelude::{JClass, JNIEnv, JString};
+
+	/// `Playing.report(action, position)` — the shade pressed a key. Never lets
+	/// a panic cross back into Java: unwinding through a JNI frame is undefined,
+	/// and a phone aborting because a transport key went nowhere is far worse
+	/// than the key.
+	#[unsafe(no_mangle)]
+	pub extern "system" fn Java_dev_talebox_app_Playing_report<'a>(
+		mut env: JNIEnv<'a>,
+		_class: JClass<'a>,
+		action: JString<'a>,
+		position: f64,
+	) {
+		let Some(action) = env.get_string(&action).ok().map(Into::<String>::into) else {
+			return;
+		};
+		let _ =
+			std::panic::catch_unwind(AssertUnwindSafe(|| super::media(&action, position)));
 	}
 }
 
@@ -995,5 +1146,29 @@ mod tests {
 
 		let reason = refused("/tmp/a\0b").await;
 		assert!(reason.contains("NUL"), "{reason}");
+	}
+
+	/// **The notification's keys reach the page.** The shade and the lock screen
+	/// are one transport and `stores/sound.js` is the other; this is the wire
+	/// between them (`Playing.report` → `commands::media` → `EV_MEDIA` →
+	/// `bridge.js`'s `on_media`), and a key that stopped half-way would be a
+	/// notification whose buttons do nothing at all. The static is the
+	/// process's own, so this cell is the only one that touches it.
+	#[test]
+	fn a_key_from_the_notification_reaches_whoever_listens() {
+		use client::MutexRecover;
+
+		let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+		let sink = heard.clone();
+		media_with(Arc::new(move |action: &str, position: f64| {
+			sink.mlock().push((action.to_owned(), position));
+		}));
+		media("seekforward", 0.0);
+		media("seekto", 12.5);
+		assert_eq!(
+			*heard.mlock(),
+			vec![("seekforward".to_owned(), 0.0), ("seekto".to_owned(), 12.5)],
+			"the action and where a scrub landed, both"
+		);
 	}
 }

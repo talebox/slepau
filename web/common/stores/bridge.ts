@@ -60,6 +60,41 @@ export interface PathRead {
 	bytes: string
 }
 
+/**
+ * **One sound, as a phone's media notification draws it** — Kotlin's
+ * `PlayingArgs`, field for field (`app/src-tauri/gen/android/…/NowPlaying.kt`).
+ *
+ * The page already says all of it to `navigator.mediaSession`
+ * (`stores/sound.js`); a browser turns that into a lock screen on its own, and
+ * the app's Android WebView has no media-session surface to hear it. So the
+ * same words go here, where the shell can hand them to the phone.
+ */
+export interface NowPlaying {
+	/** The item's identity: the record's id, or the `src` when nothing names one */
+	key: string
+	title: string
+	artist: string
+	album: string
+	/** An absolute URL the phone can fetch with no credential, or "" */
+	artwork: string
+	playing: boolean
+	/** Seconds */
+	position: number
+	/** Seconds, or 0 when the body's length is not known */
+	duration: number
+}
+
+/**
+ * A transport key pressed in the phone's notification, in the media session's
+ * own vocabulary — the same five words the page gives
+ * `navigator.mediaSession` (`stores/sound.js`'s handler table).
+ */
+export interface MediaCommand {
+	action: "play" | "pause" | "seekbackward" | "seekforward" | "seekto"
+	/** Seconds, for `seekto` */
+	position?: number
+}
+
 export interface TaleboxBridge {
 	version: 1
 	/** WebSocket-shaped object over Tauri IPC, for SocketDB's make_socket */
@@ -90,6 +125,18 @@ export interface TaleboxBridge {
 	/** Reads one path the person pasted — a `text/uri-list` entry or a plain
 	 *  absolute path. The shell alone has this; a browser page does not. */
 	read_path?(path: string): Promise<PathRead>
+	/** One sound, as the phone's media notification draws it (`NowPlaying.kt`) */
+	now_playing?(state: NowPlaying): void
+	/** …and taken down: no sound is held any more */
+	now_playing_clear?(): void
+	/** The notification's own transport keys; returns an unsubscribe fn */
+	on_media?(cb: (cmd: MediaCommand) => void): () => void
+	/**
+	 * The shell's credential-free origin for the family's media — an absolute
+	 * `http://127.0.0.1:<port>/m/<secret>` that needs no cookie, or "" while it
+	 * is not up. Optional: a shell without one leaves the card without a face.
+	 */
+	media_origin?: string
 }
 
 const KINDS = ["ok", "offline", "syncing", "signed_out"]
@@ -358,3 +405,78 @@ export const make_path_reader =
 export const read_path: ((path: string) => Promise<File>) | undefined = bridge?.read_path
 	? make_path_reader(bridge)
 	: undefined
+
+// ── the sound, on the phone's own surface ───────────────────────────────
+/**
+ * **The shell, as a sound wants it** — read *when called*, not once at import.
+ *
+ * Every other seam above is a constant because the init script that injects
+ * `window.__talebox__` runs before any bundle does. These read the shell
+ * lazily because their caller (`stores/sound.js`) is the one module that must
+ * behave identically on both sides of the door: a browser has no shell and
+ * every call below is silence, and the notification is an ornament on the
+ * sound — never a condition of it.
+ */
+const shell = (): TaleboxBridge | undefined => globalThis?.["__talebox__"]
+
+/**
+ * **The card's picture**, as the phone can fetch it: an absolute URL, or "".
+ *
+ * A node path needs the family's cookie, and the phone's own code has no
+ * cookie. The shell's media transport is the credential-free door for exactly
+ * these paths (`__talebox__.media_origin`, an absolute
+ * `http://127.0.0.1:<port>/m/<secret>`, or "" while it is not up), so with one
+ * the join is a plain HTTP URL. With none — a browser, a build whose media
+ * origin is down, a caller holding something else — there is no picture: a
+ * card without a face, never a broken one.
+ */
+const artwork_url = (art: string | null | undefined): string => {
+	if (typeof art !== "string" || !art.startsWith("/")) return ""
+	const origin = shell()?.media_origin
+	if (typeof origin !== "string" || !origin) return ""
+	return origin.replace(/\/+$/, "") + art
+}
+
+/**
+ * One sound, said to the phone's media notification (Kotlin `Playing`).
+ * Nothing where no shell is hosting us, and nothing a shell can refuse: the
+ * sound plays either way, and a card is the accessory.
+ */
+export const now_playing = (state: NowPlaying): void => {
+	const b = shell()
+	if (!b?.now_playing) return
+	try {
+		b.now_playing({ ...state, artwork: artwork_url(state.artwork) })
+	} catch {
+		/* an ornament, never a condition */
+	}
+}
+
+/** The sound is over: the card comes down, the session is let go. */
+export const now_playing_clear = (): void => {
+	try {
+		shell()?.now_playing_clear?.()
+	} catch {
+		/* nothing to take down */
+	}
+}
+
+/**
+ * The notification's transport keys over any bridge-shaped object, the house's
+ * injectable seam (like `make_pending_store`/`make_resume_listener`). A host
+ * with no `on_media` — every browser — returns a no-op unsubscribe: nothing
+ * will ever arrive, and nothing has to be torn down.
+ */
+export const make_media_listener =
+	(b?: TaleboxBridge) =>
+	(cb: (cmd: MediaCommand) => void): (() => void) =>
+		b?.on_media ? b.on_media(cb) : () => {}
+
+/**
+ * The phone's transport keys, as the page hears them, or a no-op listener where
+ * no shell is hosting us. `stores/sound.js` presses them on the very table it
+ * gives `navigator.mediaSession`: one table, two consumers.
+ */
+export const on_media = (cb: (cmd: MediaCommand) => void): (() => void) =>
+	make_media_listener(shell())(cb)
+

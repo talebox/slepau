@@ -44,7 +44,7 @@ import { user_promise } from "@stores/user"
 import { app_base } from "@utils/base"
 import { fetchE, fetchJson } from "@utils/network"
 import { create_sync, as_message, set_in } from "../lib/sync.js"
-import { PAGE, absorb as absorb_answer, around, create_copy, drawn_of, held_of, holds } from "../lib/messages.js"
+import { PAGE, absorb as absorb_answer, around, create_copy, drawn_of, held_of, holds, holds_tail } from "../lib/messages.js"
 import { cached } from "../lib/paging.js"
 import { load_cache, save_cache, empty_cache, belongs_to, forget_cache } from "../lib/storage.js"
 import { room_in, room_path } from "../lib/link.js"
@@ -261,8 +261,27 @@ export const sync = create_sync((body, way) =>
  *  it is — and `at`, this device's own stamp of when it arrived, is the
  *  cache's eviction order and nothing else (`lib/storage.js::trim_cache`). It
  *  is weighed into the conversation's copy too (`lib/messages.js`), which is
- *  the same answer read for the window it can draw; thinking is part of both. */
+ *  the same answer read for the window it can draw; thinking is part of both.
+ *
+ * **A page is a read of history, never a view.** The socket hands every answer
+ * for a conversation's resource to its subscription
+ * (`common/stores/socket.ts`: `subs[resource].set(value)` — an ask's reply and
+ * a subscription's own answer are one value there), so the page the log's
+ * window asked for (`{"around", "limit"}`, `has_after` true) arrives down this
+ * same door. Weighing it into the copy is right — that is where the window
+ * draws from — but letting it *be* the transcript is not: the tail is the
+ * newest page, and `close_window` promises the log that **the tail is a state,
+ * not an address** (`Log.svelte::check_seams`). A device whose transcript had
+ * become a page would draw old history the moment a reader reached the bottom
+ * — the walk down that could never arrive (the owner's report, 2026-11-02: on
+ * the way back to the newest, the very end snapped the scroll up and looped).
+ * So an answer that does not hold the tail is kept where it belongs: in the
+ * copy, for the window (`lib/messages.js::holds_tail`). */
 export function on_view(id, v) {
+	if (!holds_tail(v)) {
+		absorb(id, v)
+		return
+	}
 	if (sync.view(id, v) !== v) return
 	absorb(id, v)
 	cache.transcripts[id] = { ...v, at: Date.now() }

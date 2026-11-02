@@ -31,6 +31,17 @@
  * geometry then governs it) — a chat smaller than its window opens whole, which
  * is what "show me everything" means at that size.
  *
+ * **A growth holds, it never jumps** — and the walk down is the direction with
+ * the harder arithmetic. A down growth re-centres the page on its last key, which
+ * folds away content *above* the row the eye is on and adds a page below it; the
+ * log puts that row back through the fold's own heights
+ * (`lib/autoscroll.js::hold_place`/`park_shift` — measured boxes, never a guess),
+ * so the reader's place is the seam's key at both ends. What this rule cannot do
+ * is invent the tail: a walk down arrives only because the log's transcript is
+ * the newest page and never a page it read on the way
+ * (`store/views.js::on_view`, `lib/messages.js::holds_tail`) — `close_window` is
+ * the log's trust in exactly that, and `paging.test.js`'s walk down holds it.
+ *
  * Pure — no DOM and no store: `Log.svelte` measures the scroller and hands the
  * numbers in; `paging.test.js` holds these rules bare.
  */

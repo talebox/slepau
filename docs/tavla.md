@@ -624,6 +624,17 @@ as a log that never left it. **A row drawn is always a real message** — a key 
 no message kept under it is left out of the page, never drawn as a stub a hand
 can hit.
 
+**That promise needs the transcript to be the tail, not a page.** A page read for
+the window rides the conversation's own resource, and the socket hands every
+answer for a resource to its subscription (`common/stores/socket.ts`), so a page
+arrives on the subscription's door too. It is weighed into the device's copy —
+where a window draws from — and **never becomes the transcript**: an answer is
+the conversation only when it holds the tail (`has_after: false`,
+`lib/messages.js::holds_tail`, `store/views.js::on_view`). Otherwise the log's
+"tail" would be whatever page it last asked for, and the close at the bottom
+would draw history and throw the reader back up it — the walk down that could
+never arrive (2026-11-02).
+
 The prompt reads the same attribution: a person's message goes upstream with
 their name prefixed onto its content (`Anna: …`), because everyone in a room
 arrives as the `user` role; the box's own turns carry none, their role already

@@ -37,8 +37,11 @@
 		attach_records,
 		attachments,
 		clear_attachments,
+		close_panel,
 		composer_wait,
 		current_id,
+		open_panel,
+		panel$,
 		people$,
 		reorder_attachments,
 		restore_attachments,
@@ -72,12 +75,6 @@
 
 	let input = ""
 	let input_el
-	/** The library picker is up (`MediaPicker.svelte`) — the attach clip's
-	 *  ordinary door. The picker's own Upload is the **library's** file door
-	 *  (`@stores/media::post_many`), never this composer's: a file uploaded
-	 *  there becomes a record the person then picks, and nothing joins the
-	 *  draft until Insert. */
-	let picker_open = false
 	/** The composer row's own width in px — the space the words have left, and
 	 *  the emoji door's question (`lib/emoji.js`: a *space* question reads
 	 *  width, not pointer). `0` until the row is measured is the narrow one. */
@@ -462,7 +459,7 @@
 		     is the emoji door** (`Attach.svelte`: one slot, two verbs;
 		     `lib/emoji.js` says why width and not pointer). Tapped it opens the
 		     attach surface; the hold's swallowed click cannot open it too. -->
-		<Attach on_click={() => (picker_open = true)} on_emoji={insert_emoji} width={row_w} />
+		<Attach on_click={() => open_panel("media")} on_emoji={insert_emoji} width={row_w} />
 		<textarea
 			rows="1"
 			placeholder="Message…"
@@ -497,19 +494,21 @@
 		</button>
 	</div>
 
-	{#if picker_open}
+	{#if $panel$ === "media"}
 		<!-- **The media picker is tavla's own surface over the shared listing
-		     rules** (`MediaPicker.svelte`; `@comps/picker.js` holds the rules).
-		     A chosen record becomes an attachment (`attach_records`) and the
-		     surface closes; its Upload button is the **library's** door
-		     (`@stores/media::post_many`), so an uploaded file lands as a tile to
-		     pick and nothing reaches this draft until Insert. -->
+		     rules** (`MediaPicker.svelte`; `@comps/picker.js` holds the rules),
+		     and which one is up is the store's (`store/panels.js`) — that is the
+		     fact the phone's back gesture closes, so a picker cannot outlive the
+		     chat it was opened over. A chosen record becomes an attachment
+		     (`attach_records`) and the surface closes; its Upload button is the
+		     **library's** door (`@stores/media::post_many`), so an uploaded file
+		     lands as a tile to pick and nothing reaches this draft until Insert. -->
 		<MediaPicker
 			on_insert={(records) => {
-				picker_open = false
+				close_panel()
 				if (records?.length) attach_records(records)
 			}}
-			on_close={() => (picker_open = false)}
+			on_close={close_panel}
 		/>
 	{/if}
 </footer>

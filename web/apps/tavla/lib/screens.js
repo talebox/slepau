@@ -54,6 +54,37 @@ export const screen_in = (state) => {
 	return at === "chat" || at === SETTINGS ? at : "list"
 }
 
+/** **A panel's own entry** — the key, and what a pop reads off it.
+ *
+ * A panel is a *picker over the chat*: the media picker and the emoji picker
+ * (`MediaPicker.svelte`, `Attach.svelte`), both of them a full-screen modal
+ * `dialog` on a phone. It is one history entry deep like a screen, because on
+ * a phone the system back gesture *is* the browser's back (`app`'s
+ * `MainActivity.kt` walks the webview's list), and a picker that swallows it
+ * takes the chat's entry with it: the list came up, the chat stood down under
+ * it, and the picker stayed up in the browser's top layer — painting, with
+ * `pointer-events: none` inherited from the stood-down chat, over a document
+ * `:modal` had already made inert. Nothing on the screen answered a touch
+ * (the owner's report, 2026-11-10).
+ *
+ * The value is **which** panel, because the surface is drawn from the entry
+ * (`store/panels.js`: `panel$` is the one store the App's `popstate` and the
+ * two doors agree on): what is on screen and what stands over it are then one
+ * fact, and cannot disagree. */
+export const PANEL = "tavla_panel"
+
+/** The entry a phone stands on while a panel is up — the chat's own, with the
+ *  panel's name beside its screen, so the pop that closes the picker leaves
+ *  the chat exactly where it was. */
+export const panel_entry = (state, name) => ({ ...state, [PANEL]: name })
+
+/** Which panel a popped entry says is up; `null` for every entry that is not
+ *  a panel's — the list's, the chat's, the shell's own. */
+export const panel_in = (state) => {
+	const name = state?.[PANEL]
+	return typeof name === "string" && name ? name : null
+}
+
 /**
  * **Which screen a room's link lands on.** A link into tavla names a room in
  * its query (`lib/link.js::room_in`) or names nothing, and a phone's list is

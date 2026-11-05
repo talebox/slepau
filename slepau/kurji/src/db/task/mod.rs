@@ -8,7 +8,7 @@ use common::{
 	socket::{ResourceMessage, SocketMessage},
 	utils::{DbError, LockRecover, LockedAtomic},
 };
-use log::info;
+use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
@@ -82,6 +82,10 @@ pub struct Task {
 	/// own tests, which pin the arithmetic at a fixed cpu count) gets a
 	/// fresh price instead of a stale one.
 	pub priced_for: usize,
+	/// When this task first landed in the queue — the starvation warning's
+	/// clock ([`starved`]). Merging keeps the oldest: the person waiting is
+	/// the one who has waited longest.
+	pub queued_at: Option<Instant>,
 }
 
 impl Task {
@@ -179,35 +183,104 @@ fn task_weight(db: &DB, _ref: &VersionReference, cpus: usize) -> usize {
 	}
 }
 
-/// The next unstarted task that fits the free budget — the whole
-/// concurrency cap, in one place. `used` is the slots in flight; when
-/// nothing is running anything goes, so a heavy task can't starve
-/// forever on a box with fewer cores than its weight. A burst of 500
-/// on-demand asks (one attic dir listing's thumbs) queues 500 tasks,
-/// but only what fits `cpus` ever runs at once.
+/// How long a queued task may sit unschedulable before the log says so.
 ///
-/// The walk reads each candidate's cached price ([`Task::weight`]) — no
-/// per-media lock, no serde, no planner (the hardening plan's P11).
-fn pick_task(db: &DB, used: usize, cpus: usize) -> Option<(VersionReference, usize)> {
-	let free = cpus.saturating_sub(used);
+/// Picking nothing is the ordinary state of a busy box — the queue holds
+/// more than fits, by design — so the warning is about *duration*, not about
+/// a refusal: half a minute is past any healthy wait for a slot, and a task
+/// still refused then is either behind a slot that will not be released or
+/// behind arithmetic that is wrong.
+const STARVED_AFTER: Duration = Duration::from_secs(30);
+/// How often that warning repeats while the queue stays stuck — a box that
+/// is merely busy must not fill the journal, a wedged one must not go quiet.
+const STARVED_REPEAT: Duration = Duration::from_secs(60);
+/// How often the queue's own meter speaks while the queue holds anything.
+const STATS_EVERY: Duration = Duration::from_secs(60);
+
+/// What a candidate costs, on this box: its cached price when it was priced
+/// for this budget, a fresh price when a test asked about another one.
+fn price(db: &DB, task: &Task, cpus: usize) -> usize {
+	if task.priced_for == cpus {
+		task.weight
+	} else {
+		task_weight(db, &task._ref, cpus)
+	}
+}
+
+/// Whether a price fits the budget as it stands — [`pick_task`]'s one rule,
+/// read by the scheduler, the starvation warning and the queue's meter so the
+/// three cannot disagree about what "cannot run" means.
+///
+/// `used` is the conversion slots in flight and `background` is the
+/// derivation round's own ([`DB::derive_in_flight`]): real work, but not a
+/// conversion, so it is charged against every price except the whole box's.
+///
+/// **A task priced `cpus` may take its slots from the round.** The round is
+/// background work and a queued build is a person waiting, so a full-weight
+/// task must not be starvable by a pass that is merely alive. The memory
+/// argument says it costs no more than a core: a decode that needs every
+/// slot runs alone however much the round holds, so the aggregate bound
+/// ([`SLOT_PIXELS`] × cpus) is untouched — the oversubscription is one slot
+/// of cpu, not one of memory. It may not take its slots from a *conversion*:
+/// that one has its own promise, and its memory.
+fn fits(weight: usize, used: usize, background: usize, cpus: usize) -> bool {
+	weight <= cpus.saturating_sub(used + background) || (used == 0 && weight == cpus)
+}
+
+/// The next unstarted task that fits the free budget — the whole
+/// concurrency cap, in one place.
+///
+/// A burst of 500 on-demand asks (one attic dir listing's thumbs) queues 500
+/// tasks, but only what fits `cpus` ever runs at once. The walk reads each
+/// candidate's cached price ([`price`]) — no per-media lock, no serde, no
+/// planner (the hardening plan's P11).
+fn pick_task(
+	db: &DB,
+	used: usize,
+	background: usize,
+	cpus: usize,
+) -> Option<(VersionReference, usize)> {
 	// A full budget starts nothing — say so without walking a (possibly
 	// hundreds-long) backlog weighing every candidate on the way
-	if free == 0 && used > 0 {
+	if cpus.saturating_sub(used + background) == 0 && used > 0 {
 		return None;
 	}
 	db.task_queue
 		.iter()
 		.filter(|t| t.started.is_none())
-		.map(|t| {
-			let weight = if t.priced_for == cpus {
-				t.weight
-			} else {
-				task_weight(db, &t._ref, cpus)
-			};
-			(t, weight)
-		})
-		.find(|(_, weight)| used == 0 || *weight <= free)
+		.map(|t| (t, price(db, t, cpus)))
+		.find(|(_, weight)| fits(*weight, used, background, cpus))
 		.map(|(t, weight)| (t._ref.to_owned(), weight))
+}
+
+/// The task that has waited longest past [`STARVED_AFTER`] for a slot it
+/// still cannot get — the one line an undrainable queue owes the log.
+fn starved<'a>(
+	db: &'a DB,
+	used: usize,
+	background: usize,
+	cpus: usize,
+) -> Option<(&'a VersionReference, usize, Duration)> {
+	db.task_queue
+		.iter()
+		.filter(|t| t.started.is_none())
+		.filter_map(|t| {
+			let weight = price(db, t, cpus);
+			let waited = t.queued_at?.elapsed();
+			(!fits(weight, used, background, cpus) && waited >= STARVED_AFTER)
+				.then_some((&t._ref, weight, waited))
+		})
+		.max_by_key(|(_, _, waited)| *waited)
+}
+
+/// How many queued tasks the budget refuses right now — the queue's meter,
+/// without [`starved`]'s clock.
+fn unschedulable(db: &DB, used: usize, background: usize, cpus: usize) -> usize {
+	db.task_queue
+		.iter()
+		.filter(|t| t.started.is_none())
+		.filter(|t| !fits(price(db, t, cpus), used, background, cpus))
+		.count()
 }
 
 /// What one drained batch of completions left for the loop to do.
@@ -336,6 +409,11 @@ pub async fn conversion_service(
 	let mut in_flight: HashMap<VersionReference, usize> = HashMap::new();
 
 	let cpus = available_cpus();
+	// The starvation warning's own clock: a box that is merely busy says
+	// nothing, a wedged one says so once a minute.
+	let mut last_starved: Option<Instant> = None;
+	// And the queue's meter, on its own slower clock.
+	let mut last_stats: Option<Instant> = None;
 	// Rung by `DB::queue` on every direct enqueue (media_get's wait path,
 	// stand-in upgrades, `socket::prewarm_page`'s demand signal) — the producers
 	// that don't go through `task_rx`. The sleep below is only a backstop.
@@ -352,9 +430,9 @@ pub async fn conversion_service(
 			let mut spawned = false;
 			// This loop fills the JoinSet with tasks.
 			loop {
-				let used: usize =
-					in_flight.values().sum::<usize>() + usize::from(db.derive_in_flight);
-				let Some((_ref, weight)) = pick_task(&db, used, cpus) else {
+				let used = in_flight.values().sum::<usize>();
+				let background = usize::from(db.derive_in_flight);
+				let Some((_ref, weight)) = pick_task(&db, used, background, cpus) else {
 					break;
 				};
 
@@ -382,6 +460,38 @@ pub async fn conversion_service(
 			}
 			if spawned {
 				send_tasks(&db);
+			}
+			// The budget as the loop last saw it — nothing moved between its
+			// refusal and here, since a refusal spawns nothing.
+			let used = in_flight.values().sum::<usize>();
+			let background = usize::from(db.derive_in_flight);
+			// **The log says it, or nobody knows.** The owner's node served
+			// thirty hours of picture requests that merged onto one queued
+			// task and never spawned it, and wrote nothing about it: the
+			// queue was dead and the box looked healthy. One line names the
+			// task and the arithmetic holding it.
+			if let Some((_ref, weight, waited)) = starved(&db, used, background, cpus) {
+				if last_starved.is_none_or(|at: Instant| at.elapsed() >= STARVED_REPEAT) {
+					warn!(
+						"Task {_ref} has waited {}s for a conversion slot it cannot get: it needs {weight} of {cpus}, {used} converting, the derivation holds {background}.",
+						waited.as_secs()
+					);
+					last_starved = Some(Instant::now());
+				}
+			}
+			// **The queue's meter** (`queue / unschedulable / budget`), once a
+			// minute while there is work: the box that died for thirty hours
+			// looked healthy partly because nothing ever said how many tasks
+			// were waiting, or how many of them the budget refused.
+			if db.tasks_len() > 0
+				&& last_stats.is_none_or(|at: Instant| at.elapsed() >= STATS_EVERY)
+			{
+				let queued = db.tasks_len();
+				let refused = unschedulable(&db, used, background, cpus);
+				info!(
+					"Conversion queue: {queued} waiting, {refused} the budget refuses right now; {used} of {cpus} slots converting, the derivation holds {background}."
+				);
+				last_stats = Some(Instant::now());
 			}
 		}
 
@@ -557,6 +667,77 @@ mod test {
 		);
 	}
 
+	/// **A decode priced at the whole box may run beside the derivation,
+	/// and only beside a background occupant.**
+	///
+	/// [`pick_task`]'s rule was `used == 0 || weight <= free` over a budget
+	/// the derivation round had already subtracted its own slot from, so a
+	/// task whose weight *is* `cpus` could not start while the round's flag
+	/// was set. One stuck flag was enough to starve it for ever: the loop
+	/// filled nothing, the queue merged every later ask onto the waiting row
+	/// (`Merged task …`, no `Spawned task …`), and the reader waited on a
+	/// build that could not be scheduled — the owner's node, 2026-11-04:
+	/// 4 cpus, 48 MP photos, three and a half hours of picture requests with
+	/// no answer and no warning in the log.
+	///
+	/// A person waiting on a build outranks a pass that is merely alive, so
+	/// the whole-box price may take its slots from the round — never from a
+	/// conversion, which has its own promise and its own memory — and this
+	/// cell holds the scheduler's guarantee from then on: **any weight the box
+	/// can physically run starts while nothing but background work is in
+	/// flight.**
+	#[test]
+	fn a_full_weight_decode_runs_beside_the_derivation_round() {
+		let cpus = 4;
+		let mut db = DB::default();
+		db.add(
+			Media {
+				id: 1u64.into(),
+				meta: raster_meta(SourceKind::Raster, 20_000, 12_500),
+				..Default::default()
+			},
+			"anna".into(),
+		);
+		let _ref = VersionReference::from((
+			MediaId::from(1u64),
+			VersionString::from("type=image/webp&max=1000_2"),
+		));
+		db.queue((10, _ref.clone()).into());
+
+		assert_eq!(
+			pick_task(&db, 0, 0, cpus).map(|(_, weight)| weight),
+			Some(cpus),
+			"an idle box runs the whole-box decode, at the whole budget"
+		);
+		assert_eq!(
+			pick_task(&db, 0, 1, cpus).map(|(_, weight)| weight),
+			Some(cpus),
+			"…and the derivation's own slot does not starve it: a person is waiting"
+		);
+		for used in 1..=cpus {
+			assert!(
+				pick_task(&db, used, 0, cpus).is_none(),
+				"a conversion's slot is not the round's to give: {used} + {cpus} > {cpus}"
+			);
+			assert!(
+				pick_task(&db, used, 1, cpus).is_none(),
+				"…nor is one plus the round's ({used} used)"
+			);
+		}
+
+		// **The log says it, or nobody knows.** A task the budget has refused
+		// this long is the incident's shape, and now it names itself.
+		db.task_queue[0].queued_at = Some(Instant::now() - Duration::from_secs(31));
+		let (refused, weight, waited) =
+			starved(&db, 1, 0, cpus).expect("a task refused past the grace is reported");
+		assert_eq!(refused, &_ref);
+		assert_eq!((weight, waited.as_secs()), (cpus, 31));
+		assert!(
+			starved(&db, 0, 1, cpus).is_none(),
+			"the same task fits beside the round, so there is nothing to warn about"
+		);
+	}
+
 	/// The scheduler's promise in pixels: N queued decodes of P pixels
 	/// run ⌊budget / weight(P)⌋ at a time, and what's in flight never
 	/// adds up past the budget.
@@ -586,7 +767,7 @@ mod test {
 
 		let mut used = 0;
 		let mut started = 0u64;
-		while let Some((_ref, weight)) = pick_task(&db, used, cpus) {
+		while let Some((_ref, weight)) = pick_task(&db, used, 0, cpus) {
 			db.task_queue
 				.iter_mut()
 				.find(|t| t._ref == _ref)
@@ -607,7 +788,7 @@ mod test {
 			"…so the decode memory is bounded by it"
 		);
 		assert!(
-			pick_task(&db, used, cpus).is_none(),
+			pick_task(&db, used, 0, cpus).is_none(),
 			"a full budget starts nothing new"
 		);
 	}
@@ -699,7 +880,7 @@ mod test {
 		// What the service would start right now: the budget, no more
 		let mut used = 0;
 		let mut started = 0;
-		while let Some((_ref, weight)) = pick_task(&db, used, cpus) {
+		while let Some((_ref, weight)) = pick_task(&db, used, 0, cpus) {
 			db.task_queue
 				.iter_mut()
 				.find(|t| t._ref == _ref)
@@ -711,9 +892,9 @@ mod test {
 		assert_eq!(started, cpus, "≤cap in flight; the other 492 wait");
 
 		// One finishing frees one slot: exactly one more fits
-		assert!(pick_task(&db, used - 1, cpus).is_some());
+		assert!(pick_task(&db, used - 1, 0, cpus).is_some());
 		assert!(
-			pick_task(&db, used, cpus).is_none(),
+			pick_task(&db, used, 0, cpus).is_none(),
 			"a full budget starts nothing new"
 		);
 	}

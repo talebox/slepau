@@ -669,6 +669,10 @@ impl DB {
 		task.price(self);
 		if !self.queued.contains(&task._ref) {
 			info!("Scheduled task {}.", task._ref);
+			// The starvation warning's clock starts here, not at the
+			// caller's construction: a task that waited for the queue is the
+			// queue's wait.
+			task.queued_at = Some(std::time::Instant::now());
 			// Ahead of its equals for urgent work (a viewer is waiting),
 			// behind them for background pre-warm — what push_front/push_back
 			// did before the sort this replaces
@@ -733,6 +737,17 @@ impl DB {
 		if let Some(task) = self.task_queue.iter_mut().find(|t| t._ref == *_ref) {
 			task.started = Some(std::time::Instant::now());
 		}
+	}
+
+	/// Whether the fill loop has started this queued build — what a waiting
+	/// door reads to tell "the box is working on it" from "no slot fits it".
+	/// A build that has finished is gone from the queue and answers `false`,
+	/// which is honest: it is no longer waiting on anything.
+	pub(crate) fn started(&self, _ref: &VersionReference) -> bool {
+		self
+			.task_queue
+			.iter()
+			.any(|t| t._ref == *_ref && t.started.is_some())
 	}
 
 	/// One record, resident or not — the read every door goes through.

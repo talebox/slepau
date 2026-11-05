@@ -46,6 +46,54 @@ use tokio::sync::{mpsc, oneshot, watch};
 const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a failed round waits.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long one round may run before the slot it holds is written off.
+///
+/// The round is background work on a five-minute cadence, and every HTTP
+/// call it makes has carried [`pass::REQUEST_SECS`] (thirty minutes) on the
+/// client since day one — so a round that outlives an hour is not waiting on
+/// a model, it is stuck *inside our own code*, and the slot it claims is a
+/// lie. An hour is room for a full budget of looks and judgments on a
+/// household model, and short enough that a wedged round costs an hour of
+/// one slot, not a day. Nothing is lost when it fires: every judgment is
+/// `remember`ed and the offsets persisted as it lands, so the next round
+/// asks only the rest.
+const ROUND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// **The round's slot in the conversion budget, held for exactly as long as
+/// the round lives.**
+///
+/// It used to be two assignments bracketing the round's `select!` — set
+/// before, cleared after — but that `select!`'s shutdown arm is a `break`
+/// from *inside* it, so the clearing assignment never ran. On the owner's
+/// node the flag then stayed true for a day: the conversion service went on
+/// subtracting a slot from every price, and the first task that needed the
+/// whole box (a 48 MP photo, four slots on four cpus) waited for ever with
+/// nothing in the log (2026-11-04). A guard cannot be skipped — a `break`,
+/// an `Err`, a panic and the round's own deadline all drop it — and the drop
+/// clears both the flag the scheduler reads and the `running` a door's
+/// `202` reports.
+struct RoundSlot {
+	media: LockedAtomic<crate::db::DB>,
+	running: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl RoundSlot {
+	fn take(media: &LockedAtomic<crate::db::DB>, handle: &Handle) -> Self {
+		media.wlock().derive_in_flight = true;
+		handle.running.store(true, std::sync::atomic::Ordering::Relaxed);
+		Self {
+			media: media.clone(),
+			running: handle.running.clone(),
+		}
+	}
+}
+
+impl Drop for RoundSlot {
+	fn drop(&mut self) {
+		self.running.store(false, std::sync::atomic::Ordering::Relaxed);
+		self.media.wlock().derive_in_flight = false;
+	}
+}
 
 /// One derivation, asked for at a door.
 pub struct Asked {
@@ -166,28 +214,26 @@ pub async fn service(
 				));
 			},
 			_ = tokio::time::sleep_until(deadline), if due.is_some() => {
-				// **The round is a slot.** The conversion service subtracts
-				// this from its own budget (`DB::derive_in_flight`), so the
-				// family's photos never wait behind a corpus-wide pass —
-				// and the pass never waits behind them.
-				media.wlock().derive_in_flight = true;
-				handle
-					.running
-					.store(true, std::sync::atomic::Ordering::Relaxed);
+				// **The round is a slot**, and the guard is the slot's whole
+				// account: the conversion service subtracts it from its own
+				// budget (`DB::derive_in_flight`), so the family's photos never
+				// wait behind a corpus-wide pass — and the pass never waits
+				// behind them. However this round ends, the flag goes with it.
+				let slot = RoundSlot::take(&media, &handle);
 				let round = tokio::select! {
 					_ = shutdown_rx.changed() => break,
-					r = one_round(&library, &media, source.as_ref(), &client, &resource_tx) => r,
+					r = tokio::time::timeout(
+						ROUND_DEADLINE,
+						one_round(&library, &media, source.as_ref(), &client, &resource_tx),
+					) => r,
 				};
-				handle
-					.running
-					.store(false, std::sync::atomic::Ordering::Relaxed);
-				media.wlock().derive_in_flight = false;
+				drop(slot);
 				match round {
-					Ok(()) => {
+					Ok(Ok(())) => {
 						failing = false;
 						due = Some(tokio::time::Instant::now() + sweep::period());
 					},
-					Err(err) => {
+					Ok(Err(err)) => {
 						if !failing {
 							warn!(
 								"Couldn't derive ({err}); trying again every {}s.",
@@ -195,6 +241,21 @@ pub async fn service(
 							);
 							failing = true;
 						}
+						due = Some(tokio::time::Instant::now() + RETRY);
+					},
+					// The pass's client has had `CONNECT_SECS`/`REQUEST_SECS`
+					// since day one, so a round that outlives the deadline is
+					// stuck inside our own code — a lock, a walk, a decode of
+					// ours — not waiting on a model. Write the slot off, say so
+					// while saying when the next try is, and let the next round
+					// ask only what this one did not remember.
+					Err(_) => {
+						warn!(
+							"A derivation round ran past its {}s deadline and was dropped; trying again in {}s.",
+							ROUND_DEADLINE.as_secs(),
+							RETRY.as_secs()
+						);
+						failing = true;
 						due = Some(tokio::time::Instant::now() + RETRY);
 					},
 				}
@@ -295,4 +356,29 @@ async fn one_round(
 	}
 	let _ = (get_secs(), read_db(library).facts_len());
 	Ok(())
+}
+
+#[cfg(test)]
+mod test {
+	use super::*;
+
+	/// **The round's slot goes with the round, however it ends.**
+	///
+	/// The flag used to be two assignments around the round's `select!`, and
+	/// that select's shutdown arm — a `break` from inside it — skipped the
+	/// clearing one: on the owner's node the flag stayed true for a day and
+	/// every whole-box build behind it waited for ever (2026-11-04). The
+	/// guard's `Drop` is now the whole contract, and every exit path — return,
+	/// `break`, `Err`, panic, deadline — is that drop.
+	#[test]
+	fn the_rounds_slot_is_cleared_when_it_is_dropped() {
+		let media = LockedAtomic::new(std::sync::RwLock::new(crate::db::DB::default()));
+		let (handle, _rx) = Handle::channel();
+		let slot = RoundSlot::take(&media, &handle);
+		assert!(media.rlock().derive_in_flight, "the round holds its slot");
+		assert!(handle.running(), "and the door's 202 sees it running");
+		drop(slot);
+		assert!(!media.rlock().derive_in_flight, "the slot is given back");
+		assert!(!handle.running(), "and the next round can say so again");
+	}
 }

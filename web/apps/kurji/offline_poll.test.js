@@ -31,7 +31,11 @@ const body = (src, from, to) => {
 const pull = body(store, "export async function pull_snapshot", "/** The mounting room's move")
 
 test("an automatic ask waits out the no-box clock; a person's never does", () => {
-	assert.match(store, /import \{ make_no_box \} from "\.\/backoff"/, "the clock is the pure module's")
+	assert.match(
+		store,
+		/import \{ make_no_box \} from "\.\.\/\.\.\/common\/utils\/backoff\.js"/,
+		"the clock is the pure module's",
+	)
 	assert.match(store, /const no_box = make_no_box\(\)/)
 	assert.match(
 		pull,

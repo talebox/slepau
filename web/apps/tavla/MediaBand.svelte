@@ -10,8 +10,9 @@
 	 * **The kind is the record's** (`lib/kinds.js`: one `HEAD` per id, cached),
 	 * so a gif animates and a pdf is a card without either asking the name.
 	 * Until the box answers — and where it can't — the reading falls back to
-	 * the uploader's extension, and a picture that refuses to render falls
-	 * back to a card: a band is never a broken image.
+	 * the uploader's extension, and a picture whose rung refuses falls back to
+	 * **the record's own bytes** (`?raw=true`) and only then to a card: a band is
+	 * never a broken image, and a name is the last word rather than the first.
 	 *
 	 * **Tapping a picture opens kurji's own deep screen** over the chat, with this
 	 * message's own records as the walk — and the tap is not this file's
@@ -35,6 +36,7 @@
 	import { kinds, dims_of } from "./lib/kinds.js"
 	import {
 		album_ids,
+		after_refusal,
 		animates,
 		band_of,
 		card_line,
@@ -125,11 +127,46 @@
 	 *  `list`, record ids in order) — `data-album` is one string for the DOM. */
 	$: walk = album.split(" ").filter(Boolean)
 
-	// A poster the box couldn't serve drops the picture and keeps the name
-	// (`FileChips`' own guarantee, kept where the pictures went): the record is
-	// still a record, and its card still links to it.
-	let broken = []
-	const no_picture = (e) => (broken = [...broken, e.currentTarget.dataset.file])
+	// **A picture's name is the last word, not the first.** A tile's `src` is a
+	// *derived* version of the record (`thumb_url`/`band_url`), and a version the
+	// box's planner could not build says nothing about the record: its own bytes
+	// (`?raw=true`) are the ask the box answers for every record it holds. So a
+	// refusal climbs `rung → raw → name`, once each (`lib/media_band.js::
+	// after_refusal`), and a card stands only where both asks said no. The raw
+	// step fires **only on a refusal** — never on the path a picture normally
+	// takes — so a fill's fetch count does not move (`e2e/pixels/jank.mjs`).
+	let stages = {}
+	/** Is there a second ask behind this tile's rung? A picture's rung is a
+	 *  *version* of the record; a video's still and a gif's own bytes are the only
+	 *  ask of their kind (a clip's own bytes are not a picture). */
+	const has_raw = (file) => {
+		const kind = known(file)
+		return shape_of(file, kind, sized(file)) === "picture" && !animates(kind)
+	}
+	/** **A stale `error` is not an error.** The tile's `src` changes under the
+	 *  element — the kind door's answer re-points it a rung up (`picture_of`), a
+	 *  page fill re-slices the window (`e2e/pixels/jank.mjs`) — and a *cancelled*
+	 *  load fires `error` on the element it was asked for (a hard scroll's aborts,
+	 *  the phone's own `NS_BINDING_ABORTED`). So the event is only about this file
+	 *  while the element is still on the page *and* still asking what the tile
+	 *  would ask for now — which is a real test because each picture is keyed by
+	 *  the url it asks for (`{#key src_of(…)}`, in the markup): a re-pointed tile
+	 *  is a *new* element, and the one whose load was dropped is off the page. */
+	const no_picture = (e) => {
+		const el = e.currentTarget
+		const id = el.dataset.file
+		const file = (files || []).find((f) => f.id === id)
+		if (!file) return
+		const next = after_refusal(stages[id], {
+			stale:
+				!el.isConnected ||
+				![src_of(file, true), src_of(file, false)].includes(el.getAttribute("src")),
+			fallback: has_raw(file),
+		})
+		if (next) stages = { ...stages, [id]: next }
+	}
+	/** Both asks refused: the name's turn (its card, in `rows` below). */
+	const named = (file) => stages[file.id] === "name"
 
 	// **A picture's box before its bytes land**: the shape the box itself
 	// answered for the record (`lib/kinds.js`, one `HEAD` cached by id), and —
@@ -172,7 +209,7 @@
 	 * the **width alone** ([`width_style`]), because its crop is its cell's
 	 * `aspect-ratio` and the cell keeps the width (`max-width: 100%`). */
 	$: tiles = band.tiles
-		.filter((file) => !broken.includes(file.id))
+		.filter((file) => !named(file))
 		.map((file) => {
 			const size = dims_of(known(file)) ?? size_of(file.id)
 			const here = reserved.includes(file.id)
@@ -189,7 +226,7 @@
 
 	/** The rows under the pictures: audio strips, and every card — the files
 	 *  that never were pictures, and the ones whose poster didn't come. */
-	$: rows = [...band.others, ...band.tiles.filter((file) => broken.includes(file.id))].map(
+	$: rows = [...band.others, ...band.tiles.filter((file) => named(file))].map(
 		(file) => ({
 			file,
 			key: key_of(file),
@@ -212,10 +249,11 @@
 	let refused = {}
 	const on_refusal = (id, refusal) => (refused = { ...refused, [id]: refusal })
 
-	/** **What a tile's picture asks for** — the record's own animation, a video's
-	 *  pre-warmed still, or a rung on the picture ladder — never the raw bytes
-	 *  of a still, which is a whole file down a chat's throat. The `<img>` is
-	 *  what fetches it, so the answer is an element URL (`media_at`). */
+	/** **What a tile's picture asks for first** — the record's own animation, a
+	 *  video's pre-warmed still, or a rung on the picture ladder (a rung of a
+	 *  still, rather than the whole file down a chat's throat) — and, where that
+	 *  rung refused, the record's own bytes (below). The `<img>` is what fetches
+	 *  it, so the answer is an element URL (`media_at`). */
 	function src_of(file, big) {
 		return media_at(picture_of(file, big))
 	}
@@ -226,6 +264,10 @@
 		if (shape_of(file, kind) === "video")
 			return `${url}?${big ? VIDEO_STAGE_Q : VIDEO_POSTER_Q}`
 		if (animates(kind)) return raw_url(url)
+		// **Cherish the bytes you have**: the derived rung refused, so ask the
+		// record's own (`no_picture`) — the one door the box answers for every
+		// record it holds, whatever its planner made of that version.
+		if (stages[file.id] === "raw") return raw_url(url)
 		// Nothing answered yet: `poster_q`'s key for a record we can't inspect is
 		// the one ask that resolves for every kind and is pre-warmed for each
 		// (`@utils/media`) — the tile's own today, one rung up once the box has
@@ -259,45 +301,54 @@
 					     the box is reserved already
 					     (`lib/sizes.js::reserve_style`), so a picture landing a frame
 					     later moves nothing. -->
-					<img
-						src={src_of(collage.top.file, true)}
-						alt=""
-						data-file={collage.top.file.id}
-						style={collage.top.reserve}
-						loading="lazy"
-						decoding="async"
-						on:load={landed(collage.top.file)}
-						on:error={no_picture}
-					/>
-					{#if collage.top.shape === "video"}<span class="play" />{/if}
-				</button>
-			{:else}
-				<div class="collage cols{collage.rest.length}">
-					<button class="tile top" aria-label={collage.top.file.name}>
+					<!-- **Keyed on the url it asks for** (`no_picture`): a picture
+					     whose `src` moves is a new element, so the load the old one
+					     abandoned cries on an element that is off the page. -->
+					{#key src_of(collage.top.file, true)}
 						<img
 							src={src_of(collage.top.file, true)}
 							alt=""
 							data-file={collage.top.file.id}
-							style={collage.top.width}
+							style={collage.top.reserve}
 							loading="lazy"
 							decoding="async"
 							on:load={landed(collage.top.file)}
 							on:error={no_picture}
 						/>
+					{/key}
+					{#if collage.top.shape === "video"}<span class="play" />{/if}
+				</button>
+			{:else}
+				<div class="collage cols{collage.rest.length}">
+					<button class="tile top" aria-label={collage.top.file.name}>
+						{#key src_of(collage.top.file, true)}
+							<img
+								src={src_of(collage.top.file, true)}
+								alt=""
+								data-file={collage.top.file.id}
+								style={collage.top.width}
+								loading="lazy"
+								decoding="async"
+								on:load={landed(collage.top.file)}
+								on:error={no_picture}
+							/>
+						{/key}
 						{#if collage.top.shape === "video"}<span class="play" />{/if}
 					</button>
 					{#each collage.rest as tile, i (tile.key)}
 						<button class="tile" aria-label={tile.file.name}>
-							<img
-								src={src_of(tile.file, false)}
-								alt=""
-								data-file={tile.file.id}
-								style={tile.width}
-								loading="lazy"
-								decoding="async"
-								on:load={landed(tile.file)}
-								on:error={no_picture}
-							/>
+							{#key src_of(tile.file, false)}
+								<img
+									src={src_of(tile.file, false)}
+									alt=""
+									data-file={tile.file.id}
+									style={tile.width}
+									loading="lazy"
+									decoding="async"
+									on:load={landed(tile.file)}
+									on:error={no_picture}
+								/>
+							{/key}
 							{#if tile.shape === "video"}<span class="play" />{/if}
 							{#if i === collage.rest.length - 1 && collage.more > 0}
 								<!-- What didn't fit is not a row: it is a number on the last

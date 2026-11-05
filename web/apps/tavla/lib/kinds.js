@@ -19,20 +19,29 @@
  * there.
  *
  * A record renders in many messages, so the answer is kept by id for the
- * session; a *refusal* is kept too — a box that is down, or a record since
- * deleted, is not re-asked per message, and the band falls back to the name
- * where it stands.
+ * session; **a refusal is kept only when it is the box's own word about the
+ * record** (a record since deleted, one it may not serve). *Nothing answered*
+ * — a phone with no address for the host, the core's own `503 Offline`, a
+ * `5xx` — is not a verdict and leaves the id re-askable on the no-box cadence
+ * (`common/utils/backoff.js`), so a blip costs a picture a beat, not the
+ * session (`final`).
  */
 import { writable } from "svelte/store"
 
+import { make_no_box } from "../../../common/utils/backoff.js"
 import { media_url, raw_url } from "./media.js"
 import { sides_of } from "./sizes.js"
 
 /** `HEAD` on the record's own bytes: its type, its length, its drawn shape, a
- *  pdf's pages. */
+ *  pdf's pages. A refusal carries the answer's `status` and `statusText`, which
+ *  is what tells "gone" from "nothing answered" ([`final`]). */
 export async function probe(id) {
 	const res = await fetch(raw_url(media_url(id)), { method: "HEAD" })
-	if (!res.ok) throw new Error(`${res.status}`)
+	if (!res.ok)
+		throw Object.assign(new Error(`${res.status}${res.statusText ? ` ${res.statusText}` : ""}`), {
+			status: res.status,
+			statusText: res.statusText,
+		})
 	const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase()
 	return {
 		type,
@@ -62,22 +71,78 @@ export function dims_of(known) {
 }
 
 /**
- * The cache. `head` is injected so the asks can be counted without a box
- * (`kinds.test.js`) — the one thing about this module worth holding to.
+ * **Is this refusal the box's own word about the record — answered, and
+ * final?** A `4xx` about the record is: it is gone (`404`, `410`), it is not
+ * ours to read (`403`), it is not a thing we can render (`415`, `422`).
+ *
+ * Everything else is **"nothing answered yet"**, and a blip is not a verdict:
+ * a transport failure (no `status` at all — DNS, a bridge that threw, the
+ * phone's *No address associated with hostname*), the core's own fabricated
+ * `503` (`@utils/network`'s `is_offline`/`core_offline`: status `503`,
+ * statusText `Offline` — two of its three facts, the third being a body a
+ * `HEAD` has not got to read), any `5xx`, and a `408`/`429` — a door saying
+ * "not now", never "no".
  */
-export function create_kinds(head = probe) {
-	/** `id → {type, size, pages}`, or `{failed: true}` for a record nobody answered for. */
+export function final(e) {
+	const status = Number(e?.status)
+	return (
+		Number.isFinite(status) &&
+		status >= 400 &&
+		status < 500 &&
+		status !== 408 &&
+		status !== 429
+	)
+}
+
+/**
+ * The cache. `head` is injected so the asks can be counted without a box
+ * (`kinds.test.js`) — the one thing about this module worth holding to — and
+ * so are the clock and its timer, so a cell can hold still the waits a
+ * `node --test` run must not sit through.
+ */
+export function create_kinds(
+	head = probe,
+	{ now = Date.now, later = (fn, ms) => setTimeout(fn, ms) } = {},
+) {
+	/** `id → {type, size, pages}`, or `{failed: true}` for a record the box
+	 *  itself said no to. */
 	const kinds$ = writable({})
-	/** Ids already on their way, so a burst of messages asks once. */
+	/** Ids already asked — or on the clock for the next ask — so a burst of
+	 *  messages asks once. */
 	const asked = new Set()
+
+	/** One no-box clock per record (`common/utils/backoff.js`): *this* record's
+	 *  consecutive misses, not its neighbours' — a message of eight pictures that
+	 *  met a dead wire retries all eight on the first wait, and each slows only
+	 *  for its own misses. */
+	const clocks = new Map()
+
+	function ask(id) {
+		head(id).then(
+			(known) => {
+				clocks.delete(id)
+				kinds$.update((all) => ({ ...all, [id]: known }))
+			},
+			(e) => {
+				if (final(e)) {
+					clocks.delete(id)
+					kinds$.update((all) => ({ ...all, [id]: { failed: true } }))
+					return
+				}
+				// Nothing answered: ask again on the cadence, 2 s → 5 → 15 → 30.
+				// An answer — or the box's own word — drops the clock, so a box that
+				// came back is not still serving the wait its absence earned.
+				const clock = clocks.get(id) ?? make_no_box(now)
+				clocks.set(id, clock)
+				later(() => ask(id), clock.refused())
+			},
+		)
+	}
 
 	function want(id) {
 		if (!id || asked.has(id)) return
 		asked.add(id)
-		head(id).then(
-			(known) => kinds$.update((all) => ({ ...all, [id]: known })),
-			() => kinds$.update((all) => ({ ...all, [id]: { failed: true } })),
-		)
+		ask(id)
 	}
 
 	return { kinds$, want }

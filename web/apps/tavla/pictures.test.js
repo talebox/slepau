@@ -23,6 +23,7 @@ import { get } from "svelte/store"
 import { readFileSync } from "node:fs"
 
 import { record_id } from "./lib/media.js"
+import { after_refusal } from "./lib/media_band.js"
 import { close_stage, open_stage, stage$, walk_stage } from "./lib/gallery.js"
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8")
@@ -35,6 +36,70 @@ const work = read("./Work.svelte")
 const assistant = read("./AssistantMessage.svelte")
 const user = read("./UserMessage.svelte")
 const action = read("./lib/open_pictures.js")
+
+/**
+ * **A picture the box demonstrably has is never a file-name chip.** The
+ * owner's report: three freshly-sent jpgs drew as `PXL_…jpg` cards while
+ * `HEAD /kurji/<id>?raw=true` answered `200 image/jpeg` for every one of them —
+ * so the uploads landed, the originals are readable, and only the *derived*
+ * rung the tile drew (`?type=image/webp&max=…`, built by the box's planner)
+ * was in the way. The tile must climb: its rung, then the record's own bytes
+ * (`?raw=true`), then — and only then — the name.
+ */
+test("a picture's rung refused is asked for as the record's own bytes before its name", () => {
+	// The rule, honestly: one ask, then one fallback, then the name.
+	assert.equal(after_refusal(undefined, { fallback: true }), "raw")
+	assert.equal(after_refusal("rung", { fallback: true }), "raw")
+	assert.equal(after_refusal("raw", { fallback: true }), "name")
+	assert.equal(after_refusal("name", { fallback: true }), "name", "one fallback per file, never a loop")
+	// A video's still and a gif's own bytes have no second ask: a clip's bytes
+	// are not a picture, and a gif's rung already *is* `?raw=true`.
+	assert.equal(after_refusal(undefined, { fallback: false }), "name")
+
+	// …and the band is wired to it: the raw step is in the one place a tile's
+	// `src` comes from, the verdict is kept per file, and a card is the last word.
+	assert.match(band, /if \(stages\[file\.id\] === "raw"\) return raw_url\(url\)/)
+	assert.match(band, /fallback: has_raw\(file\)/)
+	assert.match(
+		band,
+		/shape_of\(file, kind, sized\(file\)\) === "picture" && !animates\(kind\)/,
+		"only a picture has a second ask",
+	)
+	assert.match(band, /band\.tiles\.filter\(\(file\) => named\(file\)\)/, "the name's turn")
+})
+
+/**
+ * **A stale `error` is not a verdict.** The tile's `src` changes under the
+ * element — the kind door's answer moves it a rung up, and a page fill re-slices
+ * the window (`e2e/pixels/jank.mjs`) — so the load it was asked for is
+ * *cancelled*, and a cancelled load fires `error` on the element. Remembering
+ * that as "this picture is broken" is what turned a phone's
+ * `NS_BINDING_ABORTED` (0 B, and the same url answering `200` with 93 kB a
+ * moment later) into a name for the rest of the session.
+ */
+test("an abort from a re-slice is not a verdict about a picture that is fine", () => {
+	// The rule: an event about a url the tile no longer asks for moves nothing.
+	assert.equal(after_refusal("rung", { stale: true }), null)
+	assert.equal(after_refusal("rung", { stale: true, fallback: true }), null)
+	assert.equal(after_refusal(undefined, { stale: true, fallback: true }), null)
+
+	// …and the band asks the two questions that make an event stale before it
+	// believes it: is the element still on the page, and is it still asking what
+	// this tile would ask for now?
+	assert.match(band, /!el\.isConnected/)
+	assert.match(
+		band,
+		/!\[src_of\(file, true\), src_of\(file, false\)\]\.includes\(el\.getAttribute\("src"\)\)/,
+	)
+	// The first of the two is a real test only because a re-pointed picture is a
+	// *new* element: a tile keyed on the url it asks for leaves the abandoned
+	// load crying on an img that is off the page.
+	assert.equal(
+		(band.match(/\{#key src_of\(\w/g) ?? []).length,
+		3,
+		"every picture the band draws: the one, a collage's top, its tiles",
+	)
+})
 
 /**
  * **The record a picture names.** A picture is drawn with a *version* of the

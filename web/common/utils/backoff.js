@@ -10,7 +10,8 @@
  * it — because the box coming back is the event, not the poll.
  *
  * **The clock is the only thing here.** Which asks ride it, and what puts it
- * back on the fast cadence, is the island's (`store.js`'s `no_box`): a
+ * back on the fast cadence, is the island's — kurji's room (`store.js`'s
+ * `no_box`) and a chat's picture kinds (`apps/tavla/lib/kinds.js`): a
  * *person's* ask never waits, and the first thing that answers — a landed
  * pull, a view read, a resumed page, the wire coming back, a socket opening —
  * forgets every refusal.

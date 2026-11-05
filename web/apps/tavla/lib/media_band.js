@@ -46,6 +46,36 @@ export function shape_of_type(type) {
 	}
 }
 
+/** **Where a tile's picture asks have got to** (`MediaBand.svelte`): the
+ *  derived rung it drew, the record's own bytes (`?raw=true`), or the name. */
+export const ASK_RUNG = "rung"
+export const ASK_RAW = "raw"
+export const ASK_NAME = "name"
+
+/**
+ * **Where one refusal leaves a tile's picture** — or `null` for an event that
+ * is no refusal of *this* ask at all.
+ *
+ * `stale`: the element is off the page (a band torn down, a page fill that
+ * re-sliced the window) or still pointed at a url the tile has since replaced
+ * (the kind door's answer moving it a rung up). A cancelled load fires `error`
+ * on the element it was asked for, so an abort must not become a permanent
+ * verdict about a picture that is fine.
+ *
+ * `fallback`: is there a second ask behind this one? A picture's rung is a
+ * *version* of the record (`thumb_url`/`band_url`), and the record's own bytes
+ * are the one ask the box answers for any record it holds — so a picture
+ * climbs `rung → raw → name`, once each. A video's still and a gif's own bytes
+ * have no second ask (a clip's bytes are not a picture, and a gif's rung *is*
+ * raw), so they go straight to the name.
+ */
+export function after_refusal(stage, { stale = false, fallback = false } = {}) {
+	if (stale) return null
+	// `rung` — and an id nothing has refused yet (`undefined`) — is the first ask.
+	if (stage === ASK_RAW || stage === ASK_NAME) return ASK_NAME
+	return fallback ? ASK_RAW : ASK_NAME
+}
+
 /**
  * The old reading — `types.rs::is_image`'s table, mirrored. It answers only
  * where the box cannot: a file with no record, or a box that refused
@@ -74,8 +104,8 @@ export function shape_of_name(name = "") {
  * * the **name**, last and least (`shape_of_name`), and only where nothing
  *   can contradict it: a file with no `id` (nothing will ever answer —
  *   `lib/kinds.js::want` asks nothing for it) or a box that *answered* a
- *   refusal. `song.mp3` is a card to the name and an `<audio>` strip to the
- *   box, so a name is no shape for a record at all.
+ *   refusal about the record. `song.mp3` is a card to the name and an `<audio>`
+ *   strip to the box, so a name is no shape for a record at all.
  *
  * A **tile** is the one thing that cannot be guessed: its box is the picture's
  * own width and ratio, and a tile drawn before its shape is the 0 px box the
@@ -85,12 +115,14 @@ export function shape_of_name(name = "") {
  * So a file with an `id` whose box has not answered, and which this device has
  * not measured, is `null` **whatever its name says**: the row waits, drawing
  * nothing and asking for no bytes until the shape is in hand. A box that has
- * *answered* — with a refusal, say — is no longer a wait: the name's reading
- * is drawn where the box gave none (a box that is down is what `lib/sizes.js`
- * is the fallback for, and a fresh device has nothing to reserve with). The
- * cost of the wait is a file's bytes starting one `HEAD` round-trip later —
- * paid only where neither the box has answered nor this device remembers (a
- * first open, a fresh device).
+ * *answered* — with a refusal about the record, say — is no longer a wait: the
+ * name's reading is drawn where the box gave none. A box that cannot be
+ * *reached* answers nothing at all, and that is still a wait: the id is on the
+ * kind door's clock (`lib/kinds.js::final`) and comes back when the box does,
+ * so what a fresh device has to reserve from is only this device's memory
+ * (`lib/sizes.js`). The cost of the wait is a file's bytes starting one `HEAD`
+ * round-trip later — paid only where neither the box has answered nor this
+ * device remembers (a first open, a fresh device).
  */
 export function draw_of(file, known, sized = false) {
 	if (known && !known.failed) return shape_of_type(known.type)

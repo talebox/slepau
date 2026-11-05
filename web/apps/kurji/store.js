@@ -1,7 +1,7 @@
 import { SocketDB } from "../../common/stores/socket"
 import { make_socket, in_app, on_resume, on_wire_back } from "../../common/stores/bridge"
 import { fetchE, is_offline } from "@utils/network"
-import { make_no_box } from "./backoff"
+import { make_no_box } from "../../common/utils/backoff.js"
 import { writable, get, derived } from "svelte/store"
 import notifications from "../../common/stores/notifications"
 import { batch_upload } from "../../common/utils/utils"

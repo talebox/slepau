@@ -224,7 +224,8 @@ app notifications for the rare things that strictly need words. Canonical wordin
 
 A page that reads the box is not a person asking — a poll is a courtesy, and
 being told "there is no box" is not a reason to ask again at the online
-cadence. Kurji's room is the shape of it (`web/apps/kurji/backoff.js`): after
+cadence. The clock is one module (`web/common/utils/backoff.js`), read by kurji's
+room and by a chat's picture kinds alike: after
 each consecutive "nothing answered" the wait grows **2 s → 5 s → 15 s → 30 s**,
 and the fourth wait is every one after it, so the box coming back at a minute
 is still noticed without four requests and one `snapshot "503 …"` a round in

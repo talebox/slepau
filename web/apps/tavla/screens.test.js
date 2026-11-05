@@ -13,7 +13,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { chat_entry, landing_screen, room_on_screen, SCREEN, screen_in, SETTINGS, settings_entry } from "./lib/screens.js"
+import { chat_entry, landing_screen, PANEL, panel_entry, panel_in, room_on_screen, SCREEN, screen_in, SETTINGS, settings_entry } from "./lib/screens.js"
 
 const island = (name) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8")
 
@@ -24,6 +24,10 @@ const settings = island("ChatSettings.svelte")
 const row = island("ConvRow.svelte")
 const env = island("lib/env.js")
 const room = island("store/room.js")
+const panels = island("store/panels.js")
+const composer = island("Composer.svelte")
+const attach = island("Attach.svelte")
+const modal = readFileSync(new URL("../../common/comps/Modal.svelte", import.meta.url), "utf8")
 const sheet = island("index.scss")
 
 test("an entry is ours, inside whatever the shell already holds", () => {
@@ -220,6 +224,64 @@ test("the chat's settings screen is a screen, not a panel, on a phone", () => {
 	// The head's way out is the phone's back mark, the desk's ✕ — the same
 	// grammar as the chat's own header.
 	assert.match(settings, /\{\$phone \? "←" : "✕"\}/)
+})
+
+test("a picker is a panel on its own entry: back closes it and leaves the chat", () => {
+	// **The reported bug** (owner, 2026-11-10, the release app on Android): the
+	// media picker took the screen as a modal dialog, the back gesture popped the
+	// *chat's* entry, the list came up and the chat stood down under it — and the
+	// picker stayed up, painting over the list with every touch dead. One layer at
+	// a time: `MainActivity.kt` walks the webview's history on Back, so the
+	// gesture is a pop; `App.svelte::on_window_pop` read the entry as a screen;
+	// `index.scss` stood the chat down; and the dialog, still open, kept its
+	// `:modal` hold on a document nothing could reach.
+	//
+	// So a picker's open state is a store the pop reads, and the entry it pushes
+	// is the chat's own with the panel's name beside it: one back, one pop, one
+	// close, and the chat still where it was.
+	assert.equal(PANEL, "tavla_panel")
+	assert.deepEqual(
+		panel_entry(chat_entry({}), "media"),
+		{ tavla_screen: "chat", tavla_panel: "media" },
+		"the panel's entry is the chat's, with a name beside its screen"
+	)
+	assert.equal(screen_in(panel_entry(chat_entry({}), "media")), "chat", "the chat is still under it")
+	// The pop that closes the picker lands on the chat's entry: no panel, and the
+	// screen the picker was opened over.
+	assert.equal(panel_in(chat_entry({})), null, "a pop onto the chat closes the picker")
+	assert.equal(screen_in(chat_entry({})), "chat", "and leaves the chat on screen")
+	assert.equal(panel_in(panel_entry(chat_entry({}), "emoji")), "emoji", "the emoji door is a panel too")
+	for (const state of [null, {}, { overlay: true }, { tavla_panel: "" }])
+		assert.equal(panel_in(state), null, `not ours: ${JSON.stringify(state)}`)
+	// One store, written by the two doors and read by the App's one pop reader.
+	assert.match(panels, /export const panel\$ = writable\(null\)/)
+	assert.match(panels, /history\.pushState\(panel_entry\(history\.state, name\), "", location\.href\)/)
+	assert.match(panels, /if \(get\(phone\) && panel_in\(history\.state\)\) \{/, "popped by the way out")
+	assert.match(panels, /history\.back\(\)/, "the way out takes the browser's own road")
+	assert.match(
+		app,
+		/function on_window_pop\(e\) \{\n\t\t\/[\s\S]{0,1200}?pop_panel\(e\.state\)\n\t\tif \(!\$phone\) return/,
+		"the panel is read off the entry, before the screens and on every device"
+	)
+	assert.match(app, /<svelte:window[^>]*on:popstate=\{on_window_pop\}/)
+	// Both doors draw from it — no local flag a pop cannot reach.
+	assert.match(composer, /\{#if \$panel\$ === "media"\}[\s\S]{0,900}<MediaPicker/)
+	assert.match(composer, /on_click=\{\(\) => open_panel\("media"\)\}/)
+	assert.ok(!/picker_open/.test(composer), "the media picker's local flag is gone")
+	assert.match(attach, /\{#if \$panel\$ === "emoji"\}[\s\S]{0,400}<Emojis/)
+	assert.ok(!/let open = false/.test(attach), "the emoji door's local flag is gone")
+})
+
+test("…and an overlay that is up anyway takes its own touch", () => {
+	// **The dead layer itself** (`Modal.svelte`). The top layer escapes an
+	// ancestor's `visibility: hidden`, so a dialog stays on screen over a
+	// stood-down chat — but `pointer-events` is *inherited*, so the chat's `none`
+	// followed the dialog in and the only surface on screen answered nothing,
+	// while `:modal` held the rest of the document inert. Measured on a
+	// `list-front` page: the dialog's computed `pointer-events` was `none` and a
+	// real tap inside it reached nothing. A dialog is the surface on top, so it
+	// is the surface that takes the touch.
+	assert.match(modal, /\.modal \{\n\t\tposition: fixed;\n[\s\S]{0,1400}?pointer-events: auto;/)
 })
 
 test("the phone's chats stack up from the floor, and the doors keep theirs", () => {

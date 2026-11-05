@@ -145,7 +145,18 @@ const fake_document = () => {
 	return document
 }
 
+/** **The surface is the store's now** (`store/panels.js`), not the component's —
+ *  which is the bug these cells were joined by: the phone's back gesture is a
+ *  `popstate`, and a flag inside the door was a picker nothing outside could
+ *  close. A store outlives a mount, so a mount this lane retires closes it, the
+ *  way the surface closes with the door it belongs to — and the store reads the
+ *  phone's own predicate at import (`lib/env.js`, whose `touch` asks `window`
+ *  once at load), so this lane, having no browser, gets that lane's one fact:
+ *  a desk, which no cell here is about. */
+globalThis.window = { matchMedia: () => ({ matches: false }) }
+
 const { default: Attach } = await import("./Attach.svelte?dom")
+const { close_panel } = await import("./store/panels.js")
 
 /** Mount the real slot over that document at a row width, and hand back what
  *  a hand reads. The width is a prop (the composer's `bind:clientWidth` on the
@@ -194,6 +205,7 @@ test("a narrow clip has no emoji mark, and its long-press opens the surface", as
 
 	// A plain tap is the clip's ordinary door.
 	m.component.$destroy()
+	close_panel()
 	await Promise.resolve()
 	const m2 = mount(375, { on_click: () => tapped.push(1) })
 	const clip2 = m2.by_class("attach")
@@ -218,6 +230,7 @@ test("a wide row shows the emoji mark, and it opens the surface by itself", asyn
 
 	// A hold on the clip is not the wide door: the mark is.
 	m.component.$destroy()
+	close_panel()
 	await Promise.resolve()
 	const m2 = mount(1024)
 	await m2.hold(m2.by_class("attach"))

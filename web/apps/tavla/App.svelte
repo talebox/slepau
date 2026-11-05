@@ -5,7 +5,7 @@
 		conversations, attach, in_room, me$, load_people, room,
 		assistant_name, marks,
 		retry, delete_message, drop_owed, send_again, settings_open,
-		edges, held, open_window, shown_room,
+		edges, held, open_window, shown_room, pop_panel,
 	} from "./store.js"
 	import { dropzone } from "./lib/drop.js"
 	import { phone } from "./lib/env.js"
@@ -479,6 +479,13 @@
 	 *  browser's history at all (the bar names the room,
 	 *  `store/views.js::keep_room`), so this answers a desk nothing. */
 	function on_window_pop(e) {
+		// **A panel is read off the entry, on every device and before the
+		// screens.** A picker is drawn from the store this writes
+		// (`store/panels.js`), so whatever pop arrives, the overlay is up exactly
+		// while the entry under it says so — a dialog can never be left painting
+		// over a screen that stood down beneath it, which is what the phone's
+		// back gesture used to do to the media picker.
+		pop_panel(e.state)
 		if (!$phone) return
 		const at = screen_in(e.state)
 		settings_open.set(at === "settings")

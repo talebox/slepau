@@ -537,7 +537,11 @@ column beside the chat, with the line at its head. On a phone a tap on a row
 **enters** the chat (the chat takes the screen, no panel over it) and the
 header's back mark returns to the list — the browser's own back lands there
 too, since a phone's screens are history entries; a desk's drawer is not
-the history at all. **A room you are in is edited on its own screen**: the chat
+the history at all. **A picker is an entry of its own**, one over the chat it
+was opened from: the attach surface and the emoji door close on the back
+gesture and land on that chat — never on the list with the picker still up over
+it, which is what a local `picker_open` cost (`lib/screens.js::panel_entry`,
+`store/panels.js`). **A room you are in is edited on its own screen**: the chat
 header's `⋯` menu holds `Settings` (first, ahead of the transcript's acts), and
 that screen (`ChatSettings.svelte`, the third of `lib/screens.js`'s screens)
 holds who is in the room (the membership `PATCH`), the box's place among them,

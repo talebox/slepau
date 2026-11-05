@@ -11,6 +11,8 @@
  *     read watermark, the room's held set (`armed$`) and the way between chats;
  *   - `store/effort.js` — the header's level and what a first POST asks;
  *   - `store/tray.js` — the composer's files;
+ *   - `store/panels.js` — the picker standing over the chat, and the one
+ *     history entry the phone's back closes it by;
  *   - `store/turns.js` — the send, the offline queue and the message acts;
  *   - `store/errors.js` — the toast, one sentence per conversation.
  *
@@ -99,5 +101,12 @@ export {
 	send_again,
 	stop,
 } from "./store/turns.js"
+
+export {
+	close_panel,
+	open_panel,
+	panel$,
+	pop_panel,
+} from "./store/panels.js"
 
 export { error } from "./store/errors.js"

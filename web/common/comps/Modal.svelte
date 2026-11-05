@@ -150,6 +150,18 @@
 	   means instead of what the browser guessed. */
 	.modal {
 		position: fixed;
+		/* **A dialog takes its own touch.** `pointer-events` is inherited, and a
+		   dialog in the top layer is painting over a page that may have stood
+		   itself down — `main.tavla.list-front` is `visibility: hidden;
+		   pointer-events: none` on the chat (`index.scss`). The top layer escapes
+		   the *visibility* (the picker stays on screen over the list) but it does
+		   not escape an inherited property, so a picker left over a stood-down
+		   chat painted with every tap inside it going nowhere, over a document
+		   `:modal` had already made inert: a screen that answered nothing at all
+		   (the owner's report, 2026-11-10). The dialog is the surface on top, so
+		   it is the surface that takes the touch; nothing under it can be reached
+		   either way. */
+		pointer-events: auto;
 		left: 50%;
 		top: 50%;
 		right: auto;

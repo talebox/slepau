@@ -20,11 +20,18 @@
 	 * in as a prop — never a `<svelte:window>` hook (the app has exactly one of
 	 * those, and it is the App's own, `acts.test.js`) — so this stays a
 	 * prop-driven component a cell can mount.
+	 *
+	 * **Which surface is up is the store's, never this door's**
+	 * (`store/panels.js`): the phone's back gesture is a `popstate` on the
+	 * window, so a picker a door can open on its own is a picker the back
+	 * gesture walks out from under instead of closing (the owner's report,
+	 * 2026-11-10 — the media picker, and this one behind it).
 	 */
 	import Emojis from "@comps/Emojis.svelte"
 
 	import { emoji_door } from "./lib/emoji.js"
 	import { long_press } from "./lib/press.js"
+	import { close_panel, open_panel, panel$ } from "./store/panels.js"
 
 	/** The clip's ordinary verb — the composer opens its attach surface. */
 	export let on_click = () => {}
@@ -34,12 +41,10 @@
 	 *  words have left. `0` until the row has been measured is the narrow one. */
 	export let width = 0
 
-	/** The emoji surface is up (`@comps/Emojis.svelte`). */
-	let open = false
 	$: own_button = emoji_door(width) === "button"
 
 	function pick(emoji) {
-		open = false
+		close_panel()
 		on_emoji(emoji)
 	}
 </script>
@@ -48,7 +53,7 @@
 	class="attach"
 	title="Attach files"
 	aria-label="Attach files"
-	use:long_press={{ on_click, on_press: own_button ? undefined : () => (open = true) }}
+	use:long_press={{ on_click, on_press: own_button ? undefined : () => open_panel("emoji") }}
 >
 	<!-- The clip that means Attach, drawn: the plane's own kin, in the 24-box
 	     the house draws every mark in. The path is the wire in its own frame —
@@ -63,7 +68,7 @@
 </button>
 {#if own_button}
 	<!-- Room for it: the fifth mark stands beside the clip on a wide row. -->
-	<button class="emoji-btn" title="Emoji" aria-label="Emoji" on:click={() => (open = true)}>
+	<button class="emoji-btn" title="Emoji" aria-label="Emoji" on:click={() => open_panel("emoji")}>
 		<svg class="emoji-mark" viewBox="0 0 24 24" aria-hidden="true">
 			<circle cx="12" cy="12" r="9" />
 			<circle cx="9" cy="10" r="1.1" fill="currentColor" stroke="none" />
@@ -72,8 +77,9 @@
 		</svg>
 	</button>
 {/if}
-{#if open}
+{#if $panel$ === "emoji"}
 	<!-- **The one shared surface**, phone-`full` on its own (`Emojis.svelte`).
-	     A pick is the composer's to place; this closes behind it. -->
-	<Emojis on_emoji_selected={pick} on_close={() => (open = false)} />
+	     A pick is the composer's to place; this closes behind it — and back
+	     closes it too, because the store is what draws it (`store/panels.js`). -->
+	<Emojis on_emoji_selected={pick} on_close={close_panel} />
 {/if}

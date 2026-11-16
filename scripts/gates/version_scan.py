@@ -14,7 +14,7 @@ A release published from one bump alone is a release no installed phone can
 reach: the head says 0.9.0, the shell still says 0.8.2, so every device is told
 forever that 0.9.0 is out and is buzzed about it once a week. Two homes, one
 release number. This refuses a tree where they differ, and names both files and
-both numbers. Prints `version OK (0.8.3)` and exits 0 when they agree. Run from
+both numbers. Prints `version OK (0.8.5)` and exits 0 when they agree. Run from
 the repo root:
 
 	python3 scripts/gates/version_scan.py .

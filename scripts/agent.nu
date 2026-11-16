@@ -379,7 +379,7 @@ export def "agent atlas check" [] {
 # shell's own version and the APK's versionCode) — and a release published
 # from a root-only bump is one no installed phone can ever reach. Refuses a
 # tree where the two differ, naming both files and both numbers. Prints
-# `Cargo.toml and app/Cargo.toml both say 0.8.4`.
+# `Cargo.toml and app/Cargo.toml both say 0.8.5`.
 #
 # The mark lane (`scripts/gates/marks_draw.py`): a person with no photo wears
 # one of four glyphs, and it is drawn twice — the web's SVG

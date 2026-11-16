@@ -252,7 +252,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "auth"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "argon2",
  "axum 0.8.9",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "chunk"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
@@ -911,7 +911,7 @@ checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
 name = "client"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "base64 0.23.1",
  "blake3",
@@ -974,7 +974,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "axum 0.8.9",
  "base64 0.23.1",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "dacru"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "blake3",
  "clap",
@@ -3116,7 +3116,7 @@ dependencies = [
 
 [[package]]
 name = "lanli"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "base64 0.23.1",
@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "lasna"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
@@ -3616,7 +3616,7 @@ checksum = "38bf9645c8b145698bb0b18a4637dcacbc421ea49bef2317e4fd8065a387cf21"
 
 [[package]]
 name = "notci"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "regex",
  "serde",
@@ -4126,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "pool"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "argon2",
  "blake3",
@@ -4234,7 +4234,7 @@ dependencies = [
 
 [[package]]
 name = "progra"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
@@ -4876,7 +4876,7 @@ dependencies = [
 
 [[package]]
 name = "samn"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
@@ -5339,7 +5339,7 @@ checksum = "b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f"
 
 [[package]]
 name = "smuni"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "blake3",
  "lazy_static",
@@ -5647,7 +5647,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "talebox"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
@@ -5690,7 +5690,7 @@ dependencies = [
 
 [[package]]
 name = "tavla"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
@@ -5730,7 +5730,7 @@ dependencies = [
 
 [[package]]
 name = "tcima"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "axum 0.8.9",
  "clap",
@@ -6606,7 +6606,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vreji"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
@@ -7130,7 +7130,7 @@ dependencies = [
 
 [[package]]
 name = "zarci"
-version = "0.8.3"
+version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",

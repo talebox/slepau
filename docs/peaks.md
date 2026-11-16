@@ -1,6 +1,6 @@
 # the waveform, as numbers — kurji hands out the peaks, the UI draws them
 
-> **Status: server half built 2026-10; the count is the recording's own since
+> **Status: server half built 2026-10, swept 2026-11-01; the count is the recording's own since
 > 2026-11.** A recording's face used to be a **baked PNG**: ffmpeg's
 > `showwavespic`, rendered once per width asked, the colour in the bytes. So a
 > gallery of sounds decoded every track again for every cell size, nothing

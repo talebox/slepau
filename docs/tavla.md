@@ -630,7 +630,7 @@ can hit.
 
 **That promise needs the transcript to be the tail, not a page.** A page read for
 the window rides the conversation's own resource, and the socket hands every
-answer for a resource to its subscription (`common/stores/socket.ts`), so a page
+answer for a resource to its subscription (`web/common/stores/socket.ts`), so a page
 arrives on the subscription's door too. It is weighed into the device's copy —
 where a window draws from — and **never becomes the transcript**: an answer is
 the conversation only when it holds the tail (`has_after: false`,

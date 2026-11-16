@@ -18,6 +18,8 @@ import {
 	PER_TOOTH,
 	CURVES,
 	HIT_FLOOR,
+	HEAR_R,
+	HEAR_Y,
 	SOUND_INK,
 	SWELL,
 	bend_at,
@@ -25,6 +27,8 @@ import {
 	bent_rack,
 	follow,
 	frame_clock,
+	hear_bead,
+	heard_bell,
 	ink_hue,
 	ink_of,
 	normalized,
@@ -77,9 +81,12 @@ test("the resting rack is the rack every door already had", () => {
 	assert.equal(bent_rack(span, null), rack_h(DED, 1, 0, 0, span));
 	assert.equal(bent_rack(span, null), rack_h(DED, 1, 0, 0, span, null));
 	assert.equal(rack_h(DED, 1, 0, 0, span), rack_h(DED, 1, 0, 0, span));
-	// …and a bend that is zero everywhere is still that rack
+	// …and a bend that is zero everywhere is still that rack — with the bell's own
+	// knob at zero (a flat *window* under the shipped numbers carries the hear
+	// point's swell and nothing else: `heard_bell`)
 	const flat = new Array(50).fill(0);
-	assert.equal(bent_rack(span, normalized(flat), K(), 1), rack_h(DED, 1, 0, 0, span));
+	assert.equal(bent_rack(span, normalized(flat), K({ bell: 0 }), 1), rack_h(DED, 1, 0, 0, span));
+	assert.notEqual(bent_rack(span, normalized(flat), K(), 1), rack_h(DED, 1, 0, 0, span));
 });
 
 test("a bend moves every point by bend(s): same teeth, same places, same height", () => {
@@ -135,22 +142,119 @@ test("a tooth is the same slice of the record on a phone and on a wide screen", 
 test("the bend is zero at rest, never negative, and never deeper than `amp`", () => {
 	const span = 300;
 	const silent = new Array(60).fill(0);
-	assert.equal(bend_at(span / 2, span, silent, K(), 1), 0, "silence is flat");
+	// silence is flat — the bell's own place aside, and exactly flat with the bell's
+	// knob at zero (`heard_bell` stands at `lead`, a fifth of the way in)
+	assert.ok(bend_at(span / 2, span, silent, K(), 1) < 1e-9, "silence is flat");
+	assert.equal(bend_at(span / 2, span, silent, K({ bell: 0 }), 1), 0, "…and exactly so without it");
 	// a loud record, every knob as shipped: a dip, never a rise (the root may not
-	// come up out of the frame — that is the box the page hangs from)
+	// come up out of the frame — that is the box the page hangs from), and the
+	// deepest point is the record's own depth **plus** the hear point's bell
 	const loud = new Array(60).fill(1);
 	for (let s = -40; s <= span + 40; s += 3) {
 		const dy = bend_at(s, span, loud, K(), 1);
 		assert.ok(dy >= 0, `${dy} at s=${s} rose above the edge`);
-		assert.ok(dy <= SWELL.amp + 1e-12, `${dy} at s=${s} is deeper than the knob`);
+		assert.ok(dy <= SWELL.amp + SWELL.bell + 1e-12, `${dy} at s=${s} is deeper than the knobs`);
 	}
 	// the meter's own depth, and a knob turned the wrong way, can only flatten it
 	assert.equal(bend_at(span / 2, span, loud, K(), 0), 0, "a settled meter is flat");
-	assert.equal(bend_at(span / 2, span, loud, K({ amp: -1 }), 1), 0, "amp is a depth, not a sign");
+	assert.equal(bend_at(span / 2, span, loud, K({ amp: -1, bell: 0 }), 1), 0, "amp is a depth, not a sign");
 	// …and outside the edge it is flat, so the overscan rack (drawn past both ends
 	// so the travel loop never shows an edge) does not bend where nothing is shown
 	assert.equal(bend_at(-5, span, loud, K(), 1), 0);
 	assert.equal(bend_at(span + 5, span, loud, K(), 1), 0);
+});
+
+test("the bead stands where the sound is heard: a half disc on the rail", () => {
+	// Owner, 2026-11-02: "a semicircle, radius 4px at that edge, white on dark
+	// theme and dark on white theme". The bend says *how loud* at every tooth and
+	// cannot say *where*: a quiet passage and a loud one are the same ear.
+	const span = 300;
+	const d = hear_bead(span, SWELL.lead);
+	const x = SWELL.lead * span;
+	const r = Math.round(HEAR_R * 1000) / 1000;
+	// one move, one arc, one close — a half disc and nothing else
+	assert.match(d, /^M[\d.-]+ [\d.-]+A[\d.-]+ [\d.-]+ 0 0 0 [\d.-]+ [\d.-]+Z$/);
+	assert.equal(d, `M${Math.round((x - r) * 1000) / 1000} ${Math.round(HEAR_Y * 1000) / 1000}A${r} ${r} 0 0 0 ${Math.round((x + r) * 1000) / 1000} ${Math.round(HEAR_Y * 1000) / 1000}Z`);
+	assert.ok(d.includes(" 0 0 0 "), "sweep 0 is down: the dome hangs from the edge, not above it");
+	// **the size is module units, and they land at 4px** at the settled pitch
+	// (`KNOBS.pitch` 15) — the same number the owner looked at, on the rack's own
+	// scale, so a different pitch is a different edge and not a different bead
+	assert.ok(Math.abs((HEAR_R * 15) / P - 4) < 0.1, `${(HEAR_R * 15) / P}px is not 4px`);
+	// the flat side is the rack's **root line** — the screen's top edge, module
+	// y 0 — with the dome hanging down over the teeth's roots (`sweep 0` is down
+	// in this y-down drawing; measured on the lane as viewport y 0..4)
+	assert.equal(HEAR_Y, 0, "the root line of `rack_h(DED, 1, …)`, i.e. the screen's top edge");
+	assert.ok(HEAR_Y + HEAR_R <= DED + ADD, "the dome stays inside the hairline");
+	// it follows `lead` (one place by construction) and it is nothing without span
+	assert.equal(hear_bead(span, 0.3).slice(1).split("A")[0], `${Math.round((0.3 * span - r) * 1000) / 1000} ${Math.round(HEAR_Y * 1000) / 1000}`);
+	assert.equal(hear_bead(0, SWELL.lead), "");
+	assert.equal(hear_bead(span, SWELL.lead, 0), "");
+	// a narrower span puts the bead proportionally in, never at a pixel's place
+	assert.notEqual(hear_bead(span, SWELL.lead), hear_bead(span / 2, SWELL.lead));
+});
+
+test("the bead is the theme's own ink, and it is not part of the bend", () => {
+	const src = readFileSync(new URL("../comps/Serration.svelte", import.meta.url), "utf8");
+	// white on dark, dark on paper: the palette's strongest ink already flips
+	// (`water.css` --text-bright: 0.13 on paper, 0.98 on the dark doors)
+	assert.match(src, /\.hear \{\s*fill: var\(--text-bright\)/, "the bead wears the theme's ink");
+	assert.match(src, /class="hear" class:on=\{ear\}/, "and only while the record is playing");
+	// **the gate is the player's, not the bend's** (`live`): the bend flattens over
+	// `settle` (2s), the ear leaves at once (owner, 2026-11-02)
+	assert.match(src, /\$: ear = source === "sound" \? !!\$sound\.playing && !!\$sound\.src : live/);
+	// …and it slides up out of the edge rather than fading in mid-air, with no delay —
+	// **and is gone**: the drawing's overflow is the host svg's, and the room's stage
+	// is not the window's edge (owner: *not enough… i still see it when hidden*)
+	assert.match(src, /transform: translateY\(calc\(var\(--hear-r[^)]*\) \* -2\.4px\)\)/);
+	assert.match(src, /\.hear\.on \{\s*transform: translateY\(0\)/);
+	assert.match(src, /opacity: 0;|visibility: hidden;/, "the off state is invisible, not merely moved");
+	assert.match(src, /\.hear\.on \{[^}]*visibility: visible/);
+	assert.match(src, /transition:\s*transform 1s/);
+	// **a slide, never a fade** (owner, 2026-11-02: *don't make it fade, just
+	// make it slide in/out*): no opacity in either state of the bead
+	const bead_css = src.slice(src.indexOf(".hear {"), src.indexOf("@media", src.indexOf(".hear {")));
+	assert.doesNotMatch(bead_css, /opacity:/, "the bead does not fade");
+	// **outside** the travelling group: the teeth slide under the ear (the bead's
+	// place is the window's, not the teeth's)
+	const travel = src.indexOf('class="serration"');
+	const bead = src.indexOf('class="hear"');
+	assert.ok(travel > -1 && bead > travel, "the bead is drawn after the rack");
+	assert.ok(src.indexOf("</g>", bead) > bead, "…as a group of its own");
+	const group = src.slice(travel, src.indexOf("</g>", travel));
+	assert.doesNotMatch(group, /hear_bead|class="hear"/, "and not inside the sliding one");
+});
+
+test("the bell swells where the sound is heard, and it is measured in teeth", () => {
+	// Owner, 2026-11-02: the mark is **both** — "a small bell curve height increase
+	// to the point where the sound is heard" *and* the semicircle bead. This is the
+	// depth half: the bend already says *how loud* at every tooth, and the bell says
+	// **where**; the bead (`hear_bead`) is the same place in ink.
+	assert.equal(heard_bell(SWELL.lead, 90), SWELL.bell, "the peak is the head's place");
+	assert.ok(SWELL.bell > 0 && SWELL.bell <= 1, "a fraction of the band, and the band is the ceiling");
+	// steep (owner: *it has to be steeper*), symmetric, and nothing far from the head
+	const sigma = SWELL.bell_teeth / 89;
+	assert.ok(heard_bell(SWELL.lead + sigma, 90) < SWELL.bell * 0.7, "it falls away from the peak");
+	assert.ok(heard_bell(SWELL.lead + sigma, 90) > SWELL.bell * 0.5, "…a sigma is a shoulder, not an edge");
+	assert.equal(heard_bell(SWELL.lead - sigma, 90), heard_bell(SWELL.lead + sigma, 90), "symmetric");
+	assert.ok(heard_bell(SWELL.lead + 6 * sigma, 90) < 1e-6, "and gone a few widths out");
+	// **the width is the teeth's**: the same offset in teeth is the same height on a
+	// phone's edge and on a desk's
+	const narrow = heard_bell(SWELL.lead + SWELL.bell_teeth / 29, 30);
+	const wide = heard_bell(SWELL.lead + SWELL.bell_teeth / 89, 90);
+	assert.ok(Math.abs(narrow - wide) < 1e-12, "the same record gives the same bell at any width");
+	assert.equal(heard_bell(SWELL.lead, 90, K({ bell: 0 })), 0, "the knob at zero is no marker");
+
+	// in the bend it is depth on top of the record's — held by the meter and the
+	// taper, and not scaled by the level: a quiet passage is heard at the head too
+	const span = 300;
+	const silent = new Array(60).fill(0);
+	const head = SWELL.lead * span;
+	assert.ok(bend_at(head, span, silent, K(), 1) > 0, "the head stands over a quiet passage");
+	assert.ok(bend_at(span / 2, span, silent, K(), 1) < 1e-9, "…and nowhere else does it");
+	assert.equal(bend_at(head, span, silent, K(), 0), 0, "a settled meter takes it with it");
+	assert.equal(bend_at(0, span, silent, K(), 1), 0, "the taper still owns the ends");
+	// **and the bead is the same place**: one `lead`, two marks
+	assert.equal(hear_bead(span).slice(1).split(" ")[0], String(Math.round((head - HEAR_R) * 1000) / 1000));
 });
 
 test("the taper returns exactly zero at both ends — the corner gear keeps its mesh", () => {
@@ -370,17 +474,18 @@ test("the window's own peak is the gain, so the edge shows *where* it moved", ()
 });
 
 test("the field is drawn at the teeth's resolution, never the screen's", () => {
-	// A stop every two teeth: the gradient interpolates between them, so a hit is
-	// a flush and not a band, and the same record gives the same field at any
-	// width. The bounds are the frame's — a desk edge's 93 teeth ask for 47 and
-	// get 32, still a stop every three teeth.
-	assert.equal(stops_for(93), 32, "bounded above: a frame is style writes too");
-	assert.equal(stops_for(26), 13);
-	assert.equal(stops_for(47), 24, "a stop every two teeth");
-	assert.equal(stops_for(1000), 32);
+	// A stop per tooth (owner, 2026-11-02: 2× the stops it drew before, which was
+	// one per two teeth): the gradient interpolates between them, so a hit is the
+	// curve's own point and not a band, and the same record gives the same field
+	// at any width. The bounds are the frame's — a desk edge's 93 teeth ask for 93
+	// and get 64.
+	assert.equal(stops_for(93), 64, "bounded above: a frame is style writes too");
+	assert.equal(stops_for(26), 26, "a stop per tooth");
+	assert.equal(stops_for(47), 47, "a stop per tooth, at a phone's count too");
+	assert.equal(stops_for(1000), 64);
 	assert.equal(stops_for(0), 4, "and bounded below, so a wash cannot happen");
-	// a stop speaks for the two teeth it sits between, so a one-tooth hit cannot
-	// fall between two stops and vanish
+	// a stop speaks for the tooth it sits on, so a one-tooth hit cannot fall
+	// between two stops and vanish
 	const field = new Array(40).fill(0);
 	field[21] = 0.2;
 	const stops = tint_stops(field, 7);
@@ -428,7 +533,7 @@ test("the room's knobs are the shipped ones: the paste-back cannot drop them", (
 	// object its readout prints (the paste-back's shape), the slider that turns it,
 	// and the "Shipped:" note a person reads to know what lands.
 	const room = readFileSync(new URL("../../apps/play/Gears.svelte", import.meta.url), "utf8");
-	for (const name of ["hue", "turn"]) {
+	for (const name of ["hue", "turn", "bell", "bell_teeth"]) {
 		assert.match(room, new RegExp(`\\b${name}: \\+s\\.${name},`), `${name} is not pasted back`);
 		assert.match(room, new RegExp(`bind:value=\\{s\\.${name}\\}`), `${name} has no slider`);
 		assert.match(room, new RegExp(`<code>${name}</code>`), `${name} is not in the readout`);

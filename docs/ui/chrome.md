@@ -182,6 +182,15 @@ ear is** and a seek drops it where you went. It only ever dips *down*, and it
 tapers to exactly nothing at both ends, so the gear parked in a corner still
 meshes the rack it always meshed: no gear code knows the edge bends.
 
+**And a bead stands where the sound is heard** (`hear_bead`): the depth says *how
+loud*, and a half disc says *here* — flat side on the rack's own pitch line, dome
+over the teeth, at the play head's own place (`lead`), size stated in module
+units (`HEAR_R`, ~4px at the settled pitch). It is the **palette's strongest ink**
+(`--text-bright`: near-white on the dark doors, near-black on paper), so it reads
+on every theme without a second token, and it is drawn **outside** the travelling
+group — the teeth slide under the ear, the ear does not slide. Not a control:
+nothing about where the record is is pressed on the edge; a seek is the player's.
+
 It is one `requestAnimationFrame` **while there is something to read**, stopping
 when the bend has settled flat — a sound nobody has measured (no peaks yet) is
 the resting hairline and *no loop at all*. Under `prefers-reduced-motion` there

@@ -116,6 +116,19 @@ export const SWELL = {
 	 *  in — degrees. A rotation and not a colour, because a fixed ink hue is a
 	 *  neighbour of some door's own hue ([`ink_of`]) */
 	turn: 120,
+	/** **how deep the bend swells at the point the sound is heard**, as a fraction
+	 *  of the band — the bell standing where the play head is (`heard_bell`), on top
+	 *  of the record's own depth, so the edge says *here* and not only *how loud*.
+	 *  The whole band deep (owner, 2026-11-02: *make it bell: 1*). It is the depth
+	 *  half of the mark; the bead (`hear_bead`) is the same place said in ink. */
+	bell: 1,
+	/** …and how wide that bell is, **in teeth** (one sigma) — the same grain rule
+	 *  as `smooth_teeth`: one tooth of a phone's edge and one of a desk's are the
+	 *  same shape, and neither is a fraction of the screen. **One tooth**, i.e.
+	 *  steep (owner, 2026-11-02: *it has to be steeper*) — the swell is ~4 teeth
+	 *  across at its foot, so the head reads as a point of the record and not a
+	 *  second passage. */
+	bell_teeth: 1,
 	/** the fraction of each end the bend tapers to nothing over, so the gear
 	 *  parked in a corner keeps its exact mesh (the resting rack, exactly) */
 	taper: 0.05,
@@ -363,17 +376,18 @@ export function tint_field(levels, per_tooth, K = SWELL) {
  * **How many stops the ink's field is drawn with** — the resolution of the hue
  * along the edge, in stops per tooth of the record rather than pixels.
  *
- * **One stop per two teeth**, so the field is drawn at (nearly) the grain the
- * record was measured at: a strike is a point of the curve a couple of stops
- * wide, which is what the eye can see, and not the quarter of the edge a coarser
- * brush smeared it over. The count is the teeth's (never the screen's) for the
- * same reason `smooth_teeth` is — the same record gives the same field on a
- * phone and on a desk. The bounds are the frame's: below four it is a wash,
- * above 32 a frame is more style writes than it is a picture (a desk edge's 93
- * teeth ask for 46 and get 32, still a stop every three teeth).
+ * **One stop per tooth** (owner, 2026-11-02: *increase the quality of the hue,
+ * say 2× what's there* — it was one stop per two teeth): the field is drawn at
+ * exactly the grain the record was measured at, so a strike is a point of the
+ * curve a stop wide instead of a couple, and the wash between two strikes is
+ * the curve's own shape rather than a straight line drawn across it. The count
+ * is the teeth's (never the screen's) for the same reason `smooth_teeth` is —
+ * the same record gives the same field on a phone and on a desk. The bounds are
+ * the frame's: below four it is a wash, above 64 a frame is more style writes
+ * than it is a picture (a desk edge's 93 teeth ask for 93 and get 64).
  */
 export const stops_for = (teeth) =>
-	Math.max(4, Math.min(32, Math.round((Number(teeth) || 0) / 2) || 4));
+	Math.max(4, Math.min(64, Math.round(Number(teeth) || 0) || 4));
 
 /**
  * **The field, as the stops a gradient can hold** — `count` values, each the
@@ -386,8 +400,8 @@ export const stops_for = (teeth) =>
  * neighbours' by two, so one tooth's strike inked a fifth of the edge and a hard
  * enough window inked all of it: a uniform tint, not a travelling wash. A stop
  * may now speak only for the teeth it is the nearest stop to, which is exactly
- * the span it stands for. At the shipped resolution (a stop every two teeth) a
- * one-tooth flare inks one stop, or two where it falls on a boundary — a couple
+ * the span it stands for. At the shipped resolution (a stop per tooth,
+ * `stops_for`) a one-tooth flare inks one stop, or two where it falls on a boundary — a couple
  * of teeth, a few percent of the edge — and every other stop is exactly the
  * tone. A flare keeps its full height instead of being averaged into its
  * neighbours, and the whole thing stays at the teeth's resolution, whatever the
@@ -499,6 +513,30 @@ export function taper_at(u, taper = SWELL.taper) {
 }
 
 /**
+ * **The bell at the point the sound is heard** — a Gaussian in *edge* fractions,
+ * centred on the play head's own place (`lead`, the same number the window leans
+ * from) and answered as a fraction of the band, like the bend itself.
+ *
+ * The bend says how loud the record is at every tooth; this says **where** the
+ * edge is standing in it — one swell travelling along the root as the record
+ * plays. A curve and not a spike because a point of a 9px hairline reads as a
+ * glitch. It is not scaled by the level (a quiet passage is heard at the same
+ * place as a loud one), and `bell: 0` is the record alone.
+ *
+ * The other half of the mark is the bead on the edge (`hear_bead`): the same
+ * place, said in ink instead of depth. Both stand at `lead` by construction.
+ */
+export function heard_bell(u, teeth, K = SWELL) {
+	const amp = Math.max(0, Number(K.bell) || 0);
+	if (!(amp > 0)) return 0;
+	const n = Math.max(2, Math.round(Number(teeth) || 0));
+	const lead = Math.max(0, Math.min(1, Number(K.lead) || 0));
+	const sigma = Math.max(0.01, Number(K.bell_teeth) || 0) / (n - 1);
+	const d = (Number(u) || 0) - lead;
+	return amp * Math.exp(-0.5 * (d / sigma) ** 2);
+}
+
+/**
  * **The bend at a point of the edge**, as a fraction of the band's height
  * (`BAND * this` is module units). `s` is the tooth's own x, so a point's depth
  * is a function of where it is, not of which tooth it belongs to — which is what
@@ -522,12 +560,52 @@ export function bend_at(s, span, levels, K = SWELL, lvl = 1) {
 	const level = a + (b - a) * (i - j);
 	const amp = Math.max(0, Number(K.amp) || 0);
 	const g = Math.max(0, Math.min(1, Number(lvl) || 0));
-	return amp * taper_at(u, K.taper) * shaped(level, K.curve) * g;
+	const taper = taper_at(u, K.taper);
+	// The record's own depth, and the bell standing at the hear point on top of it
+	// — both held by the meter (`g`, so nothing survives the sound's end) and both
+	// tapered, so the corner gear's mesh is untouched.
+	return taper * g * (amp * shaped(level, K.curve) + heard_bell(u, n, K));
 }
 
 /** …and as `rack_path` takes it: `(s) => dy`, module units, positive down. */
 export const bend_of = (span, levels, K = SWELL, lvl = 1) => (s) =>
 	bend_at(s, span, levels, K, lvl) * BAND;
+
+/**
+ * **The bead where the sound is heard** — the listener's own place on the edge
+ * (owner, 2026-11-02: *a semicircle, radius 4px at that edge, white on dark and
+ * dark on white*). The bend says *how loud* at every tooth; this says **here**,
+ * and nothing in the record's own shape can: a quiet passage and a loud one are
+ * told apart by the bend, and never by *where the ear is*.
+ *
+ * A half disc whose flat side is the **top edge of the screen** — the rack's own
+ * root line, `rail.x − dir·DED`, which `rack_h(DED, 1, …)` puts at `y = 0` —
+ * with its dome hanging down into the page, over the teeth's roots. Measured on
+ * the lane: flat side at viewport y 0, dome to y 4. A bead hanging from the
+ * edge, not a shape floating in the rack (owner, 2026-11-02: *it's not at the
+ * edge*; the arc's sweep must be 0, which is *down* in this y-down drawing —
+ * sweep 1 puts the half disc above the viewport, where nothing shows).
+ * `HEAR_R` is stated in **module units**, like every length in this drawing, and
+ * lands at ~4px at the settled 15px pitch, so the bead is 4px on the screen the
+ * owner looked at and scales with the rack like everything else. `lead` is the
+ * same number the window leans from, so the bead and the picture's own head are
+ * one place by construction.
+ */
+export const HEAR_R = 0.84;
+/** The line the bead hangs from: the chrome's rack root (`root = rail.x - dir·DED`
+ *  at `rail.x = DED` and `dir = 1`), which is the screen's own top edge. */
+export const HEAR_Y = 0;
+export function hear_bead(span, lead = SWELL.lead, r = HEAR_R) {
+	const w = Number(span) || 0;
+	const rr = Math.max(0, Number(r) || 0);
+	if (!(w > 0) || !(rr > 0)) return "";
+	const u = Math.max(0, Math.min(1, Number(lead) || 0));
+	const x = u * w;
+	const fx = (v) => Math.round(v * 1000) / 1000;
+	// the arc sweeps *down* (positive y in this drawing, sweep 0 — see the doc:
+	// sweep 1 would put the half disc above the viewport, where nothing shows)
+	return `M${fx(x - rr)} ${fx(HEAR_Y)}A${fx(rr)} ${fx(rr)} 0 0 0 ${fx(x + rr)} ${fx(HEAR_Y)}Z`;
+}
 
 /**
  * The serration's whole path for this frame — `rack_h` with the bend baked into

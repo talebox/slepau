@@ -151,6 +151,8 @@
 		rate: +s.rate,
 		hue: +s.hue,
 		turn: +s.turn,
+		bell: +s.bell,
+		bell_teeth: +s.bell_teeth,
 		taper: +s.taper,
 		curve: s.curve,
 		attack: +s.attack,
@@ -170,6 +172,8 @@
 	/** …and what `smooth_teeth` comes to in seconds of this window, which is the
 	 *  number a person cannot see and the reason the width is stated in teeth */
 	$: s_smooth_s = ((+s.per_tooth || 0) * +s.smooth_teeth).toFixed(2);
+	/** the bell's width in seconds of this window — the number the teeth-rule hides */
+	$: s_bell_s = ((+s.per_tooth || 0) * +s.bell_teeth).toFixed(2);
 	/** the window those teeth ask for — the number the knob used to *be* */
 	$: s_window_s = window_for(s_teeth, { per_tooth: +s.per_tooth }).toFixed(1);
 
@@ -644,8 +648,23 @@
 			<input type="range" min="0" max="0.5" step="0.01" bind:value={s.lead} />
 			<small>the head sits {Math.round(+s.lead * 100)}% in</small>
 		</label>
-		<label title="the smoothing width in *teeth* — the same lumps at every width">
-			Smooth <code>{s.smooth_teeth} teeth</code>
+		<label
+			title="how deep the bell standing at the hear point is, as a fraction of the band — the depth half of the mark (the bead is the ink half)"
+		>
+			Bell <code>{s.bell}</code>
+			<input type="range" min="0" max="1" step="0.05" bind:value={s.bell} />
+			<small
+				>{+s.bell > 0
+					? `a swell ${(+s.bell * 100).toFixed(0)}% of the band, at the head`
+					: "no swell: the record alone"}</small
+			>
+		</label>
+		<label title="the bell's width, in *teeth* (one sigma) — the same swell on every width">
+			Bell width <code>{s.bell_teeth} teeth</code>
+			<input type="range" min="0.5" max="8" step="0.5" bind:value={s.bell_teeth} />
+			<small>{s_bell_s}s of this window</small>
+		</label>
+		<label title="the smoothing width in *teeth* — the same lumps at every width">			Smooth <code>{s.smooth_teeth} teeth</code>
 			<input type="range" min="0" max="30" step="1" bind:value={s.smooth_teeth} />
 			<small>{s_smooth_s}s of this window</small>
 		</label>
@@ -691,7 +710,8 @@
 	<p class="note">
 		<b>Shipped:</b> every number the readout prints — <code>per_tooth</code>,
 		<code>lead</code>, <code>amp</code>, <code>smooth_teeth</code>, <code>rate</code>,
-		<code>hue</code>, <code>turn</code>, <code>taper</code>, <code>curve</code>,
+		<code>hue</code>, <code>turn</code>, <code>bell</code>, <code>bell_teeth</code>,
+		<code>taper</code>, <code>curve</code>,
 		<code>attack</code>, <code>release</code>, <code>settle</code>. <b>Not
 		shipped:</b> the width, the level source, the tone, the door hue and the
 		reduced-motion switch — this page's own. Under <i>reduced motion</i> the bend

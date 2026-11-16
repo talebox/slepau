@@ -16,6 +16,15 @@
 	 * bend has to be the *same* bend in the room where its numbers are turned and
 	 * in the lane where they ship.
 	 *
+	 * **The bend is the record; the mark is the ear.** The edge's depth at every
+	 * tooth is the window's level (`bend_at`), and *where the sound is heard* is
+	 * said twice — a small **bell** swells the bend at the play head's own place
+	 * (`heard_bell`, `bell`/`bell_teeth`, steep and a band deep: owner, 2026-11-02
+	 * *it has to be steeper* / *make it bell: 1*), and a half-disc **bead** stands
+	 * on the edge at that same place (`hear_bead`, `--text-bright`: white on a dark
+	 * door, dark on paper). The record says *how loud*, the bell says *here* in
+	 * depth and the bead says *here* in ink; both stand at `lead` by construction.
+	 *
 	 * **The rack is this component's.** It owns the strip — `rack_h` at `span`
 	 * module units, the pitch, tooth width and phase the gear meshes — because a
 	 * path that changes every frame cannot be a prop. Flat, it is byte for byte
@@ -33,7 +42,8 @@
 	 * rotation is a distant colour on every door.
 	 *
 	 * One path has one stroke colour, so the field is painted as a **gradient
-	 * along the edge**: a stop every two teeth, each mixed toward the ink by its
+	 * along the edge**: a stop per tooth (owner, 2026-11-02: 2× the resolution it
+	 * drew with before, `stops_for`), each mixed toward the ink by its
 	 * own derivative. A frame writes the `d` *and* the stops that moved — and
 	 * nothing at all on a plateau, where every stop already says the tone. At
 	 * rest every stop **is** the tone and the path wears the plain `var(--tone)`
@@ -63,6 +73,8 @@
 		bent_rack,
 		follow,
 		frame_clock,
+		hear_bead,
+		HEAR_R,
 		ink_of,
 		normalized,
 		peak_of,
@@ -150,6 +162,20 @@
 	let washed = false;
 
 	$: K = { ...SWELL, ...(knobs || {}) };
+	/** **The listener's bead** (`hear_bead`): the half disc hanging from the top
+	 *  edge at the play head's own place. It is drawn **outside** the travelling
+	 *  group — the teeth slide under it and the bead stays where the window leans
+	 *  from — and it is a shape, never a control: nothing about where the ear is
+	 *  is pressed here (a seek is the record's own, in the player). */
+	$: bead = hear_bead(span, K.lead);
+	/** **Is the record playing** — the bead's own gate, and **not** the bend's
+	 *  (`live`): the bend keeps its last picture and flattens over `settle` (2s),
+	 *  which is the *shape's* tail, while the ear leaves at once (owner,
+	 *  2026-11-02: *slides up immediately when the song stops*). A store that is
+	 *  paused is an ear that is not there. The room's own sources (`envelope`,
+	 *  `peaks`) have no player, so there the stage is the record and `live` is the
+	 *  answer. */
+	$: ear = source === "sound" ? !!$sound.playing && !!$sound.src : live;
 	/** the resting rack: the straight one, and the `d` every door has always had */
 	$: rest = span > 0 ? bent_rack(span, null) : "";
 
@@ -264,7 +290,7 @@
 	};
 
 	/** **The ink, as the brush's stops.** Each stop takes the tone *turned*
-	 *  (`ink_of`) by the hardest change between the two teeth it sits between
+	 *  (`ink_of`) by the hardest change at the tooth it sits on
 	 *  (`tint_stops`), faded in with the bend it belongs to (`lvl / 0.2`: once the
 	 *  edge is a fifth deep the ink is at its own magnitude, and below that — on
 	 *  the way in, and while a stopped sound settles flat — it leans with it), and
@@ -428,6 +454,14 @@
 	<path class="strip" d={rest} bind:this={strip} />
 </g>
 
+<!-- The bead where the sound is heard (`hear_bead`), one element and no frames:
+     its `d` is a function of the span and `lead` alone. It stands outside the
+     travelling group (`.serration`'s `--slide`), because the picture slides
+     under the ear and the ear does not slide. -->
+<g class="hear" class:on={ear} style={`--hear-r:${HEAR_R}`}>
+	<path d={bead} />
+</g>
+
 <style>
 	/* The serration carries safety: warn/bad are the household's alarm colours,
 	   and ok is themed to the app's own hue — so the colour along the top edge is
@@ -454,6 +488,45 @@
 	@media (prefers-reduced-motion: reduce) {
 		.serration {
 			will-change: auto;
+		}
+	}
+	/* **The bead** (owner, 2026-11-02: *a semicircle, radius 4px at that edge,
+	   white on dark theme and dark on white theme*). `--text-bright` is exactly
+	   that pair — the palette's own strongest ink flips with the theme (near-black
+	   on paper, near-white on the dark doors), so the bead reads as a bead on
+	   every door without a second token or a scheme test. Filled, not stroked:
+	   it is a place, not a length, and the rack's 0.25 hairline is the line's
+	   weight, not this one's. */
+	.hear {
+		fill: var(--text-bright);
+		pointer-events: none;
+		/* **No fade: the bead slides** (owner, 2026-11-02: *don't make it fade, just
+		   make it slide in/out*). Up out of the edge on its own track when the song
+		   stops, down into the edge when it plays — one second each way, because a
+		   slide shot over in a couple of frames reads as a jump and not as leaving.
+
+		   **And it is *gone* once it has arrived up there**: a drawing's overflow is
+		   the host svg's business, and the room's stage is not the window's edge
+		   (owner: *not enough… i still see it when hidden*). `visibility` flips the
+		   instant the slide ends — a delayed switch, never a fade. */
+		transform: translateY(calc(var(--hear-r, 0.84) * -2.4px));
+		visibility: hidden;
+		transition:
+			transform 1s cubic-bezier(0.2, 0.7, 0.3, 1),
+			visibility 0s linear 1s;
+	}
+	.hear.on {
+		transform: translateY(0);
+		/* in at once, then the slide (no delay on the way in: the bead is already
+		   where it *was*, and a late appearance would read as a second bead) */
+		visibility: visible;
+		transition:
+			transform 1s cubic-bezier(0.2, 0.7, 0.3, 1),
+			visibility 0s;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.hear {
+			transition: none;
 		}
 	}
 </style>

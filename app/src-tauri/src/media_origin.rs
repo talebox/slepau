@@ -659,7 +659,9 @@ mod tests {
 			.get("range")
 			.and_then(|value| value.to_str().ok())
 			.map(str::to_owned);
-		seen.lock().unwrap().push(range.clone().unwrap_or_default());
+		seen.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.push(range.clone().unwrap_or_default());
 		let mut answer = Response::builder()
 			.header(header::CONTENT_TYPE, "audio/mpeg")
 			.header(header::ACCEPT_RANGES, "bytes")
@@ -773,7 +775,10 @@ mod tests {
 		// the window is what a player reads, so it must be exactly what was cut
 		assert_eq!(body, b"cdef");
 		// And the request that left here carried the page's range, untouched
-		assert_eq!(seen.lock().unwrap().as_slice(), ["bytes=2-5"]);
+		assert_eq!(
+			seen.lock().unwrap_or_else(|poison| poison.into_inner()).as_slice(),
+			["bytes=2-5"]
+		);
 	}
 
 	/// A file under the old window is a whole `200` — and one whose bytes all
@@ -826,7 +831,7 @@ mod tests {
 			assert_eq!(status, 404, "{path} should be nothing");
 		}
 		// Nothing was even dialed on the node's behalf
-		assert!(seen.lock().unwrap().is_empty());
+		assert!(seen.lock().unwrap_or_else(|poison| poison.into_inner()).is_empty());
 		// …and with the secret on it, the very same path is the node's — twice
 		// over, because a page may glue the node path straight onto a base that
 		// already ends in a slash

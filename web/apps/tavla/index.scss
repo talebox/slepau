@@ -1694,6 +1694,52 @@ textarea:focus {
 // to be 4.5rem, four-across on a 390 px phone, which is a stamp, not something
 // a finger moves. A *message's* files are not these tiles — they are
 // `MediaBand`'s band, above.
+//
+// **The row's edges** (`lib/attach.js::more_sides`, `FileChips.svelte`'s
+// `sides`): a shadow on whichever side still has tiles past the pane. It is
+// drawn on the wrapper and pinned there — inside the scroller it would scroll
+// away with the very tiles it is announcing — and it is ink going to nothing,
+// never a block of colour, because the composer's ground is a translucent veil
+// over the room's wall (`footer`'s `--room-veil`): a solid gradient would paint
+// a slab across both.
+.tray {
+	position: relative;
+
+	&::before,
+	&::after {
+		content: "";
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 1.6rem;
+		pointer-events: none;
+		opacity: 0;
+		transition: opacity 0.16s ease-out;
+	}
+
+	&::before {
+		left: 0;
+		background: linear-gradient(to right, rgb(0 0 0 / 0.5), rgb(0 0 0 / 0));
+	}
+
+	&::after {
+		right: 0;
+		background: linear-gradient(to left, rgb(0 0 0 / 0.5), rgb(0 0 0 / 0));
+	}
+
+	&.more-left::before,
+	&.more-right::after {
+		opacity: 1;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		&::before,
+		&::after {
+			transition: none;
+		}
+	}
+}
+
 .files {
 	display: flex;
 	// **One row, always** (owner, 2026-11-02, with 21 attachments on a phone:
@@ -1976,13 +2022,17 @@ textarea:focus {
 		color: #fff;
 		cursor: pointer;
 
-		// the ear: the tile's own top-left radius, carried by the ink
+		// the ear: the tile's own top-left radius, carried by the ink — and **the
+		// mark sits in the middle of the ear**, not in its point (owner, 2026-11-02:
+		// *this X is like unaligned in the corner*): the ear is a petal 1.7rem
+		// across, so a glyph thrown at its (0,0) with a couple of px of padding
+		// hangs off the tile's rounded corner and reads as a second, smaller angle.
 		> span {
 			display: grid;
-			place-items: start;
+			place-items: center;
 			width: 1.7rem;
 			height: 1.7rem;
-			padding: 0.24rem 0 0 0.26rem;
+			padding: 0;
 			border-radius: 0.6rem 0 0.6rem 0;
 			background: rgb(0 0 0 / 0.5);
 			font-size: 0.72rem;

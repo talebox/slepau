@@ -374,6 +374,28 @@ export const fling_next = (vx) => {
 	return Math.abs(next) < TRAY_FLING_MIN ? 0 : next
 }
 
+/**
+ * **Where a one-row strip is hiding something** — the two booleans an edge shadow
+ * needs. `left` when the row has been carried off its start, `right` when its
+ * content runs past the pane: the tray is a strip that scrolls sideways
+ * (`index.scss`'s `.files`), and one row of tiles that stops at the pane's edge
+ * looks finished (owner, 2026-11-02: *make it clear that there's more
+ * attachments by drawing a shadow on either the left and/or right side*).
+ *
+ * All three numbers are the scroller's own (`scrollLeft`, `clientWidth`,
+ * `scrollWidth`), and a `slack` of one px is deliberate: a sub-pixel `scrollLeft`
+ * at the start is not a hidden tile, and a shadow that appears on a rounding
+ * error is a shadow that lies. Total — a row that has not been measured (no
+ * width, no content) hides nothing.
+ */
+export function more_sides({ scroll = 0, width = 0, span = 0 } = {}, slack = 1) {
+	const at = Number(scroll) || 0
+	const pane = Number(width) || 0
+	const all = Number(span) || 0
+	if (!(pane > 0) || !(all > 0)) return { left: false, right: false }
+	return { left: at > slack, right: at + pane < all - slack }
+}
+
 /** **The breath of room a revealed tile keeps from the row's edge**, in CSS px:
  *  a tile brought flush against the edge reads as cut off. */
 export const TRAY_PEEK = 12

@@ -5,7 +5,7 @@ import { get } from "svelte/store"
 import { compile } from "svelte/compiler"
 
 import { create_tray, chip_label, left_behind, sendable, CHAT_BUDGET, give_back, pasted, pasted_file, record_chip, tray_face, doc_face, move_to, drop_slot, tray_motion, tray_walk, TRAY_GRAB, TRAY_HIT,
-	autoscroll_dx, fling_of, fling_next, reveal_scroll,
+	autoscroll_dx, fling_of, fling_next, reveal_scroll, more_sides,
 	TRAY_EDGE, TRAY_SCROLL, TRAY_HOLD, TRAY_FLING_MAX, TRAY_FLING_MIN, TRAY_FLING_DECAY, TRAY_PEEK } from "./lib/attach.js"
 import { draft_of, read as read_draft } from "./lib/draft.js"
 import { GUARD, read_clipboard } from "../../common/clipboard.js"
@@ -942,7 +942,8 @@ test("both wearers still mount the one tray", () => {
  *  message band's, so a cell reads the tray and never the whole island. */
 const tray_css = () => {
 	const css = readFileSync(new URL("./index.scss", import.meta.url), "utf8")
-	return css.slice(css.indexOf("\n.files {"), css.indexOf("\n// ── **A message's band**"))
+	// from the strip's own shadow wrapper through every rule the tray owns
+	return css.slice(css.indexOf("\n.tray {"), css.indexOf("\n// ── **A message's band**"))
 }
 
 test("a control's box is hand-sized, and the disc inside it is only a drawing", () => {
@@ -987,6 +988,43 @@ test("a control's box is hand-sized, and the disc inside it is only a drawing", 
 	assert.doesNotMatch(tray, /\n\t\.go \{/, "the play disc's block is gone")
 	assert.doesNotMatch(tray, /\n\t\.play \{/, "the video's play mark is gone")
 })
+
+test("a strip that hides tiles says so at its edge", () => {
+	// Owner, 2026-11-02: *make it clear that there's more attachments by drawing
+	// a shadow on either the left and/or right side*. The rule is the scroller's
+	// own three numbers and nothing else — no tile count, no guessing.
+	assert.deepEqual(more_sides({ scroll: 0, width: 300, span: 900 }), { left: false, right: true });
+	assert.deepEqual(more_sides({ scroll: 400, width: 300, span: 900 }), { left: true, right: true });
+	// the end of the row: the far shadow goes, the near one stays
+	assert.deepEqual(more_sides({ scroll: 600, width: 300, span: 900 }), { left: true, right: false });
+	// a row that fits hides nothing, and neither does one nobody has measured
+	assert.deepEqual(more_sides({ scroll: 0, width: 900, span: 900 }), { left: false, right: false });
+	assert.deepEqual(more_sides({ scroll: 0, width: 0, span: 900 }), { left: false, right: false });
+	assert.deepEqual(more_sides(), { left: false, right: false });
+	// **one px of slack**: a sub-pixel scrollLeft is not a hidden tile, and a
+	// shadow that appears on a rounding error is a shadow that lies
+	assert.equal(more_sides({ scroll: 0.5, width: 300, span: 900 }).left, false);
+	assert.equal(more_sides({ scroll: 2, width: 300, span: 900 }).left, true);
+	assert.equal(more_sides({ scroll: 600, width: 300, span: 900.5 }).right, false);
+
+	// …and the app answers to it: the component reads the row on a scroll, after a
+	// draw and on a resize; the sheet pins two shadows over the strip
+	const src = readFileSync(new URL("./FileChips.svelte", import.meta.url), "utf8");
+	const import_line = src.slice(src.indexOf('from "./lib/attach.js"') - 900, src.indexOf('from "./lib/attach.js"'));
+	assert.match(import_line, /more_sides/, "one owner");
+	assert.match(src, /scroll: row\.scrollLeft,[\s\S]{0,80}width: row\.clientWidth,[\s\S]{0,80}span: row\.scrollWidth,/, "the scroller's own three numbers");
+	assert.match(src, /on:scroll=\{read_sides\}/, "a scroll re-reads the row");
+	assert.match(src, /new ResizeObserver\(read_sides\)/, "and so does the pane changing");
+	assert.match(src, /class:more-left=\{sides\.left\} class:more-right=\{sides\.right\}/, "the sheet is told which sides");
+
+	const tray = tray_css();
+	assert.match(tray, /\n\.tray \{\s*\n\tposition: relative;/, "the shadows are pinned to a wrapper");
+	assert.match(tray, /&::before,\s*\n\t&::after \{[^}]*position: absolute;/, "two of them, out of the flow");
+	assert.match(tray, /&::before \{\s*\n\t\tleft: 0;\s*\n\t\tbackground: linear-gradient\(to right,/, "ink to nothing on the left");
+	assert.match(tray, /&::after \{\s*\n\t\tright: 0;\s*\n\t\tbackground: linear-gradient\(to left,/, "and its mirror on the right");
+	assert.match(tray, /&\.more-left::before,\s*\n\t&\.more-right::after \{\s*\n\t\topacity: 1;/, "each one only while it is true");
+	assert.match(tray, /pointer-events: none;/, "the shadow takes no press");
+});
 
 test("a press is a tap until the hand has moved, and the drag's own click is not a tap", () => {
 	// **The grab threshold** (`TRAY_GRAB`): a tile is a door, so the re-order must

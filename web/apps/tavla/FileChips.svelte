@@ -181,6 +181,7 @@
 		drop_slot,
 		fling_next,
 		fling_of,
+		more_sides,
 		move_to,
 		record_of,
 		reveal_scroll,
@@ -306,6 +307,40 @@
 	/** **The strip itself** — the row that scrolls, and so the ground every
 	 *  measurement in here is taken on (`boxes`, the edge's own band, a reveal). */
 	let row = null
+
+	// ── the row's own edges ─────────────────────────────────────────────
+	/** **Which side is hiding tiles** (`lib/attach.js::more_sides`) — read off the
+	 *  scroller's own three numbers, and the only thing the sheet's edge shadows
+	 *  answer to. A strip of tiles that stops at the pane's edge looks finished;
+	 *  a shadow at the edge is what says *there is more this way* (owner,
+	 *  2026-11-02). Re-read on a scroll, on a resize, and whenever the list itself
+	 *  changes — a tile landing in the row changes what the row hides. */
+	let sides = { left: false, right: false }
+	let row_seen = null
+	const read_sides = () => {
+		if (!row) return
+		const next = more_sides({
+			scroll: row.scrollLeft,
+			width: row.clientWidth,
+			span: row.scrollWidth,
+		})
+		if (next.left !== sides.left || next.right !== sides.right) sides = next
+	}
+	$: if (row && files) {
+		// after the list has been drawn, never before: `scrollWidth` is the tiles'
+		void files.length
+		tick().then(read_sides)
+	}
+	// …and the pane itself can change under a row that has not scrolled (a turn,
+	// a keyboard, a wider window): the same reading, from the element's own box
+	$: if (row) observe_row(row)
+	function observe_row(el) {
+		if (row_seen === el || typeof ResizeObserver === "undefined") return
+		row_seen?.disconnect?.()
+		row_seen = new ResizeObserver(read_sides)
+		row_seen.observe(el)
+	}
+	onDestroy(() => row_seen?.disconnect?.())
 	/** What a pointer is doing before it becomes a drag: which tile, where the
 	 *  hand took it, how far the digit has carried its sweep, and (on a finger)
 	 *  the hold's own timer. */
@@ -595,7 +630,12 @@
 </script>
 
 {#if files?.length}
-	<div class="files" class:editable style="--tray-hit:{TRAY_HIT}px" bind:this={row}>
+	<!-- **The row's edges** (`lib/attach.js::more_sides`): a shadow on whichever
+	     side still has tiles past the pane, drawn by the sheet as two pinned
+	     overlays (`index.scss`'s `.tray`). A strip that ends flush with the pane
+	     reads as complete, which is the one thing it is not while there is more. -->
+	<div class="tray" class:more-left={sides.left} class:more-right={sides.right}>
+	<div class="files" class:editable style="--tray-hit:{TRAY_HIT}px" bind:this={row} on:scroll={read_sides}>
 		{#each files as file, i (of(file))}
 			{@const id = id_of(file)}
 			{@const face = id ? tray_face(file) : "doc"}
@@ -705,5 +745,6 @@
 			</div>
 		{/each}
 		{#if ghost_at === (files?.length ?? 0)}<span class="ghost" aria-hidden="true" />{/if}
+	</div>
 	</div>
 {/if}

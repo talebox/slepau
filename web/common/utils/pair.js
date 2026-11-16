@@ -1,32 +1,27 @@
 /**
- * **The one thing a keeper hands a device**: a link and a blob carrying both
- * the family's root public key and where to dial a box.
+ * **The one thing a keeper hands a device**: a link carrying both the
+ * family's root public key and where to dial a box.
  *
- * The shape is fixed by the app's own reader (a sibling wave teaches it), and
- * there is no second shape:
+ * The shape is fixed by the app's own reader, and there is no second shape
+ * (owner, 2026-11-02: *one thing to scan, one string to copy*):
  *
- *   link  https://<box>/pair?r=<64-hex-root>&a=<address>   (repeat `a`)
- *   blob  {"root": "<64 hex>", "at": ["…"]}
+ *   https://<box>/pair?r=<64-hex-root>&a=<address>   (repeat `a`)
  *
  * Nothing else travels — not the invite secret, not a tier, not a household.
  * A device needs the key *and* an address; on a box that lives at home only,
  * that address is its LAN one, which is why the record's `at` is the source
- * and the hostname the page is served on is not.
+ * and the hostname the page is served on is not. The box answers the same
+ * link (`slepau/talebox/src/pair.rs` prints it for pasting), the app's first
+ * screen takes it, and so does `dacru login --family` — one string, every
+ * door.
  *
  * `a` values are percent-encoded as any query value is; a reader using
  * `URLSearchParams` gets them back verbatim.
  */
 import { host_of } from "./reach.js";
 
-/** `{"root": "<64 hex>", "at": ["…"]}` — the pasteable half. */
-export const pair_blob = (root, at = []) =>
-	JSON.stringify({
-		root: root ?? "",
-		at: (at ?? []).map((a) => String(a ?? "").trim()).filter(Boolean),
-	});
-
 /**
- * The link half. Its authority is the box's own address (the first the record
+ * The link. Its authority is the box's own address (the first the record
  * lists), falling back to where the keeper's page is served from; the scheme
  * is `https` per the contract the app parses.
  */

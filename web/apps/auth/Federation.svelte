@@ -19,7 +19,7 @@
 	import { is_offline } from "@utils/network";
 	import Offline from "@comps/Offline.svelte";
 	import { share_origin } from "@utils/origin";
-	import { pair_blob, pair_link } from "@utils/pair";
+	import { pair_link } from "@utils/pair";
 	import { qr_svg } from "@utils/qr";
 	import { actions, refusal } from "./store";
 	import NodeInvites from "./NodeInvites.svelte";
@@ -87,26 +87,28 @@
 	$: households = doc?.federated ? by_household(all_nodes) : [];
 
 	/**
-	 * **The keeper's one thing to hand a device**: the family's root public key
-	 * and this box's own addresses, as a link a phone's stock camera can open
-	 * (the box answers `/pair` — `slepau/talebox/src/pair.rs`) and as a blob
-	 * the app's scanner reads. It lives here, on the super's family page, and
-	 * not on a member's Home: pairing is the keeper's job, and a QR every
-	 * member meets every time they open the app is clutter, not a door.
+	 * **The keeper's one thing to hand a device**: one string carrying the
+	 * family's root public key *and* every address a box of it answers on —
+	 * the link a phone's stock camera can open (the box answers `/pair`,
+	 * `slepau/talebox/src/pair.rs`, and prints the same string to paste), the
+	 * string the app's first screen takes, the one `dacru login --family`
+	 * takes. **One square to scan, one string to copy** — a second spelling
+	 * would be a second thing to explain, and the link already carries both
+	 * halves (owner, 2026-11-02).
 	 *
-	 * `pair.js` is the one producer of both strings — the same bytes the strip
-	 * used to draw — and its cell (`web/common/utils/pair_qr.test.js`) pins
-	 * that each square carries exactly that payload.
+	 * It lives here, on the super's family page, and not on a member's Home:
+	 * pairing is the keeper's job, and a QR every member meets every time they
+	 * open the app is clutter, not a door.
+	 *
+	 * `pair.js` is the one producer of that string, and its cell
+	 * (`web/common/utils/pair_qr.test.js`) pins that the square carries exactly
+	 * that payload.
 	 */
 	$: my_addrs = (all_nodes.find((n) => n.is_me)?.addrs ?? []).filter(Boolean);
 	$: pair = doc?.root
-		? {
-				link: pair_link(doc.root, my_addrs, share_origin()),
-				blob: pair_blob(doc.root, my_addrs),
-			}
+		? { link: pair_link(doc.root, my_addrs, share_origin()) }
 		: undefined;
 	$: link_qr = pair ? qr_svg(pair.link) : "";
-	$: blob_qr = pair ? qr_svg(pair.blob) : "";
 
 	/** Which copy button just answered, and whether it answered yes. */
 	let copied = "";
@@ -281,48 +283,28 @@
 		<details class="slice">
 			<summary>
 				<b>Pair a device</b>
-				<span class="hint">root key · link · blob</span>
+				<span class="hint">one link</span>
 			</summary>
 			{#if pair}
 				<div class="pair">
 					<p class="hint">
-						Hand a new device the family's root key <b>and</b> a box
-						to dial. Scan the first square with a camera — the box
-						answers that link — or paste the string into the app's
-						first screen.
+						One string carries the family's root key <b>and</b> every box
+						to dial. Scan the square with a camera (the box answers that
+						link and prints the same string), or paste it into the app's
+						first screen, or `dacru login --family`.
 					</p>
 					<div class="codes">
 						<figure class="code">
 							{@html link_qr}
-							<figcaption>Scan with a camera — the box answers this link.</figcaption>
-						</figure>
-						<figure class="code">
-							{@html blob_qr}
-							<figcaption>Paste this into the app instead.</figcaption>
+							<figcaption>Scan it, or copy the string below.</figcaption>
 						</figure>
 					</div>
 					<p class="hint">
-						A scan gives the family's root key and this box's address —
+						A scan gives the family's root key and a box's address —
 						reach, not a secret. Whatever scans it still needs an
 						account: an invite for someone new, a password for someone
 						already here.
 					</p>
-					<div class="prow">
-						<span class="lbl">Root key</span>
-						<code class="val">{doc.root}</code>
-						<button
-							class="copy"
-							title={copied === "key" && !copied_ok
-								? "Couldn't copy — select it by hand"
-								: "Copy"}
-							on:click={() => copy(doc.root, "key")}
-							>{copy_says("key")}</button
-						>
-					</div>
-					<div class="prow">
-						<span class="lbl">Address</span>
-						<code class="val">{my_addrs.join(", ") || "none listed"}</code>
-					</div>
 					<div class="prow">
 						<span class="lbl">Link</span>
 						<code class="val">{pair.link}</code>
@@ -333,18 +315,6 @@
 								: "Copy"}
 							on:click={() => copy(pair.link, "link")}
 							>{copy_says("link")}</button
-						>
-					</div>
-					<div class="prow">
-						<span class="lbl">Blob</span>
-						<code class="val">{pair.blob}</code>
-						<button
-							class="copy"
-							title={copied === "blob" && !copied_ok
-								? "Couldn't copy — select it by hand"
-								: "Copy"}
-							on:click={() => copy(pair.blob, "blob")}
-							>{copy_says("blob")}</button
 						>
 					</div>
 				</div>

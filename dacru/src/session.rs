@@ -408,14 +408,22 @@ fn signed_in_verdict(user: &str, named: Result<Result<(), String>, String>) -> i
 	}
 }
 
-/// `--family`: the root key in hex, or the invite JSON. Returns the key
-/// and the invite's optional first road. Written by hand because dacru,
-/// unlike every service, carries no `hex` dependency — and a wrong byte
-/// here is a wrong family, so the length is checked first.
+/// `--family`: the root key in hex, the invite JSON, **or the box's pair
+/// link** — the spelling an admin actually hands out, and the one the app's
+/// first-run field already takes (`https://<box>/pair?r=<64 hex>&a=<address>`,
+/// `a` repeatable; `talebox://pair?…` when it arrived as a code). Returns the
+/// key and the first road the link names. Written by hand because dacru,
+/// unlike every service, carries no `hex` dependency — and a wrong byte here
+/// is a wrong family, so the length is checked first.
 fn family_spec(spec: &str) -> Result<([u8; 32], Option<String>), String> {
 	let text = spec.trim();
 	if text.is_empty() {
-		return Err("`--family` needs a root key or an invite.".to_string());
+		return Err(
+			"`--family` needs a root key, an invite, or the box's pair link.".to_string()
+		);
+	}
+	if let Some((root, at)) = pair_link(text)? {
+		return Ok((root, at));
 	}
 	if text.starts_with('{') {
 		let invite: serde_json::Value = serde_json::from_str(text)
@@ -426,12 +434,78 @@ fn family_spec(spec: &str) -> Result<([u8; 32], Option<String>), String> {
 			.ok_or_else(|| "That invite carries no root key.".to_string())?;
 		let root = parse_family_key(root)
 			.ok_or_else(|| "That invite's root isn't 64 hex digits.".to_string())?;
-		let at = invite.get("at").and_then(|v| v.as_str()).map(str::to_owned);
+		// `at` is a string in the record's own shape and a list when it comes
+		// from a link that carried several (`docs/family_directory.md`); one
+		// road is all this needs, and the first is the one the app dials first.
+		let at = match invite.get("at") {
+			Some(serde_json::Value::String(s)) => Some(s.clone()),
+			Some(serde_json::Value::Array(items)) => {
+				items.iter().find_map(|v| v.as_str()).map(str::to_owned)
+			},
+			_ => None,
+		};
 		return Ok((root, at));
 	}
 	let root = parse_family_key(text)
-		.ok_or_else(|| format!("'{text}' isn't a 64-hex-digit family key or an invite."))?;
+		.ok_or_else(|| format!("'{text}' isn't a 64-hex-digit family key, an invite, or a pair link."))?;
 	Ok((root, None))
+}
+
+/// The box's pair link, read for the two halves this verb needs: `r` is the
+/// family's root key, and the **first** `a` is a road to the box.
+///
+/// `Some` only for a link-shaped string (`…?r=…`), so a typed key or an invite
+/// never lands here; `None` when it is not one at all. An `r` that isn't 64 hex
+/// digits is refused here rather than half-way through a login.
+fn pair_link(text: &str) -> Result<Option<([u8; 32], Option<String>)>, String> {
+	let Some((head, query)) = text.split_once('?') else {
+		return Ok(None);
+	};
+	// A link names its door; a key never has a question mark in it, and this
+	// is what keeps a pasted URL that is *not* a pair link out of the parser.
+	if !head.trim_end_matches('/').ends_with("pair") {
+		return Ok(None);
+	}
+	let mut root = None;
+	let mut at = None;
+	for field in query.split('&') {
+		let Some((name, value)) = field.split_once('=') else {
+			continue;
+		};
+		match name {
+			"r" if root.is_none() => root = Some(percent_decode(value)),
+			"a" if at.is_none() => at = Some(percent_decode(value)),
+			_ => {},
+		}
+	}
+	let Some(root) = root else {
+		return Err("That pair link carries no root key (`r=`).".to_string());
+	};
+	let root = parse_family_key(&root)
+		.ok_or_else(|| "That pair link's root isn't 64 hex digits.".to_string())?;
+	Ok(Some((root, at)))
+}
+
+/// `a=http%3A%2F%2F192.168.1.5%3A4000` — a link's addresses arrive
+/// percent-encoded, and no crate in this one decodes one, so this is the ten
+/// lines it takes. A `%` that isn't two hex digits stays as it came.
+fn percent_decode(text: &str) -> String {
+	let bytes = text.as_bytes();
+	let mut out = Vec::with_capacity(bytes.len());
+	let mut i = 0;
+	while i < bytes.len() {
+		if bytes[i] == b'%' && i + 2 < bytes.len() {
+			let (high, low) = (bytes[i + 1] as char, bytes[i + 2] as char);
+			if let (Some(high), Some(low)) = (high.to_digit(16), low.to_digit(16)) {
+				out.push((high * 16 + low) as u8);
+				i += 3;
+				continue;
+			}
+		}
+		out.push(bytes[i]);
+		i += 1;
+	}
+	String::from_utf8_lossy(&out).into_owned()
 }
 
 /// 64 hex digits → 32 bytes. The invite parser and the typed key share it,
@@ -681,6 +755,47 @@ mod tests {
 	/// atomically, so the only in-between state a crash can leave is "signed
 	/// out with a node remembered" — which is harmless, and which a second
 	/// login fixes.
+	/// **The link an admin actually hands out is a shape `--family` has to
+	/// take.** The owner pasted `/pair?r=…&a=…` at it and got "isn't a
+	/// 64-hex-digit family key or an invite" — a link that carries both halves,
+	/// refused for not being one of the halves.
+	#[test]
+	fn a_pair_link_is_the_key_and_the_road_at_once() {
+		let root = "88ae07bc8ef025d454f198e2941634b0a8e6154abcdf2f61d4db29ed6bce838c";
+		let key = parse_family_key(root).expect("a key to compare against");
+
+		// The box's own link, with the address percent-encoded as a browser
+		// writes it
+		let (got, at) = family_spec(&format!(
+			"https://home.talebox.dev/pair?r={root}&a=https%3A%2F%2Fhome.talebox.dev"
+		))
+		.expect("a pair link reads");
+		assert_eq!(got, key);
+		assert_eq!(at.as_deref(), Some("https://home.talebox.dev"));
+
+		// A code's spelling, and the first of several roads wins
+		let (got, at) = family_spec(&format!(
+			"talebox://pair?r={root}&a=http://192.168.1.5:4000&a=https://home.talebox.dev"
+		))
+		.expect("a scanned link reads");
+		assert_eq!(got, key);
+		assert_eq!(at.as_deref(), Some("http://192.168.1.5:4000"));
+
+		// The invite's other spelling: `at` as a list
+		let (got, at) = family_spec(&format!(
+			"{{\"root\":\"{root}\",\"at\":[\"https://home.talebox.dev\"]}}"
+		))
+		.expect("a list of roads reads");
+		assert_eq!(got, key);
+		assert_eq!(at.as_deref(), Some("https://home.talebox.dev"));
+
+		// A link whose root is not a key is refused by name, not half-way
+			// through a login
+		let why = family_spec("https://home.talebox.dev/pair?r=nope").unwrap_err();
+		assert!(why.contains("64 hex"), "{why}");
+		assert!(family_spec("https://home.talebox.dev/f/abc?r=1").is_err());
+	}
+
 	#[test]
 	fn a_legacy_login_saves_the_node_before_the_token() {
 		let t = TmpDir::new("dacru_session", "save");

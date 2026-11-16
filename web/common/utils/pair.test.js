@@ -1,28 +1,15 @@
 /**
- * The pair link/blob (`pair.js`).
+ * The pair link (`pair.js`) — **the one string a device is handed**.
  *
  * This is the one shape a device's reader is taught, so the cell is exact:
- * a byte of drift here is a device that cannot join. Both the link's query
- * and the blob's JSON are pinned, including that nothing else rides along.
+ * a byte of drift here is a device that cannot join. The query is pinned,
+ * including that nothing else rides along.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pair_blob, pair_link } from "./pair.js";
+import { pair_link } from "./pair.js";
 
 const ROOT = "ab".repeat(32);
-
-test("the blob carries the key and the addresses, and nothing else", () => {
-	assert.equal(
-		pair_blob(ROOT, ["http://192.168.1.10:4000"]),
-		`{"root":"${ROOT}","at":["http://192.168.1.10:4000"]}`,
-	);
-	assert.equal(
-		pair_blob(ROOT, ["192.168.1.10:4000", "https://talebox.example"]),
-		`{"root":"${ROOT}","at":["192.168.1.10:4000","https://talebox.example"]}`,
-	);
-	// Address-less is legal — the blob says so with an empty list.
-	assert.equal(pair_blob(ROOT, []), `{"root":"${ROOT}","at":[]}`);
-});
 
 test("the link repeats `a`, one per address, percent-encoded", () => {
 	assert.equal(

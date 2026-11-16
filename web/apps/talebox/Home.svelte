@@ -317,11 +317,10 @@
 
 			<!-- The app updating itself, half two: *acting*. A desktop's bundle
 			     rides the bridge's save sheet (`a[download]` on a node path); a
-			     phone's offer is the release page instead — absolute at the
-			     node's origin and with no `download`, so the system browser opens
-			     it (`update_offer`; a node path is the bridge's sheet and
-			     `Downloads.kt` to save, so the page is the deliberate choice).
-			     Installing what lands is the one step still the member's. -->
+			     phone's is the APK off `/release/apk`, absolute at the node's
+			     origin and with no `download`, so the system browser takes the
+			     file and names it (`update_offer`). Installing what lands is the
+			     one step still the member's. -->
 			{#if update}
 				{#if update.href}
 					<a class="strip line" href={update.href} download={update.name}>
@@ -502,9 +501,16 @@
 	   the padding the text strips want: the capsule is already its own shape,
 	   and the row's width is the column's — 44em on a desk, `100%` of the
 	   strips on a 390px phone — so the wave and the clock get the room that is
-	   left rather than a guessed one. */
+	   left rather than a guessed one.
+
+	   **…and the card is the only surface here** (owner, 2026-11-02): the
+	   capsule's own fill would be a box inside this box, so home is the caller
+	   that gives it up (`--pill-fill`, `SoundPill`'s own "the fill is the
+	   caller's" rule). The pill stays one shape everywhere; only what it is
+	   painted with is this screen's. */
 	.strip.sound {
 		padding: 0.45em;
+		--pill-fill: none;
 	}
 	/* one row, one question, one way out of it — `.line` not `a.line`,
 	   because a member's family strip is the same row with no door on it */

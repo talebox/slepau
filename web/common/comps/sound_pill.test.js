@@ -63,6 +63,27 @@ test("the pill is one component: the player's strip pose is it, and both launche
 	assert.match(pill, /playing \|\| scrubbing\s*\?\s*mss\(position\)/);
 });
 
+test("the capsule's fill is the band's, and home gives it up inside its card", () => {
+	const pill = read("./SoundPill.svelte");
+	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
+	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
+
+	// **The shape is the pill's, the fill is the caller's** (owner, 2026-11-02: the
+	// owner's home read as a box inside a box — the capsule's own paint inside the
+	// sound strip's card — and the card is the one that stays). The default is the
+	// capsule every band with no surface of its own gets, so a chat's row and the
+	// launcher's corner are painted exactly as before.
+	assert.match(pill, /background: var\(--pill-fill, var\(--background-alt/, "the fill names a caller's word");
+	assert.doesNotMatch(shell, /--pill-fill/, "the launcher's corner keeps the capsule's own paint");
+
+	// home: the card in `.strip` is untouched, and only the sound strip hands the
+	// fill back — one screen's choice, not the pill's second shape.
+	const sound = home.slice(home.indexOf(".strip.sound"), home.indexOf(".strip.line"));
+	assert.match(sound, /--pill-fill: none/, "home's sound strip gives up the capsule's fill");
+	assert.doesNotMatch(sound, /background:\s*none/, "…and keeps its own card");
+	assert.match(home, /\.strip \{\s*background: var\(--background\)/, "the strip card is still the surface");
+});
+
 test("home's pill is the store's held item, with the shell's props and its finish rule", () => {
 	const home = strip_comments(read("../../apps/talebox/Home.svelte"));
 	const shell = strip_comments(read("../../apps/talebox/Shell.svelte"));
@@ -153,7 +174,14 @@ test("the serration is one component: no door draws the teeth by hand", () => {
 	// The mark is still one path with one colour; the ink is the colour, not a
 	// second shape. Pinned in `serration.test.js` ("the sound's ink is the
 	// family's own…").
-	assert.equal((serration.match(/<path\b/g) ?? []).length, 1, "the serration is one path");
+	// **One path is written a frame, and one other shape is drawn at all**: the
+	// listener's bead (`hear_bead`) — a half disc whose `d` is a function of the
+	// span and `lead`, never touched by the loop, and the one mark on the edge that
+	// says *where* the sound is heard rather than *how loud* (owner, 2026-11-02).
+	// A third path would be a second edge nobody tuned.
+	assert.equal((serration.match(/<path\b/g) ?? []).length, 2, "the rack, and the bead");
+	assert.match(serration, /class="strip" d=\{rest\} bind:this=\{strip\}/);
+	assert.match(serration, /<g class="hear" class:on=\{ear\}[^>]*>\s*<path d=\{bead\} \/>/);
 	assert.match(serration, /setAttribute\(\s*"d"/, "the bend is written into the `d`");
 	assert.doesNotMatch(serration, /scaleY|<mask|--swell-k|--crest-x/);
 	assert.doesNotMatch(serration, /crest_at|window_of|\bgrow\(|\bweight\(/);

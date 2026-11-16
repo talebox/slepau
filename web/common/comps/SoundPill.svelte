@@ -198,7 +198,9 @@
 	/* **The pill is the box** (the owner's sketch): one small capsule around the
 	   transport, the wave and the clock, with the name woven through the wave.
 	   The band that carries it (a chat's row, the launcher's corner) is
-	   transparent around it, so the capsule is the one thing you see. */
+	   transparent around it, so the capsule is the one thing you see — and where
+	   the band is itself a card (home's sound strip) the capsule keeps its shape
+	   and gives up its fill instead (`--pill-fill`, above). */
 	.pill {
 		position: relative;
 		/* **The capsule's layers are its own.** `.door` and the three layers over it
@@ -230,7 +232,13 @@
 		   every size, so it is stated smaller than the one the launcher's pill wears
 		   and lands at about the same pixels (owner, 2026-11-01). */
 		border-radius: 0.5em;
-		background: var(--background-alt, #1a242f);
+		/* **The fill is the caller's too**, for the same reason the size is: a band
+		   that is not a surface — a chat's row, the launcher's corner — gets the
+		   capsule, and a band that *is* one (home's sound strip is a strip card)
+		   gives it up with `--pill-fill: none`, because two boxes nested are a box
+		   inside a box (owner, 2026-11-02). The shape never moves; only what it is
+		   painted with is the screen's. */
+		background: var(--pill-fill, var(--background-alt, #1a242f));
 	}
 	/* the door: the pill's own box, under everything it draws */
 	.door {

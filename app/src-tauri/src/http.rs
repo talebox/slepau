@@ -233,6 +233,10 @@ pub async fn forward<R: Runtime>(
 	if whoami && let Some(reply) = cached_whoami(shell, &reason) {
 		return Ok(reply);
 	}
+	// One line at `info` for a request that reached no box. Everything else on
+	// this road is `debug`, which a release build never shows — and "which
+	// request died" is the difference between a diagnosable app and a shrug.
+	info!("{} reached no box: {reason}", req.url);
 	Err(format!("Couldn't reach your family's boxes: {reason}"))
 }
 

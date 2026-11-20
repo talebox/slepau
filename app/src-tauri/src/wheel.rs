@@ -25,10 +25,24 @@
 //! wheel it *does* scroll is still dispatched to the page (2026-11-20). So the
 //! window cannot tell a wheel that landed from one that was dropped, and does
 //! not try: it carries every wheel over, and the page (`wheel.js`) moves the box
-//! under the pointer. Where the engine works, that is the same distance in one
-//! step instead of a glide; where it does not — the machines this bug is for —
+//! under the pointer. Where the engine works, that is the same distance in the
+//! same motion; where it does not — the machines this bug is for —
 //! it is the only scroll there is. The document is never the page's to
 //! scroll (`wheel.js` says why).
+//!
+//! **The page's answer is a glide, not a step** (owner, 2026-11-21: *"scroll not
+//! working the same way as home, there's no inertia"*). Home's own document is
+//! animated by the engine, and sampling it every frame from a real wheel
+//! (`tests/wheel.rs`, the profile leg) gives the spec: one notch covers ~11% of
+//! its distance in the first frame, half by ~10–20ms, 90% by ~40–50ms, and is
+//! at rest 65–80ms after the event — and a burst of five notches overlaps into a
+//! ~190ms run, which is the inertia the eye reads. `wheel.js` chases the
+//! accumulated target with a critically damped approach rather than assigning
+//! the distance, so a notch is the same motion here as there, a flick carries,
+//! and a second notch retargets mid-flight without a hitch. It also keeps its
+//! own float position per box: this engine keeps `scrollTop` on whole pixels
+//! (`0.35` reads back `0`, measured 2026-11-21), so a touchpad's fractional step
+//! has to be accumulated in the page and not in the box.
 //!
 //! **What this file carries is the wheel's shape, not its distance.** How far a
 //! notch goes is the engine's own number for its own display — 168px on Wayland
@@ -153,10 +167,11 @@ fn shape(event: &gdk::EventScroll) -> Option<Wheel> {
 /// the app is the only place this can be read from — the webview's own console
 /// never reaches it (`app/readme.md`). One line per gesture is a wheel that can
 /// be diagnosed without drowning the log in itself; the page's answer to it is
-/// one `console.debug` per decision, copied to the same log under
-/// `LOG_LEVEL=debug`. The shape is the line's whole point: a notch and a smooth
-/// event are different lengths on different displays, and the page's step is
-/// measured from the engine's own answer to the same shape.
+/// one `console.info` per gesture — its events, what the engine moves home for
+/// them, and what the island got — copied to the same log by `bridge.js`. The
+/// shape is the line's whole point: a notch and a smooth event are different
+/// lengths on different displays, and the page's step is measured from the
+/// engine's own answer to the same shape.
 fn report(wheel: &Wheel, x: f64, y: f64) {
 	/// A gap this long ends a gesture. Long enough to separate two flicks,
 	/// short enough that a lost wheel is visible on the first notch.

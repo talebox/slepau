@@ -451,16 +451,21 @@ to a certain note (example a tablet on a fridge)"*.
    *Proof:* a second hand takes over; a pinned screen returns to its note.
 5. **E — expiry and errors.** The 2-minute rule, `error`, the fade home.
    *Proof:* a stale row is not obeyed; an undecodable record says so.
-6. **F — local when we can** (7.8), **last and optional**: a LAN listener and
+6. **G — onboarding a screen** (7.10): a screen with no session shows a code and
+   a hand approves it — the one road that needs no keyboard. *Proof:* a fresh
+   device pairs by code in the lane; a wrong or expired code is refused; the
+   screen lands in the pose with a session.
+7. **F — local when we can** (7.8), **last and optional**: a LAN listener and
    mDNS on the app, `stage.lan` in the row, try-local-then-relay in the hand.
    *Proof:* two devices on one network exchange a cue with the family box
-   stopped. "Not yet" costs nothing; A–E do not depend on it.
+   stopped. "Not yet" costs nothing; A–E and G do not depend on it.
 
-**The order is A → B → C → D → E → F**, and it is the order because each slice is
-the next one's floor: the echo needs two rows; following the hand needs the echo;
-the two-channel stage needs a session to keep playing under; names, pins and
-takeover need a stage to describe; expiry needs a session to expire; local needs
-the wire shape all of the others settled.
+**The order is A → B → C → D → G → E → F**, and it is the order because each
+slice is the next one's floor: the echo needs two rows; following the hand needs
+the echo; the two-channel stage needs a session to keep playing under; names,
+pins and takeover need a stage to describe; **a screen has to be in the family
+before any of it is asked of it, and a television cannot type** (G); expiry needs
+a session to expire; local needs the wire shape all of the others settled.
 
 ### 7.8 The transport: local when we can, the box as the backstop
 
@@ -489,6 +494,38 @@ taken). The app is the screen, which is the owner's answer: the fridge tablet
 - **Order**: this is slice **F**, last, and "not yet" costs nothing. It is an
   optimisation (no round-trip per skip, and an echo four times a second), not a
   part of the model.
+
+### 7.10 Onboarding a screen — a code, and a hand that approves
+
+The owner, 2026-11-21: *"when I install the app on the google tv how exactly am I
+to log in … I'm gonna be hit with a paste the link which is almost impossible
+through a remote … we didn't think about this did we"*. We had not: every design
+above assumes the device already has a session, and the family's usual road is
+pasting an invite link — impossible on a television.
+
+**The screen shows a code; a hand approves. Zero input on the screen.**
+
+1. A device with **no session and no touchscreen** boots into the **pairing
+   pose**: it mints its own keypair, writes `pair/{code}` with the box, and draws
+   **six characters, big, plus a QR** (the QR carries the code and the box's
+   origin). That is the whole screen.
+2. A hand already in the family opens **Screens → Pair a screen**, types the six
+   characters (or scans the QR), and approves. The approval is the hand's
+   **signature** over `{device_pub, name?, at}` under its member key, and the box
+   enrols the device through the path auth already has (`slepau/auth/src/device.rs::enroll`).
+3. The screen lands in the screen pose (`auto` → no touchscreen → screen), unnamed
+   until a hand names it (7.4), and is an ordinary screen in the picker.
+
+**The rules that make it safe.** The code is single-use, **60 s**, six characters
+from an unambiguous alphabet; approval can only come from a family member, so
+someone who reads the code off the wall cannot approve themselves; the enrolment
+is bound to the **screen's own public key**, so a stolen code cannot be replayed
+on another device; the door is rate-limited like `/auth/fed`; and **"Forget this
+screen"** on a hand revokes it (auth's existing revocation).
+
+**Not a television-only road.** Pairing by code is how *any* device that cannot
+type joins — a headless box, a wall tablet, a browser tab on a TV — and once 7.8
+lands the same exchange can happen entirely on the LAN, though it never needs to.
 
 ### 7.9 The old open questions, answered
 

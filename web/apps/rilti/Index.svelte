@@ -77,9 +77,20 @@
 	/** **The playing is a fact** (`docs/rilti.md`, slice 2): every track start
 	 *  becomes one `rilti/played` fact when the queue leaves it, and a skip
 	 *  carries the position it was left at. Best effort by design — a play the
-	 *  box refuses must never stop the album. */
+	 *  box refuses must never stop the album.
+	 *
+	 *  **One at a time, in the order the queue left them.** The spine mints a
+	 *  fact's counter at commit, so two posts in flight can fold in either
+	 *  order: a hand stepping quickly through an album got its history back
+	 *  out of order (the pixels lane's `rilti-albums` walk found it — nine
+	 *  two-second tracks, two pairs swapped). The chain is what makes "in the
+	 *  order they were heard" true; a refusal is swallowed, so one lost fact
+	 *  never stops the music nor the facts after it. */
+	let reporting = Promise.resolve();
 	const listening = plays((fact) => {
-		fetchJson("/rilti/played", { body: fact, quiet: true }).catch(() => {});
+		reporting = reporting
+			.then(() => fetchJson("/rilti/played", { body: fact, quiet: true }))
+			.catch(() => {});
 	});
 
 	load();
@@ -402,7 +413,17 @@
 	</main>
 
 	{#if current}
-		<div class="now">
+		<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
+		     asserts the queue against the shell's one sound store, and a picture of a
+		     bar cannot say which track it is on or that `$sound.playing` is true. -->
+		<div
+			class="now"
+			data-playing={$sound.playing}
+			data-track={current.id}
+			data-index={queue.index + 1}
+			data-tracks={queue.album.tracks.length}
+			data-album={queue.album.key}
+		>
 			<span class="what">
 				<strong>{current.title}</strong>
 				<span>{queue.album.artist || "Unknown artist"} — {queue.album.title}</span>

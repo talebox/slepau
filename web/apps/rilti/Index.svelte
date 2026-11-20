@@ -378,8 +378,10 @@
 	const CROSS =
 		"M1.293 1.293a1 1 0 0 1 1.414 0L8 5.586l5.293-5.293a1 1 0 0 1 1.414 1.414L9.414 8l5.293 5.293a1 1 0 0 1-1.414 1.414L8 9.414l-5.293 5.293a1 1 0 0 1-1.414-1.414L6.586 8 1.293 2.707a1 1 0 0 1 0-1.414z";
 	/** The drill's own mark: one level up. A chevron band, drawn in the same box
-	 *  as the transport's — `←` was never a glyph to trust either. */
-	const CHEVRON = "M5.6 1.9 11 8l-5.4 6.1L4 12.7 8.3 8 4 3.3z";
+	 *  as the transport's and pointing at the level it goes *back* to — `←` and
+	 *  `‹` were never glyphs to trust either, and the first pass of this one
+	 *  pointed the wrong way, which a picture of the drill said at once. */
+	const CHEVRON = "M10.4 1.9 5 8l5.4 6.1L12 12.7 7.7 8 12 3.3z";
 	/** The blank's mark: a record — the groove, the hole, in a hairline of ink
 	 *  rather than a disc. An album with no picture is still an album, so it gets
 	 *  a sleeve that was chosen to be plain, not a broken image box. */

@@ -1,6 +1,6 @@
 /**
- * Pixels: **the listening, end to end** — the album shelf, the play, the skip,
- * the album played out, what's next and a playlist — for `shoot.mjs`.
+ * Pixels: **the listening, end to end** — the Artists drill, the album's ▶, the
+ * skip, the album played out, what's next and a playlist — for `shoot.mjs`.
  *
  *   node web/e2e/pixels/shoot.mjs --flow rilti-albums
  *
@@ -35,21 +35,50 @@
  * `group by artist only`, which folds the two into one album of fourteen and
  * fails the first checkpoint by name.
  *
+ * **The screen is a drill** (`docs/rilti.md` §5, the owner's *"grouping by
+ * artist THEN … all their albums, then … all its songs"*): Artists › one
+ * artist's albums › one album's tracks. So every assertion about an album
+ * card now arrives through a tap on the artist's card, and the walk proves the
+ * three levels as well — the root's one artist, the album's sleeve opening its
+ * track list, the album's ▶ playing it through, and a row's tap starting it
+ * there. One artist is what this corpus has; the fold itself (two tags, their
+ * albums, their order) is `apps/rilti/browse.test.js`'s, held without a DOM. The
+ * middle tab is **Artists** now, not Albums; the strip reads Play / Artists /
+ * Playlists.
+ *
  * The shelf's own order is `(artist, album)` and its tracks are the
  * filename's (`slepau/rilti/src/shelf.rs`), so the walk computes both from
  * the seed and asserts the screen and `/rilti/shelf` agree with it.
  *
  * ── The checkpoints, per size (`--sizes 1600x1000,390x844`) ─────────────
  *
- *   albums    exactly two album cards, in the shelf's `(artist, album)` order,
- *             each with its own track count and its own album tag; the shelf
- *             door's tracks for the first album are the seeded ids of
- *             `01.` … `09.` in filename order, and no two are one album
+ *   artists   the drill's root: `data-level="artists"`, the strip reads
+ *             Play / Artists / Playlists, `header h1` is “Artists” with no way
+ *             back, and the one card is the seed's own artist tag — “Mira
+ *             Vane”, `.by` “2 albums”, no ▶ and no foot. The root is not the
+ *             album shelf: one card here, two a level down (the checkpoint
+ *             taps in and counts both). One artist is what the seeded corpus
+ *             has — the fold itself is `browse.test.js`'s
+ *   albums    a tap on the artist's card: exactly two album cards, in the
+ *             shelf's `(artist, album)` order, each with its own track count,
+ *             its artist, a ▶ on the sleeve and a ＋ playlist in the foot;
+ *             `h1` is the artist's name and the back chip says “Artists”; the
+ *             shelf door's tracks for each album are the seeded ids of `01.` …
+ *             in filename order, each carrying the length kurji probed (≈ 2 s),
+ *             and no two are one album
  *   notch     the machine's own numbers (`--serration-h`, `--gear-notch-w/h`
  *             off `:root`, the island's `data-gear-corner`) read as a rect, and
- *             the heading and the lede held out of it by their boxes at both
- *             sizes — with the house's red proof: a box standing in the corner
- *             must fail the same clearance test (docs/ui/chrome.md)
+ *             the heading, the lede **and the drill's new back chip** held out
+ *             of it by their boxes at both sizes — with the house's red proof:
+ *             a box standing in the corner must fail the same clearance test
+ *             (docs/ui/chrome.md)
+ *   tracks    a tap on “Night Ferry”'s sleeve opens its track list:
+ *             `data-level="tracks"`, `h1` “Night Ferry”, the back chip “Mira
+ *             Vane”, nine rows in filename order with `span.no` 1…9 and a
+ *             `m:ss` on every row computed from the box's own probe
+ *             (`audio_rows`), never a hardcoded `0:02`; and the back chip
+ *             really goes up — one tap to the artist's albums, another to the
+ *             artists' root
  *   cover     the art-bearing album's tile is a real landed picture — the
  *             app's `cover_src` of the album's own `cover` record, asked at
  *             the gallery's poster rung, decoded square — while the art-less
@@ -61,7 +90,7 @@
  *             `.progress > i` are read while a track plays, and the strip's
  *             box is held to the island's bottom edge
  *   background the album keeps playing and stays in sync off its own island:
- *             a tap starts it, a crossing to chunk and back finds the bar on
+ *             its ▶ starts it, a crossing to chunk and back finds the bar on
  *             the track the shell's element is really holding (never a fresh
  *             queue at track 1), its clock `m:ss / m:ss` running and its place
  *             `2 of 9` a different number; a second crossing lets a two-second
@@ -70,34 +99,54 @@
  *             with no rilti island mounted. The bar after the round trip is
  *             shot (`background-<size>.png`); the clock, the place and the
  *             element's seconds are in the numbers
- *   playing   a tap on the album starts it: the shell's one element
- *             (`[data-sound]`, `web/common/stores/sound`) is unpaused with a
- *             moving `currentTime`, the store's `playing` is true in the app's
- *             own bar (`data-playing`), and the queue is on track 1 of 9 — and,
- *             because this bar is the room's only player, its own layout is held:
- *             the album · artist line ends before `1 / 9` (and a long line cuts
- *             with its own ellipsis, a red proof), and a hand's cast act — the
- *             shell's fixed disc in the corner — draws its mark and stands off
- *             the bar's words and transports. `HIT` records who paints at the
- *             two points a phone/desk shot raised a pale disc over.
+ *   play      the ▶ on the album's sleeve starts the album through: the shell's
+ *             one element (`[data-sound]`, `web/common/stores/sound`) is
+ *             unpaused on the album's first record, the bar says 1 of 9, and
+ *             the tile itself wears the meter (`.cover .mark`) and `li.on` —
+ *             the screen's own word for which record is on
+ *   tap       a tap on row 3 of the track list starts the album *there*: the
+ *             bar says `3 of 9` and holds the third record, row 3 is `li.on`
+ *             with the meter where its number was, rows 1–2 are not, and the
+ *             departure of the track the tap left is a fact in
+ *             `GET /rilti/history`, read back with this walk's session after
+ *             the step (as `skip` reads its own)
+ *   playing   the album's ▶ again (a fresh queue on track 1): the element is
+ *             unpaused with a moving `currentTime`, the store's `playing` is
+ *             true in the app's own bar (`data-playing`), and the queue is on
+ *             track 1 of 9 — and, because this bar is the room's only player,
+ *             its own layout is held: the album · artist line ends before
+ *             `1 / 9` (and a long line cuts with its own ellipsis, a red
+ *             proof), and a hand's cast act — the shell's fixed disc in the
+ *             corner — draws its mark and stands off the bar's words and
+ *             transports. `HIT` records who paints at the two points a
+ *             phone/desk shot raised a pale disc over.
  *   skip      ⏭ lands track 2 **and** the first track's play fact says
  *             `ended: "skip"`, read back from `GET /rilti/history` with this
- *             walk's own session (the same author the app wrote it as)
+ *             walk's own session (the same author the app wrote it as); the
+ *             album is restarted at track 1 first, because these tracks are two
+ *             seconds and the claim is about the *first* track
  *   through   stepped to the last track and let to end: the queue is done
  *             (the bar is gone, the element paused), and the history holds
  *             one fact per track in filename order with the last `done` —
  *             read back from `GET /rilti/history` with this walk's own session,
- *             sliced from the album's first track so an earlier size's
- *             listening (a stop still in flight when the page loaded) cannot
- *             be mistaken for this one's
+ *             sliced from the album's first track's own `skip` fact (the anchor
+ *             `skip` leaves) so a restart's `stop`, or an earlier size's
+ *             listening, cannot be mistaken for this one's
  *   next      the Play screen's rail: every pick carries the ranker's own
  *             sentence — each one exactly the sentence the box answered the
  *             page's own ask with (read off the browser's request log) — and a
  *             tap on the pick queues that album
- *   playlist  ＋ playlist on the album renders its nine tracks in filename
- *             order; a ↓ reorder is the new order in `GET /rilti/playlists`
- *             *and* in the DOM after a real `location.reload()`; a tap on the
- *             name plays the reordered list
+ *   playlist  ＋ playlist on the album (one drill in) renders its nine tracks
+ *             in filename order; a ↓ reorder is the new order in
+ *             `GET /rilti/playlists` *and* in the DOM after a real
+ *             `location.reload()`; a tap on the name plays the reordered list
+ *
+ * **`--flow rilti-library` is the same drill over the box's own library** —
+ * ten albums, each under the artist tag the shelf folded it into, with the
+ * artist cards' counts from the shelf's own answer. That flow needs a box
+ * already holding the owner's files, so it is updated to this IA and **unrun**
+ * here: the shape it has is the shape `rilti-albums` proves, and a second pass
+ * on the owner's box is owed.
  *
  * Every checkpoint also shoots `doc scrollWidth vs clientWidth` (no
  * horizontal overflow at either size). Failures are collected and thrown at
@@ -143,19 +192,37 @@ export const RILTI_NAMED = [
 	".rilti",
 	".rilti header h1",
 	".rilti header p",
+	// the drill's way up: a new element in the corner band, held off the gear
+	".rilti header .back",
+	".rilti header .back svg",
 	".rilti .tabs",
 	".rilti .tabs .lens.active",
-	// the shelf: a card's own cover, name, artist, count (Albums) and why (Play)
+	// the shelf: a card's own sleeve, cover, name, artist, count (albums) and
+	// why (Play); the artist's card has a `.by` count and no foot, the album's
+	// has a foot and a ▶ on the sleeve
 	".rilti .shelf",
 	".rilti .shelf li",
+	".rilti .shelf .sleeve",
 	".rilti .shelf li .cover",
 	".rilti .shelf li .cover img",
 	".rilti .shelf li .cover .blank",
+	".rilti .shelf li .cover .mark",
+	".rilti .shelf li .play",
+	".rilti .shelf li .pick",
 	".rilti .shelf li .name",
 	".rilti .shelf li .by",
+	".rilti .shelf li .foot",
 	".rilti .shelf li .count",
 	".rilti .shelf li .why",
 	".rilti .shelf li .keep",
+	// the drill's track list: one row, its number (or meter), title and length
+	".rilti .songs",
+	".rilti .songs li",
+	".rilti .songs li .song",
+	".rilti .songs li .no",
+	".rilti .songs li .no svg",
+	".rilti .songs li .title",
+	".rilti .songs li .time",
 	// the now bar: what is on, the two numbers it says, and the three transports
 	".now",
 	".now .what strong",
@@ -188,6 +255,11 @@ export const RILTI_NAMED = [
  * twice and the picture would still look right.
  */
 export const ARTIST = "Mira Vane"
+
+/** What the screen calls an artist tag that is blank — `browse.js`'s own name
+ *  for the bucket. The walk needs the word for an artist row the tags did not
+ *  name (the library's own corpus can have one); it is never a second fold. */
+const artist_name = (artist) => artist || "Unknown artist"
 export const ALBUMS = [
 	{
 		album: "Night Ferry",
@@ -715,8 +787,12 @@ const QUEUE = `(() => {
 	}
 })()`
 
-/** The album cards as drawn: name, artist, the count it says, and whether it
- *  drew a picture or the bare sleeve. */
+/** The album cards as drawn: name, artist, the count it says, whether it drew
+ *  a picture or the bare sleeve, whether it is the queue's (the meter and
+ *  `li.on`), and the album level's own two controls (the sleeve's ▶ and the
+ *  foot's ＋ playlist). One expression serves every level: an artist card has
+ *  no `.play`, no `.foot` and no `.count`, and `play`/`foot` being false is
+ *  exactly how the walk proves the root is not the album shelf. */
 const CARDS = `[...document.querySelectorAll(".rilti .shelf li")].map((li) => ({
 	name: (li.querySelector(".name")?.textContent || "").trim(),
 	by: (li.querySelector(".by")?.textContent || "").trim(),
@@ -724,8 +800,63 @@ const CARDS = `[...document.querySelectorAll(".rilti .shelf li")].map((li) => ({
 	why: (li.querySelector(".why")?.textContent || "").trim(),
 	picture: !!li.querySelector(".cover img"),
 	blank: !!li.querySelector(".cover .blank"),
+	mark: !!li.querySelector(".cover .mark"),
+	on: li.classList.contains("on"),
+	play: !!li.querySelector(".play"),
+	play_label: li.querySelector(".play")?.getAttribute("aria-label") ?? null,
+	foot: !!li.querySelector(".foot"),
 	keep: !!li.querySelector(".keep"),
 }))`
+
+/**
+ * **Where the drill is standing, and the words of the level it is standing in**:
+ * `main[data-level]` (the tab's own name on Play/Playlists, `artists` /
+ * `albums` / `tracks` on the drill), the heading block's h1 and lede, the back
+ * chip (its word — the level it goes up to — and the box it occupies, which the
+ * notch checkpoint holds clear of the gear), and the tab strip in order with
+ * the one that is lit. A picture cannot carry a level name; this is that.
+ */
+const HEAD = `(() => {
+	const main = document.querySelector(".rilti")
+	const box = (el) => {
+		if (!el) return null
+		const r = el.getBoundingClientRect()
+		return { x: r.x, y: r.y, w: r.width, h: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+	}
+	const text = (el) => (el?.textContent || "").trim().replace(/\\s+/g, " ")
+	const back = main?.querySelector("header .back")
+	return {
+		level: main?.dataset.level ?? null,
+		h1: text(main?.querySelector("header h1")),
+		lede: text(main?.querySelector("header p")),
+		back: back ? { text: text(back), box: box(back) } : null,
+		tabs: [...(main?.querySelectorAll(".tabs .lens") ?? [])].map((t) => text(t)),
+		active: text(main?.querySelector(".tabs .lens.active")),
+	}
+})()`
+
+/**
+ * **The album's track list, as drawn**: the album's own key on the `<ol>`
+ * (`data-album`), and one row per track — its record id, whether it is the
+ * queue's (`li.on`), its number *or* the meter that stands in its place, its
+ * title and its `m:ss`. The time is the shelf's own `duration` read through
+ * `duration_pretty`, so an empty string is a track the probe never measured.
+ */
+const SONGS = `(() => {
+	const ol = document.querySelector(".rilti .songs")
+	if (!ol) return null
+	return {
+		album: ol.dataset.album ?? null,
+		rows: [...ol.querySelectorAll(":scope > li")].map((li) => ({
+			id: li.dataset.id ?? null,
+			on: li.classList.contains("on"),
+			no: (li.querySelector(".no")?.textContent || "").trim(),
+			no_svg: !!li.querySelector(".no svg"),
+			title: (li.querySelector(".title")?.textContent || "").trim(),
+			time: (li.querySelector(".time")?.textContent || "").trim(),
+		})),
+	}
+})()`
 
 /** A list's track titles, in the order the tab draws them. */
 const LIST_TRACKS = (name) => `(() => {
@@ -934,6 +1065,12 @@ const NOTCH = `(() => {
 		},
 		h1: box(document.querySelector(".rilti header h1")),
 		p: box(document.querySelector(".rilti header p")),
+		// **the drill's new element in this band**: the chip above the heading.
+		// It sits inside the notch-clear block, and this is the walk holding it
+		// to the same corner rule the h1 and the lede are held to.
+		back: document.querySelector(".rilti header .back")
+			? box(document.querySelector(".rilti header .back"))
+			: null,
 		tabs: box(document.querySelector(".rilti .tabs")),
 	}
 })()`
@@ -1217,6 +1354,21 @@ async function bar_holds(page, size, add) {
  * With the red proof's scratch patch (`grouped by artist only`) the door's
  * count moves and this fails by name.
  *
+ * **The screen is the drill now** (`docs/rilti.md` §5, the owner's *"grouping
+ * by artist THEN … all their albums, then … all its songs"*): the root lists
+ * the library's artist tags, and the ten albums are ten cards *under their
+ * artists* — an artist's card count comes from the shelf's own answer, never
+ * from this file's arithmetic. Each level is walked into and shot; every
+ * assertion the flat-`Albums` walk made about the shelf is still made about the
+ * cards, only one drill deeper.
+ *
+ * **Updated, not run.** This flow needs a box already holding the owner's
+ * library; the lane that wrote this walk may not copy his data, and it will not
+ * point itself at his dev lane. So the flow is updated to the same drill the
+ * seeded walk (`rilti-albums`) proves, and it is **unproven here** — a second
+ * pass on the owner's box is owed. Where a choice was speculative it is the
+ * shape `rilti-albums` has already been held to.
+ *
  * The albums are the real ones (the copy the dev lane imported holds ten:
  * eight by Lady Gaga, two with Tony Bennett, over 44 tagged files), the pictures
  * are the files' own attached art, and the play is a real FLAC streamed out of
@@ -1291,6 +1443,24 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 					: 1
 		)
 
+	/** The artists the same fold draws, in the order `browse.js` draws them:
+	 *  one entry per `artist` tag, its albums in album-title order. The root's
+	 *  card count is this list's length, never the album count. */
+	const artists_expected = []
+	{
+		const by = new Map()
+		for (const album of expected) {
+			if (!by.has(album.artist)) by.set(album.artist, [])
+			by.get(album.artist).push(album)
+		}
+		for (const [artist, albums] of by)
+			artists_expected.push({
+				artist,
+				name: artist_name(artist),
+				albums,
+			})
+	}
+
 	// ── the door, on the box's own rows ───────────────────────────────
 	try {
 		add(
@@ -1349,52 +1519,167 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 		add("albums: the door", false, e.message.split("\n")[0])
 	}
 
-	// ── the Albums tab, as drawn ─────────────────────────────────────
-	try {
-		await page.set_viewport(size)
-		await page.goto(`${base}${APP}`)
-		await wait_for(page, `!!document.querySelector(".rilti .tabs .lens")`, "the listening's own screen")
-		await page.click_expr(lens("Albums"))
-		await wait_for(
-			page,
-			`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Albums"`,
-			"the Albums tab"
-		)
-		await wait_for(page, `document.querySelectorAll(".rilti .shelf li").length >= 1`, "an album card")
-		await page.settle()
+	// ── the Artists tab, as drawn: the root, then each artist's albums ─
+	//
+	// **The drill is walked, one artist at a time**, because the root is not
+	// the shelf any more: it is the tags' own names, and the album cards are a
+	// tap below. Each level is measured where it is drawn, and every card's
+	// claim is the shelf's (this file's second fold), never the screen's.
+	await page.set_viewport(size)
+	await page.goto(`${base}${APP}`)
+	await wait_for(page, `!!document.querySelector(".rilti .tabs .lens")`, "the listening's own screen")
+	await page.settle()
 
-		const cards = await page.eval(CARDS)
+	const level_is = (want) =>
+		wait_for(
+			page,
+			`(document.querySelector(".rilti")?.dataset.level || "") === ${JSON.stringify(want)}`,
+			`the ${want} level`
+		)
+	const at_artists = async () => {
+		await page.click_expr(lens("Artists"))
+		await level_is("artists")
+	}
+	const into_albums = async (artist) => {
+		await at_artists()
+		await wait_for(page, `!!${card_of(artist)}`, `the artist card “${artist}”`)
+		await page.click_expr(`${card_of(artist)}.querySelector(".open")`)
+		await level_is("albums")
+	}
+	const top = () =>
+		page.eval(`(() => { const s = document.querySelector(".rilti .scroll"); if (s) s.scrollTop = 0 })()`)
+	/** **Take the hand off the glass** before a picture: a CDP click leaves the
+	 *  pointer where it pressed, so the level the click opened would draw a
+	 *  `:hover` row or sleeve the hand is not on. */
+	const rest = () =>
+		page.cmd("Input.dispatchMouseEvent", {
+			type: "mouseMoved",
+			x: size.width - 3,
+			y: Math.round(size.height / 2),
+		})
+
+	let root_head = null
+	let root_cards = []
+	let drilled = null
+	try {
+		await at_artists()
+		await wait_for(page, `document.querySelectorAll(".rilti .shelf li").length >= 1`, "an artist card")
+		await page.settle()
+		root_head = await page.eval(HEAD)
+		root_cards = await page.eval(CARDS)
+		add(
+			"albums: one card per artist at the root",
+			root_cards.length === artists_expected.length,
+			`the root draws ${root_cards.length} artists: ${JSON.stringify(root_cards.map((c) => c.name))}; ` +
+				`the rows' own tags make ${artists_expected.length}: ` +
+				`${JSON.stringify(artists_expected.map((a) => a.name))}`
+		)
+		add(
+			"albums: the artist cards are in tag order",
+			JSON.stringify(root_cards.map((c) => c.name)) ===
+				JSON.stringify(artists_expected.map((a) => a.name)),
+			`the root draws ${JSON.stringify(root_cards.map((c) => c.name))}`
+		)
+		add(
+			"albums: each artist says how many albums",
+			JSON.stringify(root_cards.map((c) => c.by)) ===
+				JSON.stringify(
+					artists_expected.map((a) => `${a.albums.length} album${a.albums.length === 1 ? "" : "s"}`)
+				),
+			`the root's “by” lines are ${JSON.stringify(root_cards.map((c) => c.by))}, the fold's ` +
+				JSON.stringify(artists_expected.map((a) => `${a.albums.length} albums`))
+		)
+		add(
+			"albums: an artist card is not an album card",
+			root_cards.every((c) => !c.play && !c.foot),
+			`the root's cards carry ▶ ${JSON.stringify(root_cards.map((c) => c.play))} and ` +
+				`foot ${JSON.stringify(root_cards.map((c) => c.foot))}`
+		)
+
+		const collected = []
+		const clips = []
+		for (const entry of artists_expected) {
+			await into_albums(entry.name)
+			await page.settle()
+			const cards = await page.eval(CARDS)
+			const names = cards.map((c) => c.name)
+			const want = entry.albums.map((a) => a.title)
+			add(
+				`albums: “${entry.name}”'s albums are all of them`,
+				cards.length === entry.albums.length,
+				`“${entry.name}” draws ${cards.length} cards: ${JSON.stringify(names)}; ` +
+					`the tags make ${entry.albums.length}: ${JSON.stringify(want)}`
+			)
+			add(
+				`albums: “${entry.name}”'s cards are in album order`,
+				JSON.stringify(names) === JSON.stringify(want),
+				`the cards are ${JSON.stringify(names)}, the album order is ${JSON.stringify(want)}`
+			)
+			add(
+				`albums: “${entry.name}”'s cards name their artist`,
+				cards.every((c) => c.by === artist_name(entry.artist)),
+				`the cards say ${JSON.stringify(cards.map((c) => c.by))}`
+			)
+			add(
+				`albums: “${entry.name}”'s cards say their track counts`,
+				JSON.stringify(cards.map((c) => c.count)) ===
+					JSON.stringify(
+						entry.albums.map((a) => `${a.tracks.length} track${a.tracks.length === 1 ? "" : "s"}`)
+					),
+				`the counts are ${JSON.stringify(cards.map((c) => c.count))}`
+			)
+			add(
+				`albums: “${entry.name}”'s cards carry a ▶ and a ＋ playlist`,
+				cards.every((c) => c.play && c.keep),
+				`the cards' ▶ are ${JSON.stringify(cards.map((c) => c.play))} and their ＋ ` +
+					`${JSON.stringify(cards.map((c) => c.keep))}`
+			)
+			collected.push(...cards)
+			clips.push(...(await page.eval(CARD_CLIP)))
+			if (!drilled) drilled = entry.name
+		}
+
 		add(
 			"albums: one card per album",
-			cards.length === shelf.length,
-			`the shelf draws ${cards.length} cards: ${JSON.stringify(cards.map((c) => c.name))}`
-		)
-		add(
-			"albums: the cards are in the shelf's order",
-			JSON.stringify(cards.map((c) => c.name)) === JSON.stringify(shelf.map((a) => a.title)),
-			`the cards are ${JSON.stringify(cards.map((c) => c.name))}, the door's order is ` +
-				`${JSON.stringify(shelf.map((a) => a.title))}`
+			collected.length === shelf.length,
+			`the drill draws ${collected.length} album cards: ${JSON.stringify(collected.map((c) => c.name))}; ` +
+				`the shelf holds ${shelf.length}`
 		)
 		add(
 			"albums: each card names its artist",
-			cards.every((c, i) => c.by === (shelf[i].artist || "Unknown artist")),
-			`the cards say ${JSON.stringify(cards.map((c) => c.by))}`
+			collected.length === shelf.length &&
+				collected.every((c, i) => c.by === (shelf[i].artist || "Unknown artist")),
+			`the cards say ${JSON.stringify(collected.map((c) => c.by))}, the shelf's artists are ` +
+				JSON.stringify(shelf.map((a) => a.artist || "Unknown artist"))
 		)
 		add(
 			"albums: each card says its track count",
-			JSON.stringify(cards.map((c) => c.count)) ===
-				JSON.stringify(shelf.map((a) => `${a.tracks.length} track${a.tracks.length === 1 ? "" : "s"}`)),
-			`the counts are ${JSON.stringify(cards.map((c) => c.count))}`
+			collected.length === shelf.length &&
+				JSON.stringify(collected.map((c) => c.count)) ===
+					JSON.stringify(
+						shelf.map((a) => `${a.tracks.length} track${a.tracks.length === 1 ? "" : "s"}`)
+					),
+			`the counts are ${JSON.stringify(collected.map((c) => c.count))}`
+		)
+		add(
+			"albums: the cards are in the shelf's order",
+			JSON.stringify(collected.map((c) => c.name)) ===
+				JSON.stringify(shelf.map((a) => a.title)),
+			`the cards are ${JSON.stringify(collected.map((c) => c.name))}, the door's order is ` +
+				`${JSON.stringify(shelf.map((a) => a.title))}`
 		)
 		add(
 			"albums: every album draws its own picture, none the bare sleeve",
-			cards.every((c) => c.picture && !c.blank),
-			`the cards draw ${JSON.stringify(cards.map((c) => `${c.name}: ${c.picture ? "a picture" : c.blank ? "the bare sleeve" : "nothing"}`))}`
+			collected.every((c) => c.picture && !c.blank),
+			`the cards draw ${JSON.stringify(
+				collected.map(
+					(c) => `${c.name}: ${c.picture ? "a picture" : c.blank ? "the bare sleeve" : "nothing"}`
+				)
+			)}`
 		)
-		const clip = await page.eval(CARD_CLIP)
 		add(
 			"albums: no card spills its shelf column",
-			clip.every(
+			clips.every(
 				(c) =>
 					!!c.card &&
 					c.card.x >= c.shelf.x - 1 &&
@@ -1403,17 +1688,17 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 					c.cover.h > 0 &&
 					c.card.w <= c.shelf.w + 1
 			),
-			`the card boxes are ${JSON.stringify(clip.map((c) => c.card))} in the shelf ` +
-				`${JSON.stringify(clip[0]?.shelf)}`
+			`the card boxes are ${JSON.stringify(clips.map((c) => c.card))} in the shelves ` +
+				`${JSON.stringify(clips.map((c) => c.shelf))}`
 		)
 		add(
 			"albums: the sleeves are square",
-			clip.every((c) => Math.abs(c.cover.w - c.cover.h) <= 1),
-			`the sleeve boxes are ${JSON.stringify(clip.map((c) => `${c.cover.w}x${c.cover.h}`))}`
+			clips.every((c) => Math.abs(c.cover.w - c.cover.h) <= 1),
+			`the sleeve boxes are ${JSON.stringify(clips.map((c) => `${c.cover.w}x${c.cover.h}`))}`
 		)
 		// Long real titles may ellipsize: the design's own cut, recorded so the
 		// report can say which of the owner's titles it happens to.
-		const ellipsized = clip
+		const ellipsized = clips
 			.filter((c) => c.name?.ellipsized || c.by?.ellipsized || c.count?.ellipsized)
 			.map((c) => ({ name: c.name?.text, by: c.by?.text, count: c.count?.text }))
 		if (ellipsized.length)
@@ -1422,25 +1707,35 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 					`(${JSON.stringify(ellipsized)}); the card keeps its box (measured)`
 			)
 
+		// **The picture is the drill, one artist in**: the first artist's own
+		// shelf, at the top.
+		await into_albums(drilled)
+		await top()
+		await rest()
+		await page.settle(200)
 		const m = await shoot("albums", size)
 		no_overflow("albums", m)
 		keep("albums", {
-			tab: m.named[".rilti header h1"]?.text,
+			root: { head: root_head, cards: root_cards },
+			drawn_in: drilled,
+			head: m.named[".rilti header h1"]?.text,
 			active_lens: m.named[".rilti .tabs .lens.active"]?.text,
-			cards,
-			order: cards.map((c) => c.name),
+			back: m.named[".rilti header .back"]?.text,
+			cards: collected,
+			order: collected.map((c) => c.name),
 			expected_order: shelf.map((a) => a.title),
+			artists: artists_expected.map((a) => ({ artist: a.artist, albums: a.albums.map((x) => x.title) })),
 			door: shelf.map((a) => ({
 				key: a.key,
 				artist: a.artist,
 				title: a.title,
 				cover: a.cover,
 				tracks: a.tracks.map((t) => t.title),
-				names: expected.find((e) => e.title === a.title)?.tracks.map((t) => t.name) ?? [],
+				durations: a.tracks.map((t) => t.duration ?? null),
 			})),
 			rows: { all: rows.length, tagged: tagged.length, untagged: rows.length - tagged.length },
 			covers: corpus.covers,
-			clip,
+			clip: clips,
 			ellipsized,
 			overflowX: m.doc.overflowX,
 		})
@@ -1448,17 +1743,26 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 		add("albums", false, e.message.split("\n")[0])
 	}
 
-	// ── the shell's notch, over the real shelf ────────────────────────
+	// ── the shell's notch, over a drilled level (the back chip is new) ─
 	try {
+		// A drilled level is where the header carries the way up; the albums
+		// checkpoint leaves the page standing on the first artist's shelf.
 		const clearance = await page.eval(NOTCH)
 		const red = notch_red_proof(clearance.corner)
 		console.log(
 			`[pixels]   red proof (${size.name}): a box in the gear's corner fails the clearance ` +
 				`test, as it must — “${red}”`
 		)
+		add(
+			"notch: the drill's back chip is on screen to be held clear",
+			!!clearance.back,
+			`the header's .back is ${JSON.stringify(clearance.back)} and the level is ` +
+				`“${(await page.eval(HEAD)).level}”`
+		)
 		for (const [what, box] of [
 			[".rilti header h1", clearance.h1],
 			[".rilti header p", clearance.p],
+			[".rilti header .back", clearance.back],
 		]) {
 			add(
 				`notch: ${what} clears the gear's corner`,
@@ -1478,6 +1782,7 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 			corner_rect: corner_rect(clearance.corner),
 			h1: clearance.h1,
 			p: clearance.p,
+			back: clearance.back,
 			tabs: clearance.tabs,
 			red_proof: red,
 			overflowX: m.doc.overflowX,
@@ -1486,20 +1791,15 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 		add("notch", false, e.message.split("\n")[0])
 	}
 
-	// ── the real sleeves, painted ────────────────────────────────────
+	// ── the real sleeves, painted (one artist's shelf at a time) ─────
 	try {
-		await page.click_expr(lens("Albums"))
-		await wait_for(
-			page,
-			`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Albums"`,
-			"the Albums tab"
-		)
 		const landed = []
 		for (const album of shelf) {
 			if (!album.cover) {
 				add(`cover: “${album.title}”`, false, "the shelf named no cover record")
 				continue
 			}
+			await into_albums(artist_name(album.artist))
 			await page.eval(`(() => { const li = ${card_of(album.title)}; li && li.scrollIntoView({ block: "center" }) })()`)
 			await wait_for(
 				page,
@@ -1521,8 +1821,10 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 			`${landed.length} of ${shelf.length} sleeves landed: ` +
 				`${JSON.stringify(landed.map((l) => `${l.where}: ${l.src}`))}`
 		)
-		// Back to the top for the picture the reader looks at.
+		// Back to the top of the first album's artist's shelf for the picture.
+		await into_albums(artist_name(shelf[0].artist))
 		await page.eval(`(() => { const li = ${card_of(shelf[0].title)}; li && li.scrollIntoView({ block: "start" }) })()`)
+		await rest()
 		await page.settle(200)
 		const m = await shoot("cover", size)
 		no_overflow("cover", m)
@@ -1562,10 +1864,10 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 	const first = album.tracks[0]
 	const second = album.tracks[1]
 	try {
-		await page.click_expr(lens("Albums"))
+		await into_albums(artist_name(album.artist))
 		await wait_for(page, `!!${card_of(album.title)}`, `the “${album.title}” card`)
 		baseline = (await history()).length
-		await page.click_expr(`${card_of(album.title)}.querySelector(".open")`)
+		await page.click_expr(`${card_of(album.title)}.querySelector(".play")`)
 		await wait_for(
 			page,
 			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(first.id)}`,
@@ -1603,9 +1905,7 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
 		)
 		add(
 			"playing: the bar names the track and the queue's place",
-			moving.index === 1 &&
-				moving.tracks === album.tracks.length &&
-				moving.title === first.title,
+			moving.index === 1 && moving.tracks === album.tracks.length && moving.title === first.title,
 			`the bar says “${moving.title}”, ${moving.index} / ${moving.tracks} ` +
 				`(“${moving.clock}”, place “${moving.place}”)`
 		)
@@ -1792,6 +2092,13 @@ async function drive_library(flow, page, size, shoot, ctx = {}) {
  * the same session the app writes them as), the seeded corpus, and the sink
  * the checkpoint's numbers go to.
  *
+ * **The screen is a drill now** (`docs/rilti.md` §5): Artists › one artist's
+ * albums › one album's tracks. The walk walks it: the root's one artist card,
+ * the artist's two album cards, the album's nine numbered rows — then the
+ * album's ▶ and a row's tap, which are the two ways a sound starts. Every
+ * original checkpoint keeps its name and its assertions; they simply arrive by
+ * a tap on the artist's card first.
+ *
  * Every assertion's failure is collected, never thrown on the spot: the walk
  * keeps shooting, and the size's line throws at the end with every reason.
  */
@@ -1843,6 +2150,18 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		return rows_cache
 	}
 
+	/** **What the box's own probe measured**, id → seconds — the number the
+	 *  track list's `m:ss` is made of. Read off kurji's listing door, never
+	 *  hardcoded: the seed writes two-second tones, but the walk holds the
+	 *  screen to the probe it actually got. */
+	const probe_of = async () => {
+		const rows = await seeded_rows()
+		return new Map(rows.map((r) => [r.id, r.meta?.probe?.duration ?? null]))
+	}
+	/** The row's length as the app says it: `m:ss`, or nothing when the probe
+	 *  carried none (`@utils/media::duration_pretty`'s own refusal). */
+	const time_of = (d) => (typeof d === "number" && d > 0 ? mss(d) : "")
+
 	/** **The cover the shelf should name for an album**: its first track *by
 	 *  filename* that the box reported as carrying a picture
 	 *  (`slepau/rilti/src/shelf.rs` — the fold's own rule), or `null` when no
@@ -1858,9 +2177,11 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	// page loaded can land after anything this walk has read). So the read is
 	// anchored twice: `baseline` is where the fold stood before this size's
 	// walk, and each assertion starts at its own first fact (the album's track
-	// 1), never at a count. The anchor moves forward exactly once, past the
-	// `cover` checkpoint's own stop — a fact this file wrote and not a listen it
-	// is judging (that checkpoint says why).
+	// 1), never at a count. The anchor moves forward exactly once per
+	// checkpoint that writes facts — past the `cover` and `background` stops,
+	// past the `tap` checkpoint's own listening, and finally onto `skip`'s own
+	// first fact, so `through` counts the album's nine and nothing this file
+	// wrote before them.
 	const history = () => json_at(base, token, "/rilti/history").then((h) => h?.plays ?? [])
 	let baseline = 0
 	const since = () => history().then((plays) => plays.slice(baseline))
@@ -1915,21 +2236,136 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		)
 	baseline = standing
 
-	// ── albums ────────────────────────────────────────────────────────
-	try {
-		await page.click_expr(lens("Albums"))
-		await wait_for(
+	// ── the drill, walked from wherever the island is standing ────────
+	const level_is = (want, what = `the ${want} level`) =>
+		wait_for(
 			page,
-			`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Albums"`,
-			"the Albums tab"
+			`(document.querySelector(".rilti")?.dataset.level || "") === ${JSON.stringify(want)}`,
+			what
 		)
-		// **A gate, then an assertion.** The wait is only for a shelf to draw at
-		// all; how many albums it drew is the walk's own claim, so a wrong
-		// grouping fails with the cards it really drew and still gets its picture
-		// (a wait for "two" would time out with nothing to shoot).
+	/** The Artists lens is a tap on its *root* (`to_tab` clears the drill), so
+	 *  this is the way in from any tab or level. */
+	const at_artists = async () => {
+		await page.click_expr(lens("Artists"))
+		await level_is("artists")
+	}
+	/** Artists → one artist's albums: the root, then the artist's own card. */
+	const into_artist = async (name = ARTIST) => {
+		await at_artists()
+		await wait_for(page, `!!${card_of(name)}`, `the “${name}” card`)
+		await page.click_expr(`${card_of(name)}.querySelector(".open")`)
+		await level_is("albums")
+	}
+	/** …and the album's sleeve opens its track list. */
+	const into_album = async (title) => {
+		await page.click_expr(`${card_of(title)}.querySelector(".open")`)
+		await level_is("tracks", `“${title}”'s track list`)
+	}
+	/** The album's ▶: the quick play, from its first track. */
+	const quick_play = async (title) => {
+		await page.click_expr(`${card_of(title)}.querySelector(".play")`)
+	}
+	const top = () =>
+		page.eval(`(() => { const s = document.querySelector(".rilti .scroll"); if (s) s.scrollTop = 0 })()`)
+	/** **Take the hand off the glass** before a picture: a CDP click leaves the
+	 *  pointer where it pressed, so the level the click opened would draw a
+	 *  `:hover` row or sleeve the hand is not on. The empty ground right of the
+	 *  column is no control's, so the picture's state is the state's. */
+	const rest = () =>
+		page.cmd("Input.dispatchMouseEvent", {
+			type: "mouseMoved",
+			x: size.width - 3,
+			y: Math.round(size.height / 2),
+		})
+	const row_of = (i) => `document.querySelectorAll(".rilti .songs > li")[${i}]`
+
+	// ── artists ───────────────────────────────────────────────────────
+	//
+	// **The root lists the tags, not the albums.** The seeded library has one
+	// artist (the fold itself — two tags, their albums, their order — is
+	// `browse.test.js`'s and `albums`' own claim), so the honest screen claim is
+	// the seed's own tag and its count; and the root must not be the shelf.
+	try {
+		await at_artists()
+		await wait_for(page, `document.querySelectorAll(".rilti .shelf li").length >= 1`, "an artist card")
+		await page.settle()
+		const head = await page.eval(HEAD)
+		const cards = await page.eval(CARDS)
+		add(
+			"artists: the root is the Artists level",
+			head.level === "artists",
+			`main[data-level] is “${head.level}”`
+		)
+		add(
+			"artists: the tab strip is Play / Artists / Playlists",
+			JSON.stringify(head.tabs) === JSON.stringify(["Play", "Artists", "Playlists"]) &&
+				head.active === "Artists",
+			`the strip reads ${JSON.stringify(head.tabs)} with “${head.active}” lit`
+		)
+		add(
+			"artists: the heading is “Artists”, with no way back",
+			head.h1 === "Artists" && head.back === null,
+			`h1 “${head.h1}”, .back ${JSON.stringify(head.back)}`
+		)
+		add(
+			"artists: one card, the seed's own artist tag",
+			cards.length === 1 && cards[0].name === ARTIST && cards[0].by === "2 albums",
+			`the root draws ${cards.length} card(s): ${JSON.stringify(cards.map((c) => `${c.name} / ${c.by}`))}`
+		)
+		add(
+			"artists: an artist card is not an album card",
+			cards.every((c) => !c.play && !c.foot),
+			`the card carries ▶ ${JSON.stringify(cards.map((c) => c.play))} and foot ` +
+				`${JSON.stringify(cards.map((c) => c.foot))}`
+		)
+		await top()
+		await rest()
+		await page.settle(200)
+		const m = await shoot("artists", size)
+		no_overflow("artists", m)
+		// **The root is not the album shelf**: one card here, two a level down.
+		await page.click_expr(`${card_of(ARTIST)}.querySelector(".open")`)
+		await level_is("albums")
+		await wait_for(page, `document.querySelectorAll(".rilti .shelf li").length >= 1`, "an album card")
+		const below = await page.eval(CARDS)
+		add(
+			"artists: the root is not the shelf — one card here, two below",
+			cards.length === 1 && below.length === 2,
+			`the root draws ${cards.length}, the artist's own level draws ${below.length}: ` +
+				`${JSON.stringify(below.map((c) => c.name))}`
+		)
+		await page.click_expr(`document.querySelector(".rilti header .back")`)
+		await level_is("artists", "the root, one level up")
+		keep("artists", {
+			head,
+			cards,
+			cards_below: below.map((c) => c.name),
+			shots: {
+				h1: m.named[".rilti header h1"],
+				lede: m.named[".rilti header p"],
+				card: m.named[".rilti .shelf li"],
+				name: m.named[".rilti .shelf li .name"],
+				by: m.named[".rilti .shelf li .by"],
+			},
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("artists", false, e.message.split("\n")[0])
+	}
+
+	// ── albums ────────────────────────────────────────────────────────
+	//
+	// **The artist's own shelf**, in album-title order, as the flat shelf of
+	// slice 1: each card's sleeve opens the tracks, its ▶ plays the album
+	// through, and its foot says the count and offers a playlist. A tap on the
+	// artist's card is the whole difference from the old walk.
+	let door = null
+	let night_key = null
+	try {
+		await into_artist()
 		await wait_for(page, `document.querySelectorAll(".rilti .shelf li").length >= 1`, "an album card")
 		await page.settle()
-
+		const head = await page.eval(HEAD)
 		const cards = await page.eval(CARDS)
 		const names = cards.map((c) => c.name)
 		add(
@@ -1954,6 +2390,17 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			`the counts are ${JSON.stringify(cards.map((c) => c.count))}, the seed's are ` +
 				`${JSON.stringify(in_shelf_order.map((a) => `${a.tracks.length} tracks`))}`
 		)
+		add(
+			"albums: the level, the heading and the way up",
+			head.level === "albums" && head.h1 === ARTIST && head.back?.text === "Artists",
+			`data-level “${head.level}”, h1 “${head.h1}”, .back “${head.back?.text}”`
+		)
+		add(
+			"albums: every card carries a ▶ and a ＋ playlist",
+			cards.every((c) => c.play && c.keep && c.play_label === `Play “${c.name}”`),
+			`the cards' ▶ are ${JSON.stringify(cards.map((c) => c.play_label))}, their ＋ ` +
+				`${JSON.stringify(cards.map((c) => c.keep))}`
+		)
 		// **Two covers, one of each.** The corpus carries art on one album only
 		// (`ALBUMS[0]`), so the honest claim is stronger than "every card is
 		// blank": “Night Ferry” — whose nine files each wear the sleeve — draws a
@@ -1972,24 +2419,25 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 				`“${paper.title}”'s ${paper.tracks.length} carry none`
 		)
 
-		// **The track list, as the box groups it.** The Albums tab draws counts,
-		// not rows; the order the walk asserts is the shelf's own answer for the
-		// same rows the app read off kurji's socket — and the Playlists tab draws
-		// the same order as titles (the `playlist` checkpoint).
-		const shelf = await json_at(base, token, "/rilti/shelf", {
+		// **The track list, as the box groups it.** The albums level draws
+		// counts, not rows; the order the walk asserts is the shelf's own answer
+		// for the same rows the app read off kurji's socket — and the door's
+		// answer now carries each track's measured length too.
+		door = await json_at(base, token, "/rilti/shelf", {
 			method: "POST",
 			body: await seeded_rows(),
 		})
-		const by_title = new Map((shelf ?? []).map((a) => [a.title, a]))
+		const by_title = new Map((door ?? []).map((a) => [a.title, a]))
+		night_key = by_title.get(night.title)?.key ?? null
 		add(
 			"albums: the door groups two albums",
-			shelf.length === 2,
-			`POST /rilti/shelf answered ${shelf.length} albums: ${JSON.stringify((shelf ?? []).map((a) => a.key))}`
+			door.length === 2,
+			`POST /rilti/shelf answered ${door.length} albums: ${JSON.stringify((door ?? []).map((a) => a.key))}`
 		)
 		add(
 			"albums: the door's order is the shelf's",
-			JSON.stringify((shelf ?? []).map((a) => a.title)) === JSON.stringify(titles),
-			`the door answered ${JSON.stringify((shelf ?? []).map((a) => a.title))}, ` +
+			JSON.stringify((door ?? []).map((a) => a.title)) === JSON.stringify(titles),
+			`the door answered ${JSON.stringify((door ?? []).map((a) => a.title))}, ` +
 				`the (artist, album) order is ${JSON.stringify(titles)}`
 		)
 		for (const album of in_shelf_order) {
@@ -2020,23 +2468,42 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 				`artist “${got.artist}”, ${got.tracks.length} tracks, cover ${JSON.stringify(got.cover)} ` +
 					`(the first of its files with a picture is ${JSON.stringify(cover_id_of(album))})`
 			)
+			// **The new field on the door's answer**: every seeded file is a
+			// two-second tone, and kurji's probe measured it, so every track must
+			// answer a number near 2 — a row that answers no length is the walk's
+			// `tracks` checkpoint claiming `0:02` out of thin air.
+			add(
+				`albums: “${album.title}” carries every track's measured length`,
+				got.tracks.every((t) => typeof t.duration === "number" && Math.abs(t.duration - 2) <= 0.5),
+				`the door's lengths are ${JSON.stringify(
+					got.tracks.map((t) => `${t.title}: ${t.duration ?? "none"}`)
+				)}`
+			)
 		}
 
+		await top()
+		await rest()
+		await page.settle(200)
 		const m = await shoot("albums", size)
 		no_overflow("albums", m)
 		keep("albums", {
+			head,
 			tab: m.named[".rilti header h1"]?.text,
+			back: head.back?.text,
 			active_lens: m.named[".rilti .tabs .lens.active"]?.text,
 			cards,
 			order: names,
 			expected_order: titles,
-			door: (shelf ?? []).map((a) => ({
+			door: (door ?? []).map((a) => ({
 				key: a.key,
 				artist: a.artist,
 				title: a.title,
 				cover: a.cover,
 				tracks: a.tracks.map((t) => t.title),
+				durations: a.tracks.map((t) => (typeof t.duration === "number" ? t.duration : null)),
+				ids: a.tracks.map((t) => t.id),
 			})),
+			night_key,
 			overflowX: m.doc.overflowX,
 		})
 	} catch (e) {
@@ -2051,7 +2518,9 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	// for every page below it). This is that rule read back off the screen at both
 	// sizes — and it is the rule the screen this walk was built for broke:
 	// “Albums” stood at x 17 under a gear that reaches roughly 40, and the lede's
-	// first line ran through its teeth.
+	// first line ran through its teeth. The drill put a **new element** in the
+	// corner band — the back chip above the heading — so it is held to the same
+	// rule here, at both sizes, and the red proof still keeps the rule honest.
 	try {
 		const clearance = await page.eval(NOTCH)
 		const red = notch_red_proof(clearance.corner)
@@ -2059,9 +2528,15 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			`[pixels]   red proof (${size.name}): a box in the gear's corner fails the clearance ` +
 				`test, as it must — “${red}”`
 		)
+		add(
+			"notch: the drill's back chip is on screen to be held clear",
+			!!clearance.back,
+			`the header's .back is ${JSON.stringify(clearance.back)}`
+		)
 		for (const [what, box] of [
 			[".rilti header h1", clearance.h1],
 			[".rilti header p", clearance.p],
+			[".rilti header .back", clearance.back],
 		]) {
 			add(
 				`notch: ${what} clears the gear's corner`,
@@ -2081,12 +2556,114 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			corner_rect: corner_rect(clearance.corner),
 			h1: clearance.h1,
 			p: clearance.p,
+			back: clearance.back,
 			tabs: clearance.tabs,
 			red_proof: red,
 			overflowX: m.doc.overflowX,
 		})
 	} catch (e) {
 		add("notch", false, e.message.split("\n")[0])
+	}
+
+	// ── tracks ────────────────────────────────────────────────────────
+	//
+	// **The album, opened**: numbered rows in the shelf's filename order, each
+	// with the length kurji measured, and a back chip that names the level it
+	// goes up to. The time is the box's own probe (`audio_rows`), never the
+	// seed's intention — a `0:02` written here would prove nothing about the
+	// `duration` the shelf now carries.
+	try {
+		await into_album(night.title)
+		await page.settle()
+		const head = await page.eval(HEAD)
+		const songs = await page.eval(SONGS)
+		const rows = songs?.rows ?? []
+		const probe = await probe_of()
+		const want_times = night.tracks.map((t) => time_of(probe.get(t.id)))
+		add(
+			"tracks: the level, the heading and the way up",
+			head.level === "tracks" && head.h1 === night.title && head.back?.text === ARTIST,
+			`data-level “${head.level}”, h1 “${head.h1}”, .back “${head.back?.text}”`
+		)
+		add(
+			"tracks: the list names the album's own key",
+			!!songs && songs.album === night_key,
+			`ol[data-album] is ${JSON.stringify(songs?.album)}, the door's key for ` +
+				`“${night.title}” is ${JSON.stringify(night_key)}`
+		)
+		add(
+			"tracks: nine rows in the album's own order",
+			rows.length === night.tracks.length &&
+				JSON.stringify(rows.map((r) => r.title)) === JSON.stringify(night.tracks.map((t) => t.title)),
+			`the rows are ${JSON.stringify(rows.map((r) => r.title))}, the filenames say ` +
+				`${JSON.stringify(night.tracks.map((t) => t.title))}`
+		)
+		add(
+			"tracks: the rows are the seed's records in filename order",
+			JSON.stringify(rows.map((r) => r.id)) === JSON.stringify(night.tracks.map((t) => t.id)),
+			`the rows' data-id are ${JSON.stringify(rows.map((r) => r.id))}`
+		)
+		add(
+			"tracks: no row is on before the album starts",
+			rows.every((r) => !r.on),
+			`the rows on are ${JSON.stringify(rows.map((r, i) => (r.on ? i + 1 : null)).filter(Boolean))}`
+		)
+		add(
+			"tracks: every row is numbered from one",
+			rows.every((r, i) => r.no === String(i + 1) && !r.no_svg),
+			`the numbers are ${JSON.stringify(rows.map((r) => r.no))}`
+		)
+		add(
+			"tracks: every row says the length kurji measured",
+			rows.length === want_times.length &&
+				JSON.stringify(rows.map((r) => r.time)) === JSON.stringify(want_times) &&
+				want_times.every((s) => /^\d+:\d{2}$/.test(s)),
+			`the rows say ${JSON.stringify(rows.map((r) => r.time))}, the probe says ` +
+				`${JSON.stringify(night.tracks.map((t) => `${t.title}: ${probe.get(t.id)} → ${time_of(probe.get(t.id))}`))}`
+		)
+		await top()
+		await rest()
+		await page.settle(200)
+		const m = await shoot("tracks", size)
+		no_overflow("tracks", m)
+		// **The back chip really goes up**: one tap to the artist's albums, one
+		// more to the artists' root — the drill's way out is the chip, and the
+		// head has to land where the chip promised.
+		await page.click_expr(`document.querySelector(".rilti header .back")`)
+		await level_is("albums", "the artist's albums, one tap up")
+		const mid = await page.eval(HEAD)
+		await page.click_expr(`document.querySelector(".rilti header .back")`)
+		await level_is("artists", "the artists' root, two taps up")
+		const root = await page.eval(HEAD)
+		add(
+			"tracks: the back chip goes up one level at a time",
+			mid.level === "albums" &&
+				mid.h1 === ARTIST &&
+				mid.back?.text === "Artists" &&
+				root.level === "artists" &&
+				root.h1 === "Artists" &&
+				root.back === null,
+			`one tap: “${mid.h1}” (${mid.level}, back “${mid.back?.text}”); two: ` +
+				`“${root.h1}” (${root.level}, back ${JSON.stringify(root.back)})`
+		)
+		keep("tracks", {
+			head,
+			album: songs?.album,
+			night_key,
+			rows,
+			want_times,
+			probe: night.tracks.map((t) => ({ id: t.id, title: t.title, duration: probe.get(t.id) })),
+			back_walk: { mid: { level: mid.level, h1: mid.h1, back: mid.back?.text }, root: { level: root.level, h1: root.h1, back: root.back } },
+			shots: {
+				first: m.named[".rilti .songs li"],
+				number: m.named[".rilti .songs li .no"],
+				title: m.named[".rilti .songs li .title"],
+				time: m.named[".rilti .songs li .time"],
+			},
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("tracks", false, e.message.split("\n")[0])
 	}
 
 	// ── cover ─────────────────────────────────────────────────────────
@@ -2101,7 +2678,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	// assertion — which is what lets the red proof run it where there is nothing
 	// to find, and fail by name if it passes anyway.
 	try {
-		await page.click_expr(lens("Albums"))
+		await into_artist()
 		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
 		const want_cover = cover_id_of(night)
 		if (!want_cover)
@@ -2137,12 +2714,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			async () => {
 				await page.click_expr(lens("Play"))
 				await page.settle(200)
-				await page.click_expr(lens("Albums"))
-				await wait_for(
-					page,
-					`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Albums"`,
-					"the Albums tab again"
-				)
+				await into_artist()
 				await wait_for(page, picture_up, `the “${night.title}” tile's picture, re-rendered`, 30000)
 			}
 		)
@@ -2189,7 +2761,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 
 		// **The bar, while a track plays**: its own cover (the same picture, the
 		// same road), the place it says, the transports and the hairline.
-		await page.click_expr(`${card_of(night.title)}.querySelector(".open")`)
+		await quick_play(night.title)
 		await wait_for(
 			page,
 			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(night.tracks[0].id)}`,
@@ -2367,15 +2939,14 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	// the shell's now, and so is the subscription that advances it). The owner's
 	// report: *"album doesn't continue playing in the background (once the song
 	// playing stops that's it) and going back into rilti doesn't stay in sync
-	// when playing in background"*. So this checkpoint walks exactly that: tap
-	// the album, cross to another pose, come back — the bar on the track that is
-	// playing and its clock running — then cross away again and let a two-second
-	// track play out with chunk on screen, and find the queue one track on and
-	// the departure in the history as `done`.
+	// when playing in background"*. So this checkpoint walks exactly that: play
+	// the album from its tile's ▶, cross to another pose, come back — the bar on
+	// the track that is playing and its clock running — then cross away again and
+	// let a two-second track play out with chunk on screen, and find the queue
+	// one track on and the departure in the history as `done`.
 	try {
-		await page.click_expr(lens("Albums"))
-		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
-		await page.click_expr(`${card_of(night.title)}.querySelector(".open")`)
+		await into_artist()
+		await quick_play(night.title)
 		await wait_for(
 			page,
 			`document.querySelector(".now")?.dataset.playing === "true"`,
@@ -2528,6 +3099,17 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			`the bar says track ${round.track} (${round.index} of ${round.tracks}) and the ` +
 				`element holds ${record_of(round.element?.src)}; it was on ${heard} when we left`
 		)
+		// **A mounted island reads the shelf again.** The bar is the shell's and is
+		// already on the right track, but the column under it is still “Reading the
+		// library…” for a frame or two after a crossing. A picture of the bar is not
+		// a picture of a loading line, so the read the island asked for lands first —
+		// no assertion here, only a cleaner shot.
+		await wait_for(
+			page,
+			`(() => { const s = document.querySelector(".rilti .said"); return !s || !/Reading the library/.test(s.textContent) })()`,
+			"the shelf read after the round trip",
+			20000
+		)
 		const m = await shoot("background", size)
 		no_overflow("background", m)
 		keep("background", {
@@ -2570,14 +3152,221 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		add("background", false, e.message.split("\n")[0])
 	}
 
-	// ── playing ───────────────────────────────────────────────────────
+	// ── play ──────────────────────────────────────────────────────────
+	//
+	// **The ▶ on the sleeve plays the album through**, from its first track —
+	// the owner's *quickly put it AS the playlist and play it*. The claims a
+	// picture cannot carry: the queue's place (`1 of 9`), the element holding
+	// the album's first record, and the tile itself wearing the meter and
+	// `li.on`, so "this is the record that is on" is something the screen says.
 	const first = night.tracks[0]
 	const second = night.tracks[1]
+	const third = night.tracks[2]
 	const last = night.tracks[night.tracks.length - 1]
 	try {
-		await page.click_expr(lens("Albums"))
-		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
-		await page.click_expr(`${card_of(night.title)}.querySelector(".open")`)
+		await into_artist()
+		await quick_play(night.title)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(first.id)}`,
+			"the queue on track 1"
+		)
+		await wait_for(
+			page,
+			`(() => { const el = document.querySelector("[data-sound]"); return !!el && !el.paused })()`,
+			"the shell's element to play",
+			10000
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the album to play",
+			10000
+		)
+		const q = await page.eval(QUEUE)
+		add(
+			"play: the ▶ starts the album from its first track",
+			q.index === 1 &&
+				q.tracks === night.tracks.length &&
+				q.track === first.id &&
+				q.place === "1 of 9",
+			`the bar says “${q.title}”, ${q.index} / ${q.tracks}, place “${q.place}”, ` +
+				`data-track ${q.track} (the seed's first is ${first.id})`
+		)
+		add(
+			"play: the element plays the album's first record",
+			q.element?.paused === false && record_of(q.element?.src) === first.id,
+			`[data-sound] paused ${q.element?.paused} on “${q.element?.src}”`
+		)
+		const cards = await page.eval(CARDS)
+		const tile = cards.find((c) => c.name === night.title)
+		add(
+			"play: the tile that is on wears the meter and is lit",
+			!!tile?.mark && !!tile?.on,
+			`“${night.title}”'s card has mark ${tile?.mark} and li.on ${tile?.on}; the cards ` +
+				`are ${JSON.stringify(cards.map((c) => `${c.name}: ${c.on ? "on" : "off"}`))}`
+		)
+		await top()
+		await rest()
+		const m = await shoot("play", size)
+		no_overflow("play", m)
+		keep("play", {
+			head: await page.eval(HEAD),
+			bar: {
+				title: q.title,
+				index: q.index,
+				tracks: q.tracks,
+				track: q.track,
+				place: q.place,
+				album: q.album,
+				playing: q.playing,
+			},
+			element: q.element,
+			tile: tile && { name: tile.name, mark: tile.mark, on: tile.on },
+			cards: cards.map((c) => ({ name: c.name, on: c.on, mark: c.mark })),
+			shots: { sleeve: m.named[".rilti .shelf li .cover"], mark: m.named[".rilti .shelf li .cover img"] },
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("play", false, e.message.split("\n")[0])
+	}
+
+	// ── tap ───────────────────────────────────────────────────────────
+	//
+	// **A track row starts the album there** (`@stores/queue`'s `begin_at`): the
+	// whole album is the queue and the tap chooses where it stands, so the bar
+	// says `3 of 9` and the rest follows. The row that is on wears the meter
+	// where its number was, rows 1–2 do not, and the track the tap *left* is a
+	// departure fact in the box's history — read back after the step, exactly as
+	// `skip` reads its own.
+	try {
+		// The tracks are two seconds long: restart the album so the row tap
+		// leaves a known track, then give the restart's own departure fact time
+		// to land before the anchor is taken.
+		await quick_play(night.title)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(first.id)}`,
+			"the album restarted on track 1",
+			10000
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the restarted album to play",
+			10000
+		)
+		await sleep(400)
+		const before = await page.eval(QUEUE)
+		const mark = (await history()).length
+		await into_album(night.title)
+		await wait_for(
+			page,
+			`document.querySelectorAll(".rilti .songs > li").length === ${night.tracks.length}`,
+			"the album's track list"
+		)
+		await page.click_expr(`${row_of(2)}.querySelector(".song")`)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(third.id)}`,
+			"the bar on the album's third track"
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the third track to play",
+			10000
+		)
+		const q = await page.eval(QUEUE)
+		const songs = await page.eval(SONGS)
+		const rows = songs?.rows ?? []
+		add(
+			"tap: the row tap starts the album at that track",
+			q.index === 3 && q.tracks === night.tracks.length && q.place === "3 of 9",
+			`the bar says “${q.title}”, ${q.index} / ${q.tracks} (place “${q.place}”)`
+		)
+		add(
+			"tap: the bar names the row's record",
+			q.track === third.id && record_of(q.element?.src) === third.id && q.element?.paused === false,
+			`data-track ${q.track} (the seed's third is ${third.id}), the element holds ` +
+				`${record_of(q.element?.src)} (paused ${q.element?.paused})`
+		)
+		add(
+			"tap: the row that is on wears the meter, and rows 1–2 do not",
+			rows.length === night.tracks.length &&
+				rows[2]?.on === true &&
+				rows[2]?.no_svg === true &&
+				rows[0]?.on === false &&
+				rows[1]?.on === false,
+			`the rows' marks are ${JSON.stringify(
+				rows.map((r, i) => `${i + 1}:${r.on ? "on" : "off"}${r.no_svg ? "+meter" : `=${r.no}`}`)
+			)}`
+		)
+		// **The fact, not the picture**: the departure of the track the row tap
+		// left, posted by the queue's reporter and folded back for this walk's own
+		// session. The anchor (`mark`) is past the restart's own `stop`, so the
+		// fact found here is the row tap's.
+		const plays = await wait_history(
+			"the row tap's departure fact",
+			(p) =>
+				p
+					.slice(Math.max(0, mark - baseline))
+					.some((x) => x.id === before.track && ["stop", "skip"].includes(x.ended))
+		)
+		const fact = plays
+			.slice(Math.max(0, mark - baseline))
+			.filter((x) => x.id === before.track)
+			.at(-1)
+		add(
+			"tap: the row tap leaves a fact for the track it left",
+			before.track === first.id &&
+				before.index === 1 &&
+				fact?.id === first.id &&
+				["stop", "skip"].includes(fact?.ended) &&
+				(fact?.heard_ms ?? 0) > 0,
+			`the row tap left “${before.title}” (index ${before.index}); the box folded ` +
+				`${JSON.stringify(fact)} after the step`
+		)
+		await top()
+		await rest()
+		await page.settle(150)
+		const m = await shoot("tap", size)
+		no_overflow("tap", m)
+		keep("tap", {
+			head: await page.eval(HEAD),
+			before: { track: before.track, title: before.title, index: before.index, position: before.position },
+			bar: {
+				title: q.title,
+				index: q.index,
+				tracks: q.tracks,
+				track: q.track,
+				place: q.place,
+				album: q.album,
+				playing: q.playing,
+			},
+			element: q.element,
+			rows: rows.map((r) => ({ no: r.no, no_svg: r.no_svg, title: r.title, time: r.time, on: r.on })),
+			fact,
+			shots: {
+				on_row: m.named[".rilti .songs li"],
+				meter: m.named[".rilti .songs li .no"],
+				time: m.named[".rilti .songs li .time"],
+			},
+			overflowX: m.doc.overflowX,
+		})
+		// Leave the bar quiet, and anchor past this checkpoint's own facts.
+		await page.click_expr(act("Stop the album"))
+		await wait_for(page, `!document.querySelector(".now")`, "the stop")
+		await sleep(400)
+		baseline = (await history()).length
+	} catch (e) {
+		add("tap", false, e.message.split("\n")[0])
+	}
+
+	// ── playing ───────────────────────────────────────────────────────
+	try {
+		await into_artist()
+		await quick_play(night.title)
 		await wait_for(page, `!!document.querySelector(".now")`, "the now bar")
 		await wait_for(
 			page,
@@ -2645,6 +3434,25 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 
 	// ── skip ──────────────────────────────────────────────────────────
 	try {
+		// **From the album's first track, freshly**: these tracks are two
+		// seconds long and this checkpoint's claim is about the *first* track's
+		// skip fact, so the walk restarts the album rather than racing the track
+		// it left `playing` on. The restart's own departure is a `stop`; the wait
+		// below asks for the *last* fact to be the first track's `skip`, which is
+		// what the press just wrote.
+		await quick_play(night.title)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(first.id)}`,
+			"the album restarted on its first track",
+			10000
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the first track to play",
+			10000
+		)
 		await page.click_expr(act("Next track"))
 		await wait_for(
 			page,
@@ -2656,7 +3464,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		// back for the session that wrote it, which is this walk's own cookie.
 		const plays = await wait_history(
 			"the first track's skip fact",
-			(p) => p.some((x) => x.id === first.id)
+			(p) => p.at(-1)?.id === first.id && p.at(-1)?.ended === "skip"
 		)
 		const fact = plays.filter((x) => x.id === first.id).at(-1)
 		add(
@@ -2705,6 +3513,11 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			history: plays.length,
 			overflowX: m.doc.overflowX,
 		})
+		// **`through` counts from this very fact**: the slice it reads starts at
+		// the album's first track's `skip`, so the restart's own `stop` — a fact
+		// this file wrote, not a listen it is judging — can never stand in front
+		// of the nine.
+		baseline = baseline + plays.lastIndexOf(fact)
 	} catch (e) {
 		add("skip", false, e.message.split("\n")[0])
 	}
@@ -2748,9 +3561,9 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		)
 
 		// One fact per track, in filename order, the last `done`. The slice is
-		// anchored on the album's own first track: everything before it is the
-		// earlier size's listening (and its last stop, which may still have been
-		// in flight when this size's page loaded).
+		// anchored on the album's own first track's `skip` (the anchor `skip`
+		// left), so nothing this walk wrote before the album's real listening is
+		// in it.
 		const night_ids = night.tracks.map((t) => t.id)
 		const plays = await wait_history(
 			"one fact per track",
@@ -2901,7 +3714,7 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			)
 		}
 
-		await page.click_expr(lens("Albums"))
+		await into_artist()
 		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
 		await page.click_expr(`${card_of(night.title)}.querySelector(".keep")`)
 		await wait_for(
@@ -3031,4 +3844,3 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 
 	if (bad.length) throw new Error(`rilti-albums, ${size.name}:\n  - ${bad.join("\n  - ")}`)
 }
-

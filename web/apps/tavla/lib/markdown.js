@@ -26,6 +26,8 @@
  */
 import { marked } from "marked"
 import DOMPurify from "dompurify"
+import { media_url } from "../../../common/utils/origin.js"
+import { band_url } from "./media.js"
 
 /** Tokens lexed again at the tail of a grown text: the growing last one
  *  and the one before it. */
@@ -48,7 +50,59 @@ const any_links = (links) => Object.keys(links || {}).length > 0
 function render(token, links) {
 	const block = [token]
 	block.links = links
-	return sanitize(marked.parser(block))
+	return chat_media(sanitize(marked.parser(block)))
+}
+
+/** A container an `<img>` cannot draw, named by the src itself: a moving picture
+ *  or a sound. */
+const NOT_A_PICTURE = /\.(mp4|m4v|webm|mov|mkv|avi|mp3|m4a|aac|flac|wav|ogg|oga|opus)$/i
+
+/**
+ * **A record's picture is asked for as a picture.** A bare record route
+ * (`/kurji/<id>`) answers *whatever the record is* — kurji's planner picks the
+ * version, and for a video that is the mp4 itself (the room's own message names
+ * a 148 MB one: `GET /kurji/rosip_mupir_jizig_damon` → `video/mp4`). WebKitGTK
+ * does not fail a picture it cannot draw: it hands the bytes to GStreamer and
+ * starts a **video pipeline inside an `<img>`** — measured 2026-11-16 at
+ * ~900 MB/s and three cores until the app's cgroup killed it, while Gecko and
+ * Chromium give up on the same decode at once. So the src names the picture
+ * version, the chat column's own rung (`lib/media.js::band_url`, where the
+ * number and its why live), and the answer is an image whatever the record
+ * holds. A src that already names a version is the author's own ask, and a path
+ * that is no record at all (a chart's svg, a foreign hotlink) is left alone.
+ */
+export function picture_ask(src) {
+	if (!src.startsWith("/kurji/") || src.includes("?")) return src
+	return band_url(src)
+}
+
+/**
+ * **What a message's own pictures are, before they reach the page.** Two rules,
+ * both about the fact that a chat body is a person's markdown and its
+ * destinations are theirs too:
+ *
+ * - **The bytes are asked for the way the app asks for every other one.** An
+ *   `<img>` a message draws names a node path (`/kurji/<id>`), and in the shell
+ *   the node answers through the media origin — the loopback server a media
+ *   element needs *and* the only origin allowed to carry the app's own answers
+ *   (`app/src-tauri/src/media_origin.rs`; `@utils/origin`). Without this the
+ *   markdown src rides the scheme door, which is whole-file and length-less.
+ * - **A sound or a moving picture is never an `<img>`, by name.** `![](clip.mp4)`
+ *   is what a person writes when they mean "here is the clip", so it becomes a
+ *   link — the same answer a browser that cannot draw it gives — and the record
+ *   is reachable by tapping it. A *record* whose name says nothing is
+ *   [`picture_ask`](above): its bare route is asked for a picture.
+ *
+ * Pure and textual, so `markdown.test.js` holds it without a browser: the html
+ * it rewrites is marked's, and the one thing it may add is a tag of its own.
+ */
+export function chat_media(html) {
+	return String(html ?? "").replace(/<img\b[^>]*>/gi, (tag) => {
+		const src = /\bsrc="([^"]*)"/i.exec(tag)?.[1] ?? ""
+		if (!src) return ""
+		if (NOT_A_PICTURE.test(src)) return `<a href="${src}">${src}</a>`
+		return tag.replace(/\bsrc="([^"]*)"/i, (m, url) => `src="${media_url(picture_ask(url))}"`)
+	})
 }
 
 /**

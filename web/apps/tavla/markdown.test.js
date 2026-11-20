@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 
-import { lex_blocks, render_md_blocks, tail_code } from "./lib/markdown.js"
+import { chat_media, lex_blocks, picture_ask, render_md_blocks, tail_code } from "./lib/markdown.js"
 
 const shape = (r) => r.tokens.map((t) => `${t.type}:${JSON.stringify(t.raw)}`)
 const html = (blocks) => blocks.map((b) => b.html)
@@ -226,4 +226,43 @@ test("a streaming answer doesn't crowd the saved messages out of the cache", () 
 		const again = render_md_blocks({ text: `Saved answer number ${i}\n\nwith a second paragraph.` })
 		assert.equal(again, saved[i], `saved answer ${i} was rendered again`)
 	}
+})
+
+// ── A message's pictures: the app's own origin, and never a video ─────
+test("a picture keeps its <img> and is asked for the way the app asks for bytes", () => {
+	globalThis.__talebox__ = { media_origin: "http://127.0.0.1:9/m/s3cret" }
+	try {
+		const [only] = render_md_blocks({ text: "![a view](/kurji/abc)" })
+		assert.match(
+			only.html,
+			/src="http:\/\/127\.0\.0\.1:9\/m\/s3cret\/kurji\/abc\?type=image\/webp&max=1000_2"/,
+			"the node path rides the media origin, asking for the picture"
+		)
+	} finally {
+		delete globalThis.__talebox__
+	}
+})
+
+// **The bug this rule is for** (measured 2026-11-16): a bare record route
+// answers whatever the record is — an mp4 for a video — and WebKitGTK starts a
+// video pipeline inside the `<img>`, which filled the desktop app's web process
+// at ~900 MB/s until the cgroup killed it. The ask must name a picture.
+test("a record's bare route is asked for a picture, never for the record itself", () => {
+	assert.equal(picture_ask("/kurji/rosip_mupir_jizig_damon"), "/kurji/rosip_mupir_jizig_damon?type=image/webp&max=1000_2")
+	// An author's own version is their ask, and a path that is no record at all
+	// is not kurji's to interpret.
+	assert.equal(picture_ask("/kurji/abc?raw=true"), "/kurji/abc?raw=true")
+	assert.equal(picture_ask("/tavla/charts/x.svg"), "/tavla/charts/x.svg")
+	assert.equal(picture_ask("https://example.test/a.png"), "https://example.test/a.png")
+})
+
+test("a moving picture or a sound is a link, never an <img>", () => {
+	for (const src of ["mp4_3_living.mp4", "/kurji/abc.webm", "/kurji/song.flac", "/kurji/clip.mov"]) {
+		const [block] = render_md_blocks({ text: `![](<${src}>)` })
+		assert.ok(!/<img/i.test(block.html), `${src} stayed an <img>: ${block.html}`)
+	}
+})
+
+test("a picture with no src is not drawn at all", () => {
+	assert.equal(chat_media('<p><img alt="nothing" /></p>'), "<p></p>")
 })

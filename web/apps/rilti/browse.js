@@ -1,0 +1,103 @@
+/**
+ * **The Artists tab's pure half** (`docs/rilti.md` §5): the library by artist,
+ * an artist's albums, an album's tracks.
+ *
+ * The shelf (`POST /rilti/shelf`, `slepau/rilti/src/shelf.rs`) is the box's
+ * answer to *what is an album*, and this is the screen's answer to *in what
+ * order does a person walk it*: artists first, then one artist's albums, then
+ * one album's tracks. Nothing here regroups the library — an artist is the
+ * `artist` tag its albums already agree on, and a track's order is the
+ * shelf's own (the filename's). The fold is the screen's, not a fact: two
+ * devices holding the same shelf draw the same three levels, and no box is
+ * told where anybody is looking.
+ *
+ * Dependency-free on purpose, like `@stores/queue`, `suggest.js` and
+ * `playlists.js`: `node --test` holds the fold without a DOM, and the
+ * component owns the socket, the queue and the drill.
+ */
+
+/** Ordering by `a` then `b`, as a number — locale-independent on purpose, the
+ *  same comparison `playlists.js` uses: the order is the strings', never the
+ *  reader's language. */
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** What the screen calls the artist a row's tags did not name. It is a name,
+ *  not a merge: `""` is its own bucket, and every album without an `artist`
+ *  tag lands in it together (`shelf.rs` reads a missing artist as an empty
+ *  one, and two tagless albums stay two by their titles). */
+export const UNKNOWN = "Unknown artist";
+
+/** The word a level wears for an artist tag — the tag itself, or the honest
+ *  blank's name. */
+export const artist_name = (artist) => artist || UNKNOWN;
+
+/** Albums in album-title order. The shelf already answers its `(artist,
+ *  album)` order (`shelf.rs`'s `BTreeMap`), so this is a mirror of a rule and
+ *  not a second one: a level drawn from a torn answer still reads. */
+const by_title = (a, b) => cmp(a?.title ?? "", b?.title ?? "");
+
+/**
+ * **The library by artist**: one entry per `artist` tag, in artist order,
+ * each carrying its albums in album-title order, the cover of the first of
+ * them that has a picture, and the two counts the level says.
+ *
+ * A cover is one of the artist's own albums' — the first by title that kurji
+ * drew one for — so an artist's sleeve is a real sleeve and never a picture
+ * this file invented.
+ */
+export const artists_of = (albums) => {
+	const found = new Map();
+	for (const album of albums ?? []) {
+		if (!album) continue;
+		const key = album.artist ?? "";
+		if (!found.has(key)) found.set(key, []);
+		found.get(key).push(album);
+	}
+	return [...found.entries()]
+		.sort(([a], [b]) => cmp(a, b))
+		.map(([artist, list]) => {
+			const ordered = [...list].sort(by_title);
+			const cover = ordered.find((album) => album.cover)?.cover;
+			return {
+				artist,
+				name: artist_name(artist),
+				albums: ordered,
+				cover: cover ?? null,
+				tracks: ordered.reduce((n, album) => n + (album.tracks?.length ?? 0), 0),
+			};
+		});
+};
+
+/** **One artist's entry**, or `undefined` when the shelf no longer has one —
+ *  the drill hands back the tag it tapped and this says what that artist is
+ *  *now*, so a library that changed under the screen falls back rather than
+ *  drawing a stale row.
+ *
+ *  The tag is the tag: `""` is the blank bucket, which is a real artist row
+ *  (`UNKNOWN`), while `null`/`undefined` is *no artist tapped at all* and
+ *  answers nothing. */
+export const artist_of = (albums, artist) =>
+	artist === null || artist === undefined
+		? undefined
+		: artists_of(albums).find((entry) => entry.artist === artist);
+
+/** **One album, by the key the shelf gave it** — `undefined` for a key the
+ *  library no longer names, the same fallback as [`artist_of`]. */
+export const album_of = (albums, key) => (albums ?? []).find((album) => album.key === key);
+
+/**
+ * **An album's tracks as the screen numbers them**: from 1, in the shelf's own
+ * order (the filename's), each with the length kurji measured — `null` when
+ * the probe carried none, because a track with no measured length says
+ * nothing rather than `0:00`.
+ */
+export const tracks_of = (album) =>
+	(album?.tracks ?? []).map((track, i) => ({
+		no: i + 1,
+		id: track.id,
+		title: track.title,
+		duration: track.duration ?? null,
+	}));
+
+/** `2 albums`, `1 album` — the one plural the artists level says. */
+export const albums_said = (n) => `${n} album${n === 1 ? "" : "s"}`;

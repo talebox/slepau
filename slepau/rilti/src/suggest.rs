@@ -75,8 +75,9 @@ fn candidate(album: &Album, playlists: &[Listed]) -> Candidate {
 		title: album.title.clone(),
 		artist: album.artist.clone(),
 		album: album.title.clone(),
-		// The shelf draws no duration (kurji's probe has one and slice 1 drops
-		// it), and no v1 term divides by it. 0 is an honest unknown.
+		// A candidate is an *album*: the shelf's tracks carry their own lengths
+		// now (the app's list prints `4:21`), but nothing here sums them, and no
+		// v1 term divides by one. 0 is an honest unknown.
 		duration: 0,
 		playlists: playlists
 			.iter()

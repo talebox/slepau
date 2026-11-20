@@ -3,22 +3,45 @@
 	 * Rilti's root — the shelf, the playing, what's next and the playlists
 	 * (`docs/rilti.md`, slices 1–4).
 	 *
-	 * **Tabs: Play, Albums, Playlists.** The Play screen is the box's
+	 * **Tabs: Play, Artists, Playlists.** The Play screen is the box's
 	 * arithmetic over the member's own history (`POST /rilti/suggest`,
 	 * `rank.rs`): the top few albums with the one line each was offered for,
 	 * one tap to play one through the queue. The first pick is not stored —
 	 * the same history in the same hour folds to the same pick, which is why
 	 * a reload shows it again.
 	 *
-	 * **The shelf is grouped by the box** (`POST /rilti/shelf`), so this
-	 * draws what it is handed and never folds a row itself — two phones cannot
-	 * group the library differently. Tap an album and it plays through, track
-	 * by track: the queue is this device's (`@stores/queue`, the shell's store,
-	 * so it outlives the island and keeps playing while you are elsewhere) and
-	 * the element is the shell's (`@stores/sound`), so the sound survives a
-	 * route change. Every track start is reported to the box as one fact
-	 * (`report.js`, `POST /rilti/played`), posted from the queue's own store —
-	 * a track heard out in chunk is recorded exactly like one heard here.
+	 * **The Artists tab is a drill, not a shelf** (the owner, 2026-11-22:
+	 * *"wouldn't it be useful instead of albums to show grouping by artist THEN
+	 * once an artist is selected all their albums, then once an album is
+	 * selected all its songs"*). Three levels, one surface:
+	 *
+	 *     Artists ›  one artist's albums  ›  one album's tracks
+	 *
+	 * The root lists the `artist` tags the shelf's albums agree on, each with
+	 * its album count and a cover borrowed from one of its own albums; a tap
+	 * draws that artist's albums, in album-title order, as the same sleeve
+	 * cards slice 1 drew; a tap on a card opens the album's **track list** —
+	 * numbered, in the shelf's filename order, with the length kurji measured.
+	 * The heading says which of the three you are standing in, and a back chip
+	 * goes up one. The fold is `browse.js` (pure, `browse.test.js`), and where a
+	 * person is standing is the island's own — two phones cannot disagree about
+	 * it because nobody is told.
+	 *
+	 * **An album plays from its tile; a track plays from its row.** The card's
+	 * ▶ loads the album into the queue as the album and starts it — the owner's
+	 * *"quickly put it AS the playlist and play it"* — while the sleeve itself
+	 * opens the track list. A tap on track *n* opens the same album at *n*
+	 * (`@stores/queue`'s `begin_at`), so the bar says `3 of 9` and the rest of
+	 * the album follows; the row that is playing is the one the bar is on.
+	 *
+	 * **The shelf is grouped by the box** (`POST /rilti/shelf`), so this draws
+	 * what it is handed and never folds an album itself — two phones cannot
+	 * group the library differently. The queue is this device's (`@stores/queue`,
+	 * the shell's store, so it outlives the island and keeps playing while you
+	 * are elsewhere) and the element is the shell's (`@stores/sound`), so the
+	 * sound survives a route change. Every track start is reported to the box as
+	 * one fact (`report.js`, `POST /rilti/played`), posted from the queue's own
+	 * store — a track heard out in chunk is recorded exactly like one heard here.
 	 *
 	 * **A playlist is a fact** (slice 4, `post /rilti/playlist`): one shape for
 	 * create, rename, reorder and delete, folded by the box LWW by
@@ -30,15 +53,14 @@
 	 *
 	 * **Three tabs, three shapes** — the house's own grammar, read off
 	 * `apps/kurji` and `apps/chunk`: the Play tab is a *rail* (one row per
-	 * offer, its sleeve, and the ranker's sentence under it), the Albums tab is
-	 * a *shelf* (a sleeve you can see the record in, its name under it), and
-	 * the Playlists tab is a *list of rows* (a list's name, then its tracks,
-	 * each moveable in place). One strip at the bottom is the room's only
-	 * player, at both sizes.
+	 * offer, its sleeve, and the ranker's sentence under it), the Artists tab is
+	 * a *drill* (sleeves down to a numbered track list), and the Playlists tab
+	 * is a *list of rows* (a list's name, then its tracks, each moveable in
+	 * place). One strip at the bottom is the room's only player, at both sizes.
 	 *
 	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen,
-	 * download, search, tag editing, a liked button, a second player, and
-	 * playlists on more than one screen.
+	 * download, search, tag editing, a liked button, a second player, music with
+	 * no album tag, and playlists on more than one screen.
 	 */
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
@@ -50,6 +72,7 @@
 	 *  says what is loaded in it and hands it the hand's taps. */
 	import {
 		begin,
+		begin_at,
 		last$,
 		next,
 		place_of,
@@ -59,11 +82,19 @@
 		stop,
 		track_of,
 	} from "@stores/queue";
-	import { POSTER_Q, time_readout } from "@utils/media";
+	import { POSTER_Q, duration_pretty, time_readout } from "@utils/media";
 	import { media_url } from "@utils/origin";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
 	import { ask_of, now_s, picks_of } from "./suggest.js";
+	import {
+		album_of as shelf_album_of,
+		albums_said,
+		artist_name,
+		artist_of,
+		artists_of,
+		tracks_of,
+	} from "./browse.js";
 	import {
 		album_of,
 		change_of,
@@ -89,6 +120,49 @@
 	/** The departure the rail was last asked about (the store's `last$` object,
 	 *  so the same stop never asks twice and a mount that finds one asks once). */
 	let ranked = $last$;
+	/** **Where the drill is standing**: the artist tag tapped (`""` is the
+	 *  blank bucket, `null` is the root) and the album key opened below it. Two
+	 *  words of the island's own — none of this is a fact, and no box is told
+	 *  where anybody is looking. */
+	let artist = null;
+	let album_key = null;
+
+	/** **The shelf by artist, folded here** (`browse.js`): the box said what an
+	 *  album is; these say how a person walks it — the artists in tag order, the
+	 *  one that is open, and the album below it. A tag or a key the reloaded
+	 *  shelf no longer names falls back a level rather than drawing a stale
+	 *  row. */
+	$: artists = artists_of(albums);
+	$: band = artist_of(albums, artist);
+	$: opened = shelf_album_of(albums, album_key);
+	$: level = opened ? "tracks" : band ? "albums" : "artists";
+
+	/** One level up: an album back to its artist's albums, an artist back to
+	 *  the root. */
+	function up() {
+		if (level === "tracks") album_key = null;
+		else artist = null;
+	}
+
+	/** …and the word that chip wears: the level it goes back to. */
+	$: up_word = level === "tracks" ? (band?.name ?? artist_name(opened?.artist)) : "Artists";
+
+	/** **A tap on the tab is a tap on its first level** — the tab is the
+	 *  screen's, so asking for it again asks for the artists. */
+	function to_tab(name) {
+		tab = name;
+		artist = null;
+		album_key = null;
+	}
+
+	/** A tap on an artist opens their albums; a tap on an album opens its
+	 *  tracks. Neither plays anything — the ▶ on the sleeve and the row's own
+	 *  tap do that, so browsing never starts a sound by surprise. */
+	function into_artist(entry) {
+		artist = entry.artist;
+		album_key = null;
+	}
+	const into_album = (album) => (album_key = album.key);
 
 	load();
 
@@ -168,6 +242,11 @@
 	 *  `stop` there — a hand left it, not a skip — and this screen only asks. */
 	const open = (album) => begin(album);
 
+	/** **Start the album at a tap's track**: the whole album is the queue and
+	 *  the tap chooses where it stands (`@stores/queue`'s `begin_at`), so the
+	 *  bar says `3 of 9` and the rest of the album follows. */
+	const open_at = (album, at) => begin_at(album, at);
+
 	/** Open a playlist through the same queue: its tracks the library still
 	 *  has, in the order the hand left them (`playlists.js`'s `album_of`). */
 	function open_list(list) {
@@ -225,20 +304,43 @@
 	 *  player readout, so this bar and a Player say a second the same way). */
 	$: clock = time_readout($sound.position, $sound.duration);
 
-	$: title = tab === "play" ? "Play" : tab === "albums" ? "Albums" : "Playlists";
+	$: title =
+		tab === "play"
+			? "Play"
+			: tab === "playlists"
+				? "Playlists"
+				: level === "tracks"
+					? opened.title
+					: level === "albums"
+						? band.name
+						: "Artists";
 
 	/** **One quiet line a tab, never the spec.** The longer truth lives where
 	 *  a person goes looking for it — a `title` on the thing it is about (the
-	 *  shelf, the lists) — because the sentence above the albums used to read
-	 *  like a manual: *grouped by the tags kurji read…*. */
+	 *  shelf, the lists, the tracks) — because the sentence above the albums
+	 *  used to read like a manual: *grouped by the tags kurji read…*. A drilled
+	 *  level says only what it is standing in: whose albums, which album's
+	 *  tracks and how many. */
 	$: blurb =
 		tab === "play"
 			? "Next, from what you've been listening to."
-			: tab === "albums"
-				? "The library by album — a tap plays one through."
-				: "The family's lists, newest first.";
+			: tab === "playlists"
+				? "The family's lists, newest first."
+				: level === "tracks"
+					? `${artist_name(opened.artist)} · ${count_said(opened.tracks.length)}`
+					: level === "albums"
+						? `${albums_said(band.albums.length)} — a tap opens one, ▶ plays it through.`
+						: "The library by artist — a tap lists their albums.";
+
 	const shelf_note =
-		"An album is the artist and album tag kurji read; its tracks are in filename order — kurji reads no track number.";
+		"An artist is the artist tag kurji read; a tap lists that artist's albums.";
+	const album_note =
+		"An album is the artist and album tag kurji read — a tap opens its tracks, ▶ plays it through.";
+	/** The track list's own truth, in the tooltip rather than in the lede: the
+	 *  shelf orders by filename because kurji reads no track number
+	 *  (`slepau/rilti/src/shelf.rs`), and a row's tap starts the album *there*. */
+	const tracks_note =
+		"The shelf's order is the filename's — kurji reads no track number. A tap starts the album at that track.";
 	const lists_note = "A tap on the name plays the list; the arrows reorder it.";
 
 	/** A cover is kurji's to draw — the album's first track with a picture —
@@ -275,6 +377,11 @@
 		"M8.5 2.5a.5.5 0 0 0-1 0v9.293L3.354 7.646a.5.5 0 1 0-.708.708l5 5a.5.5 0 0 0 .708 0l5-5a.5.5 0 0 0-.708-.708L8.5 11.793V2.5z";
 	const CROSS =
 		"M1.293 1.293a1 1 0 0 1 1.414 0L8 5.586l5.293-5.293a1 1 0 0 1 1.414 1.414L9.414 8l5.293 5.293a1 1 0 0 1-1.414 1.414L8 9.414l-5.293 5.293a1 1 0 0 1-1.414-1.414L6.586 8 1.293 2.707a1 1 0 0 1 0-1.414z";
+	/** The drill's own mark: one level up. A chevron band, drawn in the same box
+	 *  as the transport's and pointing at the level it goes *back* to — `←` and
+	 *  `‹` were never glyphs to trust either, and the first pass of this one
+	 *  pointed the wrong way, which a picture of the drill said at once. */
+	const CHEVRON = "M10.4 1.9 5 8l5.4 6.1L12 12.7 7.7 8 12 3.3z";
 	/** The blank's mark: a record — the groove, the hole, in a hairline of ink
 	 *  rather than a disc. An album with no picture is still an album, so it gets
 	 *  a sleeve that was chosen to be plain, not a broken image box. */
@@ -289,7 +396,7 @@
 	<!-- `#island` clips and does not scroll (`apps/talebox/shell.scss`), so this
 	     is the island's own scroller — and the strip below the column is the one
 	     thing that does not scroll with it. -->
-	<main class="rilti">
+	<main class="rilti" data-level={tab === "artists" ? level : tab}>
 		<div class="scroll">
 			<!-- The notch discipline, paid once for everything below:
 			     `.serration-pad` pays the top edge, and `--notch-inset` says how
@@ -304,6 +411,18 @@
 				     paragraph's first line is in the same band (`apps/tavla/Sidebar`,
 				     `.sidebar-top`). -->
 				<header class="notch-clear">
+					<!-- The drill's way back: one level up, wearing the name of the
+					     level it goes to (the artist's tag, or *Artists* from an
+					     artist). Inside the notch block, so the chip is held off the
+					     gear exactly as the heading and its lede are. -->
+					{#if tab === "artists" && level !== "artists"}
+						<button class="back" on:click={up} title={`Back to ${up_word}`}>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={CHEVRON} /></svg
+							>
+							<span>{up_word}</span>
+						</button>
+					{/if}
 					<h1>{title}</h1>
 					<p>{blurb}</p>
 				</header>
@@ -312,20 +431,20 @@
 				     one bottom rule, never a box; the active one is bright, bold and
 				     underlined. -->
 				<nav class="tabs" aria-label="Rilti">
-					<button class="lens" class:active={tab === "play"} on:click={() => (tab = "play")}>
+					<button class="lens" class:active={tab === "play"} on:click={() => to_tab("play")}>
 						Play
 					</button>
 					<button
 						class="lens"
-						class:active={tab === "albums"}
-						on:click={() => (tab = "albums")}
+						class:active={tab === "artists"}
+						on:click={() => to_tab("artists")}
 					>
-						Albums
+						Artists
 					</button>
 					<button
 						class="lens"
 						class:active={tab === "playlists"}
-						on:click={() => (tab = "playlists")}
+						on:click={() => to_tab("playlists")}
 					>
 						Playlists
 					</button>
@@ -376,41 +495,104 @@
 					{:else}
 						<p class="said">Nothing to suggest yet — the shelf has no albums to offer.</p>
 					{/if}
-				{:else if tab === "albums"}
+				{:else if tab === "artists"}
 					{#if !albums.length}
 						<p class="said">No albums yet — the library has no tagged music.</p>
-					{:else}
+					{:else if level === "artists"}
 						{#if !complete}
 							<p class="said">
 								This isn't the whole library{said ? `: ${said}` : "."}
 							</p>
 						{/if}
+						<!-- **Artists first** (the owner's drill, 2026-11-22): a person knows
+						     who before they know which record, so the first level is the tags'
+						     own names — a sleeve per artist, borrowed from one of their albums,
+						     and the album count under it. The sleeve is *lit* while that
+						     artist's record is the one on the bar. -->
 						<ul class="shelf" title={shelf_note}>
-							{#each albums as album (album.key)}
+							{#each artists as entry (entry.artist)}
+								<li class:on={!!$queue$ && $queue$.artist === entry.artist}>
+									<div class="sleeve">
+										<button
+											class="open"
+											on:click={() => into_artist(entry)}
+											title={`Open ${entry.name}`}
+											aria-label={`${entry.name} — ${albums_said(entry.albums.length)}`}
+										>
+											<span class="cover">
+												{#if entry.cover}
+													<img src={cover_src(entry.cover)} alt="" loading="lazy" />
+												{:else}
+													<span class="blank" aria-hidden="true">
+														<svg viewBox="0 0 16 16" fill="currentColor"
+															><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg
+														>
+													</span>
+												{/if}
+												{#if $queue$?.artist === entry.artist && $queue$}
+													<span class="mark" aria-hidden="true">
+														<svg viewBox="0 0 16 16" fill="currentColor"
+															><path d={HEARD} /></svg
+														>
+													</span>
+												{/if}
+											</span>
+										</button>
+									</div>
+									<button class="pick" on:click={() => into_artist(entry)}>
+										<span class="name">{entry.name}</span>
+										<span class="by">{albums_said(entry.albums.length)}</span>
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{:else if level === "albums"}
+						<!-- **One artist's albums**, in album-title order, as the same sleeve
+						     cards slice 1 drew — and each one's ▶ puts that album in the queue
+						     as the album and starts it, which is the owner's *quickly put it AS
+						     the playlist and play it*. The sleeve itself opens the tracks. -->
+						<ul class="shelf" title={album_note}>
+							{#each band.albums as album (album.key)}
 								<li class:on={$queue$?.key === album.key}>
-									<button
-										class="open"
-										on:click={() => open(album)}
-										title={`Play “${album.title}”`}
-									>
-										<span class="cover">
-											{#if album.cover}
-												<img src={cover_src(album.cover)} alt="" loading="lazy" />
-											{:else}
-												<span class="blank" aria-hidden="true">
-													<svg viewBox="0 0 16 16" fill="currentColor"
-														><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg
-													>
-												</span>
-											{/if}
-											{#if $queue$?.key === album.key}
-												<span class="mark" aria-hidden="true">
-													<svg viewBox="0 0 16 16" fill="currentColor"
-														><path d={HEARD} /></svg
-													>
-												</span>
-											{/if}
-										</span>
+									<div class="sleeve">
+										<button
+											class="open"
+											on:click={() => into_album(album)}
+											title={`Open “${album.title}”`}
+											aria-label={`${album.title} — ${count_said(album.tracks.length)}`}
+										>
+											<span class="cover">
+												{#if album.cover}
+													<img src={cover_src(album.cover)} alt="" loading="lazy" />
+												{:else}
+													<span class="blank" aria-hidden="true">
+														<svg viewBox="0 0 16 16" fill="currentColor"
+															><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg
+														>
+													</span>
+												{/if}
+												{#if $queue$?.key === album.key}
+													<span class="mark" aria-hidden="true">
+														<svg viewBox="0 0 16 16" fill="currentColor"
+															><path d={HEARD} /></svg
+														>
+													</span>
+												{/if}
+											</span>
+										</button>
+										<!-- The quick play: the album as the queue, from its first track. -->
+										<button
+											class="play"
+											on:click={() => open(album)}
+											aria-label={`Play “${album.title}”`}
+											title="Play this album"
+										>
+											<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+												><path d={PLAY} /></svg
+											>
+										</button>
+									</div>
+									<button class="pick" on:click={() => into_album(album)}>
 										<span class="name">{album.title}</span>
 										<span class="by">{album.artist || "Unknown artist"}</span>
 									</button>
@@ -432,6 +614,36 @@
 								</li>
 							{/each}
 						</ul>
+					{:else}
+						<!-- **The album, opened**: its tracks in the shelf's order, numbered
+						     from one, each with the length kurji measured — and a tap starts the
+						     album *there*, the whole album still the queue (the bar says `3 of
+						     9`). The row the bar is on wears the meter where its number was. -->
+						<ol class="songs" title={tracks_note} data-album={opened.key}>
+							{#each tracks_of(opened) as track (track.id)}
+								<li class:on={current?.id === track.id} data-id={track.id}>
+									<button
+										class="song"
+										on:click={() => open_at(opened, track.no - 1)}
+										title={`Play from “${track.title}”`}
+									>
+										<span class="no">
+											{#if current?.id === track.id}
+												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+													><path d={HEARD} /></svg
+												>
+											{:else}
+												{track.no}
+											{/if}
+										</span>
+										<span class="title">{track.title}</span>
+										<span class="time">
+											{duration_pretty(track.duration) ?? ""}
+										</span>
+									</button>
+								</li>
+							{/each}
+						</ol>
 					{/if}
 				{:else}
 					{#if lists_said}
@@ -663,6 +875,41 @@
 		color: var(--text-muted);
 		font-size: 0.95em;
 	}
+	/* **The drill's way up**: a quiet chip above the heading, wearing the name
+	   of the level it goes back to. It sits *inside* the `.notch-clear` block,
+	   so the chevron starts where the h1 does and neither owes the gear a
+	   number of its own; the chevron is drawn (`CHEVRON`) like every other mark
+	   here, because `‹` is a glyph the reader's font owns. */
+	.back {
+		justify-self: start;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25em;
+		margin-top: -0.15em;
+		padding: 0.2em 0.55em 0.2em 0.3em;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.86em;
+		line-height: 1;
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.back svg {
+		width: 0.85em;
+		height: 0.85em;
+	}
+	.back:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+	}
+	.back:active {
+		transform: scale(0.97);
+	}
 
 	.said {
 		margin: 0;
@@ -778,6 +1025,61 @@
 		cursor: pointer;
 	}
 	.shelf .open:active {
+		transform: none;
+	}
+	/* **The sleeve is the way in, the disc on it is the way to play.** One square
+	   cannot mean both, so the card is three taps: the art opens, the ▶ on its
+	   corner puts that album in the queue as the album and starts it (the
+	   owner's *quickly put it AS the playlist and play it*), and the name under
+	   it opens too — a thumb lands on words as readily as on art. */
+	.sleeve {
+		position: relative;
+		min-width: 0;
+	}
+	.play {
+		position: absolute;
+		right: 0.45em;
+		bottom: 0.45em;
+		display: grid;
+		place-items: center;
+		width: 2.2em;
+		height: 2.2em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--background-body) 86%, transparent);
+		box-shadow:
+			inset 0 0 0 1px color-mix(in srgb, var(--text-muted) 22%, transparent),
+			0 1px 4px oklch(0 0 0 / 0.28);
+		color: var(--text-bright);
+		cursor: pointer;
+		transition:
+			background 0.12s ease,
+			transform 0.12s ease;
+	}
+	.play svg {
+		width: 0.9em;
+		height: 0.9em;
+	}
+	.play:hover {
+		background: var(--background-body);
+	}
+	.play:active {
+		transform: scale(0.92);
+	}
+	.shelf .pick {
+		display: grid;
+		gap: 0.1em;
+		width: 100%;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.shelf .pick:active {
 		transform: none;
 	}
 
@@ -968,6 +1270,81 @@
 	.rail .why {
 		grid-column: 2;
 		font-style: italic;
+	}
+
+	/* ── the drill's track list: number, title, length ───────────────────── */
+
+	/* The album opened: a reading column of rows, one tap each. A row's grid is
+	   the number, the title, the length — the album's own order down the page,
+	   and the same three facts the filename could once only imply. */
+	.songs {
+		display: flex;
+		flex-direction: column;
+		max-width: 46em;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.songs li {
+		border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+	}
+	.songs li:first-child {
+		border-top: 0;
+	}
+	.songs .song {
+		display: grid;
+		grid-template-columns: 1.9em minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 0.7em;
+		width: 100%;
+		padding: 0.5em 0.4em;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		transition: background 0.12s ease;
+	}
+	.songs .song:hover {
+		background: color-mix(in srgb, var(--text-muted) 9%, transparent);
+	}
+	.songs .song:active {
+		background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+	}
+	/* The number is the place in the album; the track that is on wears the
+	   meter in the accent instead, which is the same mark a sleeve wears. */
+	.songs .no {
+		display: grid;
+		place-items: center;
+		color: var(--text-muted);
+		font-size: 0.82em;
+		font-variant-numeric: tabular-nums;
+	}
+	.songs .no svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
+	.songs .title {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.songs .time {
+		color: var(--text-muted);
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
+	}
+	.songs li.on .no {
+		color: var(--serration);
+	}
+	.songs li.on .title {
+		color: var(--text-bright);
+		font-weight: 600;
+	}
+	.songs li.on {
+		background: color-mix(in srgb, var(--serration) 7%, transparent);
 	}
 
 	/* ── the lists: a name, then its tracks, each moveable in place ──────── */

@@ -501,13 +501,22 @@ What exists instead is **one relationship, two states** — *attached* and
 
 | state | the hand's bar | the screen |
 |---|---|---|
-| **attached** (a cast starts here) | the screen's bar: its item, place, clock, transport → intents | obeys the hand |
-| **detached** (one press, or the moment the hand starts its own sound) | its own sound again, and a quiet `Kitchen · playing X · Attach` chip | keeps playing what it was; nothing changes |
+| **attached** (a cast starts here) | the screen's bar: its item, place, clock, transport → intents. **Its music does not play in the palm** — starting one is a `load`, not a local act | obeys the hand |
+| **detached** (explicit) | its own sound again, and a quiet `Kitchen · playing X · Attach` chip | keeps playing what it was; nothing changes |
 
 Re-attaching is one press: the hand's bar becomes the screen's again and its own
-sound pauses. **"Play on every screen"** (music that follows the person through
-the house) is not this: it is a rooms/all-screens feature and would need D's
-fan-out, so it is parked rather than faked with a mirror.
+sound goes quiet. **Detaching is explicit only** — and it has a sibling worth
+having, **"take it with me"**: the hand adopts the session at the echo's
+position and carries on locally while the screen goes back to its home. That is
+walking out of the room with the music, which is what people do.
+
+**What stays the hand's own while attached**: a sound that is *not* a session —
+a voice note in a chunk, a clip in a chat. It plays in the hand and leaves the
+bed alone: a different medium, not a change of what the room is watching.
+
+**"Play on every screen"** (music that follows the person through the house) is
+not this: it is a rooms/all-screens feature and would need D's fan-out, so it is
+parked rather than faked with a mirror.
 
 ### 7.3 The stage has two channels
 

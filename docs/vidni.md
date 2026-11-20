@@ -451,7 +451,7 @@ to a certain note (example a tablet on a fridge)"*.
    *Proof:* a second hand takes over; a pinned screen returns to its note.
 5. **E — expiry and errors.** The 2-minute rule, `error`, the fade home.
    *Proof:* a stale row is not obeyed; an undecodable record says so.
-6. **G — onboarding a screen** (7.10): a screen with no session shows a code and
+6. **G — onboarding a screen** (7.9): a screen with no session shows a code and
    a hand approves it — the one road that needs no keyboard. *Proof:* a fresh
    device pairs by code in the lane; a wrong or expired code is refused; the
    screen lands in the pose with a session.
@@ -495,7 +495,7 @@ taken). The app is the screen, which is the owner's answer: the fridge tablet
   optimisation (no round-trip per skip, and an echo four times a second), not a
   part of the model.
 
-### 7.10 Onboarding a screen — a code, and a hand that approves
+### 7.9 Onboarding a screen — a code, and a hand that approves
 
 The owner, 2026-11-21: *"when I install the app on the google tv how exactly am I
 to log in … I'm gonna be hit with a paste the link which is almost impossible
@@ -527,7 +527,7 @@ screen"** on a hand revokes it (auth's existing revocation).
 type joins — a headless box, a wall tablet, a browser tab on a TV — and once 7.8
 lands the same exchange can happen entirely on the LAN, though it never needs to.
 
-### 7.9 The old open questions, answered
+### 7.10 The old open questions, answered
 
 1. **What does "skip" mean on a screen?** A real queue now exists, so it is the
    bed's next item; the phone card's ±10 s remains for a screen with no session.

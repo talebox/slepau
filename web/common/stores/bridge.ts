@@ -110,6 +110,10 @@ export interface PoseState {
 	/** Does the hardware have a touchscreen? The settings row is offered only
 	 *  where it is true; with no touch the pose is forced `screen`. */
 	touch: boolean
+	/** **This device's name** (`babab-dabab`, `ShellState::device`): the id a cue
+	 *  is addressed to (`docs/vidni.md` §2). Absent from a host that doesn't
+	 *  carry it, where a browser mints and keeps its own. */
+	device?: string
 }
 
 export interface TaleboxBridge {

@@ -83,6 +83,16 @@ pub fn get_secs() -> u64 {
 		.expect("Before UNIX_EPOCH?")
 		.as_secs()
 }
+
+/// The number of milliseconds since the start of 1970 UTC — the clock a cue's
+/// `at` rides (`docs/vidni.md` §2: later wins by `(at, from)`), where two
+/// hands' writes inside one second must still fold to one.
+pub fn get_ms() -> u64 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.expect("Before UNIX_EPOCH?")
+		.as_millis() as u64
+}
 pub const SECS_IN_HOUR: u64 = 60 * 60;
 pub const SECS_IN_DAY: u64 = SECS_IN_HOUR * 24;
 pub const SECS_START_OF_TALEBOX: u64 = 1660984278;

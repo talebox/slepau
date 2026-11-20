@@ -1227,8 +1227,10 @@ try {
 		})
 	} else if (opts.flow === "vidni") {
 		// The screen's ground is its own pose, seeded **in the page** (`vidni.mjs`),
-		// not a corpus: slice 2 is the shell and the fade, and no record is cast
-		// yet. Nothing is landed and nothing waits for a librarian.
+		// and the records a hand casts land through kurji's own door inside the
+		// walk — two sounds with real cover art, a clip, and a chunk note — so
+		// the lane's shared corpus is not what these shots are about and the
+		// librarian is owed nothing.
 		measurements.corpus = { word: "vidni", records: 0 }
 	} else {
 		// The room's records, before the browser opens: the words strip and the
@@ -1365,6 +1367,12 @@ try {
 		else if (VIDNI_FLOWS.includes(opts.flow))
 			await drive_vidni(opts.flow, page, size, shoot, {
 				base: BASE,
+				// **A hand is a second page** (`docs/vidni.md` §2): the walk opens
+				// its own `/app`, taps the shell's cast button, and picks the
+				// screen the box says is up.
+				browser,
+				token,
+				out: opts.out,
 				// What a picture cannot carry: the pixel means, the arriving layer's
 				// opacity at the middle and the ends, and the cut — the fade's proof.
 				evidence: (name, value) => (measurements.evidence[name] = value),

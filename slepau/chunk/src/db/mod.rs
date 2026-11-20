@@ -13,6 +13,7 @@ use serde_json::Value;
 pub type DBMap<K, V> = BTreeMap<K, V>;
 
 use self::{
+	cue::Cues,
 	graph::Graph,
 	history::History,
 	mark::{Marks, Reads},
@@ -60,6 +61,11 @@ pub struct DB {
 	/// the `unread` field and `views/mark` read it, and no other member's
 	/// view does.
 	reads: Reads,
+	/// **One cue per screen** (`docs/vidni.md` §2, [`cue`]): the last word a
+	/// hand said to a device, folded later-wins. Live state, not a record —
+	/// it is in no graph, no op ring and no spine, and the module doc says
+	/// why a box that restarted owes nobody a replay.
+	cues: Cues,
 	/// redb write-through (docs/persistence.md, step 3) — `None` is the
 	/// unit tests' DB.
 	spine: Option<Arc<spine::Spine>>,
@@ -138,6 +144,7 @@ pub mod chunk;
 /// Conflict copies: the loser's id and value, derived from its own op so
 /// every replica computes the same copy (`docs/replication.md`).
 pub mod conflict;
+pub mod cue;
 pub mod dbchunk;
 /// The on-disk shape, and the operations that keep the live one in step.
 /// Public because [`def::DBData`] **is** what a pool snapshot contains, and

@@ -143,6 +143,16 @@ common::resources! {
 		HistoryUnder = "chunks/{id}/history/{n}/{under}" (Refused),
 		/// A third segment a note doesn't answer.
 		NoteUnder = "chunks/{id}/{under}" (Refused),
+		/// **The screens that are up** (`docs/vidni.md` §2): one row per screen
+		/// whose last word is `here` and whose clock is fresh — the hand's
+		/// picker, and the only device directory there is (`screens/{device}`
+		/// is what makes a screen say so).
+		Screens = "screens" (Read),
+		/// **One screen's cue** — `{verb, record?, kind?, at, from}`, later
+		/// wins by `(at, from)` (`docs/vidni.md` §2, §5.7). Read without a
+		/// value, written with one; a write answers with the row that now
+		/// stands, so a hand that lost the screen is told by the answer.
+		Screen = "screens/{device}" (ReadWrite),
 		/// Every note this user can see, newest first.
 		ViewNotes = "views/notes" (Read),
 		/// The conflicts inbox: every copy the user can see.
@@ -240,6 +250,8 @@ mod table {
 			("chunks/babab_dabab/value/anything", Chunk::ValueUnder),
 			("chunks/babab_dabab/history/0/anything", Chunk::HistoryUnder),
 			("chunks/babab_dabab/anything", Chunk::NoteUnder),
+			("screens", Chunk::Screens),
+			("screens/nunup_batum", Chunk::Screen),
 			("views", Chunk::Views),
 			("views/nope", Chunk::Views),
 		];
@@ -621,8 +633,61 @@ fn dispatch(
 			not_found()
 		},
 
-		Chunk::ViewNotes => Ok(Some((&get_notes()).into())),
-		Chunk::ViewConflicts => Ok(Some((&get_conflicts()).into())),
+		// **The screens that are up** — the hand's picker (`docs/vidni.md` §2,
+		// §7.3): no directory read, because there is none in this tree; the
+		// screens themselves say `here`, and a row that went quiet is a screen
+		// that went away. `now` is the box's clock, the one that receives the
+		// rows, so freshness is judged by one clock rather than a picker's.
+		Chunk::Screens => {
+			let now = common::utils::get_ms();
+			let rows: Vec<Value> = db::read(db)
+				.screens_up(now)
+				.into_iter()
+				.map(|(device, cue)| {
+					let mut row = cue.to_json();
+					if let Value::Object(row) = &mut row {
+						row.insert("device".into(), Value::String(device.into()));
+					}
+					row
+				})
+				.collect();
+			Ok(Some((&json!(rows)).into()))
+		},
+
+		// **One screen's cue** (`docs/vidni.md` §2, §5.7): the one word a hand
+		// says and the screen obeys — `play | pause | skip | stop | here |
+		// refused`, later wins by `(at, from)`. Any member may hold the pen
+		// (the row is family state, and its own `from` is who did), so the
+		// ping names no audience: it goes to whoever holds this box's socket.
+		// It wakes nobody either — a wake wants a user list
+		// (`common::push::news`), and a dark screen is out of scope (§8).
+		Chunk::Screen => {
+			let device = hit.param("device").unwrap_or_default();
+			let Some(raw) = m.value else {
+				// A read: the row, or `null` for a screen nobody has spoken to
+				return Ok(Some((&db::read(db).cue(device)).into()));
+			};
+			if user == "public" {
+				return Err("A cue is family state; this socket is nobody's.".into());
+			}
+			let cue = crate::db::cue::Cue::parse(&raw)?;
+			let applied = db::write(db).cue_apply(device, cue);
+			if applied {
+				// The ping carries no value: a screen re-reads its row, which is
+				// the one copy of the state (a push's body is how two copies
+				// start disagreeing). The `screens` ping is the pickers' — a
+				// `here` landing is the list itself moving.
+				for resource in [format!("screens/{device}"), "screens".into()] {
+					ctx.notify(authored(ResourceMessage::from(resource.as_str()), user));
+				}
+			}
+			// **The row that stands, either way**: a write that lost the
+			// screen is handed the hand that won it — that is how the first
+			// hand finds out it was superseded, in the place it asked.
+			Ok(Some((&db::read(db).cue(device)).into()))
+		},
+
+		Chunk::ViewNotes => Ok(Some((&get_notes()).into())),		Chunk::ViewConflicts => Ok(Some((&get_conflicts()).into())),
 		// What the user deleted lately, still within the window
 		Chunk::ViewTrash => Ok(Some((&json!(db::read(db).trash(user))).into())),
 		Chunk::ViewWell => Ok(Some((&get_subtree(root_id(&hit)?, ViewType::Well)).into())),
@@ -4631,5 +4696,109 @@ mod tests {
 			answer.taken.is_empty(),
 			"no pool, nothing taken, nothing lied about"
 		);
+	}
+
+	/// **The cue's row, end to end on a real chunk** (`docs/vidni.md` §2,
+	/// §5.7): a hand writes `screens/{device}`, the screen reads its own row,
+	/// a later write folds over an earlier one, a losing write is handed the
+	/// row that won — and the row is **no record**: the seeded note is still
+	/// the only note, with the same history it had.
+	#[test]
+	fn a_hand_writes_a_row_a_screen_reads_and_no_note_appears() {
+		let (db, ctx, mut rx) = test_setup();
+		let seeded_id = seed_id(&db);
+		let steps = db::read(&db)
+			.history_views(seeded_id, "john")
+			.map(|v| v.len())
+			.unwrap_or(0);
+		let now = common::utils::get_ms();
+
+		// a hand casts
+		let mut write = msg("screens/nunup_batum");
+		write.value = Some(
+			json!({"verb":"play","record":"babab_dabab","kind":"audio","at":now,"from":"hahad_bodok"})
+				.to_string(),
+		);
+		let reply = dispatch(write, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			value_json(&reply)["from"],
+			"hahad_bodok",
+			"a write answers with the row that stands"
+		);
+
+		// one write, two pings: the row's own watcher, and the pickers' list
+		let mut pings = Vec::new();
+		while let Ok(ping) = rx.try_recv() {
+			pings.push(ping.message.resource);
+		}
+		assert!(pings.iter().any(|r| r == "screens/nunup_batum"));
+		assert!(pings.iter().any(|r| r == "screens"));
+
+		// the screen reads its own row
+		let read = dispatch(msg("screens/nunup_batum"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&read)["verb"], "play");
+
+		// a second hand writes an earlier clock: it loses, and is told by the
+		// answer which hand holds the screen
+		let mut old = msg("screens/nunup_batum");
+		old.value = Some(
+			json!({"verb":"pause","at":now - 1,"from":"tilit_fosop"}).to_string(),
+		);
+		let reply = dispatch(old, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(
+			value_json(&reply)["verb"],
+			"play",
+			"a losing write is answered the row that won"
+		);
+
+		// the screen says `here`: that row, and only that row, is a screen up
+		let mut here = msg("screens/nunup_batum");
+		here.value = Some(
+			json!({"verb":"here","at":common::utils::get_ms(),"from":"nunup_batum"})
+				.to_string(),
+		);
+		dispatch(here, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let up = dispatch(msg("screens"), &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		let rows = value_json(&up);
+		assert_eq!(rows.as_array().map(Vec::len), Some(1));
+		assert_eq!(rows[0]["device"], "nunup_batum");
+
+		// **No record was made**: one note (the seed), one cue, one history.
+		let read = db::read(&db);
+		assert_eq!(read.get_chunks("john").len(), 1, "a cue is not a note");
+		assert_eq!(read.cue("nunup_batum").unwrap().verb, "here");
+		assert_eq!(
+			read.history_views(seeded_id, "john")
+				.map(|v| v.len())
+				.unwrap_or(0),
+			steps,
+			"a cue writes no step back"
+		);
+	}
+
+	/// The cue's verb is a closed word, and a row that is not a cue is refused
+	/// in a sentence rather than stored (`docs/vidni.md` §2).
+	#[test]
+	fn a_screen_refuses_a_row_that_is_not_a_cue() {
+		let (db, ctx, _rx) = test_setup();
+		for bad in [
+			"not json",
+			r#"{"verb":"cast","at":1,"from":"a"}"#,
+			r#"{"verb":"play","at":1}"#,
+		] {
+			let mut write = msg("screens/nunup_batum");
+			write.value = Some(bad.into());
+			let answer = dispatch(write, &ctx, &db, &user("john"), test_ip());
+			assert!(answer.is_err(), "'{bad}' is no cue");
+		}
+		assert!(db::read(&db).cue("nunup_batum").is_none(), "nothing was stored");
 	}
 }

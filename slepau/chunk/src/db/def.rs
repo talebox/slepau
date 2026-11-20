@@ -571,6 +571,12 @@ impl From<DBData> for DB {
 			history: data.history,
 			marks: data.marks,
 			reads: data.reads,
+			// **A cue is not in a backup** (`docs/vidni.md` §2, §5): it is the
+			// live word about a room, not the family's journal, and `DBData`
+			// — the shape a backup and a pool snapshot carry — deliberately
+			// has no field for it. A box that restarted has no screen until
+			// one says `here` again, which is one heartbeat away.
+			cues: Default::default(),
 			spine: None,
 		}
 	}

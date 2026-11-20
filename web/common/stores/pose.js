@@ -22,10 +22,22 @@
  */
 import { get, writable } from "svelte/store";
 import { app_info, device_word, in_app } from "./bridge";
+import { mint_id } from "../../apps/tavla/lib/ids.js";
 
 /** This device's word, in a browser's own store. */
 export const KEY = "talebox:pose";
 export const WORDS = ["auto", "screen", "hand"];
+
+/**
+ * **This device's name**, in a browser's own store — the id a cue is
+ * addressed to (`docs/vidni.md` §2: `screens/{device}`). In the app it is the
+ * shell's `ShellState::device` (`babab-dabab`, the name every entry the device
+ * queues is signed under); a browser has none, so it mints one and keeps it,
+ * exactly as it keeps the pose *word* and for the same reason — the pixel lane
+ * runs the bundle in chromium, and a browser is never a screen. A minted id is
+ * only ever a `from` and a row's address; it is never a credential.
+ */
+export const DEVICE_KEY = "talebox:device";
 
 /** The device's store — or `null` where even the read throws. */
 const device = () => {
@@ -57,6 +69,30 @@ export function keep(word, store = device()) {
 	return next;
 }
 
+/** The device id this browser was told it is; `""` when it never said. */
+export function held_device(store = device()) {
+	try {
+		return store?.getItem(DEVICE_KEY) || "";
+	} catch {
+		return "";
+	}
+}
+
+/** Keep this browser's device id — a fresh one, when it has never had one. */
+export function keep_device(id, store = device()) {
+	const next = String(id || "");
+	try {
+		store?.setItem(DEVICE_KEY, next);
+	} catch (e) {
+		console.warn("talebox: couldn't save the device id:", e);
+	}
+	return next;
+}
+
+/** The name a browser gives itself when nothing told it one: two proquints
+ *  with a dash, the shell's own shape (`babab-dabab`). */
+export const fresh_device = () => mint_id().replace("_", "-");
+
 /**
  * **What a browser's word means**: `screen` is a screen — the lane's spelling,
  * with the hardware half left to the unit test — and anything else is a hand.
@@ -65,16 +101,19 @@ export function keep(word, store = device()) {
  */
 export const browser_pose = (word) => (word === "screen" ? "screen" : "hand");
 
-/** The word in force, the pose drawn, and whether a hand could drive it. */
+/** The word in force, the pose drawn, whether a hand could drive it, and the
+ *  device's own name (the id a cue is addressed to). */
 export const word$ = writable(held());
 export const pose$ = writable(browser_pose(held()));
 export const touch$ = writable(false);
+export const device$ = writable("");
 
-/** Apply an app answer (or a browser's word) to the three stores. */
-function settle(word, pose, touch) {
+/** Apply an app answer (or a browser's word) to the stores. */
+function settle(word, pose, touch, device_id = "") {
 	word$.set(WORDS.includes(word) ? word : "auto");
 	pose$.set(pose === "screen" ? "screen" : "hand");
 	touch$.set(!!touch);
+	device$.set(String(device_id || ""));
 }
 
 /**
@@ -86,10 +125,14 @@ function settle(word, pose, touch) {
 export async function boot() {
 	if (!in_app) {
 		const word = held();
-		settle(word, browser_pose(word), false);
+		// A browser's name: what the lane set, or a fresh one it keeps. Minted
+		// once and stored, so a reload is the same device and a cue addressed
+		// to it still arrives.
+		const id = held_device() || keep_device(fresh_device());
+		settle(word, browser_pose(word), false, id);
 	} else {
 		const info = await app_info();
-		settle(info?.word ?? "auto", info?.pose ?? "hand", info?.touch);
+		settle(info?.word ?? "auto", info?.pose ?? "hand", info?.touch, info?.device);
 	}
 	const { get } = await import("svelte/store");
 	return get(pose$);
@@ -104,10 +147,10 @@ export async function turn(word) {
 	const next = WORDS.includes(word) ? word : "auto";
 	if (!in_app) {
 		keep(next);
-		settle(next, browser_pose(next), false);
+		settle(next, browser_pose(next), false, get(device$));
 		return next;
 	}
 	const answer = await device_word(next);
-	settle(answer?.word ?? next, answer?.pose ?? "hand", answer?.touch);
+	settle(answer?.word ?? next, answer?.pose ?? "hand", answer?.touch, answer?.device ?? get(device$));
 	return next;
 }

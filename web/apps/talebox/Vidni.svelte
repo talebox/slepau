@@ -13,20 +13,24 @@
 	 * white shape left on a television for hours is a burn-in, so it turns;
 	 * `prefers-reduced-motion` stands it still, which is the lane's second shot.
 	 *
-	 * **A sound** is the shell's one sound (`@stores/sound`), never a second
-	 * element: the cover blurred on the back, and the phone's own three
-	 * controls in the middle — `toggle()` and the ±10 s steps the phone's card
-	 * and `session_wire()` press (`@stores/sound::back`/`forward`).
+	 * **What a layer is comes from the cue** (`@stores/screens::showing$`, and
+	 * `apps/talebox/cue.js` before it): a sound (the cover blurred on the back,
+	 * the phone's own three controls in the middle), a video (the shell's one
+	 * element, full-bleed, wearing the record's poster until its first frame),
+	 * a note (line 1 as the title, the body under it, nothing to press), or an
+	 * `unknown` — the record's id and one sentence, **no element at all**
+	 * (§4: an element handed bytes it cannot draw is the crash of 2026-11-16).
 	 *
-	 * **The fade is two layers over one stage** (`vidni.js`): the arriving layer
-	 * at opacity 0, the leaving one going to 0, one `opacity 2s ease-in-out`.
-	 * The cover's `filter: blur(...)` is on a still element — never on the
-	 * animating layer — because a filter in an animating layer is re-evaluated
-	 * every frame (`gears/Rim.svelte` paid to learn it).
+	 * **The fade is two layers over one stage** (`apps/talebox/vidni.js`): the
+	 * arriving layer at opacity 0, the leaving one going to 0, one `opacity 2s
+	 * ease-in-out`. The cover's `filter: blur(...)` is on a still element —
+	 * never on the animating layer — because a filter in an animating layer is
+	 * re-evaluated every frame (`gears/Rim.svelte` paid to learn it).
 	 */
 	import { onMount } from "svelte";
-	import { sound, toggle, back, forward } from "@stores/sound";
-	import { FADE, next_layers, state_of } from "./vidni.js";
+	import { showing$ } from "@stores/screens";
+	import { sound, toggle, back, forward, adopt, release } from "@stores/sound";
+	import { FADE, next_layers } from "./vidni.js";
 	import { gear, turn } from "@utils/gears/core";
 
 	/** The machine's own solver, at room size. `turn` is its speed convention —
@@ -43,6 +47,13 @@
 	let phase = 0;
 	let gearing;
 	let stale;
+
+	/** A video's layer is the stage's box: the shell's one element is adopted
+	 *  into it (`@stores/sound::adopt`), so a crossing never mints a second. */
+	function picture(node) {
+		adopt(node);
+		return { destroy: () => release(node) };
+	}
 
 	/** Drop a landed leaving layer. Under reduced motion the cut is one frame. */
 	function prune() {
@@ -78,7 +89,7 @@
 		still = mq.matches;
 		const on_mq = () => (still = mq.matches);
 		mq.addEventListener("change", on_mq);
-		const stop = sound.subscribe((s) => sync(state_of(s)));
+		const stop = showing$.subscribe((s) => sync(s));
 
 		let last = performance.now();
 		let raf = requestAnimationFrame(function tick(now) {
@@ -121,12 +132,28 @@
 					class:arrived={layer.arrived}
 					class:leaving={layer.leaving}
 					data-vidni-layer={layer.leaving ? "leaving" : "top"}
+					data-vidni-mode={layer.mode}
 				>
-					{#if layer.item.cover}
+					{#if layer.mode === "sound"}
 						<!-- the cover, blurred once, on the back — a still element -->
 						<img class="cover" src={layer.item.cover} alt="" />
+					{:else if layer.mode === "video"}
+						<!-- the shell's one <video>, adopted here; its own `poster` is
+						     the record's rung until frame one lands (§3) -->
+						<div class="picture" use:picture></div>
+					{:else if layer.mode === "note"}
+						<article class="note">
+							<h1>{layer.item.title}</h1>
+							<p>{layer.item.body}</p>
+						</article>
+					{:else}
+						<!-- `unknown`: the id and one sentence, and no element (§4) -->
+						<div class="unknown">
+							<code>{layer.item.id}</code>
+							<p>{layer.item.said}</p>
+						</div>
 					{/if}
-					{#if !layer.leaving}
+					{#if !layer.leaving && (layer.mode === "sound" || layer.mode === "video")}
 						<div class="transport">
 							<button aria-label="Skip back 10 seconds" on:click={() => back()}>
 								<svg viewBox="0 0 24 24" aria-hidden="true">
@@ -193,7 +220,7 @@
 		inset: 0;
 	}
 
-	/* one "what is playing": its cover and its transport, fading as one layer */
+	/* one "what is playing": its drawing and its transport, fading as one layer */
 	.layer {
 		position: absolute;
 		inset: 0;
@@ -219,6 +246,73 @@
 		object-fit: cover;
 		filter: blur(48px);
 		transform: scale(1.12);
+	}
+
+	/* the shell's one element, full-bleed in the stage's box */
+	.picture {
+		position: absolute;
+		inset: 0;
+	}
+
+	.picture :global(video) {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+		background: #000;
+	}
+
+	/* a note, at reading size for a room: line 1 is the title and the body sits
+	   under it — the props block is the note's tail, and it is never drawn
+	   (`docs/notes.md`, `docs/vidni.md` §3) */
+	.note {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.8em;
+		justify-content: center;
+		padding: clamp(2rem, 8vmin, 6rem);
+		overflow: hidden;
+	}
+
+	.note h1 {
+		margin: 0;
+		font-size: clamp(2.4rem, 5.2vmin, 5rem);
+		line-height: 1.15;
+		font-weight: 600;
+	}
+
+	.note p {
+		margin: 0;
+		font-size: clamp(1.4rem, 2.6vmin, 2.4rem);
+		line-height: 1.45;
+		color: rgba(247, 247, 247, 0.86);
+		white-space: pre-wrap;
+		overflow: hidden;
+	}
+
+	/* what a screen says about a record it must not draw (§4) */
+	.unknown {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 1em;
+		align-items: center;
+		justify-content: center;
+		padding: clamp(2rem, 8vmin, 6rem);
+		text-align: center;
+	}
+
+	.unknown code {
+		font-size: clamp(1.1rem, 2vmin, 1.8rem);
+		opacity: 0.6;
+	}
+
+	.unknown p {
+		margin: 0;
+		font-size: clamp(1.3rem, 2.4vmin, 2.2rem);
+		max-width: 40ch;
 	}
 
 	.transport {

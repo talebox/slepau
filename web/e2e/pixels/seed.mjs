@@ -191,14 +191,18 @@ const mime_of = (name) =>
 					? "application/pdf"
 					: name.endsWith(".wav")
 						? "audio/wav"
-						: name.endsWith(".md")
-							? "text/markdown"
-							: "text/plain"
+						: name.endsWith(".flac")
+							? "audio/flac"
+							: name.endsWith(".md")
+								? "text/markdown"
+								: "text/plain"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-/** One logged-in JSON call; a non-2xx is the error, with the door's words. */
-async function json_at(base, token, path, { method = "GET", body } = {}) {
+/** One logged-in JSON call; a non-2xx is the error, with the door's words.
+ *  Exported because the listening's own walk (`rilti.mjs`) reads the same
+ *  doors the app does — one helper in the lane, not two. */
+export async function json_at(base, token, path, { method = "GET", body } = {}) {
 	const r = await fetch(`${base}${path}`, {
 		method,
 		headers: {

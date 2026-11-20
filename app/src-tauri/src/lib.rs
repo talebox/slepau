@@ -33,6 +33,9 @@ pub mod protocol;
 #[cfg(desktop)]
 pub mod tray;
 pub mod wake;
+// The one thing the desktop's engine does not do for us: a wheel is scrolled
+// in its own process and never reaches the page (`wheel.rs`).
+#[cfg(target_os = "linux")]
 
 /// `window.__talebox__`, injected before the SPA boots so `SocketDB` and
 /// `fetchE` find a bridge the moment they look for one. An init script (not
@@ -365,7 +368,7 @@ The webview renders; the core owns the network.\n\n"
 				}
 				true
 			});
-			window.build()?;
+			let window = window.build()?;
 
 			let handle = app.handle().clone();
 

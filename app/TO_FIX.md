@@ -17,17 +17,39 @@ feature, or time.
    followed on a real phone still needs device verification.
 33. Chromium "tile memory limits exceeded" on the phone — soft failure,
     watch it; revisit only if content actually fails to draw.
-- **The wheel (owner, 2026-11-02: "the desktop talebox-app does not scroll
-  at all")** — carried from the toplevel's one `scroll-event` into the page
-  (`src-tauri/src/wheel.rs` + `wheel.js`), which moves the box under the
-  pointer and never the document. Proved with a real uinput wheel behind
-  `WHEEL_PROBE=1` (a notch moves an island 167 px, the same distance the
-  engine moves home) and by `tests/wheel.rs`. **It did not reproduce on
-  this desk** — WebKitGTK 2.54.2 scrolls an island itself here, so the
-  fallback is only ever exercised by the probe's own page — which means the
-  verdict is the owner's mouse: on a machine where a wheel really is
-  dropped, this is the scroll there is, and where the engine works it is
-  the same distance in one step instead of a glide.
+- **The wheel: one speed, everywhere (owner, 2026-11-21: *"scroll is way faster
+  on Home than in any of the slepau (which is odd), can we match the speed of
+  home on the rest of the slepau"*)** — the toplevel takes the wheel
+  (`src-tauri/src/wheel.rs`) and carries its **shape** into the page
+  (`src-tauri/src/wheel.js`), which moves the box under the pointer and never
+  the document (unchanged: the document is the engine's own scroller). What
+  changed is where the *distance* comes from. A pixels-per-notch constant in
+  Rust is a number for one display, and it was wrong twice over: measured with
+  a real wheel (`tests/wheel.rs`, `WHEEL_PROBE=1`) this engine moves its own
+  document **168px a notch on Wayland and 112px under X11 on the same
+  machine** — the old constant (167) overshot the X11 island by half, and a
+  desktop whose compositor calls a notch *one* axis unit instead of fifteen
+  would leave an island at 11px a notch against home's 168: the fifteen times
+  the owner reported. A notched wheel arrives as a direction with **no deltas
+  at all** (one event a notch, both backends — so the delta cannot carry the
+  step), and a smooth (trackpad) event's axis unit is worth 11.1px on Wayland.
+  So the page now **measures the engine**: the distance the engine moves its own
+  document for a gesture, divided by the units (or notches) that same gesture
+  handed over — same display, same engine, same gesture — remembered across
+  launches, and seeded with the Wayland pair until the first measurement. That
+  seed is the one number here that is not the engine's own answer for this
+  display; it is still a measurement of this engine (2026-11-20) and not a guess
+  at the platform, and only a page whose document scrolls can teach the real one
+  — home, which is where the app opens. Proved
+  with a real wheel: an island and home move 168px a notch, both directions, at
+  three speeds (one notch, three, a five-notch flick), **0px apart on all six**;
+  and by hand, on a page whose engine moves 240px a unit, an island moving
+  240px for that unit (the owner's shape, simulated — this desk's wheel has no
+  smooth shape at all). `WHEEL_PROBE=1` on X11 gives 112 and 112. **The
+  verdict is still his mouse**: the log line now prints the raw event shape
+  (`wheel: notch Down nx=+0 ny=+1 at (…, …)` or `wheel: smooth dx=+0.00
+  dy=-1.00 at (…, …)`), which is what says whether his machine is a notch or a
+  unit — and the island follows his own engine either way.
 - **L2 (platform): `RunEvent::Exit` is theater on a phone** — every
   practical exit skips it. Mitigated: the Suspended-flush closes the
   window to crash-only; the residual is accepted.

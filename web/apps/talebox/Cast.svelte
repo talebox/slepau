@@ -18,11 +18,15 @@
 	 * **A cast now carries a session** (§7.2): when the hand has a queue (rilti
 	 * playing an album or a playlist) the act writes `load`, and the screen plays
 	 * item `index`; with only a record held it writes `play`, exactly as A did.
-	 * **Casting moves the sound**: the hand's own element pauses and the panel
-	 * becomes the screen's bar — the name, `2 of 9`, the item's title, the
-	 * screen's clock (`m:ss / m:ss`), playing or paused — and every transport
-	 * press here writes one intent (`play`/`pause`/`skip`), never a local move.
-	 * "Also play here" is the one explicit mirror (§7.2), off until pressed.
+	 * **Casting moves the sound, and the hand is a remote while it is attached**
+	 * (§7.2): the hand's own element pauses and the panel becomes the screen's bar
+	 * — the name, `2 of 9`, the item's title, the screen's clock
+	 * (`m:ss / m:ss`), playing or paused — and every transport press here writes
+	 * one intent (`play`/`pause`/`skip`), never a local move. **There is no
+	 * mirror**: attaching is the relationship, and one press **detaches** — the
+	 * bar is the hand's own again and the screen plays on behind a quiet chip —
+	 * while **Take it with me** adopts the session at the echo's position and
+	 * leaves the screen.
 	 *
 	 * **The hand is authoritative for *what* and the screen for *where*** (§7.2):
 	 * `@stores/screens` compares the echo with the hand's expectation and writes
@@ -37,9 +41,18 @@
 	import { onDestroy } from "svelte";
 	import { sound } from "@stores/sound";
 	import { pose$ } from "@stores/pose";
-	import { queue$ } from "@stores/queue";
-	import { cast, claim, claimed$, here$, play_here, refresh_screens, screens$ } from "@stores/screens";
-	import { strip_of } from "./cue.js";
+	import { attached$, queue$ } from "@stores/queue";
+	import {
+		attach,
+		cast,
+		claim,
+		claimed$,
+		detach,
+		refresh_screens,
+		screens$,
+		take_with_me,
+	} from "@stores/screens";
+	import { chip_of, strip_of } from "./cue.js";
 	import { session_of } from "./session.js";
 
 	/** The screen this hand most recently cast to, and the release of its row. */
@@ -56,14 +69,19 @@
 
 	$: hand = $pose$ === "hand";
 	$: held = !!$sound.src;
+	$: attached = !!device && $attached$ === device;
 	// **The live strip** (`docs/vidni.md` §7.7): the screen's own echo, read as
 	// the name (or the device id), the clock, whether it is playing — and, with
 	// the cue's session, the item's title and the session's place.
 	$: strip = strip_of(device, $claimed$?.stage, $claimed$?.session ? { session: $claimed$.session } : null);
+	// **The detached hand's chip** (§7.2): the screen is still playing, so its
+	// name, its item and one word that re-attaches are kept in the corner.
+	$: chip = chip_of(device, $claimed$?.stage, $claimed$?.session ? { session: $claimed$.session } : null);
 	$: drift = $claimed$?.drift;
-	// A hand with nothing held has nothing to cast: the act goes with the sound,
-	// as the machine's gear goes with the pause.
-	$: if (!hand || !held) close();
+	// A hand is the only pose with this act; everything else the panel holds goes
+	// with it. A hand with nothing held may still be *watching* a screen, so the
+	// held record is the panel's joy, not its reason to exist.
+	$: if (!hand) close();
 
 	/** The line under the picker: the screen's own answer first, then who has it.
 	 *  **A refusal is the screen's or this device's**, and they are two sentences
@@ -92,6 +110,8 @@
 		open = false;
 		said = "";
 		naming = false;
+		// leaving the screen is letting go of its bar
+		detach();
 	}
 
 	onDestroy(close);
@@ -133,6 +153,9 @@
 		open = true;
 		name_in = row?.name || next;
 		naming = !row?.name || row.name === next;
+		// **A cast starts attached** (§7.2): the hand's bar is the screen's from
+		// here, and its own element goes quiet.
+		attach(next);
 		send_current();
 	}
 
@@ -143,6 +166,7 @@
 		device = "";
 		said = "";
 		naming = false;
+		detach();
 		refresh_screens();
 		open = true;
 	}
@@ -160,7 +184,12 @@
 	}
 
 	function toggle() {
-		if (open) return close();
+		// closing the panel is not letting go of the screen: the cast stands, and
+		// the bar and the chip keep drawing it
+		if (open) {
+			open = false;
+			return;
+		}
 		said = "";
 		// The picker opens on the box's latest answer, not last minute's.
 		refresh_screens();
@@ -181,8 +210,30 @@
 		return send(strip?.playing ? "pause" : "play");
 	}
 
-	function toggle_here() {
-		return play_here(!$here$);
+	/** **Detach** (§7.2) — one press: the bar is the hand's own again and the
+	 *  screen plays on. */
+	function detach_here() {
+		detach();
+	}
+
+	/** **Attach** (§7.2) — the chip's one press: the bar becomes the screen's
+	 *  again and the hand's own sound goes quiet. */
+	function attach_here() {
+		attach(device);
+	}
+
+	/** **Take it with me** (§7.2): the hand adopts the session at the echo's
+	 *  position and leaves the screen behind. */
+	async function take_here() {
+		busy = true;
+		try {
+			await take_with_me();
+			close();
+		} catch (e) {
+			said = e?.message ?? "The music wouldn't come along.";
+		} finally {
+			busy = false;
+		}
 	}
 
 	/** Name the screen: the cue is the hand's, the `stage` row's one writer (the
@@ -203,7 +254,7 @@
 	}
 </script>
 
-{#if hand && held}
+{#if hand && (held || device)}
 	<div class="cast" class:open>
 		<button
 			class="act"
@@ -217,63 +268,91 @@
 				<path class="in" d="M9 9.5 12 12l-3 2.5" />
 			</svg>
 		</button>
+		<!-- **The detached hand's quiet chip** (§7.2): the screen is still
+		     playing and its bar is not the hand's, so the chip says who and what,
+		     and is itself the one press that attaches again. -->
+		{#if !attached && chip}
+			<button
+				class="chip"
+				data-cast-chip
+				data-cast-attach
+				title="Attach this hand to the screen"
+				on:click={attach_here}
+			>
+				<span class="who" data-cast-chip-name>{chip.name}</span>
+				<span class="what" data-cast-chip-what>{chip.doing}</span>
+				{#if chip.title}<span class="title" data-cast-chip-title>{chip.title}</span>{/if}
+				<span class="do">{chip.act}</span>
+			</button>
+		{/if}
 		{#if open}
 			<div class="picker">
 				{#if device}
 					<p class="line" data-cast-status>{status}</p>
-					<!-- the screen's own echo: its name (or the device id), the item's
-					     place and title, its clock, and whether it is playing (§7.7) -->
-					{#if strip}
-						<p
-							class="strip"
-							data-cast-strip
-							data-cast-drift={drift == null ? "" : Number(drift).toFixed(2)}
-							data-cast-corrections={$claimed$?.corrections ?? 0}
-							data-cast-index={$claimed$?.stage ? $claimed$.stage.index + 1 : ""}
-							data-cast-session={$claimed$?.stage?.session ?? ""}
-							data-cast-over={$claimed$?.stage?.present?.record ?? ""}
-						>
-							<span class="who" data-cast-name>{strip.name}</span>
-							{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
-							<span class="clock" data-cast-clock>{strip.clock}</span>
-							<span class="what" data-cast-what>{strip.said}</span>
-							{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
-						</p>
-					{/if}
-					{#if naming}
-						<div class="name">
-							<input
-								data-cast-name-input
-								bind:value={name_in}
-								on:keydown={name_key}
-								aria-label="Name this screen"
-								placeholder="Name this screen"
-							/>
-							<button data-cast-name-save on:click={save_name}>Name</button>
+					{#if attached}
+						<!-- the screen's own echo: its name (or the device id), the item's
+						     place and title, its clock, and whether it is playing (§7.7) -->
+						{#if strip}
+							<p
+								class="strip"
+								data-cast-strip
+								data-cast-drift={drift == null ? "" : Number(drift).toFixed(2)}
+								data-cast-corrections={$claimed$?.corrections ?? 0}
+								data-cast-index={$claimed$?.stage ? $claimed$.stage.index + 1 : ""}
+								data-cast-session={$claimed$?.stage?.session ?? ""}
+								data-cast-over={$claimed$?.stage?.present?.record ?? ""}
+							>
+								<span class="who" data-cast-name>{strip.name}</span>
+								{#if strip.place}<span class="place" data-cast-place>{strip.place}</span>{/if}
+								<span class="clock" data-cast-clock>{strip.clock}</span>
+								<span class="what" data-cast-what>{strip.said}</span>
+								{#if strip.title}<span class="title" data-cast-title>{strip.title}</span>{/if}
+							</p>
+						{/if}
+						{#if naming}
+							<div class="name">
+								<input
+									data-cast-name-input
+									bind:value={name_in}
+									on:keydown={name_key}
+									aria-label="Name this screen"
+									placeholder="Name this screen"
+								/>
+								<button data-cast-name-save on:click={save_name}>Name</button>
+							</div>
+						{/if}
+						{#if said}<p class="said">{said}</p>{/if}
+						<div class="acts">
+							<button on:click={send_current} disabled={busy}>Play this</button>
+							<button data-cast-present on:click={present_here} disabled={busy}>Present</button>
+							<button data-cast-dismiss on:click={dismiss} disabled={busy}>Dismiss</button>
+						</div>
+						<div class="acts">
+							<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
+								{strip?.playing ? "Pause" : "Play"}
+							</button>
+							<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
+							<button on:click={stop} disabled={busy}>Stop</button>
+						</div>
+						<div class="acts">
+							<button data-cast-detach on:click={detach_here} disabled={busy}>Detach</button>
+							<button data-cast-take on:click={take_here} disabled={busy || !chip}>
+								Take it with me
+							</button>
+						</div>
+					{:else}
+						<!-- detached: the chip above is the state, and the panel keeps only
+						     the acts that are not the bed's (C's two channels) -->
+						<p class="line" data-cast-detached>Detached — the screen keeps playing.</p>
+						{#if said}<p class="said">{said}</p>{/if}
+						<div class="acts">
+							<button data-cast-present on:click={present_here} disabled={busy}>Present</button>
+							<button data-cast-dismiss on:click={dismiss} disabled={busy}>Dismiss</button>
 						</div>
 					{/if}
-					{#if said}<p class="said">{said}</p>{/if}
-					<div class="acts">
-						<button on:click={send_current} disabled={busy}>Play this</button>
-						<button data-cast-present on:click={present_here} disabled={busy}>Present</button>
-						<button data-cast-dismiss on:click={dismiss} disabled={busy}>Dismiss</button>
-					</div>
-					<div class="acts">
-						<button data-cast-toggle on:click={toggle_remote} disabled={busy}>
-							{strip?.playing ? "Pause" : "Play"}
-						</button>
-						<button data-cast-skip on:click={() => send("skip")} disabled={busy}>Skip</button>
-						<button on:click={stop} disabled={busy}>Stop</button>
-					</div>
 					<div class="acts">
 						<button class="another" on:click={another}>Another screen…</button>
 					</div>
-					{#if strip?.of}
-						<label class="here">
-							<input type="checkbox" data-cast-here checked={$here$} on:change={toggle_here} />
-							Also play here
-						</label>
-					{/if}
 				{:else}
 					<p class="line">Play on the screen…</p>
 					{#each $screens$ as row (row.device)}
@@ -431,13 +510,42 @@
 		cursor: pointer;
 	}
 
-	.here {
+	/* **The detached chip** (§7.2): quieter than the strip it replaces — the
+	   screen's name, what it is doing and the item, then the one word that
+	   attaches. A button, because the chip *is* the press. */
+	.chip {
 		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		margin: 0.1rem 0.2rem;
-		font-size: 0.85rem;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 0.1rem 0.5rem;
+		padding: 0.45rem 0.7rem;
+		border-radius: 999px;
+		border: 1px solid var(--border, rgba(127, 127, 127, 0.4));
+		background: var(--background-body, #fff);
+		color: var(--text-main, #111);
+		font: inherit;
+		font-size: 0.82rem;
+		font-variant-numeric: tabular-nums;
 		cursor: pointer;
+		box-shadow: 0 2px 14px rgba(0, 0, 0, 0.12);
+	}
+
+	.chip .who {
+		font-weight: 600;
+	}
+
+	.chip .what {
+		opacity: 0.7;
+		text-transform: lowercase;
+	}
+
+	.chip .title {
+		opacity: 0.85;
+	}
+
+	.chip .do {
+		font-weight: 600;
+		text-decoration: underline;
 	}
 
 	.screen,

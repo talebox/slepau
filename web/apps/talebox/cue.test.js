@@ -14,6 +14,7 @@ import {
 	STAGE_FRESH_MS,
 	VERBS,
 	cast,
+	chip_of,
 	clock,
 	clock_of,
 	fold,
@@ -258,6 +259,34 @@ test("a strip with a session says the item's title and the session's place", () 
 	assert.equal(plain.title, "")
 	assert.equal(plain.place, "")
 	assert.equal(plain.of, 0)
+})
+
+test("a detached chip names the screen, what it is doing and the item", () => {
+	const session = {
+		id: "album:k",
+		kind: "album",
+		key: "k",
+		title: "Night Ferry",
+		items: [
+			{ id: "babab_dabad", title: "Slack Tide", artist: "Mira Vane" },
+			{ id: "babab_dabab", title: "Windward", artist: "Mira Vane" },
+		],
+		index: 0,
+	}
+	const cue = cast("load", { from: "phone", at, session })
+	const row = stage_of({ ...echo(at, 12), session: "album:k", index: 1, name: "Kitchen" })
+	assert.deepEqual(chip_of("kitchen", row, cue), {
+		name: "Kitchen",
+		doing: "playing",
+		title: "Windward",
+		act: "Attach",
+	})
+	// a paused screen says so, and its item is still the item
+	assert.equal(chip_of("kitchen", { ...row, playing: false }, cue).doing, "paused")
+	// **no session, no chip**: a screen at its home has nothing to attach to
+	assert.equal(chip_of("kitchen", echo(at, 12)), null)
+	assert.equal(chip_of("kitchen", play()), null, "a cue row is no echo")
+	assert.equal(chip_of("", null), null)
 })
 
 test("a note is drawn from its fields, and unknown draws the id and a sentence", () => {

@@ -266,6 +266,28 @@ export function strip_of(device, stage, cue = null) {
 }
 
 /**
+ * **What a detached hand's quiet chip says** (`docs/vidni.md` §7.2): the
+ * screen's name, what it is doing, and the item it is on — then one word,
+ * `Attach`, that makes the hand's bar the screen's again. `null` when there is
+ * no screen to name, or none echoes a **session**: a screen at its home has
+ * nothing to attach to, so there is no chip (and no press to make).
+ *
+ * The chip is `strip_of`'s fold, not a second reader: the same echo, the same
+ * session, the same title. What it leaves out is the clock — a bar asks
+ * "where in it", a chip only "what".
+ */
+export function chip_of(device, stage, cue = null) {
+	const strip = strip_of(device, stage, cue)
+	if (!strip || !strip.session) return null
+	return {
+		name: strip.name,
+		doing: strip.playing ? "playing" : "paused",
+		title: strip.title,
+		act: "Attach",
+	}
+}
+
+/**
  * **What a cue row asks a screen to do** — the verb→act rule, and nothing about
  * what is drawn. `none` is a row a screen does nothing for: a `refused` (an
  * answer, not a request), or a row that is no cue at all.

@@ -265,9 +265,20 @@ globalThis.fetch = async (url, init = {}) => {
 	return { ok: true, status: 200, json: async () => ({}) };
 };
 
-const { begin, begin_at, last$, mirror, queue$, step, stop } = await import("./queue.js")
+const { attached$, begin, begin_at, last$, queue$, route_music, step, stop, take } = await import("./queue.js")
 const { queue_of: queue_of_session, session_of } = await import("../../apps/talebox/session.js");
-const { sound } = await import("./sound.js");
+const { play: sound_play, sound } = await import("./sound.js");
+
+/** One cue a route spy saw. The queue writes no cue itself — `@stores/screens`
+ *  installs the road at boot — so a test installs its own and reads it. */
+const road = () => {
+	const casts = [];
+	route_music((device, verb, queue) => {
+		casts.push({ device, verb, queue });
+		return Promise.resolve();
+	});
+	return casts;
+};
 
 /** A track's body reaches its end: the element says so, and the store hears
  *  it the way it hears a browser's `ended` (`sound.js`'s listener). */
@@ -360,38 +371,114 @@ test("a row tap opens the album at that track, and the element follows", async (
 	assert.equal(posted.at(-1).body.ended, "done");
 });
 
-test("also play here mirrors the session into the one element, and reports no second play", async () => {
-	// **§7.2's explicit toggle**: the screen's session is put into the hand's own
-	// element on the same item — and because the fact is owed when a listen is
-	// *left* (`report.js`), a mirror of the listen already standing reports none.
-	posted.length = 0;
+// ── attached: the hand's music is the screen's (§7.2) ──────────────────
+
+test("attached, a start is one `load` to the screen and nothing plays in the palm", async () => {
+	// start clean: no local queue, no element, not attached
+	attached$.set(null);
+	stop();
+	const casts = road();
+	attached$.set("nunup");
+
+	const before = state();
 	begin(album);
-	assert.equal(at().index, 0);
-	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(posted.length, 0, "a start is not a fact; a departure is");
+	assert.equal(casts.length, 1, "one write, and it is the screen's");
+	assert.equal(casts[0].device, "nunup");
+	assert.equal(casts[0].verb, "load");
+	assert.equal(casts[0].queue.key, album.key, "the album is the session's queue");
+	assert.equal(casts[0].queue.index, 0, "…on its first track");
+	assert.deepEqual(state(), before, "the hand's element was handed nothing");
+	assert.equal(get(queue$), null, "and the hand's bar holds no queue of its own");
 
-	const session = session_of(album);
-	assert.equal(await mirror(queue_of_session(session), 0), true);
-	assert.equal(at().key, album.key, "the hand's bar is the same album");
-	assert.equal(at().index, 0, "…on the screen's item");
-	assert.equal(state().id, "babab_dabad", "…and the one element is playing it");
-	assert.equal(state().playing, true);
-	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(posted.length, 0, "the same listen is never reported twice");
+	// a tap on a later track is the same album standing there
+	casts.length = 0;
+	begin_at(album, 1);
+	assert.equal(casts.length, 1);
+	assert.equal(casts[0].verb, "load");
+	assert.equal(casts[0].queue.index, 1);
 
-	// leaving it is one fact, exactly as any hand's skip is
+	// and a step is the screen's `skip`, never a local advance
+	casts.length = 0;
 	step(1);
+	assert.deepEqual(casts.map((c) => c.verb), ["skip"]);
+	assert.equal(get(queue$), null, "still nothing loaded in the palm");
 	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(posted.length, 1);
-	assert.equal(posted[0].body.id, "babab_dabad");
-	assert.equal(posted[0].body.ended, "skip");
+});
 
-	// a different album mirrored over it leaves the old listen as `stop`
-	posted.length = 0;
-	await mirror(queue_of_session(session_of(list)), 0);
+test("detached, a start is the hand's own again", () => {
+	attached$.set(null);
+	const casts = road();
+	begin(album);
+	assert.deepEqual(casts, [], "a detached hand writes no cue for its own music");
+	assert.equal(get(queue$).key, album.key);
+	assert.equal(state().id, "babab_dabad", "the shell's one element has the first track");
+	assert.equal(state().playing, true);
+});
+
+test("a sound heard in the palm while attached is not a session", async () => {
+	// the hand's own bar holds a queue, and then the hand attaches to a screen:
+	// the queue in the palm is *not* what the screen is playing
+	attached$.set(null);
+	begin(album);
+	attached$.set("nunup");
+	const casts = road();
+	const bed = get(queue$);
+
+	// a chat plays the very same record through the palm's one element — the
+	// worst case for a reader that answers an element's end by advancing a bar
+	await sound_play({ id: "babab_dabad", src: "/kurji/kurji/babab_dabad", kind: "audio" });
+	assert.equal(state().id, "babab_dabad");
+	played_out();
 	await new Promise((r) => setTimeout(r, 0));
-	assert.equal(posted.length, 1);
-	assert.equal(posted[0].body.id, "babab_dabab", "the track that is on is left as a stop");
-	assert.equal(posted[0].body.ended, "stop");
-	assert.equal(state().id, "babab_dabab", "the list is now playing here");
+
+	assert.deepEqual(casts, [], "a one-off sound writes no cue — no load, no pause, no skip");
+	assert.equal(get(queue$), bed, "and the hand's own bar is untouched");
+});
+
+test("detach and re-attach are the hand's own state, and keep the queue's place", () => {
+	attached$.set(null);
+	begin_at(album, 1);
+	const before = get(queue$);
+	const casts = road();
+
+	attached$.set("nunup");
+	attached$.set(null);
+	attached$.set("nunup");
+
+	assert.deepEqual(casts, [], "the relationship is not a wire fact — nothing is written");
+	assert.equal(get(queue$), before, "the hand's queue is the same object");
+	assert.equal(get(queue$).index, 1, "…on the same track it was left on");
+});
+
+test("take it with me adopts at the echo's position and sends exactly one stop", async () => {
+	attached$.set(null);
+	stop();
+	// the hand's own bar is on the album; the screen is on a session of its own
+	begin(album);
+	attached$.set("nunup");
+	const casts = road();
+
+	const carried = {
+		key: "playlist:take",
+		kind: "playlist",
+		title: "Carried",
+		artist: "Mira Vane",
+		cover: null,
+		tracks: [{ id: "babab_daccc", title: "Carried" }],
+		index: 0,
+	};
+	const session = session_of(carried);
+	// the stand-in element still carries the last body's length; a body whose
+	// length has not arrived is 0 here, so the seek is not clamped by a stale one
+	fake.duration = NaN;
+	assert.equal(await take(queue_of_session(session), 42.5), true);
+
+	assert.equal(get(attached$), null, "the hand let go of the screen");
+	assert.deepEqual(casts, [{ device: "nunup", verb: "stop", queue: undefined }], "exactly one stop");
+	assert.equal(get(queue$).key, carried.key, "the hand's bar is the screen's session");
+	assert.equal(track_of(get(queue$)).title, "Carried", "…on the item the screen was on");
+	assert.equal(state().id, "babab_daccc");
+	assert.equal(state().playing, true, "its own element is playing it");
+	assert.equal(fake.currentTime, 42.5, "at the echo's position");
+	await new Promise((r) => setTimeout(r, 0));
 });

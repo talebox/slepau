@@ -68,6 +68,7 @@
 	import { parseDate } from "chrono-node";
 	import { shown, turn_off, turn_on } from "@stores/alerts";
 	import { background$, turn as turn_background } from "@stores/background";
+	import { pose$, touch$, turn as turn_pose } from "@stores/pose";
 
 	/**
 	 * **Chat alerts** (`@stores/alerts`): tavla's tab can bubble a
@@ -526,6 +527,47 @@
 			</div>
 		</section>
 
+		<!-- **The pose** (`@stores/pose`, `docs/vidni.md` §1) — this device's
+		     screen or hand, beside background sound because it is the same kind of
+		     fact: this box's, not the account's. **Offered only where there is a
+		     touchscreen**: a hand's whole UI is hands, so a device with no touch is
+		     forced `screen` and says so in a sentence, never as a switch nobody in
+		     the room can reach to undo. An app fact, so a browser is not offered
+		     it — a browser is never a screen. -->
+		{#if in_app}
+			<section class="strip fc">
+				<h2>Screen</h2>
+				{#if $touch$}
+					<p class="hint">
+						A screen shows what another hand sends to it, alone, for the room.
+						A hand is the app you know. This device only.
+					</p>
+					<div class="row">
+						<span>{$pose$ === "screen" ? "A screen" : "A hand"}</span>
+						<span class="seg">
+							<button
+								aria-pressed={$pose$ === "screen"}
+								on:click={() => turn_pose("screen")}
+							>
+								Screen
+							</button>
+							<button
+								aria-pressed={$pose$ === "hand"}
+								on:click={() => turn_pose("hand")}
+							>
+								Hand
+							</button>
+						</span>
+					</div>
+				{:else}
+					<p class="hint">
+						This device has no touchscreen, so it is always a screen — a hand's
+						controls are taps nobody in the room can reach. This device only.
+					</p>
+				{/if}
+			</section>
+		{/if}
+
 		<!-- The system strip: where home is, what build you carry, and the way
 		     out. In a browser only the first and last rows mean anything, so
 		     only they show. -->
@@ -652,6 +694,16 @@
 		/* water.css hands forms 6px right/bottom margins; the rows and the
 		   strip's own gap do the spacing here. */
 		margin: 0;
+	}
+	/* the pose's two answers: a segmented pair, because "screen · hand" is a
+	   choice between two, not an on/off switch */
+	.seg {
+		display: flex;
+		gap: 0.4em;
+	}
+	.seg button[aria-pressed="true"] {
+		outline: 2px solid var(--text-main);
+		outline-offset: 1px;
 	}
 	.photo-btn {
 		position: relative;

@@ -95,6 +95,23 @@ export interface MediaCommand {
 	position?: number
 }
 
+/** The pose this device draws (`docs/vidni.md` §1): a television's screen, or
+ *  the hand-driven app. */
+export type Pose = "screen" | "hand"
+
+/** The member's word about this device's pose — the one thing stored, beside
+ *  `device.key`, because the hardware may change. */
+export type PoseWord = "auto" | "screen" | "hand"
+
+/** The pose's two halves and its answer, as `commands::PoseState` hands them. */
+export interface PoseState {
+	pose: Pose
+	word: PoseWord
+	/** Does the hardware have a touchscreen? The settings row is offered only
+	 *  where it is true; with no touch the pose is forced `screen`. */
+	touch: boolean
+}
+
 export interface TaleboxBridge {
 	version: 1
 	/** WebSocket-shaped object over Tauri IPC, for SocketDB's make_socket */
@@ -112,10 +129,15 @@ export interface TaleboxBridge {
 	 */
 	on_resume(cb: () => void): () => void
 	/**
-	 * What build this shell is, and for which machine (a Rust triple).
-	 * Optional: a host that doesn't carry it leaves the update strip quiet.
+	 * What build this shell is, and for which machine (a Rust triple), and the
+	 * pose this boot draws (`commands::shell_state`). Optional: a host that
+	 * doesn't carry it leaves the update strip quiet and the browser a hand.
 	 */
-	app_info?(): Promise<{ version: string; target: string }>
+	app_info?(): Promise<
+		{ version: string; target: string } & Partial<PoseState>
+	>
+	/** Writes the member's pose word back (`commands::device_word`). */
+	device_word?(word: PoseWord): Promise<PoseState>
 	/** The family the shell is in, or a fresh install's empty answer. */
 	family?(): Promise<FamilyInfo>
 	/** Every family this install holds, display order, running one marked. */
@@ -309,10 +331,23 @@ export { bridge_fetch as fetch }
  * consumer: it compares `version` against the node's `/release/latest`.
  */
 export const app_info = (): Promise<
-	{ version: string; target: string } | undefined
+	({ version: string; target: string } & Partial<PoseState>) | undefined
 > =>
 	bridge?.app_info
 		? bridge.app_info().catch(() => undefined)
+		: Promise.resolve(undefined)
+
+/**
+ * **The device's pose word, written back** (`docs/vidni.md` §1). `undefined`
+ * where no shell hosts us — a browser's word is its own spelling, kept by
+ * `@stores/pose`, because the pixel lane runs the bundle in chromium and a
+ * browser is never a screen.
+ */
+export const device_word = (
+	word: PoseWord,
+): Promise<PoseState | undefined> =>
+	bridge?.device_word
+		? bridge.device_word(word).catch(() => undefined)
 		: Promise.resolve(undefined)
 
 /**

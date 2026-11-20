@@ -239,6 +239,21 @@ The webview renders; the core owns the network.\n\n"
 			.build(),
 	);
 
+	// The phone's hardware, said once per boot: which pose this device opens as
+	// (`Vidni.kt`, `docs/vidni.md` §1). Android only; elsewhere the answer is a
+	// hand (`commands::hardware`). No permission and no ACL — the webview reaches
+	// it only through `shell_state`, which Rust answers.
+	#[cfg(target_os = "android")]
+	let builder = builder.plugin(
+		tauri::plugin::Builder::<tauri::Wry, ()>::new("vidni")
+			.setup(|app, api| {
+				let vidni = api.register_android_plugin("dev.talebox.app", "Vidni")?;
+				app.manage(commands::Vidni(vidni));
+				Ok(())
+			})
+			.build(),
+	);
+
 	let app = builder
 		// The `talebox://` door. Registered after single-instance on
 		// purpose: that plugin's `deep-link` feature forwards a second
@@ -268,6 +283,7 @@ The webview renders; the core owns the network.\n\n"
 			commands::download,
 			commands::read_path,
 			commands::shell_state,
+			commands::device_word,
 			commands::scan,
 			// The phone's media notification: one sound said to the shade, and
 			// its own transport keys travelling back the way a tapped bubble

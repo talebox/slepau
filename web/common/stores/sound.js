@@ -290,8 +290,8 @@ function handlers() {
 	return {
 		play: () => resume(),
 		pause: () => pause(),
-		seekbackward: (d) => seek(-(d?.seekOffset || 10), false),
-		seekforward: (d) => seek(d?.seekOffset || 10, false),
+		seekbackward: (d) => back(d?.seekOffset || 10),
+		seekforward: (d) => forward(d?.seekOffset || 10),
 		seekto: (d) => {
 			const to = d?.seekTime ?? d?.position ?? 0;
 			if (d?.fastSeek && el?.fastSeek) el.fastSeek(to);
@@ -579,6 +579,13 @@ export function seek(seconds, absolute = true) {
 	set({ position: to });
 	session_position();
 }
+
+/** **The two steps, written once.** The media session's table (a phone's card,
+ *  `NowPlaying.kt`'s rewind/forward, a browser's media keys) and the screen's
+ *  own room-sized transport press these — ±10 s by default — so a screen cannot
+ *  seek its own way from the phone that sent it the sound. */
+export const back = (seconds = 10) => seek(-Math.abs(Number(seconds) || 10), false);
+export const forward = (seconds = 10) => seek(Math.abs(Number(seconds) || 10), false);
 
 /** Pause and forget the item. An app that owns its result lets go with this;
  *  a crossing never calls it, which is what lets sound outlive the island. */

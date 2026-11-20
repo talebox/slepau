@@ -451,6 +451,16 @@ to a certain note (example a tablet on a fridge)"*.
    *Proof:* a second hand takes over; a pinned screen returns to its note.
 5. **E — expiry and errors.** The 2-minute rule, `error`, the fade home.
    *Proof:* a stale row is not obeyed; an undecodable record says so.
+6. **F — local when we can** (7.8), **last and optional**: a LAN listener and
+   mDNS on the app, `stage.lan` in the row, try-local-then-relay in the hand.
+   *Proof:* two devices on one network exchange a cue with the family box
+   stopped. "Not yet" costs nothing; A–E do not depend on it.
+
+**The order is A → B → C → D → E → F**, and it is the order because each slice is
+the next one's floor: the echo needs two rows; following the hand needs the echo;
+the two-channel stage needs a session to keep playing under; names, pins and
+takeover need a stage to describe; expiry needs a session to expire; local needs
+the wire shape all of the others settled.
 
 ### 7.8 The transport: local when we can, the box as the backstop
 

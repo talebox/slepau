@@ -230,6 +230,28 @@ body[data-island="talebox"][data-dive] #island .sheet {
 // and only the paper that was in front of it leaves.
 
 
+// **A screen** (`docs/vidni.md` §3) — the shell's fourth pose. The pose is the
+// *shell's*, not an island's: `Shell.svelte` writes `data-vidni` the way it
+// writes `data-dive`, `Vidni.svelte` is the whole drawing, and no island is
+// mounted at all (`shell.js` stops before the island host). So the page is
+// pinned to the house's darkroom — a room that keeps its lights down in both
+// themes (`common/optics/styles/water.css`'s `.darkroom`, added by the shell) —
+// and every piece of furniture is simply not rendered: no drawer, no pills, no
+// search, no serration, no #island.
+body[data-vidni] {
+	overflow: hidden;
+	background: var(--background-body);
+	#island {
+		display: none;
+	}
+	// the stage's own layer takes the screen; the buttons inside it are the only
+	// things that answer the pointer (`#chrome`'s rule above)
+	#chrome {
+		position: fixed;
+		inset: 0;
+	}
+}
+
 // The island is the rest of the page, and it is a *box*: positioned, with a
 // real height. An island that wants all of it insets itself into this — a
 // percentage-height chain would collapse here, since this height comes from

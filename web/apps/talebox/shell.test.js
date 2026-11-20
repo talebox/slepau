@@ -36,6 +36,8 @@ const water = raw("../../common/optics/styles/water.css");
 const shell = code("./Shell.svelte");
 const shelljs = code("./shell.js");
 const home = code("./Home.svelte");
+const vidni_stage = code("./Vidni.svelte");
+const vidni_rules = code("./vidni.js");
 
 test("identity's doors are live, and the launcher is where an island reaches them (SHELL-2)", () => {
 	// The card's second door is the search now, wired to the store the shell
@@ -558,4 +560,63 @@ test("the chrome arms only what can be tapped, so home's wheel reaches the page"
 	const hero = shell.slice(shell.indexOf('variant="hero"'), shell.indexOf("<Machine"));
 	assert.ok(hero.length > 0, "home's hero is still where the shell mounts it");
 	assert.ok(!/frame_href/.test(hero), "home's hero frame goes nowhere, so nothing may arm it");
+});
+
+// ── vidni: the screen pose (docs/vidni.md §3) ──────────────────────────
+// The pose is the *shell's*, not an island's, so the guard reads the two
+// files that own it: `Shell.svelte` writes `body[data-vidni]` the way it
+// writes `data-dive`, `shell.js` mounts no island while a screen is on, and
+// the stylesheet pins the room to the darkroom with no furniture. The fade is
+// 2 s and the reduced-motion answer is the cut; §5.6.
+test("the screen pose is the shell's, on the darkroom, with no furniture", () => {
+	const sheet = code("./shell.scss");
+	const rule = sheet.match(/body\[data-vidni\] \{([\s\S]*?)\n\}/);
+	assert.ok(rule, "body[data-vidni] is the pose's one rule");
+	assert.match(rule[1], /background: var\(--background-body\)/, "the darkroom's ground");
+	assert.match(rule[1], /#island \{\s*display: none;/, "no island is drawn");
+	assert.match(
+		shell,
+		/document\.body\.toggleAttribute\("data-vidni", screen\)/,
+		"the shell writes the pose, the way it writes data-dive",
+	);
+	assert.match(shell, /<Vidni \/>/, "the screen's whole drawing is Vidni.svelte");
+	assert.match(
+		shelljs,
+		/if \(get\(pose\$\) === "screen"\) return;/,
+		"a screen mounts no island and no history seam",
+	);
+});
+
+test("the screen's fade is 2 s, and prefers-reduced-motion cuts it", () => {
+	assert.match(vidni_rules, /FADE = 2000/, "the one clock the fade runs on");
+	assert.match(
+		vidni_stage,
+		/transition: opacity var\(--vidni-fade, 2000ms\) ease-in-out/,
+		"one opacity transition over 2 s",
+	);
+	assert.match(
+		vidni_stage,
+		/@media \(prefers-reduced-motion: reduce\)[\s\S]{0,200}transition: none;/,
+		"the cut is the reduced-motion answer",
+	);
+});
+
+test("the screen draws the shell's one sound — never a second media element", () => {
+	// The brief's §5.3 controls and §3's one-sound rule: the transport presses
+	// the store (`toggle`, and the same ±10 s steps the phone's card presses),
+	// and no `<audio>`/`<video>` is minted here. The element belongs to
+	// `@stores/sound`.
+	assert.match(vidni_stage, /from "@stores\/sound"/, "the one store");
+	assert.match(vidni_stage, /toggle\(\)/, "pause/play is the store's");
+	assert.match(vidni_stage, /back\(\)/, "skip back is the store's own step");
+	assert.match(vidni_stage, /forward\(\)/, "skip forward is the store's own step");
+	assert.ok(!/<(audio|video)\b/.test(vidni_stage), "no second element in the pose");
+	assert.ok(!/new Audio\b/.test(vidni_stage), "…and no second engine behind it");
+	// …and the two steps are one spelling: the session's handler table presses
+	// the same functions the screen's buttons do.
+	assert.match(
+		code("../../common/stores/sound.js"),
+		/seekbackward: \(d\) => back\(d\?\.seekOffset \|\| 10\)/,
+		"the phone's card and the screen share the ±10 s step",
+	);
 });

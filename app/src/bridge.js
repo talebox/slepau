@@ -770,12 +770,21 @@
 		families: () => invoke("families"),
 		switch_family: (root) => invoke("family_switch", { root }),
 		// What build is running and for which machine — the home island's
-		// update strip compares this against the node's `/release/latest`.
+		// update strip compares this against the node's `/release/latest` —
+		// beside the pose (`docs/vidni.md` §1): the resolved answer, the word
+		// saved behind it, and whether a hand could drive a screen here. The
+		// page draws `pose` and decides nothing.
 		app_info: () =>
 			invoke("shell_state").then((s) => ({
 				version: s.version,
 				target: s.target,
+				pose: s.pose,
+				word: s.word,
+				touch: s.touch,
 			})),
+		// The account page's row writes the member's word back, and the answer
+		// comes with it so the pose changes without a second read.
+		device_word: (word) => invoke("device_word", { word }),
 		on_pending(cb) {
 			pending_listeners.add(cb)
 			// Whatever we already know, so a late subscriber isn't blank

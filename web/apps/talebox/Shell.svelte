@@ -43,6 +43,8 @@
 	import Search from "@comps/Search.svelte";
 	import Identity from "@comps/Identity.svelte";
 	import SoundPill from "@comps/SoundPill.svelte";
+	import Vidni from "./Vidni.svelte";
+	import { pose$ } from "@stores/pose";
 	import { DIALECTS } from "@utils/atoms";
 	import { island$, search_sources } from "@stores/islands";	import { berth$, search$, open_search } from "@stores/chrome";
 	import { sound, toggle as sound_toggle, seek as sound_seek, stop as sound_stop } from "@stores/sound";
@@ -59,6 +61,22 @@
 
 	$: entry = $island$ ?? HOME;
 	$: home = entry.name === HOME.name;
+
+	/**
+	 * **The pose is the shell's, not an island's** (`docs/vidni.md` §3). A screen
+	 * is `body[data-vidni]` — written here the way the dive writes
+	 * `data-dive` — and the whole body of this component is `Vidni.svelte`, so
+	 * the machine's chrome, the launcher, the search and the drawer are not
+	 * rendered at all. The pose is read before this mounts (`shell.js` waits for
+	 * `@stores/pose::boot`), so a television never draws the hand's shell first.
+	 */
+	$: screen = $pose$ === "screen";
+	$: if (typeof document !== "undefined") {
+		document.body.toggleAttribute("data-vidni", screen);
+		// A screen is the house's darkroom in both themes (§3): its ground is the
+		// darkroom's, and no island is mounted to ask for the class itself.
+		document.body.classList.toggle("darkroom", screen);
+	}
 
 	/**
 	 * **The sound, once** — `@stores/sound` holds the family's one element, and
@@ -431,6 +449,10 @@
 
 <svelte:window on:keydown={on_key} />
 
+{#if screen}
+	<!-- A screen: the room's television, alone on black. -->
+	<Vidni />
+{:else}
 {#if home}
 	<!-- Home is the machine: the hero fills this layer, the island's strips
 	     begin underneath it (`--machine-h`, shared by both), and the page
@@ -593,6 +615,7 @@
 	     where the cards do, bottom-left. A sign-in is a page load, and
 	     `login()` brings you back to this path. -->
 	<button class="way-in" on:click={login}>{news.label}</button>
+{/if}
 {/if}
 
 <style>

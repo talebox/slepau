@@ -43,6 +43,7 @@ use crate::{blob_cache::BlobCache, http::ShellUploader};
 mod family;
 mod paths;
 mod tavla_mirror;
+pub mod vidni;
 
 pub(crate) use family::link_verdict;
 pub use family::{FamilyEntry, FamilyInfo, LinkVerdict};
@@ -221,6 +222,12 @@ pub struct Shell {
 	/// at every box it logs into. Never behind the `Mutex` the family is:
 	/// it does not change, ever, for as long as the data dir survives.
 	device: Arc<DeviceKey>,
+	/// The member's word about this device's pose — `auto`/`screen`/`hand`,
+	/// read once from `device.json` beside `device.key` and written back when
+	/// the account page's row is tapped (`docs/vidni.md` §1). The *answer* is
+	/// never stored: [`vidni::resolve`] answers again each boot, from this word
+	/// and the hardware Kotlin read.
+	word: Mutex<vidni::Word>,
 	/// The active family: the record in force, its boxes and `last_good`,
 	/// shared with every `Config` built from it.
 	family: Mutex<Option<Arc<FamilyCell>>>,
@@ -355,10 +362,14 @@ impl Shell {
 		let deletes = paths::read_deletes(&store, active.as_ref());
 		let outbox = paths::read_outbox(&store, active.as_ref());
 		let blobs = BlobCache::new(paths::blobs_dir(&store, active.as_ref()));
+		// The pose's word, beside the one device-wide leaf. Read before a family
+		// can exist, which is what lets a television open as a screen.
+		let word = vidni::read_word(&data);
 		Self {
 			data,
 			store,
 			device,
+			word: Mutex::new(word),
 			family: Mutex::new(family),
 			pending: Mutex::new(pending),
 			cache: Mutex::new(cache),
@@ -448,6 +459,18 @@ impl Shell {
 	/// This device's identity key — what signs the journals and what
 	/// [`crate::http`] enrols at a box when a login mints a token.
 	pub fn device(&self) -> &Arc<DeviceKey> { &self.device }
+
+	/// The member's word about this device's pose (`docs/vidni.md` §1).
+	pub fn word(&self) -> vidni::Word { *self.word.mlock() }
+
+	/// Keep a new word in memory and on disk. The disk write is the house's
+	/// (`write_atomic`), and a refusal is the disk's — the caller says it rather
+	/// than promising a setting that will not survive a reboot.
+	pub fn set_word(&self, word: vidni::Word) -> Result<(), String> {
+		vidni::write_word(&self.data, word)?;
+		*self.word.mlock() = word;
+		Ok(())
+	}
 
 	/// One token, for the one family — so a switch can never hand somebody
 	/// else's cookie to somebody else's family.

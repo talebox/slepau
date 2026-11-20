@@ -11,18 +11,38 @@
  * here — the entry doesn't change, so nothing is torn down.
  */
 import Shell from "./Shell.svelte";
+import { get } from "svelte/store";
 import { navigate } from "routing";
 import { REGISTRY, match_route, owns } from "@stores/registry";
 import { mount_island } from "@stores/islands";
 import { raise, drop } from "@stores/cover";
+import { pose$, boot as boot_pose } from "@stores/pose";
 import { run as expansion } from "@utils/expand";
 import { watch_history } from "./seam.js";
 
-new Shell({
-	target: document.getElementById("chrome"),
-});
+/**
+ * **The shell mounts after the pose is known** (`docs/vidni.md` §3). A
+ * television must open as a screen, and the answer is one `shell_state` ask in
+ * the app (or the word already in `localStorage` in a browser) — so the mount
+ * waits for it rather than drawing the hand's shell and swapping under the
+ * room's eye.
+ *
+ * **A screen has no islands and no history seam.** The pose is the shell's, not
+ * an island's (`Shell.svelte` draws it), there are no URLs for a screen to
+ * move, and nothing below the guard — the island host, the crossing, the click
+ * delegator — has anything to do. So the screen stops here, with `Shell`
+ * mounted over the cold line.
+ */
+async function mount() {
+	await boot_pose();
 
-const host = document.getElementById("island");
+	new Shell({
+		target: document.getElementById("chrome"),
+	});
+
+	if (get(pose$) === "screen") return;
+
+	const host = document.getElementById("island");
 let current;
 /**
  * Mounting is async, so two fast navigations could both be in flight. The
@@ -290,3 +310,6 @@ addEventListener("click", (e) => {
 	if (a.dataset.landing) return void land_outside(to);
 	cross(to);
 });
+}
+
+mount();

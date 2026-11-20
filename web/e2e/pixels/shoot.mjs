@@ -211,6 +211,7 @@ import { PLAY_FLOWS, PLAY_NAMED, drive_play, start_stage } from "./play.mjs"
 import { TAVLA_FLOWS, TAVLA_NAMED, drive_tavla, tavla_seed, write_uploads } from "./tavla.mjs"
 import { drive_zoom } from "./zoom.mjs"
 import { AUDIO_FLOWS, AUDIO_NAMED, drive_audio } from "./audio.mjs"
+import { VIDNI_FLOWS, VIDNI_NAMED, drive_vidni } from "./vidni.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -331,6 +332,8 @@ const NAMED = [
 	...PLAY_NAMED,
 	// …and the family player's two audio adoptions (`audio.mjs`).
 	...AUDIO_NAMED,
+	// …and the screen pose's own (`vidni.mjs`).
+	...VIDNI_NAMED,
 ]
 
 const measure_js = `(() => {
@@ -410,6 +413,12 @@ const measure_js = `(() => {
 			)
 			if (only_gutter) continue
 		}
+		// **The screen's cover is deliberately scaled past its box**
+		// (docs/vidni.md §3: blur(48px) with scale(1.12), so a blurred edge
+		// never shows). The pose clips it at the root; this lane's clip rule is
+		// about text cut by its own box, and a television's overscan is the
+		// drawing. The pose's own geometry is asserted by vidni.mjs.
+		if (el.closest?.(".vidni")) continue
 		const cs = getComputedStyle(el)
 		const cls = [...el.classList].slice(0, 3).join(".")
 		clips.push({
@@ -1216,6 +1225,11 @@ try {
 			// stands (`lib/rooms.js::box_door`), so no seed knob is owed for it.
 			roster_extra: opts.flow === "tavla-drawer",
 		})
+	} else if (opts.flow === "vidni") {
+		// The screen's ground is its own pose, seeded **in the page** (`vidni.mjs`),
+		// not a corpus: slice 2 is the shell and the fade, and no record is cast
+		// yet. Nothing is landed and nothing waits for a librarian.
+		measurements.corpus = { word: "vidni", records: 0 }
 	} else {
 		// The room's records, before the browser opens: the words strip and the
 		// bar are about the corpus, and an empty box draws both as an honest zero.
@@ -1347,6 +1361,13 @@ try {
 				base: BASE,
 				token,
 				corpus: measurements.corpus,
+			})
+		else if (VIDNI_FLOWS.includes(opts.flow))
+			await drive_vidni(opts.flow, page, size, shoot, {
+				base: BASE,
+				// What a picture cannot carry: the pixel means, the arriving layer's
+				// opacity at the middle and the ends, and the cut — the fade's proof.
+				evidence: (name, value) => (measurements.evidence[name] = value),
 			})
 		else if (opts.tavla)
 			await drive_tavla(opts.flow, page, size, shoot, {

@@ -315,6 +315,11 @@ async fn rescan<R: Runtime>(app: &AppHandle<R>, uri: &str) {
 #[cfg(target_os = "android")]
 pub struct NowPlaying(pub tauri::plugin::PluginHandle<tauri::Wry>);
 
+/// The device's own hardware answer (`Vidni.kt`): `UiModeManager`'s mode and
+/// `FEATURE_TOUCHSCREEN`. One state per plugin type, as above.
+#[cfg(target_os = "android")]
+pub struct Vidni(pub tauri::plugin::PluginHandle<tauri::Wry>);
+
 /// One sound, as the phone's own player draws it — `Playing.kt`'s
 /// `PlayingArgs`, field for field.
 ///
@@ -720,18 +725,105 @@ pub struct ShellState {
 	/// (`scan_available`)? Where it doesn't, the shell draws no Scan button
 	/// rather than one that can't do anything.
 	pub scan: bool,
+	/// **The pose's two halves and its answer** (`docs/vidni.md` §1). `pose` is
+	/// `resolve`'s answer for this boot — the page draws it and decides nothing;
+	/// `word` is the member's saved choice; `touch` is what the hardware said,
+	/// and the settings row is offered only where it is true. Flattened so the
+	/// bridge reads them beside `version`/`target`.
+	#[serde(flatten)]
+	pub vidni: PoseState,
+}
+
+/// The pose, as the page reads it: what this boot answers, the word behind it,
+/// and whether a hand could drive it.
+#[derive(Serialize)]
+pub struct PoseState {
+	pub pose: &'static str,
+	pub word: &'static str,
+	pub touch: bool,
+}
+
+impl PoseState {
+	fn of(word: core::vidni::Word, hardware: core::vidni::Hardware) -> Self {
+		Self {
+			pose: core::vidni::resolve(word, hardware).as_str(),
+			word: word.as_str(),
+			touch: hardware.touch,
+		}
+	}
+}
+
+/// The hardware half of the pose, read once per boot by the side that can see
+/// it (`docs/vidni.md` §1). Android answers `{ui_mode, touch}` from
+/// `UiModeManager.getCurrentModeType()` and `FEATURE_TOUCHSCREEN`
+/// (`app/src-tauri/gen/android/…/Vidni.kt`, the way `Scanner.kt` reads its
+/// camera). Everywhere else there is no `UiModeManager`, and a desktop's window
+/// is driven by a keyboard and a mouse — [`core::vidni::Hardware::desktop`].
+/// A refusal is a hand-driven box and is logged: the pose must still be drawn.
+async fn hardware<R: Runtime>(app: &AppHandle<R>) -> core::vidni::Hardware {
+	#[cfg(target_os = "android")]
+	{
+		use tauri::Manager;
+
+		#[derive(serde::Deserialize)]
+		struct Answer {
+			#[serde(default)]
+			ui_mode: i32,
+			#[serde(default)]
+			touch: bool,
+		}
+		let plugin = app.state::<Vidni>();
+		return match plugin
+			.0
+			.run_mobile_plugin_async::<Answer>("hardware", ())
+			.await
+		{
+			Ok(answer) => core::vidni::Hardware {
+				ui_mode: core::vidni::UiMode::from_android(answer.ui_mode),
+				touch: answer.touch,
+			},
+			Err(err) => {
+				warn!("The device wouldn't say what it is ({err}); drawing a hand.");
+				core::vidni::Hardware::desktop()
+			},
+		};
+	}
+	#[cfg(not(target_os = "android"))]
+	{
+		let _ = app;
+		core::vidni::Hardware::desktop()
+	}
 }
 
 #[tauri::command]
-pub fn shell_state(shell: State<'_, Arc<Shell>>) -> ShellState {
-	ShellState {
+pub async fn shell_state<R: Runtime>(
+	app: AppHandle<R>,
+	shell: State<'_, Arc<Shell>>,
+) -> Result<ShellState, String> {
+	Ok(ShellState {
 		family: shell.family_info(),
 		pending: shell.pending(),
 		version: env!("CARGO_PKG_VERSION"),
 		target: env!("APP_TARGET"),
 		device: shell.device().id(),
 		scan: scan_available(),
-	}
+		vidni: PoseState::of(shell.word(), hardware(&app).await),
+	})
+}
+
+/// **The account page's row writes the word back** (`docs/vidni.md` §1). The
+/// word is the member's; the answer is `resolve`'s, read again here so a tap
+/// ("be a hand" on a tabletop) is drawn at once and not only next boot.
+#[tauri::command]
+pub async fn device_word<R: Runtime>(
+	app: AppHandle<R>,
+	shell: State<'_, Arc<Shell>>,
+	word: String,
+) -> Result<PoseState, String> {
+	let word = core::vidni::Word::parse(&word)
+		.ok_or_else(|| format!("`{word}` is not a pose — auto, screen or hand."))?;
+	shell.set_word(word)?;
+	Ok(PoseState::of(word, hardware(&app).await))
 }
 
 /// Does this device have a code scanner the app may open?

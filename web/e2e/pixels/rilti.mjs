@@ -16,8 +16,18 @@
  * kurji's probe (`slepau/kurji/src/db/probe.rs`, ffprobe) reads `title`,
  * `artist` and `album` off the container — so the shelf groups what the file
  * says, never what this file says about it. `ffmpeg` (at `/usr/bin/ffmpeg`)
- * writes each one: a two-second tone, mono, 8 kHz, ~13 kB, filenames in the
- * owner's shape (`01. …flac`).
+ * writes each one: a two-second tone, mono, 8 kHz, ~13 kB (15 with the
+ * sleeve), filenames in the owner's shape (`01. …flac`).
+ *
+ * **One album carries a picture and the other carries none.** ffmpeg draws the
+ * sleeve too — a night sky, one lantern and three rules of type, 512×512, two
+ * kB — and the nine files of “Night Ferry” each wear it as the container's
+ * attached-picture stream (`-disposition:v attached_pic`, the disposition
+ * `probe.rs` reads as `has_cover`); “Paper Sun”'s five carry none. A corpus
+ * with art on every album would leave the bare sleeve unproven, and that sleeve is
+ * a path a library really has — it is the one the `cover` checkpoint's red
+ * proof runs against. Art is the same picture in all nine files, which is
+ * what an album's own art is.
  *
  * **Two albums by one artist, nine tracks and five.** One album proves
  * nothing about grouping and nothing about order; one *artist* proves the
@@ -35,6 +45,20 @@
  *             each with its own track count and its own album tag; the shelf
  *             door's tracks for the first album are the seeded ids of
  *             `01.` … `09.` in filename order, and no two are one album
+ *   notch     the machine's own numbers (`--serration-h`, `--gear-notch-w/h`
+ *             off `:root`, the island's `data-gear-corner`) read as a rect, and
+ *             the heading and the lede held out of it by their boxes at both
+ *             sizes — with the house's red proof: a box standing in the corner
+ *             must fail the same clearance test (docs/ui/chrome.md)
+ *   cover     the art-bearing album's tile is a real landed picture — the
+ *             app's `cover_src` of the album's own `cover` record, asked at
+ *             the gallery's poster rung, decoded square — while the art-less
+ *             album's tile is the bare sleeve and no picture at all; the same
+ *             assertion run on the blank tile must throw (the red proof, so
+ *             a green run shows the line that would have failed). The now
+ *             bar's own cover, `.at`, `.acts`, `.what strong` and its
+ *             hairline `.progress > i` are read while a track plays, and the
+ *             strip's box is held to the island's bottom edge
  *   playing   a tap on the album starts it: the shell's one element
  *             (`[data-sound]`, `web/common/stores/sound`) is unpaused with a
  *             moving `currentTime`, the store's `playing` is true in the app's
@@ -68,9 +92,12 @@
  * from a 24-bit hi-res library (the codec family and its duration are real
  * here, the bit depth and sample rate are a generated tone's), 46 files and
  * two albums at that scale (14 is the same shape, not the same size), and
- * cover art (`probe.has_cover` is false for every seeded file, so both covers
- * are the app's ♪ blank — the owner's library has pictures, and the shelf's
- * `cover` field is proved only by the unit tests and by nothing on screen).
+ * cover art as a library really has it. One generated sleeve on one album is
+ * enough to prove the picture end to end — the record's id, the app's
+ * `cover_src`, a decoded square picture in the tile and in the bar — and its
+ * absence on the other album proves the bare sleeve; what is not here is a *real*
+ * sleeve (a JPEG at its own aspect, a different picture per track, an album
+ * whose first file is the one without art) and a picture on every album.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, rmSync } from "node:fs"
@@ -117,6 +144,13 @@ export const RILTI_NAMED = [
 	".now .what strong",
 	".now .at",
 	".now .acts",
+	// …and the bar's own cover and hairline, which only a playing bar has
+	// (`cover` reads them there; on every other checkpoint they are absent)
+	".now .cover",
+	".now .cover img",
+	".now .cover .blank",
+	".now .progress",
+	".now .progress i",
 	// the playlists: one list, its head, and every track row
 	".rilti .lists",
 	".rilti .lists > li",
@@ -138,6 +172,10 @@ export const ARTIST = "Mira Vane"
 export const ALBUMS = [
 	{
 		album: "Night Ferry",
+		// The one album whose files wear the sleeve (`cover_of`). The picture and
+		// the bare sleeve are two paths a library has, so the corpus carries one of
+		// each and neither claim can be vacuous.
+		art: true,
 		tracks: [
 			"Windward",
 			"Slack Tide",
@@ -176,20 +214,21 @@ async function wait_for(page, expression, what, timeout = 30000) {
 const filename_of = (index, title) => `${String(index + 1).padStart(2, "0")}. ${title}.flac`
 
 /**
- * One tagged FLAC: two seconds of a quiet tone, 8 kHz mono, so a walk can let
- * the album play *out* without waiting minutes. The tags are the point — the
- * container carries `artist`, `album` and `title`, which is all kurji's probe
- * reads (`probe.rs`'s `track(name)`), and no picture, so `has_cover` is false
- * and the album's cover is honestly `null`.
+ * **The one sleeve**, drawn by ffmpeg at seed time: 512×512, about two kB, a
+ * night sky over a horizon, one lantern and three rules of type — a record
+ * sleeve, which still reads at the size the shelf draws it (a tile is `10em`
+ * wide at its smallest, `Index.svelte`'s `.shelf` grid). Deterministic on
+ * purpose (no random, no committed binary — a corpus that is code can be read,
+ * `shoot.mjs`'s header), so the picture this run asserts is the picture the
+ * next run draws.
  *
- * A dashed-over sine per track (a different frequency each) keeps every file's
- * bytes its own: kurji keys a record by the hash of its content
- * (`ends::media_post`, `id_for_hash`), and fourteen copies of one blob would
- * land as one record and draw one card.
+ * It is written into the seed's own scratch dir beside the FLACs and landed
+ * only *as* their picture: kurji keys a record by the hash of a file's content,
+ * so a cover.png uploaded on its own would be a fifteenth record — an album
+ * card of its own — rather than an album's art.
  */
-function flac_of({ dir, index, title, album, freq }) {
-	const name = filename_of(index, title)
-	const out = join(dir, name)
+function cover_of({ dir }) {
+	const out = join(dir, "cover.png")
 	const r = spawnSync(
 		FFMPEG,
 		[
@@ -200,23 +239,92 @@ function flac_of({ dir, index, title, album, freq }) {
 			"-f",
 			"lavfi",
 			"-i",
-			`sine=frequency=${freq}:duration=2:sample_rate=8000`,
-			"-ac",
+			"color=c=0x0e1a24:s=512x512:d=1",
+			"-vf",
+			[
+				"drawbox=x=0:y=0:w=512:h=300:color=0x24455a@1:t=fill",
+				"drawbox=x=0:y=300:w=512:h=6:color=0xd9c9a3@1:t=fill",
+				"drawbox=x=64:y=64:w=64:h=64:color=0xe8d7ae@1:t=fill",
+				"drawbox=x=64:y=352:w=320:h=14:color=0xd9c9a3@1:t=fill",
+				"drawbox=x=64:y=388:w=224:h=10:color=0x93a9b8@1:t=fill",
+				"drawbox=x=64:y=412:w=288:h=10:color=0x93a9b8@1:t=fill",
+				"drawbox=x=64:y=436:w=160:h=10:color=0x93a9b8@1:t=fill",
+			].join(","),
+			"-frames:v",
 			"1",
-			"-c:a",
-			"flac",
-			"-compression_level",
-			"12",
-			"-metadata",
-			`artist=${ARTIST}`,
-			"-metadata",
-			`album=${album}`,
-			"-metadata",
-			`title=${title}`,
 			out,
 		],
 		{ encoding: "utf8" }
 	)
+	if (r.status !== 0)
+		throw new Error(
+			`ffmpeg drew no sleeve (status ${r.status}): ${(r.stderr ?? "").trim().slice(0, 300)}`
+		)
+	return out
+}
+
+/**
+ * One tagged FLAC: two seconds of a quiet tone, 8 kHz mono, so a walk can let
+ * the album play *out* without waiting minutes. The tags are the point — the
+ * container carries `artist`, `album` and `title`, which is all kurji's probe
+ * reads (`probe.rs`'s `track(name)`).
+ *
+ * `cover` is the sleeve, for the album that wears one, and it rides as a
+ * second *stream* marked `attached_pic`: `probe.rs` calls a file
+ * `has_cover: true` on exactly `codec_type == "video"` with a non-zero
+ * `disposition.attached_pic`, which is the flac muxer's one
+ * `METADATA_BLOCK_PICTURE` on the way out. Without the flag the picture is a
+ * video stream like any other and the probe would read it as the file's own
+ * picture track rather than its art.
+ *
+ * A dashed-over sine per track (a different frequency each) keeps every file's
+ * bytes its own: kurji keys a record by the hash of its content
+ * (`ends::media_post`, `id_for_hash`), and fourteen copies of one blob would
+ * land as one record and draw one card. The sleeve is the same picture in
+ * every file of its album, which is the realistic shape.
+ */
+function flac_of({ dir, index, title, album, freq, cover }) {
+	const name = filename_of(index, title)
+	const out = join(dir, name)
+	const args = [
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-y",
+		"-f",
+		"lavfi",
+		"-i",
+		`sine=frequency=${freq}:duration=2:sample_rate=8000`,
+	]
+	if (cover)
+		args.push(
+			"-i",
+			cover,
+			"-map",
+			"0:a",
+			"-map",
+			"1:v",
+			"-c:v",
+			"copy",
+			"-disposition:v",
+			"attached_pic"
+		)
+	args.push(
+		"-ac",
+		"1",
+		"-c:a",
+		"flac",
+		"-compression_level",
+		"12",
+		"-metadata",
+		`artist=${ARTIST}`,
+		"-metadata",
+		`album=${album}`,
+		"-metadata",
+		`title=${title}`,
+		out
+	)
+	const r = spawnSync(FFMPEG, args, { encoding: "utf8" })
 	if (r.status !== 0)
 		throw new Error(
 			`ffmpeg wrote no FLAC for ${name} (status ${r.status}): ${(r.stderr ?? "").trim().slice(0, 300)}`
@@ -327,8 +435,9 @@ async function audio_rows(base, token) {
 
 /**
  * Land the two albums through kurji's real upload door, wait for the box's
- * own probe to read each file's tags, and answer what the seed saw — the
- * numbers `shoot.mjs` keeps as `measurements.corpus`.
+ * own probe to read each file's tags **and its picture** (the sleeve on one
+ * album, none on the other), and answer what the seed saw — the numbers
+ * `shoot.mjs` keeps as `measurements.corpus`.
  *
  * Refuses the dev lane (`:8000`) by port: the owner's node holds his own
  * plays, playlists and history, and this walk writes four kinds of fact. A
@@ -345,26 +454,48 @@ export async function rilti_seed({ base, token, dir, log = console.log }) {
 	mkdirSync(dir, { recursive: true })
 
 	const started = Date.now()
+	// **The one sleeve**, drawn before the files that wear it: every file of the
+	// art-bearing album carries this same picture, as an album's files do.
+	const cover = cover_of({ dir })
 	const landed = []
 	let n = 0
 	for (const album of ALBUMS) {
 		for (const [index, title] of album.tracks.entries()) {
-			const { name, bytes } = flac_of({ dir, index, title, album: album.album, freq: 240 + 20 * n++ })
+			const { name, bytes } = flac_of({
+				dir,
+				index,
+				title,
+				album: album.album,
+				freq: 240 + 20 * n++,
+				cover: album.art ? cover : null,
+			})
 			const media = await upload(base, token, name, bytes)
-			landed.push({ album: album.album, index, name, title, id: media.id, bytes: bytes.length })
+			landed.push({
+				album: album.album,
+				index,
+				name,
+				title,
+				id: media.id,
+				bytes: bytes.length,
+				art: !!album.art,
+			})
 		}
 	}
 	const total = landed.reduce((s, l) => s + l.bytes, 0)
 	log(
 		`[rilti] ${landed.length} tagged FLACs (${Math.round(total / 1024)} kB, ffmpeg) landed ` +
-			`through kurji's upload door`
+			`through kurji's upload door — the sleeve on “${ALBUMS[0].album}”'s ` +
+			`${ALBUMS[0].tracks.length} files only`
 	)
 
 	// **The tags are the file's, and the box is the one that read them.** The
 	// shelf groups `meta.probe`; a record that landed but was not probed yet has
 	// no album to join, so this waits for fourteen probes rather than for a
 	// sleep long enough to feel safe. A tag that disagrees with what ffmpeg was
-	// told is a failure here, not a confusing picture later.
+	// told is a failure here, not a confusing picture later — and so is the
+	// picture: `has_cover` must be true for exactly the album's files that were
+	// written with the sleeve, because the tiles' pictures and the bare sleeves are
+	// read off this one fact.
 	const ids = new Set(landed.map((l) => l.id))
 	const want = new Map(landed.map((l) => [l.id, l]))
 	const until = Date.now() + 120_000
@@ -379,7 +510,7 @@ export async function rilti_seed({ base, token, dir, log = console.log }) {
 				p?.artist === ARTIST &&
 				p?.album === w.album &&
 				p?.title === w.title &&
-				!(p?.has_cover ?? false)
+				(p?.has_cover === true) === w.art
 			)
 		})
 		if (probed.length === landed.length) break
@@ -395,20 +526,56 @@ export async function rilti_seed({ base, token, dir, log = console.log }) {
 	}
 	log(
 		`[rilti] the probe read every tag (${probed.length} records: artist “${ARTIST}”, ` +
-			`albums ${ALBUMS.map((a) => `“${a.album}”×${a.tracks.length}`).join(", ")}) in ` +
+			`albums ${ALBUMS.map((a) => `“${a.album}”×${a.tracks.length}`).join(", ")}, ` +
+			`art on ${ALBUMS.filter((a) => a.art).map((a) => `“${a.album}”`).join(", ")}) in ` +
 			`${Date.now() - started} ms`
 	)
+
+	// **What the box reported, record by record.** The walk's cover expectation
+	// is the shelf's own rule — an album's `cover` is its first track *by
+	// filename* that carries a picture (`slepau/rilti/src/shelf.rs`) — so the
+	// seed answers `has_cover` per track and the walk computes the id, rather
+	// than this file guessing an order the door owns.
+	const carried = new Map(probed.map((r) => [r.id, r.meta?.probe?.has_cover === true]))
+
+	// **Warm the one poster the walk asserts, before the browser opens.** kurji
+	// pre-warms an audio record's `type=image/webp&max=500_2` at ingest
+	// (`db/mod.rs`'s `INITIAL_VERSIONS`, the `"audio"` line) and answers "come
+	// back" while a grid rung builds (`ends.rs` — a grid asks in the hundreds on
+	// six connections). A tile's `<img loading="lazy">` on a spelled-out url has
+	// no upgrade latch of its own (`Media.svelte` carries one for the gallery;
+	// the shelf has none), so an ask that lands on a build is a picture that
+	// never arrives. So the seed asks, with the lane's own cookie, and waits the
+	// build out here instead of in front of the walk.
+	const sleeve = landed.find((l) => l.art)?.id ?? null
+	const warm = []
+	if (sleeve) {
+		const poster = `${base}/kurji/kurji/${sleeve}?type=image/webp&max=500_2`
+		for (let tries = 0; tries < 12; tries++) {
+			const r = await fetch(poster, { headers: { cookie: `auth=${token}` } })
+			const type = (r.headers.get("content-type") ?? "").split(";")[0]
+			const eta = Number(r.headers.get("x-upgrade-eta") ?? 0)
+			await r.arrayBuffer().catch(() => {})
+			warm.push(`${r.status} ${type}${eta ? ` (eta ${eta}s)` : ""}`)
+			if (type.startsWith("image/")) break
+			await sleep(eta > 0 ? Math.min(eta, 5) * 1000 : 1000)
+		}
+		log(`[rilti] the album's poster: ${warm.join(" → ")}`)
+	}
 
 	return {
 		artist: ARTIST,
 		bytes: total,
 		probed: probed.length,
 		waited_ms: Date.now() - started,
+		cover_bytes: readFileSync(cover).length,
+		cover_warm: warm,
 		albums: ALBUMS.map((a) => ({
 			title: a.album,
+			art: !!a.art,
 			tracks: a.tracks.map((title, index) => {
 				const l = landed.find((x) => x.album === a.album && x.index === index)
-				return { index, name: l.name, title, id: l.id }
+				return { index, name: l.name, title, id: l.id, has_cover: carried.get(l.id) === true }
 			}),
 		})),
 	}
@@ -463,7 +630,7 @@ const QUEUE = `(() => {
 })()`
 
 /** The album cards as drawn: name, artist, the count it says, and whether it
- *  drew a picture or the ♪ blank. */
+ *  drew a picture or the bare sleeve. */
 const CARDS = `[...document.querySelectorAll(".rilti .shelf li")].map((li) => ({
 	name: (li.querySelector(".name")?.textContent || "").trim(),
 	by: (li.querySelector(".by")?.textContent || "").trim(),
@@ -479,6 +646,238 @@ const LIST_TRACKS = (name) => `(() => {
 	const li = ${list_of(name)}
 	return li ? [...li.querySelectorAll(".tracks li .title")].map((t) => (t.textContent || "").trim()) : null
 })()`
+
+/**
+ * **One album card's own cover, as drawn**: the box the cover stands in, the
+ * box the picture paints, and what the element says about itself — the app's
+ * markup (`Index.svelte`: `li > .open > span.cover > img`, or the `span.blank`
+ * in its place). Boxes, because boxes are the numbers a picture cannot carry.
+ */
+const TILE = (title) => `(() => {
+	const li = ${card_of(title)}
+	const cover = li?.querySelector(".open .cover")
+	const im = cover?.querySelector("img")
+	const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } }
+	return {
+		album: ${JSON.stringify(title)},
+		card: li ? box(li) : null,
+		cover: cover ? box(cover) : null,
+		picture: !!im,
+		blank: !!cover?.querySelector(".blank"),
+		img: im && {
+			src: im.getAttribute("src"),
+			currentSrc: im.currentSrc,
+			complete: im.complete,
+			naturalW: im.naturalWidth,
+			naturalH: im.naturalHeight,
+			box: box(im),
+		},
+	}
+})()`
+
+/**
+ * **The now bar while a track plays**: its own cover (the same pair of shapes),
+ * its transports by the names they give a screen reader, the position it says
+ * (`.at`), and the hairline's own fill. The bar's `data-*` hooks are the
+ * queue's numbers, so what it *says* can be held to them.
+ */
+const NOW = `(() => {
+	const now = document.querySelector(".now")
+	if (!now) return null
+	const cover = now.querySelector(".cover")
+	const im = cover?.querySelector("img")
+	const progress = now.querySelector(".progress")
+	const fill = progress?.querySelector("i")
+	const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } }
+	const el = document.querySelector("[data-sound]")
+	return {
+		playing: now.dataset.playing,
+		track: now.dataset.track,
+		index: Number(now.dataset.index),
+		tracks: Number(now.dataset.tracks),
+		title: (now.querySelector(".what strong")?.textContent || "").trim(),
+		at: (now.querySelector(".at")?.textContent || "").trim(),
+		acts: [...now.querySelectorAll(".acts button")].map((b) => b.getAttribute("aria-label")),
+		picture: !!im,
+		blank: !!cover?.querySelector(".blank"),
+		coverBox: cover ? box(cover) : null,
+		img: im && {
+			currentSrc: im.currentSrc,
+			complete: im.complete,
+			naturalW: im.naturalWidth,
+			naturalH: im.naturalHeight,
+			box: box(im),
+		},
+		progress: progress && {
+			box: box(progress),
+			fills: progress.querySelectorAll("i").length,
+			fill: fill ? box(fill) : null,
+		},
+		// the strip's own box, and the screen it is standing on: a player's place
+		// is the bottom edge, and that is a claim about boxes
+		bar: box(now),
+		viewport: { w: innerWidth, h: innerHeight },
+		clock: el && { time: el.currentTime, duration: el.duration },
+	}
+})()`
+
+// ── the assertion, and the red proof that keeps it honest ───────────────
+
+/**
+ * **The cover assertion** — the one function the `cover` checkpoint runs on
+ * every album's tile, and the one its red proof runs on the tile that has no
+ * picture.
+ *
+ * A tile's picture is honest when it is the *album's*: the app's `cover_src` of
+ * the record the shelf named (`/kurji/kurji/<cover id>` at the gallery's poster
+ * rung, `POSTER_Q` — `web/common/utils/media.js`), decoded (`complete`, a real
+ * `naturalWidth`), **square** (a sleeve is, and squareness is what separates
+ * the cover's own aspect from the 500×200 waveform kurji draws for an art-less
+ * file), painted into a box with room for it, and served 200 as an image.
+ * Anything short of that is not a picture of this album, whatever the `<img>`
+ * claims.
+ *
+ * `want` is `{ cover }` — the record id the shelf's answer gave for the album,
+ * `null` for the album whose files carry none. `tile` is `TILE`'s answer with
+ * `response` added: the browser's own arrival for that url (`page.responses`'s
+ * row — the request log keeps the ask, and a picture's body is the picture).
+ */
+function cover_landed(tile, want) {
+	if (!tile) throw new Error("no tile to read — the album's card is not on screen")
+	if (!tile.picture)
+		throw new Error(
+			`“${tile.album}” draws no picture: its .cover holds ${tile.blank ? "the bare sleeve (the record mark)" : "nothing"}`
+		)
+	const cover = want?.cover ?? null
+	if (!cover) throw new Error(`“${tile.album}” has no cover id to hold its picture to`)
+	const im = tile.img
+	const url = im.currentSrc ?? ""
+	if (!url.includes(`/kurji/kurji/${cover}`))
+		throw new Error(
+			`“${tile.album}”'s picture is not the album's cover record: “${url}”, the shelf's cover is ${cover}`
+		)
+	if (!url.includes("type=image/webp") || !url.includes("max=500_2"))
+		throw new Error(`“${tile.album}”'s picture is not asked at the poster rung: “${url}”`)
+	if (!im.complete)
+		throw new Error(`“${tile.album}”'s picture has not landed: complete false (“${url}”)`)
+	if (!(im.naturalW > 0 && im.naturalH > 0))
+		throw new Error(`“${tile.album}”'s picture decoded to nothing: ${im.naturalW}×${im.naturalH}`)
+	if (im.naturalW !== im.naturalH)
+		throw new Error(
+			`“${tile.album}”'s picture is not a square sleeve: ${im.naturalW}×${im.naturalH}`
+		)
+	if (!tile.cover || !(tile.cover.w > 0 && tile.cover.h > 0))
+		throw new Error(`“${tile.album}”'s .cover has no room: ${JSON.stringify(tile.cover)}`)
+	if (!(im.box?.w > 0 && im.box?.h > 0))
+		throw new Error(`“${tile.album}”'s picture is painted into nothing: ${JSON.stringify(im.box)}`)
+	const landed = tile.response
+	if (!landed) throw new Error(`no arrival in the browser's log for “${url}”`)
+	if (landed.status !== 200) throw new Error(`the box answered ${landed.status} for “${url}”`)
+	const type = landed.contentType ?? landed.mimeType ?? ""
+	if (!/^image\//.test(type))
+		throw new Error(`the box answered “${type || "no type"}” for “${url}”, not an image`)
+	return {
+		where: tile.album,
+		cover,
+		src: url,
+		natural: { w: im.naturalW, h: im.naturalH },
+		frame: tile.cover,
+		painted: im.box,
+		aspect: im.box.h > 0 ? im.box.w / im.box.h : null,
+		response: { status: landed.status, contentType: type, fromDiskCache: !!landed.fromDiskCache },
+	}
+}
+
+/** **The red proof.** The same `cover_landed` the art-bearing tile just passed,
+ *  run on the album that has no picture — where it must **throw**, or every
+ *  cover claim in this file is vacuous. A run where it does not fails here by
+ *  name (`zoom.mjs`'s `red_proof` is the same idea over the zoom's assertion). */
+function red_proof(tile, want) {
+	let threw = null
+	try {
+		cover_landed(tile, want)
+	} catch (e) {
+		threw = e
+	}
+	if (!threw)
+		throw new Error(
+			"the red proof did not throw: the blank tile passes the cover assertion, " +
+				"so every cover claim here is vacuous"
+		)
+	return threw.message
+}
+
+// ── the notch discipline, as a rule to hold the screen to ───────────────
+
+/**
+ * **What the machine's parked pose covers, and the boxes that must not enter
+ * it.** The shell writes three custom properties on the document element
+ * (`Machine.svelte`'s `notch()`): the serration's height along the whole top
+ * edge, and the corner the gear owns by decree as `--gear-notch-w/h` — how far
+ * it stands off its own border (`docs/ui/chrome.md`, "Overlap: the notch
+ * discipline"). The corner is the island's (`body[data-gear-corner]`), so the
+ * same three numbers mean the left edge or the right.
+ *
+ * Read as boxes, never as arithmetic on the app's part: the claim this walk
+ * makes is the one a person makes with a thumb over the corner — the heading
+ * and the line under it start past it.
+ */
+const NOTCH = `(() => {
+	const root = getComputedStyle(document.documentElement)
+	const px = (n) => Number.parseFloat(n) || 0
+	const box = (el) => {
+		if (!el) return null
+		const r = el.getBoundingClientRect()
+		return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width, h: r.height }
+	}
+	return {
+		corner: {
+			w: px(root.getPropertyValue("--gear-notch-w")),
+			h: px(root.getPropertyValue("--gear-notch-h")),
+			serration: px(root.getPropertyValue("--serration-h")),
+			right: document.body.dataset.gearCorner === "right",
+			viewport_w: innerWidth,
+		},
+		h1: box(document.querySelector(".rilti header h1")),
+		p: box(document.querySelector(".rilti header p")),
+		tabs: box(document.querySelector(".rilti .tabs")),
+	}
+})()`
+
+/** The rect the corner owns: from the top edge down `--gear-notch-h`, and in
+ *  from whichever side the gear sits, `--gear-notch-w` wide. */
+const corner_rect = (corner) => {
+	const left = corner.right ? corner.viewport_w - corner.w : 0
+	return { left, right: left + corner.w, top: 0, bottom: corner.h }
+}
+
+const overlaps = (a, b) =>
+	a.left < b.right - 0.5 &&
+	a.right > b.left + 0.5 &&
+	a.top < b.bottom - 0.5 &&
+	a.bottom > b.top + 0.5
+
+/** The one assertion a box is held to: it keeps out of the reserved corner. */
+const clears_corner = (corner, box) => !!box && !overlaps(box, corner_rect(corner))
+
+/** **The red proof.** The same `clears_corner` the headings run, against a box
+ *  standing in the gear's own corner — where it must fail. A run where it does
+ *  not is a run whose every notch line is vacuous, and it fails by name. */
+function notch_red_proof(corner) {
+	const r = corner_rect(corner)
+	if (!(r.right - r.left > 2 && r.bottom > 2))
+		throw new Error(
+			`the machine declared no corner to lay out around (${JSON.stringify(corner)}), ` +
+				`so nothing here can be judged`
+		)
+	const inside = { left: r.left + 1, right: r.left + 2, top: 1, bottom: 2 }
+	if (clears_corner(corner, inside))
+		throw new Error(
+			"the red proof did not throw: a box standing in the gear's own corner passes the " +
+				"clearance test, so every notch claim here is vacuous"
+		)
+	return `a box at (${inside.left}, 1)–(${inside.right}, 2) is inside the corner ${JSON.stringify(r)}`
+}
 
 // ── the walk ────────────────────────────────────────────────────────────
 
@@ -538,6 +937,13 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		return rows_cache
 	}
 
+	/** **The cover the shelf should name for an album**: its first track *by
+	 *  filename* that the box reported as carrying a picture
+	 *  (`slepau/rilti/src/shelf.rs` — the fold's own rule), or `null` when no
+	 *  file of it has one. The corpus' tracks are already in filename order, and
+	 *  `has_cover` is what the box's probe said, not what the seed meant. */
+	const cover_id_of = (album) => album.tracks.find((t) => t.has_cover)?.id ?? null
+
 	// ── the history, as the box folds it for this walk's own session ──
 	//
 	// **The whole log, and this size's slice of it.** The box's history is every
@@ -546,7 +952,9 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 	// page loaded can land after anything this walk has read). So the read is
 	// anchored twice: `baseline` is where the fold stood before this size's
 	// walk, and each assertion starts at its own first fact (the album's track
-	// 1), never at a count.
+	// 1), never at a count. The anchor moves forward exactly once, past the
+	// `cover` checkpoint's own stop — a fact this file wrote and not a listen it
+	// is judging (that checkpoint says why).
 	const history = () => json_at(base, token, "/rilti/history").then((h) => h?.plays ?? [])
 	let baseline = 0
 	const since = () => history().then((plays) => plays.slice(baseline))
@@ -640,11 +1048,22 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			`the counts are ${JSON.stringify(cards.map((c) => c.count))}, the seed's are ` +
 				`${JSON.stringify(in_shelf_order.map((a) => `${a.tracks.length} tracks`))}`
 		)
+		// **Two covers, one of each.** The corpus carries art on one album only
+		// (`ALBUMS[0]`), so the honest claim is stronger than "every card is
+		// blank": “Night Ferry” — whose nine files each wear the sleeve — draws a
+		// picture and no bare sleeve, and “Paper Sun” — whose five carry none — draws it
+		// and no picture. `cards` is in shelf order, which `titles` says.
+		const card_named = (title) => cards[titles.indexOf(title)]
+		const draws = (c) => (c?.picture ? "a picture" : c?.blank ? "the bare sleeve" : "nothing")
 		add(
 			"albums: a cover is honest",
-			cards.every((c) => c.blank && !c.picture),
-			`the cards draw ${JSON.stringify(cards.map((c) => (c.picture ? "a picture" : c.blank ? "the ♪ blank" : "nothing")))}; ` +
-				`no seeded FLAC carries attached art`
+			!!card_named(night.title)?.picture &&
+				!card_named(night.title)?.blank &&
+				!!card_named(paper.title)?.blank &&
+				!card_named(paper.title)?.picture,
+			`the cards draw ${JSON.stringify(cards.map((c) => `${c.name}: ${draws(c)}`))}; ` +
+				`“${night.title}”'s ${night.tracks.length} files carry the sleeve and ` +
+				`“${paper.title}”'s ${paper.tracks.length} carry none`
 		)
 
 		// **The track list, as the box groups it.** The Albums tab draws counts,
@@ -679,10 +1098,21 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 				`the door's tracks are ${JSON.stringify(got.tracks.map((t) => t.title))}, ` +
 					`the filenames say ${JSON.stringify(album.tracks.map((t) => t.title))}`
 			)
+			// **Why this claim changed.** It used to end `got.cover === null`,
+			// and truthfully: no seeded file carried art, so the shelf had no record
+			// to name. The corpus now carries a picture on one album, so the claim
+			// is the shelf's own rule instead of an absence — the art-less album
+			// answers `null`, and the art-bearing one answers the record id of its
+			// **first file by filename** that the box reported as carrying art
+			// (`shelf.rs`; the expectation is computed the same way, off what the
+			// probe said, not off this file's intention).
 			add(
 				`albums: “${album.title}” carries its own tags`,
-				got.artist === ARTIST && got.tracks.length === album.tracks.length && got.cover === null,
-				`artist “${got.artist}”, ${got.tracks.length} tracks, cover ${JSON.stringify(got.cover)}`
+				got.artist === ARTIST &&
+					got.tracks.length === album.tracks.length &&
+					got.cover === cover_id_of(album),
+				`artist “${got.artist}”, ${got.tracks.length} tracks, cover ${JSON.stringify(got.cover)} ` +
+					`(the first of its files with a picture is ${JSON.stringify(cover_id_of(album))})`
 			)
 		}
 
@@ -705,6 +1135,296 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 		})
 	} catch (e) {
 		add("albums", false, e.message.split("\n")[0])
+	}
+
+	// ── notch ─────────────────────────────────────────────────────────
+	//
+	// **The shell's corner is the island's to lay out around.** The machine says
+	// what its parked pose covers; the heading owes it an indent and no number of
+	// its own (`docs/ui/chrome.md`; `apps/auth/Index.svelte` pays it the same way
+	// for every page below it). This is that rule read back off the screen at both
+	// sizes — and it is the rule the screen this walk was built for broke:
+	// “Albums” stood at x 17 under a gear that reaches roughly 40, and the lede's
+	// first line ran through its teeth.
+	try {
+		const clearance = await page.eval(NOTCH)
+		const red = notch_red_proof(clearance.corner)
+		console.log(
+			`[pixels]   red proof (${size.name}): a box in the gear's corner fails the clearance ` +
+				`test, as it must — “${red}”`
+		)
+		for (const [what, box] of [
+			[".rilti header h1", clearance.h1],
+			[".rilti header p", clearance.p],
+		]) {
+			add(
+				`notch: ${what} clears the gear's corner`,
+				clears_corner(clearance.corner, box),
+				`${JSON.stringify(box)} against the corner ${JSON.stringify(corner_rect(clearance.corner))}`
+			)
+			add(
+				`notch: ${what} starts below the serration`,
+				!!box && box.top >= clearance.corner.serration - 0.5,
+				`top ${box?.top} against --serration-h ${clearance.corner.serration}`
+			)
+		}
+		const m = await shoot("notch", size)
+		no_overflow("notch", m)
+		keep("notch", {
+			corner: clearance.corner,
+			corner_rect: corner_rect(clearance.corner),
+			h1: clearance.h1,
+			p: clearance.p,
+			tabs: clearance.tabs,
+			red_proof: red,
+			overflowX: m.doc.overflowX,
+		})
+	} catch (e) {
+		add("notch", false, e.message.split("\n")[0])
+	}
+
+	// ── cover ─────────────────────────────────────────────────────────
+	//
+	// **One album's picture, end to end, and the other album's blank.** The
+	// album's `cover` is a kurji record id the shelf's fold answered; the app
+	// asks kurji for that record at the gallery's poster rung (`cover_src` is
+	// `media_url("/kurji/kurji/" + id + "?" + POSTER_Q)`); kurji renders it from
+	// the file's own attached art (`task/convert.rs`'s `audio_poster` →
+	// `cover_art`, the bound a ceiling and never an upscale); and what lands is
+	// a decoded picture in the tile. `cover_landed` is that whole road as one
+	// assertion — which is what lets the red proof run it where there is nothing
+	// to find, and fail by name if it passes anyway.
+	try {
+		await page.click_expr(lens("Albums"))
+		await wait_for(page, `!!${card_of(night.title)}`, `the “${night.title}” card`)
+		const want_cover = cover_id_of(night)
+		if (!want_cover)
+			throw new Error(
+				`the box probed none of “${night.title}”'s ${night.tracks.length} files with a picture — ` +
+					`the seed's art is not on this album, so there is no picture to prove`
+			)
+		// **The box is serving the poster, said once, with the lane's cookie.**
+		// The seed warmed it before the browser opened (`measurements.corpus
+		// .cover_warm` is how that went); this ask is the walk's own read of the
+		// same artifact, so a build still running is named here rather than waited
+		// out by an `<img>` that will not ask twice.
+		const poster = `${base}/kurji/kurji/${want_cover}?type=image/webp&max=500_2`
+		const answer = await fetch(poster, { headers: { cookie: `auth=${token}` } }).then(
+			async (r) => {
+				const type = (r.headers.get("content-type") ?? "").split(";")[0]
+				await r.arrayBuffer().catch(() => {})
+				return { status: r.status, type }
+			},
+			(e) => ({ status: 0, type: "", said: e.message })
+		)
+		add(
+			"cover: the box serves the album's poster",
+			answer.status === 200 && answer.type.startsWith("image/"),
+			`the box answered ${answer.status} “${answer.type || answer.said || "no type"}” for “${poster}”`
+		)
+		// **The picture is a decode away, not a click away**, and an `<img>` that
+		// got a build's answer is broken for good (the refusal is `no-store`, so
+		// nothing cached stands in the way — the element does). Leaving the tab
+		// and coming back renders a new one, which asks again.
+		const picture_up = `(() => { const im = ${card_of(night.title)}?.querySelector(".open .cover img"); return !!im && im.complete && im.naturalWidth > 0 })()`
+		await wait_for(page, picture_up, `the “${night.title}” tile's picture`, 20000).catch(
+			async () => {
+				await page.click_expr(lens("Play"))
+				await page.settle(200)
+				await page.click_expr(lens("Albums"))
+				await wait_for(
+					page,
+					`(document.querySelector(".rilti header h1")?.textContent || "").trim() === "Albums"`,
+					"the Albums tab again"
+				)
+				await wait_for(page, picture_up, `the “${night.title}” tile's picture, re-rendered`, 30000)
+			}
+		)
+		// **The arrival, not the ask.** `page.responses` is where the browser logs
+		// a picture's status and content type (a picture's body *is* the picture,
+		// so `request_log` keeps no words for one). One page serves both sizes, so
+		// on the second the last row for this url may be the first size's visit —
+		// the same url and the same bytes either way, and `fromDiskCache` says so.
+		const arrival = (url) => (page.responses ?? []).filter((r) => r.url === url).pop() ?? null
+		const tile_of = async (title) => {
+			const facts = await page.eval(TILE(title))
+			if (facts?.img?.currentSrc) facts.response = arrival(facts.img.currentSrc)
+			return facts
+		}
+		/** An assertion that throws, run where the walk collects: a pass answers
+		 *  what it read (the numbers go to `keep`), a failure is one more reason. */
+		const claim = (what, fn) => {
+			try {
+				return fn()
+			} catch (e) {
+				add(what, false, e.message)
+				return null
+			}
+		}
+		const night_tile = await tile_of(night.title)
+		const paper_tile = await tile_of(paper.title)
+		const night_landed = claim(`cover: “${night.title}”'s tile is a real landed picture`, () =>
+			cover_landed(night_tile, { cover: want_cover })
+		)
+		add(
+			`cover: “${paper.title}”'s tile is the bare sleeve, and no picture`,
+			!!paper_tile?.blank && !paper_tile?.picture,
+			`its .cover holds ${paper_tile?.picture ? "a picture" : paper_tile?.blank ? "the bare sleeve" : "nothing"}`
+		)
+
+		// **The red proof.** The same assertion the art-bearing tile has just
+		// passed, run on the album that has no picture — where it must throw. A
+		// run where it does not is a run whose every cover claim is vacuous, and
+		// it fails here by name (`zoom.mjs`'s `red_proof`, same idea).
+		const red = red_proof(paper_tile, { cover: cover_id_of(paper) })
+		console.log(
+			`[pixels]   red proof (${size.name}): the blank tile fails the cover assertion, as it must — “${red}”`
+		)
+
+		// **The bar, while a track plays**: its own cover (the same picture, the
+		// same road), the place it says, the transports and the hairline.
+		await page.click_expr(`${card_of(night.title)}.querySelector(".open")`)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.track === ${JSON.stringify(night.tracks[0].id)}`,
+			"the bar on the album's first track"
+		)
+		await wait_for(
+			page,
+			`document.querySelector(".now")?.dataset.playing === "true"`,
+			"the album to play",
+			10000
+		)
+		await wait_for(
+			page,
+			`(() => { const im = document.querySelector(".now .cover img"); return !!im && im.complete && im.naturalWidth > 0 })()`,
+			"the bar's own picture",
+			60000
+		)
+		const bar = await page.eval(NOW)
+		const bar_landed = claim("cover: the bar's own cover is the album's picture too", () =>
+			cover_landed(
+				{
+					album: "the now bar",
+					cover: bar?.coverBox,
+					picture: !!bar?.picture,
+					blank: !!bar?.blank,
+					img: bar?.img,
+					response: bar?.img?.currentSrc ? arrival(bar.img.currentSrc) : null,
+				},
+				{ cover: want_cover }
+			)
+		)
+		// **What the bar says, held to its own hooks.** The queue's index and
+		// count ride on the bar's `data-*` (`Index.svelte`), so `.at` and the
+		// title are the app agreeing with itself — never with this file's copy of
+		// the corpus. The title is read against the track the bar's *own* index
+		// names, because these two seconds are short: a read a beat after the tap
+		// may already be on track 2, and that is the album playing, not a fault.
+		const at = /^(\d+)\s*\/\s*(\d+)$/.exec(bar?.at ?? "")
+		add(
+			"cover: the bar names the queue's track and place",
+			bar?.title === night.tracks[(bar?.index ?? 0) - 1]?.title &&
+				!!at &&
+				Number(at[1]) === bar?.index &&
+				Number(at[2]) === bar?.tracks,
+			`the bar says “${bar?.title}” at “${bar?.at}”; its hooks say ${bar?.index} / ` +
+				`${bar?.tracks}, and the album's track ${bar?.index} is ` +
+				`“${night.tracks[(bar?.index ?? 0) - 1]?.title}”`
+		)
+		add(
+			"cover: the bar carries its transports",
+			Array.isArray(bar?.acts) && bar.acts.filter(Boolean).length >= 3,
+			`the bar's buttons are ${JSON.stringify(bar?.acts)}`
+		)
+		// **The hairline is a fraction of its own bar, never a spillage.** Which
+		// fraction — the track's clock or the queue's place — is the app's to
+		// say (a hairline's arithmetic is not this walk's), so the claim is the
+		// one both readings share: one `<i>`, drawn, inside the bar it fills,
+		// no wider than it, and empty only where empty is honest (the album's
+		// own first track, where a queue's fraction really is zero). The
+		// percentage is in the numbers for the reader.
+		const frac = bar?.progress?.fill ? bar.progress.fill.w / Math.max(1, bar.progress.box.w) : null
+		add(
+			"cover: the hairline fills a fraction of its bar",
+			!!bar?.progress &&
+				bar.progress.fills === 1 &&
+				!!bar.progress.fill &&
+				(frac > 0 || bar.index === 1) &&
+				frac <= 1.002 &&
+				bar.progress.fill.x >= bar.progress.box.x - 1,
+			`${JSON.stringify(bar?.progress)} — the fill is ` +
+				`${frac == null ? "missing" : `${Math.round(frac * 1000) / 10}%`} of the bar`
+		)
+		// **The strip is the island's bottom edge, not a float in the column.** It
+		// used to sit wherever its content happened to end — under the shelf, with
+		// the page's empty ground below it — because it was `position: sticky` in a
+		// document that did not scroll. A player at the bottom is furniture: its
+		// box ends where the screen does, and it spans it.
+		add(
+			"cover: the strip is the island's bottom",
+			!!bar?.bar &&
+				Math.abs(bar.bar.y + bar.bar.h - bar.viewport.h) <= 1 &&
+				Math.abs(bar.bar.x) <= 1 &&
+				Math.abs(bar.bar.x + bar.bar.w - bar.viewport.w) <= 1,
+			`the bar's box is ${JSON.stringify(bar?.bar)} on a ${JSON.stringify(bar?.viewport)} screen`
+		)
+		const m = await shoot("cover", size)
+		no_overflow("cover", m)
+		keep("cover", {
+			cover: want_cover,
+			poster,
+			poster_answer: answer,
+			from: night.tracks.filter((t) => t.has_cover).map((t) => ({ id: t.id, name: t.name })),
+			art_album: night.title,
+			blank_album: paper.title,
+			tiles: {
+				art: { card: night_tile?.card, landed: night_landed },
+				blank: { card: paper_tile?.card, cover: paper_tile?.cover, picture: paper_tile?.picture },
+			},
+			bar: {
+				title: bar?.title,
+				at: bar?.at,
+				index: bar?.index,
+				tracks: bar?.tracks,
+				acts: bar?.acts,
+				cover: bar_landed,
+				progress: bar?.progress,
+				fraction: frac,
+				box: bar?.bar,
+				viewport: bar?.viewport,
+				clock: bar?.clock,
+			},
+			red_proof: red,
+			// The shots the harness took for the bar's own parts, so a picture of
+			// the checkpoint can be read against the box each element really had.
+			shots: {
+				tile_img: m.named[".rilti .shelf li .cover img"],
+				bar_cover: m.named[".now .cover"],
+				bar_progress: m.named[".now .progress"],
+				bar_fill: m.named[".now .progress i"],
+			},
+			overflowX: m.doc.overflowX,
+		})
+
+		// **Leave the bar quiet, and the history with it.** `through` counts one
+		// fact per track from the album's first, so this play — the walk's, not
+		// the album's — must not sit in front of the size's real listening.
+		// Stopping writes exactly one `stop` fact (the app reports a departure,
+		// `report.js`), so the wait is for that fact to land and *then* for the
+		// fold's new length: the anchor moves past the walk's own fact only, and
+		// never past a listen it is judging.
+		await page.click_expr(act("Stop the album"))
+		await wait_for(page, `!document.querySelector(".now")`, "the stop")
+		// The fact names whichever track the bar stood on — these two seconds are
+		// short — so the wait is for *a* departure of this walk's own, and the
+		// first `stop` in this size's slice is it (nothing else here stops).
+		await wait_history("the cover checkpoint's own stop fact", (p) =>
+			p.some((x) => x.ended === "stop")
+		)
+		baseline = (await history()).length
+	} catch (e) {
+		add("cover", false, e.message.split("\n")[0])
 	}
 
 	// ── playing ───────────────────────────────────────────────────────
@@ -1054,9 +1774,13 @@ export async function drive_rilti(flow, page, size, shoot, ctx = {}) {
 			JSON.stringify(list?.tracks) === JSON.stringify(want_ids),
 			`the fold holds ${JSON.stringify(list?.tracks?.map((id) => night.tracks.find((t) => t.id === id)?.title ?? id))}`
 		)
+		// A wait must not throw on the instant it asks about: the row is the app's
+		// to draw after its own read lands, so the expression tolerates its absence
+		// (`?.`) and the wait is what decides. A `TypeError` here would fail the
+		// checkpoint on a frame, with none of the page's own words in the report.
 		await wait_for(
 			page,
-			`JSON.stringify([...${list_of(night.title)}.querySelectorAll(".tracks li .title")].map((t) => t.textContent.trim())) === ` +
+			`JSON.stringify([...(${list_of(night.title)}?.querySelectorAll(".tracks li .title") ?? [])].map((t) => t.textContent.trim())) === ` +
 				JSON.stringify(JSON.stringify(night.tracks.map((t) => t.title))),
 			"the list's nine tracks in filename order"
 		)

@@ -245,6 +245,7 @@ import { drive_zoom } from "./zoom.mjs"
 import { AUDIO_FLOWS, AUDIO_NAMED, drive_audio } from "./audio.mjs"
 import { RILTI_FLOWS, RILTI_NAMED, drive_rilti, rilti_library, rilti_seed } from "./rilti.mjs"
 import { VIDNI_FLOWS, VIDNI_NAMED, drive_vidni } from "./vidni.mjs"
+import { HOME_FLOWS, drive_home } from "./home.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -369,6 +370,10 @@ const NAMED = [
 	...VIDNI_NAMED,
 	// …and the listening's (`rilti.mjs`): the shelf, the now bar and the lists.
 	...RILTI_NAMED,
+	// …and home's machine (`home.mjs`): the box the gears are solved into, and
+	// the first gear — the walk measures the rest itself.
+	".gears-box",
+	".gears-box a.app",
 ]
 
 const measure_js = `(() => {
@@ -495,6 +500,39 @@ const measure_js = `(() => {
 		title: th(card.querySelector(".title") ?? card),
 		controls: [...card.querySelectorAll("button")].map((b) => th(b)),
 	}))
+	// **The machine's wall** (Gears.svelte on home): one row per gear — the
+	// centre and radius of the circle it is drawn on, the label it wears, and
+	// whether a hand actually lands on it (elementFromPoint, the only
+	// question "tappable" is). Every number is client px, so it can be compared
+	// with the box the gear was solved into, without knowing which pose the
+	// solver picked. A gear outside that box, or under another gear's label, is
+	// a gear that is not on screen whatever its d says.
+	const wall_el = document.querySelector(".gears-box")
+	const wall = wall_el ? box(wall_el) : null
+	const gears = [...document.querySelectorAll(".gears-box a.app")].map((a) => {
+		const hit = a.querySelector("circle.hit")
+		const tag = a.querySelector("text.tag")
+		const hb = hit ? box(hit) : null
+		const tb = tag ? box(tag) : null
+		const centre = hb ? { x: px(hb.x + hb.w / 2), y: px(hb.y + hb.h / 2) } : null
+		const under = (p) => {
+			if (!p) return null
+			const el = document.elementFromPoint(p.x, p.y)
+			return { in: !!(el && a.contains(el)), el: el ? el.tagName.toLowerCase() : null }
+		}
+		return {
+			name: tag ? th(tag) : a.getAttribute("title") || "",
+			href: a.getAttribute("href"),
+			centre,
+			r: hb ? px(hb.w / 2) : null,
+			hit: hb,
+			label: tb,
+			opacity: a.querySelector("g.place")?.getAttribute("opacity") ?? null,
+			pointer: getComputedStyle(a).pointerEvents,
+			tap: centre ? under(centre) : null,
+			tap_label: tb ? under({ x: tb.x + tb.w / 2, y: tb.y + tb.h / 2 }) : null,
+		}
+	})
 	const bar = corr
 		? {
 				cells: [...corr.querySelectorAll(".cells .cell")].map((c) =>
@@ -777,6 +815,8 @@ const measure_js = `(() => {
 		tabs: tab_row,
 		cards,
 		clips,
+		wall,
+		gears,
 		tavla,
 		media: { bands, viewer },
 	}
@@ -1145,7 +1185,7 @@ function args(argv) {
 		else if (a === "--no-touch") out.touch = false
 		else if (a === "--help") {
 			console.log(
-				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days]\n" +
+				"usage: node web/e2e/pixels/shoot.mjs [--flow kurji-room|kurji-refused|kurji-zoom|kurji-audio|play-audio|rilti-albums|rilti-library|tavla-chat|tavla-room|tavla-narrow|tavla-drawer|tavla-trouble|tavla-media|tavla-audio|tavla-acts|tavla-days|home-gears]\n" +
 					"       [--sizes 1600x1000,390x844] [--out <dir>] [--base <url>] [--user alice] [--pass …] [--token <file>]\n" +
 					"       [--keep-stack] [--no-touch]"
 			)
@@ -1157,6 +1197,7 @@ function args(argv) {
 	out.tavla = TAVLA_FLOWS.includes(out.flow)
 	out.play = PLAY_FLOWS.includes(out.flow)
 	out.rilti = RILTI_FLOWS.includes(out.flow)
+	out.home = HOME_FLOWS.includes(out.flow)
 	out.sizes_parsed = out.sizes.split(",").map((s) => {
 		const m = /^(\d+)x(\d+)$/.exec(s.trim())
 		if (!m) throw new Error(`--sizes wants WxH pairs, got '${s}'`)
@@ -1293,6 +1334,11 @@ try {
 		// the lane's shared corpus is not what these shots are about and the
 		// librarian is owed nothing.
 		measurements.corpus = { word: "vidni", records: 0 }
+	} else if (opts.home) {
+		// Home's ground is the registry itself: the wall is one gear per island
+		// the box carries (`@stores/registry`), and the walk's facts are that
+		// list. No records to land — an empty box still draws six gears.
+		measurements.corpus = { gears: "the registry" }
 	} else {
 		// The room's records, before the browser opens: the words strip and the
 		// bar are about the corpus, and an empty box draws both as an honest zero.
@@ -1474,6 +1520,8 @@ try {
 				},
 			})
 		else if (opts.flow === "kurji-refused") await drive_refused(page, size, shoot)
+		else if (HOME_FLOWS.includes(opts.flow))
+			await drive_home(opts.flow, page, size, shoot, { base: BASE, token })
 		else if (opts.flow === "kurji-zoom")
 			await drive_zoom(page, size, shoot, {
 				base: BASE,

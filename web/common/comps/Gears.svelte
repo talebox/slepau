@@ -79,8 +79,7 @@
 	 *   - `gears/Rim.svelte`      — the frame's word, turning or travelling.
 	 */
 	import { onMount, onDestroy, createEventDispatcher } from "svelte";
-	import { carried, BASE_TEETH } from "@stores/registry";
-	import { user_promise } from "@stores/user";
+	import { geared, BASE_TEETH } from "@stores/registry";
 	import {
 		solve_machine,
 		stalled,
@@ -350,12 +349,15 @@
 	/**
 	 * Which islands this box carries, from the registry — names, hues, doors and
 	 * all. Read once per instance and not at module load, because `hosts.js`
-	 * fills `HOSTS` in as the page comes up — and once more when the whoami
-	 * lands, so a member's hero only offers the gears their claims can open
-	 * (`carried`'s `requires` filter).
+	 * fills `HOSTS` in as the page comes up.
+	 *
+	 * **The wall is every room, not only the open doors** (`geared`'s header,
+	 * `@stores/registry`): a gear that vanished because the caller's claims
+	 * don't reach its island read as a lost island, not as a closed door
+	 * (owner, 2026-11-20). The island's own `Gate.svelte` is where a refusal
+	 * belongs, and it is one tap away instead of nowhere.
 	 */
-	let carry = carried();
-	user_promise.then(({ claims }) => (carry = carried(claims))).catch(() => {});
+	let carry = geared();
 	/** name → true/false. Missing means "not asked yet", which draws as up. */
 	let up = {};
 

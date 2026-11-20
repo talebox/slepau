@@ -21,6 +21,10 @@ VREJI_SOCKET="0.0.0.0:4004"
 # itself. It finds kurji through the bare KURJI_SOCKET.
 PROGRA_SOCKET="0.0.0.0:4010"
 
+# The listening (`docs/rilti.md`): the shell's Albums tab posts the audio rows
+# it read from kurji to `/rilti/shelf`.
+RILTI_SOCKET="0.0.0.0:4011"
+
 TAVLA_SOCKET="0.0.0.0:4008"
 # **The model endpoints are the keeper's Models list** (`common::models::ask`,
 # `config/knobs.toml`) — the `TAVLA_UPSTREAM_URL`-shaped spellings this file

@@ -50,6 +50,12 @@ ZARCI_URL="http://localhost:4007"
 PROGRA_SOCKET="0.0.0.0:4010"
 PROGRA_URL="http://localhost:4010"
 
+# The listening (`docs/rilti.md`): the shell's Albums tab posts the audio rows
+# it read from kurji to `/rilti/shelf`, so the lane needs this socket up even
+# though rilti keeps no store of its own.
+RILTI_SOCKET="0.0.0.0:4011"
+RILTI_URL="http://localhost:4011"
+
 # The embedded dist, on the one port in the 400x block no slepau uses.
 # A debug build has nothing baked in, so it reads web/dist off disk;
 # `build node` bakes it in and this keeps working unchanged.

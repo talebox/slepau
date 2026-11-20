@@ -94,7 +94,7 @@ Always on (root + everything every screen drags in):
 
 **Views** — `BASE`
 - comps/Drawer.svelte — links: `BASE/notes/`, `BASE/well/`, `BASE/conflicts`, `BASE/graph/`, `BASE/trash`
-- pages/Views.svelte — links: `BASE/`, `BASE/well/`
+- pages/Views.svelte — links: `BASE/`, `{at("/well/")}{query}`, `BASE/well/`
 - @comps/Identity.svelte — links: `/app/auth/account`
 
 **Alarms** — `BASE/alarms`
@@ -126,7 +126,7 @@ Always on (root + everything every screen drags in):
 
 Shared by several screens:
 - comps/ChunkCard.svelte — links: `BASE/conflicts`
-- @utils/formatting.js — links: `/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k`, `/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k`
+- @utils/formatting.js — links: `/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k`, `/kurji/kurji/${id}`
 
 ### Home.svelte — `home.html`
 
@@ -141,7 +141,7 @@ Routes:
 - store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - @stores/media.ts — http: `POST /kurji/kurji`
 - @stores/socket.ts — socket: `{resource}`, `user` · http: `GET /auth/user`
-- @utils/formatting.js — links: `/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k`, `/kurji/kurji/${id}?type=audio/mp4&c_a=aac&b_a=256k`
+- @utils/formatting.js — links: `/kurji/kurji/${id}?type=video/mp4&c_v=h264&c_a=aac&b_v=2M&b_a=128k`, `/kurji/kurji/${id}`
 - @utils/utils.js — http: `GET /auth/logout`
 
 ## emojis
@@ -165,15 +165,16 @@ Routes:
 - `BASE/views/*rest` → Views
 - `BASE/new` → Room
 - `BASE/v/:id` → Room
-- `BASE/k/:id` → Record (`@utils/resolve`'s `landing_of` for a media: the stage opens on that record, `editing_id$`, with the room behind; closing writes `BASE` back)
+- `BASE/k/:id` → Record
 - `BASE` → Room
 
 Always on (root + everything every screen drags in):
 - store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
 - Details.svelte — socket: `media/{_id}` · http: `GET /kurji/about`
 - Index.svelte — gate: logged_in · http: `GET /kurji/librarian`
-- Inspector.svelte — http: `POST /kurji/when`, `POST /kurji/correct`, `POST /kurji/told`, `DELETE /kurji/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/app/chunk/edit/{n.id}`, `/kurji/kurji/{media.id}?raw=true`
+- Inspector.svelte — http: `POST /kurji/when`, `POST /kurji/correct`, `POST /kurji/told`, `DELETE /kurji/told/{told_id}`, `PATCH /kurji/kurji/{media.id}` · links: `/kurji/kurji/{media.id}?raw=true`
 - anchors.js — http: `POST /kurji/colours`, `GET /kurji/anchors`
+- chats.js — socket: `conversations`
 - lens.js — links: `BASEmonth`, `BASEyear`
 - librarian.js — links: `BASEyear`, `BASEmonth`, `BASEday`
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /kurji/marks`, `GET /kurji/facts/places`, `POST /kurji/members`
@@ -194,6 +195,9 @@ Always on (root + everything every screen drags in):
 
 **Room** — `BASE/new`, `BASE/v/:id`, `BASE`
 - Room.svelte — socket: `views` · links: `BASE/new`
+
+**Record** — `BASE/k/:id`
+- Record.svelte — links: `BASE`
 
 Shared by several screens:
 - Tabs.svelte — socket: `views` · links: `BASE`, `BASE/new`
@@ -220,7 +224,7 @@ Routes:
 - `BASE/marks` → Marks
 - `BASE/pieces` → Pieces
 - `BASE/strips` → Strips
-- `BASE/audio` → Audio
+- `BASE/audio/:?section` → Audio
 - `BASE` → Door
 
 Always on (root + everything every screen drags in):
@@ -241,12 +245,30 @@ Always on (root + everything every screen drags in):
 **Strips** — `BASE/strips`
 - Strips.svelte — links: `/play`
 
-**Audio** — `BASE/audio`
+**Audio** — `BASE/audio/:?section`
 - Audio.svelte — links: `/play`
 
 Shared by several screens:
 - @comps/gears/Rim.svelte — links: `#rim-top`
 - @stores/user.ts — http: `GET /auth/user`
+
+## rilti
+
+### Index.svelte — island `/app/rilti`
+(BASE = `/app/rilti` — the shell is the only member door; the old `/rilti/app` shape redirects here)
+
+Always on (root + everything every screen drags in):
+- store.js — socket: `views/conflicts`, `views/notes` · http: `POST /chunk/read`, `DELETE /chunk/chunks`, `POST /chunk/search`, `GET /auth/user/{user}/photo`
+- snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /kurji/marks`, `GET /kurji/facts/places`, `POST /kurji/members`
+- store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /kurji/search`
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /kurji/vocabulary`, `GET /kurji/devices`
+- Index.svelte — gate: logged_in
+- shelf.js — http: `POST /rilti/shelf`
+- @comps/Gate.svelte — links: `/app/auth/account`
+- @stores/media.ts — http: `POST /kurji/kurji`
+- @stores/socket.ts — socket: `{resource}`, `user` · http: `GET /auth/user`
+- @stores/user.ts — http: `GET /auth/user`
+- @utils/utils.js — http: `GET /auth/logout`
 
 ## samn
 
@@ -329,7 +351,11 @@ Always on (root + everything every screen drags in):
 (BASE = `/app/tavla` — the shell is the only member door; the old `/tavla/app` shape redirects here)
 
 Always on (root + everything every screen drags in):
+- views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /kurji/vocabulary`, `GET /kurji/devices`
 - Index.svelte — gate: logged_in
+- MediaPicker.svelte — socket: `views/{asked}/paged`
+- lib/library.js — socket: `views`
+- lib/markdown.js — links: `${src}`
 - store/effort.js — http: `PATCH {API}/user`
 - store/errors.js — http: `PATCH {API}/conversations/{id}`
 - store/room.js — http: `GET /auth/fed`, `POST {API}/conversations/{id}/seen`, `PATCH {API}/conversations/{id}`, `DELETE {API}/conversations/{id}`

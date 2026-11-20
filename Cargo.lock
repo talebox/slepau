@@ -4668,6 +4668,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rilti"
+version = "0.8.5"
+dependencies = [
+ "auth",
+ "axum 0.8.9",
+ "common",
+ "hyper 1.11.1",
+ "lanli",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower 0.5.3",
+ "tower-http 0.7.1",
+ "tower_governor",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5670,6 +5688,7 @@ dependencies = [
  "pasetors",
  "pool",
  "progra",
+ "rilti",
  "samn",
  "serde",
  "serde_json",

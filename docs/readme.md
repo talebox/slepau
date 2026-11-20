@@ -40,7 +40,7 @@ Kinds used below:
 | `docs/anchor.md` | record | the storage doctrine, kurji's tiers, the reference registry, the spine's shape. |
 | `docs/kurji.md` | record | the caretaker: the four-door mount, views, the honesty rule, churn and watch discipline. §Hardening carries the 2026-09-09 audit's id ledger. |
 | `docs/kurji_planner.md` | record | the media conversion planner: probe → plan → execute, transforms, extractors, the serving edge. |
-| `docs/rilti.md` | plan | the listening, over kurji: play history and playlists as family facts, the pure ranker, and the phone's own download store. Nothing built. |
+| `docs/rilti.md` | plan | the listening, over kurji: play history and playlists as family facts, the pure ranker, and the phone's own download store. Slice 1 (the shelf: `slepau/rilti`, `web/apps/rilti`) is built; the rest is planned. |
 | `docs/vidni.md` | plan | the screen pose: a device that is a screen — the gear on black, the sound's blurred cover and transport, a note, a video, a 2 s fade, driven by a hand over a cue the box keeps (**not** a push payload: `common::push` carries nothing). Design decided 2026-11-16; §5 is the owner's done-list, §6 the proof and the ledger. Nothing built. |
 | `docs/transcription.md` | record | the transcription payload: one listen, the canonical WebVTT with cues, the projections owed off it, and the artifact's home under `cache/derived/`. §What is not built names every remaining piece. |
 | `docs/peaks.md` | record | the waveform, as numbers: `@peaks:s1`'s fold (one bucket per quarter second, 200–2000, from the record's own length), the row-as-queue road that draws it and the stale-length check, and the `/{id}/peaks` door (200 / 202 / 404). The drawing surface is the client's. |

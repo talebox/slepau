@@ -709,10 +709,10 @@ fn local_ips() -> Vec<std::net::IpAddr> {
 /// feature must be added to the table, and one deleted from it is caught
 /// here rather than at a port collision on a stranger's box.
 ///
-/// [^order]: the order is `carried`'s — auth, chunk, kurji, tavla, vreji, then
-/// the optional four by the feature that carries them.
+/// [^order]: the order is `carried`'s — auth, chunk, kurji, tavla, vreji,
+/// rilti, then the optional three by the feature that carries them.
 const SERVICE_DEFAULTS: &[&str] = &[
-	"auth", "chunk", "kurji", "tavla", "vreji", "samn", "zarci", "progra",
+	"auth", "chunk", "kurji", "tavla", "vreji", "rilti", "samn", "zarci", "progra",
 ];
 
 /// **The table has to answer `serve::carried`** — every service this build

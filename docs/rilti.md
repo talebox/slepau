@@ -1,8 +1,9 @@
 # rilti — the listening
 
-> **Status: planned, 2026-11-16** — nothing is built: no crate, no route, no screen. Every
-> ruling here is the owner's (2026-11-16); every path and number was read in the tree that day,
-> and §Unverified names the two that could not be. Parents: `docs/kurji.md`, `docs/family.md`,
+> **Status: slice 1 built, 2026-11-20** — the crate `slepau/rilti`, the one door
+> `POST /rilti/shelf` and the app's Albums tab (`web/apps/rilti`); slices 2–6 are
+> still planned. Every ruling here is the owner's (2026-11-16); every path and number
+> was read in the tree that day, and §Unverified names the two that could not be. Parents: `docs/kurji.md`, `docs/family.md`,
 > `docs/replication.md`, `docs/offline.md`, `docs/smuni.md` (v2, parked).
 
 rilti (Lojban: *to listen*) is the listening half of a music library: a family-wide record
@@ -190,9 +191,15 @@ phone's kept albums are not a fact about the other's storage.
 ## 5. The UI
 
 Its own app, one directory under `web/apps` named rilti, registered as a shell island
-(`web/common/stores/islands.js:81` is the pattern), bundled by a target in `web/package.json`,
+(`web/common/stores/islands.js:81` is the pattern), bundled by the shell's own Parcel target
+through that loader — an island-only app has no target of its own (vreji is the same), because
+it has no standalone guest door —
 routed by a `[slepau.rilti]` table in `config/routes.toml` with `node = true`, `app = true`,
-`stream = true`, `kurji = true` and port 4011 — the first free one after progra's 4010.
+`stream = true`, `kurji = true` and port 4011 — the first free one after progra's 4010. Slices
+1–2 need none of the last three: the app reads kurji's own socket for the rows (a second
+`/kurji/stream` client is the one socket the carried bridge would answer twice), so the row
+ships with `node`/`app`, no `stream` and no `kurji` route, and the day a door here needs to
+push, `stream = true` is one line.
 
 **The first screen is Play.** One big control, the track playing, and the next few with the
 one-line reason `why` gave each. Tap it and it never stops: the queue refills from `rank` before it
@@ -207,7 +214,9 @@ played through.
 
 Each ships alone and has its proof; "plain work" means no decision is owed first.
 
-1. **The shelf** — plain work. The crate `slepau/rilti` with the album shelf as a pure function,
+1. **The shelf** — plain work, **built 2026-11-20** (`slepau/rilti`, witness
+   `an_album_is_its_tags_and_its_order_is_the_filename`). The crate `slepau/rilti`
+   with the album shelf as a pure function,
    one door `POST /rilti/shelf` (the audio rows the app read from kurji in,
    `[Album {key, artist, title, cover, tracks}]` out), and the rilti app's Albums tab with a queue
    that plays one album through — server-side, so no two clients can group differently. *Proof:*

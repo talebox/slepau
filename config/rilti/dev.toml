@@ -1,0 +1,11 @@
+# rilti's dev lane (`dev service rilti`, and `dev up`, which starts it because
+# the shell's Albums tab asks it to fold the shelf). The one binary reads the
+# same names with the RILTI_ prefix from config/talebox/*.toml.
+#
+# **No dataset and no folder to name**: slice 1 keeps nothing (`docs/rilti.md`
+# §1 — the shelf is derived on read), so this service is its door and nothing
+# else. The day the play log lands (slice 2) its spine is `<home>/rilti.spine.redb`
+# under the box's one home, still with nothing to say here.
+
+SOCKET="0.0.0.0:4011"
+URL="http://localhost:4011"

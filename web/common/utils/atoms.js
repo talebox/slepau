@@ -8,7 +8,7 @@
  * graph instead.) That is a vocabulary, not a decoration to imitate —
  * so here it is conjugated, the way `--hue-offset` conjugated one palette:
  * **one grammar** (the dot, the `0.1s × i` stagger, the easing family in
- * `web/common/optics/styles/home.scss`, one clock) and **five dialects**, each
+ * `web/common/optics/styles/home.scss`, one clock) and **six dialects**, each
  * choreographing the same atoms by its island's noun:
  *
  *   chunk   link up, a graph grows             a thought forming
@@ -17,6 +17,7 @@
  *           extends to each                    becomes the sparkline
  *   auth    two sides gather, a ring closes    the handshake
  *   tavla   words gather into a line           a reply forming
+ *   rilti   a level meter settles              the shelf, heard
  *
  * One more shared rule, easy to break by accident: **an atom is unseen
  * until its turn**. Every dialect fades its dots in from nothing as their
@@ -334,6 +335,38 @@ export function tavla(phi, k) {
 }
 
 /**
+ * rilti — a level meter settles: the atoms are bars of sound, each rising
+ * from the floor to its own height and holding, so the settled pose is the
+ * cover of what is being heard. The heights are seeded like kurji's fall, so
+ * a replay draws the same meter, and the newest atom pulses while the track
+ * is still going — the pulse fades exactly as phi reaches 1, so the finished
+ * pose is a track played through and the meter still.
+ */
+export function rilti(phi, k) {
+	const n = Math.max(1, Math.round(k.count));
+	const w = 100,
+		h = 24;
+	const pad = 8;
+	const step = (w - 2 * pad) / Math.max(1, n - 1);
+	const dots = [];
+	for (let i = 0; i < n; i++) {
+		const tr = travel(i, phi, n, k.stagger);
+		const t = ease(tr);
+		// the floor is the axis; a bar's peak is its own level, never the same
+		const y = lerp(h - 2, 2 + (1 - hash(i, 3)) * (h / 2 - 2), t);
+		dots.push({
+			x: pad + i * step,
+			y,
+			// the newest bar pulses while the track is still going
+			r: GRAMMAR.dot_r * (1 + (i === n - 1 ? k.pulse * (1 - phi) : 0)),
+			// unseen until its turn
+			o: ease(clamp01(tr / 0.3)),
+		});
+	}
+	return { w, h, paths: [], dots };
+}
+
+/**
  * The knobs, per dialect — the playground's to move (`/play/atoms`), this
  * file's to ship. The grammar rows (`count`, `stagger`, `duration`) are
  * GRAMMAR's values repeated on purpose: a dialect that tilts one has left
@@ -345,7 +378,8 @@ export const KNOBS = {
 	vreji: { count: 7, stagger: 0.1, duration: 2, amplitude: 1 / 3, width: 240, pulse: 2.5 },
 	auth: { count: 7, stagger: 0.1, duration: 2, ring_r: 13, apart: 26, meet: 0.75 },
 	tavla: { count: 7, stagger: 0.1, duration: 2, drop: 10, sway: 24, jitter: 0.5, pulse: 1.2 },
+	rilti: { count: 7, stagger: 0.1, duration: 2, pulse: 1.2 },
 };
 
 /** The dialects, in the order the playground shows them. */
-export const DIALECTS = { chunk, kurji, vreji, auth, tavla };
+export const DIALECTS = { chunk, kurji, vreji, auth, tavla, rilti };

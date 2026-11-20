@@ -33,6 +33,7 @@ const HUES = {
 	kurji: 30
 	tavla: 45
 	vreji: -30
+	rilti: 75
 	samn: 60
 	zarci: -45
 	emojis: 0

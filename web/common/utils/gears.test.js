@@ -4,6 +4,7 @@ import {
 	solve_ring,
 	solve_train,
 	solve_curve,
+	solve_machine,
 	stalled,
 	clutch,
 	lag,
@@ -822,3 +823,59 @@ test("an empty machine doesn't throw", () => {
 	assert.equal(solve_train([], 390, 780).gears.length, 0);
 	assert.equal(solve_ring([]).planets.length, 0);
 });
+
+/** The six islands the registry gives a gear (auth · chunk · kurji · tavla ·
+ *  vreji · rilti) at the teeth `SIZES` hands the machine. */
+const WALL = [
+	["auth", 20],
+	["chunk", 24],
+	["kurji", 26],
+	["tavla", 22],
+	["vreji", 18],
+	["rilti", 20],
+].map(([name, teeth]) => ({
+	name,
+	label: name[0].toUpperCase() + name.slice(1),
+	teeth,
+	hue: 0,
+	dir: 1,
+}));
+
+/**
+ * **The owner's window** (2026-11-20): *"Rilti now shows up as a gear
+ * (pretty), but two others are gone now Auth and Vreji?"* — six islands, two
+ * gears off the wall. Whatever pose wins, every whole gear must be inside the
+ * viewBox the component is handed: `preserveAspectRatio="xMidYMid meet"` fits
+ * that box whole, so a gear outside it is a solve that put it there, and a
+ * gear the eye cannot find.
+ *
+ * The boxes are home's real ones — the hero band `--machine-h` gives at each
+ * shot size — plus the square 640×640 the report is about, where the train
+ * folds twice and the ring is at its tightest.
+ */
+for (const [w, h] of [
+	[640, 332.8],
+	[640, 640],
+	[390, 320],
+	[640, 564],
+	[1000, 564],
+	[1600, 564],
+	[390, 780],
+]) {
+	test(`six gears in a ${Math.round(w)}×${Math.round(h)} box are all inside it`, () => {
+		for (const narrow of [true, false]) {
+			const m = solve_machine(WALL, { w, h, narrow });
+			assert.equal(m.gears.length, WALL.length, `${w}×${h} drew ${m.gears.length} gears`);
+			for (const g of m.gears)
+				assert.ok(
+					g.at[0] - g.tip >= 0 &&
+						g.at[0] + g.tip <= m.vb[0] &&
+						g.at[1] - g.tip >= 0 &&
+						g.at[1] + g.tip <= m.vb[1],
+					`${w}×${h} (${m.pose}, narrow ${narrow}): ` +
+						`${g.name} at ${g.at.map((v) => v.toFixed(1)).join(",")} ` +
+						`tip ${g.tip.toFixed(1)} outside ${m.vb.map((v) => v.toFixed(1)).join("×")}`,
+				);
+		}
+	});
+}

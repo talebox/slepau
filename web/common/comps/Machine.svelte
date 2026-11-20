@@ -67,8 +67,7 @@
 	} from "svelte";
 	import { fade } from "svelte/transition";
 	import { work$ } from "@stores/chrome";
-	import { teeth_of, label_of, BASE_TEETH, carried } from "@stores/registry";
-	import { user_promise } from "@stores/user";
+	import { teeth_of, label_of, BASE_TEETH, geared } from "@stores/registry";
 	import {
 		solve_machine,
 		rack_sigma,
@@ -227,10 +226,11 @@
 	$: if (W && H && !settled)
 		requestAnimationFrame(() => requestAnimationFrame(() => (settled = true)));
 
-	/** once more when the whoami lands: a member's launcher only offers the
-	 * gears their claims can open (`carried`'s `requires` filter) */
-	let carry = carried();
-	user_promise.then(({ claims }) => (carry = carried(claims))).catch(() => {});
+	/** **The wall is every room** (`geared`'s header, `@stores/registry`): the
+	 * launcher offers every island this box has a gear for, and an island that
+	 * gates itself answers with its own `Gate.svelte`. A gear that vanished
+	 * because of the caller's claims read as a lost island (owner, 2026-11-20). */
+	let carry = geared();
 	$: apps = carry.map((a) => ({
 		...a,
 		teeth: Math.max(10, Math.min(64, Math.round(BASE_TEETH * (sizes[a.name] ?? 1)))),

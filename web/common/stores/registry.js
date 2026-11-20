@@ -10,7 +10,6 @@
 // front door, so the shell's origin can't reach their apis — they keep
 // their own standalone doors instead.
 import { APP, IN_SHELL, island_prefix } from "@utils/base";
-import { reaches } from "@utils/standing";
 
 // `prefix` is never written out: `island_prefix` is the same function the app
 // itself calls to build its `BASE` (`@utils/base`), so the shell and the island
@@ -26,8 +25,8 @@ export const REGISTRY = [
 	// The panel. It gates itself (`@comps/Gate.svelte`, admin) because in the
 	// shell there is no door to ask at, and it is the last gear that used to
 	// leave the shell — every federation ceremony now happens under the chrome.
-	// `requires` mirrors that gate: what a member's claims must carry for the
-	// home chrome to offer the gear at all (see `carried`).
+	// `requires` mirrors that gate: the island refuses a member who taps
+	// through, and the wall still shows the room (`geared`).
 	{
 		name: "auth",
 		hue_offset: 15,
@@ -192,52 +191,49 @@ export const label_of = (name) => name[0].toUpperCase() + name.slice(1);
 export const door_of = (name) =>
 	(globalThis.HOSTS?.[name]?.href ?? `/${name}/`).replace(/\/$/, "");
 
-/** May these claims open this entry's island? An entry with no `requires`
- * is everyone's. No claims — logged out, a guest, or the whoami still in
- * flight — opens everything: they land on login anyway, and the door is the
- * place to ask, never the launcher. */
-const permits = (e, claims) =>
-	!e.requires ||
-	!claims?.user ||
-	claims.user === "public" ||
-	reaches(claims, e.requires);
+/**
+ * One registry entry, in the shape the machine takes (`Gears.svelte`,
+ * `Machine.svelte`).
+ */
+const gear_of = (e) => ({
+	name: e.name,
+	label: label_of(e.name),
+	hue: e.hue_offset ?? 0,
+	// Straight to the app, never the app's front door: a gear is a member's
+	// way into the thing, and `/` is the guest pitch they'd only be bounced
+	// off. Through `app_href`, so that inside the shell a gear for an app
+	// that has *become* an island stays in the shell — otherwise the most
+	// obvious way to reach chunk is the one way that guarantees a
+	// cross-origin page load (new document, new bundle, new socket) and the
+	// island machinery never gets asked.
+	href: app_href(e.name, "/app"),
+	// The probe is always the real door: it asks whether *that* service is
+	// answering, not whether this page can render it.
+	health: door_of(e.name) + "/health",
+});
 
 /**
- * The islands this box actually carries — one gear each, in registry order.
+ * The islands this box carries — one gear each, in registry order.
  *
  * A function and not a constant: `HOSTS` is filled in by `hosts.js` at load,
  * and a module-level answer would be computed before it exists.
- *
- * `claims` (optional, `@stores/user`'s) trims the list to what this member
- * may actually open — a gear that only leads to the "insufficient access"
- * screen is not a door, it's a wall painted like one. Callers re-ask once
- * `user_promise` settles; with no claims every gear shows (see `permits`).
  *
  * `teeth` is the giveaway for what belongs here: talebox has none because it
  * is the *frame*, not a gear. The machine used to keep its own list of names
  * and its own table of hues beside this one, which is two files describing
  * one set of islands — and the way a new island gets a gear everywhere except
  * the one screen that is only gears.
+ *
+ * **`requires` is not asked here.** An island's own door is where a refusal
+ * belongs (`@comps/Gate.svelte`): the wall is the household's map, so a room
+ * you can see and cannot open still has a gear, and a gear that simply
+ * vanishes reads as a lost island — the owner's report, 2026-11-20 (*"Rilti
+ * now shows up as a gear (pretty), but two others are gone now Auth and
+ * Vreji?"*, the two `requires` islands, gone from a member's wall without a
+ * word). The claim ladder still governs what happens *after* the tap.
  */
-export const carried = (claims) =>
-	REGISTRY.filter(
-		(e) => e.teeth && globalThis.HOSTS?.[e.name] && permits(e, claims),
-	).map((e) => ({
-		name: e.name,
-		label: label_of(e.name),
-		hue: e.hue_offset ?? 0,
-		// Straight to the app, never the app's front door: a gear is a member's
-		// way into the thing, and `/` is the guest pitch they'd only be bounced
-		// off. Through `app_href`, so that inside the shell a gear for an app
-		// that has *become* an island stays in the shell — otherwise the most
-		// obvious way to reach chunk is the one way that guarantees a
-		// cross-origin page load (new document, new bundle, new socket) and the
-		// island machinery never gets asked.
-		href: app_href(e.name, "/app"),
-		// The probe is always the real door: it asks whether *that* service is
-		// answering, not whether this page can render it.
-		health: door_of(e.name) + "/health",
-	}));
+export const geared = () =>
+	REGISTRY.filter((e) => e.teeth && globalThis.HOSTS?.[e.name]).map(gear_of);
 
 /** Does `path` sit inside this entry's route space? */
 export const owns = (entry, path) =>

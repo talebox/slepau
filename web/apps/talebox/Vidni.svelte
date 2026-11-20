@@ -163,14 +163,18 @@
 
 <style>
 	/* The house's darkroom, pinned: a room that keeps its lights down in both
-	   themes (`common/optics/styles/water.css`'s `.darkroom`). */
+	   themes (`common/optics/styles/water.css`'s `.darkroom`). **Pinned to black
+	   and not to the theme's own ground** — a screen stands in a room, not in a
+	   member's chosen colours, and the transport below is white on purpose: read
+	   off `--background-body` it went near-white on a light theme and the
+	   controls disappeared into it (the pixel lane's first `fade` shot, 2026-11-16). */
 	.vidni {
 		position: fixed;
 		inset: 0;
 		display: grid;
 		place-items: center;
-		background: var(--background-body, #0b0b0b);
-		color: var(--text-main, #f2f2f2);
+		background: #000;
+		color: #f7f7f7;
 		overflow: hidden;
 		/* the cover's scale(1.12) is deliberate (no blur edge); paint containment
 		   keeps that overflow out of the page's own scrollable width */

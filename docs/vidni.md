@@ -490,10 +490,24 @@ write per action, never per tick); the screen owns the **clock** and echoes
 with one `seek` (no more than one per 5 s). That is the whole sync: an action,
 and an echo.
 
-**Casting moves the sound.** A cast pauses the hand's own element and the hand's
-bar becomes *the screen's* bar — the owner's answer, 2026-11-21. A second, explicit
-toggle ("also play here") mirrors the same session into the hand's element, for
-music that follows the person; it is never implicit.
+**Casting moves the sound, and the hand is a remote while it is cast.** The
+hand's bar becomes *the screen's* bar and the hand's own element goes quiet —
+the owner's answer, 2026-11-21. There is **no mirror**: playing the same thing
+in your palm and on the wall has two clocks and two decoders and reads as a
+mistake (the owner's second thought, same day, and he is right).
+
+What exists instead is **one relationship, two states** — *attached* and
+*detached*, and it is the hand's own fact, not a wire field:
+
+| state | the hand's bar | the screen |
+|---|---|---|
+| **attached** (a cast starts here) | the screen's bar: its item, place, clock, transport → intents | obeys the hand |
+| **detached** (one press, or the moment the hand starts its own sound) | its own sound again, and a quiet `Kitchen · playing X · Attach` chip | keeps playing what it was; nothing changes |
+
+Re-attaching is one press: the hand's bar becomes the screen's again and its own
+sound pauses. **"Play on every screen"** (music that follows the person through
+the house) is not this: it is a rooms/all-screens feature and would need D's
+fan-out, so it is parked rather than faked with a mirror.
 
 ### 7.3 The stage has two channels
 

@@ -477,14 +477,18 @@ Verbs: `load` (a session), `play`, `pause`, `skip`, `seek`, `present`,
 ### 7.2 The session
 
 ```
-session = { id, kind: "album" | "playlist" | "reel", key, title, items: [recordId…], index }
+session = { id, kind: "album" | "playlist" | "reel", key, title,
+            items: [{id, title, artist, duration?}…], index }
 ```
 
-An item is a **record id**; the record's own kind decides the channel (7.3). The
-hand owns **intent** (one write per action, never per tick); the screen owns the
-**clock** and echoes `{index, position, duration, playing}`; a hand that drifts
-past ~1.5 s corrects with one `seek`. That is the whole sync: an action, and an
-echo.
+An item is a **record id** plus the words a bar needs, because the screen must
+not re-resolve a catalogue to draw one (`web/apps/talebox/session.js`; the box
+bounds the list at 100 items and refuses an `index` that is not one of them).
+The record's own kind decides the channel (7.3). The hand owns **intent** (one
+write per action, never per tick); the screen owns the **clock** and echoes
+`{index, position, duration, playing}`; a hand that drifts past ~1.5 s corrects
+with one `seek` (no more than one per 5 s). That is the whole sync: an action,
+and an echo.
 
 **Casting moves the sound.** A cast pauses the hand's own element and the hand's
 bar becomes *the screen's* bar — the owner's answer, 2026-11-21. A second, explicit

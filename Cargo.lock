@@ -4673,10 +4673,12 @@ version = "0.8.5"
 dependencies = [
  "auth",
  "axum 0.8.9",
+ "client",
  "common",
  "hyper 1.11.1",
  "lanli",
  "log",
+ "redb",
  "serde",
  "serde_json",
  "tokio",

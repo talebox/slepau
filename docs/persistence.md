@@ -1,12 +1,14 @@
 # Persistence
 
 > **Status: built** (2026-09-07; services re-counted 2026-09-26 at
-> `c79826f0`). `common::spine` carries nine services — auth, chunk, kurji,
-> lanli, progra, samn, tavla, vreji and zarci
-> (`slepau/*/src/db/spine.rs`, `slepau/zarci/src/store/spine.rs`; tavla's
+> `c79826f0`, rilti's log added 2026-11-20). `common::spine` carries ten
+> services — auth, chunk, kurji, lanli, progra, rilti, samn, tavla, vreji and
+> zarci (`slepau/*/src/db/spine.rs`, `slepau/zarci/src/store/spine.rs`,
+> `slepau/rilti/src/spine.rs`; tavla's
 > is `slepau/tavla/src/conversation/spine.rs`), and eight of them run the
 > spine backup lane (`slepau/*/src/serve.rs`) — vreji's is built and
-> deliberately unregistered (`docs/family_services.md`); samn's schedule
+> deliberately unregistered (`docs/family_services.md`), and rilti keeps a
+> log and no rows, so it has no checkpoint to cut and runs none; samn's schedule
 > left the data blob for a spine config row (`schedule.txt` is its
 > view); auth's
 > `max_age`/default claims left it too (`knobs.json`, no row = the

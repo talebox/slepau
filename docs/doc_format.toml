@@ -209,6 +209,16 @@ write = "ridif"
 # history can be set here too, when one dataset deserves a longer or
 # shorter memory than the family default.
 
+[datasets.rilti]
+# The listening's play log is a facts dataset and nothing else: every member
+# box folds it, any member writes it, and the family plane is asked to place
+# nothing. history is the record's default, restated here as the whole truth
+# because the log is the one thing a shorter memory would silently cut.
+
+blobs = 0
+# A facts dataset: a phone's copies are not pool placement, so rilti asks
+# the pool for nothing.
+
 # chunk, auth and kurji need no line at all: facts everywhere, bytes
 # placed on two boxes, any member may write.
 #

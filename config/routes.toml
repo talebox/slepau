@@ -120,11 +120,12 @@ max_body = "200M"
 
 [slepau.rilti]
 port = 4011
-# The listening (`docs/rilti.md`, slice 1: the shelf). Its one door takes the
-# audio rows a client read from kurji and answers the albums — so the body is
-# a library's rows in one ask and nginx's 1M default would refuse it. No
-# `stream`: slice 1 has no lives to push, and the app reads kurji's socket for
-# the rows (kurji carries the stream).
+# The listening (`docs/rilti.md`, slices 1–2: the shelf, the play and the
+# history). `/shelf` takes the audio rows a client read from kurji and answers
+# the albums — so the body is a library's rows in one ask and nginx's 1M
+# default would refuse it. `/played` and `/history` carry one play and one
+# fold. No `stream`: the app reads kurji's socket for the rows (kurji carries
+# the stream) and nothing here is pushed.
 node = true
 app = true
 max_body = "20M"

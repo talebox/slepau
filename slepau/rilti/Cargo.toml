@@ -19,6 +19,12 @@ hyper.workspace = true
 tower = { workspace = true, features = [] }
 tower-http.workspace = true
 tower_governor.workspace = true
+# The spine (docs/persistence.md, step 2): redb as the play log's truth on
+# disk — the log is the dataset, and every read is a fold over it.
+redb.workspace = true
+# The union verb's names (`Held`, `Took`) and the entry a mailbox cargo
+# carries: the facts face rilti registers speaks `client`'s vocabulary.
+client.workspace = true
 log.workspace = true
 
 [dev-dependencies]

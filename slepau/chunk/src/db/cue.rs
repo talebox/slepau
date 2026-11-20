@@ -25,12 +25,12 @@
 //! carry — deliberately has no field for either, and [`DB::cue_apply`]/
 //! [`DB::stage_set`] touch one map and nothing else.
 //!
-//! **What slice A carries**: `at`, `session`, `index`, `position`, `duration`
-//! and `playing` on the stage, `at`/`from`/`verb` (and, as built, `record`/
-//! `kind`) on the cue. The rest of each shape — `name`, `home`, `present`,
-//! `error`; the cue's `session`/`index`/`position`/`present`/`name`/`home` — is
-//! **declared** so the wire is stable and the run is a parse away in B–E, and
-//! is **not obeyed** yet (`docs/vidni.md` §7.7).
+//! **What is built**: `at`, `session`, `index`, `position`, `duration`,
+//! `playing` and — C's two channels (§7.3) — `present` on the stage; `at`,
+//! `from`, `verb`, `record`, `kind`, B's `session`/`index`/`position`/`name`
+//! and C's `present` target on the cue. Still **declared** and not obeyed: the
+//! stage's `name` and `error`, and the cue's `home` (D–E) — it rides the wire so
+//! the shape is stable and the run is a parse away (`docs/vidni.md` §7.7).
 
 use std::collections::BTreeMap;
 
@@ -39,15 +39,15 @@ use serde_json::Value;
 
 use super::DB;
 
-/// The closed verb list as slices A and B obey it: the built acts (`play`,
-/// `pause`, `skip`, `stop`), **B's** `load` (a session), `seek` (a position) and
-/// `name` (a hand naming the screen, §7.4), and the screen's one answer in a
+/// The closed verb list as slices A–C obey it: **B's** `load` (a session),
+/// `seek` (a position) and `name` (a hand naming the screen, §7.4), the built
+/// acts (`play`, `pause`, `skip`, `stop`), **C's** `present` and `dismiss` (a
+/// record up over the bed, and its end, §7.3), and the screen's one answer in a
 /// hand's row (`refused`). `here` is gone — it is the stage row now (§7.1) — and
-/// §7.1's `present`, `dismiss`, `pin` and `release` arrive with their slices
-/// (C–D); a row that names one today is refused, which is the closedness the
-/// verb list is for.
-pub const VERBS: [&str; 8] = [
-	"load", "play", "pause", "skip", "stop", "seek", "name", "refused",
+/// **D's** `pin` and `release` are still to come; a row that names one today is
+/// refused, which is the closedness the verb list is for.
+pub const VERBS: [&str; 10] = [
+	"load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused",
 ];
 
 /// **The most items a session may carry** (`docs/vidni.md` §7.2): a session's
@@ -70,6 +70,19 @@ pub const STAGE_BEAT_MS: u64 = 2_000;
 /// How often an **idle** screen echoes, ms — the old `here`'s heartbeat, now
 /// the stage row's slow beat.
 pub const IDLE_BEAT_MS: u64 = 15_000;
+
+/// **What is up over the bed** (`docs/vidni.md` §7.3): the presentation's
+/// record, the kind the screen drew it as, when it went up, and — for an
+/// image's 8 s hold — when it ends by itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Present {
+	pub record: String,
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub kind: String,
+	pub at: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub until: Option<u64>,
+}
 
 /// **One screen's echo**, exactly as it rides the wire (`docs/vidni.md` §7.1):
 /// `{at, name?, home, session?, index, position, duration, playing, present?,
@@ -101,9 +114,11 @@ pub struct Stage {
 	/// `playing`, not "a record is named": a paused screen says so.
 	#[serde(default)]
 	pub playing: bool,
-	/// What is up over the bed (§7.3). **Declared**; the two channels are C.
+	/// **What is up over the bed** (§7.3) — the presentation channel, drawn over
+	/// or instead of the bed. `None` is nothing up, and a cleared presentation is
+	/// that absence on the wire.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub present: Option<String>,
+	pub present: Option<Present>,
 	/// A refusal name, never a stack (§7.6). **Declared**; errors are E.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub error: Option<String>,
@@ -116,7 +131,7 @@ impl Stage {
 	/// screen that said nothing.
 	pub fn parse(raw: &str) -> Result<Self, String> {
 		let stage: Stage = serde_json::from_str(raw).map_err(|err| {
-			format!("A stage is {{at, home?, session?, index, position, duration, playing}}: {err}")
+			format!("A stage is {{at, home?, session?, index, position, duration, playing, present?}}: {err}")
 		})?;
 		if stage.at == 0 {
 			return Err("A stage carries the screen's clock ('at'), and it is not zero.".into());
@@ -126,6 +141,26 @@ impl Stage {
 		}
 		if !stage.duration.is_finite() || stage.duration < 0.0 {
 			return Err(format!("A stage's duration is seconds, and this one is {}", stage.duration));
+		}
+		// **The presentation channel is a little row of its own** (§7.3): a target
+		// to draw, its own clock, and — for an image's hold — an end.
+		if let Some(present) = &stage.present {
+			if present.record.trim().is_empty() {
+				return Err(
+					"A presentation is {record, kind?, at, until?}, and this one names no record.".into()
+				);
+			}
+			if present.at == 0 {
+				return Err("A presentation's own clock ('at') is not zero.".into());
+			}
+			if let Some(until) = present.until {
+				if until < present.at {
+					return Err(format!(
+						"A presentation that ends before it began: at {}, until {until}.",
+						present.at
+					));
+				}
+			}
 		}
 		Ok(stage)
 	}
@@ -147,6 +182,12 @@ pub struct Item {
 	/// Who made it, for the bar's quiet second line.
 	#[serde(default, skip_serializing_if = "String::is_empty")]
 	pub artist: String,
+	/// The kind the sender knew the item to be (`audio` | `note` | `raster` |
+	/// `raw` | `vector` | `video`, §7.3): **a hint, never the truth** (§4) —
+	/// the screen draws by the record's own probe and a hint that disagrees
+	/// draws nothing. Empty when the hand did not know one.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub kind: String,
 	/// Seconds, when the sender knew — never a guess.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub duration: Option<f64>,
@@ -256,7 +297,10 @@ pub struct Cue {
 	/// correction). **B's.**
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub position: Option<f64>,
-	/// A `present`/`dismiss` target (§7.3). **Declared**; C sends it.
+	/// **The presentation's target** (§7.3) — the record a `present` puts up, or
+	/// the id a `dismiss` believes is up (and may leave off, to dismiss whatever
+	/// is). A *string*, because **the hand names which**; the screen says *what
+	/// and until when* in its stage row's [`Present`].
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub present: Option<String>,
 	/// A name a hand gives the screen (`name`, §7.4's first half — **B** carries
@@ -305,6 +349,15 @@ impl Cue {
 			"name" => {
 				if cue.name.as_deref().unwrap_or("").trim().is_empty() {
 					return Err("A name carries the name a hand gives the screen.".into());
+				}
+			}
+			// **C's two channels** (§7.3): a `present` names *which* record goes up,
+			// so a blank target shows nothing; a `dismiss` needs no target at all —
+			// absent means "whatever is up" — and an id it does carry is only the id
+			// the hand believed was up.
+			"present" => {
+				if cue.present.as_deref().unwrap_or("").trim().is_empty() {
+					return Err("A present names the record it shows ('present').".into());
 				}
 			}
 			_ => {}
@@ -455,7 +508,13 @@ mod tests {
 	}
 
 	fn item(id: &str, title: &str) -> Item {
-		Item { id: id.into(), title: title.into(), artist: "Mira Vane".into(), duration: Some(30.0) }
+		Item {
+			id: id.into(),
+			title: title.into(),
+			artist: "Mira Vane".into(),
+			kind: String::new(),
+			duration: Some(30.0),
+		}
 	}
 
 	fn session(id: &str, items: Vec<Item>, index: u64) -> Session {
@@ -472,6 +531,14 @@ mod tests {
 	fn load(at: u64, from: &str, s: Session) -> Cue {
 		let mut row = cue("load", at, from);
 		row.session = Some(s);
+		row
+	}
+
+	/// A hand putting `target` up over the bed — C's `present` (§7.3).
+	fn showing(at: u64, from: &str, target: &str, kind: &str) -> Cue {
+		let mut row = cue("present", at, from);
+		row.present = Some(target.into());
+		row.kind = Some(kind.into());
 		row
 	}
 
@@ -538,6 +605,40 @@ mod tests {
 		assert!(refused(bad).contains("duration"));
 	}
 
+	/// **A reel's items carry their kind** (`docs/vidni.md` §7.3): a session whose
+	/// items are pictures and notes as well as tracks says so per item — a hint,
+	/// never the truth (§4) — and an item a hand knew no kind for travels with
+	/// none. The word is not validated, and the bound is unchanged.
+	#[test]
+	fn a_reel_carries_each_items_kind() {
+		let mut reel = session(
+			"reel:ferry",
+			vec![
+				Item { kind: "raster".into(), ..item("babab_dabab", "Windward") },
+				item("babab_dabad", "Slack Tide"),
+			],
+			0,
+		);
+		reel.kind = "reel".into();
+		reel.key = "reel:ferry".into();
+		reel.title = "The ferry".into();
+
+		let said = Cue::parse(&load(5, "phone", reel.clone()).to_json().to_string()).unwrap();
+		let held = said.session.as_ref().unwrap();
+		assert_eq!(held, &reel, "the whole reel round-trips, kinds and all");
+		assert_eq!(held.kind, "reel");
+		assert_eq!(held.items[0].kind, "raster", "a picture says what it is, per item");
+		assert_eq!(held.items[1].kind, "", "a track the hand left unsaid carries no kind");
+
+		let wire = said.to_json();
+		assert_eq!(wire["session"]["items"][0]["kind"], json!("raster"));
+		assert!(
+			wire["session"]["items"][1].get("kind").is_none(),
+			"an unknown kind is the field's absence, not an empty word: {}",
+			wire["session"]["items"][1]
+		);
+	}
+
 	/// **A later cue replaces the session whole** (§7.2): no merging of items,
 	/// no union of two albums — the hand asked for one and the screen holds one.
 	#[test]
@@ -564,16 +665,188 @@ mod tests {
 		assert_eq!(cues.get("tv").unwrap().session.as_ref().unwrap().id, "album:two");
 	}
 
+	/// **The verb is one of a closed list** (`docs/vidni.md` §7.1): an open word is
+	/// obeyed, and a word the redesign retired (`here`) or has not built yet
+	/// (`pin`, `release`) is refused — a cue is an act, not a hint.
 	#[test]
 	fn the_verb_is_a_closed_word() {
 		assert_eq!(Cue::parse(&cue("play", 1, "a").to_json().to_string()).unwrap().verb, "play");
 		// `here` is no cue's verb any more: the screen says it in its stage row
-		for bad in ["", "PLAY", "cast", "here", "present", "pin", "release"] {
+		for bad in ["", "PLAY", "cast", "here", "pin", "release"] {
 			let raw = cue(bad, 1, "a").to_json().to_string();
 			assert!(Cue::parse(&raw).is_err(), "'{bad}' is no cue's verb");
 		}
 		assert!(Cue::parse(r#"{"verb":"play","at":1}"#).is_err(), "no from, no author");
 		assert!(Cue::parse(r#"{"verb":"play","from":"a"}"#).is_err(), "no clock, no order");
+	}
+
+	/// **C opens two words and nothing else** (`docs/vidni.md` §7.1, §7.3): the
+	/// list is still closed — `pin` and `release` are D's, `here` is the stage row
+	/// now, and a word nobody built is refused in a sentence that names the list
+	/// this box does obey.
+	#[test]
+	fn the_closed_words_still_refuse() {
+		for bad in ["pin", "release", "takeover", "here", "cast", "", "PLAY"] {
+			let raw = cue(bad, 1, "a").to_json().to_string();
+			let err = Cue::parse(&raw).err().unwrap_or_else(|| panic!("'{bad}' is no cue's verb"));
+			assert!(err.contains("the screen answers"), "'{bad}' is refused in a sentence: {err}");
+			assert!(err.contains("present | dismiss"), "the refusal names the open list: {err}");
+		}
+		// and the two words C opened are words this box obeys
+		assert_eq!(Cue::parse(&showing(1, "a", "babab_dabab", "note").to_json().to_string()).unwrap().verb, "present");
+		assert_eq!(Cue::parse(&cue("dismiss", 1, "a").to_json().to_string()).unwrap().verb, "dismiss");
+	}
+
+	/// **C's two verbs, and what each carries** (`docs/vidni.md` §7.3): a `present`
+	/// names the record a hand wants shown — non-empty and trimmed — and a `dismiss`
+	/// may carry the id the hand believes is up, or nothing at all. **The hand names
+	/// *which* (a string); the screen says *what and until when*** (its [`Present`]).
+	#[test]
+	fn the_presentation_verbs_carry_their_target() {
+		let said = Cue::parse(&showing(5, "phone", "babab_dabab", "note").to_json().to_string()).unwrap();
+		assert_eq!(said.verb, "present");
+		assert_eq!(said.present.as_deref(), Some("babab_dabab"), "the target round-trips");
+		assert_eq!(said.kind.as_deref(), Some("note"), "and the kind the sender believed with it");
+
+		let mut no_target = cue("present", 5, "phone");
+		no_target.present = None;
+		assert!(
+			Cue::parse(&no_target.to_json().to_string()).is_err(),
+			"a present with no target shows nothing"
+		);
+		let mut blank = cue("present", 5, "phone");
+		blank.present = Some("  \n ".into());
+		assert!(
+			Cue::parse(&blank.to_json().to_string()).is_err(),
+			"a blank target is no record"
+		);
+
+		// a dismiss needs nothing: whatever is up comes down
+		let mut away = cue("dismiss", 6, "phone");
+		away.present = None;
+		let said = Cue::parse(&away.to_json().to_string()).unwrap();
+		assert_eq!(said.verb, "dismiss");
+		assert_eq!(said.present, None, "a dismiss may name nothing, and takes down whatever is up");
+
+		// …and when the hand believes it knows which is up, the id rides along
+		let mut believed = cue("dismiss", 6, "phone");
+		believed.present = Some("babab_dabab".into());
+		assert_eq!(
+			Cue::parse(&believed.to_json().to_string()).unwrap().present.as_deref(),
+			Some("babab_dabab"),
+			"the id the hand believed is up round-trips"
+		);
+	}
+
+	/// **The stage's two channels share a row, not a value** (`docs/vidni.md`
+	/// §7.3): a presentation rides the echo beside a full bed and leaves the bed
+	/// exactly as it was — and a cleared presentation is the field's *absence*, not
+	/// an empty one.
+	#[test]
+	fn a_presentation_rides_the_echo_and_leaves_the_bed_alone() {
+		let raw = r#"{"at":5,"session":"album:k","index":2,"position":12.5,"duration":242,"playing":true,"present":{"record":"babab_dabab","kind":"note","at":5}}"#;
+		let row = Stage::parse(raw).unwrap();
+		let up = row.present.as_ref().expect("a note is up");
+		assert_eq!(up.record, "babab_dabab");
+		assert_eq!(up.kind, "note");
+		assert_eq!(up.at, 5);
+		assert_eq!(up.until, None, "a note ends when a hand says so, not by itself");
+		// the bed under it is untouched
+		assert_eq!(row.session.as_deref(), Some("album:k"));
+		assert_eq!(row.index, 2);
+		assert_eq!(row.position, 12.5);
+		assert!(row.playing, "a note keeps the bed playing");
+
+		// an image's 8 s hold is the presentation's own end
+		let held = Stage::parse(
+			r#"{"at":5,"session":"album:k","index":2,"position":12.5,"duration":242,"playing":true,"present":{"record":"babab_dabab","kind":"image","at":5,"until":13005}}"#,
+		)
+		.unwrap();
+		assert_eq!(held.present.as_ref().unwrap().until, Some(13_005), "the hold round-trips");
+		assert_eq!((held.index, held.position, held.playing), (2, 12.5, true), "and the bed is still the bed");
+
+		// a cleared presentation is said by absence: no `present` key at all
+		let mut cleared = row.clone();
+		cleared.present = None;
+		let json = cleared.to_json().to_string();
+		assert!(!json.contains("\"present\""), "a cleared presentation is absent, not empty: {json}");
+		assert_eq!(cleared.session.as_deref(), Some("album:k"), "the bed survives the clearing");
+		assert_eq!((cleared.index, cleared.position, cleared.playing), (2, 12.5, true));
+
+		// and a presentation that names no record, sits on no clock, or ends before it began
+		let bed = r#""at":5,"position":0,"duration":0,"playing":false,"#;
+		for (present, said) in [
+			(r#"{"record":"","at":5}"#, "names no record"),
+			(r#"{"kind":"note","at":5}"#, "missing field"),
+			(r#"{"record":"x","at":0}"#, "not zero"),
+			(r#"{"record":"x","at":9,"until":8}"#, "ends before it began"),
+		] {
+			let bad = format!("{{{bed}\"present\":{present}}}");
+			let err = Stage::parse(&bad).err().unwrap_or_else(|| panic!("'{bad}' is no presentation"));
+			assert!(err.contains(said), "'{bad}': {err}");
+		}
+	}
+
+	/// **A presentation is not a session change** (`docs/vidni.md` §7.3): a bed
+	/// action never dismisses a note, and a `dismiss` — the presentation's only end
+	/// but a `load` — still carries the bed, so the one LWW row keeps saying what
+	/// the bed is playing while the presentation comes down.
+	#[test]
+	fn a_dismiss_leaves_the_beds_session_and_index_alone() {
+		let two = session(
+			"album:k",
+			vec![item("babab_dabad", "First"), item("babab_dabab", "Second")],
+			1,
+		);
+		let mut away = cue("dismiss", 9, "phone");
+		away.session = Some(two.clone());
+		away.index = Some(1);
+		away.present = None;
+		let said = Cue::parse(&away.to_json().to_string()).unwrap();
+		assert_eq!(said.verb, "dismiss");
+		assert_eq!(said.present, None, "the dismiss names no target: whatever is up comes down");
+		assert_eq!(said.session.as_ref().unwrap(), &two, "the bed's session rides the dismiss intact");
+		assert_eq!(said.index, Some(1), "and the bed's index with it");
+
+		// the echo that answers it: the presentation is gone and nothing else moved
+		let mut up = stage(130, 12.5, true);
+		up.session = Some("album:k".into());
+		up.index = 1;
+		up.present = Some(Present {
+			record: "babab_dabab".into(),
+			kind: "note".into(),
+			at: 120,
+			until: None,
+		});
+		let mut down = up.clone();
+		down.present = None;
+		down.at = 132;
+		assert_eq!(down.present, None);
+		assert_eq!(down.session, up.session, "the bed's session is exactly as it stood");
+		assert_eq!((down.index, down.position, down.playing), (up.index, up.position, up.playing));
+		assert!(
+			!down.to_json().to_string().contains("\"present\""),
+			"and the presentation is said by leaving the field off"
+		);
+	}
+
+	/// **A new bed clears the presentation it does not carry** (`docs/vidni.md`
+	/// §7.3): asking for a song is asking for the song — a `load` names a session and
+	/// no target, and the echo that answers it is the stage with no `present` at
+	/// all. The clearing is the field's absence, not a verb of its own.
+	#[test]
+	fn a_bed_load_clears_the_presentation_it_does_not_carry() {
+		let one = session("album:k", vec![item("babab_dabad", "First")], 0);
+		let loaded = Cue::parse(&load(20, "phone", one).to_json().to_string()).unwrap();
+		assert_eq!(loaded.verb, "load");
+		assert_eq!(loaded.present, None, "a load names a session, never a presentation");
+
+		let mut echo = stage(22, 0.0, true);
+		echo.session = Some("album:k".into());
+		let json = echo.to_json().to_string();
+		assert!(!json.contains("\"present\""), "the new bed says nothing is up: {json}");
+		assert_eq!(echo.session.as_deref(), Some("album:k"), "and it says which session the bed plays");
+		assert_eq!(echo.to_json()["index"], json!(0));
 	}
 
 	#[test]

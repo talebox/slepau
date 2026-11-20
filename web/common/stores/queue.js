@@ -55,7 +55,11 @@ import { plays } from "../../apps/rilti/report.js";
 export const item_of = (album, track) => ({
 	id: track.id,
 	src: `/kurji/kurji/${track.id}`,
-	kind: "audio",
+	// **the track's own kind, when a queue carries one** (`docs/vidni.md` §7.3): a
+	// reel's items are pictures and notes as well as tracks, and a hand that
+	// mirrors one into its element should at least tell the element the truth.
+	// Absent is a track — every shelf row is one.
+	kind: String(track.kind || "audio"),
 	title: track.title,
 	artist: album.artist,
 	album: album.title,

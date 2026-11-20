@@ -222,6 +222,10 @@ const CAST_STRIP = `(() => {
 		title: text("[data-cast-title]"),
 		index: strip.getAttribute("data-cast-index") ?? "",
 		session: strip.getAttribute("data-cast-session") ?? "",
+		// **what is up over the bed** (§7.3): the screen's echo's present.record.
+		// Not data-cast-present: that is the panel's *button*, and a lane that
+		// clicked the strip's own paragraph would be pressing nothing.
+		over: strip.getAttribute("data-cast-over") ?? "",
 		drift: strip.getAttribute("data-cast-drift") ?? "",
 		corrections: Number(strip.getAttribute("data-cast-corrections") ?? 0),
 		box: { x: box.x, y: box.y, w: box.width, h: box.height },
@@ -267,8 +271,148 @@ const TOP_OPACITY = `(() => {
 	return el ? Number(getComputedStyle(el).opacity) : null
 })()`
 
-/** The top layer's cover src, or "" — what record the screen is drawing. */
-const TOP_COVER = `(() => document.querySelector('.vidni .layer[data-vidni-layer="top"] .cover')?.currentSrc ?? "")()`
+/** The bed's own cover src, or "" — what record the *bed* is drawing.
+ *  **Since slice C a note or a picture stands over the bed as its own layer**
+ *  (§7.3), so "the cover" is the last cover on the stage and not the top
+ *  layer's: a note has no cover, and the bed under it still does. */
+const TOP_COVER = `(() => { const cs = [...document.querySelectorAll('.vidni .layer .cover')]; return cs.length ? cs[cs.length - 1].currentSrc : "" })()`
+
+/** **The stage, as the walk reads it** (`docs/vidni.md` §7.3): what each
+ *  channel is drawing, how the room's one transport is shaped, and where the
+ *  two media elements stand. The bed is `[data-sound]` (`@stores/sound`'s one
+ *  element) and the presentation's video is the one in a `.picture` box — **two
+ *  elements, one per channel**, never one per cast. */
+const STAGE = `(() => {
+	const live = [...document.querySelectorAll('.vidni .layer:not([data-vidni-layer="leaving"])')]
+	const top = live.length ? live[live.length - 1] : null
+	const covers = [...document.querySelectorAll(".vidni .layer .cover")]
+	const cover = covers.length ? covers[covers.length - 1] : null
+	const bed = document.querySelector("[data-sound]")
+	const picture = document.querySelector(".vidni .layer .picture video")
+	const transport = document.querySelector(".vidni .transport")
+	const go = transport ? transport.querySelector(".go") : null
+	const note = top ? top.querySelector(".note") : null
+	const image = top ? top.querySelector(".image") : null
+	const box = (el) => {
+		if (!el) return null
+		const r = el.getBoundingClientRect()
+		return { x: r.x, y: r.y, w: r.width, h: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 }
+	}
+	return {
+		live: live.map((l) => l.dataset.vidniMode),
+		mode: top ? top.dataset.vidniMode : "",
+		channel: top ? top.dataset.vidniChannel : "",
+		note: note
+			? { title: note.querySelector("h1")?.textContent ?? "", body: note.querySelector("p")?.textContent ?? "" }
+			: null,
+		image: image
+			? { src: image.currentSrc, natural: image.naturalWidth, ...box(image) }
+			: null,
+		cover: cover ? { src: cover.currentSrc, filter: getComputedStyle(cover).filter } : null,
+		bed: bed
+			? { src: bed.currentSrc, paused: bed.paused, time: bed.currentTime }
+			: null,
+		picture: picture
+			? { src: picture.currentSrc, paused: picture.paused, time: picture.currentTime, ...box(picture) }
+			: null,
+		transport: transport ? transport.getAttribute("data-vidni-transport") : "none",
+		scrim: (() => {
+			const s = document.querySelector(".vidni .layer .scrim")
+			return s ? Number(getComputedStyle(s).opacity) : null
+		})(),
+		go: box(go),
+		buttons: [...(transport ? transport.querySelectorAll("button") : [])].map(box),
+		tappable: (() => {
+			const b = go ? go.getBoundingClientRect() : null
+			if (!b) return false
+			const at = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)
+			return !!at && !!at.closest(".transport button")
+		})(),
+		viewport: { w: innerWidth, h: innerHeight },
+	}
+})()`
+
+/** One mode's layer opacity, by name. A layer that is fading out is still in the
+ *  DOM (`Vidni.svelte`'s `prune`), so "is it gone" is "what is on top", and
+ *  "is it arriving" is this. */
+const OPACITY_OF = (mode) => `(() => {
+	const l = [...document.querySelectorAll(".vidni .layer")].find((l) => l.dataset.vidniMode === ${JSON.stringify(mode)})
+	return l ? Number(getComputedStyle(l).opacity) : null
+})()`
+
+/** **The dim under a note** (§7.3): the scrim's own opacity — 0.58 landed, 0
+ *  with nothing over the cover, and something between the two while the 2 s
+ *  carries it. A faded `brightness()` would have no number to read. */
+const SCRIM = `(() => {
+	const s = document.querySelector(".vidni .layer .scrim")
+	return s ? Number(getComputedStyle(s).opacity) : null
+})()`
+
+/**
+ * **The hand's queue, reached through Parcel's runtime on the page** — the same
+ * road [`hold`] takes to `@stores/sound` (a store, not a seeded DOM), and the
+ * only one a lane has: `@stores/queue` is the shell's, not an island's.
+ *
+ * **Why a reel needs it**: rilti's shelf and playlists are kurji's *audio* rows
+ * (`slepau/rilti/src/shelf.rs`), so a list of *pictures* has no tab of its own
+ * yet — the walk composes the queue the hand's bar reads and then casts it with
+ * the panel's own **Play this**, so the cue is still the hand's (§7.3).
+ */
+const QUEUE = (body) => `(async () => {
+	if (!window.__vidni_queue) {
+		const key = Object.keys(window).find((k) => /^parcelRequire/.test(k))
+		if (!key) throw new Error("no parcel runtime on the page")
+		const req = window[key]
+		search: for (const src of [...document.scripts].map((s) => s.src).filter(Boolean)) {
+			const text = await (await fetch(src)).text()
+			for (const [, id] of text.matchAll(/[A-Za-z_$][\\w$]*\\("([^"]+)",function\\(/g)) {
+				let mod
+				try { mod = req(id) } catch (e) { continue }
+				if (mod && mod.queue$ && typeof mod.queue$.set === "function" && typeof mod.begin_at === "function") {
+					window.__vidni_queue = mod
+					break search
+				}
+			}
+		}
+		if (!window.__vidni_queue) throw new Error("the queue store is not in a loaded bundle")
+	}
+	const queue = window.__vidni_queue
+	${body}
+	return true
+})()`
+
+/** A shelf album as the queue's own shape, for the one road the lane seeds. */
+const album_queue = (album) => ({
+	key: JSON.stringify([album.artist, album.title]),
+	title: album.title,
+	artist: album.artist,
+	cover: null,
+	tracks: album.tracks.map((t) => ({ id: t.id, title: t.title })),
+})
+
+
+/** **What both pages were saying**, for a failure that names its step: the
+ *  screen's channels and its media, and the hand's strip and panel. */
+async function where(page, hand) {
+	const screen = await page
+		.eval(`(() => ({
+			layers: [...document.querySelectorAll(".vidni .layer")].map((l) => l.dataset.vidniMode + ":" + l.dataset.vidniLayer),
+			bed: document.querySelector("[data-sound]") ? { src: document.querySelector("[data-sound]").currentSrc, paused: document.querySelector("[data-sound]").paused } : null,
+			videos: document.querySelectorAll("video").length,
+			text: document.querySelector(".vidni").innerText.slice(0, 200),
+			errors: (window.__errors || []).slice(0, 4),
+		}))()`)
+		.catch((why) => ({ why: String(why) }))
+	const side = await hand
+		.eval(`(() => ({
+			status: document.querySelector("[data-cast-status]")?.textContent ?? "",
+			strip: ${CAST_STRIP},
+			said: document.querySelector(".cast .said")?.textContent ?? "",
+			errors: (window.__errors || []).slice(0, 4),
+		}))()`)
+		.catch((why) => ({ why: String(why) }))
+	return `--- screen: ${JSON.stringify(screen)}\n--- hand: ${JSON.stringify(side)}`
+}
 
 /** Decode one 8-bit PNG's pixels — enough for a mean, a bright count, and a
  *  corner. `box` (CSS px, dpr 1) is where a known bright thing stands: bright
@@ -462,11 +606,36 @@ function media_files(dir) {
 			"-f",
 			"lavfi",
 			"-i",
-			"gradients=size=640x360:c0=0x3a86ff:c1=0x8338ec:speed=0.02",
+			// a moving fractal, not a colour field: the shot has to show a *video*
+			// playing where a cover was, and a smooth gradient photographs as one
+			"mandelbrot=size=640x360:rate=30",
 			"-t",
-			"2",
+			"4",
 			"-pix_fmt",
 			"yuv420p",
+		]),
+		// **Two pictures** for slice C (§7.3): an image cast over the music is
+		// held eight seconds and then gone, and a second one lets a *reel* move
+		// from picture to picture by itself. **A picture with detail, not a colour
+		// field**: a two-colour gradient photographs as another blurred cover, and
+		// the shot has to *show* that the room is a picture now (the box's probe
+		// reads either as the same `raster`). A mandelbrot frame is one still, and
+		// two scales of it are two visibly different pictures.
+		picture: write("vidni-picture.png", [
+			"-f",
+			"lavfi",
+			"-i",
+			"mandelbrot=size=1600x1000:rate=1",
+			"-frames:v",
+			"1",
+		]),
+		picture2: write("vidni-picture2.png", [
+			"-f",
+			"lavfi",
+			"-i",
+			"mandelbrot=size=1600x1000:rate=1:start_scale=0.02",
+			"-frames:v",
+			"1",
 		]),
 	}
 }
@@ -536,10 +705,13 @@ async function corpus({ base, token, out }) {
 		`/kurji/kurji/${landed.first}?type=image/webp&max=500_2`,
 		`/kurji/kurji/${landed.second}?type=image/webp&max=500_2`,
 		`/kurji/kurji/${landed.clip}?type=image/webp&max=1000_2&ss=1`,
+		// a full-bleed picture is drawn from the larger rung (`cue.js::PICTURE_Q`)
+		`/kurji/kurji/${landed.picture}?type=image/webp&max=2000_2`,
+		`/kurji/kurji/${landed.picture2}?type=image/webp&max=2000_2`,
 	])
 	console.log(
 		`[pixels]   vidni corpus: sound ${landed.first}, sound ${landed.second}, ` +
-			`video ${landed.clip}, note ${note.id}`,
+			`video ${landed.clip}, picture ${landed.picture}, picture ${landed.picture2}, note ${note.id}`,
 	)
 	return media
 }
@@ -600,9 +772,10 @@ async function be_virtual(page, { device, screen = false }) {
  *  and the shots stay real. */
 const foreground = (screen) => screen.cmd("Page.bringToFront")
 
-/** Wait for the screen's top layer to be drawing `record`'s cover. */
+/** Wait for the screen's bed to be drawing `record`'s cover. */
 const draws = (record) => `(() => {
-	const c = document.querySelector('.vidni .layer[data-vidni-layer="top"] .cover')
+	const cs = [...document.querySelectorAll('.vidni .layer .cover')]
+	const c = cs[cs.length - 1]
 	return !!c && c.currentSrc.includes(${JSON.stringify(record)}) && c.naturalWidth > 0
 })()`
 
@@ -799,7 +972,10 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	const sound = await page.eval(`(() => {
 		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
 		const cover = top?.querySelector(".cover")
-		const transport = top?.querySelector(".transport")
+		// **the transport is the stage's since slice C** (§7.3): one strip whose
+		// shape follows the channels — the cover's full controls, the bed's
+		// hairline under a note, or the video's own
+		const transport = document.querySelector(".vidni .transport")
 		const buttons = [...(transport?.querySelectorAll("button") ?? [])]
 		const vp = { w: innerWidth, h: innerHeight }
 		const box = (el) => {
@@ -818,7 +994,6 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			behind:
 				!!cover &&
 				!!transport &&
-				[...top.children].indexOf(cover) < [...top.children].indexOf(transport) &&
 				!!at &&
 				!!at.closest(".transport"),
 			viewport: vp,
@@ -1228,29 +1403,49 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await play_this(hand)
 	await wait_for(
 		page,
-		`(() => { const v = document.querySelector(".vidni video"); return !!v && !!v.currentSrc })()`,
-		"the video's one element",
+		`!!document.querySelector(".vidni .layer .picture video")`,
+		"the presented video's element",
 		30000,
 	)
 	await sleep(600)
 	const video = await page.eval(`(() => {
+		// **one element per channel since slice C** (§7.3): the presentation's
+		// video, and the bed's own element — never one minted per cast
 		const vids = [...document.querySelectorAll("video")]
-		const v = vids[0]
+		const v = document.querySelector(".vidni .layer .picture video")
+		const bed = document.querySelector("[data-sound]")
+		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
 		const r = v?.getBoundingClientRect()
 		return {
 			count: vids.length,
+			presented: document.querySelectorAll(".vidni .layer .picture video").length,
+			beds: document.querySelectorAll("[data-sound]").length,
 			src: v?.currentSrc ?? "",
+			paused: v ? v.paused : null,
 			poster: v?.getAttribute("poster") ?? "",
-			mode: document.querySelector('.vidni .layer[data-vidni-layer="top"]')?.dataset.vidniMode ?? "",
+			mode: top?.dataset.vidniMode ?? "",
+			live: [...document.querySelectorAll('.vidni .layer:not([data-vidni-layer="leaving"])')].map((l) => l.dataset.vidniMode),
+			bed: bed ? { src: bed.currentSrc, paused: bed.paused, time: bed.currentTime } : null,
 			box: r && { w: r.width, h: r.height, x: r.x, y: r.y },
 			viewport: { w: innerWidth, h: innerHeight },
-			controls: document.querySelectorAll('.vidni .layer[data-vidni-layer="top"] .transport button').length,
+			controls: document.querySelectorAll(".vidni .transport button").length,
+			transport: document.querySelector(".vidni .transport")?.getAttribute("data-vidni-transport") ?? "",
+			each: vids.map((e) => ({
+				src: e.getAttribute("src") ?? "",
+				cls: e.className,
+				parent: e.parentElement ? e.parentElement.className || e.parentElement.tagName : "",
+				marks: e.getAttributeNames().filter((n) => n.startsWith("data")).join(","),
+			})),
 		}
 	})()`)
 	const video_hit = (page.responses ?? []).find((r) => r.url === video.src)
 	const video_mime = video_hit?.contentType || video_hit?.mimeType || ""
 	add("a_video_is_shown", video.mode === "video", `the top layer is ${video.mode || "not there"}`)
-	add("the_one_element", video.count === 1, `${video.count} <video> elements on the page`)
+	add(
+		"one_element_per_channel",
+		video.count === 2 && video.presented === 1 && video.beds === 1,
+		`${video.count} <video> elements: ${video.presented} presented, ${video.beds} bed`,
+	)
 	add(
 		"the_video_came_back_a_video",
 		/video\//.test(video_mime),
@@ -1265,11 +1460,52 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	)
 	add("the_video_wears_its_poster", /ss=1/.test(video.poster), `poster '${video.poster}'`)
 	add("the_video_has_the_three_controls", video.controls === 3, `${video.controls} controls`)
+	// **the grown checkpoint** (§7.7 C): the bed is paused under it, and it is
+	// resumed when the video ends — the music does not stop for a note, and a
+	// video is the one thing that stops it
+	add(
+		"the_bed_is_paused_under_the_video",
+		video.bed?.paused === true && video.transport === "video",
+		`the bed's element is ${video.bed?.paused ? "paused" : "playing"} while the video's is ` +
+			`${video.paused ? "paused" : "playing"} (transport "${video.transport}")`,
+	)
+	add(
+		"the_video_is_alone_on_the_stage",
+		video.live.join(",") === "video",
+		`the live layers are [${video.live.join(" | ")}]`,
+	)
 	await shoot("video", size)
-	evidence(`video-${size.name}`, { src: video.src, bytes: video_mime, poster: video.poster, box: video.box, viewport: video.viewport })
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector("[data-sound]"); return !!v && v.paused === false })()`,
+		"the bed to resume when the video ends",
+		25000,
+	)
+	const after_clip = await page.eval(STAGE)
+	add(
+		"the_bed_resumes_when_the_video_ends",
+		after_clip.bed?.paused === false && after_clip.mode === "sound",
+		`after the clip the top layer is ${after_clip.mode} and the bed is ` +
+			`${after_clip.bed?.paused ? "paused" : "playing"}`,
+	)
+	evidence(`video-${size.name}`, {
+		src: video.src,
+		bytes: video_mime,
+		poster: video.poster,
+		box: video.box,
+		viewport: video.viewport,
+		elements: { videos: video.count, presented: video.presented, bed: video.beds },
+		each: video.each,
+		bed_under: video.bed,
+		transport: video.transport,
+		live: video.live,
+		after: { mode: after_clip.mode, bed: after_clip.bed },
+	})
 	console.log(
-		`[pixels]   vidni video ${size.name}: ${video.count} element, ${video_mime || "no response"}, ` +
-			`${video.box?.w.toFixed(0)}x${video.box?.h.toFixed(0)}, poster ss=${/ss=1/.test(video.poster)}`,
+		`[pixels]   vidni video ${size.name}: ${video.count} elements (${video.presented} presented, ` +
+			`${video.beds} bed) ${JSON.stringify(video.each)}, ${video_mime || "no response"}, ` +
+			`${video.box?.w.toFixed(0)}x${video.box?.h.toFixed(0)}, poster ss=${/ss=1/.test(video.poster)}, ` +
+			`bed ${video.bed?.paused ? "paused" : "playing"} → ${after_clip.bed?.paused ? "paused" : "playing"}`,
 	)
 
 	// ── a second hand supersedes the first ────────────────────────────
@@ -1387,6 +1623,18 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 	await foreground(page)
 	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "1 of 2"`, "the strip's place", 30000)
 	await wait_for(queue_hand, `(${CAST_STRIP})?.title === ${JSON.stringify(album.tracks[0].title)}`, "the strip's title")
+	// **the echo is a row, and a row is a beat behind the screen's own element**
+	// (§7.1): the row a `load` writes is written before the new bed has a clock,
+	// so a strip read at that instant still says "paused 0:00 / 0:00". The walk
+	// waits for the screen's playing row — the checkpoints below compare the
+	// bar with the *strip*, and a bar one row behind its own strip is the row's
+	// age, not the bar's mistake
+	await wait_for(
+		queue_hand,
+		`(${CAST_STRIP})?.what === "playing" && !/\\/ 0:00$/.test((${CAST_STRIP})?.clock ?? "")`,
+		"the screen's playing row on the strip",
+		15000,
+	)
 
 	const both = await queue_hand.eval(CAST_AND_BAR)
 	const cast_strip = both?.strip ?? null
@@ -1710,6 +1958,604 @@ async function walk_size(flow, page, size, shoot, ctx = {}) {
 			`${here_hand?.src?.split("/").pop()}, screen ${here_screen?.paused ? "paused" : "playing"}`,
 	)
 
+	// ── C: the two-channel stage (§7.3, §7.7 C) ──────────────────────
+	// A **bed** (the music) and a **presentation** over it. Every number below
+	// is read off the screen itself (`STAGE`) and off the hand's strip, which
+	// is the screen's own `stage` echo — so "the bed still plays under the
+	// note" is the element *and* the row a hand reads.
+
+	// the album again from its own start, so the bed is on item 1 of 2
+	mark("present-cast")
+	const queue_album = album_queue(album)
+	await queue_hand.eval(QUEUE(`queue.begin_at(${JSON.stringify(queue_album)}, 0)`))
+	await foreground(page)
+	await play_this(queue_hand)
+	await foreground(page)
+	await wait_for(page, draws(album.tracks[0].id), "the bed back on the album's first item", 45000)
+	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "1 of 2"`, "the strip's place again", 20000)
+
+	// ── a note over a playing bed, and the hairline under it ──────────
+	mark("present-note")
+	await page.cmd("Emulation.setEmulatedMedia", {
+		features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+	})
+	await sleep(300)
+	const FULL_GO = sound.go?.h ?? 0
+	await hold(queue_hand, { id: records.note.id, kind: "note", title: records.note.title })
+	const presented = await queue_hand.eval(`(() => {
+		const b = document.querySelector("[data-cast-present]")
+		if (!b) return "no Present button on the hand's panel"
+		b.click()
+		return true
+	})()`)
+	if (presented !== true) throw new Error(`the hand's panel: ${presented}`)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`!!document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')`,
+			"the note over the bed",
+			20000,
+		)
+	} catch (e) {
+		const screen = await page.eval(`(() => ({
+			layers: [...document.querySelectorAll(".vidni .layer")].map((l) => l.dataset.vidniMode + ":" + l.dataset.vidniLayer + ":" + l.dataset.vidniChannel),
+			text: document.querySelector(".vidni").innerText.slice(0, 300),
+			bed: document.querySelector("[data-sound]") ? document.querySelector("[data-sound]").currentSrc : null,
+			errors: (window.__errors || []).slice(0, 6),
+		}))()`).catch((why) => ({ why: String(why) }))
+		const said = await queue_hand.eval(`(() => ({
+			status: document.querySelector("[data-cast-status]")?.textContent ?? "",
+			strip: ${CAST_STRIP},
+			sound: (() => { const s = document.querySelector("[data-sound]"); return s ? { src: s.currentSrc, kind: null } : null })(),
+			panel: [...document.querySelectorAll(".cast button")].map((b) => b.textContent.trim() + (b.disabled ? "(disabled)" : "")),
+			said: document.querySelector(".cast .said")?.textContent ?? "",
+			cast: document.querySelector(".cast")?.innerText ?? "",
+			errors: (window.__errors || []).slice(0, 6),
+		}))()`).catch((why) => ({ why: String(why) }))
+		throw new Error(`${e.message}\n--- screen: ${JSON.stringify(screen, null, 1)}\n--- hand: ${JSON.stringify(said, null, 1)}`)
+	}
+	// **a note arriving over a cover is the 2 s fade** (§5.6, §7.3) — sampled a
+	// touch past the middle, like the `fade` checkpoint says why
+	await sleep(1300)
+	const note_mid = await page.eval(OPACITY_OF("note"))
+	const dim_mid = await page.eval(SCRIM)
+	await sleep(2000)
+	const note_landed = await page.eval(`(() => {
+		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
+		return top && top.dataset.vidniMode === "note" ? Number(getComputedStyle(top).opacity) : null
+	})()`)
+	const dim_landed = await page.eval(SCRIM)
+	const over_bed = await page.eval(STAGE)
+	const strip_a = await queue_hand.eval(CAST_STRIP)
+	await sleep(2400)
+	const over_bed_2 = await page.eval(STAGE)
+	const strip_b = await queue_hand.eval(CAST_STRIP)
+	add(
+		"a_note_is_over_the_bed",
+		over_bed.mode === "note" && over_bed.note?.title === records.note.title,
+		`the top layer is ${over_bed.mode} "${over_bed.note?.title ?? ""}"`,
+	)
+	add(
+		"the_note_arrives_with_a_fade",
+		note_mid !== null && note_mid > 0 && note_mid < 1 && note_landed === 1,
+		`the note's layer is at opacity ${note_mid} ~1.3 s in and ${note_landed} landed`,
+	)
+	// **the bed keeps playing under it** (§7.3): the element's own clock and the
+	// echo's, which is what a hand reads
+	add(
+		"the_bed_still_plays_under_the_note",
+		over_bed.bed?.paused === false && (over_bed.bed?.src ?? "").includes(album.tracks[0].id),
+		`the bed's element is ${over_bed.bed?.paused ? "paused" : "playing"} on ${over_bed.bed?.src}`,
+	)
+	add(
+		"the_beds_element_clock_moves_under_the_note",
+		(over_bed_2.bed?.time ?? 0) > (over_bed.bed?.time ?? 0) + 1,
+		`the element went ${over_bed.bed?.time?.toFixed(2)} s → ${over_bed_2.bed?.time?.toFixed(2)} s`,
+	)
+	add(
+		"the_beds_echo_clock_moves_under_the_note",
+		seconds_of(strip_b?.clock) !== null &&
+			seconds_of(strip_a?.clock) !== null &&
+			seconds_of(strip_b.clock) > seconds_of(strip_a.clock),
+		`the strip's clock went "${strip_a?.clock}" → "${strip_b?.clock}" ~2 s apart`,
+	)
+	add(
+		"the_echo_says_the_note_is_up",
+		strip_a?.over === records.note.id && strip_b?.over === records.note.id,
+		`the strip's present is "${strip_a?.over}" → "${strip_b?.over}"`,
+	)
+	// **the transport under a note is a hairline** (§7.3, the owner's word):
+	// thinner than the cover's own controls, measured on the middle one, and
+	// still a target a hand can press
+	add(
+		"the_transport_is_a_hairline",
+		over_bed.transport === "hairline" &&
+			!!over_bed.go &&
+			FULL_GO > 0 &&
+			over_bed.go.h <= FULL_GO / 2,
+		`the strip's middle control is ${over_bed.go?.h?.toFixed(1)}px against the cover's ` +
+			`${FULL_GO.toFixed(1)}px (transport "${over_bed.transport}")`,
+	)
+	add(
+		"the_hairline_still_takes_a_press",
+		over_bed.tappable,
+		"the element at the hairline's middle control is the control",
+	)
+	add(
+		"the_cover_is_dimmed_under_the_note",
+		(dim_landed ?? 0) > 0.4 && !/brightness/.test(over_bed.cover?.filter ?? "none"),
+		`the scrim under the cover is at ${dim_landed} and the cover's filter is "${over_bed.cover?.filter}"`,
+	)
+	// **and it dims on the same 2 s** (§7.3, §5.6): the cover going into the
+	// dark is a fade like everything else, not a cut — a `brightness()` cannot
+	// be sampled half way, a scrim can
+	add(
+		"the_dim_comes_with_the_same_fade",
+		dim_mid !== null && dim_mid > 0 && dim_mid < (dim_landed ?? 0),
+		`the scrim went ${dim_mid} at ~1.3 s to ${dim_landed} landed`,
+	)
+	await shoot("note-over-bed", size)
+	evidence(`present-note-${size.name}`, {
+		mode: over_bed.mode,
+		note: over_bed.note?.title,
+		bed: over_bed.bed,
+		bed_after: over_bed_2.bed,
+		strip: { clock: strip_a?.clock, after: strip_b?.clock, present: strip_a?.over, what: strip_b?.what },
+		transport: over_bed.transport,
+		hairline: over_bed.go,
+		full: FULL_GO,
+		cover_filter: over_bed.cover?.filter,
+		dim: { mid: dim_mid, landed: dim_landed },
+		opacity: { mid: note_mid, landed: note_landed },
+		tappable: over_bed.tappable,
+	})
+	console.log(
+		`[pixels]   vidni present-note ${size.name}: "${over_bed.note?.title}" over ` +
+			`${over_bed.bed?.paused ? "a PAUSED" : "a playing"} bed ` +
+			`("${strip_a?.clock}" → "${strip_b?.clock}"), transport ${over_bed.transport} ` +
+			`${over_bed.go?.h?.toFixed(0)}px vs ${FULL_GO.toFixed(0)}px, fade ${note_mid}→${note_landed}`,
+	)
+
+	// ── a bed's skip does not dismiss the note (the owner's answer) ───
+	mark("note-skip")
+	await queue_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
+	await foreground(page)
+	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "2 of 2"`, "the bed's skip under the note", 20000)
+	const after_skip = await page.eval(STAGE)
+	const under_strip = await queue_hand.eval(CAST_STRIP)
+	add(
+		"a_bed_skip_does_not_dismiss_the_note",
+		after_skip.mode === "note" && after_skip.note?.title === records.note.title,
+		`after the skip the top layer is ${after_skip.mode} "${after_skip.note?.title ?? ""}"`,
+	)
+	add(
+		"the_bed_advanced_under_the_note",
+		(after_skip.bed?.src ?? "").includes(album.tracks[1].id) && under_strip?.index === "2",
+		`the bed's element is ${after_skip.bed?.src} (echo index ${under_strip?.index})`,
+	)
+	add(
+		"the_echo_still_says_the_note_is_up",
+		under_strip?.over === records.note.id,
+		`the strip's present is "${under_strip?.over}"`,
+	)
+	await shoot("note-skip", size)
+	evidence(`note-skip-${size.name}`, {
+		mode: after_skip.mode,
+		note: after_skip.note?.title,
+		bed: after_skip.bed,
+		echo: { index: under_strip?.index, place: under_strip?.place, present: under_strip?.over },
+	})
+	console.log(
+		`[pixels]   vidni note-skip ${size.name}: still "${after_skip.note?.title}" while the bed ` +
+			`is ${after_skip.bed?.src?.split("/").pop()} (${under_strip?.place})`,
+	)
+
+	// ── dismiss brings the cover back, and the bed's place is untouched ─
+	mark("dismiss")
+	// **the screen keeps the foreground while a fade runs**: chromium does not
+	// animate a hidden tab's layers — a class that changes on a hidden page lands
+	// at its end value at once (the note's *arrival* is sampled the same way, and
+	// that is why `foreground` comes before the press there too) — so the screen
+	// is already the page in front when the hand's press lands
+	await foreground(page)
+	await queue_hand.eval(`document.querySelector("[data-cast-dismiss]")?.click()`)
+	const series = []
+	for (let i = 0; i < 8; i++) {
+		series.push({ note: await page.eval(OPACITY_OF("note")), dim: await page.eval(SCRIM) })
+		await sleep(200)
+	}
+	const dismiss_mid = series.map((s) => s.note).find((o) => o !== null && o > 0.05 && o < 0.95)
+	await wait_for(
+		page,
+		`!document.querySelector('.vidni .layer[data-vidni-layer="top"] .note')`,
+		"the note to be taken down",
+		20000,
+	)
+	// **and the fade lands before the shot**: the room as a person sees it after
+	// the note, not the ghost of the two layers crossing
+	await wait_for(page, `${SCRIM} === 0`, "the dim to land", 10000)
+	const back = await page.eval(STAGE)
+	const back_strip = await queue_hand.eval(CAST_STRIP)
+	add(
+		"the_cover_returns_with_a_fade",
+		dismiss_mid !== undefined,
+		`the note's layer went ${JSON.stringify(series.map((s) => s.note))} after the dismiss`,
+	)
+	// **and the light comes back on the same 2 s** (§7.3): the scrim under the
+	// note is partway down while the note is going and gone when it has gone
+	add(
+		"the_cover_comes_back_into_the_light",
+		series.some((s) => s.dim !== null && s.dim > 0 && s.dim < 0.58) && back.scrim === 0,
+		`the scrim went ${JSON.stringify(series.map((s) => s.dim))} and is ${back.scrim} after`,
+	)
+	add(
+		"the_cover_is_back",
+		back.mode === "sound" &&
+			back.transport === "full" &&
+			(back.cover?.src ?? "").includes(album.tracks[1].id),
+		`the top layer is ${back.mode}, transport ${back.transport}, cover ${back.cover?.src}`,
+	)
+	// **a presentation ending is not a session change** (§7.3): the bed's index
+	// and clock are where the skip left them
+	add(
+		"a_dismiss_leaves_the_beds_place_alone",
+		back_strip?.index === "2" && back_strip?.place === "2 of 2",
+		`the strip says "${back_strip?.place}" (index ${back_strip?.index}) after the dismiss`,
+	)
+	add(
+		"the_echo_says_nothing_is_up",
+		back_strip?.over === "",
+		`the strip's present is "${back_strip?.over}"`,
+	)
+	add(
+		"the_bed_never_stopped",
+		back.bed?.paused === false,
+		`the bed's element is ${back.bed?.paused ? "paused" : "playing"} after the note went`,
+	)
+	await shoot("cover-returned", size)
+	evidence(`dismiss-${size.name}`, {
+		mode: back.mode,
+		transport: back.transport,
+		cover: back.cover?.src,
+		bed: back.bed,
+		echo: { index: back_strip?.index, place: back_strip?.place, present: back_strip?.over },
+		opacity_mid: dismiss_mid,
+		series,
+	})
+	console.log(
+		`[pixels]   vidni dismiss ${size.name}: ${back.mode} again, "${back_strip?.place}" ` +
+			`still ${back_strip?.place === "2 of 2" ? "right" : "WRONG"}, present "${back_strip?.over}"`,
+	)
+
+	// ── an image: full-bleed, held eight seconds, then gone ───────────
+	mark("present-image")
+	await hold(queue_hand, { id: records.picture, kind: "raster", title: "the wall" })
+	await queue_hand.eval(`document.querySelector("[data-cast-present]")?.click()`)
+	await foreground(page)
+	await wait_for(
+		page,
+		`!!document.querySelector('.vidni .layer[data-vidni-layer="top"] .image')`,
+		"the picture",
+		30000,
+	)
+	const appeared = Date.now()
+	await sleep(500)
+	const image = await page.eval(STAGE)
+	const image_strip = await queue_hand.eval(CAST_STRIP)
+	const image_hit = (page.responses ?? []).find((r) => r.url === image.image?.src)
+	const image_mime = image_hit?.contentType || image_hit?.mimeType || ""
+	add(
+		"a_picture_is_drawn_full_bleed",
+		image.mode === "image" &&
+			(image.image?.natural ?? 0) > 0 &&
+			Math.abs((image.image?.w ?? 0) - image.viewport.w) <= 1 &&
+			Math.abs((image.image?.h ?? 0) - image.viewport.h) <= 1,
+		`the picture is ${image.image?.w?.toFixed(0)}x${image.image?.h?.toFixed(0)} ` +
+			`(${image.image?.natural}px wide) in ${image.viewport.w}x${image.viewport.h}`,
+	)
+	add(
+		"the_picture_came_back_a_picture",
+		/image\/webp/.test(image_mime),
+		`the picture's response is '${image_mime || "no response"}'`,
+	)
+	add(
+		"the_bed_plays_under_the_picture",
+		image.bed?.paused === false && image.transport === "hairline",
+		`the bed's element is ${image.bed?.paused ? "paused" : "playing"}, transport "${image.transport}"`,
+	)
+	add(
+		"the_echo_says_the_picture_is_up",
+		image_strip?.over === records.picture,
+		`the strip's present is "${image_strip?.over}"`,
+	)
+	// **the shot is the picture, not the crossing into it** (§5.6): the arrival's
+	// 2 s is proved by `present-note`'s own mid sample, and a shot half way
+	// through it is a blend of the picture and the cover behind it
+	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the picture's layer to land", 8000)
+	await shoot("image", size)
+	// **the 8 s hold** (§7.3): it ends by itself and the cover returns
+	await wait_for(
+		page,
+		`!document.querySelector('.vidni .layer[data-vidni-layer="top"] .image')`,
+		"the picture to be taken down by itself",
+		16000,
+	)
+	const held_for = Date.now() - appeared
+	const after_image = await page.eval(STAGE)
+	// **the echo is a row, and a row is a round trip behind the screen's own
+	// DOM**: a strip read the instant the picture goes is still the row before it
+	await wait_for(queue_hand, `(${CAST_STRIP})?.over === ""`, "the echo to say the picture is down", 10000)
+	const image_back = await queue_hand.eval(CAST_STRIP)
+	add(
+		"the_picture_is_held_about_eight_seconds",
+		held_for >= 6500 && held_for <= 13000,
+		`the picture was up for ${(held_for / 1000).toFixed(1)} s (the hold is 8 s)`,
+	)
+	add(
+		"the_cover_returns_after_the_hold",
+		after_image.mode === "sound" && after_image.transport === "full" && image_back?.over === "",
+		`after the hold the top layer is ${after_image.mode}, transport "${after_image.transport}", ` +
+			`present "${image_back?.over}"`,
+	)
+	// the picture's own layer is gone once its fade has landed (2.08 s,
+	// `Vidni.svelte::prune`) — the bed's layer never left, so it cannot be the
+	// clock this shot waits on
+	await wait_for(
+		page,
+		`!document.querySelector('.vidni .layer[data-vidni-mode="image"]')`,
+		"the picture's layer to go",
+		10000,
+	)
+	await shoot("image-returned", size)
+	evidence(`present-image-${size.name}`, {
+		mode: image.mode,
+		src: image.image?.src,
+		bytes: image_mime,
+		box: { w: image.image?.w, h: image.image?.h },
+		viewport: image.viewport,
+		bed: image.bed,
+		echo_present: image_strip?.over,
+		held_ms: held_for,
+		after: { mode: after_image.mode, transport: after_image.transport },
+	})
+	console.log(
+		`[pixels]   vidni present-image ${size.name}: ${image.image?.w?.toFixed(0)}x` +
+			`${image.image?.h?.toFixed(0)} '${image_mime}', bed ${image.bed?.paused ? "paused" : "playing"}, ` +
+			`held ${(held_for / 1000).toFixed(1)} s, then ${after_image.mode}`,
+	)
+
+	// ── a video: it owns the screen and pauses the bed ────────────────
+	mark("present-video")
+	await hold(queue_hand, { id: records.clip, kind: "video", title: "the walk's clip" })
+	await queue_hand.eval(`document.querySelector("[data-cast-present]")?.click()`)
+	await foreground(page)
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector('.vidni .layer .picture video'); return !!v && !!v.currentSrc })()`,
+		"the presented video",
+		30000,
+	)
+	await sleep(600)
+	const exclusive = await page.eval(STAGE)
+	const exclusive_strip = await queue_hand.eval(CAST_STRIP)
+	const clip_hit = (page.responses ?? []).find((r) => r.url === exclusive.picture?.src)
+	const clip_mime = clip_hit?.contentType || clip_hit?.mimeType || ""
+	add(
+		"a_video_is_presented",
+		exclusive.mode === "video" && (exclusive.picture?.src ?? "").includes(records.clip),
+		`the top layer is ${exclusive.mode} on ${exclusive.picture?.src}`,
+	)
+	add(
+		"the_video_came_back_a_video",
+		/video\//.test(clip_mime),
+		`the presented element's response is '${clip_mime || "no response"}'`,
+	)
+	// **no cover behind a video, and the video's own transport** (§7.3)
+	add(
+		"the_video_owns_the_screen",
+		exclusive.live.join(",") === "video" && exclusive.transport === "video",
+		`the live layers are [${exclusive.live.join(" | ")}], transport "${exclusive.transport}"`,
+	)
+	add(
+		"the_video_is_full_bleed",
+		Math.abs((exclusive.picture?.w ?? 0) - exclusive.viewport.w) <= 1 &&
+			Math.abs((exclusive.picture?.h ?? 0) - exclusive.viewport.h) <= 1,
+		`the video is ${exclusive.picture?.w?.toFixed(0)}x${exclusive.picture?.h?.toFixed(0)} in ` +
+			`${exclusive.viewport.w}x${exclusive.viewport.h}`,
+	)
+	// **the bed is paused, and a hand can read that** (§7.3)
+	add(
+		"the_bed_is_paused_under_the_video",
+		exclusive.bed?.paused === true && (exclusive.bed?.src ?? "").includes(album.tracks[1].id),
+		`the bed's element is ${exclusive.bed?.paused ? "paused" : "playing"} on ${exclusive.bed?.src}`,
+	)
+	add(
+		"the_echo_says_the_bed_is_paused",
+		exclusive_strip?.what === "paused",
+		`the strip says "${exclusive_strip?.what}"`,
+	)
+	await wait_for(page, `${OPACITY_OF("video")} === 1`, "the video's layer to land", 8000)
+	await shoot("video-exclusive", size)
+	// **the bed resumes when the video ends** (§7.3) — the clip runs out
+	const paused_at = exclusive.bed?.time ?? 0
+	await wait_for(
+		page,
+		`(() => { const v = document.querySelector("[data-sound]"); return !!v && v.paused === false })()`,
+		"the bed to resume when the video ends",
+		25000,
+	)
+	await wait_for(
+		page,
+		`!document.querySelector('.vidni .layer[data-vidni-layer="top"] .picture')`,
+		"the video to be taken down",
+		25000,
+	)
+	const resumed = await page.eval(STAGE)
+	add(
+		"the_bed_resumes_when_the_video_ends",
+		resumed.mode === "sound" &&
+			resumed.bed?.paused === false &&
+			(resumed.bed?.src ?? "").includes(album.tracks[1].id),
+		`after the video the top layer is ${resumed.mode} and the bed is ` +
+			`${resumed.bed?.paused ? "paused" : "playing"} on ${resumed.bed?.src}`,
+	)
+	add(
+		"the_bed_resumed_where_it_was_paused",
+		Math.abs((resumed.bed?.time ?? 0) - paused_at) <= 6,
+		`the bed paused at ${paused_at?.toFixed(1)} s and resumed at ${resumed.bed?.time?.toFixed(1)} s`,
+	)
+	await wait_for(
+		page,
+		`!document.querySelector('.vidni .layer[data-vidni-mode="video"]') && ${OPACITY_OF("sound")} === 1`,
+		"the video's layer to go and the cover to land",
+		10000,
+	)
+	await shoot("video-returned", size)
+	evidence(`present-video-${size.name}`, {
+		mode: exclusive.mode,
+		src: exclusive.picture?.src,
+		bytes: clip_mime,
+		live: exclusive.live,
+		transport: exclusive.transport,
+		bed: exclusive.bed,
+		echo: { what: exclusive_strip?.what },
+		paused_at,
+		resumed: { mode: resumed.mode, bed: resumed.bed },
+	})
+	console.log(
+		`[pixels]   vidni present-video ${size.name}: ${exclusive.mode} over ${exclusive.live.length} ` +
+			`live layer(s), bed ${exclusive.bed?.paused ? "paused" : "playing"} → ` +
+			`${resumed.bed?.paused ? "paused" : "playing"} at ${resumed.bed?.time?.toFixed(1)} s`,
+	)
+
+	// ── a reel: rilti's queue of pictures and a track, by kind ────────
+	mark("reel")
+	// **A reel is a session whose items are pictures and notes as well as tracks**
+	// (§7.3). rilti's shelf and playlists are kurji's *audio* rows, so a list of
+	// pictures has no tab yet: the walk composes the queue the hand's bar reads
+	// (the same store `@stores/queue`) and then casts it with the panel's own
+	// **Play this** — the cue is still the hand's, sent from its own panel.
+	const reel = {
+		kind: "reel",
+		key: "reel:the-wall",
+		title: "The wall",
+		artist: album.artist,
+		tracks: [
+			{ id: records.picture, title: "Hall", kind: "raster" },
+			{ id: records.picture2, title: "Stairs", kind: "raster" },
+			{ id: album.tracks[0].id, title: album.tracks[0].title, kind: "audio" },
+		],
+	}
+	await queue_hand.eval(QUEUE(`queue.queue$.set(${JSON.stringify(reel)})`))
+	await play_this(queue_hand)
+	await foreground(page)
+	await wait_for(
+		page,
+		`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+			`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture)}) && i.naturalWidth > 0 })()`,
+		"the reel's first picture",
+		45000,
+	)
+	const reel_appeared = Date.now()
+	await sleep(400)
+	const reel_one = await page.eval(STAGE)
+	const reel_strip = await queue_hand.eval(CAST_STRIP)
+	add(
+		"a_reel_draws_its_first_item_by_kind",
+		reel_one.mode === "image" && (reel_one.image?.src ?? "").includes(records.picture),
+		`the reel's item 1 is drawn as ${reel_one.mode} (${reel_one.image?.src})`,
+	)
+	add(
+		"a_reel_of_pictures_has_no_bed",
+		reel_one.live.join(",") === "image" && reel_one.transport === "none",
+		`the live layers are [${reel_one.live.join(" | ")}], transport "${reel_one.transport}"`,
+	)
+	add(
+		"the_strip_says_where_the_reel_is",
+		reel_strip?.place === "1 of 3" && reel_strip?.title === "Hall",
+		`the strip says "${reel_strip?.place}" "${reel_strip?.title}"`,
+	)
+	// the shot is the picture, not the crossing into it (§5.6) — and the reel's
+	// own clock was already read, so waiting costs the 8 s nothing
+	await wait_for(page, `${OPACITY_OF("image")} === 1`, "the reel's first picture to land", 8000)
+	await shoot("reel-item", size)
+	// the reel moves on by itself, by kind (the 8 s hold, §7.3)
+	await wait_for(
+		page,
+		`(() => { const i = document.querySelector('.vidni .layer[data-vidni-layer="top"] .image'); ` +
+			`return !!i && i.currentSrc.includes(${JSON.stringify(records.picture2)}) && i.naturalWidth > 0 })()`,
+		"the reel's second picture, by itself",
+		16000,
+	)
+	const reel_advanced_ms = Date.now() - reel_appeared
+	const reel_two = await page.eval(STAGE)
+	add(
+		"a_reel_plays_through_by_kind",
+		(reel_two.image?.src ?? "").includes(records.picture2),
+		`the reel's item 2 is ${reel_two.image?.src}`,
+	)
+	add(
+		"the_reels_own_item_is_held_eight_seconds",
+		reel_advanced_ms >= 6500 && reel_advanced_ms <= 13000,
+		`the reel moved on after ${(reel_advanced_ms / 1000).toFixed(1)} s`,
+	)
+	// the reel is under way and the cover has faded in with it (§7.3)
+	await wait_for(
+		page,
+		`(() => { const l = [...document.querySelectorAll(".vidni .layer")].find((l) => l.dataset.vidniMode === "image"); ` +
+			`return !!l && Number(getComputedStyle(l).opacity) === 1 })()`,
+		"the reel's second picture to land",
+		8000,
+	)
+	await shoot("reel-next", size)
+	// **a hand's skip moves the presentation, not only the bed** (§7.3)
+	await queue_hand.eval(`document.querySelector("[data-cast-skip]")?.click()`)
+	await foreground(page)
+	try {
+		await wait_for(
+			page,
+			`(() => { const v = document.querySelector("[data-sound]"); ` +
+				`return !!v && !!v.currentSrc && v.currentSrc.includes(${JSON.stringify(album.tracks[0].id)}) && v.paused === false })()`,
+			"the reel's track, after a skip",
+			25000,
+		)
+	} catch (e) {
+		throw new Error(`${e.message}\n${await where(page, queue_hand)}`)
+	}
+	await wait_for(queue_hand, `(${CAST_STRIP})?.place === "3 of 3"`, "the strip to follow the reel's skip", 15000)
+	const reel_three = await page.eval(STAGE)
+	const reel_under_strip = await queue_hand.eval(CAST_STRIP)
+	add(
+		"a_skip_moves_the_reels_presentation",
+		reel_three.mode === "sound" && reel_three.image === null,
+		`after the skip the top layer is ${reel_three.mode} (the picture is ${reel_three.image ? "still up" : "gone"})`,
+	)
+	add(
+		"the_reels_track_plays_on_the_bed",
+		reel_three.bed?.paused === false && reel_three.transport === "full",
+		`the bed is ${reel_three.bed?.paused ? "paused" : "playing"} on ${reel_three.bed?.src}, ` +
+			`transport "${reel_three.transport}"`,
+	)
+	add(
+		"the_strip_followed_the_reel",
+		reel_under_strip?.place === "3 of 3",
+		`the strip says "${reel_under_strip?.place}"`,
+	)
+	await shoot("reel-track", size)
+	evidence(`reel-${size.name}`, {
+		reel: { kind: reel.kind, key: reel.key, items: reel.tracks.map((t) => `${t.kind}:${t.title}`) },
+		one: { mode: reel_one.mode, src: reel_one.image?.src, live: reel_one.live, transport: reel_one.transport },
+		two: { src: reel_two.image?.src, advanced_ms: reel_advanced_ms },
+		three: { mode: reel_three.mode, bed: reel_three.bed, transport: reel_three.transport },
+		echo: { place: reel_strip?.place, after: reel_under_strip?.place },
+	})
+	console.log(
+		`[pixels]   vidni reel ${size.name}: [${reel.tracks.map((t) => t.kind).join(" → ")}] ` +
+			`drew ${reel_one.mode} → ${reel_two.mode ?? "image"} (${(reel_advanced_ms / 1000).toFixed(1)} s) ` +
+			`→ ${reel_three.mode} on a skip ("${reel_under_strip?.place}")`,
+	)
+
 	// leave the screen forward for the next size's boot: a hand its walk brought
 	// to the front would leave the next size's page a background tab, whose
 	// `requestAnimationFrame` never runs
@@ -1990,7 +2836,10 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	const sound = await page.eval(`(() => {
 		const top = document.querySelector('.vidni .layer[data-vidni-layer="top"]')
 		const cover = top?.querySelector(".cover")
-		const transport = top?.querySelector(".transport")
+		// **the transport is the stage's since slice C** (§7.3): one strip whose
+		// shape follows the channels — the cover's full controls, the bed's
+		// hairline under a note, or the video's own
+		const transport = document.querySelector(".vidni .transport")
 		const buttons = [...(transport?.querySelectorAll("button") ?? [])]
 		const vp = { w: innerWidth, h: innerHeight }
 		const box = (el) => {
@@ -2006,7 +2855,6 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 			behind:
 				!!cover &&
 				!!transport &&
-				[...top.children].indexOf(cover) < [...top.children].indexOf(transport) &&
 				!!at &&
 				!!at.closest(".transport"),
 			viewport: vp,
@@ -2184,22 +3032,32 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 	await wait_for(page, `(${TOP_OPACITY}) === 1`, "the video's layer drawn at opacity 1")
 	await sleep(600)
 	const video = await page.eval(`(() => {
+		// **one element per channel** (§7.3): the presented video and the bed's own
 		const vids = [...document.querySelectorAll("video")]
-		const v = vids[0]
+		const v = document.querySelector(".vidni .layer .picture video")
+		const bed = document.querySelector("[data-sound]")
 		const r = v?.getBoundingClientRect()
 		return {
 			count: vids.length,
+			presented: document.querySelectorAll(".vidni .layer .picture video").length,
 			src: v?.currentSrc ?? "",
 			mode: document.querySelector('.vidni .layer[data-vidni-layer="top"]')?.dataset.vidniMode ?? "",
+			bed: bed ? { src: bed.currentSrc, paused: bed.paused } : null,
 			box: r && { w: r.width, h: r.height },
 			viewport: { w: innerWidth, h: innerHeight },
-			controls: document.querySelectorAll('.vidni .layer[data-vidni-layer="top"] .transport button').length,
+			controls: document.querySelectorAll(".vidni .transport button").length,
+			transport: document.querySelector(".vidni .transport")?.getAttribute("data-vidni-transport") ?? "",
+			live: [...document.querySelectorAll('.vidni .layer:not([data-vidni-layer="leaving"])')].map((l) => l.dataset.vidniMode),
 		}
 	})()`)
 	const video_hit = (page.responses ?? []).find((r) => r.url === video.src)
 	const video_mime = video_hit?.contentType || video_hit?.mimeType || ""
 	add("a_video_is_shown", video.mode === "video", `the top layer is ${video.mode || "not there"}`)
-	add("the_one_element", video.count === 1, `${video.count} <video> elements on the page`)
+	add(
+		"one_element_per_channel",
+		video.count === 2 && video.presented === 1,
+		`${video.count} <video> elements, ${video.presented} of them presented`,
+	)
 	add("the_video_came_back_a_video", /video\//.test(video_mime), `the element's response is '${video_mime || "no response"}'`)
 	add(
 		"the_video_is_full_bleed",
@@ -2209,10 +3067,25 @@ async function walk_web(flow, page, size, shoot, ctx = {}) {
 		video.box ? `${video.box.w.toFixed(0)}x${video.box.h.toFixed(0)} in ${video.viewport.w}x${video.viewport.h}` : "no box",
 	)
 	add("the_video_has_the_three_controls", video.controls === 3, `${video.controls} controls`)
-	evidence(`video-${size.name}`, { src: video.src, bytes: video_mime, box: video.box })
+	// **the bed is paused under it** (§7.3, the grown checkpoint)
+	add(
+		"the_bed_is_paused_under_the_video",
+		video.bed?.paused === true && video.transport === "video" && video.live.join(",") === "video",
+		`the bed's element is ${video.bed?.paused ? "paused" : "playing"} (transport "${video.transport}", ` +
+			`live [${video.live.join(" | ")}])`,
+	)
+	evidence(`video-${size.name}`, {
+		src: video.src,
+		bytes: video_mime,
+		box: video.box,
+		elements: { videos: video.count, presented: video.presented },
+		bed_under: video.bed,
+		transport: video.transport,
+	})
 	console.log(
-		`[pixels]   vidni-web video ${size.name}: ${video.count} element, ${video_mime || "no response"}, ` +
-			`${video.box?.w.toFixed(0)}x${video.box?.h.toFixed(0)}`,
+		`[pixels]   vidni-web video ${size.name}: ${video.count} elements (${video.presented} presented), ` +
+			`${video_mime || "no response"}, ${video.box?.w.toFixed(0)}x${video.box?.h.toFixed(0)}, ` +
+			`bed ${video.bed?.paused ? "paused" : "playing"}`,
 	)
 	await shoot("video", size)
 

@@ -35,7 +35,7 @@ const echo = (when = at, position = 161, playing = true) =>
 	stage_row({ at: when, position, duration: 252, playing })
 
 test("a cue row is the built fields, and the verb is the only closed word", () => {
-	assert.deepEqual(VERBS, ["load", "play", "pause", "skip", "stop", "seek", "name", "refused"])
+	assert.deepEqual(VERBS, ["load", "play", "pause", "skip", "stop", "seek", "present", "dismiss", "name", "refused"])
 	assert.deepEqual(row_of(JSON.stringify(play())), {
 		verb: "play",
 		record: "babab_dabab",
@@ -47,7 +47,7 @@ test("a cue row is the built fields, and the verb is the only closed word", () =
 	assert.equal(row_of(play()).verb, "play")
 	// a verb this build does not know is no cue at all — a screen that obeyed
 	// it would be taking orders in a stranger's vocabulary
-	for (const bad of ["cast", "PLAY", "here", "present", "pin", "release", "", undefined])
+	for (const bad of ["cast", "PLAY", "here", "pin", "release", "takeover", "", undefined])
 		assert.equal(row_of({ verb: bad, at, from: "phone" }), null, `'${bad}' is no verb`)
 	assert.equal(row_of("not json"), null)
 	assert.equal(row_of(null), null)
@@ -61,6 +61,14 @@ test("a cue row is the built fields, and the verb is the only closed word", () =
 	assert.deepEqual(load.session, session)
 	assert.equal(row_of(cast("seek", { from: "phone", at, position: 12.5 })).position, 12.5)
 	assert.equal(row_of(cast("name", { from: "phone", at, name: "Kitchen" })).name, "Kitchen")
+	// C's two verbs carry their target: the record a `present` shows, and the one
+	// a `dismiss` believes is up ("" for whatever is up)
+	assert.equal(
+		row_of(cast("present", { from: "phone", at, present: "babab_dabab", kind: "note" })).present,
+		"babab_dabab",
+	)
+	assert.equal(row_of(cast("dismiss", { from: "phone", at })).present, undefined)
+	assert.equal(row_of(cast("dismiss", { from: "phone", at, present: "babab_dabab" })).present, "babab_dabab")
 })
 
 test("a stage row parses into the drawer state, and its clock is the element's", () => {
@@ -83,7 +91,7 @@ test("a stage row parses into the drawer state, and its clock is the element's",
 		position: 161.4,
 		duration: 252,
 		playing: true,
-		present: "",
+		present: null,
 		error: "",
 	})
 	// a string is the socket's value, parsed the same way
@@ -270,8 +278,70 @@ test("a note is drawn from its fields, and unknown draws the id and a sentence",
 	assert.equal(unknown.mode, "unknown")
 	assert.equal(unknown.item.said, "The box can't tell what this record is.")
 	assert.ok(!unknown.item.cover, "no element, so nothing for a cover to be")
-	// a kind this stage has no drawer for is the same answer: words, no element
+	// **a picture is a drawer of its own since slice C** (§7.3): the picture rung
+	// the planner renders, never the 500px poster a tile wears
 	const picture = shown_of(request_of(play("phone", at, "raster")), { kind: "raster" })
-	assert.equal(picture.mode, "unknown")
-	assert.match(picture.item.said, /raster/)
+	assert.equal(picture.mode, "image")
+	assert.equal(picture.item.key, "image:babab_dabab")
+	assert.match(picture.item.cover, /max=2000_2/, "the full-bleed rung, not the tile's")
+	// a kind this stage has no drawer for is the same answer as an unknown:
+	// words, no element
+	const page = shown_of(request_of(play("phone", at, "document")), { kind: "document" })
+	assert.equal(page.mode, "unknown")
+	assert.match(page.item.said, /document/)
+})
+
+/** **The presentation is a field of the echo, never a second session**
+ * (`docs/vidni.md` §7.3): it rides the stage row as `{record, kind, at, until?}`
+ * and leaves the bed's own `session`/`index`/clock alone, in and out. */
+test("a presentation rides the echo and is not a session change", () => {
+	const up = {
+		at,
+		position: 161,
+		duration: 252,
+		playing: true,
+		session: "album:k",
+		index: 1,
+		present: { record: "babab_daccc", kind: "note", at },
+	}
+	const row = stage_of(up)
+	assert.deepEqual(row.present, { record: "babab_daccc", kind: "note", at, until: 0 })
+	assert.equal(row.session, "album:k")
+	assert.equal(row.index, 1)
+	assert.equal(row.position, 161)
+	assert.equal(row.playing, true)
+
+	// **the 8 s hold is on the wire** (§7.3): an image says when it ends by itself
+	const held = stage_of({ ...up, present: { record: "babab_daccc", kind: "raster", at, until: at + 8000 } })
+	assert.equal(held.present.until - held.present.at, 8000)
+
+	// a stage row with nothing over it says so, and a torn one is nothing at all
+	assert.equal(stage_of({ ...up, present: null }).present, null)
+	assert.equal(stage_of({ ...up, present: { kind: "note", at } }).present, null, "a presentation names a record")
+
+	// …and the screen writes it back exactly as it read it
+	const written = stage_row({
+		at,
+		position: 161,
+		duration: 252,
+		playing: true,
+		session: "album:k",
+		index: 1,
+		present: { record: "babab_daccc", kind: "note", at, until: 0 },
+	})
+	assert.deepEqual(written.present, { record: "babab_daccc", kind: "note", at })
+})
+
+/** **C's two verbs ask for the right act** (§7.3): a `present` names the record
+ * it shows and a `dismiss` names nothing; a `present` with no target is no cue
+ * at all, which is what the closed verb list is for. */
+test("present and dismiss ask for a presentation, and nothing else", () => {
+	const show = request_of(cast("present", { from: "phone", at, present: "babab_daccc", kind: "note" }))
+	assert.deepEqual(show, { action: "present", record: "babab_daccc", kind: "note" })
+	assert.deepEqual(request_of(cast("present", { from: "phone", at })), { action: "none" })
+	assert.deepEqual(request_of(cast("dismiss", { from: "phone", at })), { action: "dismiss", record: "" })
+	assert.deepEqual(request_of(cast("dismiss", { from: "phone", at, present: "babab_daccc" })), {
+		action: "dismiss",
+		record: "babab_daccc",
+	})
 })

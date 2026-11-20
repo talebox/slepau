@@ -163,8 +163,7 @@ test("one seek past ~1.5 s, none below it, and never in a storm", () => {
 	assert.ok(DRIFT_MIN_MS >= 2_000, "the storm floor is at least a beat")
 })
 
-test("an agreeing echo re-anchors the hand; a drifting one is left to correct", () => {
-	const want = expect_of({ session: "album:k", index: 1, position: 10, at: 1_000, playing: true })
+test("an agreeing echo re-anchors the hand; a drifting one is left to correct", () => {	const want = expect_of({ session: "album:k", index: 1, position: 10, at: 1_000, playing: true })
 	const agreed = accept(want, stage({ at: 3_000, position: 12 }))
 	assert.equal(agreed.position, 12)
 	assert.equal(agreed.at, 3_000)
@@ -177,4 +176,30 @@ test("an agreeing echo re-anchors the hand; a drifting one is left to correct", 
 	const moved = accept(want, stage({ at: 3_000, position: 1, index: 2 }))
 	assert.equal(moved.index, 2)
 	assert.equal(moved.position, 1)
+})
+
+/** **A reel's items carry their kind** (`docs/vidni.md` §7.3, slice C): a
+ *  playlist may be pictures and notes as well as tracks, and the screen draws
+ *  each by what the item says it is — from the same queue shape an album uses,
+ *  so nothing about the hand's side is a second wire. */
+test("a reel's items carry their kind, and an album's are tracks", () => {
+	const reel = {
+		kind: "reel",
+		key: "reel:the-wall",
+		title: "The wall",
+		artist: "Mira Vane",
+		tracks: [
+			{ id: "babab_dapic", title: "Hall", kind: "raster" },
+			{ id: "babab_dabad", title: "Slack Tide", kind: "audio" },
+		],
+	}
+	const wire = session_of(reel)
+	assert.equal(wire.kind, "reel")
+	assert.deepEqual(wire.items.map((i) => i.kind), ["raster", "audio"])
+	assert.equal(wire.items[0].title, "Hall")
+	// a track a hand left unsaid carries **no** kind key at all: the screen
+	// fetches the record's own answer instead of trusting a guess (§4)
+	assert.equal("kind" in session_of(album).items[0], false)
+	// …and back to the queue shape, so "also play here" is the same list
+	assert.deepEqual(queue_of(wire).tracks.map((t) => t.kind), ["raster", "audio"])
 })

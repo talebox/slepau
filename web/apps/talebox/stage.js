@@ -1,0 +1,143 @@
+/**
+ * **The stage has two channels** (`docs/vidni.md` §7.3, §7.7 C) — the rules
+ * that make a screen draw a note *over* the music it is playing, hold a picture
+ * for eight seconds, and hand the room to a video. Pure, so every one of them
+ * is a cell with no browser and no box in the room (`stage.test.js`); the
+ * store is `@stores/screens`, the pixels are `Vidni.svelte`.
+ *
+ * The owner's words, and what they became:
+ *
+ * > a screen should probably keep playing music while the user navigates to a
+ * > chunk … and the screen should show the note WHILE playing that music,
+ * > though this probably wouldn't be true for a video/movie
+ *
+ * so a **bed** (music, audio — the session's channel) and a **presentation**
+ * (a note, an image, a video) are two things on one screen:
+ *
+ * - **the record's own kind decides the channel** ([`channel_of`]): audio is
+ *   the bed, everything a screen can draw is a presentation. No verb of its
+ *   own — `play` and `present` differ in *what they are allowed to replace*,
+ *   never in which channel a note lands on.
+ * - **a note or an image keeps the bed playing** ([`bed_under`]): the music
+ *   does not stop because somebody said something, and the image's own end
+ *   ([`hold_of`], 8 s) is not a session change — the bed's clock never moved.
+ * - **a video is exclusive**: it pauses the bed and hides the cover (no cover
+ *   behind it), and it owns the screen until it ends or a hand stops it.
+ * - **a bed action never dismisses a note** ([`clears_presentation`]): skip
+ *   advances the bed and the note stays. Two things do clear it — a `dismiss`
+ *   (the hand taking it down) and a **new bed** (`load`, or a `play` of a song:
+ *   asking for a song is asking for the song), which is the owner's answer of
+ *   2026-11-21.
+ * - **the transport under a note is a hairline** ([`drawn`]): the bed's own
+ *   controls, thin and quiet at the bottom of the room, still tappable.
+ */
+
+/** **How long an image is held**, ms (§7.3) — then the presentation ends by
+ *  itself and the cover returns. The one clock a photo frame and a cast's
+ *  picture share (a *pinned* reel may loop, §7.5 — D). */
+export const HOLD_MS = 8_000
+
+/** The kinds that are a **bed** (`docs/vidni.md` §7.3's table): music, and only
+ *  music. `media.js::kind_of`'s words on the right of the colon are the record's
+ *  own probe's answer, never the cue's hint (§4). */
+export const BED_KINDS = ["audio"]
+
+/** The picture kinds — `kind_of`'s three, and the one the 8 s hold is for. */
+export const IMAGE_KINDS = ["raster", "raw", "vector"]
+
+/** The kinds this stage draws a presentation for — the whole `kind_of` table
+ *  plus `note`, which is chunk's own word for a record that is not media
+ *  (`cue.js::NOTE`). Anything absent here is a presentation too (§4: an
+ *  `unknown` draws the id and one sentence, and no element). */
+export const PRESENT_KINDS = ["note", "raster", "raw", "vector", "video", "document", "unknown"]
+
+/**
+ * **Which channel a record's kind is drawn on** (§7.3): `"bed"` for music,
+ * `"present"` for everything else — a note, an image, a video, and a record the
+ * screen cannot read (which is a sentence, not a sound).
+ */
+export const channel_of = (kind) => (BED_KINDS.includes(String(kind)) ? "bed" : "present")
+
+/**
+ * **A presentation that owns the whole screen** (§7.3): a video pauses the bed
+ * and is drawn with no cover behind it. A bed item arriving while one plays
+ * changes the bed and never the screen.
+ */
+export const exclusive_of = (kind) => String(kind) === "video"
+
+/**
+ * **What a presentation does to the bed** — `"paused"` for a video,
+ * `"plays"` for a note, an image or a sentence. The owner's line, as a
+ * function: the music keeps playing *though this probably wouldn't be true for
+ * a video/movie*.
+ */
+export const bed_under = (kind) => (exclusive_of(kind) ? "paused" : "plays")
+
+/**
+ * **When a presentation ends by itself** — `{at, until}` in ms, or `null` when
+ * only a hand (or the video's own end) takes it down. An image is held
+ * [`HOLD_MS`]; inside a **reel**, a note is held the same way, because a reel
+ * that waits for a hand is a stopped reel (§7.3: a reel plays through by kind).
+ */
+export function hold_of(kind, at = Date.now(), { reel = false } = {}) {
+	const k = String(kind)
+	// an image is always held; **a note is not** — outside a reel a note stays
+	// until a hand takes it down, which is the owner's rule above
+	if (!IMAGE_KINDS.includes(k) && !(reel && k === "note")) return null
+	const from = Number(at) || Date.now()
+	return { at: from, until: from + HOLD_MS }
+}
+
+/** Has a presentation's own end arrived? (`until` absent is "a hand's to end") */
+export const expired = (present, now = Date.now()) =>
+	!!present && Number(present.until) > 0 && Number(now) >= Number(present.until)
+
+/**
+ * **Which acts clear a presentation** (§7.3's owner rule, and no fourth rule):
+ *
+ * - `dismiss` — the hand taking it down;
+ * - a **new bed**: a `load` (a session) or a `play` whose record is a bed
+ *   record. Asking for a song is asking for the song;
+ * - `stop` — nothing is left on a screen nobody asked for (§7.6).
+ *
+ * **Never a bed action**: `skip` advances the bed and the note stays, and
+ * `pause`/`seek`/`name` do not even change what is on. A `play`/`present` of a
+ * presentation is the presentation itself, not a clearance.
+ */
+export function clears_presentation(verb, channel = "") {
+	const v = String(verb)
+	if (v === "dismiss" || v === "stop") return true
+	if (v === "load") return true
+	return v === "play" && String(channel) === "bed"
+}
+
+/**
+ * **What the stage actually draws**, given the two channels: whether the cover
+ * is behind a presentation at all (§7.3's "no cover behind it" for a video) and
+ * which transport the room wears — `"video"` (the video's own), `"hairline"`
+ * (the bed's, under a note or an image), `"full"` (the cover's) or `"none"`.
+ */
+export function drawn({ bed = null, present = null } = {}) {
+	const has_bed = !!bed?.item
+	const has_present = !!present?.item
+	const video = has_present && present.mode === "video"
+	return {
+		cover: has_bed && !video,
+		note: has_bed && has_present && present.mode !== "video",
+		present: has_present,
+		transport: video ? "video" : has_bed ? (has_present ? "hairline" : "full") : "none",
+	}
+}
+
+/**
+ * **The stage echo's `present`** (`docs/vidni.md` §2, §7.3) — what the screen
+ * says is up: `{record, kind, at, until?}`. The bed's own `session`/`index` are
+ * not here: a presentation is not a session change, which is why this is a
+ * field of its own and not a second session.
+ */
+export function present_row(present) {
+	if (!present?.record) return null
+	const row = { record: String(present.record), kind: String(present.kind ?? ""), at: Number(present.at) || 0 }
+	if (Number(present.until) > 0) row.until = Number(present.until)
+	return row
+}

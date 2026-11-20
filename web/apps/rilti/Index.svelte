@@ -26,6 +26,14 @@
 	 * plays one through slice 1's queue. Reorder is ↑/↓, deliberately not
 	 * drag and drop.
 	 *
+	 * **Three tabs, three shapes** — the house's own grammar, read off
+	 * `apps/kurji` and `apps/chunk`: the Play tab is a *rail* (one row per
+	 * offer, its sleeve, and the ranker's sentence under it), the Albums tab is
+	 * a *shelf* (a sleeve you can see the record in, its name under it), and
+	 * the Playlists tab is a *list of rows* (a list's name, then its tracks,
+	 * each moveable in place). One strip at the bottom is the room's only
+	 * player, at both sizes.
+	 *
 	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen,
 	 * download, search, tag editing, a liked button, a second player, and
 	 * playlists on more than one screen.
@@ -247,14 +255,26 @@
 	$: if (queue && finished($sound)) step(1);
 
 	$: current = queue ? track_of(queue) : undefined;
+	/** Where the queue stands: the strip's hairline, and its `3 / 9`. */
+	$: at = queue ? queue.index + 1 : 0;
+	$: total = queue ? queue.album.tracks.length : 0;
+	$: place = total ? (at / total) * 100 : 0;
 
 	$: title = tab === "play" ? "Play" : tab === "albums" ? "Albums" : "Playlists";
+
+	/** **One quiet line a tab, never the spec.** The longer truth lives where
+	 *  a person goes looking for it — a `title` on the thing it is about (the
+	 *  shelf, the lists) — because the sentence above the albums used to read
+	 *  like a manual: *grouped by the tags kurji read…*. */
 	$: blurb =
 		tab === "play"
-			? "What's next is the box's arithmetic over what you've heard — tap one and it plays through."
+			? "Next, from what you've been listening to."
 			: tab === "albums"
-				? "Grouped by the tags kurji read: an album is its artist and album tag, and its tracks are in filename order — kurji reads no track number."
-				: "The family's lists, in the order each hand left them. ↑↓ reorder, ✕ removes, and a tap on the name plays the list.";
+				? "The library by album — a tap plays one through."
+				: "The family's lists, newest first.";
+	const shelf_note =
+		"An album is the artist and album tag kurji read; its tracks are in filename order — kurji reads no track number.";
+	const lists_note = "A tap on the name plays the list; the arrows reorder it.";
 
 	/** A cover is kurji's to draw — the album's first track with a picture —
 	 *  at the gallery's poster rung, the key the policy pre-warms. */
@@ -262,344 +282,743 @@
 
 	/** `3 tracks`, `1 track` — the one plural on the screen. */
 	const count_said = (n) => `${n} track${n === 1 ? "" : "s"}`;
+
+	/**
+	 * **The marks are drawn, never typed.** The strip's transport was
+	 * `⏮ ⏸ ▶ ⏭ ✕`, which this machine draws as orange emoji blocks, and the
+	 * `＋` (U+FF0B) beside "playlist" drew as nothing at all — a glyph belongs
+	 * to the reader's font, not to us (kurji's ✎ learned it first,
+	 * `apps/kurji/Tabs.svelte`). So every mark here is drawn in `currentColor`
+	 * and takes its ink, and its box, from the button that holds it.
+	 *
+	 * The transport's paths fill their 16×16 box rather than sitting in the
+	 * middle of it as the bootstrap grid's do: at the strip's size a glyph that
+	 * uses half the square reads as a speck in a circle, which is the whole
+	 * reason the first pass of this strip looked like four dots.
+	 */
+	const PLAY =
+		"M4.3 3.02c0-.79.86-1.28 1.54-.88l8.32 5.03a1.03 1.03 0 0 1 0 1.76l-8.32 5.03c-.68.4-1.54-.09-1.54-.88V3.02z";
+	const PAUSE = "M4.4 3.2h2.7v9.6H4.4zm4.5 0h2.7v9.6H8.9z";
+	const BACK = "M3.2 3.3h2.2v9.4H3.2V3.3zM10.4 3.2 5.7 8l4.7 4.8z";
+	const FORWARD = "M12.8 3.3h-2.2v9.4h2.2V3.3zM5.6 3.2 10.3 8l-4.7 4.8z";
+	const STOP = "M4.1 4.6c0-.28.22-.5.5-.5h6.8c.28 0 .5.22.5.5v6.8c0 .28-.22.5-.5.5H4.6a.5.5 0 0 1-.5-.5V4.6z";
+	const PLUS =
+		"M8 2a.5.5 0 0 1 .5.5v5h5a.5.5 0 0 1 0 1h-5v5a.5.5 0 0 1-1 0v-5h-5a.5.5 0 0 1 0-1h5v-5A.5.5 0 0 1 8 2z";
+	const UP =
+		"M7.646 2.646a.5.5 0 0 1 .708 0l5 5a.5.5 0 0 1-.708.708L8.5 4.207V13.5a.5.5 0 0 1-1 0V4.207L3.354 8.354a.5.5 0 1 1-.708-.708l5-5z";
+	const DOWN =
+		"M8.5 2.5a.5.5 0 0 0-1 0v9.293L3.354 7.646a.5.5 0 1 0-.708.708l5 5a.5.5 0 0 0 .708 0l5-5a.5.5 0 0 0-.708-.708L8.5 11.793V2.5z";
+	const CROSS =
+		"M1.293 1.293a1 1 0 0 1 1.414 0L8 5.586l5.293-5.293a1 1 0 0 1 1.414 1.414L9.414 8l5.293 5.293a1 1 0 0 1-1.414 1.414L8 9.414l-5.293 5.293a1 1 0 0 1-1.414-1.414L6.586 8 1.293 2.707a1 1 0 0 1 0-1.414z";
+	/** The blank's mark: a record — the groove, the hole, in a hairline of ink
+	 *  rather than a disc. An album with no picture is still an album, so it gets
+	 *  a sleeve that was chosen to be plain, not a broken image box. */
+	const DISC_OUT = "M8 1.6a6.4 6.4 0 1 0 0 12.8A6.4 6.4 0 0 0 8 1.6zm0 1.1a5.3 5.3 0 1 1 0 10.6A5.3 5.3 0 0 1 8 2.7z";
+	const DISC_HOLE = "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z";
+	/** …and the mark on the sleeve that is on: three bars, the level meter. */
+	const HEARD = "M2.4 7.2h2.2v6.4H2.4V7.2zm5-5h2.2v11.4H7.4V2.2zm5 6.6h2.2v4.8h-2.2V8.8z";
 </script>
 
 <Notifications />
 <Gate assert={user_assert_logged_in}>
+	<!-- `#island` clips and does not scroll (`apps/talebox/shell.scss`), so this
+	     is the island's own scroller — and the strip below the column is the one
+	     thing that does not scroll with it. -->
 	<main class="rilti">
-		<header>
-			<h1>{title}</h1>
-			<p>{blurb}</p>
-		</header>
+		<div class="scroll">
+			<!-- The notch discipline, paid once for everything below:
+			     `.serration-pad` pays the top edge, and `--notch-inset` says how
+			     far this centred column already stands from the viewport's left
+			     edge — so the `.notch-clear` heading owes the corner only the
+			     remainder and no screen hard-codes a number (`apps/auth`'s
+			     `Index.svelte` and `.doc` do exactly this). -->
+			<div class="page serration-pad">
+				<!-- The heading block is the one line that hits the corner, so it starts
+				     past it — the h1 *and* the quiet line under it, which ran through the
+				     gear's teeth when only the h1 wore the class. A block, not a line: the
+				     paragraph's first line is in the same band (`apps/tavla/Sidebar`,
+				     `.sidebar-top`). -->
+				<header class="notch-clear">
+					<h1>{title}</h1>
+					<p>{blurb}</p>
+				</header>
 
-		<nav class="tabs" aria-label="Rilti">
-			<button class="lens" class:active={tab === "play"} on:click={() => (tab = "play")}>
-				Play
-			</button>
-			<button class="lens" class:active={tab === "albums"} on:click={() => (tab = "albums")}>
-				Albums
-			</button>
-			<button
-				class="lens"
-				class:active={tab === "playlists"}
-				on:click={() => (tab = "playlists")}
-			>
-				Playlists
-			</button>
-		</nav>
+				<!-- The house's tab grammar (`apps/kurji/Tabs.svelte`): a segment of
+				     one bottom rule, never a box; the active one is bright, bold and
+				     underlined. -->
+				<nav class="tabs" aria-label="Rilti">
+					<button class="lens" class:active={tab === "play"} on:click={() => (tab = "play")}>
+						Play
+					</button>
+					<button
+						class="lens"
+						class:active={tab === "albums"}
+						on:click={() => (tab = "albums")}
+					>
+						Albums
+					</button>
+					<button
+						class="lens"
+						class:active={tab === "playlists"}
+						on:click={() => (tab = "playlists")}
+					>
+						Playlists
+					</button>
+				</nav>
 
-		{#if refused}
-			<p class="said bad">
-				{refused}
-				<button on:click={load}>Try again</button>
-			</p>
-		{:else if loading}
-			<p class="said">Reading the library…</p>
-		{:else if tab === "play"}
-			{#if picks.length}
-				<ul class="shelf">
-					{#each picks as pick (pick.key)}
-						<li class:on={queue?.album.key === pick.key}>
-							<button class="open" on:click={() => open(pick)}>
-								<span class="cover">
-									{#if pick.cover}
-										<img src={cover_src(pick.cover)} alt="" loading="lazy" />
-									{:else}
-										<span class="blank" aria-hidden="true">♪</span>
-									{/if}
-								</span>
-								<span class="name">{pick.title}</span>
-								<span class="by">{pick.artist || "Unknown artist"}</span>
-								<span class="why">{pick.why}</span>
-							</button>
-						</li>
-					{/each}
-				</ul>
-			{:else}
-				<p class="said">Nothing to suggest yet — the shelf has no albums to offer.</p>
-			{/if}
-		{:else if tab === "albums"}
-			{#if !albums.length}
-				<p class="said">No albums yet — the library has no tagged music.</p>
-			{:else}
-				{#if !complete}
-					<p class="said">
-						This isn't the whole library{said ? `: ${said}` : "."}
+				{#if refused}
+					<p class="said bad">
+						{refused}
+						<button class="try" on:click={load}>Try again</button>
 					</p>
-				{/if}
-				<ul class="shelf">
-					{#each albums as album (album.key)}
-						<li class:on={queue?.album.key === album.key}>
-							<button class="open" on:click={() => open(album)}>
-								<span class="cover">
-									{#if album.cover}
-										<img src={cover_src(album.cover)} alt="" loading="lazy" />
-									{:else}
-										<span class="blank" aria-hidden="true">♪</span>
-									{/if}
-								</span>
-								<span class="name">{album.title}</span>
-								<span class="by">{album.artist || "Unknown artist"}</span>
-								<span class="count">
-									{count_said(album.tracks.length)}
-								</span>
-							</button>
-							<button
-								class="keep"
-								on:click={() => keep(album)}
-								title="Make a playlist from this album">＋ playlist</button
-							>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-		{:else}
-			{#if lists_said}
-				<p class="said bad">{lists_said}</p>
-			{/if}
-			{#if !lists.length}
-				<p class="said">No playlists yet — make one from an album.</p>
-			{:else}
-				<ul class="lists">
-					{#each lists as list (list.id)}
-						<li class:on={queue?.album.key === `playlist:${list.id}`}>
-							<div class="head">
-								<button class="open" on:click={() => open_list(list)}>
-									<span class="name">{list.name}</span>
-									<span class="by">
-										{list.author || "Unknown"} · {count_said(list.tracks.length)}
-									</span>
-								</button>
-								<button
-									class="drop"
-									on:click={() => forget(list)}
-									aria-label="Delete {list.name}">✕</button
-								>
-							</div>
-							<ol class="tracks">
-								{#each resolved(list, rows) as track, i (`${track.id}:${i}`)}
-									<li class:missing={track.missing}>
-										<span class="no">{i + 1}</span>
-										<span class="what">
-											<span class="title">{track.title}</span>
-											<span class="album">
-												{track.missing ? "no longer in the library" : track.album}
+				{:else if loading}
+					<p class="said">Reading the library…</p>
+				{:else if tab === "play"}
+					{#if picks.length}
+						<ul class="shelf rail">
+							{#each picks as pick (pick.key)}
+								<li class:on={queue?.album.key === pick.key}>
+									<button
+										class="open"
+										on:click={() => open(pick)}
+										title={`Play “${pick.title}”`}
+									>
+										<span class="cover">
+											{#if pick.cover}
+												<img src={cover_src(pick.cover)} alt="" loading="lazy" />
+											{:else}
+												<span class="blank" aria-hidden="true">
+													<svg viewBox="0 0 16 16" fill="currentColor"
+														><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg
+													>
+												</span>
+											{/if}
+											{#if queue?.album.key === pick.key}
+												<span class="mark" aria-hidden="true">
+													<svg viewBox="0 0 16 16" fill="currentColor"
+														><path d={HEARD} /></svg
+													>
+												</span>
+											{/if}
+										</span>
+										<span class="name">{pick.title}</span>
+										<span class="by">{pick.artist || "Unknown artist"}</span>
+										<span class="why">{pick.why}</span>
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="said">Nothing to suggest yet — the shelf has no albums to offer.</p>
+					{/if}
+				{:else if tab === "albums"}
+					{#if !albums.length}
+						<p class="said">No albums yet — the library has no tagged music.</p>
+					{:else}
+						{#if !complete}
+							<p class="said">
+								This isn't the whole library{said ? `: ${said}` : "."}
+							</p>
+						{/if}
+						<ul class="shelf" title={shelf_note}>
+							{#each albums as album (album.key)}
+								<li class:on={queue?.album.key === album.key}>
+									<button
+										class="open"
+										on:click={() => open(album)}
+										title={`Play “${album.title}”`}
+									>
+										<span class="cover">
+											{#if album.cover}
+												<img src={cover_src(album.cover)} alt="" loading="lazy" />
+											{:else}
+												<span class="blank" aria-hidden="true">
+													<svg viewBox="0 0 16 16" fill="currentColor"
+														><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg
+													>
+												</span>
+											{/if}
+											{#if queue?.album.key === album.key}
+												<span class="mark" aria-hidden="true">
+													<svg viewBox="0 0 16 16" fill="currentColor"
+														><path d={HEARD} /></svg
+													>
+												</span>
+											{/if}
+										</span>
+										<span class="name">{album.title}</span>
+										<span class="by">{album.artist || "Unknown artist"}</span>
+									</button>
+									<div class="foot">
+										<span class="count">
+											{count_said(album.tracks.length)}
+										</span>
+										<button
+											class="keep"
+											on:click={() => keep(album)}
+											title={`Make a playlist from “${album.title}”`}
+										>
+											<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+												><path d={PLUS} /></svg
+											>
+											<span>playlist</span>
+										</button>
+									</div>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				{:else}
+					{#if lists_said}
+						<p class="said bad">{lists_said}</p>
+					{/if}
+					{#if !lists.length}
+						<p class="said">No playlists yet — make one from an album.</p>
+					{:else}
+						<ul class="lists" title={lists_note}>
+							{#each lists as list (list.id)}
+								<li class:on={queue?.album.key === `playlist:${list.id}`}>
+									<div class="head">
+										<button
+											class="open"
+											on:click={() => open_list(list)}
+											title={`Play “${list.name}”`}
+										>
+											<span class="name">{list.name}</span>
+											<span class="by">
+												{list.author || "Unknown"} · {count_said(list.tracks.length)}
 											</span>
-										</span>
-										<span class="moves">
-											<button
-												on:click={() => move(list, i, -1)}
-												disabled={i === 0}
-												aria-label="Move up">↑</button
+										</button>
+										<button
+											class="drop"
+											on:click={() => forget(list)}
+											aria-label="Delete {list.name}"
+											title="Delete this list"
+										>
+											<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+												><path d={CROSS} /></svg
 											>
-											<button
-												on:click={() => move(list, i, 1)}
-												disabled={i === list.tracks.length - 1}
-												aria-label="Move down">↓</button
-											>
-											<button
-												on:click={() => drop(list, i)}
-												aria-label="Remove from the list">✕</button
-											>
-										</span>
-									</li>
-								{/each}
-							</ol>
-						</li>
-					{/each}
-				</ul>
-			{/if}
+										</button>
+									</div>
+									<ol class="tracks">
+										{#each resolved(list, rows) as track, i (`${track.id}:${i}`)}
+											<li class:missing={track.missing}>
+												<span class="no">{i + 1}</span>
+												<span class="what">
+													<span class="title">{track.title}</span>
+													<span class="album">
+														{track.missing ? "no longer in the library" : track.album}
+													</span>
+												</span>
+												<span class="moves">
+													<button
+														on:click={() => move(list, i, -1)}
+														disabled={i === 0}
+														aria-label="Move up"
+														title="Move up"
+													>
+														<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+															><path d={UP} /></svg
+														>
+													</button>
+													<button
+														on:click={() => move(list, i, 1)}
+														disabled={i === list.tracks.length - 1}
+														aria-label="Move down"
+														title="Move down"
+													>
+														<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+															><path d={DOWN} /></svg
+														>
+													</button>
+													<button
+														on:click={() => drop(list, i)}
+														aria-label="Remove from the list"
+														title="Remove from the list"
+													>
+														<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+															><path d={CROSS} /></svg
+														>
+													</button>
+												</span>
+											</li>
+										{/each}
+									</ol>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				{/if}
+			</div>
+		</div>
+
+		{#if current}
+			<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
+			     asserts the queue against the shell's one sound store, and a picture of a
+			     bar cannot say which track it is on or that `$sound.playing` is true. -->
+			<div
+				class="now"
+				data-playing={$sound.playing}
+				data-track={current.id}
+				data-index={queue.index + 1}
+				data-tracks={queue.album.tracks.length}
+				data-album={queue.album.key}
+			>
+				<!-- The strip's own top edge is the queue's place: a hairline that fills
+				     from the left as the album plays through, so where you are is the
+				     bar's edge and not a number to read. -->
+				<span class="progress" aria-hidden="true"><i style:width={`${place}%`} /></span>
+				<div class="strip">
+					<span class="cover">
+						{#if queue.album.cover}
+							<img src={cover_src(queue.album.cover)} alt="" />
+						{:else}
+							<span class="blank" aria-hidden="true">
+								<svg viewBox="0 0 16 16" fill="currentColor"><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg>
+							</span>
+						{/if}
+					</span>
+					<span class="what">
+						<strong>{current.title}</strong>
+						<span>
+							{queue.album.title}{queue.album.artist ? ` · ${queue.album.artist}` : ""}
+						</span>
+					</span>
+					<span class="at">{at} / {total}</span>
+					<span class="acts">
+						<button
+							on:click={() => step(-1)}
+							disabled={previous(queue) == null}
+							aria-label="Previous track"
+							title="Previous track"
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={BACK} /></svg
+							>
+						</button>
+						<button
+							class="main"
+							on:click={toggle}
+							aria-label={$sound.playing ? "Pause" : "Play"}
+							title={$sound.playing ? "Pause" : "Play"}
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={$sound.playing ? PAUSE : PLAY} /></svg
+							>
+						</button>
+						<button
+							on:click={() => step(1)}
+							disabled={next(queue) == null}
+							aria-label="Next track"
+							title="Next track"
+						>
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={FORWARD} /></svg
+							>
+						</button>
+						<button on:click={stop} aria-label="Stop the album" title="Stop the album">
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
+								><path d={STOP} /></svg
+							>
+						</button>
+					</span>
+				</div>
+			</div>
 		{/if}
 	</main>
-
-	{#if current}
-		<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
-		     asserts the queue against the shell's one sound store, and a picture of a
-		     bar cannot say which track it is on or that `$sound.playing` is true. -->
-		<div
-			class="now"
-			data-playing={$sound.playing}
-			data-track={current.id}
-			data-index={queue.index + 1}
-			data-tracks={queue.album.tracks.length}
-			data-album={queue.album.key}
-		>
-			<span class="what">
-				<strong>{current.title}</strong>
-				<span>{queue.album.artist || "Unknown artist"} — {queue.album.title}</span>
-			</span>
-			<span class="acts">
-				<button
-					on:click={() => step(-1)}
-					disabled={previous(queue) == null}
-					aria-label="Previous track">⏮</button
-				>
-				<button on:click={toggle} aria-label={$sound.playing ? "Pause" : "Play"}>
-					{$sound.playing ? "⏸" : "▶"}
-				</button>
-				<button
-					on:click={() => step(1)}
-					disabled={next(queue) == null}
-					aria-label="Next track">⏭</button
-				>
-				<button on:click={stop} aria-label="Stop the album">✕</button>
-			</span>
-			<span class="at">{queue.index + 1} / {queue.album.tracks.length}</span>
-		</div>
-	{/if}
 </Gate>
 
 <style>
+	/* The island's own scroller, and the strip: one column that scrolls over one
+	   bar that does not (`apps/chunk/Index.svelte`'s `.main` is the precedent). */
 	.rilti {
+		position: absolute;
+		inset: 0;
 		display: flex;
 		flex-direction: column;
-		gap: 1em;
-		/* the one bottom inset: the now bar is the last thing, and the chrome
-		   clears it the way every island clears the notch. */
-		padding: calc(var(--serration-h, 0px) + 1em) 1em 5em;
-		max-width: 80em;
+	}
+	.scroll {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+
+	/* The column. Its top is `.serration-pad`'s (the notch discipline), its
+	   `--notch-inset` is what a `.notch-clear` line below owes the rest of, and
+	   `--measure` is the one width the page and the strip's contents share — so
+	   the strip's facts sit under the column they belong to, while its hairline
+	   still runs the screen's whole width. */
+	.page {
+		--measure: 68em;
+		--pad: 1.15em;
+		--serration-gap: 0.9em;
+		--notch-inset: calc(max(0px, (100vw - var(--measure)) / 2) + var(--pad));
+		display: flex;
+		flex-direction: column;
+		gap: 1.15em;
+		max-width: var(--measure);
 		margin: 0 auto;
+		padding-inline: var(--pad);
+		padding-bottom: 1.8em;
+	}
+	/* The one line above the tabs. Its left margin is `.notch-clear`'s (the
+	   notch discipline), and `margin-block` is here only so the block's own air
+	   does not quietly take that indent away. */
+	header {
+		display: grid;
+		gap: 0.3em;
 	}
 	header h1 {
-		margin: 0;
+		margin-block: 0;
+		font-size: 1.9em;
+		line-height: 1.1;
+		letter-spacing: -0.01em;
 	}
 	header p {
-		margin: 0.25em 0 0;
+		margin: 0;
+		max-width: 40em;
 		color: var(--text-muted);
-		max-width: 44em;
+		font-size: 0.95em;
 	}
+
 	.said {
+		margin: 0;
 		color: var(--text-muted);
 	}
 	.said.bad {
 		color: var(--tone-bad, var(--text-main));
 	}
+	.try,
+	.keep {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35em;
+		padding: 0.35em 0.7em;
+		border: 1px solid transparent;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.82em;
+		line-height: 1;
+		cursor: pointer;
+	}
+	.try:hover,
+	.keep:hover {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 18%, transparent);
+	}
+	.try:active,
+	.keep:active {
+		transform: scale(0.97);
+	}
+	.keep svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
 
-	/* The house's tab grammar (`web/apps/kurji/Tabs.svelte`): a segment of
-	   one bottom rule, never a box. The active one is bright and underlined. */
+	/* The bar's one grammar (`apps/kurji/Tabs.svelte`): one height, one
+	   baseline, one gap scale; a tab is a segment of the bar's bottom rule. */
 	.tabs {
 		display: flex;
-		gap: 0.25em;
+		gap: 2px;
+		height: 2.5em;
 		border-bottom: 1px solid var(--border);
 	}
 	.lens {
-		padding: 0.45em 0.7em;
+		display: flex;
+		align-items: center;
+		flex: none;
 		margin-bottom: -1px;
+		padding: 0 0.85em;
 		border: 0;
 		border-bottom: 2px solid transparent;
-		border-radius: 2px 2px 0 0;
+		border-radius: 0;
 		background: none;
 		color: var(--text-muted);
 		font: inherit;
 		line-height: 1;
+		white-space: nowrap;
 		cursor: pointer;
 	}
 	.lens:hover {
-		color: var(--text-bright, var(--text-main));
+		color: var(--text-bright);
 	}
 	.lens.active {
-		color: var(--text-bright, var(--text-main));
-		font-weight: 600;
+		color: var(--text-bright);
+		font-weight: 700;
 		border-bottom-color: var(--selection);
 	}
+	.lens:active {
+		transform: none;
+	}
+
+	/* ── the cards: a sleeve, its name, its facts ────────────────────────── */
 
 	.shelf {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(10em, 1fr));
-		gap: 0.75em;
-		list-style: none;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 1.2em 0.9em;
 		margin: 0;
 		padding: 0;
+		list-style: none;
+	}
+	/* The desk's shelf breathes into the width: the sleeves are the same
+	   object, larger — never a row of thumbnails beside a hole. */
+	@media (min-width: 42rem) {
+		.shelf {
+			grid-template-columns: repeat(3, minmax(0, 1fr));
+		}
+	}
+	@media (min-width: 64rem) {
+		.shelf {
+			grid-template-columns: repeat(4, minmax(0, 1fr));
+		}
 	}
 	.shelf li {
-		display: grid;
-		gap: 0.25em;
-		align-content: start;
+		display: flex;
+		flex-direction: column;
+		gap: 0.2em;
 		min-width: 0;
 	}
 	.shelf .open {
-		display: grid;
+		display: flex;
+		flex-direction: column;
 		gap: 0.15em;
 		width: 100%;
 		padding: 0;
 		border: 0;
-		border-radius: 2px;
 		background: none;
 		color: inherit;
+		font: inherit;
 		text-align: left;
 		cursor: pointer;
-		font: inherit;
 	}
-	.keep {
-		justify-self: start;
-		padding: 0.2em 0.5em;
-		border: 1px solid var(--border);
-		border-radius: 2px;
-		background: none;
-		color: var(--text-muted);
-		font: inherit;
-		font-size: 0.8em;
-		cursor: pointer;
+	.shelf .open:active {
+		transform: none;
 	}
-	.keep:hover {
-		color: var(--text-bright, var(--text-main));
-		border-color: var(--text-muted);
-	}
+
+	/* A sleeve: square, rounded, off the page by a shadow — and *lit* when it is
+	   the album the strip is on, in the island's own accent (the serration's
+	   colour, the one ambient surface every screen keeps). */
 	.cover {
+		position: relative;
 		display: grid;
 		place-items: center;
 		aspect-ratio: 1;
 		overflow: hidden;
-		border-radius: 2px;
-		background: var(--background-alt);
-		border: 1px solid var(--border);
-	}
-	.shelf li.on .cover {
-		border-color: var(--serration);
+		border-radius: 10px;
+		background: var(--background);
+		box-shadow:
+			inset 0 0 0 1px var(--border),
+			0 1px 2px oklch(0 0 0 / 0.07),
+			0 10px 20px -14px oklch(0 0 0 / 0.5);
+		transition:
+			box-shadow 0.16s ease,
+			transform 0.16s ease;
 	}
 	.cover img {
+		display: block;
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
 	}
+	.shelf .open:hover .cover {
+		transform: translateY(-2px);
+		box-shadow:
+			inset 0 0 0 1px var(--border),
+			0 2px 4px oklch(0 0 0 / 0.08),
+			0 16px 28px -16px oklch(0 0 0 / 0.55);
+	}
+	.shelf .open:active .cover {
+		transform: translateY(0);
+		box-shadow:
+			inset 0 0 0 1px var(--border),
+			0 1px 2px oklch(0 0 0 / 0.1);
+	}
+	.shelf .open:focus-visible {
+		outline: none;
+	}
+	.shelf .open:focus-visible .cover {
+		outline: 2px solid var(--focus);
+		outline-offset: 2px;
+	}
+	.shelf li.on .cover {
+		box-shadow:
+			inset 0 0 0 1px var(--serration),
+			0 0 0 2px color-mix(in srgb, var(--serration) 40%, transparent),
+			0 10px 20px -14px oklch(0 0 0 / 0.5);
+	}
+	/* An album with no picture is still an album: the house's ink on the quiet
+	   ground, and a record drawn in it — never a broken image box. */
 	.blank {
-		font-size: 2em;
-		color: var(--text-muted);
+		display: grid;
+		place-items: center;
+		color: color-mix(in srgb, var(--text-muted) 70%, transparent);
+	}
+	.blank svg {
+		width: 2.6em;
+		height: 2.6em;
+	}
+	/* …and the sleeve that is on wears its meter, in the accent, on a plate so
+	   it reads over whatever art the album chose. */
+	.mark {
+		position: absolute;
+		left: 0.5em;
+		bottom: 0.5em;
+		display: grid;
+		place-items: center;
+		width: 1.9em;
+		height: 1.9em;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--background-body) 88%, transparent);
+		box-shadow: 0 1px 3px oklch(0 0 0 / 0.3);
+		color: var(--serration);
+	}
+	.mark svg {
+		width: 1em;
+		height: 1em;
 	}
 	.name {
-		font-weight: 600;
-		color: var(--text-bright, var(--text-main));
 		overflow: hidden;
+		color: var(--text-bright);
+		font-weight: 600;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
 	.by,
 	.count {
+		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.9em;
+		font-size: 0.86em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5em;
+		margin-top: 0.25em;
+	}
+	/* A card that grew at the desk keeps its facts together under the name — a
+	   count at one edge and its button at the other were two things a glance
+	   had to travel between. */
+	@media (min-width: 42rem) {
+		.foot {
+			justify-content: flex-start;
+			gap: 0.7em;
+		}
 	}
 	.why {
 		color: var(--text-muted);
-		font-size: 0.85em;
+		font-size: 0.86em;
+		line-height: 1.35;
+	}
+
+	/* ── the Play rail: one row per offer, its reason under it ───────────── */
+
+	.rail {
+		display: flex;
+		flex-direction: column;
+		gap: 0.55em;
+	}
+	.rail .open {
+		display: grid;
+		grid-template-columns: 3.6em minmax(0, 1fr);
+		grid-template-rows: auto auto auto;
+		grid-auto-flow: row;
+		column-gap: 0.8em;
+		align-items: center;
+		max-width: 46em;
+		padding: 0.55em 0.7em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+		transition:
+			box-shadow 0.16s ease,
+			transform 0.16s ease;
+	}
+	.rail .open:hover {
+		transform: translateY(-1px);
+		box-shadow:
+			inset 0 0 0 1px var(--border),
+			0 10px 20px -16px oklch(0 0 0 / 0.5);
+	}
+	.rail .open:active {
+		transform: translateY(0);
+	}
+	.rail li.on .open {
+		box-shadow: inset 0 0 0 1px var(--serration);
+	}
+	.rail .cover {
+		grid-row: 1 / span 3;
+		border-radius: 6px;
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.rail .cover:hover,
+	.rail .open:hover .cover,
+	.rail .open:active .cover {
+		transform: none;
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.rail li.on .cover {
+		box-shadow: inset 0 0 0 1px var(--serration);
+	}
+	.rail .blank svg {
+		width: 1.4em;
+		height: 1.4em;
+	}
+	.rail .mark {
+		left: 0.25em;
+		bottom: 0.25em;
+		width: 1.3em;
+		height: 1.3em;
+	}
+	.rail .name {
+		grid-column: 2;
+	}
+	.rail .by {
+		grid-column: 2;
+		font-size: 0.8em;
+	}
+	.rail .why {
+		grid-column: 2;
 		font-style: italic;
 	}
 
-	/* One playlist: its name (a tap plays it) and its tracks, each moveable
-	   with the two arrows — the phone answer to a drag. */
+	/* ── the lists: a name, then its tracks, each moveable in place ──────── */
+
 	.lists {
-		display: grid;
+		display: flex;
+		flex-direction: column;
 		gap: 1em;
-		list-style: none;
 		margin: 0;
 		padding: 0;
+		list-style: none;
+	}
+	/* On a desk a list is a column of its own, so the rows stay a reading
+	   measure instead of a sentence with its controls a screen away. */
+	@media (min-width: 64rem) {
+		.lists {
+			display: block;
+			column-count: 2;
+			column-gap: 1.1em;
+		}
+		.lists > li {
+			break-inside: avoid;
+			margin-bottom: 1.1em;
+		}
 	}
 	.lists > li {
-		border: 1px solid var(--border);
-		border-radius: 2px;
-		padding: 0.5em 0.6em;
+		padding: 0.75em 0.85em 0.25em;
+		border-radius: 10px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
 	}
 	.lists > li.on {
-		border-color: var(--serration);
+		box-shadow: inset 0 0 0 1px var(--serration);
 	}
 	.head {
 		display: flex;
@@ -615,56 +1034,61 @@
 		border: 0;
 		background: none;
 		color: inherit;
+		font: inherit;
 		text-align: left;
 		cursor: pointer;
-		font: inherit;
 	}
-	.drop,
-	.moves button {
-		padding: 0.25em 0.5em;
-		border: 1px solid var(--border);
-		border-radius: 2px;
+	.head .open:active {
+		transform: none;
+	}
+	.head .name {
+		font-size: 1.02em;
+	}
+	.drop {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 2.1em;
+		height: 2.1em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
 		background: none;
 		color: var(--text-muted);
-		font: inherit;
-		font-size: 0.9em;
-		line-height: 1;
 		cursor: pointer;
 	}
-	.drop:hover,
-	.moves button:hover:not(:disabled) {
-		color: var(--text-bright, var(--text-main));
-		border-color: var(--text-muted);
+	.drop svg {
+		width: 0.85em;
+		height: 0.85em;
 	}
-	.moves button:disabled {
-		opacity: 0.35;
-		cursor: default;
+	.drop:hover {
+		color: var(--tone-bad, var(--text-bright));
+		background: color-mix(in srgb, var(--tone-bad, var(--text-muted)) 12%, transparent);
 	}
 	.tracks {
-		list-style: none;
-		margin: 0.4em 0 0;
+		margin: 0.5em 0 0;
 		padding: 0;
+		list-style: none;
 	}
 	.tracks li {
-		display: flex;
+		display: grid;
+		grid-template-columns: 1.7em minmax(0, 1fr) auto;
 		align-items: center;
-		gap: 0.6em;
-		padding: 0.3em 0;
-		border-top: 1px solid var(--border);
+		gap: 0.55em;
+		padding: 0.25em 0;
+		border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 	}
 	.tracks li:first-child {
 		border-top: 0;
 	}
 	.no {
-		width: 1.6em;
-		flex: none;
 		color: var(--text-muted);
-		font-size: 0.85em;
+		font-size: 0.8em;
+		font-variant-numeric: tabular-nums;
 		text-align: right;
 	}
 	.tracks .what {
 		display: grid;
-		flex: 1;
 		min-width: 0;
 	}
 	.tracks .title,
@@ -675,7 +1099,7 @@
 	}
 	.tracks .album {
 		color: var(--text-muted);
-		font-size: 0.8em;
+		font-size: 0.78em;
 	}
 	.tracks .missing .title {
 		color: var(--text-muted);
@@ -683,48 +1107,175 @@
 	}
 	.moves {
 		display: flex;
-		gap: 0.25em;
 		flex: none;
+		gap: 1px;
+	}
+	.moves button {
+		display: grid;
+		place-items: center;
+		width: 2em;
+		height: 2em;
+		padding: 0;
+		border: 0;
+		border-radius: 6px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease;
+	}
+	.moves button svg {
+		width: 0.95em;
+		height: 0.95em;
+	}
+	.moves button:hover:not(:disabled),
+	.moves button:active:not(:disabled) {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+	}
+	.moves button:disabled {
+		opacity: 0.3;
+		cursor: default;
 	}
 
+	/* ── the now bar: the room's one player strip ─────────────────────────── */
+
+	/* It does not float in the column and it does not scroll away: the page
+	   scrolls, the strip stays at the island's bottom edge. Its top hairline is
+	   the queue's progress, so the strip's edge is the one place the position
+	   is drawn; the bottom pays the home indicator (`env(safe-area-inset-bottom)`,
+	   the house's bottom discipline — `.doc`'s mirror of the notch's top). */
 	.now {
-		position: sticky;
-		bottom: 0;
-		display: flex;
-		align-items: center;
-		gap: 1em;
-		padding: 0.6em 1em;
+		position: relative;
+		flex: none;
 		background: var(--background);
-		border-top: 1px solid var(--border);
+		box-shadow: 0 -1px 0 0 var(--border);
+	}
+	.progress {
+		position: absolute;
+		inset: 0 0 auto;
+		height: 2px;
+		background: color-mix(in srgb, var(--border) 80%, transparent);
+	}
+	.progress i {
+		display: block;
+		height: 100%;
+		background: var(--serration);
+		transition: width 0.25s ease;
+	}
+	.strip {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-areas:
+			"cover what at"
+			"acts acts acts";
+		align-items: center;
+		gap: 0.5em 0.7em;
+		max-width: var(--measure, 68em);
+		margin: 0 auto;
+		padding: 0.5em var(--pad, 1.15em) calc(0.5em + env(safe-area-inset-bottom, 0px));
+	}
+	/* The desk has the room for one row; the hand does not — four thumb-sized
+	   transports on their own line is what makes them a target instead of four
+	   glyphs in a corner. */
+	@media (min-width: 42rem) {
+		.strip {
+			grid-template-columns: auto minmax(0, 1fr) auto auto;
+			grid-template-areas: "cover what at acts";
+			padding-inline: 1.15em;
+		}
+	}
+	.now .cover {
+		grid-area: cover;
+		width: 2.6em;
+		border-radius: 6px;
+		background: var(--background-alt);
+		box-shadow: inset 0 0 0 1px var(--border);
+	}
+	.now .blank svg {
+		width: 1.2em;
+		height: 1.2em;
 	}
 	.now .what {
+		grid-area: what;
 		display: grid;
-		flex: 1;
 		min-width: 0;
 	}
-	.now .what strong,
-	.now .what span {
+	.now .what strong {
 		overflow: hidden;
+		color: var(--text-bright);
+		font-size: 0.95em;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.now .what span,
-	.at {
+	.now .what span {
+		overflow: hidden;
 		color: var(--text-muted);
-		font-size: 0.9em;
+		font-size: 0.82em;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.at {
+		grid-area: at;
+		color: var(--text-muted);
+		font-size: 0.78em;
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
 	}
 	.acts {
+		grid-area: acts;
 		display: flex;
-		gap: 0.25em;
+		align-items: center;
+		justify-content: center;
+		gap: 0.3em;
 	}
+	@media (min-width: 42rem) {
+		.acts {
+			justify-content: flex-end;
+		}
+	}
+	/* Quiet at rest, ink under the finger: the transport's own weight is the
+	   hand's, never a row of coloured buttons. */
 	.acts button {
-		font-size: 1.1em;
-		line-height: 1;
-		padding: 0.4em 0.6em;
-		border-radius: 2px;
+		display: grid;
+		place-items: center;
+		width: 2.4em;
+		height: 2.4em;
+		padding: 0;
+		border: 0;
+		border-radius: 999px;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
+		transition:
+			color 0.12s ease,
+			background 0.12s ease,
+			transform 0.12s ease;
+	}
+	.acts button svg {
+		width: 1.4em;
+		height: 1.4em;
+	}
+	.acts button:hover:not(:disabled) {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+	}
+	.acts button:active:not(:disabled) {
+		color: var(--text-bright);
+		background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+		transform: scale(0.92);
 	}
 	.acts button:disabled {
-		opacity: 0.4;
+		opacity: 0.28;
 		cursor: default;
+	}
+	/* The one control that is always ink: play/pause. */
+	.acts .main {
+		color: var(--text-main);
+	}
+	.acts .main svg {
+		width: 1.55em;
+		height: 1.55em;
 	}
 </style>

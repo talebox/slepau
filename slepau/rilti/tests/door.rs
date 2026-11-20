@@ -251,6 +251,154 @@ async fn a_play_lands_and_the_history_folds_it_back() {
 	assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// **A playlist change lands and the playlists door folds it back**
+/// (`docs/rilti.md` §1, slice 4). One verb shape carries create, rename,
+/// reorder and delete; the read is the fold, one row per list, newest first,
+/// with the hand that wrote the winning version. A guest is refused before
+/// the body matters, and a body about nothing is refused rather than written.
+#[tokio::test]
+async fn a_playlist_lands_and_the_playlists_door_folds_it_back() {
+	lanli::test_env::init();
+	let cookie = lanli::test_env::token("rubend");
+	let other = lanli::test_env::token("bob");
+	let (_dir, app) = app("playlists");
+
+	let change = |id: &str, name: &str, tracks: &[&str], at: u64| serde_json::json!({ "id": id, "name": name, "tracks": tracks, "at": at });
+
+	// Create: an album's tracks in the album's order, under the member's own
+	// hand.
+	let (status, text) = send(
+		&app,
+		"POST",
+		"/playlist",
+		Some(&cookie),
+		Some(change(
+			"rubend/sunday",
+			"Sunday",
+			&["a", "b", "c"],
+			1_700_000_000,
+		)),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+
+	// A second member's list lives on the same box: playlists are the
+	// family's, and each row says whose hand wrote the version that won.
+	let (status, text) = send(
+		&app,
+		"POST",
+		"/playlist",
+		Some(&other),
+		Some(change("bob/commute", "Commute", &["z"], 1_700_000_100)),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+
+	let (status, text) = send(&app, "GET", "/playlists", Some(&cookie), None).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	assert_eq!(
+		serde_json::from_str::<serde_json::Value>(&text).expect(&text),
+		serde_json::json!({
+			"playlists": [
+				{ "id": "bob/commute", "name": "Commute", "tracks": ["z"], "at": 1_700_000_100u64, "rev": 1, "author": "bob" },
+				{ "id": "rubend/sunday", "name": "Sunday", "tracks": ["a", "b", "c"], "at": 1_700_000_000u64, "rev": 1, "author": "rubend" },
+			]
+		}),
+		"the folded lists, newest write first"
+	);
+
+	// Reorder, then rename: the same verb, the version counted on.
+	for body in [
+		change("rubend/sunday", "Sunday", &["b", "a", "c"], 1_700_000_200),
+		change(
+			"rubend/sunday",
+			"Sunday best",
+			&["b", "a", "c"],
+			1_700_000_300,
+		),
+	] {
+		let (status, text) = send(&app, "POST", "/playlist", Some(&cookie), Some(body)).await;
+		assert_eq!(status, StatusCode::OK, "{text}");
+	}
+	let (status, text) = send(&app, "GET", "/playlists", Some(&cookie), None).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let body: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(body["playlists"][0]["name"], "Sunday best");
+	assert_eq!(
+		body["playlists"][0]["tracks"],
+		serde_json::json!(["b", "a", "c"])
+	);
+	assert_eq!(body["playlists"][0]["rev"], 3);
+
+	// Delete: `deleted: true`, the list gone from the fold, bob's untouched.
+	let (status, text) = send(
+		&app,
+		"POST",
+		"/playlist",
+		Some(&cookie),
+		Some(serde_json::json!({
+			"id": "rubend/sunday", "name": "", "tracks": [], "at": 1_700_000_400u64, "deleted": true
+		})),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let (status, text) = send(&app, "GET", "/playlists", Some(&cookie), None).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let body: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(
+		body["playlists"],
+		serde_json::json!([
+			{ "id": "bob/commute", "name": "Commute", "tracks": ["z"], "at": 1_700_000_100u64, "rev": 1, "author": "bob" }
+		]),
+		"the tombstone wins and leaves no row; a delete is never an absence"
+	);
+
+	// The ranker reads the same fold (slice 4's optional term): the album
+	// holding bob's listed track is offered for the list's own name.
+	let (status, text) = send(
+		&app,
+		"POST",
+		"/suggest",
+		Some(&cookie),
+		Some(serde_json::json!({
+			"now": 1_700_000_500u64,
+			"albums": [{
+				"key": "z-album", "artist": "Someone", "title": "Zed", "cover": null,
+				"tracks": [{ "id": "z", "title": "Zed" }]
+			}]
+		})),
+	)
+	.await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	assert!(
+		text.contains("she's on your Commute list"),
+		"a family list is a reason the ranker can say: {text}"
+	);
+
+	// A change about nothing, at no second, or with no name, is refused.
+	for body in [
+		change("", "Sunday", &["a"], 1_700_000_000),
+		change("rubend/x", "Sunday", &["a"], 0),
+		change("rubend/x", "", &["a"], 1_700_000_000),
+	] {
+		let (status, _) = send(&app, "POST", "/playlist", Some(&cookie), Some(body)).await;
+		assert_eq!(status, StatusCode::BAD_REQUEST);
+	}
+
+	// And a guest reads and writes nothing.
+	let (status, _) = send(
+		&app,
+		"POST",
+		"/playlist",
+		None,
+		Some(change("guest/x", "Nope", &[], 1_700_000_000)),
+	)
+	.await;
+	assert_eq!(status, StatusCode::FORBIDDEN);
+	let (status, _) = send(&app, "GET", "/playlists", None, None).await;
+	assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
 /// **What's next is the asker's own** (`docs/rilti.md` §3, slice 3): the door
 /// ranks the shelf it is handed over the history the session owns, and says
 /// why each album is offered. One member's plays never move another's

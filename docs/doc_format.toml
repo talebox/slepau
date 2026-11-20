@@ -210,9 +210,10 @@ write = "ridif"
 # shorter memory than the family default.
 
 [datasets.rilti]
-# The listening's play log is a facts dataset and nothing else: every member
-# box folds it, any member writes it, and the family plane is asked to place
-# nothing. history is the record's default, restated here as the whole truth
+# The listening's log is a facts dataset and nothing else: every member box
+# folds it, any member writes it, and the family plane is asked to place
+# nothing. It carries the plays and the playlists (one op vocabulary, two
+# shapes). history is the record's default, restated here as the whole truth
 # because the log is the one thing a shorter memory would silently cut.
 
 blobs = 0

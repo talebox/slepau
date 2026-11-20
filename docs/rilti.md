@@ -1,12 +1,14 @@
 # rilti — the listening
 
-> **Status: slices 1–3 built, 2026-11-20** — the crate `slepau/rilti`, the
+> **Status: slices 1–4 built, 2026-11-20** — the crate `slepau/rilti`, the
 > shelf's door `POST /rilti/shelf` with the app's Albums tab (slice 1), the
 > play log: a `rilti` spine with the fact, `POST /rilti/played`,
 > `GET /rilti/history`, and the app reporting every track it starts (slice 2),
-> and what's next: `rank`, `POST /rilti/suggest`, and the Play screen's rail of
-> reasons with one tap into the queue (slice 3); slices 4–6 are still planned.
-> Every ruling here is the owner's (2026-11-16); every path and number
+> what's next: `rank`, `POST /rilti/suggest`, and the Play screen's rail of
+> reasons with one tap into the queue (slice 3), and the playlists:
+> `POST /rilti/playlist`, `GET /rilti/playlists`, the LWW fold with no
+> conflict copies, and the Playlists tab (slice 4); slices 5–6 are still
+> planned. Every ruling here is the owner's (2026-11-16); every path and number
 > was read in the tree that day, and §Unverified names the two that could not be. Parents: `docs/kurji.md`, `docs/family.md`,
 > `docs/replication.md`, `docs/offline.md`, `docs/smuni.md` (v2, parked).
 
@@ -86,12 +88,23 @@ ended}`, with `Stamped`'s `counter` beside it — the resource path's subject ri
 because a spine's fact is one JSON value. `id` is kurji's media id (the shelf's `Track::id`),
 a bare string nothing here parses.
 
-**How a concurrent reorder folds.** Plays are append-only union by construction, ordered by
-`(author, counter, op_id)`, never arrival (`docs/replication.md`). A playlist is the
-interesting one — ordered shared mutable state in a universe of facts — and v1 folds it
-**last-writer-wins by `(counter, author, op_id)`**: exactly one reorder survives, whole,
+**The playlist, as built** (`slepau/rilti/src/playlist.rs`, slice 4): one op per change,
+`playlist {id, name, tracks, at, deleted?}`, with the same `counter` beside it and the same
+flattened-body reason. `id` is the list's identity, `tracks` are kurji record ids in the order
+a hand put them, `at` is when that hand wrote it, and a delete is `deleted: true` — one verb
+shape for create, rename, reorder and delete, never a second resource. The fold answers
+`{playlists: [{id, name, tracks, at, rev, author}]}`: `rev` is the winning change's counter
+(§1's own word) and `author` is whose hand wrote it. The id is minted as
+`<owner>/<slug>` by the app, and the fact's author is still the session's — the author is the
+identity, and the fold keeps whichever hand's change won.
+
+**How a concurrent reorder folds** — **built 2026-11-20**, witness
+`two_concurrent_reorders_fold_to_one_winner_on_both_replicas`. Plays are append-only union by
+construction, ordered by `(author, counter, op_id)`, never arrival (`docs/replication.md`). A
+playlist is the interesting one — ordered shared mutable state in a universe of facts — and v1
+folds it **last-writer-wins by `(counter, author, op_id)`**: exactly one reorder survives, whole,
 never a blend of two hands, and the loser's list re-renders to the winner. No conflict copy:
-a playlist is a preference, not a document. Q1 buys the other answer.
+a playlist is a preference, not a document. **Q1 is answered and taken** (below).
 
 **The queue is not a fact.** One queue, per device, in the app's own store — the call `tavla` makes
 for a running turn: two devices must not fight over what a third plays next. What follows the
@@ -101,9 +114,10 @@ member is the history.
 joins `slepau/talebox/src/spine.rs`'s service list (its spine at
 `<home>/rilti.spine.redb`), a facts face joins the union verb on
 `slepau/kurji/src/relay.rs`'s model (`slepau/rilti/src/relay.rs`), and the
-build has **no savefile and no table** — `fold(facts) -> History` is the pure
-function `docs/replication.md` requires, run on every read and scoped to the
-asker by the fact's author. ~22k facts a member a year, asked once a track: a
+build has **no savefile and no table** — `fold(facts) -> Log` is the pure
+function `docs/replication.md` requires (`Log` holds both the plays, scoped to
+the asker by the fact's author, and the playlists, folded LWW), run on every
+read. ~22k play facts a member a year, asked once a track: a
 range scan does it; the `(author, minute)` memo is slice 3's if a screen ever
 shows the fold is felt — slice 3's rail asks once per album, and it has not
 been felt. **No seal lane**, deliberately: a checkpoint's other
@@ -145,7 +159,7 @@ revisit flag on the `tags_read` pattern (`slepau/kurji/src/db/def.rs:421`) are t
 | time of day | `at` on the fact, against the ask's `now` | free |
 | recency, repeat-within-a-day | the same `at`s, folded | free |
 | album/artist affinity | folded plays × the candidate's tags, handed in | free — no schema change |
-| playlist membership | the `playlist` facts | free once §1 lands |
+| playlist membership | the `playlist` facts, folded | free once §1 lands — built |
 | "it sounds like that" | an embedder over title/artist/album | **smuni**, v2 |
 
 **One signature**, pure and explainable — every answer carries its arithmetic, so "what's next"
@@ -158,17 +172,21 @@ pub fn rank(now: u64, history: &History, pool: &[Candidate], seed: Seed, limit: 
 **Built 2026-11-20** (`slepau/rilti/src/rank.rs`). `Seed` is what is playing and what just ended;
 `Candidate` is the few kurji fields the asker passes in (`id, title, artist, album, duration`), plus
 its track ids — a play is keyed by the track, so an album candidate without them could not read its
-own history. The weights are one table in the file, and `Ranked { id, score, why }` names each term:
+own history — and, since slice 4, the names of the family lists its tracks are on. The weights are
+one table in the file, and `Ranked { id, score, why }` names each term:
 `why` is the sentence of the term that moved the score most. The clock is read in buckets (a UTC day
 and hour of day, handed in by the device), so the same history in the same hour folds to the same
 pick and a reload needs to store nothing. `POST /rilti/suggest` is the door (`ends::suggest`,
 `suggest.rs`): the asker's shelf in, the same albums out with `score` and `why`, the history folded
 from the fact's author and never handed in.
 
-**Two honest gaps.** The pool carries no playlist, so playlist membership is not a term until
-slice 4's shape lands. And `Candidate.duration` is 0 in this build — kurji's probe carries a
-duration and slice 1's shelf drops it — so no reason says *of 3:20*; the absolute `heard_ms`
-answers *skipped at 2:10*, which is what the screen prints.
+**Two honest gaps, and one now closed.** Playlist membership became a term with slice 4
+("built 2026-11-20"): a [`Candidate`] carries the names of the family lists its tracks are on
+(folded from the `playlist` facts by `suggest::candidate`), and the sentence is *she's on your
+Sunday list* — the witness is `a_playlist_membership_is_a_reason`. The remaining gap:
+`Candidate.duration` is 0 in this build — kurji's probe carries a duration and slice 1's shelf
+drops it — so no reason says *of 3:20*; the absolute `heard_ms` answers *skipped at 2:10*, which
+is what the screen prints.
 
 **The test that pins it:** `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`
 — two albums identical but for one track skipped at 20 s; the album heard whole ranks first,
@@ -237,12 +255,13 @@ push, `stream = true` is one line.
 **The first screen is Play.** One big control, the track playing, and the next few with the
 one-line reason `why` gave each. Tap it and it never stops: the queue refills from `rank` before it
 runs dry, the element is the shell's and survives a route change, and the phone's media card says
-what is on. Tabs: **Albums** (from tags), **Artists**, **All music**, **Playlists**.
+what is on. Tabs: **Play** (the first screen: the rail of reasons), **Albums** (from tags), **Playlists**.
+**Artists** and **All music** are still planned and absent.
 
-**Absent from slices 1–3, deliberately:** a history screen, playlists, download, search, tag
-editing, a liked button, a second player. Slice 2 records what is played but draws none of it; the
-log is read by slice 3's ranker and, one day, a history screen, and slice 3's rail is the only
-thing that reads it today.
+**Absent from slices 1–4, deliberately:** a history screen, download, search, tag
+editing, a liked button, a second player, Artists and All music. Slice 2 records what is played
+but draws none of it; the log is read by slice 3's ranker and slice 4's playlist fold and, one
+day, a history screen.
 
 ## The slices
 
@@ -277,9 +296,18 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
    which is what survives a reload. *Proof:*
    `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`,
    `the_suggest_door_ranks_the_askers_own_listening`, and the app's `suggest.test.js`.
-4. **Playlists** — Q1's word, plain work otherwise. The second shape and its LWW fold; a
-   Playlists tab. *Proof:* two concurrent reorders fold to one winner on both replicas, and
-   the loser's tab renders the winner, not a stale order.
+4. **Playlists** — Q1's word, **built 2026-11-20** (`slepau/rilti/src/playlist.rs`,
+   `ends::playlist`, `ends::playlists`; `web/apps/rilti/playlists.js`, the Playlists tab).
+   The second shape — `playlist {id, name, tracks, at, deleted?}` — and its LWW fold by
+   `(counter, author, op_id)`, no conflict copies; `POST /rilti/playlist` (create, rename,
+   reorder, delete) and `GET /rilti/playlists`; the Playlists tab makes a list from an album,
+   reorders with ↑↓, removes a track, deletes a list, and plays one through slice 1's queue
+   with its ids resolved against the rows kurji still lists. The fold also feeds `rank`'s
+   playlist-membership term (`a_playlist_membership_is_a_reason`). *Proof:*
+   `two_concurrent_reorders_fold_to_one_winner_on_both_replicas`,
+   `two_spines_and_two_reorders_fold_to_one_playlist`,
+   `a_playlist_lands_and_the_playlists_door_folds_it_back`, and the app's
+   `playlists.test.js` — the loser's tab draws the winner, not a stale order.
 5. **Download** — Q3's word (bytes on a phone are this plan's one near-irreversible cost).
    `pins` beside the cache, a command walking an album's `b3`s over `GET /kurji/blob/{hash}`,
    the origin consulting pins first, the offline shelf. *Proof:* a unit test that a pinned
@@ -288,8 +316,10 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
 
 ## Open questions for the owner — the answer I take if he says nothing
 
-1. **A playlist reordered on two devices at once: last writer wins, or a conflict copy?**
-   *Silence:* LWW by `(counter, author, op_id)`, no copies.
+**Q1 placed a playlist's concurrent reorder, and is answered and built (slice 4):** LWW by
+`(counter, author, op_id)`, no conflict copies. It is no longer open; the rest keep their
+numbers.
+
 2. **May the play log be trimmed behind the seal at 12 months?** `history` is about seals, not
    facts, so the log grows forever by default (~7 MB a member a year); trimming wants an
    affinity row to survive the cut. *Silence:* do not trim.

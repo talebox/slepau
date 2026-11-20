@@ -1,11 +1,12 @@
-//! **rilti's spine** (`docs/persistence.md`, step 2; slice 2 of
+//! **rilti's spine** (`docs/persistence.md`, step 2; slices 2 and 4 of
 //! `docs/rilti.md`).
 //!
-//! The play log's own spine, at the path its `SERVICE` const derives
+//! The listening's own spine, at the path its `SERVICE` const derives
 //! (`<home>/rilti.spine.redb`), and nothing else — **no state table and no
-//! savefile**. The log *is* the dataset (slice 2, "A spine and no rows"): a
-//! play lands in the op-log, and every read is a fold over it
-//! ([`crate::play::Log::fold`]), scoped to the asker.
+//! savefile**. The log *is* the dataset: a play and a playlist change land in
+//! the op-log, and every read is a fold over it
+//! ([`crate::play::Log::fold`] over the plays, [`crate::playlist::Playlists`]
+//! over the lists), scoped to the asker only where the shape is one member's.
 //!
 //! **No seal lane, deliberately.** A checkpoint's other half is the state
 //! table's snapshot, and rilti has none: its whole state is the log, so the
@@ -32,7 +33,10 @@ use common::{
 };
 use redb::{ReadTransaction, WriteTransaction};
 
-use crate::play::{History, Log, Stamped};
+use crate::{
+	play::{History, Log, Stamped},
+	playlist::Listed,
+};
 
 /// rilti's spine: the generic core carrying [`RiltiSchema`].
 pub type Spine = Core<RiltiSchema>;
@@ -73,8 +77,8 @@ impl Schema for RiltiSchema {
 	/// for it (see this module's header).
 	fn export(_txn: &ReadTransaction) -> Result<Log, String> {
 		Err(
-			"rilti keeps no rows — its whole state is its play log, folded on read \
-		     (`slepau/rilti/src/spine.rs`)."
+			"rilti keeps no rows — its whole state is its play and playlist log, \
+		     folded on read (`slepau/rilti/src/spine.rs`)."
 				.into(),
 		)
 	}
@@ -141,6 +145,12 @@ pub fn adopt_facts(spine: &Spine, facts: &[Fact<Stamped>]) -> Result<usize, Stri
 /// Memoizing by `(author, minute)` is slice 3's to buy if a screen ever shows
 /// it is needed.
 pub fn history(spine: &Spine, author: &str) -> History { spine.fold().of(author) }
+
+/// **The family's playlists, folded on read** (slice 4): one list per id, the
+/// winning change whole, newest first. Unlike a play history this is not
+/// scoped to the asker — a playlist is a shared list, and the author on each
+/// row says whose hand wrote the version that won.
+pub fn playlists(spine: &Spine) -> Vec<Listed> { spine.fold().playlists.lists }
 
 #[cfg(test)]
 mod tests {

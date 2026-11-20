@@ -262,7 +262,7 @@ Always on (root + everything every screen drags in):
 - snapshot.js — http: `GET /kurji/facts/mine`, `GET /kurji/ingest/runs`, `GET /kurji/marks`, `GET /kurji/facts/places`, `POST /kurji/members`
 - store.js — socket: `views` · http: `DELETE /kurji/kurji/{id}`, `PATCH /kurji/kurji/{id}`, `GET /kurji/kurji/{id}/refs`, `POST /kurji/refs`, `GET /kurji/kurji/{id}/spots`, `GET /kurji/search`
 - views.js — http: `GET /kurji/views`, `GET /kurji/views/{id}`, `POST /kurji/views`, `PATCH /kurji/views/{id}`, `DELETE /kurji/views/{id}`, `POST /kurji/views/{id}/fence`, `GET /kurji/views/{id}/edge`, `GET /kurji/vocabulary`, `GET /kurji/devices`
-- Index.svelte — gate: logged_in
+- Index.svelte — gate: logged_in · http: `POST /rilti/played`, `GET /rilti/playlists`, `POST /rilti/playlist`, `POST /rilti/suggest`
 - shelf.js — http: `POST /rilti/shelf`
 - @comps/Gate.svelte — links: `/app/auth/account`
 - @stores/media.ts — http: `POST /kurji/kurji`

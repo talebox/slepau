@@ -1,29 +1,38 @@
 <script>
 	/**
-	 * Rilti's root — the shelf, the playing and what's next (`docs/rilti.md`,
-	 * slices 1–3).
+	 * Rilti's root — the shelf, the playing, what's next and the playlists
+	 * (`docs/rilti.md`, slices 1–4).
 	 *
-	 * **One screen, one tab: Albums.** The shelf is grouped by the box
-	 * (`POST /rilti/shelf`), so this draws what it is handed and never folds a
-	 * row itself — two phones cannot group the library differently. Tap an
-	 * album and it plays through, track by track: the queue is this device's
-	 * (`queue.js`) and the element is the shell's (`@stores/sound`), so the
-	 * sound survives a route change. Every track start is reported to the box
-	 * as one fact (`report.js`, `POST /rilti/played`), so the family's listening
-	 * is real data before the ranker needs it.
+	 * **Tabs: Play, Albums, Playlists.** The Play screen is the box's
+	 * arithmetic over the member's own history (`POST /rilti/suggest`,
+	 * `rank.rs`): the top few albums with the one line each was offered for,
+	 * one tap to play one through the queue. The first pick is not stored —
+	 * the same history in the same hour folds to the same pick, which is why
+	 * a reload shows it again.
 	 *
-	 * **What's next** is the box's arithmetic over that history
-	 * (`POST /rilti/suggest`, `rank.rs`): the top few albums with the one line
-	 * each was offered for, one tap to play one through the same queue. The
-	 * first pick is not stored — the same history in the same hour folds to the
-	 * same pick, which is why a reload shows it again.
+	 * **The shelf is grouped by the box** (`POST /rilti/shelf`), so this
+	 * draws what it is handed and never folds a row itself — two phones cannot
+	 * group the library differently. Tap an album and it plays through, track
+	 * by track: the queue is this device's (`queue.js`) and the element is the
+	 * shell's (`@stores/sound`), so the sound survives a route change. Every
+	 * track start is reported to the box as one fact (`report.js`,
+	 * `POST /rilti/played`).
+	 *
+	 * **A playlist is a fact** (slice 4, `post /rilti/playlist`): one shape for
+	 * create, rename, reorder and delete, folded by the box LWW by
+	 * `(counter, author, op_id)` — exactly one reorder survives, no conflict
+	 * copies. The tab draws the fold (`GET /rilti/playlists`), resolves its
+	 * stored ids against the rows kurji still lists (`playlists.js`), and
+	 * plays one through slice 1's queue. Reorder is ↑/↓, deliberately not
+	 * drag and drop.
 	 *
 	 * Deliberately absent (`docs/rilti.md` §"The slices"): a history screen,
-	 * playlists, download, search, tag editing, a liked button, a second player.
+	 * download, search, tag editing, a liked button, a second player, and
+	 * playlists on more than one screen.
 	 */
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
-	import { user_assert_logged_in } from "@stores/user";
+	import { user_assert_logged_in, user_claims } from "@stores/user";
 	import { sound, pause, play, toggle } from "@stores/sound";
 	import { POSTER_Q } from "@utils/media";
 	import { media_url } from "@utils/origin";
@@ -39,13 +48,28 @@
 	} from "./queue.js";
 	import { plays } from "./report.js";
 	import { ask_of, now_s, picks_of } from "./suggest.js";
+	import {
+		album_of,
+		change_of,
+		deleted_of,
+		lists_of,
+		moved,
+		playlist_of,
+		resolved,
+		without,
+	} from "./playlists.js";
 
+	/** Which of the three screens is on. Play first: §5's first screen. */
+	let tab = "play";
 	let albums = [];
 	let picks = [];
+	let rows = [];
+	let lists = [];
 	let loading = true;
 	let complete = true;
 	let said = "";
 	let refused = "";
+	let lists_said = "";
 	let queue = null;
 	/** The last track the queue left — the seed's "what just ended". */
 	let last = null;
@@ -66,8 +90,10 @@
 		try {
 			const shelf = await load_shelf();
 			albums = shelf.albums;
+			rows = shelf.rows ?? [];
 			complete = shelf.complete;
 			said = shelf.said;
+			await load_lists();
 			refresh();
 		} catch (e) {
 			// A socket refusal arrives as a reason, a door's as a sentence:
@@ -78,12 +104,69 @@
 		}
 	}
 
+	/** **The family's playlists, folded by the box** (`GET /rilti/playlists`):
+	 *  one winner per list, newest first. The tab draws this order and never
+	 *  guesses one locally. */
+	async function load_lists() {
+		try {
+			const answer = await fetchJson("/rilti/playlists", {
+				method: "GET",
+				quiet: true,
+			}).then((r) => r.json());
+			lists = lists_of(answer);
+			lists_said = "";
+		} catch (e) {
+			lists = [];
+			lists_said = typeof e === "string" ? e : (e?.message ?? "The playlists didn't answer.");
+		}
+	}
+
+	/** One playlist change, then the fold again: the box is the truth, and a
+	 *  local reorder is never presented as saved before it is. */
+	async function save(body) {
+		try {
+			await fetchJson("/rilti/playlist", { body });
+			lists_said = "";
+			await load_lists();
+			refresh();
+		} catch (e) {
+			lists_said = typeof e === "string" ? e : (e?.message ?? "The playlist didn't save.");
+		}
+	}
+
+	/** Make a playlist from an album: its tracks, in the album's own order. */
+	function keep(album) {
+		const at = now_s();
+		const token =
+			globalThis.crypto?.randomUUID?.() ??
+			`${at}-${Math.random().toString(36).slice(2)}`;
+		save(playlist_of(album, { owner: user_claims.user || "member", at, token }));
+		tab = "playlists";
+	}
+
+	/** Move one track up or down: a new whole list at a new version. */
+	const move = (list, at, by) =>
+		save(change_of(list, now_s(), { tracks: moved(list.tracks, at, by) }));
+
+	/** Take one track off the list. */
+	const drop = (list, at) =>
+		save(change_of(list, now_s(), { tracks: without(list.tracks, at) }));
+
+	/** Delete the whole list: a tombstone fact, never an absence. */
+	const forget = (list) => save(deleted_of(list, now_s()));
+
 	/** Open an album: its queue, on its first track. An album opened over a
 	 *  playing one leaves it as `stop` — a hand left it, not a skip. */
 	function open(album) {
 		listening.left($sound, "stop");
 		queue = queue_of(album);
 		start();
+	}
+
+	/** Open a playlist through the same queue: its tracks the library still
+	 *  has, in the order the hand left them (`playlists.js`'s `album_of`). */
+	function open_list(list) {
+		open(album_of(list, rows));
 	}
 
 	/** Hand the shell's one element the track the queue is on, and remember
@@ -154,22 +237,45 @@
 
 	$: current = queue ? track_of(queue) : undefined;
 
+	$: title = tab === "play" ? "Play" : tab === "albums" ? "Albums" : "Playlists";
+	$: blurb =
+		tab === "play"
+			? "What's next is the box's arithmetic over what you've heard — tap one and it plays through."
+			: tab === "albums"
+				? "Grouped by the tags kurji read: an album is its artist and album tag, and its tracks are in filename order — kurji reads no track number."
+				: "The family's lists, in the order each hand left them. ↑↓ reorder, ✕ removes, and a tap on the name plays the list.";
+
 	/** A cover is kurji's to draw — the album's first track with a picture —
 	 *  at the gallery's poster rung, the key the policy pre-warms. */
 	const cover_src = (id) => media_url(`/kurji/kurji/${id}?${POSTER_Q}`);
+
+	/** `3 tracks`, `1 track` — the one plural on the screen. */
+	const count_said = (n) => `${n} track${n === 1 ? "" : "s"}`;
 </script>
 
 <Notifications />
 <Gate assert={user_assert_logged_in}>
 	<main class="rilti">
 		<header>
-			<h1>Albums</h1>
-			<p>
-				Grouped by the tags kurji read: an album is its artist and album
-				tag, and its tracks are in filename order — kurji reads no track
-				number.
-			</p>
+			<h1>{title}</h1>
+			<p>{blurb}</p>
 		</header>
+
+		<nav class="tabs" aria-label="Rilti">
+			<button class="lens" class:active={tab === "play"} on:click={() => (tab = "play")}>
+				Play
+			</button>
+			<button class="lens" class:active={tab === "albums"} on:click={() => (tab = "albums")}>
+				Albums
+			</button>
+			<button
+				class="lens"
+				class:active={tab === "playlists"}
+				on:click={() => (tab = "playlists")}
+			>
+				Playlists
+			</button>
+		</nav>
 
 		{#if refused}
 			<p class="said bad">
@@ -178,57 +284,120 @@
 			</p>
 		{:else if loading}
 			<p class="said">Reading the library…</p>
-		{:else if !albums.length}
-			<p class="said">No albums yet — the library has no tagged music.</p>
-		{:else}
+		{:else if tab === "play"}
 			{#if picks.length}
-				<section class="next" aria-label="What's next">
-					<h2>What's next</h2>
-					<ul class="shelf">
-						{#each picks as pick (pick.key)}
-							<li class:on={queue?.album.key === pick.key}>
-								<button on:click={() => open(pick)}>
-									<span class="cover">
-										{#if pick.cover}
-											<img src={cover_src(pick.cover)} alt="" loading="lazy" />
-										{:else}
-											<span class="blank" aria-hidden="true">♪</span>
-										{/if}
+				<ul class="shelf">
+					{#each picks as pick (pick.key)}
+						<li class:on={queue?.album.key === pick.key}>
+							<button class="open" on:click={() => open(pick)}>
+								<span class="cover">
+									{#if pick.cover}
+										<img src={cover_src(pick.cover)} alt="" loading="lazy" />
+									{:else}
+										<span class="blank" aria-hidden="true">♪</span>
+									{/if}
+								</span>
+								<span class="name">{pick.title}</span>
+								<span class="by">{pick.artist || "Unknown artist"}</span>
+								<span class="why">{pick.why}</span>
+							</button>
+						</li>
+					{/each}
+				</ul>
+			{:else}
+				<p class="said">Nothing to suggest yet — the shelf has no albums to offer.</p>
+			{/if}
+		{:else if tab === "albums"}
+			{#if !albums.length}
+				<p class="said">No albums yet — the library has no tagged music.</p>
+			{:else}
+				{#if !complete}
+					<p class="said">
+						This isn't the whole library{said ? `: ${said}` : "."}
+					</p>
+				{/if}
+				<ul class="shelf">
+					{#each albums as album (album.key)}
+						<li class:on={queue?.album.key === album.key}>
+							<button class="open" on:click={() => open(album)}>
+								<span class="cover">
+									{#if album.cover}
+										<img src={cover_src(album.cover)} alt="" loading="lazy" />
+									{:else}
+										<span class="blank" aria-hidden="true">♪</span>
+									{/if}
+								</span>
+								<span class="name">{album.title}</span>
+								<span class="by">{album.artist || "Unknown artist"}</span>
+								<span class="count">
+									{count_said(album.tracks.length)}
+								</span>
+							</button>
+							<button
+								class="keep"
+								on:click={() => keep(album)}
+								title="Make a playlist from this album">＋ playlist</button
+							>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		{:else}
+			{#if lists_said}
+				<p class="said bad">{lists_said}</p>
+			{/if}
+			{#if !lists.length}
+				<p class="said">No playlists yet — make one from an album.</p>
+			{:else}
+				<ul class="lists">
+					{#each lists as list (list.id)}
+						<li class:on={queue?.album.key === `playlist:${list.id}`}>
+							<div class="head">
+								<button class="open" on:click={() => open_list(list)}>
+									<span class="name">{list.name}</span>
+									<span class="by">
+										{list.author || "Unknown"} · {count_said(list.tracks.length)}
 									</span>
-									<span class="name">{pick.title}</span>
-									<span class="by">{pick.artist || "Unknown artist"}</span>
-									<span class="why">{pick.why}</span>
 								</button>
-							</li>
-						{/each}
-					</ul>
-				</section>
+								<button
+									class="drop"
+									on:click={() => forget(list)}
+									aria-label="Delete {list.name}">✕</button
+								>
+							</div>
+							<ol class="tracks">
+								{#each resolved(list, rows) as track, i (`${track.id}:${i}`)}
+									<li class:missing={track.missing}>
+										<span class="no">{i + 1}</span>
+										<span class="what">
+											<span class="title">{track.title}</span>
+											<span class="album">
+												{track.missing ? "no longer in the library" : track.album}
+											</span>
+										</span>
+										<span class="moves">
+											<button
+												on:click={() => move(list, i, -1)}
+												disabled={i === 0}
+												aria-label="Move up">↑</button
+											>
+											<button
+												on:click={() => move(list, i, 1)}
+												disabled={i === list.tracks.length - 1}
+												aria-label="Move down">↓</button
+											>
+											<button
+												on:click={() => drop(list, i)}
+												aria-label="Remove from the list">✕</button
+											>
+										</span>
+									</li>
+								{/each}
+							</ol>
+						</li>
+					{/each}
+				</ul>
 			{/if}
-			{#if !complete}
-				<p class="said">
-					This isn't the whole library{said ? `: ${said}` : "."}
-				</p>
-			{/if}
-			<ul class="shelf">
-				{#each albums as album (album.key)}
-					<li class:on={queue?.album.key === album.key}>
-						<button on:click={() => open(album)}>
-							<span class="cover">
-								{#if album.cover}
-									<img src={cover_src(album.cover)} alt="" loading="lazy" />
-								{:else}
-									<span class="blank" aria-hidden="true">♪</span>
-								{/if}
-							</span>
-							<span class="name">{album.title}</span>
-							<span class="by">{album.artist || "Unknown artist"}</span>
-							<span class="count">
-								{album.tracks.length} track{album.tracks.length === 1 ? "" : "s"}
-							</span>
-						</button>
-					</li>
-				{/each}
-			</ul>
 		{/if}
 	</main>
 
@@ -284,11 +453,33 @@
 	.said.bad {
 		color: var(--tone-bad, var(--text-main));
 	}
-	.next h2 {
-		margin: 0 0 0.4em;
-		font-size: 1em;
-		font-weight: 600;
+
+	/* The house's tab grammar (`web/apps/kurji/Tabs.svelte`): a segment of
+	   one bottom rule, never a box. The active one is bright and underlined. */
+	.tabs {
+		display: flex;
+		gap: 0.25em;
+		border-bottom: 1px solid var(--border);
+	}
+	.lens {
+		padding: 0.45em 0.7em;
+		margin-bottom: -1px;
+		border: 0;
+		border-bottom: 2px solid transparent;
+		border-radius: 2px 2px 0 0;
+		background: none;
 		color: var(--text-muted);
+		font: inherit;
+		line-height: 1;
+		cursor: pointer;
+	}
+	.lens:hover {
+		color: var(--text-bright, var(--text-main));
+	}
+	.lens.active {
+		color: var(--text-bright, var(--text-main));
+		font-weight: 600;
+		border-bottom-color: var(--selection);
 	}
 
 	.shelf {
@@ -299,24 +490,46 @@
 		margin: 0;
 		padding: 0;
 	}
-	.shelf li button {
+	.shelf li {
+		display: grid;
+		gap: 0.25em;
+		align-content: start;
+		min-width: 0;
+	}
+	.shelf .open {
 		display: grid;
 		gap: 0.15em;
 		width: 100%;
 		padding: 0;
 		border: 0;
+		border-radius: 2px;
 		background: none;
 		color: inherit;
 		text-align: left;
 		cursor: pointer;
 		font: inherit;
 	}
+	.keep {
+		justify-self: start;
+		padding: 0.2em 0.5em;
+		border: 1px solid var(--border);
+		border-radius: 2px;
+		background: none;
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.8em;
+		cursor: pointer;
+	}
+	.keep:hover {
+		color: var(--text-bright, var(--text-main));
+		border-color: var(--text-muted);
+	}
 	.cover {
 		display: grid;
 		place-items: center;
 		aspect-ratio: 1;
 		overflow: hidden;
-		border-radius: 0.5em;
+		border-radius: 2px;
 		background: var(--background-alt);
 		border: 1px solid var(--border);
 	}
@@ -350,6 +563,109 @@
 		font-style: italic;
 	}
 
+	/* One playlist: its name (a tap plays it) and its tracks, each moveable
+	   with the two arrows — the phone answer to a drag. */
+	.lists {
+		display: grid;
+		gap: 1em;
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.lists > li {
+		border: 1px solid var(--border);
+		border-radius: 2px;
+		padding: 0.5em 0.6em;
+	}
+	.lists > li.on {
+		border-color: var(--serration);
+	}
+	.head {
+		display: flex;
+		align-items: center;
+		gap: 0.5em;
+	}
+	.head .open {
+		display: grid;
+		gap: 0.1em;
+		flex: 1;
+		min-width: 0;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		text-align: left;
+		cursor: pointer;
+		font: inherit;
+	}
+	.drop,
+	.moves button {
+		padding: 0.25em 0.5em;
+		border: 1px solid var(--border);
+		border-radius: 2px;
+		background: none;
+		color: var(--text-muted);
+		font: inherit;
+		font-size: 0.9em;
+		line-height: 1;
+		cursor: pointer;
+	}
+	.drop:hover,
+	.moves button:hover:not(:disabled) {
+		color: var(--text-bright, var(--text-main));
+		border-color: var(--text-muted);
+	}
+	.moves button:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+	.tracks {
+		list-style: none;
+		margin: 0.4em 0 0;
+		padding: 0;
+	}
+	.tracks li {
+		display: flex;
+		align-items: center;
+		gap: 0.6em;
+		padding: 0.3em 0;
+		border-top: 1px solid var(--border);
+	}
+	.tracks li:first-child {
+		border-top: 0;
+	}
+	.no {
+		width: 1.6em;
+		flex: none;
+		color: var(--text-muted);
+		font-size: 0.85em;
+		text-align: right;
+	}
+	.tracks .what {
+		display: grid;
+		flex: 1;
+		min-width: 0;
+	}
+	.tracks .title,
+	.tracks .album {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.tracks .album {
+		color: var(--text-muted);
+		font-size: 0.8em;
+	}
+	.tracks .missing .title {
+		color: var(--text-muted);
+		font-style: italic;
+	}
+	.moves {
+		display: flex;
+		gap: 0.25em;
+		flex: none;
+	}
+
 	.now {
 		position: sticky;
 		bottom: 0;
@@ -360,18 +676,18 @@
 		background: var(--background);
 		border-top: 1px solid var(--border);
 	}
-	.what {
+	.now .what {
 		display: grid;
 		flex: 1;
 		min-width: 0;
 	}
-	.what strong,
-	.what span {
+	.now .what strong,
+	.now .what span {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.what span,
+	.now .what span,
 	.at {
 		color: var(--text-muted);
 		font-size: 0.9em;
@@ -384,6 +700,7 @@
 		font-size: 1.1em;
 		line-height: 1;
 		padding: 0.4em 0.6em;
+		border-radius: 2px;
 	}
 	.acts button:disabled {
 		opacity: 0.4;

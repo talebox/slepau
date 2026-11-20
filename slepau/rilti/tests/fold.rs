@@ -13,6 +13,7 @@
 use common::{spine::Fact, test_env::TmpDir};
 use rilti::{
 	play::{Ended, Op, Stamped},
+	playlist::Change,
 	spine,
 };
 
@@ -39,6 +40,22 @@ fn played(
 			heard_ms,
 			ended,
 		}),
+	)
+}
+
+fn listed(author: &str, counter: u64, tracks: &[&str], at: u64) -> Fact<Stamped> {
+	Fact::new(
+		author,
+		Stamped::new(
+			counter,
+			Op::Playlist(Change {
+				id: "anna/sunday".into(),
+				name: "Sunday".into(),
+				tracks: tracks.iter().map(|track| track.to_string()).collect(),
+				at,
+				deleted: false,
+			}),
+		),
 	)
 }
 
@@ -144,5 +161,42 @@ fn a_play_made_on_one_box_is_visible_on_the_other() {
 			ended: Ended::Skip,
 		}],
 		"with the position the hand left it at"
+	);
+}
+
+/// **Two spines, two concurrent reorders, one playlist.** Anna's box and her
+/// partner's both reorder the same list at the same counter while parted,
+/// then the family's union verb carries each box's facts to the other. Both
+/// boxes fold one list, in the same order, and the loser's reorder is gone —
+/// not merged, not kept as a second list (Q1: LWW, no conflict copies).
+#[test]
+fn two_spines_and_two_reorders_fold_to_one_playlist() {
+	let (_dir_a, a) = boxed("lists_a");
+	let (_dir_b, b) = boxed("lists_b");
+
+	let created = listed("anna", 1, &["a", "b", "c"], 100);
+	// Two parted boxes, one author, the same next counter — the op id is the
+	// only thing that can decide.
+	let left = listed("anna", 2, &["b", "a", "c"], 200);
+	let right = listed("anna", 2, &["a", "c", "b"], 201);
+
+	a.union_facts(&[created.clone(), left]).unwrap();
+	b.union_facts(&[created, right]).unwrap();
+
+	// The union verb's own three calls, each way: the offer, the cargo, the
+	// landing — so each box applies the other's fact last.
+	let from_a = a.cargo(&a.held());
+	let from_b = b.cargo(&b.held());
+	assert_eq!(b.union_facts(&from_a).unwrap().0, 1, "a's reorder lands");
+	assert_eq!(a.union_facts(&from_b).unwrap().0, 1, "b's reorder lands");
+
+	assert_eq!(a.fold(), b.fold(), "one fold on both boxes");
+	let lists = a.fold().playlists.lists;
+	assert_eq!(lists.len(), 1, "one list — the loser's copy is gone");
+	assert_eq!(lists[0].tracks.len(), 3, "a whole reorder, never a blend");
+	assert!(
+		lists[0].tracks == ["b", "a", "c"] || lists[0].tracks == ["a", "c", "b"],
+		"exactly one hand's order: {:?}",
+		lists[0].tracks
 	);
 }

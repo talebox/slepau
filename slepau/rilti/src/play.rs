@@ -1,16 +1,19 @@
 //! **A play is a fact** (`docs/rilti.md` §1, slice 2).
 //!
-//! One shape and no second one: a play says which record it is about, when
-//! the hand started it, how far it got, and how it ended. A skip is not a
-//! second shape — it is `ended: skip` with `heard_ms` saying where the hand
-//! landed on the bar.
+//! A play says which record it is about, when the hand started it, how far it
+//! got, and how it ended. A skip is not a second shape — it is
+//! `ended: skip` with `heard_ms` saying where the hand landed on the bar.
 //!
-//! [`Op`] is the fact the spine carries ([`crate::spine`]), [`Log`] is the
-//! fold of a whole log — `fold(facts) -> Log` is the pure function
-//! `docs/replication.md` requires — and [`History`] is one member's listening,
-//! which is what a door answers: the fold keys every read by the fact's
-//! author (`common/src/spine/facts.rs`), so one member's plays can never
-//! fold into another's.
+//! [`Op`] is **the spine's one op vocabulary** ([`crate::spine`]): the play's
+//! shape here and the playlist's beside it ([`crate::playlist`]), because one
+//! spine folds one log. [`Log`] is the fold of a whole log — `fold(facts) ->
+//! Log` is the pure function `docs/replication.md` requires — and
+//! [`History`] is one member's listening, which is what a door answers: the
+//! fold keys every play read by the fact's author
+//! (`common/src/spine/facts.rs`), so one member's plays can never fold into
+//! another's. A playlist is the family's, not one member's: it folds by the
+//! playlist id and keeps the author of its winning change
+//! ([`crate::playlist::Playlists`]).
 //!
 //! **Order is the author's, never arrival's.** Plays are append-only union by
 //! construction, ordered by `(author, counter, op_id)`; `counter` is the
@@ -22,6 +25,8 @@ use std::collections::BTreeMap;
 
 use common::spine::{Fact, Fold};
 use serde::{Deserialize, Serialize};
+
+use crate::playlist::{Change, Playlists};
 
 /// How a play ended (`docs/rilti.md` §1).
 ///
@@ -35,13 +40,15 @@ pub enum Ended {
 	Stop,
 }
 
-/// **The fact's body: one play of one record.**
+/// **The spine's one op vocabulary**: a play, or a change to a playlist.
 ///
-/// The shape is §1's own — `{at, heard_ms, ended}` about the record the
+/// A play's shape is §1's own — `{at, heard_ms, ended}` about the record the
 /// resource names — spelled as one op because a spine's fact carries its
 /// subject beside its value. `id` is the record's id as kurji and the shelf
 /// spell it (`slepau/rilti/src/shelf.rs`'s `Track::id`), a bare string
-/// nothing here parses.
+/// nothing here parses. The playlist's shape is [`crate::playlist::Change`],
+/// one op per create, rename, reorder or delete; the dispatch tag is the
+/// only thing the two share.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
@@ -54,6 +61,8 @@ pub enum Op {
 		heard_ms: u64,
 		ended: Ended,
 	},
+	/// One change to one playlist (slice 4, `docs/rilti.md` §1).
+	Playlist(Change),
 }
 
 /// **One fact's counter, beside its body**, as every facts service's
@@ -97,15 +106,22 @@ impl History {
 	pub fn is_empty(&self) -> bool { self.plays.is_empty() }
 }
 
-/// **The whole play log, folded**: one author's run per member.
+/// **The whole log, folded**: one author's run per member, and the family's
+/// playlists.
 ///
 /// `Data` for the spine's [`Fold`] — a function of the fact *set* and
-/// nothing else. The door scopes a read to its asker ([`Log::of`]); the fold
-/// itself never guesses who is asking.
+/// nothing else. The door scopes a play read to its asker ([`Log::of`]); the
+/// fold itself never guesses who is asking. A playlist is the family's list,
+/// so it is not scoped to one member: [`Playlists`] keys by playlist id and
+/// names the hand that wrote the winning change.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Log {
 	/// Author → their plays, in the order they heard them.
 	pub plays: BTreeMap<String, Vec<Play>>,
+	/// The playlists, folded LWW and newest first (slice 4). `default` keeps a
+	/// spine written before playlists still reading.
+	#[serde(default)]
+	pub playlists: Playlists,
 }
 
 impl Log {
@@ -135,7 +151,11 @@ impl Log {
 				at,
 				heard_ms,
 				ended,
-			} = &fact.op.op;
+			} = &fact.op.op
+			else {
+				// A playlist change is the other shape's to fold.
+				continue;
+			};
 			rows.entry(fact.author.as_str()).or_default().insert(
 				(
 					fact.op.counter,
@@ -154,6 +174,7 @@ impl Log {
 				.into_iter()
 				.map(|(author, run)| (author.to_string(), run.into_values().collect()))
 				.collect(),
+			playlists: Playlists::fold(facts),
 		}
 	}
 }

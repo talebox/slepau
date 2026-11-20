@@ -9,12 +9,16 @@
 //!
 //! **The history is not in the body.** The handler folds the asker's own
 //! listening ([`crate::spine::history`]) — one member's plays can never move
-//! another's suggestions, and a caller cannot hand in a history at all.
+//! another's suggestions, and a caller cannot hand in a history at all. The
+//! playlists *are* the family's and are handed in by the door, folded from
+//! the same log: a candidate whose tracks are on a list carries its name into
+//! [`Candidate::playlists`] (`docs/rilti.md` §3's membership term, slice 4).
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
 	play::History,
+	playlist::Listed,
 	rank::{self, Candidate, Ranked, Seed},
 	shelf::Album,
 };
@@ -60,11 +64,12 @@ pub struct Answer {
 	pub picks: Vec<Pick>,
 }
 
-/// The album as the ranker sees it: an id, the two tags, and the track ids its
-/// plays are keyed by. The shelf's key is the identity — the same string the
-/// app already holds — and its tracks are the only extra thing the ranker
-/// needs (`crate::rank::Candidate`).
-fn candidate(album: &Album) -> Candidate {
+/// The album as the ranker sees it: an id, the two tags, the track ids its
+/// plays are keyed by, and the family lists it is on. The shelf's key is the
+/// identity — the same string the app already holds — and its tracks are the
+/// only extra thing the ranker needs (`crate::rank::Candidate`).
+fn candidate(album: &Album, playlists: &[Listed]) -> Candidate {
+	let tracks: Vec<String> = album.tracks.iter().map(|track| track.id.clone()).collect();
 	Candidate {
 		id: album.key.clone(),
 		title: album.title.clone(),
@@ -73,23 +78,33 @@ fn candidate(album: &Album) -> Candidate {
 		// The shelf draws no duration (kurji's probe has one and slice 1 drops
 		// it), and no v1 term divides by it. 0 is an honest unknown.
 		duration: 0,
-		tracks: album.tracks.iter().map(|track| track.id.clone()).collect(),
+		playlists: playlists
+			.iter()
+			.filter(|list| list.tracks.iter().any(|id| tracks.contains(id)))
+			.map(|list| list.name.clone())
+			.collect(),
+		tracks,
 	}
 }
 
 /// **The ask answered**: the albums ranked, the top `limit` of them, each with
 /// its reason.
 ///
-/// Pure — the history is handed in — so the door's test and the ranker's share
-/// one arithmetic, and a reload that asks again asks the same question.
+/// Pure — the history and the playlists are handed in — so the door's test and
+/// the ranker's share one arithmetic, and a reload that asks again asks the
+/// same question.
 pub fn suggest(
 	now: u64,
 	history: &History,
+	playlists: &[Listed],
 	albums: &[Album],
 	seed: Seed,
 	limit: usize,
 ) -> Answer {
-	let pool: Vec<Candidate> = albums.iter().map(candidate).collect();
+	let pool: Vec<Candidate> = albums
+		.iter()
+		.map(|album| candidate(album, playlists))
+		.collect();
 	let ranked: Vec<Ranked> = rank::rank(now, history, &pool, seed, limit.min(MOST));
 	// The shelf's albums, by the key the ranker answered with. A missing key
 	// cannot happen — the pool was built from these albums — and dropping it

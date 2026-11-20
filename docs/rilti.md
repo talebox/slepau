@@ -1,10 +1,12 @@
 # rilti — the listening
 
-> **Status: slices 1–2 built, 2026-11-20** — the crate `slepau/rilti`, the
-> shelf's door `POST /rilti/shelf` with the app's Albums tab (slice 1), and the
+> **Status: slices 1–3 built, 2026-11-20** — the crate `slepau/rilti`, the
+> shelf's door `POST /rilti/shelf` with the app's Albums tab (slice 1), the
 > play log: a `rilti` spine with the fact, `POST /rilti/played`,
-> `GET /rilti/history`, and the app reporting every track it starts (slice 2);
-> slices 3–6 are still planned. Every ruling here is the owner's (2026-11-16); every path and number
+> `GET /rilti/history`, and the app reporting every track it starts (slice 2),
+> and what's next: `rank`, `POST /rilti/suggest`, and the Play screen's rail of
+> reasons with one tap into the queue (slice 3); slices 4–6 are still planned.
+> Every ruling here is the owner's (2026-11-16); every path and number
 > was read in the tree that day, and §Unverified names the two that could not be. Parents: `docs/kurji.md`, `docs/family.md`,
 > `docs/replication.md`, `docs/offline.md`, `docs/smuni.md` (v2, parked).
 
@@ -103,7 +105,8 @@ build has **no savefile and no table** — `fold(facts) -> History` is the pure
 function `docs/replication.md` requires, run on every read and scoped to the
 asker by the fact's author. ~22k facts a member a year, asked once a track: a
 range scan does it; the `(author, minute)` memo is slice 3's if a screen ever
-shows the fold is felt. **No seal lane**, deliberately: a checkpoint's other
+shows the fold is felt — slice 3's rail asks once per album, and it has not
+been felt. **No seal lane**, deliberately: a checkpoint's other
 half is a state-table snapshot and this schema has none — the lane would
 spool an empty world in front of every play the box still holds. The log's
 durability is the family's own replication (`facts = "everywhere"`) and its
@@ -152,14 +155,29 @@ can say *why*:
 pub fn rank(now: u64, history: &History, pool: &[Candidate], seed: Seed, limit: usize) -> Vec<Ranked>
 ```
 
-`Seed` is what is playing and what just ended; `Candidate` is the few kurji fields the asker
-passes in (`id, title, artist, album, duration`) — rilti ranks ids it is handed and stores none of
-them. The weights are one table in the file, and `Ranked { id, score, why }` names each term.
+**Built 2026-11-20** (`slepau/rilti/src/rank.rs`). `Seed` is what is playing and what just ended;
+`Candidate` is the few kurji fields the asker passes in (`id, title, artist, album, duration`), plus
+its track ids — a play is keyed by the track, so an album candidate without them could not read its
+own history. The weights are one table in the file, and `Ranked { id, score, why }` names each term:
+`why` is the sentence of the term that moved the score most. The clock is read in buckets (a UTC day
+and hour of day, handed in by the device), so the same history in the same hour folds to the same
+pick and a reload needs to store nothing. `POST /rilti/suggest` is the door (`ends::suggest`,
+`suggest.rs`): the asker's shelf in, the same albums out with `score` and `why`, the history folded
+from the fact's author and never handed in.
+
+**Two honest gaps.** The pool carries no playlist, so playlist membership is not a term until
+slice 4's shape lands. And `Candidate.duration` is 0 in this build — kurji's probe carries a
+duration and slice 1's shelf drops it — so no reason says *of 3:20*; the absolute `heard_ms`
+answers *skipped at 2:10*, which is what the screen prints.
 
 **The test that pins it:** `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`
 — two albums identical but for one track skipped at 20 s; the album heard whole ranks first,
 asserted with the pool reversed too, because a fold that depends on arrival order is the bug
-this design exists to refuse.
+this design exists to refuse. Beside it: `a_skip_before_twenty_seconds_falls_below_a_play_heard_to_the_end`
+(the skip's `heard_ms` is the sentence — *you skip it at 2:10*),
+`an_empty_history_answers_a_sane_first_pick`, `the_same_inputs_answer_the_same_pick`,
+`one_members_history_never_moves_anothers_pick`, and the door's own
+`the_suggest_door_ranks_the_askers_own_listening`.
 
 **v2, three sentences.** `smuni`'s static embedder (`smuni/src/lib.rs:34`) adds the signal
 arithmetic cannot fake — nearness between a track's words and what the member finishes — so
@@ -221,9 +239,10 @@ one-line reason `why` gave each. Tap it and it never stops: the queue refills fr
 runs dry, the element is the shell's and survives a route change, and the phone's media card says
 what is on. Tabs: **Albums** (from tags), **Artists**, **All music**, **Playlists**.
 
-**Absent from slices 1–2, deliberately:** a history screen, the recommender, the what's-next rail,
-playlists, download, search, tag editing, a liked button, a second player. Slice 2 records what is
-played but draws none of it; the log is read by slice 3's ranker and, one day, a history screen.
+**Absent from slices 1–3, deliberately:** a history screen, playlists, download, search, tag
+editing, a liked button, a second player. Slice 2 records what is played but draws none of it; the
+log is read by slice 3's ranker and, one day, a history screen, and slice 3's rail is the only
+thing that reads it today.
 
 ## The slices
 
@@ -250,8 +269,14 @@ Each ships alone and has its proof; "plain work" means no decision is owed first
    `report.test.js`. A real two-box cell (`it`, over the join ceremony) is not
    built — the in-process carriage is the union verb's own three calls, which
    is what that cell would drive.
-3. **What's next** — plain work. `rank` (§3) and `POST /rilti/suggest`; the Play screen's
-   reason lines. *Proof:* the test in §3, and a first pick that survives a reload.
+3. **What's next** — plain work, **built 2026-11-20** (`slepau/rilti`:
+   `rank.rs`, `suggest.rs`, `ends::suggest`; `web/apps/rilti/suggest.js`). `rank` (§3) and
+   `POST /rilti/suggest`: the shelf's albums ranked over the asker's own history, each with the
+   sentence it was offered for; the Play screen's "What's next" rail with one tap into slice 1's
+   queue. The first pick is not stored — the same history in the same hour folds to the same answer,
+   which is what survives a reload. *Proof:*
+   `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`,
+   `the_suggest_door_ranks_the_askers_own_listening`, and the app's `suggest.test.js`.
 4. **Playlists** — Q1's word, plain work otherwise. The second shape and its LWW fold; a
    Playlists tab. *Proof:* two concurrent reorders fold to one winner on both replicas, and
    the loser's tab renders the winner, not a stale order.

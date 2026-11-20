@@ -250,3 +250,112 @@ async fn a_play_lands_and_the_history_folds_it_back() {
 	let (status, _) = send(&app, "GET", "/history", None, None).await;
 	assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// **What's next is the asker's own** (`docs/rilti.md` §3, slice 3): the door
+/// ranks the shelf it is handed over the history the session owns, and says
+/// why each album is offered. One member's plays never move another's
+/// suggestions — the body carries no history at all, so it cannot.
+#[tokio::test]
+async fn the_suggest_door_ranks_the_askers_own_listening() {
+	lanli::test_env::init();
+	let cookie = lanli::test_env::token("rubend");
+	let other = lanli::test_env::token("bob");
+	let (_dir, app) = app("suggest");
+
+	// One fixed hour: the ask's clock is the device's, and a test owns it.
+	const NOW: u64 = 1_700_001_000;
+
+	// The shelf, handed back exactly as `POST /shelf` answers it — that is why
+	// the door takes the same shape the screen already holds.
+	let albums = serde_json::json!([
+		{
+			"key": "fame",
+			"artist": "Lady Gaga",
+			"title": "The Fame",
+			"cover": "f1",
+			"tracks": [
+				{ "id": "f1", "title": "First" },
+				{ "id": "f2", "title": "Second" },
+			],
+		},
+		{
+			"key": "born",
+			"artist": "Lady Gaga",
+			"title": "Born This Way",
+			"cover": null,
+			"tracks": [{ "id": "b1", "title": "First" }],
+		},
+	]);
+	let ask = serde_json::json!({ "now": NOW, "albums": albums, "limit": 3 });
+
+	// An empty history still answers: the shelf's own order, the shelf's own
+	// albums, the one honest sentence.
+	let (status, text) =
+		send(&app, "POST", "/suggest", Some(&cookie), Some(ask.clone())).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let body: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	let picks = body["picks"].as_array().expect(&text);
+	assert_eq!(picks.len(), 2, "every album, none dropped");
+	assert_eq!(picks[0]["key"], "born", "a tie breaks on the id");
+	assert_eq!(picks[0]["why"], "you haven't played it yet");
+	assert_eq!(
+		picks[0]["artist"], "Lady Gaga",
+		"the shelf's album rides whole"
+	);
+	assert_eq!(picks[0]["tracks"][0]["id"], "b1");
+
+	// Rubend hears The Fame whole and skips Born This Way after 3 s.
+	let played = |id: &str, heard_ms: u64, ended: &str| serde_json::json!({ "id": id, "at": NOW - 200, "heard_ms": heard_ms, "ended": ended });
+	for body in [
+		played("f1", 210_000, "done"),
+		played("f2", 190_000, "done"),
+		played("b1", 3_000, "skip"),
+	] {
+		let (status, text) = send(&app, "POST", "/played", Some(&cookie), Some(body)).await;
+		assert_eq!(status, StatusCode::OK, "{text}");
+	}
+
+	let (status, text) =
+		send(&app, "POST", "/suggest", Some(&cookie), Some(ask.clone())).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let body: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(
+		body["picks"][0]["key"], "fame",
+		"the album heard whole is first"
+	);
+	assert_eq!(body["picks"][0]["why"], "you finish this one");
+	assert!(
+		text.contains("you skip it after 3 s"),
+		"the skip says where the hand landed: {text}"
+	);
+
+	// **A reload asks again and hears the same pick**: the same history in the
+	// same hour is the same answer, and nothing about it was stored.
+	let (status, again) =
+		send(&app, "POST", "/suggest", Some(&cookie), Some(ask.clone())).await;
+	assert_eq!(status, StatusCode::OK, "{again}");
+	assert_eq!(again, text, "the first pick survives asking again");
+
+	// Bob has played nothing, so his answer is the empty history's — the same
+	// shelf, the same hour, a different member's fold.
+	let (status, text) = send(&app, "POST", "/suggest", Some(&other), Some(ask)).await;
+	assert_eq!(status, StatusCode::OK, "{text}");
+	let bob: serde_json::Value = serde_json::from_str(&text).expect(&text);
+	assert_eq!(bob["picks"][0]["key"], "born");
+	assert_eq!(bob["picks"][0]["why"], "you haven't played it yet");
+	assert!(
+		!text.contains("you finish this one"),
+		"rubend's plays are not bob's: {text}"
+	);
+
+	// A guest asks nothing at all.
+	let (status, _) = send(
+		&app,
+		"POST",
+		"/suggest",
+		None,
+		Some(serde_json::json!({ "now": NOW, "albums": [] })),
+	)
+	.await;
+	assert_eq!(status, StatusCode::FORBIDDEN);
+}

@@ -52,7 +52,7 @@ pub struct Probe {
 
 /// An album: the pair its tracks' tags agree on, its tracks in filename
 /// order, and the record a client draws as the cover.
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Album {
 	/// The identity of `(artist, title)`. JSON-escaped, so no separator a tag
 	/// may carry can make two pairs one key.
@@ -62,11 +62,12 @@ pub struct Album {
 	/// The album's first track **by filename** that carries a picture; `null`
 	/// when no track does. The app asks kurji to draw it rather than drawing
 	/// anything itself.
+	#[serde(default)]
 	pub cover: Option<String>,
 	pub tracks: Vec<Track>,
 }
 
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Track {
 	pub id: String,
 	pub title: String,

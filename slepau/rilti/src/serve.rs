@@ -75,6 +75,7 @@ pub fn router(state: AppState) -> Router {
 		.route("/shelf", post(ends::shelf))
 		.route("/played", post(ends::played))
 		.route("/history", get(ends::history))
+		.route("/suggest", post(ends::suggest))
 		.layer(DefaultBodyLimit::max(SHELF_BODY))
 		// Every door is a member's own: the shelf is a member's library drawn
 		// back at them, a play is authored by the session, and a history is
@@ -159,7 +160,12 @@ mod tests {
 	/// the state never arrived).
 	#[tokio::test]
 	async fn every_door_refuses_the_logged_out_world() {
-		for (method, uri) in [("POST", "/shelf"), ("POST", "/played"), ("GET", "/history")] {
+		for (method, uri) in [
+			("POST", "/shelf"),
+			("POST", "/played"),
+			("GET", "/history"),
+			("POST", "/suggest"),
+		] {
 			let res = app().oneshot(req(method, uri)).await.unwrap();
 			assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {uri}");
 		}

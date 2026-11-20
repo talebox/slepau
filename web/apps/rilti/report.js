@@ -2,7 +2,7 @@
  * **The play, said once** — a queue transition becomes one `rilti` fact
  * (`docs/rilti.md` §1, slice 2).
  *
- * Pure like `queue.js`: no socket, no `<audio>`, no store. The component hands
+ * Pure like `@stores/queue`: no socket, no `<audio>`, no store. The component hands
  * this the track it started and the shell's sound when it leaves it; this
  * file says *what* the fact is and *when* one is owed, and the caller says
  * where it goes.

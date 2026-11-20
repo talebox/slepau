@@ -106,7 +106,7 @@ folds it **last-writer-wins by `(counter, author, op_id)`**: exactly one reorder
 never a blend of two hands, and the loser's list re-renders to the winner. No conflict copy:
 a playlist is a preference, not a document. **Q1 is answered and taken** (below).
 
-**The queue is not a fact.** One queue, per device, in the app's own store — the call `tavla` makes
+**The queue is not a fact.** One queue, per device, in the **shell's** store (`web/common/stores/queue.js` — beside the one `<video>`, because an island is destroyed on every crossing and a queue that lived in one stopped at the end of the song that happened to be playing) — the call `tavla` makes
 for a running turn: two devices must not fight over what a third plays next. What follows the
 member is the history.
 

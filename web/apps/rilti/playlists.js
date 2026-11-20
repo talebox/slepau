@@ -8,7 +8,7 @@
  * resolution of a playlist's stored ids against the audio rows kurji still
  * lists.
  *
- * Dependency-free on purpose, like `queue.js` and `suggest.js`: `node --test`
+ * Dependency-free on purpose, like `@stores/queue` and `suggest.js`: `node --test`
  * holds the rules without a DOM, and the component owns the socket and the
  * shell's one element.
  */
@@ -118,7 +118,7 @@ export const resolved = (playlist, rows) => {
 };
 
 /**
- * The playlist as slice 1's queue wants an album (`queue.js`): the tracks the
+ * The playlist as slice 1's queue wants an album (`@stores/queue`): the tracks the
  * library still has, in the playlist's order. A gone id is drawn by the list
  * but never handed to the player — it has no bytes to ask kurji for.
  */

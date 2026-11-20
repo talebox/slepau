@@ -4,7 +4,7 @@
  *
  * The rank is the box's (`slepau/rilti/src/rank.rs`); this file only says what
  * to ask and how to read the answer. Dependency-free on purpose, like
- * `queue.js` and `report.js`: the screen owns the socket, `node --test` holds
+ * `@stores/queue` and `report.js`: the screen owns the socket, `node --test` holds
  * the shapes.
  *
  * **Why the first pick survives a reload: it is never stored.** `rank` is a

@@ -13,10 +13,12 @@
 	 * **The shelf is grouped by the box** (`POST /rilti/shelf`), so this
 	 * draws what it is handed and never folds a row itself — two phones cannot
 	 * group the library differently. Tap an album and it plays through, track
-	 * by track: the queue is this device's (`queue.js`) and the element is the
-	 * shell's (`@stores/sound`), so the sound survives a route change. Every
-	 * track start is reported to the box as one fact (`report.js`,
-	 * `POST /rilti/played`).
+	 * by track: the queue is this device's (`@stores/queue`, the shell's store,
+	 * so it outlives the island and keeps playing while you are elsewhere) and
+	 * the element is the shell's (`@stores/sound`), so the sound survives a
+	 * route change. Every track start is reported to the box as one fact
+	 * (`report.js`, `POST /rilti/played`), posted from the queue's own store —
+	 * a track heard out in chunk is recorded exactly like one heard here.
 	 *
 	 * **A playlist is a fact** (slice 4, `post /rilti/playlist`): one shape for
 	 * create, rename, reorder and delete, folded by the box LWW by
@@ -41,20 +43,26 @@
 	import Gate from "@comps/Gate.svelte";
 	import Notifications from "@comps/Notifications.svelte";
 	import { user_assert_logged_in, user_claims } from "@stores/user";
-	import { sound, pause, play, toggle } from "@stores/sound";
-	import { POSTER_Q } from "@utils/media";
+	import { sound, toggle } from "@stores/sound";
+	/** **The queue is the shell's, not this island's** (`@stores/queue`): a track
+	 *  that plays out advances it with any island on screen, and coming back
+	 *  reads the queue that is *playing* rather than a fresh one. This screen
+	 *  says what is loaded in it and hands it the hand's taps. */
+	import {
+		begin,
+		last$,
+		next,
+		place_of,
+		previous,
+		queue$,
+		step,
+		stop,
+		track_of,
+	} from "@stores/queue";
+	import { POSTER_Q, time_readout } from "@utils/media";
 	import { media_url } from "@utils/origin";
 	import { fetchJson } from "@utils/network";
 	import { load_shelf } from "./shelf.js";
-	import {
-		finished,
-		item_of,
-		next,
-		previous,
-		queue_of,
-		track_of,
-	} from "./queue.js";
-	import { plays } from "./report.js";
 	import { ask_of, now_s, picks_of } from "./suggest.js";
 	import {
 		album_of,
@@ -78,28 +86,9 @@
 	let said = "";
 	let refused = "";
 	let lists_said = "";
-	let queue = null;
-	/** The last track the queue left — the seed's "what just ended". */
-	let last = null;
-
-	/** **The playing is a fact** (`docs/rilti.md`, slice 2): every track start
-	 *  becomes one `rilti/played` fact when the queue leaves it, and a skip
-	 *  carries the position it was left at. Best effort by design — a play the
-	 *  box refuses must never stop the album.
-	 *
-	 *  **One at a time, in the order the queue left them.** The spine mints a
-	 *  fact's counter at commit, so two posts in flight can fold in either
-	 *  order: a hand stepping quickly through an album got its history back
-	 *  out of order (the pixels lane's `rilti-albums` walk found it — nine
-	 *  two-second tracks, two pairs swapped). The chain is what makes "in the
-	 *  order they were heard" true; a refusal is swallowed, so one lost fact
-	 *  never stops the music nor the facts after it. */
-	let reporting = Promise.resolve();
-	const listening = plays((fact) => {
-		reporting = reporting
-			.then(() => fetchJson("/rilti/played", { body: fact, quiet: true }))
-			.catch(() => {});
-	});
+	/** The departure the rail was last asked about (the store's `last$` object,
+	 *  so the same stop never asks twice and a mount that finds one asks once). */
+	let ranked = $last$;
 
 	load();
 
@@ -174,53 +163,15 @@
 	/** Delete the whole list: a tombstone fact, never an absence. */
 	const forget = (list) => save(deleted_of(list, now_s()));
 
-	/** Open an album: its queue, on its first track. An album opened over a
-	 *  playing one leaves it as `stop` — a hand left it, not a skip. */
-	function open(album) {
-		listening.left($sound, "stop");
-		queue = queue_of(album);
-		start();
-	}
+	/** Open an album: its queue, on its first track. The queue is the shell's
+	 *  (`@stores/queue`), so an album opened over a playing one leaves it as
+	 *  `stop` there — a hand left it, not a skip — and this screen only asks. */
+	const open = (album) => begin(album);
 
 	/** Open a playlist through the same queue: its tracks the library still
 	 *  has, in the order the hand left them (`playlists.js`'s `album_of`). */
 	function open_list(list) {
 		open(album_of(list, rows));
-	}
-
-	/** Hand the shell's one element the track the queue is on, and remember
-	 *  that this listen began now. */
-	function start() {
-		const track = track_of(queue);
-		if (!track) return stop();
-		listening.started(track);
-		play(item_of(queue.album, track));
-	}
-
-	/** Previous/next, and the album's own end — forward past the last track
-	 *  stops; back before the first does nothing. */
-	function step(by) {
-		const to = by > 0 ? next(queue) : previous(queue);
-		if (!to) {
-			if (by > 0) {
-				// The album's own end: its last track ran out.
-				listening.left($sound, "done");
-				stop();
-			}
-			return;
-		}
-		// A track left for another is a skip, unless it is the one that ran out.
-		listening.left($sound, finished($sound) ? "done" : "skip");
-		queue = to;
-		start();
-	}
-
-	function stop() {
-		last = current?.id ?? last;
-		listening.left($sound, "stop");
-		queue = null;
-		pause();
-		refresh();
 	}
 
 	/**
@@ -238,8 +189,8 @@
 		try {
 			const answer = await fetchJson("/rilti/suggest", {
 				body: ask_of(albums, now_s(), {
-					playing: track_of(queue)?.id,
-					ended: last,
+					playing: track_of($queue$)?.id,
+					ended: $last$?.id,
 				}),
 				quiet: true,
 			}).then((r) => r.json());
@@ -249,16 +200,30 @@
 		}
 	}
 
-	// **Played out is not paused** (`queue.js`'s `finished`): a track that
-	// reached its end hands the album to the next one, so the queue does not
-	// stop at a track's end; the album's own end is where it stops.
-	$: if (queue && finished($sound)) step(1);
+	/** **The ranker is asked again when a queue is left** — by the bar's ✕ or by
+	 *  the last track running out, which can happen with another island on
+	 *  screen (the store advances the queue wherever you are). `last$` is the
+	 *  store's word for that departure, a fresh object each time. */
+	$: if ($last$ !== ranked) {
+		ranked = $last$;
+		refresh();
+	}
 
-	$: current = queue ? track_of(queue) : undefined;
-	/** Where the queue stands: the strip's hairline, and its `3 / 9`. */
-	$: at = queue ? queue.index + 1 : 0;
-	$: total = queue ? queue.album.tracks.length : 0;
-	$: place = total ? (at / total) * 100 : 0;
+	$: current = $queue$ ? track_of($queue$) : undefined;
+	/** The queue's place in the album — `2 of 9`, the *other* number the bar
+	 *  says, kept apart from the track's own clock (`@stores/queue`'s
+	 *  `place_of`). */
+	$: place = place_of($queue$);
+	/** **The hairline is the track's own** — where the element is in the song,
+	 *  never where the album is in the queue (the owner's report: the bar's one
+	 *  line was the album's place, and the song's position was nowhere). */
+	$: played =
+		$sound.duration > 0
+			? Math.min(100, ($sound.position / $sound.duration) * 100)
+			: 0;
+	/** …and its clock, `0:07 / 0:44` (`@utils/media::time_readout`, the house's
+	 *  player readout, so this bar and a Player say a second the same way). */
+	$: clock = time_readout($sound.position, $sound.duration);
 
 	$: title = tab === "play" ? "Play" : tab === "albums" ? "Albums" : "Playlists";
 
@@ -377,7 +342,7 @@
 					{#if picks.length}
 						<ul class="shelf rail">
 							{#each picks as pick (pick.key)}
-								<li class:on={queue?.album.key === pick.key}>
+								<li class:on={$queue$?.key === pick.key}>
 									<button
 										class="open"
 										on:click={() => open(pick)}
@@ -393,7 +358,7 @@
 													>
 												</span>
 											{/if}
-											{#if queue?.album.key === pick.key}
+											{#if $queue$?.key === pick.key}
 												<span class="mark" aria-hidden="true">
 													<svg viewBox="0 0 16 16" fill="currentColor"
 														><path d={HEARD} /></svg
@@ -422,7 +387,7 @@
 						{/if}
 						<ul class="shelf" title={shelf_note}>
 							{#each albums as album (album.key)}
-								<li class:on={queue?.album.key === album.key}>
+								<li class:on={$queue$?.key === album.key}>
 									<button
 										class="open"
 										on:click={() => open(album)}
@@ -438,7 +403,7 @@
 													>
 												</span>
 											{/if}
-											{#if queue?.album.key === album.key}
+											{#if $queue$?.key === album.key}
 												<span class="mark" aria-hidden="true">
 													<svg viewBox="0 0 16 16" fill="currentColor"
 														><path d={HEARD} /></svg
@@ -477,7 +442,7 @@
 					{:else}
 						<ul class="lists" title={lists_note}>
 							{#each lists as list (list.id)}
-								<li class:on={queue?.album.key === `playlist:${list.id}`}>
+								<li class:on={$queue$?.key === `playlist:${list.id}`}>
 									<div class="head">
 										<button
 											class="open"
@@ -554,24 +519,33 @@
 
 		{#if current}
 			<!-- The bar's own numbers, as hooks: the pixels lane (`web/e2e/pixels/rilti.mjs`)
-			     asserts the queue against the shell's one sound store, and a picture of a
-			     bar cannot say which track it is on or that `$sound.playing` is true. -->
+			     asserts the bar against the shell's one sound store, and a picture of a bar
+			     cannot say which track it is on, where in it the element is, or that
+			     `$sound.playing` is true. `data-position`/`data-duration` are the *track's*
+			     clock in whole seconds — rounded exactly as the words are
+			     (`@utils/media::duration_pretty`) — and `data-place` is the album's place
+			     (`2 of 9`): two different numbers, the whole of the owner's report. -->
 			<div
 				class="now"
 				data-playing={$sound.playing}
 				data-track={current.id}
-				data-index={queue.index + 1}
-				data-tracks={queue.album.tracks.length}
-				data-album={queue.album.key}
+				data-index={$queue$.index + 1}
+				data-tracks={$queue$.tracks.length}
+				data-album={$queue$.key}
+				data-position={Math.round($sound.position)}
+				data-duration={Math.round($sound.duration)}
+				data-place={place}
 			>
-				<!-- The strip's own top edge is the queue's place: a hairline that fills
-				     from the left as the album plays through, so where you are is the
-				     bar's edge and not a number to read. -->
-				<span class="progress" aria-hidden="true"><i style:width={`${place}%`} /></span>
+				<!-- The strip's own top edge is **this track's** clock: a hairline that fills
+				     from the left as the song plays, so where you are in the song is the
+				     bar's edge. It used to be the album's place — nine songs' worth of
+				     progress instead of one song's, which told a reader nothing they could
+				     act on (the owner's report). -->
+				<span class="progress" aria-hidden="true"><i style:width={`${played}%`} /></span>
 				<div class="strip">
 					<span class="cover">
-						{#if queue.album.cover}
-							<img src={cover_src(queue.album.cover)} alt="" />
+						{#if $queue$.cover}
+							<img src={cover_src($queue$.cover)} alt="" />
 						{:else}
 							<span class="blank" aria-hidden="true">
 								<svg viewBox="0 0 16 16" fill="currentColor"><path d={DISC_OUT} /><path d={DISC_HOLE} /></svg>
@@ -581,14 +555,22 @@
 					<span class="what">
 						<strong>{current.title}</strong>
 						<span>
-							{queue.album.title}{queue.album.artist ? ` · ${queue.album.artist}` : ""}
+							{$queue$.title}{$queue$.artist ? ` · ${$queue$.artist}` : ""}
 						</span>
 					</span>
-					<span class="at">{at} / {total}</span>
+					<!-- **Two numbers, and they are not the same number.** The clock is where
+					     the element is in the song (`0:07 / 0:44`, `@utils/media::time_readout`);
+					     the place is which song of the album (`2 of 9`), quieter and its own
+					     line, because a hand looking for "how long is this" and a hand looking
+					     for "how far in the album" are asking two questions. -->
+					<span class="at">
+						<span class="clock">{clock}</span>
+						<span class="place">{place}</span>
+					</span>
 					<span class="acts">
 						<button
 							on:click={() => step(-1)}
-							disabled={previous(queue) == null}
+							disabled={!previous($queue$)}
 							aria-label="Previous track"
 							title="Previous track"
 						>
@@ -608,7 +590,7 @@
 						</button>
 						<button
 							on:click={() => step(1)}
-							disabled={next(queue) == null}
+							disabled={!next($queue$)}
 							aria-label="Next track"
 							title="Next track"
 						>
@@ -1143,9 +1125,10 @@
 
 	/* It does not float in the column and it does not scroll away: the page
 	   scrolls, the strip stays at the island's bottom edge. Its top hairline is
-	   the queue's progress, so the strip's edge is the one place the position
-	   is drawn; the bottom pays the home indicator (`env(safe-area-inset-bottom)`,
-	   the house's bottom discipline — `.doc`'s mirror of the notch's top). */
+	   **this track's** progress, so the strip's edge is the one place the
+	   position in the *song* is drawn; the bottom pays the home indicator
+	   (`env(safe-area-inset-bottom)`, the house's bottom discipline — `.doc`'s
+	   mirror of the notch's top). */
 	.now {
 		position: relative;
 		flex: none;
@@ -1235,10 +1218,26 @@
 	}
 	.at {
 		grid-area: at;
+		display: grid;
+		gap: 0.05em;
+		justify-items: end;
 		color: var(--text-muted);
 		font-size: 0.78em;
 		font-variant-numeric: tabular-nums;
+		line-height: 1.25;
+		text-align: right;
 		white-space: nowrap;
+	}
+	/* The track's own clock — the bar's live number, so it is the louder of the
+	   two. */
+	.at .clock {
+		color: var(--text-main);
+	}
+	/* …and the album's or playlist's place, its own quieter line: a second fact,
+	   never a second reading of the first (they were `1 / 9` and nothing else). */
+	.at .place {
+		color: color-mix(in srgb, var(--text-muted) 78%, transparent);
+		font-size: 0.9em;
 	}
 	.acts {
 		grid-area: acts;

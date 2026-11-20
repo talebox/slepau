@@ -39,13 +39,22 @@ use serde_json::Value;
 
 use super::DB;
 
-/// The closed verb list as slice A obeys it: the built acts (`play`, `pause`,
-/// `skip`, `stop`), and the screen's one answer in a hand's row (`refused`).
-/// `here` is gone — it is the stage row now (§7.1) — and §7.1's `load`, `seek`,
-/// `present`, `dismiss`, `name`, `pin` and `release` arrive with their slices
-/// (B–D); a row that names one today is refused, which is the closedness the
+/// The closed verb list as slices A and B obey it: the built acts (`play`,
+/// `pause`, `skip`, `stop`), **B's** `load` (a session), `seek` (a position) and
+/// `name` (a hand naming the screen, §7.4), and the screen's one answer in a
+/// hand's row (`refused`). `here` is gone — it is the stage row now (§7.1) — and
+/// §7.1's `present`, `dismiss`, `pin` and `release` arrive with their slices
+/// (C–D); a row that names one today is refused, which is the closedness the
 /// verb list is for.
-pub const VERBS: [&str; 5] = ["play", "pause", "skip", "stop", "refused"];
+pub const VERBS: [&str; 8] = [
+	"load", "play", "pause", "skip", "stop", "seek", "name", "refused",
+];
+
+/// **The most items a session may carry** (`docs/vidni.md` §7.2): a session's
+/// items are display fields as well as ids, so the row has to stay small enough
+/// to draw a bar without re-resolving a catalogue — and small enough that one
+/// cue cannot be a bulk carrier.
+pub const SESSION_ITEMS_MAX: usize = 100;
 
 /// **How long a `stage` row is fresh**, ms. A playing screen echoes every
 /// [`STAGE_BEAT_MS`]; three idle beats ([`IDLE_BEAT_MS`]) are a screen that
@@ -75,10 +84,12 @@ pub struct Stage {
 	/// The gear, or a pin (§7.5). **Declared**; slice A's screens are all gear.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub home: Option<Value>,
-	/// The session playing (§7.2). **Carried but empty** until B loads one.
+	/// The **session id** the screen is playing (§7.2) — the cue's session
+	/// carries the items; the echo carries which session and which item. `None`
+	/// for a screen on a single record.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub session: Option<String>,
-	/// Which item of the session — the index a hand reads. **Carried** (0 in A).
+	/// Which item of the session — the index a hand reads and corrects around.
 	#[serde(default)]
 	pub index: u64,
 	/// The element's real clock, seconds.
@@ -123,6 +134,94 @@ impl Stage {
 	pub fn to_json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
 }
 
+/// **One item of a session** (`docs/vidni.md` §7.2): a record id and the display
+/// fields a screen's bar draws from, so no device re-resolves a catalogue to
+/// say a track's name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+	/// The record (a kurji media id, or a chunk note id).
+	pub id: String,
+	/// The name the bar draws.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub title: String,
+	/// Who made it, for the bar's quiet second line.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub artist: String,
+	/// Seconds, when the sender knew — never a guess.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub duration: Option<f64>,
+}
+
+/// **A session** (`docs/vidni.md` §7.2): one album, playlist or reel, its items
+/// in order, and where in it the screen stands. The hand owns *what* and the
+/// screen owns *where*; this is the *what*.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+	/// The session's own name — what the screen echoes and a hand compares.
+	pub id: String,
+	/// `album | playlist | reel`.
+	#[serde(default)]
+	pub kind: String,
+	/// The shelf's key (an album's `(artist, album)` pair, a playlist's
+	/// `playlist:<id>`), so a hand can mark the card that is on.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub key: String,
+	/// The album's or list's name.
+	#[serde(default, skip_serializing_if = "String::is_empty")]
+	pub title: String,
+	/// The items, in play order — display fields included, at most
+	/// [`SESSION_ITEMS_MAX`].
+	#[serde(default)]
+	pub items: Vec<Item>,
+	/// Which item the session stands on.
+	#[serde(default)]
+	pub index: u64,
+}
+
+impl Session {
+	/// **A session must be playable and bounded** — refused in a sentence when it
+	/// is not. An index outside its own items is a session that is nowhere; a
+	/// session over [`SESSION_ITEMS_MAX`] is a bulk carrier, not a bar.
+	pub fn validate(&self) -> Result<(), String> {
+		if self.id.trim().is_empty() {
+			return Err("A session carries its own id ('id').".into());
+		}
+		if !matches!(self.kind.as_str(), "album" | "playlist" | "reel") {
+			return Err(format!(
+				"A session's kind is album | playlist | reel, not '{}'.",
+				self.kind
+			));
+		}
+		if self.items.is_empty() {
+			return Err("A session carries at least one item; this one has none.".into());
+		}
+		if self.items.len() > SESSION_ITEMS_MAX {
+			return Err(format!(
+				"A session carries at most {SESSION_ITEMS_MAX} items; this one has {}.",
+				self.items.len()
+			));
+		}
+		if self.index as usize >= self.items.len() {
+			return Err(format!(
+				"A session's index is one of its items; index {} of {} is nowhere.",
+				self.index,
+				self.items.len()
+			));
+		}
+		for item in &self.items {
+			if item.id.trim().is_empty() {
+				return Err("Every session item names a record ('id').".into());
+			}
+			if let Some(d) = item.duration {
+				if !d.is_finite() || d < 0.0 {
+					return Err(format!("An item's duration is seconds, and this one is {d}."));
+				}
+			}
+		}
+		Ok(())
+	}
+}
+
 /// **One hand's intent**, exactly as it rides the wire (`docs/vidni.md` §2,
 /// §7.1): `{at, from, verb, record?, kind?, session?, index?, position?,
 /// present?, name?, home?}`.
@@ -146,19 +245,22 @@ pub struct Cue {
 	/// `refused`). A cue is family state, and this is who holds the pen — the
 	/// hand a second hand supersedes, and the screen's answer.
 	pub from: String,
-	/// The session a `load`/`play` names (§7.2). **Declared**; sessions are B.
+	/// The session a `load` names (§7.2): its items and where it stands. **B's**
+	/// — a later `load` replaces it whole, never merging items.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub session: Option<String>,
+	pub session: Option<Session>,
 	/// Which item of it. **Declared**; B sends it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub index: Option<u64>,
-	/// A requested position, seconds (`seek`, §7.2). **Declared**; B sends it.
+	/// A requested position, seconds (`seek`, §7.2 — the hand's one drift
+	/// correction). **B's.**
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub position: Option<f64>,
 	/// A `present`/`dismiss` target (§7.3). **Declared**; C sends it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub present: Option<String>,
-	/// A name a hand gives the screen (`name`, §7.4). **Declared**; D sends it.
+	/// A name a hand gives the screen (`name`, §7.4's first half — **B** carries
+	/// it; the screen copies it onto its own `stage` row).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub name: Option<String>,
 	/// The home a `pin`/`release` sets (§7.5). **Declared**; D sends it.
@@ -186,6 +288,29 @@ impl Cue {
 		}
 		if cue.at == 0 {
 			return Err("A cue carries the author's clock ('at'), and it is not zero.".into());
+		}
+		// **The verb decides what the row must carry** (§7.2, §7.4): a `load`
+		// without a session is a screen asked to play nothing, a `seek` without a
+		// position is nowhere, and a `name` with no name is no name at all.
+		match cue.verb.as_str() {
+			"load" => match &cue.session {
+				Some(session) => session.validate()?,
+				None => return Err("A load carries a session {id, kind, key, title, items, index}.".into()),
+			},
+			"seek" => match cue.position {
+				Some(p) if p.is_finite() && p >= 0.0 => {},
+				Some(p) => return Err(format!("A seek's position is seconds, and this one is {p}.")),
+				None => return Err("A seek carries the position it seeks to ('position', seconds).".into()),
+			},
+			"name" => {
+				if cue.name.as_deref().unwrap_or("").trim().is_empty() {
+					return Err("A name carries the name a hand gives the screen.".into());
+				}
+			}
+			_ => {}
+		}
+		if let Some(session) = &cue.session {
+			session.validate()?;
 		}
 		Ok(cue)
 	}
@@ -329,11 +454,121 @@ mod tests {
 		}
 	}
 
+	fn item(id: &str, title: &str) -> Item {
+		Item { id: id.into(), title: title.into(), artist: "Mira Vane".into(), duration: Some(30.0) }
+	}
+
+	fn session(id: &str, items: Vec<Item>, index: u64) -> Session {
+		Session {
+			id: id.into(),
+			kind: "album".into(),
+			key: "[\"Mira Vane\",\"Night Ferry\"]".into(),
+			title: "Night Ferry".into(),
+			items,
+			index,
+		}
+	}
+
+	fn load(at: u64, from: &str, s: Session) -> Cue {
+		let mut row = cue("load", at, from);
+		row.session = Some(s);
+		row
+	}
+
+	/// **B's verbs are the wire's, and each carries what it needs** (§7.2): a
+	/// `load` a session, a `seek` a position, a `name` a name — and a row missing
+	/// its own payload is refused rather than obeyed as something else.
+	#[test]
+	fn the_session_verbs_carry_their_own_payload() {
+		let two = session("album:k", vec![item("babab_dabad", "First"), item("babab_dabab", "Second")], 1);
+
+		let loaded = Cue::parse(&load(5, "phone", two.clone()).to_json().to_string()).unwrap();
+		assert_eq!(loaded.verb, "load");
+		assert_eq!(loaded.session.as_ref().unwrap(), &two, "the session round-trips intact");
+
+		let mut seek = cue("seek", 6, "phone");
+		seek.position = Some(61.5);
+		assert_eq!(Cue::parse(&seek.to_json().to_string()).unwrap().position, Some(61.5));
+		let mut nowhere = cue("seek", 6, "phone");
+		nowhere.position = None;
+		assert!(Cue::parse(&nowhere.to_json().to_string()).is_err(), "a seek with no position");
+		let mut behind = cue("seek", 6, "phone");
+		behind.position = Some(-1.0);
+		assert!(Cue::parse(&behind.to_json().to_string()).is_err(), "a negative seek");
+
+		let mut named = cue("name", 7, "phone");
+		named.name = Some("Kitchen".into());
+		assert_eq!(Cue::parse(&named.to_json().to_string()).unwrap().name.as_deref(), Some("Kitchen"));
+		let mut blank = cue("name", 7, "phone");
+		blank.name = Some("  ".into());
+		assert!(Cue::parse(&blank.to_json().to_string()).is_err(), "a name with no name");
+		assert!(Cue::parse(&cue("name", 7, "phone").to_json().to_string()).is_err());
+
+		// a `load` with no session is a screen asked to play nothing
+		assert!(Cue::parse(&cue("load", 5, "phone").to_json().to_string()).is_err());
+	}
+
+	/// **A session is one album, bounded and standing on one of its own items**
+	/// (§7.2): the wire is a bar's fields, not a bulk carrier.
+	#[test]
+	fn a_session_is_bounded_and_stands_on_an_item() {
+		fn refused(s: Session) -> String {
+			let raw = load(5, "phone", s).to_json().to_string();
+			Cue::parse(&raw).err().expect("a bad session is refused")
+		}
+
+		let one = item("babab_dabad", "First");
+		assert!(refused(session("s", vec![], 0)).contains("at least one item"));
+		assert!(refused(session("s", vec![one.clone()], 1)).contains("nowhere"));
+		assert!(refused(session("", vec![one.clone()], 0)).contains("own id"));
+		assert!(refused(session("s", vec![Item { id: "".into(), ..one.clone() }], 0)).contains("names a record"));
+		let mut odd = session("s", vec![one.clone()], 0);
+		odd.kind = "station".into();
+		assert!(refused(odd).contains("album | playlist | reel"));
+		let mut long = session("s", vec![one.clone()], 0);
+		long.items = (0..=SESSION_ITEMS_MAX).map(|i| item(&format!("babab_{i}"), "x")).collect();
+		assert!(refused(long).contains("at most"));
+		// exactly the bound is a session
+		let mut edge = session("s", vec![one.clone()], 0);
+		edge.items = (0..SESSION_ITEMS_MAX).map(|i| item(&format!("babab_{i}"), "x")).collect();
+		assert!(Cue::parse(&load(5, "phone", edge).to_json().to_string()).is_ok());
+		// a bad item duration is a strip that cannot draw a clock
+		let mut bad = session("s", vec![one], 0);
+		bad.items[0].duration = Some(-2.0);
+		assert!(refused(bad).contains("duration"));
+	}
+
+	/// **A later cue replaces the session whole** (§7.2): no merging of items,
+	/// no union of two albums — the hand asked for one and the screen holds one.
+	#[test]
+	fn a_later_load_replaces_the_session_whole() {
+		let mut cues = Cues::default();
+		let first = session(
+			"album:one",
+			vec![item("babab_dabad", "First"), item("babab_dabab", "Second")],
+			0,
+		);
+		assert!(cues.apply("tv", load(100, "phone", first)));
+		assert_eq!(cues.get("tv").unwrap().session.as_ref().unwrap().items.len(), 2);
+
+		let second = session("album:two", vec![item("babab_daccc", "Only")], 0);
+		assert!(cues.apply("tv", load(101, "phone", second)));
+		let held = cues.get("tv").unwrap().session.as_ref().unwrap();
+		assert_eq!(held.id, "album:two");
+		assert_eq!(held.items.len(), 1, "the first album's items are gone, not merged");
+		assert_eq!(held.items[0].id, "babab_daccc");
+
+		// an earlier load loses, and cannot half-replace what stands
+		let stale = session("album:one", vec![item("babab_dabad", "First")], 0);
+		assert!(!cues.apply("tv", load(99, "tablet", stale)));
+		assert_eq!(cues.get("tv").unwrap().session.as_ref().unwrap().id, "album:two");
+	}
+
 	#[test]
 	fn the_verb_is_a_closed_word() {
 		assert_eq!(Cue::parse(&cue("play", 1, "a").to_json().to_string()).unwrap().verb, "play");
-		// `here` is no cue's word any more: the screen says it in its stage row
-		for bad in ["", "PLAY", "cast", "here", "load"] {
+		// `here` is no cue's verb any more: the screen says it in its stage row
+		for bad in ["", "PLAY", "cast", "here", "present", "pin", "release"] {
 			let raw = cue(bad, 1, "a").to_json().to_string();
 			assert!(Cue::parse(&raw).is_err(), "'{bad}' is no cue's verb");
 		}

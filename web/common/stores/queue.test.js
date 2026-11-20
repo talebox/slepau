@@ -265,7 +265,8 @@ globalThis.fetch = async (url, init = {}) => {
 	return { ok: true, status: 200, json: async () => ({}) };
 };
 
-const { begin, begin_at, last$, queue$, step, stop } = await import("./queue.js");
+const { begin, begin_at, last$, mirror, queue$, step, stop } = await import("./queue.js")
+const { queue_of: queue_of_session, session_of } = await import("../../apps/talebox/session.js");
 const { sound } = await import("./sound.js");
 
 /** A track's body reaches its end: the element says so, and the store hears
@@ -357,4 +358,40 @@ test("a row tap opens the album at that track, and the element follows", async (
 	await new Promise((r) => setTimeout(r, 0));
 	assert.equal(posted.at(-1).body.id, "babab_dabaf");
 	assert.equal(posted.at(-1).body.ended, "done");
+});
+
+test("also play here mirrors the session into the one element, and reports no second play", async () => {
+	// **§7.2's explicit toggle**: the screen's session is put into the hand's own
+	// element on the same item — and because the fact is owed when a listen is
+	// *left* (`report.js`), a mirror of the listen already standing reports none.
+	posted.length = 0;
+	begin(album);
+	assert.equal(at().index, 0);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.length, 0, "a start is not a fact; a departure is");
+
+	const session = session_of(album);
+	assert.equal(await mirror(queue_of_session(session), 0), true);
+	assert.equal(at().key, album.key, "the hand's bar is the same album");
+	assert.equal(at().index, 0, "…on the screen's item");
+	assert.equal(state().id, "babab_dabad", "…and the one element is playing it");
+	assert.equal(state().playing, true);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.length, 0, "the same listen is never reported twice");
+
+	// leaving it is one fact, exactly as any hand's skip is
+	step(1);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0].body.id, "babab_dabad");
+	assert.equal(posted[0].body.ended, "skip");
+
+	// a different album mirrored over it leaves the old listen as `stop`
+	posted.length = 0;
+	await mirror(queue_of_session(session_of(list)), 0);
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0].body.id, "babab_dabab", "the track that is on is left as a stop");
+	assert.equal(posted[0].body.ended, "stop");
+	assert.equal(state().id, "babab_dabab", "the list is now playing here");
 });

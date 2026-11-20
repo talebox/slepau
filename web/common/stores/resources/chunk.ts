@@ -29,7 +29,7 @@ export const CHUNK = {
 	stages: "stage",
 	/** **One screen's echo** — `{at, name?, home, session?, index, position, duration, playing, present?, error?}`, written **only by the screen** (`docs/vidni.md` §7.1). Read without a value, written with one; the newest `at` wins. */
 	stage: (device: string | number) => `stage/${device}`,
-	/** **One hand's intent at a screen** — `{at, from, verb, …}`, later wins by `(at, from)` (`docs/vidni.md` §7.1). Read without a value, written with one; a write answers with the row that now stands, so a hand that lost the screen is told by the answer. */
+	/** **One hand's intent at a screen** — `{at, from, verb, session?, position?, name?, …}`, later wins by `(at, from)` (`docs/vidni.md` §7.1, §7.2). Read without a value, written with one; a write answers with the row that now stands, so a hand that lost the screen is told by the answer. */
 	cue: (device: string | number) => `cue/${device}`,
 	/** Every note this user can see, newest first. */
 	view_notes: "views/notes",

@@ -1246,7 +1246,10 @@ try {
 		const dir = join(MAIN, ".tmp/pixels/stack")
 		console.log(`[pixels] stack up (${dir})…`)
 		stack = stack_up(dir, "pixels", `${opts.user}:${opts.pass}`, {
-			one_binary: opts.tavla || opts.rilti,
+			// `vidni` casts the hand's **rilti** queue, and rilti is not one of the
+			// services a per-service stack raises (`stack`'s `STACK_RAISABLE`), so
+			// that walk runs the one binary — as the rilti walks already do.
+			one_binary: opts.tavla || opts.rilti || opts.flow === "vidni",
 		})
 		BASE = stack.node
 		console.log(`[pixels] stack up at ${BASE} (shift dir ${stack.dir})`)

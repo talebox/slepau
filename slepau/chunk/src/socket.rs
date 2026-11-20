@@ -152,10 +152,11 @@ common::resources! {
 		/// the screen** (`docs/vidni.md` §7.1). Read without a value, written
 		/// with one; the newest `at` wins.
 		Stage = "stage/{device}" (ReadWrite),
-		/// **One hand's intent at a screen** — `{at, from, verb, …}`, later
-		/// wins by `(at, from)` (`docs/vidni.md` §7.1). Read without a value,
-		/// written with one; a write answers with the row that now stands, so
-		/// a hand that lost the screen is told by the answer.
+		/// **One hand's intent at a screen** — `{at, from, verb, session?,
+		/// position?, name?, …}`, later wins by `(at, from)` (`docs/vidni.md`
+		/// §7.1, §7.2). Read without a value, written with one; a write answers
+		/// with the row that now stands, so a hand that lost the screen is told
+		/// by the answer.
 		Cue = "cue/{device}" (ReadWrite),
 		/// Every note this user can see, newest first.
 		ViewNotes = "views/notes" (Read),
@@ -685,9 +686,11 @@ fn dispatch(
 			Ok(Some((&db::read(db).stage(device)).into()))
 		},
 
-		// **One hand's intent** (`docs/vidni.md` §7.1): the one word a hand
-		// says and the screen obeys — `play | pause | skip | stop | refused`,
-		// later wins by `(at, from)`. Any member may hold the pen
+		// **One hand's intent** (`docs/vidni.md` §7.1, §7.2): the one word a hand
+		// says and the screen obeys — `load | play | pause | skip | stop | seek |
+		// name | refused`, later wins by `(at, from)`. A `load` carries a session
+		// (§7.2) and a `seek` the position a drifting hand corrects to. Any member
+		// may hold the pen
 		// (the row is family state, and its own `from` is who did), so the
 		// ping names no audience: it goes to whoever holds this box's socket.
 		// It wakes nobody either — a wake wants a user list
@@ -4898,6 +4901,83 @@ mod tests {
 		assert_eq!(read.cue("nunup_batum").unwrap().verb, "pause");
 		assert_eq!(read.stage("nunup_batum").unwrap().position, 2.0);
 		assert_eq!(read.counts(), (1, 1));
+	}
+
+	/// **B's verbs arrive on a real chunk** (`docs/vidni.md` §7.2, §7.4): a
+	/// `load`'s session round-trips as it was written, a later `load` replaces it
+	/// **whole** (no merging of items), a `seek` carries its position and a `name`
+	/// its name — and the verbs of C and D are still refused, the list still
+	/// closed.
+	#[test]
+	fn a_load_carries_a_session_and_the_future_verbs_stay_refused() {
+		let (db, ctx, _rx) = test_setup();
+		let now = common::utils::get_ms();
+		let first = json!({
+			"id": "album:mira/night-ferry",
+			"kind": "album",
+			"key": "[\"Mira Vane\",\"Night Ferry\"]",
+			"title": "Night Ferry",
+			"items": [
+				{"id": "babab_dabad", "title": "Slack Tide", "artist": "Mira Vane", "duration": 30.0},
+				{"id": "babab_dabab", "title": "Windward", "artist": "Mira Vane", "duration": 30.0}
+			],
+			"index": 1
+		});
+		let mut load = msg("cue/nunup_batum");
+		load.value = Some(json!({"verb":"load","at":now,"from":"hahad_bodok","session":first}).to_string());
+		let reply = dispatch(load, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["session"], first, "the session round-trips intact");
+
+		// a later load replaces the session whole — the next album's one item,
+		// and none of the first album's
+		let second = json!({
+			"id": "playlist:night",
+			"kind": "playlist",
+			"key": "playlist:night",
+			"title": "Night",
+			"items": [{"id": "babab_daccc", "title": "Only"}],
+			"index": 0
+		});
+		let mut load = msg("cue/nunup_batum");
+		load.value = Some(
+			json!({"verb":"load","at":now + 1,"from":"hahad_bodok","session":second}).to_string(),
+		);
+		dispatch(load, &ctx, &db, &user("john"), test_ip()).unwrap();
+		let held = db::read(&db).cue("nunup_batum").unwrap().session.clone().unwrap();
+		assert_eq!(held.id, "playlist:night");
+		assert_eq!(held.items.len(), 1, "no merging: the old session's items are gone");
+
+		// a seek's position and a name's name are the verb's own payload
+		let mut seek = msg("cue/nunup_batum");
+		seek.value = Some(
+			json!({"verb":"seek","at":now + 2,"from":"hahad_bodok","position":12.5}).to_string(),
+		);
+		let reply = dispatch(seek, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["position"], json!(12.5));
+		let mut name = msg("cue/nunup_batum");
+		name.value = Some(
+			json!({"verb":"name","at":now + 3,"from":"hahad_bodok","name":"Kitchen"}).to_string(),
+		);
+		let reply = dispatch(name, &ctx, &db, &user("john"), test_ip())
+			.unwrap()
+			.unwrap();
+		assert_eq!(value_json(&reply)["name"], "Kitchen");
+
+		// C's and D's verbs are still not this build's words
+		for bad in ["present", "dismiss", "pin", "release"] {
+			let mut write = msg("cue/nunup_batum");
+			write.value = Some(json!({"verb":bad,"at":now + 4,"from":"hahad_bodok"}).to_string());
+			assert!(
+				dispatch(write, &ctx, &db, &user("john"), test_ip()).is_err(),
+				"'{bad}' is not this slice's verb"
+			);
+		}
+		assert_eq!(db::read(&db).cue("nunup_batum").unwrap().verb, "name", "a refused row stores nothing");
+		assert_eq!(db::read(&db).counts(), (0, 1), "one cue row and no stage");
 	}
 
 	/// **The picker is the fresh `stage` rows, and a stale stage drops out while

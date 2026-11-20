@@ -34,6 +34,17 @@ device's own memory of what it has seen is the seen-state — its cache, or the
 chat row's own **watermark** where a live cache cannot serve (the chat row,
 "The budget").
 
+**The sound's own card is not one of these.** The phone's media notification is
+`NowPlaying.kt`'s, not `notify.rs`'s: one sound (`stores/sound.js` — one element,
+one item), one `MediaSession`, one `NOTICE` id, and the page is the player. The
+card is an accessory that never stops a sound, and its transport keys go back to
+the page's own handler table (`MediaSession.Callback` → `talebox://media` →
+`stores/sound.js`), never pressed in Kotlin. None of its words are the node's —
+they are the page's state, whole — so it is not a row of the contract below and
+keeps no seen-state. The device pass it still owes (the card's words, no flicker
+across pause→play, the paused `mediaPlayback` claim on Android 14+) is in
+`app/TO_FIX.md`, "The sound's own card".
+
 ## The projection contract — every row, one shape
 
 | Row | The ping (emitter, audience) | The view | The diff | Clears by |

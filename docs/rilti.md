@@ -1,0 +1,265 @@
+# rilti — the listening
+
+> **Status: planned, 2026-11-16** — nothing is built: no crate, no route, no screen. Every
+> ruling here is the owner's (2026-11-16); every path and number was read in the tree that day,
+> and §Unverified names the two that could not be. Parents: `docs/kurji.md`, `docs/family.md`,
+> `docs/replication.md`, `docs/offline.md`, `docs/smuni.md` (v2, parked).
+
+rilti (Lojban: *to listen*) is the listening half of a music library: a family-wide record
+of what each member heard and how it ended, the playlists a hand ordered, a scoring function
+that says what comes next, and the app that plays it nonstop and can keep an album on a
+phone.
+
+> **Kurji owns the library; rilti owns the listening — and the bytes the listening
+> needs.** Rilti never re-scans a file, never parses a tag, never writes into the library.
+> What it does own, it owns outright.
+
+## The two halves, up front
+
+| | kind | where it lives |
+|---|---|---|
+| a play, a skip and where in the track, a playlist and its order | **family fact** — replicated, every replica folds it, no home | a `rilti` dataset (§1) |
+| "this album is on *this* phone", its bytes, its staleness | **device fact** — one device's, replicates to nobody | the device's own store, beside `blob_cache.rs`'s bytes (§4) |
+
+Nothing crosses over: no box is told what a phone holds, nor one phone what another holds.
+
+## What rilti is not
+
+- **Not a second library, and not a catalogue of albums.** Browsing groups by what kurji
+  already knows — an album is its `probe` tags, derived on read (§2). The only list rilti
+  keeps is a playlist.
+- **Not a player element.** The element is the shell's (`web/common/stores/sound.js`: one
+  detached `<video>`, `navigator.mediaSession`, the phone's card). Rilti owns the *queue*,
+  handing the store one item at a time through `play(item)` (`sound.js:465`).
+- **Not a recommender with a model.** v1 is arithmetic (§3); `smuni` is v2, parked.
+- **Rilti does own bytes — just not the ones kurji already owns.** A copy rilti puts on a
+  phone is rilti's: it decides when it is made, what it costs and when it goes, and it sits
+  *beside* kurji's bytes rather than inside them (§4).
+
+## 1. Where a member's listening lives — **family facts, ruled**
+
+Play history and playlists are **family facts**: one `rilti` dataset, replicated and
+folded by every member box, no home (`docs/family.md`, "The stance";
+`docs/replication.md`, "The three layers"). Rejected, in one sentence: a node-local store would
+keep the merge trivial and cost the thing worth having — the history would not follow the member
+to a laptop, another phone or a new box, and a dead box would take the year of plays with it.
+
+**The store, said plainly, is its own spine**: the `rilti` dataset's log on every member box, at
+the path its `SERVICE` const derives (`slepau/talebox/src/spine.rs:111`), and nothing else — rows,
+when the fold earns them, a `rilti` table there too.
+
+**The dataset** (`docs/doc_format.toml:56`):
+
+```toml
+[datasets.rilti]
+blobs   = 0          # a facts dataset: rilti asks the pool to place nothing
+facts   = "everywhere"
+write   = "member"
+history = "90d,12m"  # the record's defaults, restated here as the whole story
+```
+
+`blobs = 0` is the line worth writing: a phone's copies are not pool placement — a `mobile` box
+is never counted (`docs/family.md`) — so the family plane is asked for nothing.
+
+**Whose history a fact is.** `write = "member"` says any member box may write; it does not say
+whose play it is. That is the fact's own `author` (`common/src/spine/facts.rs:211`), and the
+fold keys every read by it, scoped to the asker as kurji scopes to its corpus
+(`slepau/kurji/src/read.rs:110`). A playlist's id carries its owner's name: the author *is* the
+identity.
+
+**Three shapes, and nothing else** — the resource grammar is the tree's
+(`client/src/journal.rs:158`); the op id is the identity, so two identical plays still differ.
+
+| resource | value | means |
+|---|---|---|
+| `rilti/played/<b3>` | `{at, heard_ms, ended}`, `ended` = `done`\|`skip`\|`stop` | one play. **A skip is not a second shape**: `ended: "skip"`, and `heard_ms` says where the hand landed on the bar |
+| `rilti/playlist/<owner>/<slug>/value` | `{name, tracks: [b3…], rev}` | the playlist, entries in order; `base` is the value hash it was written against |
+| `rilti/nothing/<…>/value` | `{deleted: true, at}` | the tombstone a deleted playlist leaves — a fact, never an absence |
+
+**How a concurrent reorder folds.** Plays are append-only union by construction, ordered by
+`(author, counter, op_id)`, never arrival (`docs/replication.md`). A playlist is the
+interesting one — ordered shared mutable state in a universe of facts — and v1 folds it
+**last-writer-wins by `(counter, author, op_id)`**: exactly one reorder survives, whole,
+never a blend of two hands, and the loser's list re-renders to the winner. No conflict copy:
+a playlist is a preference, not a document. Q1 buys the other answer.
+
+**The queue is not a fact.** One queue, per device, in the app's own store — the call `tavla` makes
+for a running turn: two devices must not fight over what a third plays next. What follows the
+member is the history.
+
+**A spine and no rows.** The log *is* the dataset: a `rilti` schema joins
+`slepau/talebox/src/spine.rs`, a facts face joins the union verb on
+`slepau/kurji/src/relay.rs`'s model, and v1 has no savefile and no table —
+`fold(facts) -> History` is the pure function `docs/replication.md` requires, memoized by
+`(author, minute)`. ~22k facts a member a year, asked once a track: a range scan does it.
+
+## 2. The boundary with kurji
+
+**Kurji owns the library — the files, their tags, their bytes, the views and the
+derivations. Rilti owns the listening — what was heard, how it ended, the playlists, the
+queue, the copies it makes.** Rilti never opens, probes or rewrites a file in it.
+
+**The one surface it reads: kurji's socket, resource `views/{id}/paged`** — "the **one** paged
+listing door: there is no counter-only road beside it" (`slepau/kurji/src/socket.rs:853`) —
+with a `CursorQuery` (`slepau/kurji/src/db/view.rs:189`) asking `kind: "audio"` and
+`limit ≤ 100` (`slepau/kurji/src/socket.rs:32`) and answering `{query, data: [Media],
+complete}`, each row's `meta.probe` carrying `title`/`artist`/`album`
+(`slepau/kurji/src/db/probe.rs:139`) and `duration`/`has_cover` (`probe.rs:114`). Paginate by
+cursor; `complete: false` is the honesty line, and rilti draws it.
+
+Two narrower doors ride along: `GET /kurji/search?q=<album>` jumps to a name off the lanli facts
+holding a file's `tagged` line (`slepau/kurji/src/read.rs:110`,
+`slepau/kurji/src/derive/sweep.rs:236`); `GET /kurji/kurji/{id}?max=…` is an album's cover, its
+first `has_cover` track, drawn by kurji.
+
+**What kurji would have to grow, and only this.** `Probe` reads three tags and no more
+(`slepau/kurji/src/db/probe.rs:695`): no `track`, `disc`, `album_artist` or `year` — so v1's album
+order is the filename's order, said out loud on screen. Four additive fields and the one-visit
+revisit flag on the `tags_read` pattern (`slepau/kurji/src/db/def.rs:421`) are the whole ask.
+
+## 3. The recommender's first cut — a scoring function, no model
+
+| signal | where it comes from | cost |
+|---|---|---|
+| play, and *how far* it got | `heard_ms` on the play fact | free — in the log |
+| skip, and where on the bar | `ended: "skip"` + `heard_ms` | free |
+| time of day | `at` on the fact, against the ask's `now` | free |
+| recency, repeat-within-a-day | the same `at`s, folded | free |
+| album/artist affinity | folded plays × the candidate's tags, handed in | free — no schema change |
+| playlist membership | the `playlist` facts | free once §1 lands |
+| "it sounds like that" | an embedder over title/artist/album | **smuni**, v2 |
+
+**One signature**, pure and explainable — every answer carries its arithmetic, so "what's next"
+can say *why*:
+
+```rust
+pub fn rank(now: u64, history: &History, pool: &[Candidate], seed: Seed, limit: usize) -> Vec<Ranked>
+```
+
+`Seed` is what is playing and what just ended; `Candidate` is the few kurji fields the asker
+passes in (`id, title, artist, album, duration`) — rilti ranks ids it is handed and stores none of
+them. The weights are one table in the file, and `Ranked { id, score, why }` names each term.
+
+**The test that pins it:** `a_skipped_album_falls_below_one_heard_whole_at_the_same_hour`
+— two albums identical but for one track skipped at 20 s; the album heard whole ranks first,
+asserted with the pool reversed too, because a fold that depends on arrival order is the bug
+this design exists to refuse.
+
+**v2, three sentences.** `smuni`'s static embedder (`smuni/src/lib.rs:34`) adds the signal
+arithmetic cannot fake — nearness between a track's words and what the member finishes — so
+"more like this" and a *first* session on a silent log both have something to say. It costs a
+vector sidecar per family sized by the library (`smuni`'s `vectors`) and a re-embed when tags
+move. Its ladder is a ranking input, never a filter: `docs/smuni.md` refuses to be a model
+server.
+
+## 4. Download to the phone — a device fact, and its own bytes
+
+**Whether something is downloaded is a device fact.** It replicates to nobody, no box-side state
+exists for it, and nothing about a phone's storage enters §1's dataset: the box is asked for
+bytes (`GET /kurji/blob/{hash}`) and answers, and a download is a loop of those.
+
+**What `blob_cache.rs` already gives us:** a per-family directory
+(`app/src-tauri/src/core/paths.rs:76`), content-addressed keys immutable under their URL and
+deduped by blake3, `get`/`path` reads, and a loopback origin that cuts a `Range` out of what it
+holds so a held track scrubs rather than merely plays (`app/src-tauri/src/media_origin.rs:23`,
+whose `Tee` already keeps a whole streamed `200`). **What it does not:** a list of what to keep
+(an LRU has no pin), an eviction rule that respects one, a byte budget, or a truth about what is
+on the device. And its ceiling is wrong for music: 32 MiB an entry
+(`app/src-tauri/src/blob_cache.rs:23`) is under one long FLAC and 256 MiB total
+(`blob_cache.rs:20`) is under one album — ≈ 6 MB a minute (§Unverified) is ≈ 290 MB for twelve
+tracks.
+
+**So: a second store beside it**, `pins`, in the same per-family directory — the bytes by content
+hash plus one index `{album → [b3…], bytes, at}`, the truth about what this device has. The origin
+consults pins **before** the cache and answers ranges from them; a pin never ages and is never
+evicted, and a download refuses an overrun rather than trimming somebody's album (Q3's budget).
+
+**A stale copy plays, and says where it came from.** The address *is* the version, so there is no
+newer byte to prefer: a record re-tagged in the library is the same song, and refusing to play
+what a person kept because a name moved would punish them for a rename. What can go stale is the
+*index*: the next online ask diffs it against the ids kurji still names, marks an orphan "no
+longer in the library" and leaves it playable. A new family key is a new directory, and the old
+copies become bytes to clear.
+
+**When the box is dark,** the device's own record and its own bytes are the whole truth: the
+pinned originals play with real lengths, the shelf is the last snapshot kurji's socket answered
+(`docs/offline.md`, "Views"), the queue keeps going through the pins, and the recommender
+re-ranks what is here. **Two phones are two independent answers, and that is correct** — one
+phone's kept albums are not a fact about the other's storage.
+
+## 5. The UI
+
+Its own app, one directory under `web/apps` named rilti, registered as a shell island
+(`web/common/stores/islands.js:81` is the pattern), bundled by a target in `web/package.json`,
+routed by a `[slepau.rilti]` table in `config/routes.toml` with `node = true`, `app = true`,
+`stream = true`, `kurji = true` and port 4011 — the first free one after progra's 4010.
+
+**The first screen is Play.** One big control, the track playing, and the next few with the
+one-line reason `why` gave each. Tap it and it never stops: the queue refills from `rank` before it
+runs dry, the element is the shell's and survives a route change, and the phone's media card says
+what is on. Tabs: **Albums** (from tags), **Artists**, **All music**, **Playlists**.
+
+**Absent from slice 1, deliberately:** a history screen, the recommender, the what's-next rail,
+playlists, download, search, tag editing, a liked button, a second player. Slice 1 is one album,
+played through.
+
+## The slices
+
+Each ships alone and has its proof; "plain work" means no decision is owed first.
+
+1. **The shelf** — plain work. The crate `slepau/rilti` with the album shelf as a pure function,
+   one door `POST /rilti/shelf` (the audio rows the app read from kurji in,
+   `[Album {key, artist, title, cover, tracks}]` out), and the rilti app's Albums tab with a queue
+   that plays one album through — server-side, so no two clients can group differently. *Proof:*
+   `an_album_is_its_tags_and_its_order_is_the_filename`, `agent test rilti`, a screen that plays
+   an album to its end.
+2. **The playing is a fact** — plain work. The dataset line, the spine schema, the facts face,
+   and two doors: `POST /rilti/played` and `GET /rilti/history` (a fold on read). Owed beside
+   it: rilti's section in `docs/family_services.md` (`zarci`'s shape at
+   `docs/family_services.md:118`) and the record's one line. *Proof:* two spines, plays pushed
+   in both orders, one `History`; a play made on one box visible on another.
+3. **What's next** — plain work. `rank` (§3) and `POST /rilti/suggest`; the Play screen's
+   reason lines. *Proof:* the test in §3, and a first pick that survives a reload.
+4. **Playlists** — Q1's word, plain work otherwise. The second shape and its LWW fold; a
+   Playlists tab. *Proof:* two concurrent reorders fold to one winner on both replicas, and
+   the loser's tab renders the winner, not a stale order.
+5. **Download** — Q3's word (bytes on a phone are this plan's one near-irreversible cost).
+   `pins` beside the cache, a command walking an album's `b3`s over `GET /kurji/blob/{hash}`,
+   the origin consulting pins first, the offline shelf. *Proof:* a unit test that a pinned
+   album is not evicted by a full LRU, `test app`, and an album that plays unplugged.
+6. **Not a slice: `smuni` in the ranker.** Parked (§3) until slices 1–4 have real plays.
+
+## Open questions for the owner — the answer I take if he says nothing
+
+1. **A playlist reordered on two devices at once: last writer wins, or a conflict copy?**
+   *Silence:* LWW by `(counter, author, op_id)`, no copies.
+2. **May the play log be trimmed behind the seal at 12 months?** `history` is about seals, not
+   facts, so the log grows forever by default (~7 MB a member a year); trimming wants an
+   affinity row to survive the cut. *Silence:* do not trim.
+3. **The phone's download budget in bytes.** *Silence:* 4 GiB (~14 albums), shown before a
+   download starts and never exceeded silently.
+4. **Does the queue follow the member between devices, or is it the device's?** *Silence:* the
+   device's (§1); a device that opens mid-family starts afresh.
+
+## Unverified
+
+- **The 6 MB-a-minute FLAC figure** is arithmetic on 16-bit/44.1 kHz stereo, not a measurement of
+  this library. What would settle it: kurji's own probe rows — `probe.b_a` × `probe.duration`,
+  already on every audio record — so slice 5's screen shows the real one.
+- **The 7 MB a member a year** assumes ~300 B a fact, which I did not measure; the first month of
+  slice 2's log answers it.
+
+## What "done" means for the owner's own library (2026-11-16)
+
+The first end-to-end pass is judged on one real import: the Lady Gaga
+Hi-Res Masters folder (46 FLACs, two albums, names in `01. …` order) uploaded
+into the dev lane. It is done when, on that library and on the pixel lane:
+
+- the albums are the tags' own — right titles, right artists, right covers, and
+  **one album per album**, not one per folder and not one per track;
+- a track's order is the filename's, and the album plays through in that order;
+- playing, skipping forward/back and the play/pause state are all visible on the
+  screen and survive a reload of the app;
+- every play and skip lands as a `rilti` fact (`GET /rilti/history` shows them,
+  in order, with the position they were left at);
+- `POST /rilti/suggest` answers something defensible from that usage.

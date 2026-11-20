@@ -350,3 +350,20 @@ into the dev lane. It is done when, on that library and on the pixel lane:
 - every play and skip lands as a `rilti` fact (`GET /rilti/history` shows them,
   in order, with the position they were left at);
 - `POST /rilti/suggest` answers something defensible from that usage.
+
+**The first real pass (2026-11-20).** `--flow rilti-library` in the pixels lane, driven over a
+throwaway copy of the dev lane's data (the owner's own `.tmp/dev`, never written to): the box's
+rows are **53 audio records, 44 of them tagged with an album and 9 untagged** (test files, probe
+fixtures) which the shelf correctly leaves off. Those 44 are **ten albums, not two** — eight Lady
+Gaga (*A Star Is Born Soundtrack* 5, *ARTPOP* 5, *Born This Way* 6, *Chromatica* 6, *Dawn Of
+Chromatica* 1, *Joanne* 6, *The Fame* 6, *The Fame Monster* 4) and two with Tony Bennett (*Cheek To
+Cheek* 3, *Love For Sale* 2) — because the folder's tags say so, and rilti groups by the tags, not
+by the folder. Every tagged row lands on exactly one album, in filename order, each album's cover
+is its first file by name that has a picture, and all ten covers answer `200 image/webp` at 500².
+On screen: ten sleeves painted at both sizes, no overflow, headings clear of the shell's gear; a
+tap plays through, `⏭` lands the next track, `GET /rilti/history` folds one fact per track heard
+(`skip`, `skip`, `skip`, `stop`). **Not proved on it:** `ended: "done"` (the shortest file is 124 s
+and nothing sleeps for minutes — the seeded lane proves `done` on two-second tones), playlists and
+`suggest` over the real corpus, and any real device. Two things the pass noticed about the data,
+not the code: several **title tags disagree with their filenames** (the screen names the tag, the
+order follows the name), and one file arrived as `flac_1_42._Always_Remember_Us_This_Way.flac`.

@@ -427,9 +427,20 @@ test("the press rules: the browser's menu over a selection, the app's everywhere
 		"the rule is one pure function, so a test can hold it without a browser"
 	)
 	assert.match(press, /if \(selected \|\| shift\) return "native"/, "a selection, and Shift, are the browser's own menu")
-	assert.match(press, /pointer === "touch" && prose/, "a finger on prose is the platform's own")
+	assert.match(press, /pointer !== "mouse" && prose/, "a finger on prose is the platform's own")
+	assert.match(
+		press,
+		/node\.addEventListener\("pointerdown", down\)[\s\S]*?setTimeout/,
+		"a finger's hold is the app's own clock, not the platform's contextmenu — the event a phone does not fire over words"
+	)
+	assert.match(press, /node\.addEventListener\("pointerup", stop\)/, "…and a hand that lifts, slides off or is cancelled drops it")
 	assert.match(press, /e\.preventDefault\(\)/, "anywhere else the app's menu opens")
 	assert.match(press, /export function over_prose/)
+	assert.match(
+		press,
+		/opens_menu\(\{ picking: !!params\.picking, pointer, prose: over_prose\(e\.target\) \}\) !== "app"/,
+		"a finger's press is classified at the hand, and one the platform's own gets no timer at all"
+	)
 	assert.match(press, /export function press/)
 	// Selection mode's tap, and the drag that is still a drag.
 	assert.match(press, /selection_text\(\) && !had_selection/, "a drag that selected text is not a pick")

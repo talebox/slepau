@@ -41,7 +41,7 @@ use std::{
 	io::{BufRead, BufReader, Write},
 	net::{TcpListener, TcpStream},
 	rc::Rc,
-	time::{Duration, Instant},
+	time::{Duration, Instant, SystemTime},
 };
 
 use gtk::{gdk, prelude::*};
@@ -77,6 +77,47 @@ p { height: 40px; margin: 0; }
 </style></head><body><main id="island"><div class="doc">TALL</div></main>TALL</body></html>"#;
 
 fn tall(page: &str) -> String { page.replace("TALL", &"<p>line</p>".repeat(150)) }
+
+/// A sampler, defined in the page: every change of one expression's value, with
+/// the wall-clock millisecond it was first seen.
+///
+/// One notch is not one position: the engine *animates* its own scroll, so the
+/// distance it covers is a function of time and the endpoint is only the last
+/// sample of it. Three roads that all land on the frame the box moved — the
+/// `scroll` event the engine does dispatch, `requestAnimationFrame`, and a 2ms
+/// timer for a scroll that lands without either — deduplicated on the value, so
+/// what comes out is the engine's own curve rather than this harness's poll
+/// rate. `performance.timeOrigin + performance.now()` is the wall clock, in
+/// milliseconds, so a point can be measured from the wheel that caused it.
+const SAMPLER: &str = r#"
+window.__start_profile__ = (js) => {
+	const get = new Function('return (' + js + ')')
+	const pts = (window.__pts = [])
+	const rec = () => {
+		const v = get()
+		const t = performance.timeOrigin + performance.now()
+		if (!pts.length || pts[pts.length - 1][1] !== v) pts.push([t, v])
+	}
+	window.__rec = rec
+	if (window.__tick) cancelAnimationFrame(window.__tick)
+	if (window.__timer) clearInterval(window.__timer)
+	const tick = () => { rec(); window.__tick = requestAnimationFrame(tick) }
+	window.__tick = requestAnimationFrame(tick)
+	window.__timer = setInterval(rec, 2)
+	if (!window.__scroll_hooked) {
+		window.__scroll_hooked = true
+		window.__on_scroll = () => window.__rec && window.__rec()
+		addEventListener('scroll', () => window.__on_scroll && window.__on_scroll(), true)
+	}
+	return 'sampling'
+}
+window.__stop_profile__ = () => {
+	if (window.__tick) cancelAnimationFrame(window.__tick)
+	if (window.__timer) clearInterval(window.__timer)
+	window.__tick = window.__timer = 0
+	return 'stopped'
+}
+"#;
 
 /// One wheel exactly as the toplevel saw it, before `wheel.rs` reads the shape
 /// out of it — the calibration line the probe prints.
@@ -138,7 +179,17 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	// placement, so there the window is wherever the compositor puts it — which
 	// is why the real-wheel leg below is the only one that wants a toplevel at
 	// all, and asks for it in so many words (`WHEEL_PROBE`).
-	window.move_(-4000, -4000);
+	//
+	// **`WHEEL_NESTED` says the display is the probe's own** — Xvfb, or the
+	// Xwayland a headless compositor started — where a window at the origin is
+	// invisible to everyone but the probe, and where the compositor only runs a
+	// display link for a window it is actually showing (an off-screen window's
+	// `requestAnimationFrame` is not a clock a glide can be measured on).
+	if std::env::var("WHEEL_NESTED").is_ok() {
+		window.move_(0, 0);
+	} else {
+		window.move_(-4000, -4000);
+	}
 	window.show_all();
 	// The recorder first: `Proceed` there hands the same wheel to `attach`'s
 	// handler, which is the one that answers `Stop`.
@@ -180,6 +231,125 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 	let moved = hand(&page, 300.0, 200.0, 0.0, 0.0, 0, -2);
 	println!("island: a wheel up clamps at the top ({moved})");
 	assert!(moved == 0.0, "a wheel up at the top should stop at the top");
+
+	// ── 1b. the step arrives as motion, not as a jump ──────────────────────
+	//
+	// The distance is leg 1's; this is the *shape*. Sampled every frame, one
+	// notch has to occupy frames — a page that assigns the whole step on the
+	// call is a step here (10-90% in one change), and that is the cell a
+	// regression to `scrollTop += dy` turns red.
+	set(&page, "document.querySelector('.doc').scrollTop", 2000.0);
+	pump(200);
+	sample_start(&page, "document.querySelector('.doc').scrollTop");
+	let wheeled_at = now_ms();
+	hand(&page, 300.0, 200.0, 0.0, 0.0, 0, 1);
+	pump(600);
+	let glide = Profile::new("1 notch", wheeled_at, sample_read(&page));
+	sample_stop(&page);
+	glide.print("page");
+	glide.trace("page");
+	assert!(glide.total() > 0.0, "the notch moved nothing to profile");
+	// A step is two changes a frame apart; a glide is several changes over a
+	// span of frames. 25ms is half a frame's worth of margin, not a curve.
+	assert!(
+		glide.points.len() >= 4 && glide.rise() >= 25.0,
+		"an island notch arrived in one step: {:.1}px over {} change(s), 10-90% in {:.1}ms",
+		glide.total(),
+		glide.points.len(),
+		glide.rise()
+	);
+
+	// ── 1b′. the page says what it did, in one line per gesture ────────────
+	//
+	// The number the owner's report can be: `bridge.js` copies the webview's
+	// console into the app's log, so this is the line that appears in the
+	// terminal beside `wheel.rs`'s raw shape — events, what home gets for them,
+	// and what the island got.
+	pump(500);
+	let logged = eval_json(&page, "String((window.__wheel_logs || []).slice(-1)[0])");
+	println!("wheel.js's own line: {logged}");
+	assert!(
+		logged.contains("gesture:") && logged.contains("home"),
+		"the page did not log its gesture: {logged}"
+	);
+
+	// ── 1c. the fraction of a touchpad's step is ours to keep ──────────────
+	//
+	// A smooth event is worth a fraction of a pixel, and there are hundreds of
+	// them in a gesture. `scrollTop` reads back through the engine's own pixel
+	// grid, so `top + step` computed from a read-back is a step rounded before
+	// it is ever applied — the island ends short while home, which the engine
+	// moves in one go, does not. The accumulator is the fix: the float position
+	// lives in the page, the box is only ever written.
+	let unit = number(&page, "window.__talebox_wheel__.step.unit");
+	set(&page, "document.querySelector('.doc').scrollTop", 0.0);
+	pump(100);
+	let one = number(
+		&page,
+		"(() => { const el = document.querySelector('.doc'); el.scrollTop = 0.35; return el.scrollTop })()",
+	);
+	println!("fraction: the engine keeps 0.35px as {one:.3}px");
+	set(&page, "document.querySelector('.doc').scrollTop", 0.0);
+	let reread = number(
+		&page,
+		"((el) => { el.scrollTop = 0; for (let i = 0; i < 40; i++) el.scrollTop = el.scrollTop + 0.35; return el.scrollTop })(document.querySelector('.doc'))",
+	);
+	println!(
+		"fraction: forty 0.35px steps added to a re-read scrollTop land at {reread:.2}px where they sum to 14.00"
+	);
+	for (px, events) in [(0.35, 40_u32), (0.55, 60)] {
+		set(&page, "document.querySelector('.doc').scrollTop", 0.0);
+		pump(60);
+		let moved = stream(&page, px, events, unit);
+		let sum = px * f64::from(events);
+		println!(
+			"fraction: {events} × {px}px of smooth events moved the box {moved:.2}px of {sum:.2}"
+		);
+		assert!(
+			(moved - sum).abs() <= 1.0,
+			"{events} × {px}px sums to {sum:.2}px but the box moved {moved:.2}px"
+		);
+	}
+
+	// ── 1d. reduced motion: the jump is the whole gesture ──────────────────
+	//
+	// The setting the rest of the app asks the same question of
+	// (`web/common/utils/expand.js`, `stores/cover.js`): under it the box is
+	// put where the gesture said, in one write, with no frames in between.
+	set(&page, "document.querySelector('.doc').scrollTop", 2000.0);
+	pump(100);
+	eval_json(
+		&page,
+		"window.__real_match_media = window.matchMedia; \
+		 window.matchMedia = () => ({ matches: true }); \
+		 delete window.__talebox_wheel__; 'calm'",
+	);
+	install(&page);
+	sample_start(&page, "document.querySelector('.doc').scrollTop");
+	let wheeled_at = now_ms();
+	hand(&page, 300.0, 200.0, 0.0, 0.0, 0, 1);
+	pump(300);
+	let still = Profile::new("1 notch, calm", wheeled_at, sample_read(&page));
+	sample_stop(&page);
+	still.print("page");
+	println!(
+		"page: reduced motion moved {:.1}px in {} change(s) over {:.1}ms",
+		still.total(),
+		still.points.len(),
+		still.rest()
+	);
+	assert!(
+		still.rise() <= 10.0 && still.points.len() <= 3,
+		"reduced motion still glided: {:.1}px over {} change(s), 10-90% in {:.1}ms",
+		still.total(),
+		still.points.len(),
+		still.rise()
+	);
+	eval_json(
+		&page,
+		"window.matchMedia = window.__real_match_media; delete window.__talebox_wheel__; 'restored'",
+	);
+	install(&page);
 
 	open(&page, &server.url("/home"), false);
 	let moved = hand(&page, 300.0, 200.0, 0.0, 0.0, 0, 1);
@@ -287,6 +457,106 @@ fn the_wheel_that_reaches_the_window_scrolls_the_island() {
 		worst <= tolerance(&home),
 		"an island and home disagree by up to {worst:.1}px a notch: {home:?} against {island:?}"
 	);
+
+	// ── 4. the motion, not just the distance ───────────────────────────────
+	//
+	// One notch is not one position: the engine animates its own document, so
+	// the same distance is a curve over time. Home's curve is the target —
+	// sampled here from a **real wheel** — and the island's has to have the same
+	// shape, because the owner's report is exactly a missing curve (*"there's no
+	// inertia"*).
+	//
+	// **The two columns are taken two different ways, and that is the honest
+	// truth of this backend.** On X11/XTest the engine takes the wheel itself
+	// before the toplevel sees it (`the window heard 0 wheel(s)` above): home's
+	// column is the engine's own animation in its own UI process, and an island
+	// wheel is handled there too, so the page's scroller is *not* what moves an
+	// island here. Its column is therefore the page's own half played by hand on
+	// a real webview — the same six gestures, the same pointer, the same page —
+	// which is what a Wayland session (where the engine drops the wheel and
+	// `wheel.rs` carries it) actually runs.
+	open(&page, &server.url("/home"), true);
+	warm(&page, &mut mouse, doc);
+	let home_motion = profiles(&page, &mut mouse, "home", doc);
+	for (_, profile) in &home_motion {
+		profile.trace("home");
+	}
+
+	// The page's step cannot be *learned* on this backend: the toplevel never
+	// hears the wheel here (`0 wheel(s)` above), so `wheel.js` never watches the
+	// document move and is still on its seed. Hand it what home's own gesture
+	// just answered on this display — that is exactly what it would have learned
+	// on the Wayland session whose wheel the toplevel does hear — and the island
+	// is then asked for home's own distance.
+	let notch = home_motion[0].1.total().abs();
+	eval_json(
+		&page,
+		&format!(
+			"localStorage.setItem('talebox.wheel.step', JSON.stringify({{ notch: {notch}, unit: {notch} / 15 }}))"
+		),
+	);
+	open(&page, &server.url("/island"), false);
+	let island_motion = played(&page, "island");
+	for (_, profile) in &island_motion {
+		profile.trace("island");
+	}
+
+	// **Both curves on their own clock**, first movement at zero: home's first
+	// event is behind an `xdotool` process (~100ms of process start) that the
+	// island's call does not have, and a table that compared those two clocks
+	// would be comparing `xdotool` to the engine.
+	println!(
+		"\n{:<14} {:>14} {:>16} {:>12} {:>12} {:>12}",
+		"gesture",
+		"home/island px",
+		"rest home/island",
+		"10% home/isl",
+		"50% home/isl",
+		"90% home/isl"
+	);
+	for ((label, raw_home), (_, raw_island)) in home_motion.iter().zip(&island_motion) {
+		let home = raw_home.rebased();
+		let island = raw_island.rebased();
+		println!(
+			"{label:<14} {:>7.1}/{:<6.1} {:>7.1}/{:<8.1} {:>5.1}/{:<6.1} {:>5.1}/{:<6.1} {:>5.1}/{:<6.1}",
+			home.total(),
+			island.total(),
+			home.rest(),
+			island.rest(),
+			home.at(0.1),
+			island.at(0.1),
+			home.at(0.5),
+			island.at(0.5),
+			home.at(0.9),
+			island.at(0.9)
+		);
+		assert!(
+			(island.total() - home.total()).abs() <= 3.0 + home.total().abs() * 0.03,
+			"{label}: the island moved {:.1}px where home moved {:.1}px",
+			island.total(),
+			home.total()
+		);
+		assert!(
+			island.points.len() >= 4 && island.rise() >= 25.0,
+			"{label}: the island arrived in one step ({:.1}px over {} change(s)) where home glided for {:.1}ms",
+			island.total(),
+			island.points.len(),
+			home.rise()
+		);
+		// The shape, not the speed: half and nine tenths of the distance at the
+		// same clock, to within five frames (80ms). A burst of notches lands on
+		// different frames from run to run — its own clock moves by ~60ms between
+		// runs — and a jump is still nowhere near it.
+		assert!(
+			(island.at(0.5) - home.at(0.5)).abs() <= 80.0
+				&& (island.at(0.9) - home.at(0.9)).abs() <= 80.0,
+			"{label}: the island's 50/90% are {:.0}/{:.0}ms where home's are {:.0}/{:.0}ms",
+			island.at(0.5),
+			island.at(0.9),
+			home.at(0.5),
+			home.at(0.9)
+		);
+	}
 }
 
 /// How far the two sides may disagree, in pixels a notch: a few, not a factor.
@@ -298,9 +568,9 @@ fn tolerance(home: &[(String, f64)]) -> f64 {
 }
 
 /// One gesture, the same six ways on both sides: a single notch, three notches
-/// taken one at a time, and a fast flick of five — each direction. Answers with
-/// pixels a notch per gesture, and prints what the window saw for each, so the
-/// shape can be read off the log.
+/// in one burst, and a fast flick of five — each direction. Answers with pixels
+/// a notch per gesture, and prints what the window saw for each, so the shape
+/// can be read off the log.
 fn gestures(
 	page: &webkit2gtk::WebView,
 	mouse: &mut mouse::Mouse,
@@ -311,10 +581,10 @@ fn gestures(
 	let mut out = Vec::new();
 	for (label, clicks, gap) in [
 		("1 notch Up", 1, 0_u64),
-		("3 notches Up", 3, 200),
+		("3 notches Up", 3, 0),
 		("flick Up", 5, 0),
 		("1 notch Down", -1, 0),
-		("3 notches Down", -3, 200),
+		("3 notches Down", -3, 0),
 		("flick Down", -5, 0),
 	] {
 		// Far enough from both ends that no gesture below is clamped: a clamped
@@ -351,12 +621,9 @@ fn gesture(
 	seen.borrow_mut().clear();
 	let before = number(page, js);
 	let dir = if clicks < 0 { -1 } else { 1 };
-	for click in 0..clicks.abs() {
-		if click > 0 && gap > 0 {
-			pump(gap);
-		}
-		mouse.wheel(dir);
-	}
+	// One command for the whole gesture: a flick is five notches back to back,
+	// not five process starts (see `mouse::notches`).
+	mouse.notches(dir, clicks.abs(), gap);
 	// Long enough for the engine's own glide to land: a wheel is a scroll and a
 	// scroll can be animated, and half of it counted is a wrong number.
 	pump(900);
@@ -395,17 +662,28 @@ fn install(page: &webkit2gtk::WebView) {
 	let said = eval_json(
 		page,
 		&format!(
-			"{}\n\
+			"{}\n{SAMPLER}\n\
+			 (() => {{ \
 			 window.__calls = 0; window.__wheels = 0; window.__by = {{}}; \
+			 /* the page's own gesture line, kept for the probe to read */ \
+			 window.__wheel_logs = []; \
+			 if (!window.__wheel_logs_wrapped) {{ \
+			     window.__wheel_logs_wrapped = 1; \
+			     const real_info = console.info.bind(console); \
+			     console.info = (...a) => {{ window.__wheel_logs.push(a.join(' ')); real_info(...a) }}; \
+			 }} \
 			 const f = window.__talebox_wheel__; \
 			 if (typeof f !== 'function') throw new Error('wheel.js did not land'); \
 			 const g = (...a) => {{ \
 			     window.__calls++; const hand = f(...a); \
 			     window.__by[hand] = (window.__by[hand] || 0) + 1; return hand; \
 			 }}; \
+			 /* the page's own step, through the wrapper: the probe reads it */ \
+			 Object.defineProperty(g, 'step', {{ get: () => f.step }}); \
 			 window.__talebox_wheel__ = g; \
 			 addEventListener('wheel', () => window.__wheels++, {{ capture: true, passive: true }}); \
-			 'wrapped'",
+			 return 'wrapped'; \
+			 }})()",
 			talebox_app_lib::wheel::PAGE
 		),
 	);
@@ -436,9 +714,18 @@ fn open(page: &webkit2gtk::WebView, url: &str, fresh: bool) {
 	install(page);
 }
 
+/// The box `hand` reads: the island's own view, or the document on a page that
+/// has no island.
+const BOX: &str = "document.querySelector('.doc') ? document.querySelector('.doc').scrollTop \
+	 : document.scrollingElement.scrollTop";
+
 /// Call the page's end of the wheel the way `wheel.rs` does — the pointer, then
 /// the wheel's shape — and answer with what the box it aimed at is now at: the
 /// island's `.doc`, or the document on a page that has no island.
+///
+/// **Reads from rest.** The page glides (`wheel.js`), so the position one turn
+/// after the call is a fraction of the distance; four quiet frames are the
+/// gesture's answer, not its first frame.
 fn hand(
 	page: &webkit2gtk::WebView,
 	x: f64,
@@ -452,13 +739,275 @@ fn hand(
 		page,
 		&format!("window.__talebox_wheel__({x}, {y}, {dx}, {dy}, {nx}, {ny})"),
 	);
-	pump(60); // the page decides on the next turn: the engine's own wheel, if
-	// any, lands after the call that asked (see `wheel.js`)
-	number(
-		page,
-		"document.querySelector('.doc') ? document.querySelector('.doc').scrollTop \
-		 : document.scrollingElement.scrollTop",
-	)
+	// The page decides on the next turn (the engine's own wheel, if any, lands
+	// after the call that asked — see `wheel.js`), and a glide arrives over many.
+	landed(page)
+}
+
+/// Wait until the box `BOX` stops moving, and answer with where it landed.
+///
+/// Quiet for four frames *after it started moving*: a glide's first frame can
+/// be a whole display-link late on a window the compositor is not showing, and
+/// four quiet polls straight after the call would call that a rest of 0.
+fn landed(page: &webkit2gtk::WebView) -> f64 {
+	let first = number(page, BOX);
+	let mut was = first;
+	let mut still = 0;
+	let began = Instant::now();
+	let end = Instant::now() + Duration::from_secs(3);
+	while Instant::now() < end {
+		pump(16);
+		let now = number(page, BOX);
+		if now == was {
+			still += 1;
+			if still >= 4 && (was != first || began.elapsed() > Duration::from_millis(250)) {
+				break;
+			}
+		} else {
+			still = 0;
+			was = now;
+		}
+	}
+	was
+}
+
+/// A trackpad's stream: `events` calls of `px` each, a few ms apart, and where
+/// the box landed. The page's own seam, called exactly as `wheel.rs` calls it
+/// (a smooth event carries axis units, so `px` is turned back into them here).
+fn stream(page: &webkit2gtk::WebView, px: f64, events: u32, unit: f64) -> f64 {
+	for _ in 0..events {
+		eval_json(
+			page,
+			&format!(
+				"void window.__talebox_wheel__(300, 200, 0, {}, 0, 0)",
+				px / unit
+			),
+		);
+		pump(3);
+	}
+	landed(page)
+}
+
+/// The wall clock in milliseconds, the same clock `SAMPLER` timestamps with.
+fn now_ms() -> f64 {
+	SystemTime::now()
+		.duration_since(SystemTime::UNIX_EPOCH)
+		.map(|d| d.as_secs_f64() * 1000.0)
+		.unwrap_or(0.0)
+}
+
+/// Start sampling the box `js` names: from here until `sample_stop`, every
+/// position it takes is recorded with the millisecond it was first seen.
+fn sample_start(page: &webkit2gtk::WebView, js: &str) {
+	let said = eval_json(page, &format!("String(window.__start_profile__({js:?}))"));
+	assert!(
+		said.contains("sampling"),
+		"the page's sampler did not start: {said}"
+	);
+}
+
+fn sample_stop(page: &webkit2gtk::WebView) {
+	eval_json(page, "String(window.__stop_profile__())");
+}
+
+/// Every change since `sample_start`, as (millisecond, position).
+fn sample_read(page: &webkit2gtk::WebView) -> Vec<(f64, f64)> {
+	let text = eval_json(page, "window.__pts.map((p) => p[0] + ' ' + p[1]).join(';')");
+	text
+		.split(';')
+		.filter_map(|pair| {
+			let pair = pair.trim_matches(['"', '\'']);
+			let (t, v) = pair.split_once(' ')?;
+			Some((t.trim().parse().ok()?, v.trim().parse().ok()?))
+		})
+		.collect()
+}
+
+/// The box's motion for one gesture: where it was, in milliseconds from the
+/// wheel that asked for it, at every change on the way.
+struct Profile {
+	label: String,
+	points: Vec<(f64, f64)>,
+}
+
+impl Profile {
+	fn new(label: &str, wheeled_at: f64, points: Vec<(f64, f64)>) -> Profile {
+		Profile {
+			label: label.to_string(),
+			points: points
+				.into_iter()
+				.map(|(t, v)| (t - wheeled_at, v))
+				.collect(),
+		}
+	}
+
+	fn start(&self) -> f64 { self.points.first().map(|p| p.1).unwrap_or(0.0) }
+	fn end(&self) -> f64 { self.points.last().map(|p| p.1).unwrap_or(0.0) }
+	fn total(&self) -> f64 { self.end() - self.start() }
+
+	/// When `frac` of the gesture's own distance had been covered, linear
+	/// between the two changes that bracket it and never before the first one:
+	/// the idle between the wheel and the engine's first frame is not motion.
+	fn at(&self, frac: f64) -> f64 {
+		let total = self.total();
+		if total == 0.0 || self.points.len() < 2 {
+			return self.rest();
+		}
+		let first = self
+			.points
+			.iter()
+			.position(|(_, v)| *v != self.start())
+			.unwrap_or(0);
+		if first + 1 >= self.points.len()
+			|| frac <= (self.points[first].1 - self.start()) / total
+		{
+			return self.points[first].0;
+		}
+		for pair in self.points[first..].windows(2) {
+			let ((t0, v0), (t1, v1)) = (pair[0], pair[1]);
+			let f1 = (v1 - self.start()) / total;
+			if f1 >= frac {
+				let f0 = (v0 - self.start()) / total;
+				if f1 == f0 {
+					return t0;
+				}
+				return t0 + (t1 - t0) * (frac - f0) / (f1 - f0);
+			}
+		}
+		self.rest()
+	}
+
+	/// When it stopped moving: the last change, from the wheel.
+	fn rest(&self) -> f64 { self.points.last().map(|p| p.0).unwrap_or(0.0) }
+
+	/// The same curve on its own clock: **the first change is zero**.
+	///
+	/// Home's first event cannot be timestamped — it arrives through an `xdotool`
+	/// process that takes ~100ms to start — so the comparison that is fair to
+	/// both sides is from the first frame either one moved.
+	fn rebased(&self) -> Profile {
+		let first = self
+			.points
+			.iter()
+			.position(|(_, v)| *v != self.start())
+			.map(|i| self.points[i].0)
+			.unwrap_or(0.0);
+		Profile {
+			label: self.label.clone(),
+			points: self.points.iter().map(|(t, v)| (t - first, *v)).collect(),
+		}
+	}
+
+	/// 10% to 90% of the distance — 0 for a step, a real span for a glide. The
+	/// shape this file holds an island to.
+	fn rise(&self) -> f64 { self.at(0.9) - self.at(0.1) }
+
+	fn print(&self, what: &str) {
+		println!(
+			"{what:7} {:14} {:7.1}px rest {:6.1}ms  10% {:6.1}  50% {:6.1}  90% {:6.1} ({} changes)",
+			self.label,
+			self.total(),
+			self.rest(),
+			self.at(0.1),
+			self.at(0.5),
+			self.at(0.9),
+			self.points.len()
+		);
+	}
+
+	/// Every change in one line, for a curve that has to be fitted by eye.
+	fn trace(&self, what: &str) {
+		println!(
+			"{what} {} curve: {}",
+			self.label,
+			self
+				.points
+				.iter()
+				.map(|(t, v)| format!("{t:.0}:{:.1}", v - self.start()))
+				.collect::<Vec<_>>()
+				.join(" ")
+		);
+	}
+}
+
+/// The same six gestures as `gestures`, sampled every frame: the engine's own
+/// motion rather than its endpoint. (The real wheel's `--repeat` fires its
+/// notches as one burst after its own delay, so all three multi-notch rows are
+/// bursts on both sides — the cadence a hand gives them too.)
+fn profiles(
+	page: &webkit2gtk::WebView,
+	mouse: &mut mouse::Mouse,
+	what: &str,
+	js: &str,
+) -> Vec<(String, Profile)> {
+	let mut out = Vec::new();
+	for (label, clicks, gap) in [
+		("1 notch Up", 1_i32, 0_u64),
+		("3 notches Up", 3, 0),
+		("flick Up", 5, 0),
+		("1 notch Down", -1, 0),
+		("3 notches Down", -3, 0),
+		("flick Down", -5, 0),
+	] {
+		set(page, js, if clicks > 0 { 2000.0 } else { 3000.0 });
+		pump(300);
+		sample_start(page, js);
+		let wheeled_at = now_ms();
+		let dir = if clicks < 0 { -1 } else { 1 };
+		mouse.notches(dir, clicks.abs(), gap);
+		// Long enough for the glide to land, whatever it is.
+		pump(1600);
+		let profile = Profile::new(label, wheeled_at, sample_read(page));
+		profile.print(what);
+		out.push((label.to_string(), profile));
+		sample_stop(page);
+	}
+	out
+}
+
+/// The island's half of the same six gestures, **played by hand**: the page's
+/// own seam called the way `wheel.rs` calls it, on a real webview and its real
+/// engine. This is not a simulation of the app's wheel — it is the app's wheel
+/// with the last hop (the toplevel) taken out, which on X11/XTest is the only
+/// way to reach it: there the engine handles the wheel itself and the toplevel
+/// never hears it (leg 3's `0 wheel(s)`). On Wayland, where the engine drops it
+/// and `wheel.rs` carries it, this is exactly what an island runs.
+fn played(page: &webkit2gtk::WebView, what: &str) -> Vec<(String, Profile)> {
+	const JS: &str = "document.querySelector('.doc').scrollTop";
+	let mut out = Vec::new();
+	for (label, clicks, gap) in [
+		("1 notch Up", 1_i32, 0_u64),
+		("3 notches Up", 3, 0),
+		("flick Up", 5, 0),
+		("1 notch Down", -1, 0),
+		("3 notches Down", -3, 0),
+		("flick Down", -5, 0),
+	] {
+		set(page, JS, if clicks > 0 { 2000.0 } else { 3000.0 });
+		pump(300);
+		sample_start(page, JS);
+		let wheeled_at = now_ms();
+		// `ny` is GTK's own sign, the one `wheel.rs::shape` hands over: up is
+		// negative, which is the direction the engine moves its document.
+		let dir = if clicks > 0 { -1_i32 } else { 1 };
+		for click in 0..clicks.abs() {
+			if click > 0 {
+				// The cadence the real wheel had: `xdotool`'s own repeat is one
+				// notch a frame, so a flick here is not five events in one turn.
+				pump(if gap > 0 { gap } else { 16 });
+			}
+			eval_json(
+				page,
+				&format!("void window.__talebox_wheel__(300, 200, 0, 0, 0, {dir})"),
+			);
+		}
+		pump(1200);
+		let profile = Profile::new(label, wheeled_at, sample_read(page));
+		profile.print(what);
+		out.push((label.to_string(), profile));
+		sample_stop(page);
+	}
+	out
 }
 
 fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 0.5 }
@@ -568,9 +1117,16 @@ fn answer(mut stream: TcpStream, pages: &HashMap<String, String>) {
 	);
 }
 
-/// A virtual mouse: the only wheel a Wayland session accepts from a program
-/// that is not the person at the keyboard (2026-11-20). It is created when
-/// asked for and destroyed when dropped.
+/// A wheel, from outside this process.
+///
+/// Two ways in, and the default is the one that cannot touch the person at the
+/// machine. **XTest** — `xdotool click 4|5`, a wheel's notches — against an X
+/// display the probe was *given* (`DISPLAY`), which on a shared desk is a
+/// nested one (`Xvfb`, or the Xwayland a headless compositor starts), never the
+/// session's own: whatever it does lands in that display and nowhere else. A
+/// kernel device on `/dev/uinput` is the only road into a Wayland session, and
+/// there it drives the pointer of whoever is sitting at the computer — that is
+/// `WHEEL_UINPUT=1`, and it is not what a shared machine runs.
 mod mouse {
 	use std::{
 		fs::{File, OpenOptions},
@@ -604,10 +1160,100 @@ mod mouse {
 		ff_effects_max: u32,
 	}
 
-	pub struct Mouse(File);
+	pub struct Mouse(Kind);
+
+	enum Kind {
+		/// `xdotool click 4|5`: a wheel's notches, as XTest sees them, on the X
+		/// display the probe was handed.
+		Xtest,
+		/// A device made here on `/dev/uinput`, destroyed when dropped.
+		Uinput(File),
+	}
 
 	impl Mouse {
 		pub fn new() -> std::io::Result<Mouse> {
+			if std::env::var("WHEEL_UINPUT").is_ok() {
+				return Ok(Mouse(Kind::Uinput(uinput()?)));
+			}
+			// The default: XTest, which cannot reach a display nobody gave us.
+			let there = std::process::Command::new("xdotool")
+				.arg("getmouselocation")
+				.stdout(std::process::Stdio::null())
+				.stderr(std::process::Stdio::null())
+				.status();
+			match there {
+				Ok(said) if said.success() => Ok(Mouse(Kind::Xtest)),
+				_ => Err(std::io::Error::new(
+					std::io::ErrorKind::NotFound,
+					"no `xdotool` on an X display (`DISPLAY`) — the probe's wheel needs one",
+				)),
+			}
+		}
+
+		/// One notch down.
+		pub fn notch(&mut self) { self.wheel(-1); }
+
+		/// `n` notches in `dir`, `gap` ms apart — **one** command, because an X11
+		/// probe's wheel is an `xdotool` process: five of them one at a time is
+		/// half a second of process starts, which is a slow drift and not a
+		/// flick. `--repeat`/`--delay` are xdotool's own buttons, back to back.
+		pub fn notches(&mut self, dir: i32, n: i32, gap: u64) {
+			if matches!(&self.0, Kind::Uinput(_)) {
+				for i in 0..n {
+					if i > 0 && gap > 0 {
+						std::thread::sleep(std::time::Duration::from_millis(gap));
+					}
+					self.wheel(dir);
+				}
+				return;
+			}
+			let button = if dir > 0 { "4" } else { "5" };
+			let said = std::process::Command::new("xdotool")
+				.args([
+					"click",
+					"--repeat",
+					&n.to_string(),
+					"--delay",
+					&gap.to_string(),
+					button,
+				])
+				.status()
+				.expect("running xdotool");
+			assert!(
+				said.success(),
+				"`xdotool click --repeat {n} --delay {gap} {button}` failed: {said}"
+			);
+		}
+
+		/// One notch in `dir` (`-1` down, `1` up).
+		pub fn wheel(&mut self, dir: i32) {
+			match &mut self.0 {
+				// Buttons 4 and 5 are X's wheel, up and down. One process a
+				// notch: five of them land within a few tens of ms, which is a
+				// flick, and a notched wheel is one event a notch anyway.
+				Kind::Xtest => {
+					let button = if dir > 0 { "4" } else { "5" };
+					let said = std::process::Command::new("xdotool")
+						.args(["click", button])
+						.status()
+						.expect("running xdotool");
+					assert!(said.success(), "`xdotool click {button}` failed: {said}");
+				},
+				// `REL_WHEEL_HI_RES` rides along so devices that think in fine
+				// steps see the same notch as the ones that do not — the pair
+				// libinput itself documents.
+				Kind::Uinput(file) => {
+					send(file, EV_REL, REL_WHEEL, dir);
+					send(file, EV_REL, REL_WHEEL_HI_RES, dir * 120);
+					send(file, EV_SYN, SYN_REPORT, 0);
+				},
+			}
+		}
+	}
+
+	/// A mouse of our own on the kernel's input layer.
+	fn uinput() -> std::io::Result<File> {
+		{
 			let file = OpenOptions::new().write(true).open("/dev/uinput")?;
 			let fd = file.as_raw_fd();
 			let mut setup = Setup {
@@ -644,51 +1290,41 @@ mod mouse {
 					return Err(std::io::Error::last_os_error());
 				}
 			}
-			let mouse = Mouse(file);
+			let mouse = file;
 			// The session has to notice the device before its first event means
 			// anything: libinput picks it up from udev, not from this process.
 			std::thread::sleep(std::time::Duration::from_millis(700));
 			Ok(mouse)
 		}
+	}
 
-		/// One notch down. `REL_WHEEL_HI_RES` rides along so devices that think
-		/// in fine steps see the same notch as the ones that do not — the pair
-		/// libinput itself documents.
-		pub fn notch(&mut self) { self.wheel(-1); }
-
-		/// One notch in `dir` (`-1` down, `1` up).
-		pub fn wheel(&mut self, dir: i32) {
-			self.send(EV_REL, REL_WHEEL, dir);
-			self.send(EV_REL, REL_WHEEL_HI_RES, dir * 120);
-			self.send(EV_SYN, SYN_REPORT, 0);
-		}
-
-		fn send(&mut self, type_: u16, code: u16, value: i32) {
-			let event = libc::input_event {
-				time: libc::timeval {
-					tv_sec: 0,
-					tv_usec: 0,
-				},
-				type_,
-				code,
-				value,
-			};
-			// SAFETY: reading the bytes of an initialised `input_event`, which is
-			// what the kernel's uinput node expects to be written.
-			let bytes = unsafe {
-				std::slice::from_raw_parts(
-					&event as *const _ as *const u8,
-					std::mem::size_of::<libc::input_event>(),
-				)
-			};
-			self.0.write_all(bytes).expect("writing to /dev/uinput");
-		}
+	fn send(file: &mut File, type_: u16, code: u16, value: i32) {
+		let event = libc::input_event {
+			time: libc::timeval {
+				tv_sec: 0,
+				tv_usec: 0,
+			},
+			type_,
+			code,
+			value,
+		};
+		// SAFETY: reading the bytes of an initialised `input_event`, which is
+		// what the kernel's uinput node expects to be written.
+		let bytes = unsafe {
+			std::slice::from_raw_parts(
+				&event as *const _ as *const u8,
+				std::mem::size_of::<libc::input_event>(),
+			)
+		};
+		file.write_all(bytes).expect("writing to /dev/uinput");
 	}
 
 	impl Drop for Mouse {
 		fn drop(&mut self) {
-			// SAFETY: the same file `UI_DEV_CREATE` was called on.
-			unsafe { libc::ioctl(self.0.as_raw_fd(), UI_DEV_DESTROY) };
+			if let Kind::Uinput(file) = &self.0 {
+				// SAFETY: the same file `UI_DEV_CREATE` was called on.
+				unsafe { libc::ioctl(file.as_raw_fd(), UI_DEV_DESTROY) };
+			}
 		}
 	}
 }

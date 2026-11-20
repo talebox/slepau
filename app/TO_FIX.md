@@ -50,6 +50,47 @@ feature, or time.
   (`wheel: notch Down nx=+0 ny=+1 at (…, …)` or `wheel: smooth dx=+0.00
   dy=-1.00 at (…, …)`), which is what says whether his machine is a notch or a
   unit — and the island follows his own engine either way.
+- **The wheel's *motion* — home glides (owner, 2026-11-21: *"the wheel is still
+  not working as it should (scroll not working the same way as home, there's no
+  inertia)"*)** — the distance was the engine's own; the *curve* was not.
+  `wheel.js` assigned the whole step in one `scrollTop` write, and home's own
+  document is animated by the engine. Measured **from the page, every frame,
+  from a real wheel** (`tests/wheel.rs`, the profile leg — a nested X11 display
+  with XTest wheel notches, so the owner's session was never touched; the
+  Wayland numbers 168px/notch are the earlier field measurement): one notch of
+  80px covers 0% / 33% / 64% / 86% / 96% / 100% of its distance in the six
+  frames after the event — rest at **65–80ms**, half at **10–20ms**, 90% at
+  **40–50ms** — and a burst of three or five notches merges into one
+  near-constant-velocity run of **~190ms** for 240–400px: that longer carry is
+  what reads as inertia. So the page now moves the box with a **critically
+  damped chase** (`TAU` 13ms, growing as √(span in notches); settled when
+  within 2% of the gesture's distance), which starts at zero velocity,
+  decelerates, and — unlike an ease on a clock or `scrollTo({behavior:
+  "smooth"})` — **retargets mid-flight**: the target moves, the velocity does
+  not, so a second notch adds its distance instead of restarting the curve.
+  Side by side, home / island, from the first movement (px, rest, 10/50/90%):
+  1 notch **80/80, 64/80ms, 0/0, 9/13, 34/42**; 3 notches **240/240, 194/143ms,
+  7/2, 71/45, 143/100**; flick of 5 **400/400, 196/224ms, 0/15, 54/85,
+  134/163**; the same two directions. The island is within a frame of home on
+  one notch and within ~50ms on a burst (a burst's own clock moves by ~60ms
+  between runs — frame alignment). `prefers-reduced-motion: reduce` keeps the
+  instant jump (tested: two changes, one write).
+  **Distance of a smooth (touchpad) wheel**: this engine keeps `scrollTop` on
+  whole pixels — `el.scrollTop = 0.35` reads back `0` — so the old
+  `el.scrollTop = top + step` lost every fraction (40 × 0.35px landed on
+  **0.00px of 14**). The page now carries its own float position per box and
+  never re-reads the box to compute the next step: the same 40 events move
+  **14.00px**, and 60 × 0.55px move **33.00 of 33**. The box's own motion
+  cancels the glide (a key, a touch, a resize, a scroll somebody else made, an
+  island swapped out), so it can never fight the engine. And the gesture now
+  says its own number in the app's log (`bridge.js` copies the webview's
+  console): `[wheel] gesture: 1 notch down, home 167.0px, island 167.0px
+  (0.0)` — events, what home gets for them, what the island got, and the
+  difference. **Still his mouse**: the Home-vs-island diff is two lines of log
+  away, and the parts that are approximated are the *burst* (ours ~143–224ms
+  against home's ~193ms) and the fact that home's own curve was captured on an
+  X11/XTest display, not his Wayland session — same engine, same animation
+  machinery, the distance scaled to 168px a notch.
 - **L2 (platform): `RunEvent::Exit` is theater on a phone** — every
   practical exit skips it. Mitigated: the Suspended-flush closes the
   window to crash-only; the residual is accepted.
